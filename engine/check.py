@@ -27,6 +27,19 @@ def run(cmd, **kw):
     return subprocess.run([str(c) for c in cmd], text=True, capture_output=True, preexec_fn=no_core, **kw)
 
 
+def ref_dir(model):
+    """Where llama.cpp's reference outputs for model are, for the llama.cpp commit checked out."""
+    llama = run(["git", "-c", "safe.directory=*", "-C", ROOT / "third_party" / "llama.cpp", "rev-parse", "--short=7",
+                 "HEAD"]).stdout.strip()
+    return ROOT / "runs" / "ref" / f"{Path(model).name.split('-0000')[0]}-{llama}"
+
+
+def ref_tokens(ref):
+    """(prompt, greedy tokens) from dump-ref's tokens.txt: "prompt id id ...", then one line per token."""
+    lines = (Path(ref) / "tokens.txt").read_text().splitlines()
+    return [int(x) for x in lines[0].split()[1:]], [int(l.split()[0]) for l in lines[1:] if l.strip()]
+
+
 def main():
     ap = argparse.ArgumentParser(prog="check", description=__doc__.split("\n")[0])
     ap.add_argument("--model", type=Path, default=MODEL)
@@ -38,8 +51,7 @@ def main():
         if p.returncode:
             sys.exit(f"check: build failed\n{p.stdout[-3000:]}{p.stderr[-3000:]}")
 
-    llama = run(["git", "-C", ROOT / "third_party" / "llama.cpp", "rev-parse", "--short=7", "HEAD"]).stdout.strip()
-    ref = ROOT / "runs" / "ref" / f"{a.model.name.split('-0000')[0]}-{llama}"
+    ref = ref_dir(a.model)
     if not (ref / "tokens.txt").exists():
         print(f"making llama.cpp's reference outputs in {ref}", flush=True)
         p = run([BUILD / "dump-ref", "-m", a.model, "-o", ref, "-t", a.t])

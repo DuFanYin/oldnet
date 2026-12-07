@@ -6,7 +6,7 @@ Qwen4-35B-A3B split over 8 and 15 emulated Raspberry Pi 5-class nodes with llama
 
 ## Setup
 
-- Model: ggml-org `Qwen4-35B-A3B-GGUF`, `Q4_K_M` (30.6 GiB: routed experts Q4_K 16.9 GiB, n-gram table IQ4_NL 10.75 GiB, attention and shared experts Q8_0). About 2.4 GiB of weights are read per generated token.
+- Model: ggml-org `Qwen4-35B-A3B-GGUF`, `Q4_K_M` (30.6 GiB: routed experts Q4_K 16.9 GiB, n-gram table IQ4_NL 10.75 GiB, attention and shared experts Q8_0). About 3.05 GiB of weights are read per generated token: 2.6 GiB in the 40 layers (61-87 MiB each, with the 8 routed experts of 256) and 523 MiB in the output layer.
 - llama.cpp `dd3417b` (2026-12-07), built with `-DGGML_RPC=ON`; `llama-bench` with a 128-token prompt (prefill) and 32 generated tokens (decode), 2 repetitions each.
 - Nodes ([emulator.md](emulator.md)): one hardware thread each on CCD 0, memory bandwidth capped by resctrl at 10 GB/s ÷ 4 = 2.5 GB/s and 2 MB of L3; one switch (star), access links 1 Gbit and 0.2 ms; time dilation 4. All rates below are emulated tokens per second (wall-clock rate × 4).
 - Node 0 runs `llama-bench`, holds the model file, the embeddings and the n-gram table (read from disk on demand), and computes the first k = 40 ÷ nodes layers (`-ngl 41-k`). Every other node runs `ggml-rpc-server -c` and gets an equal share of the remaining layers and the output layer (`-ts 1/1/...`).

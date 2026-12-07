@@ -1,0 +1,52 @@
+# Engine results: a pipeline with direct hops
+
+swarm's own engine (`engine/`) runs Qwen4-35B-A3B Q4_K_M as a pipeline of emulated nodes, each holding a contiguous range of layers and passing the hyper-connection residual (32 KB per token) straight to the next node; the last node samples and sends the token back to node 0. Same emulated nodes as the [baseline](baseline-results.md): one hardware thread each, memory bandwidth capped at 10 GB/s ÷ 4 with 2 MB of L3, one switch with 1 Gbit and 0.2 ms links, time dilation 4. Rates are emulated tokens per second. 2026-12-07; raw output under `runs/engine/`.
+
+## Correctness
+
+The engine follows llama.cpp's graph for this model on the same ggml (`dd3417b`): the fused hyper-connection ops, the routed experts in `CPU_REPACK`, QSA as causal attention (what it selects while the context fits its 2048-token budget). `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
+
+## One request
+
+Layers are split so that the largest per-token read is as small as possible (`engine/plan.py`). Each layer reads 61-87 MiB per token, the output head 523 MiB, so the last node gets only layer 39 and the head (585 MiB); with 8 nodes the others read 323-380 MiB.
+
+| configuration | decode, 3 runs | mean |
+|---|---|---|
+| engine, 8 nodes | 2.65, 2.58, 2.60 | 2.61 |
+| engine, 15 nodes | 2.58, 2.56, 2.58 | 2.57 |
+| llama.cpp RPC, 8 nodes | | 2.43 |
+| llama.cpp RPC, 15 nodes | | 2.30 |
+| 1 node with the whole model | | 2.80 |
+
+Where a token's time goes (`engine/analyze.py`, from each node's trace on the shared clock):
+
+| | total | compute | network | graph build | other |
+|---|---|---|---|---|---|
+| 8 nodes | 377 ms | 365 ms | 11.5 ms (8 hops of 1.44) | 0.4 ms | 0.6 ms |
+| 15 nodes | 388 ms | 364 ms | 22.7 ms (15 hops of 1.51) | 0.4 ms | 0.8 ms |
+
+- Compute adds up to what one node takes for the whole model (llama.cpp: 357 ms per token): splitting costs nothing in compute, and a single request is never faster than one big node, since the layers run one after another.
+- The network costs one hop per node per token, 3% of the time with 8 nodes and 6% with 15. llama.cpp's relay through node 0 cost 5% and 10%.
+- A hop takes about twice what the links alone would (0.4 ms of delay plus about 0.3 ms to send 32 KB at 1 Gbit). TCP's congestion window stays small for this traffic (one 32 KB burst per token), and Linux paces a flow at about twice its window per round trip, so the burst goes out slower than the link allows. Raising the initial congestion and receive window to 64 segments on every node's route (the emulator's `network.initcwnd`, `run.py --initcwnd 64`; `runs/engine/emu8-bytes-cwnd64-20261207-141407/`) cuts a hop to 0.92 ms and the network to 7.4 ms per token (decode 2.65); turning off the slow start after idle (`tcp_slow_start_after_idle=0` in every node) changes nothing (1.46 ms per hop). The runs above keep Linux's defaults, as a deployment would.
+- Rebuilding the graph every step costs 0.05 ms per node: not worth caching.
+- The last node computes 60 ms per token, the others 39-48 ms (8 nodes): with several requests in flight it sets the limit.
+
+## Several requests
+
+Requests in flight fill the pipeline: while one sequence's step is on node 3, another's is on node 5. Each node still computes one sequence at a time (no batching). 2S requests of 32 tokens at concurrency S; every request's tokens equal llama.cpp's.
+
+![engine throughput](figures/engine_throughput.svg)
+
+| concurrency | 8 nodes | 15 nodes |
+|---|---|---|
+| 1 | 2.55 | 2.57 |
+| 2 | 4.97 | |
+| 4 | 9.96 | 9.73 |
+| 8 | 15.24 | 15.84 |
+| 15-16 | 15.63 | 16.21 |
+
+Total tokens per second (emulated), from the first request sent to the last token received.
+
+- Up to 4 requests the throughput grows almost in proportion; then it stops near 16 tokens per second, the rate of the slowest node: the last one computes the output head (523 MiB per token) and layer 39 in 60 ms, a limit of 16.6.
+- 15 nodes do not raise the limit: the last node holds the same layer and head. Splitting the output head itself (by vocabulary rows over several nodes), or batching the sequences that wait on a node so that its weights are read once for all of them, are the next steps.
+- llama.cpp RPC cannot do this: every step of every sequence goes through node 0, which also drives the computation.

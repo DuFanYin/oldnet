@@ -80,6 +80,7 @@ topology = "tree"          # star, tree
 group_size = 8             # tree only; must divide count
 access = { rate = "1gbit", delay = "0.2ms", jitter = "0ms", loss = "0%" }
 uplink = { rate = "10gbit", delay = "0.3ms" }
+initcwnd = 64              # optional: TCP's initial congestion and receive window, in segments; default Linux's 10
 
 [cpu]
 mode = "share"             # share, quota

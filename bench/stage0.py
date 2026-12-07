@@ -28,95 +28,31 @@ summary.json to runs/stage0/<test>-<time>/.
 """
 import argparse
 import json
-import os
 import statistics
 import subprocess
 import sys
 import time
-import tomllib
-from contextlib import contextmanager
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "sim"))
 sys.dont_write_bytecode = True
-import cgroup  # noqa: E402
+from harness import (ROOT, Test, collect, config_file, log_noise, needs_root_and_nothing_up, node_usage, proc_stat,
+                     run_nodes, spawn, up)
+import cgroup  # noqa: E402  (sim/, on the path through harness)
 import cpus as cpumod  # noqa: E402
 import run  # noqa: E402
 import topo as topomod  # noqa: E402
 
-SWARM = ROOT / "sim" / "swarm"
 BUILD = ROOT / "bench" / "build"
-ACTIVE = ROOT / "runs" / "active.json"
 CCD0 = "0-7,32-39"      # the container's normal cpuset: both threads of CCD 0's 8 cores
 CORES8 = "0-7"          # one thread of each of those cores
 CORES4 = "0-3"
-NOISY = 0.10            # runs with more CPU busy outside the nodes than this are flagged
 
 
 # ---------------------------------------------------------------- plumbing
 
-class Test:
-    def __init__(self, name, quick, base="stage0"):
-        self.name, self.quick = name, quick
-        self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.out.mkdir(parents=True)
-        self.lines, self.data, self.noise = [], {}, []
-        self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
-
-    def log(self, s=""):
-        print(s, flush=True)
-        self.lines.append(s)
-
-    def dur(self, normal, quick):
-        return quick if self.quick else normal
-
-    def save(self):
-        (self.out / "summary.txt").write_text("\n".join(self.lines) + "\n")
-        (self.out / "summary.json").write_text(json.dumps({"git": self.git, **self.data}, indent=1))
-        owner = ROOT.stat()
-        for p in [self.out, *self.out.rglob("*")]:      # leave the results to the repo's owner
-            os.chown(p, owner.st_uid, owner.st_gid)
-
-
-def git_version(repo):
-    """Commit of a git tree, with -dirty if it has uncommitted changes (run as root on a tree owned by
-    the host user, hence safe.directory)."""
-    p = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), "describe", "--always", "--dirty",
-                        "--abbrev=7"], capture_output=True, text=True)
-    return p.stdout.strip() or None
-
-
 def die(msg):
     print(f"stage0: {msg}", file=sys.stderr)
     sys.exit(1)
-
-
-def swarm(*args):
-    p = subprocess.run([str(SWARM), *map(str, args)], text=True, capture_output=True)
-    if p.returncode:
-        raise RuntimeError(f"swarm {' '.join(map(str, args))} failed:\n{p.stderr}{p.stdout}")
-    return p.stdout
-
-
-def toml_value(v):
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (int, float)):
-        return repr(v)
-    if isinstance(v, str):
-        return json.dumps(v)
-    if isinstance(v, dict):
-        return "{ " + ", ".join(f"{k} = {toml_value(x)}" for k, x in v.items()) + " }"
-    raise TypeError(v)
-
-
-def to_toml(cfg):
-    lines = [f"{k} = {toml_value(v)}" for k, v in cfg.items() if not isinstance(v, dict)]
-    for k, v in cfg.items():
-        if isinstance(v, dict):
-            lines += ["", f"[{k}]"] + [f"{kk} = {toml_value(vv)}" for kk, vv in v.items()]
-    return "\n".join(lines) + "\n"
 
 
 def config(name, count, cpus, share, placement="pack", mode="share", slice_=None, memory="512M"):
@@ -127,72 +63,6 @@ def config(name, count, cpus, share, placement="pack", mode="share", slice_=None
     if slice_:
         c["cpu"]["slice"] = slice_
     return c
-
-
-@contextmanager
-def up(t, cfg):
-    """Bring up cfg (a dict, written next to the results, or a config path); always bring it down."""
-    if isinstance(cfg, dict):
-        path = t.out / f"{cfg['name']}.toml"
-        path.write_text(to_toml(cfg))
-    else:
-        path = Path(cfg)
-    swarm("up", path)
-    try:
-        yield json.loads(ACTIVE.read_text())
-    finally:
-        swarm("down")
-
-
-def spawn(t, st, node_id, cmd, tag):
-    topo = st["topo"]
-    out = t.out / f"{tag}.swn{node_id}.out"
-    with open(out, "w") as f:
-        p = subprocess.Popen(run.launch_argv(topo, topo["nodes"][node_id], cmd),
-                             stdout=f, stderr=subprocess.STDOUT)
-    p.out_path = out
-    return p
-
-
-def collect(procs, parse=True):
-    """{id: Popen} -> {id: last output line as JSON (or the whole output)}; every node must exit 0."""
-    res = {}
-    for i, p in procs.items():
-        rc = p.wait()
-        text = p.out_path.read_text()
-        if rc != 0:
-            raise RuntimeError(f"node {i} exited {run.exit_code(rc)}:\n{text[-2000:]}")
-        res[i] = json.loads(text.strip().splitlines()[-1]) if parse else text
-    return res
-
-
-def run_nodes(t, st, cmds, tag, parse=True):
-    """Run cmds {id: argv} in their nodes at once. Also records how busy the experiment's CPUs
-    were with work not charged to any node cgroup: other users of the shared host, plus
-    interrupts and softirqs (network processing) that land there."""
-    topo = st["topo"]
-    cpus = cpumod.parse_list(topo["cpu"]["cpus"])
-    ps0, nu0, t0 = proc_stat(cpus), node_usage(topo), time.monotonic()
-    res = collect({i: spawn(t, st, i, c, tag) for i, c in cmds.items()}, parse)
-    ps1, nu1, t1 = proc_stat(cpus), node_usage(topo), time.monotonic()
-    tick = os.sysconf("SC_CLK_TCK")
-    busy = sum(ps1[k] - ps0[k] for k in ps0 if k not in ("idle", "iowait")) / tick
-    other = max(0.0, busy - (nu1["usage_usec"] - nu0["usage_usec"]) / 1e6) / (len(cpus) * (t1 - t0))
-    t.noise.append({"tag": tag, "other_cpu": round(other, 4)})
-    return res
-
-
-def log_noise(t):
-    xs = [n["other_cpu"] for n in t.noise]
-    if xs:
-        worst = max(t.noise, key=lambda n: n["other_cpu"])
-        t.log(f"== CPU busy outside the node cgroups on the experiment's CPUs (other host users, irq, "
-              f"softirq), per run: mean {statistics.mean(xs):.1%}, max {worst['other_cpu']:.1%} ({worst['tag']})")
-        noisy = [n for n in t.noise if n["other_cpu"] > NOISY]
-        if noisy:
-            t.log(f"   over {NOISY:.0%} (treat with care or rerun): " +
-                  ", ".join(f"{n['tag']} {n['other_cpu']:.0%}" for n in noisy))
-    t.data["other_cpu"] = t.noise
 
 
 def start_at(delay=2.0):
@@ -522,27 +392,6 @@ def expected_oneway_us(topo, payload, far):
     return delay, delay + ser
 
 
-def proc_stat(cpus):
-    names = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
-    want, tot = {f"cpu{c}" for c in cpus}, [0] * len(names)
-    for line in open("/proc/stat"):
-        f = line.split()
-        if f[0] in want:
-            for i in range(len(names)):
-                tot[i] += int(f[1 + i])
-    return dict(zip(names, tot))
-
-
-def node_usage(topo):
-    tot = {"usage_usec": 0, "user_usec": 0, "system_usec": 0}
-    for n in topo["nodes"]:
-        for line in (cgroup.SWARM / n["ns"] / "cpu.stat").read_text().splitlines():
-            k, v = line.split()
-            if k in tot:
-                tot[k] += int(v)
-    return tot
-
-
 def scaled(stats, f):
     """Histogram stats in emulated time (wall / dilation)."""
     return {k: (v if k == "count" else round(v / f, 1)) for k, v in stats.items()}
@@ -644,8 +493,7 @@ def net_checks(t, cfg):
 
 def tree32(dilation=None):
     """configs/tree32.toml as a dict, optionally with another dilation."""
-    with open(ROOT / "configs" / "tree32.toml", "rb") as fh:
-        cfg = tomllib.load(fh)
+    cfg = config_file("tree32.toml")
     if dilation is not None:
         cfg["name"] = f"tree32-d{dilation:g}".replace(".", "p")
         cfg.setdefault("emulation", {})["dilation"] = dilation
@@ -672,16 +520,13 @@ def main():
     ap.add_argument("tests", nargs="+", choices=[*TESTS, "all"])
     ap.add_argument("--quick", action="store_true", help="short runs, to try the driver out")
     args = ap.parse_args()
-    if os.geteuid() != 0:
-        die("needs root: run it with docker exec -u root swarm ...")
-    if ACTIVE.exists():
-        die("something is up: run sim/swarm down first")
+    needs_root_and_nothing_up("stage0")
     owner = ROOT.stat()     # build as the repo's owner, not root
     subprocess.run(["setpriv", f"--reuid={owner.st_uid}", f"--regid={owner.st_gid}", "--clear-groups",
                     "make", "-s", "-C", str(ROOT / "bench")], check=True)
     names = list(TESTS) if "all" in args.tests else args.tests
     for name in names:
-        t = Test(name, args.quick)
+        t = Test(name, "stage0", args.quick)
         t.log(f"### {name}{' (quick)' if args.quick else ''}: {time.strftime('%Y-%m-%d %H:%M:%S')}")
         try:
             TESTS[name](t)

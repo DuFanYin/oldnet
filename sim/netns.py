@@ -69,11 +69,16 @@ def up(topo):
 
     # 2. inside each namespace: address, links up, static neighbours (no ARP storms at scale).
     # addrgenmode none keeps IPv6 link-local addresses and their chatter off the links.
+    # initcwnd: TCP's initial congestion and receive window on the route to the other nodes.
     for n in nodes:
         lines = ["link set lo up",
                  "link set eth0 addrgenmode none",
                  f"addr add {n['ip']}/{plen} dev eth0",
                  "link set eth0 up"]
+        if topo.get("initcwnd"):
+            net = ipaddress.ip_interface(f"{n['ip']}/{plen}").network
+            w = topo["initcwnd"]
+            lines.append(f"route replace {net} dev eth0 proto kernel scope link src {n['ip']} initcwnd {w} initrwnd {w}")
         lines += [f"neigh replace {m['ip']} lladdr {mac_of(m['ip'])} dev eth0 nud permanent"
                   for m in nodes if m is not n]
         run_batch(lines, netns=n["ns"])

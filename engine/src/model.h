@@ -95,9 +95,13 @@ struct Runner {
 	ggml_gallocr_t ga;
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;
+	uint64_t build_ns = 0, compute_ns = 0;	// last step: graph build, allocation and inputs; compute
 
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
 
 	void step(State &st, const StepIn &in, StepOut &out);
 };
+
+// Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).
+int greedy(const float *logits, int n_vocab);

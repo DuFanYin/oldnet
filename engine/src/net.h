@@ -1,0 +1,100 @@
+// Messages between swarm nodes over TCP, and the per-node event trace.
+//
+// A message is a fixed 40-byte header and `bytes` of data. Each outgoing connection has a
+// sender thread that writes queued messages whole, so a node's compute never waits on a slow
+// write and nodes in a ring cannot block each other by all writing at once.
+#pragma once
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+enum MsgType : uint16_t {
+	MSG_HELLO = 1,		// first message on a connection: step = role (ROLE_*)
+	MSG_REQUEST,		// client -> node 0: T prompt tokens; step = tokens to generate
+	MSG_FORWARD,		// node i -> i+1: T tokens (int32) then [n_embd*hc, T] f32 hidden state
+	MSG_TOKEN,		// last node -> node 0: one sampled token at pos
+	MSG_OUTPUT,		// node 0 -> client: one generated token; T = 1 if it is the last
+	MSG_END,		// along the ring: the sequence is over, free its state
+	MSG_SHUTDOWN,		// client -> node 0, then along the ring: write the trace and exit
+};
+
+enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2 };
+
+struct MsgHeader {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t type;
+	uint32_t seq;		// sequence (request) id
+	uint32_t step;		// generated tokens so far in this sequence (type-specific for HELLO, REQUEST)
+	int32_t pos;		// position of the first token of this step
+	int32_t T;		// tokens in this step
+	uint64_t bytes;		// data after the header
+	uint64_t sent_ns;	// CLOCK_MONOTONIC when the sender started writing (shared by all nodes)
+};
+static_assert(sizeof(MsgHeader) == 40, "the header is 40 bytes on the wire");
+
+constexpr uint32_t MSG_MAGIC = 0x4d525753;	// "SWRM"
+constexpr uint16_t MSG_VERSION = 1;
+
+struct Msg {
+	MsgHeader h{};
+	std::vector<char> data;
+};
+
+Msg make_msg(MsgType type, uint32_t seq, uint32_t step, int32_t pos, int32_t T);
+uint64_t now_ns();
+
+int listen_on(const std::string &ip, int port);
+int accept_one(int lfd);
+int connect_to(const std::string &ip, int port, int timeout_ms);	// retries until the peer listens
+bool read_msg(int fd, Msg &m);						// false on a clean end of stream
+
+// ---------------------------------------------------------------- trace
+
+enum EventKind : uint16_t {
+	EV_RECV = 1,	// a whole message read (a = message type, b = the sender's sent_ns)
+	EV_COMPUTE,	// a step computed: t = start; a = build ns (alloc and inputs included; a step's build
+			// is well under the 4.3 s a u32 holds), b = compute ns
+	EV_SEND_START,	// the sender thread starts writing (a = message type)
+	EV_SEND_DONE,	// ... and has written it all
+};
+
+struct Event {
+	uint64_t t;
+	uint64_t b;
+	uint32_t seq, step;
+	uint32_t a;
+	uint16_t kind, node;
+};
+
+struct Trace {
+	int node = 0;
+	std::mutex mu;
+	std::vector<Event> ev;
+
+	void add(EventKind k, uint32_t seq, uint32_t step, uint32_t a, uint64_t b, uint64_t t = 0);
+	void write(const std::string &path);
+};
+
+// ---------------------------------------------------------------- sender
+
+struct Sender {
+	int fd = -1;
+	Trace *trace = nullptr;
+
+	void start(int fd, Trace *trace);
+	void send(Msg &&m);		// queue it; the thread writes it whole
+	void stop();			// write what is queued, then end the thread and close
+
+private:
+	std::mutex mu;
+	std::condition_variable cv;
+	std::deque<Msg> q;
+	bool stopping = false;
+	std::thread th;
+	void loop();
+};

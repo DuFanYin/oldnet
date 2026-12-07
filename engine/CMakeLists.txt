@@ -20,8 +20,13 @@ include_directories(${LLAMA}/ggml/include ${LLAMA}/include)
 link_directories(${LLAMA_BIN})
 set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
 
-add_executable(swarm-node src/node.cpp src/check.cpp src/gguf_model.cpp src/weights.cpp src/model.cpp)
-target_link_libraries(swarm-node ggml ggml-base ggml-cpu)
+add_executable(swarm-node src/node.cpp src/node_run.cpp src/net.cpp src/check.cpp src/gguf_model.cpp src/weights.cpp
+               src/model.cpp)
+target_link_libraries(swarm-node ggml ggml-base ggml-cpu pthread)
+
+# The client of a pipeline: no ggml
+add_executable(swarm-client src/client.cpp src/net.cpp)
+target_link_libraries(swarm-client pthread)
 
 # Reference outputs from llama.cpp, to check the engine against
 add_executable(dump-ref tools/dump_ref.cpp)

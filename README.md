@@ -7,12 +7,14 @@ Run one LLM split across many small, slow machines on a network, and see where t
 - [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
 - [docs/stage0-results.md](docs/stage0-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
 - [docs/baseline-results.md](docs/baseline-results.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
+- [docs/engine-results.md](docs/engine-results.md): swarm's own engine, a pipeline with direct hops: correctness, where a token's time goes, several requests.
 
 ## Layout
 
 ```
 sim/       the emulator: swarm (CLI), topo.py, cpus.py, netns.py, shape_netem.py, cgroup.py, run.py, launch.c
-bench/     microbenchmarks (vb_*.c), stage0.py (validation runs), baseline_rpc.py (llama.cpp RPC), figures.py
+bench/     microbenchmarks (vb_*.c), harness.py (running experiments), stage0.py (validation runs), baseline_rpc.py (llama.cpp RPC)
+engine/    swarm's engine on ggml: swarm-node, swarm-client (src/), check.py, plan.py, run.py, analyze.py
 configs/   experiment configs (star8.toml, tree32.toml)
 docs/      documentation and figures
 Dockerfile the swarm container's image
@@ -40,7 +42,7 @@ docker exec swarm uv sync
 - Node setup (namespaces, cgroups, qdiscs) runs as root in the container (`docker exec -u root swarm ...`); builds and everything else run as the default `ubuntu` user (uid 1000, like the host user).
 - Inside the container, kill only processes you started; never signal PID 1 (`docker-init`), or the container exits.
 - The repository is mounted at the same path as on the host.
-- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). Orchestration uses the standard library only; the `plots` dependency group (matplotlib) is for figures.
+- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/.
 
 ## Use
 
@@ -53,9 +55,10 @@ docker exec -u root swarm uv run sim/swarm exec all --print -- hostname -I
 docker exec -u root swarm uv run sim/swarm down
 ```
 
-Validation and figures:
+Validation:
 
 ```bash
 docker exec -u root swarm uv run bench/stage0.py cgroup calib v1 v2 v3 v4 v5 dilation   # nothing may be up
-docker exec swarm uv run --group plots bench/figures.py                               # docs/figures/*.svg
+docker exec swarm uv run engine/check.py                                              # engine = llama.cpp, bit for bit
+docker exec -u root swarm uv run engine/run.py --nodes 8 --check                      # engine on 8 emulated nodes
 ```

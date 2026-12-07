@@ -7,10 +7,14 @@
 //   swarm-node --layerwise <dir> --model <model.gguf> [-t 16] [--private]
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
+//   swarm-node --plan <file> --id <i>   run node i of a pipeline (engine/run.py starts them)
+//   swarm-node --costs <model>          bytes each layer reads per token and stores, for plan.py
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "check.h"
+#include "node_run.h"
 #include "ggml.h"
 #include "gguf_model.h"
 #include "util.h"
@@ -39,16 +43,42 @@ static void info(const std::string &path, int la, int lb)
 	}
 }
 
+// bytes each layer reads per token (its weights, with n_used of the stacked experts) and stores,
+// and the same for the output head; plan.py splits the layers with these
+static void costs(const std::string &path)
+{
+	GgufModel m;
+	m.open(path);
+	const int L = m.key_i("qwen4exp.block_count"), E = m.key_i("qwen4exp.expert_count"),
+		  U = m.key_i("qwen4exp.expert_used_count");
+	std::vector<double> read(L, 0), stored(L, 0);
+	double head = 0;
+	for (const auto &[name, t] : m.tensors) {
+		int il;
+		if (sscanf(name.c_str(), "blk.%d.", &il) == 1) {
+			stored[il] += t.nbytes;
+			read[il] += name.find("_exps.") != std::string::npos ? (double)t.nbytes * U / E : t.nbytes;
+		} else if (name.rfind("output", 0) == 0)
+			head += t.nbytes;
+	}
+	for (int il = 0; il < L; il++)
+		printf("layer %d %.0f %.0f\n", il, read[il], stored[il]);
+	printf("head %.0f %.0f\n", head, head);
+}
+
 static void usage()
 {
 	die("usage: swarm-node --info <model> [--layers a-b]\n"
 	    "       swarm-node --ref <dir> --model <model> [-t N] [--private]\n"
-	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private]");
+	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private]\n"
+	    "       swarm-node --plan <file> --id <node>\n"
+	    "       swarm-node --costs <model>");
 }
 
 int main(int argc, char **argv)
 {
-	std::string info_path, mode;
+	std::string info_path, mode, plan, costs_path;
+	int id = -1;
 	CheckOpts o;
 	int la = -1, lb = -1;
 	for (int i = 1; i < argc; i++) {
@@ -64,7 +94,13 @@ int main(int argc, char **argv)
 		else if (a == "--ref" || a == "--layerwise") {
 			mode = a;
 			o.dir = argv[++i];
-		} else if (a == "--model")
+		} else if (a == "--plan")
+			plan = argv[++i];
+		else if (a == "--id")
+			id = atoi(argv[++i]);
+		else if (a == "--costs")
+			costs_path = argv[++i];
+		else if (a == "--model")
 			o.model = argv[++i];
 		else if (a == "-t")
 			o.threads = atoi(argv[++i]);
@@ -78,6 +114,12 @@ int main(int argc, char **argv)
 		info(info_path, la, lb);
 		return 0;
 	}
+	if (!costs_path.empty()) {
+		costs(costs_path);
+		return 0;
+	}
+	if (!plan.empty())
+		return run_node(read_plan(plan), id);
 	if (mode.empty() || o.model.empty())
 		usage();
 	return (mode == "--ref" ? check_ref(o) : check_layerwise(o)) ? 0 : 1;

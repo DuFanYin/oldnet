@@ -2,11 +2,19 @@
 
 #include <cmath>
 #include <cstring>
+#include <ctime>
 
 #include "ggml-cpu.h"
 #include "util.h"
 
 static const char *A = "qwen4exp.";
+
+static uint64_t mono_ns()
+{
+	timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
 
 void Hparams::load(const GgufModel &g)
 {
@@ -493,6 +501,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		die("the first node needs the token ids");
 	if (!m.has_embd && !in.hidden)
 		die("this node needs the hidden state of the node before");
+	const uint64_t t0 = mono_ns();
 	const size_t n_nodes = 32768;
 	ggml_init_params ip = { ggml_tensor_overhead() * n_nodes + ggml_graph_overhead_custom(n_nodes, false), nullptr, true };
 	ggml_context *ctx = ggml_init(ip);
@@ -584,8 +593,11 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		ggml_backend_tensor_set(t_rows, rows.data(), 0, rows.size() * sizeof(int32_t));
 	}
 
+	const uint64_t t1 = mono_ns();
 	if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
 		die("compute failed");
+	build_ns = t1 - t0;
+	compute_ns = mono_ns() - t1;
 
 	for (const auto &[name, t] : named) {
 		if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t))
@@ -599,4 +611,13 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	ggml_backend_tensor_get(t_out, dst.data(), 0, ggml_nbytes(t_out));
 	st.n_past += T;
 	ggml_free(ctx);
+}
+
+int greedy(const float *logits, int n_vocab)
+{
+	int best = 0;
+	for (int i = 1; i < n_vocab; i++)
+		if (logits[i] > logits[best])
+			best = i;
+	return best;
 }

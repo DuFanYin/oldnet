@@ -216,6 +216,9 @@ def build(cfg, limits, cpu_info):
 
     # network
     net = cfg.get("network", {})
+    unknown = set(net) - {"impl", "topology", "access", "group_size", "uplink", "initcwnd"}
+    if unknown:
+        raise ConfigError(f"network: unknown keys {sorted(unknown)}")
     topology = net.get("topology", "star")
     if topology not in TOPOLOGIES:
         raise ConfigError(f"network.topology: {topology!r}, one of {', '.join(TOPOLOGIES)}")
@@ -223,6 +226,9 @@ def build(cfg, limits, cpu_info):
     if impl not in IMPLS:
         raise ConfigError(f"network.impl: {impl!r}, supported: {', '.join(IMPLS)}")
     access = _link(net.get("access", {}), "network.access", "1gbit")
+    initcwnd = net.get("initcwnd")      # segments; None keeps Linux's (10)
+    if initcwnd is not None and (type(initcwnd) is not int or not 1 <= initcwnd <= 1024):
+        raise ConfigError("network.initcwnd: an integer from 1 to 1024 (segments)")
     group_size = count
     uplink = None
     if topology == "tree":
@@ -292,6 +298,7 @@ def build(cfg, limits, cpu_info):
         "group_size": group_size,
         "access": access,
         "uplink": uplink,
+        "initcwnd": initcwnd,
         "profile": {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")},
         "head": {"name": head, "cpu": float(hshare), "memory": hmem} if head else None,
         "dilation": float(dilation),

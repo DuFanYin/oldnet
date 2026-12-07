@@ -106,15 +106,6 @@ double compare(const RefStep &ref, const std::vector<Probe> &probes, bool verbos
 	return worst;
 }
 
-int argmax(const float *x, int n)
-{
-	int b = 0;
-	for (int i = 1; i < n; i++)
-		if (x[i] > x[b])
-			b = i;
-	return b;
-}
-
 ggml_backend_t cpu_backend(int threads)
 {
 	ggml_backend_t be = ggml_backend_cpu_init();
@@ -148,7 +139,7 @@ bool check_ref(const CheckOpts &o)
 	printf("prefill:\n");
 	worst = fmax(worst, compare(s0, r.out_probes, false));
 	int match = 0, first_miss = -1;
-	int tok = argmax(out.logits.data() + (size_t)V * (prompt.size() - 1), V);
+	int tok = greedy(out.logits.data() + (size_t)V * (prompt.size() - 1), V);
 	for (size_t k = 0; k < gen.size(); k++) {
 		if (tok == gen[k])
 			match++;
@@ -165,7 +156,7 @@ bool check_ref(const CheckOpts &o)
 			printf("decode step %zu:\n", k + 1);
 			worst = fmax(worst, compare(sk, r.out_probes, false));
 		}
-		tok = argmax(out.logits.data(), V);
+		tok = greedy(out.logits.data(), V);
 	}
 	printf("greedy tokens: %d of %zu match the reference", match, gen.size());
 	if (first_miss >= 0)

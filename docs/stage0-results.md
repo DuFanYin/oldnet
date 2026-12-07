@@ -99,7 +99,7 @@ The x axis is the total working set of the nodes running at once (32 nodes on 16
 
 - One node stays near 20 GB/s up to 64 MB: one thread cannot use up the bandwidth.
 - With more nodes, throughput stays at the compute limit while the working set of the running nodes fits in L3 (about 20 GB/s for 8 nodes, about 11 for 16 and 32 because of SMT), then drops to the bandwidth-bound 3.5-7 GB/s.
-- Fitting in L3 makes a node 3-6x faster. For Qwen4-35B-A3B at 128 nodes each node reads about 12 MB of weights per token (about 1.5 GB of active 4-bit weights spread over 128 nodes), far beyond L3 in total, so decode stays bandwidth-bound; smaller slices of the model could fall into the L3 regime and must be flagged.
+- Fitting in L3 makes a node 3-6x faster. For Qwen4-35B-A3B at 128 nodes each node reads about 24 MB of weights per token (about 3 GiB per token spread over 128 nodes), far beyond L3 in total, so decode stays bandwidth-bound; smaller slices of the model could fall into the L3 regime and must be flagged.
 
 ## V5: network
 
