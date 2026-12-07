@@ -7,7 +7,7 @@ Run one LLM split across many small, slow machines on a network, and see where t
 - [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
 - [docs/stage0-results.md](docs/stage0-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
 - [docs/baseline-results.md](docs/baseline-results.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
-- [docs/engine-results.md](docs/engine-results.md): swarm's own engine, a pipeline with direct hops: correctness, where a token's time goes, several requests.
+- [docs/engine-results.md](docs/engine-results.md): swarm's own engine, a pipeline with direct hops: correctness, where a token's time goes, several requests, long context.
 - [docs/performance-model.md](docs/performance-model.md): a model of decoding speed fitted on the engine, and the bounds it gives for layouts not built yet.
 
 ## Layout
@@ -62,4 +62,6 @@ Validation:
 docker exec -u root swarm uv run bench/stage0.py cgroup calib v1 v2 v3 v4 v5 dilation   # nothing may be up
 docker exec swarm uv run engine/check.py                                              # engine = llama.cpp, bit for bit
 docker exec -u root swarm uv run engine/run.py --nodes 8 --check                      # engine on 8 emulated nodes
+docker exec swarm uv run engine/check.py --long                                       # also prompts of 1.9K-13K tokens (slow)
+docker exec -u root swarm uv run engine/run.py --nodes 15 --prompts long --check      # ... on 15 emulated nodes
 ```

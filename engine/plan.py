@@ -18,15 +18,17 @@ ROW_ALIGN = 64          # head shards start at multiples of this many rows
 
 
 def costs(model):
-    """{"read": [bytes read per token by layer], "stored": [bytes stored by layer], "head": head bytes,
-    "vocab": rows of output.weight, "rows_bytes": bytes of output.weight}"""
+    """{"read": [bytes read per token by layer], "stored": [bytes stored by layer], "cache": [cache bytes per
+    token of context by layer], "head": head bytes, "vocab": rows of output.weight, "rows_bytes": bytes of
+    output.weight}"""
     out = subprocess.run([str(NODE), "--costs", str(model)], capture_output=True, text=True, check=True).stdout
-    c = {"read": [], "stored": []}
+    c = {"read": [], "stored": [], "cache": []}
     for line in out.splitlines():
         f = line.split()
         if f[0] == "layer":
             c["read"].append(float(f[2]))
             c["stored"].append(float(f[3]))
+            c["cache"].append(float(f[4]))
         elif f[0] == "head":
             c.update(head=float(f[1]), vocab=int(f[3]), rows_bytes=float(f[4]))
     return c
@@ -110,9 +112,11 @@ def node_reads(c, ranges, rows):
     return node_costs(c["read"], 0 if rows else c["head"], ranges) + [shard_bytes(c, lo, hi) for lo, hi in rows]
 
 
-def node_stored(c, ranges, rows):
-    """bytes of weights each node stores, in node order"""
-    return node_costs(c["stored"], 0 if rows else c["head"], ranges) + [shard_bytes(c, lo, hi) for lo, hi in rows]
+def node_stored(c, ranges, rows, ctx=0):
+    """bytes of weights each node stores, in node order, and the cache of ctx tokens of context"""
+    return ([s + ctx * k for s, k in zip(node_costs(c["stored"], 0 if rows else c["head"], ranges),
+                                         node_costs(c["cache"], 0, ranges))] +
+            [shard_bytes(c, lo, hi) for lo, hi in rows])
 
 
 def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None):

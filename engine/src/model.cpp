@@ -1,5 +1,6 @@
 #include "model.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -53,6 +54,16 @@ void Hparams::load(const GgufModel &g)
 	ple_vocab = g.key_arr_i(std::string(A) + "ple.head_vocab_sizes");
 	n_vocab = g.get("output.weight").meta->ne[1];
 	qsa_budget = k("attention.indexer.top_k");
+	idx_heads = k("attention.indexer.head_count");
+	idx_dim = k("attention.indexer.key_length");
+	compress = g.key_arr_i(std::string(A) + "attention.compress_ratios");
+	kpool = 0;
+	for (int64_t r : compress)
+		if (r > 0) {
+			if (kpool && r != kpool)
+				die("QSA layers with block sizes %d and %lld: llama.cpp needs one", kpool, (long long)r);
+			kpool = (int)r;
+		}
 
 	// what this engine implements; anything else would compute something different without notice
 	if ((int)recurrent.size() != n_layer)
@@ -67,6 +78,9 @@ void Hparams::load(const GgufModel &g)
 			die("%s%s is set: this engine implements RoPE without scaling", A, key);
 	if (qsa_budget <= 0)
 		die("attention.indexer.top_k is %d", qsa_budget);
+	if ((int)compress.size() != n_layer || kpool < 2 || qsa_budget % kpool || idx_heads <= 0 || idx_dim <= 0)
+		die("QSA: %zu compress ratios for %d layers, block size %d, budget %d, %d indexer heads of %d", compress.size(),
+		    n_layer, kpool, qsa_budget, idx_heads, idx_dim);
 	if (hc_lr <= 0 || n_embd * hc != (int)g.get("output_hc_norm.weight").meta->ne[0])
 		die("hyper-connection sizes do not match the output mixer");
 }
@@ -170,6 +184,12 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 			l.wk = r("attn_k.weight");
 			l.wv = r("attn_v.weight");
 			l.wo = r("attn_output.weight");
+			if (hp.is_qsa(il)) {
+				l.idx_q = r("indexer.q_proj.weight");
+				l.idx_k = r("indexer.k_proj.weight");
+				l.idx_q_norm = r("indexer.q_norm.weight");
+				l.idx_k_norm = r("indexer.k_norm.weight");
+			}
 			l.q_norm = r("attn_q_norm.weight");
 			l.k_norm = r("attn_k_norm.weight");
 		}
@@ -195,16 +215,18 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 {
 	const Hparams &hp = m.hp;
-	n_ctx = n_ctx_;
+	n_ctx = (n_ctx_ + 255) / 256 * 256;	// llama.cpp pads the cells attention reads to 256
 	int n = 0;
 	for (int il = m.first; il <= m.last; il++)
-		n += 2 + hp.is_ple(il);
+		n += 2 + hp.is_ple(il) + (hp.is_qsa(il) ? 2 : 0);
 	ggml_init_params ip = { ggml_tensor_overhead() * (n + 1), nullptr, true };
 	ctx = ggml_init(ip);
 	conv.assign(hp.n_layer, nullptr);
 	ssm.assign(hp.n_layer, nullptr);
 	k.assign(hp.n_layer, nullptr);
 	v.assign(hp.n_layer, nullptr);
+	idx_raw.assign(hp.n_layer, nullptr);
+	idx_pool.assign(hp.n_layer, nullptr);
 	for (int il = m.first; il <= m.last; il++) {
 		if (hp.is_recurrent(il)) {
 			conv[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.conv_k - 1, hp.qkv_dim());
@@ -212,6 +234,10 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 		} else {
 			k[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.head_dim * hp.n_head_kv, n_ctx);
 			v[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.head_dim * hp.n_head_kv, n_ctx);
+		}
+		if (hp.is_qsa(il)) {
+			idx_raw[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.idx_dim, n_ctx);
+			idx_pool[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.idx_dim, n_ctx / hp.kpool);
 		}
 		if (hp.is_ple(il))
 			ple_hist = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hp.ple_conv_k - 1) * hp.ple_ngram,
@@ -243,20 +269,105 @@ Runner::~Runner()
 
 namespace {
 
+// QSA's inputs for one step, shared by the node's QSA layers. One sequence, cell i = position i,
+// blocks of kpool cells in order; see the design notes for what llama.cpp computes.
+struct QsaIn {
+	ggml_tensor *k_idxs = nullptr;		// I64 [T]: the cells of this step's tokens
+	ggml_tensor *new_cells = nullptr;	// I32 [kpool * n_new]: members of the blocks this step completes
+	ggml_tensor *new_rows = nullptr;	// I64 [n_new]: their block numbers
+	ggml_tensor *new_pos = nullptr;		// I32 [4 * n_new]: rope position of each, its first member, in all 4 sections
+	ggml_tensor *pool_ids = nullptr;	// I32 [n_pool]: the blocks to score, in order; padding reads block 0
+	ggml_tensor *pool_mask = nullptr;	// F16 [n_pool, T]: 0 where a block lies wholly at or before the token
+	ggml_tensor *pool_idxs = nullptr;	// I32 [kpool, n_pool]: each block's cells, n_kv for padding
+	ggml_tensor *tail_idxs = nullptr;	// I32 [kpool - 1, T]: the token's incomplete block back from it, n_kv for none
+	int n_pool = 0, n_new = 0, n_top = 0;
+	std::vector<int64_t> k_idxs_v, new_rows_v;
+	std::vector<int32_t> new_cells_v, new_pos_v, pool_ids_v, pool_idxs_v, tail_idxs_v;
+	std::vector<ggml_fp16_t> pool_mask_v;
+
+	void build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n_kv)
+	{
+		const int kp = hp.kpool, n_end = n_past + T, n_blocks = n_end / kp;
+		n_pool = std::max(64, (n_blocks + 1 + 63) / 64 * 64);	// llama.cpp's padding: at least one spare
+		n_top = std::min(n_pool, hp.qsa_budget / kp);
+		const int b_lo = n_past / kp;				// the block of the first token
+		n_new = std::max(0, n_blocks - b_lo);
+		auto input = [&](ggml_type t, int64_t n0, int64_t n1 = 1) {
+			ggml_tensor *x = n1 > 1 ? ggml_new_tensor_2d(ctx, t, n0, n1) : ggml_new_tensor_1d(ctx, t, n0);
+			ggml_set_input(x);
+			return x;
+		};
+		k_idxs = input(GGML_TYPE_I64, T);
+		for (int i = 0; i < T; i++)
+			k_idxs_v.push_back(n_past + i);
+		if (n_new > 0) {
+			new_cells = input(GGML_TYPE_I32, kp * n_new);
+			new_rows = input(GGML_TYPE_I64, n_new);
+			new_pos = input(GGML_TYPE_I32, 4 * n_new);
+			new_pos_v.assign(4 * n_new, 0);
+			for (int j = 0; j < n_new; j++) {
+				const int b = b_lo + j;
+				for (int k = 0; k < kp; k++)
+					new_cells_v.push_back(kp * b + k);
+				new_rows_v.push_back(b);
+				for (int sct = 0; sct < 4; sct++)
+					new_pos_v[sct * n_new + j] = kp * b;
+			}
+		}
+		pool_ids = input(GGML_TYPE_I32, n_pool);
+		pool_idxs = input(GGML_TYPE_I32, kp, n_pool);
+		for (int b = 0; b < n_pool; b++) {
+			pool_ids_v.push_back(b < n_blocks ? b : 0);
+			for (int k = 0; k < kp; k++)
+				pool_idxs_v.push_back(b < n_blocks ? kp * b + k : n_kv);
+		}
+		pool_mask = input(GGML_TYPE_F16, n_pool, T);
+		tail_idxs = input(GGML_TYPE_I32, kp - 1, T);
+		const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+		for (int t = 0; t < T; t++) {
+			const int p = n_past + t, nv = std::min(n_blocks, (p + 1) / kp), n_tail = (p + 1) % kp;
+			for (int b = 0; b < n_pool; b++)
+				pool_mask_v.push_back(b < nv ? zero : ninf);
+			for (int k = 0; k < kp - 1; k++)
+				tail_idxs_v.push_back(k < n_tail ? p - k : n_kv);
+		}
+	}
+
+	void set() const
+	{
+		auto put = [](ggml_tensor *t, const void *data, size_t n) {
+			if (t && t->buffer)
+				ggml_backend_tensor_set(t, data, 0, n);
+		};
+		put(k_idxs, k_idxs_v.data(), k_idxs_v.size() * sizeof(int64_t));
+		put(new_cells, new_cells_v.data(), new_cells_v.size() * sizeof(int32_t));
+		put(new_rows, new_rows_v.data(), new_rows_v.size() * sizeof(int64_t));
+		put(new_pos, new_pos_v.data(), new_pos_v.size() * sizeof(int32_t));
+		put(pool_ids, pool_ids_v.data(), pool_ids_v.size() * sizeof(int32_t));
+		put(pool_idxs, pool_idxs_v.data(), pool_idxs_v.size() * sizeof(int32_t));
+		put(pool_mask, pool_mask_v.data(), pool_mask_v.size() * sizeof(ggml_fp16_t));
+		put(tail_idxs, tail_idxs_v.data(), tail_idxs_v.size() * sizeof(int32_t));
+	}
+};
+
 struct G {
 	ggml_context *ctx;
 	const Hparams &hp;
 	int T;
 	std::vector<std::pair<std::string, ggml_tensor *>> *probes;
 
-	// keep t for checking under llama.cpp's name for it ("<name>-<il>" inside a layer); free when off
+	// keep t for checking under llama.cpp's name for it ("<name>-<il>" inside a layer); free when off.
+	// A view gets a copy of its own: its memory is its source's, which the allocator may reuse once
+	// the source's last reader is done, whatever flags the view carries. The copies are added to
+	// the graph at the end (Runner::step), so the computation itself does not change.
 	ggml_tensor *probe(ggml_tensor *t, const char *name, int il = -1)
 	{
 		if (probes) {
 			std::string n = il >= 0 ? strf("%s-%d", name, il) : std::string(name);
-			ggml_set_name(t, n.c_str());
-			ggml_set_output(t);
-			probes->push_back({ n, t });
+			ggml_tensor *keep = t->view_src ? ggml_cont(ctx, t) : t;
+			ggml_set_name(keep, n.c_str());
+			ggml_set_output(keep);
+			probes->push_back({ n, keep });
 		}
 		return t;
 	}
@@ -408,11 +519,48 @@ struct G {
 				       0.0f, 1.0f, 32.0f, 1.0f);
 	}
 
-	// QSA as plain causal attention: right while the context fits the indexer budget (2048)
-	ggml_tensor *attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
-			       ggml_tensor *mask, int n_past)
+	// QSA's selection as a mask over the n_kv cells attention reads: the indexer scores every
+	// block of kpool cells wholly at or before the token with a pooled key, the top qsa_budget /
+	// kpool blocks and the token's incomplete block stay (0), the rest is -inf. The raw keys and the
+	// pooled keys are kept in f16, as in llama.cpp's indexer cache.
+	ggml_tensor *qsa_mask(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
+			      const QsaIn &qi, int n_kv)
 	{
-		const int D = hp.head_dim, H = hp.n_head, Hkv = hp.n_head_kv, n_kv = n_past + T;
+		const int D = hp.idx_dim, H = hp.idx_heads, kp = hp.kpool;
+		ggml_tensor *k_raw = probe(ggml_mul_mat(ctx, l.idx_k, x), "indexer_k_raw", il);	// [D, T]
+		ggml_tensor *raw = ggml_set_rows(ctx, st.idx_raw[il], k_raw, qi.k_idxs);	// reads below go through it
+		ggml_build_forward_expand(gf, raw);
+		ggml_tensor *pool = st.idx_pool[il];
+		if (qi.n_new > 0) {	// pool the blocks this step completes: mean, norm, rope at the first member
+			ggml_tensor *rows = ggml_reshape_3d(ctx, ggml_get_rows(ctx, raw, qi.new_cells), D, kp, qi.n_new);
+			ggml_tensor *sum = nullptr;
+			for (int i = 0; i < kp; i++) {
+				ggml_tensor *slice = ggml_view_2d(ctx, rows, D, qi.n_new, rows->nb[2], i * rows->nb[1]);
+				sum = sum ? ggml_add(ctx, sum, slice) : ggml_cont(ctx, slice);
+			}
+			ggml_tensor *pk = norm(ggml_scale(ctx, sum, 1.0f / (float)kp), l.idx_k_norm);
+			pk = ggml_reshape_2d(ctx, rope(ggml_reshape_3d(ctx, pk, D, 1, qi.n_new), qi.new_pos), D, qi.n_new);
+			probe(pk, "indexer_pool_k_new", il);
+			pool = ggml_set_rows(ctx, pool, pk, qi.new_rows);
+			ggml_build_forward_expand(gf, pool);
+		}
+		ggml_tensor *keys = ggml_reshape_3d(ctx, ggml_get_rows(ctx, pool, qi.pool_ids), D, 1, qi.n_pool);
+		ggml_tensor *q = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, l.idx_q, x), D, H, T);
+		q = probe(rope(norm(q, l.idx_q_norm), pos), "indexer_q", il);
+		ggml_tensor *w = ggml_fill(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, H, T), 1.0f / sqrtf((float)D));
+		ggml_tensor *score = probe(ggml_lightning_indexer(ctx, q, keys, w, qi.pool_mask), "indexer_score", il);
+		ggml_tensor *top = ggml_top_k(ctx, score, qi.n_top);
+		ggml_tensor *keep = ggml_fill(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F16, n_kv), 0.0f);
+		return ggml_top_k_mask(ctx, keep, top, score, qi.pool_idxs, qi.tail_idxs);	// F16 [n_kv, T]
+	}
+
+	// QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells
+	ggml_tensor *attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
+			       ggml_tensor *mask, int n_past, int n_kv, const QsaIn &qi)
+	{
+		const int D = hp.head_dim, H = hp.n_head, Hkv = hp.n_head_kv;
+		if (hp.is_qsa(il))
+			mask = qsa_mask(gf, l, st, il, x, pos, qi, n_kv);
 		ggml_tensor *qg = ggml_mul_mat(ctx, l.wq, x);					// [2*D*H, T]
 		const size_t es = ggml_element_size(qg);
 		ggml_tensor *q = ggml_view_3d(ctx, qg, D, H, T, es * D * 2, es * D * 2 * H, 0);
@@ -519,18 +667,18 @@ static void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T,
 void Runner::step(State &st, const StepIn &in, StepOut &out)
 {
 	const Hparams &hp = m.hp;
-	const int T = in.T, n_past = st.n_past, n_kv = n_past + T;
+	const int T = in.T, n_past = st.n_past, n_end = n_past + T;
+	// the cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits
+	// them over the threads, so the count must be the same
+	const int n_kv = std::min(st.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
 	const int32_t *tokens = in.tokens;
-	const bool all_logits = in.all_logits;
-	if (T <= 0)
-		die("a step needs tokens");
+	const bool all_logits = in.all_logits, head = m.has_head && !in.skip_head;
+	if (T <= 0 || T > UBATCH)
+		die("a step of %d tokens: 1 to %d", T, UBATCH);
 	if (!m.has_layers())
 		die("this node has no layers: Runner::head");
-	if (n_kv > st.n_ctx)
-		die("context %d exceeds %d", n_kv, st.n_ctx);
-	if (n_kv > hp.qsa_budget)
-		die("context %d exceeds the QSA budget %d this engine supports (it does not implement the indexer)", n_kv,
-		    hp.qsa_budget);
+	if (n_end > st.n_ctx)
+		die("context %d exceeds %d", n_end, st.n_ctx);
 	if (m.has_embd && !tokens)
 		die("the first node needs the token ids");
 	if (!m.has_embd && !in.hidden)
@@ -566,6 +714,12 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		t_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, hp.ple_heads * T);
 		ggml_set_input(t_rows);
 	}
+	QsaIn qi;
+	for (int il = m.first; il <= m.last; il++)
+		if (hp.is_qsa(il)) {
+			qi.build(ctx, hp, n_past, T, n_kv);
+			break;
+		}
 
 	for (int il = m.first; il <= m.last; il++) {
 		const LayerW &l = m.L[il];
@@ -573,18 +727,20 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 			res = g.ple(l, st, m.ple_table, t_rows, res, stores);
 		G::Mix am = g.hc_mix(res, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
 		ggml_tensor *cur = hp.is_recurrent(il) ? g.deltanet(l, st, il, am.cur, stores)
-						       : g.attention(gf, l, st, il, am.cur, t_pos, t_mask, n_past);
+						       : g.attention(gf, l, st, il, am.cur, t_pos, t_mask, n_past, n_kv, qi);
 		res = g.hc_combine(res, cur, am.inject);
 		G::Mix fm = g.hc_mix(res, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
 		cur = g.probe(g.ffn(l, fm.cur, il), "ffn_out", il);
 		res = g.probe(g.hc_combine(res, cur, fm.inject), "l_last", il);
 	}
 
-	ggml_tensor *t_out = m.has_head ? head_graph(g, m, res, all_logits) : res;
+	ggml_tensor *t_out = head ? head_graph(g, m, res, all_logits) : res;
 	ggml_set_output(t_out);
 	ggml_build_forward_expand(gf, t_out);
 	for (ggml_tensor *s : stores)
 		ggml_build_forward_expand(gf, s);
+	for (const auto &[name, t] : named)	// probe copies of views (G::probe)
+		ggml_build_forward_expand(gf, t);
 
 	if (!ggml_gallocr_alloc_graph(ga, gf))
 		die("cannot allocate the compute graph");
@@ -596,13 +752,15 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	}
 	if (t_pos->buffer)	// inputs no op reads are not allocated (a range without QSA layers)
 		ggml_backend_tensor_set(t_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
-	std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
-	const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
-	for (int i = 0; i < T; i++)
-		for (int j = 0; j < n_kv; j++)
-			mask[(size_t)i * n_kv + j] = j <= n_past + i ? zero : ninf;
-	if (t_mask->buffer)
+	if (t_mask->buffer) {	// causal: only attention layers without an indexer read it
+		std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
+		const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+		for (int i = 0; i < T; i++)
+			for (int j = 0; j < n_kv; j++)
+				mask[(size_t)i * n_kv + j] = j <= n_past + i ? zero : ninf;
 		ggml_backend_tensor_set(t_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+	}
+	qi.set();
 	if (tokens)
 		st.tokens.insert(st.tokens.end(), tokens, tokens + T);
 	if (t_tok)
@@ -610,7 +768,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	if (t_in)
 		ggml_backend_tensor_set(t_in, in.hidden, 0, (size_t)hp.n_embd * hp.hc * T * sizeof(float));
 	if (t_rows && t_rows->buffer) {
-		if ((int)st.tokens.size() < n_kv)
+		if ((int)st.tokens.size() < n_end)
 			die("the PLE layer needs the token ids");
 		std::vector<int32_t> rows;
 		ple_rows(hp, st.tokens, T, rows);
@@ -630,7 +788,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		ggml_backend_tensor_get(t, p.data.data(), 0, ggml_nbytes(t));
 		out_probes.push_back(std::move(p));
 	}
-	std::vector<float> &dst = m.has_head ? out.logits : out.hidden;
+	std::vector<float> &dst = head ? out.logits : out.hidden;
 	dst.resize(ggml_nelements(t_out));
 	ggml_backend_tensor_get(t_out, dst.data(), 0, ggml_nbytes(t_out));
 	st.n_past += T;

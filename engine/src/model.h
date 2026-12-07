@@ -12,6 +12,10 @@
 #include "gguf_model.h"
 #include "weights.h"
 
+// A step carries at most this many tokens: llama.cpp processes a prompt in pieces of n_ubatch
+// (512), and the engine must do the same to compute the same numbers.
+constexpr int UBATCH = 512;
+
 struct Hparams {
 	int n_layer, n_embd, hc, hc_lr, n_vocab;
 	int n_head, n_head_kv, head_dim, n_rot, sections[4];
@@ -21,12 +25,15 @@ struct Hparams {
 	std::vector<int64_t> recurrent, ple_layers;
 	int ple_ngram, ple_per_gram, ple_heads, ple_dim, ple_conv_k, ple_eos;
 	std::vector<int64_t> ple_mult, ple_off, ple_vocab;
-	int qsa_budget;		// tokens a QSA layer attends to; the engine runs contexts up to it
+	int qsa_budget;		// tokens a QSA layer attends to beyond its last incomplete block (indexer top_k)
+	int idx_heads, idx_dim, kpool;	// QSA indexer: query heads, head size, cells per pooled block
+	std::vector<int64_t> compress;	// per layer: QSA block size, 0 for no indexer
 
 	static constexpr int MAX_NGRAM = 8;
 
 	void load(const GgufModel &g);
 	bool is_recurrent(int il) const { return recurrent[il] != 0; }
+	bool is_qsa(int il) const { return !is_recurrent(il) && compress[il] > 0; }
 	bool is_ple(int il) const;
 	int qkv_dim() const { return 2 * ssm_state * ssm_kheads + ssm_state * ssm_vheads; }
 };
@@ -36,6 +43,7 @@ struct LayerW {
 	ggml_tensor *hc_ffn_norm, *hc_ffn_down_inject, *hc_ffn_up;
 	ggml_tensor *qkvz, *ba, *ssm_a, *ssm_dt, *conv1d, *ssm_norm, *ssm_out;		// Gated DeltaNet
 	ggml_tensor *wq, *wk, *wv, *wo, *q_norm, *k_norm;				// QSA
+	ggml_tensor *idx_q, *idx_k, *idx_q_norm, *idx_k_norm;				// QSA indexer
 	ggml_tensor *gate_inp, *up_exps, *gate_exps, *down_exps;			// routed experts
 	ggml_tensor *up_sh, *gate_sh, *down_sh, *gate_inp_sh;				// shared expert
 	ggml_tensor *ple_key, *ple_value, *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv1d;
@@ -71,11 +79,13 @@ struct State {
 	ggml_context *ctx = nullptr;
 	ggml_backend_buffer_t buf = nullptr;
 	std::vector<ggml_tensor *> conv, ssm, k, v;	// per layer, null where it does not apply
+	std::vector<ggml_tensor *> idx_raw, idx_pool;	// QSA layers: raw indexer keys per cell, pooled keys per
+							// block (f16, as llama.cpp's indexer cache)
 	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
-	int n_ctx = 0, n_past = 0;
+	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
 
-	void init(const Model &m, ggml_backend_t be, int n_ctx);
+	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();
 };
 
@@ -86,16 +96,17 @@ struct Probe {
 	std::vector<float> data;
 };
 
-// One step of T tokens of one sequence through this node's layers.
+// One step of T <= UBATCH tokens of one sequence through this node's layers.
 struct StepIn {
 	const int32_t *tokens = nullptr;	// the T token ids: needed with the embeddings or the PLE layer
 	const float *hidden = nullptr;		// [n_embd, hc, T] from the node before; null on the first node
 	int T = 0;
 	bool all_logits = false;		// last node: logits of every position, else of the last one
+	bool skip_head = false;			// a node with the head: no logits (a prompt piece before the last)
 };
 
 struct StepOut {
-	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless this node has the head
+	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
 	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
 };
 

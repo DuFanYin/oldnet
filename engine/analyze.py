@@ -10,7 +10,8 @@ Breakdown (breakdown()), for every decode step of every sequence, along its crit
 nodes the token waited for): each node's graph build and compute; each hop (the sender starting
 to write to the receiver having read the whole message, on the clock all nodes share); the time a
 message waited at a node busy with other work; and the rest (send queues, threads, sampling).
-Also every node's compute. Runs before the receiver thread (commit 83bd323 and older) read a
+Also every node's compute, and each request's mean time per token (requests with different
+contexts differ). Runs before the receiver thread (commit 83bd323 and older) read a
 message only once the node was free, so their hops include that waiting. All in emulated time:
 wall-clock times are divided by the run's dilation, rates multiplied by it.
 """
@@ -105,7 +106,7 @@ def breakdown(run):
         build = sum(x[1] for x in path)
         compute = sum(x[2] for x in path)
         hop, wait = sum(hops), sum(waits)
-        rows.append({"total": total, "build": build, "compute": compute, "hops": hop, "wait": wait,
+        rows.append({"seq": seq, "total": total, "build": build, "compute": compute, "hops": hop, "wait": wait,
                      "other": total - build - compute - hop - wait, "n_hops": len(hops),
                      "per_node_compute": [x[2] for x in allc], "per_node_build": [x[1] for x in allc]})
     if not rows:
@@ -120,6 +121,10 @@ def breakdown(run):
            "per_node_compute_ms": [round(sum(r["per_node_compute"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)],
            "per_node_build_ms": [round(sum(r["per_node_build"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)]}
     res["hop_ms"] = round(res["ms"]["hops"] / res["path_hops"], 3)
+    per_seq = {}				# requests differ in context: each one's mean time per token
+    for r in rows:
+        per_seq.setdefault(r["seq"], []).append(r["total"])
+    res["per_request_total_ms"] = {s: round(sum(v) / len(v) / f / 1e6, 1) for s, v in sorted(per_seq.items())}
     (run / "breakdown.json").write_text(json.dumps(res, indent=1))
     return res
 
@@ -139,6 +144,8 @@ def main():
               f"{m['wait']:.1f} + other {m['other']:.1f}")
         print(f"  compute per node: {' '.join(f'{x:.1f}' for x in r['per_node_compute_ms'])}")
         print(f"  build per node:   {' '.join(f'{x:.2f}' for x in r['per_node_build_ms'])}")
+        if len(r["per_request_total_ms"]) > 1:
+            print("  per request, ms per token: " + ", ".join(f"{s} {t}" for s, t in r["per_request_total_ms"].items()))
 
 
 if __name__ == "__main__":

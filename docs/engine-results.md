@@ -4,7 +4,7 @@ swarm's own engine (`engine/`) runs Qwen4-35B-A3B Q4_K_M as a pipeline of emulat
 
 ## Correctness
 
-The engine follows llama.cpp's graph for this model on the same ggml (`dd3417b`): the fused hyper-connection ops, the routed experts in `CPU_REPACK`, QSA as causal attention (what it selects while the context fits its 2048-token budget). `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
+The engine follows llama.cpp's graph for this model on the same ggml (`dd3417b`): the fused hyper-connection ops, the routed experts in `CPU_REPACK`, QSA with its indexer (see Long context below), prompts in pieces of 512 tokens as llama.cpp's ubatch. `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
 
 ## One request
 
@@ -67,3 +67,23 @@ The output head can go to nodes of its own, split by rows (token ids). The last 
 - That slowdown comes from placement: the emulator put the 8 nodes on both threads of 4 cores, so two nodes busy at once share a core. With 16 requests in flight they computed 1-4% slower than alone; placed on one thread of 8 cores (`run.py --placement spread`), not at all, though other users kept up to 25% of the cores' other threads busy (`runs/engine/emu8-bytes-h1-20261207-154658`, `-154839`, `emu8-bytes-h1-spread-20261207-154342`, `-154422`). 15 nodes on both threads of their cores showed no slowdown either; why is not known.
 - A single request gets faster too: two head nodes compute their halves at once, 368 ms per token against 388 on 15 nodes.
 - The runs reach 90-91% of the bound: with the slowest node's time under load in place of the model's, 93-95%; the rest is requests queueing behind the slowest node.
+
+## Long context
+
+QSA, the model's attention in 10 of its 40 layers, keeps 2048 positions per token: an indexer (4 heads of 128) scores every block of 4 positions with a pooled key, the 512 best blocks and the token's incomplete block stay visible, a mask hides the rest. The engine computes it as llama.cpp does: the raw and pooled indexer keys cached in f16, `ggml_lightning_indexer`, `ggml_top_k`, `ggml_top_k_mask`, and the cache padded to 256 positions.
+
+- Correct: three of llama.cpp's own documents as prompts, 1879, 7352 and 13149 tokens (`engine/check.py --long`; the references use one thread, as a node does, because from 512 positions on a decode step splits the cache over the threads). In one process every saved tensor of the first decode steps and all 64 greedy tokens are identical; over 2 processes (16 tokens) and 15 emulated nodes (32 tokens, `run.py --nodes 15 --prompts long --check`) all greedy tokens are identical.
+- One request on 15 nodes with 2 head nodes (`runs/engine/emu15-bytes-h2-long-20261207-171251`; 64K: the first long prompt repeated, `run.py --context 65536`, `emu15-bytes-h2-ctx65536-20261207-174921`), against the same layout at short context (`emu15-bytes-h2-20261207-145903`, 368 ms per token):
+
+| context | ms per token | decode | model |
+|---|---|---|---|
+| short | 368 | 2.71 | |
+| 1.9K | 398 | 2.51 | 404 |
+| 7.4K | 402 | 2.49 | 408 |
+| 13K | 412 | 2.42 | 408 |
+| 64K | 440 | 2.27 | 414 |
+
+- Only the 10 nodes holding a QSA layer slow down, by 3.2 ms per token at 1.9K, 4.4 ms at 13K and 7.2 ms at 64K; the other nodes and the hops do not change. In one process on one thread, attention takes 12.2 ms per token at 1.9K against 0.2 ms at short context; the indexer's ops together take 0.5 ms.
+- ggml's CPU attention scans the cache once per query head. QSA has 16 query heads and 2 KV heads, so each KV head's keys and values are read 8 times: 31 MB per layer at 1.9K. A node has 2 MB of L3, so it reads them from memory: 3.1 ms at its bandwidth. One process with the host's 32 MB of L3 reads them from cache. The mask caps it: attention skips the hidden positions, so from 2K on a layer reads at most 2051 positions per query head (34 MB), and the rest grows slowly (the mask, the pooled keys). The [performance model](performance-model.md#long-context) adds these bytes: within 1.5% of the runs up to 13K, 6% under at 64K, where 2.6 ms per QSA layer go beyond the bytes it counts (it leaves out the compute that grows with the context: scanning 64K mask entries per query head, scoring 16K pooled keys).
+- Reading each KV head once for its 8 query heads would keep every head's sums in the same order and save most of this; it means changing ggml's CPU attention, and is left for later.
+- The first token is not measured: the emulator slows bandwidth, not compute, and a long prompt's prefill is compute bound.

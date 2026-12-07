@@ -2,6 +2,12 @@
 
 How swarm emulates a network of small machines on one host, how a config describes one, and what the emulation cannot do. Measurements behind the choices here are in [stage0-results.md](stage0-results.md).
 
+## On the host
+
+![the host as swarm uses it](figures/hardware.svg)
+
+One column per hardware thread, along the way a node's data takes. Every token the computing node reads its weights from DRAM through the I/O die, its CCD's link (where resctrl caps it), its own L3 way and its core's L2 and L1; then it sends its result along the bridge on top to the next node. A slot is a thread with its own bandwidth cap and L3 way: 15 per CCD, the 16th thread and way left to the rest of the host. Nodes that never compute at the same moment can share a slot. The model file comes once from nvme0 into memory.
+
 ## Nodes
 
 A node is a set of processes that share:

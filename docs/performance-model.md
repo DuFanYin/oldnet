@@ -55,6 +55,24 @@ where x is what a message costs beyond the links, in three settings: Linux's def
 - Splitting layers turns more nodes into more bandwidth for the same token, until each split's exchange costs more than it saves (6 nodes per layer here, 19 on the faster links). On these links it stays above one node's speed down to about 40 MiB per node with Linux's defaults, 15 MiB tuned.
 - Most of the bandwidth waits on the network: with 8 nodes the split layers use 17-23% of what the nodes could read, with 41 nodes 3-4%. Link delay decides how small a node can usefully be: every split exchange costs a round trip, 80 per token, so there what a message costs beyond the links (TCP, waking the receiver, system calls) matters most.
 
+## Long context
+
+The 10 QSA layers read more as the context c grows. ggml's CPU attention scans the cache once per query head, skipping the positions the mask hides, so each of the 16 query heads reads its KV head's keys and values (1 KB per position) at the up to 2051 positions QSA keeps; it also reads every mask entry (2 bytes per position, per query head) and the indexer every pooled key (256 bytes per block of 4):
+
+W_QSA(c) = 16 · min(c, 2051) · 1 KB + 16 · 2 · n_kv(c) + 256 · n_pool(c) per QSA layer and token
+
+with n_kv the cache padded to 256 positions and n_pool the blocks padded to 64. A node has 2 MB of L3, so all of it comes from memory. One request on 15 nodes (the layers one after another) at its short-context time plus 10 · W_QSA(c) / b_L:
+
+| context | per QSA layer | model | measured |
+|---|---|---|---|
+| 1.9K | 29.8 MiB | 404 ms | 398 ms |
+| 7.4K | 32.7 MiB | 408 ms | 402 ms |
+| 13K | 33.3 MiB | 408 ms | 412 ms |
+| 64K | 38.1 MiB | 414 ms | 440 ms |
+
+- From 2K on, the keys and values stop growing (2048 positions kept): by the bytes, a request at 64K is 12% slower than at short context. Measured it is 16% slower, 2.27 against 2.71 tokens per second: the compute that grows with the context, left out here, adds 2.6 ms per QSA layer at 64K (0.4 at 13K).
+- At 64K, 336 MB of the 400 per token are the same keys and values read 8 times, once per query head sharing them. Reading them once per KV head would cut W_QSA to a quarter at 64K, a sixth at 13K.
+
 ## Many requests
 
 ![many requests](figures/model_throughput.svg)
@@ -73,4 +91,5 @@ where x is what a message costs beyond the links, in three settings: Linux's def
 - Routing is taken as uniform. Real routing is skewed: fewer distinct experts per batch (better for batching), uneven load on expert nodes (worse for them).
 - A split layer exchanges through one node (gather, then broadcast), with no overlap of exchange and compute. It assumes a layer's bytes split evenly; the attention layers have only 2 KV heads.
 - Queueing between requests (measured 4-10% below the bound).
+- Long context: the compute that grows with it (scanning the mask, scoring the pooled keys) is left out, only its bytes are counted.
 - The software cost of a message is too small on the emulator: the nodes compute at the host's speed and times are divided by the dilation, while a Pi 5 core is several times slower. A pipeline sends a few dozen messages per token and barely notices; split layers exchange 80 times per token, so their emulated speed will be optimistic until the nodes' CPU is slowed to a Pi 5's.

@@ -43,7 +43,8 @@ static void info(const std::string &path, int la, int lb)
 	}
 }
 
-// bytes each layer reads per token (its weights, with n_used of the stacked experts) and stores;
+// bytes each layer reads per token (its weights, with n_used of the stacked experts), bytes it
+// stores, and bytes its cache grows by with each token of context;
 // for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
 // (a shard of the head reads the rest whole and its share of the rows). plan.py splits with these
 static void costs(const std::string &path)
@@ -52,6 +53,12 @@ static void costs(const std::string &path)
 	m.open(path);
 	const int L = m.key_i("qwen4exp.block_count"), E = m.key_i("qwen4exp.expert_count"),
 		  U = m.key_i("qwen4exp.expert_used_count");
+	// cache bytes per token of a QSA layer: K and V (f16), the raw indexer key and its share of a
+	// pooled one (f16); the recurrent layers keep a fixed state
+	const std::vector<int64_t> rec = m.key_arr_i("qwen4exp.attention.recurrent_layers"),
+				   cr = m.key_arr_i("qwen4exp.attention.compress_ratios");
+	const double kv = 2.0 * 2 * m.key_i("qwen4exp.attention.key_length") * m.key_i("qwen4exp.attention.head_count_kv");
+	const double idx = 2.0 * m.key_i("qwen4exp.attention.indexer.key_length");
 	std::vector<double> read(L, 0), stored(L, 0);
 	double head = 0, rows_bytes = 0;
 	int64_t vocab = 0;
@@ -68,8 +75,10 @@ static void costs(const std::string &path)
 			}
 		}
 	}
-	for (int il = 0; il < L; il++)
-		printf("layer %d %.0f %.0f\n", il, read[il], stored[il]);
+	for (int il = 0; il < L; il++) {
+		const double cache = rec[il] ? 0 : kv + (cr[il] > 0 ? idx + idx / cr[il] : 0);
+		printf("layer %d %.0f %.0f %.0f\n", il, read[il], stored[il], cache);
+	}
 	printf("head %.0f %.0f %lld %.0f\n", head, head, (long long)vocab, rows_bytes);
 }
 

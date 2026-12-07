@@ -50,12 +50,14 @@ int main(int argc, char **argv)
 	FILE *f = fopen(reqfile.c_str(), "r");
 	if (!f)
 		die("cannot read %s", reqfile.c_str());
-	char line[65536];
-	while (fgets(line, sizeof(line), f)) {
+	char *line = nullptr;		// a long prompt's line is long: getline grows the buffer
+	size_t cap = 0;
+	while (getline(&line, &cap, f) > 0) {
 		std::vector<int32_t> p = ids_of(line);
 		if (!p.empty())
 			reqs.push_back(Req{ p, 0, {}, {} });
 	}
+	free(line);
 	fclose(f);
 	if (reqs.empty())
 		die("%s has no requests", reqfile.c_str());

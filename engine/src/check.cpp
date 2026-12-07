@@ -1,5 +1,8 @@
 #include "check.h"
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -10,6 +13,11 @@
 #include "util.h"
 
 namespace {
+
+bool exists(const std::string &path)
+{
+	return access(path.c_str(), F_OK) == 0;
+}
 
 struct RefStep {
 	std::string dir;
@@ -59,14 +67,16 @@ void read_tokens(const std::string &dir, std::vector<int32_t> &prompt, std::vect
 	FILE *f = fopen((dir + "/tokens.txt").c_str(), "r");
 	if (!f)
 		die("no %s/tokens.txt", dir.c_str());
-	char line[4096];
-	while (fgets(line, sizeof(line), f)) {
+	char *line = nullptr;		// a long prompt's line is long: getline grows the buffer
+	size_t cap = 0;
+	while (getline(&line, &cap, f) > 0) {
 		if (!strncmp(line, "prompt", 6)) {
 			for (char *p = strtok(line + 6, " \n"); p; p = strtok(nullptr, " \n"))
 				prompt.push_back(atoi(p));
 		} else
 			gen.push_back(atoi(line));
 	}
+	free(line);
 	fclose(f);
 	if (prompt.empty())
 		die("%s/tokens.txt has no prompt", dir.c_str());
@@ -123,7 +133,7 @@ bool check_ref(const CheckOpts &o)
 	m.load(o.model, Part{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
 	State st;
-	st.init(m, be, m.hp.qsa_budget);
+	st.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
 	Runner r(m, be);
 	const int V = m.hp.n_vocab;
 	printf("%s weights: %.2f GiB, %.2f repacked, %.2f mapped, %.2f private; prompt %zu tokens, %zu reference tokens\n",
@@ -132,14 +142,23 @@ bool check_ref(const CheckOpts &o)
 
 	double worst = 0;
 	StepOut out;
-	r.probes = true;
-	r.step(st, { prompt.data(), nullptr, (int)prompt.size(), true }, out);
-	RefStep s0;
-	s0.open(o.dir + "/step0");
-	printf("prefill:\n");
-	worst = fmax(worst, compare(s0, r.out_probes, false));
+	// the prompt in pieces of UBATCH tokens, as llama.cpp; with a long prompt the reference keeps
+	// no prefill tensors (dump-ref --from-step 1), only those of the decode steps
+	const bool has_step0 = exists(o.dir + "/step0/index.txt");
+	int last = 0;
+	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
+		last = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
+		r.probes = has_step0 && b0 + last == prompt.size();
+		r.step(st, { prompt.data() + b0, nullptr, last, true }, out);
+	}
+	if (has_step0) {
+		RefStep s0;
+		s0.open(o.dir + "/step0");
+		printf("prefill:\n");
+		worst = fmax(worst, compare(s0, r.out_probes, false));
+	}
 	int match = 0, first_miss = -1;
-	int tok = greedy(out.logits.data() + (size_t)V * (prompt.size() - 1), V);
+	int tok = greedy(out.logits.data() + (size_t)V * (last - 1), V);
 	for (size_t k = 0; k < gen.size(); k++) {
 		if (tok == gen[k])
 			match++;
@@ -147,14 +166,15 @@ bool check_ref(const CheckOpts &o)
 			first_miss = k;
 		if (k + 1 == gen.size())
 			break;
-		r.probes = k + 1 <= 2;
+		const std::string sdir = o.dir + "/step" + std::to_string(k + 1);
+		r.probes = k + 1 <= 2 && exists(sdir + "/index.txt");
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
 		r.step(st, { &t, nullptr, 1, false }, out);
 		if (r.probes) {
 			RefStep sk;
-			sk.open(o.dir + "/step" + std::to_string(k + 1));
+			sk.open(sdir);
 			printf("decode step %zu:\n", k + 1);
-			worst = fmax(worst, compare(sk, r.out_probes, false));
+			worst = fmax(worst, compare(sk, r.out_probes, getenv("SWARM_CHECK_VERBOSE") != nullptr));
 		}
 		tok = greedy(out.logits.data(), V);
 	}

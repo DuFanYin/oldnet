@@ -24,6 +24,9 @@ PROMPTS = [	# different texts, so that requests in flight have different histori
     "In a small village by the sea, an old fisherman told the children a story about",
     'def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n',
 ]
+# long prompts: llama.cpp's own documents at the checked-out commit (file, characters or all)
+LONG_PROMPTS = [("docs/speculative.md", 6000), ("docs/speculative.md", None), ("docs/build.md", None)]
+LONG_CTX = 16384	# llama.cpp's KV cache size for them; the references use one thread, as a node does
 
 
 def no_core():
@@ -42,6 +45,32 @@ def ref_dir(model, k=0):
     return ROOT / "runs" / "ref" / (f"{Path(model).name.split('-0000')[0]}-{llama}" + (f"-p{k}" if k else ""))
 
 
+def ref_dir_long(model, k):
+    return ref_dir(model).with_name(ref_dir(model).name + f"-long{k}")
+
+
+def long_prompt(k):
+    path, chars = LONG_PROMPTS[k]
+    text = (ROOT / "third_party" / "llama.cpp" / path).read_text()
+    return text[:chars] if chars else text
+
+
+def make_long_refs(model):
+    refs = [ref_dir_long(model, k) for k in range(len(LONG_PROMPTS))]
+    for k, ref in enumerate(refs):
+        if (ref / "tokens.txt").exists():
+            continue
+        ref.mkdir(parents=True, exist_ok=True)
+        (ref / "prompt.txt").write_text(long_prompt(k))
+        print(f"making llama.cpp's reference outputs in {ref} (one thread: slow)", flush=True)
+        p = run([BUILD / "dump-ref", "-m", model, "-o", ref, "-f", ref / "prompt.txt", "-c", LONG_CTX, "-t", 1,
+                 "--from-step", 1])
+        if p.returncode:
+            sys.exit(f"check: dump-ref failed\n{p.stderr[-3000:]}")
+        print("  " + p.stderr.strip().splitlines()[-1], flush=True)
+    return refs
+
+
 def ref_tokens(ref):
     """(prompt, greedy tokens) from dump-ref's tokens.txt: "prompt id id ...", then one line per token."""
     lines = (Path(ref) / "tokens.txt").read_text().splitlines()
@@ -52,6 +81,9 @@ def main():
     ap = argparse.ArgumentParser(prog="check", description=__doc__.split("\n")[0])
     ap.add_argument("--model", type=Path, default=MODEL)
     ap.add_argument("-t", type=int, default=16, help="threads")
+    ap.add_argument("--long", action="store_true",
+                    help="also the long prompts (contexts over 2048), with one thread: slow")
+    ap.add_argument("--refs-only", action="store_true", help="make the references and stop")
     a = ap.parse_args()
 
     for cmd in (["cmake", "-S", ROOT / "engine", "-B", BUILD], ["cmake", "--build", BUILD, "-j", a.t]):
@@ -67,13 +99,18 @@ def main():
             if p.returncode:
                 sys.exit(f"check: dump-ref failed\n{p.stderr[-3000:]}")
 
+    long_refs = make_long_refs(a.model) if a.long else []
+    if a.refs_only:
+        return
+
     ok = True
     ref = refs[0]
     checks = [("weights mapped", ["--ref", ref]), ("weights as a node loads them", ["--ref", ref, "--private"]),
               ("each layer alone", ["--layerwise", ref])]
     checks += [(f"prompt {k}, weights mapped", ["--ref", refs[k]]) for k in range(1, len(refs))]
+    checks += [(f"long prompt {k}, one thread", ["--ref", r, "-t", 1]) for k, r in enumerate(long_refs)]
     for name, extra in checks:
-        p = run([BUILD / "swarm-node", *extra, "--model", a.model, "-t", a.t])
+        p = run([BUILD / "swarm-node", *extra, "--model", a.model] + ([] if "-t" in extra else ["-t", a.t]))
         lines = p.stdout.strip().splitlines()
         verdict = lines[-1] if lines else "no output"
         detail = next((l for l in lines if l.startswith(("greedy", "layer by layer"))), "")

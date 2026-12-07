@@ -4,7 +4,14 @@
 // named tensors of the prefill and of the first decode steps as raw f32 files, and decodes
 // greedily, saving the tokens and the top 5 logits of every step.
 //
-// usage: dump-ref -m <model.gguf> -o <dir> [-p <prompt>] [-n 64] [-t 16] [--steps 2] [--names a,b,...]
+// usage: dump-ref -m <model.gguf> -o <dir> [-p <prompt> | -f <prompt file>] [-n 64] [-t 16] [-c 2048]
+//                 [--steps 2] [--from-step 0] [--names a,b,...]
+//   -c: context size (llama.cpp's KV cache size, n_ctx); prompts longer than 512 tokens are
+//       processed 512 at a time (n_ubatch), as the engine must do too
+//   --from-step k: save the tensors of steps k..steps only (with a long prompt, step0 would hold
+//       only the last 512-token piece of the prefill, each piece overwriting the one before)
+//   decode with n_kv >= 512 splits the keys over the threads: a reference for nodes with one
+//   thread is made with -t 1
 //   names: tensor names or prefixes ending in '-' (default hc_init,l_last-,ffn_out-,result_norm,result_output)
 //   --layers 2,3: also every tensor named "<name>-2" or "<name>-3"
 //
@@ -106,13 +113,13 @@ static bool on_tensor(ggml_tensor *t, bool ask, void *ud)
 	return true;
 }
 
-static void start_step(Dump &d, const std::string &root, int k, int steps)
+static void start_step(Dump &d, const std::string &root, int k, int steps, int from_step)
 {
 	if (d.index)
 		fclose(d.index);
 	d.index = nullptr;
 	d.dir.clear();
-	if (k > steps)
+	if (k > steps || k < from_step)
 		return;
 	d.dir = root + "/step" + std::to_string(k);
 	make_dirs(d.dir);
@@ -137,7 +144,7 @@ int main(int argc, char **argv)
 	std::string model_path, out, prompt = "The history of distributed computing begins with";
 	std::string names = "hc_init,l_last-,ffn_out-,result_norm,result_output";
 	Dump d;
-	int n_gen = 64, threads = 16, steps = 2;
+	int n_gen = 64, threads = 16, steps = 2, n_ctx = 2048, from_step = 0;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (i + 1 >= argc) {
@@ -147,6 +154,16 @@ int main(int argc, char **argv)
 		if (a == "-m") model_path = argv[++i];
 		else if (a == "-o") out = argv[++i];
 		else if (a == "-p") prompt = argv[++i];
+		else if (a == "-f") {
+			FILE *pf = open_or_die(argv[++i], "rb");
+			prompt.clear();
+			char buf[65536];
+			for (size_t n; (n = fread(buf, 1, sizeof(buf), pf)) > 0;)
+				prompt.append(buf, n);
+			fclose(pf);
+		}
+		else if (a == "-c") n_ctx = atoi(argv[++i]);
+		else if (a == "--from-step") from_step = atoi(argv[++i]);
 		else if (a == "-n") n_gen = atoi(argv[++i]);
 		else if (a == "-t") threads = atoi(argv[++i]);
 		else if (a == "--steps") steps = atoi(argv[++i]);
@@ -156,7 +173,8 @@ int main(int argc, char **argv)
 				d.layers.push_back(atoi(p));
 		}
 		else {
-			fprintf(stderr, "usage: dump-ref -m model.gguf -o dir [-p prompt] [-n 64] [-t 16] [--steps 2] [--names ...]\n");
+			fprintf(stderr, "usage: dump-ref -m model.gguf -o dir [-p prompt | -f file] [-n 64] [-t 16] [-c 2048] "
+					"[--steps 2] [--from-step 0] [--names ...]\n");
 			return 2;
 		}
 	}
@@ -185,11 +203,15 @@ int main(int argc, char **argv)
 	const llama_vocab *vocab = llama_model_get_vocab(model);
 	int n_vocab = llama_vocab_n_tokens(vocab);
 	int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), nullptr, 0, true, true);
+	if (n_prompt + n_gen > n_ctx) {
+		fprintf(stderr, "dump-ref: %d prompt tokens and %d to generate do not fit -c %d\n", n_prompt, n_gen, n_ctx);
+		return 1;
+	}
 	std::vector<llama_token> toks(n_prompt);
 	llama_tokenize(vocab, prompt.c_str(), prompt.size(), toks.data(), n_prompt, true, true);
 
 	llama_context_params cp = llama_context_default_params();
-	cp.n_ctx = 2048;
+	cp.n_ctx = n_ctx;
 	cp.n_batch = cp.n_ubatch = 512;
 	cp.n_threads = cp.n_threads_batch = threads;
 	cp.cb_eval = on_tensor;
@@ -206,34 +228,40 @@ int main(int argc, char **argv)
 		fprintf(tf, " %d", t);
 	fprintf(tf, "\n");
 
+	// the prompt in batches of n_ubatch tokens, as llama.cpp would split one big batch; every
+	// position outputs logits, so that nothing is cropped (llama.cpp crops at the last layer
+	// otherwise, which changes its computation)
 	llama_batch_ext *batch = llama_batch_ext_init(ctx);
-	for (int i = 0; i < n_prompt; i++) {		// every position outputs logits: nothing is cropped
-		int idx = llama_batch_ext_add_token(batch, 0, toks[i]);
-		llama_pos pos = i;
-		llama_batch_ext_set_pos(batch, idx, &pos);
-		llama_batch_ext_set_output_logits(batch, idx, true);
-	}
-	start_step(d, out, 0, steps);
-	if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) {
-		fprintf(stderr, "dump-ref: prefill failed\n");
-		return 1;
+	start_step(d, out, 0, steps, from_step);
+	for (int b0 = 0; b0 < n_prompt; b0 += (int)cp.n_ubatch) {
+		llama_batch_ext_clear(batch);
+		for (int i = b0; i < n_prompt && i < b0 + (int)cp.n_ubatch; i++) {
+			int idx = llama_batch_ext_add_token(batch, 0, toks[i]);
+			llama_pos pos = i;
+			llama_batch_ext_set_pos(batch, idx, &pos);
+			llama_batch_ext_set_output_logits(batch, idx, true);
+		}
+		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) {
+			fprintf(stderr, "dump-ref: prefill failed\n");
+			return 1;
+		}
 	}
 	llama_token next;
-	top5(tf, llama_get_logits_ith(ctx, n_prompt - 1), n_vocab, &next);
+	top5(tf, llama_get_logits_ith(ctx, -1), n_vocab, &next);
 	for (int k = 1; k < n_gen; k++) {
 		llama_batch_ext_clear(batch);
 		int idx = llama_batch_ext_add_token(batch, 0, next);
 		llama_pos pos = n_prompt + k - 1;
 		llama_batch_ext_set_pos(batch, idx, &pos);
 		llama_batch_ext_set_output_logits(batch, idx, true);
-		start_step(d, out, k, steps);
+		start_step(d, out, k, steps, from_step);
 		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) {
 			fprintf(stderr, "dump-ref: decode step %d failed\n", k);
 			return 1;
 		}
 		top5(tf, llama_get_logits_ith(ctx, -1), n_vocab, &next);
 	}
-	start_step(d, out, steps + 1, steps);
+	start_step(d, out, steps + 1, steps, from_step);
 	fclose(tf);
 	llama_batch_ext_free(batch);
 	llama_free(ctx);

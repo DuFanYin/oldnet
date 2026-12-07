@@ -218,22 +218,26 @@ struct Node {
 		send(0, std::move(tk));
 	}
 
-	// one step of a sequence through this node's layers; pass the result on
-	void step(uint32_t seq, uint32_t stepno, const int32_t *tokens, int T, const float *hidden)
+	// one step of a sequence through this node's layers; pass the result on. final: the step
+	// produces a token (a decode step, or a prompt's last piece)
+	void step(uint32_t seq, uint32_t stepno, const int32_t *tokens, int T, const float *hidden, bool final = true)
 	{
 		State &st = state(seq);
 		const int pos = st.n_past;
 		StepOut res;
 		uint64_t t = now_ns();
-		r->step(st, { tokens, hidden, T, false }, res);
+		StepIn in{ tokens, hidden, T, false };
+		in.skip_head = !final;
+		r->step(st, in, res);
 		trace.add(EV_COMPUTE, seq, stepno, (uint32_t)r->build_ns, r->compute_ns, t);
 		if (m.has_head) {
-			best_token(seq, stepno, pos + T, res.logits);
+			if (final)
+				best_token(seq, stepno, pos + T, res.logits);
 			return;
 		}
 		const size_t col = res.hidden.size() / T;	// one position's state
 		if (!last_stage) {
-			Msg fw = make_msg(MSG_FORWARD, seq, stepno, pos, T);
+			Msg fw = make_msg(final ? MSG_FORWARD : MSG_PREFILL, seq, stepno, pos, T);
 			const size_t tb = (size_t)T * sizeof(int32_t), hb = res.hidden.size() * sizeof(float);
 			fw.data.resize(tb + hb);
 			memcpy(fw.data.data(), tokens, tb);
@@ -241,6 +245,8 @@ struct Node {
 			send(id + 1, std::move(fw));
 			return;
 		}
+		if (!final)		// a prompt's piece before the last: nothing for the head
+			return;
 		for (int h : ro.heads) {	// the head needs the last position only
 			Msg fw = make_msg(MSG_FORWARD, seq, stepno, pos + T - 1, 1);
 			fw.data.resize(sizeof(int32_t) + col * sizeof(float));
@@ -270,13 +276,21 @@ struct Node {
 			s.n_gen = h.step;
 			if (s.n_gen == 0)
 				die("request %u asks for no tokens", h.seq);
-			step(h.seq, 0, (const int32_t *)msg.data.data(), h.T, nullptr);
+			const int32_t *prompt = (const int32_t *)msg.data.data();
+			for (int b0 = 0; b0 < h.T; b0 += UBATCH) {	// in pieces, as llama.cpp; they flow on at once
+				const int n = std::min(UBATCH, h.T - b0);
+				step(h.seq, 0, prompt + b0, n, nullptr, b0 + n == h.T);
+			}
 			break;
 		}
-		case MSG_FORWARD: {
+		case MSG_FORWARD:
+		case MSG_PREFILL: {
+			const bool final = h.type == MSG_FORWARD;
 			const int32_t *tokens = (const int32_t *)msg.data.data();
 			const float *hidden = (const float *)(msg.data.data() + (size_t)h.T * sizeof(int32_t));
 			if (!stage) {		// rows of the head only
+				if (!final)
+					die("node %d: a prompt piece reached a node without layers", id);
 				StepOut res;
 				uint64_t t = now_ns();
 				r->head(hidden, h.T, res);
@@ -287,7 +301,7 @@ struct Node {
 			State &st = state(h.seq);
 			if (h.pos != st.n_past)
 				die("sequence %u: step at position %d, node %d is at %d", h.seq, h.pos, id, st.n_past);
-			step(h.seq, h.step, tokens, h.T, hidden);
+			step(h.seq, h.step, tokens, h.T, hidden, final);
 			break;
 		}
 		case MSG_TOKEN: {	// node 0: one node's best token of the head's rows it holds

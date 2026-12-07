@@ -21,6 +21,7 @@ enum MsgType : uint16_t {
 	MSG_OUTPUT,		// node 0 -> client: one generated token; T = 1 if it is the last
 	MSG_END,		// along the ring: the sequence is over, free its state
 	MSG_SHUTDOWN,		// client -> node 0, then along the ring: write the trace and exit
+	MSG_PREFILL,		// as MSG_FORWARD, for a piece of a prompt before its last: no token comes of it
 };
 
 enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2 };
