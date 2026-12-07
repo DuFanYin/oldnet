@@ -57,11 +57,12 @@ NOISY = 0.10            # runs with more CPU busy outside the nodes than this ar
 # ---------------------------------------------------------------- plumbing
 
 class Test:
-    def __init__(self, name, quick):
+    def __init__(self, name, quick, base="stage0"):
         self.name, self.quick = name, quick
-        self.out = ROOT / "runs" / "stage0" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
         self.out.mkdir(parents=True)
         self.lines, self.data, self.noise = [], {}, []
+        self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
 
     def log(self, s=""):
         print(s, flush=True)
@@ -72,10 +73,18 @@ class Test:
 
     def save(self):
         (self.out / "summary.txt").write_text("\n".join(self.lines) + "\n")
-        (self.out / "summary.json").write_text(json.dumps(self.data, indent=1))
+        (self.out / "summary.json").write_text(json.dumps({"git": self.git, **self.data}, indent=1))
         owner = ROOT.stat()
         for p in [self.out, *self.out.rglob("*")]:      # leave the results to the repo's owner
             os.chown(p, owner.st_uid, owner.st_gid)
+
+
+def git_version(repo):
+    """Commit of a git tree, with -dirty if it has uncommitted changes (run as root on a tree owned by
+    the host user, hence safe.directory)."""
+    p = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), "describe", "--always", "--dirty",
+                        "--abbrev=7"], capture_output=True, text=True)
+    return p.stdout.strip() or None
 
 
 def die(msg):
@@ -425,6 +434,38 @@ def v4(t):
     t.data["runs"] = rows
 
 
+# ---------------------------------------------------------------- rdt
+
+def t_rdt(t):
+    """Does resctrl make a node's speed independent of how many nodes run at once?"""
+    d = t.dur(3, 1)
+    cfg = {"name": "s0-rdt30", "nodes": {"count": 30, "profile": "pi5", "placement": "ccd"},
+           "network": {"topology": "star", "access": {"rate": "1gbit", "delay": "0.2ms"}},
+           "emulation": {"dilation": 4, "rdt": True}}
+    t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at 10 / 4 = 2.5 GB/s "
+          f"and gives it 2 MB of L3; {d} s per run")
+    rows = []
+    with up(t, cfg) as st:
+        pairs = by_cpu(st["topo"])
+        sets = {"1 node": [0], "15 nodes, one per thread": [p[0] for p in pairs], "30 nodes, two per thread":
+                [n["id"] for n in st["topo"]["nodes"]]}
+        for what, cmd in (("read 256 MB", ["vb_stream", "--mode", "read", "--mb", 256]),
+                          ("matvec 64 MB", ["vb_matvec", "--mb", 64]),
+                          ("matvec 1 MB", ["vb_matvec", "--mb", 1]),
+                          ("matvec 4 MB", ["vb_matvec", "--mb", 4])):
+            for label, ids in sets.items():
+                if what.endswith(("1 MB", "4 MB")) and len(ids) == 30:
+                    continue
+                s = start_at()
+                r = run_nodes(t, st, {i: [BUILD / cmd[0], *cmd[1:], "--start", s, "--dur", d] for i in ids},
+                              f"{what.replace(' ', '')}-{len(ids)}")
+                g = [r[i].get("gbs", r[i].get("weight_gbs")) for i in sorted(r)]
+                rows.append({"test": what, "nodes": len(ids), "per_node": spread_stats(g), "total": round(sum(g), 2)})
+                t.log(f"{what:13} {label:26}: per node mean {statistics.mean(g):6.2f} GB/s "
+                      f"(min {min(g):.2f}, max {max(g):.2f}), total {sum(g):6.1f}")
+    t.data["runs"] = rows
+
+
 # ---------------------------------------------------------------- calib
 
 def t_calib(t, cfg_path=None):
@@ -622,7 +663,7 @@ def t_dilation(t):
     net_checks(t, cfg)
 
 
-TESTS = {"cgroup": t_cgroup, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5,
+TESTS = {"cgroup": t_cgroup, "rdt": t_rdt, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5,
          "dilation": t_dilation}
 
 

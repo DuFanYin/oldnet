@@ -17,3 +17,6 @@ build/
 # Python
 /.venv/
 __pycache__/
+
+# Model weights (GGUF), downloaded
+/models/

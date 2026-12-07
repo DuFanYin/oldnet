@@ -1,8 +1,9 @@
 // launch: start a program inside a swarm node.
 //   joins the node's network namespace (/run/netns/<ns>), moves itself into the
-//   node's cgroup, optionally sets its scheduler slice, then execs the program.
-//   Children inherit all three.
-// usage: launch [-n <netns>] [-c <cgroup dir>] [-s <slice in us>] -- <program> [args...]
+//   node's cgroup and its resctrl group (memory bandwidth and L3 limits),
+//   optionally sets its scheduler slice, then execs the program.
+//   Children inherit all of them.
+// usage: launch [-n <netns>] [-c <cgroup dir>] [-r <resctrl group dir>] [-s <slice in us>] -- <program> [args...]
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -36,17 +37,18 @@ static void die(const char *what)
 
 int main(int argc, char **argv)
 {
-	const char *ns = NULL, *cg = NULL;
+	const char *ns = NULL, *cg = NULL, *rg = NULL;
 	long slice_us = 0;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "+n:c:s:")) != -1) {
+	while ((opt = getopt(argc, argv, "+n:c:r:s:")) != -1) {
 		switch (opt) {
 		case 'n': ns = optarg; break;
 		case 'c': cg = optarg; break;
+		case 'r': rg = optarg; break;
 		case 's': slice_us = strtol(optarg, NULL, 10); break;
 		default:
-			fprintf(stderr, "usage: %s [-n netns] [-c cgroup] [-s slice_us] -- prog [args]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-n netns] [-c cgroup] [-r resctrl group] [-s slice_us] -- prog [args]\n", argv[0]);
 			return 127;
 		}
 	}
@@ -75,6 +77,16 @@ int main(int argc, char **argv)
 			die(path);
 		if (setns(fd, CLONE_NEWNET) < 0)
 			die("setns");
+		close(fd);
+	}
+	if (rg) {
+		char path[4096], pid[32];
+		int fd, n = snprintf(pid, sizeof(pid), "%d\n", (int)getpid());
+
+		snprintf(path, sizeof(path), "%s/tasks", rg);	// resctrl takes a pid, not "0"
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, pid, n) != n)
+			die(path);
 		close(fd);
 	}
 	if (slice_us > 0) {

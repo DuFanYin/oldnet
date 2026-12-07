@@ -1,17 +1,18 @@
 # swarm
 
-Run one LLM split across many small, slow machines on a network, and see where the time goes. The machines are emulated on a single host: every node is a network namespace and a cgroup, links are shaped with tc netem, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
+Run one LLM split across many small, slow machines on a network, and see where the time goes. The machines are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
 
 ![emulator architecture](docs/figures/arch.svg)
 
 - [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
 - [docs/stage0-results.md](docs/stage0-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
+- [docs/baseline-results.md](docs/baseline-results.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
 
 ## Layout
 
 ```
 sim/       the emulator: swarm (CLI), topo.py, cpus.py, netns.py, shape_netem.py, cgroup.py, run.py, launch.c
-bench/     microbenchmarks (vb_*.c), stage0.py (validation runs), figures.py (docs/figures/)
+bench/     microbenchmarks (vb_*.c), stage0.py (validation runs), baseline_rpc.py (llama.cpp RPC), figures.py
 configs/   experiment configs (star8.toml, tree32.toml)
 docs/      documentation and figures
 Dockerfile the swarm container's image

@@ -31,6 +31,12 @@ PROFILES = {
 DEFAULT_SLICE = "0.3ms"
 MAX_DILATION = 100
 
+# resctrl (AMD L3 QoS): 16 classes of service, one kept by the root group; a bandwidth limit
+# applies to all the threads of a class on one CCD together; L3 has 16 ways of 2 MB per CCD.
+RDT_GROUPS = 15
+RDT_SUPPLY_GBS = 50     # what all of a CCD's groups may draw at once, under its ~55 GB/s
+L3_WAYS = 16
+
 _RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
 _TIME = re.compile(r"^\d+(\.\d+)?(us|ms)$")
 _PCT = re.compile(r"^\d+(\.\d+)?%$")
@@ -84,6 +90,47 @@ def dilate(link, f):
             "loss": link["loss"]}
 
 
+def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
+    """resctrl groups that cap every node's memory bandwidth at mem_bw / dilation, and its L3 share.
+
+    Nodes pinned to the same CPUs never run at the same time, so one group per CPU set caps
+    whichever of them runs. A group's limit is per CCD, so group k holds the k-th CPU set of
+    every CCD. Sets node["rdt"] to the group's name."""
+    sets = {}                                     # cpus -> (ccd, first cpu, nodes)
+    for n in nodes:
+        cpus = cpumod.parse_list(n["cpus"])
+        ccds = {cpu_info[c][0] for c in cpus}
+        if len(ccds) > 1:
+            raise ConfigError(f"emulation.rdt: node {n['id']} spans CCDs {sorted(ccds)}")
+        sets.setdefault(n["cpus"], (ccds.pop(), cpus[0], []))[2].append(n)
+    by_ccd = {}
+    for key, (ccd, first, ns) in sets.items():
+        by_ccd.setdefault(ccd, []).append((first, key))
+    slots = max(len(v) for v in by_ccd.values())
+    if slots > RDT_GROUPS:
+        raise ConfigError(f"emulation.rdt: {slots} CPU sets on one CCD, at most {RDT_GROUPS} "
+                          f"(16 classes of service, one is the root group's)")
+    if slots * l3_ways > L3_WAYS:
+        raise ConfigError(f"emulation.l3_ways: {slots} groups x {l3_ways} ways > {L3_WAYS}")
+    groups = [{"name": f"swarm-g{k}", "domains": {}} for k in range(slots)]
+    for ccd, keys in sorted(by_ccd.items()):
+        total = 0.0
+        for k, (_, key) in enumerate(sorted(keys)):
+            ns = sets[key][2]
+            gbs = max(profiles[n["profile"]].get("mem_bw", 0) for n in ns) / dilation
+            if gbs <= 0:
+                raise ConfigError(f"emulation.rdt: profile {ns[0]['profile']!r} has no mem_bw")
+            total += gbs
+            mask = ((1 << l3_ways) - 1) << (k * l3_ways)
+            groups[k]["domains"][ccd] = {"mb": max(1, round(gbs * 8)), "l3": f"{mask:x}", "gbs": round(gbs, 3)}
+            for n in ns:
+                n["rdt"] = groups[k]["name"]
+        if total > RDT_SUPPLY_GBS:
+            raise ConfigError(f"emulation.rdt: CCD {ccd} groups may draw {total:.1f} GB/s at once, more than "
+                              f"{RDT_SUPPLY_GBS}; raise emulation.dilation")
+    return {"groups": groups, "l3_ways": l3_ways}
+
+
 def load(path, limits, cpu_info):
     with open(path, "rb") as f:
         return build(tomllib.load(f), limits, cpu_info)
@@ -114,6 +161,21 @@ def build(cfg, limits, cpu_info):
     except (KeyError, ValueError, ZeroDivisionError) as e:
         raise ConfigError(f"profiles.{pname}.cpu: {e}")
     mem = _size(prof.get("memory", "1G"), f"profiles.{pname}.memory")
+    # optional head: node 0 stands for a bigger machine (it coordinates, holds what does not split)
+    head = nodes_cfg.get("head")
+    hshare, hmem = None, None
+    if head is not None:
+        if head not in profiles:
+            raise ConfigError(f"nodes.head: {head!r}, known: {', '.join(sorted(profiles))}")
+        try:
+            hshare = cpumod.share_of(profiles[head]["cpu"])
+        except (KeyError, ValueError, ZeroDivisionError) as e:
+            raise ConfigError(f"profiles.{head}.cpu: {e}")
+        if hshare < 1:
+            raise ConfigError(f"nodes.head: profile {head!r} must have whole CPUs (the head gets its own)")
+        hmem = _size(profiles[head].get("memory", "1G"), f"profiles.{head}.memory")
+        if count < 2:
+            raise ConfigError("nodes.head needs nodes.count of at least 2")
     placement = nodes_cfg.get("placement", "ccd")
     if placement not in PLACEMENTS:
         raise ConfigError(f"nodes.placement: {placement!r}, one of {', '.join(PLACEMENTS)}")
@@ -124,12 +186,14 @@ def build(cfg, limits, cpu_info):
     if outside:
         raise ConfigError(f"nodes.cpus: {cpumod.fmt_list(outside)} are outside the container's cpuset "
                           f"{cpumod.fmt_list(limits['cpus'])}; widen it with docker update --cpuset-cpus")
-    need = count * share
+    workers = count - 1 if head else count
+    need = workers * share + (hshare or 0)
     if need > len(want):
-        raise ConfigError(f"{count} nodes x {float(share):g} CPU = {float(need):g} CPUs, but only "
+        raise ConfigError(f"{count} nodes need {float(need):g} CPUs, but only "
                           f"{len(want)} are available ({cpumod.fmt_list(want)})")
-    if limits.get("memory") and count * mem > limits["memory"]:
-        raise ConfigError(f"{count} nodes x {mem >> 20} MiB = {count * mem >> 20} MiB, more than the "
+    total_mem = workers * mem + (hmem or 0)
+    if limits.get("memory") and total_mem > limits["memory"]:
+        raise ConfigError(f"{count} nodes need {total_mem >> 20} MiB, more than the "
                           f"container's {limits['memory'] >> 20} MiB")
 
     cpu_cfg = cfg.get("cpu", {})
@@ -171,14 +235,25 @@ def build(cfg, limits, cpu_info):
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
     emu = cfg.get("emulation", {})
-    unknown = set(emu) - {"dilation"}
+    unknown = set(emu) - {"dilation", "rdt", "l3_ways"}
     if unknown:
         raise ConfigError(f"emulation: unknown keys {sorted(unknown)}")
     dilation = emu.get("dilation", 1)
     if not isinstance(dilation, (int, float)) or not 1 <= dilation <= MAX_DILATION:
         raise ConfigError(f"emulation.dilation: a number from 1 to {MAX_DILATION}")
+    use_rdt = emu.get("rdt", False)
+    l3_ways = emu.get("l3_ways", 1)
+    if use_rdt and mode != "share":
+        raise ConfigError("emulation.rdt needs cpu.mode share (groups follow the CPUs nodes are pinned to)")
+    if not isinstance(l3_ways, int) or not 1 <= l3_ways <= L3_WAYS:
+        raise ConfigError(f"emulation.l3_ways: an integer from 1 to {L3_WAYS}")
 
-    placed = cpumod.place(count, share, want, cpu_info, placement, mode)
+    if head and mode == "share":
+        head_cpus = cpumod.order(want, cpu_info, placement)[:int(hshare)]
+        rest = [c for c in want if c not in head_cpus]
+        placed = [head_cpus] + cpumod.place(workers, share, rest, cpu_info, placement, mode)
+    else:
+        placed = cpumod.place(count, share, want, cpu_info, placement, mode)
     hosts = SUBNET.hosts()
     nodes = []
     for i in range(count):
@@ -189,7 +264,12 @@ def build(cfg, limits, cpu_info):
             "ip": str(next(hosts)),
             "group": i // group_size,
             "cpus": cpumod.fmt_list(placed[i]),
+            "profile": head if head and i == 0 else pname,
+            "share": float(hshare if head and i == 0 else share),
+            "memory": hmem if head and i == 0 else mem,
         })
+
+    rdt = rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways) if use_rdt else None
 
     warnings = []
     if placement == "ccd" and mode == "share":
@@ -213,7 +293,9 @@ def build(cfg, limits, cpu_info):
         "access": access,
         "uplink": uplink,
         "profile": {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")},
+        "head": {"name": head, "cpu": float(hshare), "memory": hmem} if head else None,
         "dilation": float(dilation),
+        "rdt": rdt,
         # what tc gets: the links above, dilated
         "shaping": {"access": dilate(access, dilation), "uplink": dilate(uplink, dilation) if uplink else None},
         "cpu": {"mode": mode, "placement": placement, "cpus": cpumod.fmt_list(want),

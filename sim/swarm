@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True  # run as root in the container: leave no root-ow
 import cgroup  # noqa: E402
 import cpus as cpumod  # noqa: E402
 import netns  # noqa: E402
+import rdt  # noqa: E402
 import run  # noqa: E402
 import shape_netem  # noqa: E402
 import topo as topomod  # noqa: E402
@@ -75,6 +76,14 @@ def cmd_check(args):
     print(f"{t['name']}: ok: {len(t['nodes'])} nodes, {shape}, profile {p['name']} "
           f"({p['cpu']:g} CPU, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
+    if t.get("head"):
+        h = t["head"]
+        print(f"head: node 0 is {h['name']} ({h['cpu']:g} CPU, {h['memory'] >> 20} MiB) on CPU {t['nodes'][0]['cpus']}")
+    if t.get("rdt"):
+        g = t["rdt"]["groups"]
+        caps = sorted({v["gbs"] for x in g for v in x["domains"].values()})
+        print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running node, "
+              f"L3 {t['rdt']['l3_ways'] * 2} MB per group")
     if t["dilation"] != 1:
         print(f"tc shapes access {t['shaping']['access']}" +
               (f", uplink {t['shaping']['uplink']}" if t["shaping"]["uplink"] else ""))
@@ -115,10 +124,14 @@ def cmd_up(args):
         shape_netem.apply(topo)
         t2 = time.monotonic()
         cgroup.create(topo)
+        if topo.get("rdt"):
+            rdt.destroy()           # leftovers of a run that did not come down cleanly
+            rdt.create(topo)
         t3 = time.monotonic()
-    except (RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
         print(f"swarm: bring-up failed, cleaning up\n{e}", file=sys.stderr)
         cgroup.destroy()
+        rdt.destroy()
         netns.down()
         sys.exit(1)
 
@@ -138,6 +151,7 @@ def cmd_up(args):
 def cmd_down(args):
     need_root()
     cgroup.destroy()
+    rdt.destroy()
     n_ns, n_br = netns.down()
     if ACTIVE.exists():
         ACTIVE.unlink()

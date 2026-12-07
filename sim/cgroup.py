@@ -96,18 +96,17 @@ def init_test(marker, wait_s):
 
 
 def create(topo):
-    p = topo["profile"]
     c = topo["cpu"]
     for n in topo["nodes"]:
         d = SWARM / n["ns"]
         d.mkdir()
         _w(d / "cpuset.cpus", n["cpus"])
         if c["mode"] == "quota":
-            _w(d / "cpu.max", f"{int(p['cpu'] * c['period_us'])} {c['period_us']}")
+            _w(d / "cpu.max", f"{int(n['share'] * c['period_us'])} {c['period_us']}")
         # No memory.high: with no swap a node over memory.high cannot reclaim its anonymous
         # memory and is throttled in mem_cgroup_handle_over_high for good instead of reaching
         # memory.max. A swapless small machine gets OOM-killed, so only memory.max is set.
-        _w(d / "memory.max", p["memory"])
+        _w(d / "memory.max", n["memory"])
         _w(d / "memory.swap.max", 0)
         _w(d / "pids.max", 4096)
 

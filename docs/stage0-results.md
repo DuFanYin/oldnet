@@ -140,6 +140,37 @@ Network CPU is the node cgroups' kernel time plus softirq per wall second, as a 
 - Ping: 0.810-0.967 ms in a group, 2.015-2.023 ms across; one pair peaked at 8.3 ms while other users held 70-87% of the CPUs. iperf3: 954-956 Mbit/s per flow after scaling.
 - The cost is wall time: the same experiment takes 6x longer.
 
+### Where a fixed dilation fails
+
+The calibration above measures a node while all nodes stream at once. In a layer-by-layer pipeline only one node computes at a time, gets its whole thread and the whole CCD's bandwidth (about 20 GB/s instead of 1.75), and the dilation then makes it far faster than a Pi 5: llama.cpp RPC over 8 nodes decoded at 17.6 emulated tokens per second (`runs/baseline/rpc8-layer-20261207-105113/`), more than the whole CCD as one machine (14.7). A fixed f is only right for the concurrency it was calibrated with; per-node bandwidth caps (next section) remove that dependence.
+
+## Memory bandwidth caps (resctrl)
+
+The host's CPUs support AMD L3 QoS (`rdt_a`, `mba`, `cat_l3`, `cqm_mbm_total`): 16 classes of service, bandwidth limits in steps of 1/8 GB/s per CCD, 16 L3 ways of 2 MB, 4096 monitoring IDs.
+
+The limit is shared by a group's threads on a CCD (`runs/stage0/mba-test-20261207-111306/`, limit 2 GB/s, one thread per node):
+
+| nodes in the group | per node | total |
+|---|---|---|
+| 1, no group | 40.25 GB/s | 40.25 GB/s |
+| 1 | 1.93 | 1.93 |
+| 4 | 0.50 | 1.99 |
+| 16 | 0.18 | 2.94 |
+| 16, no group | 3.51 | 56.15 |
+
+So the emulator puts each CPU set in its own group ([emulator.md](emulator.md)). With 30 pi5 nodes on 15 threads, dilation 4 (a running node capped at 2.5 GB/s) and 2 MB of L3 each (`runs/stage0/rdt-20261207-111753/`):
+
+| test | 1 node | 15 nodes, one per thread | 30 nodes, two per thread |
+|---|---|---|---|
+| read 256 MB | 2.49 GB/s | 2.42 | 1.21 |
+| matvec 64 MB | 2.48 | 2.40 | |
+| matvec 4 MB | 3.88 | 3.25 | |
+| matvec 1 MB | 19.70 | 10.53 | |
+
+- With one node per thread, a node's bandwidth is the same alone and with 14 others running (within 3%): the speed no longer depends on concurrency.
+- Two busy nodes on one thread take turns, so each gets half.
+- The L3 share works: a 4 MB working set runs 5x slower than 1 MB. Up to 2 MB a node is compute-bound (19.7 GB/s alone, about 11 with its SMT sibling busy), as a real node with a 2 MB L3 would be at its own compute speed.
+
 ## Summary
 
 | check | result |
@@ -149,8 +180,10 @@ Network CPU is the node cgroups' kernel time plus softirq per wall second, as a 
 | V3 bandwidth | 55 GB/s per CCD; under a Pi 5 per node beyond ~5 nodes per CCD |
 | V4 L3 | 3-6x faster while running working sets fit in 32 MB |
 | V5 network | f = 1: pass up to 100 Mbit/s per node; f = 6: pass at every load |
+| bandwidth caps | resctrl, one group per thread: same per-node speed alone and with 14 others (within 3%) |
 
 Open:
 
+- Without resctrl, a fixed dilation is only right for the concurrency it was calibrated with.
 - Dilation matches memory-bound work. Compute-bound phases such as prefill run faster than on the real machines in emulated time and need their own calibration.
 - Host noise cannot be removed without host root; runs are recorded, flagged above 10%, and repeated.

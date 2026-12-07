@@ -8,6 +8,7 @@ raw output) and runs/tree32/hosts.tsv. The architecture and topology diagrams
 are drawn as plain SVG; the data figures with matplotlib.
 """
 import json
+import subprocess
 import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -19,6 +20,7 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator  # noqa: 
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs" / "stage0"
+BASELINE = ROOT / "runs" / "baseline"
 OUT = ROOT / "docs" / "figures"
 sys.dont_write_bytecode = True
 
@@ -36,6 +38,7 @@ plt.rcParams.update({
     "lines.linewidth": 2, "lines.solid_capstyle": "round", "lines.solid_joinstyle": "round",
     "legend.frameon": False, "figure.facecolor": SURF, "axes.facecolor": SURF,
     "axes.titlesize": 11, "axes.titlelocation": "left", "axes.titlepad": 10,
+    "svg.hashsalt": "swarm",            # same data, same file: no random ids in the SVG
 })
 MARK = {"marker": "o", "markersize": 7, "markeredgecolor": SURF, "markeredgewidth": 2}
 
@@ -52,8 +55,20 @@ def summary(test):
     return json.loads((latest(test) / "summary.json").read_text())
 
 
+def footer(fig, text):
+    """Where the data came from, small at the bottom right."""
+    fig.text(0.995, -0.01, text, ha="right", va="top", fontsize=7.5, color=INK2)
+
+
+def source(test):
+    """'runs/stage0/<dir> · swarm <commit>' for the newest full run of a test."""
+    d = latest(test)
+    git = json.loads((d / "summary.json").read_text()).get("git")
+    return f"runs/stage0/{d.name}" + (f" · swarm {git}" if git else "")
+
+
 def save(fig, name):
-    fig.savefig(OUT / f"{name}.svg", bbox_inches="tight", pad_inches=0.15)
+    fig.savefig(OUT / f"{name}.svg", bbox_inches="tight", pad_inches=0.15, metadata={"Date": None})
     plt.close(fig)
     print(f"wrote docs/figures/{name}.svg")
 
@@ -218,6 +233,7 @@ def fig_v1():
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:+.0f}%" if v else "0"))
     ax.set_title("V1 CPU share")
     ax.legend(loc="lower left", fontsize=9, ncol=2)
+    footer(fig, source("v1"))
     save(fig, "v1_share")
 
 
@@ -248,6 +264,7 @@ def fig_v2():
     end_labels(a, ends)
     fig.suptitle("V2 scheduling", x=0.06, ha="left", fontsize=12)
     fig.tight_layout()
+    footer(fig, source("v2"))
     save(fig, "v2_pauses")
 
 
@@ -272,6 +289,7 @@ def fig_v3():
     ax.set_ylabel("GB/s per node")
     ax.set_title("V3 memory bandwidth (one CCD)")
     ax.legend(loc="upper right", fontsize=9)
+    footer(fig, source("v3"))
     save(fig, "v3_bandwidth")
 
 
@@ -291,6 +309,7 @@ def fig_v4():
     ax.set_ylabel("GB/s per CPU")
     ax.set_title("V4 Q4 matvec vs working set")
     ax.legend(loc="upper right", fontsize=9)
+    footer(fig, source("v4"))
     save(fig, "v4_l3")
 
 
@@ -337,6 +356,7 @@ def fig_v5():
     axes[1].legend(loc="lower right", fontsize=9)
     fig.suptitle("V5 one-way delay, 4 KB messages", x=0.06, ha="left", fontsize=12)
     fig.tight_layout()
+    footer(fig, source("v5"))
     save(fig, "v5_latency")
 
 
@@ -387,7 +407,62 @@ def fig_dilation():
     b.legend(loc="upper left", fontsize=9)
     fig.suptitle("Time dilation", x=0.06, ha="left", fontsize=12)
     fig.tight_layout()
+    footer(fig, source("v5") + " and " + source("dilation"))
     save(fig, "dilation")
+
+
+def baseline_run(prefix):
+    """Newest runs/baseline/<prefix>-<time>/ measured with the full test (128-token prompt)."""
+    for d in sorted(BASELINE.glob(f"{prefix}-2*"), reverse=True):
+        try:
+            s = json.loads((d / "summary.json").read_text())
+        except (OSError, ValueError):
+            continue
+        r = {x["kind"]: x for x in s.get("results", [])}
+        if r.get("prefill", {}).get("tokens") == 128:
+            r["_run"], r["_summary"] = d.name, s
+            return r
+    return None
+
+
+def fig_baseline():
+    ref = baseline_run("single-pi")
+    series = [("layer", "rpc{}-layer"), ("layer, no delay", "rpc{}-layer-nodelay"), ("tensor", "rpc{}-tensor")]
+    nodes = (8, 15)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2))
+    width = 0.26
+    for ax, kind in zip(axes, ("decode", "prefill")):
+        for k, (name, pat) in enumerate(series):
+            for j, n in enumerate(nodes):
+                r = baseline_run(pat.format(n))
+                if not r:
+                    continue
+                v = r[kind]["emulated_tok_s"]
+                x = j + (k - 1) * width
+                ax.bar(x, v, width * 0.9, color=S[k], label=name if j == 0 else None)
+                ax.text(x, v, f"{v:.2f}" if v < 10 else f"{v:.0f}", ha="center", va="bottom", fontsize=8, color=INK)
+        if ref:
+            v = ref[kind]["emulated_tok_s"]
+            ax.axhline(v, color=INK2, lw=1)
+            ax.text(1.45, v, "1 Pi", fontsize=9, color=INK2, va="bottom", ha="right")
+        ax.set_xticks(range(len(nodes)), [f"{n} nodes" for n in nodes])
+        ax.set_xlim(-0.5, 1.5)
+        ax.grid(axis="x", visible=False)
+        ax.set_ylabel("tok/s (emulated)")
+        ax.set_title(kind)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncol=3, fontsize=9, bbox_to_anchor=(0.99, 1.0))
+    fig.suptitle("llama.cpp RPC, Qwen4-35B-A3B Q4_K_M", x=0.06, ha="left", fontsize=12)
+    fig.tight_layout()
+    runs = [r for r in (baseline_run(p.format(n)) for _, p in series for n in nodes) if r] + ([ref] if ref else [])
+    stamps = sorted(r["_run"].rsplit("-", 2)[-2] + "-" + r["_run"].rsplit("-", 1)[-1] for r in runs)
+    llama = next((r["_summary"]["llama.cpp"] for r in runs if r["_summary"].get("llama.cpp")), None) \
+        or subprocess.run(["git", "-C", str(ROOT / "third_party" / "llama.cpp"), "rev-parse", "--short=7", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    gits = sorted({r["_summary"]["git"] for r in runs if r["_summary"].get("git")})
+    footer(fig, f"llama.cpp {llama} · runs/baseline/*-{stamps[0]} … {stamps[-1]}" +
+           (f" · swarm {', '.join(gits)}" if gits else ""))
+    save(fig, "baseline_rpc")
 
 
 def main():
@@ -400,6 +475,7 @@ def main():
     fig_v4()
     fig_v5()
     fig_dilation()
+    fig_baseline()
 
 
 if __name__ == "__main__":

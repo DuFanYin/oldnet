@@ -18,6 +18,7 @@ mode = "share"
 # slice: 0.3 ms by default (1 ms turns between the two nodes on each thread)
 
 [emulation]
-# A node here gets ~1.75 GB/s of memory bandwidth, a Pi 5 ~10 GB/s: links run 5.7x slower
-# so that compute and communication keep their real ratio (bench/stage0.py calib).
+# With all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s: links run 5.7x
+# slower (bench/stage0.py calib). Right only when all nodes run at once: two nodes share each
+# thread here, too many for per-node resctrl caps (docs/emulator.md).
 dilation = 5.7

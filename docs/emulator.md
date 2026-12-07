@@ -8,9 +8,10 @@ A node is a set of processes that share:
 
 - a network namespace `swn<i>` with one interface, `eth0`;
 - a cgroup `/swarm/swn<i>` under the container's own cgroup, with `cpuset.cpus`, `memory.max`, `memory.swap.max 0` and `pids.max 4096`;
+- with `[emulation] rdt`, a resctrl group that caps its memory bandwidth and its share of L3 (see below);
 - an EEVDF scheduler slice, set with `sched_setattr` before the program starts.
 
-`sim/launch.c` enters all three and execs the program, so its children inherit them; `swarm exec` and the benchmark driver run everything through it.
+`sim/launch.c` enters all of them and execs the program, so its children inherit them; `swarm exec` and the benchmark driver run everything through it.
 
 All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different nodes compare directly, so timing across nodes needs no clock sync.
 
@@ -35,16 +36,26 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `memory.max` per node from the profile, no swap. A node over its limit is OOM-killed, and no other node is.
 - No `memory.high`. Without swap a task over `memory.high` cannot reclaim its anonymous memory: it stays throttled in `mem_cgroup_handle_over_high` and never reaches `memory.max`. A swapless small machine gets OOM-killed instead.
 
+## Memory bandwidth and L3 (resctrl)
+
+LLM decode is bound by memory bandwidth, and the nodes share the host's: one CCD supplies about 55 GB/s in all, and a node running alone takes 40 GB/s while 32 running together get 1.75 GB/s each. Left alone, a node's speed depends on how many other nodes run at the same moment. With `[emulation] rdt = true` the hardware caps it instead (AMD L3 QoS through resctrl, mounted at `/sys/fs/resctrl`):
+
+- A resctrl group has a memory bandwidth limit and an L3 way mask per CCD. The limit applies to all the threads of the group on that CCD together: 1, 4 and 16 nodes in a group capped at 2 GB/s got 1.93, 0.50 and 0.18 GB/s each.
+- Nodes pinned to the same logical CPU never run at the same moment, so one group per CPU set caps whichever node runs on it. Group k holds the k-th CPU set of every CCD, with a limit on each of them.
+- The limit is the profile's `mem_bw` ÷ the dilation, and each group gets `l3_ways` ways of L3 (2 MB each; a Pi 5 has 2 MB).
+- There are 16 classes of service and the root group keeps one, so at most 15 CPU sets per CCD carry nodes. The caps of a CCD's groups together must stay under 50 GB/s, so that they never compete: `check` refuses a config otherwise.
+- swarm only creates its own groups (`swarm-g<k>`) and puts only node processes in them. The root group, where every other process on the host lives, keeps unlimited bandwidth and all of L3; `down` removes the groups.
+
+With one node per logical CPU and a 2.5 GB/s cap, a node streamed 2.49 GB/s alone and 2.42 GB/s with 14 others running; a Q4 matvec over 64 MB ran at 2.48 and 2.40 GB/s. Two nodes per logical CPU that are both busy take turns on it, so each gets half (1.21 GB/s): give each node its own thread when all of them may run at once.
+
 ## Time dilation
 
-Memory bandwidth cannot be limited per node, and the nodes share it: at two nodes per hardware thread a node gets about 1.7 GB/s, a Raspberry Pi 5 about 10 GB/s. LLM decode is bound by memory bandwidth, so the nodes compute about 6x slower than the machines they stand for, while the links would run at real speed.
+At Pi 5 speed (10 GB/s), 15 nodes would draw 150 GB/s, nearly three times what a CCD supplies. `[emulation] dilation = f` slows the whole emulated system instead: link delays and jitter × f, link rates ÷ f, and with `rdt` every node's bandwidth cap 10 GB/s ÷ f. Every measured duration ÷ f is then emulated time, and `state.json` records `dilation` for the programs that need it.
 
-`[emulation] dilation = f` slows the links instead: delays and jitter × f, rates ÷ f. The whole system then runs f times slower than the machines it emulates, and every measured duration ÷ f is emulated time. `state.json` records `dilation` for the programs that need it.
-
-- f comes from `bench/stage0.py calib`: all nodes of a config stream memory at once, and f = the profile's `mem_bw` ÷ the bandwidth a node gets. For `configs/tree32.toml` that is 10 ÷ 1.76 = 5.7.
+- Choose f so that the caps fit: one CCD's 15 groups at 10 ÷ f GB/s stay under 50 GB/s for f ≥ 3; the baseline uses 4.
 - The host does f times fewer packets per wall second for the same emulated load, so the network emulation's own CPU cost and its latency tail shrink by f in emulated time.
-- Dilation matches the bandwidth-bound part of the work. Compute-bound work (prefill) runs faster than on the real machines in emulated time.
-- f = 1 treats a node as a machine with the bandwidth it measures here.
+- Without `rdt`, a fixed f is only right for the pattern it was calibrated with. `bench/stage0.py calib` measures what a node gets when all nodes stream at once (1.76 GB/s for 32 pi5 nodes on CCD 0, so f = 5.7), but in a layer-by-layer pipeline only one node runs at a time and takes the whole CCD: llama.cpp over 8 such nodes then decoded at 17.6 emulated tokens per second, faster than the whole CCD as one machine (14.7). With `rdt` the cap holds whatever the pattern: 2.43 tokens per second ([baseline-results.md](baseline-results.md)).
+- Dilation scales compute too: work bound by CPU rather than memory (prefill) runs faster in emulated time than on the real machines.
 
 ## Configuration
 
@@ -57,10 +68,11 @@ name = "tree32"
 count = 32
 profile = "pi5"            # pi4, pi5, laptop, or one defined under [profiles]
 placement = "ccd"          # ccd, pack, spread
+head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its own)
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
 [profiles]                 # optional extra profiles
-mine = { cpu = 0.25, memory = "512M", mem_bw = 4 }
+mine = { cpu = 1, memory = "4G", mem_bw = 10 }
 
 [network]
 impl = "netem"
@@ -75,7 +87,9 @@ slice = "0.3ms"            # default 0.3ms; "default" keeps the kernel's
 period = "10ms"            # quota mode only
 
 [emulation]
-dilation = 5.7             # default 1
+dilation = 4               # default 1
+rdt = true                 # cap memory bandwidth and L3 per node with resctrl; default false
+l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
 ```
 
 Built-in profiles (`cpu` is the share of one logical CPU, `mem_bw` the bandwidth of the machine it stands for, in GB/s):
@@ -84,17 +98,20 @@ Built-in profiles (`cpu` is the share of one logical CPU, `mem_bw` the bandwidth
 - `pi5`: cpu 0.5, memory 1G, mem_bw 10
 - `laptop`: cpu 1, memory 2G, mem_bw 20
 
+With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
+
 `check` and `up` refuse a config whose nodes need more CPUs or memory than the container has, or CPUs outside its cpuset.
 
 ## Commands
 
 - `swarm cginit --test 30`: once per container. Remounts the container's cgroupfs read-write, moves its processes into `/init` and delegates cpu, cpuset, memory and pids to `/swarm`. With `--test`, the change is undone unless a new `docker exec` still works within 30 s.
-- `swarm up <config>`: namespaces, bridges, shaping, cgroups. State goes to `runs/<name>/state.json`, addresses to `runs/<name>/hosts.tsv` (id, namespace, address, group, CPUs).
+- `swarm up <config>`: namespaces, bridges, shaping, cgroups, and resctrl groups with `rdt` (it mounts resctrl if needed). State goes to `runs/<name>/state.json`, addresses to `runs/<name>/hosts.tsv` (id, namespace, address, group, CPUs).
 - `swarm exec <all|id|swnN|a-b> [--print] -- <command>`: runs a command in nodes through `launch`; several nodes run in parallel, their output goes to `runs/<name>/exec/<time>/`.
 - `swarm status`, `swarm down`: down kills what runs in the nodes and removes everything by name, even without the state file.
 
 ## What it cannot emulate
 
-- Memory bandwidth and L3 per node: they are shared (one CCD tops out near 55 GB/s and has one 32 MB L3) and need host root to partition. Time dilation compensates for bandwidth; working sets that fit in L3 together run 3-6x faster than bandwidth-bound ones.
+- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not.
+- Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. `bench/stage0.py` records this for every run and flags runs above 10%.
 - Network processing cost: most softirq time is not charged to the node cgroups, so a node's packet processing partly comes free, unlike on a real machine.
