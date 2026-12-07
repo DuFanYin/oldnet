@@ -1,0 +1,23 @@
+# 32 Pi-class nodes in 4 groups of 8, one switch per group and a core switch.
+name = "tree32"
+
+[nodes]
+count = 32
+profile = "pi5"            # 0.5 CPU, 1 GB, stands for ~10 GB/s of memory bandwidth
+placement = "ccd"
+
+[network]
+impl = "netem"
+topology = "tree"
+group_size = 8
+access = { rate = "1gbit", delay = "0.2ms" }
+uplink = { rate = "10gbit", delay = "0.3ms" }
+
+[cpu]
+mode = "share"
+# slice: 0.3 ms by default (1 ms turns between the two nodes on each thread)
+
+[emulation]
+# A node here gets ~1.75 GB/s of memory bandwidth, a Pi 5 ~10 GB/s: links run 5.7x slower
+# so that compute and communication keep their real ratio (bench/stage0.py calib).
+dilation = 5.7

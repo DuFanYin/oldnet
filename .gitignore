@@ -1,0 +1,19 @@
+# swarm tracks code, configs, docs and figures only.
+
+# Local-only notes: plans, design choices, research (in Chinese). What the
+# project produces (code, configs, docs/, docs/figures/) is tracked.
+/local/
+
+# Run state and raw output; conclusions go into docs/
+/runs/
+
+# Built binaries
+build/
+
+# Independent clones (llama.cpp) and the guest kernel tree
+/third_party/
+/kernel/
+
+# Python
+/.venv/
+__pycache__/

@@ -1,0 +1,25 @@
+# Environment for swarm: many emulated small nodes (network namespaces,
+# veth, tc netem or eBPF + fq, cgroups) and microvm nodes on one host
+# without sudo. KVM, tun and vhost-net come in with --device; see
+# README.md (Setup). No build context is needed: docker build -t swarm:26.04 - < Dockerfile
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential flex bison bc cpio kmod rsync file xz-utils zstd perl \
+      libelf-dev libssl-dev zlib1g-dev libnuma-dev pkg-config cmake \
+      ccache gdb git ca-certificates curl python3 sudo \
+      qemu-system-x86 virtme-ng virtiofsd busybox-static udev \
+      iproute2 ethtool iperf3 iputils-ping tcpdump netcat-openbsd socat \
+      bpftrace stress-ng rt-tests numactl procps util-linux strace time \
+      clang llvm libbpf-dev bpftool \
+    && rm -rf /var/lib/apt/lists/*
+
+# uv manages the repo's Python environment (pyproject.toml, uv.lock, .venv).
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /usr/local/bin/
+
+# Run as uid 1000 like the host user; the image's ubuntu user already is.
+# Node setup (namespaces, cgroups, qdiscs) runs as root via docker exec -u root.
+RUN echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ubuntu
+USER ubuntu
+ENV CCACHE_DIR=/ccache

@@ -1,0 +1,11 @@
+# Eight Pi-class nodes on one switch.
+name = "star8"
+
+[nodes]
+count = 8
+profile = "pi5"
+
+[network]
+impl = "netem"
+topology = "star"
+access = { rate = "1gbit", delay = "0.2ms" }

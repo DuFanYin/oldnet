@@ -1,0 +1,18 @@
+[project]
+name = "swarm"
+version = "0.1.0"
+description = "Emulate one LLM split across many small, slow machines on a network, on one host"
+readme = "README.md"
+requires-python = ">=3.14"
+# Orchestration uses the standard library only.
+dependencies = []
+
+[tool.uv]
+package = false
+# Use the container's own Python, never a downloaded one.
+python-preference = "only-system"
+
+[dependency-groups]
+plots = [
+    "matplotlib>=3.11.2",
+]
