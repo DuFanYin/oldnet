@@ -57,7 +57,7 @@ bool read_msg(int fd, Msg &m);						// false on a clean end of stream
 // ---------------------------------------------------------------- trace
 
 enum EventKind : uint16_t {
-	EV_RECV = 1,	// a whole message read (a = message type, b = the sender's sent_ns)
+	EV_RECV = 1,	// a whole message read as it arrives, by the receiver thread (a = message type, b = the sender's sent_ns)
 	EV_COMPUTE,	// a step computed: t = start; a = build ns (alloc and inputs included; a step's build
 			// is well under the 4.3 s a u32 holds), b = compute ns
 	EV_SEND_START,	// the sender thread starts writing (a = message type)

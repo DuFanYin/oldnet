@@ -113,6 +113,7 @@ With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; tw
 ## What it cannot emulate
 
 - Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not.
+- Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([engine-results.md](engine-results.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. `bench/stage0.py` records this for every run and flags runs above 10%.
 - Network processing cost: most softirq time is not charged to the node cgroups, so a node's packet processing partly comes free, unlike on a real machine.

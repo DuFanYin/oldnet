@@ -6,13 +6,18 @@
 // node 0, which takes the best of them: the same token as greedy sampling over all logits.
 #include "node_run.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 #include "ggml-cpu.h"
 #include "net.h"
@@ -120,6 +125,34 @@ Roles roles(const Plan &plan, int n_layer, int64_t n_vocab)
 	return r;
 }
 
+// Messages for the main thread: from the receiver thread as they arrive, and from the node itself.
+struct Inbox {
+	std::mutex mu;
+	std::condition_variable cv;
+	std::deque<Msg> q;
+
+	void push(Msg &&m, bool front = false)
+	{
+		{
+			std::lock_guard<std::mutex> g(mu);
+			if (front)
+				q.push_front(std::move(m));
+			else
+				q.push_back(std::move(m));
+		}
+		cv.notify_one();
+	}
+
+	Msg pop()
+	{
+		std::unique_lock<std::mutex> g(mu);
+		cv.wait(g, [this] { return !q.empty(); });
+		Msg m = std::move(q.front());
+		q.pop_front();
+		return m;
+	}
+};
+
 struct Seq {
 	std::unique_ptr<State> st;
 	uint32_t n_gen = 0, generated = 0;	// node 0: tokens to generate, generated so far
@@ -141,7 +174,7 @@ struct Node {
 	std::map<int, std::unique_ptr<Sender>> out;	// by the node they go to
 	Sender client;
 	std::map<uint32_t, Seq> seqs;
-	std::deque<Msg> inbox;
+	Inbox inbox;
 	bool shutting = false;
 
 	Node(const Plan &p, int id_) : plan(p), id(id_), entry(id_ == 0) {}
@@ -159,7 +192,7 @@ struct Node {
 	void send(int to, Msg &&msg)
 	{
 		if (to == id)
-			inbox.push_front(std::move(msg));	// to itself (a single node is its own ring)
+			inbox.push(std::move(msg), true);	// to itself (a single node is its own ring)
 		else
 			out.at(to)->send(std::move(msg));
 	}
@@ -312,6 +345,47 @@ struct Node {
 		}
 	}
 
+	// The receiver thread: accepts connections and reads whole messages as they arrive (the
+	// trace records when), for the main thread to take from the inbox; returns when woken.
+	void receive(int lfd, int wake_fd)
+	{
+		std::vector<pollfd> fds = { { lfd, POLLIN, 0 }, { wake_fd, POLLIN, 0 } };
+		for (;;) {
+			if (poll(fds.data(), fds.size(), -1) < 0) {
+				if (errno == EINTR)
+					continue;
+				die("poll: %s", strerror(errno));
+			}
+			if (fds[1].revents)
+				return;
+			for (size_t i = 0; i < fds.size(); i++) {
+				if (i == 1 || !(fds[i].revents & (POLLIN | POLLHUP)))
+					continue;
+				if (i == 0) {
+					int fd = accept_one(lfd);
+					Msg hello;
+					if (!read_msg(fd, hello) || hello.h.type != MSG_HELLO)
+						die("node %d: a connection without hello", id);
+					if (hello.h.step == ROLE_CLIENT) {	// before its requests reach the inbox
+						if (!entry)
+							die("a client connected to node %d", id);
+						client.start(fd, &trace);
+					}
+					fds.push_back({ fd, POLLIN, 0 });
+					continue;
+				}
+				Msg msg;
+				if (!read_msg(fds[i].fd, msg)) {	// the peer closed (the client's socket is its sender's to close)
+					fds.erase(fds.begin() + i);
+					i--;
+					continue;
+				}
+				trace.add(EV_RECV, msg.h.seq, msg.h.step, msg.h.type, msg.h.sent_ns);
+				inbox.push(std::move(msg));
+			}
+		}
+	}
+
 	int run()
 	{
 		const NodeSpec &me = plan.nodes[id];
@@ -332,6 +406,10 @@ struct Node {
 			entry ? ", entry" : "", m.w.bytes / 1073741824.0, m.w.repacked / 1073741824.0, m.w.priv / 1073741824.0);
 
 		int lfd = listen_on(me.ip, me.port);
+		int wake[2];
+		if (pipe2(wake, O_CLOEXEC) != 0)
+			die("pipe: %s", strerror(errno));
+		std::thread rx([&] { receive(lfd, wake[0]); });
 		printf("ready\n");
 		fflush(stdout);
 		for (int to : dests()) {
@@ -344,42 +422,15 @@ struct Node {
 			out[to] = std::move(s);
 		}
 
-		std::vector<pollfd> fds = { { lfd, POLLIN, 0 } };
 		while (!shutting) {
-			if (!inbox.empty()) {
-				Msg msg = std::move(inbox.front());
-				inbox.pop_front();
-				handle(msg);
-				continue;
-			}
-			if (poll(fds.data(), fds.size(), -1) < 0)
-				continue;
-			for (size_t i = 0; i < fds.size(); i++) {
-				if (!(fds[i].revents & (POLLIN | POLLHUP)))
-					continue;
-				if (fds[i].fd == lfd) {
-					int fd = accept_one(lfd);
-					Msg hello;
-					if (!read_msg(fd, hello) || hello.h.type != MSG_HELLO)
-						die("node %d: a connection without hello", id);
-					if (hello.h.step == ROLE_CLIENT) {
-						if (!entry)
-							die("a client connected to node %d", id);
-						client.start(fd, &trace);
-					}
-					fds.push_back({ fd, POLLIN, 0 });
-					continue;
-				}
-				Msg msg;
-				if (!read_msg(fds[i].fd, msg)) {	// the peer closed
-					fds.erase(fds.begin() + i);
-					i--;
-					continue;
-				}
-				trace.add(EV_RECV, msg.h.seq, msg.h.step, msg.h.type, msg.h.sent_ns);
-				inbox.push_back(std::move(msg));
-			}
+			Msg msg = inbox.pop();
+			handle(msg);
 		}
+		if (write(wake[1], "x", 1) != 1)
+			die("cannot wake the receiver");
+		rx.join();
+		close(wake[0]);
+		close(wake[1]);
 		if (!plan.trace_dir.empty())
 			trace.write(strf("%s/node%d.trace", plan.trace_dir.c_str(), id));
 		for (auto &[to, s] : out)

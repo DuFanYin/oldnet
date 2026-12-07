@@ -63,6 +63,7 @@ The output head can go to nodes of its own, split by rows (token ids). The last 
 | bound | 18.9 | 32.3 |
 
 - 15 nodes reach 1.8 times the throughput with the head on the last node. The slowest node is now node 12 (layers 36-39, 31.7 ms per token); the two head nodes take 28 ms each.
-- With 8 nodes the head node is still the slowest (53.5 ms per token). The gain, 10%, is not established yet: each figure is one run, and under load the 8 nodes computed 2-7% slower than alone (not so with 15 nodes; the cause is not known yet).
+- With 8 nodes the head node is still the slowest (53.5 ms per token). The gain, 10%, is not established yet: each figure is one run, and under load the 8 nodes computed 2-7% slower than alone.
+- That slowdown comes from placement: the emulator put the 8 nodes on both threads of 4 cores, so two nodes busy at once share a core. With 16 requests in flight they computed 1-4% slower than alone; placed on one thread of 8 cores (`run.py --placement spread`), not at all, though other users kept up to 25% of the cores' other threads busy (`runs/engine/emu8-bytes-h1-20261207-154658`, `-154839`, `emu8-bytes-h1-spread-20261207-154342`, `-154422`). 15 nodes on both threads of their cores showed no slowdown either; why is not known.
 - A single request gets faster too: two head nodes compute their halves at once, 368 ms per token against 388 on 15 nodes.
 - The runs reach 90-91% of the bound: with the slowest node's time under load in place of the model's, 93-95%; the rest is requests queueing behind the slowest node.

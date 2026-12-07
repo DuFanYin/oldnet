@@ -31,7 +31,11 @@ DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under w
 class Test:
     def __init__(self, name, base, quick=False):
         self.name, self.quick = name, quick
-        self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        while True:		# a run started in the same second as another waits for the next one
+            self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+            if not self.out.exists():
+                break
+            time.sleep(1)
         self.out.mkdir(parents=True)
         self.lines, self.data, self.noise = [], {}, []
         self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
@@ -91,11 +95,12 @@ def config_file(name):
         return tomllib.load(fh)
 
 
-def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None):
+def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd"):
     """count pi5-class nodes: one hardware thread each, memory bandwidth capped by resctrl at
     10 GB/s / dilation with 2 MB of L3 (dilation 1: no caps), all on one switch with
-    configs/tree32.toml's access links (1 Gbit, 0.2 ms) unless links is False."""
-    cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": "ccd"},
+    configs/tree32.toml's access links (1 Gbit, 0.2 ms) unless links is False. placement "ccd"
+    puts nodes on both threads of a core in turn, "spread" on one thread of every core first."""
+    cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement},
            "profiles": {"pi": {"cpu": 1, "memory": memory, "mem_bw": 10}},
            "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": dilation > 1}}
     if links:
@@ -157,33 +162,73 @@ def proc_stat(cpus):
     return dict(zip(names, tot))
 
 
-def node_usage(topo):
+def node_usage(topo, per_node=False):
+    """CPU time of the node cgroups (usec): summed, or {node id: usage_usec}"""
     tot = {"usage_usec": 0, "user_usec": 0, "system_usec": 0}
+    each = {}
     for n in topo["nodes"]:
         for line in (cgroup.SWARM / n["ns"] / "cpu.stat").read_text().splitlines():
             k, v = line.split()
             if k in tot:
                 tot[k] += int(v)
-    return tot
+            if k == "usage_usec":
+                each[n["id"]] = int(v)
+    return each if per_node else tot
+
+
+def cpu_busy():
+    """{cpu: busy ticks} for every logical CPU (all but idle and iowait)"""
+    out = {}
+    for line in open("/proc/stat"):
+        f = line.split()
+        if f[0].startswith("cpu") and f[0] != "cpu":
+            v = list(map(int, f[1:9]))
+            out[int(f[0][3:])] = sum(v) - v[3] - v[4]
+    return out
+
+
+def sibling(cpu):
+    """the other hardware thread of cpu's core, or None"""
+    p = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    others = [c for c in cpumod.parse_list(p.read_text().strip()) if c != cpu] if p.exists() else []
+    return others[0] if others else None
 
 
 class Noise:
     """CPU time on the experiment's CPUs not charged to any node cgroup while it runs: other users
-    of the shared host, plus interrupts and softirqs (network processing) that land there."""
+    of the shared host, plus interrupts and softirqs (network processing) that land there. Also,
+    per node, the same on its own CPU, and how busy the other thread of its core was (whoever ran
+    there: it shares the core) and whether a node of ours is pinned there."""
 
     def __init__(self, t, st, tag):
         self.t, self.topo, self.tag = t, st["topo"], tag
         self.cpus = cpumod.parse_list(self.topo["cpu"]["cpus"])
+        self.node_cpu = {n["id"]: cpumod.parse_list(n["cpus"]) for n in self.topo["nodes"]}
 
     def __enter__(self):
         self.ps, self.nu, self.t0 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
+        self.cb, self.each = cpu_busy(), node_usage(self.topo, per_node=True)
         return self
 
     def __exit__(self, *exc):
         ps, nu, t1 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
-        busy = sum(ps[k] - self.ps[k] for k in ps if k not in ("idle", "iowait")) / os.sysconf("SC_CLK_TCK")
-        other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6) / (len(self.cpus) * (t1 - self.t0))
-        self.t.noise.append({"tag": self.tag, "other_cpu": round(other, 4)})
+        cb, each = cpu_busy(), node_usage(self.topo, per_node=True)
+        tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
+        busy = sum(ps[k] - self.ps[k] for k in ps if k not in ("idle", "iowait")) / tick
+        other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6) / (len(self.cpus) * dt)
+        pinned = {c: i for i, cs in self.node_cpu.items() if len(cs) == 1 for c in cs}
+        nodes = []
+        for i, cs in self.node_cpu.items():
+            if len(cs) != 1:		# per node only for nodes with a CPU of their own
+                continue
+            c = cs[0]
+            s = sibling(c)
+            mine = (each[i] - self.each[i]) / 1e6
+            nodes.append({"id": i, "cpu": c, "busy": round(mine / dt, 4),
+                          "other": round(max(0.0, (cb[c] - self.cb[c]) / tick - mine) / dt, 4),
+                          "sibling": s, "sibling_node": pinned.get(s),
+                          "sibling_busy": round((cb[s] - self.cb[s]) / tick / dt, 4) if s is not None else None})
+        self.t.noise.append({"tag": self.tag, "other_cpu": round(other, 4), "nodes": nodes})
         return False
 
 
@@ -203,6 +248,13 @@ def log_noise(t):
         if noisy:
             t.log(f"   over {NOISY:.0%} (treat with care or rerun): " +
                   ", ".join(f"{n['tag']} {n['other_cpu']:.0%}" for n in noisy))
+        for n in t.noise:
+            if n.get("nodes"):
+                on_own = max(x["other"] for x in n["nodes"])
+                free = [x for x in n["nodes"] if x["sibling_node"] is None and x["sibling_busy"] is not None]
+                t.log(f"   {n['tag']}: others on a node's own CPU up to {on_own:.1%}" +
+                      (f"; on the free other thread of its core up to {max(x['sibling_busy'] for x in free):.1%}"
+                       if free else "; every other thread holds a node"))
     t.data["other_cpu"] = t.noise
 
 

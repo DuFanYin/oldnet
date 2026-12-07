@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--requests", type=int, default=1, help="requests, given the reference prompts in turn")
     ap.add_argument("--check", action="store_true", help="tokens must equal llama.cpp's")
     ap.add_argument("--model", type=Path, default=MODEL)
+    ap.add_argument("--placement", choices=("ccd", "spread"), default="ccd",
+                    help="emulated nodes: both threads of a core in turn (ccd), or one thread of every core first")
     ap.add_argument("--initcwnd", type=int, default=0,
                     help="emulated nodes: TCP's initial congestion and receive window (default Linux's)")
     a = ap.parse_args()
@@ -77,12 +79,13 @@ def main():
     c = planmod.costs(a.model)
     ranges, rows = planmod.layout(c, n, a.split, a.heads)
     name = (f"{'local' if a.local else 'emu'}{n}-{a.split}" + (f"-h{len(rows)}" if rows else "") +
-            (f"-cwnd{a.initcwnd}" if a.initcwnd else ""))
+            (f"-cwnd{a.initcwnd}" if a.initcwnd else "") + ("-spread" if a.placement == "spread" else ""))
     t = h.Test(name, "engine")
     t.log(f"### engine {name}: {time.strftime('%Y-%m-%d %H:%M:%S')}; {a.requests} request(s), {a.n_gen} tokens, "
           f"concurrency {a.concurrency}, {threads} thread(s) per node")
     t.data.update({"llama.cpp": h.git_version(ROOT / "third_party" / "llama.cpp"), "nodes": n, "split": a.split,
-                   "concurrency": a.concurrency, "requests": a.requests, "n_gen": a.n_gen})
+                   "concurrency": a.concurrency, "requests": a.requests, "n_gen": a.n_gen,
+                   "placement": a.placement if a.nodes else None})
 
     nc = planmod.node_reads(c, ranges, rows)
     mem = planmod.node_stored(c, ranges, rows)
@@ -117,7 +120,7 @@ def main():
         else:
             if max(mem) > NODE_MEM_GIB * 2**30 - 512 * 2**20:
                 raise RuntimeError(f"a node needs {max(mem) / 2**30:.2f} GiB of weights, more than {NODE_MEM_GIB} GiB")
-            cfg = h.pi_nodes(f"eng{n}", n, f"{NODE_MEM_GIB}G", initcwnd=a.initcwnd or None)
+            cfg = h.pi_nodes(f"eng{n}", n, f"{NODE_MEM_GIB}G", initcwnd=a.initcwnd or None, placement=a.placement)
             with h.up(t, cfg) as st:
                 topo = st["topo"]
                 t.data["initcwnd"] = topo["initcwnd"]

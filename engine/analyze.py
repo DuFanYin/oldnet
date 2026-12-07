@@ -7,9 +7,11 @@ generated token's time goes from the nodes' traces.
 Rates (rates()): per request, the tokens after the first over their span; the time to the first
 token; all requests together, every token from the first request sent to the last token received.
 Breakdown (breakdown()), for every decode step of every sequence, along its critical path (the
-nodes the token waited for): each node's graph build and compute, each hop (the sender starting
-to write to the receiver having read the whole message, on the clock all nodes share), and the
-rest (queueing, threads, sampling); and every node's compute. All in emulated time:
+nodes the token waited for): each node's graph build and compute; each hop (the sender starting
+to write to the receiver having read the whole message, on the clock all nodes share); the time a
+message waited at a node busy with other work; and the rest (send queues, threads, sampling).
+Also every node's compute. Runs before the receiver thread (commit 83bd323 and older) read a
+message only once the node was free, so their hops include that waiting. All in emulated time:
 wall-clock times are divided by the run's dilation, rates multiplied by it.
 """
 import json
@@ -82,16 +84,19 @@ def breakdown(run):
         if step == 0 or (seq, step - 1) not in tok_in:	# decode steps only: from the previous token
             continue
         total = t_tok - tok_in[(seq, step - 1)][0]
-        hops, path = [t_tok - sent], []
+        hops, path, waits = [t_tok - sent], [], []
         node = sender.get((sent, seq, step, MSG_TOKEN))
         while node is not None and (seq, step, node) in comp:
-            path.append(comp[(seq, step, node)])
-            if node == 0:
+            c = comp[(seq, step, node)]
+            path.append(c)
+            if node == 0:			# its input: the previous step's token
+                waits.append(c[0] - tok_in[(seq, step - 1)][0])
                 break
             fin = fwd_in.get((seq, step, node))
             if fin is None:
                 node = None
                 break
+            waits.append(c[0] - fin[0])
             hops.append(fin[0] - fin[1])
             node = sender.get((fin[1], seq, step, MSG_FORWARD))
         allc = [comp.get((seq, step, i)) for i in range(n)]
@@ -99,9 +104,9 @@ def breakdown(run):
             continue
         build = sum(x[1] for x in path)
         compute = sum(x[2] for x in path)
-        hop = sum(hops)
-        rows.append({"total": total, "build": build, "compute": compute, "hops": hop,
-                     "other": total - build - compute - hop, "n_hops": len(hops),
+        hop, wait = sum(hops), sum(waits)
+        rows.append({"total": total, "build": build, "compute": compute, "hops": hop, "wait": wait,
+                     "other": total - build - compute - hop - wait, "n_hops": len(hops),
                      "per_node_compute": [x[2] for x in allc], "per_node_build": [x[1] for x in allc]})
     if not rows:
         sys.exit(f"analyze: no complete decode steps in {run}")
@@ -110,7 +115,7 @@ def breakdown(run):
         return sum(r[k] for r in rows) / len(rows) / f / 1e6	# ms, emulated
 
     res = {"steps": len(rows), "dilation": f, "nodes": n,
-           "ms": {k: round(mean(k), 3) for k in ("total", "build", "compute", "hops", "other")},
+           "ms": {k: round(mean(k), 3) for k in ("total", "build", "compute", "hops", "wait", "other")},
            "path_hops": round(sum(r["n_hops"] for r in rows) / len(rows), 2),
            "per_node_compute_ms": [round(sum(r["per_node_compute"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)],
            "per_node_build_ms": [round(sum(r["per_node_build"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)]}
@@ -130,7 +135,8 @@ def main():
         m = r["ms"]
         print(f"{Path(run).name}: {r['steps']} decode steps, {r['nodes']} nodes, emulated ms per token on the critical path: "
               f"total {m['total']:.1f} = compute {m['compute']:.1f} + graph build {m['build']:.1f} + "
-              f"{r['path_hops']:g} hops {m['hops']:.1f} ({r['hop_ms']:.2f} each) + other {m['other']:.1f}")
+              f"{r['path_hops']:g} hops {m['hops']:.1f} ({r['hop_ms']:.2f} each) + waiting for a busy node "
+              f"{m['wait']:.1f} + other {m['other']:.1f}")
         print(f"  compute per node: {' '.join(f'{x:.1f}' for x in r['per_node_compute_ms'])}")
         print(f"  build per node:   {' '.join(f'{x:.2f}' for x in r['per_node_build_ms'])}")
 

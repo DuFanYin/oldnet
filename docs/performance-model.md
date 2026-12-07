@@ -33,6 +33,28 @@ Decoding is memory bound: a node's time for a step is the bytes it reads over it
 - Moving only the routed experts to other nodes does not help: they are 17% of the bytes (540 of 3120 MiB per token), and every layer adds a round trip. At best 2.67 tokens per second on these links, 3.13 on 10 Gbit links with 0.05 ms delay.
 - Only splitting every layer over several nodes makes one request faster: 5.3 tokens per second with 6 nodes per layer here, 18 with 19 nodes per layer on the faster links. The link delay sets the limit: below 1/(4δLs) = 15.6 tokens per second at 0.2 ms, however many nodes.
 
+## How small a node can be
+
+One request, the weights spread evenly over N nodes (19.4 GiB in all, without the embeddings and the n-gram table, which stay with node 0 and on disk). Each layer is split over P nodes that compute their parts at once (P = 1: not split) and the N / P groups pass the hidden state along:
+
+T(N) = min over P of T_c / P + L s (4δ + 2Pm/R + x + ε) [P > 1] + (N / P)(2δ + 32 KB / R + x + ε)
+
+where x is what a message costs beyond the links, in three settings: Linux's defaults, one more round trip for TCP's small congestion window (x = 4δ: 1.46 ms per hop, measured 1.44); TCP tuned, the initial window at 64 segments (x = 0.26 ms: 0.92 ms per hop measured); and the links alone (x = 0). Against one node holding all the weights, and against the bound T_c / N (all N nodes reading at once, the network free):
+
+![node size](figures/model_unit.svg)
+
+| weights per node | nodes | layer pipeline: defaults / tuned / links alone | split layers: defaults / tuned / links alone | (of the bound) | split layers, 10 Gbit 0.05 ms, links alone |
+|---|---|---|---|---|---|
+| 2.4 GiB | 8 | 97 / 98 / 98% (measured 97%) | 138 / 166 / 184% | 17-23% | 456% |
+| 1.3 GiB | 15 | 94 / 96 / 97% (measured 99%: two head nodes at once) | 137 / 165 / 183% | 9-12% | 553% |
+| 0.47 GiB | 41 | 85 / 90 / 92% | 134 / 162 / 180% | 3-4% | 558% |
+| 76 MiB | 256 | | 115 / 142 / 160% | 0.4-0.6% | 536% |
+| 19 MiB | 1024 | | 86 / 107 / 124% | 0.1% | 476% |
+
+- Passing the state along costs a hop per node: a pipeline keeps 85-92% at one layer per node (41 nodes), the smallest node a pipeline of whole layers has. Tuning TCP gains at most 7 points there.
+- Splitting layers turns more nodes into more bandwidth for the same token, until each split's exchange costs more than it saves (6 nodes per layer here, 19 on the faster links). On these links it stays above one node's speed down to about 40 MiB per node with Linux's defaults, 15 MiB tuned.
+- Most of the bandwidth waits on the network: with 8 nodes the split layers use 17-23% of what the nodes could read, with 41 nodes 3-4%. Link delay decides how small a node can usefully be: every split exchange costs a round trip, 80 per token, so there what a message costs beyond the links (TCP, waking the receiver, system calls) matters most.
+
 ## Many requests
 
 ![many requests](figures/model_throughput.svg)
@@ -50,4 +72,5 @@ Decoding is memory bound: a node's time for a step is the bytes it reads over it
 - Compute: batching multiplies the arithmetic per byte read. The emulated nodes compute at the host's speed and a Pi 5 core is slower, so the batched bounds are optimistic.
 - Routing is taken as uniform. Real routing is skewed: fewer distinct experts per batch (better for batching), uneven load on expert nodes (worse for them).
 - A split layer exchanges through one node (gather, then broadcast), with no overlap of exchange and compute. It assumes a layer's bytes split evenly; the attention layers have only 2 KV heads.
-- Queueing between requests (measured 4-8% below the bound).
+- Queueing between requests (measured 4-10% below the bound).
+- The software cost of a message is too small on the emulator: the nodes compute at the host's speed and times are divided by the dilation, while a Pi 5 core is several times slower. A pipeline sends a few dozen messages per token and barely notices; split layers exchange 80 times per token, so their emulated speed will be optimistic until the nodes' CPU is slowed to a Pi 5's.
