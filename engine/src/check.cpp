@@ -120,7 +120,7 @@ bool check_ref(const CheckOpts &o)
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, 0, -1, o.private_mem);
+	m.load(o.model, Part{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
 	State st;
 	st.init(m, be, m.hp.qsa_budget);
@@ -171,7 +171,7 @@ bool check_layerwise(const CheckOpts &o)
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, 0, -1, o.private_mem);
+	m.load(o.model, Part{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
 	State st;
 	st.init(m, be, m.hp.qsa_budget);

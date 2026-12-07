@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ggml-backend.h"
@@ -22,6 +23,8 @@ struct WeightSpec {
 	std::function<bool(const std::string &)> lazy;		// stay mapped, read on demand
 	std::function<bool(const std::string &)> repackable;	// may go to CPU_REPACK if supported
 	std::function<bool(const std::string &)> is_id;		// used by mul_mat_id (stacked experts)
+	// rows [lo, hi) of a 2-D tensor (its second dimension) to load; hi -1: all; unset: all
+	std::function<std::pair<int64_t, int64_t>(const std::string &)> rows;
 	int n_used = 8;						// experts per token, for the support probe
 	bool private_mem = false;				// node mode: read the rest into private memory
 };

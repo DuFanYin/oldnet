@@ -15,8 +15,9 @@
 enum MsgType : uint16_t {
 	MSG_HELLO = 1,		// first message on a connection: step = role (ROLE_*)
 	MSG_REQUEST,		// client -> node 0: T prompt tokens; step = tokens to generate
-	MSG_FORWARD,		// node i -> i+1: T tokens (int32) then [n_embd*hc, T] f32 hidden state
-	MSG_TOKEN,		// last node -> node 0: one sampled token at pos
+	MSG_FORWARD,		// node i -> i+1, or the last with layers -> the head's nodes (T = 1):
+				// T tokens (int32) then [n_embd*hc, T] f32 hidden state
+	MSG_TOKEN,		// a node with rows of the head -> node 0: its best token at pos (int32 id, f32 logit)
 	MSG_OUTPUT,		// node 0 -> client: one generated token; T = 1 if it is the last
 	MSG_END,		// along the ring: the sequence is over, free its state
 	MSG_SHUTDOWN,		// client -> node 0, then along the ring: write the trace and exit

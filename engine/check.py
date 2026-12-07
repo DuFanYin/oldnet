@@ -3,10 +3,11 @@
 
   docker exec swarm uv run engine/check.py [--model models/<first shard>.gguf] [-t 16]
 
-Builds the engine, makes llama.cpp's reference outputs once per model and llama.cpp commit
-(runs/ref/<model>-<commit>/, with engine/build/dump-ref), then runs the reference prompt with
-the weights mapped and with the weights loaded as a node does, and every layer alone. Exits 0
-only if every saved tensor and every greedy token matches.
+Builds the engine, makes llama.cpp's reference outputs once per model, llama.cpp commit and
+prompt (runs/ref/<model>-<commit>[-p<k>]/, with engine/build/dump-ref), then runs the first prompt
+with the weights mapped, with the weights loaded as a node does, and every layer alone, and the
+other prompts with the weights mapped. Exits 0 only if every saved tensor and every greedy token
+matches. engine/run.py --check gives the requests these prompts in turn.
 """
 import argparse
 import resource
@@ -17,6 +18,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "engine" / "build"
 MODEL = ROOT / "models" / "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
+PROMPTS = [	# different texts, so that requests in flight have different histories
+    "The history of distributed computing begins with",
+    "Here is a simple recipe for bread: first, mix",
+    "In a small village by the sea, an old fisherman told the children a story about",
+    'def fibonacci(n):\n    """Return the n-th Fibonacci number."""\n',
+]
 
 
 def no_core():
@@ -27,11 +34,12 @@ def run(cmd, **kw):
     return subprocess.run([str(c) for c in cmd], text=True, capture_output=True, preexec_fn=no_core, **kw)
 
 
-def ref_dir(model):
-    """Where llama.cpp's reference outputs for model are, for the llama.cpp commit checked out."""
+def ref_dir(model, k=0):
+    """Where llama.cpp's reference outputs for model and PROMPTS[k] are, for the llama.cpp commit
+    checked out."""
     llama = run(["git", "-c", "safe.directory=*", "-C", ROOT / "third_party" / "llama.cpp", "rev-parse", "--short=7",
                  "HEAD"]).stdout.strip()
-    return ROOT / "runs" / "ref" / f"{Path(model).name.split('-0000')[0]}-{llama}"
+    return ROOT / "runs" / "ref" / (f"{Path(model).name.split('-0000')[0]}-{llama}" + (f"-p{k}" if k else ""))
 
 
 def ref_tokens(ref):
@@ -51,16 +59,20 @@ def main():
         if p.returncode:
             sys.exit(f"check: build failed\n{p.stdout[-3000:]}{p.stderr[-3000:]}")
 
-    ref = ref_dir(a.model)
-    if not (ref / "tokens.txt").exists():
-        print(f"making llama.cpp's reference outputs in {ref}", flush=True)
-        p = run([BUILD / "dump-ref", "-m", a.model, "-o", ref, "-t", a.t])
-        if p.returncode:
-            sys.exit(f"check: dump-ref failed\n{p.stderr[-3000:]}")
+    refs = [ref_dir(a.model, k) for k in range(len(PROMPTS))]
+    for ref, prompt in zip(refs, PROMPTS):
+        if not (ref / "tokens.txt").exists():
+            print(f"making llama.cpp's reference outputs in {ref}", flush=True)
+            p = run([BUILD / "dump-ref", "-m", a.model, "-o", ref, "-p", prompt, "-t", a.t])
+            if p.returncode:
+                sys.exit(f"check: dump-ref failed\n{p.stderr[-3000:]}")
 
     ok = True
-    for name, extra in (("weights mapped", ["--ref", ref]), ("weights as a node loads them", ["--ref", ref, "--private"]),
-                        ("each layer alone", ["--layerwise", ref])):
+    ref = refs[0]
+    checks = [("weights mapped", ["--ref", ref]), ("weights as a node loads them", ["--ref", ref, "--private"]),
+              ("each layer alone", ["--layerwise", ref])]
+    checks += [(f"prompt {k}, weights mapped", ["--ref", refs[k]]) for k in range(1, len(refs))]
+    for name, extra in checks:
         p = run([BUILD / "swarm-node", *extra, "--model", a.model, "-t", a.t])
         lines = p.stdout.strip().splitlines()
         verdict = lines[-1] if lines else "no output"

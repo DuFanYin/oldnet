@@ -51,21 +51,39 @@ static ggml_context *meta_ctx(size_t n)
 	return ggml_init(ip);
 }
 
-// read a tensor's bytes from its shard, then drop them from the page cache: the copy in memory
-// is what counts, a real node would not keep a second one in a disk cache
-static void read_tensor(const GgufModel &m, const TensorInfo &ti, std::vector<char> &tmp, std::vector<int> &fds)
+// read bytes of a shard, then drop them from the page cache: the copy in memory is what
+// counts, a real node would not keep a second one in a disk cache
+static void read_bytes(const GgufModel &m, int shard, size_t offset, size_t n, std::vector<char> &tmp,
+		       std::vector<int> &fds)
 {
-	int &fd = fds[ti.shard];
-	if (fd < 0 && (fd = open(m.paths[ti.shard].c_str(), O_RDONLY)) < 0)
-		die("cannot open %s", m.paths[ti.shard].c_str());
-	tmp.resize(ti.nbytes);
-	for (size_t done = 0; done < ti.nbytes;) {
-		ssize_t r = pread(fd, tmp.data() + done, ti.nbytes - done, ti.offset + done);
+	int &fd = fds[shard];
+	if (fd < 0 && (fd = open(m.paths[shard].c_str(), O_RDONLY)) < 0)
+		die("cannot open %s", m.paths[shard].c_str());
+	tmp.resize(n);
+	for (size_t done = 0; done < n;) {
+		ssize_t r = pread(fd, tmp.data() + done, n - done, offset + done);
 		if (r <= 0)
-			die("cannot read %s", m.paths[ti.shard].c_str());
+			die("cannot read %s", m.paths[shard].c_str());
 		done += r;
 	}
-	posix_fadvise(fd, ti.offset, ti.nbytes, POSIX_FADV_DONTNEED);
+	posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
+}
+
+// where a wanted tensor's bytes are in its shard: the whole tensor, or a range of its rows
+struct Slice {
+	size_t offset, nbytes;
+	int64_t lo, hi;		// rows, or 0, -1: all
+};
+
+static Slice slice_of(const std::string &name, const TensorInfo &ti, const WeightSpec &spec)
+{
+	auto [lo, hi] = spec.rows ? spec.rows(name) : std::make_pair<int64_t, int64_t>(0, -1);
+	if (hi < 0 || (lo == 0 && hi == ti.meta->ne[1]))
+		return { ti.offset, ti.nbytes, 0, -1 };
+	if (ggml_n_dims(ti.meta) != 2 || lo < 0 || hi > ti.meta->ne[1] || lo >= hi)
+		die("%s: rows %lld-%lld of a [%lld, %lld] tensor", name.c_str(), (long long)lo, (long long)hi,
+		    (long long)ti.meta->ne[0], (long long)ti.meta->ne[1]);
+	return { ti.offset + lo * ti.meta->nb[1], (size_t)(hi - lo) * ti.meta->nb[1], lo, hi };
 }
 
 void Weights::load(const GgufModel &m, const WeightSpec &spec)
@@ -81,7 +99,8 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		if (!spec.want(name))
 			continue;
 		Where w = (spec.lazy(name) || !spec.private_mem) ? MAPPED : PRIVATE;
-		if (!spec.lazy(name) && repack && spec.repackable(name) &&
+		// a range of rows stays in the plain layout: repacking interleaves rows in groups
+		if (!spec.lazy(name) && repack && spec.repackable(name) && slice_of(name, t, spec).hi < 0 &&
 		    repack_supported(dev, repack, t.meta, spec.is_id(name), spec.n_used))
 			w = REPACKED;
 		plan.push_back({ name, w });
@@ -113,15 +132,17 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 				 ctx_repack = meta_ctx(n[REPACKED]) };
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
-		ggml_tensor *t = ggml_dup_tensor(ctx[w], ti.meta);
+		const Slice sl = slice_of(name, ti, spec);
+		ggml_tensor *t = sl.hi < 0 ? ggml_dup_tensor(ctx[w], ti.meta)
+					   : ggml_new_tensor_2d(ctx[w], ti.meta->type, ti.meta->ne[0], sl.hi - sl.lo);
 		ggml_set_name(t, name.c_str());
 		index[name] = t;
-		bytes += ti.nbytes;
+		bytes += sl.nbytes;
 		if (w == MAPPED) {
-			if (ggml_backend_tensor_alloc(map_bufs[ti.shard], t, (char *)maps[ti.shard] + ti.offset) !=
+			if (ggml_backend_tensor_alloc(map_bufs[ti.shard], t, (char *)maps[ti.shard] + sl.offset) !=
 			    GGML_STATUS_SUCCESS)
 				die("cannot place %s", name.c_str());
-			mapped += ti.nbytes;
+			mapped += sl.nbytes;
 		}
 	}
 	if (n[PRIVATE] && !(buf_priv = ggml_backend_alloc_ctx_tensors_from_buft(ctx_priv, ggml_backend_cpu_buffer_type())))
@@ -136,13 +157,14 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		if (w == MAPPED)
 			continue;
 		const TensorInfo &ti = m.tensors.at(name);
+		const Slice sl = slice_of(name, ti, spec);
 		if (maps[ti.shard] && !spec.private_mem)	// mmap mode: straight from the mapping
-			ggml_backend_tensor_set(index[name], (char *)maps[ti.shard] + ti.offset, 0, ti.nbytes);
+			ggml_backend_tensor_set(index[name], (char *)maps[ti.shard] + sl.offset, 0, sl.nbytes);
 		else {
-			read_tensor(m, ti, tmp, fds);
-			ggml_backend_tensor_set(index[name], tmp.data(), 0, ti.nbytes);
+			read_bytes(m, ti.shard, sl.offset, sl.nbytes, tmp, fds);
+			ggml_backend_tensor_set(index[name], tmp.data(), 0, sl.nbytes);
 		}
-		(w == REPACKED ? repacked : priv) += ti.nbytes;
+		(w == REPACKED ? repacked : priv) += sl.nbytes;
 	}
 	for (int fd : fds)
 		if (fd >= 0)

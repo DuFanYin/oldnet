@@ -48,5 +48,21 @@ Requests in flight fill the pipeline: while one sequence's step is on node 3, an
 Total tokens per second (emulated), from the first request sent to the last token received.
 
 - Up to 4 requests the throughput grows almost in proportion; then it stops near 16 tokens per second, the rate of the slowest node: the last one computes the output head (523 MiB per token) and layer 39 in 60 ms, a limit of 16.6.
-- 15 nodes do not raise the limit: the last node holds the same layer and head. Splitting the output head itself (by vocabulary rows over several nodes), or batching the sequences that wait on a node so that its weights are read once for all of them, are the next steps.
+- 15 nodes do not raise the limit: the last node holds the same layer and head. Splitting the output head lifts it (next section).
 - llama.cpp RPC cannot do this: every step of every sequence goes through node 0, which also drives the computation.
+
+## Splitting the output head
+
+The output head can go to nodes of its own, split by rows (token ids). The last node with layers sends the last position's state (32 KB) to each of them; each sends its best token and that token's logit to node 0, which takes the best one: the same token as greedy sampling over all logits, so every token still equals llama.cpp's. `engine/plan.py` picks the number of head nodes that makes the slowest node fastest: 1 of 8 nodes, 2 of 15. Bounds from the [performance model](performance-model.md).
+
+| | 8 nodes | 15 nodes |
+|---|---|---|
+| one request | 2.66 | 2.71 |
+| requests in flight | 16.68 (8), 17.14 (16) | 29.22 (15) |
+| head on the last node | 15.24 (8), 15.63 (16) | 16.21 (15) |
+| bound | 18.9 | 32.3 |
+
+- 15 nodes reach 1.8 times the throughput with the head on the last node. The slowest node is now node 12 (layers 36-39, 31.7 ms per token); the two head nodes take 28 ms each.
+- With 8 nodes the head node is still the slowest (53.5 ms per token). The gain, 10%, is not established yet: each figure is one run, and under load the 8 nodes computed 2-7% slower than alone (not so with 15 nodes; the cause is not known yet).
+- A single request gets faster too: two head nodes compute their halves at once, 368 ms per token against 388 on 15 nodes.
+- The runs reach 90-91% of the bound: with the slowest node's time under load in place of the model's, 93-95%; the rest is requests queueing behind the slowest node.

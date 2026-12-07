@@ -79,18 +79,32 @@ bool Hparams::is_ple(int il) const
 	return false;
 }
 
-void Model::load(const std::string &path, int first_, int last_, bool private_mem)
+void Model::load(const std::string &path, const Part &part, bool private_mem)
 {
 	g.open(path);
 	if (g.arch != "qwen4exp")
 		die("%s: architecture %s, expected qwen4exp", path.c_str(), g.arch.c_str());
 	hp.load(g);
-	first = first_;
-	last = last_ < 0 ? hp.n_layer - 1 : last_;
-	if (first < 0 || last >= hp.n_layer || first > last)
-		die("layers %d-%d out of 0-%d", first, last, hp.n_layer - 1);
-	has_embd = first == 0;
-	has_head = last == hp.n_layer - 1;
+	if (part.first < 0) {
+		first = 0;
+		last = -1;
+	} else {
+		first = part.first;
+		last = part.last < 0 ? hp.n_layer - 1 : part.last;
+		if (last >= hp.n_layer || first > last)
+			die("layers %d-%d out of 0-%d", first, last, hp.n_layer - 1);
+	}
+	const bool has_last = has_layers() && last == hp.n_layer - 1;
+	head_lo = part.head_lo;
+	head_hi = part.head_hi < 0 ? (has_last ? hp.n_vocab : head_lo) : part.head_hi;
+	if (head_lo < 0 || head_hi > hp.n_vocab || head_lo > head_hi)
+		die("head rows %lld-%lld out of 0-%d", (long long)head_lo, (long long)head_hi, hp.n_vocab);
+	has_embd = has_layers() && first == 0;
+	has_head = head_lo < head_hi;
+	if (!has_layers() && !has_head)
+		die("a node needs layers or rows of the head");
+	if (has_layers() && has_head && !(has_last && head_lo == 0 && head_hi == hp.n_vocab))
+		die("a node with layers holds the head only with the last layer and all of it");
 	auto want = [&](const std::string &name) {
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
@@ -109,6 +123,9 @@ void Model::load(const std::string &path, int first_, int last_, bool private_me
 	};
 	WeightSpec spec;
 	spec.want = want;
+	spec.rows = [&](const std::string &n) {	// output.weight: one row per token id
+		return n == "output.weight" ? std::make_pair(head_lo, head_hi) : std::make_pair<int64_t, int64_t>(0, -1);
+	};
 	spec.lazy = [](const std::string &n) { return n == "per_layer_token_embd.weight"; };
 	// the matrices of matrix products may be repacked; not the tables read with get_rows, not
 	// the conv kernels (reshaped in the graph)
@@ -449,6 +466,21 @@ struct G {
 	}
 };
 
+// The output head (this node's rows of it) on the hidden state res [n_embd, hc, T]: logits of
+// every position, or of the last one (the head is per token, so taking the last position first
+// gives the same numbers).
+ggml_tensor *head_graph(G &g, const Model &m, ggml_tensor *res, bool all_logits)
+{
+	const int T = res->ne[2];
+	ggml_tensor *r = res;
+	if (!all_logits && T > 1)
+		r = ggml_view_3d(g.ctx, res, g.hp.n_embd, g.hp.hc, 1, res->nb[1], res->nb[2], res->nb[2] * (T - 1));
+	G hg{ g.ctx, g.hp, (int)r->ne[2], g.probes };
+	ggml_tensor *hn = hg.hc_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur;
+	g.probe(hn, "result_norm");
+	return g.probe(ggml_mul_mat(g.ctx, m.output, hn), "result_output");
+}
+
 } // namespace
 
 // PLE n-gram rows of the T tokens just appended to st.tokens (see the design notes)
@@ -492,6 +524,8 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	const bool all_logits = in.all_logits;
 	if (T <= 0)
 		die("a step needs tokens");
+	if (!m.has_layers())
+		die("this node has no layers: Runner::head");
 	if (n_kv > st.n_ctx)
 		die("context %d exceeds %d", n_kv, st.n_ctx);
 	if (n_kv > hp.qsa_budget)
@@ -546,17 +580,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		res = g.probe(g.hc_combine(res, cur, fm.inject), "l_last", il);
 	}
 
-	ggml_tensor *t_out;
-	if (m.has_head) {
-		ggml_tensor *r = res;
-		if (!all_logits && T > 1)	// only the last position: the head is per token
-			r = ggml_view_3d(ctx, res, hp.n_embd, hp.hc, 1, res->nb[1], res->nb[2], res->nb[2] * (T - 1));
-		G hg{ ctx, hp, (int)r->ne[2], g.probes };
-		ggml_tensor *hn = hg.hc_mix(ggml_cont(ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur;
-		g.probe(hn, "result_norm");
-		t_out = g.probe(ggml_mul_mat(ctx, m.output, hn), "result_output");
-	} else
-		t_out = res;
+	ggml_tensor *t_out = m.has_head ? head_graph(g, m, res, all_logits) : res;
 	ggml_set_output(t_out);
 	ggml_build_forward_expand(gf, t_out);
 	for (ggml_tensor *s : stores)
@@ -620,4 +644,32 @@ int greedy(const float *logits, int n_vocab)
 		if (logits[i] > logits[best])
 			best = i;
 	return best;
+}
+
+void Runner::head(const float *hidden, int T, StepOut &out)
+{
+	const Hparams &hp = m.hp;
+	if (!m.has_head || m.has_layers())
+		die("Runner::head is for a node with only rows of the head");
+	const uint64_t t0 = mono_ns();
+	ggml_init_params ip = { ggml_tensor_overhead() * 256 + ggml_graph_overhead(), nullptr, true };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_cgraph *gf = ggml_new_graph(ctx);
+	G g{ ctx, hp, T, nullptr };
+	ggml_tensor *t_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hp.n_embd, hp.hc, T);
+	ggml_set_input(t_in);
+	ggml_tensor *t_out = head_graph(g, m, t_in, false);
+	ggml_set_output(t_out);
+	ggml_build_forward_expand(gf, t_out);
+	if (!ggml_gallocr_alloc_graph(ga, gf))
+		die("cannot allocate the compute graph");
+	ggml_backend_tensor_set(t_in, hidden, 0, (size_t)hp.n_embd * hp.hc * T * sizeof(float));
+	const uint64_t t1 = mono_ns();
+	if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
+		die("compute failed");
+	build_ns = t1 - t0;
+	compute_ns = mono_ns() - t1;
+	out.logits.resize(ggml_nelements(t_out));
+	ggml_backend_tensor_get(t_out, out.logits.data(), 0, ggml_nbytes(t_out));
+	ggml_free(ctx);
 }

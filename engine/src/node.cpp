@@ -43,8 +43,9 @@ static void info(const std::string &path, int la, int lb)
 	}
 }
 
-// bytes each layer reads per token (its weights, with n_used of the stacked experts) and stores,
-// and the same for the output head; plan.py splits the layers with these
+// bytes each layer reads per token (its weights, with n_used of the stacked experts) and stores;
+// for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
+// (a shard of the head reads the rest whole and its share of the rows). plan.py splits with these
 static void costs(const std::string &path)
 {
 	GgufModel m;
@@ -52,18 +53,24 @@ static void costs(const std::string &path)
 	const int L = m.key_i("qwen4exp.block_count"), E = m.key_i("qwen4exp.expert_count"),
 		  U = m.key_i("qwen4exp.expert_used_count");
 	std::vector<double> read(L, 0), stored(L, 0);
-	double head = 0;
+	double head = 0, rows_bytes = 0;
+	int64_t vocab = 0;
 	for (const auto &[name, t] : m.tensors) {
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1) {
 			stored[il] += t.nbytes;
 			read[il] += name.find("_exps.") != std::string::npos ? (double)t.nbytes * U / E : t.nbytes;
-		} else if (name.rfind("output", 0) == 0)
+		} else if (name.rfind("output", 0) == 0) {
 			head += t.nbytes;
+			if (name == "output.weight") {
+				rows_bytes = t.nbytes;
+				vocab = t.meta->ne[1];
+			}
+		}
 	}
 	for (int il = 0; il < L; il++)
 		printf("layer %d %.0f %.0f\n", il, read[il], stored[il]);
-	printf("head %.0f %.0f\n", head, head);
+	printf("head %.0f %.0f %lld %.0f\n", head, head, (long long)vocab, rows_bytes);
 }
 
 static void usage()

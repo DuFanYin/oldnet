@@ -41,19 +41,29 @@ struct LayerW {
 	ggml_tensor *ple_key, *ple_value, *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv1d;
 };
 
+// What a node holds: a range of layers (layer 0 brings the embeddings) and a range of rows of the
+// output head (token ids). The defaults are the whole model.
+struct Part {
+	int first = 0, last = -1;		// layers; last -1: through the last layer; first -1: none
+	int64_t head_lo = 0, head_hi = -1;	// output rows [lo, hi); hi -1: all of them if the node
+						// has the last layer, else none
+};
+
 struct Model {
 	GgufModel g;
 	Hparams hp;
 	Weights w;
-	int first = 0, last = -1;	// this node's layers
+	int first = 0, last = -1;	// this node's layers (none if first > last)
+	int64_t head_lo = 0, head_hi = 0;	// its rows of the output head (none if equal)
 	bool has_embd = false, has_head = false;
 	ggml_tensor *tok_embd = nullptr, *ple_table = nullptr;
 	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr, *output = nullptr;
 	std::vector<LayerW> L;
 
-	// layers first..last; the first layer brings the embeddings, the last one the output head.
+	// A node holds layers, rows of the head, or both if it has the last layer and the whole head.
 	// private_mem: node mode (weights in the process's own memory), else everything mapped
-	void load(const std::string &path, int first, int last, bool private_mem);
+	void load(const std::string &path, const Part &part, bool private_mem);
+	bool has_layers() const { return first <= last; }
 };
 
 // State of one sequence on this node's layers: written by step() (see model.cpp on the order).
@@ -86,7 +96,7 @@ struct StepIn {
 
 struct StepOut {
 	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless this node has the head
-	std::vector<float> logits;		// [n_vocab, 1 or T] if this node has the head
+	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
 };
 
 struct Runner {
@@ -101,6 +111,10 @@ struct Runner {
 	~Runner();
 
 	void step(State &st, const StepIn &in, StepOut &out);
+
+	// A node with only rows of the head: their logits for the last of T positions of the hidden
+	// state [n_embd, hc, T] (out.logits).
+	void head(const float *hidden, int T, StepOut &out);
 };
 
 // Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).
