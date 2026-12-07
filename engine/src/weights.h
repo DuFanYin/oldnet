@@ -1,0 +1,43 @@
+// Weights a node needs, as ggml tensors.
+//
+// Every tensor goes to one of three places:
+//   repacked  the matrices ggml's CPU backend can repack (CPU_REPACK: an interleaved layout with
+//             faster kernels, as llama.cpp loads them): the routed experts
+//   mapped    lazy tensors read from disk on demand (the PLE n-gram table), and in mmap mode
+//             everything else too (fast to start, for single-process development)
+//   private   in node mode everything else, read into the node's own memory, so that it counts
+//             against the node's cgroup like a real machine's RAM
+#pragma once
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "ggml-backend.h"
+#include "ggml.h"
+#include "gguf_model.h"
+
+struct WeightSpec {
+	std::function<bool(const std::string &)> want;		// tensors this node needs
+	std::function<bool(const std::string &)> lazy;		// stay mapped, read on demand
+	std::function<bool(const std::string &)> repackable;	// may go to CPU_REPACK if supported
+	std::function<bool(const std::string &)> is_id;		// used by mul_mat_id (stacked experts)
+	int n_used = 8;						// experts per token, for the support probe
+	bool private_mem = false;				// node mode: read the rest into private memory
+};
+
+struct Weights {
+	std::map<std::string, ggml_tensor *> index;
+	size_t bytes = 0, repacked = 0, mapped = 0, priv = 0;
+
+	void load(const GgufModel &m, const WeightSpec &spec);
+	ggml_tensor *find(const std::string &name) const;
+	ggml_tensor *get(const std::string &name) const;	// dies if absent
+
+private:
+	std::vector<void *> maps;				// per shard, null if not mapped
+	std::vector<size_t> map_sizes;
+	std::vector<ggml_backend_buffer_t> map_bufs;
+	ggml_context *ctx_map = nullptr, *ctx_priv = nullptr, *ctx_repack = nullptr;
+	ggml_backend_buffer_t buf_priv = nullptr, buf_repack = nullptr;
+};
