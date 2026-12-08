@@ -16,9 +16,11 @@ engine.analyze reads.
 pad their CPU work to its speed (sim/devices.py, the design notes); host: the CPU stays
 at the host's (a Pi 5's bandwidth).
 --split-layers P: groups of P nodes, every layer split over the nodes of its group
-(the design notes). Summing in another order than llama.cpp, the tokens are not
-llama.cpp's: --check then compares with the same split in one process (engine.check.split_ref),
-bit for bit, and reports how far the tokens follow llama.cpp's.
+(the design notes). Emulated nodes send their partial results to their group by
+multicast (--sync multicast, the default; the design notes), local ones over TCP.
+Summing in another order than llama.cpp, the tokens are not llama.cpp's: --check then compares
+with the same split in one process (engine.check.split_ref), bit for bit, and reports how far the
+tokens follow llama.cpp's.
 """
 import argparse
 import subprocess
@@ -33,6 +35,7 @@ from sim import harness as h
 from sim.devices import DEVICES, cpu_padding
 
 PORT = 7100
+MULTICAST_PORT = 7200
 NODE_MEM_GIB = 4        # a Raspberry Pi-class node; checked against the plan
 
 
@@ -76,6 +79,13 @@ def options():
                          "shared, so more is a deliberate choice)")
     ap.add_argument("--initcwnd", type=int, default=0,
                     help="emulated nodes: TCP's initial congestion and receive window (default Linux's)")
+    ap.add_argument("--sync", choices=("multicast", "tcp"), default=None,
+                    help="split layers: partial results to the group by multicast (default with --nodes) or to "
+                         "each node over TCP (the only way with --local)")
+    ap.add_argument("--link", default=None, metavar="RATE,DELAY",
+                    help="emulated nodes: every access link's rate and delay, e.g. 10gbit,0.05ms (default 1gbit,0.2ms)")
+    ap.add_argument("--loss", default=None, metavar="PCT",
+                    help="emulated nodes: packets lost on every access link, e.g. 1%% (default none)")
     a = ap.parse_args()
 
     a.n = a.local or a.nodes
@@ -100,6 +110,16 @@ def options():
         if a.check or a.requests != 1:
             ap.error("--context makes one request and checks nothing")
         a.prompts = "long"
+    a.sync = a.sync or ("multicast" if a.nodes and a.P else "tcp")
+    if a.sync == "multicast" and not (a.nodes and a.P):
+        ap.error("--sync multicast: split layers on emulated nodes")
+    if a.loss and not a.nodes:
+        ap.error("--loss: emulated nodes")
+    a.rate = a.delay = None
+    if a.link:
+        if not a.nodes or a.link.count(",") != 1:
+            ap.error("--link RATE,DELAY: emulated nodes, e.g. 10gbit,0.05ms")
+        a.rate, a.delay = a.link.split(",")
     if a.prompts == "long" and a.check and a.threads != 1:
         ap.error("the long prompts' references use one thread (attention splits the cache over the threads "
                  "from 512 positions on): --threads 1")
@@ -128,6 +148,9 @@ def run_name(a, rows):
     name = f"{'local' if a.local else 'emu'}{a.n}-{a.split}"
     name += f"-s{a.P}" if a.P else f"-h{len(rows)}" if rows else ""
     name += f"-cwnd{a.initcwnd}" if a.initcwnd else ""
+    name += "-mcast" if a.sync == "multicast" else ""
+    name += f"-loss{a.loss.rstrip('%')}" if a.loss else ""
+    name += f"-link{a.rate}-{a.delay}" if a.link else ""
     name += "-spread" if a.placement == "spread" else ""
     name += f"-ctx{a.context}" if a.context else "-long" if a.prompts == "long" else ""
     if a.device != "host":
@@ -162,7 +185,8 @@ class Run:
                        "n_gen": a.n_gen, "placement": a.placement if a.nodes else None,
                        "cpus": a.cpus if a.nodes else None, "node_mem_gib": a.node_mem if a.nodes else None,
                        "device": a.device, "cpu_ratio": list(a.cpu) if a.cpu else None,
-                       "mem_bw": DEVICES[a.device].mem_bw})
+                       "mem_bw": DEVICES[a.device].mem_bw, "sync": a.sync if a.P else None,
+                       "loss": a.loss, "link": a.link})
         ranges, rows = self.ranges, self.rows
         if a.P:
             reads = planmod.split_nodes(c, ranges, rows, a.P)
@@ -199,7 +223,8 @@ class Run:
     def write_plan(self, addrs, dilation):
         a, path = self.a, self.t.out / "plan.txt"
         planmod.write(path, a.model, self.c, self.ranges, self.rows, addrs, ctx=self.ctx, threads=a.threads,
-                      trace=self.t.out / "trace", P=a.P, pad=cpu_padding(a.device, dilation, a.cpu))
+                      trace=self.t.out / "trace", P=a.P, pad=cpu_padding(a.device, dilation, a.cpu),
+                      multicast=MULTICAST_PORT if a.sync == "multicast" else 0)
         return path
 
     def local(self):
@@ -222,7 +247,8 @@ class Run:
         """the nodes on the emulator, the client in node 0"""
         t, a = self.t, self.a
         cfg = h.pi_nodes(f"eng{a.n}", a.n, f"{int(a.node_mem * 1024)}M", initcwnd=a.initcwnd or None,
-                         placement=a.placement, cpus=a.cpus, device=a.device)
+                         placement=a.placement, cpus=a.cpus, device=a.device, loss=a.loss, rate=a.rate,
+                         delay=a.delay)
         with h.up(t, cfg) as st:
             topo = st["topo"]
             t.data["initcwnd"] = topo["initcwnd"]

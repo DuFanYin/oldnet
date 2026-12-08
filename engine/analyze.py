@@ -23,7 +23,7 @@ per token ends when node 0 has the last part of the token from the network (its 
 group, is not timed). sync_breakdown(), each sync at each node: from its own part being ready (its
 first send of it) to the last of the others' parts read, split into waiting for the slowest node
 (the last of the others to be ready, after this one) and the network (from then to that part read:
-sending P - 1 parts one after another, the links, reading).
+sending it, P - 1 copies one after another over TCP or one by multicast, the links, reading).
 
 At the bandwidth cap ("corrected"): resctrl's cap does not hold for a node that reads in bursts
 (bench.stage0 burst: up to 1.7 times the cap at 2.4 ms on, 3.1 ms off), as nodes of split layers
@@ -43,7 +43,7 @@ from sim.devices import DEVICES
 
 EV = struct.Struct("<QQIIIHH")                  # t, b, seq, step, a, kind, node (engine/src/net.h Event)
 EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC, EV_CPU, EV_STEP = 1, 2, 3, 4, 5, 6, 7
-MSG_FORWARD, MSG_TOKEN, MSG_PARTIAL = 3, 4, 9
+MSG_FORWARD, MSG_TOKEN, MSG_PARTIAL, MSG_RESENT = 3, 4, 9, 12
 PIPE_GBS = DEVICES["pi5"].mem_bw  # the cap of runs that do not record it (summary.json's mem_bw, since 12-08)
 
 
@@ -233,25 +233,33 @@ def breakdown(run):
     return res
 
 
-def sync_breakdown(events, n, P, steps, ranges):
+def sync_breakdown(events, n, P, steps, ranges, copies):
     """per sync, mean over the nodes and the decode steps given ((seq, step) pairs): ns waiting for the
-    slowest node and ns of network (wall clock). None for runs before MSG_PARTIAL carried the step
-    (each node's sends per step must be 2 syncs per layer of its group to P - 1 nodes)."""
+    slowest node and ns of network (wall clock). copies: the sends of a part, P - 1 over TCP, 1 by
+    multicast (a part asked for again goes as MSG_RESENT, not counted). A step where a node sent
+    other than 2 parts per layer of its group, `copies` each (a part sent again before MSG_RESENT
+    existed), is left out; None if every step is (runs before MSG_PARTIAL carried the step)."""
     sends, sender = {}, {}
     for t, _, seq, step, a, kind, node in events:
         if kind == EV_SEND_START and a == MSG_PARTIAL:
             sends.setdefault((node, seq, step), []).append(t)
             sender[(t, seq, step)] = node
+    odd = set()
     for (node, seq, step), v in sends.items():
         a, b = ranges[node // P]
-        if (seq, step) in steps and len(v) != 2 * (b - a + 1) * (P - 1):
-            return None, None
+        if (seq, step) in steps and len(v) != 2 * (b - a + 1) * copies:
+            odd.add((seq, step))
+    steps = steps - odd
+    if not steps:
+        return None, None
     for v in sends.values():
         v.sort()
-    ready = {k: v[::P - 1] for k, v in sends.items()}   # P - 1 sends per sync, in sync order
-    sync_of = {(t, seq, step): i // (P - 1) for (node, seq, step), v in sends.items() for i, t in enumerate(v)}
-    last = {}
+    ready = {k: v[::copies] for k, v in sends.items()}  # `copies` sends per sync, in sync order
+    sync_of = {(t, seq, step): i // copies for (node, seq, step), v in sends.items() for i, t in enumerate(v)}
+    last, resent = {}, set()
     for t, b, seq, step, a, kind, node in events:
+        if kind == EV_RECV and a == MSG_RESENT:		# its last part came again over TCP: left out
+            resent.add((node, seq, step))
         if kind == EV_RECV and a == MSG_PARTIAL and (b, seq, step) in sender:
             k = sync_of[(b, seq, step)]
             key = (node, seq, step, k)
@@ -260,6 +268,8 @@ def sync_breakdown(events, n, P, steps, ranges):
     count = 0
     for seq, step in steps:
         for j in range(n):
+            if (j, seq, step) in resent:
+                continue
             g0 = j - j % P
             own = ready.get((j, seq, step), [])
             for k, r in enumerate(own):
@@ -312,7 +322,9 @@ def split_breakdown(run):
            "group_ms": [round(x, 3) for x in groups], "between_groups_ms": round(total - sum(groups), 3),
            "graphs_per_step": sum(rows[0]["graphs"]) / n,
            **{f"per_node_{k}_ms": v for k, v in per.items()}}
-    slow, net = sync_breakdown(events, n, P, {(r["seq"], r["step"]) for r in rows}, summary["plan"]["ranges"])
+    copies = 1 if summary.get("sync") == "multicast" else P - 1
+    slow, net = sync_breakdown(events, n, P, {(r["seq"], r["step"]) for r in rows}, summary["plan"]["ranges"],
+                               copies)
     if slow is not None:
         res["sync_ms"] = {"slowest_node": round(slow / f / 1e6, 4), "network": round(net / f / 1e6, 4)}
     fac = cap_factors(summary)

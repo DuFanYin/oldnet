@@ -9,7 +9,7 @@ swarm's own engine (`engine/`) runs Qwen4-35B-A3B Q4_K_M over many small nodes, 
 | layer | files |
 |---|---|
 | reading the model | `gguf_model` (GGUF files and metadata), `weights` (a node's tensors, mapped or in its own memory, a share of them with split layers) |
-| computing | `model` (hyper-parameters, loading a node's part, a sequence's state), `graph` (the model's ops on ggml), `runner` (one step: one graph, or three per layer cut at the syncs), `pad` (emulating a slower CPU) |
+| computing | `model` (hyper-parameters, loading a node's part, a sequence's state), `graph` (the model's ops on ggml), `runner` (one step: one graph, or three per layer cut at the syncs; decode steps' graphs kept), `pad` (emulating a slower CPU) |
 | the plan | `plan` (the plan file `engine/plan.py` writes, who does what, where each node's messages go) |
 | a node | `node` (messages, syncs, the main loop), `net` (connections, sender threads, the trace) |
 | programs | `main.cpp` (`swarm-node`: a node of a run, the checks, `--costs` for `plan.py`), `client.cpp` (`swarm-client`), `tools/dump_ref.cpp` (`dump-ref`: llama.cpp's reference outputs) |
@@ -19,7 +19,7 @@ The Python beside it, run from the repository's root with `uv run -m engine.<mod
 
 ## Correctness
 
-The engine follows llama.cpp's graph for this model on the same ggml: the fused hyper-connection ops, the routed experts in `CPU_REPACK`, QSA with its indexer (see Long context below), prompts in pieces of 512 tokens as llama.cpp's ubatch. `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps, with the weights mapped, loaded as a node loads them, and layer by layer.
+The engine follows llama.cpp's graph for this model on the same ggml: the fused hyper-connection ops (run as ops of the engine's own with ggml's arithmetic, faster: [engine-results.md](engine-results.md#hyper-connection-ops)), the routed experts in `CPU_REPACK`, QSA with its indexer (see Long context below), prompts in pieces of 512 tokens as llama.cpp's ubatch. `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps, with the weights mapped, loaded as a node loads them, and layer by layer.
 
 ## Pipeline
 
@@ -41,7 +41,9 @@ Below one layer per node (0.47 GiB) a pipeline has no smaller node, and a pipeli
 
 - A node holds the Gated DeltaNet's key heads 16/P and the value heads that use them, QSA's query heads 16/P with the one KV head they share (its K, V and cache), 256/P routed experts and 1/P of the shared expert's inner rows; the hyper-connection mixing, the router, the norms, the indexer and the PLE layer every node holds and computes whole (630 MiB per token in all). The last group's nodes hold the output head by rows.
 - Two syncs per layer, after the mixer and after the experts: every node sends its partial sum (8 KB per token) to the others and adds all P in rank order, so every node of a group ends a step with the same hidden state, bit for bit.
+- How a partial sum goes out: on emulated nodes, once, to the group's multicast address (`run.py --sync multicast`, the default): the switch copies it to the other nodes, where over TCP the last node to be ready had to put P - 1 copies on its own link one after another, the most of a sync's network time. A part that does not fit one datagram (a prompt's piece) still goes over TCP to each node; one that does not come within 50 ms is asked for again over TCP, so a lost datagram costs time, not correctness. Local processes use TCP.
 - A layer runs as three graphs cut at the syncs; the router's experts come back to the host, which keeps the node's own. A node holding whole layers runs the same ops as one graph per step; split over 1 node, the three graphs per layer give llama.cpp's numbers bit for bit, which checks the cut.
+- Decode steps keep their graphs (`runner.cpp`): every graph is built once per sequence, place and step shape (the cells attention reads, QSA's pooled blocks, the node's experts per token), with an allocator and buffer of its own, and run again with new inputs; what changes from step to step (positions, the cells keys and values go to, tokens, experts) comes in as inputs. Between a layer's graphs only the parts and the router's choice go through the host: the next graph reads the residual stream and the mixes straight from the buffer of the one before. Prompt pieces build their graphs each time and carry those values in buffers of the node's own.
 - Node 0 alone orders group 0's steps: the last group's nodes send their best token to node 0, which hands the rest of group 0 each request and each next token over one connection per node; with several requests in flight, nodes deciding on their own could start different steps and wait for each other's partial sums forever.
 - ggml's repacked expert product (CPU_REPACK `mul_mat_id`) computes wrong results when a token lists the same expert twice, which llama.cpp never does; a node pads a token's experts with ones it does not use.
 - Summed in another order than llama.cpp's, the numbers round differently; `run.py --check` compares a run with the same split in one process, bit for bit.

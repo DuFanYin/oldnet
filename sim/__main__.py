@@ -87,9 +87,9 @@ def cmd_up(args):
     topo = load_topo(args.config)
     for w in topo["warnings"]:
         print(f"warning: {w}", file=sys.stderr)
-    names, bridges = netns.existing()
-    if names or bridges or ACTIVE.exists():
-        die(f"already up ({len(names)} namespaces, {len(bridges)} bridges): run down first")
+    names, links = netns.existing()
+    if names or links or ACTIVE.exists():
+        die(f"already up ({len(names)} namespaces, {len(links)} bridges and veths): run down first")
     launch.build()
 
     run_dir = STATE / topo["name"]
@@ -137,9 +137,9 @@ def cmd_down(args):
 
 
 def cmd_status(args):
-    names, bridges = netns.existing()
+    names, links = netns.existing()
     if not ACTIVE.exists():
-        print(f"nothing recorded as up; found {len(names)} namespaces, {len(bridges)} bridges")
+        print(f"nothing recorded as up; found {len(names)} namespaces, {len(links)} bridges and veths")
         return
     st = json.loads(ACTIVE.read_text())
     t = st["topo"]

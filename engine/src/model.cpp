@@ -1,6 +1,7 @@
 #include "model.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -276,6 +277,8 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 
 void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 {
+	static std::atomic<uint64_t> next{ 1 };
+	id = next++;
 	const Hparams &hp = m.hl;	// this node's share of the heads
 	n_ctx = (n_ctx_ + 255) / 256 * 256;	// llama.cpp pads the cells attention reads to 256
 	int n = 0;

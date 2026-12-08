@@ -12,6 +12,7 @@ import subprocess
 NS_RE = re.compile(r"^swn\d+$")
 BRIDGE_RE = re.compile(r"^(swcore|swg\d+)$")
 UPLINK_RE = re.compile(r"^swg\d+u$")   # group-side end of a group's uplink veth; the core side is swg<g>c
+VETH_RE = re.compile(r"^swn\d+h$")     # bridge-side end of a node's veth; the node side is its eth0
 
 
 def run_batch(lines, netns=None, tool="ip"):
@@ -52,7 +53,8 @@ def up(topo):
     # 1. bridges, uplinks, namespaces and veth pairs, from the container's namespace
     host = []
     for br in topo["bridges"]:
-        host += [f"link add {br} type bridge stp_state 0 forward_delay 0",
+        # mcast_snooping 0: multicast floods every port, as on a switch without IGMP snooping
+        host += [f"link add {br} type bridge stp_state 0 forward_delay 0 mcast_snooping 0",
                  f"link set {br} addrgenmode none",
                  f"link set {br} up"]
     for gside, cside, gbr in uplinks(topo):
@@ -86,22 +88,25 @@ def up(topo):
 
 
 def existing():
-    """Our namespaces, bridges and uplink veths that exist now, found by name."""
+    """Our namespaces, and our bridges, uplink veths and node veths that exist now, found by name."""
     ns = subprocess.run(["ip", "-j", "netns", "list"], text=True, capture_output=True, check=True).stdout
     names = [e["name"] for e in json.loads(ns or "[]") if NS_RE.match(e["name"])]
     links = json.loads(subprocess.run(["ip", "-j", "link", "show"], text=True,
                                       capture_output=True, check=True).stdout or "[]")
     bridges = [e["ifname"] for e in links if BRIDGE_RE.match(e["ifname"])]
-    ups = [e["ifname"].split("@")[0] for e in links if UPLINK_RE.match(e["ifname"].split("@")[0])]
-    return sorted(names, key=lambda s: int(s[3:])), bridges + ups
+    veths = [e["ifname"].split("@")[0] for e in links
+             if UPLINK_RE.match(e["ifname"].split("@")[0]) or VETH_RE.match(e["ifname"].split("@")[0])]
+    return sorted(names, key=lambda s: int(s[3:])), bridges + veths
 
 
 def down():
-    """Remove every swarm namespace (their veth pairs go with them), uplink veth and bridge, by name.
-    Processes in the nodes must be gone first (cgroup.destroy), or a namespace outlives its name."""
+    """Remove every swarm veth (a pair goes with either end), namespace and bridge, by name. The
+    veths first: a namespace the kernel still holds once its name is gone (processes left in it, or
+    IP fragments waiting in it to be put together) would keep its node's pair, and the next up
+    could not make it again. Processes in the nodes must be gone first (cgroup.destroy)."""
     names, links = existing()
-    ups = [x for x in links if UPLINK_RE.match(x)]
+    veths = [x for x in links if UPLINK_RE.match(x) or VETH_RE.match(x)]
     bridges = [x for x in links if BRIDGE_RE.match(x)]
-    run_batch([f"netns del {n}" for n in names] + [f"link del {u}" for u in ups] +
+    run_batch([f"link del {v}" for v in veths] + [f"netns del {n}" for n in names] +
               [f"link del {b}" for b in bridges])
     return len(names), len(bridges)

@@ -8,7 +8,8 @@
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
-//       --gen-out <file>: the greedy tokens without llama.cpp's fed, for run.py --check)
+//       --gen-out <file>: the greedy tokens without llama.cpp's fed, for run.py --check;
+//       --routes-out <file>: every step's routing, the router's experts of each token and layer)
 //   swarm-node --plan <file> --id <i>   run node i of a pipeline (engine/run.py starts them)
 //   swarm-node --costs <model>          bytes each layer reads per token and stores, for plan.py
 #include <cstring>
@@ -99,7 +100,7 @@ static void costs(const std::string &path)
 static void usage()
 {
 	die("usage: swarm-node --info <model> [--layers a-b]\n"
-	    "       swarm-node --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file]]\n"
+	    "       swarm-node --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file] [--routes-out file]]\n"
 	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
 	    "       swarm-node --plan <file> --id <node>\n"
 	    "       swarm-node --costs <model>");
@@ -138,6 +139,8 @@ int main(int argc, char **argv)
 			o.split = atoi(argv[++i]);
 		else if (a == "--gen-out")
 			o.gen_out = argv[++i];
+		else if (a == "--routes-out")
+			o.routes_out = argv[++i];
 		else if (a == "--layers") {
 			if (sscanf(argv[++i], "%d-%d", &la, &lb) != 2)
 				usage();

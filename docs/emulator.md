@@ -112,6 +112,8 @@ Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine i
 
 With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
 
+The bridges flood multicast to every port (`mcast_snooping 0`), as a switch without IGMP snooping does; a node receives only the groups it joined.
+
 `check` and `up` refuse a config whose nodes need more CPUs or memory than the container has, or CPUs outside its cpuset.
 
 ## Commands

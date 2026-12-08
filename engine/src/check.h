@@ -7,6 +7,8 @@ struct CheckOpts {
 	int threads = 16;
 	bool private_mem = false;	// load the weights as a node would
 	int split = 0;			// check_split: nodes per layer
+	std::string routes_out;		// check_split: write every step's routing here: per step int32 T, then per
+					// layer int32 [n_used, T], the router's experts of each token
 	std::string gen_out;		// check_split: also generate greedily from the prompt (no reference
 					// tokens fed) and write the tokens here, as dump-ref's tokens.txt
 };

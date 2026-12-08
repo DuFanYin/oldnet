@@ -5,25 +5,107 @@
 
 #include "util.h"
 
+// ggml's DSV4_HC_POST and DSV4_HC_PRE (gated) on the CPU, faster: every output element is the same
+// arithmetic in the same order as ggml's, but the loops go row by row, without the 64-bit division
+// and remainder per element that take most of ggml's time (the design notes).
+
+// dst [n_embd, hc, T] = x [n_embd, T] * post [hc, T] + residual [n_embd, hc, T], stream by stream. The
+// product and the sum are rounded each (no fused multiply-add): ggml computes them in different
+// blocks of code, which the compiler does not fuse.
+__attribute__((optimize("fp-contract=off"))) static void hc_post_rows(ggml_tensor *dst, int ith, int nth, void *)
+{
+	const ggml_tensor *x = dst->src[0], *res = dst->src[1], *post = dst->src[2];
+	GGML_ASSERT(x->nb[0] == sizeof(float) && res->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
+	const int64_t E = x->ne[0], hc = res->ne[1], T = x->ne[1], rows = hc * T;
+	for (int64_t r = rows * ith / nth; r < rows * (ith + 1) / nth; r++) {
+		const int64_t ih = r % hc, it = r / hc;
+		const float *xr = (const float *)((const char *)x->data + it * x->nb[1]);
+		const float *rr = (const float *)((const char *)res->data + ih * res->nb[1] + it * res->nb[2]);
+		float *d = (float *)((char *)dst->data + ih * dst->nb[1] + it * dst->nb[2]);
+		const float pv = *(const float *)((const char *)post->data + ih * post->nb[0] + it * post->nb[1]);
+		for (int64_t i0 = 0; i0 < E; i0++) {
+			float sum = xr[i0] * pv;
+			sum += rr[i0];
+			d[i0] = sum;
+		}
+	}
+}
+
+// dst [n_embd, T] = 1/hc * sum over the streams of x [n_embd, hc, T] * sigmoid(gate [n_embd, hc, T])
+static void hc_pre_rows(ggml_tensor *dst, int ith, int nth, void *)
+{
+	const ggml_tensor *x = dst->src[0], *g = dst->src[1];
+	GGML_ASSERT(x->nb[0] == sizeof(float) && g->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
+	const int64_t E = x->ne[0], hc = x->ne[1], T = x->ne[2];
+	const float scale = 1.0f / hc;
+	// the threads take equal ranges of the E * T outputs (a decode step has one token)
+	const int64_t lo = E * T * ith / nth, hi = E * T * (ith + 1) / nth;
+	for (int64_t it = lo / E; it < T && it * E < hi; it++) {
+		float *d = (float *)((char *)dst->data + it * dst->nb[1]);
+		for (int64_t i0 = std::max(lo - it * E, (int64_t)0); i0 < std::min(hi - it * E, E); i0++) {
+			float sum = 0.0f;
+			for (int64_t ih = 0; ih < hc; ih++) {
+				const float xv = *(const float *)((const char *)x->data + i0 * x->nb[0] + ih * x->nb[1] + it * x->nb[2]);
+				const float gv = *(const float *)((const char *)g->data + i0 * g->nb[0] + ih * g->nb[1] + it * g->nb[2]);
+				const float wv = 1.0f / (1.0f + expf(-gv));
+				sum += xv * wv;
+			}
+			d[i0] = scale * sum;
+		}
+	}
+}
+
+QsaIn::Shape QsaIn::shape(const Hparams &hp, int n_past, int T)
+{
+	const int kp = hp.kpool, n_blocks = (n_past + T) / kp;
+	Shape s;
+	s.n_pool = std::max(64, (n_blocks + 1 + 63) / 64 * 64);	// llama.cpp's padding: at least one spare
+	s.n_top = std::min(s.n_pool, hp.qsa_budget / kp);
+	s.n_new = std::max(0, n_blocks - n_past / kp);		// blocks this step completes
+	return s;
+}
+
 void QsaIn::build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n_kv)
 {
-	const int kp = hp.kpool, n_end = n_past + T, n_blocks = n_end / kp;
-	n_pool = std::max(64, (n_blocks + 1 + 63) / 64 * 64);	// llama.cpp's padding: at least one spare
-	n_top = std::min(n_pool, hp.qsa_budget / kp);
-	const int b_lo = n_past / kp;				// the block of the first token
-	n_new = std::max(0, n_blocks - b_lo);
+	const int kp = hp.kpool;
+	const Shape s = shape(hp, n_past, T);
+	n_pool = s.n_pool;
+	n_top = s.n_top;
+	n_new = s.n_new;
 	auto input = [&](ggml_type t, int64_t n0, int64_t n1 = 1) {
 		ggml_tensor *x = n1 > 1 ? ggml_new_tensor_2d(ctx, t, n0, n1) : ggml_new_tensor_1d(ctx, t, n0);
 		ggml_set_input(x);
 		return x;
 	};
 	k_idxs = input(GGML_TYPE_I64, T);
-	for (int i = 0; i < T; i++)
-		k_idxs_v.push_back(n_past + i);
 	if (n_new > 0) {
 		new_cells = input(GGML_TYPE_I32, kp * n_new);
 		new_rows = input(GGML_TYPE_I64, n_new);
 		new_pos = input(GGML_TYPE_I32, 4 * n_new);
+	}
+	pool_ids = input(GGML_TYPE_I32, n_pool);
+	pool_idxs = input(GGML_TYPE_I32, kp, n_pool);
+	pool_mask = input(GGML_TYPE_F16, n_pool, T);
+	tail_idxs = input(GGML_TYPE_I32, kp - 1, T);
+	fill(hp, n_past, T, n_kv);
+}
+
+void QsaIn::fill(const Hparams &hp, int n_past, int T, int n_kv)
+{
+	const int kp = hp.kpool, n_end = n_past + T, n_blocks = n_end / kp, b_lo = n_past / kp;
+	const Shape s = shape(hp, n_past, T);
+	if (s.n_pool != n_pool || s.n_new != n_new || s.n_top != n_top)
+		die("QSA inputs of another shape (%d %d %d, made for %d %d %d)", s.n_pool, s.n_new, s.n_top, n_pool, n_new, n_top);
+	k_idxs_v.clear();
+	new_rows_v.clear();
+	new_cells_v.clear();
+	pool_ids_v.clear();
+	pool_idxs_v.clear();
+	tail_idxs_v.clear();
+	pool_mask_v.clear();
+	for (int i = 0; i < T; i++)
+		k_idxs_v.push_back(n_past + i);
+	if (n_new > 0) {
 		new_pos_v.assign(4 * n_new, 0);
 		for (int j = 0; j < n_new; j++) {
 			const int b = b_lo + j;
@@ -34,15 +116,11 @@ void QsaIn::build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n
 				new_pos_v[sct * n_new + j] = kp * b;
 		}
 	}
-	pool_ids = input(GGML_TYPE_I32, n_pool);
-	pool_idxs = input(GGML_TYPE_I32, kp, n_pool);
 	for (int b = 0; b < n_pool; b++) {
 		pool_ids_v.push_back(b < n_blocks ? b : 0);
 		for (int k = 0; k < kp; k++)
 			pool_idxs_v.push_back(b < n_blocks ? kp * b + k : n_kv);
 	}
-	pool_mask = input(GGML_TYPE_F16, n_pool, T);
-	tail_idxs = input(GGML_TYPE_I32, kp - 1, T);
 	const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
 	for (int t = 0; t < T; t++) {
 		const int p = n_past + t, nv = std::min(n_blocks, (p + 1) / kp), n_tail = (p + 1) % kp;
@@ -117,10 +195,12 @@ G::Mix G::hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_
 	} else
 		lo = li;
 	ggml_tensor *gate = pr(ggml_mul_mat(ctx, w_up, ggml_silu(ctx, lo)), "hc_gate");
-	if (fused)
-		return { pr(ggml_dsv4_hc_pre_gated(ctx, ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T),
-						   ggml_reshape_3d(ctx, gate, hp.n_embd, hc, T), 1.0f / hc), "hc_mixed"),
+	if (fused) {		// ggml_dsv4_hc_pre_gated(x, gate, 1 / hc), faster (hc_pre_rows)
+		ggml_tensor *args[2] = { ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T), ggml_reshape_3d(ctx, gate, hp.n_embd, hc, T) };
+		return { pr(ggml_custom_4d(ctx, GGML_TYPE_F32, hp.n_embd, T, 1, 1, args, 2, hc_pre_rows, GGML_N_TASKS_MAX, nullptr),
+			    "hc_mixed"),
 			 inject };
+	}
 	ggml_tensor *gated = ggml_reshape_3d(ctx, ggml_mul(ctx, xn, ggml_sigmoid(ctx, gate)), hp.n_embd, hc, T);
 	const size_t nb1 = ggml_row_size(gated->type, hp.n_embd) * hc;
 	ggml_tensor *mixed = ggml_cont(ctx, ggml_view_2d(ctx, gated, hp.n_embd, T, nb1, 0));
@@ -134,7 +214,9 @@ G::Mix G::hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_
 ggml_tensor *G::hc_combine(ggml_tensor *res, ggml_tensor *block, ggml_tensor *inject)
 {
 	ggml_tensor *w = ggml_scale(ctx, ggml_sigmoid(ctx, inject), 2.0f);
-	return ggml_dsv4_hc_post(ctx, block, res, w, nullptr);
+	ggml_tensor *args[3] = { block, res, w };	// ggml_dsv4_hc_post(block, res, w), faster (hc_post_rows)
+	return ggml_custom_4d(ctx, GGML_TYPE_F32, hp.n_embd, res->ne[1], block->ne[1], 1, args, 3, hc_post_rows,
+			      GGML_N_TASKS_MAX, nullptr);
 }
 
 // the router: every token's n_used experts and their normalized weights
@@ -283,7 +365,7 @@ ggml_tensor *G::qsa_mask(ggml_cgraph *gf, const LayerW &l, State &st, int il, gg
 
 // QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells
 ggml_tensor *G::attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
-		       ggml_tensor *mask, int n_past, int n_kv, const QsaIn &qi)
+		       ggml_tensor *mask, ggml_tensor *kv_idx, int n_kv, const QsaIn &qi)
 {
 	const int D = hp.head_dim, H = hp.n_head, Hkv = hp.n_head_kv;
 	if (hp.is_qsa(il))
@@ -300,10 +382,8 @@ ggml_tensor *G::attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, g
 	probe(v, "Vcur", il);
 	ggml_tensor *kc = st.k[il], *vc = st.v[il];
 	// store this step's keys and values first: the attention below reads the cache
-	ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_reshape_2d(ctx, k, D * Hkv, T),
-					       ggml_view_2d(ctx, kc, D * Hkv, T, kc->nb[1], kc->nb[1] * n_past)));
-	ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_reshape_2d(ctx, v, D * Hkv, T),
-					       ggml_view_2d(ctx, vc, D * Hkv, T, vc->nb[1], vc->nb[1] * n_past)));
+	ggml_build_forward_expand(gf, ggml_set_rows(ctx, kc, ggml_reshape_2d(ctx, k, D * Hkv, T), kv_idx));
+	ggml_build_forward_expand(gf, ggml_set_rows(ctx, vc, ggml_reshape_2d(ctx, v, D * Hkv, T), kv_idx));
 	ggml_tensor *kv = ggml_permute(ctx, ggml_view_3d(ctx, kc, D, Hkv, n_kv, ggml_row_size(kc->type, D), kc->nb[1], 0),
 				       0, 2, 1, 3);
 	ggml_tensor *vv = ggml_permute(ctx, ggml_view_3d(ctx, vc, D, Hkv, n_kv, ggml_row_size(vc->type, D), vc->nb[1], 0),

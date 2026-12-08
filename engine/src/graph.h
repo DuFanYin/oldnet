@@ -26,7 +26,15 @@ struct QsaIn {
 	std::vector<int32_t> new_cells_v, new_pos_v, pool_ids_v, pool_idxs_v, tail_idxs_v;
 	std::vector<ggml_fp16_t> pool_mask_v;
 
+	struct Shape {
+		int n_pool, n_new, n_top;
+	};
+	static Shape shape(const Hparams &hp, int n_past, int T);	// what the step's inputs look like
+
+	// the inputs in ctx for a step's shape, and their values (fill: again, for a step of the same
+	// shape, as a graph built once is run again)
 	void build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n_kv);
+	void fill(const Hparams &hp, int n_past, int T, int n_kv);
 
 	void set() const;
 };
@@ -96,9 +104,11 @@ struct G {
 	ggml_tensor *qsa_mask(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
 			      const QsaIn &qi, int n_kv);
 
-	// QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells
+	// QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells; this
+	// step's keys and values go to the cells kv_idx (I64 [T]) holds, so that the graph does not
+	// depend on the position and can be run again
 	ggml_tensor *attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
-			       ggml_tensor *mask, int n_past, int n_kv, const QsaIn &qi);
+			       ggml_tensor *mask, ggml_tensor *kv_idx, int n_kv, const QsaIn &qi);
 
 	ggml_tensor *ple(const LayerW &l, State &st, ggml_tensor *table, ggml_tensor *rows, ggml_tensor *res,
 			 std::vector<ggml_tensor *> &stores);

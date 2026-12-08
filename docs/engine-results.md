@@ -158,3 +158,58 @@ One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); o
 `runs/engine/*-pi4-20261208-*`, every token llama.cpp's or the same split's in one process, bit for bit.
 
 - Splitting gains more on the slower device: its reads and CPU work take about 2.5 times as long while a sync's network costs the same (0.83 ms), so with one group of 8 the syncs are 25% of a token against 37% on a Pi 5. Waiting for the slowest node grows with the slower CPU (1.1-1.2 ms per sync at P = 8, against 0.5).
+
+## Partial sums by multicast
+
+With one group of 8 Raspberry Pi 5 nodes a sync took 0.82 ms of network: from the last node being ready to the last part in, 852 µs at the median. That is the links' bound: 0.4 ms of delay over two links and 7 copies of 8 KB, about 65-75 µs each at 1 Gbit, which the last node puts on its own link one after another (the parts arrive 79 µs apart at the median). Sent once to the group's multicast address, a part crosses the last node's link once and the switch copies it ([engine.md](engine.md#split-layers)). Replaying every sync's ready times through a model of the links (one message per slot on each link, downlinks in arrival order) gave 779 µs for TCP (measured 853: the rest is threads and padding) and 554 µs for multicast; measured with multicast, 650.
+
+TCP and multicast one after the other, 32 tokens, at the bandwidth cap; every run gives the same split's tokens in one process, bit for bit:
+
+| nodes | device | TCP | multicast | network per sync | waiting for the slowest |
+|---|---|---|---|---|---|
+| 1 group of 8 | Pi 5 | 3.67 tok/s | 4.11 tok/s (+12%) | 0.84 → 0.62 ms | 0.38 → 0.33 ms |
+| 1 group of 8 | Pi 4 | 1.46 | 1.58 (+8%) | 0.85 → 0.64 | 1.26 → 1.15 |
+| 2 groups of 4 | Pi 5 | 3.29 | 3.46 (+5%) | 0.61 → 0.52 | 0.39 → 0.36 |
+
+`runs/engine/emu8-bytes-s8-spread-pi5-20261208-042726`, `emu8-bytes-s8-mcast-spread-pi5-20261208-042815`, `emu8-bytes-s8-spread-pi4-20261208-042900`, `emu8-bytes-s8-mcast-spread-pi4-20261208-043109`, `emu8-bytes-s4-spread-pi5-20261208-043254`, `emu8-bytes-s4-mcast-spread-pi5-20261208-043343`. The TCP run of one group of 8 is faster than the same layout's 3.49 above, measured with three times the host noise (4% of the CPUs' time against 11%).
+
+- The network part saves 0.22 ms per sync with 8 nodes, 0.09 ms with 4: the more nodes, the more copies multicast spares.
+- One group of 8 also builds faster, 33.7 ms per token against 39.4 (Pi 4: 140 against 157): sending over TCP, the main thread copies each part 7 times and wakes 7 sender threads, and that host work is padded to the Pi's speed. The last node is ready earlier by as much, so waiting for it shortens too.
+- The network is now at multicast's bound: a part crosses its sender's link and the switch once, and each downlink still takes the other 7 parts, one after another when nodes are ready at about the same time.
+- Lost datagrams are asked for again over TCP: with 1% of packets lost on every link the tokens stay bit for bit (`emu8-bytes-s8-mcast-loss1-spread-pi5-20261208-042126`), slowly, as a 6-fragment datagram is lost whenever one of its fragments is and waits 50 ms for its request.
+- The performance model's syncs ([performance-model.md](performance-model.md)) assume TCP.
+
+With 16 nodes in one group (on CCD 0 and 1, kept graphs in both runs) the copies multicast spares double: TCP 3.01 tokens per second, multicast 3.82 (+27%; network per sync 1.27 → 0.91 ms, waiting for the slowest 0.79 → 0.59), against 2.81 for the same layout in the calibration runs above (`runs/engine/emu16-bytes-s16-spread-pi5-20261208-053239`, `emu16-bytes-s16-mcast-spread-pi5-20261208-053331`, both bit for bit). Its network is now the downlinks' bound: each node takes the 15 other parts one after another, 0.97 ms in the model when the nodes are ready about together (measured 1.03). One group of 16 stays slower than one of 8 (4.25): the same 80 syncs wait for twice the nodes and take in twice the parts.
+
+## Kept graphs
+
+After multicast, the host's work around a layer's three graphs was the next cost: per graph about 80 µs of a node's CPU on the host (building 8 µs, the allocator's plan 12, reading results back 23, the work between graphs 28 and the rest), 121 graphs per token, padded to a Pi 5's speed about 34 ms of a token's 243. Reading back and setting again the 32 KB residual stream four times a layer through the host took most of it. Decode steps now keep their graphs and the values between them stay in the node's memory ([engine.md](engine.md#split-layers)); in one process the host's part of a step went from 1.85 to 0.66 ms.
+
+One group of 8 Pi 5 nodes, before and after in turn, twice, 32 tokens, at the bandwidth cap, every run the same split's tokens in one process bit for bit:
+
+| | before | after |
+|---|---|---|
+| tokens per second | 3.94, 3.95 | 4.26, 4.24 (+8%) |
+| building graphs and host work, per token and node | 35-36 ms | 18 ms |
+| graph ops | 89.9 ms | 93.5 ms |
+
+`runs/engine/emu8-bytes-s8-mcast-spread-pi5-20261208-051953`, `-052039`, `-052123`, `-052209` (host noise 9-11% in all four). A pipeline of 8 builds 10.6 ms per token instead of 16.1, 1% of its time (`emu8-bytes-h1-pi5-20261208-050027`, `-050142`).
+
+- Graph ops take 3.7 ms more: the mixes' weights now come out as copies of their own (four small ops a layer) and every kept graph has its own buffer, so a step touches more memory.
+- Keeping graphs is per sequence: with many requests in flight each one keeps its own (up to 4096 graphs in all, then they are dropped and built again).
+
+## Hyper-connection ops
+
+Of the graph ops on small tensors (about 21 ms of a token with one group of 8 Pi 5 nodes), the hyper-connections' two fused ops took 60%: ggml's `DSV4_HC_POST` (the residual combine) and `DSV4_HC_PRE` (the gated mix) took about 50 µs of a host thread each on 2048 x 4 values, with the bandwidth capped or not. ggml loops over the output's elements and works out each one's place with 64-bit divisions; the mix also takes a sigmoid (`expf`) per element. The engine runs both as ops of its own (`ggml_custom_4d`, `graph.cpp`): the same arithmetic per element in the same order, row by row. The combine now takes 4.9 µs; the mix still takes 47.5 µs, spent in its 8192 `expf`, which a vector version would not compute bit for bit as glibc's does (each timed alone in a node, one thread, CPU padded, the bandwidth not capped). To stay bit for bit with llama.cpp the combine must not fuse its multiply and add, which ggml's code leaves in separate blocks, and the mix must, as ggml's does.
+
+One group of 8 Pi 5 nodes, before and after in turn, twice, at the bandwidth cap, every run bit for bit: 4.36, 4.31 → 4.47, 4.51 tokens per second (+3.6%); graph ops 93.9 → 88.0 ms per token and node (`runs/engine/emu8-bytes-s8-mcast-spread-pi5-20261208-054720`, `-054802`, `-054844`, `-054926`).
+
+Since the calibrated runs above, multicast, kept graphs and these ops make one group of 8 Pi 5 nodes 22% faster measured in the same hour (3.67 → 4.49 tokens per second, the last two runs' mean), 29% against the calibrated 3.49.
+
+## Where the rest goes
+
+With multicast, kept graphs and the engine's own hyper-connection ops, one group of 8 Pi 5 nodes reads 878 MiB per token and node, 623 MiB of them parts every node holds whole: the hyper-connections' mixing matrices (12.3 MiB a layer, the FFN's in bf16), the router (2 MiB a layer, f32) and QSA's indexer. At 10 GB/s that is 65 ms of every node's token. Its syncs wait 0.24 ms for the slowest node after the mixer, where the nodes' work is even, and 0.42 ms after the experts.
+
+- A faster network: on 10 Gbit links with 0.05 ms of delay the same layout gives 5.47 tokens per second against 4.49, a sync's network 0.18 ms against 0.62, and waiting for the slowest node (0.20 and 0.43 ms) becomes the larger part (`runs/engine/emu8-bytes-s8-mcast-link10gbit-0.05ms-spread-pi5-20261208-063708`, `run.py --link 10gbit,0.05ms`).
+- Splitting the FFN's mix by its output and the router by its input would spare about 0.55 ms of reads a layer for one more sync of 2 KB parts: on the fast links about 12 ms a token (6%), on the default ones a little slower. Not done.
+- Balancing the experts: over a 7352-token prompt (`swarm-node --split 1 --routes-out`), a layer's 16 most chosen experts take 39% of its choices, and the busiest of 8 nodes holds 2.57 of a token's 8 experts on average. Placing the experts by how often they are chosen together brings it to 2.23, copying the 64 most chosen to a second node (540 MB more per node) to 2.03: 2-4 ms a token, fitted and measured on the same document's two halves. Not done.

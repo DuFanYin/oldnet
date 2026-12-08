@@ -154,10 +154,13 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
     return out
 
 
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None):
+def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None, multicast=0):
     """the plan file; split layers over P nodes: ranges are the groups', rows the last group's nodes';
-    pad (ops, sw, wall GB/s): emulating a slower CPU (the design notes)"""
+    pad (ops, sw, wall GB/s): emulating a slower CPU (the design notes); multicast: the
+    port the groups' partial results go to by multicast (the design notes), 0 for TCP"""
     lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
+    if multicast:
+        lines.append(f"multicast {multicast}")
     if pad:
         lines.append(f"pad {pad[0]:.4g} {pad[1]:.4g} {pad[2]:.4g}")
     if trace:

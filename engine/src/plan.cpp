@@ -63,8 +63,11 @@ Plan read_plan(const std::string &path)
 				if (sscanf(line, "%*s %lf %lf %lf", &p.pad_ops, &p.pad_sw, &p.pad_bw) != 3 || p.pad_ops < 0 ||
 				    p.pad_sw < 0 || p.pad_bw <= 0)
 					die("%s: pad <ops> <sw> <GB/s>: two factors of 0 or more, the node's bandwidth", path.c_str());
-			}
-			else if (k[0] != '#')
+			} else if (k == "multicast") {
+				p.multicast_port = atoi(a);
+				if (p.multicast_port <= 0 || p.multicast_port > 65535)
+					die("%s: multicast <port>", path.c_str());
+			} else if (k[0] != '#')
 				die("%s: unknown key %s", path.c_str(), key);
 		}
 	}
@@ -72,6 +75,13 @@ Plan read_plan(const std::string &path)
 	if (p.model.empty() || p.nodes.empty())
 		die("%s: needs a model and nodes", path.c_str());
 	return p;
+}
+
+std::string multicast_group(int g)
+{
+	if (g < 0 || g > 254)
+		die("multicast: group %d, at most 255 groups", g);
+	return strf("239.193.0.%d", g + 1);
 }
 
 namespace {

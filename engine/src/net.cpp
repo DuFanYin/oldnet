@@ -120,6 +120,60 @@ bool read_msg(int fd, Msg &m)
 	return true;
 }
 
+// ---------------------------------------------------------------- multicast
+
+int multicast_rx(const std::string &group, int port, const std::string &if_ip)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	int one = 1, buf = 8 << 20;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &buf, sizeof(buf)) != 0)
+		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+	sockaddr_in a = addr_of(group, port);
+	ip_mreq mr{};
+	mr.imr_multiaddr = a.sin_addr;
+	mr.imr_interface = addr_of(if_ip, 0).sin_addr;
+	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 ||
+	    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0)
+		die("cannot receive multicast %s:%d on %s: %s", group.c_str(), port, if_ip.c_str(), strerror(errno));
+	return fd;
+}
+
+int multicast_tx(const std::string &group, int port, const std::string &if_ip)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	unsigned char ttl = 1, loop = 0;
+	int buf = 8 << 20;
+	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &buf, sizeof(buf)) != 0)
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+	in_addr ifa = addr_of(if_ip, 0).sin_addr;
+	sockaddr_in a = addr_of(group, port);
+	if (fd < 0 || setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &ifa, sizeof(ifa)) != 0 ||
+	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) != 0 ||
+	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) != 0 ||
+	    connect(fd, (sockaddr *)&a, sizeof(a)) != 0)
+		die("cannot send multicast to %s:%d from %s: %s", group.c_str(), port, if_ip.c_str(), strerror(errno));
+	return fd;
+}
+
+bool read_datagram(int fd, Msg &m)
+{
+	static thread_local std::vector<char> buf(MAX_DATAGRAM + 1);
+	ssize_t r;
+	do
+		r = recv(fd, buf.data(), buf.size(), 0);
+	while (r < 0 && errno == EINTR);
+	if (r < 0)
+		die("recv: %s", strerror(errno));
+	if ((size_t)r < sizeof(m.h))
+		return false;
+	memcpy(&m.h, buf.data(), sizeof(m.h));
+	if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes != (uint64_t)r - sizeof(m.h))
+		return false;
+	m.data.assign(buf.data() + sizeof(m.h), buf.data() + r);
+	return true;
+}
+
 // ---------------------------------------------------------------- trace
 
 void Trace::add(EventKind k, uint32_t seq, uint32_t step, uint32_t a, uint64_t b, uint64_t t)
@@ -198,7 +252,10 @@ void Sender::loop()
 			if (w < 0) {
 				if (errno == EINTR)
 					continue;
-				die("write: %s", strerror(errno));
+				if (!lossy)
+					die("write: %s", strerror(errno));
+				dropped++;
+				break;
 			}
 			while (w > 0) {
 				size_t take = (size_t)w < iov[idx].iov_len ? (size_t)w : iov[idx].iov_len;

@@ -1,6 +1,8 @@
 // One forward step of one sequence through a node's layers (or its rows of the output head).
 #pragma once
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,13 @@ struct StepTimes {
 	int graphs = 0;
 };
 
+struct Built;		// a graph and what it takes and gives (runner.cpp)
+struct Builder;
+struct GraphKey;
+struct GraphCache;
+struct Carry;
+struct Inputs;
+
 struct Runner {
 	Model &m;
 	ggml_backend_t be;
@@ -73,7 +82,25 @@ struct Runner {
 	// state [n_embd, hc, T] (out.logits).
 	void head(const float *hidden, int T, StepOut &out);
 
-	std::vector<uint8_t> graph_mem;		// the graphs' metadata, reused
+	// st is going away: drop the graphs kept for it (they compute on its tensors)
+	void forget(const State &st);
+
+	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
+
+private:
+	// Decode steps (one token) keep their graphs: the next step's graph in the same place and of
+	// the same shape is run again with new inputs, not built and allocated again. Larger steps
+	// build theirs each time.
+	std::unique_ptr<GraphCache> cache;
+	// split layers: the values a step carries from one graph to the next (the residual stream and
+	// the mixes' weights), in the node's memory, not the host's: for one token, and for the last
+	// larger step
+	std::unique_ptr<Carry> carry1, carryT;
+
+	Carry &carry(int T);
+	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
+		     std::unique_ptr<Built> &once);
+	void run(Built &b, const Inputs &d, bool fresh, uint64_t t0);
 };
 
 // Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).

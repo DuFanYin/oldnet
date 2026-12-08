@@ -1,8 +1,10 @@
-// Messages between swarm nodes over TCP, and the per-node event trace.
+// Messages between swarm nodes over TCP (and partial sums over UDP multicast), and the per-node
+// event trace.
 //
 // A message is a fixed 40-byte header and `bytes` of data. Each outgoing connection has a
 // sender thread that writes queued messages whole, so a node's compute never waits on a slow
-// write and nodes in a ring cannot block each other by all writing at once.
+// write and nodes in a ring cannot block each other by all writing at once. A multicast message
+// is one datagram, header and data, sent by a sender thread of its own.
 #pragma once
 #include <condition_variable>
 #include <cstdint>
@@ -27,6 +29,11 @@ enum MsgType : uint16_t {
 				// the mixer, + 1 after the experts), then [n_embd, T] f32
 	MSG_STEP,		// split layers, node 0 -> the rest of group 0: the next token of a sequence to
 				// step with (int32), at step and pos; node 0 alone orders group 0's steps
+	MSG_RESEND,		// split layers, over TCP: a partial sum sent by multicast has not come; seq and
+				// pos as its; int32 the node asking, int32 sync. The other node sends it again
+				// over TCP if it has sent it (the design notes)
+	MSG_RESENT,		// the partial result asked for, over TCP: as MSG_PARTIAL (a type of its own, so
+				// that the trace tells it from the part sent once by multicast)
 };
 
 enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2 };
@@ -59,6 +66,13 @@ int listen_on(const std::string &ip, int port);
 int accept_one(int lfd);
 int connect_to(const std::string &ip, int port, int timeout_ms);	// retries until the peer listens
 bool read_msg(int fd, Msg &m);						// false on a clean end of stream
+
+// UDP multicast on the interface with address if_ip: a socket that receives what is sent to
+// group:port (joined, bound to the group), and one that sends to it (connected; not looped back)
+constexpr size_t MAX_DATAGRAM = 65000;		// header and data of one multicast message, at most
+int multicast_rx(const std::string &group, int port, const std::string &if_ip);
+int multicast_tx(const std::string &group, int port, const std::string &if_ip);
+bool read_datagram(int fd, Msg &m);		// one whole message; false if it is not one
 
 // ---------------------------------------------------------------- trace
 
@@ -99,6 +113,9 @@ struct Sender {
 	Trace *trace = nullptr;
 	double pad = 0;		// emulating a slower CPU: wait this many times the CPU the last write took
 				// before each write (the design notes)
+	bool lossy = false;	// a datagram socket: a write that fails drops the message (counted), as the
+				// network may (multicast partial results, asked for again over TCP), not the node
+	uint64_t dropped = 0;
 
 	void start(int fd, Trace *trace);
 	void send(Msg &&m);		// queue it; the thread writes it whole

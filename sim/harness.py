@@ -90,10 +90,11 @@ def config_file(name):
 
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
-             cpus=CCD0, device="pi5"):
+             cpus=CCD0, device="pi5", loss=None, rate=None):
     """count nodes standing for device (sim/devices.py): one hardware thread each, memory bandwidth
-    capped by resctrl at the device's / dilation with 2 MB of L3 (dilation 1: no caps), all on one switch with
-    configs/tree32.toml's access links (1 Gbit, 0.2 ms) unless links is False. placement "ccd"
+    capped by resctrl at the device's / dilation with 2 MB of L3 (dilation 1: no caps), all on one
+    switch with configs/tree32.toml's access links (1 Gbit, 0.2 ms; rate, delay and loss if given,
+    e.g. "10gbit", "0.05ms", "1%") unless links is False. placement "ccd"
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
     CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen)."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
@@ -101,8 +102,12 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
            "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": dilation > 1}}
     if links:
         access = dict(config_file("tree32.toml")["network"]["access"])
+        if rate is not None:
+            access["rate"] = rate
         if delay is not None:
             access["delay"] = delay
+        if loss is not None:
+            access["loss"] = loss
         cfg["network"] = {"topology": "star", "access": access}
         if initcwnd:
             cfg["network"]["initcwnd"] = initcwnd

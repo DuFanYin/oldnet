@@ -91,6 +91,8 @@ struct State {
 	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
 	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
+	uint64_t id = 0;				// unique in the process: graphs kept for this state's
+							// tensors are found by it (Runner::forget)
 
 	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();

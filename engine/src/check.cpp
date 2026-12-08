@@ -379,10 +379,19 @@ bool check_split(const CheckOpts &o)
 	std::vector<StepOut> out(P);
 	std::vector<float> logits(V);
 	bool same_state = true;
+	FILE *routes = nullptr;
+	if (!o.routes_out.empty() && !(routes = fopen(o.routes_out.c_str(), "wb")))
+		die("cannot write %s", o.routes_out.c_str());
 	auto run = [&](const int32_t *tokens, int T, bool final) {
 		StepIn in{ tokens, nullptr, T, false };
 		in.skip_head = !final;
 		same_state = sg.step(in, out) && same_state;
+		if (routes) {
+			const int32_t t = T;
+			fwrite(&t, sizeof(t), 1, routes);
+			for (const auto &r : sg.r[0]->routes)
+				fwrite(r.data(), sizeof(int32_t), r.size(), routes);
+		}
 		if (final)
 			for (int k = 0; k < P; k++)
 				std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + m[k]->head_lo);
@@ -447,6 +456,10 @@ bool check_split(const CheckOpts &o)
 	// above P = 1 the sums are added in another order; the model turns such rounding into logits
 	// some 10% apart (a 1e-5 change of layer 1's input does the same unsplit), so the logits are
 	// reported, and correctness is --layerwise --split's and the nodes' agreement
+	if (routes) {
+		fclose(routes);
+		printf("routing of every step: %s\n", o.routes_out.c_str());
+	}
 	if (!o.gen_out.empty()) {	// greedy from the prompt: what the nodes of a pipeline split alike must give
 		for (auto &sk : sg.st)
 			sk->clear();

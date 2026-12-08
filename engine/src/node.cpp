@@ -11,7 +11,9 @@
 // it hands the rest of group 0 each request, each next token (MSG_STEP) and each end, over one
 // connection per node, so all of group 0 steps the sequences in the same order (with several
 // requests in flight, nodes starting different steps would wait for each other's parts forever),
-// and every later group follows its rank of the group before.
+// and every later group follows its rank of the group before. With "multicast" in the plan a
+// partial result goes out once to the group's multicast address (the switch copies it to every
+// node), and one that does not come is asked for again over TCP (the design notes).
 #include "node.h"
 
 #include <fcntl.h>
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -63,7 +66,22 @@ struct Inbox {
 		q.pop_front();
 		return m;
 	}
+
+	// the next message, if one comes within ns
+	bool pop_for(uint64_t ns, Msg &m)
+	{
+		std::unique_lock<std::mutex> g(mu);
+		if (!cv.wait_for(g, std::chrono::nanoseconds(ns), [this] { return !q.empty(); }))
+			return false;
+		m = std::move(q.front());
+		q.pop_front();
+		return true;
+	}
 };
+
+// a partial result not in after this long (wall clock) is asked for again: it was sent by
+// multicast and lost (or its node is still computing, and the request finds nothing to resend)
+constexpr uint64_t RESEND_NS = 50000000;
 
 struct Seq {
 	std::unique_ptr<State> st;
@@ -92,8 +110,16 @@ struct Node {
 	int id;
 	Links lk;
 	bool entry = false, stage = false;
-	std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<std::vector<float>>> parts;	// (seq, pos, sync)
+	// partial results from the other nodes of the group, kept as they came: (seq, pos, sync) -> by rank
+	std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<Msg>> parts;
 	std::deque<Msg> later;		// messages that came while waiting for parts
+	std::map<uint32_t, std::pair<int32_t, uint32_t>> summed;	// seq -> (pos, sync) of its last sum done
+	// multicast partial results (plan.multicast_port): the socket the receiver thread reads, the
+	// sender, and the last ones sent, for MSG_RESEND (the receiver thread answers those)
+	int mrx = -1;
+	std::unique_ptr<Sender> mtx;
+	std::mutex sent_mu;
+	std::deque<Msg> sent;
 	Model m;
 	ggml_backend_t be = nullptr;
 	std::unique_ptr<Runner> r;
@@ -209,14 +235,19 @@ struct Node {
 
 	void end_seq(uint32_t seq)
 	{
+		auto it = seqs.find(seq);
+		if (it != seqs.end() && it->second.st)
+			r->forget(*it->second.st);
 		seqs.erase(seq);
+		summed.erase(seq);
 		send_all(lk.followers, make_msg(MSG_END, seq, 0, 0, 0));	// they end it when node 0 says so
 		if (lk.next >= 0)
 			send(lk.next, make_msg(MSG_END, seq, 0, 0, 0));
 	}
 
-	// a partial result from another node of the group: (seq, pos, sync) -> by rank
-	void keep_part(const Msg &msg)
+	// a partial result from another node of the group: (seq, pos, sync) -> by rank. With multicast
+	// a part can come twice (sent again after a request) or after its sum: those are dropped.
+	void keep_part(Msg &&msg)
 	{
 		const MsgHeader &h = msg.h;
 		int32_t from, sync;
@@ -224,12 +255,19 @@ struct Node {
 			die("node %d: a partial result of %zu bytes", id, msg.data.size());
 		memcpy(&from, msg.data.data(), sizeof(from));
 		memcpy(&sync, msg.data.data() + sizeof(from), sizeof(sync));
+		if (from < 0 || from >= lk.P || from == lk.rank)
+			die("node %d: a partial result from rank %d for sequence %u, sync %d", id, from, h.seq, sync);
+		auto done = summed.find(h.seq);
+		if (mtx && done != summed.end() && std::make_pair(h.pos, (uint32_t)sync) <= done->second)
+			return;
 		auto &v = parts[{ h.seq, h.pos, (uint32_t)sync }];
 		v.resize(lk.P);
-		if (from < 0 || from >= lk.P || from == lk.rank || !v[from].empty())
-			die("node %d: a partial result from rank %d for sequence %u, sync %d", id, from, h.seq, sync);
-		const float *f = (const float *)(msg.data.data() + 2 * sizeof(int32_t));
-		v[from].assign(f, f + (msg.data.size() - 2 * sizeof(int32_t)) / sizeof(float));
+		if (!v[from].data.empty()) {
+			if (mtx)
+				return;
+			die("node %d: a partial result from rank %d for sequence %u, sync %d, again", id, from, h.seq, sync);
+		}
+		v[from] = std::move(msg);
 	}
 
 	void handle(Msg &msg)
@@ -345,7 +383,8 @@ struct Node {
 			break;
 		}
 		case MSG_PARTIAL:	// came before this node started that step
-			keep_part(msg);
+		case MSG_RESENT:
+			keep_part(std::move(msg));
 			break;
 		default:
 			die("node %d: unexpected message type %u", id, h.type);
@@ -358,6 +397,9 @@ struct Node {
 	{
 		prctl(PR_SET_TIMERSLACK, 1UL);	// waits of microseconds (pad), not the default 50 us more
 		std::vector<pollfd> fds = { { lfd, POLLIN, 0 }, { wake_fd, POLLIN, 0 } };
+		const size_t first = mrx >= 0 ? 3 : 2;		// the first connection's
+		if (mrx >= 0)
+			fds.push_back({ mrx, POLLIN, 0 });
 		for (;;) {
 			if (poll(fds.data(), fds.size(), -1) < 0) {
 				if (errno == EINTR)
@@ -384,7 +426,10 @@ struct Node {
 				}
 				Msg msg;
 				const uint64_t c0 = thread_cpu_ns();
-				if (!read_msg(fds[i].fd, msg)) {	// the peer closed (the client's socket is its sender's to close)
+				if (i < first) {		// the multicast socket
+					if (!read_datagram(mrx, msg) || msg.h.type != MSG_PARTIAL)
+						continue;
+				} else if (!read_msg(fds[i].fd, msg)) {	// the peer closed (the client's socket is its sender's to close)
 					fds.erase(fds.begin() + i);
 					i--;
 					continue;
@@ -392,7 +437,44 @@ struct Node {
 				if (plan.pad_sw > 0)	// the slower machine reads it on another core: later, not busier
 					sleep_ns((uint64_t)(plan.pad_sw * (thread_cpu_ns() - c0)));
 				trace.add(EV_RECV, msg.h.seq, msg.h.step, msg.h.type, msg.h.sent_ns);
-				inbox.push(std::move(msg));
+				if (msg.h.type == MSG_RESEND)
+					resend(msg);
+				else
+					inbox.push(std::move(msg));
+			}
+		}
+	}
+
+	// send a partial result to the group by multicast, keeping a copy for MSG_RESEND
+	void multicast(Msg &&pm)
+	{
+		{
+			std::lock_guard<std::mutex> g(sent_mu);
+			sent.push_back(pm);
+			if (sent.size() > 16)
+				sent.pop_front();
+		}
+		mtx->send(std::move(pm));
+	}
+
+	// the receiver thread: another node of the group asks for a partial result again; send it over
+	// TCP if it went out already (else it is on its way, or not computed yet)
+	void resend(const Msg &rq)
+	{
+		int32_t asker, sync;
+		if (rq.data.size() != 2 * sizeof(int32_t))
+			die("node %d: a resend request of %zu bytes", id, rq.data.size());
+		memcpy(&asker, rq.data.data(), sizeof(asker));
+		memcpy(&sync, rq.data.data() + sizeof(asker), sizeof(sync));
+		std::lock_guard<std::mutex> g(sent_mu);
+		for (const Msg &pm : sent) {
+			int32_t s;
+			memcpy(&s, pm.data.data() + sizeof(int32_t), sizeof(s));
+			if (pm.h.seq == rq.h.seq && pm.h.pos == rq.h.pos && s == sync) {
+				Msg again(pm);
+				again.h.type = MSG_RESENT;
+				out.at(asker)->send(std::move(again));
+				return;
 			}
 		}
 	}
@@ -406,6 +488,14 @@ struct Node {
 		lk = plan_links(plan, id, m.hp.n_layer, m.hp.n_vocab, stage, m.has_head);
 		if ((entry || lk.follower) != m.has_embd)
 			die("node %d: the entry node (split: group 0) must hold layer 0", id);
+		if (plan.multicast_port && lk.P > 1) {
+			const std::string grp = multicast_group(me.group);
+			mrx = multicast_rx(grp, plan.multicast_port, me.ip);
+			mtx = std::make_unique<Sender>();
+			mtx->pad = plan.pad_sw;
+			mtx->lossy = true;
+			mtx->start(multicast_tx(grp, plan.multicast_port, me.ip), &trace);
+		}
 		be = ggml_backend_cpu_init();
 		ggml_backend_cpu_set_n_threads(be, plan.threads);
 		r = std::make_unique<Runner>(m, be);
@@ -453,6 +543,14 @@ struct Node {
 		for (auto &[to, s] : out)
 			s->stop();
 		client.stop();
+		if (mtx) {
+			mtx->stop();
+			if (mtx->dropped)
+				fprintf(stderr, "node %d: %lu multicast partial results not sent (asked for again over TCP)\n", id,
+					(unsigned long)mtx->dropped);
+		}
+		if (mrx >= 0)
+			close(mrx);
 		close(lfd);
 		fprintf(stderr, "node %d: done\n", id);
 		return 0;
@@ -463,39 +561,61 @@ void NetExchange::sum(int il, int k, std::vector<float> &part)
 {
 	const uint32_t sync = 2 * il + k;
 	const auto key = std::make_tuple(seq, pos, sync);
-	for (int to : n.lk.peers) {
-		Msg pm = make_msg(MSG_PARTIAL, seq, stepno, pos, T);
-		const int32_t head[2] = { n.lk.rank, (int32_t)sync };
-		pm.data.resize(sizeof(head) + part.size() * sizeof(float));
-		memcpy(pm.data.data(), head, sizeof(head));
-		memcpy(pm.data.data() + sizeof(head), part.data(), part.size() * sizeof(float));
-		n.send(to, std::move(pm));
-	}
-	auto have = [&] {
+	Msg pm = make_msg(MSG_PARTIAL, seq, stepno, pos, T);
+	const int32_t head[2] = { n.lk.rank, (int32_t)sync };
+	pm.data.resize(sizeof(head) + part.size() * sizeof(float));
+	memcpy(pm.data.data(), head, sizeof(head));
+	memcpy(pm.data.data() + sizeof(head), part.data(), part.size() * sizeof(float));
+	const bool mc = n.mtx && sizeof(MsgHeader) + pm.data.size() <= MAX_DATAGRAM;
+	if (mc)
+		n.multicast(std::move(pm));
+	else
+		n.send_all(n.lk.peers, pm);
+	auto missing = [&] {		// ranks whose part has not come
+		std::vector<int> r;
 		auto it = n.parts.find(key);
-		int got = 0;
-		if (it != n.parts.end())
-			for (const auto &v : it->second)
-				got += !v.empty();
-		return got == (int)n.lk.peers.size();
+		for (int i = 0; i < n.lk.P; i++)
+			if (i != n.lk.rank && (it == n.parts.end() || it->second[i].data.empty()))
+				r.push_back(i);
+		return r;
 	};
-	while (!have()) {
-		Msg msg = n.inbox.pop();
-		if (msg.h.type == MSG_PARTIAL)
-			n.keep_part(msg);
+	for (std::vector<int> miss = missing(); !miss.empty(); miss = missing()) {
+		Msg msg;
+		if (!n.inbox.pop_for(RESEND_NS, msg)) {
+			if (mc)		// ask again, over TCP; a node's id is its group's first plus its rank
+				for (int r : miss) {
+					Msg rq = make_msg(MSG_RESEND, seq, stepno, pos, 0);
+					const int32_t ask[2] = { n.id, (int32_t)sync };
+					rq.data.assign((const char *)ask, (const char *)ask + sizeof(ask));
+					n.send(n.id - n.lk.rank + r, std::move(rq));
+				}
+			continue;
+		}
+		if (msg.h.type == MSG_PARTIAL || msg.h.type == MSG_RESENT)
+			n.keep_part(std::move(msg));
 		else
 			n.later.push_back(std::move(msg));
 	}
-	std::vector<std::vector<float>> &v = n.parts[key];
-	v[n.lk.rank] = std::move(part);
-	for (const auto &x : v)
-		if (x.size() != v[n.lk.rank].size())
-			die("node %d: partial results of %zu and %zu values", n.id, x.size(), v[n.lk.rank].size());
-	part = v[0];		// in rank order, the same on every node
+	// the parts in rank order, the same on every node: this node's, and the others' in the messages
+	std::vector<Msg> &v = n.parts[key];
+	std::vector<const float *> p(n.lk.P);
+	for (int r = 0; r < n.lk.P; r++) {
+		if (r == n.lk.rank) {
+			p[r] = part.data();
+			continue;
+		}
+		const size_t len = (v[r].data.size() - 2 * sizeof(int32_t)) / sizeof(float);
+		if (len != part.size())
+			die("node %d: partial results of %zu and %zu values", n.id, len, part.size());
+		p[r] = (const float *)(v[r].data.data() + 2 * sizeof(int32_t));
+	}
+	std::vector<float> s(p[0], p[0] + part.size());
 	for (int r = 1; r < n.lk.P; r++)
-		for (size_t i = 0; i < part.size(); i++)
-			part[i] += v[r][i];
+		for (size_t i = 0; i < s.size(); i++)
+			s[i] += p[r][i];
+	part = std::move(s);
 	n.parts.erase(key);
+	n.summed[seq] = { pos, sync };
 }
 
 } // namespace
