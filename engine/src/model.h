@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ggml-alloc.h"
@@ -138,10 +139,24 @@ struct Runner {
 	uint64_t state_hash = 0;		// last split step: a hash of the hidden state it ended with
 	std::vector<std::vector<int32_t>> routes;	// last split step, per layer: the router's experts [n_used, T]
 
+	// Emulating a slower CPU (the design notes): wall time added per ns of this thread's
+	// CPU, for graph ops other than the products reading weights (pad_ops) and for the rest of its
+	// work, building graphs and handling results (pad_sw). With either set, graphs run op by op.
+	double pad_ops = 0, pad_sw = 0;
+	double pad_bw = 0;			// the node's memory bandwidth, bytes per wall-clock ns: ops on
+						// data beyond a core's cache spend bytes / pad_bw on memory, not padded
+	uint64_t mem_ns = 0, pad_ns = 0;	// last step: memory bound (products reading weights, ops on
+						// data beyond the cache); padding added
+	void pad_point();			// pads the CPU work since the last point (pad_sw)
+
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
 
 	std::vector<uint8_t> seg_mem;		// split step: the graphs' metadata, reused
+
+	// runs gf: whole, or op by op with padding (pad_ops, pad_sw)
+	void compute(ggml_cgraph *gf);
+
 
 	void step(State &st, const StepIn &in, StepOut &out);
 
@@ -153,6 +168,13 @@ struct Runner {
 	// A node with only rows of the head: their logits for the last of T positions of the hidden
 	// state [n_embd, hc, T] (out.logits).
 	void head(const float *hidden, int T, StepOut &out);
+
+private:
+	std::unordered_set<const ggml_tensor *> weights;	// the model's: products reading them are memory bound
+	uint64_t pad_mark = 0;			// this thread's CPU time at the last pad point
+	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
+	ggml_context *one_ctx = nullptr;	// a graph of one op
+	ggml_cgraph *one = nullptr;
 };
 
 // The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).

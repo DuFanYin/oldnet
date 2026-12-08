@@ -97,14 +97,14 @@ def config_file(name):
 
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
-             cpus=CCD0):
+             cpus=CCD0, mem_bw=10):
     """count pi5-class nodes: one hardware thread each, memory bandwidth capped by resctrl at
-    10 GB/s / dilation with 2 MB of L3 (dilation 1: no caps), all on one switch with
+    mem_bw GB/s / dilation with 2 MB of L3 (dilation 1: no caps; 10 GB/s: a Pi 5, 4: a Pi 4), all on one switch with
     configs/tree32.toml's access links (1 Gbit, 0.2 ms) unless links is False. placement "ccd"
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
     CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen)."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
-           "profiles": {"pi": {"cpu": 1, "memory": memory, "mem_bw": 10}},
+           "profiles": {"pi": {"cpu": 1, "memory": memory, "mem_bw": mem_bw}},
            "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": dilation > 1}}
     if links:
         access = dict(config_file("tree32.toml")["network"]["access"])

@@ -36,6 +36,7 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `quota` mode: every node may run on all the experiment's CPUs, and `cpu.max` caps it. The period is at least 1 ms / share, since cgroup v2 quotas are at least 1 ms. It is less accurate than `share` and lets nodes migrate.
 - Placement: `ccd` and `pack` put both threads of a core next to each other, core after core; `spread` uses the first thread of every core before any second thread. A node on a busy SMT sibling has about 57% of a free core's compute.
 - Slice: 0.3 ms by default. The host kernel has HZ=1000 and HRTICK off, so busy nodes on one CPU take turns of whole ticks: a 0.3 ms slice gives 1 ms turns, the kernel default (2.8 ms) gives 3 ms. `slice = "default"` keeps the kernel's.
+- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The engine pads its own CPU work to a Raspberry Pi 5's speed instead (`engine/run.py --device pi5`, [engine-results.md](engine-results.md#nodes-with-a-raspberry-pi-5s-cpu)): it measures each piece of CPU work with the thread's CPU clock and spins (or, for its sending and receiving threads, sleeps) for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much.
 
 ## Memory
 
@@ -120,7 +121,7 @@ With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; tw
 
 ## What it cannot emulate
 
-- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not.
+- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program pads it (the engine does, to a Pi 5's speed from published benchmarks; the kernel's network work on other CPUs and thread wake-ups stay at the host's speed).
 - Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([engine-results.md](engine-results.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - With `rdt`, the bandwidth of a node that reads in bursts of a few milliseconds: up to 1.7 times the cap (above). Work of that shape needs its compute times scaled with the measured bandwidth.

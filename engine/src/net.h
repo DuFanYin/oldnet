@@ -70,6 +70,8 @@ enum EventKind : uint16_t {
 	EV_SEND_DONE,	// ... and has written it all
 	EV_SYNC,	// split layers, with the step's EV_COMPUTE: a = graphs computed, b = ns waiting for the
 			// other nodes' partial results (t: the step's start)
+	EV_CPU,		// emulating a slower CPU, with the step's EV_COMPUTE: a = us of padding added, b = ns
+			// memory bound (products reading weights, ops on data beyond a core's cache)
 };
 
 struct Event {
@@ -94,6 +96,8 @@ struct Trace {
 struct Sender {
 	int fd = -1;
 	Trace *trace = nullptr;
+	double pad = 0;		// emulating a slower CPU: wait this many times the CPU the last write took
+				// before each write (the design notes)
 
 	void start(int fd, Trace *trace);
 	void send(Msg &&m);		// queue it; the thread writes it whole
@@ -105,5 +109,6 @@ private:
 	std::deque<Msg> q;
 	bool stopping = false;
 	std::thread th;
+	uint64_t last_cost = 0;	// CPU ns of the last write
 	void loop();
 };

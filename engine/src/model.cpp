@@ -10,13 +10,6 @@
 
 static const char *A = "qwen4exp.";
 
-static uint64_t mono_ns()
-{
-	timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
-}
-
 void Hparams::load(const GgufModel &g)
 {
 	auto k = [&](const char *key) { return g.key_i(std::string(A) + key); };
@@ -329,11 +322,77 @@ void State::clear()
 Runner::Runner(Model &m_, ggml_backend_t be_) : m(m_), be(be_)
 {
 	ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
+	for (const auto &[name, t] : m.w.index)
+		weights.insert(t);
+	ggml_init_params ip = { ggml_graph_overhead_custom(1, false), nullptr, true };
+	one_ctx = ggml_init(ip);
+	one = ggml_new_graph_custom(one_ctx, 1, false);
 }
 
 Runner::~Runner()
 {
 	ggml_gallocr_free(ga);
+	ggml_free(one_ctx);
+}
+
+void Runner::pad_point()
+{
+	const uint64_t now = thread_cpu_ns();
+	if (pad_sw > 0 && pad_mark && now > pad_mark) {
+		const uint64_t add = (uint64_t)(pad_sw * (now - pad_mark));
+		spin_ns(add);
+		pad_ns += add;
+	}
+	pad_mark = thread_cpu_ns();
+}
+
+// a core's cache on the emulated machine (a Raspberry Pi 5's L2): ops on more data than this read it
+// from memory
+static constexpr size_t CACHE_BYTES = 512 * 1024;
+
+void Runner::compute(ggml_cgraph *gf)
+{
+	if (pad_ops <= 0 && pad_sw <= 0) {
+		if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
+			die("compute failed");
+		return;
+	}
+	// op by op, the same ops in the same order: the same numbers. Running one op alone costs some CPU
+	// beyond the op (the least seen on ops that do nothing), which is not padded.
+	for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+		ggml_tensor *t = ggml_graph_node(gf, i);
+		ggml_graph_clear(one);
+		ggml_graph_add_node(one, t);
+		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns();
+		if (ggml_backend_graph_compute(be, one) != GGML_STATUS_SUCCESS)
+			die("compute failed");
+		const uint64_t cpu = thread_cpu_ns() - c0;
+		const bool empty = t->op == GGML_OP_NONE || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW ||
+				   t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;	// no work, only metadata
+		if (empty) {
+			op_overhead = std::min(op_overhead, cpu);
+			continue;
+		}
+		const uint64_t wall = mono_ns() - w0;
+		if ((t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && weights.count(t->src[0])) {
+			mem_ns += wall;		// memory bound: the bandwidth cap stands for the slower machine's
+			continue;
+		}
+		// other ops: the time their data takes from memory, if it does not stay in a core's cache (a
+		// DeltaNet state on a node with all its heads), is the cap's; only the rest is the CPU's
+		size_t bytes = ggml_nbytes(t);
+		for (int k = 0; k < GGML_MAX_SRC && t->src[k]; k++)
+			bytes += ggml_nbytes(t->src[k]);
+		const uint64_t dram = bytes > CACHE_BYTES && pad_bw > 0 ? (uint64_t)(bytes / pad_bw) : 0;
+		if (dram)
+			mem_ns += std::min(wall, dram);
+		const uint64_t over = op_overhead == UINT64_MAX ? 0 : op_overhead;
+		const uint64_t work = cpu > over + dram ? cpu - over - dram : 0;
+		const uint64_t add = (uint64_t)(pad_ops * work);
+		spin_ns(add);
+		pad_ns += add;
+	}
+	pad_mark = thread_cpu_ns();
 }
 
 // ---------------------------------------------------------------- graph pieces
@@ -885,9 +944,10 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 		ggml_backend_tensor_set(t_rows, rows.data(), 0, rows.size() * sizeof(int32_t));
 	}
 
+	mem_ns = pad_ns = 0;
+	pad_point();			// building the graph, on the emulated CPU
 	const uint64_t t1 = mono_ns();
-	if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
-		die("compute failed");
+	compute(gf);
 	build_ns = t1 - t0;
 	compute_ns = mono_ns() - t1;
 
@@ -901,6 +961,9 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	std::vector<float> &dst = head ? out.logits : out.hidden;
 	dst.resize(ggml_nelements(t_out));
 	ggml_backend_tensor_get(t_out, dst.data(), 0, ggml_nbytes(t_out));
+	const uint64_t tp = mono_ns();	// reading the results back
+	pad_point();
+	build_ns += mono_ns() - tp;
 	st.n_past += T;
 	ggml_free(ctx);
 }
@@ -966,9 +1029,9 @@ struct SegRun {
 				ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t));
 		if (qi)
 			qi->set();
+		r.pad_point();		// building the graph and the host's work since the last graph
 		const uint64_t t1 = mono_ns();
-		if (ggml_backend_graph_compute(r.be, gf) != GGML_STATUS_SUCCESS)
-			die("compute failed");
+		r.compute(gf);
 		r.build_ns += t1 - t0;
 		r.compute_ns += mono_ns() - t1;
 		r.graphs++;
@@ -1006,7 +1069,7 @@ void Runner::step_split(State &st, const StepIn &in, StepOut &out, Exchange &ex)
 		die("the first nodes need the token ids");
 	if (!m.has_embd && !in.hidden)
 		die("this node needs the hidden state of the node before");
-	build_ns = compute_ns = wait_ns = 0;
+	build_ns = compute_ns = wait_ns = mem_ns = pad_ns = 0;
 	graphs = 0;
 
 	const std::vector<int32_t> pos = rope_positions(n_past, T);
@@ -1039,8 +1102,11 @@ void Runner::step_split(State &st, const StepIn &in, StepOut &out, Exchange &ex)
 	};
 	auto timed_sum = [&](int il, int k, std::vector<float> &v) {
 		const uint64_t t = mono_ns();
+		pad_point();		// reading the part back, before it goes out
+		const uint64_t t2 = mono_ns();
+		build_ns += t2 - t;
 		ex.sum(il, k, v);
-		wait_ns += mono_ns() - t;
+		wait_ns += mono_ns() - t2;
 	};
 
 	for (int il = m.first; il <= m.last; il++) {
@@ -1162,6 +1228,9 @@ void Runner::step_split(State &st, const StepIn &in, StepOut &out, Exchange &ex)
 	}
 	if (head)
 		out.hidden.clear();
+	const uint64_t tp = mono_ns();	// reading the results back
+	pad_point();
+	build_ns += mono_ns() - tp;
 	st.n_past += T;
 }
 
@@ -1192,12 +1261,16 @@ void Runner::head(const float *hidden, int T, StepOut &out)
 	if (!ggml_gallocr_alloc_graph(ga, gf))
 		die("cannot allocate the compute graph");
 	ggml_backend_tensor_set(t_in, hidden, 0, (size_t)hp.n_embd * hp.hc * T * sizeof(float));
+	mem_ns = pad_ns = 0;
+	pad_point();
 	const uint64_t t1 = mono_ns();
-	if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
-		die("compute failed");
+	compute(gf);
 	build_ns = t1 - t0;
 	compute_ns = mono_ns() - t1;
 	out.logits.resize(ggml_nelements(t_out));
 	ggml_backend_tensor_get(t_out, out.logits.data(), 0, ggml_nbytes(t_out));
+	const uint64_t tp = mono_ns();
+	pad_point();
+	build_ns += mono_ns() - tp;
 	ggml_free(ctx);
 }

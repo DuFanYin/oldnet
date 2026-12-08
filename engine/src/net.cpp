@@ -1,5 +1,7 @@
 #include "net.h"
 
+#include <sys/prctl.h>
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -15,9 +17,7 @@
 
 uint64_t now_ns()
 {
-	timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+	return mono_ns();
 }
 
 Msg make_msg(MsgType type, uint32_t seq, uint32_t step, int32_t pos, int32_t T)
@@ -173,6 +173,7 @@ void Sender::stop()
 
 void Sender::loop()
 {
+	prctl(PR_SET_TIMERSLACK, 1UL);	// waits of microseconds (pad), not the default 50 us more
 	for (;;) {
 		Msg m;
 		{
@@ -186,6 +187,9 @@ void Sender::loop()
 		m.h.sent_ns = now_ns();
 		if (trace)
 			trace->add(EV_SEND_START, m.h.seq, m.h.step, m.h.type, 0, m.h.sent_ns);
+		if (pad > 0 && last_cost)	// the slower machine's send, its cost the last one's
+			sleep_ns((uint64_t)(pad * last_cost));
+		const uint64_t c0 = thread_cpu_ns();
 		iovec iov[2] = { { &m.h, sizeof(m.h) }, { m.data.data(), m.data.size() } };
 		const int cnt = m.data.empty() ? 1 : 2;
 		int idx = 0;		// first piece not yet written whole
@@ -205,6 +209,7 @@ void Sender::loop()
 					idx++;
 			}
 		}
+		last_cost = thread_cpu_ns() - c0;
 		if (trace)
 			trace->add(EV_SEND_DONE, m.h.seq, m.h.step, m.h.type, 0);
 	}

@@ -12,7 +12,7 @@ struct NodeSpec {
 	int group = -1;		// split layers: the group of nodes sharing a range of layers
 };
 
-// plan file: "model <path>", "ctx <n>", "threads <n>", "trace <dir>", and one line per node in
+// plan file: "model <path>", "ctx <n>", "threads <n>", "trace <dir>", "pad <ops> <sw> <wall GB/s>", and one line per node in
 // order: "node <id> <ip> <port> [layers <first> <last>] [head <row lo> <row hi>]
 // [split <group> <rank> <P>]". The nodes with layers come first and pass the hidden state along;
 // the last of them sends the last position's state to every node with rows of the head (or holds
@@ -24,6 +24,8 @@ struct NodeSpec {
 struct Plan {
 	std::string model, trace_dir;
 	int ctx = 2048, threads = 1;
+	double pad_ops = 0, pad_sw = 0;	// "pad <ops> <sw> <GB/s>": emulating a slower CPU (Runner::pad_ops,
+	double pad_bw = 0;		// pad_sw, pad_bw; pad_sw also for sending and receiving messages)
 	std::vector<NodeSpec> nodes;
 };
 

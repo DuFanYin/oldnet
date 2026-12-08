@@ -23,8 +23,11 @@ group 0). The time per token ends when node 0 has the last part of the token fro
 resctrl's bandwidth cap does not hold for a node that reads in bursts (bench/stage0.py burst: up
 to 1.7 times the cap at 2.4 ms on, 3.1 ms off), and a node of split layers computes in short
 pieces between syncs: with the run's MBM bandwidths (run.py), each node's compute is also scaled
-to the cap (PIPE_GBS, what pipeline nodes read at) and the time per token corrected by each group's
+to the cap (the device's bandwidth, summary.json's mem_bw) and the time per token corrected by each group's
 mean change ("corrected").
+With the nodes' CPU emulated as a Raspberry Pi 5's (run.py --device pi5 or pi4, EV_CPU): each step's padding
+and time in the products reading weights; only those are scaled to the cap, in pipelines too
+(their products now come in pieces between padded ops).
 Each sync of split layers (sync_breakdown()), at each node: from its own part being ready (its first
 send of it) to the last of the others' parts read, split into waiting for the slowest node (the
 last of the others to be ready, after this one) and the network (from then to that part read:
@@ -36,9 +39,9 @@ import sys
 from pathlib import Path
 
 EV = struct.Struct("<QQIIIHH")			# t, b, seq, step, a, kind, node (engine/src/net.h Event)
-EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC = 1, 2, 3, 4, 5
+EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC, EV_CPU = 1, 2, 3, 4, 5, 6
 MSG_FORWARD, MSG_TOKEN, MSG_PARTIAL = 3, 4, 9
-PIPE_GBS = 10.0			# emulated GB/s a pipeline node reads at while computing (MBM, under the cap)
+PIPE_GBS = 10.0			# emulated GB/s of the cap for runs that do not record it (a Pi 5's bandwidth)
 
 
 def results(run):
@@ -83,12 +86,16 @@ def breakdown(run):
     f = summary.get("dilation", 1)
     n = summary["nodes"]
     comp = {}					# (seq, step, node) -> (start, build, compute)
+    mem, pad = {}, {}				# (seq, step, node) -> ns memory bound, ns of padding (CPU padded)
     sender = {}					# (sent_ns, seq, step, type) -> node
     fwd_in = {}					# (seq, step, node) -> (recv t, sent_ns)
     tok_in = {}					# (seq, step) -> (recv t, sent_ns) of the last token part
     for t, b, seq, step, a, kind, node in load(run):
         if kind == EV_COMPUTE:
             comp[(seq, step, node)] = (t, a, b)
+        elif kind == EV_CPU:
+            mem[(seq, step, node)] = b
+            pad[(seq, step, node)] = a * 1000
         elif kind == EV_SEND_START:
             sender[(t, seq, step, a)] = node
         elif kind == EV_RECV and a == MSG_FORWARD:
@@ -103,9 +110,11 @@ def breakdown(run):
         total = t_tok - tok_in[(seq, step - 1)][0]
         hops, path, waits = [t_tok - sent], [], []
         node = sender.get((sent, seq, step, MSG_TOKEN))
+        path_nodes = []
         while node is not None and (seq, step, node) in comp:
             c = comp[(seq, step, node)]
             path.append(c)
+            path_nodes.append(node)
             if node == 0:			# its input: the previous step's token
                 waits.append(c[0] - tok_in[(seq, step - 1)][0])
                 break
@@ -122,7 +131,11 @@ def breakdown(run):
         build = sum(x[1] for x in path)
         compute = sum(x[2] for x in path)
         hop, wait = sum(hops), sum(waits)
-        rows.append({"seq": seq, "total": total, "build": build, "compute": compute, "hops": hop, "wait": wait,
+        gbs = (summary.get("mbm") or {}).get("gb_s")
+        cap = summary.get("mem_bw") or PIPE_GBS
+        extra = (sum(mem[(seq, step, i)] * (gbs[i] / cap - 1) for i in path_nodes)
+                 if gbs and None not in gbs and all((seq, step, i) in mem for i in path_nodes) else None)
+        rows.append({"seq": seq, "step": step, "total": total, "extra": extra, "build": build, "compute": compute, "hops": hop, "wait": wait,
                      "other": total - build - compute - hop - wait, "n_hops": len(hops),
                      "per_node_compute": [x[2] for x in allc], "per_node_build": [x[1] for x in allc]})
     if not rows:
@@ -137,10 +150,18 @@ def breakdown(run):
            "per_node_compute_ms": [round(sum(r["per_node_compute"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)],
            "per_node_build_ms": [round(sum(r["per_node_build"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)]}
     res["hop_ms"] = round(res["ms"]["hops"] / res["path_hops"], 3)
+    if mem:
+        steps = {(r["seq"], r["step"]) for r in rows}
+        for name, d in (("mem", mem), ("pad", pad)):
+            res[f"per_node_{name}_ms"] = [round(sum(d.get((q, k, i), 0) for q, k in steps) / len(steps) / f / 1e6, 3)
+                                          for i in range(n)]
     per_seq = {}				# requests differ in context: each one's mean time per token
     for r in rows:
         per_seq.setdefault(r["seq"], []).append(r["total"])
     res["per_request_total_ms"] = {s: round(sum(v) / len(v) / f / 1e6, 1) for s, v in sorted(per_seq.items())}
+    if all(r["extra"] is not None for r in rows):	# the memory-bound products at the cap (split_breakdown)
+        tot = (sum(r["total"] + r["extra"] for r in rows)) / len(rows) / f / 1e6
+        res["corrected"] = {"total_ms": round(tot, 2), "tok_s": round(1e3 / tot, 3)}
     (run / "breakdown.json").write_text(json.dumps(res, indent=1))
     return res
 
@@ -192,11 +213,13 @@ def split_breakdown(run):
     run = Path(run)
     summary = json.loads((run / "summary.json").read_text())
     f, n, P = summary.get("dilation", 1), summary["nodes"], summary["split_layers"]
-    comp, sync, tok_in = {}, {}, {}
+    comp, sync, tok_in, cpu = {}, {}, {}, {}
     events = load(run)
     for t, b, seq, step, a, kind, node in events:
         if kind == EV_COMPUTE:
             comp[(seq, step, node)] = (a, b)
+        elif kind == EV_CPU:
+            cpu[(seq, step, node)] = (a * 1000, b)		# padding added, memory-bound products
         elif kind == EV_SYNC:
             sync[(seq, step, node)] = (a, b)
         elif kind == EV_RECV and a == MSG_TOKEN and node == 0:
@@ -212,14 +235,18 @@ def split_breakdown(run):
                      "build": [comp[(seq, step, i)][0] for i in range(n)],
                      "compute": [comp[(seq, step, i)][1] for i in range(n)],
                      "wait": [sync[(seq, step, i)][1] for i in range(n)],
-                     "graphs": [sync[(seq, step, i)][0] for i in range(n)]})
+                     "graphs": [sync[(seq, step, i)][0] for i in range(n)],
+                     "pad": [cpu[(seq, step, i)][0] if (seq, step, i) in cpu else None for i in range(n)],
+                     "mem": [cpu[(seq, step, i)][1] if (seq, step, i) in cpu else None for i in range(n)]})
     if not rows:
         sys.exit(f"analyze: no complete decode steps in {run}")
 
     def ms(x):
         return round(x / len(rows) / f / 1e6, 3)
 
-    per = {k: [ms(sum(r[k][i] for r in rows)) for i in range(n)] for k in ("build", "compute", "wait")}
+    padded = all(None not in r["mem"] for r in rows)
+    per = {k: [ms(sum(r[k][i] for r in rows)) for i in range(n)]
+           for k in ("build", "compute", "wait") + (("pad", "mem") if padded else ())}
     groups = [sum(per["build"][i] + per["compute"][i] + per["wait"][i] for i in range(g, g + P)) / P
               for g in range(0, n, P)]
     total = ms(sum(r["total"] for r in rows))
@@ -232,7 +259,10 @@ def split_breakdown(run):
         res["sync_ms"] = {"slowest_node": round(slow / f / 1e6, 4), "network": round(net / f / 1e6, 4)}
     gbs = (summary.get("mbm") or {}).get("gb_s")
     if gbs and None not in gbs:		# compute at the cap: each group longer by its nodes' mean change
-        extra = [sum(per["compute"][i] * (gbs[i] / PIPE_GBS - 1) for i in range(g, g + P)) / P for g in range(0, n, P)]
+        bound = per["mem"] if padded else per["compute"]	# padded: only the memory-bound products
+        cap = summary.get("mem_bw") or PIPE_GBS
+        extra = [sum(bound[i] * (gbs[i] / cap - 1) for i in range(g, g + P)) / P for g in range(0, n, P)]
+        res["cap_gb_s"] = cap
         res["mbm_gb_s"] = gbs
         res["corrected"] = {"total_ms": round(total + sum(extra), 2), "tok_s": round(1e3 / (total + sum(extra)), 3)}
     (run / "breakdown.json").write_text(json.dumps(res, indent=1))
@@ -253,15 +283,16 @@ def main():
                   f"emulated ms per token: total {r['ms']['total']:.1f} = groups "
                   f"{' + '.join(f'{x:.1f}' for x in r['group_ms'])} + between groups {r['between_groups_ms']:.1f}; "
                   f"{r['graphs_per_step']:.0f} graphs per node and step")
-            for k in ("compute", "build", "wait"):
-                print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
+            for k in ("compute", "build", "wait", "mem", "pad"):
+                if f"per_node_{k}_ms" in r:
+                    print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
             if "sync_ms" in r:
                 sm = r["sync_ms"]
                 print(f"  per sync, waiting for the slowest node {sm['slowest_node']:.3f} ms + network {sm['network']:.3f} ms "
                       f"(emulated)")
             if "corrected" in r:
                 c = r["corrected"]
-                print(f"  computing at the cap ({PIPE_GBS:g} GB/s against {min(r['mbm_gb_s']):.1f}-{max(r['mbm_gb_s']):.1f} "
+                print(f"  computing at the cap ({r.get('cap_gb_s', PIPE_GBS):g} GB/s against {min(r['mbm_gb_s']):.1f}-{max(r['mbm_gb_s']):.1f} "
                       f"measured): {c['total_ms']:.1f} ms per token, {c['tok_s']:.2f} tok/s")
             continue
         r = breakdown(run)
@@ -272,8 +303,14 @@ def main():
               f"{m['wait']:.1f} + other {m['other']:.1f}")
         print(f"  compute per node: {' '.join(f'{x:.1f}' for x in r['per_node_compute_ms'])}")
         print(f"  build per node:   {' '.join(f'{x:.2f}' for x in r['per_node_build_ms'])}")
+        for k in ("mem", "pad"):
+            if f"per_node_{k}_ms" in r:
+                print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
         if len(r["per_request_total_ms"]) > 1:
             print("  per request, ms per token: " + ", ".join(f"{s} {t}" for s, t in r["per_request_total_ms"].items()))
+        if "corrected" in r:
+            print(f"  memory-bound products at the cap ({summ.get('mem_bw') or PIPE_GBS:g} GB/s): {r['corrected']['total_ms']:.1f} ms per token, "
+                  f"{r['corrected']['tok_s']:.2f} tok/s")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -86,6 +87,11 @@ Plan read_plan(const std::string &path)
 				p.threads = atoi(a);
 			else if (k == "trace")
 				p.trace_dir = a;
+			else if (k == "pad") {
+				if (sscanf(line, "%*s %lf %lf %lf", &p.pad_ops, &p.pad_sw, &p.pad_bw) != 3 || p.pad_ops < 0 ||
+				    p.pad_sw < 0 || p.pad_bw <= 0)
+					die("%s: pad <ops> <sw> <GB/s>: two factors of 0 or more, the node's bandwidth", path.c_str());
+			}
 			else if (k[0] != '#')
 				die("%s: unknown key %s", path.c_str(), key);
 		}
@@ -329,6 +335,8 @@ struct Node {
 			r->step(st, in, res);
 			trace.add(EV_COMPUTE, seq, stepno, (uint32_t)r->build_ns, r->compute_ns, t);
 		}
+		if (plan.pad_ops > 0 || plan.pad_sw > 0)
+			trace.add(EV_CPU, seq, stepno, (uint32_t)(r->pad_ns / 1000), r->mem_ns, t);
 		if (m.has_head) {
 			if (final)
 				best_token(seq, stepno, pos + T, res.logits);
@@ -417,6 +425,8 @@ struct Node {
 				uint64_t t = now_ns();
 				r->head(hidden, h.T, res);
 				trace.add(EV_COMPUTE, h.seq, h.step, (uint32_t)r->build_ns, r->compute_ns, t);
+				if (plan.pad_ops > 0 || plan.pad_sw > 0)
+					trace.add(EV_CPU, h.seq, h.step, (uint32_t)(r->pad_ns / 1000), r->mem_ns, t);
 				best_token(h.seq, h.step, h.pos + h.T, res.logits);
 				break;
 			}
@@ -511,6 +521,7 @@ struct Node {
 	// trace records when), for the main thread to take from the inbox; returns when woken.
 	void receive(int lfd, int wake_fd)
 	{
+		prctl(PR_SET_TIMERSLACK, 1UL);	// waits of microseconds (pad), not the default 50 us more
 		std::vector<pollfd> fds = { { lfd, POLLIN, 0 }, { wake_fd, POLLIN, 0 } };
 		for (;;) {
 			if (poll(fds.data(), fds.size(), -1) < 0) {
@@ -537,11 +548,14 @@ struct Node {
 					continue;
 				}
 				Msg msg;
+				const uint64_t c0 = thread_cpu_ns();
 				if (!read_msg(fds[i].fd, msg)) {	// the peer closed (the client's socket is its sender's to close)
 					fds.erase(fds.begin() + i);
 					i--;
 					continue;
 				}
+				if (plan.pad_sw > 0)	// the slower machine reads it on another core: later, not busier
+					sleep_ns((uint64_t)(plan.pad_sw * (thread_cpu_ns() - c0)));
 				trace.add(EV_RECV, msg.h.seq, msg.h.step, msg.h.type, msg.h.sent_ns);
 				inbox.push(std::move(msg));
 			}
@@ -571,6 +585,9 @@ struct Node {
 		be = ggml_backend_cpu_init();
 		ggml_backend_cpu_set_n_threads(be, plan.threads);
 		r = std::make_unique<Runner>(m, be);
+		r->pad_ops = plan.pad_ops;
+		r->pad_sw = plan.pad_sw;
+		r->pad_bw = plan.pad_bw;	// GB/s = bytes per ns
 		std::string what = stage ? strf("layers %d-%d", m.first, m.last) : std::string("");
 		if (m.has_head)
 			what += strf("%shead rows %lld-%lld", stage ? ", " : "", (long long)m.head_lo, (long long)m.head_hi);
@@ -589,6 +606,7 @@ struct Node {
 				continue;
 			const NodeSpec &nx = plan.nodes[to];
 			auto s = std::make_unique<Sender>();
+			s->pad = plan.pad_sw;
 			s->start(connect_to(nx.ip, nx.port, 600000), &trace);
 			s->send(make_msg(MSG_HELLO, 0, ROLE_UPSTREAM, 0, 0));
 			out[to] = std::move(s);

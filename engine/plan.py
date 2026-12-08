@@ -152,9 +152,12 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
     return out
 
 
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, split=0):
-    """the plan file; split P: ranges are the groups', rows the last group's nodes'"""
+def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, split=0, pad=None):
+    """the plan file; split P: ranges are the groups', rows the last group's nodes'; pad (ops, sw,
+    wall GB/s): emulating a slower CPU (the design notes)"""
     lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
+    if pad:
+        lines.append(f"pad {pad[0]:.4g} {pad[1]:.4g} {pad[2]:.4g}")
     if trace:
         lines.append(f"trace {trace}")
     if split:

@@ -125,3 +125,47 @@ One request on the emulated nodes (`spread` placement: the nodes of a group comp
 - Where a token's time goes with one group of 8 (emulated, at the measured bandwidth; `emu8-bytes-s8-spread-20261207-224809`): 70 ms computing, 92 ms waiting for the others' partial sums, 0.7 ms building graphs, per node. From the traces, a sync takes 1.15 ms: 0.79 ms of network (from the last node being ready to its part read: sending 7 parts of 8 KB one after another, 0.4 ms of link delay; the links alone take 0.86 ms) and 0.36 ms waiting for the slowest node (the one with the most of a token's 8 experts, 2.56 on average with 8 nodes against 1 if they were even, and jitter). 80 syncs: 63 ms of network, 28 ms of waiting per token.
 - Groups of 2 pay the experts most: the busier node of two holds 5.1 of a token's 8 experts on average.
 - The [performance model](performance-model.md#how-small-a-node-can-be) with the replicated parts, one KV head per node, the busiest node's experts and one-way syncs predicts all six within 2% at the cap, counting the links alone: an 8 KB partial sum fits TCP's initial window, and the emulated nodes' software costs are small (see the model's limits).
+
+## Nodes with a Raspberry Pi 5's CPU
+
+The runs above have the emulated nodes compute at the host's speed: dilation slows memory bandwidth, not the CPU, so in emulated time a node had four host threads' worth of CPU, several times a Raspberry Pi 5's. Memory-bound products are unaffected (the bandwidth cap stands for the Pi's), but graph ops on small tensors, graph building, the host's work and every message's system calls ran too fast, and split layers do these 80 times per token. `run.py --device pi5` (the default for emulated nodes since 12-08) pads them to a Pi 5's speed:
+
+- How much slower: from published benchmarks, as no Pi 5 was at hand. Geekbench 6 single-core: Pi 5 770 (the Raspberry Pi blog, over a hundred runs), the host's Threadripper PRO 9975WX about 3350, so 4.35 for single-threaded work; multi-core: Pi 5 1600, so 2.1 for graph ops on the Pi's 4 cores against one host thread. Arm measured 13.8 GB/s of sustained reads on a Pi 5 (11.8 for decoding): the nodes' 10 GB/s stays.
+- How: work taking t of a thread's CPU on the host has to take ratio x 4 x t of wall clock (dilation 4), so a node waits (ratio x 4 - 1) x t more. Graphs run op by op (the same numbers, bit for bit); after each op other than a product reading weights the node spins for the padding, after taking off the time the op's data takes from memory when it does not fit a core's cache (512 KB, a Pi 5's L2: a DeltaNet state on a node with all its heads). The rest of the main thread's CPU is padded before each graph and before each message out; sending and receiving threads sleep for theirs (on a Pi 5 they run on other cores). Not slowed: the kernel's network work on other CPUs, thread wake-ups.
+- Memory-bound time: products reading weights and ops on data beyond the cache, measured per step; resctrl's cap lets the bursts between padded ops through, so the bandwidth over that time (11.6-19 GB/s) is scaled to the cap, in pipelines too.
+
+One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); one node with all the weights from the model fitted on the 8-node pipeline: 460 ms per token, 2.18 tokens per second (2.74 with the host's CPU).
+
+| nodes | layout | largest node | tok/s | of one node | before (host CPU) |
+|---|---|---|---|---|---|
+| 8 | pipeline | 2.8 GiB | 2.11 | 97% | 97% |
+| 15 | pipeline, 2 head nodes | 1.9 GiB | 2.19 | 101% | 99% |
+| 14 | 7 groups of 2 | 1.7 GiB | 2.73 | 126% | 128% |
+| 12 | 3 groups of 4 | 1.95 GiB | 3.48 | 160% | 164% |
+| 8 | 1 group of 8 | 3.0 GiB | 3.49 | 160% | 174-178% |
+| 16 | 2 groups of 8 | 1.55 GiB | 3.60 | 166% | 174% |
+| 24 | 3 groups of 8 | 1.04 GiB | 3.58 | 165% | 173% |
+
+- Every run gives the tokens of llama.cpp (pipelines) or of the same split in one process, bit for bit.
+- Everything is slower, one node with all the weights too (21%): the pipeline stays at one node's speed, split layers lose 2-14 points (one group of 8 the most), as they pay CPU on every node for the parts held whole and build three graphs per layer.
+- The Pi 5's ratios at their ends (2, 3.5 and 4.35, 5) move one group of 8 from 3.68 to 3.31 tokens per second, and one node with all the weights about as much.
+- Where a token's 287 ms go with one group of 8, per node: 116 ms of memory-bound reads (at the cap), 106 ms of syncs, 80 of 1.33 ms (0.82 ms of network, 0.50 ms waiting for the slowest node: its extra experts and the jitter of 8 nodes' CPU), 43 ms of graph building and the host's work (121 graphs, about 0.36 ms each on a Pi 5), 20 ms of graph ops. A pipeline node of 5 layers: about 48 ms of memory-bound reads at the cap and 9 ms of CPU padding.
+- The next round's targets follow: the syncs (their network and their waiting), then rebuilding 121 graphs per token (cache and reuse them), then the graph ops.
+
+### A Raspberry Pi 4
+
+`run.py --device pi4`: memory bandwidth 4 GB/s (STREAM 3.4-3.8 GB/s and RAMspeed 4.2-4.4 GB/s on OpenBenchmarking; a 1.2 GB model decodes 2.5 times slower than on a Pi 5), CPU 2.2 times slower than a Pi 5 on its 4 cores and 2.4 times on one (the Raspberry Pi blog). One node with all the weights: 1207 ms per token, 0.83 tokens per second.
+
+| nodes | layout | tok/s | of one node | Pi 5 |
+|---|---|---|---|---|
+| 8 | pipeline | 0.82 | 99% | 97% |
+| 15 | pipeline, 2 head nodes | 0.88 | 106% | 101% |
+| 14 | 7 groups of 2 | 1.10 | 132% | 126% |
+| 12 | 3 groups of 4 | 1.42 | 171% | 160% |
+| 8 | 1 group of 8 | 1.51 | 183% | 160% |
+| 16 | 2 groups of 8 | 1.56 | 188% | 166% |
+| 24 | 3 groups of 8 | 1.55 | 188% | 165% |
+
+`runs/engine/*-pi4-20261208-*`, every token llama.cpp's or the same split's in one process, bit for bit.
+
+- Splitting gains more on the slower device: its reads and CPU work take about 2.5 times as long while a sync's network costs the same (0.83 ms), so with one group of 8 the syncs are 25% of a token against 37% on a Pi 5. Waiting for the slowest node grows with the slower CPU (1.1-1.2 ms per sync at P = 8, against 0.5).

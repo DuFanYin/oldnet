@@ -13,6 +13,9 @@ prompt i mod 4; --check compares every request's tokens with llama.cpp's for its
 says whether they match bit for bit. Output:
 runs/engine/<name>-<time>/ (plan, results, traces); engine/analyze.py reads it.
 
+--device pi5 (the default with --nodes), pi4: the nodes' memory bandwidth is the device's, and they
+pad their CPU work to its speed (the design notes); host: the CPU stays at the host's
+(a Pi 5's bandwidth).
 --split-layers P: groups of P nodes, every layer split over the nodes of its group
 (the design notes). Summing in another order than llama.cpp, the tokens are not
 llama.cpp's: --check then compares with the same split in one process (swarm-node --ref
@@ -35,6 +38,14 @@ from check import BUILD, LONG_PROMPTS, MODEL, PROMPTS, no_core, ref_dir, ref_dir
 
 PORT = 7100
 NODE_MEM_GIB = 4		# a pi5-class node; checked against the plan below
+# The devices the nodes can be (the design notes): how much slower than one of the host's
+# threads they do graph ops (on their 4 cores) and the rest (one core), and their memory bandwidth.
+# Raspberry Pi 5: Geekbench 6 multi-core 1600 and single-core 770 against the host's single-core 3350;
+# reads at 10 GB/s (Arm measured 11.8-13.8). Raspberry Pi 4: 2.2 and 2.4 times slower than a Pi 5
+# (the Raspberry Pi blog); 4 GB/s (STREAM 3.4-3.8, RAMspeed 4.2-4.4; a 1.2 GB model decodes 2.5 times
+# slower than on a Pi 5). host: the host's CPU, a Pi 5's bandwidth (the runs before 12-08).
+DEVICES = {"pi5": {"ratio": (2.1, 4.35), "mem_bw": 10}, "pi4": {"ratio": (4.62, 10.44), "mem_bw": 4},
+           "host": {"ratio": None, "mem_bw": 10}}
 
 
 def wait_ready(outs, procs, timeout=900):
@@ -75,6 +86,11 @@ def main():
     ap.add_argument("--placement", choices=("ccd", "spread"), default=None,
                     help="emulated nodes: both threads of a core in turn (ccd), or one thread of every core first "
                          "(default: spread with split layers, whose nodes compute at once, else ccd)")
+    ap.add_argument("--device", choices=tuple(DEVICES), default=None,
+                    help="what the nodes are: their memory bandwidth and CPU speed (default: pi5 with --nodes, host "
+                         "with --local)")
+    ap.add_argument("--cpu-ratio", default=None, metavar="OPS,SW",
+                    help="instead of the device's: how much slower than a host thread a node does graph ops and the rest")
     ap.add_argument("--node-mem", type=float, default=NODE_MEM_GIB, metavar="GIB",
                     help=f"emulated nodes: memory limit per node (default {NODE_MEM_GIB}, a pi5-class node; lower only "
                          "to fit many nodes in the container, above what the plan needs)")
@@ -89,6 +105,11 @@ def main():
     threads = a.threads or (4 if a.local else 1)
     P = a.split_layers
     a.placement = a.placement or ("spread" if P else "ccd")
+    a.device = a.device or ("pi5" if a.nodes else "host")
+    dev = DEVICES[a.device]
+    ratio = tuple(float(x) for x in a.cpu_ratio.split(",")) if a.cpu_ratio else dev["ratio"]
+    if a.device == "host" and a.cpu_ratio:
+        sys.exit("run: --cpu-ratio needs a device")
     if P and (P < 2 or n % P or a.heads is not None or (a.check and a.prompts == "long")):
         sys.exit("run: --split-layers P: P >= 2 dividing the nodes, no --heads (the last group holds the head), "
                  "and --check with the short prompts")
@@ -121,7 +142,8 @@ def main():
         ranges, rows = planmod.layout(c, n, a.split, a.heads)
     name = (f"{'local' if a.local else 'emu'}{n}-{a.split}" + (f"-s{P}" if P else f"-h{len(rows)}" if rows else "") +
             (f"-cwnd{a.initcwnd}" if a.initcwnd else "") + ("-spread" if a.placement == "spread" else "") +
-            (f"-ctx{a.context}" if a.context else "-long" if a.prompts == "long" else ""))
+            (f"-ctx{a.context}" if a.context else "-long" if a.prompts == "long" else "") +
+            ((f"-{a.device}" + (f"r{ratio[0]:g}-{ratio[1]:g}" if a.cpu_ratio else "")) if a.device != "host" else ""))
     t = h.Test(name, "engine")
     t.log(f"### engine {name}: {time.strftime('%Y-%m-%d %H:%M:%S')}; {a.requests} request(s), {a.n_gen} tokens, "
           f"concurrency {a.concurrency}, {threads} thread(s) per node")
@@ -129,7 +151,8 @@ def main():
                    "prompts": a.prompts, "ctx": ctx, "context": a.context or None,
                    "split_layers": P or None, "concurrency": a.concurrency, "requests": a.requests, "n_gen": a.n_gen,
                    "placement": a.placement if a.nodes else None, "cpus": a.cpus if a.nodes else None,
-                   "node_mem_gib": a.node_mem if a.nodes else None})
+                   "node_mem_gib": a.node_mem if a.nodes else None, "device": a.device,
+                   "cpu_ratio": list(ratio) if ratio else None, "mem_bw": dev["mem_bw"]})
 
     if P:
         nc = planmod.split_nodes(c, ranges, rows, P)
@@ -160,7 +183,7 @@ def main():
         if a.local:
             addrs = [("127.0.0.1", PORT + i) for i in range(n)]
             planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir,
-                              split=P)
+                              split=P, pad=pad_of(a, ratio, 1))
             for i in range(n):
                 outs[i] = t.out / f"node{i}.out"
                 with open(outs[i], "w") as fh:
@@ -176,14 +199,14 @@ def main():
             if max(mem) > a.node_mem * 2**30 - 512 * 2**20:
                 raise RuntimeError(f"a node needs {max(mem) / 2**30:.2f} GiB of weights and cache, more than {a.node_mem:g} GiB")
             cfg = h.pi_nodes(f"eng{n}", n, f"{int(a.node_mem * 1024)}M", initcwnd=a.initcwnd or None,
-                             placement=a.placement, cpus=a.cpus)
+                             placement=a.placement, cpus=a.cpus, mem_bw=dev["mem_bw"])
             with h.up(t, cfg) as st:
                 topo = st["topo"]
                 t.data["initcwnd"] = topo["initcwnd"]
                 nodes = topo["nodes"]
                 addrs = [(nd["ip"], PORT) for nd in nodes]
                 planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir,
-                              split=P)
+                              split=P, pad=pad_of(a, ratio, topo["dilation"]))
                 for i in range(n):
                     p = h.spawn(t, st, i, [BUILD / "swarm-node", "--plan", planfile, "--id", i], f"node{i}")
                     procs[i], outs[i] = p, p.out_path
@@ -208,18 +231,32 @@ def main():
     sys.exit(0 if t.data.get("pass", not a.check) else 1)
 
 
+def pad_of(a, ratio, f):
+    """(ops, sw) padding per ns of CPU so that CPU work takes ratio times a host thread's time in
+    emulated time (wall / f): ratio * f - 1; and the node's bandwidth in wall-clock GB/s (the
+    device's / f), for ops on data beyond the cache. None for the host's CPU."""
+    if not ratio:
+        return None
+    return (*(max(0.0, r * f - 1) for r in ratio), DEVICES[a.device]["mem_bw"] / f)
+
+
 def memory_bandwidth(t, before, after, f):
     """Each node's memory bandwidth while computing: the bytes its resctrl group read (MBM) over the
-    time its steps computed (the trace), in emulated GB/s (times the dilation), and the bytes per
-    step. Checks the bytes the plan assumes and the bandwidth the caps give."""
+    time its steps computed (the trace; with the CPU padded, the time of the products reading
+    weights), in emulated GB/s (times the dilation), and the bytes per step. Checks the bytes the
+    plan assumes and the bandwidth the caps give."""
     if None in before or None in after:
         t.log("memory bandwidth: no MBM counters")
         return
-    comp, steps = {}, {}
+    comp, mem, steps = {}, {}, {}
     for ev in analyze.load(t.out):
         if ev[5] == analyze.EV_COMPUTE:
             comp[ev[6]] = comp.get(ev[6], 0) + ev[1]
             steps[ev[6]] = steps.get(ev[6], 0) + 1
+        elif ev[5] == analyze.EV_CPU:		# padded: the time of the memory-bound products alone
+            mem[ev[6]] = mem.get(ev[6], 0) + ev[1]
+    if mem:
+        comp = mem
     gbs = [round((b - a) / (comp.get(i, 0) / 1e9) * f / 1e9, 2) if comp.get(i) else None
            for i, (a, b) in enumerate(zip(before, after))]
     per = [round((b - a) / steps[i] / 2**20, 1) if steps.get(i) else None for i, (a, b) in enumerate(zip(before, after))]
