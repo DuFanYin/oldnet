@@ -7,6 +7,8 @@
 //   swarm-node --layerwise <dir> --model <model.gguf> [-t 16] [--private]
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
+//   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
+//       --gen-out <file>: the greedy tokens without llama.cpp's fed, for run.py --check)
 //   swarm-node --plan <file> --id <i>   run node i of a pipeline (engine/run.py starts them)
 //   swarm-node --costs <model>          bytes each layer reads per token and stores, for plan.py
 #include <cstring>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "check.h"
+#include "model.h"
 #include "node_run.h"
 #include "ggml.h"
 #include "gguf_model.h"
@@ -44,7 +47,9 @@ static void info(const std::string &path, int la, int lb)
 }
 
 // bytes each layer reads per token (its weights, with n_used of the stacked experts), bytes it
-// stores, and bytes its cache grows by with each token of context;
+// stores, bytes its cache grows by with each token of context, and for split layers the bytes
+// every node of a split layer reads and stores whole and those of the K and V projections (split
+// by KV head, not by node);
 // for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
 // (a shard of the head reads the rest whole and its share of the rows). plan.py splits with these
 static void costs(const std::string &path)
@@ -59,14 +64,23 @@ static void costs(const std::string &path)
 				   cr = m.key_arr_i("qwen4exp.attention.compress_ratios");
 	const double kv = 2.0 * 2 * m.key_i("qwen4exp.attention.key_length") * m.key_i("qwen4exp.attention.head_count_kv");
 	const double idx = 2.0 * m.key_i("qwen4exp.attention.indexer.key_length");
-	std::vector<double> read(L, 0), stored(L, 0);
+	std::vector<double> read(L, 0), stored(L, 0), rep_read(L, 0), rep_stored(L, 0), kvw(L, 0);
+	Hparams hp;
+	hp.load(m);
 	double head = 0, rows_bytes = 0;
 	int64_t vocab = 0;
 	for (const auto &[name, t] : m.tensors) {
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1) {
 			stored[il] += t.nbytes;
-			read[il] += name.find("_exps.") != std::string::npos ? (double)t.nbytes * U / E : t.nbytes;
+			const double r = name.find("_exps.") != std::string::npos ? (double)t.nbytes * U / E : t.nbytes;
+			read[il] += r;
+			if (name.find(".attn_k.") != std::string::npos || name.find(".attn_v.") != std::string::npos)
+				kvw[il] += t.nbytes;
+			else if (split_cut(hp, name, 2, 0).dim < 0) {
+				rep_read[il] += r;
+				rep_stored[il] += t.nbytes;
+			}
 		} else if (name.rfind("output", 0) == 0) {
 			head += t.nbytes;
 			if (name == "output.weight") {
@@ -77,7 +91,8 @@ static void costs(const std::string &path)
 	}
 	for (int il = 0; il < L; il++) {
 		const double cache = rec[il] ? 0 : kv + (cr[il] > 0 ? idx + idx / cr[il] : 0);
-		printf("layer %d %.0f %.0f %.0f\n", il, read[il], stored[il], cache);
+		printf("layer %d %.0f %.0f %.0f %.0f %.0f %.0f\n", il, read[il], stored[il], cache, rep_read[il], rep_stored[il],
+		       kvw[il]);
 	}
 	printf("head %.0f %.0f %lld %.0f\n", head, head, (long long)vocab, rows_bytes);
 }
@@ -85,8 +100,8 @@ static void costs(const std::string &path)
 static void usage()
 {
 	die("usage: swarm-node --info <model> [--layers a-b]\n"
-	    "       swarm-node --ref <dir> --model <model> [-t N] [--private]\n"
-	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private]\n"
+	    "       swarm-node --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file]]\n"
+	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
 	    "       swarm-node --plan <file> --id <node>\n"
 	    "       swarm-node --costs <model>");
 }
@@ -120,6 +135,10 @@ int main(int argc, char **argv)
 			o.model = argv[++i];
 		else if (a == "-t")
 			o.threads = atoi(argv[++i]);
+		else if (a == "--split")
+			o.split = atoi(argv[++i]);
+		else if (a == "--gen-out")
+			o.gen_out = argv[++i];
 		else if (a == "--layers") {
 			if (sscanf(argv[++i], "%d-%d", &la, &lb) != 2)
 				usage();
@@ -138,5 +157,7 @@ int main(int argc, char **argv)
 		return run_node(read_plan(plan), id);
 	if (mode.empty() || o.model.empty())
 		usage();
+	if (o.split > 0)
+		return (mode == "--ref" ? check_split(o) : check_split_layerwise(o)) ? 0 : 1;
 	return (mode == "--ref" ? check_ref(o) : check_layerwise(o)) ? 0 : 1;
 }

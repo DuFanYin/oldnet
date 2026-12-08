@@ -3,19 +3,23 @@
 //   --mode triad  a[i] = b[i] + s * c[i] over three arrays of --mb MB each (STREAM
 //                 triad; counted as 24 bytes per element, write-allocate not counted)
 //   --mode read   sum one buffer of --mb MB, the way decode streams through weights
+//   --on-us A --off-us B (read only): read for A us, sleep B us, again: the bandwidth while
+//                 reading ("gbs" counts only the reading time), as a node that computes in
+//                 bursts and waits for the network between them
 // Keep the arrays well above L3 (32 MB per CCD here). Prints one JSON line.
 //
-// usage: vb_stream --mode triad|read --mb <MB> [--start <ns>] [--dur <s>]
+// usage: vb_stream --mode triad|read --mb <MB> [--on-us A --off-us B] [--start <ns>] [--dur <s>]
 #include "common.h"
 
 int main(int argc, char **argv)
 {
 	static const struct option opts[] = {
-		{ "mode", required_argument, 0, 'm' }, { "mb", required_argument, 0, 'b' }, TIMING_OPTS, { 0 }
+		{ "mode", required_argument, 0, 'm' }, { "mb", required_argument, 0, 'b' }, { "on-us", required_argument, 0, 'o' },
+		{ "off-us", required_argument, 0, 'f' }, TIMING_OPTS, { 0 }
 	};
 	struct timing t = { .dur = 5000000000ull };
 	const char *mode = NULL;
-	double mb = 0;
+	double mb = 0, on_us = 0, off_us = 0;
 	int c;
 
 	while ((c = getopt_long(argc, argv, "", opts, NULL)) != -1) {
@@ -24,11 +28,13 @@ int main(int argc, char **argv)
 		switch (c) {
 		case 'm': mode = optarg; break;
 		case 'b': mb = strtod(optarg, NULL); break;
+		case 'o': on_us = strtod(optarg, NULL); break;
+		case 'f': off_us = strtod(optarg, NULL); break;
 		default: fprintf(stderr, "usage: vb_stream --mode triad|read --mb MB [--start NS] [--dur S]\n"); return 2;
 		}
 	}
 	int triad = mode && !strcmp(mode, "triad");
-	if (!mode || (!triad && strcmp(mode, "read")) || mb <= 0) {
+	if (!mode || (!triad && strcmp(mode, "read")) || mb <= 0 || (on_us > 0 && triad)) {
 		fprintf(stderr, "vb_stream: --mode triad or read, and --mb\n");
 		return 2;
 	}
@@ -50,6 +56,36 @@ int main(int argc, char **argv)
 	timing_wait(&t);
 	uint64_t end = t.start + t.dur, now;
 	double bytes = 0, sink = 0;
+	if (on_us > 0) {	// bursts: chunks of 64 KB until on_us is up, then sleep off_us
+		const size_t chunk = 65536 / sizeof(double);
+		uint64_t active = 0;
+		size_t pos = 0;
+		do {
+			const uint64_t b0 = mono_ns(), stop = b0 + (uint64_t)(on_us * 1000);
+			do {
+				double s0 = 0, s1 = 0;
+				for (size_t i = pos; i + 1 < pos + chunk; i += 2) {
+					s0 += a[i];
+					s1 += a[i + 1];
+				}
+				sink += s0 + s1;
+				bytes += 8.0 * chunk;
+				pos = pos + 2 * chunk > n ? 0 : pos + chunk;
+				now = mono_ns();
+			} while (now < stop);
+			active += now - b0;
+			const uint64_t off_ns = (uint64_t)(off_us * 1000);
+			struct timespec ts = { (time_t)(off_ns / 1000000000ull), (long)(off_ns % 1000000000ull) };
+			while (nanosleep(&ts, &ts) != 0)	// interrupted: sleep the rest
+				if (errno != EINTR)
+					die("nanosleep");
+			now = mono_ns();
+		} while (now < end);
+		printf("{\"mode\": \"read\", \"mb\": %.1f, \"on_us\": %.0f, \"off_us\": %.0f, \"secs\": %.4f, "
+		       "\"active_secs\": %.4f, \"gbs\": %.4f, \"late_us\": %ld, \"sink\": %g}\n",
+		       mb, on_us, off_us, (now - t.start) / 1e9, active / 1e9, bytes / (active / 1e9) / 1e9, t.late_us, sink);
+		return 0;
+	}
 	do {
 		if (triad) {
 			for (size_t i = 0; i < n; i++)

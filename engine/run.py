@@ -12,6 +12,12 @@ prompt i mod 4; --check compares every request's tokens with llama.cpp's for its
 (runs/ref/<model>-<llama.cpp commit>[-p<k>]/tokens.txt, made by engine/check.py); the exit code
 says whether they match bit for bit. Output:
 runs/engine/<name>-<time>/ (plan, results, traces); engine/analyze.py reads it.
+
+--split-layers P: groups of P nodes, every layer split over the nodes of its group
+(the design notes). Summing in another order than llama.cpp, the tokens are not
+llama.cpp's: --check then compares with the same split in one process (swarm-node --ref
+--split P --gen-out, made here once per prompt as runs/ref/<...>/split<P>.txt), bit for bit, and
+reports how far the tokens follow llama.cpp's.
 """
 import argparse
 import subprocess
@@ -64,14 +70,28 @@ def main():
                          "use one thread, so --threads 1)")
     ap.add_argument("--check", action="store_true", help="tokens must equal llama.cpp's")
     ap.add_argument("--model", type=Path, default=MODEL)
-    ap.add_argument("--placement", choices=("ccd", "spread"), default="ccd",
-                    help="emulated nodes: both threads of a core in turn (ccd), or one thread of every core first")
+    ap.add_argument("--split-layers", type=int, default=0, metavar="P",
+                    help="every layer split over P nodes (groups of P nodes; default: not split)")
+    ap.add_argument("--placement", choices=("ccd", "spread"), default=None,
+                    help="emulated nodes: both threads of a core in turn (ccd), or one thread of every core first "
+                         "(default: spread with split layers, whose nodes compute at once, else ccd)")
+    ap.add_argument("--node-mem", type=float, default=NODE_MEM_GIB, metavar="GIB",
+                    help=f"emulated nodes: memory limit per node (default {NODE_MEM_GIB}, a pi5-class node; lower only "
+                         "to fit many nodes in the container, above what the plan needs)")
+    ap.add_argument("--cpus", default=h.CCD0,
+                    help=f"emulated nodes: the host CPUs they may use (default {h.CCD0}, CCD 0; the host is shared, "
+                         "so more is a deliberate choice)")
     ap.add_argument("--initcwnd", type=int, default=0,
                     help="emulated nodes: TCP's initial congestion and receive window (default Linux's)")
     a = ap.parse_args()
 
     n = a.local or a.nodes
     threads = a.threads or (4 if a.local else 1)
+    P = a.split_layers
+    a.placement = a.placement or ("spread" if P else "ccd")
+    if P and (P < 2 or n % P or a.heads is not None or (a.check and a.prompts == "long")):
+        sys.exit("run: --split-layers P: P >= 2 dividing the nodes, no --heads (the last group holds the head), "
+                 "and --check with the short prompts")
     if a.context:
         if a.check or a.requests != 1:
             sys.exit("run: --context makes one request and checks nothing")
@@ -95,8 +115,11 @@ def main():
     if a.nodes:
         h.needs_root_and_nothing_up("run")
     c = planmod.costs(a.model)
-    ranges, rows = planmod.layout(c, n, a.split, a.heads)
-    name = (f"{'local' if a.local else 'emu'}{n}-{a.split}" + (f"-h{len(rows)}" if rows else "") +
+    if P:
+        ranges, rows = planmod.split_layout(c, n, P)
+    else:
+        ranges, rows = planmod.layout(c, n, a.split, a.heads)
+    name = (f"{'local' if a.local else 'emu'}{n}-{a.split}" + (f"-s{P}" if P else f"-h{len(rows)}" if rows else "") +
             (f"-cwnd{a.initcwnd}" if a.initcwnd else "") + ("-spread" if a.placement == "spread" else "") +
             (f"-ctx{a.context}" if a.context else "-long" if a.prompts == "long" else ""))
     t = h.Test(name, "engine")
@@ -104,16 +127,26 @@ def main():
           f"concurrency {a.concurrency}, {threads} thread(s) per node")
     t.data.update({"llama.cpp": h.git_version(ROOT / "third_party" / "llama.cpp"), "nodes": n, "split": a.split,
                    "prompts": a.prompts, "ctx": ctx, "context": a.context or None,
-                   "concurrency": a.concurrency, "requests": a.requests, "n_gen": a.n_gen,
-                   "placement": a.placement if a.nodes else None})
+                   "split_layers": P or None, "concurrency": a.concurrency, "requests": a.requests, "n_gen": a.n_gen,
+                   "placement": a.placement if a.nodes else None, "cpus": a.cpus if a.nodes else None,
+                   "node_mem_gib": a.node_mem if a.nodes else None})
 
-    nc = planmod.node_reads(c, ranges, rows)
-    mem = planmod.node_stored(c, ranges, rows, ctx)
-    t.log("plan: layers " + ", ".join(f"{x}-{y}" for x, y in ranges) +
-          ("; head rows " + ", ".join(f"{lo}-{hi}" for lo, hi in rows) if rows else "; head on the last"))
+    if P:
+        nc = planmod.split_nodes(c, ranges, rows, P)
+        mem = planmod.split_nodes(c, ranges, rows, P, "stored", ctx)
+        t.log(f"plan: {len(ranges)} group(s) of {P} nodes, layers " + ", ".join(f"{x}-{y}" for x, y in ranges) +
+              "; head rows of the last group's nodes " + ", ".join(f"{lo}-{hi}" for lo, hi in rows))
+    else:
+        nc = planmod.node_reads(c, ranges, rows)
+        mem = planmod.node_stored(c, ranges, rows, ctx)
+        t.log("plan: layers " + ", ".join(f"{x}-{y}" for x, y in ranges) +
+              ("; head rows " + ", ".join(f"{lo}-{hi}" for lo, hi in rows) if rows else "; head on the last"))
     t.log(f"per-token read per node: {' '.join(f'{x / 2**20:.0f}' for x in nc)} MiB; weights and the cache of "
           f"{ctx} tokens up to {max(mem) / 2**30:.2f} GiB")
     t.data["plan"] = {"ranges": ranges, "head_rows": rows, "read_mib": [round(x / 2**20, 1) for x in nc]}
+    llama = refs
+    if P and a.check:		# the same split in one process: what the nodes must give, bit for bit
+        refs = [split_ref(ref_dir(a.model, k), a.model, P) for k in range(len(used))]
     reqfile = t.out / "requests.txt"
     reqfile.write_text("".join(" ".join(map(str, refs[i % len(refs)][0])) + "\n" for i in range(a.requests)))
     trace_dir = t.out / "trace"
@@ -126,7 +159,8 @@ def main():
     try:
         if a.local:
             addrs = [("127.0.0.1", PORT + i) for i in range(n)]
-            planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir)
+            planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir,
+                              split=P)
             for i in range(n):
                 outs[i] = t.out / f"node{i}.out"
                 with open(outs[i], "w") as fh:
@@ -136,28 +170,34 @@ def main():
             t0 = time.monotonic()
             cl = subprocess.run([str(BUILD / "swarm-client"), "--node", f"127.0.0.1:{PORT}", *map(str, client_args)],
                                 capture_output=True, text=True, preexec_fn=no_core)
-            finish(t, cl.returncode, cl.stdout + cl.stderr, procs, time.monotonic() - t0, 1, refs if a.check else None)
+            finish(t, cl.returncode, cl.stdout + cl.stderr, procs, time.monotonic() - t0, 1, refs if a.check else None,
+                   llama if P else None)
         else:
-            if max(mem) > NODE_MEM_GIB * 2**30 - 512 * 2**20:
-                raise RuntimeError(f"a node needs {max(mem) / 2**30:.2f} GiB of weights and cache, more than {NODE_MEM_GIB} GiB")
-            cfg = h.pi_nodes(f"eng{n}", n, f"{NODE_MEM_GIB}G", initcwnd=a.initcwnd or None, placement=a.placement)
+            if max(mem) > a.node_mem * 2**30 - 512 * 2**20:
+                raise RuntimeError(f"a node needs {max(mem) / 2**30:.2f} GiB of weights and cache, more than {a.node_mem:g} GiB")
+            cfg = h.pi_nodes(f"eng{n}", n, f"{int(a.node_mem * 1024)}M", initcwnd=a.initcwnd or None,
+                             placement=a.placement, cpus=a.cpus)
             with h.up(t, cfg) as st:
                 topo = st["topo"]
                 t.data["initcwnd"] = topo["initcwnd"]
                 nodes = topo["nodes"]
                 addrs = [(nd["ip"], PORT) for nd in nodes]
-                planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir)
+                planmod.write(planfile, a.model, c, ranges, rows, addrs, ctx=ctx, threads=threads, trace=trace_dir,
+                              split=P)
                 for i in range(n):
                     p = h.spawn(t, st, i, [BUILD / "swarm-node", "--plan", planfile, "--id", i], f"node{i}")
                     procs[i], outs[i] = p, p.out_path
                 wait_ready(outs, procs)
+                mbm0 = h.mbm_bytes(topo)
                 t0 = time.monotonic()
                 with h.Noise(t, st, "client"):
                     cp = h.spawn(t, st, 0, [BUILD / "swarm-client", "--node", f"{nodes[0]['ip']}:{PORT}", *client_args],
                                  "client")
                     cp.wait()
+                mbm1 = h.mbm_bytes(topo)
                 finish(t, cp.returncode, cp.out_path.read_text(), procs, time.monotonic() - t0, topo["dilation"],
-                       refs if a.check else None)
+                       refs if a.check else None, llama if P else None)
+                memory_bandwidth(t, mbm0, mbm1, topo["dilation"])
                 h.log_noise(t)
     finally:
         for p in procs.values():
@@ -168,10 +208,45 @@ def main():
     sys.exit(0 if t.data.get("pass", not a.check) else 1)
 
 
-def finish(t, rc, out, procs, wall, f, refs):
+def memory_bandwidth(t, before, after, f):
+    """Each node's memory bandwidth while computing: the bytes its resctrl group read (MBM) over the
+    time its steps computed (the trace), in emulated GB/s (times the dilation), and the bytes per
+    step. Checks the bytes the plan assumes and the bandwidth the caps give."""
+    if None in before or None in after:
+        t.log("memory bandwidth: no MBM counters")
+        return
+    comp, steps = {}, {}
+    for ev in analyze.load(t.out):
+        if ev[5] == analyze.EV_COMPUTE:
+            comp[ev[6]] = comp.get(ev[6], 0) + ev[1]
+            steps[ev[6]] = steps.get(ev[6], 0) + 1
+    gbs = [round((b - a) / (comp.get(i, 0) / 1e9) * f / 1e9, 2) if comp.get(i) else None
+           for i, (a, b) in enumerate(zip(before, after))]
+    per = [round((b - a) / steps[i] / 2**20, 1) if steps.get(i) else None for i, (a, b) in enumerate(zip(before, after))]
+    t.data["mbm"] = {"gb_s": gbs, "mib_per_step": per}
+    t.log(f"memory bandwidth while computing (MBM), emulated GB/s per node: {' '.join(str(x) for x in gbs)}")
+    t.log(f"  MiB read per step (prefill included): {' '.join(str(x) for x in per)}")
+
+
+def split_ref(ref, model, P):
+    """(prompt, greedy tokens) of llama.cpp's prompt in ref with every layer split over P nodes in one
+    process, a thread each as a node (made once)"""
+    path = Path(ref) / f"split{P}.txt"
+    if not path.exists():
+        print(f"making the {P}-way split's tokens in one process: {path}", flush=True)
+        p = subprocess.run([str(BUILD / "swarm-node"), "--ref", str(ref), "--model", str(model), "--split", str(P),
+                            "-t", str(P), "--gen-out", str(path)], capture_output=True, text=True, preexec_fn=no_core)
+        if p.returncode or not path.exists():
+            sys.exit(f"run: the split in one process failed\n{(p.stdout + p.stderr)[-3000:]}")
+    lines = path.read_text().splitlines()
+    return [int(x) for x in lines[0].split()[1:]], [int(x) for x in lines[1:]]
+
+
+def finish(t, rc, out, procs, wall, f, refs, llama=None):
     """Log the client, wait for the nodes to exit, record the rates; with refs [(prompt, greedy
-    tokens)], every request's tokens must be llama.cpp's for its prompt (request i: prompt i mod
-    len(refs))."""
+    tokens)], every request's tokens must be those for its prompt (request i: prompt i mod
+    len(refs)): llama.cpp's, or with split layers the same split's in one process, whose agreement
+    with llama.cpp's (llama) is reported."""
     for line in out.strip().splitlines():
         t.log(f"client: {line}")
     for i, p in procs.items():
@@ -196,9 +271,17 @@ def finish(t, rc, out, procs, wall, f, refs):
         bad = [r["seq"] for r in reqs
                if len(r["tokens"]) != n_gen or r["tokens"] != refs[(r["seq"] - 1) % len(refs)][1][:n_gen]]
         t.data["pass"] = len(reqs) == t.data["requests"] and not bad
+        whose = "the split's in one process" if llama else "llama.cpp's"
         t.log(f"check: {len(reqs) - len(bad)} of {len(reqs)} requests ({min(len(reqs), len(refs))} prompts) have "
-              f"llama.cpp's {n_gen} greedy tokens"
+              f"{whose} {n_gen} greedy tokens"
               + (": PASS, bit for bit" if t.data["pass"] else f": FAIL (requests {bad})"))
+        if llama:
+            same = []
+            for r in reqs:
+                want = llama[(r["seq"] - 1) % len(llama)][1]
+                same.append(next((i for i, (x, y) in enumerate(zip(r["tokens"], want)) if x != y), min(len(want), n_gen)))
+            t.data["llama_prefix"] = same
+            t.log(f"  tokens equal to llama.cpp's before the first difference, per request: {same} of {n_gen}")
 
 
 if __name__ == "__main__":

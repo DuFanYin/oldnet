@@ -7,6 +7,10 @@ head's rows HEAD_SPEED times as fast as layers, so its bytes count that much les
 "bytes" lays out so that the slowest node is as fast as possible: with several requests in
 flight it sets the throughput. "layers" splits by layer count with the head on the last node,
 for comparison.
+
+Split layers (split_layout(), the design notes): G groups of P nodes, each group a
+range of layers split over its nodes; a node reads the parts every node holds whole, its KV
+head's K and V projections and 1/P of the rest; the last group's nodes hold the head's rows.
 """
 import subprocess
 from pathlib import Path
@@ -15,20 +19,21 @@ ROOT = Path(__file__).resolve().parent.parent
 NODE = ROOT / "engine" / "build" / "swarm-node"
 HEAD_SPEED = 1.19       # 10.38 / 8.74 GB/s, fitted in docs/performance-model.md
 ROW_ALIGN = 64          # head shards start at multiples of this many rows
+KV_HEADS = 2            # QSA's KV heads: with split layers a node holds one (its K, V projections)
 
 
 def costs(model):
     """{"read": [bytes read per token by layer], "stored": [bytes stored by layer], "cache": [cache bytes per
-    token of context by layer], "head": head bytes, "vocab": rows of output.weight, "rows_bytes": bytes of
-    output.weight}"""
+    token of context by layer], "rep_read", "rep_stored": [bytes every node of a split layer reads, stores
+    whole], "kv": [bytes of the K and V projections], "head": head bytes, "vocab": rows of output.weight,
+    "rows_bytes": bytes of output.weight}"""
     out = subprocess.run([str(NODE), "--costs", str(model)], capture_output=True, text=True, check=True).stdout
-    c = {"read": [], "stored": [], "cache": []}
+    c = {"read": [], "stored": [], "cache": [], "rep_read": [], "rep_stored": [], "kv": []}
     for line in out.splitlines():
         f = line.split()
         if f[0] == "layer":
-            c["read"].append(float(f[2]))
-            c["stored"].append(float(f[3]))
-            c["cache"].append(float(f[4]))
+            for k, x in zip(("read", "stored", "cache", "rep_read", "rep_stored", "kv"), f[2:8]):
+                c[k].append(float(x))
         elif f[0] == "head":
             c.update(head=float(f[1]), vocab=int(f[3]), rows_bytes=float(f[4]))
     return c
@@ -119,10 +124,47 @@ def node_stored(c, ranges, rows, ctx=0):
             [shard_bytes(c, lo, hi) for lo, hi in rows])
 
 
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None):
+def split_layer(c, P, key="read"):
+    """per layer, the bytes one of P nodes of a split layer reads per token (key "read") or stores ("stored")"""
+    rep, kv_part = c["rep_" + key], (1 if P == 1 else 1 / KV_HEADS)
+    return [r + k * kv_part + (t - r - k) / P for t, r, k in zip(c[key], rep, c["kv"])]
+
+
+def split_layout(c, n, P):
+    """split layers: (layer ranges of the n / P groups, the head rows of the last group's P nodes)"""
+    if n % P:
+        raise ValueError(f"{n} nodes are not groups of {P}")
+    rows = head_rows(c["vocab"], P)
+    head = max(shard_bytes(c, lo, hi) for lo, hi in rows) / HEAD_SPEED
+    return split(split_layer(c, P), head, n // P), rows
+
+
+def split_nodes(c, ranges, rows, P, key="read", ctx=0):
+    """split layers: per node (group by group, rank by rank) the bytes it reads per token, or stores
+    with the cache of ctx tokens (each node keeps the cache of one KV head of a QSA layer, and all of
+    its indexer keys: taken whole here)"""
+    per = split_layer(c, P, key)
+    out = []
+    for g, (a, b) in enumerate(ranges):
+        for r in range(P):
+            x = sum(per[a:b + 1]) + (ctx * sum(c["cache"][a:b + 1]) if key == "stored" else 0)
+            out.append(x + (shard_bytes(c, *rows[r]) if g == len(ranges) - 1 else 0))
+    return out
+
+
+def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, split=0):
+    """the plan file; split P: ranges are the groups', rows the last group's nodes'"""
     lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
     if trace:
         lines.append(f"trace {trace}")
+    if split:
+        for i, (ip, port) in enumerate(addrs):
+            g, r = divmod(i, split)
+            a, b = ranges[g]
+            head = f" head {rows[r][0]} {rows[r][1]}" if g == len(ranges) - 1 else ""
+            lines.append(f"node {i} {ip} {port} layers {a} {b}{head} split {g} {r} {split}")
+        Path(path).write_text("\n".join(lines) + "\n")
+        return
     for i, ((a, b), (ip, port)) in enumerate(zip(ranges, addrs)):
         whole = f" head 0 {c['vocab']}" if not rows and i == len(ranges) - 1 else ""
         lines.append(f"node {i} {ip} {port} layers {a} {b}{whole}")

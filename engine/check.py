@@ -8,6 +8,12 @@ prompt (runs/ref/<model>-<commit>[-p<k>]/, with engine/build/dump-ref), then run
 with the weights mapped, with the weights loaded as a node does, and every layer alone, and the
 other prompts with the weights mapped. Exits 0 only if every saved tensor and every greedy token
 matches. engine/run.py --check gives the requests these prompts in turn.
+
+--split: also split layers (the design notes) in one process: with 1 node per layer
+bit for bit; every layer alone split over 2, 4 and 8 nodes, rounding apart from llama.cpp (the
+median layer of each kind within 1e-6, every layer within 1e-2; a wrong share of a tensor moves
+every layer of its kind by 1e-2 and more); the first prompt split over 8 nodes, whose nodes must
+agree (its tokens follow llama.cpp's up to rounding, reported).
 """
 import argparse
 import resource
@@ -84,6 +90,7 @@ def main():
     ap.add_argument("--long", action="store_true",
                     help="also the long prompts (contexts over 2048), with one thread: slow")
     ap.add_argument("--refs-only", action="store_true", help="make the references and stop")
+    ap.add_argument("--split", action="store_true", help="also split layers, in one process")
     a = ap.parse_args()
 
     for cmd in (["cmake", "-S", ROOT / "engine", "-B", BUILD], ["cmake", "--build", BUILD, "-j", a.t]):
@@ -109,16 +116,21 @@ def main():
               ("each layer alone", ["--layerwise", ref])]
     checks += [(f"prompt {k}, weights mapped", ["--ref", refs[k]]) for k in range(1, len(refs))]
     checks += [(f"long prompt {k}, one thread", ["--ref", r, "-t", 1]) for k, r in enumerate(long_refs)]
+    if a.split:
+        checks += [("split over 1 node", ["--ref", ref, "--split", 1])]
+        checks += [(f"each layer alone, split {P}", ["--layerwise", ref, "--split", P]) for P in (2, 4, 8)]
+        checks += [("split over 8 nodes", ["--ref", ref, "--split", 8])]
     for name, extra in checks:
         p = run([BUILD / "swarm-node", *extra, "--model", a.model] + ([] if "-t" in extra else ["-t", a.t]))
         lines = p.stdout.strip().splitlines()
         verdict = lines[-1] if lines else "no output"
-        detail = next((l for l in lines if l.startswith(("greedy", "layer by layer"))), "")
+        detail = next((l for l in lines if l.startswith("greedy") or "layer by layer" in l), "")
         print(f"{name:30} {verdict:18} {detail}", flush=True)
         if p.returncode:
             ok = False
             print(p.stdout[-4000:] + p.stderr[-2000:])
-    print("all checks pass: bit for bit with llama.cpp" if ok else "check FAILED")
+    print(("all checks pass: bit for bit with llama.cpp" + (" (split layers: see above)" if a.split else ""))
+          if ok else "check FAILED")
     sys.exit(0 if ok else 1)
 
 

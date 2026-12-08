@@ -12,7 +12,7 @@
 //       only the last 512-token piece of the prefill, each piece overwriting the one before)
 //   decode with n_kv >= 512 splits the keys over the threads: a reference for nodes with one
 //   thread is made with -t 1
-//   names: tensor names or prefixes ending in '-' (default hc_init,l_last-,ffn_out-,result_norm,result_output)
+//   names: tensor names or prefixes ending in '-' (default hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output)
 //   --layers 2,3: also every tensor named "<name>-2" or "<name>-3"
 //
 // <dir>/tokens.txt: prompt tokens, then one line per generated token: id and the top 5 (id:logit)
@@ -142,7 +142,7 @@ static void top5(FILE *f, const float *logits, int n_vocab, llama_token *best)
 int main(int argc, char **argv)
 {
 	std::string model_path, out, prompt = "The history of distributed computing begins with";
-	std::string names = "hc_init,l_last-,ffn_out-,result_norm,result_output";
+	std::string names = "hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output";
 	Dump d;
 	int n_gen = 64, threads = 16, steps = 2, n_ctx = 2048, from_step = 0;
 	for (int i = 1; i < argc; i++) {

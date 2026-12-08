@@ -54,6 +54,8 @@ LLM decode is bound by memory bandwidth, and the nodes share the host's: one CCD
 
 With one node per logical CPU and a 2.5 GB/s cap, a node streamed 2.49 GB/s alone and 2.42 GB/s with 14 others running; a Q4 matvec over 64 MB ran at 2.48 and 2.40 GB/s. Two nodes per logical CPU that are both busy take turns on it, so each gets half (1.21 GB/s): give each node its own thread when all of them may run at once.
 
+The cap holds for a node that reads for a long while, not for one that reads in short bursts: reading 2.4 ms and sleeping 3.1 ms, a node capped at 2.5 GB/s read at 4.24 GB/s while reading, 1 ms on and off at 3.58, 10 ms at 2.94; 180 ms on and 1.3 s off (a pipeline node's pattern) at 2.58, continuously at 2.55 ([stage0-results.md](stage0-results.md#bursts)). A node of split layers computes in short pieces between syncs, so it reads faster than the profile; `engine/run.py` measures each node's bandwidth with resctrl's monitoring counters and `engine/analyze.py` reports split layers' times also scaled to the cap.
+
 ## Time dilation
 
 At Pi 5 speed (10 GB/s), 15 nodes would draw 150 GB/s, nearly three times what a CCD supplies. `[emulation] dilation = f` slows the whole emulated system instead: link delays and jitter × f, link rates ÷ f, and with `rdt` every node's bandwidth cap 10 GB/s ÷ f. Every measured duration ÷ f is then emulated time, and `state.json` records `dilation` for the programs that need it.
@@ -121,5 +123,6 @@ With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; tw
 - Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not.
 - Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([engine-results.md](engine-results.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
+- With `rdt`, the bandwidth of a node that reads in bursts of a few milliseconds: up to 1.7 times the cap (above). Work of that shape needs its compute times scaled with the measured bandwidth.
 - Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. `bench/stage0.py` records this for every run and flags runs above 10%.
 - Network processing cost: most softirq time is not charged to the node cgroups, so a node's packet processing partly comes free, unlike on a real machine.

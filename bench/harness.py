@@ -261,6 +261,28 @@ def log_noise(t):
     t.data["other_cpu"] = t.noise
 
 
+def mbm_bytes(topo):
+    """per node, the bytes it has read from memory so far: MBM's mbm_total_bytes of its resctrl group in
+    its CCD's L3 domain (a group spans the k-th CPU set of every CCD); None where no counter is
+    available or another node of its CCD shares its group"""
+    def l3(n):
+        cpu = n["cpus"].split(",")[0].split("-")[0]
+        return int(Path(f"/sys/devices/system/cpu/cpu{cpu}/cache/index3/id").read_text())
+
+    try:
+        where = [(n["rdt"], l3(n)) for n in topo["nodes"]]
+    except (KeyError, OSError, ValueError):
+        return [None] * len(topo["nodes"])
+    out = []
+    for group, dom in where:
+        try:
+            out.append(None if where.count((group, dom)) > 1 else
+                       int((Path("/sys/fs/resctrl") / group / "mon_data" / f"mon_L3_{dom:02d}" / "mbm_total_bytes").read_text()))
+        except (OSError, ValueError):
+            out.append(None)
+    return out
+
+
 def needs_root_and_nothing_up(prog):
     if os.geteuid() != 0:
         sys.exit(f"{prog}: needs root (docker exec -u root swarm ...)")

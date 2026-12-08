@@ -4,12 +4,21 @@
 // state along; the last of them either holds the whole head or sends the last position's state
 // to the nodes holding rows of it. Every node with rows sends its best token (id and logit) to
 // node 0, which takes the best of them: the same token as greedy sampling over all logits.
+// With split layers (the design notes) groups of P nodes take the place of single
+// nodes: each node computes its share of every layer and sums the partial results with its group
+// (MSG_PARTIAL, NetExchange), rank r passes the state to rank r of the next group, and the last
+// group's nodes send their best token to node 0. Node 0 alone decides what group 0 computes next:
+// it hands the rest of group 0 each request, each next token (MSG_STEP) and each end, over one
+// connection per node, so all of group 0 steps the sequences in the same order (with several
+// requests in flight, nodes starting different steps would wait for each other's parts forever),
+// and every later group follows its rank of the group before.
 #include "node_run.h"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <condition_variable>
 #include <cstring>
@@ -18,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 #include "ggml-cpu.h"
 #include "net.h"
@@ -43,21 +53,25 @@ Plan read_plan(const std::string &path)
 			long long x, y;
 			int k = 0;
 			while (sscanf(rest, "%15s %lld %lld%n", what, &x, &y, &k) == 3) {
+				rest += k;
 				if (!strcmp(what, "layers")) {
 					n.part.first = x;
 					n.part.last = y;
 				} else if (!strcmp(what, "head")) {
 					n.part.head_lo = x;
 					n.part.head_hi = y;
+				} else if (!strcmp(what, "split") && sscanf(rest, "%d%n", &n.part.P, &k) == 1) {
+					n.group = x;
+					n.part.rank = y;
+					rest += k;
 				} else
 					die("%s: node %d: unknown %s", path.c_str(), n.id, what);
-				rest += k;
 			}
 			std::string left = rest;
 			left.erase(0, left.find_first_not_of(" \t\n"));
 			left.erase(left.find_last_not_of(" \t\n") + 1);
 			if (!left.empty())
-				die("%s: node %d: cannot read \"%s\" (expected layers <a> <b>, head <lo> <hi>)", path.c_str(),
+				die("%s: node %d: cannot read \"%s\" (expected layers <a> <b>, head <lo> <hi>, split <g> <r> <P>)", path.c_str(),
 				    n.id, left.c_str());
 			if (n.id != (int)p.nodes.size())
 				die("%s: nodes must be listed in order", path.c_str());
@@ -90,16 +104,65 @@ namespace {
 struct Roles {
 	int n_stages = 0;
 	std::vector<int> heads;
+	int P = 1;				// split layers: nodes per layer
+	std::vector<std::vector<int>> groups;	// split layers: the nodes of each group, by rank
 };
+
+// split layers: groups of P nodes in order (node id = group * P + rank), each with the same layers,
+// the groups' layers in order; the last group's nodes hold the head's rows in rank order
+Roles split_roles(const Plan &plan, int n_layer, int64_t n_vocab)
+{
+	Roles r;
+	r.P = plan.nodes[0].part.P;
+	if (r.P < 2)
+		die("plan: split layers over %d node(s): at least 2 (one is a pipeline)", r.P);
+	int next_layer = 0;
+	for (const NodeSpec &n : plan.nodes) {
+		const Part &p = n.part;
+		const int g = n.id / r.P, rank = n.id % r.P;
+		if (n.group != g || p.rank != rank || p.P != r.P || p.first < 0)
+			die("plan: node %d: split %d %d %d, layers %d-%d; expected group %d rank %d of %d, with layers", n.id,
+			    n.group, p.rank, p.P, p.first, p.last, g, rank, r.P);
+		if (rank == 0) {
+			if (p.first != next_layer || p.last < p.first || p.last >= n_layer)
+				die("plan: group %d: layers %d-%d, expected from layer %d", g, p.first, p.last, next_layer);
+			next_layer = p.last + 1;
+			r.groups.push_back({});
+		} else if (p.first != plan.nodes[n.id - rank].part.first || p.last != plan.nodes[n.id - rank].part.last)
+			die("plan: node %d: the layers of its group's rank 0", n.id);
+		r.groups.back().push_back(n.id);
+	}
+	if (next_layer != n_layer || (int)plan.nodes.size() % r.P)
+		die("plan: layers end at %d of %d, %zu nodes in groups of %d", next_layer, n_layer, plan.nodes.size(), r.P);
+	int64_t next_row = 0;
+	for (const NodeSpec &n : plan.nodes) {
+		const bool rows = n.part.head_lo < n.part.head_hi, last = n.group == (int)r.groups.size() - 1;
+		if (rows != last || (rows && n.part.head_lo != next_row))
+			die("plan: node %d: rows %lld-%lld; the last group's nodes hold the rows in order from %lld", n.id,
+			    (long long)n.part.head_lo, (long long)n.part.head_hi, (long long)next_row);
+		if (rows) {
+			r.heads.push_back(n.id);
+			next_row = n.part.head_hi;
+		}
+	}
+	if (next_row != n_vocab)
+		die("plan: rows end at %lld of %lld", (long long)next_row, (long long)n_vocab);
+	r.n_stages = plan.nodes.size();
+	return r;
+}
 
 Roles roles(const Plan &plan, int n_layer, int64_t n_vocab)
 {
+	if (plan.nodes[0].group >= 0)
+		return split_roles(plan, n_layer, n_vocab);
 	Roles r;
 	int next_layer = 0;
 	int64_t next_row = 0;
 	for (const NodeSpec &n : plan.nodes) {
 		const Part &p = n.part;
 		const bool layers = p.first >= 0, rows = p.head_lo < p.head_hi;
+		if (n.group >= 0)
+			die("plan: node %d has split layers, node 0 does not", n.id);
 		if (!layers && !rows)
 			die("plan: node %d has neither layers nor rows of the head", n.id);
 		if (layers) {
@@ -162,11 +225,31 @@ struct Seq {
 	float best_logit = 0;
 };
 
+struct Node;
+
+// A split layer's sync over the network: send this node's part to the other nodes of its group,
+// wait for theirs (messages for anything else wait in Node::later), add all in rank order.
+struct NetExchange : Exchange {
+	Node &n;
+	uint32_t seq, stepno;
+	int32_t pos;
+	int T;
+	NetExchange(Node &n_, uint32_t s, uint32_t st, int32_t p, int t) : n(n_), seq(s), stepno(st), pos(p), T(t) {}
+	void sum(int il, int k, std::vector<float> &part) override;
+};
+
 struct Node {
 	const Plan &plan;
 	int id;
 	Roles ro;
 	bool entry = false, stage = false, last_stage = false;
+	// split layers: this node's group and rank, the other nodes of its group, rank r of the next
+	// group (-1 for the last)
+	bool split = false;
+	int group = -1, rank = 0, next = -1;
+	std::vector<int> peers;
+	std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<std::vector<float>>> parts;	// (seq, pos, sync)
+	std::deque<Msg> later;		// messages that came while waiting for parts
 	Model m;
 	ggml_backend_t be = nullptr;
 	std::unique_ptr<Runner> r;
@@ -182,6 +265,14 @@ struct Node {
 	// the nodes this one sends to
 	std::vector<int> dests() const
 	{
+		if (split) {
+			std::vector<int> d = peers;
+			if (next >= 0)
+				d.push_back(next);
+			if (last_stage && group > 0)	// its best token to node 0 (in group 0, a peer)
+				d.push_back(0);
+			return d;
+		}
 		if (stage && !last_stage)
 			return { id + 1 };
 		if (last_stage && !m.has_head)
@@ -207,6 +298,7 @@ struct Node {
 		return *s.st;
 	}
 
+	// this node's best token of its rows, to node 0
 	void best_token(uint32_t seq, uint32_t stepno, int32_t pos, const std::vector<float> &logits)
 	{
 		const int32_t best = greedy(logits.data(), (int)logits.size());
@@ -228,8 +320,15 @@ struct Node {
 		uint64_t t = now_ns();
 		StepIn in{ tokens, hidden, T, false };
 		in.skip_head = !final;
-		r->step(st, in, res);
-		trace.add(EV_COMPUTE, seq, stepno, (uint32_t)r->build_ns, r->compute_ns, t);
+		if (split) {
+			NetExchange ex(*this, seq, stepno, pos, T);
+			r->step_split(st, in, res, ex);
+			trace.add(EV_COMPUTE, seq, stepno, (uint32_t)r->build_ns, r->compute_ns, t);
+			trace.add(EV_SYNC, seq, stepno, r->graphs, r->wait_ns, t);
+		} else {
+			r->step(st, in, res);
+			trace.add(EV_COMPUTE, seq, stepno, (uint32_t)r->build_ns, r->compute_ns, t);
+		}
 		if (m.has_head) {
 			if (final)
 				best_token(seq, stepno, pos + T, res.logits);
@@ -242,7 +341,7 @@ struct Node {
 			fw.data.resize(tb + hb);
 			memcpy(fw.data.data(), tokens, tb);
 			memcpy(fw.data.data() + tb, res.hidden.data(), hb);
-			send(id + 1, std::move(fw));
+			send(split ? next : id + 1, std::move(fw));
 			return;
 		}
 		if (!final)		// a prompt's piece before the last: nothing for the head
@@ -259,8 +358,28 @@ struct Node {
 	void end_seq(uint32_t seq)
 	{
 		seqs.erase(seq);
+		if (split && entry)		// the rest of group 0 ends it when node 0 says so
+			for (int to : peers)
+				send(to, make_msg(MSG_END, seq, 0, 0, 0));
 		if (!last_stage)
-			send(id + 1, make_msg(MSG_END, seq, 0, 0, 0));
+			send(split ? next : id + 1, make_msg(MSG_END, seq, 0, 0, 0));
+	}
+
+	// a partial result from another node of the group: (seq, pos, sync) -> by rank
+	void keep_part(const Msg &msg)
+	{
+		const MsgHeader &h = msg.h;
+		int32_t from, sync;
+		if (msg.data.size() < 2 * sizeof(int32_t))
+			die("node %d: a partial result of %zu bytes", id, msg.data.size());
+		memcpy(&from, msg.data.data(), sizeof(from));
+		memcpy(&sync, msg.data.data() + sizeof(from), sizeof(sync));
+		auto &v = parts[{ h.seq, h.pos, (uint32_t)sync }];
+		v.resize(ro.P);
+		if (from < 0 || from >= ro.P || from == rank || !v[from].empty())
+			die("node %d: a partial result from rank %d for sequence %u, sync %d", id, from, h.seq, sync);
+		const float *f = (const float *)(msg.data.data() + 2 * sizeof(int32_t));
+		v[from].assign(f, f + (msg.data.size() - 2 * sizeof(int32_t)) / sizeof(float));
 	}
 
 	void handle(Msg &msg)
@@ -268,8 +387,11 @@ struct Node {
 		const MsgHeader &h = msg.h;
 		switch (h.type) {
 		case MSG_REQUEST: {
-			if (!entry)
+			if (!entry && !(split && group == 0))
 				die("a request reached node %d", id);
+			if (split && entry)		// group 0 computes it together
+				for (int to : peers)
+					send(to, Msg(msg));
 			if (seqs.count(h.seq))
 				die("request %u is already running", h.seq);
 			Seq &s = seqs[h.seq];
@@ -337,10 +459,26 @@ struct Node {
 			o.data.resize(sizeof(tok));
 			memcpy(o.data.data(), &tok, sizeof(tok));
 			client.send(std::move(o));
-			if (last)
+			if (last) {
 				end_seq(h.seq);
-			else
-				step(h.seq, s.generated, &tok, 1, nullptr);
+				break;
+			}
+			if (split)		// the rest of group 0 steps with it, in node 0's order
+				for (int to : peers) {
+					Msg st = make_msg(MSG_STEP, h.seq, s.generated, h.pos, 1);
+					st.data.resize(sizeof(tok));
+					memcpy(st.data.data(), &tok, sizeof(tok));
+					send(to, std::move(st));
+				}
+			step(h.seq, s.generated, &tok, 1, nullptr);
+			break;
+		}
+		case MSG_STEP: {	// split layers, group 0: node 0's next token for a sequence
+			if (!split || group != 0 || entry)
+				die("a step order reached node %d", id);
+			int32_t tok;
+			memcpy(&tok, msg.data.data(), sizeof(tok));
+			step(h.seq, h.step, &tok, 1, nullptr);
 			break;
 		}
 		case MSG_END:
@@ -349,10 +487,20 @@ struct Node {
 			end_seq(h.seq);
 			break;
 		case MSG_SHUTDOWN:
-			for (auto &[to, s] : out)
-				if (to != 0)
-					s->send(make_msg(MSG_SHUTDOWN, 0, 0, 0, 0));
+			if (split) {		// node 0 to its group, every node to rank r of the next group
+				std::vector<int> to = entry ? peers : std::vector<int>{};
+				if (next >= 0)
+					to.push_back(next);
+				for (int t : to)
+					send(t, make_msg(MSG_SHUTDOWN, 0, 0, 0, 0));
+			} else
+				for (auto &[to, s] : out)
+					if (to != 0)
+						s->send(make_msg(MSG_SHUTDOWN, 0, 0, 0, 0));
 			shutting = true;
+			break;
+		case MSG_PARTIAL:	// came before this node started that step
+			keep_part(msg);
 			break;
 		default:
 			die("node %d: unexpected message type %u", id, h.type);
@@ -408,8 +556,18 @@ struct Node {
 		ro = roles(plan, m.hp.n_layer, m.hp.n_vocab);
 		stage = m.has_layers();
 		last_stage = stage && id == ro.n_stages - 1;
-		if (entry != m.has_embd)
-			die("node %d: the entry node must hold layer 0", id);
+		split = me.group >= 0;
+		if (split) {
+			group = me.group;
+			rank = me.part.rank;
+			for (int p : ro.groups[group])
+				if (p != id)
+					peers.push_back(p);
+			next = group + 1 < (int)ro.groups.size() ? ro.groups[group + 1][rank] : -1;
+			last_stage = next < 0;
+		}
+		if ((split ? group == 0 : entry) != m.has_embd)
+			die("node %d: the entry node (split: group 0) must hold layer 0", id);
 		be = ggml_backend_cpu_init();
 		ggml_backend_cpu_set_n_threads(be, plan.threads);
 		r = std::make_unique<Runner>(m, be);
@@ -437,7 +595,12 @@ struct Node {
 		}
 
 		while (!shutting) {
-			Msg msg = inbox.pop();
+			Msg msg;
+			if (!later.empty()) {
+				msg = std::move(later.front());
+				later.pop_front();
+			} else
+				msg = inbox.pop();
 			handle(msg);
 		}
 		if (write(wake[1], "x", 1) != 1)
@@ -455,6 +618,45 @@ struct Node {
 		return 0;
 	}
 };
+
+void NetExchange::sum(int il, int k, std::vector<float> &part)
+{
+	const uint32_t sync = 2 * il + k;
+	const auto key = std::make_tuple(seq, pos, sync);
+	for (int to : n.peers) {
+		Msg pm = make_msg(MSG_PARTIAL, seq, stepno, pos, T);
+		const int32_t head[2] = { n.rank, (int32_t)sync };
+		pm.data.resize(sizeof(head) + part.size() * sizeof(float));
+		memcpy(pm.data.data(), head, sizeof(head));
+		memcpy(pm.data.data() + sizeof(head), part.data(), part.size() * sizeof(float));
+		n.send(to, std::move(pm));
+	}
+	auto have = [&] {
+		auto it = n.parts.find(key);
+		int got = 0;
+		if (it != n.parts.end())
+			for (const auto &v : it->second)
+				got += !v.empty();
+		return got == (int)n.peers.size();
+	};
+	while (!have()) {
+		Msg msg = n.inbox.pop();
+		if (msg.h.type == MSG_PARTIAL)
+			n.keep_part(msg);
+		else
+			n.later.push_back(std::move(msg));
+	}
+	std::vector<std::vector<float>> &v = n.parts[key];
+	v[n.rank] = std::move(part);
+	for (const auto &x : v)
+		if (x.size() != v[n.rank].size())
+			die("node %d: partial results of %zu and %zu values", n.id, x.size(), v[n.rank].size());
+	part = v[0];		// in rank order, the same on every node
+	for (int r = 1; r < n.ro.P; r++)
+		for (size_t i = 0; i < part.size(); i++)
+			part[i] += v[r][i];
+	n.parts.erase(key);
+}
 
 } // namespace
 

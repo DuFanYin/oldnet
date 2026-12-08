@@ -12,6 +12,8 @@ summary.json to runs/stage0/<test>-<time>/.
 
   cgroup  every node in its own cgroup and on its CPUs; a node over memory.max is
           OOM-killed and no other node is; the slice launch sets is the one in use
+  burst   resctrl's bandwidth cap for one node that reads in bursts (as a node of split
+          layers computes between syncs) against reading at once
   calib   memory bandwidth per node at configs/tree32.toml's density, against the
           profile's mem_bw: the time dilation that config should use
   v1      CPU share accuracy: Q4 matvec throughput with 1, 2, 4, 8 nodes per CPU,
@@ -336,6 +338,30 @@ def t_rdt(t):
     t.data["runs"] = rows
 
 
+def t_burst(t):
+    """Does resctrl's cap hold for a node that reads in bursts? A node of split layers computes a
+    little, then waits for the others' partial results, 80 times per token; a pipeline node computes
+    its layers at once. The bandwidth while reading, per pattern (wall-clock on/off)."""
+    d = t.dur(8, 2)
+    cfg = {"name": "s0-burst", "nodes": {"count": 1, "profile": "pi5", "placement": "ccd"},
+           "network": {"topology": "star", "access": {"rate": "1gbit", "delay": "0.2ms"}},
+           "emulation": {"dilation": 4, "rdt": True}}
+    t.log(f"== 1 pi5 node, resctrl caps it at 10 / 4 = 2.5 GB/s with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
+          f"GB/s while reading, wall-clock and emulated (x 4)")
+    patterns = [("continuous", 0, 0), ("pipeline node: 180 ms on, 1300 ms off", 180000, 1300000),
+                ("10 ms on, 10 ms off", 10000, 10000), ("split, 8 nodes: 2.4 ms on, 3.1 ms off", 2400, 3100),
+                ("1 ms on, 1 ms off", 1000, 1000), ("0.3 ms on, 0.3 ms off", 300, 300)]
+    rows = []
+    with up(t, cfg) as st:
+        for label, on, off in patterns:
+            burst = ["--on-us", on, "--off-us", off] if on else []
+            r = run_nodes(t, st, {0: [BUILD / "vb_stream", "--mode", "read", "--mb", 256, *burst, "--dur", d]},
+                          f"burst-{on}-{off}")[0]
+            rows.append({"pattern": label, "on_us": on, "off_us": off, "gbs": r["gbs"]})
+            t.log(f"{label:40}: {r['gbs']:5.2f} GB/s ({4 * r['gbs']:5.2f} emulated)")
+    t.data["runs"] = rows
+
+
 # ---------------------------------------------------------------- calib
 
 def t_calib(t, cfg_path=None):
@@ -511,7 +537,7 @@ def t_dilation(t):
     net_checks(t, cfg)
 
 
-TESTS = {"cgroup": t_cgroup, "rdt": t_rdt, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5,
+TESTS = {"cgroup": t_cgroup, "rdt": t_rdt, "burst": t_burst, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5,
          "dilation": t_dilation}
 
 

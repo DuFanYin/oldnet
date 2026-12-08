@@ -22,6 +22,11 @@ enum MsgType : uint16_t {
 	MSG_END,		// along the ring: the sequence is over, free its state
 	MSG_SHUTDOWN,		// client -> node 0, then along the ring: write the trace and exit
 	MSG_PREFILL,		// as MSG_FORWARD, for a piece of a prompt before its last: no token comes of it
+	MSG_PARTIAL,		// split layers, to every other node of the layer: a partial result to be summed;
+				// step, pos and T as the step's; int32 sender rank, int32 sync (2 * layer + 0 after
+				// the mixer, + 1 after the experts), then [n_embd, T] f32
+	MSG_STEP,		// split layers, node 0 -> the rest of group 0: the next token of a sequence to
+				// step with (int32), at step and pos; node 0 alone orders group 0's steps
 };
 
 enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2 };
@@ -63,6 +68,8 @@ enum EventKind : uint16_t {
 			// is well under the 4.3 s a u32 holds), b = compute ns
 	EV_SEND_START,	// the sender thread starts writing (a = message type)
 	EV_SEND_DONE,	// ... and has written it all
+	EV_SYNC,	// split layers, with the step's EV_COMPUTE: a = graphs computed, b = ns waiting for the
+			// other nodes' partial results (t: the step's start)
 };
 
 struct Event {

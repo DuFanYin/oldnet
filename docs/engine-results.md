@@ -87,3 +87,41 @@ QSA, the model's attention in 10 of its 40 layers, keeps 2048 positions per toke
 - ggml's CPU attention scans the cache once per query head. QSA has 16 query heads and 2 KV heads, so each KV head's keys and values are read 8 times: 31 MB per layer at 1.9K. A node has 2 MB of L3, so it reads them from memory: 3.1 ms at its bandwidth. One process with the host's 32 MB of L3 reads them from cache. The mask caps it: attention skips the hidden positions, so from 2K on a layer reads at most 2051 positions per query head (34 MB), and the rest grows slowly (the mask, the pooled keys). The [performance model](performance-model.md#long-context) adds these bytes: within 1.5% of the runs up to 13K, 6% under at 64K, where 2.6 ms per QSA layer go beyond the bytes it counts (it leaves out the compute that grows with the context: scanning 64K mask entries per query head, scoring 16K pooled keys).
 - Reading each KV head once for its 8 query heads would keep every head's sums in the same order and save most of this; it means changing ggml's CPU attention, and is left for later.
 - The first token is not measured: the emulator slows bandwidth, not compute, and a long prompt's prefill is compute bound.
+
+## Split layers
+
+Below one layer per node (0.47 GiB) a pipeline has no smaller node, and a pipeline is never faster than one node with all the weights. Splitting layers answers both: a group of P nodes holds a range of layers, each node a share of every layer of it, and the P nodes compute each token's step together; groups pass the hidden state along as pipeline nodes do (`run.py --split-layers P`).
+
+- A node holds the Gated DeltaNet's key heads 16/P and the value heads that use them, QSA's query heads 16/P with the one KV head they share (its K, V and cache), 256/P routed experts and 1/P of the shared expert's inner rows; the hyper-connection mixing, the router, the norms, the indexer and the PLE layer every node holds and computes whole (630 MiB per token in all). The last group's nodes hold the output head by rows.
+- Two syncs per layer, after the mixer and after the experts: every node sends its partial sum (8 KB per token) to the others and adds all P in rank order, so every node of a group ends a step with the same hidden state, bit for bit.
+- A layer runs as three graphs cut at the syncs; the router's experts come back to the host, which keeps the node's own. 121 graphs per token with one group of 8: 0.8 ms of graph building per node.
+
+### Correctness
+
+- Split over 1 node, the same graphs give llama.cpp's numbers bit for bit (every saved logit, all 64 tokens).
+- Split over 2, 4 and 8 nodes the sums are added in another order. Every layer alone on llama.cpp's input (`swarm-node --layerwise <ref> --split P`): median error 1e-7 for both kinds of layer, the worst layers 5e-4 to 1.2e-3. Those are single tokens whose input to a quantized product sits on a rounding boundary of its 8-bit blocks: the same experts, in the same order, with the same weights as llama.cpp's, and the same error for every P.
+- The model amplifies such rounding: unsplit, a 1e-5 change of layer 1's input moves the last layer by 7% and the logits as much as splitting does (9-15%). Fed llama.cpp's tokens, 57-59 of 64 greedy tokens are llama.cpp's; generating freely, the tokens part at the first near tie (llama.cpp's top two are 0.03 apart at step 1). Distributed, every run gives the tokens of the same split in one process bit for bit (`run.py --check`). With the 7352-token prompt split over 8 nodes in one process (one thread each), 61 of 64 tokens are llama.cpp's when fed its tokens: QSA works with a node's own query heads and one KV head.
+- Node 0 alone orders group 0's steps: the last group's nodes send their best token to node 0, which hands the rest of group 0 each request and each next token over one connection per node; with several requests in flight, nodes deciding on their own could start different steps and wait for each other's partial sums forever. 4 requests, 2 at a time, on 2 groups of 2 processes and on 2 groups of 8 emulated nodes: every token the split's in one process (`emu16-bytes-s8-spread-20261207-231252`).
+- Found on the way: ggml's repacked expert product (CPU_REPACK `mul_mat_id`) computes wrong results when a token lists the same expert twice, which llama.cpp never does; a node pads a token's experts with ones it does not use.
+
+### One request
+
+One request on the emulated nodes (`spread` placement: the nodes of a group compute at once); a node's memory: weights and the cache of 2048 tokens. resctrl's cap does not hold for a node that reads in bursts of a few milliseconds ([stage0-results.md](stage0-results.md#bursts)), and nodes of split layers do: measured with resctrl's monitoring counters they read at 11.5-15.5 GB/s while computing, pipeline nodes at 10.0. The last columns scale each node's compute to the cap.
+
+| nodes | layout | per node | measured | bandwidth | at the cap | of one node | model |
+|---|---|---|---|---|---|---|---|
+| 8 | pipeline | 2.84 GiB | 2.56 tok/s | 10.0 GB/s | 2.56 | 93% (97% before) | 97% |
+| 8 | 1 group of 8 | 3.02 GiB | 6.09 | 15.9 | 4.87 | 178% | 178% |
+| 8 | 2 groups of 4 | 2.88 GiB | 5.33 | 13.1 | 4.50 | 164% | 165% |
+| 12 | 3 groups of 4 | 1.95 GiB | 5.35 | 13.2 | 4.50 | 164% | 164% |
+| 14 | 7 groups of 2 | 1.71 GiB | 3.89 | 11.5 | 3.52 | 128% | 127% |
+| 16 | 2 groups of 8 | 1.55 GiB | 5.88 | 15.5 | 4.76 | 174% | 176% |
+| 24 | 3 groups of 8 | 1.04 GiB | 5.86 | 15.6 | 4.74 | 173% | 175% |
+
+`runs/engine/emu8-bytes-h1-20261207-184056`, `emu8-bytes-s8-spread-20261207-224809` (repeats: 4.76 at the cap, `-184201`; 4.80 with node 0 ordering group 0's steps, `-231111`), `emu8-bytes-s4-spread-20261207-184356`, `emu12-bytes-s4-spread-20261207-184508`, `emu14-bytes-s2-spread-20261207-184544`, `emu16-bytes-s8-spread-20261207-225049`, `emu24-bytes-s8-spread-20261207-225142`. 16 and 24 nodes run on CCD 0 and 1 (`run.py --cpus`; 24 nodes with a 2.5 GiB memory limit each, `--node-mem`, to fit the container: they need 1.04). The pipeline run had other users on 16% of its CPUs' time (2.66 tok/s measured before).
+
+- With the same 8 nodes, splitting every layer over all of them makes one request 1.8 times as fast as the pipeline: 174-178% of one node with all the weights, where a pipeline stays below 100%.
+- More groups of 8 keep that speed with smaller nodes: 174% with 16 nodes of 1.55 GiB, 173% with 24 nodes of 1.04 GiB. The bytes per token stay the same, spread over more groups; each group adds a hop between groups (1.5 ms per token).
+- Where a token's time goes with one group of 8 (emulated, at the measured bandwidth; `emu8-bytes-s8-spread-20261207-224809`): 70 ms computing, 92 ms waiting for the others' partial sums, 0.7 ms building graphs, per node. From the traces, a sync takes 1.15 ms: 0.79 ms of network (from the last node being ready to its part read: sending 7 parts of 8 KB one after another, 0.4 ms of link delay; the links alone take 0.86 ms) and 0.36 ms waiting for the slowest node (the one with the most of a token's 8 experts, 2.56 on average with 8 nodes against 1 if they were even, and jitter). 80 syncs: 63 ms of network, 28 ms of waiting per token.
+- Groups of 2 pay the experts most: the busier node of two holds 5.1 of a token's 8 experts on average.
+- The [performance model](performance-model.md#how-small-a-node-can-be) with the replicated parts, one KV head per node, the busiest node's experts and one-way syncs predicts all six within 2% at the cap, counting the links alone: an 8 KB partial sum fits TCP's initial window, and the emulated nodes' software costs are small (see the model's limits).

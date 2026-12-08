@@ -3,10 +3,11 @@
 // Every tensor goes to one of three places:
 //   repacked  the matrices ggml's CPU backend can repack (CPU_REPACK: an interleaved layout with
 //             faster kernels, as llama.cpp loads them): the routed experts
-//   mapped    lazy tensors read from disk on demand (the PLE n-gram table), and in mmap mode
+//   mapped    lazy tensors read from disk on demand (the PLE n-gram table, the token embeddings), and in mmap mode
 //             everything else too (fast to start, for single-process development)
 //   private   in node mode everything else, read into the node's own memory, so that it counts
-//             against the node's cgroup like a real machine's RAM
+//             against the node's cgroup like a real machine's RAM; in mmap mode the parts of
+//             tensors that are not one contiguous range (a split layer's share, see Cut)
 #pragma once
 #include <functional>
 #include <map>
@@ -18,13 +19,20 @@
 #include "ggml.h"
 #include "gguf_model.h"
 
+// A part of a tensor: segments [lo, hi) along one dimension, laid one after another (rows of a
+// matrix, a range of its input elements, a range of stacked experts). Along dimension 0 the
+// segments must start and end on whole quantization blocks.
+struct Cut {
+	int dim = -1;		// -1: the whole tensor
+	std::vector<std::pair<int64_t, int64_t>> segs;
+};
+
 struct WeightSpec {
 	std::function<bool(const std::string &)> want;		// tensors this node needs
 	std::function<bool(const std::string &)> lazy;		// stay mapped, read on demand
 	std::function<bool(const std::string &)> repackable;	// may go to CPU_REPACK if supported
 	std::function<bool(const std::string &)> is_id;		// used by mul_mat_id (stacked experts)
-	// rows [lo, hi) of a 2-D tensor (its second dimension) to load; hi -1: all; unset: all
-	std::function<std::pair<int64_t, int64_t>(const std::string &)> rows;
+	std::function<Cut(const std::string &)> cut;		// the part of a tensor to load; unset: all
 	int n_used = 8;						// experts per token, for the support probe
 	bool private_mem = false;				// node mode: read the rest into private memory
 };

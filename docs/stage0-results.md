@@ -171,6 +171,21 @@ So the emulator puts each CPU set in its own group ([emulator.md](emulator.md)).
 - Two busy nodes on one thread take turns, so each gets half.
 - The L3 share works: a 4 MB working set runs 5x slower than 1 MB. Up to 2 MB a node is compute-bound (19.7 GB/s alone, about 11 with its SMT sibling busy), as a real node with a 2 MB L3 would be at its own compute speed.
 
+### Bursts
+
+The cap is enforced over some milliseconds: a node that reads in short bursts and sleeps between them reads faster than the cap while it reads. One pi5 node capped at 2.5 GB/s (10 GB/s emulated), reading 256 MB (`bench/stage0.py burst`, `runs/stage0/burst-20261207-230911/`):
+
+| pattern (wall clock) | GB/s while reading | emulated |
+|---|---|---|
+| continuous | 2.55 | 10.2 |
+| 180 ms on, 1300 ms off (a pipeline node per token) | 2.58 | 10.3 |
+| 10 ms on, 10 ms off | 2.94 | 11.8 |
+| 2.4 ms on, 3.1 ms off (a node of 8 split layers between syncs) | 4.24 | 17.0 |
+| 1 ms on, 1 ms off | 3.58 | 14.3 |
+| 0.3 ms on, 0.3 ms off | 3.34 | 13.4 |
+
+Pipeline nodes read at the cap (their bandwidth while computing, from resctrl's monitoring counters: 10.0 GB/s emulated); nodes of split layers at 11.5-15.5 GB/s, the more and shorter their pieces, the faster. Their times are therefore also reported scaled to the cap ([engine-results.md](engine-results.md#split-layers)).
+
 ## Summary
 
 | check | result |
@@ -181,9 +196,11 @@ So the emulator puts each CPU set in its own group ([emulator.md](emulator.md)).
 | V4 L3 | 3-6x faster while running working sets fit in 32 MB |
 | V5 network | f = 1: pass up to 100 Mbit/s per node; f = 6: pass at every load |
 | bandwidth caps | resctrl, one group per thread: same per-node speed alone and with 14 others (within 3%) |
+| bursts | the cap holds for reads of 100 ms and more; bursts of 1-3 ms read 1.3-1.7x faster |
 
 Open:
 
 - Without resctrl, a fixed dilation is only right for the concurrency it was calibrated with.
 - Dilation matches memory-bound work. Compute-bound phases such as prefill run faster than on the real machines in emulated time and need their own calibration.
 - Host noise cannot be removed without host root; runs are recorded, flagged above 10%, and repeated.
+- resctrl's cap lets short bursts of reading through: work that reads in pieces of a few milliseconds (split layers) needs its compute scaled with the measured bandwidth.

@@ -36,6 +36,7 @@ void Hparams::load(const GgufModel &g)
 	w_scale = g.key_f(std::string(A) + "expert_weights_scale", 0);
 	n_expert = k("expert_count");
 	n_used = k("expert_used_count");
+	shexp_ff = k("expert_shared_feed_forward_length");
 	ssm_state = k("ssm.state_size");
 	ssm_kheads = k("ssm.group_count");
 	ssm_vheads = k("ssm.time_step_rank");
@@ -93,6 +94,56 @@ bool Hparams::is_ple(int il) const
 	return false;
 }
 
+// The rank-th of P nodes' share of a layer tensor (the design notes, section 2): Gated
+// DeltaNet by key heads (with the value heads that use them: value head h uses key head h mod Hk),
+// QSA by query heads (with the one KV head they share), routed experts by id, the shared expert by
+// its inner dimension. The rest (mixing, router, norms, indexer, PLE) every node holds whole.
+Cut split_cut(const Hparams &hp, const std::string &name, int P, int r)
+{
+	Cut c;
+	const size_t dot = name.find('.', 4);
+	if (P == 1 || name.rfind("blk.", 0) != 0 || dot == std::string::npos)
+		return c;
+	const std::string n = name.substr(dot + 1);
+	const int64_t S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, nk = Hk / P, a = r * nk;
+	auto heads = [&](int64_t base, int64_t unit, bool values) {	// key heads [a, a + nk), or the value heads of them
+		for (int64_t j = 0; j < (values ? Hv / Hk : 1); j++)
+			c.segs.push_back({ base + unit * (a + j * Hk), base + unit * (a + nk + j * Hk) });
+	};
+	const int64_t D = hp.head_dim, nq = hp.n_head / P, aq = r * nq, g = aq / (hp.n_head / hp.n_head_kv);
+	const int64_t ne = hp.n_expert / P, nf = hp.shexp_ff / P;
+	if (n == "attn_qkv_gate.weight" || n == "ssm_conv1d.weight") {	// rows: q, k, v (and z) per head
+		c.dim = 1;
+		heads(0, S, false);
+		heads(S * Hk, S, false);
+		heads(2 * S * Hk, S, true);
+		if (n == "attn_qkv_gate.weight")
+			heads(2 * S * Hk + S * Hv, S, true);
+	} else if (n == "ssm_beta_alpha.weight") {	// rows: beta, alpha per value head
+		c.dim = 1;
+		heads(0, 1, true);
+		heads(Hv, 1, true);
+	} else if (n == "ssm_a" || n == "ssm_dt.bias") {
+		c.dim = 0;
+		heads(0, 1, true);
+	} else if (n == "ssm_out.weight") {		// inputs: S per value head
+		c.dim = 0;
+		heads(0, S, true);
+	} else if (n == "attn_q.weight")		// rows: q and gate of every query head
+		c = { 1, { { 2 * D * aq, 2 * D * (aq + nq) } } };
+	else if (n == "attn_k.weight" || n == "attn_v.weight")
+		c = { 1, { { D * g, D * (g + 1) } } };
+	else if (n == "attn_output.weight")
+		c = { 0, { { D * aq, D * (aq + nq) } } };
+	else if (n == "ffn_up_exps.weight" || n == "ffn_gate_exps.weight" || n == "ffn_down_exps.weight")
+		c = { 2, { { ne * r, ne * (r + 1) } } };
+	else if (n == "ffn_up_shexp.weight" || n == "ffn_gate_shexp.weight")
+		c = { 1, { { nf * r, nf * (r + 1) } } };
+	else if (n == "ffn_down_shexp.weight")
+		c = { 0, { { nf * r, nf * (r + 1) } } };
+	return c;
+}
+
 void Model::load(const std::string &path, const Part &part, bool private_mem)
 {
 	g.open(path);
@@ -115,10 +166,28 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 		die("head rows %lld-%lld out of 0-%d", (long long)head_lo, (long long)head_hi, hp.n_vocab);
 	has_embd = has_layers() && first == 0;
 	has_head = head_lo < head_hi;
+	P = part.P;
+	rank = part.rank;
 	if (!has_layers() && !has_head)
 		die("a node needs layers or rows of the head");
-	if (has_layers() && has_head && !(has_last && head_lo == 0 && head_hi == hp.n_vocab))
-		die("a node with layers holds the head only with the last layer and all of it");
+	if (has_layers() && has_head && !(has_last && (P > 1 || (head_lo == 0 && head_hi == hp.n_vocab))))
+		die("a node with layers holds the head only with the last layer and all of it (unless split)");
+	// split layers: whole heads, experts and slices of quantization blocks (Q8_0: 32) on every node,
+	// a node's query heads within one KV head's group
+	if (P < 1 || rank < 0 || rank >= P || hp.ssm_kheads % P || hp.ssm_vheads % hp.ssm_kheads || hp.n_head % P ||
+	    (P > 1 && P < hp.n_head_kv) || hp.n_expert % P || hp.shexp_ff % P || (hp.shexp_ff / P) % 32 ||
+	    (P > 1 && !has_layers()))
+		die("split over %d nodes (rank %d): needs a divisor of %d key heads, %d query heads, %d experts and "
+		    "%d/32 inner rows of the shared expert, at least %d, and layers", P, rank, hp.ssm_kheads, hp.n_head,
+		    hp.n_expert, hp.shexp_ff, hp.n_head_kv);
+	hl = hp;
+	hl.ssm_kheads /= P;
+	hl.ssm_vheads /= P;
+	hl.n_head /= P;
+	if (P > 1)
+		hl.n_head_kv = 1;
+	n_exp = hp.n_expert / P;
+	e_lo = n_exp * rank;
 	auto want = [&](const std::string &name) {
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
@@ -137,10 +206,12 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 	};
 	WeightSpec spec;
 	spec.want = want;
-	spec.rows = [&](const std::string &n) {	// output.weight: one row per token id
-		return n == "output.weight" ? std::make_pair(head_lo, head_hi) : std::make_pair<int64_t, int64_t>(0, -1);
+	spec.cut = [&](const std::string &n) {	// output.weight: one row per token id
+		return n == "output.weight" ? Cut{ 1, { { head_lo, head_hi } } } : split_cut(hp, n, P, rank);
 	};
-	spec.lazy = [](const std::string &n) { return n == "per_layer_token_embd.weight"; };
+	// tables read a row per token stay mapped, read on demand: the n-gram table and the token
+	// embeddings (with split layers every node of group 0 has them; a node keeps them on disk)
+	spec.lazy = [](const std::string &n) { return n == "per_layer_token_embd.weight" || n == "token_embd.weight"; };
 	// the matrices of matrix products may be repacked; not the tables read with get_rows, not
 	// the conv kernels (reshaped in the graph)
 	spec.repackable = [](const std::string &n) {
@@ -214,7 +285,7 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 
 void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 {
-	const Hparams &hp = m.hp;
+	const Hparams &hp = m.hl;	// this node's share of the heads
 	n_ctx = (n_ctx_ + 255) / 256 * 256;	// llama.cpp pads the cells attention reads to 256
 	int n = 0;
 	for (int il = m.first; il <= m.last; il++)
@@ -427,7 +498,12 @@ struct G {
 		return ggml_dsv4_hc_post(ctx, block, res, w, nullptr);
 	}
 
-	ggml_tensor *ffn(const LayerW &l, ggml_tensor *x, int il)
+	struct Route {
+		ggml_tensor *sel, *wts;		// I32 [n_used, T]: the experts in order; F32 [1, n_used, T]: their weights
+	};
+
+	// the router: every token's n_used experts and their normalized weights
+	Route route(const LayerW &l, ggml_tensor *x, int il)
 	{
 		const int n_used = hp.n_used;
 		ggml_tensor *probs = probe(ggml_soft_max(ctx, ggml_mul_mat(ctx, l.gate_inp, x)), "ffn_moe_probs", il);
@@ -438,23 +514,39 @@ struct G {
 		wts = ggml_reshape_3d(ctx, probe(ggml_div(ctx, wts, sum), "ffn_moe_weights_norm", il), 1, n_used, T);
 		if (hp.w_scale != 0.0f && hp.w_scale != 1.0f)
 			wts = ggml_scale(ctx, wts, hp.w_scale);
+		return { sel, wts };
+	}
+
+	// the routed experts: ids [n, T] of the stacked experts held, weights [1, n, T]; their weighted
+	// outputs added in order
+	ggml_tensor *experts(const LayerW &l, ggml_tensor *x, ggml_tensor *ids, ggml_tensor *wts, int il)
+	{
+		const int n = ids->ne[0];
 		ggml_tensor *x3 = ggml_reshape_3d(ctx, x, hp.n_embd, 1, T);
-		ggml_tensor *up = probe(ggml_mul_mat_id(ctx, l.up_exps, x3, sel), "ffn_moe_up", il);
-		ggml_tensor *gt = probe(ggml_mul_mat_id(ctx, l.gate_exps, x3, sel), "ffn_moe_gate", il);
+		ggml_tensor *up = probe(ggml_mul_mat_id(ctx, l.up_exps, x3, ids), "ffn_moe_up", il);
+		ggml_tensor *gt = probe(ggml_mul_mat_id(ctx, l.gate_exps, x3, ids), "ffn_moe_gate", il);
 		ggml_tensor *sw = probe(ggml_swiglu_split(ctx, gt, up), "ffn_moe_swiglu", il);
-		ggml_tensor *ex = probe(ggml_mul_mat_id(ctx, l.down_exps, sw, sel), "ffn_moe_down", il);	// [n_embd, n_used, T]
+		ggml_tensor *ex = probe(ggml_mul_mat_id(ctx, l.down_exps, sw, ids), "ffn_moe_down", il);	// [n_embd, n, T]
 		ex = probe(ggml_mul(ctx, ex, wts), "ffn_moe_weighted", il);
 		ggml_tensor *out = ggml_view_2d(ctx, ex, hp.n_embd, T, ex->nb[2], 0);
-		for (int e = 1; e < n_used; e++)
+		for (int e = 1; e < n; e++)
 			out = ggml_add(ctx, out, ggml_view_2d(ctx, ex, hp.n_embd, T, ex->nb[2], e * ex->nb[1]));
-		probe(out, "ffn_moe_out", il);
-		if (l.up_sh) {
-			ggml_tensor *sh = ggml_mul_mat(ctx, l.down_sh, ggml_swiglu_split(ctx, ggml_mul_mat(ctx, l.gate_sh, x),
-										       ggml_mul_mat(ctx, l.up_sh, x)));
-			sh = probe(ggml_mul(ctx, sh, ggml_sigmoid(ctx, ggml_mul_mat(ctx, l.gate_inp_sh, x))), "ffn_shexp_gated", il);
-			out = ggml_add(ctx, out, sh);
-		}
-		return out;
+		return probe(out, "ffn_moe_out", il);
+	}
+
+	// the shared expert (this node's rows of it if split), gated
+	ggml_tensor *shared(const LayerW &l, ggml_tensor *x, int il)
+	{
+		ggml_tensor *sh = ggml_mul_mat(ctx, l.down_sh, ggml_swiglu_split(ctx, ggml_mul_mat(ctx, l.gate_sh, x),
+										   ggml_mul_mat(ctx, l.up_sh, x)));
+		return probe(ggml_mul(ctx, sh, ggml_sigmoid(ctx, ggml_mul_mat(ctx, l.gate_inp_sh, x))), "ffn_shexp_gated", il);
+	}
+
+	ggml_tensor *ffn(const LayerW &l, ggml_tensor *x, int il)
+	{
+		Route r = route(l, x, il);
+		ggml_tensor *out = experts(l, x, r.sel, r.wts, il);
+		return l.up_sh ? ggml_add(ctx, out, shared(l, x, il)) : out;
 	}
 
 	ggml_tensor *l2norm(ggml_tensor *x)
@@ -658,6 +750,35 @@ static void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T,
 	}
 }
 
+// The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them
+// over the threads, so the count must be the same
+static int kv_cells(const State &st, int n_end)
+{
+	return std::min(st.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
+}
+
+// RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
+static std::vector<int32_t> rope_positions(int n_past, int T)
+{
+	std::vector<int32_t> pos(4 * T);
+	for (int i = 0; i < T; i++) {
+		pos[0 * T + i] = pos[1 * T + i] = pos[2 * T + i] = n_past + i;
+		pos[3 * T + i] = 0;
+	}
+	return pos;
+}
+
+// the causal mask [n_kv, T]: an attention layer without an indexer reads it
+static std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
+{
+	std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
+	const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+	for (int i = 0; i < T; i++)
+		for (int j = 0; j < n_kv; j++)
+			mask[(size_t)i * n_kv + j] = j <= n_past + i ? zero : ninf;
+	return mask;
+}
+
 // One graph per step. The state is read and written by the same graph, and ggml runs the nodes
 // in the order they were added, so the order is part of the correctness:
 //   - a QSA layer stores this step's keys and values before its attention reads the cache
@@ -666,11 +787,8 @@ static void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T,
 //     written back at the very end (collected in `stores`, added after the output).
 void Runner::step(State &st, const StepIn &in, StepOut &out)
 {
-	const Hparams &hp = m.hp;
-	const int T = in.T, n_past = st.n_past, n_end = n_past + T;
-	// the cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits
-	// them over the threads, so the count must be the same
-	const int n_kv = std::min(st.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
+	const Hparams &hp = m.hl;
+	const int T = in.T, n_past = st.n_past, n_end = n_past + T, n_kv = kv_cells(st, n_end);
 	const int32_t *tokens = in.tokens;
 	const bool all_logits = in.all_logits, head = m.has_head && !in.skip_head;
 	if (T <= 0 || T > UBATCH)
@@ -745,19 +863,11 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	if (!ggml_gallocr_alloc_graph(ga, gf))
 		die("cannot allocate the compute graph");
 
-	std::vector<int32_t> pos(4 * T);
-	for (int i = 0; i < T; i++) {
-		pos[0 * T + i] = pos[1 * T + i] = pos[2 * T + i] = n_past + i;
-		pos[3 * T + i] = 0;
-	}
+	const std::vector<int32_t> pos = rope_positions(n_past, T);
 	if (t_pos->buffer)	// inputs no op reads are not allocated (a range without QSA layers)
 		ggml_backend_tensor_set(t_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
-	if (t_mask->buffer) {	// causal: only attention layers without an indexer read it
-		std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
-		const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
-		for (int i = 0; i < T; i++)
-			for (int j = 0; j < n_kv; j++)
-				mask[(size_t)i * n_kv + j] = j <= n_past + i ? zero : ninf;
+	if (t_mask->buffer) {	// only attention layers without an indexer read it
+		const std::vector<ggml_fp16_t> mask = causal_mask(n_past, T, n_kv);
 		ggml_backend_tensor_set(t_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
 	}
 	qi.set();
@@ -793,6 +903,266 @@ void Runner::step(State &st, const StepIn &in, StepOut &out)
 	ggml_backend_tensor_get(t_out, dst.data(), 0, ggml_nbytes(t_out));
 	st.n_past += T;
 	ggml_free(ctx);
+}
+
+// ---------------------------------------------------------------- split layers
+
+namespace {
+
+// One graph of a split step: inputs from host memory (set once allocated), outputs read back.
+struct SegRun {
+	Runner &r;
+	ggml_context *ctx = nullptr;
+	ggml_cgraph *gf = nullptr;
+	std::vector<std::pair<ggml_tensor *, const void *>> ins;
+	std::vector<ggml_tensor *> outs, stores;
+	uint64_t t0 = 0;
+
+	explicit SegRun(Runner &r_) : r(r_) {}
+
+	void begin()
+	{
+		t0 = mono_ns();
+		const size_t n_nodes = 4096;
+		const size_t need = ggml_tensor_overhead() * n_nodes + ggml_graph_overhead_custom(n_nodes, false);
+		if (r.seg_mem.size() < need)
+			r.seg_mem.resize(need);
+		ggml_init_params ip = { need, r.seg_mem.data(), true };
+		ctx = ggml_init(ip);
+		gf = ggml_new_graph_custom(ctx, n_nodes, false);
+		ins.clear();
+		outs.clear();
+		stores.clear();
+	}
+
+	ggml_tensor *in(ggml_type t, int64_t n0, int64_t n1, int64_t n2, const void *data)
+	{
+		ggml_tensor *x = ggml_new_tensor_3d(ctx, t, n0, n1, n2);
+		ggml_set_input(x);
+		ins.push_back({ x, data });
+		return x;
+	}
+
+	// an output to read back; a view gets a copy (the allocator does not keep a view's source)
+	ggml_tensor *out(ggml_tensor *t)
+	{
+		if (t->view_src)
+			t = ggml_cont(ctx, t);
+		ggml_set_output(t);
+		outs.push_back(t);
+		return t;
+	}
+
+	void compute(const QsaIn *qi)
+	{
+		for (ggml_tensor *t : outs)
+			ggml_build_forward_expand(gf, t);
+		for (ggml_tensor *t : stores)
+			ggml_build_forward_expand(gf, t);
+		if (!ggml_gallocr_alloc_graph(r.ga, gf))
+			die("cannot allocate the compute graph");
+		for (auto &[t, data] : ins)
+			if (t->buffer)
+				ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t));
+		if (qi)
+			qi->set();
+		const uint64_t t1 = mono_ns();
+		if (ggml_backend_graph_compute(r.be, gf) != GGML_STATUS_SUCCESS)
+			die("compute failed");
+		r.build_ns += t1 - t0;
+		r.compute_ns += mono_ns() - t1;
+		r.graphs++;
+	}
+
+	template <class V> void get(ggml_tensor *t, V &v)
+	{
+		v.resize(ggml_nbytes(t) / sizeof(v[0]));
+		ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
+	}
+
+	void end() { ggml_free(ctx); }
+};
+
+} // namespace
+
+// A layer in three graphs, cut where the partial results are summed (the design notes,
+// section 4): A, the mixer's mix and this node's heads of the mixer -> its part, summed; B, the
+// residual combine, the FFN's mix and the router -> the experts, read back; C, this node's experts
+// and rows of the shared expert -> its part, summed. The FFN's combine opens the next layer's A
+// (or the last graph, with the head). With P = 1 these are the ops of step(), in the same order.
+void Runner::step_split(State &st, const StepIn &in, StepOut &out, Exchange &ex)
+{
+	const Hparams &hp = m.hl;
+	const int T = in.T, n_past = st.n_past, n_end = n_past + T, n_kv = kv_cells(st, n_end);
+	const bool head = m.has_head && !in.skip_head;
+	const int E = hp.n_embd, HC = hp.hc, U = hp.n_used;
+	if (T <= 0 || T > UBATCH)
+		die("a step of %d tokens: 1 to %d", T, UBATCH);
+	if (!m.has_layers())
+		die("this node has no layers");
+	if (n_end > st.n_ctx)
+		die("context %d exceeds %d", n_end, st.n_ctx);
+	if (m.has_embd && !in.tokens)
+		die("the first nodes need the token ids");
+	if (!m.has_embd && !in.hidden)
+		die("this node needs the hidden state of the node before");
+	build_ns = compute_ns = wait_ns = 0;
+	graphs = 0;
+
+	const std::vector<int32_t> pos = rope_positions(n_past, T);
+	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer
+	for (int il = m.first; il <= m.last; il++)
+		if (!hp.is_recurrent(il) && !hp.is_qsa(il) && mask.empty())
+			mask = causal_mask(n_past, T, n_kv);
+	if (in.tokens)
+		st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
+	std::vector<int32_t> rows;		// PLE n-grams
+	for (int il = m.first; il <= m.last; il++)
+		if (hp.is_ple(il)) {
+			if ((int)st.tokens.size() < n_end)
+				die("the PLE layer needs the token ids");
+			ple_rows(hp, st.tokens, T, rows);
+		}
+
+	std::vector<float> res, cur, inject, x, finj, wts;
+	std::vector<int32_t> sel, lid;
+	std::vector<float> lw;
+	if (!m.has_embd)
+		res.assign(in.hidden, in.hidden + (size_t)E * HC * T);
+	SegRun sr(*this);
+	bool pending = false;			// res, cur and finj wait for the FFN's combine
+	auto residual = [&](G &g) {		// the residual stream entering a graph
+		ggml_tensor *r = sr.in(GGML_TYPE_F32, E, HC, T, res.data());
+		if (pending)
+			r = g.hc_combine(r, sr.in(GGML_TYPE_F32, E, T, 1, cur.data()), sr.in(GGML_TYPE_F32, HC, T, 1, finj.data()));
+		return r;
+	};
+	auto timed_sum = [&](int il, int k, std::vector<float> &v) {
+		const uint64_t t = mono_ns();
+		ex.sum(il, k, v);
+		wait_ns += mono_ns() - t;
+	};
+
+	for (int il = m.first; il <= m.last; il++) {
+		const LayerW &l = m.L[il];
+		// A
+		sr.begin();
+		G g{ sr.ctx, hp, T, nullptr };
+		ggml_tensor *r;
+		if (il == m.first && m.has_embd) {
+			ggml_tensor *e = ggml_get_rows(sr.ctx, m.tok_embd, sr.in(GGML_TYPE_I32, T, 1, 1, in.tokens));
+			r = ggml_repeat_4d(sr.ctx, ggml_reshape_3d(sr.ctx, e, E, 1, T), E, HC, T, 1);
+		} else
+			r = residual(g);
+		if (hp.is_ple(il))
+			r = g.ple(l, st, m.ple_table, sr.in(GGML_TYPE_I32, hp.ple_heads * T, 1, 1, rows.data()), r, sr.stores);
+		G::Mix am = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
+		QsaIn qi;
+		const bool qsa = hp.is_qsa(il);
+		if (qsa)
+			qi.build(sr.ctx, hp, n_past, T, n_kv);
+		ggml_tensor *c;
+		if (hp.is_recurrent(il))
+			c = g.deltanet(l, st, il, am.cur, sr.stores);
+		else
+			c = g.attention(sr.gf, l, st, il, am.cur, sr.in(GGML_TYPE_I32, 4 * T, 1, 1, pos.data()),
+					mask.empty() ? nullptr : sr.in(GGML_TYPE_F16, n_kv, T, 1, mask.data()), n_past, n_kv, qi);
+		ggml_tensor *o_r = sr.out(r), *o_inj = sr.out(am.inject), *o_c = sr.out(c);
+		sr.compute(qsa ? &qi : nullptr);
+		sr.get(o_r, res);
+		sr.get(o_inj, inject);
+		sr.get(o_c, cur);
+		sr.end();
+		pending = false;
+		timed_sum(il, 0, cur);
+
+		// B
+		sr.begin();
+		G gb{ sr.ctx, hp, T, nullptr };
+		ggml_tensor *rb = gb.hc_combine(sr.in(GGML_TYPE_F32, E, HC, T, res.data()), sr.in(GGML_TYPE_F32, E, T, 1, cur.data()),
+						sr.in(GGML_TYPE_F32, HC, T, 1, inject.data()));
+		G::Mix fm = gb.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
+		G::Route rt = gb.route(l, fm.cur, il);
+		ggml_tensor *o_rb = sr.out(rb), *o_x = sr.out(fm.cur), *o_fi = sr.out(fm.inject), *o_sel = sr.out(rt.sel),
+			    *o_w = sr.out(rt.wts);
+		sr.compute(nullptr);
+		sr.get(o_rb, res);
+		sr.get(o_x, x);
+		sr.get(o_fi, finj);
+		sr.get(o_sel, sel);
+		sr.get(o_w, wts);
+		sr.end();
+		routes.resize(hp.n_layer);
+		routes[il] = sel;
+
+		// this node's experts, in each token's order; as many per token as the most any token has
+		// (the rest: experts it does not use, with weight 0, which add nothing)
+		int mx = 0;
+		for (int t = 0; t < T; t++) {
+			int n = 0;
+			for (int k = 0; k < U; k++)
+				n += sel[t * U + k] >= m.e_lo && sel[t * U + k] < m.e_lo + m.n_exp;
+			mx = std::max(mx, n);
+		}
+		lid.assign((size_t)mx * T, 0);
+		lw.assign((size_t)mx * T, 0.0f);
+		for (int t = 0; t < T; t++) {
+			int j = 0;
+			for (int k = 0; k < U; k++) {
+				const int32_t e = sel[t * U + k];
+				if (e >= m.e_lo && e < m.e_lo + m.n_exp) {
+					lid[(size_t)t * mx + j] = e - (int32_t)m.e_lo;
+					lw[(size_t)t * mx + j] = wts[t * U + k];
+					j++;
+				}
+			}
+			for (int32_t pad = 0; j < mx; pad++) {	// padding: experts this token does not use
+				bool used = false;
+				for (int i = 0; i < j; i++)
+					used = used || lid[(size_t)t * mx + i] == pad;
+				if (!used)
+					lid[(size_t)t * mx + j++] = pad;
+			}
+		}
+
+		// C
+		sr.begin();
+		G gc{ sr.ctx, hp, T, nullptr };
+		ggml_tensor *xi = sr.in(GGML_TYPE_F32, E, T, 1, x.data()), *o = nullptr;
+		if (mx > 0)
+			o = gc.experts(l, xi, sr.in(GGML_TYPE_I32, mx, T, 1, lid.data()), sr.in(GGML_TYPE_F32, 1, mx, T, lw.data()), il);
+		if (l.up_sh)
+			o = o ? ggml_add(sr.ctx, o, gc.shared(l, xi, il)) : gc.shared(l, xi, il);
+		if (o) {
+			ggml_tensor *o_o = sr.out(o);
+			sr.compute(nullptr);
+			sr.get(o_o, cur);
+		} else
+			cur.assign((size_t)E * T, 0.0f);
+		sr.end();
+		timed_sum(il, 1, cur);
+		pending = true;
+	}
+
+	// the last combine, then the head (this node's rows) or the hidden state for the next nodes
+	sr.begin();
+	G gh{ sr.ctx, hp, T, nullptr };
+	ggml_tensor *r = residual(gh);
+	ggml_tensor *o_res = sr.out(r), *t_out = head ? sr.out(head_graph(gh, m, r, in.all_logits)) : nullptr;
+	sr.compute(nullptr);
+	sr.get(o_res, out.hidden);
+	if (head)
+		sr.get(t_out, out.logits);
+	sr.end();
+	state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal on the
+	for (float f : out.hidden) {		// nodes of a split layer
+		uint32_t w;
+		memcpy(&w, &f, sizeof(w));
+		state_hash = (state_hash ^ w) * 1099511628211ull;
+	}
+	if (head)
+		out.hidden.clear();
+	st.n_past += T;
 }
 
 int greedy(const float *logits, int n_vocab)

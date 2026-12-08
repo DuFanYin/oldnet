@@ -20,7 +20,7 @@ struct Hparams {
 	int n_layer, n_embd, hc, hc_lr, n_vocab;
 	int n_head, n_head_kv, head_dim, n_rot, sections[4];
 	float rope_base, eps, w_scale;
-	int n_expert, n_used;
+	int n_expert, n_used, shexp_ff;
 	int ssm_state, ssm_kheads, ssm_vheads, ssm_inner, conv_k;
 	std::vector<int64_t> recurrent, ple_layers;
 	int ple_ngram, ple_per_gram, ple_heads, ple_dim, ple_conv_k, ple_eos;
@@ -50,16 +50,23 @@ struct LayerW {
 };
 
 // What a node holds: a range of layers (layer 0 brings the embeddings) and a range of rows of the
-// output head (token ids). The defaults are the whole model.
+// output head (token ids). The defaults are the whole model. With P > 1 every layer of the range
+// is split over P nodes (the design notes) and this node is the rank-th of them: it
+// holds its share of the heads, experts and shared expert, and all of the rest.
 struct Part {
 	int first = 0, last = -1;		// layers; last -1: through the last layer; first -1: none
 	int64_t head_lo = 0, head_hi = -1;	// output rows [lo, hi); hi -1: all of them if the node
 						// has the last layer, else none
+	int P = 1, rank = 0;			// split layers: nodes per layer, this node's place among them
 };
 
 struct Model {
 	GgufModel g;
 	Hparams hp;
+	Hparams hl;			// hp with this node's share of the heads (= hp unless split): the
+					// layer graphs and the state use it; the router sees all experts
+	int P = 1, rank = 0;		// split layers (Part)
+	int64_t e_lo = 0, n_exp = 0;	// this node's routed experts: [e_lo, e_lo + n_exp)
 	Weights w;
 	int first = 0, last = -1;	// this node's layers (none if first > last)
 	int64_t head_lo = 0, head_hi = 0;	// its rows of the output head (none if equal)
@@ -68,7 +75,8 @@ struct Model {
 	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr, *output = nullptr;
 	std::vector<LayerW> L;
 
-	// A node holds layers, rows of the head, or both if it has the last layer and the whole head.
+	// A node holds layers, rows of the head, or both if it has the last layer (and the whole head
+	// unless it is split).
 	// private_mem: node mode (weights in the process's own memory), else everything mapped
 	void load(const std::string &path, const Part &part, bool private_mem);
 	bool has_layers() const { return first <= last; }
@@ -110,6 +118,14 @@ struct StepOut {
 	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
 };
 
+// A split layer's sync (the design notes, section 3): every node of the layer gives its
+// partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
+// the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
+struct Exchange {
+	virtual ~Exchange() = default;
+	virtual void sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
+};
+
 struct Runner {
 	Model &m;
 	ggml_backend_t be;
@@ -117,16 +133,30 @@ struct Runner {
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;
 	uint64_t build_ns = 0, compute_ns = 0;	// last step: graph build, allocation and inputs; compute
+	uint64_t wait_ns = 0;			// last split step: in Exchange::sum
+	int graphs = 0;				// last step: graphs computed
+	uint64_t state_hash = 0;		// last split step: a hash of the hidden state it ended with
+	std::vector<std::vector<int32_t>> routes;	// last split step, per layer: the router's experts [n_used, T]
 
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
 
+	std::vector<uint8_t> seg_mem;		// split step: the graphs' metadata, reused
+
 	void step(State &st, const StepIn &in, StepOut &out);
+
+	// The same step on a node of split layers (Model::P nodes per layer, any P including 1): every
+	// layer in three graphs, the mixer's and the experts' partial results summed through ex.
+	// No probes. The head, if this node has rows of it, gives their logits.
+	void step_split(State &st, const StepIn &in, StepOut &out, Exchange &ex);
 
 	// A node with only rows of the head: their logits for the last of T positions of the hidden
 	// state [n_embd, hc, T] (out.logits).
 	void head(const float *hidden, int T, StepOut &out);
 };
+
+// The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).
+Cut split_cut(const Hparams &hp, const std::string &name, int P, int rank);
 
 // Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).
 int greedy(const float *logits, int n_vocab);

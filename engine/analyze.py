@@ -14,6 +14,21 @@ Also every node's compute, and each request's mean time per token (requests with
 contexts differ). Runs before the receiver thread (commit 83bd323 and older) read a
 message only once the node was free, so their hops include that waiting. All in emulated time:
 wall-clock times are divided by the run's dilation, rates multiplied by it.
+Split layers (split_breakdown()): the nodes of a group step together, so per decode step each
+node's graph build, compute and waiting for the other nodes' partial results (EV_SYNC), each
+group's time (the mean of its nodes' build + compute + waiting) and the rest of the time per token
+(passing the state between groups, the token to node 0 and node 0's next step to the rest of
+group 0). The time per token ends when node 0 has the last part of the token from the network
+(its own part, with one group, is not timed).
+resctrl's bandwidth cap does not hold for a node that reads in bursts (bench/stage0.py burst: up
+to 1.7 times the cap at 2.4 ms on, 3.1 ms off), and a node of split layers computes in short
+pieces between syncs: with the run's MBM bandwidths (run.py), each node's compute is also scaled
+to the cap (PIPE_GBS, what pipeline nodes read at) and the time per token corrected by each group's
+mean change ("corrected").
+Each sync of split layers (sync_breakdown()), at each node: from its own part being ready (its first
+send of it) to the last of the others' parts read, split into waiting for the slowest node (the
+last of the others to be ready, after this one) and the network (from then to that part read:
+sending P - 1 parts one after another, the links, reading).
 """
 import json
 import struct
@@ -21,8 +36,9 @@ import sys
 from pathlib import Path
 
 EV = struct.Struct("<QQIIIHH")			# t, b, seq, step, a, kind, node (engine/src/net.h Event)
-EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE = 1, 2, 3, 4
-MSG_FORWARD, MSG_TOKEN = 3, 4
+EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC = 1, 2, 3, 4, 5
+MSG_FORWARD, MSG_TOKEN, MSG_PARTIAL = 3, 4, 9
+PIPE_GBS = 10.0			# emulated GB/s a pipeline node reads at while computing (MBM, under the cap)
 
 
 def results(run):
@@ -129,13 +145,125 @@ def breakdown(run):
     return res
 
 
+def sync_breakdown(events, n, P, steps, ranges):
+    """per sync, mean over the nodes and the decode steps given ((seq, step) pairs): ns waiting for the
+    slowest node and ns of network (wall clock). None for runs before MSG_PARTIAL carried the step
+    (each node's sends per step must be 2 syncs per layer of its group to P - 1 nodes)."""
+    sends, sender = {}, {}
+    for t, b, seq, step, a, kind, node in events:
+        if kind == EV_SEND_START and a == MSG_PARTIAL:
+            sends.setdefault((node, seq, step), []).append(t)
+            sender[(t, seq, step)] = node
+    for (node, seq, step), v in sends.items():
+        a, b = ranges[node // P]
+        if (seq, step) in steps and len(v) != 2 * (b - a + 1) * (P - 1):
+            return None, None
+    for v in sends.values():
+        v.sort()
+    ready = {k: v[::P - 1] for k, v in sends.items()}	# P - 1 sends per sync, in sync order
+    sync_of = {(t, seq, step): i // (P - 1) for (node, seq, step), v in sends.items() for i, t in enumerate(v)}
+    last = {}
+    for t, b, seq, step, a, kind, node in events:
+        if kind == EV_RECV and a == MSG_PARTIAL and (b, seq, step) in sender:
+            k = sync_of[(b, seq, step)]
+            key = (node, seq, step, k)
+            last[key] = max(last.get(key, 0), t)
+    slow = net = 0.0
+    count = 0
+    for seq, step in steps:
+        for j in range(n):
+            g0 = j - j % P
+            own = ready.get((j, seq, step), [])
+            for k, r in enumerate(own):
+                if (j, seq, step, k) not in last:
+                    continue
+                peers = [ready.get((i, seq, step), [])[k:k + 1] for i in range(g0, g0 + P) if i != j]
+                if not all(peers):
+                    continue
+                peers = [x[0] for x in peers]
+                slowest = max(peers + [r])		# this node itself if the others were ready first
+                slow += slowest - r
+                net += max(0, last[(j, seq, step, k)] - slowest)	# 0: the parts were in when it was ready
+                count += 1
+    return (slow / count, net / count) if count else (None, None)
+
+
+def split_breakdown(run):
+    run = Path(run)
+    summary = json.loads((run / "summary.json").read_text())
+    f, n, P = summary.get("dilation", 1), summary["nodes"], summary["split_layers"]
+    comp, sync, tok_in = {}, {}, {}
+    events = load(run)
+    for t, b, seq, step, a, kind, node in events:
+        if kind == EV_COMPUTE:
+            comp[(seq, step, node)] = (a, b)
+        elif kind == EV_SYNC:
+            sync[(seq, step, node)] = (a, b)
+        elif kind == EV_RECV and a == MSG_TOKEN and node == 0:
+            if (seq, step) not in tok_in or t > tok_in[(seq, step)]:
+                tok_in[(seq, step)] = t
+    rows = []
+    for (seq, step), t in sorted(tok_in.items()):
+        if step == 0 or (seq, step - 1) not in tok_in:
+            continue
+        if any((seq, step, i) not in comp or (seq, step, i) not in sync for i in range(n)):
+            continue
+        rows.append({"seq": seq, "step": step, "total": t - tok_in[(seq, step - 1)],
+                     "build": [comp[(seq, step, i)][0] for i in range(n)],
+                     "compute": [comp[(seq, step, i)][1] for i in range(n)],
+                     "wait": [sync[(seq, step, i)][1] for i in range(n)],
+                     "graphs": [sync[(seq, step, i)][0] for i in range(n)]})
+    if not rows:
+        sys.exit(f"analyze: no complete decode steps in {run}")
+
+    def ms(x):
+        return round(x / len(rows) / f / 1e6, 3)
+
+    per = {k: [ms(sum(r[k][i] for r in rows)) for i in range(n)] for k in ("build", "compute", "wait")}
+    groups = [sum(per["build"][i] + per["compute"][i] + per["wait"][i] for i in range(g, g + P)) / P
+              for g in range(0, n, P)]
+    total = ms(sum(r["total"] for r in rows))
+    res = {"steps": len(rows), "dilation": f, "nodes": n, "split_layers": P, "ms": {"total": total},
+           "group_ms": [round(x, 3) for x in groups], "between_groups_ms": round(total - sum(groups), 3),
+           "graphs_per_step": sum(rows[0]["graphs"]) / n,
+           **{f"per_node_{k}_ms": v for k, v in per.items()}}
+    slow, net = sync_breakdown(events, n, P, {(r["seq"], r["step"]) for r in rows}, summary["plan"]["ranges"])
+    if slow is not None:
+        res["sync_ms"] = {"slowest_node": round(slow / f / 1e6, 4), "network": round(net / f / 1e6, 4)}
+    gbs = (summary.get("mbm") or {}).get("gb_s")
+    if gbs and None not in gbs:		# compute at the cap: each group longer by its nodes' mean change
+        extra = [sum(per["compute"][i] * (gbs[i] / PIPE_GBS - 1) for i in range(g, g + P)) / P for g in range(0, n, P)]
+        res["mbm_gb_s"] = gbs
+        res["corrected"] = {"total_ms": round(total + sum(extra), 2), "tok_s": round(1e3 / (total + sum(extra)), 3)}
+    (run / "breakdown.json").write_text(json.dumps(res, indent=1))
+    return res
+
+
 def main():
     for run in sys.argv[1:]:
-        f = json.loads((Path(run) / "summary.json").read_text()).get("dilation", 1)
+        summ = json.loads((Path(run) / "summary.json").read_text())
+        f = summ.get("dilation", 1)
         q = rates(results(run), f)
         if q:
             print(f"{Path(run).name}: decode {q['decode_tok_s']:.2f} tok/s per request, first token "
                   f"{q['ttft_s'] * 1000:.0f} ms, all requests {q['total_tok_s']:.2f} tok/s (emulated)")
+        if summ.get("split_layers"):
+            r = split_breakdown(run)
+            print(f"{Path(run).name}: {r['steps']} decode steps, {r['nodes']} nodes in groups of {r['split_layers']}, "
+                  f"emulated ms per token: total {r['ms']['total']:.1f} = groups "
+                  f"{' + '.join(f'{x:.1f}' for x in r['group_ms'])} + between groups {r['between_groups_ms']:.1f}; "
+                  f"{r['graphs_per_step']:.0f} graphs per node and step")
+            for k in ("compute", "build", "wait"):
+                print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
+            if "sync_ms" in r:
+                sm = r["sync_ms"]
+                print(f"  per sync, waiting for the slowest node {sm['slowest_node']:.3f} ms + network {sm['network']:.3f} ms "
+                      f"(emulated)")
+            if "corrected" in r:
+                c = r["corrected"]
+                print(f"  computing at the cap ({PIPE_GBS:g} GB/s against {min(r['mbm_gb_s']):.1f}-{max(r['mbm_gb_s']):.1f} "
+                      f"measured): {c['total_ms']:.1f} ms per token, {c['tok_s']:.2f} tok/s")
+            continue
         r = breakdown(run)
         m = r["ms"]
         print(f"{Path(run).name}: {r['steps']} decode steps, {r['nodes']} nodes, emulated ms per token on the critical path: "
