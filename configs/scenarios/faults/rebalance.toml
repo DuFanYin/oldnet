@@ -1,0 +1,16 @@
+description = """
+three copies a seat: two of seat 3 die; a node storing it is donated and joins it"""
+
+faults = [
+  { at = 2.0, kill = 3 },
+  { at = 2.0, kill = 7 },
+]
+
+[run]
+local = 12
+split_layers = 2
+copies = 3
+threads = 2
+check = true
+store = 2
+requests = 4

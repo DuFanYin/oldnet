@@ -1,0 +1,8 @@
+description = """
+no faults: one group of 2 nodes splitting every layer"""
+
+[run]
+local = 4
+split_layers = 2
+threads = 2
+check = true

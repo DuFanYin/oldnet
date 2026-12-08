@@ -1,0 +1,15 @@
+description = """
+three copies a seat, copy k told it hangs off switch k mod 2: seat 1's primary dies, the copy off
+switch 1 takes over, then hands the seat to the copy off its group's switch 0"""
+
+faults = [
+  { at = 2.0, kill = 1 },
+]
+
+[run]
+local = 12
+split_layers = 2
+copies = 3
+threads = 2
+check = true
+fake_leaves = true

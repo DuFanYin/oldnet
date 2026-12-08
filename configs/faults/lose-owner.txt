@@ -1,3 +1,0 @@
-# both nodes of seat 0 die: a node storing it claims it and becomes the owner (--store 2)
-at 2 kill 0
-at 2 kill 4

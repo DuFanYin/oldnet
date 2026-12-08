@@ -1,4 +1,0 @@
-# faults at random for a minute (engine/faults.py, chaos): nodes cut and healed, stopped, two killed
-# (of different seats); then the run goes on, and every seat must be back to its copies and its
-# stored shares (run with --copies 3 --store 2 and enough requests to last past the faults)
-chaos seed 1 every 4 until 60 kills 2 kinds kill,cut,stop

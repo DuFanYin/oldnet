@@ -1,2 +1,0 @@
-# a copy dies: no pause
-at 2 kill 6

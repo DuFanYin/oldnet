@@ -1,7 +1,7 @@
 """Is the network that is up the one its graph describes (sim/network.py)?
 
 Run inside the container as root, with something up:
-  uv run -m sim up configs/tree12.toml && uv run -m sim verify; uv run -m sim down
+  uv run -m sim up configs/topologies/tree12.toml && uv run -m sim verify; uv run -m sim down
 
 1. read back: every namespace's routes, static neighbours, netem qdiscs, bridge ports, addresses
    and MACs, against the graph (what end-to-end tests miss: an ECMP member no packet takes);

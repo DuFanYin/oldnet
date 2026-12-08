@@ -1,0 +1,22 @@
+description = """
+access switch 1 down for 5 s with its nodes running (cut off, not dead): the copies elsewhere take
+over; the nodes cut off cannot reach a majority and change nothing; back, they are fenced"""
+
+faults = [
+  { at = 3.0, kill_switch = "leaf1" },
+  { at = 8.0, heal_switch = "leaf1" },
+]
+
+[run]
+nodes = 32
+split_layers = 4
+copies = 2
+store = 2
+leaf_size = 8
+device = "host"
+dilation = 1
+no_rdt = true
+cpus = "0-15,32-47"
+node_mem = 1.9
+check = true
+topology = "tree"

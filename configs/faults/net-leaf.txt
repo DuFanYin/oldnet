@@ -1,5 +1,0 @@
-# 32 nodes, 4 access switches of 8 (--topology tree --leaf-size 8 --copies 2): access switch 1 dies
-# with its nodes still running (cut off, not dead); the seats' copies under switch 3 take over; when
-# the switch comes back its nodes must stop (fenced)
-at 3 kill-switch leaf1
-at 8 heal-switch leaf1

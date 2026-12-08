@@ -2,8 +2,8 @@
 
 Run inside the swarm container as root, from the repository's root:
   docker exec -u root swarm uv run -m sim cginit --test 30   # once per container: delegate cgroup controllers
-  docker exec -u root swarm uv run -m sim check --graph configs/tree32.toml   # what it would make
-  docker exec -u root swarm uv run -m sim up configs/star8.toml
+  docker exec -u root swarm uv run -m sim check --graph configs/topologies/tree32.toml   # what it would make
+  docker exec -u root swarm uv run -m sim up configs/topologies/star8.toml
   docker exec -u root swarm uv run -m sim status
   docker exec -u root swarm uv run -m sim exec 3 -- ping -c 3 10.1.0.1
   docker exec -u root swarm uv run -m sim exec all -- hostname -I

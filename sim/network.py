@@ -60,20 +60,20 @@ def _cost(link):
     return (float(d[:-2]) * (1000 if d.endswith("ms") else 1), 1)
 
 
-def _routes(switch_names, fabric_links, subnets, partial=False):
+def routes(switch_names, fabric_links, subnets, partial=False):
     """Static routes of every switch to the other leaves' segments: {switch: {prefix: [next hop
     addresses]}}, every neighbour on a path of least cost (several: ECMP). partial: a segment a
-    switch cannot reach (switches or links down, engine/faults.py) gets no next hop, not an error."""
+    switch cannot reach (switches or links down, lab/scenario.py) gets no next hop, not an error."""
     adj = {s: [] for s in switch_names}
     for ln in fabric_links:
         a, b = ln["ends"]
         adj[a["ns"]].append((b["ns"], b["ip"], _cost(ln["link"])))
         adj[b["ns"]].append((a["ns"], a["ip"], _cost(ln["link"])))
-    routes = {s: {} for s in switch_names}
+    out = {s: {} for s in switch_names}
     for dst, prefix in subnets.items():
         if dst not in adj:          # a leaf that is down: nobody reaches it
             for s in switch_names:
-                routes[s][prefix] = []
+                out[s][prefix] = []
             continue
         dist = {dst: (0.0, 0)}
         heap = [((0.0, 0), dst)]
@@ -91,14 +91,14 @@ def _routes(switch_names, fabric_links, subnets, partial=False):
                 continue
             if s not in dist:
                 if partial:
-                    routes[s][prefix] = []
+                    out[s][prefix] = []
                     continue
                 raise ValueError(f"{s} cannot reach {dst}")
             hops = sorted((ip for t, ip, c in adj[s]
                            if t in dist and (dist[t][0] + c[0], dist[t][1] + c[1]) == dist[s]),
                           key=ipaddress.ip_address)
-            routes[s][prefix] = hops
-    return routes
+            out[s][prefix] = hops
+    return out
 
 
 def build(topology, nodes, leaf_size, spines, access, fabric_link, shape):
@@ -160,7 +160,7 @@ def build(topology, nodes, leaf_size, spines, access, fabric_link, shape):
         "prefixlen": plen,
         "switches": switches,
         "links": links,
-        "routes": _routes(names, [ln for ln in links if ln["kind"] == "fabric"], subnets),
+        "routes": routes(names, [ln for ln in links if ln["kind"] == "fabric"], subnets),
     }
 
 

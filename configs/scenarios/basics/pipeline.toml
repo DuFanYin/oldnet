@@ -1,0 +1,7 @@
+description = """
+no faults: a pipeline of 2 nodes, llama.cpp's tokens bit for bit"""
+
+[run]
+local = 2
+threads = 2
+check = true

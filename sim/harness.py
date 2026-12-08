@@ -1,9 +1,9 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the swarm container).
 
-Used by bench (the emulator's checks), bench.scale, bench.llama_rpc (llama.cpp) and engine.run (swarm's
-engine). Each run writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes'
-output, and the configs it brought up.
+Used by sim.validate (the emulator's checks), lab.baseline_llama (llama.cpp's RPC) and lab.run
+(swarm). Each run writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes' output,
+and the configs it brought up.
 """
 import json
 import os
@@ -86,7 +86,7 @@ def to_toml(cfg):
 
 
 def config_file(name):
-    with open(ROOT / "configs" / name, "rb") as fh:
+    with open(ROOT / "configs" / "topologies" / name, "rb") as fh:
         return tomllib.load(fh)
 
 
@@ -95,7 +95,7 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
              fabric=None, rdt=True):
     """count nodes standing for device (sim/devices.py): one hardware thread each, memory bandwidth
     capped by resctrl at the device's / dilation with 2 MB of L3 (also with dilation 1: a device slower
-    than the host, sim/devices.py), all on one switch with configs/tree32.toml's access links (1 Gbit,
+    than the host, sim/devices.py), all on one switch with configs/topologies/tree32.toml's access links (1 Gbit,
     0.2 ms; rate, delay and loss if given,
     e.g. "10gbit", "0.05ms", "1%") unless links is False; or another topology (sim/network.py) of
     access switches of leaf_size nodes, with tree32's fabric links unless fabric is given ({"rate",

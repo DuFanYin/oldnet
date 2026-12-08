@@ -1,4 +1,0 @@
-# 32 nodes, a ring of 4 access switches (--topology ring --leaf-size 8 --copies 2): the link between
-# switches 0 and 1 is cut for good; traffic goes round the other way once the routes are computed again
-at 3 cut-link leaf0 leaf1
-converge 1.0

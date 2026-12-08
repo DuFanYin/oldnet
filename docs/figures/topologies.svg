@@ -394,5 +394,5 @@
 <text x="528" y="1364" font-size="12" fill="#1f2328">core / spine switch (routes)</text>
 <line x1="250" y1="1386" x2="280" y2="1386" stroke="#2f6db5" stroke-width="2.5"/>
 <text x="288" y="1390" font-size="12" fill="#1f2328">fabric link, 10 Gbit, 0.3 ms (routed; ECMP where paths tie)</text>
-<text x="1896" y="1416" font-size="10" fill="#59636e" text-anchor="end">sim/network.py build(), drawn by a local tool, 2026-12-08</text>
+<text x="1896" y="1416" font-size="10" fill="#59636e" text-anchor="end">sim/network.py build(), drawn by lab/topologies_figure.py, 2026-12-08</text>
 </svg>

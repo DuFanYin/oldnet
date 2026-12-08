@@ -1,6 +1,6 @@
 # The emulator
 
-How swarm emulates a network of small machines on one host, how a config describes one, and what the emulation cannot do. Measurements behind the choices here are in [emulator-results.md](emulator-results.md).
+How swarm emulates a network of small machines on one host, how a config describes one, and what the emulation cannot do. Measurements behind the choices here are in [emulator.md](results/emulator.md).
 
 ## On the host
 
@@ -47,7 +47,7 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `quota` mode: every node may run on all the experiment's CPUs, and `cpu.max` caps it. The period is at least 1 ms / share, since cgroup v2 quotas are at least 1 ms. It is less accurate than `share` and lets nodes migrate.
 - Placement: `ccd` and `pack` put both threads of a core next to each other, core after core; `spread` uses the first thread of every core before any second thread. A node on a busy SMT sibling has about 57% of a free core's compute.
 - Slice: 0.3 ms by default. The host kernel has HZ=1000 and HRTICK off, so busy nodes on one CPU take turns of whole ticks: a 0.3 ms slice gives 1 ms turns, the kernel default (2.8 ms) gives 3 ms. `slice = "default"` keeps the kernel's.
-- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The engine pads its own CPU work to a Raspberry Pi 5's speed instead (`engine/run.py --device pi5`, [engine-results.md](engine-results.md#nodes-with-a-raspberry-pi-5s-cpu)): it measures each piece of CPU work with the thread's CPU clock and spins (or, for its sending and receiving threads, sleeps) for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much.
+- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. swarm pads its own CPU work to a Raspberry Pi 5's speed instead (`lab/run.py --device pi5`, [speed.md](results/speed.md#nodes-with-a-raspberry-pi-5s-cpu)): it measures each piece of CPU work with the thread's CPU clock and spins (or, for its sending and receiving threads, sleeps) for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much.
 
 ## Memory
 
@@ -66,7 +66,7 @@ LLM decode is bound by memory bandwidth, and the nodes share the host's: one CCD
 
 With one node per logical CPU and a 2.5 GB/s cap, a node streamed 2.49 GB/s alone and 2.42 GB/s with 14 others running; a Q4 matvec over 64 MB ran at 2.48 and 2.40 GB/s. Two nodes per logical CPU that are both busy take turns on it, so each gets half (1.21 GB/s): give each node its own thread when all of them may run at once.
 
-The cap holds for a node that reads for a long while, not for one that reads in short bursts: reading 2.4 ms and sleeping 3.1 ms, a node capped at 2.5 GB/s read at 4.24 GB/s while reading, 1 ms on and off at 3.58, 10 ms at 2.94; 180 ms on and 1.3 s off (a pipeline node's pattern) at 2.58, continuously at 2.55 ([emulator-results.md](emulator-results.md#bursts-burst)). A node of split layers computes in short pieces between syncs, so it reads faster than the profile; `engine/run.py` measures each node's bandwidth with resctrl's monitoring counters and `engine/analyze.py` reports split layers' times also scaled to the cap.
+The cap holds for a node that reads for a long while, not for one that reads in short bursts: reading 2.4 ms and sleeping 3.1 ms, a node capped at 2.5 GB/s read at 4.24 GB/s while reading, 1 ms on and off at 3.58, 10 ms at 2.94; 180 ms on and 1.3 s off (a pipeline node's pattern) at 2.58, continuously at 2.55 ([emulator.md](results/emulator.md#bursts-burst)). A node of split layers computes in short pieces between syncs, so it reads faster than the profile; `lab/run.py` measures each node's bandwidth with resctrl's monitoring counters and `lab/analyze.py` reports split layers' times also scaled to the cap.
 
 ## Time dilation
 
@@ -74,7 +74,7 @@ At Pi 5 speed (10 GB/s), 15 nodes would draw 150 GB/s, nearly three times what a
 
 - Choose f so that the caps fit: one CCD's 15 groups at 10 ÷ f GB/s stay under 50 GB/s for f ≥ 3; the baseline uses 4.
 - The host does f times fewer packets per wall second for the same emulated load, so the network emulation's own CPU cost and its latency tail shrink by f in emulated time.
-- Without `rdt`, a fixed f is only right for the pattern it was calibrated with. `python -m bench calib` measures what a node gets when all nodes stream at once (1.76 GB/s for 32 pi5 nodes on CCD 0, so f = 5.7), but in a layer-by-layer pipeline only one node runs at a time and takes the whole CCD: llama.cpp over 8 such nodes then decoded at 17.6 emulated tokens per second, faster than the whole CCD as one machine (14.7). With `rdt` the cap holds whatever the pattern: 2.43 tokens per second ([baseline-results.md](baseline-results.md)).
+- Without `rdt`, a fixed f is only right for the pattern it was calibrated with. `python -m sim.validate calib` measures what a node gets when all nodes stream at once (1.76 GB/s for 32 pi5 nodes on CCD 0, so f = 5.7), but in a layer-by-layer pipeline only one node runs at a time and takes the whole CCD: llama.cpp over 8 such nodes then decoded at 17.6 emulated tokens per second, faster than the whole CCD as one machine (14.7). With `rdt` the cap holds whatever the pattern: 2.43 tokens per second ([baseline.md](results/baseline.md)).
 - Dilation scales compute too: work bound by CPU rather than memory (prefill) runs faster in emulated time than on the real machines.
 
 ## Configuration
@@ -122,11 +122,11 @@ Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine i
 - `pi5`: cpu 0.5, memory 1G, device `pi5` (10 GB/s)
 - `laptop`: cpu 1, memory 2G, device `laptop` (20 GB/s)
 
-`sim/devices.py` also has each device's CPU speed against one of the host's threads, which the engine pads its CPU work to ([engine.md](engine.md#nodes-as-devices)), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W, through a USB adapter, and the Duo 256M), the memory a node gets on it, and the time dilation its nodes use (1 for the Duo 256M: resctrl caps in steps of 1/8 GB/s, too coarse for 0.4 / 4). The numbers come from public benchmarks; the emulator itself does not slow the CPU.
+`sim/devices.py` also has each device's CPU speed against one of the host's threads, which swarm pads its CPU work to ([compute.md](compute.md#nodes-as-devices)), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W, through a USB adapter, and the Duo 256M), the memory a node gets on it, and the time dilation its nodes use (1 for the Duo 256M: resctrl caps in steps of 1/8 GB/s, too coarse for 0.4 / 4). The numbers come from public benchmarks; the emulator itself does not slow the CPU.
 
 With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
 
-The access switches' bridges snoop IGMP, as managed switches do: multicast goes only to the ports of nodes that joined its group, and no switch routes it, so a split group of the engine must sit under one access switch (`engine/run.py` checks). Each access switch has its querier on a bridge of its own (`q`, joined to `br` by a veth; a bridge that is its own querier floods all multicast in this kernel), whose port on `br` is not a multicast router port, so it gets no copy of the groups' traffic; it sends its first queries a second apart, and the bridges trust the reports after one second, so a run's multicast is confined well before its nodes have loaded. `verify` checks it: a node that did not join, under the same switch or another, gets the queries and nothing else, and nothing reaches the bridge itself or the fabric links.
+The access switches' bridges snoop IGMP, as managed switches do: multicast goes only to the ports of nodes that joined its group, and no switch routes it, so a split group of swarm must sit under one access switch (`lab/run.py` checks). Each access switch has its querier on a bridge of its own (`q`, joined to `br` by a veth; a bridge that is its own querier floods all multicast in this kernel), whose port on `br` is not a multicast router port, so it gets no copy of the groups' traffic; it sends its first queries a second apart, and the bridges trust the reports after one second, so a run's multicast is confined well before its nodes have loaded. `verify` checks it: a node that did not join, under the same switch or another, gets the queries and nothing else, and nothing reaches the bridge itself or the fabric links.
 
 `check` and `up` refuse a config whose nodes need more CPUs or memory than the container has, or CPUs outside its cpuset.
 
@@ -143,8 +143,8 @@ Run as root in the container from the repository's root: `docker exec -u root sw
 
 ## What it cannot emulate
 
-- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program pads it (the engine does, to a Pi 5's speed from published benchmarks; the kernel's network work on other CPUs and thread wake-ups stay at the host's speed).
-- Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([engine-results.md](engine-results.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
+- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program pads it (swarm does, to a Pi 5's speed from published benchmarks; the kernel's network work on other CPUs and thread wake-ups stay at the host's speed).
+- Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([speed.md](results/speed.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - With `rdt`, the bandwidth of a node that reads in bursts of a few milliseconds: up to 1.7 times the cap (above). Work of that shape needs its compute times scaled with the measured bandwidth.
 - Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. the harness (`sim/harness.py`) records this for every run and flags runs above 10%.

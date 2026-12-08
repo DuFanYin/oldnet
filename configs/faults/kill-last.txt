@@ -1,2 +1,0 @@
-# a primary dies while it decodes: the last group's seat 3 (it holds rows of the head)
-at 2 kill 3

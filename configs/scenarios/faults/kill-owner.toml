@@ -1,0 +1,13 @@
+description = """
+the owner (seat 0's primary) dies: its copy takes over and the client resumes with it"""
+
+faults = [
+  { at = 2.0, kill = 0 },
+]
+
+[run]
+local = 8
+split_layers = 2
+copies = 2
+threads = 2
+check = true

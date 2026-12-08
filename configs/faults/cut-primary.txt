@@ -1,2 +1,0 @@
-# a primary cut off: no FIN, only its heartbeats stop
-at 2 cut 2

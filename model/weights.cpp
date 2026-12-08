@@ -1,0 +1,304 @@
+#include "model/weights.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+
+#include "ggml-alloc.h"
+#include "ggml-cpu.h"
+#include "model/util.h"
+
+static ggml_backend_buffer_type_t cpu_repack_buft(ggml_backend_dev_t dev)
+{
+	ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+	auto fn = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts");
+	if (!fn)
+		return nullptr;
+	for (ggml_backend_buffer_type_t *p = fn(dev); p && *p; p++)
+		if (!strcmp(ggml_backend_buft_name(*p), "CPU_REPACK"))
+			return *p;
+	return nullptr;
+}
+
+// does the CPU device run a matrix product with this weight in buft? (asked the way llama.cpp asks)
+static bool repack_supported(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft, const ggml_tensor *meta, bool id,
+			     int n_used)
+{
+	ggml_init_params ip = { ggml_tensor_overhead() * 8, nullptr, true };
+	ggml_context *c = ggml_init(ip);
+	ggml_tensor *w = ggml_dup_tensor(c, meta);
+	ggml_tensor *op;
+	if (id) {
+		ggml_tensor *b = ggml_new_tensor_3d(c, GGML_TYPE_F32, w->ne[0], n_used, 512);
+		op = ggml_mul_mat_id(c, w, b, ggml_new_tensor_2d(c, GGML_TYPE_I32, n_used, 512));
+	} else
+		op = ggml_mul_mat(c, w, ggml_new_tensor_2d(c, GGML_TYPE_F32, w->ne[0], 512));
+	ggml_backend_buffer_t dummy = ggml_backend_buft_alloc_buffer(buft, 0);
+	w->buffer = dummy;
+	bool ok = ggml_backend_dev_supports_op(dev, op);
+	w->buffer = nullptr;
+	ggml_backend_buffer_free(dummy);
+	ggml_free(c);
+	return ok;
+}
+
+static ggml_context *meta_ctx(size_t n)
+{
+	ggml_init_params ip = { ggml_tensor_overhead() * (n + 1), nullptr, true };
+	return ggml_init(ip);
+}
+
+// A buffer for reads that bypass the page cache (O_DIRECT): aligned, grown as needed.
+struct Scratch {
+	char *p = nullptr;
+	size_t cap = 0;
+	~Scratch() { free(p); }
+	char *get(size_t n)
+	{
+		if (n > cap) {
+			free(p);
+			if (posix_memalign((void **)&p, DIRECT_ALIGN, n) != 0)
+				die("cannot allocate %zu bytes to read weights into", n);
+			cap = n;
+		}
+		return p;
+	}
+	static constexpr size_t DIRECT_ALIGN = 4096;
+};
+
+// n bytes of a shard at offset, read straight from the disk (O_DIRECT: whole aligned blocks around
+// them), not through the page cache: the copy in the node's memory is what counts (a real node
+// reads its storage, it has no host's disk cache), and a load does not wait for the kernel to
+// reclaim cache when the host's memory is short. Where O_DIRECT is refused, an ordinary read whose
+// pages are then dropped from the cache. Returns where the bytes are in buf.
+static const char *read_bytes(const GgufModel &m, int shard, size_t offset, size_t n, Scratch &buf,
+			      std::vector<int> &fds, std::vector<bool> &direct)
+{
+	int &fd = fds[shard];
+	if (fd < 0) {
+		fd = open(m.paths[shard].c_str(), O_RDONLY | O_DIRECT);
+		direct[shard] = fd >= 0;
+		if (fd < 0 && (fd = open(m.paths[shard].c_str(), O_RDONLY)) < 0)
+			die("cannot open %s", m.paths[shard].c_str());
+	}
+	const size_t A = Scratch::DIRECT_ALIGN, lo = offset / A * A, hi = (offset + n + A - 1) / A * A;
+	char *p = buf.get(hi - lo);
+	for (size_t done = 0; lo + done < offset + n;) {
+		const ssize_t r = pread(fd, p + done, hi - lo - done, lo + done);
+		if (r < 0 && errno == EINVAL && direct[shard]) {	// not on this file system after all
+			close(fd);
+			if ((fd = open(m.paths[shard].c_str(), O_RDONLY)) < 0)
+				die("cannot open %s", m.paths[shard].c_str());
+			direct[shard] = false;
+			continue;
+		}
+		if (r <= 0)
+			die("cannot read %s", m.paths[shard].c_str());
+		done += r;
+	}
+	if (!direct[shard])
+		posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
+	return p + (offset - lo);
+}
+
+// The part of a tensor a node loads (Cut) and where its bytes are: one contiguous range of the
+// shard (offset, nbytes), or pieces gathered from the whole tensor (gather()).
+struct Slice {
+	int64_t ne[4];
+	int n_dims;
+	size_t nbytes;
+	bool whole = true, contiguous = true;
+	size_t offset;		// if contiguous
+	Cut cut;
+	size_t outer = 1, stride = 0;	// gather: blocks of the dimensions above the cut, their stride
+};
+
+Weights::~Weights()
+{
+	for (ggml_backend_buffer_t b : { buf_priv, buf_repack })
+		if (b)
+			ggml_backend_buffer_free(b);
+	for (ggml_backend_buffer_t b : map_bufs)
+		if (b)
+			ggml_backend_buffer_free(b);
+	for (size_t s = 0; s < maps.size(); s++)
+		if (maps[s])
+			munmap(maps[s], map_sizes[s]);
+	for (ggml_context *c : { ctx_map, ctx_priv, ctx_repack })
+		if (c)
+			ggml_free(c);
+}
+
+static size_t span(const ggml_tensor *t, int dim, int64_t n)	// bytes of n indices along dim
+{
+	return dim == 0 ? ggml_row_size(t->type, n) : (size_t)n * t->nb[dim];
+}
+
+static Slice slice_of(const std::string &name, const TensorInfo &ti, const WeightSpec &spec)
+{
+	const ggml_tensor *t = ti.meta;
+	Slice s;
+	s.n_dims = ggml_n_dims(t);
+	for (int d = 0; d < 4; d++)
+		s.ne[d] = t->ne[d];
+	s.nbytes = ti.nbytes;
+	s.offset = ti.offset;
+	s.cut = spec.cut ? spec.cut(name) : Cut{};
+	const Cut &c = s.cut;
+	if (c.dim < 0)
+		return s;
+	if (c.dim >= s.n_dims || c.segs.empty())
+		die("%s: a cut along dimension %d of a %d-dimensional tensor", name.c_str(), c.dim, s.n_dims);
+	int64_t n = 0, prev = 0;
+	for (auto [lo, hi] : c.segs) {
+		if (lo < prev || hi <= lo || hi > t->ne[c.dim] ||
+		    (c.dim == 0 && (lo % ggml_blck_size(t->type) || hi % ggml_blck_size(t->type))))
+			die("%s: segment %lld-%lld along dimension %d of %lld (blocks of %lld)", name.c_str(), (long long)lo,
+			    (long long)hi, c.dim, (long long)t->ne[c.dim], (long long)ggml_blck_size(t->type));
+		n += hi - lo;
+		prev = hi;
+	}
+	if (c.segs.size() == 1 && n == t->ne[c.dim])
+		return s;
+	s.whole = false;
+	s.ne[c.dim] = n;
+	for (int d = c.dim + 1; d < 4; d++)
+		s.outer *= t->ne[d];
+	if (c.dim == 0)		// along a row: every row (and every matrix of a stack) gives its pieces
+		s.outer = t->ne[1] * t->ne[2] * t->ne[3];
+	s.stride = c.dim == 0 ? t->nb[1] : (c.dim == 3 ? ti.nbytes : t->nb[c.dim + 1]);
+	s.nbytes = s.outer * span(t, c.dim, n);
+	s.contiguous = c.segs.size() == 1 && s.outer == 1;
+	s.offset = ti.offset + span(t, c.dim, c.segs[0].first);
+	return s;
+}
+
+// a non-contiguous slice from the whole tensor's bytes
+static void gather(const ggml_tensor *t, const Slice &s, const char *src, char *dst)
+{
+	for (size_t o = 0; o < s.outer; o++)
+		for (auto [lo, hi] : s.cut.segs) {
+			const size_t n = span(t, s.cut.dim, hi - lo);
+			memcpy(dst, src + o * s.stride + span(t, s.cut.dim, lo), n);
+			dst += n;
+		}
+}
+
+void Weights::load(const GgufModel &m, const WeightSpec &spec)
+{
+	enum Where { MAPPED, PRIVATE, REPACKED };
+	ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+	ggml_backend_buffer_type_t repack = dev ? cpu_repack_buft(dev) : nullptr;
+
+	std::vector<std::pair<std::string, Where>> plan;
+	ggml_context *probe_ctx = meta_ctx(m.tensors.size());	// shapes of the slices, for the repack probe
+	size_t n[3] = { 0, 0, 0 };
+	std::vector<bool> shard_mapped(m.paths.size(), false);
+	for (const auto &[name, t] : m.tensors) {
+		if (!spec.want(name))
+			continue;
+		const Slice sl = slice_of(name, t, spec);
+		Where w = (spec.lazy(name) || (!spec.private_mem && sl.contiguous)) ? MAPPED : PRIVATE;
+		// repacking interleaves rows in groups: a cut through the rows stays in the plain layout;
+		// a range of stacked experts keeps every expert's rows
+		ggml_tensor *probe_meta = ggml_new_tensor(probe_ctx, t.meta->type, sl.n_dims, sl.ne);
+		if (!spec.lazy(name) && repack && spec.repackable(name) && (sl.whole || sl.cut.dim == 2) &&
+		    repack_supported(dev, repack, probe_meta, spec.is_id(name), spec.n_used))
+			w = REPACKED;
+		plan.push_back({ name, w });
+		n[w]++;
+		if (w == MAPPED)
+			shard_mapped[t.shard] = true;
+	}
+
+	ggml_free(probe_ctx);
+
+	maps.assign(m.paths.size(), nullptr);
+	map_sizes.assign(m.paths.size(), 0);
+	map_bufs.assign(m.paths.size(), nullptr);
+	for (size_t s = 0; s < m.paths.size(); s++) {
+		if (!shard_mapped[s])
+			continue;
+		int fd = open(m.paths[s].c_str(), O_RDONLY);
+		struct stat st;
+		if (fd < 0 || fstat(fd, &st) != 0)
+			die("cannot open %s", m.paths[s].c_str());
+		void *p = mmap(nullptr, st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+		close(fd);
+		if (p == MAP_FAILED)
+			die("cannot map %s", m.paths[s].c_str());
+		maps[s] = p;
+		map_sizes[s] = st.st_size;
+		map_bufs[s] = ggml_backend_cpu_buffer_from_ptr(p, st.st_size);
+	}
+
+	ggml_context *ctx[3] = { ctx_map = meta_ctx(n[MAPPED]), ctx_priv = meta_ctx(n[PRIVATE]),
+				 ctx_repack = meta_ctx(n[REPACKED]) };
+	for (const auto &[name, w] : plan) {
+		const TensorInfo &ti = m.tensors.at(name);
+		const Slice sl = slice_of(name, ti, spec);
+		ggml_tensor *t = ggml_new_tensor(ctx[w], ti.meta->type, sl.n_dims, sl.ne);
+		ggml_set_name(t, name.c_str());
+		index[name] = t;
+		bytes += sl.nbytes;
+		if (w == MAPPED) {
+			if (ggml_backend_tensor_alloc(map_bufs[ti.shard], t, (char *)maps[ti.shard] + sl.offset) !=
+			    GGML_STATUS_SUCCESS)
+				die("cannot place %s", name.c_str());
+			mapped += sl.nbytes;
+		}
+	}
+	if (n[PRIVATE] && !(buf_priv = ggml_backend_alloc_ctx_tensors_from_buft(ctx_priv, ggml_backend_cpu_buffer_type())))
+		die("cannot allocate %zu private tensors", n[PRIVATE]);
+	if (n[REPACKED] && !(buf_repack = ggml_backend_alloc_ctx_tensors_from_buft(ctx_repack, repack)))
+		die("cannot allocate the CPU_REPACK buffer");
+
+	// fill the private and repacked tensors (repacking happens as the data is set)
+	Scratch buf;
+	std::vector<char> part;
+	std::vector<int> fds(m.paths.size(), -1);
+	std::vector<bool> direct(m.paths.size(), false);
+	for (const auto &[name, w] : plan) {
+		if (w == MAPPED)
+			continue;
+		const TensorInfo &ti = m.tensors.at(name);
+		const Slice sl = slice_of(name, ti, spec);
+		const bool from_map = maps[ti.shard] && !spec.private_mem;	// mmap mode: straight from the mapping
+		if (sl.contiguous) {
+			if (from_map)
+				ggml_backend_tensor_set(index[name], (char *)maps[ti.shard] + sl.offset, 0, sl.nbytes);
+			else
+				ggml_backend_tensor_set(index[name], read_bytes(m, ti.shard, sl.offset, sl.nbytes, buf, fds, direct), 0,
+							sl.nbytes);
+		} else {
+			const char *src = from_map ? (char *)maps[ti.shard] + ti.offset
+						   : read_bytes(m, ti.shard, ti.offset, ti.nbytes, buf, fds, direct);
+			part.resize(sl.nbytes);
+			gather(ti.meta, sl, src, part.data());
+			ggml_backend_tensor_set(index[name], part.data(), 0, sl.nbytes);
+		}
+		(w == REPACKED ? repacked : priv) += sl.nbytes;
+	}
+	for (int fd : fds)
+		if (fd >= 0)
+			close(fd);
+}
+
+ggml_tensor *Weights::find(const std::string &name) const
+{
+	auto it = index.find(name);
+	return it == index.end() ? nullptr : it->second;
+}
+
+ggml_tensor *Weights::get(const std::string &name) const
+{
+	ggml_tensor *t = find(name);
+	if (!t)
+		die("weight %s not loaded", name.c_str());
+	return t;
+}

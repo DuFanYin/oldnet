@@ -1,0 +1,13 @@
+description = """
+a copy dies: its primary drops it, no pause"""
+
+faults = [
+  { at = 2.0, kill = 6 },
+]
+
+[run]
+local = 8
+split_layers = 2
+copies = 2
+threads = 2
+check = true

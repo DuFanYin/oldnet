@@ -15,10 +15,10 @@ from sim import network
 SWITCH_RE = re.compile(r"^(leaf\d+|spine\d+|core)$")    # access switches, spines, the core
 NS_RE = re.compile(r"^(n\d+|leaf\d+|spine\d+|core)$")  # and the nodes
 
-# Kernel settings of a switch's namespace. Forwarding; ECMP by addresses (the engine's connections
+# Kernel settings of a switch's namespace. Forwarding; ECMP by addresses (swarm's connections
 # between switches are between different node pairs anyway) with a fixed seed, so that a pair takes
 # the same spine every time; a next hop whose link lost its carrier not used (a switch next to a
-# link that went down stops using it at once, engine/faults.py; the others wait for the routes).
+# link that went down stops using it at once, lab/scenario.py; the others wait for the routes).
 # rp_filter stays as the namespace has it (checked: not strict).
 SWITCH_SYSCTL = {"net.ipv4.ip_forward": "1", "net.ipv4.fib_multipath_hash_policy": "0",
                  "net.ipv4.fib_multipath_hash_seed": "1", "net.ipv4.conf.all.ignore_routes_with_linkdown": "1"}

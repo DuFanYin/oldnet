@@ -1,0 +1,21 @@
+description = """
+every node under access switch 2 dies (copy 1 of seats 0-7): their primaries drop them, nothing
+pauses"""
+
+faults = [
+  { at = 3.0, kill_leaf = 2 },
+]
+
+[run]
+nodes = 32
+split_layers = 4
+copies = 2
+store = 2
+leaf_size = 8
+device = "host"
+dilation = 1
+no_rdt = true
+cpus = "0-15,32-47"
+node_mem = 1.9
+check = true
+topology = "tree"

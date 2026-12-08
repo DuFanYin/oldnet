@@ -28,4 +28,4 @@ line-length = 120
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["sim", "bench", "engine"]
+known-first-party = ["sim", "lab"]

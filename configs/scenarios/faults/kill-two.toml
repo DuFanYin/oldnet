@@ -1,0 +1,14 @@
+description = """
+a second primary of the same group dies while the first is being replaced"""
+
+faults = [
+  { at = 2.0, kill = 3 },
+  { at = 2.2, kill = 2 },
+]
+
+[run]
+local = 8
+split_layers = 2
+copies = 2
+threads = 2
+check = true

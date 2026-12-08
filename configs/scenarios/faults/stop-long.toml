@@ -1,0 +1,13 @@
+description = """
+a primary stopped for 2 s: its copy takes over; back, it is fenced"""
+
+faults = [
+  { at = 2.0, stop = 2, seconds = 2.0 },
+]
+
+[run]
+local = 8
+split_layers = 2
+copies = 2
+threads = 2
+check = true

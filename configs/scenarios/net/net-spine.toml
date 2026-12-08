@@ -1,0 +1,23 @@
+description = """
+spine 0 of two down for good: the leaves next to it stop using it at once and the routes are
+computed again after the convergence time; no node should be taken for dead"""
+
+converge = 0.5
+faults = [
+  { at = 3.0, kill_switch = "spine0" },
+]
+
+[run]
+nodes = 32
+split_layers = 4
+copies = 2
+store = 2
+leaf_size = 8
+device = "host"
+dilation = 1
+no_rdt = true
+cpus = "0-15,32-47"
+node_mem = 1.9
+check = true
+topology = "leaf-spine"
+spines = 2

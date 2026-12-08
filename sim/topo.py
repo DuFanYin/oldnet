@@ -17,7 +17,7 @@ MAX_NODES = 4096
 
 # Built-in node profiles: host CPUs, memory, and the machine the node stands for (sim/devices.py),
 # whose memory bandwidth resctrl caps; a profile can give mem_bw (GB/s) instead. Decode is bound by
-# it, and `uv run -m bench calib` compares it with what a node really gets on this host to pick the
+# it, and `uv run -m sim.validate calib` compares it with what a node really gets on this host to pick the
 # time dilation.
 PROFILES = {
     "pi4": {"cpu": 0.25, "memory": "900M", "device": "pi4"},
