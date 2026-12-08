@@ -11,7 +11,7 @@ from sim import network
 from sim.devices import DEVICES
 
 IMPLS = ("netem",)
-PLACEMENTS = ("ccd", "spread", "pack")
+PLACEMENTS = ("ccd", "spread", "pack", "interleave")
 CPU_MODES = ("share", "quota")
 MAX_NODES = 4096
 

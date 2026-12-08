@@ -87,7 +87,7 @@ name = "tree32"
 [nodes]
 count = 32
 profile = "pi5"            # pi4, pi5, laptop, or one defined under [profiles]
-placement = "ccd"          # ccd, pack, spread
+placement = "ccd"          # ccd, pack, spread, interleave (node i on thread i mod threads, for more nodes than threads)
 head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its own)
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 

@@ -1,6 +1,9 @@
 # swarm
 
-A 35B model on a crowd of devices each too small to hold more than a sliver of it, that cannot be shut down. Qwen4-35B-A3B is split into shares of a few hundred MiB, each held by a couple of nodes and stored on a few more; nodes may die, stop, come back or be cut off with their switch, and the model goes on answering, every token the same as on one machine. The aim: run it on 256 shares over Milk-V Duo 256M nodes, measure how fast one stream goes against one machine holding the whole model, and how large a fraction of 256 to 1024 nodes can be killed at once and it still answers.
+A 35B model on a crowd of devices each too small to hold more than a sliver of it, that cannot be shut down. Qwen4-35B-A3B is split into shares of a few hundred MiB, each held by a couple of nodes and stored on a few more; nodes may die, stop, come back or be cut off with their switch, and the model goes on answering, every token the same as on one machine. Two parts, in order, on Milk-V Duo 256M nodes:
+
+1. The fewest nodes that can hold the model (224) are already the fastest for one stream: more nodes add no speed, measured against one machine holding the whole model.
+2. So the nodes beyond them go to surviving: with the model in its 224 shares, how large a fraction of 256 to 1024 nodes can be killed at once and it still answers.
 
 The repository is three things: the system (`model/` and `swarm/`, C++), the emulator it runs on (`sim/`, Python), and the experiments on it (`lab/`, Python). The devices are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
 
@@ -18,6 +21,7 @@ The emulator and the experiments:
 Results:
 - [docs/results/emulator.md](docs/results/emulator.md): how faithful the emulator is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
 - [docs/results/baseline.md](docs/results/baseline.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
+- [docs/results/fewest-nodes.md](docs/results/fewest-nodes.md): the first part: 224 to 640 emulated Milk-V Duo 256M nodes against one holding the whole model.
 - [docs/results/speed.md](docs/results/speed.md): correctness, where a token's time goes, several requests, long context, split layers, Raspberry Pi 5 and 4 nodes.
 - [docs/results/survival.md](docs/results/survival.md): what swarm does under faults.
 - [docs/results/performance-model.md](docs/results/performance-model.md): a model of decoding speed fitted on the runs, and the bounds it gives for layouts not built yet.

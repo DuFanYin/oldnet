@@ -8,6 +8,7 @@ and topology diagrams are drawn as plain SVG (the topologies by lab/topologies_f
 figures with matplotlib.
 """
 import json
+import statistics
 import subprocess
 import sys
 from xml.sax.saxutils import escape
@@ -626,6 +627,146 @@ def fig_engine_throughput():
     save(fig, "engine_throughput")
 
 
+# ---------------------------------------------------------------- the first part: the fewest nodes are the fastest
+
+DUO_NODES = (224, 240, 256, 384, 512, 640)   # 16 nodes a group; 224 = 14 groups of at most 3 layers, the fewest
+                                             # that fit; 640 = 40 groups of one layer, the most without copies
+FIT_LIST = ROOT / "runs" / "old" / "scale" / "fit-20261208-0721.txt"   # the runs the performance model is fitted on
+
+
+def passed(pattern, n_gen=None):
+    """the runs under runs/engine matching pattern whose check passed (of n_gen tokens if given), oldest first"""
+    ok = []
+    for d in (ROOT / "runs" / "engine").glob(pattern):
+        if (d / "summary.json").exists():
+            s = json.loads((d / "summary.json").read_text())
+            if s.get("pass") and (n_gen is None or s.get("n_gen") == n_gen):
+                ok.append(d)
+    return sorted(ok, key=lambda d: d.name[-15:])
+
+
+def newest_passed(pattern):
+    """the newest run under runs/engine matching pattern whose check passed, or None"""
+    ok = passed(pattern)
+    return ok[-1] if ok else None
+
+
+def duo_runs():
+    """{key: run dir}, the newest of each: one Duo 256M node holding the model ("one"), and the split layouts of
+    n nodes in groups of 16 (n)"""
+    runs = {"one": newest_passed("emu1-bytes-duo256m-2*")}
+    runs |= {n: newest_passed(f"emu{n}-bytes-s16-*-duo256m-2*") for n in DUO_NODES}
+    return {k: d for k, d in runs.items() if d}
+
+
+def ms_per_token(d):
+    return 1e3 / json.loads((d / "summary.json").read_text())["decode_tok_s"]
+
+
+def duo_model(ns):
+    """ms per token the performance model gives for n Duo 256M nodes in groups of 16 (fitted on Pi 5 runs)"""
+    from lab import MODEL
+    from lab import plan as planmod
+    from lab import speed_model as md
+    dense, exp, head = md.layer_bytes()
+    m = md.Model(dense, exp, head, md.fit(dense, exp, head))
+    c = planmod.costs(MODEL)
+    cur = md.Current(m, c, md.read_runs(FIT_LIST)).on("duo256m")
+    return {n: cur.split(planmod.split_layout(c, n, 16)[0], 16) * 1e3 for n in ns}
+
+
+def duo_breakdown(d):
+    """a token's time in ms: (reading weights, the rest of the CPU, waiting on syncs and passes between groups),
+    from the run's breakdown.json (lab.analyze), or for one node its decode steps in its trace"""
+    bd = d / "breakdown.json"
+    if bd.exists():
+        b = json.loads(bd.read_text())
+        P = b["split_layers"]
+        G = b["nodes"] // P
+
+        def total(key):
+            return sum(statistics.mean(b[key][g * P:(g + 1) * P]) for g in range(G))
+        mem = total("per_node_mem_ms")
+        cpu = total("per_node_compute_ms") - mem + total("per_node_build_ms")
+        return mem, cpu, total("per_node_wait_ms") + b["between_groups_ms"]
+    from lab import analyze
+    dec = [v for (_seq, step, _node), v in analyze.node_steps(analyze.load(d)).items() if step > 0 and "mem" in v]
+    mem = statistics.mean(v["mem"] for v in dec) / 1e6
+    return mem, statistics.mean(v["compute"] + v["build"] for v in dec) / 1e6 - mem, 0.0
+
+
+def fig_fewest_nodes():
+    runs = duo_runs()
+    ns = [n for n in DUO_NODES if n in runs]
+    if not ns or "one" not in runs:
+        print("figures: no Duo 256M runs of the first part yet (runs/engine/emu*-duo256m-*)")
+        return
+    reps = {n: [ms_per_token(d) / 1e3 for d in passed(f"emu{n}-bytes-s16-*-duo256m-2*", 32)] or
+            [ms_per_token(runs[n]) / 1e3] for n in ns}
+    fig, ax = plt.subplots(figsize=(8.6, 4.6))
+    meas = [statistics.mean(reps[n]) for n in ns]
+    ax.plot(ns, meas, color=S[0], label="measured, groups of 16 (mean; circles: each run)", **MARK)
+    for n in ns:
+        if len(reps[n]) > 1:
+            ax.plot([n] * len(reps[n]), reps[n], ls="none", marker="o", markersize=4.5, mfc=SURF, mec=S[0],
+                    mew=1.2, zorder=4)
+    model = duo_model(ns)
+    ax.plot(ns, [model[n] / 1e3 for n in ns], color=S[1], ls="--", lw=1.5, label="performance model (fitted on Pi 5)")
+    one = ms_per_token(runs["one"]) / 1e3
+    ax.axhline(one, color=INK2, lw=1, ls=(0, (4, 3)))
+    ax.text(ns[-1], one - 0.35, f"one Duo holding the whole model: {one:.1f} s", ha="right", va="top", fontsize=9,
+            color=INK2)
+    crowded = {240}             # between 224 and 256: its value is in the table
+    for n, y in zip(ns, meas, strict=True):
+        if n not in crowded:
+            ax.annotate(f"{y:.2f} s", (n, max(reps[n])), textcoords="offset points", xytext=(0, 9), ha="center",
+                        fontsize=8.5, color=INK)
+    ax.set_xticks(ns, ["" if n in crowded else str(n) for n in ns])
+    ax.set_xlim(ns[0] - 50, ns[-1] + 50)
+    ax.set_ylim(0, one * 1.08)
+    ax.set_xlabel("Duo 256M nodes, in groups of 16 (224: 14 groups, the fewest that hold the model; 640: 40 groups)")
+    ax.set_ylabel("seconds per token")
+    ax.set_title("One stream on Duo 256M nodes: the fewest that hold the model are the fastest")
+    ax.legend(loc="center left", fontsize=9)
+    stamps = sorted(runs[k].name[-15:] for k in ["one", *ns] if k in runs)
+    fig.text(0.995, -0.07, f"runs/engine/emu*-duo256m-{stamps[0]} ... {stamps[-1]}; model: lab/speed_model.py "
+             f"fitted on {FIT_LIST.name}", ha="right", va="top", fontsize=7.5, color=INK2)
+    save(fig, "fewest_nodes")
+
+
+def fig_fewest_nodes_time():
+    runs = duo_runs()
+    keys = [k for k in ("one", *DUO_NODES) if k in runs]
+    if len(keys) < 2:
+        return
+    parts = [duo_breakdown(runs[k]) for k in keys]
+    names = ("reading weights", "the rest of the CPU", "syncs and passes")
+    fig, ax = plt.subplots(figsize=(8.6, 4.6))
+    x = range(len(keys))
+    bottom = [0.0] * len(keys)
+    for j, (name, col) in enumerate(zip(names, S, strict=False)):
+        h = [p[j] / 1e3 for p in parts]
+        ax.bar(x, h, 0.56, bottom=bottom, color=col, label=name, edgecolor=SURF, linewidth=2)
+        for i, (b0, v) in enumerate(zip(bottom, h, strict=True)):
+            if v > 0.25:        # white on the blue, ink on the lighter orange and aqua
+                ax.text(i, b0 + v / 2, f"{v:.2f}", ha="center", va="center", fontsize=8.5,
+                        color=SURF if j == 0 else INK)
+        bottom = [b + v for b, v in zip(bottom, h, strict=True)]
+    for i, tot in enumerate(bottom):
+        ax.text(i, tot + 0.15, f"{tot:.2f} s", ha="center", va="bottom", fontsize=9, color=INK)
+    ax.set_ylim(0, max(bottom) * 1.12)
+    ax.set_xticks(list(x), ["one node\n(whole model)" if k == "one" else f"{k} nodes\n({k // 16} groups)"
+                            for k in keys])
+    ax.set_ylabel("seconds per token")
+    ax.set_title("Where a token's time goes on Duo 256M nodes")
+    ax.legend(loc="upper right", fontsize=9)
+    ax.grid(axis="x", visible=False)
+    stamps = sorted(runs[k].name[-15:] for k in keys)
+    fig.text(0.995, -0.07, f"lab.analyze of runs/engine/emu*-duo256m-{stamps[0]} ... {stamps[-1]} (one node: its "
+             "trace)", ha="right", va="top", fontsize=7.5, color=INK2)
+    save(fig, "fewest_nodes_time")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     fig_architecture()
@@ -639,6 +780,8 @@ def main():
     fig_dilation()
     fig_llama_rpc()
     fig_engine_throughput()
+    fig_fewest_nodes()
+    fig_fewest_nodes_time()
 
 
 if __name__ == "__main__":

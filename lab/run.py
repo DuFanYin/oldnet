@@ -39,6 +39,7 @@ import json
 import subprocess
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 from lab import BUILD, LLAMA, MODEL, analyze, scenario
@@ -47,13 +48,14 @@ from lab.check import LONG_PROMPTS, PROMPTS, no_core, ref_dir, ref_dir_long, ref
 from lab.invariants import check_redundancy_of, check_survival_of, phases, recoveries
 from sim import cgroup, network
 from sim import harness as h
+from sim.cpus import parse_list, topology
 from sim.devices import DEVICES, cpu_padding
 from sim.faults import Emulated
 
 PORT = 7100
 MULTICAST_PORT = 7200
 BEAT_MS = 100               # a heartbeat every this many emulated ms (docs/survival.md)
-CLIENT_PORT = 7300
+CLIENT_PORT = 7300          # emulated nodes (each its own address); local ones: the port after the nodes'
 STALL_BEATS = 30            # the client asks who the owner is after this long without a word
 NODE_OVERHEAD = 128 << 20   # a node's memory beyond the plan's weights and cache: the process, its
                             # graphs (at most about 90 MiB measured; the design notes, 0.3)
@@ -109,9 +111,10 @@ def options(argv=None):
                          "they decide by switch; the processes share one network)")
     ap.add_argument("--fault", action="append", default=[], metavar="LINE",
                     help='a scenario line, e.g. "at 2 kill 3" (repeatable)')
-    ap.add_argument("--placement", choices=("ccd", "spread"), default=None,
-                    help="emulated nodes: both threads of a core in turn (ccd), or one thread of every core first "
-                         "(default: spread with split layers, whose nodes compute at once, else ccd)")
+    ap.add_argument("--placement", choices=("ccd", "spread", "interleave"), default=None,
+                    help="emulated nodes: both threads of a core in turn (ccd), one thread of every core first "
+                         "(spread), or more nodes than threads, node i on the i-th thread in turn (interleave) "
+                         "(default: interleave with more nodes than --cpus, spread with split layers, else ccd)")
     ap.add_argument("--device", choices=tuple(DEVICES), default=None,
                     help="what the nodes are: memory bandwidth, CPU speed, network port, memory, time dilation "
                          "(sim/devices.py; default: pi5 with --nodes, host with --local)")
@@ -124,6 +127,9 @@ def options(argv=None):
     ap.add_argument("--cpu-ratio", default=None, metavar="OPS,SW",
                     help="instead of the device's: how much slower than a host thread a node does graph ops and "
                          "the rest")
+    ap.add_argument("--node-overhead", type=int, default=NODE_OVERHEAD >> 20, metavar="MIB",
+                    help="emulated nodes: memory a node needs beyond its weights and cache, for the check before "
+                         "a run (default %(default)s: the most measured on Pi 5 nodes; nodes of few layers need less)")
     ap.add_argument("--node-mem", type=float, default=None, metavar="GIB",
                     help="emulated nodes: memory limit per node (default the device's: what a node gets on it)")
     ap.add_argument("--cpus", default=h.CCD0,
@@ -168,7 +174,11 @@ def options(argv=None):
         ap.error("faults: switches and links are an emulated network's (not --local)")
     a.threads = a.threads or (4 if a.local else 1)
     a.P = a.split_layers
-    a.placement = a.placement or ("spread" if a.P else "ccd")
+    n_cpus = len(parse_list(a.cpus))
+    a.share = Fraction(1, -(-a.n // n_cpus)) if a.nodes and a.n > n_cpus else Fraction(1)   # of a thread, per node
+    a.placement = a.placement or ("interleave" if a.share < 1 else "spread" if a.P else "ccd")
+    if a.share < 1 and a.placement != "interleave":
+        ap.error(f"--placement {a.placement}: {a.n} nodes on {n_cpus} threads take --placement interleave")
     a.device = a.device or ("pi5" if a.nodes else "host")
     a.cpu = DEVICES[a.device].cpu
     a.node_mem = a.node_mem or DEVICES[a.device].memory_mib / 1024
@@ -249,7 +259,7 @@ def run_name(a, rows):
     if a.topology != "star":
         name += f"-{a.topology}{a.leaf_size}" + (f"x{a.spines}" if a.topology == "leaf-spine" else "")
         name += f"-fabric{a.fabric_link['rate']}-{a.fabric_link['delay']}" if a.fabric_link else ""
-    name += "-spread" if a.placement == "spread" else ""
+    name += f"-{a.placement}" if a.placement in ("spread", "interleave") else ""
     name += f"-ctx{a.context}" if a.context else "-long" if a.prompts == "long" else ""
     if a.device != "host":
         name += f"-{a.device}" + (f"r{a.cpu[0]:g}-{a.cpu[1]:g}" if a.cpu_ratio else "")
@@ -320,9 +330,10 @@ class Run:
 
     def client_args(self, plan, entry, listen, dilation):
         a = self.a
+        # without copies or stored shares no other owner can come: the client never goes looking for one
+        stall = int(STALL_BEATS * BEAT_MS * dilation) if a.R > 1 or a.store > 1 else 600000
         return ["--plan", plan, "--node", entry, "--listen", listen, "--requests", self.reqfile, "--n-gen", a.n_gen,
-                "--concurrency", a.concurrency, "--stall-ms", int(STALL_BEATS * BEAT_MS * dilation),
-                "--out", self.t.out / "results.txt"]
+                "--concurrency", a.concurrency, "--stall-ms", stall, "--out", self.t.out / "results.txt"]
 
     def draw_chaos(self, leaves):
         """a "chaos" line's faults, drawn now that the nodes' switches are known (lab/scenario.py)"""
@@ -369,7 +380,7 @@ class Run:
         self.inj = scenario.Injector(self.a.scenario, scenario.Local(self.procs), leaves, t.log)
         t0 = time.monotonic()
         cl = subprocess.Popen([str(BUILD / "swarm-client"),
-                               *map(str, self.client_args(plan, entry, f"127.0.0.1:{CLIENT_PORT}", 1))],
+                               *map(str, self.client_args(plan, entry, f"127.0.0.1:{PORT + n}", 1))],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=no_core)
         self.inj.start(t0)
         out = cl.communicate()[0]
@@ -382,9 +393,11 @@ class Run:
                          initcwnd=a.initcwnd or None,
                          placement=a.placement, cpus=a.cpus, device=a.device, loss=a.loss, rate=a.rate,
                          delay=a.delay, topology=a.topology, leaf_size=a.leaf_size, spines=a.spines,
-                         fabric=a.fabric_link, rdt=not a.no_rdt)
+                         fabric=a.fabric_link, rdt=not a.no_rdt, share=a.share)
         with h.up(t, cfg) as st:
             topo = st["topo"]
+            if a.P and a.share < 1:
+                groups_apart(topo, a.P)
             t.data["initcwnd"] = topo["initcwnd"]
             # the network, for the analysis and the logical view: switches, links, routes, nodes' places
             (t.out / "network.json").write_text(json.dumps(
@@ -497,6 +510,18 @@ class Run:
             t.log(f"  tokens equal to llama.cpp's before the first difference, per request: {same} of {n_gen}")
 
 
+def groups_apart(topo, P):
+    """Nodes sharing threads (--placement interleave): every split group's P nodes, which compute at once,
+    must be on P different cores, or they would take turns on one, or share its execution units"""
+    nodes = topo["nodes"]
+    info = topology(sorted({int(c) for n in nodes for c in parse_list(n["cpus"])}))
+    for g in range(len(nodes) // P):
+        cores = {info[parse_list(n["cpus"])[0]][:2] for n in nodes[g * P:(g + 1) * P]}
+        if len(cores) < P:
+            raise RuntimeError(f"nodes {g * P}-{g * P + P - 1} (a split group) share cores: --cpus needs more cores, "
+                               f"and a core's two threads at least {P} apart in the spread order (sim/cpus.py)")
+
+
 def wait_ready(outs, procs, timeout=900):
     """Wait until every node printed 'ready' (loaded and listening)."""
     end = time.monotonic() + timeout
@@ -518,10 +543,10 @@ def main():
         r.requests()
         if a.local:
             r.local()
-        elif most + NODE_OVERHEAD > a.node_mem * 2**30:
+        elif most + (a.node_overhead << 20) > a.node_mem * 2**30:
             raise RuntimeError(f"a node needs {most / 2**20:.0f} MiB of weights and cache and about "
-                               f"{NODE_OVERHEAD >> 20} MiB more, more than the {a.node_mem * 1024:.0f} MiB "
-                               f"a {a.device} node gets")
+                               f"{a.node_overhead} MiB more (--node-overhead), more than the {a.node_mem * 1024:.0f} "
+                               f"MiB a {a.device} node gets")
         else:
             r.emulated()
     finally:

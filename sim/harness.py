@@ -92,7 +92,7 @@ def config_file(name):
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
              cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None, spines=None,
-             fabric=None, rdt=True):
+             fabric=None, rdt=True, share=1):
     """count nodes standing for device (sim/devices.py): one hardware thread each, memory bandwidth
     capped by resctrl at the device's / dilation with 2 MB of L3 (also with dilation 1: a device slower
     than the host, sim/devices.py), all on one switch with configs/topologies/tree32.toml's access links (1 Gbit,
@@ -103,9 +103,11 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
     CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen).
     rdt False: no memory bandwidth cap (resctrl gives 15 groups a CCD; for testing what nodes do,
-    not how fast)."""
+    not how fast). share: of a hardware thread per node, 1/k for more nodes than threads (placement
+    "interleave": nodes next to each other on different cores)."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
-           "profiles": {"pi": {"cpu": 1, "memory": memory, "device": device}},
+           "profiles": {"pi": {"cpu": int(share) if share >= 1 else f"1/{round(1 / share)}", "memory": memory,
+                               "device": device}},
            "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": rdt}}
     if links:
         access = dict(config_file("tree32.toml")["network"]["access"])

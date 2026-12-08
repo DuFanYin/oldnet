@@ -1,0 +1,79 @@
+# The fewest nodes are the fastest
+
+The first part of the project ([README](../../README.md)): on Milk-V Duo 256M nodes, the fewest nodes that can hold Qwen4-35B-A3B (224) are already the fastest for one stream, and more nodes make it slower, not faster. Measured against one Duo with enough memory to hold the whole model, the 224 nodes are 3.5 times as fast.
+
+![seconds per token against the number of nodes](../figures/fewest_nodes.svg)
+
+## Setup
+
+- **Nodes**: emulated Milk-V Duo 256M on its Arm core ([emulator.md](../emulator.md), `sim/devices.py`): memory bandwidth capped at 0.4 GB/s by resctrl, the CPU padded to 22.4 times slower than a host thread, 200 MiB of memory (`memory.max`: a node that needs more is killed), a 100 Mbit port with 0.2 ms of delay, all on one switch; time dilation 1 (the cap's steps of 1/8 GB/s do not fit 0.4 GB/s divided by 4).
+- **Host**: CCD 0-2, 15 threads of each (45 threads, one resctrl group each: a group's cap holds for whichever of its nodes runs). Nodes take turns on threads (`--placement interleave`: node i on thread i mod 45, cores first), so that the 16 nodes of a group, which compute at once, are on 16 different cores, and the groups, which compute one after another, share them. With CCD 0-1 alone (16 cores) a group would land on both threads of a core; `lab/run.py` checks this before it starts the nodes.
+- **Layouts** (`lab/plan.py`): split layers in groups of 16, the most a layer splits over (QSA has 16 query heads, Gated DeltaNet 16 key heads), each group a range of whole layers. 640 nodes = 40 groups of one layer each is the most nodes a layout without copies can use; beyond it, nodes can only be copies or spare nodes (the second part), which compute nothing for one stream.
+- **Runs**: one request, the first reference prompt, 32 tokens, every token checked against the same split in one process, bit for bit (`lab/run.py --check`); the single machine against llama.cpp's tokens. Per-token times are the decode's mean, emulated time (equal to wall clock at dilation 1). Each layout was run two or three times.
+
+```bash
+docker exec -u root swarm uv run -m lab.run --nodes 224 --split-layers 16 --device duo256m \
+    --cpus 0-23,32-38,40-46,48-54 --node-overhead 32 --n-gen 32 --check
+```
+
+## The fewest nodes
+
+A node's anonymous memory, once loaded, is its share of its layers plus about 28 MiB (the runtime, graphs, buffers): 76 MiB for one layer, 141 for two, 164-167 for three, all under 200 MiB. Four layers would be about 211 MiB:
+
+| nodes | groups | most layers a group | most memory a node | |
+|---|---|---|---|---|
+| 208 | 13 x 16 | 4 | - | a node of 4 layers is killed loading its fourth |
+| **224** | **14 x 16** | **3** | **167 MiB** | **the fewest that fit** |
+| 256 | 16 x 16 | 3 | 167 MiB | |
+| 256 | 32 x 8 | 2 | 181 MiB (300 MiB a node) | with 200 MiB a node is killed loading: about 170 MiB once loaded, and loading (the read buffer, ggml's copy of the experts it repacks) goes past 200 |
+
+Narrower groups need more nodes, not fewer: in groups of 8 a node of two layers does not load in 200 MiB, so a layer a group, 320 nodes at least; in groups of 4 or 2 one layer is already 275 or 519 MiB a node.
+
+## Results
+
+| nodes | layout | s per token (mean) | runs | vs one Duo | first token |
+|---|---|---|---|---|---|
+| 1 | the whole model (20 GiB) | 12.82 | 12.82 | 1.0x | 30.7 s |
+| **224** | **14 x 16** | **3.68** | 3.61, 3.74 | **3.5x** | 21.0-21.8 s |
+| 240 | 15 x 16 | 3.74 | 3.76, 3.71 | 3.4x | 21.1-21.3 s |
+| 256 | 16 x 16 | 3.89 | 3.79, 3.97, 3.92 | 3.3x | 21.0-22.0 s |
+| 384 | 24 x 16 | 4.25 | 4.13, 4.37 | 3.0x | 23.3 s |
+| 512 | 32 x 16 | 4.76 | 4.85, 4.67 | 2.7x | 24.2 s |
+| 640 | 40 x 16 | 5.22 | 5.10, 5.24, 5.32 | 2.5x | 25.1 s |
+| 256 | 32 x 8 (300 MiB a node) | 4.31 | 4.31 | 3.0x | 16.0 s |
+
+Every run is bit for bit. Runs of a layout differ by up to 5.5%; a group more costs about 1.6% (below), so 224 and 240 are within the runs' spread of each other, while every 224 run is faster than every 256 run, and from there each layout is slower than the one before. 32 x 8, given the memory to run, is 11% slower than 16 x 16 at the same 256 nodes: each node reads its share of 1/8 rather than 1/16.
+
+The single machine reads its 3.05 GiB per token at 0.4 GB/s (8.6 s) and spends 4.2 s more of its slow CPU on everything else; the 224 nodes read 16 shares at once in each group.
+
+## Where the time goes
+
+![a token's time split into reading weights, the rest of the CPU, and syncs and passes](../figures/fewest_nodes_time.svg)
+
+A token goes through the groups one after another; within a group the 16 nodes compute at once and sum their partial results twice a layer. Its time (`lab.analyze` of each layout's newest run, each group's nodes averaged, summed over the groups):
+
+| nodes | groups | total | reading weights | the rest of the CPU | waiting on syncs | passes between groups |
+|---|---|---|---|---|---|---|
+| 224 | 14 | 3.75 s | 1.21 | 1.29 | 1.16 | 0.09 |
+| 240 | 15 | 3.72 s | 1.19 | 1.29 | 1.14 | 0.10 |
+| 256 | 16 | 3.92 s | 1.22 | 1.40 | 1.20 | 0.11 |
+| 384 | 24 | 4.37 s | 1.21 | 1.72 | 1.29 | 0.15 |
+| 512 | 32 | 4.67 s | 1.14 | 1.95 | 1.38 | 0.20 |
+| 640 | 40 | 5.32 s | 1.17 | 2.35 | 1.56 | 0.25 |
+
+- **Reading the weights does not shrink with more nodes** (1.1-1.2 s): the bytes a token reads are fixed, and every node reads whole the parts of its layers that are not split (the hyper-connection mixing, the router, the norms, the indexer, the PLE layer: 0.61 GiB a token over the 40 layers). Only the rest, 1.93 GiB, is split, and at 16 nodes a group it is split as far as it goes.
+- **The CPU grows with the groups**: 39.9 ms a group plus 18.1 ms a layer per step (fitted over the six layouts, within 54 ms), on a CPU 22 times slower than the host's: every group's step builds and runs its graphs, takes in the hidden state, sums its partial results and passes them on, however few layers it holds. From 14 groups to 40 that is 1.06 s more a token.
+- **Passes between groups** take about 6.3 ms each (the 32 KB hidden state on 100 Mbit and the link's delay), one per group: 0.16 s more at 40 groups.
+- **Waiting on syncs** grows too, although a token has 80 syncs in every layout: the wait for a group's slowest node goes from 11.7 to 16.2 ms a sync, and partial sums lost on the multicast and asked for again over TCP from 277 to 886 a run. Part of this may be the emulator's: the 640 nodes' network runs in one host kernel and one bridge. Leaving all of it out, the two parts that follow from the layout alone make 640 nodes 1.22 s (33%) slower than 224.
+
+So the curve rises because each group adds a fixed cost while the bytes stay the same. It starts at 224 because a node holds at most three layers' shares, and it cannot go past 640, since a group holds a whole layer at least and splits it 16 ways at most.
+
+## The performance model
+
+The model fitted on Pi 5 runs ([performance-model.md](performance-model.md)), moved to the Duo's bandwidth, CPU and port, predicts 3.55 s at 224 nodes (measured 3.68, 4% less) and an almost flat line to 640 (3.65 s, measured 5.22). Its CPU is a cost per layer; the per-group cost above is missing. It is to be fitted again on these runs with that term, before it gives the Raspberry Pi 4 and Zero 2 W by calculation.
+
+## What the emulation leaves out
+
+- The nodes' kernels: the network of all nodes runs in the host's kernel, on the experiment's CPUs (other users and the kernel took up to 24-35% of a node's thread at times); see waiting on syncs above.
+- The Duo's numbers are from public benchmarks, not a device at hand (`sim/devices.py`); the conclusions rest on the structure (bytes fixed, a cost per group, at most 16 nodes a layer, at most three layers' shares a node), which holds for any device, while the seconds would move with them.
+- One stream only: with several requests in flight more groups would work on different requests at once, and throughput would grow with the nodes.

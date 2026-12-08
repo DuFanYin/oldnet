@@ -25,6 +25,7 @@ docker exec -u root swarm uv run -m lab.run --nodes 32 --split-layers 4 --copies
 
 - `--local N`: N node processes in the container, on 127.0.0.1: fast to try, no emulation. `--nodes N`: N emulated nodes (one hardware thread each, a resctrl cap at the device's bandwidth over the time dilation, 2 MB of L3, the device's memory, links of the device's rate); nothing may be up before, and the client runs in a node the faults leave alone.
 - `--device pi5|pi4|zero2w|duo256m|host`: what the nodes are (`sim/devices.py`): bandwidth, CPU speed (the nodes pad their CPU work to it), memory, port. For what the nodes do rather than how fast a device would do it: `--device host --dilation 1 --no-rdt`.
+- More nodes than hardware threads (`--nodes 256` and up): nodes take turns on threads, each with an equal share of one (`cpu = "1/k"`), placed `--placement interleave` (node i on thread i mod the threads, cores first) so that a split group's nodes, which compute at once, are on different cores; the run stops before starting the nodes if a group would share a core. `--node-overhead` (MiB, default 128) is what a node needs beyond its weights and cache, for the check that its share fits the device's memory. Example: [fewest-nodes.md](results/fewest-nodes.md).
 - The layout: a pipeline by default (`--heads` nodes for the output head's rows), `--split-layers P` for groups of P nodes; `--copies R` nodes per seat, `--store C` shares in each node's storage, `--target` hot copies a seat should have.
 - The network: `--topology star|tree|leaf-spine|ring`, `--leaf-size`, `--link`, `--fabric`, `--loss`; split groups multicast their partial sums (`--sync multicast`) under one access switch.
 - Requests: `--requests`, `--concurrency`, `--n-gen`; request i gets `lab.check`'s prompt i mod 4 (`--prompts long`: prompts of 1.9K-13K tokens).
@@ -109,4 +110,4 @@ resctrl's cap does not hold for a node that reads in bursts of a few millisecond
 
 ## Figures
 
-`docker exec swarm uv run --group plots -m lab.figures` draws `docs/figures/` from the runs under `runs/`: the emulator's checks, the baseline, the throughput; `lab.speed_model` draws the performance model's (`model_*.svg`). Every figure names the runs it comes from in its footer.
+`docker exec swarm uv run --group plots -m lab.figures` draws `docs/figures/` from the runs under `runs/`: the emulator's checks, the baseline, the throughput, the first part's runs (`fewest_nodes*.svg`); `lab.speed_model` draws the performance model's (`model_*.svg`). Every figure names the runs it comes from in its footer.

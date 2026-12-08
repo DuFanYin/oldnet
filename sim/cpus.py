@@ -56,6 +56,7 @@ def order(cpus, info, placement):
 
     pack, ccd: both threads of a core next to each other, cores in order, CCD by CCD
     spread:    first thread of every core, then the second threads
+    (interleave: as spread)
     """
     by_core = {}
     for c in sorted(cpus):
@@ -63,16 +64,24 @@ def order(cpus, info, placement):
     cores = sorted(by_core)                       # (ccd, core) in order
     if placement in ("pack", "ccd"):
         return [c for k in cores for c in by_core[k]]
-    if placement == "spread":
+    if placement in ("spread", "interleave"):
         width = max(len(v) for v in by_core.values())
         return [by_core[k][t] for t in range(width) for k in cores if t < len(by_core[k])]
     raise ValueError(placement)
 
 
 def place(n_nodes, share, cpus, info, placement, mode):
-    """Per-node CPU lists. share is the CPU share per node (a Fraction)."""
+    """Per-node CPU lists. share is the CPU share per node (a Fraction).
+
+    interleave (share at most 1): node i on the CPU i mod n in the spread order, so nodes next to each
+    other are on different cores (a split group's nodes compute at once; groups take turns)"""
     if mode == "quota":
         return [list(cpus)] * n_nodes
+    if placement == "interleave":
+        if share > 1:
+            raise ValueError(f"placement interleave: one thread or a share of one per node, not {share}")
+        seq = order(cpus, info, "spread")
+        return [[seq[i % len(seq)]] for i in range(n_nodes)]
     seq = order(cpus, info, placement)
     if share >= 1:
         k = int(share)

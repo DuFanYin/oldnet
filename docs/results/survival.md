@@ -36,7 +36,7 @@ Without faults (a pipeline, split layers, split layers with 2 copies, 3 copies w
 | 1 | 40 of 40; redundancy back | 1 takeover, 1 sequence computed again, 12 copies dropped, 11 nodes fenced, 12 joined again, 9 shares stored again | 0.68 s |
 | 2 | 40 of 40; redundancy back | 2 takeovers, 10 copies dropped, 10 fenced, 11 joined again, 10 shares stored again | 2.1 s |
 
-The watchdog never fired. Two faults of the protocol these runs found are fixed: an idle node could agree to join two seats at once (it took one seat's snapshots into the other's share and stayed joining); the end of a sequence could be lost when the next seat's primary died just then (the new primary never freed the sequence).
+The watchdog never fired in these runs. Run again later the same day, seed 1 paused 15 s once: seat 2's primary dropped a copy that was cut off and was cut off itself 2.4 s later; its last copy took over alone, and two sequences in flight made no progress until the owner's watchdog computed them again after 100 beats (every request still bit for bit). The same faults paused 0.68 s before, so it depends on timing; finding why the takeover did not go on is the next fix of the protocol. Two faults of the protocol these runs found are fixed: an idle node could agree to join two seats at once (it took one seat's snapshots into the other's share and stayed joining); the end of a sequence could be lost when the next seat's primary died just then (the new primary never freed the sequence).
 
 ## 32 emulated nodes
 
@@ -56,4 +56,4 @@ After the core comes back, a primary that had suspected its copy throughout prob
 ## Not measured yet
 
 - Pauses and speed at a device's speed (time dilation, bandwidth caps, CPU padding), with copies against without.
-- The final layout: 256 seats of Milk-V Duo 256M nodes, 512 to 1024 nodes, a fraction of them killed at once.
+- The final layout: 224 seats of Milk-V Duo 256M nodes, 512 to 1024 nodes, a fraction of them killed at once.
