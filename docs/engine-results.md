@@ -1,14 +1,14 @@
-# Engine results: a pipeline with direct hops
+# Engine results
 
-swarm's own engine (`engine/`) runs Qwen4-35B-A3B Q4_K_M as a pipeline of emulated nodes, each holding a contiguous range of layers and passing the hyper-connection residual (32 KB per token) straight to the next node; the last node samples and sends the token back to node 0. Same emulated nodes as the [baseline](baseline-results.md): one hardware thread each, memory bandwidth capped at 10 GB/s ÷ 4 with 2 MB of L3, one switch with 1 Gbit and 0.2 ms links, time dilation 4. Rates are emulated tokens per second. 2026-12-07; raw output under `runs/engine/`.
+Measurements of the engine described in [engine.md](engine.md): pipelines, the output head on nodes of its own, long context, split layers, nodes with a Raspberry Pi's CPU. Same emulated nodes as the [baseline](baseline-results.md): one hardware thread each, memory bandwidth capped at 10 GB/s ÷ 4 with 2 MB of L3, one switch with 1 Gbit and 0.2 ms links, time dilation 4. Rates are emulated tokens per second. 2026-12-07 and 08; raw output under `runs/engine/`.
 
 ## Correctness
 
-The engine follows llama.cpp's graph for this model on the same ggml (`dd3417b`): the fused hyper-connection ops, the routed experts in `CPU_REPACK`, QSA with its indexer (see Long context below), prompts in pieces of 512 tokens as llama.cpp's ubatch. `engine/check.py` compares with llama.cpp's tensors and greedy tokens: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
+`engine/check.py` against llama.cpp: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
 
 ## One request
 
-Layers are split so that the largest per-token read is as small as possible (`engine/plan.py`). Each layer reads 61-87 MiB per token, the output head 523 MiB, so the last node gets only layer 39 and the head (585 MiB); with 8 nodes the others read 323-380 MiB.
+Each layer reads 61-87 MiB per token, the output head 523 MiB, so the last node gets only layer 39 and the head (585 MiB); with 8 nodes the others read 323-380 MiB.
 
 | configuration | decode, 3 runs | mean |
 |---|---|---|
@@ -33,7 +33,7 @@ Where a token's time goes (`engine/analyze.py`, from each node's trace on the sh
 
 ## Several requests
 
-Requests in flight fill the pipeline: while one sequence's step is on node 3, another's is on node 5. Each node still computes one sequence at a time (no batching). 2S requests of 32 tokens at concurrency S; every request's tokens equal llama.cpp's.
+2S requests of 32 tokens at concurrency S; every request's tokens equal llama.cpp's.
 
 ![engine throughput](figures/engine_throughput.svg)
 
@@ -53,7 +53,7 @@ Total tokens per second (emulated), from the first request sent to the last toke
 
 ## Splitting the output head
 
-The output head can go to nodes of its own, split by rows (token ids). The last node with layers sends the last position's state (32 KB) to each of them; each sends its best token and that token's logit to node 0, which takes the best one: the same token as greedy sampling over all logits, so every token still equals llama.cpp's. `engine/plan.py` picks the number of head nodes that makes the slowest node fastest: 1 of 8 nodes, 2 of 15. Bounds from the [performance model](performance-model.md).
+The layout with the slowest node fastest has 1 of 8 nodes, 2 of 15 holding rows of the head; every token still equals llama.cpp's. Bounds from the [performance model](performance-model.md).
 
 | | 8 nodes | 15 nodes |
 |---|---|---|
@@ -69,8 +69,6 @@ The output head can go to nodes of its own, split by rows (token ids). The last 
 - The runs reach 90-91% of the bound: with the slowest node's time under load in place of the model's, 93-95%; the rest is requests queueing behind the slowest node.
 
 ## Long context
-
-QSA, the model's attention in 10 of its 40 layers, keeps 2048 positions per token: an indexer (4 heads of 128) scores every block of 4 positions with a pooled key, the 512 best blocks and the token's incomplete block stay visible, a mask hides the rest. The engine computes it as llama.cpp does: the raw and pooled indexer keys cached in f16, `ggml_lightning_indexer`, `ggml_top_k`, `ggml_top_k_mask`, and the cache padded to 256 positions.
 
 - Correct: three of llama.cpp's own documents as prompts, 1879, 7352 and 13149 tokens (`engine/check.py --long`; the references use one thread, as a node does, because from 512 positions on a decode step splits the cache over the threads). In one process every saved tensor of the first decode steps and all 64 greedy tokens are identical; over 2 processes (16 tokens) and 15 emulated nodes (32 tokens, `run.py --nodes 15 --prompts long --check`) all greedy tokens are identical.
 - One request on 15 nodes with 2 head nodes (`runs/engine/emu15-bytes-h2-long-20261207-171251`; 64K: the first long prompt repeated, `run.py --context 65536`, `emu15-bytes-h2-ctx65536-20261207-174921`), against the same layout at short context (`emu15-bytes-h2-20261207-145903`, 368 ms per token):
@@ -90,19 +88,14 @@ QSA, the model's attention in 10 of its 40 layers, keeps 2048 positions per toke
 
 ## Split layers
 
-Below one layer per node (0.47 GiB) a pipeline has no smaller node, and a pipeline is never faster than one node with all the weights. Splitting layers answers both: a group of P nodes holds a range of layers, each node a share of every layer of it, and the P nodes compute each token's step together; groups pass the hidden state along as pipeline nodes do (`run.py --split-layers P`).
-
-- A node holds the Gated DeltaNet's key heads 16/P and the value heads that use them, QSA's query heads 16/P with the one KV head they share (its K, V and cache), 256/P routed experts and 1/P of the shared expert's inner rows; the hyper-connection mixing, the router, the norms, the indexer and the PLE layer every node holds and computes whole (630 MiB per token in all). The last group's nodes hold the output head by rows.
-- Two syncs per layer, after the mixer and after the experts: every node sends its partial sum (8 KB per token) to the others and adds all P in rank order, so every node of a group ends a step with the same hidden state, bit for bit.
-- A layer runs as three graphs cut at the syncs; the router's experts come back to the host, which keeps the node's own. 121 graphs per token with one group of 8: 0.8 ms of graph building per node.
+A group of P nodes shares every layer of its range (`run.py --split-layers P`; [engine.md](engine.md#split-layers)).
 
 ### Correctness
 
 - Split over 1 node, the same graphs give llama.cpp's numbers bit for bit (every saved logit, all 64 tokens).
 - Split over 2, 4 and 8 nodes the sums are added in another order. Every layer alone on llama.cpp's input (`swarm-node --layerwise <ref> --split P`): median error 1e-7 for both kinds of layer, the worst layers 5e-4 to 1.2e-3. Those are single tokens whose input to a quantized product sits on a rounding boundary of its 8-bit blocks: the same experts, in the same order, with the same weights as llama.cpp's, and the same error for every P.
 - The model amplifies such rounding: unsplit, a 1e-5 change of layer 1's input moves the last layer by 7% and the logits as much as splitting does (9-15%). Fed llama.cpp's tokens, 57-59 of 64 greedy tokens are llama.cpp's; generating freely, the tokens part at the first near tie (llama.cpp's top two are 0.03 apart at step 1). Distributed, every run gives the tokens of the same split in one process bit for bit (`run.py --check`). With the 7352-token prompt split over 8 nodes in one process (one thread each), 61 of 64 tokens are llama.cpp's when fed its tokens: QSA works with a node's own query heads and one KV head.
-- Node 0 alone orders group 0's steps: the last group's nodes send their best token to node 0, which hands the rest of group 0 each request and each next token over one connection per node; with several requests in flight, nodes deciding on their own could start different steps and wait for each other's partial sums forever. 4 requests, 2 at a time, on 2 groups of 2 processes and on 2 groups of 8 emulated nodes: every token the split's in one process (`emu16-bytes-s8-spread-20261207-231252`).
-- Found on the way: ggml's repacked expert product (CPU_REPACK `mul_mat_id`) computes wrong results when a token lists the same expert twice, which llama.cpp never does; a node pads a token's experts with ones it does not use.
+- Several requests in flight, node 0 ordering group 0's steps: 4 requests, 2 at a time, on 2 groups of 2 processes and on 2 groups of 8 emulated nodes: every token the split's in one process (`emu16-bytes-s8-spread-20261207-231252`).
 
 ### One request
 
@@ -128,11 +121,7 @@ One request on the emulated nodes (`spread` placement: the nodes of a group comp
 
 ## Nodes with a Raspberry Pi 5's CPU
 
-The runs above have the emulated nodes compute at the host's speed: dilation slows memory bandwidth, not the CPU, so in emulated time a node had four host threads' worth of CPU, several times a Raspberry Pi 5's. Memory-bound products are unaffected (the bandwidth cap stands for the Pi's), but graph ops on small tensors, graph building, the host's work and every message's system calls ran too fast, and split layers do these 80 times per token. `run.py --device pi5` (the default for emulated nodes since 12-08) pads them to a Pi 5's speed:
-
-- How much slower: from published benchmarks, as no Pi 5 was at hand. Geekbench 6 single-core: Pi 5 770 (the Raspberry Pi blog, over a hundred runs), the host's Threadripper PRO 9975WX about 3350, so 4.35 for single-threaded work; multi-core: Pi 5 1600, so 2.1 for graph ops on the Pi's 4 cores against one host thread. Arm measured 13.8 GB/s of sustained reads on a Pi 5 (11.8 for decoding): the nodes' 10 GB/s stays.
-- How: work taking t of a thread's CPU on the host has to take ratio x 4 x t of wall clock (dilation 4), so a node waits (ratio x 4 - 1) x t more. Graphs run op by op (the same numbers, bit for bit); after each op other than a product reading weights the node spins for the padding, after taking off the time the op's data takes from memory when it does not fit a core's cache (512 KB, a Pi 5's L2: a DeltaNet state on a node with all its heads). The rest of the main thread's CPU is padded before each graph and before each message out; sending and receiving threads sleep for theirs (on a Pi 5 they run on other cores). Not slowed: the kernel's network work on other CPUs, thread wake-ups.
-- Memory-bound time: products reading weights and ops on data beyond the cache, measured per step; resctrl's cap lets the bursts between padded ops through, so the bandwidth over that time (11.6-19 GB/s) is scaled to the cap, in pipelines too.
+The runs above have the emulated nodes compute at the host's speed, several times a Raspberry Pi 5's; split layers pay for that the most, as they do graph ops on small tensors, build graphs and send messages 80 times per token. `run.py --device pi5` (the default for emulated nodes since 12-08) pads the nodes' CPU work to a Pi 5's speed ([engine.md](engine.md#nodes-as-devices)). The memory-bound time is scaled to the cap, in pipelines too: the bursts between padded ops read at 11.6-19 GB/s.
 
 One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); one node with all the weights from the model fitted on the 8-node pipeline: 460 ms per token, 2.18 tokens per second (2.74 with the host's CPU).
 
@@ -154,7 +143,7 @@ One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); o
 
 ### A Raspberry Pi 4
 
-`run.py --device pi4`: memory bandwidth 4 GB/s (STREAM 3.4-3.8 GB/s and RAMspeed 4.2-4.4 GB/s on OpenBenchmarking; a 1.2 GB model decodes 2.5 times slower than on a Pi 5), CPU 2.2 times slower than a Pi 5 on its 4 cores and 2.4 times on one (the Raspberry Pi blog). One node with all the weights: 1207 ms per token, 0.83 tokens per second.
+`run.py --device pi4`: memory bandwidth 4 GB/s, CPU 2.2 times slower than a Pi 5 on its 4 cores and 2.4 times on one ([engine.md](engine.md#nodes-as-devices)). One node with all the weights: 1207 ms per token, 0.83 tokens per second.
 
 | nodes | layout | tok/s | of one node | Pi 5 |
 |---|---|---|---|---|

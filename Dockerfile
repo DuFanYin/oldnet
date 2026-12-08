@@ -17,6 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # uv manages the repo's Python environment (pyproject.toml, uv.lock, .venv).
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /usr/local/bin/
+# The emulator runs Python as root in the mounted tree: no bytecode, so no root-owned files there.
+ENV PYTHONDONTWRITEBYTECODE=1
 
 # Run as uid 1000 like the host user; the image's ubuntu user already is.
 # Node setup (namespaces, cgroups, qdiscs) runs as root via docker exec -u root.

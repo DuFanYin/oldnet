@@ -13,10 +13,11 @@ range of layers split over its nodes; a node reads the parts every node holds wh
 head's K and V projections and 1/P of the rest; the last group's nodes hold the head's rows.
 """
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-NODE = ROOT / "engine" / "build" / "swarm-node"
+from engine import BUILD
+
 HEAD_SPEED = 1.19       # 10.38 / 8.74 GB/s, fitted in docs/performance-model.md
 ROW_ALIGN = 64          # head shards start at multiples of this many rows
 KV_HEADS = 2            # QSA's KV heads: with split layers a node holds one (its K, V projections)
@@ -27,12 +28,13 @@ def costs(model):
     token of context by layer], "rep_read", "rep_stored": [bytes every node of a split layer reads, stores
     whole], "kv": [bytes of the K and V projections], "head": head bytes, "vocab": rows of output.weight,
     "rows_bytes": bytes of output.weight}"""
-    out = subprocess.run([str(NODE), "--costs", str(model)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([str(BUILD / "swarm-node"), "--costs", str(model)], capture_output=True, text=True,
+                         check=True).stdout
     c = {"read": [], "stored": [], "cache": [], "rep_read": [], "rep_stored": [], "kv": []}
     for line in out.splitlines():
         f = line.split()
         if f[0] == "layer":
-            for k, x in zip(("read", "stored", "cache", "rep_read", "rep_stored", "kv"), f[2:8]):
+            for k, x in zip(("read", "stored", "cache", "rep_read", "rep_stored", "kv"), f[2:8], strict=True):
                 c[k].append(float(x))
         elif f[0] == "head":
             c.update(head=float(f[1]), vocab=int(f[3]), rows_bytes=float(f[4]))
@@ -51,7 +53,7 @@ def split(read, head, n, mode="bytes"):
     for c in read:
         pre.append(pre[-1] + c)
 
-    def seg(i, j):			# layers i..j-1, with the head if j is the end
+    def seg(i, j):                      # layers i..j-1, with the head if j is the end
         return pre[j] - pre[i] + (head if j == L else 0)
 
     INF = float("inf")
@@ -75,7 +77,7 @@ def split(read, head, n, mode="bytes"):
 def head_rows(vocab, h):
     """h row ranges [(lo, hi)] of the head, about equal, starting at multiples of ROW_ALIGN"""
     b = [0] + [round(i * vocab / h / ROW_ALIGN) * ROW_ALIGN for i in range(1, h)] + [vocab]
-    return list(zip(b[:-1], b[1:]))
+    return list(pairwise(b))
 
 
 def shard_bytes(c, lo, hi):
@@ -120,14 +122,14 @@ def node_reads(c, ranges, rows):
 def node_stored(c, ranges, rows, ctx=0):
     """bytes of weights each node stores, in node order, and the cache of ctx tokens of context"""
     return ([s + ctx * k for s, k in zip(node_costs(c["stored"], 0 if rows else c["head"], ranges),
-                                         node_costs(c["cache"], 0, ranges))] +
+                                         node_costs(c["cache"], 0, ranges), strict=True)] +
             [shard_bytes(c, lo, hi) for lo, hi in rows])
 
 
 def split_layer(c, P, key="read"):
     """per layer, the bytes one of P nodes of a split layer reads per token (key "read") or stores ("stored")"""
     rep, kv_part = c["rep_" + key], (1 if P == 1 else 1 / KV_HEADS)
-    return [r + k * kv_part + (t - r - k) / P for t, r, k in zip(c[key], rep, c["kv"])]
+    return [r + k * kv_part + (t - r - k) / P for t, r, k in zip(c[key], rep, c["kv"], strict=True)]
 
 
 def split_layout(c, n, P):
@@ -152,25 +154,25 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
     return out
 
 
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, split=0, pad=None):
-    """the plan file; split P: ranges are the groups', rows the last group's nodes'; pad (ops, sw,
-    wall GB/s): emulating a slower CPU (the design notes)"""
+def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None):
+    """the plan file; split layers over P nodes: ranges are the groups', rows the last group's nodes';
+    pad (ops, sw, wall GB/s): emulating a slower CPU (the design notes)"""
     lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
     if pad:
         lines.append(f"pad {pad[0]:.4g} {pad[1]:.4g} {pad[2]:.4g}")
     if trace:
         lines.append(f"trace {trace}")
-    if split:
+    if P:
         for i, (ip, port) in enumerate(addrs):
-            g, r = divmod(i, split)
+            g, r = divmod(i, P)
             a, b = ranges[g]
             head = f" head {rows[r][0]} {rows[r][1]}" if g == len(ranges) - 1 else ""
-            lines.append(f"node {i} {ip} {port} layers {a} {b}{head} split {g} {r} {split}")
+            lines.append(f"node {i} {ip} {port} layers {a} {b}{head} split {g} {r} {P}")
         Path(path).write_text("\n".join(lines) + "\n")
         return
-    for i, ((a, b), (ip, port)) in enumerate(zip(ranges, addrs)):
+    for i, ((a, b), (ip, port)) in enumerate(zip(ranges, addrs, strict=False)):  # addrs go on with the head's nodes
         whole = f" head 0 {c['vocab']}" if not rows and i == len(ranges) - 1 else ""
         lines.append(f"node {i} {ip} {port} layers {a} {b}{whole}")
-    for j, ((lo, hi), (ip, port)) in enumerate(zip(rows, addrs[len(ranges):])):
+    for j, ((lo, hi), (ip, port)) in enumerate(zip(rows, addrs[len(ranges):], strict=True)):
         lines.append(f"node {len(ranges) + j} {ip} {port} head {lo} {hi}")
     Path(path).write_text("\n".join(lines) + "\n")

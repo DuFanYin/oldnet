@@ -68,7 +68,7 @@ At Pi 5 speed (10 GB/s), 15 nodes would draw 150 GB/s, nearly three times what a
 
 ## Configuration
 
-A TOML file per experiment. `sim/swarm check <config>` validates one against the container's CPUs and memory without changing anything.
+A TOML file per experiment. `uv run -m sim check <config>` validates one against the container's CPUs and memory without changing anything.
 
 ```toml
 name = "tree32"
@@ -81,7 +81,7 @@ head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
 [profiles]                 # optional extra profiles
-mine = { cpu = 1, memory = "4G", mem_bw = 10 }
+mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in sim/devices.py
 
 [network]
 impl = "netem"
@@ -102,11 +102,13 @@ rdt = true                 # cap memory bandwidth and L3 per node with resctrl; 
 l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
 ```
 
-Built-in profiles (`cpu` is the share of one logical CPU, `mem_bw` the bandwidth of the machine it stands for, in GB/s):
+Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine it stands for, from `sim/devices.py`, whose memory bandwidth resctrl caps):
 
-- `pi4`: cpu 0.25, memory 1G, mem_bw 4
-- `pi5`: cpu 0.5, memory 1G, mem_bw 10
-- `laptop`: cpu 1, memory 2G, mem_bw 20
+- `pi4`: cpu 0.25, memory 1G, device `pi4` (4 GB/s)
+- `pi5`: cpu 0.5, memory 1G, device `pi5` (10 GB/s)
+- `laptop`: cpu 1, memory 2G, device `laptop` (20 GB/s)
+
+`sim/devices.py` also has each device's CPU speed against one of the host's threads, which the engine pads its CPU work to ([engine.md](engine.md#nodes-as-devices)); the emulator itself does not slow the CPU.
 
 With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
 
@@ -114,10 +116,12 @@ With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; tw
 
 ## Commands
 
-- `swarm cginit --test 30`: once per container. Remounts the container's cgroupfs read-write, moves its processes into `/init` and delegates cpu, cpuset, memory and pids to `/swarm`. With `--test`, the change is undone unless a new `docker exec` still works within 30 s.
-- `swarm up <config>`: namespaces, bridges, shaping, cgroups, and resctrl groups with `rdt` (it mounts resctrl if needed). State goes to `runs/<name>/state.json`, addresses to `runs/<name>/hosts.tsv` (id, namespace, address, group, CPUs).
-- `swarm exec <all|id|swnN|a-b> [--print] -- <command>`: runs a command in nodes through `launch`; several nodes run in parallel, their output goes to `runs/<name>/exec/<time>/`.
-- `swarm status`, `swarm down`: down kills what runs in the nodes and removes everything by name, even without the state file.
+Run as root in the container from the repository's root: `docker exec -u root swarm uv run -m sim <command>`. Experiments drive the same commands through `sim/harness.py` (bring a config up, start programs in nodes, record noise and results).
+
+- `cginit --test 30`: once per container. Remounts the container's cgroupfs read-write, moves its processes into `/init` and delegates cpu, cpuset, memory and pids to `/swarm`. With `--test`, the change is undone unless a new `docker exec` still works within 30 s.
+- `up <config>`: namespaces, bridges, shaping, cgroups, and resctrl groups with `rdt` (it mounts resctrl if needed). What is up goes to `runs/sim/active.json`, the config's state to `runs/sim/<name>/state.json`, addresses to `runs/sim/<name>/hosts.tsv` (id, namespace, address, group, CPUs).
+- `exec <all|id|swnN|a-b> [--print] -- <command>`: runs a command in nodes through `launch`; several nodes run in parallel, their output goes to `runs/sim/<name>/exec/<time>/`.
+- `status`, `down`: down kills what runs in the nodes and removes everything by name, even without the state file.
 
 ## What it cannot emulate
 

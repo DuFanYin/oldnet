@@ -1,61 +1,36 @@
-#!/usr/bin/env python3
-"""swarm: bring up and drive a set of emulated small nodes.
+"""The emulator's command line: bring up and drive a set of emulated small nodes.
 
-Run inside the swarm container as root:
-  docker exec -u root swarm sim/swarm cginit --test 30   # once per container: delegate cgroup controllers
-  docker exec -u root swarm sim/swarm up configs/star8.toml
-  docker exec -u root swarm sim/swarm status
-  docker exec -u root swarm sim/swarm exec 3 -- ping -c 3 10.1.0.1
-  docker exec -u root swarm sim/swarm exec all -- hostname -I
-  docker exec -u root swarm sim/swarm down
+Run inside the swarm container as root, from the repository's root:
+  docker exec -u root swarm uv run -m sim cginit --test 30   # once per container: delegate cgroup controllers
+  docker exec -u root swarm uv run -m sim up configs/star8.toml
+  docker exec -u root swarm uv run -m sim status
+  docker exec -u root swarm uv run -m sim exec 3 -- ping -c 3 10.1.0.1
+  docker exec -u root swarm uv run -m sim exec all -- hostname -I
+  docker exec -u root swarm uv run -m sim down
 """
 import argparse
 import json
-import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-sys.dont_write_bytecode = True  # run as root in the container: leave no root-owned files in the tree
-import cgroup  # noqa: E402
-import cpus as cpumod  # noqa: E402
-import netns  # noqa: E402
-import rdt  # noqa: E402
-import run  # noqa: E402
-import shape_netem  # noqa: E402
-import topo as topomod  # noqa: E402
+from sim import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, need_root, netem, netns, rdt
+from sim import cpus as cpumod
+from sim import topo as topomod
 
-ROOT = HERE.parent
-RUNS = ROOT / "runs"
-ACTIVE = RUNS / "active.json"
-LAUNCH = run.LAUNCH
+PROG = "sim"
 
 
 def die(msg):
-    print(f"swarm: {msg}", file=sys.stderr)
-    sys.exit(1)
-
-
-def need_root():
-    if os.geteuid() != 0:
-        die("needs root: run it with docker exec -u root swarm ...")
+    sys.exit(f"{PROG}: {msg}")
 
 
 def load_active():
     if not ACTIVE.exists():
-        die("nothing is up (no runs/active.json)")
+        die(f"nothing is up (no {ACTIVE})")
     return json.loads(ACTIVE.read_text())
-
-
-def build_launch():
-    src = HERE / "launch.c"
-    if not LAUNCH.exists() or LAUNCH.stat().st_mtime < src.stat().st_mtime:
-        LAUNCH.parent.mkdir(exist_ok=True)
-        subprocess.run(["cc", "-O2", "-Wall", "-o", str(LAUNCH), str(src)], check=True)
 
 
 def load_topo(path):
@@ -82,8 +57,8 @@ def cmd_check(args):
     if t.get("rdt"):
         g = t["rdt"]["groups"]
         caps = sorted({v["gbs"] for x in g for v in x["domains"].values()})
-        print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running node, "
-              f"L3 {t['rdt']['l3_ways'] * 2} MB per group")
+        print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
+              f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
     if t["dilation"] != 1:
         print(f"tc shapes access {t['shaping']['access']}" +
               (f", uplink {t['shaping']['uplink']}" if t["shaping"]["uplink"] else ""))
@@ -92,36 +67,38 @@ def cmd_check(args):
 
 
 def cmd_cginit(args):
-    need_root()
+    need_root(PROG)
     if args.undo:
         cgroup.undo()
         print("cgroup delegation undone")
     elif args.test:
-        sys.exit(0 if cgroup.init_test(RUNS / ".cg-ok", args.test) else 1)
+        STATE.mkdir(parents=True, exist_ok=True)
+        give_back(STATE)
+        sys.exit(0 if cgroup.init_test(CG_OK, args.test) else 1)
     else:
         cgroup.init()
         print("cgroup delegation on")
 
 
 def cmd_up(args):
-    need_root()
+    need_root(PROG)
     if not cgroup.is_ready():
-        die("cgroup controllers are not delegated: run swarm cginit --test 30 first")
+        die("cgroup controllers are not delegated: run cginit --test 30 first")
     topo = load_topo(args.config)
     for w in topo["warnings"]:
         print(f"warning: {w}", file=sys.stderr)
     names, bridges = netns.existing()
     if names or bridges or ACTIVE.exists():
-        die(f"already up ({len(names)} namespaces, {len(bridges)} bridges): run swarm down first")
-    build_launch()
+        die(f"already up ({len(names)} namespaces, {len(bridges)} bridges): run down first")
+    launch.build()
 
-    run_dir = RUNS / topo["name"]
+    run_dir = STATE / topo["name"]
     run_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     try:
         netns.up(topo)
         t1 = time.monotonic()
-        shape_netem.apply(topo)
+        netem.apply(topo)
         t2 = time.monotonic()
         cgroup.create(topo)
         if topo.get("rdt"):
@@ -129,7 +106,7 @@ def cmd_up(args):
             rdt.create(topo)
         t3 = time.monotonic()
     except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
-        print(f"swarm: bring-up failed, cleaning up\n{e}", file=sys.stderr)
+        print(f"{PROG}: bring-up failed, cleaning up\n{e}", file=sys.stderr)
         cgroup.destroy()
         rdt.destroy()
         netns.down()
@@ -143,19 +120,20 @@ def cmd_up(args):
     (run_dir / "hosts.tsv").write_text(
         "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['group']}\t{n['cpus']}\n" for n in topo["nodes"]))
     ACTIVE.write_text(json.dumps(state, indent=1))
+    give_back(STATE)
     print(f"{topo['name']}: {len(topo['nodes'])} nodes up in {t3 - t0:.2f} s "
           f"(namespaces {t1 - t0:.2f} s, shaping {t2 - t1:.2f} s, cgroups {t3 - t2:.2f} s); "
           f"addresses in {run_dir}/hosts.tsv")
 
 
 def cmd_down(args):
-    need_root()
-    cgroup.destroy()
-    rdt.destroy()
+    need_root(PROG)
+    n_cg = cgroup.destroy()
+    n_rdt = rdt.destroy()
     n_ns, n_br = netns.down()
     if ACTIVE.exists():
         ACTIVE.unlink()
-    print(f"removed {n_ns} namespaces and {n_br} bridges")
+    print(f"removed {n_cg} node cgroups, {n_rdt} resctrl groups, {n_ns} namespaces and {n_br} bridges")
 
 
 def cmd_status(args):
@@ -193,38 +171,39 @@ def select(nodes, target):
 
 
 def cmd_exec(args):
-    need_root()
+    need_root(PROG)
     st = load_active()
     if not args.cmd:
         die("give a command after --")
-    build_launch()
+    launch.build()
     topo = st["topo"]
     picked = select(topo["nodes"], args.target)
     if len(picked) == 1:
-        sys.exit(run.exit_code(subprocess.run(run.launch_argv(topo, picked[0], args.cmd)).returncode))
+        sys.exit(launch.exit_code(subprocess.run(launch.argv(topo, picked[0], args.cmd)).returncode))
 
     out_dir = Path(st["run_dir"]) / "exec" / time.strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     def one(n):
         with open(out_dir / f"{n['ns']}.out", "w") as f:
-            return n, run.exit_code(subprocess.run(run.launch_argv(topo, n, args.cmd),
-                                               stdout=f, stderr=subprocess.STDOUT).returncode)
+            return n, launch.exit_code(subprocess.run(launch.argv(topo, n, args.cmd),
+                                                      stdout=f, stderr=subprocess.STDOUT).returncode)
 
     with ThreadPoolExecutor(max_workers=min(64, len(picked))) as ex:
         results = list(ex.map(one, picked))
     failed = [n["ns"] for n, rc in results if rc != 0]
     print(f"{len(picked)} nodes, {len(failed)} failed{': ' + ' '.join(failed[:20]) if failed else ''}; "
           f"output in {out_dir}")
+    give_back(out_dir.parent)
     if args.print:
-        for n, rc in results:
+        for n, _ in results:
             for line in (out_dir / f"{n['ns']}.out").read_text().splitlines():
                 print(f"{n['ns']}: {line}")
     sys.exit(1 if failed else 0)
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="swarm")
+    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd_name", required=True)
     p = sub.add_parser("up", help="bring up the nodes described by a config")
     p.add_argument("config")
@@ -234,7 +213,7 @@ def main():
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("cginit", help="delegate cgroup controllers to the nodes (once per container)")
     p.add_argument("--test", type=int, metavar="SECONDS",
-                   help="undo again unless a new docker exec creates runs/.cg-ok within SECONDS")
+                   help=f"undo again unless a new docker exec creates {CG_OK} within SECONDS")
     p.add_argument("--undo", action="store_true", help="put the container's cgroup back")
     p.set_defaults(fn=cmd_cginit)
     sub.add_parser("down", help="remove every swarm node, namespace and bridge").set_defaults(fn=cmd_down)

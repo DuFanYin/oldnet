@@ -64,14 +64,15 @@ bool read_msg(int fd, Msg &m);						// false on a clean end of stream
 
 enum EventKind : uint16_t {
 	EV_RECV = 1,	// a whole message read as it arrives, by the receiver thread (a = message type, b = the sender's sent_ns)
-	EV_COMPUTE,	// a step computed: t = start; a = build ns (alloc and inputs included; a step's build
-			// is well under the 4.3 s a u32 holds), b = compute ns
+	EV_COMPUTE,	// traces before 12-08: EV_STEP with a = build ns (wraps at 4.3 s)
 	EV_SEND_START,	// the sender thread starts writing (a = message type)
 	EV_SEND_DONE,	// ... and has written it all
-	EV_SYNC,	// split layers, with the step's EV_COMPUTE: a = graphs computed, b = ns waiting for the
-			// other nodes' partial results (t: the step's start)
-	EV_CPU,		// emulating a slower CPU, with the step's EV_COMPUTE: a = us of padding added, b = ns
+	EV_SYNC,	// with the step's EV_STEP (split layers; every node since 12-08): a = graphs computed,
+			// b = ns waiting for the other nodes' partial results (t: the step's start)
+	EV_CPU,		// emulating a slower CPU, with the step's EV_STEP: a = us of padding added, b = ns
 			// memory bound (products reading weights, ops on data beyond a core's cache)
+	EV_STEP,	// a step computed (StepTimes): t = start; a = build us (alloc, inputs, reading back
+			// and the host's work between graphs included), b = compute ns
 };
 
 struct Event {

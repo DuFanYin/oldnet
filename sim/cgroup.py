@@ -66,7 +66,7 @@ def undo():
     if SWARM.is_dir():
         for d in SWARM.iterdir():
             if d.is_dir():
-                raise RuntimeError(f"{d} still exists; run swarm down first")
+                raise RuntimeError(f"{d} still exists; run `uv run -m sim down` first")
         _w(SWARM / "cgroup.subtree_control", " ".join("-" + c for c in CONTROLLERS))
         SWARM.rmdir()
     _w(CG / "cgroup.subtree_control", " ".join("-" + c for c in CONTROLLERS))

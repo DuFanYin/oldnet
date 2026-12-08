@@ -1,7 +1,7 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the swarm container).
 
-Used by stage0.py (emulator checks), baseline_rpc.py (llama.cpp) and engine/run.py (swarm's
+Used by bench.stage0 (emulator checks), bench.baseline_rpc (llama.cpp) and engine.run (swarm's
 engine). Each run writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes'
 output, and the configs it brought up.
 """
@@ -15,15 +15,9 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "sim"))
-sys.dont_write_bytecode = True
-import cgroup  # noqa: E402
-import cpus as cpumod  # noqa: E402
-import run as launch  # noqa: E402
+from sim import ACTIVE, ROOT, cgroup, give_back, launch, need_root, rdt
+from sim import cpus as cpumod
 
-SWARM = ROOT / "sim" / "swarm"
-ACTIVE = ROOT / "runs" / "active.json"
 NOISY = 0.10            # runs with more CPU busy outside the nodes than this are flagged
 DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
 CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
@@ -32,7 +26,7 @@ CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run
 class Test:
     def __init__(self, name, base, quick=False):
         self.name, self.quick = name, quick
-        while True:		# a run started in the same second as another waits for the next one
+        while True:             # a run started in the same second as another waits for the next one
             self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
             if not self.out.exists():
                 break
@@ -51,9 +45,7 @@ class Test:
     def save(self):
         (self.out / "summary.txt").write_text("\n".join(self.lines) + "\n")
         (self.out / "summary.json").write_text(json.dumps({"git": self.git, **self.data}, indent=1))
-        owner = ROOT.stat()
-        for p in [self.out, *self.out.rglob("*")]:      # leave the results to the repo's owner
-            os.chown(p, owner.st_uid, owner.st_gid)
+        give_back(self.out)
 
 
 def git_version(repo):
@@ -64,10 +56,11 @@ def git_version(repo):
     return p.stdout.strip() or None
 
 
-def swarm(*args):
-    p = subprocess.run([str(SWARM), *map(str, args)], text=True, capture_output=True)
+def emulator(*args):
+    """The emulator's command line (sim/__main__.py), e.g. emulator("up", path); its output."""
+    p = subprocess.run([sys.executable, "-m", "sim", *map(str, args)], cwd=ROOT, text=True, capture_output=True)
     if p.returncode:
-        raise RuntimeError(f"swarm {' '.join(map(str, args))} failed:\n{p.stderr}{p.stdout}")
+        raise RuntimeError(f"sim {' '.join(map(str, args))} failed:\n{p.stderr}{p.stdout}")
     return p.stdout
 
 
@@ -97,14 +90,14 @@ def config_file(name):
 
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
-             cpus=CCD0, mem_bw=10):
-    """count pi5-class nodes: one hardware thread each, memory bandwidth capped by resctrl at
-    mem_bw GB/s / dilation with 2 MB of L3 (dilation 1: no caps; 10 GB/s: a Pi 5, 4: a Pi 4), all on one switch with
+             cpus=CCD0, device="pi5"):
+    """count nodes standing for device (sim/devices.py): one hardware thread each, memory bandwidth
+    capped by resctrl at the device's / dilation with 2 MB of L3 (dilation 1: no caps), all on one switch with
     configs/tree32.toml's access links (1 Gbit, 0.2 ms) unless links is False. placement "ccd"
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
     CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen)."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
-           "profiles": {"pi": {"cpu": 1, "memory": memory, "mem_bw": mem_bw}},
+           "profiles": {"pi": {"cpu": 1, "memory": memory, "device": device}},
            "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": dilation > 1}}
     if links:
         access = dict(config_file("tree32.toml")["network"]["access"])
@@ -124,11 +117,11 @@ def up(t, cfg):
         path.write_text(to_toml(cfg))
     else:
         path = Path(cfg)
-    swarm("up", path)
+    emulator("up", path)
     try:
         yield json.loads(ACTIVE.read_text())
     finally:
-        swarm("down")
+        emulator("down")
 
 
 def spawn(t, st, node_id, cmd, tag):
@@ -136,7 +129,7 @@ def spawn(t, st, node_id, cmd, tag):
     topo = st["topo"]
     out = t.out / f"{tag}.swn{node_id}.out"
     with open(out, "w") as f:
-        p = subprocess.Popen(launch.launch_argv(topo, topo["nodes"][node_id], cmd),
+        p = subprocess.Popen(launch.argv(topo, topo["nodes"][node_id], cmd),
                              stdout=f, stderr=subprocess.STDOUT)
     p.out_path = out
     return p
@@ -162,11 +155,12 @@ def proc_stat(cpus):
         if f[0] in want:
             for i in range(len(names)):
                 tot[i] += int(f[1 + i])
-    return dict(zip(names, tot))
+    return dict(zip(names, tot, strict=True))
 
 
-def node_usage(topo, per_node=False):
-    """CPU time of the node cgroups (usec): summed, or {node id: usage_usec}"""
+def node_usage(topo):
+    """CPU time of the node cgroups (usec): summed ({"usage_usec", "user_usec", "system_usec"}), and
+    each node's usage_usec ({node id: usec})"""
     tot = {"usage_usec": 0, "user_usec": 0, "system_usec": 0}
     each = {}
     for n in topo["nodes"]:
@@ -176,7 +170,7 @@ def node_usage(topo, per_node=False):
                 tot[k] += int(v)
             if k == "usage_usec":
                 each[n["id"]] = int(v)
-    return each if per_node else tot
+    return tot, each
 
 
 def cpu_busy():
@@ -209,20 +203,20 @@ class Noise:
         self.node_cpu = {n["id"]: cpumod.parse_list(n["cpus"]) for n in self.topo["nodes"]}
 
     def __enter__(self):
-        self.ps, self.nu, self.t0 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
-        self.cb, self.each = cpu_busy(), node_usage(self.topo, per_node=True)
+        self.ps, (self.nu, self.each), self.t0 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
+        self.cb = cpu_busy()
         return self
 
     def __exit__(self, *exc):
-        ps, nu, t1 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
-        cb, each = cpu_busy(), node_usage(self.topo, per_node=True)
+        ps, (nu, each), t1 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
+        cb = cpu_busy()
         tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
         busy = sum(ps[k] - self.ps[k] for k in ps if k not in ("idle", "iowait")) / tick
         other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6) / (len(self.cpus) * dt)
         pinned = {c: i for i, cs in self.node_cpu.items() if len(cs) == 1 for c in cs}
         nodes = []
         for i, cs in self.node_cpu.items():
-            if len(cs) != 1:		# per node only for nodes with a CPU of their own
+            if len(cs) != 1:            # per node only for nodes with a CPU of their own
                 continue
             c = cs[0]
             s = sibling(c)
@@ -265,8 +259,8 @@ def mbm_bytes(topo):
     """per node, the bytes it has read from memory so far: MBM's mbm_total_bytes of its resctrl group in
     its CCD's L3 domain (a group spans the k-th CPU set of every CCD); None where no counter is
     available or another node of its CCD shares its group"""
-    def l3(n):
-        cpu = n["cpus"].split(",")[0].split("-")[0]
+    def l3(n):      # its CCD's L3 id; no id, no counter (OSError)
+        cpu = cpumod.parse_list(n["cpus"])[0]
         return int(Path(f"/sys/devices/system/cpu/cpu{cpu}/cache/index3/id").read_text())
 
     try:
@@ -277,14 +271,13 @@ def mbm_bytes(topo):
     for group, dom in where:
         try:
             out.append(None if where.count((group, dom)) > 1 else
-                       int((Path("/sys/fs/resctrl") / group / "mon_data" / f"mon_L3_{dom:02d}" / "mbm_total_bytes").read_text()))
+                       int((rdt.group_dir(group) / "mon_data" / f"mon_L3_{dom:02d}" / "mbm_total_bytes").read_text()))
         except (OSError, ValueError):
             out.append(None)
     return out
 
 
 def needs_root_and_nothing_up(prog):
-    if os.geteuid() != 0:
-        sys.exit(f"{prog}: needs root (docker exec -u root swarm ...)")
+    need_root(prog)
     if ACTIVE.exists():
-        sys.exit(f"{prog}: something is up: run sim/swarm down first")
+        sys.exit(f"{prog}: something is up: run `uv run -m sim down` first")

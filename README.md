@@ -7,19 +7,23 @@ Run one LLM split across many small, slow machines on a network, and see where t
 - [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
 - [docs/stage0-results.md](docs/stage0-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
 - [docs/baseline-results.md](docs/baseline-results.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
-- [docs/engine-results.md](docs/engine-results.md): swarm's own engine, a pipeline with direct hops: correctness, where a token's time goes, several requests, long context, split layers, nodes with a Raspberry Pi 5's CPU.
+- [docs/engine.md](docs/engine.md): swarm's own engine: its code, pipelines, the output head on nodes of its own, split layers, nodes padded to a Raspberry Pi's CPU, and how runs are measured.
+- [docs/engine-results.md](docs/engine-results.md): what the engine measures: correctness, where a token's time goes, several requests, long context, split layers, Raspberry Pi 5 and 4 nodes.
 - [docs/performance-model.md](docs/performance-model.md): a model of decoding speed fitted on the engine, and the bounds it gives for layouts not built yet.
 
 ## Layout
 
 ```
-sim/       the emulator: swarm (CLI), topo.py, cpus.py, netns.py, shape_netem.py, cgroup.py, run.py, launch.c
-bench/     microbenchmarks (vb_*.c), harness.py (running experiments), stage0.py (validation runs), baseline_rpc.py (llama.cpp RPC)
-engine/    swarm's engine on ggml: swarm-node, swarm-client (src/), check.py, plan.py, run.py, analyze.py
+sim/       the emulator: __main__.py (its command line), topo.py (configs), cpus.py, devices.py (the machines
+           nodes stand for), netns.py, netem.py, cgroup.py, rdt.py, launch.py + launch.c (running programs in
+           nodes), harness.py (running experiments on it)
+bench/     the emulator's checks and baseline: microbenchmarks (vb_*.c), stage0.py, baseline_rpc.py (llama.cpp RPC)
+engine/    swarm's engine on ggml: swarm-node, swarm-client (src/), plan.py, run.py, check.py, analyze.py
 configs/   experiment configs (star8.toml, tree32.toml)
 docs/      documentation and figures
 Dockerfile the swarm container's image
-runs/      run state and raw output (not tracked)
+runs/      not tracked: sim/ (what the emulator has up), engine/, stage0/, baseline/ (raw output of runs),
+           ref/ (llama.cpp's reference outputs), worktrees/ (older commits checked out to measure again)
 ```
 
 ## Setup
@@ -43,27 +47,28 @@ docker exec swarm uv sync
 - Node setup (namespaces, cgroups, qdiscs) runs as root in the container (`docker exec -u root swarm ...`); builds and everything else run as the default `ubuntu` user (uid 1000, like the host user).
 - Inside the container, kill only processes you started; never signal PID 1 (`docker-init`), or the container exits.
 - The repository is mounted at the same path as on the host.
-- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/.
+- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). `sim`, `bench` and `engine` are packages, run from the repository's root as `uv run -m <package>[.<module>]`. Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/; `uv run --group lint ruff check` must pass. The image sets `PYTHONDONTWRITEBYTECODE`, so what runs as root leaves no root-owned bytecode in the tree.
 
 ## Use
 
 ```bash
-docker exec -u root swarm uv run sim/swarm cginit --test 30   # once per container: delegate cgroup controllers
-docker exec -u root swarm uv run sim/swarm check configs/tree32.toml
-docker exec -u root swarm uv run sim/swarm up configs/tree32.toml
-docker exec -u root swarm uv run sim/swarm exec 3 -- ping -c 3 10.1.0.1
-docker exec -u root swarm uv run sim/swarm exec all --print -- hostname -I
-docker exec -u root swarm uv run sim/swarm down
+docker exec -u root swarm uv run -m sim cginit --test 30   # once per container: delegate cgroup controllers
+docker exec -u root swarm uv run -m sim check configs/tree32.toml
+docker exec -u root swarm uv run -m sim up configs/tree32.toml
+docker exec -u root swarm uv run -m sim exec 3 -- ping -c 3 10.1.0.1
+docker exec -u root swarm uv run -m sim exec all --print -- hostname -I
+docker exec -u root swarm uv run -m sim down
 ```
 
 Validation:
 
 ```bash
-docker exec -u root swarm uv run bench/stage0.py cgroup calib burst v1 v2 v3 v4 v5 dilation   # nothing may be up
-docker exec swarm uv run engine/check.py                                              # engine = llama.cpp, bit for bit
-docker exec -u root swarm uv run engine/run.py --nodes 8 --check                      # engine on 8 emulated nodes
-docker exec swarm uv run engine/check.py --long                                       # also prompts of 1.9K-13K tokens (slow)
-docker exec -u root swarm uv run engine/run.py --nodes 15 --prompts long --check      # ... on 15 emulated nodes
-docker exec swarm uv run engine/check.py --split                                      # split layers in one process
-docker exec -u root swarm uv run engine/run.py --nodes 8 --split-layers 8 --check     # one group of 8 emulated nodes
+docker exec -u root swarm uv run -m bench.stage0 cgroup calib burst v1 v2 v3 v4 v5 dilation  # nothing may be up
+docker exec swarm uv run -m engine.check                                             # engine = llama.cpp, bit for bit
+docker exec -u root swarm uv run -m engine.run --nodes 8 --check                     # engine on 8 emulated nodes
+docker exec swarm uv run -m engine.check --long                                      # also prompts of 1.9K-13K tokens (slow)
+docker exec -u root swarm uv run -m engine.run --nodes 15 --prompts long --check     # ... on 15 emulated nodes
+docker exec swarm uv run -m engine.check --split                                     # split layers in one process
+docker exec -u root swarm uv run -m engine.run --nodes 8 --split-layers 8 --check    # one group of 8 emulated nodes
+docker exec swarm uv run -m engine.analyze runs/engine/<run>                         # where a token's time goes
 ```

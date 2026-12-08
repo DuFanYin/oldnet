@@ -1,47 +1,57 @@
-#!/usr/bin/env python3
-"""What a run of engine/run.py measured: token rates from the client's results, and where a
-generated token's time goes from the nodes' traces.
+"""What a run of engine.run measured: token rates from the client's results, and where a generated
+token's time goes from the nodes' traces. All in emulated time: wall-clock times divided by the
+run's dilation, rates multiplied by it.
 
-  uv run engine/analyze.py runs/engine/<run>      # prints, and writes <run>/breakdown.json
+  uv run -m engine.analyze runs/engine/<run>      # prints, and writes <run>/breakdown.json
 
-Rates (rates()): per request, the tokens after the first over their span; the time to the first
-token; all requests together, every token from the first request sent to the last token received.
-Breakdown (breakdown()), for every decode step of every sequence, along its critical path (the
-nodes the token waited for): each node's graph build and compute; each hop (the sender starting
-to write to the receiver having read the whole message, on the clock all nodes share); the time a
-message waited at a node busy with other work; and the rest (send queues, threads, sampling).
-Also every node's compute, and each request's mean time per token (requests with different
-contexts differ). Runs before the receiver thread (commit 83bd323 and older) read a
-message only once the node was free, so their hops include that waiting. All in emulated time:
-wall-clock times are divided by the run's dilation, rates multiplied by it.
-Split layers (split_breakdown()): the nodes of a group step together, so per decode step each
-node's graph build, compute and waiting for the other nodes' partial results (EV_SYNC), each
-group's time (the mean of its nodes' build + compute + waiting) and the rest of the time per token
-(passing the state between groups, the token to node 0 and node 0's next step to the rest of
-group 0). The time per token ends when node 0 has the last part of the token from the network
-(its own part, with one group, is not timed).
-resctrl's bandwidth cap does not hold for a node that reads in bursts (bench/stage0.py burst: up
-to 1.7 times the cap at 2.4 ms on, 3.1 ms off), and a node of split layers computes in short
-pieces between syncs: with the run's MBM bandwidths (run.py), each node's compute is also scaled
-to the cap (the device's bandwidth, summary.json's mem_bw) and the time per token corrected by each group's
-mean change ("corrected").
-With the nodes' CPU emulated as a Raspberry Pi 5's (run.py --device pi5 or pi4, EV_CPU): each step's padding
-and time in the products reading weights; only those are scaled to the cap, in pipelines too
-(their products now come in pieces between padded ops).
-Each sync of split layers (sync_breakdown()), at each node: from its own part being ready (its first
-send of it) to the last of the others' parts read, split into waiting for the slowest node (the
-last of the others to be ready, after this one) and the network (from then to that part read:
+rates(): per request, the tokens after the first over their span; the time to the first token; all
+requests together, every token from the first request sent to the last token received.
+
+breakdown(), a pipeline: for every decode step of every sequence, along its critical path (the
+nodes the token waited for), each node's graph build and compute; each hop (the sender starting to
+write to the receiver having read the whole message, on the clock all nodes share); the time a
+message waited at a node busy with other work; and the rest (send queues, threads, sampling). Also
+every node's compute, and each request's mean time per token (requests with different contexts
+differ). Runs before the receiver thread (commit 83bd323 and older) read a message only once the
+node was free, so their hops include that waiting.
+
+split_breakdown(), split layers: the nodes of a group step together, so per decode step each
+node's graph build, compute and waiting for the other nodes' partial results, each group's time
+(the mean of its nodes' build + compute + waiting) and the rest of the time per token (passing the
+state between groups, the token to node 0 and node 0's next step to the rest of group 0). The time
+per token ends when node 0 has the last part of the token from the network (its own part, with one
+group, is not timed). sync_breakdown(), each sync at each node: from its own part being ready (its
+first send of it) to the last of the others' parts read, split into waiting for the slowest node
+(the last of the others to be ready, after this one) and the network (from then to that part read:
 sending P - 1 parts one after another, the links, reading).
+
+At the bandwidth cap ("corrected"): resctrl's cap does not hold for a node that reads in bursts
+(bench.stage0 burst: up to 1.7 times the cap at 2.4 ms on, 3.1 ms off), as nodes of split layers
+and nodes with the CPU padded do. With the bandwidth each node read at (memory_bandwidth(), MBM),
+its memory-bound time (with the CPU padded, EV_CPU; else its compute) is scaled to the cap (the
+device's bandwidth, summary.json's mem_bw), and the time per token corrected: along the critical
+path in a pipeline, by each group's mean change with split layers.
 """
+import argparse
 import json
 import struct
 import sys
 from pathlib import Path
 
-EV = struct.Struct("<QQIIIHH")			# t, b, seq, step, a, kind, node (engine/src/net.h Event)
-EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC, EV_CPU = 1, 2, 3, 4, 5, 6
+from sim import give_back
+from sim.devices import DEVICES
+
+EV = struct.Struct("<QQIIIHH")                  # t, b, seq, step, a, kind, node (engine/src/net.h Event)
+EV_RECV, EV_COMPUTE, EV_SEND_START, EV_SEND_DONE, EV_SYNC, EV_CPU, EV_STEP = 1, 2, 3, 4, 5, 6, 7
 MSG_FORWARD, MSG_TOKEN, MSG_PARTIAL = 3, 4, 9
-PIPE_GBS = 10.0			# emulated GB/s of the cap for runs that do not record it (a Pi 5's bandwidth)
+PIPE_GBS = DEVICES["pi5"].mem_bw  # the cap of runs that do not record it (summary.json's mem_bw, since 12-08)
+
+
+def save(run, res):
+    """<run>/breakdown.json (left to the repository's owner if analyze runs as root)"""
+    path = Path(run) / "breakdown.json"
+    path.write_text(json.dumps(res, indent=1))
+    give_back(path)
 
 
 def results(run):
@@ -71,10 +81,69 @@ def rates(reqs, f):
 
 def load(run):
     events = []
-    for p in sorted((run / "trace").glob("node*.trace")):
+    for p in sorted((Path(run) / "trace").glob("node*.trace")):
         data = p.read_bytes()
         events += [EV.unpack_from(data, i) for i in range(0, len(data), EV.size)]
     return events
+
+
+def node_steps(events):
+    """Every node's steps as the trace has them: (seq, step, node) -> {"start", "build", "compute"
+    (EV_STEP; EV_COMPUTE before 12-08), "graphs", "wait" (EV_SYNC; split layers, and every run since
+    12-08), "pad", "mem" (EV_CPU, with the CPU padded)}, ns of wall clock; "n" steps under the key (a
+    prompt's pieces share step 0: their times add up, "start" is the first's)."""
+    st = {}
+    for t, b, seq, step, a, kind, node in events:
+        if kind not in (EV_STEP, EV_COMPUTE, EV_SYNC, EV_CPU):
+            continue
+        d = st.setdefault((seq, step, node), {"n": 0})
+        if kind in (EV_STEP, EV_COMPUTE):
+            d["n"] += 1
+            d["start"] = min(d.get("start", t), t)
+            build = a * 1000 if kind == EV_STEP else a
+            d["build"], d["compute"] = d.get("build", 0) + build, d.get("compute", 0) + b
+        elif kind == EV_SYNC:
+            d["graphs"], d["wait"] = d.get("graphs", 0) + a, d.get("wait", 0) + b
+        else:
+            d["pad"], d["mem"] = d.get("pad", 0) + a * 1000, d.get("mem", 0) + b
+    return st
+
+
+def cap_factors(summary):
+    """Per node, how much longer its memory-bound time is at the bandwidth cap than at the bandwidth
+    it read at (MBM, memory_bandwidth()): measured / cap - 1; None without MBM. resctrl lets bursts through
+    (bench/stage0.py burst), so the measured bandwidth is above the cap."""
+    gbs = (summary.get("mbm") or {}).get("gb_s")
+    if not gbs or None in gbs:
+        return None
+    cap = summary.get("mem_bw") or PIPE_GBS
+    return [g / cap - 1 for g in gbs]
+
+
+def memory_bandwidth(t, before, after, f):
+    """Each node's memory bandwidth while computing: the bytes its resctrl group read (MBM, before and
+    after the client) over the time its steps computed (with the CPU padded, the memory-bound time),
+    in emulated GB/s (times the dilation), and the bytes per step, into the run's summary (t, a
+    harness Test). Checks the bytes the plan assumes and the bandwidth the caps give."""
+    if None in before or None in after:
+        t.log("memory bandwidth: no MBM counters")
+        return
+    comp, mem, steps = {}, {}, {}
+    for (_, _, node), d in node_steps(load(t.out)).items():
+        if "compute" in d:
+            comp[node] = comp.get(node, 0) + d["compute"]
+            steps[node] = steps.get(node, 0) + d["n"]
+        if "mem" in d:
+            mem[node] = mem.get(node, 0) + d["mem"]
+    if mem:
+        comp = mem
+    gbs = [round((b - a) / (comp.get(i, 0) / 1e9) * f / 1e9, 2) if comp.get(i) else None
+           for i, (a, b) in enumerate(zip(before, after, strict=True))]
+    per = [round((b - a) / steps[i] / 2**20, 1) if steps.get(i) else None
+           for i, (a, b) in enumerate(zip(before, after, strict=True))]
+    t.data["mbm"] = {"gb_s": gbs, "mib_per_step": per}
+    t.log(f"memory bandwidth while computing (MBM), emulated GB/s per node: {' '.join(str(x) for x in gbs)}")
+    t.log(f"  MiB read per step (prefill included): {' '.join(str(x) for x in per)}")
 
 
 def breakdown(run):
@@ -85,18 +154,17 @@ def breakdown(run):
     summary = json.loads((run / "summary.json").read_text())
     f = summary.get("dilation", 1)
     n = summary["nodes"]
-    comp = {}					# (seq, step, node) -> (start, build, compute)
-    mem, pad = {}, {}				# (seq, step, node) -> ns memory bound, ns of padding (CPU padded)
-    sender = {}					# (sent_ns, seq, step, type) -> node
-    fwd_in = {}					# (seq, step, node) -> (recv t, sent_ns)
-    tok_in = {}					# (seq, step) -> (recv t, sent_ns) of the last token part
-    for t, b, seq, step, a, kind, node in load(run):
-        if kind == EV_COMPUTE:
-            comp[(seq, step, node)] = (t, a, b)
-        elif kind == EV_CPU:
-            mem[(seq, step, node)] = b
-            pad[(seq, step, node)] = a * 1000
-        elif kind == EV_SEND_START:
+    events = load(run)
+    ns = node_steps(events)
+    comp = {k: (d["start"], d["build"], d["compute"]) for k, d in ns.items() if "compute" in d}
+    mem = {k: d["mem"] for k, d in ns.items() if "mem" in d}    # CPU padded: ns memory bound, of padding
+    pad = {k: d["pad"] for k, d in ns.items() if "pad" in d}
+    fac = cap_factors(summary)
+    sender = {}                                 # (sent_ns, seq, step, type) -> node
+    fwd_in = {}                                 # (seq, step, node) -> (recv t, sent_ns)
+    tok_in = {}                                 # (seq, step) -> (recv t, sent_ns) of the last token part
+    for t, b, seq, step, a, kind, node in events:
+        if kind == EV_SEND_START:
             sender[(t, seq, step, a)] = node
         elif kind == EV_RECV and a == MSG_FORWARD:
             fwd_in[(seq, step, node)] = (t, b)
@@ -105,7 +173,7 @@ def breakdown(run):
                 tok_in[(seq, step)] = (t, b)
     rows = []
     for (seq, step), (t_tok, sent) in sorted(tok_in.items()):
-        if step == 0 or (seq, step - 1) not in tok_in:	# decode steps only: from the previous token
+        if step == 0 or (seq, step - 1) not in tok_in:  # decode steps only: from the previous token
             continue
         total = t_tok - tok_in[(seq, step - 1)][0]
         hops, path, waits = [t_tok - sent], [], []
@@ -115,7 +183,7 @@ def breakdown(run):
             c = comp[(seq, step, node)]
             path.append(c)
             path_nodes.append(node)
-            if node == 0:			# its input: the previous step's token
+            if node == 0:                       # its input: the previous step's token
                 waits.append(c[0] - tok_in[(seq, step - 1)][0])
                 break
             fin = fwd_in.get((seq, step, node))
@@ -131,38 +199,37 @@ def breakdown(run):
         build = sum(x[1] for x in path)
         compute = sum(x[2] for x in path)
         hop, wait = sum(hops), sum(waits)
-        gbs = (summary.get("mbm") or {}).get("gb_s")
-        cap = summary.get("mem_bw") or PIPE_GBS
-        extra = (sum(mem[(seq, step, i)] * (gbs[i] / cap - 1) for i in path_nodes)
-                 if gbs and None not in gbs and all((seq, step, i) in mem for i in path_nodes) else None)
-        rows.append({"seq": seq, "step": step, "total": total, "extra": extra, "build": build, "compute": compute, "hops": hop, "wait": wait,
-                     "other": total - build - compute - hop - wait, "n_hops": len(hops),
+        extra = (sum(mem[(seq, step, i)] * fac[i] for i in path_nodes)
+                 if fac and all((seq, step, i) in mem for i in path_nodes) else None)
+        rows.append({"seq": seq, "step": step, "total": total, "extra": extra, "build": build, "compute": compute,
+                     "hops": hop, "wait": wait, "other": total - build - compute - hop - wait, "n_hops": len(hops),
                      "per_node_compute": [x[2] for x in allc], "per_node_build": [x[1] for x in allc]})
     if not rows:
-        sys.exit(f"analyze: no complete decode steps in {run}")
+        raise ValueError(f"no complete decode steps in {run}")
 
-    def mean(k):
-        return sum(r[k] for r in rows) / len(rows) / f / 1e6	# ms, emulated
+    def ms(x):
+        return x / len(rows) / f / 1e6          # the mean over the steps, emulated ms
 
     res = {"steps": len(rows), "dilation": f, "nodes": n,
-           "ms": {k: round(mean(k), 3) for k in ("total", "build", "compute", "hops", "wait", "other")},
+           "ms": {k: round(ms(sum(r[k] for r in rows)), 3)
+                  for k in ("total", "build", "compute", "hops", "wait", "other")},
            "path_hops": round(sum(r["n_hops"] for r in rows) / len(rows), 2),
-           "per_node_compute_ms": [round(sum(r["per_node_compute"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)],
-           "per_node_build_ms": [round(sum(r["per_node_build"][i] for r in rows) / len(rows) / f / 1e6, 3) for i in range(n)]}
+           **{f"per_node_{k}_ms": [round(ms(sum(r[f"per_node_{k}"][i] for r in rows)), 3) for i in range(n)]
+              for k in ("compute", "build")}}
     res["hop_ms"] = round(res["ms"]["hops"] / res["path_hops"], 3)
     if mem:
         steps = {(r["seq"], r["step"]) for r in rows}
         for name, d in (("mem", mem), ("pad", pad)):
             res[f"per_node_{name}_ms"] = [round(sum(d.get((q, k, i), 0) for q, k in steps) / len(steps) / f / 1e6, 3)
                                           for i in range(n)]
-    per_seq = {}				# requests differ in context: each one's mean time per token
+    per_seq = {}                                # requests differ in context: each one's mean time per token
     for r in rows:
         per_seq.setdefault(r["seq"], []).append(r["total"])
     res["per_request_total_ms"] = {s: round(sum(v) / len(v) / f / 1e6, 1) for s, v in sorted(per_seq.items())}
-    if all(r["extra"] is not None for r in rows):	# the memory-bound products at the cap (split_breakdown)
+    if all(r["extra"] is not None for r in rows):       # the memory-bound products at the cap (split_breakdown)
         tot = (sum(r["total"] + r["extra"] for r in rows)) / len(rows) / f / 1e6
         res["corrected"] = {"total_ms": round(tot, 2), "tok_s": round(1e3 / tot, 3)}
-    (run / "breakdown.json").write_text(json.dumps(res, indent=1))
+    save(run, res)
     return res
 
 
@@ -171,7 +238,7 @@ def sync_breakdown(events, n, P, steps, ranges):
     slowest node and ns of network (wall clock). None for runs before MSG_PARTIAL carried the step
     (each node's sends per step must be 2 syncs per layer of its group to P - 1 nodes)."""
     sends, sender = {}, {}
-    for t, b, seq, step, a, kind, node in events:
+    for t, _, seq, step, a, kind, node in events:
         if kind == EV_SEND_START and a == MSG_PARTIAL:
             sends.setdefault((node, seq, step), []).append(t)
             sender[(t, seq, step)] = node
@@ -181,7 +248,7 @@ def sync_breakdown(events, n, P, steps, ranges):
             return None, None
     for v in sends.values():
         v.sort()
-    ready = {k: v[::P - 1] for k, v in sends.items()}	# P - 1 sends per sync, in sync order
+    ready = {k: v[::P - 1] for k, v in sends.items()}   # P - 1 sends per sync, in sync order
     sync_of = {(t, seq, step): i // (P - 1) for (node, seq, step), v in sends.items() for i, t in enumerate(v)}
     last = {}
     for t, b, seq, step, a, kind, node in events:
@@ -202,9 +269,9 @@ def sync_breakdown(events, n, P, steps, ranges):
                 if not all(peers):
                     continue
                 peers = [x[0] for x in peers]
-                slowest = max(peers + [r])		# this node itself if the others were ready first
+                slowest = max(peers + [r])              # this node itself if the others were ready first
                 slow += slowest - r
-                net += max(0, last[(j, seq, step, k)] - slowest)	# 0: the parts were in when it was ready
+                net += max(0, last[(j, seq, step, k)] - slowest)        # 0: the parts were in when it was ready
                 count += 1
     return (slow / count, net / count) if count else (None, None)
 
@@ -213,33 +280,24 @@ def split_breakdown(run):
     run = Path(run)
     summary = json.loads((run / "summary.json").read_text())
     f, n, P = summary.get("dilation", 1), summary["nodes"], summary["split_layers"]
-    comp, sync, tok_in, cpu = {}, {}, {}, {}
+    tok_in = {}
     events = load(run)
-    for t, b, seq, step, a, kind, node in events:
-        if kind == EV_COMPUTE:
-            comp[(seq, step, node)] = (a, b)
-        elif kind == EV_CPU:
-            cpu[(seq, step, node)] = (a * 1000, b)		# padding added, memory-bound products
-        elif kind == EV_SYNC:
-            sync[(seq, step, node)] = (a, b)
-        elif kind == EV_RECV and a == MSG_TOKEN and node == 0:
+    ns = node_steps(events)
+    for t, _, seq, step, a, kind, node in events:
+        if kind == EV_RECV and a == MSG_TOKEN and node == 0:
             if (seq, step) not in tok_in or t > tok_in[(seq, step)]:
                 tok_in[(seq, step)] = t
     rows = []
     for (seq, step), t in sorted(tok_in.items()):
         if step == 0 or (seq, step - 1) not in tok_in:
             continue
-        if any((seq, step, i) not in comp or (seq, step, i) not in sync for i in range(n)):
+        d = [ns.get((seq, step, i), {}) for i in range(n)]
+        if any("compute" not in x or "wait" not in x for x in d):
             continue
         rows.append({"seq": seq, "step": step, "total": t - tok_in[(seq, step - 1)],
-                     "build": [comp[(seq, step, i)][0] for i in range(n)],
-                     "compute": [comp[(seq, step, i)][1] for i in range(n)],
-                     "wait": [sync[(seq, step, i)][1] for i in range(n)],
-                     "graphs": [sync[(seq, step, i)][0] for i in range(n)],
-                     "pad": [cpu[(seq, step, i)][0] if (seq, step, i) in cpu else None for i in range(n)],
-                     "mem": [cpu[(seq, step, i)][1] if (seq, step, i) in cpu else None for i in range(n)]})
+                     **{k: [x.get(k) for x in d] for k in ("build", "compute", "wait", "graphs", "pad", "mem")}})
     if not rows:
-        sys.exit(f"analyze: no complete decode steps in {run}")
+        raise ValueError(f"no complete decode steps in {run}")
 
     def ms(x):
         return round(x / len(rows) / f / 1e6, 3)
@@ -257,60 +315,69 @@ def split_breakdown(run):
     slow, net = sync_breakdown(events, n, P, {(r["seq"], r["step"]) for r in rows}, summary["plan"]["ranges"])
     if slow is not None:
         res["sync_ms"] = {"slowest_node": round(slow / f / 1e6, 4), "network": round(net / f / 1e6, 4)}
-    gbs = (summary.get("mbm") or {}).get("gb_s")
-    if gbs and None not in gbs:		# compute at the cap: each group longer by its nodes' mean change
-        bound = per["mem"] if padded else per["compute"]	# padded: only the memory-bound products
-        cap = summary.get("mem_bw") or PIPE_GBS
-        extra = [sum(bound[i] * (gbs[i] / cap - 1) for i in range(g, g + P)) / P for g in range(0, n, P)]
-        res["cap_gb_s"] = cap
-        res["mbm_gb_s"] = gbs
+    fac = cap_factors(summary)
+    if fac:             # compute at the cap: each group longer by its nodes' mean change
+        bound = per["mem"] if padded else per["compute"]        # padded: only the memory-bound products
+        extra = [sum(bound[i] * fac[i] for i in range(g, g + P)) / P for g in range(0, n, P)]
+        res["cap_gb_s"] = summary.get("mem_bw") or PIPE_GBS
+        res["mbm_gb_s"] = summary["mbm"]["gb_s"]
         res["corrected"] = {"total_ms": round(total + sum(extra), 2), "tok_s": round(1e3 / (total + sum(extra)), 3)}
-    (run / "breakdown.json").write_text(json.dumps(res, indent=1))
+    save(run, res)
     return res
 
 
+def print_split(name, r):
+    print(f"{name}: {r['steps']} decode steps, {r['nodes']} nodes in groups of {r['split_layers']}, emulated ms per "
+          f"token: total {r['ms']['total']:.1f} = groups {' + '.join(f'{x:.1f}' for x in r['group_ms'])} + between "
+          f"groups {r['between_groups_ms']:.1f}; {r['graphs_per_step']:.0f} graphs per node and step")
+    for k in ("compute", "build", "wait", "mem", "pad"):
+        if f"per_node_{k}_ms" in r:
+            print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
+    if "sync_ms" in r:
+        sm = r["sync_ms"]
+        print(f"  per sync, waiting for the slowest node {sm['slowest_node']:.3f} ms + network "
+              f"{sm['network']:.3f} ms (emulated)")
+    if "corrected" in r:
+        c, gbs = r["corrected"], r["mbm_gb_s"]
+        print(f"  computing at the cap ({r['cap_gb_s']:g} GB/s against {min(gbs):.1f}-{max(gbs):.1f} measured): "
+              f"{c['total_ms']:.1f} ms per token, {c['tok_s']:.2f} tok/s")
+
+
+def print_pipeline(name, r, cap):
+    m = r["ms"]
+    print(f"{name}: {r['steps']} decode steps, {r['nodes']} nodes, emulated ms per token on the critical path: "
+          f"total {m['total']:.1f} = compute {m['compute']:.1f} + graph build {m['build']:.1f} + "
+          f"{r['path_hops']:g} hops {m['hops']:.1f} ({r['hop_ms']:.2f} each) + waiting for a busy node "
+          f"{m['wait']:.1f} + other {m['other']:.1f}")
+    print(f"  compute per node: {' '.join(f'{x:.1f}' for x in r['per_node_compute_ms'])}")
+    print(f"  build per node:   {' '.join(f'{x:.2f}' for x in r['per_node_build_ms'])}")
+    for k in ("mem", "pad"):
+        if f"per_node_{k}_ms" in r:
+            print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
+    if len(r["per_request_total_ms"]) > 1:
+        print("  per request, ms per token: " + ", ".join(f"{s} {t}" for s, t in r["per_request_total_ms"].items()))
+    if "corrected" in r:
+        c = r["corrected"]
+        print(f"  memory-bound products at the cap ({cap:g} GB/s): {c['total_ms']:.1f} ms per token, "
+              f"{c['tok_s']:.2f} tok/s")
+
+
 def main():
-    for run in sys.argv[1:]:
-        summ = json.loads((Path(run) / "summary.json").read_text())
-        f = summ.get("dilation", 1)
-        q = rates(results(run), f)
+    ap = argparse.ArgumentParser(prog="engine.analyze", description=__doc__.split("\n")[0])
+    ap.add_argument("runs", nargs="+", type=Path, help="runs/engine/<run> directories")
+    for run in ap.parse_args().runs:
+        summary = json.loads((run / "summary.json").read_text())
+        q = rates(results(run), summary.get("dilation", 1))
         if q:
-            print(f"{Path(run).name}: decode {q['decode_tok_s']:.2f} tok/s per request, first token "
+            print(f"{run.name}: decode {q['decode_tok_s']:.2f} tok/s per request, first token "
                   f"{q['ttft_s'] * 1000:.0f} ms, all requests {q['total_tok_s']:.2f} tok/s (emulated)")
-        if summ.get("split_layers"):
-            r = split_breakdown(run)
-            print(f"{Path(run).name}: {r['steps']} decode steps, {r['nodes']} nodes in groups of {r['split_layers']}, "
-                  f"emulated ms per token: total {r['ms']['total']:.1f} = groups "
-                  f"{' + '.join(f'{x:.1f}' for x in r['group_ms'])} + between groups {r['between_groups_ms']:.1f}; "
-                  f"{r['graphs_per_step']:.0f} graphs per node and step")
-            for k in ("compute", "build", "wait", "mem", "pad"):
-                if f"per_node_{k}_ms" in r:
-                    print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
-            if "sync_ms" in r:
-                sm = r["sync_ms"]
-                print(f"  per sync, waiting for the slowest node {sm['slowest_node']:.3f} ms + network {sm['network']:.3f} ms "
-                      f"(emulated)")
-            if "corrected" in r:
-                c = r["corrected"]
-                print(f"  computing at the cap ({r.get('cap_gb_s', PIPE_GBS):g} GB/s against {min(r['mbm_gb_s']):.1f}-{max(r['mbm_gb_s']):.1f} "
-                      f"measured): {c['total_ms']:.1f} ms per token, {c['tok_s']:.2f} tok/s")
-            continue
-        r = breakdown(run)
-        m = r["ms"]
-        print(f"{Path(run).name}: {r['steps']} decode steps, {r['nodes']} nodes, emulated ms per token on the critical path: "
-              f"total {m['total']:.1f} = compute {m['compute']:.1f} + graph build {m['build']:.1f} + "
-              f"{r['path_hops']:g} hops {m['hops']:.1f} ({r['hop_ms']:.2f} each) + waiting for a busy node "
-              f"{m['wait']:.1f} + other {m['other']:.1f}")
-        print(f"  compute per node: {' '.join(f'{x:.1f}' for x in r['per_node_compute_ms'])}")
-        print(f"  build per node:   {' '.join(f'{x:.2f}' for x in r['per_node_build_ms'])}")
-        for k in ("mem", "pad"):
-            if f"per_node_{k}_ms" in r:
-                print(f"  {k + ' per node:':18s}{' '.join(f'{x:.2f}' for x in r[f'per_node_{k}_ms'])}")
-        if len(r["per_request_total_ms"]) > 1:
-            print("  per request, ms per token: " + ", ".join(f"{s} {t}" for s, t in r["per_request_total_ms"].items()))
-        if "corrected" in r:
-            print(f"  memory-bound products at the cap ({summ.get('mem_bw') or PIPE_GBS:g} GB/s): {r['corrected']['total_ms']:.1f} ms per token, "
-                  f"{r['corrected']['tok_s']:.2f} tok/s")
+        try:
+            if summary.get("split_layers"):
+                print_split(run.name, split_breakdown(run))
+            else:
+                print_pipeline(run.name, breakdown(run), summary.get("mem_bw") or PIPE_GBS)
+        except ValueError as e:
+            sys.exit(f"engine.analyze: {e}")
 
 
 if __name__ == "__main__":

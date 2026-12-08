@@ -78,7 +78,8 @@ def up(topo):
         if topo.get("initcwnd"):
             net = ipaddress.ip_interface(f"{n['ip']}/{plen}").network
             w = topo["initcwnd"]
-            lines.append(f"route replace {net} dev eth0 proto kernel scope link src {n['ip']} initcwnd {w} initrwnd {w}")
+            lines.append(f"route replace {net} dev eth0 proto kernel scope link src {n['ip']} "
+                         f"initcwnd {w} initrwnd {w}")
         lines += [f"neigh replace {m['ip']} lladdr {mac_of(m['ip'])} dev eth0 nud permanent"
                   for m in nodes if m is not n]
         run_batch(lines, netns=n["ns"])
@@ -99,8 +100,8 @@ def down():
     """Remove every swarm namespace (their veth pairs go with them), uplink veth and bridge, by name.
     Processes in the nodes must be gone first (cgroup.destroy), or a namespace outlives its name."""
     names, links = existing()
-    ups = [l for l in links if UPLINK_RE.match(l)]
-    bridges = [l for l in links if BRIDGE_RE.match(l)]
+    ups = [x for x in links if UPLINK_RE.match(x)]
+    bridges = [x for x in links if BRIDGE_RE.match(x)]
     run_batch([f"netns del {n}" for n in names] + [f"link del {u}" for u in ups] +
               [f"link del {b}" for b in bridges])
     return len(names), len(bridges)

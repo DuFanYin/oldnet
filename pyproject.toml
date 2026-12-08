@@ -16,3 +16,16 @@ python-preference = "only-system"
 plots = [
     "matplotlib>=3.11.2",
 ]
+lint = [
+    "ruff",
+]
+
+# uv run --group lint ruff check: every Python file clean, no exceptions in the code
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sim", "bench", "engine"]

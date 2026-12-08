@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 """Stage 0 checks and microbenchmarks at small scale (run as root in the swarm container).
 
-  docker exec -u root swarm uv run bench/stage0.py cgroup v1 v5   # or: all
-  docker exec -u root swarm uv run bench/stage0.py v2 --quick     # short runs, to try things out
+  docker exec -u root swarm uv run -m bench.stage0 cgroup v1 v5   # or: all
+  docker exec -u root swarm uv run -m bench.stage0 v2 --quick     # short runs, to try things out
 
 Nothing may be up before. Each test brings up the configs it needs one after
 another, runs the programs from bench/build inside the nodes (through
@@ -12,6 +11,8 @@ summary.json to runs/stage0/<test>-<time>/.
 
   cgroup  every node in its own cgroup and on its CPUs; a node over memory.max is
           OOM-killed and no other node is; the slice launch sets is the one in use
+  rdt     resctrl: a node's memory bandwidth and matvec speed alone, with 15 nodes at once
+          (one per thread) and with 30 (two per thread)
   burst   resctrl's bandwidth cap for one node that reads in bursts (as a node of split
           layers computes between syncs) against reading at once
   calib   memory bandwidth per node at configs/tree32.toml's density, against the
@@ -36,26 +37,31 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-from harness import (ROOT, Test, collect, config_file, log_noise, needs_root_and_nothing_up, node_usage, proc_stat,
-                     run_nodes, spawn, up)
-import cgroup  # noqa: E402  (sim/, on the path through harness)
-import cpus as cpumod  # noqa: E402
-import run  # noqa: E402
-import topo as topomod  # noqa: E402
+from sim import ROOT, cgroup, launch
+from sim import cpus as cpumod
+from sim import topo as topomod
+from sim.devices import DEVICES
+from sim.harness import (
+    CCD0,
+    DILATION,
+    Test,
+    collect,
+    config_file,
+    log_noise,
+    needs_root_and_nothing_up,
+    node_usage,
+    proc_stat,
+    run_nodes,
+    spawn,
+    up,
+)
 
 BUILD = ROOT / "bench" / "build"
-CCD0 = "0-7,32-39"      # the container's normal cpuset: both threads of CCD 0's 8 cores
 CORES8 = "0-7"          # one thread of each of those cores
 CORES4 = "0-3"
 
 
 # ---------------------------------------------------------------- plumbing
-
-def die(msg):
-    print(f"stage0: {msg}", file=sys.stderr)
-    sys.exit(1)
-
 
 def config(name, count, cpus, share, placement="pack", mode="share", slice_=None, memory="512M"):
     c = {"name": name,
@@ -128,7 +134,7 @@ def spread_stats(xs):
 # ---------------------------------------------------------------- cgroup
 
 def t_cgroup(t):
-    with up(t, ROOT / "configs" / "tree32.toml") as st:
+    with up(t, tree32()) as st:
         topo = st["topo"]
         nodes = topo["nodes"]
         res = run_nodes(t, st, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
@@ -138,7 +144,8 @@ def t_cgroup(t):
         for n in nodes:
             lines = res[n["id"]].split()
             cg, cpus = lines[0], lines[-1]
-            if cg != f"0::/swarm/{n['ns']}" or cpumod.parse_list(cpus) != cpumod.parse_list(n["cpus"]):
+            want_cg = f"0::/{cgroup.SWARM.relative_to(cgroup.CG)}/{n['ns']}"
+            if cg != want_cg or cpumod.parse_list(cpus) != cpumod.parse_list(n["cpus"]):
                 bad.append(f"{n['ns']}: {cg} on {cpus}, want {n['cpus']}")
         t.log(f"== placement: {len(nodes)} nodes, {len(bad)} wrong" + "".join("\n  " + b for b in bad))
         t.data["placement_wrong"] = bad
@@ -148,15 +155,15 @@ def t_cgroup(t):
         limit = int((cgroup.SWARM / nodes[victim]["ns"] / "memory.max").read_text())
 
         def ooms():
-            return {n["id"]: int(dict(l.split() for l in (cgroup.SWARM / n["ns"] / "memory.events")
+            return {n["id"]: int(dict(line.split() for line in (cgroup.SWARM / n["ns"] / "memory.events")
                                       .read_text().splitlines())["oom_kill"]) for n in nodes}
         before = ooms()
         p = spawn(t, st, victim, ["python3", "-c", f"a = bytearray({limit + (512 << 20)}); print('allocated')"],
                   "oom")
-        rc = run.exit_code(p.wait())
+        rc = launch.exit_code(p.wait())
         after = ooms()
         killed = {i: after[i] - before[i] for i in after if after[i] != before[i]}
-        alive = run.exit_code(spawn(t, st, other, ["true"], "alive").wait())
+        alive = launch.exit_code(spawn(t, st, other, ["true"], "alive").wait())
         t.log(f"== memory: node {victim} allocates {(limit >> 20) + 512} MiB over a {limit >> 20} MiB "
               f"memory.max: exit {rc} (137 = SIGKILL), oom kills by node {killed}; node {other} runs: exit {alive}")
         t.data["memory"] = {"exit": rc, "oom_kills": killed, "other_exit": alive}
@@ -167,7 +174,7 @@ def t_cgroup(t):
             topo_s = dict(topo, cpu=dict(topo["cpu"], slice_us=s))
             out = t.out / f"slice-{s}.out"
             with open(out, "w") as f:
-                subprocess.run(run.launch_argv(topo_s, nodes[0], ["grep", "se.slice", "/proc/self/sched"]),
+                subprocess.run(launch.argv(topo_s, nodes[0], ["grep", "se.slice", "/proc/self/sched"]),
                                stdout=f, check=True)
             got[s] = int(out.read_text().split(":")[1]) // 1000
         t.log("== slice: launch -s -> se.slice: " +
@@ -214,7 +221,7 @@ def v1(t):
     for placement, count in (("spread", 8), ("pack", 8), ("pack", 16)):
         name = f"s0-v1-{placement}-{count}"
         with up(t, config(name, count, CCD0, 1, placement=placement)) as st:
-            cores = len({c for n in st["topo"]["nodes"] for c in [n["cpus"]]})
+            cores = len({n["cpus"] for n in st["topo"]["nodes"]})
             for mb in (0.5, 48):
                 g, _ = matvec(t, st, mb, d, f"{name}-{mb}")
                 rows.append({"placement": placement, "nodes": count, "mb": mb, "gbs": spread_stats(g),
@@ -308,13 +315,22 @@ def v4(t):
 
 # ---------------------------------------------------------------- rdt
 
+PI5_CAP = (f"{DEVICES['pi5'].mem_bw:g} / {DILATION} = {DEVICES['pi5'].mem_bw / DILATION:g} GB/s")
+
+
+def pi5_star(name, count):
+    """count pi5 nodes (half a CPU each: two per thread) on CCD 0, one switch with configs/tree32.toml's
+    access links, the usual dilation, resctrl caps"""
+    return {"name": name, "nodes": {"count": count, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
+            "network": {"topology": "star", "access": config_file("tree32.toml")["network"]["access"]},
+            "emulation": {"dilation": DILATION, "rdt": True}}
+
+
 def t_rdt(t):
     """Does resctrl make a node's speed independent of how many nodes run at once?"""
     d = t.dur(3, 1)
-    cfg = {"name": "s0-rdt30", "nodes": {"count": 30, "profile": "pi5", "placement": "ccd"},
-           "network": {"topology": "star", "access": {"rate": "1gbit", "delay": "0.2ms"}},
-           "emulation": {"dilation": 4, "rdt": True}}
-    t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at 10 / 4 = 2.5 GB/s "
+    cfg = pi5_star("s0-rdt30", 30)
+    t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at {PI5_CAP} "
           f"and gives it 2 MB of L3; {d} s per run")
     rows = []
     with up(t, cfg) as st:
@@ -343,11 +359,9 @@ def t_burst(t):
     little, then waits for the others' partial results, 80 times per token; a pipeline node computes
     its layers at once. The bandwidth while reading, per pattern (wall-clock on/off)."""
     d = t.dur(8, 2)
-    cfg = {"name": "s0-burst", "nodes": {"count": 1, "profile": "pi5", "placement": "ccd"},
-           "network": {"topology": "star", "access": {"rate": "1gbit", "delay": "0.2ms"}},
-           "emulation": {"dilation": 4, "rdt": True}}
-    t.log(f"== 1 pi5 node, resctrl caps it at 10 / 4 = 2.5 GB/s with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
-          f"GB/s while reading, wall-clock and emulated (x 4)")
+    cfg = pi5_star("s0-burst", 1)
+    t.log(f"== 1 pi5 node, resctrl caps it at {PI5_CAP} with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
+          f"GB/s while reading, wall-clock and emulated (x {DILATION})")
     patterns = [("continuous", 0, 0), ("pipeline node: 180 ms on, 1300 ms off", 180000, 1300000),
                 ("10 ms on, 10 ms off", 10000, 10000), ("split, 8 nodes: 2.4 ms on, 3.1 ms off", 2400, 3100),
                 ("1 ms on, 1 ms off", 1000, 1000), ("0.3 ms on, 0.3 ms off", 300, 300)]
@@ -358,17 +372,16 @@ def t_burst(t):
             r = run_nodes(t, st, {0: [BUILD / "vb_stream", "--mode", "read", "--mb", 256, *burst, "--dur", d]},
                           f"burst-{on}-{off}")[0]
             rows.append({"pattern": label, "on_us": on, "off_us": off, "gbs": r["gbs"]})
-            t.log(f"{label:40}: {r['gbs']:5.2f} GB/s ({4 * r['gbs']:5.2f} emulated)")
+            t.log(f"{label:40}: {r['gbs']:5.2f} GB/s ({DILATION * r['gbs']:5.2f} emulated)")
     t.data["runs"] = rows
 
 
 # ---------------------------------------------------------------- calib
 
-def t_calib(t, cfg_path=None):
-    """Per-node memory bandwidth at a config's real density -> the time dilation for it."""
-    path = Path(cfg_path or ROOT / "configs" / "tree32.toml")
+def t_calib(t):
+    """Per-node memory bandwidth at configs/tree32.toml's density -> the time dilation for it."""
     d = t.dur(5, 1)
-    with up(t, path) as st:
+    with up(t, tree32()) as st:
         topo = st["topo"]
         ids = [n["id"] for n in topo["nodes"]]
         p = topo["profile"]
@@ -386,15 +399,11 @@ def t_calib(t, cfg_path=None):
           f"max {max(g):.2f})")
     t.log(f"profile {p['name']} stands for a machine with ~{target} GB/s: dilation = {target} / "
           f"{statistics.mean(bw):.2f} = {f:.2f}")
-    t.data = {"config": str(path), "read_gbs": spread_stats(bw), "matvec_gbs": spread_stats(g),
+    t.data = {"config": "configs/tree32.toml", "read_gbs": spread_stats(bw), "matvec_gbs": spread_stats(g),
               "target_gbs": target, "dilation": round(f, 2)}
 
 
 # ---------------------------------------------------------------- v5 and dilation
-
-def time_us(s):
-    return float(s[:-2]) * (1000 if s.endswith("ms") else 1)
-
 
 def frames(udp_payload, mtu=1500):
     """Ethernet frame lengths (as the qdisc counts them) of one UDP datagram."""
@@ -412,7 +421,7 @@ def expected_oneway_us(topo, payload, far):
     sh = topo["shaping"]
     hops = [sh["access"]] + ([sh["uplink"]] * 2 if far else []) + [sh["access"]]
     f = frames(payload)
-    delay = sum(time_us(h["delay"]) for h in hops)
+    delay = sum(topomod.time_us(h["delay"]) for h in hops)
     ser = (sum(f) * 8 / topomod.rate_bps(hops[0]["rate"]) * 1e6 +
            sum(max(f) * 8 / topomod.rate_bps(h["rate"]) * 1e6 for h in hops[1:]))
     return delay, delay + ser
@@ -446,15 +455,16 @@ def net_checks(t, cfg):
             far = n["group"] != m["group"]
             out = run_nodes(t, st, {n["id"]: ["ping", "-q", "-n", "-c", 50, "-i", round(0.01 * f, 3), m["ip"]]},
                             f"ping-{n['id']}", parse=False)[n["id"]]
-            line = next(l for l in out.splitlines() if l.startswith("rtt"))
+            line = next(x for x in out.splitlines() if x.startswith("rtt"))
             mn, avg, mx, mdev = (float(x) / f for x in line.split("=")[1].split()[0].split("/"))
-            loss = next(l for l in out.splitlines() if "packet loss" in l).split(",")[2].split()[0]
+            loss = next(x for x in out.splitlines() if "packet loss" in x).split(",")[2].split()[0]
             exp = 2 * expected_oneway_us(topo, 56, far)[0] / 1000 / f
             pings.append({"from": n["id"], "to": m["id"], "far": far, "min": round(mn, 4), "avg": round(avg, 4),
                           "max": round(mx, 4), "mdev": round(mdev, 4), "loss": loss, "expected_ms": exp})
         for far in (False, True):
             ps = [p for p in pings if p["far"] == far]
-            t.log(f"{'other group' if far else 'same group':11} ({len(ps):2} pairs, expected {ps[0]['expected_ms']:.3f}): "
+            t.log(f"{'other group' if far else 'same group':11} ({len(ps):2} pairs, "
+                  f"expected {ps[0]['expected_ms']:.3f}): "
                   f"avg {min(p['avg'] for p in ps):.3f}-{max(p['avg'] for p in ps):.3f}, "
                   f"min {min(p['min'] for p in ps):.3f}, max {max(p['max'] for p in ps):.3f}, "
                   f"mdev up to {max(p['mdev'] for p in ps):.3f}, loss {sorted({p['loss'] for p in ps})}")
@@ -468,11 +478,11 @@ def net_checks(t, cfg):
         mesh = []
         for period_us in (100000, 10000, 2000):         # emulated time
             s = start_at()
-            ps0, nu0 = proc_stat(cpus), node_usage(topo)
+            ps0, (nu0, _) = proc_stat(cpus), node_usage(topo)
             r = run_nodes(t, st, {n["id"]: [BUILD / "vb_net", "--hosts", hosts, "--self", n["id"], "--size", size,
                                             "--period-us", round(period_us * f), "--start", s,
                                             "--dur", d * f] for n in nodes}, f"mesh-{period_us}")
-            ps1, nu1 = proc_stat(cpus), node_usage(topo)
+            ps1, (nu1, _) = proc_stat(cpus), node_usage(topo)
             sent = sum(x["sent"] for x in r.values())
             recv = sum(x["recv"] for x in r.values())
             row = {"period_us": period_us, "msgs_per_s": round(sent / d), "wall_msgs_per_s": round(sent / d / f),
@@ -518,8 +528,10 @@ def net_checks(t, cfg):
 
 
 def tree32(dilation=None):
-    """configs/tree32.toml as a dict, optionally with another dilation."""
+    """configs/tree32.toml as a dict, on CCD 0 unless it says otherwise, optionally with another
+    dilation."""
     cfg = config_file("tree32.toml")
+    cfg["nodes"].setdefault("cpus", CCD0)
     if dilation is not None:
         cfg["name"] = f"tree32-d{dilation:g}".replace(".", "p")
         cfg.setdefault("emulation", {})["dilation"] = dilation
@@ -533,20 +545,20 @@ def v5(t):
 def t_dilation(t):
     cfg = tree32()
     if cfg.get("emulation", {}).get("dilation", 1) == 1:
-        die("configs/tree32.toml has no time dilation; set [emulation] dilation from `stage0.py calib`")
+        sys.exit("bench.stage0: configs/tree32.toml has no time dilation; set [emulation] dilation from its calib")
     net_checks(t, cfg)
 
 
-TESTS = {"cgroup": t_cgroup, "rdt": t_rdt, "burst": t_burst, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5,
-         "dilation": t_dilation}
+TESTS = {"cgroup": t_cgroup, "rdt": t_rdt, "burst": t_burst, "calib": t_calib, "v1": v1, "v2": v2, "v3": v3,
+         "v4": v4, "v5": v5, "dilation": t_dilation}
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="stage0", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="bench.stage0", description=__doc__.split("\n")[0])
     ap.add_argument("tests", nargs="+", choices=[*TESTS, "all"])
     ap.add_argument("--quick", action="store_true", help="short runs, to try the driver out")
     args = ap.parse_args()
-    needs_root_and_nothing_up("stage0")
+    needs_root_and_nothing_up("bench.stage0")
     owner = ROOT.stat()     # build as the repo's owner, not root
     subprocess.run(["setpriv", f"--reuid={owner.st_uid}", f"--regid={owner.st_gid}", "--clear-groups",
                     "make", "-s", "-C", str(ROOT / "bench")], check=True)

@@ -7,7 +7,7 @@ links: one-way delay is twice the link delay. In a tree, each group's uplink
 (swg<g>u on the group bridge, swg<g>c on the core) is shaped the same way, so a
 packet between groups also crosses two uplinks.
 """
-from netns import run_batch
+from sim import netns
 
 # Queue length in packets: large enough that the rate limit, not the queue, decides.
 LIMIT = 100000
@@ -31,6 +31,6 @@ def apply(topo):
         # both ends of each group's uplink: towards the core and back down to the group
         up = netem_args(topo["shaping"]["uplink"])
         host += [f"qdisc replace dev swg{g}{end} root netem {up}" for g in range(topo["groups"]) for end in "uc"]
-    run_batch(host, tool="tc")
+    netns.run_batch(host, tool="tc")
     for n in topo["nodes"]:
-        run_batch([f"qdisc replace dev eth0 root netem {spec}"], netns=n["ns"], tool="tc")
+        netns.run_batch([f"qdisc replace dev eth0 root netem {spec}"], netns=n["ns"], tool="tc")

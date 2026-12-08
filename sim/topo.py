@@ -7,7 +7,8 @@ import ipaddress
 import re
 import tomllib
 
-import cpus as cpumod
+from sim import cpus as cpumod
+from sim.devices import DEVICES
 
 # 10.1.0.0/16: one L2 segment for every topology, room for 65534 nodes.
 SUBNET = ipaddress.ip_network("10.1.0.0/16")
@@ -17,14 +18,14 @@ PLACEMENTS = ("ccd", "spread", "pack")
 CPU_MODES = ("share", "quota")
 MAX_NODES = 4096
 
-# Built-in node profiles. mem_bw is the memory bandwidth of the machine the node stands
-# for (GB/s, order of magnitude from public numbers): decode is bound by it, and
-# `bench/stage0.py calib` compares it with what a node really gets on this host to
-# pick the time dilation.
+# Built-in node profiles: host CPUs, memory, and the machine the node stands for (sim/devices.py),
+# whose memory bandwidth resctrl caps; a profile can give mem_bw (GB/s) instead. Decode is bound by
+# it, and `uv run -m bench.stage0 calib` compares it with what a node really gets on this host to pick the
+# time dilation.
 PROFILES = {
-    "pi4": {"cpu": 0.25, "memory": "1G", "mem_bw": 4},
-    "pi5": {"cpu": 0.5, "memory": "1G", "mem_bw": 10},
-    "laptop": {"cpu": 1, "memory": "2G", "mem_bw": 20},
+    "pi4": {"cpu": 0.25, "memory": "1G", "device": "pi4"},
+    "pi5": {"cpu": 0.5, "memory": "1G", "device": "pi5"},
+    "laptop": {"cpu": 1, "memory": "2G", "device": "laptop"},
 }
 # Scheduler slice for node tasks unless the config says otherwise. With HZ=1000 a
 # 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (docs/stage0-results.md, V2).
@@ -54,7 +55,7 @@ def _size(s, where):
     return int(m.group(1)) << {"K": 10, "M": 20, "G": 30}[m.group(2)]
 
 
-def _time_us(s):
+def time_us(s):
     v = float(s[:-2])
     return v * 1000 if s.endswith("ms") else v
 
@@ -77,6 +78,19 @@ def _link(spec, where, default_rate):
     return link
 
 
+def _profile(name, prof):
+    """a profile with its device's memory bandwidth as mem_bw"""
+    prof = dict(prof)
+    device = prof.pop("device", None)
+    if device is not None:
+        if device not in DEVICES:
+            raise ConfigError(f"profiles.{name}.device: {device!r}, known: {', '.join(DEVICES)}")
+        if "mem_bw" in prof:
+            raise ConfigError(f"profiles.{name}: device or mem_bw, not both")
+        prof["mem_bw"] = DEVICES[device].mem_bw
+    return prof
+
+
 def rate_bps(s):
     v, unit = re.match(r"^(\d+(?:\.\d+)?)(bit|kbit|mbit|gbit)$", s).groups()
     return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[unit]
@@ -85,8 +99,8 @@ def rate_bps(s):
 def dilate(link, f):
     """A link as tc should shape it when time runs f times slower: delays x f, rate / f."""
     return {"rate": f"{rate_bps(link['rate']) / f:.0f}bit",
-            "delay": f"{_time_us(link['delay']) * f:.1f}us",
-            "jitter": f"{_time_us(link['jitter']) * f:.1f}us",
+            "delay": f"{time_us(link['delay']) * f:.1f}us",
+            "jitter": f"{time_us(link['jitter']) * f:.1f}us",
             "loss": link["loss"]}
 
 
@@ -104,7 +118,7 @@ def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
             raise ConfigError(f"emulation.rdt: node {n['id']} spans CCDs {sorted(ccds)}")
         sets.setdefault(n["cpus"], (ccds.pop(), cpus[0], []))[2].append(n)
     by_ccd = {}
-    for key, (ccd, first, ns) in sets.items():
+    for key, (ccd, first, _) in sets.items():
         by_ccd.setdefault(ccd, []).append((first, key))
     slots = max(len(v) for v in by_ccd.values())
     if slots > RDT_GROUPS:
@@ -151,7 +165,7 @@ def build(cfg, limits, cpu_info):
     count = nodes_cfg.get("count")
     if not isinstance(count, int) or not 1 <= count <= MAX_NODES:
         raise ConfigError(f"nodes.count: an integer from 1 to {MAX_NODES}")
-    profiles = {**PROFILES, **cfg.get("profiles", {})}
+    profiles = {k: _profile(k, v) for k, v in {**PROFILES, **cfg.get("profiles", {})}.items()}
     pname = nodes_cfg.get("profile", "pi5")
     if pname not in profiles:
         raise ConfigError(f"nodes.profile: {pname!r}, known: {', '.join(sorted(profiles))}")
@@ -159,7 +173,7 @@ def build(cfg, limits, cpu_info):
     try:
         share = cpumod.share_of(prof["cpu"])
     except (KeyError, ValueError, ZeroDivisionError) as e:
-        raise ConfigError(f"profiles.{pname}.cpu: {e}")
+        raise ConfigError(f"profiles.{pname}.cpu: {e}") from e
     mem = _size(prof.get("memory", "1G"), f"profiles.{pname}.memory")
     # optional head: node 0 stands for a bigger machine (it coordinates, holds what does not split)
     head = nodes_cfg.get("head")
@@ -170,7 +184,7 @@ def build(cfg, limits, cpu_info):
         try:
             hshare = cpumod.share_of(profiles[head]["cpu"])
         except (KeyError, ValueError, ZeroDivisionError) as e:
-            raise ConfigError(f"profiles.{head}.cpu: {e}")
+            raise ConfigError(f"profiles.{head}.cpu: {e}") from e
         if hshare < 1:
             raise ConfigError(f"nodes.head: profile {head!r} must have whole CPUs (the head gets its own)")
         hmem = _size(profiles[head].get("memory", "1G"), f"profiles.{head}.memory")
@@ -205,14 +219,14 @@ def build(cfg, limits, cpu_info):
     if slice_s != "default":                      # "default": the kernel's own slice
         if not _TIME.match(slice_s):
             raise ConfigError(f"cpu.slice: {slice_s!r}, expected default or e.g. 0.3ms")
-        slice_us = int(_time_us(slice_s))
+        slice_us = int(time_us(slice_s))
         if not 100 <= slice_us <= 100000:
             raise ConfigError(f"cpu.slice: {slice_s!r}, the kernel takes 0.1 ms to 100 ms")
     period_us = 0
     if mode == "quota":
         # cgroup v2: quota >= 1 ms, so the period must be at least 1 ms / share
         period_us = max(int(1000 / share) if share < 1 else 1000,
-                        int(_time_us(cpu_cfg.get("period", "10ms"))))
+                        int(time_us(cpu_cfg.get("period", "10ms"))))
 
     # network
     net = cfg.get("network", {})

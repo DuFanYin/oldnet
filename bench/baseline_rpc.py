@@ -1,10 +1,9 @@
-#!/usr/bin/env python3
 """llama.cpp RPC baseline: one model split over emulated nodes (run as root in the swarm container).
 
-  docker exec -u root swarm uv run bench/baseline_rpc.py --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
-  docker exec -u root swarm uv run bench/baseline_rpc.py --single    # whole model on one 16-CPU node
+  docker exec -u root swarm uv run -m bench.baseline_rpc --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
+  docker exec -u root swarm uv run -m bench.baseline_rpc --single    # whole model on one 16-CPU node
 
-Every node is pi5-class (harness.pi_nodes): one hardware thread of its own, its memory bandwidth
+Every node is pi5-class (sim.harness.pi_nodes): one hardware thread of its own, its memory bandwidth
 capped by resctrl at 10 GB/s / dilation and 2 MB of L3, so its speed does not depend on what
 other nodes do. Node 0 also coordinates: it runs llama-bench, holds the model file and the
 input-side tensors (the n-gram table stays on disk, read on demand), computes its own share of
@@ -25,14 +24,12 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-import harness as h  # noqa: E402
-from harness import ROOT  # noqa: E402
-import cgroup  # noqa: E402  (sim/, on the path through harness)
+from engine import LLAMA, MODEL, model_tag
+from sim import cgroup, launch
+from sim import harness as h
 
-BIN = ROOT / "third_party" / "llama.cpp" / "build" / "bin"
-MODEL = ROOT / "models" / "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
-CACHE = ROOT / "models" / "rpc-cache"
+BIN = LLAMA / "build" / "bin"
+CACHE = MODEL.parent / "rpc-cache"
 PORT = 50052
 N_LAYER = 40
 LAYER_GIB = 0.46        # weights of one layer: routed and shared experts, attention or DeltaNet
@@ -46,7 +43,7 @@ def layout(nodes):
 
 
 def config(nodes, delay_zero=False):
-    k, most = layout(nodes)
+    _, most = layout(nodes)
     mem_gib = math.ceil((most * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
     return h.pi_nodes(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, f"{int(mem_gib * 1024)}M",
                       delay="0ms" if delay_zero else None)
@@ -92,7 +89,7 @@ def rpc_session(t, cfg, a, bench, tag):
             out = t.out / f"{tag}.rpc-server.{w['ns']}.out"
             with open(out, "w") as fh:
                 servers[w["id"]] = subprocess.Popen(
-                    h.launch.launch_argv(topo, w, [BIN / "ggml-rpc-server", "-H", w["ip"], "-p", PORT, "-c", "-t", 1]),
+                    launch.argv(topo, w, [BIN / "ggml-rpc-server", "-H", w["ip"], "-p", PORT, "-c", "-t", 1]),
                     stdout=fh, stderr=subprocess.STDOUT, env=env)
         try:
             for w in workers:
@@ -144,7 +141,7 @@ def run_single_pi(t, a):
 
 
 def run_single(t, a):
-    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd"},
+    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": h.CCD0},
            "profiles": {"big": {"cpu": 16, "memory": "48G", "mem_bw": 55}}, "cpu": {"mode": "share"}}
     with h.up(t, cfg) as st:
         t.log("== single node: whole model, 16 CPUs (CCD 0), no network")
@@ -161,8 +158,8 @@ def report(t, res, f, wall, extra):
     for x in tests:
         kind = "prefill" if x["n_prompt"] else "decode"
         n = x["n_prompt"] or x["n_gen"]
-        row = {"kind": kind, "tokens": n, "wall_tok_s": round(x["avg_ts"], 3), "wall_tok_s_sd": round(x["stddev_ts"], 3),
-               "emulated_tok_s": round(x["avg_ts"] * f, 3)}
+        row = {"kind": kind, "tokens": n, "wall_tok_s": round(x["avg_ts"], 3),
+               "wall_tok_s_sd": round(x["stddev_ts"], 3), "emulated_tok_s": round(x["avg_ts"] * f, 3)}
         rows.append(row)
         t.log(f"{kind:7} {n:4} tokens: {row['emulated_tok_s']:.2f} tok/s emulated "
               f"({row['wall_tok_s']:.3f} ± {row['wall_tok_s_sd']:.3f} wall)")
@@ -174,7 +171,7 @@ def report(t, res, f, wall, extra):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="baseline_rpc", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="bench.baseline_rpc", description=__doc__.split("\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--nodes", type=int, choices=(8, 15), help="node 0 plus nodes running ggml-rpc-server")
     g.add_argument("--single", action="store_true", help="whole model on one 16-CPU node")
@@ -186,14 +183,13 @@ def main():
     ap.add_argument("-r", type=int, default=2, help="repetitions")
     ap.add_argument("--warm", action="store_true", help="load once over undilated links first to fill the tensor cache")
     a = ap.parse_args()
-    h.needs_root_and_nothing_up("baseline_rpc")
+    h.needs_root_and_nothing_up("bench.baseline_rpc")
     if not MODEL.exists():
-        sys.exit(f"baseline_rpc: no model at {MODEL}")
+        sys.exit(f"bench.baseline_rpc: no model at {MODEL}")
     name = ("single" if a.single else "single-pi" if a.single_pi else
             f"rpc{a.nodes}-{a.split}" + ("-nodelay" if a.delay_zero else ""))
     t = h.Test(name, "baseline")
-    t.data.update({"llama.cpp": h.git_version(ROOT / "third_party" / "llama.cpp"),
-                   "model": MODEL.name.split("-0000")[0]})
+    t.data.update({"llama.cpp": h.git_version(LLAMA), "model": model_tag(MODEL)})
     t.log(f"### baseline {name}: {time.strftime('%Y-%m-%d %H:%M:%S')}; -p {a.p} -n {a.n} -r {a.r}")
     try:
         (run_single if a.single else run_single_pi if a.single_pi else run_rpc)(t, a)

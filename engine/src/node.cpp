@@ -1,163 +1,509 @@
-// swarm-node: one node of a distributed Qwen4-35B-A3B.
-//
-//   swarm-node --info <model.gguf> [--layers a-b]       list the model's metadata and tensors
-//   swarm-node --ref <dir> --model <model.gguf> [-t 16] [--private]
-//       run llama.cpp's reference prompt on all layers in this process and compare with the
-//       tensors and tokens dump-ref saved in <dir>; exit 0 only if all match bit for bit
-//   swarm-node --layerwise <dir> --model <model.gguf> [-t 16] [--private]
-//       the same, every layer alone on llama.cpp's input for it
-//   --private: load the weights as a node does (private memory) instead of mapping them
-//   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
-//       --gen-out <file>: the greedy tokens without llama.cpp's fed, for run.py --check)
-//   swarm-node --plan <file> --id <i>   run node i of a pipeline (engine/run.py starts them)
-//   swarm-node --costs <model>          bytes each layer reads per token and stores, for plan.py
-#include <cstring>
-#include <string>
-#include <vector>
+// A node of the pipeline: its layers or rows of the output head, its sequences' state, and the
+// messages between nodes (the design notes, the design notes section 5).
+// Node 0 is the entry (client requests, the embeddings). The nodes with layers pass the hidden
+// state along; the last of them either holds the whole head or sends the last position's state
+// to the nodes holding rows of it. Every node with rows sends its best token (id and logit) to
+// node 0, which takes the best of them: the same token as greedy sampling over all logits.
+// With split layers (the design notes) groups of P nodes take the place of single
+// nodes: each node computes its share of every layer and sums the partial results with its group
+// (MSG_PARTIAL, NetExchange), rank r passes the state to rank r of the next group, and the last
+// group's nodes send their best token to node 0. Node 0 alone decides what group 0 computes next:
+// it hands the rest of group 0 each request, each next token (MSG_STEP) and each end, over one
+// connection per node, so all of group 0 steps the sequences in the same order (with several
+// requests in flight, nodes starting different steps would wait for each other's parts forever),
+// and every later group follows its rank of the group before.
+#include "node.h"
 
-#include "check.h"
-#include "model.h"
-#include "node_run.h"
-#include "ggml.h"
-#include "gguf_model.h"
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <tuple>
+
+#include "ggml-cpu.h"
+#include "net.h"
+#include "runner.h"
 #include "util.h"
 
-static void info(const std::string &path, int la, int lb)
-{
-	GgufModel m;
-	m.open(path);
-	printf("arch %s, %zu shards, %zu tensors\n", m.arch.c_str(), m.paths.size(), m.tensors.size());
-	m.print_keys(stdout);
-	uint64_t total = 0;
-	for (const auto &[name, t] : m.tensors)
-		total += t.nbytes;
-	printf("total %.2f GiB\n", total / 1073741824.0);
-	for (const auto &[name, t] : m.tensors) {
-		int il = -1;
-		if (sscanf(name.c_str(), "blk.%d.", &il) != 1)
-			il = -1;
-		bool want = il < 0 ? la < 0 : (il >= la && il <= lb);
-		if (!want)
-			continue;
-		const ggml_tensor *tm = t.meta;
-		printf("%-40s %-6s [%lld, %lld, %lld, %lld] %10.2f MiB shard %d\n", name.c_str(), ggml_type_name(tm->type),
-		       (long long)tm->ne[0], (long long)tm->ne[1], (long long)tm->ne[2], (long long)tm->ne[3],
-		       t.nbytes / 1048576.0, t.shard);
-	}
-}
+namespace {
 
-// bytes each layer reads per token (its weights, with n_used of the stacked experts), bytes it
-// stores, bytes its cache grows by with each token of context, and for split layers the bytes
-// every node of a split layer reads and stores whole and those of the K and V projections (split
-// by KV head, not by node);
-// for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
-// (a shard of the head reads the rest whole and its share of the rows). plan.py splits with these
-static void costs(const std::string &path)
-{
-	GgufModel m;
-	m.open(path);
-	const int L = m.key_i("qwen4exp.block_count"), E = m.key_i("qwen4exp.expert_count"),
-		  U = m.key_i("qwen4exp.expert_used_count");
-	// cache bytes per token of a QSA layer: K and V (f16), the raw indexer key and its share of a
-	// pooled one (f16); the recurrent layers keep a fixed state
-	const std::vector<int64_t> rec = m.key_arr_i("qwen4exp.attention.recurrent_layers"),
-				   cr = m.key_arr_i("qwen4exp.attention.compress_ratios");
-	const double kv = 2.0 * 2 * m.key_i("qwen4exp.attention.key_length") * m.key_i("qwen4exp.attention.head_count_kv");
-	const double idx = 2.0 * m.key_i("qwen4exp.attention.indexer.key_length");
-	std::vector<double> read(L, 0), stored(L, 0), rep_read(L, 0), rep_stored(L, 0), kvw(L, 0);
-	Hparams hp;
-	hp.load(m);
-	double head = 0, rows_bytes = 0;
-	int64_t vocab = 0;
-	for (const auto &[name, t] : m.tensors) {
-		int il;
-		if (sscanf(name.c_str(), "blk.%d.", &il) == 1) {
-			stored[il] += t.nbytes;
-			const double r = name.find("_exps.") != std::string::npos ? (double)t.nbytes * U / E : t.nbytes;
-			read[il] += r;
-			if (name.find(".attn_k.") != std::string::npos || name.find(".attn_v.") != std::string::npos)
-				kvw[il] += t.nbytes;
-			else if (split_cut(hp, name, 2, 0).dim < 0) {
-				rep_read[il] += r;
-				rep_stored[il] += t.nbytes;
+// Messages for the main thread: from the receiver thread as they arrive, and from the node itself.
+struct Inbox {
+	std::mutex mu;
+	std::condition_variable cv;
+	std::deque<Msg> q;
+
+	void push(Msg &&m, bool front = false)
+	{
+		{
+			std::lock_guard<std::mutex> g(mu);
+			if (front)
+				q.push_front(std::move(m));
+			else
+				q.push_back(std::move(m));
+		}
+		cv.notify_one();
+	}
+
+	Msg pop()
+	{
+		std::unique_lock<std::mutex> g(mu);
+		cv.wait(g, [this] { return !q.empty(); });
+		Msg m = std::move(q.front());
+		q.pop_front();
+		return m;
+	}
+};
+
+struct Seq {
+	std::unique_ptr<State> st;
+	uint32_t n_gen = 0, generated = 0;	// node 0: tokens to generate, generated so far
+	int parts = 0;				// node 0: answers of the head for this step so far,
+	uint32_t part_step = 0;			// for which step, and the best of them
+	int32_t best = -1;
+	float best_logit = 0;
+};
+
+struct Node;
+
+// A split layer's sync over the network: send this node's part to the other nodes of its group,
+// wait for theirs (messages for anything else wait in Node::later), add all in rank order.
+struct NetExchange : Exchange {
+	Node &n;
+	uint32_t seq, stepno;
+	int32_t pos;
+	int T;
+	NetExchange(Node &n_, uint32_t s, uint32_t st, int32_t p, int t) : n(n_), seq(s), stepno(st), pos(p), T(t) {}
+	void sum(int il, int k, std::vector<float> &part) override;
+};
+
+struct Node {
+	const Plan &plan;
+	int id;
+	Links lk;
+	bool entry = false, stage = false;
+	std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<std::vector<float>>> parts;	// (seq, pos, sync)
+	std::deque<Msg> later;		// messages that came while waiting for parts
+	Model m;
+	ggml_backend_t be = nullptr;
+	std::unique_ptr<Runner> r;
+	Trace trace;
+	std::map<int, std::unique_ptr<Sender>> out;	// by the node they go to
+	Sender client;
+	std::map<uint32_t, Seq> seqs;
+	Inbox inbox;
+	bool shutting = false;
+
+	Node(const Plan &p, int id_) : plan(p), id(id_), entry(id_ == 0) {}
+
+	// the nodes this one sends to (not itself)
+	std::vector<int> dests() const
+	{
+		std::vector<int> d = lk.peers;
+		if (lk.next >= 0)
+			d.push_back(lk.next);
+		d.insert(d.end(), lk.heads.begin(), lk.heads.end());
+		if (m.has_head)		// its best token, to node 0
+			d.push_back(0);
+		std::sort(d.begin(), d.end());
+		d.erase(std::unique(d.begin(), d.end()), d.end());
+		d.erase(std::remove(d.begin(), d.end(), id), d.end());
+		return d;
+	}
+
+	// a message for every node in to
+	void send_all(const std::vector<int> &to, const Msg &msg)
+	{
+		for (int t : to)
+			send(t, Msg(msg));
+	}
+
+	// the last step's times (Runner::times), started at t, for engine/analyze.py
+	void trace_step(uint32_t seq, uint32_t stepno, uint64_t t)
+	{
+		const StepTimes &x = r->times;
+		trace.add(EV_STEP, seq, stepno, (uint32_t)(x.build / 1000), x.compute, t);
+		trace.add(EV_SYNC, seq, stepno, x.graphs, x.wait, t);
+		if (r->pad.on())
+			trace.add(EV_CPU, seq, stepno, (uint32_t)(x.pad / 1000), x.mem, t);
+	}
+
+	void send(int to, Msg &&msg)
+	{
+		if (to == id)
+			inbox.push(std::move(msg), true);	// to itself (a single node is its own ring)
+		else
+			out.at(to)->send(std::move(msg));
+	}
+
+	State &state(uint32_t seq)
+	{
+		Seq &s = seqs[seq];
+		if (!s.st) {
+			s.st = std::make_unique<State>();
+			s.st->init(m, be, plan.ctx);
+		}
+		return *s.st;
+	}
+
+	// this node's best token of its rows, to node 0
+	void best_token(uint32_t seq, uint32_t stepno, int32_t pos, const std::vector<float> &logits)
+	{
+		const int32_t best = greedy(logits.data(), (int)logits.size());
+		const int32_t tok = (int32_t)m.head_lo + best;
+		Msg tk = make_msg(MSG_TOKEN, seq, stepno, pos, 1);
+		tk.data.resize(sizeof(int32_t) + sizeof(float));
+		memcpy(tk.data.data(), &tok, sizeof(int32_t));
+		memcpy(tk.data.data() + sizeof(int32_t), &logits[best], sizeof(float));
+		send(0, std::move(tk));
+	}
+
+	// one step of a sequence through this node's layers; pass the result on. final: the step
+	// produces a token (a decode step, or a prompt's last piece)
+	void step(uint32_t seq, uint32_t stepno, const int32_t *tokens, int T, const float *hidden, bool final = true)
+	{
+		State &st = state(seq);
+		const int pos = st.n_past;
+		StepOut res;
+		uint64_t t = now_ns();
+		StepIn in{ tokens, hidden, T, false };
+		in.skip_head = !final;
+		NetExchange ex(*this, seq, stepno, pos, T);
+		r->step(st, in, res, lk.P > 1 ? &ex : nullptr);
+		trace_step(seq, stepno, t);
+		if (m.has_head) {
+			if (final)
+				best_token(seq, stepno, pos + T, res.logits);
+			return;
+		}
+		const size_t col = res.hidden.size() / T;	// one position's state
+		if (lk.next >= 0) {
+			Msg fw = make_msg(final ? MSG_FORWARD : MSG_PREFILL, seq, stepno, pos, T);
+			const size_t tb = (size_t)T * sizeof(int32_t), hb = res.hidden.size() * sizeof(float);
+			fw.data.resize(tb + hb);
+			memcpy(fw.data.data(), tokens, tb);
+			memcpy(fw.data.data() + tb, res.hidden.data(), hb);
+			send(lk.next, std::move(fw));
+			return;
+		}
+		if (!final)		// a prompt's piece before the last: nothing for the head
+			return;
+		for (int h : lk.heads) {	// the head needs the last position only
+			Msg fw = make_msg(MSG_FORWARD, seq, stepno, pos + T - 1, 1);
+			fw.data.resize(sizeof(int32_t) + col * sizeof(float));
+			memcpy(fw.data.data(), &tokens[T - 1], sizeof(int32_t));
+			memcpy(fw.data.data() + sizeof(int32_t), res.hidden.data() + col * (T - 1), col * sizeof(float));
+			send(h, std::move(fw));
+		}
+	}
+
+	void end_seq(uint32_t seq)
+	{
+		seqs.erase(seq);
+		send_all(lk.followers, make_msg(MSG_END, seq, 0, 0, 0));	// they end it when node 0 says so
+		if (lk.next >= 0)
+			send(lk.next, make_msg(MSG_END, seq, 0, 0, 0));
+	}
+
+	// a partial result from another node of the group: (seq, pos, sync) -> by rank
+	void keep_part(const Msg &msg)
+	{
+		const MsgHeader &h = msg.h;
+		int32_t from, sync;
+		if (msg.data.size() < 2 * sizeof(int32_t))
+			die("node %d: a partial result of %zu bytes", id, msg.data.size());
+		memcpy(&from, msg.data.data(), sizeof(from));
+		memcpy(&sync, msg.data.data() + sizeof(from), sizeof(sync));
+		auto &v = parts[{ h.seq, h.pos, (uint32_t)sync }];
+		v.resize(lk.P);
+		if (from < 0 || from >= lk.P || from == lk.rank || !v[from].empty())
+			die("node %d: a partial result from rank %d for sequence %u, sync %d", id, from, h.seq, sync);
+		const float *f = (const float *)(msg.data.data() + 2 * sizeof(int32_t));
+		v[from].assign(f, f + (msg.data.size() - 2 * sizeof(int32_t)) / sizeof(float));
+	}
+
+	void handle(Msg &msg)
+	{
+		const MsgHeader &h = msg.h;
+		switch (h.type) {
+		case MSG_REQUEST: {
+			if (!entry && !lk.follower)
+				die("a request reached node %d", id);
+			send_all(lk.followers, msg);	// group 0 computes it together
+			if (seqs.count(h.seq))
+				die("request %u is already running", h.seq);
+			Seq &s = seqs[h.seq];
+			s.n_gen = h.step;
+			if (s.n_gen == 0)
+				die("request %u asks for no tokens", h.seq);
+			const int32_t *prompt = (const int32_t *)msg.data.data();
+			for (int b0 = 0; b0 < h.T; b0 += UBATCH) {	// in pieces, as llama.cpp; they flow on at once
+				const int n = std::min(UBATCH, h.T - b0);
+				step(h.seq, 0, prompt + b0, n, nullptr, b0 + n == h.T);
 			}
-		} else if (name.rfind("output", 0) == 0) {
-			head += t.nbytes;
-			if (name == "output.weight") {
-				rows_bytes = t.nbytes;
-				vocab = t.meta->ne[1];
+			break;
+		}
+		case MSG_FORWARD:
+		case MSG_PREFILL: {
+			const bool final = h.type == MSG_FORWARD;
+			const int32_t *tokens = (const int32_t *)msg.data.data();
+			const float *hidden = (const float *)(msg.data.data() + (size_t)h.T * sizeof(int32_t));
+			if (!stage) {		// rows of the head only
+				if (!final)
+					die("node %d: a prompt piece reached a node without layers", id);
+				StepOut res;
+				uint64_t t = now_ns();
+				r->head(hidden, h.T, res);
+				trace_step(h.seq, h.step, t);
+				best_token(h.seq, h.step, h.pos + h.T, res.logits);
+				break;
+			}
+			State &st = state(h.seq);
+			if (h.pos != st.n_past)
+				die("sequence %u: step at position %d, node %d is at %d", h.seq, h.pos, id, st.n_past);
+			step(h.seq, h.step, tokens, h.T, hidden, final);
+			break;
+		}
+		case MSG_TOKEN: {	// node 0: one node's best token of the head's rows it holds
+			if (!entry)
+				die("a token reached node %d", id);
+			auto it = seqs.find(h.seq);
+			if (it == seqs.end())
+				die("node %d: a token for sequence %u, which is not running", id, h.seq);
+			Seq &s = it->second;
+			int32_t tok;
+			float logit;
+			memcpy(&tok, msg.data.data(), sizeof(tok));
+			memcpy(&logit, msg.data.data() + sizeof(tok), sizeof(logit));
+			if (s.parts == 0) {
+				s.part_step = h.step;
+				s.best = tok;
+				s.best_logit = logit;
+			} else {
+				if (h.step != s.part_step)
+					die("sequence %u: a token of step %u while step %u is open", h.seq, h.step, s.part_step);
+				if (logit > s.best_logit || (logit == s.best_logit && tok < s.best)) {	// the first maximum
+					s.best = tok;
+					s.best_logit = logit;
+				}
+			}
+			if (++s.parts < lk.n_heads)
+				break;
+			s.parts = 0;
+			tok = s.best;
+			s.generated++;
+			const bool last = s.generated >= s.n_gen;
+			Msg o = make_msg(MSG_OUTPUT, h.seq, s.generated, h.pos, last ? 1 : 0);
+			o.data.resize(sizeof(tok));
+			memcpy(o.data.data(), &tok, sizeof(tok));
+			client.send(std::move(o));
+			if (last) {
+				end_seq(h.seq);
+				break;
+			}
+			if (!lk.followers.empty()) {	// the rest of group 0 steps with it, in node 0's order
+				Msg st = make_msg(MSG_STEP, h.seq, s.generated, h.pos, 1);
+				st.data.resize(sizeof(tok));
+				memcpy(st.data.data(), &tok, sizeof(tok));
+				send_all(lk.followers, st);
+			}
+			step(h.seq, s.generated, &tok, 1, nullptr);
+			break;
+		}
+		case MSG_STEP: {	// split layers, group 0: node 0's next token for a sequence
+			if (!lk.follower)
+				die("a step order reached node %d", id);
+			int32_t tok;
+			memcpy(&tok, msg.data.data(), sizeof(tok));
+			step(h.seq, h.step, &tok, 1, nullptr);
+			break;
+		}
+		case MSG_END:
+			if (!stage)
+				die("node %d has no sequences to end", id);
+			end_seq(h.seq);
+			break;
+		case MSG_SHUTDOWN: {	// on along the nodes' order: node 0's followers, the next node, the head's
+			std::vector<int> to = lk.followers;
+			if (lk.next >= 0)
+				to.push_back(lk.next);
+			to.insert(to.end(), lk.heads.begin(), lk.heads.end());
+			for (int t : to)
+				if (t != id)
+					send(t, make_msg(MSG_SHUTDOWN, 0, 0, 0, 0));
+			shutting = true;
+			break;
+		}
+		case MSG_PARTIAL:	// came before this node started that step
+			keep_part(msg);
+			break;
+		default:
+			die("node %d: unexpected message type %u", id, h.type);
+		}
+	}
+
+	// The receiver thread: accepts connections and reads whole messages as they arrive (the
+	// trace records when), for the main thread to take from the inbox; returns when woken.
+	void receive(int lfd, int wake_fd)
+	{
+		prctl(PR_SET_TIMERSLACK, 1UL);	// waits of microseconds (pad), not the default 50 us more
+		std::vector<pollfd> fds = { { lfd, POLLIN, 0 }, { wake_fd, POLLIN, 0 } };
+		for (;;) {
+			if (poll(fds.data(), fds.size(), -1) < 0) {
+				if (errno == EINTR)
+					continue;
+				die("poll: %s", strerror(errno));
+			}
+			if (fds[1].revents)
+				return;
+			for (size_t i = 0; i < fds.size(); i++) {
+				if (i == 1 || !(fds[i].revents & (POLLIN | POLLHUP)))
+					continue;
+				if (i == 0) {
+					int fd = accept_one(lfd);
+					Msg hello;
+					if (!read_msg(fd, hello) || hello.h.type != MSG_HELLO)
+						die("node %d: a connection without hello", id);
+					if (hello.h.step == ROLE_CLIENT) {	// before its requests reach the inbox
+						if (!entry)
+							die("a client connected to node %d", id);
+						client.start(fd, &trace);
+					}
+					fds.push_back({ fd, POLLIN, 0 });
+					continue;
+				}
+				Msg msg;
+				const uint64_t c0 = thread_cpu_ns();
+				if (!read_msg(fds[i].fd, msg)) {	// the peer closed (the client's socket is its sender's to close)
+					fds.erase(fds.begin() + i);
+					i--;
+					continue;
+				}
+				if (plan.pad_sw > 0)	// the slower machine reads it on another core: later, not busier
+					sleep_ns((uint64_t)(plan.pad_sw * (thread_cpu_ns() - c0)));
+				trace.add(EV_RECV, msg.h.seq, msg.h.step, msg.h.type, msg.h.sent_ns);
+				inbox.push(std::move(msg));
 			}
 		}
 	}
-	for (int il = 0; il < L; il++) {
-		const double cache = rec[il] ? 0 : kv + (cr[il] > 0 ? idx + idx / cr[il] : 0);
-		printf("layer %d %.0f %.0f %.0f %.0f %.0f %.0f\n", il, read[il], stored[il], cache, rep_read[il], rep_stored[il],
-		       kvw[il]);
-	}
-	printf("head %.0f %.0f %lld %.0f\n", head, head, (long long)vocab, rows_bytes);
-}
 
-static void usage()
-{
-	die("usage: swarm-node --info <model> [--layers a-b]\n"
-	    "       swarm-node --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file]]\n"
-	    "       swarm-node --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
-	    "       swarm-node --plan <file> --id <node>\n"
-	    "       swarm-node --costs <model>");
-}
+	int run()
+	{
+		const NodeSpec &me = plan.nodes[id];
+		trace.node = id;
+		m.load(plan.model, me.part, true);
+		stage = m.has_layers();
+		lk = plan_links(plan, id, m.hp.n_layer, m.hp.n_vocab, stage, m.has_head);
+		if ((entry || lk.follower) != m.has_embd)
+			die("node %d: the entry node (split: group 0) must hold layer 0", id);
+		be = ggml_backend_cpu_init();
+		ggml_backend_cpu_set_n_threads(be, plan.threads);
+		r = std::make_unique<Runner>(m, be);
+		r->pad.ops = plan.pad_ops;
+		r->pad.sw = plan.pad_sw;
+		r->pad.bw = plan.pad_bw;	// GB/s = bytes per ns
+		std::string what = stage ? strf("layers %d-%d", m.first, m.last) : std::string("");
+		if (m.has_head)
+			what += strf("%shead rows %lld-%lld", stage ? ", " : "", (long long)m.head_lo, (long long)m.head_hi);
+		fprintf(stderr, "node %d: %s%s, %.2f GiB (%.2f repacked, %.2f private)\n", id, what.c_str(),
+			entry ? ", entry" : "", m.w.bytes / 1073741824.0, m.w.repacked / 1073741824.0, m.w.priv / 1073741824.0);
 
-int main(int argc, char **argv)
-{
-	std::string info_path, mode, plan, costs_path;
-	int id = -1;
-	CheckOpts o;
-	int la = -1, lb = -1;
-	for (int i = 1; i < argc; i++) {
-		std::string a = argv[i];
-		if (a == "--private") {
-			o.private_mem = true;
-			continue;
+		int lfd = listen_on(me.ip, me.port);
+		int wake[2];
+		if (pipe2(wake, O_CLOEXEC) != 0)
+			die("pipe: %s", strerror(errno));
+		std::thread rx([&] { receive(lfd, wake[0]); });
+		printf("ready\n");
+		fflush(stdout);
+		for (int to : dests()) {
+			const NodeSpec &nx = plan.nodes[to];
+			auto s = std::make_unique<Sender>();
+			s->pad = plan.pad_sw;
+			s->start(connect_to(nx.ip, nx.port, 600000), &trace);
+			s->send(make_msg(MSG_HELLO, 0, ROLE_UPSTREAM, 0, 0));
+			out[to] = std::move(s);
 		}
-		if (i + 1 >= argc)
-			usage();
-		if (a == "--info")
-			info_path = argv[++i];
-		else if (a == "--ref" || a == "--layerwise") {
-			mode = a;
-			o.dir = argv[++i];
-		} else if (a == "--plan")
-			plan = argv[++i];
-		else if (a == "--id")
-			id = atoi(argv[++i]);
-		else if (a == "--costs")
-			costs_path = argv[++i];
-		else if (a == "--model")
-			o.model = argv[++i];
-		else if (a == "-t")
-			o.threads = atoi(argv[++i]);
-		else if (a == "--split")
-			o.split = atoi(argv[++i]);
-		else if (a == "--gen-out")
-			o.gen_out = argv[++i];
-		else if (a == "--layers") {
-			if (sscanf(argv[++i], "%d-%d", &la, &lb) != 2)
-				usage();
-		} else
-			usage();
-	}
-	if (!info_path.empty()) {
-		info(info_path, la, lb);
+
+		while (!shutting) {
+			Msg msg;
+			if (!later.empty()) {
+				msg = std::move(later.front());
+				later.pop_front();
+			} else
+				msg = inbox.pop();
+			handle(msg);
+		}
+		if (write(wake[1], "x", 1) != 1)
+			die("cannot wake the receiver");
+		rx.join();
+		close(wake[0]);
+		close(wake[1]);
+		if (!plan.trace_dir.empty())
+			trace.write(strf("%s/node%d.trace", plan.trace_dir.c_str(), id));
+		for (auto &[to, s] : out)
+			s->stop();
+		client.stop();
+		close(lfd);
+		fprintf(stderr, "node %d: done\n", id);
 		return 0;
 	}
-	if (!costs_path.empty()) {
-		costs(costs_path);
-		return 0;
+};
+
+void NetExchange::sum(int il, int k, std::vector<float> &part)
+{
+	const uint32_t sync = 2 * il + k;
+	const auto key = std::make_tuple(seq, pos, sync);
+	for (int to : n.lk.peers) {
+		Msg pm = make_msg(MSG_PARTIAL, seq, stepno, pos, T);
+		const int32_t head[2] = { n.lk.rank, (int32_t)sync };
+		pm.data.resize(sizeof(head) + part.size() * sizeof(float));
+		memcpy(pm.data.data(), head, sizeof(head));
+		memcpy(pm.data.data() + sizeof(head), part.data(), part.size() * sizeof(float));
+		n.send(to, std::move(pm));
 	}
-	if (!plan.empty())
-		return run_node(read_plan(plan), id);
-	if (mode.empty() || o.model.empty())
-		usage();
-	if (o.split > 0)
-		return (mode == "--ref" ? check_split(o) : check_split_layerwise(o)) ? 0 : 1;
-	return (mode == "--ref" ? check_ref(o) : check_layerwise(o)) ? 0 : 1;
+	auto have = [&] {
+		auto it = n.parts.find(key);
+		int got = 0;
+		if (it != n.parts.end())
+			for (const auto &v : it->second)
+				got += !v.empty();
+		return got == (int)n.lk.peers.size();
+	};
+	while (!have()) {
+		Msg msg = n.inbox.pop();
+		if (msg.h.type == MSG_PARTIAL)
+			n.keep_part(msg);
+		else
+			n.later.push_back(std::move(msg));
+	}
+	std::vector<std::vector<float>> &v = n.parts[key];
+	v[n.lk.rank] = std::move(part);
+	for (const auto &x : v)
+		if (x.size() != v[n.lk.rank].size())
+			die("node %d: partial results of %zu and %zu values", n.id, x.size(), v[n.lk.rank].size());
+	part = v[0];		// in rank order, the same on every node
+	for (int r = 1; r < n.lk.P; r++)
+		for (size_t i = 0; i < part.size(); i++)
+			part[i] += v[r][i];
+	n.parts.erase(key);
+}
+
+} // namespace
+
+int run_node(const Plan &plan, int id)
+{
+	if (id < 0 || id >= (int)plan.nodes.size())
+		die("node %d is not in the plan", id);
+	Node n(plan, id);
+	return n.run();
 }

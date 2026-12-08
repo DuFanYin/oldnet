@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "ggml-cpu.h"
-#include "model.h"
+#include "runner.h"
 #include "util.h"
 
 namespace {
@@ -349,7 +349,7 @@ struct SplitGroup {
 		out.resize(P);
 		std::vector<std::thread> th;
 		for (int k = 0; k < P; k++)
-			th.emplace_back([&, k] { r[k]->step_split(*st[k], in, out[k], *ex[k]); });
+			th.emplace_back([&, k] { r[k]->step(*st[k], in, out[k], ex[k].get()); });
 		for (auto &t : th)
 			t.join();
 		for (int k = 1; k < P; k++)
@@ -430,10 +430,10 @@ bool check_split(const CheckOpts &o)
 			break;
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
 		run(&t, 1, true);
-		build += r[0]->build_ns / 1e6;
-		compute += r[0]->compute_ns / 1e6;
-		wait += r[0]->wait_ns / 1e6;
-		graphs += r[0]->graphs;
+		build += r[0]->times.build / 1e6;
+		compute += r[0]->times.compute / 1e6;
+		wait += r[0]->times.wait / 1e6;
+		graphs += r[0]->times.graphs;
 	}
 	const double n = gen.size() - 1;
 	printf("decode, node 0, per step: %.0f graphs, build %.2f ms, compute %.2f ms, waiting for the others %.2f ms\n",
