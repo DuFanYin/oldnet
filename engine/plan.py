@@ -27,7 +27,8 @@ def costs(model):
     """{"read": [bytes read per token by layer], "stored": [bytes stored by layer], "cache": [cache bytes per
     token of context by layer], "rep_read", "rep_stored": [bytes every node of a split layer reads, stores
     whole], "kv": [bytes of the K and V projections], "head": head bytes, "vocab": rows of output.weight,
-    "rows_bytes": bytes of output.weight}"""
+    "rows_bytes": bytes of output.weight, "arch": {"experts", "used", "n_embd", "hc", "ssm_vheads",
+    "ssm_state"}}"""
     out = subprocess.run([str(BUILD / "swarm-node"), "--costs", str(model)], capture_output=True, text=True,
                          check=True).stdout
     c = {"read": [], "stored": [], "cache": [], "rep_read": [], "rep_stored": [], "kv": []}
@@ -38,6 +39,9 @@ def costs(model):
                 c[k].append(float(x))
         elif f[0] == "head":
             c.update(head=float(f[1]), vocab=int(f[3]), rows_bytes=float(f[4]))
+        elif f[0] == "arch":
+            c["arch"] = dict(zip(("experts", "used", "n_embd", "hc", "ssm_vheads", "ssm_state"),
+                                 map(int, f[1:7]), strict=True))
     return c
 
 
@@ -154,10 +158,17 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
     return out
 
 
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None, multicast=0):
+def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None, multicast=0,
+          leaves=None, survival=None):
     """the plan file; split layers over P nodes: ranges are the groups', rows the last group's nodes';
     pad (ops, sw, wall GB/s): emulating a slower CPU (the design notes); multicast: the
-    port the groups' partial results go to by multicast (the design notes), 0 for TCP"""
+    port the groups' partial results go to by multicast (the design notes), 0 for TCP;
+    leaves: each node's access switch. survival (split layers; the design notes,
+    12.1): {"copies": nodes per position, addrs having copy 0's nodes first, then copy 1's...;
+    "beat_ms", "storage_mbs", "netcopy_mbs": wall clock; "store": shares a node stores; "target":
+    hot copies a position should have}"""
+    sv = survival or {}
+    copies = sv.get("copies", 1)
     lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
     if multicast:
         lines.append(f"multicast {multicast}")
@@ -165,14 +176,26 @@ def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, 
         lines.append(f"pad {pad[0]:.4g} {pad[1]:.4g} {pad[2]:.4g}")
     if trace:
         lines.append(f"trace {trace}")
+    for key, name in (("beat_ms", "beat"), ("store", "store"), ("storage_mbs", "storage"),
+                      ("netcopy_mbs", "netcopy"), ("target", "target")):
+        if sv.get(key):
+            lines.append(f"{name} {sv[key]:g}")
     if P:
+        S = len(ranges) * P
+        if len(addrs) != S * copies:
+            raise ValueError(f"{len(addrs)} addresses for {S} positions x {copies} copies")
         for i, (ip, port) in enumerate(addrs):
-            g, r = divmod(i, P)
+            k, s = divmod(i, S)
+            g, r = divmod(s, P)
             a, b = ranges[g]
             head = f" head {rows[r][0]} {rows[r][1]}" if g == len(ranges) - 1 else ""
-            lines.append(f"node {i} {ip} {port} layers {a} {b}{head} split {g} {r} {P}")
+            leaf = f" leaf {leaves[i]}" if leaves else ""
+            lines.append(f"node {i} {ip} {port}{leaf} layers {a} {b}{head} split {g} {r} {P}" +
+                         (f" copy {k}" if k else ""))
         Path(path).write_text("\n".join(lines) + "\n")
         return
+    if copies != 1:
+        raise ValueError("copies need split layers")
     for i, ((a, b), (ip, port)) in enumerate(zip(ranges, addrs, strict=False)):  # addrs go on with the head's nodes
         whole = f" head 0 {c['vocab']}" if not rows and i == len(ranges) - 1 else ""
         lines.append(f"node {i} {ip} {port} layers {a} {b}{whole}")

@@ -99,7 +99,7 @@ A group of P nodes shares every layer of its range (`run.py --split-layers P`; [
 
 ### One request
 
-One request on the emulated nodes (`spread` placement: the nodes of a group compute at once); a node's memory: weights and the cache of 2048 tokens. resctrl's cap does not hold for a node that reads in bursts of a few milliseconds ([stage0-results.md](stage0-results.md#bursts)), and nodes of split layers do: measured with resctrl's monitoring counters they read at 11.5-15.5 GB/s while computing, pipeline nodes at 10.0. The last columns scale each node's compute to the cap.
+One request on the emulated nodes (`spread` placement: the nodes of a group compute at once); a node's memory: weights and the cache of 2048 tokens. resctrl's cap does not hold for a node that reads in bursts of a few milliseconds ([emulator-results.md](emulator-results.md#bursts-burst)), and nodes of split layers do: measured with resctrl's monitoring counters they read at 11.5-15.5 GB/s while computing, pipeline nodes at 10.0. The last columns scale each node's compute to the cap.
 
 | nodes | layout | per node | measured | bandwidth | at the cap | of one node | model |
 |---|---|---|---|---|---|---|---|

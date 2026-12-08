@@ -11,7 +11,7 @@
 //       --gen-out <file>: the greedy tokens without llama.cpp's fed, for run.py --check;
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
 //   swarm-node --plan <file> --id <i>   run node i of a pipeline (engine/run.py starts them)
-//   swarm-node --costs <model>          bytes each layer reads per token and stores, for plan.py
+//   swarm-node --costs <model>          bytes each layer reads per token and stores, and the model's shape, for plan.py
 #include <cstring>
 #include <string>
 #include <vector>
@@ -60,13 +60,13 @@ static void costs(const std::string &path)
 		  U = m.key_i("qwen4exp.expert_used_count");
 	// cache bytes per token of a QSA layer: K and V (f16), the raw indexer key and its share of a
 	// pooled one (f16); the recurrent layers keep a fixed state
-	const std::vector<int64_t> rec = m.key_arr_i("qwen4exp.attention.recurrent_layers"),
-				   cr = m.key_arr_i("qwen4exp.attention.compress_ratios");
+	const std::vector<int64_t> cr = m.key_arr_i("qwen4exp.attention.compress_ratios");
 	const double kv = 2.0 * 2 * m.key_i("qwen4exp.attention.key_length") * m.key_i("qwen4exp.attention.head_count_kv");
 	const double idx = 2.0 * m.key_i("qwen4exp.attention.indexer.key_length");
 	std::vector<double> read(L, 0), stored(L, 0), rep_read(L, 0), rep_stored(L, 0), kvw(L, 0);
 	Hparams hp;
 	hp.load(m);
+	const std::vector<int64_t> &rec = hp.recurrent;
 	double head = 0, rows_bytes = 0;
 	int64_t vocab = 0;
 	for (const auto &[name, t] : m.tensors) {
@@ -95,6 +95,7 @@ static void costs(const std::string &path)
 		       kvw[il]);
 	}
 	printf("head %.0f %.0f %lld %.0f\n", head, head, (long long)vocab, rows_bytes);
+	printf("arch %d %d %d %d %d %d\n", E, U, hp.n_embd, hp.hc, hp.ssm_vheads, hp.ssm_state);
 }
 
 static void usage()

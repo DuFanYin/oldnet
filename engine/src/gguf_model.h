@@ -24,6 +24,11 @@ struct GgufModel {
 	std::map<std::string, TensorInfo> tensors;
 	std::string arch;
 
+	GgufModel() = default;
+	GgufModel(const GgufModel &) = delete;
+	GgufModel &operator=(const GgufModel &) = delete;
+	~GgufModel();
+
 	// open the first shard and every other shard it names (split.count)
 	void open(const std::string &first);
 

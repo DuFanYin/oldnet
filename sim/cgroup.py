@@ -4,10 +4,11 @@ Docker mounts the container's cgroup read-only with no controllers delegated.
 init() remounts it read-write, moves the container's processes into a leaf
 cgroup "init" (cgroup v2 allows no processes next to delegated controllers),
 and delegates cpu, cpuset, memory and pids to "swarm", under which every node
-gets "swarm/swn<i>". `docker exec` must still work afterwards; init_test() checks
+gets "swarm/n<i>". `docker exec` must still work afterwards; init_test() checks
 that with a dead-man switch before anything relies on it.
 """
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -115,7 +116,7 @@ def destroy():
     """Kill whatever runs in the nodes (only processes we started there) and remove their cgroups."""
     if not SWARM.is_dir():
         return 0
-    dirs = [d for d in SWARM.iterdir() if d.is_dir() and d.name.startswith("swn")]
+    dirs = [d for d in SWARM.iterdir() if d.is_dir() and re.fullmatch(r"n\d+", d.name)]
     for d in dirs:
         if _procs(d):
             _w(d / "cgroup.kill", 1)

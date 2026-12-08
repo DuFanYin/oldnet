@@ -1,4 +1,4 @@
-// vb_tick: how long a node is kept off the CPU.
+// scheduling: how long a node is kept off the CPU.
 //
 //   --mode hiccup  spin reading the clock; every gap between two reads longer than
 //                  --thresh-us is a pause (the node was not running). Reports the
@@ -8,7 +8,7 @@
 //                  message arrives while the node's CPU is busy with other nodes.
 // Prints one JSON line.
 //
-// usage: vb_tick --mode hiccup|wake [--thresh-us 20] [--period-us 1000] [--start <ns>] [--dur <s>]
+// usage: scheduling --mode hiccup|wake [--thresh-us 20] [--period-us 1000] [--start <ns>] [--dur <s>]
 #include "common.h"
 #include <sys/prctl.h>
 
@@ -31,13 +31,13 @@ int main(int argc, char **argv)
 		case 't': thresh_us = strtol(optarg, NULL, 10); break;
 		case 'p': period_us = strtol(optarg, NULL, 10); break;
 		default:
-			fprintf(stderr, "usage: vb_tick --mode hiccup|wake [--thresh-us N] [--period-us N] "
+			fprintf(stderr, "usage: scheduling --mode hiccup|wake [--thresh-us N] [--period-us N] "
 				"[--start NS] [--dur S]\n");
 			return 2;
 		}
 	}
 	if (!mode || (strcmp(mode, "hiccup") && strcmp(mode, "wake")) || thresh_us < 1 || period_us < 10) {
-		fprintf(stderr, "vb_tick: --mode hiccup or wake; --thresh-us >= 1, --period-us >= 10\n");
+		fprintf(stderr, "scheduling: --mode hiccup or wake; --thresh-us >= 1, --period-us >= 10\n");
 		return 2;
 	}
 

@@ -93,7 +93,18 @@ struct G {
 	// the last state_cols columns go back into the state
 	ggml_tensor *with_history(ggml_tensor *state, ggml_tensor *x3, std::vector<ggml_tensor *> &stores);
 
-	ggml_tensor *deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores);
+	// Gated DeltaNet in two halves (the design notes, 2b): the projections give the conv's
+	// input qkv3 [qkv, T, 1], z, the decay g and beta [1, Hv, T, 1]; the recurrence takes qkv3, g and
+	// beta, updates the conv history and the state, and gives the output [S, Hv, T, 1]. A copy
+	// standing by runs the recurrence alone on what its primary's projections gave (rec: filled).
+	struct DeltaIn {
+		ggml_tensor *qkv3, *z, *g, *beta;
+	};
+	DeltaIn deltanet_in(const LayerW &l, ggml_tensor *x, int il);
+	ggml_tensor *deltanet_recur(const LayerW &l, State &st, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
+				    std::vector<ggml_tensor *> &stores);
+	ggml_tensor *deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores,
+			      DeltaIn *rec = nullptr);
 
 	ggml_tensor *rope(ggml_tensor *x, ggml_tensor *pos);
 

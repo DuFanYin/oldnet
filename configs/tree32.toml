@@ -1,4 +1,4 @@
-# 32 Pi-class nodes in 4 groups of 8, one switch per group and a core switch.
+# 32 Pi-class nodes, 8 on each of 4 access switches under a core switch.
 name = "tree32"
 
 [nodes]
@@ -9,9 +9,9 @@ placement = "ccd"
 [network]
 impl = "netem"
 topology = "tree"
-group_size = 8
+leaf_size = 8
 access = { rate = "1gbit", delay = "0.2ms" }
-uplink = { rate = "10gbit", delay = "0.3ms" }
+fabric = { rate = "10gbit", delay = "0.3ms" }
 
 [cpu]
 mode = "share"
@@ -19,6 +19,6 @@ mode = "share"
 
 [emulation]
 # With all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s: links run 5.7x
-# slower (bench/stage0.py calib). Right only when all nodes run at once: two nodes share each
+# slower (python -m bench calib). Right only when all nodes run at once: two nodes share each
 # thread here, too many for per-node resctrl caps (docs/emulator.md).
 dilation = 5.7

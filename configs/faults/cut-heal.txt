@@ -1,0 +1,3 @@
+# a primary cut off, then back: its copy took over, so it must stop
+at 2 cut 2
+at 4 heal 2

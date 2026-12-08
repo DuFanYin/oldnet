@@ -1,0 +1,2 @@
+# a primary stopped for 0.2 s: slow, not dead (no change)
+at 2 stop 2 0.2

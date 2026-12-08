@@ -1,7 +1,8 @@
-# Stage 0 microbenchmarks; built inside the swarm container into bench/build/.
+# The probes: small programs bench/ runs inside the nodes; built inside the swarm container
+# into bench/probes/build/.
 CC ?= cc
 CFLAGS ?= -O3 -march=native -Wall -Wextra
-PROGS := vb_matvec vb_tick vb_stream vb_net
+PROGS := matvec stream latency scheduling
 B := build
 
 all: $(addprefix $(B)/,$(PROGS))

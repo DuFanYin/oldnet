@@ -1,0 +1,2 @@
+# the owner (seat 0's primary) dies; the client moves to the new one
+at 2 kill 0

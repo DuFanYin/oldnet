@@ -1,11 +1,9 @@
-"""Link shaping with one netem qdisc on each end of every node's veth.
+"""Link shaping with one netem qdisc on each end of every link's veth pair.
 
-The bridge-side end shapes traffic towards the node, the node's eth0 shapes
-traffic from it, so each direction of the access link gets the configured rate,
-delay, jitter and loss once. Between two nodes a packet crosses two access
-links: one-way delay is twice the link delay. In a tree, each group's uplink
-(swg<g>u on the group bridge, swg<g>c on the core) is shaped the same way, so a
-packet between groups also crosses two uplinks.
+Each end shapes what leaves through it, so each direction of a link gets its configured rate,
+delay, jitter and loss once (sim/network.py's link "shaping": the configured link, dilated).
+Between two nodes of an access switch a packet crosses two access links: one-way delay is twice
+the access delay; between access switches it also crosses the fabric links of its path.
 """
 from sim import netns
 
@@ -24,13 +22,10 @@ def netem_args(link):
 
 
 def apply(topo):
-    # topo["shaping"] is the configured links after time dilation (the same when there is none)
-    spec = netem_args(topo["shaping"]["access"])
-    host = [f"qdisc replace dev {n['veth']} root netem {spec}" for n in topo["nodes"]]
-    if topo["topology"] == "tree":
-        # both ends of each group's uplink: towards the core and back down to the group
-        up = netem_args(topo["shaping"]["uplink"])
-        host += [f"qdisc replace dev swg{g}{end} root netem {up}" for g in range(topo["groups"]) for end in "uc"]
-    netns.run_batch(host, tool="tc")
-    for n in topo["nodes"]:
-        netns.run_batch([f"qdisc replace dev eth0 root netem {spec}"], netns=n["ns"], tool="tc")
+    by_ns = {}
+    for ln in topo["links"]:
+        spec = netem_args(ln["shaping"])
+        for e in ln["ends"]:
+            by_ns.setdefault(e["ns"], []).append(f"qdisc replace dev {e['dev']} root netem {spec}")
+    for ns, lines in by_ns.items():
+        netns.run_batch(lines, netns=ns, tool="tc")

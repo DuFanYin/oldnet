@@ -6,6 +6,14 @@
 #include "gguf.h"
 #include "util.h"
 
+GgufModel::~GgufModel()
+{
+	for (gguf_context *g : shards)
+		gguf_free(g);
+	for (ggml_context *c : metas)
+		ggml_free(c);
+}
+
 // "...-00001-of-00003.gguf" -> the path of shard i (0-based)
 static std::string shard_path(const std::string &first, int i, int n)
 {

@@ -1,0 +1,2 @@
+# a primary stopped for 2 s: its copy takes over; back, it must stop
+at 2 stop 2 2.0

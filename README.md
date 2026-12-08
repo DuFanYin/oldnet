@@ -5,7 +5,7 @@ Run one LLM split across many small, slow machines on a network, and see where t
 ![emulator architecture](docs/figures/arch.svg)
 
 - [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
-- [docs/stage0-results.md](docs/stage0-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
+- [docs/emulator-results.md](docs/emulator-results.md): how faithful the emulation is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
 - [docs/baseline-results.md](docs/baseline-results.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
 - [docs/engine.md](docs/engine.md): swarm's own engine: its code, pipelines, the output head on nodes of its own, split layers, nodes padded to a Raspberry Pi's CPU, and how runs are measured.
 - [docs/engine-results.md](docs/engine-results.md): what the engine measures: correctness, where a token's time goes, several requests, long context, split layers, Raspberry Pi 5 and 4 nodes.
@@ -17,12 +17,13 @@ Run one LLM split across many small, slow machines on a network, and see where t
 sim/       the emulator: __main__.py (its command line), topo.py (configs), cpus.py, devices.py (the machines
            nodes stand for), netns.py, netem.py, cgroup.py, rdt.py, launch.py + launch.c (running programs in
            nodes), harness.py (running experiments on it)
-bench/     the emulator's checks and baseline: microbenchmarks (vb_*.c), stage0.py, baseline_rpc.py (llama.cpp RPC)
+bench/     the emulator's checks (python -m bench), the network at scale (scale.py), the llama.cpp RPC
+           baseline (llama_rpc.py); probes/: the small programs they run in the nodes
 engine/    swarm's engine on ggml: swarm-node, swarm-client (src/), plan.py, run.py, check.py, analyze.py
 configs/   experiment configs (star8.toml, tree32.toml)
 docs/      documentation and figures
 Dockerfile the swarm container's image
-runs/      not tracked: sim/ (what the emulator has up), engine/, stage0/, baseline/ (raw output of runs),
+runs/      not tracked: sim/ (what the emulator has up), engine/, emulator/ (stage0/ before 12-08), baseline/ (raw output of runs),
            ref/ (llama.cpp's reference outputs), worktrees/ (older commits checked out to measure again)
 ```
 
@@ -63,7 +64,7 @@ docker exec -u root swarm uv run -m sim down
 Validation:
 
 ```bash
-docker exec -u root swarm uv run -m bench.stage0 cgroup calib burst v1 v2 v3 v4 v5 dilation  # nothing may be up
+docker exec -u root swarm uv run -m bench all          # the emulator's checks; nothing may be up
 docker exec swarm uv run -m engine.check                                             # engine = llama.cpp, bit for bit
 docker exec -u root swarm uv run -m engine.run --nodes 8 --check                     # engine on 8 emulated nodes
 docker exec swarm uv run -m engine.check --long                                      # also prompts of 1.9K-13K tokens (slow)

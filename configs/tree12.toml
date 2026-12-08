@@ -1,0 +1,13 @@
+# 12 Pi-class nodes, tree: 3 access switches of 4 (sim verify).
+name = "tree12"
+
+[nodes]
+count = 12
+profile = "pi5"
+
+[network]
+impl = "netem"
+topology = "tree"
+leaf_size = 4
+access = { rate = "1gbit", delay = "0.2ms" }
+fabric = { rate = "10gbit", delay = "0.3ms" }

@@ -1,0 +1,2 @@
+# a primary dies in the prompt: the sequence is computed again
+at 0.1 kill 3

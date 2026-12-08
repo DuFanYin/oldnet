@@ -1,0 +1,3 @@
+# 32 nodes, tree (--topology tree --leaf-size 8 --copies 2): every node under access switch 2 dies
+# (copy 1 of seats 0-7); their primaries drop them, nothing pauses
+at 3 kill-leaf 2

@@ -1,0 +1,5 @@
+# 32 nodes, tree (--topology tree --leaf-size 8 --copies 2): the core dies for 2 s. Every access
+# switch is alone: no node has a quorum, so nothing changes; the run goes on once the core is back
+# and the routes are up again
+at 3 kill-switch core
+at 5 heal-switch core

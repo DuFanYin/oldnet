@@ -1,7 +1,7 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the swarm container).
 
-Used by bench.stage0 (emulator checks), bench.baseline_rpc (llama.cpp) and engine.run (swarm's
+Used by bench (the emulator's checks), bench.scale, bench.llama_rpc (llama.cpp) and engine.run (swarm's
 engine). Each run writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes'
 output, and the configs it brought up.
 """
@@ -10,6 +10,7 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from contextlib import contextmanager
@@ -90,16 +91,22 @@ def config_file(name):
 
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
-             cpus=CCD0, device="pi5", loss=None, rate=None):
+             cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None, spines=None,
+             fabric=None, rdt=True):
     """count nodes standing for device (sim/devices.py): one hardware thread each, memory bandwidth
-    capped by resctrl at the device's / dilation with 2 MB of L3 (dilation 1: no caps), all on one
-    switch with configs/tree32.toml's access links (1 Gbit, 0.2 ms; rate, delay and loss if given,
-    e.g. "10gbit", "0.05ms", "1%") unless links is False. placement "ccd"
+    capped by resctrl at the device's / dilation with 2 MB of L3 (also with dilation 1: a device slower
+    than the host, sim/devices.py), all on one switch with configs/tree32.toml's access links (1 Gbit,
+    0.2 ms; rate, delay and loss if given,
+    e.g. "10gbit", "0.05ms", "1%") unless links is False; or another topology (sim/network.py) of
+    access switches of leaf_size nodes, with tree32's fabric links unless fabric is given ({"rate",
+    "delay"}), and spines for leaf-spine. placement "ccd"
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
-    CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen)."""
+    CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen).
+    rdt False: no memory bandwidth cap (resctrl gives 15 groups a CCD; for testing what nodes do,
+    not how fast)."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
            "profiles": {"pi": {"cpu": 1, "memory": memory, "device": device}},
-           "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": dilation > 1}}
+           "cpu": {"mode": "share"}, "emulation": {"dilation": dilation, "rdt": rdt}}
     if links:
         access = dict(config_file("tree32.toml")["network"]["access"])
         if rate is not None:
@@ -108,7 +115,12 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
             access["delay"] = delay
         if loss is not None:
             access["loss"] = loss
-        cfg["network"] = {"topology": "star", "access": access}
+        cfg["network"] = {"topology": topology, "access": access}
+        if topology != "star":
+            cfg["network"]["leaf_size"] = leaf_size
+            cfg["network"]["fabric"] = fabric or dict(config_file("tree32.toml")["network"]["fabric"])
+        if topology == "leaf-spine":
+            cfg["network"]["spines"] = spines
         if initcwnd:
             cfg["network"]["initcwnd"] = initcwnd
     return cfg
@@ -130,9 +142,9 @@ def up(t, cfg):
 
 
 def spawn(t, st, node_id, cmd, tag):
-    """Start cmd in a node (its namespace, cgroup and CPUs); output to <tag>.swn<id>.out."""
+    """Start cmd in a node (its namespace, cgroup and CPUs); output to <tag>.n<id>.out."""
     topo = st["topo"]
-    out = t.out / f"{tag}.swn{node_id}.out"
+    out = t.out / f"{tag}.n{node_id}.out"
     with open(out, "w") as f:
         p = subprocess.Popen(launch.argv(topo, topo["nodes"][node_id], cmd),
                              stdout=f, stderr=subprocess.STDOUT)
@@ -258,6 +270,42 @@ def log_noise(t):
                       (f"; on the free other thread of its core up to {max(x['sibling_busy'] for x in free):.1%}"
                        if free else "; every other thread holds a node"))
     t.data["other_cpu"] = t.noise
+
+
+class AnonPeak:
+    """Each node's most anonymous memory while it lasts (its cgroup's memory.stat anon, read every
+    interval s): what its process holds, without the page cache its file reads leave, which memory.peak
+    counts. .peak: bytes per node."""
+
+    def __init__(self, topo, interval=2.0):
+        self.topo, self.interval = topo, interval
+        self.peak = [0] * len(topo["nodes"])
+        self._stop = threading.Event()
+
+    def sample(self):
+        for i, n in enumerate(self.topo["nodes"]):
+            try:
+                stat = (cgroup.SWARM / n["ns"] / "memory.stat").read_text()
+            except OSError:
+                continue
+            anon = next((int(line.split()[1]) for line in stat.splitlines() if line.startswith("anon ")), 0)
+            self.peak[i] = max(self.peak[i], anon)
+
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            self.sample()
+
+    def __enter__(self):
+        self.sample()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join()
+        self.sample()
+        return False
 
 
 def mbm_bytes(topo):

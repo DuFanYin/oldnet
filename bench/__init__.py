@@ -1,2 +1,3 @@
-"""Measurements on the emulator other than the engine: microbenchmarks (vb_*.c), the emulator's checks
-(stage0) and the llama.cpp RPC baseline (baseline_rpc)."""
+"""Measurements on the emulator other than the engine: its checks (python -m bench: isolation, CPU,
+scheduling, memory, network), the network at scale (bench.scale) and the llama.cpp RPC baseline
+(bench.llama_rpc). The probes they run inside nodes are in bench/probes/."""

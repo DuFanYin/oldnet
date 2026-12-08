@@ -30,14 +30,17 @@ struct StepIn {
 struct StepOut {
 	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
 	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
+	bool left = false;			// the exchange said to leave the step: the state is half
+						// written and nothing came out (the sequence is dropped)
 };
 
 // A split layer's sync (the design notes, section 3): every node of the layer gives its
 // partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
 // the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
+// sum returns false if the step is to be left (its sequence starts again: the design notes).
 struct Exchange {
 	virtual ~Exchange() = default;
-	virtual void sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
+	virtual bool sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
 };
 
 // Where the last step's wall time went, in ns. build: building graphs, allocating them, setting
@@ -85,6 +88,19 @@ struct Runner {
 	// st is going away: drop the graphs kept for it (they compute on its tensors)
 	void forget(const State &st);
 
+	// what the graphs hold beyond the weights and the states, for the node's log
+	std::string memory() const;
+
+	// Copies standing by (the design notes, 2b). record: keep what the DeltaNet layers'
+	// projections gave in each step. pack: what a copy needs to follow the last step (T tokens
+	// from n_past) of st: its tokens, per layer the recorded projections (DeltaNet) or the cache
+	// rows the step wrote (attention), the PLE history's new columns. replay: a copy's st follows
+	// it: the cache rows written, the DeltaNet recurrence run on the projections (the same ops as
+	// the primary's, so the state is the same bit for bit).
+	bool record = false;
+	void pack(const State &st, int n_past, int T, std::vector<char> &out) const;
+	void replay(State &st, const char *data, size_t n, int T);
+
 	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
 
 private:
@@ -96,6 +112,7 @@ private:
 	// the mixes' weights), in the node's memory, not the host's: for one token, and for the last
 	// larger step
 	std::unique_ptr<Carry> carry1, carryT;
+	std::vector<std::vector<float>> rec_qkv, rec_g, rec_beta;	// record: by layer, the last step's
 
 	Carry &carry(int T);
 	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,

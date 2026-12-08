@@ -1,4 +1,4 @@
-// vb_stream: memory bandwidth one node gets.
+// stream: memory bandwidth one node gets.
 //
 //   --mode triad  a[i] = b[i] + s * c[i] over three arrays of --mb MB each (STREAM
 //                 triad; counted as 24 bytes per element, write-allocate not counted)
@@ -8,7 +8,7 @@
 //                 bursts and waits for the network between them
 // Keep the arrays well above L3 (32 MB per CCD here). Prints one JSON line.
 //
-// usage: vb_stream --mode triad|read --mb <MB> [--on-us A --off-us B] [--start <ns>] [--dur <s>]
+// usage: stream --mode triad|read --mb <MB> [--on-us A --off-us B] [--start <ns>] [--dur <s>]
 #include "common.h"
 
 int main(int argc, char **argv)
@@ -30,12 +30,12 @@ int main(int argc, char **argv)
 		case 'b': mb = strtod(optarg, NULL); break;
 		case 'o': on_us = strtod(optarg, NULL); break;
 		case 'f': off_us = strtod(optarg, NULL); break;
-		default: fprintf(stderr, "usage: vb_stream --mode triad|read --mb MB [--start NS] [--dur S]\n"); return 2;
+		default: fprintf(stderr, "usage: stream --mode triad|read --mb MB [--start NS] [--dur S]\n"); return 2;
 		}
 	}
 	int triad = mode && !strcmp(mode, "triad");
 	if (!mode || (!triad && strcmp(mode, "read")) || mb <= 0 || (on_us > 0 && triad)) {
-		fprintf(stderr, "vb_stream: --mode triad or read, and --mb\n");
+		fprintf(stderr, "stream: --mode triad or read, and --mb\n");
 		return 2;
 	}
 

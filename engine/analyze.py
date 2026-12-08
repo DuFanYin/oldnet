@@ -26,7 +26,7 @@ first send of it) to the last of the others' parts read, split into waiting for 
 sending it, P - 1 copies one after another over TCP or one by multicast, the links, reading).
 
 At the bandwidth cap ("corrected"): resctrl's cap does not hold for a node that reads in bursts
-(bench.stage0 burst: up to 1.7 times the cap at 2.4 ms on, 3.1 ms off), as nodes of split layers
+(python -m bench burst: up to 1.7 times the cap at 2.4 ms on, 3.1 ms off), as nodes of split layers
 and nodes with the CPU padded do. With the bandwidth each node read at (memory_bandwidth(), MBM),
 its memory-bound time (with the CPU padded, EV_CPU; else its compute) is scaled to the cap (the
 device's bandwidth, summary.json's mem_bw), and the time per token corrected: along the critical
@@ -66,6 +66,18 @@ def results(run):
     return reqs
 
 
+def gaps(reqs, f):
+    """between consecutive tokens of each request (emulated ms): the median, the longest and after
+    which token it came; a failover shows as the longest (the design notes)"""
+    gs = [(r["at"][i + 1] - r["at"][i], r["seq"], i + 1) for r in reqs for i in range(len(r["at"]) - 1)]
+    if not gs:
+        return {}
+    srt = sorted(g for g, _, _ in gs)
+    worst = max(gs)
+    return {"median_ms": round(srt[len(srt) // 2] / f / 1e6, 1), "longest_ms": round(worst[0] / f / 1e6, 1),
+            "longest_after": {"seq": worst[1], "token": worst[2]}}
+
+
 def rates(reqs, f):
     done = [r for r in reqs if r["at"]]
     multi = [r for r in done if len(r["at"]) > 1]
@@ -77,6 +89,12 @@ def rates(reqs, f):
     span = (max(r["at"][-1] for r in done) - min(r["sent"] for r in done)) / 1e9
     return {"decode_tok_s": round(tps * f, 3), "decode_wall_tok_s": round(tps, 3), "ttft_s": round(ttft / f, 4),
             "tokens": total, "total_tok_s": round(total / span * f, 3)}
+
+
+def positions(summary):
+    """the nodes doing work: copy 0 of each position (nodes 0..positions-1; the copies after them
+    stand by, the design notes)"""
+    return summary["nodes"] // (summary.get("copies") or 1)
 
 
 def load(run):
@@ -112,7 +130,7 @@ def node_steps(events):
 def cap_factors(summary):
     """Per node, how much longer its memory-bound time is at the bandwidth cap than at the bandwidth
     it read at (MBM, memory_bandwidth()): measured / cap - 1; None without MBM. resctrl lets bursts through
-    (bench/stage0.py burst), so the measured bandwidth is above the cap."""
+    (python -m bench burst), so the measured bandwidth is above the cap."""
     gbs = (summary.get("mbm") or {}).get("gb_s")
     if not gbs or None in gbs:
         return None
@@ -153,7 +171,7 @@ def breakdown(run):
     run = Path(run)
     summary = json.loads((run / "summary.json").read_text())
     f = summary.get("dilation", 1)
-    n = summary["nodes"]
+    n = positions(summary)
     events = load(run)
     ns = node_steps(events)
     comp = {k: (d["start"], d["build"], d["compute"]) for k, d in ns.items() if "compute" in d}
@@ -289,7 +307,7 @@ def sync_breakdown(events, n, P, steps, ranges, copies):
 def split_breakdown(run):
     run = Path(run)
     summary = json.loads((run / "summary.json").read_text())
-    f, n, P = summary.get("dilation", 1), summary["nodes"], summary["split_layers"]
+    f, n, P = summary.get("dilation", 1), positions(summary), summary["split_layers"]
     tok_in = {}
     events = load(run)
     ns = node_steps(events)
@@ -327,6 +345,8 @@ def split_breakdown(run):
                                copies)
     if slow is not None:
         res["sync_ms"] = {"slowest_node": round(slow / f / 1e6, 4), "network": round(net / f / 1e6, 4)}
+    if copies == 1:     # multicast: parts that did not come in 50 ms and were asked for again over TCP
+        res["resent"] = sum(kind == EV_RECV and a == MSG_RESENT for _, _, _, _, a, kind, _ in events)
     fac = cap_factors(summary)
     if fac:             # compute at the cap: each group longer by its nodes' mean change
         bound = per["mem"] if padded else per["compute"]        # padded: only the memory-bound products
@@ -349,6 +369,8 @@ def print_split(name, r):
         sm = r["sync_ms"]
         print(f"  per sync, waiting for the slowest node {sm['slowest_node']:.3f} ms + network "
               f"{sm['network']:.3f} ms (emulated)")
+    if "resent" in r:
+        print(f"  multicast parts asked for again over TCP: {r['resent']}")
     if "corrected" in r:
         c, gbs = r["corrected"], r["mbm_gb_s"]
         print(f"  computing at the cap ({r['cap_gb_s']:g} GB/s against {min(gbs):.1f}-{max(gbs):.1f} measured): "

@@ -2,7 +2,7 @@
 
 Qwen4-35B-A3B split over 8 and 15 emulated Raspberry Pi 5-class nodes with llama.cpp's RPC backend, 2026-12-07. It shows what an existing tool achieves on this kind of cluster, and where its time goes. Raw output is under `runs/baseline/` (not tracked).
 
-![llama.cpp RPC results](figures/baseline_rpc.svg)
+![llama.cpp RPC results](figures/llama_rpc.svg)
 
 ## Setup
 
@@ -38,7 +38,7 @@ Repetitions agreed within 0.5% for decode and 3% for prefill; host noise on the 
 - llama.cpp supports at most 16 devices (`llama_max_devices()` returns 16), so llama.cpp RPC can use 17 nodes at most. On the host, nodes with their own thread and bandwidth cap fit 15 to a CCD.
 - Extrapolating the latency cost (2.9 ms per node per token), 30 nodes would decode near 2.1 tokens per second and 60 near 1.8.
 - Prefill is partly compute-bound, and the emulation does not cap compute: prefill rates are higher than on real Pi 5 machines.
-- Without the resctrl caps the same 8-node run decoded at 17.6 tokens per second: a node running alone took the whole CCD's bandwidth. See [stage0-results.md](stage0-results.md).
+- Without the resctrl caps the same 8-node run decoded at 17.6 tokens per second: a node running alone took the whole CCD's bandwidth. See [emulator-results.md](emulator-results.md).
 
 ## Conclusion
 

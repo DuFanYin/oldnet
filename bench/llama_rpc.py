@@ -1,7 +1,7 @@
 """llama.cpp RPC baseline: one model split over emulated nodes (run as root in the swarm container).
 
-  docker exec -u root swarm uv run -m bench.baseline_rpc --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
-  docker exec -u root swarm uv run -m bench.baseline_rpc --single    # whole model on one 16-CPU node
+  docker exec -u root swarm uv run -m bench.llama_rpc --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
+  docker exec -u root swarm uv run -m bench.llama_rpc --single    # whole model on one 16-CPU node
 
 Every node is pi5-class (sim.harness.pi_nodes): one hardware thread of its own, its memory bandwidth
 capped by resctrl at 10 GB/s / dilation and 2 MB of L3, so its speed does not depend on what
@@ -22,10 +22,9 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 from engine import LLAMA, MODEL, model_tag
-from sim import cgroup, launch
+from sim import cgroup, launch, netns
 from sim import harness as h
 
 BIN = LLAMA / "build" / "bin"
@@ -62,9 +61,10 @@ def wait_port(ns, ip, port, timeout=60):
     raise RuntimeError(f"rpc-server at {ip}:{port} did not come up")
 
 
-def link_bytes(dev):
-    s = Path(f"/sys/class/net/{dev}/statistics")
-    return int((s / "tx_bytes").read_text()), int((s / "rx_bytes").read_text())
+def link_bytes(node):
+    """bytes to the node and from it so far (its eth0's received and sent)"""
+    st = netns.link_stats(node["ns"])["eth0"]
+    return st["rx"]["bytes"], st["tx"]["bytes"]
 
 
 def bench_args(a):
@@ -98,11 +98,11 @@ def rpc_session(t, cfg, a, bench, tag):
             # -ngl 41-k: the first k layers stay on node 0's CPU, the rest and the output layer go to RPC
             cmd = [BIN / "llama-bench", "-m", MODEL, *bench, "-o", "json", "-t", 1, "-ngl", N_LAYER + 1 - k,
                    "-sm", a.split, "--rpc", rpc, "-ts", "/".join("1" for _ in workers)]
-            tx0, rx0 = link_bytes(head["veth"])
+            tx0, rx0 = link_bytes(head)
             t0 = time.monotonic()
             res = h.run_nodes(t, st, {head["id"]: cmd}, tag, parse=False)[head["id"]]
             wall = time.monotonic() - t0
-            tx1, rx1 = link_bytes(head["veth"])
+            tx1, rx1 = link_bytes(head)
             peaks = [int((cgroup.SWARM / n["ns"] / "memory.peak").read_text()) for n in topo["nodes"]]
             t.log(f"{tag}: memory peak node 0 {peaks[0] / 2**30:.2f} GiB, other nodes up to "
                   f"{max(peaks[1:]) / 2**30:.2f} GiB")
@@ -171,7 +171,7 @@ def report(t, res, f, wall, extra):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="bench.baseline_rpc", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="bench.llama_rpc", description=__doc__.split("\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--nodes", type=int, choices=(8, 15), help="node 0 plus nodes running ggml-rpc-server")
     g.add_argument("--single", action="store_true", help="whole model on one 16-CPU node")
@@ -183,9 +183,9 @@ def main():
     ap.add_argument("-r", type=int, default=2, help="repetitions")
     ap.add_argument("--warm", action="store_true", help="load once over undilated links first to fill the tensor cache")
     a = ap.parse_args()
-    h.needs_root_and_nothing_up("bench.baseline_rpc")
+    h.needs_root_and_nothing_up("bench.llama_rpc")
     if not MODEL.exists():
-        sys.exit(f"bench.baseline_rpc: no model at {MODEL}")
+        sys.exit(f"bench.llama_rpc: no model at {MODEL}")
     name = ("single" if a.single else "single-pi" if a.single_pi else
             f"rpc{a.nodes}-{a.split}" + ("-nodelay" if a.delay_zero else ""))
     t = h.Test(name, "baseline")

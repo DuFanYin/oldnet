@@ -2,6 +2,7 @@
 
 Run inside the swarm container as root, from the repository's root:
   docker exec -u root swarm uv run -m sim cginit --test 30   # once per container: delegate cgroup controllers
+  docker exec -u root swarm uv run -m sim check --graph configs/tree32.toml   # what it would make
   docker exec -u root swarm uv run -m sim up configs/star8.toml
   docker exec -u root swarm uv run -m sim status
   docker exec -u root swarm uv run -m sim exec 3 -- ping -c 3 10.1.0.1
@@ -16,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sim import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, need_root, netem, netns, rdt
+from sim import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, need_root, netem, netns, rdt, verify
 from sim import cpus as cpumod
 from sim import topo as topomod
 
@@ -42,11 +43,33 @@ def load_topo(path):
         die(f"{path}: {e}")
 
 
+def describe(t):
+    """the topology in a few words"""
+    if t["topology"] == "star":
+        return "star"
+    spines = f", {len(t['switches']) - t['leaves']} spines" if t["topology"] == "leaf-spine" else ""
+    return f"{t['topology']} ({t['leaves']} access switches of {t['leaf_size']} nodes{spines})"
+
+
+def print_graph(t):
+    for s in t["switches"]:
+        print(f"switch {s['name']}" + (f": segment {s['subnet']}, gateway {s['gateway']}, querier {s['querier']}"
+                                       if "subnet" in s else ""))
+    for ln in t["links"]:
+        a, b = ln["ends"]
+        if ln["kind"] == "fabric":
+            print(f"fabric link {a['ns']}/{a['dev']} {a['ip']} - {b['ns']}/{b['dev']} {b['ip']}: "
+                  f"{ln['link']['rate']} {ln['link']['delay']}")
+    for sw, table in t["routes"].items():
+        for prefix, hops in table.items():
+            print(f"route in {sw}: {prefix} via {', '.join(hops)}")
+    for n in t["nodes"]:
+        print(f"node {n['id']} ({n['ns']}): {n['ip']}/{t['prefixlen']} under leaf{n['leaf']}, gateway {n['gateway']}")
+
+
 def cmd_check(args):
     t = load_topo(args.config)
-    shape = t["topology"]
-    if shape == "tree":
-        shape += f" ({t['groups']} groups of {t['group_size']})"
+    shape = describe(t)
     p, c = t["profile"], t["cpu"]
     print(f"{t['name']}: ok: {len(t['nodes'])} nodes, {shape}, profile {p['name']} "
           f"({p['cpu']:g} CPU, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
@@ -59,11 +82,15 @@ def cmd_check(args):
         caps = sorted({v["gbs"] for x in g for v in x["domains"].values()})
         print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
               f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
-    if t["dilation"] != 1:
-        print(f"tc shapes access {t['shaping']['access']}" +
-              (f", uplink {t['shaping']['uplink']}" if t["shaping"]["uplink"] else ""))
+    shaped = {ln["kind"]: ln["shaping"] for ln in t["links"]}
+    for kind in ("access", "fabric"):
+        if t[kind]:
+            dil = f"; tc shapes them as {shaped[kind]} (time dilation {t['dilation']:g})" if t["dilation"] != 1 else ""
+            print(f"{kind} links {t[kind]}{dil}")
     for w in t["warnings"]:
         print(f"warning: {w}")
+    if args.graph:
+        print_graph(t)
 
 
 def cmd_cginit(args):
@@ -87,9 +114,9 @@ def cmd_up(args):
     topo = load_topo(args.config)
     for w in topo["warnings"]:
         print(f"warning: {w}", file=sys.stderr)
-    names, links = netns.existing()
-    if names or links or ACTIVE.exists():
-        die(f"already up ({len(names)} namespaces, {len(links)} bridges and veths): run down first")
+    names = netns.existing()
+    if names or ACTIVE.exists():
+        die(f"already up ({len(names)} namespaces): run down first")
     launch.build()
 
     run_dir = STATE / topo["name"]
@@ -118,7 +145,7 @@ def cmd_up(args):
              "topo": topo}
     (run_dir / "state.json").write_text(json.dumps(state, indent=1))
     (run_dir / "hosts.tsv").write_text(
-        "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['group']}\t{n['cpus']}\n" for n in topo["nodes"]))
+        "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['leaf']}\t{n['cpus']}\n" for n in topo["nodes"]))
     ACTIVE.write_text(json.dumps(state, indent=1))
     give_back(STATE)
     print(f"{topo['name']}: {len(topo['nodes'])} nodes up in {t3 - t0:.2f} s "
@@ -130,27 +157,27 @@ def cmd_down(args):
     need_root(PROG)
     n_cg = cgroup.destroy()
     n_rdt = rdt.destroy()
-    n_ns, n_br = netns.down()
+    n_ns = netns.down()
     if ACTIVE.exists():
         ACTIVE.unlink()
-    print(f"removed {n_cg} node cgroups, {n_rdt} resctrl groups, {n_ns} namespaces and {n_br} bridges")
+    print(f"removed {n_cg} node cgroups, {n_rdt} resctrl groups and {n_ns} namespaces (nodes and switches)")
 
 
 def cmd_status(args):
-    names, links = netns.existing()
+    names = netns.existing()
     if not ACTIVE.exists():
-        print(f"nothing recorded as up; found {len(names)} namespaces, {len(links)} bridges and veths")
+        print(f"nothing recorded as up; found {len(names)} namespaces")
         return
     st = json.loads(ACTIVE.read_text())
     t = st["topo"]
-    want = {n["ns"] for n in t["nodes"]}
-    missing = sorted(want - set(names), key=lambda s: int(s[3:]))
-    print(f"{t['name']}: {len(t['nodes'])} nodes, {t['topology']}, {t['impl']}, up since {st['started']}")
+    want = [n["ns"] for n in t["nodes"]] + [s["name"] for s in t["switches"]]
+    have = set(names)
+    missing = [x for x in want if x not in have]
+    print(f"{t['name']}: {len(t['nodes'])} nodes, {describe(t)}, {t['impl']}, up since {st['started']}")
     print(f"profile {t['profile']['name']}: {t['profile']['cpu']:g} CPU, {t['profile']['memory'] >> 20} MiB; "
           f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
-    print(f"access link: {t['access']}" + (f"; uplink: {t['uplink']}" if t.get("uplink") else ""))
-    if t.get("dilation", 1) != 1:
-        print(f"time dilation {t['dilation']:g}: tc shapes {t['shaping']}")
+    print(f"access links: {t['access']}" + (f"; fabric links: {t['fabric']}" if t["fabric"] else "") +
+          (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))
     print(f"namespaces present {len(want) - len(missing)}/{len(want)}" +
           (f", missing {missing[:10]}" if missing else ""))
 
@@ -164,7 +191,7 @@ def select(nodes, target):
         if "-" in target:
             a, b = (int(x) for x in target.split("-", 1))
             return [by_id[i] for i in range(a, b + 1)]
-        i = int(target[3:]) if target.startswith("swn") else int(target)
+        i = int(target[1:]) if target.startswith("n") else int(target)
         return [by_id[i]]
     except (ValueError, KeyError):
         die(f"no such node or range: {target}")
@@ -210,16 +237,19 @@ def main():
     p.set_defaults(fn=cmd_up)
     p = sub.add_parser("check", help="check a config against the container's limits, change nothing")
     p.add_argument("config")
+    p.add_argument("--graph", action="store_true", help="also print the switches, fabric links, routes and nodes")
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("cginit", help="delegate cgroup controllers to the nodes (once per container)")
     p.add_argument("--test", type=int, metavar="SECONDS",
                    help=f"undo again unless a new docker exec creates {CG_OK} within SECONDS")
     p.add_argument("--undo", action="store_true", help="put the container's cgroup back")
     p.set_defaults(fn=cmd_cginit)
-    sub.add_parser("down", help="remove every swarm node, namespace and bridge").set_defaults(fn=cmd_down)
+    sub.add_parser("down", help="remove every swarm node and switch").set_defaults(fn=cmd_down)
     sub.add_parser("status", help="what is up").set_defaults(fn=cmd_status)
+    sub.add_parser("verify", help="check that the network up is its graph (sim/verify.py)").set_defaults(
+        fn=lambda args: sys.exit(verify.main()))
     p = sub.add_parser("exec", help="run a command in one node, a range or all: exec <target> [--print] -- <command>")
-    p.add_argument("target", help="all, a node id, swnN, or a range like 0-7")
+    p.add_argument("target", help="all, a node id, nN, or a range like 0-7")
     p.add_argument("--print", action="store_true", help="print every node's output, prefixed")
     p.set_defaults(fn=cmd_exec)
     argv = sys.argv[1:]

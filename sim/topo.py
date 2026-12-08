@@ -1,18 +1,15 @@
-"""Read an experiment config and work out the nodes, groups, addresses, links and CPUs.
+"""Read an experiment config and work out the nodes, their network (sim/network.py) and CPUs.
 
 build() is pure: the container's limits and the CPU topology come in as
 arguments, so a config can be checked without touching the system.
 """
-import ipaddress
 import re
 import tomllib
 
 from sim import cpus as cpumod
+from sim import network
 from sim.devices import DEVICES
 
-# 10.1.0.0/16: one L2 segment for every topology, room for 65534 nodes.
-SUBNET = ipaddress.ip_network("10.1.0.0/16")
-TOPOLOGIES = ("star", "tree")
 IMPLS = ("netem",)
 PLACEMENTS = ("ccd", "spread", "pack")
 CPU_MODES = ("share", "quota")
@@ -20,15 +17,17 @@ MAX_NODES = 4096
 
 # Built-in node profiles: host CPUs, memory, and the machine the node stands for (sim/devices.py),
 # whose memory bandwidth resctrl caps; a profile can give mem_bw (GB/s) instead. Decode is bound by
-# it, and `uv run -m bench.stage0 calib` compares it with what a node really gets on this host to pick the
+# it, and `uv run -m bench calib` compares it with what a node really gets on this host to pick the
 # time dilation.
 PROFILES = {
-    "pi4": {"cpu": 0.25, "memory": "1G", "device": "pi4"},
+    "pi4": {"cpu": 0.25, "memory": "900M", "device": "pi4"},
+    "zero2w": {"cpu": 0.25, "memory": "350M", "device": "zero2w"},
+    "duo256m": {"cpu": 0.25, "memory": "200M", "device": "duo256m"},
     "pi5": {"cpu": 0.5, "memory": "1G", "device": "pi5"},
     "laptop": {"cpu": 1, "memory": "2G", "device": "laptop"},
 }
 # Scheduler slice for node tasks unless the config says otherwise. With HZ=1000 a
-# 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (docs/stage0-results.md, V2).
+# 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (docs/emulator-results.md, scheduling).
 DEFAULT_SLICE = "0.3ms"
 MAX_DILATION = 100
 
@@ -228,14 +227,14 @@ def build(cfg, limits, cpu_info):
         period_us = max(int(1000 / share) if share < 1 else 1000,
                         int(time_us(cpu_cfg.get("period", "10ms"))))
 
-    # network
+    # network (sim/network.py)
     net = cfg.get("network", {})
-    unknown = set(net) - {"impl", "topology", "access", "group_size", "uplink", "initcwnd"}
+    unknown = set(net) - {"impl", "topology", "access", "leaf_size", "spines", "fabric", "initcwnd"}
     if unknown:
         raise ConfigError(f"network: unknown keys {sorted(unknown)}")
     topology = net.get("topology", "star")
-    if topology not in TOPOLOGIES:
-        raise ConfigError(f"network.topology: {topology!r}, one of {', '.join(TOPOLOGIES)}")
+    if topology not in network.TOPOLOGIES:
+        raise ConfigError(f"network.topology: {topology!r}, one of {', '.join(network.TOPOLOGIES)}")
     impl = net.get("impl", "netem")
     if impl not in IMPLS:
         raise ConfigError(f"network.impl: {impl!r}, supported: {', '.join(IMPLS)}")
@@ -243,14 +242,22 @@ def build(cfg, limits, cpu_info):
     initcwnd = net.get("initcwnd")      # segments; None keeps Linux's (10)
     if initcwnd is not None and (type(initcwnd) is not int or not 1 <= initcwnd <= 1024):
         raise ConfigError("network.initcwnd: an integer from 1 to 1024 (segments)")
-    group_size = count
-    uplink = None
-    if topology == "tree":
-        group_size = net.get("group_size")
-        if not isinstance(group_size, int) or group_size < 1 or count % group_size:
-            raise ConfigError(f"network.group_size: must divide nodes.count ({count})")
-        uplink = _link(net.get("uplink", {}), "network.uplink", "10gbit")
-    n_groups = count // group_size
+    leaf_size, spines, fabric = count, 0, None
+    if topology != "star":
+        leaf_size = net.get("leaf_size")
+        if not isinstance(leaf_size, int) or leaf_size < 1 or count % leaf_size:
+            raise ConfigError(f"network.leaf_size: must divide nodes.count ({count})")
+        fabric = _link(net.get("fabric", {}), "network.fabric", "10gbit")
+        if topology == "ring" and count // leaf_size < 3:
+            raise ConfigError("network.leaf_size: a ring needs at least 3 access switches")
+    if topology == "leaf-spine":
+        spines = net.get("spines")
+        if not isinstance(spines, int) or not 1 <= spines <= 64:
+            raise ConfigError("network.spines: an integer from 1 to 64")
+    elif "spines" in net:
+        raise ConfigError("network.spines: only for leaf-spine")
+    if topology == "star" and ("leaf_size" in net or "fabric" in net):
+        raise ConfigError("network: a star has one access switch, no leaf_size or fabric")
 
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
@@ -274,51 +281,41 @@ def build(cfg, limits, cpu_info):
         placed = [head_cpus] + cpumod.place(workers, share, rest, cpu_info, placement, mode)
     else:
         placed = cpumod.place(count, share, want, cpu_info, placement, mode)
-    hosts = SUBNET.hosts()
     nodes = []
     for i in range(count):
         nodes.append({
             "id": i,
-            "ns": f"swn{i}",          # network namespace and cgroup name
-            "veth": f"swn{i}h",       # bridge-side end of the node's veth; the node side is eth0
-            "ip": str(next(hosts)),
-            "group": i // group_size,
+            "ns": f"n{i}",            # network namespace and cgroup name
             "cpus": cpumod.fmt_list(placed[i]),
             "profile": head if head and i == 0 else pname,
             "share": float(hshare if head and i == 0 else share),
             "memory": hmem if head and i == 0 else mem,
         })
 
+    try:
+        graph = network.build(topology, nodes, leaf_size, spines, access, fabric, lambda ln: dilate(ln, dilation))
+    except ValueError as e:
+        raise ConfigError(f"network: {e}") from e
     rdt = rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways) if use_rdt else None
 
     warnings = []
     if placement == "ccd" and mode == "share":
-        for g in range(n_groups):
-            ccds = {cpu_info[c][0] for n in nodes if n["group"] == g for c in cpumod.parse_list(n["cpus"])}
+        for x in range(graph["leaves"]):
+            ccds = {cpu_info[c][0] for n in nodes if n["leaf"] == x for c in cpumod.parse_list(n["cpus"])}
             if len(ccds) > 1:
-                warnings.append(f"group {g} spans CCDs {sorted(ccds)}")
+                warnings.append(f"access switch {x}'s nodes span CCDs {sorted(ccds)}")
 
-    if topology == "star":
-        bridges = ["swcore"]
-    else:
-        bridges = ["swcore"] + [f"swg{g}" for g in range(n_groups)]
     return {
         "name": name,
-        "topology": topology,
         "impl": impl,
-        "prefixlen": SUBNET.prefixlen,
-        "bridges": bridges,
-        "groups": n_groups,
-        "group_size": group_size,
+        **graph,
         "access": access,
-        "uplink": uplink,
+        "fabric": fabric,
         "initcwnd": initcwnd,
         "profile": {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")},
         "head": {"name": head, "cpu": float(hshare), "memory": hmem} if head else None,
         "dilation": float(dilation),
         "rdt": rdt,
-        # what tc gets: the links above, dilated
-        "shaping": {"access": dilate(access, dilation), "uplink": dilate(uplink, dilation) if uplink else None},
         "cpu": {"mode": mode, "placement": placement, "cpus": cpumod.fmt_list(want),
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,

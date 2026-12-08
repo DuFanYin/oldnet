@@ -81,6 +81,22 @@ struct Slice {
 	size_t outer = 1, stride = 0;	// gather: blocks of the dimensions above the cut, their stride
 };
 
+Weights::~Weights()
+{
+	for (ggml_backend_buffer_t b : { buf_priv, buf_repack })
+		if (b)
+			ggml_backend_buffer_free(b);
+	for (ggml_backend_buffer_t b : map_bufs)
+		if (b)
+			ggml_backend_buffer_free(b);
+	for (size_t s = 0; s < maps.size(); s++)
+		if (maps[s])
+			munmap(maps[s], map_sizes[s]);
+	for (ggml_context *c : { ctx_map, ctx_priv, ctx_repack })
+		if (c)
+			ggml_free(c);
+}
+
 static size_t span(const ggml_tensor *t, int dim, int64_t n)	// bytes of n indices along dim
 {
 	return dim == 0 ? ggml_row_size(t->type, n) : (size_t)n * t->nb[dim];

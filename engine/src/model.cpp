@@ -34,7 +34,17 @@ void Hparams::load(const GgufModel &g)
 	ssm_vheads = k("ssm.time_step_rank");
 	ssm_inner = k("ssm.inner_size");
 	conv_k = k("ssm.conv_kernel");
-	recurrent = g.key_arr_i(std::string(A) + "attention.recurrent_layers");
+	// recurrent (Gated DeltaNet) layers listed, or as llama.cpp derives them: every layer but each
+	// full_attention_interval-th (Qwen3.8-Flash-Next's GGUF has only the interval)
+	if (g.has_key(std::string(A) + "attention.recurrent_layers")) {
+		recurrent = g.key_arr_i(std::string(A) + "attention.recurrent_layers");
+	} else {
+		const int every = k("full_attention_interval");
+		if (every <= 0)
+			die("full_attention_interval %d", every);
+		for (int il = 0; il < n_layer; il++)
+			recurrent.push_back((il + 1) % every != 0);
+	}
 	ple_layers = g.key_arr_i(std::string(A) + "ple.layers");
 	ple_ngram = k("ple.ngram_size");
 	ple_per_gram = k("ple.heads_per_ngram");
@@ -310,6 +320,76 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	}
 	buf = ggml_backend_alloc_ctx_tensors(ctx, be);
 	clear();
+}
+
+State::~State()
+{
+	if (buf)
+		ggml_backend_buffer_free(buf);
+	if (ctx)
+		ggml_free(ctx);
+}
+
+// the state's tensors in a fixed order (save, load, hash)
+template <class F> static void each_tensor(const State &s, F f)
+{
+	for (const auto *vec : { &s.conv, &s.ssm, &s.k, &s.v, &s.idx_raw, &s.idx_pool })
+		for (ggml_tensor *t : *vec)
+			if (t)
+				f(t);
+	if (s.ple_hist)
+		f(s.ple_hist);
+}
+
+void State::save(std::vector<char> &out) const
+{
+	const int32_t head[2] = { n_past, (int32_t)tokens.size() };
+	out.assign((const char *)head, (const char *)head + sizeof(head));
+	out.insert(out.end(), (const char *)tokens.data(), (const char *)(tokens.data() + tokens.size()));
+	each_tensor(*this, [&](ggml_tensor *t) {
+		const size_t at = out.size();
+		out.resize(at + ggml_nbytes(t));
+		ggml_backend_tensor_get(t, out.data() + at, 0, ggml_nbytes(t));
+	});
+}
+
+void State::load(const char *data, size_t n)
+{
+	int32_t head[2];
+	if (n < sizeof(head))
+		die("state: a snapshot of %zu bytes", n);
+	memcpy(head, data, sizeof(head));
+	size_t at = sizeof(head) + head[1] * sizeof(int32_t);
+	if (head[1] < 0 || at > n)
+		die("state: a snapshot of %zu bytes", n);
+	n_past = head[0];
+	tokens.assign((const int32_t *)(data + sizeof(head)), (const int32_t *)(data + sizeof(head)) + head[1]);
+	each_tensor(*this, [&](ggml_tensor *t) {
+		if (at + ggml_nbytes(t) > n)
+			die("state: a snapshot short of its tensors");
+		ggml_backend_tensor_set(t, data + at, 0, ggml_nbytes(t));
+		at += ggml_nbytes(t);
+	});
+	if (at != n)
+		die("state: a snapshot %zu bytes too long", n - at);
+}
+
+uint64_t State::hash() const
+{
+	uint64_t h = 1469598103934665603ull;
+	auto add = [&](const void *p, size_t n) {
+		for (size_t i = 0; i < n; i++)
+			h = (h ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
+	};
+	std::vector<uint8_t> b;
+	each_tensor(*this, [&](ggml_tensor *t) {
+		b.resize(ggml_nbytes(t));
+		ggml_backend_tensor_get(t, b.data(), 0, b.size());
+		add(b.data(), b.size());
+	});
+	add(&n_past, sizeof(n_past));
+	add(tokens.data(), tokens.size() * sizeof(int32_t));
+	return h;
 }
 
 void State::clear()

@@ -1,5 +1,7 @@
 #include "net.h"
 
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/prctl.h>
 
 #include <arpa/inet.h>
@@ -60,7 +62,7 @@ int listen_on(const std::string &ip, int port)
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 	sockaddr_in a = addr_of(ip, port);
-	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 16) != 0)
+	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 256) != 0)
 		die("cannot listen on %s:%d: %s", ip.c_str(), port, strerror(errno));
 	return fd;
 }
@@ -74,18 +76,38 @@ int accept_one(int lfd)
 	return fd;
 }
 
-int connect_to(const std::string &ip, int port, int timeout_ms)
+int connect_to(const std::string &ip, int port, int timeout_ms, bool must)
 {
 	sockaddr_in a = addr_of(ip, port);
 	uint64_t end = now_ns() + (uint64_t)timeout_ms * 1000000;
 	for (;;) {
-		int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		// non-blocking, waited for no longer than what is left: a peer whose packets are dropped
+		// (cut off) would hold a blocking connect for the kernel's SYN timeout, minutes
+		int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 		tune(fd);
-		if (connect(fd, (sockaddr *)&a, sizeof(a)) == 0)
+		int r = connect(fd, (sockaddr *)&a, sizeof(a));
+		if (r != 0 && errno == EINPROGRESS) {
+			const uint64_t now = now_ns();
+			pollfd p = { fd, POLLOUT, 0 };
+			const int left = now < end ? (int)((end - now) / 1000000) + 1 : 1;
+			int err = ETIMEDOUT;
+			if (poll(&p, 1, left) == 1) {
+				socklen_t len = sizeof(err);
+				getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+			}
+			r = err ? -1 : 0;
+			errno = err;
+		}
+		if (r == 0) {
+			fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 			return fd;
+		}
 		close(fd);
-		if (now_ns() > end)
+		if (now_ns() > end) {
+			if (!must)
+				return -1;
 			die("cannot connect to %s:%d: %s", ip.c_str(), port, strerror(errno));
+		}
 		usleep(20000);
 	}
 }
@@ -100,6 +122,8 @@ static bool read_full(int fd, void *buf, size_t n)
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
+			if (errno == ECONNRESET || errno == ETIMEDOUT || errno == EHOSTUNREACH)
+				return false;		// the peer is gone (the design notes)
 			die("read: %s", strerror(errno));
 		}
 		p += r;
@@ -116,13 +140,30 @@ bool read_msg(int fd, Msg &m)
 		die("bad message header (magic %08x, version %u)", m.h.magic, m.h.version);
 	m.data.resize(m.h.bytes);
 	if (m.h.bytes && !read_full(fd, m.data.data(), m.h.bytes))
-		die("connection closed in the middle of a message");
+		return false;			// the peer went in the middle of a message
 	return true;
 }
 
 // ---------------------------------------------------------------- multicast
 
-int multicast_rx(const std::string &group, int port, const std::string &if_ip)
+void multicast_join(int fd, const std::string &group, const std::string &if_ip)
+{
+	ip_mreq mr{};
+	mr.imr_multiaddr = addr_of(group, 0).sin_addr;
+	mr.imr_interface = addr_of(if_ip, 0).sin_addr;
+	if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0)
+		die("cannot join multicast %s on %s: %s", group.c_str(), if_ip.c_str(), strerror(errno));
+}
+
+void multicast_leave(int fd, const std::string &group, const std::string &if_ip)
+{
+	ip_mreq mr{};
+	mr.imr_multiaddr = addr_of(group, 0).sin_addr;
+	mr.imr_interface = addr_of(if_ip, 0).sin_addr;
+	setsockopt(fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mr, sizeof(mr));
+}
+
+int multicast_rx(const std::string &group, int port, const std::string &if_ip, bool join)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	int one = 1, buf = 8 << 20;
@@ -134,7 +175,7 @@ int multicast_rx(const std::string &group, int port, const std::string &if_ip)
 	mr.imr_multiaddr = a.sin_addr;
 	mr.imr_interface = addr_of(if_ip, 0).sin_addr;
 	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 ||
-	    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0)
+	    (join && setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0))
 		die("cannot receive multicast %s:%d on %s: %s", group.c_str(), port, if_ip.c_str(), strerror(errno));
 	return fd;
 }
@@ -192,6 +233,117 @@ void Trace::write(const std::string &path)
 	fclose(f);
 }
 
+int udp_bind(const std::string &ip, int port)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	sockaddr_in a = addr_of(ip, port);
+	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0)
+		die("cannot bind UDP %s:%d: %s", ip.c_str(), port, strerror(errno));
+	return fd;
+}
+
+int udp_socket()
+{
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		die("socket: %s", strerror(errno));
+	return fd;
+}
+
+void udp_send(int fd, const std::string &ip, int port, const Msg &m)
+{
+	sockaddr_in a = addr_of(ip, port);
+	MsgHeader h = m.h;
+	h.bytes = m.data.size();
+	h.sent_ns = now_ns();
+	iovec iov[2] = { { &h, sizeof(h) }, { (void *)m.data.data(), m.data.size() } };
+	msghdr mh{};
+	mh.msg_name = &a;
+	mh.msg_namelen = sizeof(a);
+	mh.msg_iov = iov;
+	mh.msg_iovlen = m.data.empty() ? 1 : 2;
+	sendmsg(fd, &mh, MSG_DONTWAIT);		// lost if it cannot go now, as on a network
+}
+
+std::vector<Msg> probe_many(const std::vector<std::pair<std::string, int>> &addrs, const Msg &hello, int timeout_ms,
+			    int need)
+{
+	int yes = 0;
+	const size_t n = addrs.size();
+	std::vector<Msg> out(n);
+	std::vector<int> fd(n, -1), state(n, 0);	// 0 connecting, 1 waiting for the answer, 2 done
+	std::vector<std::vector<char>> buf(n);
+	MsgHeader h = hello.h;
+	h.bytes = hello.data.size();
+	std::vector<char> wire(sizeof(h) + hello.data.size());
+	memcpy(wire.data(), &h, sizeof(h));
+	if (!hello.data.empty())
+		memcpy(wire.data() + sizeof(h), hello.data.data(), hello.data.size());
+	for (size_t i = 0; i < n; i++) {
+		fd[i] = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		sockaddr_in a = addr_of(addrs[i].first, addrs[i].second);
+		if (fd[i] < 0 || (connect(fd[i], (sockaddr *)&a, sizeof(a)) != 0 && errno != EINPROGRESS))
+			state[i] = 2;
+	}
+	const uint64_t end = now_ns() + (uint64_t)timeout_ms * 1000000;
+	for (;;) {
+		std::vector<pollfd> pf;
+		std::vector<size_t> who;
+		for (size_t i = 0; i < n; i++)
+			if (state[i] < 2) {
+				pf.push_back({ fd[i], (short)(state[i] == 0 ? POLLOUT : POLLIN), 0 });
+				who.push_back(i);
+			}
+		const uint64_t now = now_ns();
+		if (pf.empty() || now >= end || (need > 0 && yes >= need))
+			break;
+		if (poll(pf.data(), pf.size(), (int)((end - now) / 1000000) + 1) < 0 && errno != EINTR)
+			break;
+		for (size_t k = 0; k < pf.size(); k++) {
+			const size_t i = who[k];
+			if (!pf[k].revents)
+				continue;
+			if (state[i] == 0) {
+				int err = 0;
+				socklen_t len = sizeof(err);
+				getsockopt(fd[i], SOL_SOCKET, SO_ERROR, &err, &len);
+				if (err || (pf[k].revents & (POLLERR | POLLHUP)) ||
+				    write(fd[i], wire.data(), wire.size()) != (ssize_t)wire.size()) {
+					state[i] = 2;
+					continue;
+				}
+				state[i] = 1;
+				continue;
+			}
+			char tmp[4096];
+			const ssize_t r = read(fd[i], tmp, sizeof(tmp));
+			if (r <= 0) {
+				state[i] = 2;
+				continue;
+			}
+			buf[i].insert(buf[i].end(), tmp, tmp + r);
+			if (buf[i].size() >= sizeof(MsgHeader)) {
+				MsgHeader rh;
+				memcpy(&rh, buf[i].data(), sizeof(rh));
+				if (rh.magic != MSG_MAGIC || rh.version != MSG_VERSION) {
+					state[i] = 2;
+					continue;
+				}
+				if (buf[i].size() >= sizeof(rh) + rh.bytes) {
+					out[i].h = rh;
+					out[i].data.assign(buf[i].begin() + sizeof(rh), buf[i].begin() + sizeof(rh) + rh.bytes);
+					state[i] = 2;
+					yes += rh.flags == 1;
+				}
+			}
+		}
+	}
+	for (int f : fd)
+		if (f >= 0)
+			close(f);
+	return out;
+}
+
 // ---------------------------------------------------------------- sender
 
 void Sender::start(int fd_, Trace *trace_)
@@ -201,8 +353,20 @@ void Sender::start(int fd_, Trace *trace_)
 	th = std::thread([this] { loop(); });
 }
 
+void Sender::start_to(const std::string &ip_, int port_, int timeout_ms_, Trace *trace_)
+{
+	ip = ip_;
+	port = port_;
+	timeout_ms = timeout_ms_;
+	fd = -1;
+	trace = trace_;
+	th = std::thread([this] { loop(); });
+}
+
 void Sender::send(Msg &&m)
 {
+	if (dead)
+		return;
 	m.h.bytes = m.data.size();
 	{
 		std::lock_guard<std::mutex> g(mu);
@@ -228,6 +392,13 @@ void Sender::stop()
 void Sender::loop()
 {
 	prctl(PR_SET_TIMERSLACK, 1UL);	// waits of microseconds (pad), not the default 50 us more
+	if (fd < 0 && !ip.empty()) {	// start_to: the connection made here, not by the caller
+		fd = connect_to(ip, port, timeout_ms, false);
+		if (fd < 0) {
+			dead_at = now_ns();
+			dead = true;
+		}
+	}
 	for (;;) {
 		Msg m;
 		{
@@ -237,6 +408,10 @@ void Sender::loop()
 				return;
 			m = std::move(q.front());
 			q.pop_front();
+		}
+		if (dead) {		// never connected, or a write failed: dropped
+			dropped++;
+			continue;
 		}
 		m.h.sent_ns = now_ns();
 		if (trace)
@@ -252,8 +427,14 @@ void Sender::loop()
 			if (w < 0) {
 				if (errno == EINTR)
 					continue;
-				if (!lossy)
-					die("write: %s", strerror(errno));
+				if (!lossy) {		// the peer is gone: drop the rest from now on
+					if (errno != EPIPE && errno != ECONNRESET && errno != ETIMEDOUT && errno != EHOSTUNREACH)
+						die("write: %s", strerror(errno));
+					dead_at = now_ns();
+					dead = true;
+					std::lock_guard<std::mutex> g(mu);
+					q.clear();
+				}
 				dropped++;
 				break;
 			}

@@ -41,6 +41,10 @@ struct Weights {
 	std::map<std::string, ggml_tensor *> index;
 	size_t bytes = 0, repacked = 0, mapped = 0, priv = 0;
 
+	Weights() = default;
+	Weights(const Weights &) = delete;
+	Weights &operator=(const Weights &) = delete;
+	~Weights();		// the buffers freed, the shards unmapped (a node loading another share)
 	void load(const GgufModel &m, const WeightSpec &spec);
 	ggml_tensor *find(const std::string &name) const;
 	ggml_tensor *get(const std::string &name) const;	// dies if absent

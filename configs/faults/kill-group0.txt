@@ -1,0 +1,2 @@
+# a primary of group 0 (not the owner) dies while it decodes
+at 2 kill 1

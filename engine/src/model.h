@@ -94,8 +94,18 @@ struct State {
 	uint64_t id = 0;				// unique in the process: graphs kept for this state's
 							// tensors are found by it (Runner::forget)
 
+	State() = default;
+	State(const State &) = delete;
+	State &operator=(const State &) = delete;
+	~State();
 	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();
+	uint64_t hash() const;		// every tensor's bytes, n_past and the tokens (FNV-1a): a copy's
+					// state against its primary's (the design notes)
+	// all of it, to give a node joining a position (MSG_SNAPSHOT) and to take on one initialised
+	// for the same layers
+	void save(std::vector<char> &out) const;
+	void load(const char *data, size_t n);
 };
 
 // The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).

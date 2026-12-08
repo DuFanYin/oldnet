@@ -23,20 +23,32 @@ Plan read_plan(const std::string &path)
 			n.part.head_lo = n.part.head_hi = 0;
 			const char *rest = line + used;
 			char what[16];
-			long long x, y;
 			int k = 0;
-			while (sscanf(rest, "%15s %lld %lld%n", what, &x, &y, &k) == 3) {
-				rest += k;
-				if (!strcmp(what, "layers")) {
-					n.part.first = x;
-					n.part.last = y;
-				} else if (!strcmp(what, "head")) {
-					n.part.head_lo = x;
-					n.part.head_hi = y;
-				} else if (!strcmp(what, "split") && sscanf(rest, "%d%n", &n.part.P, &k) == 1) {
-					n.group = x;
-					n.part.rank = y;
-					rest += k;
+			while (sscanf(rest, "%15s%n", what, &k) == 1) {
+				const std::string w = what;
+				const int want = w == "split" ? 3 : w == "copy" || w == "leaf" ? 1 : 2;	// numbers after it
+				long long x[3] = {};
+				int got = 0, used2 = 0;
+				const char *q = rest + k;
+				for (; got < want && sscanf(q, "%lld%n", &x[got], &used2) == 1; got++)
+					q += used2;
+				if (got != want)
+					break;
+				rest = q;
+				if (w == "layers") {
+					n.part.first = x[0];
+					n.part.last = x[1];
+				} else if (w == "head") {
+					n.part.head_lo = x[0];
+					n.part.head_hi = x[1];
+				} else if (w == "split") {
+					n.group = x[0];
+					n.part.rank = x[1];
+					n.part.P = x[2];
+				} else if (w == "copy") {
+					n.copy = x[0];
+				} else if (w == "leaf") {
+					n.leaf = x[0];
 				} else
 					die("%s: node %d: unknown %s", path.c_str(), n.id, what);
 			}
@@ -44,8 +56,8 @@ Plan read_plan(const std::string &path)
 			left.erase(0, left.find_first_not_of(" \t\n"));
 			left.erase(left.find_last_not_of(" \t\n") + 1);
 			if (!left.empty())
-				die("%s: node %d: cannot read \"%s\" (expected layers <a> <b>, head <lo> <hi>, split <g> <r> <P>)", path.c_str(),
-				    n.id, left.c_str());
+				die("%s: node %d: cannot read \"%s\" (expected leaf <l>, layers <a> <b>, head <lo> <hi>, split <g> "
+				    "<r> <P>, copy <k>)", path.c_str(), n.id, left.c_str());
 			if (n.id != (int)p.nodes.size())
 				die("%s: nodes must be listed in order", path.c_str());
 			p.nodes.push_back(n);
@@ -63,6 +75,20 @@ Plan read_plan(const std::string &path)
 				if (sscanf(line, "%*s %lf %lf %lf", &p.pad_ops, &p.pad_sw, &p.pad_bw) != 3 || p.pad_ops < 0 ||
 				    p.pad_sw < 0 || p.pad_bw <= 0)
 					die("%s: pad <ops> <sw> <GB/s>: two factors of 0 or more, the node's bandwidth", path.c_str());
+			} else if (k == "store") {
+				p.store = atoi(a);
+				if (p.store < 1)
+					die("%s: store <c>", path.c_str());
+			} else if (k == "storage") {
+				p.storage_mbs = atof(a);
+			} else if (k == "netcopy") {
+				p.netcopy_mbs = atof(a);
+			} else if (k == "target") {
+				p.target = atoi(a);
+			} else if (k == "beat") {
+				p.beat_ms = atof(a);
+				if (p.beat_ms <= 0)
+					die("%s: beat <ms>", path.c_str());
 			} else if (k == "multicast") {
 				p.multicast_port = atoi(a);
 				if (p.multicast_port <= 0 || p.multicast_port > 65535)
@@ -74,14 +100,36 @@ Plan read_plan(const std::string &path)
 	fclose(f);
 	if (p.model.empty() || p.nodes.empty())
 		die("%s: needs a model and nodes", path.c_str());
+	// copies (the design notes): positions are the nodes of copy 0, in order; copy k of
+	// position s is node k * positions + s and holds what s holds
+	while (p.positions < (int)p.nodes.size() && p.nodes[p.positions].copy == 0)
+		p.positions++;
+	if (p.nodes.size() % p.positions)
+		die("%s: %zu nodes for %d positions: every position needs the same number of copies", path.c_str(),
+		    p.nodes.size(), p.positions);
+	p.copies = p.nodes.size() / p.positions;
+	for (const NodeSpec &n : p.nodes) {
+		const NodeSpec &o = p.nodes[n.id % p.positions];
+		if (n.copy != n.id / p.positions || n.group != o.group || n.part.first != o.part.first ||
+		    n.part.last != o.part.last || n.part.head_lo != o.part.head_lo || n.part.head_hi != o.part.head_hi ||
+		    n.part.P != o.part.P || n.part.rank != o.part.rank)
+			die("%s: node %d: expected copy %d of node %d, holding what it holds", path.c_str(), n.id,
+			    n.id / p.positions, o.id);
+	}
+	if (p.copies > 1 && p.nodes[0].group < 0)
+		die("%s: copies need split layers", path.c_str());
+	if (p.target < 1)
+		p.target = p.copies;
+	if (p.target > p.copies)
+		die("%s: target %d hot copies, the plan has %d", path.c_str(), p.target, p.copies);
 	return p;
 }
 
 std::string multicast_group(int g)
 {
-	if (g < 0 || g > 254)
-		die("multicast: group %d, at most 255 groups", g);
-	return strf("239.193.0.%d", g + 1);
+	if (g < 0 || g > 65534)
+		die("multicast: group %d, at most 65535 groups", g);
+	return strf("239.193.%d.%d", (g + 1) >> 8, (g + 1) & 255);
 }
 
 namespace {
@@ -105,7 +153,8 @@ Roles split_roles(const Plan &plan, int n_layer, int64_t n_vocab)
 	if (r.P < 2)
 		die("plan: split layers over %d node(s): at least 2 (one is a pipeline)", r.P);
 	int next_layer = 0;
-	for (const NodeSpec &n : plan.nodes) {
+	const std::vector<NodeSpec> pos(plan.nodes.begin(), plan.nodes.begin() + plan.positions);
+	for (const NodeSpec &n : pos) {
 		const Part &p = n.part;
 		const int g = n.id / r.P, rank = n.id % r.P;
 		if (n.group != g || p.rank != rank || p.P != r.P || p.first < 0)
@@ -120,10 +169,10 @@ Roles split_roles(const Plan &plan, int n_layer, int64_t n_vocab)
 			die("plan: node %d: the layers of its group's rank 0", n.id);
 		r.groups.back().push_back(n.id);
 	}
-	if (next_layer != n_layer || (int)plan.nodes.size() % r.P)
-		die("plan: layers end at %d of %d, %zu nodes in groups of %d", next_layer, n_layer, plan.nodes.size(), r.P);
+	if (next_layer != n_layer || plan.positions % r.P)
+		die("plan: layers end at %d of %d, %d positions in groups of %d", next_layer, n_layer, plan.positions, r.P);
 	int64_t next_row = 0;
-	for (const NodeSpec &n : plan.nodes) {
+	for (const NodeSpec &n : pos) {
 		const bool rows = n.part.head_lo < n.part.head_hi, last = n.group == (int)r.groups.size() - 1;
 		if (rows != last || (rows && n.part.head_lo != next_row))
 			die("plan: node %d: rows %lld-%lld; the last group's nodes hold the rows in order from %lld", n.id,
@@ -135,7 +184,7 @@ Roles split_roles(const Plan &plan, int n_layer, int64_t n_vocab)
 	}
 	if (next_row != n_vocab)
 		die("plan: rows end at %lld of %lld", (long long)next_row, (long long)n_vocab);
-	r.n_stages = plan.nodes.size();
+	r.n_stages = plan.positions;
 	return r;
 }
 
@@ -183,6 +232,12 @@ Links plan_links(const Plan &plan, int id, int n_layer, int64_t n_vocab, bool ha
 	const Roles ro = roles(plan, n_layer, n_vocab);
 	Links k;
 	k.n_heads = ro.heads.size();
+	k.pos = id % plan.positions;
+	k.copy = id / plan.positions;
+	for (int c = 0; c < plan.copies; c++)
+		if (c != k.copy)
+			k.copies.push_back(c * plan.positions + k.pos);
+	id = k.pos;			// a copy's links are its position's
 	const NodeSpec &me = plan.nodes[id];
 	if (me.group < 0) {
 		if (has_layers && id < ro.n_stages - 1)

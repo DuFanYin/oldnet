@@ -284,9 +284,9 @@ ggml_tensor *G::with_history(ggml_tensor *state, ggml_tensor *x3, std::vector<gg
 	return in;
 }
 
-ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores)
+G::DeltaIn G::deltanet_in(const LayerW &l, ggml_tensor *x, int il)
 {
-	const int S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
+	const int S = hp.ssm_state, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
 	ggml_tensor *qkvz = probe(ggml_mul_mat(ctx, l.qkvz, x), "linear_attn_qkvz", il);	// [qkv + S*Hv, T]
 	ggml_tensor *qkv3 = ggml_view_3d(ctx, qkvz, qkv, T, 1, qkvz->nb[1], qkvz->nb[1] * T, 0);
 	ggml_tensor *z = ggml_view_2d(ctx, qkvz, S * Hv, T, qkvz->nb[1], ggml_row_size(qkvz->type, qkv));
@@ -296,7 +296,13 @@ ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std
 	beta = ggml_sigmoid(ctx, beta);
 	ggml_tensor *g = ggml_mul(ctx, ggml_softplus(ctx, ggml_add(ctx, alpha, l.ssm_dt)), l.ssm_a);
 	g = ggml_reshape_4d(ctx, g, 1, Hv, T, 1);
+	return { qkv3, z, g, beta };
+}
 
+ggml_tensor *G::deltanet_recur(const LayerW &l, State &st, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
+			       std::vector<ggml_tensor *> &stores)
+{
+	const int S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
 	ggml_tensor *conv_in = with_history(st.conv[il], qkv3, stores);
 	ggml_tensor *co = probe(ggml_silu(ctx, ggml_ssm_conv(ctx, conv_in, l.conv1d)), "conv_output_silu", il);
 	const size_t nb1 = ggml_row_size(co->type, qkv);
@@ -315,7 +321,18 @@ ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std
 				       ggml_row_size(r->type, S * S * Hv), ggml_row_size(r->type, S * Hv * T));
 	probe(o, "attn_output", il);
 	stores.push_back(ggml_cpy(ctx, ns, s4));
-	ggml_tensor *z4 = ggml_view_4d(ctx, z, S, Hv, T, 1, ggml_row_size(z->type, S), z->nb[1], z->nb[1] * T, 0);
+	return o;
+}
+
+ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores,
+			 DeltaIn *rec)
+{
+	const int S = hp.ssm_state, Hv = hp.ssm_vheads;
+	const DeltaIn d = deltanet_in(l, x, il);
+	if (rec)
+		*rec = d;
+	ggml_tensor *o = deltanet_recur(l, st, il, d.qkv3, d.g, d.beta, stores);
+	ggml_tensor *z4 = ggml_view_4d(ctx, d.z, S, Hv, T, 1, ggml_row_size(d.z->type, S), d.z->nb[1], d.z->nb[1] * T, 0);
 	ggml_tensor *on = ggml_mul(ctx, norm(o, l.ssm_norm), ggml_sigmoid(ctx, z4));
 	ggml_tensor *fo = probe(ggml_reshape_2d(ctx, on, S * Hv, T), "final_output", il);
 	return probe(ggml_mul_mat(ctx, l.ssm_out, fo), "linear_attn_out", il);

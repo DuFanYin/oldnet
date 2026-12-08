@@ -1,4 +1,4 @@
-// Shared pieces of the stage 0 microbenchmarks: clocks, a common start time,
+// Shared pieces of the probes (programs bench/ runs inside nodes): clocks, a common start time,
 // option parsing and a 1 us histogram printed as JSON.
 //
 // Every node of an emulated swarm runs on the same host kernel, so their

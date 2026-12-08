@@ -1,11 +1,11 @@
-// vb_matvec: Q4_0 matrix-vector products in a loop, the shape of LLM decode work.
+// matvec: Q4_0 matrix-vector products in a loop, the shape of LLM decode work.
 //
 // The weights are ggml-style Q4_0 blocks (32 weights, an fp16 scale and 16 bytes
 // of nibbles); the vector is Q8_0. Each pass multiplies the whole matrix by the
 // vector, so the working set is the matrix: pick it below or above L3 with --mb.
 // Prints one JSON line: weight bytes processed per second and passes per second.
 //
-// usage: vb_matvec --mb <weight MB> [--cols 4096] [--start <ns>] [--dur <s>]
+// usage: matvec --mb <weight MB> [--cols 4096] [--start <ns>] [--dur <s>]
 #include "common.h"
 #include <math.h>
 
@@ -103,11 +103,11 @@ int main(int argc, char **argv)
 		switch (c) {
 		case 'm': mb = strtod(optarg, NULL); break;
 		case 'c': cols = strtol(optarg, NULL, 10); break;
-		default: fprintf(stderr, "usage: vb_matvec --mb MB [--cols N] [--start NS] [--dur S]\n"); return 2;
+		default: fprintf(stderr, "usage: matvec --mb MB [--cols N] [--start NS] [--dur S]\n"); return 2;
 		}
 	}
 	if (mb <= 0 || cols < QK || cols % QK) {
-		fprintf(stderr, "vb_matvec: --mb must be positive and --cols a multiple of %d\n", QK);
+		fprintf(stderr, "matvec: --mb must be positive and --cols a multiple of %d\n", QK);
 		return 2;
 	}
 

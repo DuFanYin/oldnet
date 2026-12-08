@@ -1,4 +1,4 @@
-// vb_net: every node sends a small UDP message to every other node, round after round,
+// latency: every node sends a small UDP message to every other node, round after round,
 // and measures one-way delays with the host's shared clocks.
 //
 // Schedule: each round of --period-us has N-1 slots; in slot k node i sends to node
@@ -9,10 +9,10 @@
 //   kernel: kernel receive timestamp (SO_TIMESTAMPNS, realtime) - send realtime
 //   app:    monotonic time when recvmsg returned           - send monotonic
 // so app - kernel is how long the receiving node waited for the CPU.
-// Delays are kept apart for peers in the same group and in other groups.
+// Delays are kept apart for peers under the same access switch and under others (hosts.tsv column 4).
 // Prints one JSON line.
 //
-// usage: vb_net --hosts <hosts.tsv> --self <id> [--size 4096] [--period-us 10000]
+// usage: latency --hosts <hosts.tsv> --self <id> [--size 4096] [--period-us 10000]
 //               [--port 9000] [--start <ns>] [--dur <s>]
 #include "common.h"
 #include <arpa/inet.h>
@@ -30,7 +30,7 @@ struct msg {
 };
 
 static struct sockaddr_in addr[MAX_NODES];
-static int group[MAX_NODES], n_nodes;
+static int leaf[MAX_NODES], n_nodes;	// each node's access switch (hosts.tsv column 4)
 
 static void read_hosts(const char *path, int port)
 {
@@ -42,14 +42,14 @@ static void read_hosts(const char *path, int port)
 		die(path);
 	while (fscanf(f, "%d %63s %63s %d %255s", &id, ns, ip, &g, cpus) == 5) {
 		if (id != n_nodes || id >= MAX_NODES) {
-			fprintf(stderr, "vb_net: %s: ids must run 0, 1, 2, ...\n", path);
+			fprintf(stderr, "latency: %s: ids must run 0, 1, 2, ...\n", path);
 			exit(2);
 		}
 		addr[id].sin_family = AF_INET;
 		addr[id].sin_port = htons(port);
 		if (inet_pton(AF_INET, ip, &addr[id].sin_addr) != 1)
 			die(ip);
-		group[id] = g;
+		leaf[id] = g;
 		n_nodes++;
 	}
 	fclose(f);
@@ -57,7 +57,7 @@ static void read_hosts(const char *path, int port)
 
 struct stats {
 	uint64_t recv, bad;
-	struct hist kernel[2], app[2];		// [0] same group, [1] other group
+	struct hist kernel[2], app[2];		// [0] same access switch, [1] another
 };
 
 static void drain(int fd, int self, struct stats *st, char *buf, size_t size)
@@ -88,7 +88,7 @@ static void drain(int fd, int self, struct stats *st, char *buf, size_t size)
 				kreal = (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 			}
 		}
-		int far = group[m->src] != group[self];
+		int far = leaf[m->src] != leaf[self];
 		st->recv++;
 		hist_add(&st->app[far], (int64_t)(mono - m->mono));
 		if (kreal)
@@ -134,18 +134,18 @@ int main(int argc, char **argv)
 		case 'p': period_us = strtol(optarg, NULL, 10); break;
 		case 'P': port = strtol(optarg, NULL, 10); break;
 		default:
-			fprintf(stderr, "usage: vb_net --hosts FILE --self ID [--size B] [--period-us N] [--port N] "
+			fprintf(stderr, "usage: latency --hosts FILE --self ID [--size B] [--period-us N] [--port N] "
 				"[--start NS] [--dur S]\n");
 			return 2;
 		}
 	}
 	if (!hosts || self < 0 || size < (long)sizeof(struct msg) || size > 65000 || period_us < 1) {
-		fprintf(stderr, "vb_net: need --hosts and --self; --size from %zu to 65000\n", sizeof(struct msg));
+		fprintf(stderr, "latency: need --hosts and --self; --size from %zu to 65000\n", sizeof(struct msg));
 		return 2;
 	}
 	read_hosts(hosts, port);
 	if (self >= n_nodes || n_nodes < 2) {
-		fprintf(stderr, "vb_net: --self %ld but %d nodes in %s\n", self, n_nodes, hosts);
+		fprintf(stderr, "latency: --self %ld but %d nodes in %s\n", self, n_nodes, hosts);
 		return 2;
 	}
 

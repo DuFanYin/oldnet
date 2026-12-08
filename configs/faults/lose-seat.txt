@@ -1,0 +1,3 @@
+# both nodes of seat 3 die at once: a node storing it claims it (--store 2)
+at 2 kill 3
+at 2 kill 7

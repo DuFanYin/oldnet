@@ -263,7 +263,7 @@ struct LocalExchange : Exchange {
 	LocalSum &s;
 	int rank;
 	LocalExchange(LocalSum &s_, int r) : s(s_), rank(r) {}
-	void sum(int, int, std::vector<float> &v) override
+	bool sum(int, int, std::vector<float> &v) override
 	{
 		s.part[rank] = v;
 		s.barrier();
@@ -272,6 +272,7 @@ struct LocalExchange : Exchange {
 			for (size_t i = 0; i < v.size(); i++)
 				v[i] += s.part[r][i];
 		s.barrier();
+		return true;
 	}
 };
 
