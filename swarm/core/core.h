@@ -10,11 +10,15 @@
 //              it knows nothing of sequences
 //   Data (data.h): the data plane: sequences, steps, syncs, passes, kept messages, the owner, copies
 //              following their primary; it reads the view and the role and changes neither
-// The seam: Membership tells Data when the role changes, when a seat gets a new primary, and asks it
-// for snapshots (and to drop them); Data asks Membership to look at a seat it waited on too long
-// and to correct a sender whose view is old, tells it every snapshot for a node joining is sent, and
-// reads the role, the view, the followers and the primary of the seat this node joins. Core owns
-// what the compute side holds (the epoch, the share in memory): reading a share starts a new epoch.
+// The seam: Membership tells Data when the role changes, and asks it for snapshots (and to drop
+// them); Data asks Membership to look at a seat it waits on and to correct a sender whose view is
+// old, tells it every snapshot for a node joining is sent, and reads the role, the view, the
+// followers, the seats without a primary and the primary of the seat this node joins. Core owns what
+// the compute side holds (the epoch, the share in memory): reading a share starts a new epoch.
+//
+// One rule keeps both going: whoever waits asks, and keeps asking at a fixed rate; whoever is asked
+// answers from what it has itself. The control plane's form of it is reconciliation (look.cpp), the
+// data plane's the pull (pull.cpp). No node sets a deadline for another's work.
 //
 // The compute side is an ordered queue of jobs: steps, replays, snapshots, restores, sequences
 // dropped, shares read. Reading a share starts a new epoch, and what the compute side reports carries

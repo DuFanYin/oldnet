@@ -1,6 +1,6 @@
 // The data plane's seam with the control plane (data.h), its tables and its events: which messages it
-// takes even while a step is computed, what a role change, a new primary, a new epoch do to the
-// sequences, snapshots for a node joining, sending kept messages, the steps' results.
+// takes even while a step is computed, what a role change and a new epoch do to the sequences,
+// snapshots for followers, the steps' results.
 #include <algorithm>
 #include <cstring>
 
@@ -8,34 +8,29 @@
 
 // ---------------------------------------------------------------- the seam
 
-// the role changed: becoming the primary (handover: the primary gave it the seat between two steps:
-// the last step it got is applied; else the step waiting is dropped and computed again from what the
-// others send it again); stepping down from it (the step being computed is left, the state stays);
-// not a member any more (the sequences' state goes; the share stays)
-void Data::on_role(const Role &old, const Role &now, bool handover)
+// the role changed. Becoming the primary: a copy's step waiting is dropped (it is computed again from
+// its input, so that what it gives goes out again), a sequence this node is out of step with can only
+// be computed again, and what this node lacks is asked for (Data::need). Stepping down: the step
+// being computed is left. Not a member any more: the sequences' state goes (the share stays).
+void Data::on_role(const Role &old, const Role &now)
 {
 	if (now.kind == Role::primary && old.kind != Role::primary) {
 		for (auto &[s, sq] : seqs) {
-			if (handover && sq.has_pending) {
-				sq.has_pending = false;
-				apply(sq, s, std::move(sq.pending));
-			}
 			sq.has_pending = false;
+			sq.heard = c.now;
 		}
-		if (!handover)
-			catching = CATCH_STEPS;
 		if (now.q == 0)
-			new_owner();
-		// a claimed seat's share just read: no sequence's state is here; seat 0 has no record of
-		// any either (its client comes with what it has); another seat's are computed again
-		if (old.kind == Role::loading && now.q != 0)
-			c.send_seat(0, c.msg(MSG_RESTART));
+			new_owner();	// its sequences wait for what the client says it has
+		else
+			for (auto &[s, sq] : seqs)
+				if (sq.unsynced)
+					lost_state(s);
+		need();
 	}
 	if (old.kind == Role::primary && now.kind != Role::primary) {
 		if (busy)
 			c.io.abort(busy->seq);
 		sync.wait.reset();
-		catching = 0;
 	}
 	if (now.held() < 0 && now.kind != Role::joining && old.held() >= 0)
 		for (auto &[s, sq] : seqs)
@@ -44,31 +39,6 @@ void Data::on_role(const Role &old, const Role &now, bool handover)
 				sq.has_state = false;
 				sq.n_past = 0;
 			}
-}
-
-// seat q has a new primary: the last messages sent it, sent it again
-void Data::new_primary(int q, int node)
-{
-	for (const auto &[key, dq] : kept)
-		if (key.first == q) {
-			auto it = seqs.find(key.second);
-			for (const Msg &m : dq)
-				if (it == seqs.end() || m.h.round == it->second.round) {
-					Msg again(m);
-					again.h.from = -1;
-					c.send(node, std::move(again));
-				}
-		}
-}
-
-// the connection to a node was reset, what it held lost: the seats whose primary it is (in this
-// node's view) get the messages kept for them again, as a new primary would (duplicates are dropped
-// by their round and position)
-void Data::peer_closed(int node)
-{
-	for (int q = 0; q < c.lay.S; q++)
-		if (c.m.view.seat[q].primary() == node)
-			new_primary(q, node);
 }
 
 // a share is being read: every state goes with the epoch, and with it what the sequences were
@@ -82,7 +52,6 @@ void Data::new_epoch()
 	kept.clear();
 	later.clear();
 	snaps.clear();
-	catching = 0;
 }
 
 // every sequence's snapshot, for a node joining (Data::snapshot_ready sends them)
@@ -119,6 +88,7 @@ bool Data::takes_now(const Msg &m) const
 	case MSG_RESENT:
 	case MSG_RESEND:
 	case MSG_SNAPSHOT:
+	case MSG_NEED:
 		return true;
 	default:
 		return false;
@@ -139,6 +109,12 @@ void Data::immediate(Msg &&m)
 		return;
 	case MSG_SNAPSHOT:
 		snapshot_msg(std::move(m));
+		return;
+	case MSG_NEED:			// for the primary of the seat asked
+		if (!c.is_primary() || m.h.to != c.seat())
+			pass_on(m);
+		else
+			needed(m);
 		return;
 	case MSG_RESENT:
 		if (m.h.flags == 1) {
@@ -207,16 +183,24 @@ void Data::handle(Msg &&m)
 	}
 }
 
-// the step being computed is over: what waited for it (sequences to compute again, data messages
-// that came meanwhile), until a step is being computed again
+// the step being computed is over: what waited for it (the owner's rounds to start, when every seat
+// has a primary, and steps owed, both only while its client is there: without the client there is
+// nothing to compute for; then the data messages that came meanwhile), until a step is being computed
+// again
 void Data::between_steps()
 {
 	while (!busy && !c.shutting) {
-		if (!own.restart.empty()) {
-			const uint32_t s = *own.restart.begin();
-			own.restart.erase(own.restart.begin());
-			restart_seq(s);
-			continue;
+		if (!c.is_owner())
+			own.restart.clear();
+		else if (!client_gone()) {
+			if (!own.restart.empty() && c.m.seats_missing().empty()) {
+				const uint32_t s = *own.restart.begin();
+				own.restart.erase(own.restart.begin());
+				restart_seq(s);
+				continue;
+			}
+			if (owed())
+				continue;
 		}
 		if (later.empty())
 			break;
@@ -230,28 +214,13 @@ void Data::tick()
 {
 	if (sync.wait && c.now >= sync.wait->ask_at)
 		ask_again();
-	watch_inputs();
-	if (!busy) {
-		watchdog();
+	waits();
+	if (!busy)
 		between_steps();
-	}
 	keepalive();
 }
 
 // ---------------------------------------------------------------- sending
-
-// to seat q's primary, and kept: a new primary of q gets the last KEEP_STEPS again
-void Data::send_kept(int q, const Msg &m)
-{
-	if (c.lay.survival()) {
-		std::deque<Msg> &dq = kept[{ q, m.h.seq }];
-		dq.push_back(m);
-		dq.back().h.to = q;
-		while (dq.size() > KEEP_STEPS)
-			dq.pop_front();
-	}
-	c.send_seat(q, Msg(m));
-}
 
 // a message for a seat this node does not do the work of: on to the seat's primary (the sender's
 // view was old: it is told the seat's entry)
@@ -305,16 +274,18 @@ void Data::done(Done &&d)
 		out_of_step(j.seq);
 	else if (d.left || it == seqs.end() || it->second.round != j.round) {
 		// its round is over (a reset came, or it is to be computed again): the step half done,
-		// the state is of no use
-		if (it != seqs.end())
+		// the state is of no use. Left in its own round: only a new round helps
+		if (it != seqs.end()) {
+			const bool same = it->second.round == j.round;
 			forget_seq(j.seq, std::max(it->second.round, j.round + 1));
+			if (same && c.is_primary())
+				lost_state(j.seq);
+		}
 	} else {
 		Seq &s = it->second;
 		if (!j.head_only)
 			s.n_past = j.pos + j.T;
-		s.heard = s.progress_at = c.now;
-		if (catching > 0)
-			catching--;
+		s.heard = c.now;
 		if (c.is_primary()) {	// stepped down meanwhile: the state is there, the outputs are the new primary's
 			outputs(j, d);
 			to_followers(j, d);
@@ -326,7 +297,7 @@ void Data::done(Done &&d)
 }
 
 // the compute side found a sequence's state not where the core thought: it goes, and the sequence is
-// computed again (a copy: it waits out of step for a snapshot or the end)
+// out of step (a primary has it computed again; a follower asks its primary for the state)
 void Data::out_of_step(uint32_t seq)
 {
 	c.logf("seat %d: sequence %u: the state is not where it was thought to be", c.seat(), seq);
@@ -345,16 +316,20 @@ void Data::out_of_step(uint32_t seq)
 		lost_state(seq);
 }
 
-// a primary's sequence that cannot go on from its state: computed again from its start
+// a primary's sequence that cannot go on from its state: it is out of step until the round changes,
+// and the owner is asked to compute it again from its start (again every WAIT_BEATS, Data::waits)
 void Data::lost_state(uint32_t seq)
 {
+	auto it = seqs.find(seq);
+	if (it != seqs.end())
+		it->second.unsynced = true;
 	if (c.seat() == 0)
 		own.restart.insert(seq);
 	else
 		c.send_seat(0, seq_msg(MSG_RESTART, seq, 0, 0, 0));
 }
 
-// a snapshot made: to the nodes joining that wait for it (with the owner's record for seat 0)
+// a snapshot made: to the followers that wait for it (with the owner's record for seat 0)
 void Data::snapshot_ready(uint32_t seq, int32_t n_past, std::vector<char> &&blob)
 {
 	auto it = seqs.find(seq);
@@ -391,16 +366,18 @@ void Data::snapshot_ready(uint32_t seq, int32_t n_past, std::vector<char> &&blob
 	}
 }
 
-// this node joining: one sequence's whole state, from the primary of the seat it joins
+// a follower: one sequence's whole state, from the primary of its seat (a node joining gets every
+// sequence's; a copy, the ones it said it was out of step with)
 void Data::snapshot_msg(Msg &&m)
 {
 	const Role &r = c.m.role;
-	if (r.kind != Role::joining || m.h.to != r.q || m.h.src != c.m.joining_from() || m.data.size() < sizeof(int32_t))
+	const bool joining = r.kind == Role::joining && m.h.src == c.m.joining_from();
+	const bool copy = r.kind == Role::copy && m.h.src == c.m.view.seat[r.q].primary();
+	if (!(joining || copy) || m.h.to != r.q || m.data.size() < sizeof(int32_t) || !admit(m))
 		return;
 	int32_t rl;
 	memcpy(&rl, m.data.data(), sizeof(rl));
 	Seq &s = seqs[m.h.seq];
-	s.round = m.h.round;
 	const char *p = m.data.data() + sizeof(rl);
 	if (rl > 0) {
 		int32_t head[4];
@@ -421,41 +398,5 @@ void Data::snapshot_msg(Msg &&m)
 	s.n_past = m.h.pos;
 	s.unsynced = false;
 	s.has_pending = false;
-}
-
-// a primary's sequences waiting for their next input too long, or its step for partial sums: the
-// seats they come from looked at (the last group's for the owner, the owner for group 0, else
-// the seat before; for a sync, the ranks not in)
-void Data::watch_inputs()
-{
-	if (!c.is_primary())
-		return;
-	const int seat = c.seat();
-	const Links &lk = c.lay.links[seat];
-	const uint64_t lim = c.beats(WAIT_BEATS);
-	if (sync.wait && c.now - sync.wait->since > lim) {
-		const int g0 = seat - lk.rank;
-		auto it = sync.parts.find(std::make_tuple(sync.wait->seq, sync.wait->pos, sync.wait->sync));
-		for (int r = 0; r < lk.P; r++)
-			if (r != lk.rank && (it == sync.parts.end() || it->second[r].data.empty()))
-				c.m.look(g0 + r);
-		sync.wait->since = c.now;
-	}
-	if (busy)
-		return;
-	for (auto &[s, sq] : seqs) {
-		if (!sq.has_state || !sq.heard || c.now - sq.heard < lim)
-			continue;
-		if (seat == 0 && !sq.prompt.empty() && client_gone())
-			continue;		// waiting for its client, not for a seat
-		sq.heard = c.now;
-		if (seat == 0) {
-			for (int p = 0; p < c.lay.S; p++)
-				if (c.lay.links[p].head)
-					c.m.look(p);
-		} else if (c.lay.group(seat) == 0)
-			c.m.look(0);
-		else
-			c.m.look(seat - c.lay.P);
-	}
+	s.heard = c.now;
 }

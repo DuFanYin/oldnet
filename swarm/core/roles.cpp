@@ -21,15 +21,24 @@ bool Membership::storing(int q) const
 	return view.stores[c.id].count(q) > 0;
 }
 
+std::vector<int> Membership::seats_missing() const
+{
+	std::vector<int> out;
+	for (int q = 0; q < view.S; q++)
+		if (view.seat[q].members.empty() || view.seat[q].loading)
+			out.push_back(q);
+	return out;
+}
+
 // the role changes here only; Data is told
-void Membership::set_role(Role r, bool handover)
+void Membership::set_role(Role r)
 {
 	if (r == role)
 		return;
 	const Role old = role;
 	role = r;
-	c.logf("%s %d -> %s %d%s", old.name(), old.q, r.name(), r.q, handover ? " (handed over)" : "");
-	c.d.on_role(old, r, handover);
+	c.logf("%s %d -> %s %d", old.name(), old.q, r.name(), r.q);
+	c.d.on_role(old, r);
 }
 
 // every message: its sender is there; a seat's newer entry it shows (a heartbeat's, a header's) is
@@ -155,13 +164,11 @@ void Membership::write(int q, Entry ne, const char *what, std::vector<int> also)
 }
 
 // e for seat q, taken if greater (View::adopt), and what follows from it here: this node's role (its
-// seat's primary, a copy of it, not a member any more; a seat it joins written with it); the seat's
-// new primary sent the messages kept for it
+// seat's primary, a copy of it, not a member any more; a seat it joins written with it)
 bool Membership::apply_view(int q, const Entry &e)
 {
 	if (q < 0 || q >= view.S)
 		return false;
-	const Entry before = view.seat[q];
 	if (!view.adopt(q, e))
 		return false;
 	c.logf("%s", view.describe(q).c_str());
@@ -169,7 +176,7 @@ bool Membership::apply_view(int q, const Entry &e)
 		if (!e.has(c.id))
 			set_role(Role{ Role::idle, -1 });	// its share kept: it may join again
 		else if (e.primary() == c.id && role.kind == Role::copy && !e.loading)
-			set_role(Role{ Role::primary, q }, e.by == before.primary() && e.by >= 0);
+			set_role(Role{ Role::primary, q });
 		else if (e.primary() != c.id && role.kind == Role::primary)
 			set_role(Role{ Role::copy, q });	// stepped down: the state stays
 	} else if (role.kind == Role::joining && role.q == q && e.has(c.id)) {
@@ -179,9 +186,6 @@ bool Membership::apply_view(int q, const Entry &e)
 	if (role.held() == q && role.kind == Role::primary)
 		for (int n : e.members)
 			recruit.joining.erase(n);
-	const int np = e.primary();
-	if (np != before.primary() && np >= 0 && np != c.id)
-		c.d.new_primary(q, np);
 	return true;
 }
 

@@ -125,6 +125,7 @@ struct Result {
 	uint64_t hash = 0, delivered = 0, dropped = 0;
 	int wrong = 0, ends = 0, ends_bad = 0;
 	std::vector<std::string> unconverged;
+	std::vector<std::string> waiting;	// not done: where each sequence waits (World::waiting)
 	std::map<std::string, int> counts;
 };
 
@@ -146,6 +147,8 @@ static Result run(const Options &o, const Layout &lay, uint64_t seed, bool verbo
 	if (!w.emptied.empty())
 		r.counts["seats emptied"] = (int)w.emptied.size();
 	r.done = w.client->all_done();
+	if (!r.done)
+		r.waiting = w.waiting();
 	r.secs = w.now / 1e9;
 	double tpot = 0, ttft = 0;
 	int k = 0;
@@ -153,6 +156,8 @@ static Result run(const Options &o, const Layout &lay, uint64_t seed, bool verbo
 		r.tokens.push_back(q.toks);
 		for (size_t i = 1; i < q.at.size(); i++)
 			r.longest_s = std::max(r.longest_s, (q.at[i] - q.at[i - 1]) / 1e9);
+		if (!q.done && q.sent)		// not done: it waits since its last token
+			r.longest_s = std::max(r.longest_s, (w.now - (q.at.empty() ? q.sent : q.at.back())) / 1e9);
 		if (q.at.size() > 1) {
 			tpot += (q.at.back() - q.at[0]) / 1e6 / (q.at.size() - 1);
 			ttft += (q.at[0] - q.sent) / 1e9;
@@ -199,6 +204,8 @@ static void report(const char *what, const Result &r, const Options &o)
 	       r.unconverged.size(), counts_of(r).c_str(), (unsigned long long)r.hash);
 	for (size_t i = 0; i < r.unconverged.size() && i < 5; i++)
 		printf("  %s\n", r.unconverged[i].c_str());
+	for (const std::string &l : r.waiting)
+		printf("  %s\n", l.c_str());
 	(void)o;
 }
 
@@ -286,6 +293,8 @@ static bool suite(const Options &o, const Layout &lay)
 			       recovered, sc.recovers);
 			for (size_t i = 0; i < r.unconverged.size() && i < 3; i++)
 				printf("    %s\n", r.unconverged[i].c_str());
+			for (const std::string &l : r.waiting)
+				printf("    %s\n", l.c_str());
 		}
 	}
 	printf("drill: %s: %d of %d passed\n", o.which.c_str(), passed, total);

@@ -35,13 +35,13 @@ void Data::part_out(uint32_t seq, uint64_t round, int32_t pos, uint32_t snc, std
 	for (int p = g0; p < g0 + lk.P; p++) {
 		if (p == seat)
 			continue;
-		const int pp = c.m.view.seat[p].primary();
+		const Entry &pe = c.m.view.seat[p];
+		const int pp = pe.loading ? -1 : pe.primary();	// a node reading its share takes no part yet
 		local = local && pp >= 0 && c.lay.leaf[pp] == c.lay.leaf[c.id];
-		if (pp >= 0)
-			to.push_back(pp);
+		to.push_back(pp);
 	}
 	// kept for asks: a decode step's whole; a prompt piece's (too big) only where it went (flags 1):
-	// asked by one of those, it is on its way; asked by another (a new primary), it is not kept
+	// asked by one of those, it is on its way; asked by another (a primary since), it is not kept
 	if (busy->T == 1)
 		sync.sent.push_back(pm);
 	else {
@@ -50,7 +50,8 @@ void Data::part_out(uint32_t seq, uint64_t round, int32_t pos, uint32_t snc, std
 		stub.h.flags = 1;
 		stub.data.assign(pm.data.begin(), pm.data.begin() + sizeof(head));
 		for (int n : to)
-			stub.data.insert(stub.data.end(), (const char *)&n, (const char *)&n + sizeof(n));
+			if (n >= 0)
+				stub.data.insert(stub.data.end(), (const char *)&n, (const char *)&n + sizeof(n));
 		sync.sent.push_back(std::move(stub));
 	}
 	while (sync.sent.size() > SENT_KEPT)
@@ -60,13 +61,17 @@ void Data::part_out(uint32_t seq, uint64_t round, int32_t pos, uint32_t snc, std
 		pm.h.to = seat;		// every seat of the group takes it; `to` is only checked against the group
 		c.io.multicast(std::move(pm));
 	} else
-		for (int p = g0; p < g0 + lk.P; p++)
-			if (p != seat)
-				c.send_seat(p, Msg(pm));
-	// a new primary computing steps again asks at once: the others sent theirs already
-	sync.wait = Sync::Wait{ seq, round, pos, snc, std::move(part), c.now + (catching ? 0 : RESEND_NS), c.now };
+		for (size_t i = 0, p = g0; i < to.size(); i++, p++) {
+			p += p == (size_t)seat;
+			if (to[i] >= 0)
+				c.send_seat((int)p, Msg(pm));
+		}
+	// a step this seat was given before (its input came again): the others sent their parts
+	// already, to the primary before this one: asked for at once
+	const bool again = busy->again;
+	sync.wait = Sync::Wait{ seq, round, pos, snc, std::move(part), c.now + (again ? 0 : RESEND_NS), c.now };
 	try_sum();
-	if (sync.wait && catching)
+	if (sync.wait && again)
 		ask_again();
 }
 

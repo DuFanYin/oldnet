@@ -76,6 +76,9 @@ enum MsgType : uint16_t {
 	MSG_PING_REQ_ACK,	// its answer: seq as asked; int32 the node, int32 1 it answered, 0 it did not
 	MSG_LOOK,		// the protocol core's hint: a seat's entry (pack_entry) is not what its members
 				// say they do; the node told looks at the seat itself (swarm/core/look.cpp)
+	MSG_NEED,		// the protocol core's pull: a node waiting on seat `to` tells its primary what it
+				// has of each sequence (Have, swarm/core/data.h); the primary sends again what it
+				// kept beyond that (flags: NEED_FRESH, NEED_STATE)
 };
 
 enum HelloRole : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2, ROLE_PROBE = 3, ROLE_OWNER = 4, ROLE_PREPARE = 5,

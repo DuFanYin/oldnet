@@ -1,5 +1,21 @@
 #include "swarm/core/layout.h"
 
+std::vector<int> Layout::sources(int q) const
+{
+	std::vector<int> out;
+	for (int p = 0; p < S; p++) {
+		if (p == q)
+			continue;
+		const Links &k = links[p];
+		bool src = k.next == q || (q == 0 && k.head) || (p == 0 && links[q].follower);
+		for (int h : k.heads)
+			src = src || h == q;
+		if (src)
+			out.push_back(p);
+	}
+	return out;
+}
+
 Layout split_layout(int G, int P, int R, int spares, int c, int leaf_size)
 {
 	Layout lay;

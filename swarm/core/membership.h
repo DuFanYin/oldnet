@@ -1,7 +1,6 @@
 // The control plane (the design notes, sections 2, 8 and 10): the view, whether nodes are
 // there, how entries are corrected, and this node's role. It knows nothing of sequences: it tells
-// Data when the role changes, when a seat gets a new primary, when a new epoch starts, and asks it
-// for snapshots.
+// Data when the role changes and asks it for snapshots.
 //
 // No votes: a change is written as gen + 1 by its writer and taken by whoever sees it to be greater
 // than the entry it has (View::adopt); two writers of one generation are settled by the writer's
@@ -183,7 +182,7 @@ struct Membership {
 	void heard(const Msg &m);		// every message: its sender is there; its view may be newer
 	void tick();
 	void loaded(bool ok);			// the share asked for is read (Core::load)
-	void set_role(Role r, bool handover = false);
+	void set_role(Role r);
 
 	// the seam (Data)
 	void look(int q);			// Data waited on seat q too long (and look.cpp)
@@ -191,6 +190,8 @@ struct Membership {
 	int joining_from() const { return join ? join->from : -1; }	// the primary of the seat this node joins
 	std::vector<int> followers() const;	// the copies and the nodes joining this node's seat
 	bool storing(int q) const;		// this node's storage holds seat q's share
+	std::vector<int> seats_missing() const;	// the seats without a primary to compute, as far as this
+						// node knows: no member, or one still reading its share
 
 	// roles.cpp: entries written and taken in, the storage record, the share read
 	void write(int q, Entry ne, const char *what, std::vector<int> also = {});	// also: told it too

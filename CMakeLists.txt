@@ -48,7 +48,7 @@ target_link_libraries(swarm-node swarm-model pthread)
 # swarm/core/: the protocol core (the design notes): every rule, no I/O, no clock, no model
 add_library(swarm-core STATIC swarm/core/layout.cpp swarm/core/view.cpp swarm/core/core.cpp swarm/core/data.cpp
             swarm/core/seqs.cpp swarm/core/sync.cpp swarm/core/owner.cpp swarm/core/prober.cpp swarm/core/spread.cpp
-            swarm/core/roles.cpp swarm/core/look.cpp swarm/core/claim.cpp swarm/core/repair.cpp swarm/core/client.cpp)
+            swarm/core/roles.cpp swarm/core/look.cpp swarm/core/pull.cpp swarm/core/claim.cpp swarm/core/repair.cpp swarm/core/client.cpp)
 
 # swarm/drill/: the protocol cores of a run in one process, a made-up network, virtual time
 add_executable(swarm-drill swarm/drill/main.cpp swarm/drill/world.cpp swarm/drill/net.cpp swarm/drill/fake.cpp swarm/drill/checks.cpp)

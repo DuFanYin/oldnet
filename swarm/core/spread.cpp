@@ -9,8 +9,8 @@
 #include "swarm/core/core.h"
 
 // the nodes seat q's entry concerns: the members of the seats that send to it or get from it (its
-// group, the seats before and after, the owner's seat for group 0 and the head), and the nodes
-// storing it
+// group, the seats before and after), of the owner's seat (the owner starts a round when every seat
+// has a primary), and the nodes storing it
 std::vector<int> Membership::interest(int q) const
 {
 	const Layout &L = c.lay;
@@ -22,8 +22,7 @@ std::vector<int> Membership::interest(int q) const
 		seats.insert(q - L.P);
 	if (q + L.P < L.S)
 		seats.insert(q + L.P);
-	if (L.group(q) == 0 || L.last_group(q))
-		seats.insert(0);
+	seats.insert(0);
 	if (q == 0)
 		for (int p = 0; p < L.S; p++)
 			if (L.group(p) == 0 || L.last_group(p))

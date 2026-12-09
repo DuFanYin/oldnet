@@ -220,4 +220,6 @@ struct World {
 	// with it, and the primaries of the seats that send to it know it (redundancy: and it has the
 	// layout's copies again); the problems found
 	std::vector<std::string> converged(bool redundancy = false) const;
+	// of a run that did not finish: where each sequence waits (checks.cpp)
+	std::vector<std::string> waiting(size_t most = 12) const;
 };

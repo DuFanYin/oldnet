@@ -51,6 +51,9 @@ struct Layout {
 	int group(int q) const { return q / P; }
 	int rank(int q) const { return q % P; }
 	bool last_group(int q) const { return group(q) + 1 == G(); }
+	// the seats seat q waits on: the one that passes it the hidden state (or the owner's seat, for
+	// the rest of group 0); for the owner's seat, the seats with rows of the head (their tokens)
+	std::vector<int> sources(int q) const;
 	uint64_t beat_ns() const { return (uint64_t)(beat_ms * 1e6); }
 };
 

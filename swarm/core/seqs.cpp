@@ -1,6 +1,7 @@
 // A seat's sequences and steps (data.h): every message of a sequence admitted first (its round), a
 // step's input given to the compute side when it is at the sequence's position, the outputs sent on
-// (kept for a new primary), the followers (copies, nodes joining) following their primary step by step.
+// (and kept, for a primary that asks for them again: pull.cpp), the followers (copies, nodes joining)
+// following their primary step by step.
 #include <algorithm>
 #include <cstring>
 
@@ -22,9 +23,11 @@ bool Data::admit(const Msg &m)
 	auto it = seqs.find(m.h.seq);
 	if (it == seqs.end()) {
 		auto e = ended.find(m.h.seq);
-		if (e != ended.end() && m.h.round <= e->second)
+		if (e != ended.end() && m.h.round <= e->second.round)
 			return false;
-		seqs[m.h.seq].round = m.h.round;
+		Seq &fresh = seqs[m.h.seq];
+		fresh.round = m.h.round;
+		fresh.heard = c.now;
 		return true;
 	}
 	Seq &s = it->second;
@@ -70,7 +73,9 @@ void Data::forget_seq(uint32_t seq, uint64_t upto)
 	}
 	for (auto i = kept.begin(); i != kept.end();) {
 		if (i->first.second == seq)
-			i->second.erase(std::remove_if(i->second.begin(), i->second.end(), old), i->second.end());
+			i->second.erase(std::remove_if(i->second.begin(), i->second.end(),
+						       [&](const Kept &k) { return old(k.m); }),
+					i->second.end());
 		i = i->second.empty() ? kept.erase(i) : std::next(i);
 	}
 	later.erase(std::remove_if(later.begin(), later.end(), old), later.end());
@@ -78,7 +83,7 @@ void Data::forget_seq(uint32_t seq, uint64_t upto)
 
 // the end of a sequence at position end_pos (where every seat's state ends: the prompt and the tokens
 // given, the last one not fed): the members log their state (the compute side; they must agree, bit
-// for bit). The end is passed on (and kept: a new primary of the next seat gets it).
+// for bit). The end is passed on, and remembered: a node that asks about the sequence later is told.
 void Data::end_seq(uint32_t seq, bool forward, int32_t end_pos)
 {
 	auto it = seqs.find(seq);
@@ -86,9 +91,9 @@ void Data::end_seq(uint32_t seq, bool forward, int32_t end_pos)
 		return;
 	const uint64_t rd = it->second.round;
 	auto e = ended.find(seq);
-	if (e != ended.end() && e->second >= rd)
+	if (e != ended.end() && e->second.round >= rd)
 		return;
-	ended[seq] = rd;
+	ended[seq] = Ended{ rd, end_pos };
 	if (c.seat() >= 0 && it->second.has_state) {
 		c.io.finish(seq, rd, end_pos);	// logs where its state ends and the state's hash, then drops it
 		it->second.has_state = false;
@@ -96,7 +101,7 @@ void Data::end_seq(uint32_t seq, bool forward, int32_t end_pos)
 	const Msg end = seq_msg(MSG_END, seq, 0, end_pos, 0);
 	forget_seq(seq, UINT64_MAX);
 	if (forward)
-		edges(end);		// after forgetting: the end stays kept
+		edges(end);
 	seqs.erase(seq);
 }
 
@@ -110,11 +115,11 @@ void Data::edges(const Msg &m)
 	const Links &lk = c.lay.links[seat];
 	if (seat == 0)
 		for (int f : lk.followers)
-			send_kept(f, m);
+			c.send_seat(f, Msg(m));
 	if (lk.next >= 0)
-		send_kept(lk.next, m);
+		c.send_seat(lk.next, Msg(m));
 	for (int h : lk.heads)
-		send_kept(h, m);
+		c.send_seat(h, Msg(m));
 	for (int n : c.m.followers())
 		c.send(n, Msg(m));
 }
@@ -139,7 +144,7 @@ void Data::reset(const Msg &m)
 	const MsgHeader &h = m.h;
 	auto it = seqs.find(h.seq);
 	auto e = ended.find(h.seq);
-	const bool news = it != seqs.end() ? h.round > it->second.round : (e == ended.end() || h.round > e->second);
+	const bool news = it != seqs.end() ? h.round > it->second.round : (e == ended.end() || h.round > e->second.round);
 	if (!news)
 		return;
 	admit(m);			// the older rounds forgotten
@@ -148,38 +153,48 @@ void Data::reset(const Msg &m)
 }
 
 // a step's input for this node's seat (a pass, a prompt's piece, the owner's next token): computed
-// if it is at the sequence's position; an older one was done; a gap (a piece lost with a primary,
-// more than was kept) means the sequence starts again
+// if it is at the sequence's position; an older one was done. One beyond it: the steps between may be
+// kept by the seat it came from, which is asked (Data::need); if that seat says they are not (GAP:
+// the header alone of the oldest step it kept; or what it sent again does not reach back to this
+// node's state), more was lost than is kept, or this seat was claimed and its state is gone: the
+// sequence is out of step, and computed again from its start.
 void Data::compute_input(const Msg &m)
 {
 	if (!admit(m))
 		return;
 	Seq &s = seqs[m.h.seq];
 	s.heard = c.now;
-	const bool final = m.h.type != MSG_PREFILL;
+	const bool final = m.h.type != MSG_PREFILL, gap = m.h.flags & GAP, again = m.h.flags & AGAIN;
 	const int32_t *tokens = (const int32_t *)m.data.data();
 	const size_t tb = (size_t)m.h.T * sizeof(int32_t);
 	if (!c.lay.links[c.seat()].layers) {	// a pipeline's seat with rows of the head only: no state
-		start_step(m.h.seq, m.h.step, tokens, m.h.T, m.data.data() + tb, m.data.size() - tb, final);
+		if (!gap)
+			start_step(m.h.seq, m.h.step, tokens, m.h.T, m.data.data() + tb, m.data.size() - tb, final, again);
 		return;
 	}
-	if (m.h.pos < s.n_past)
-		return;
-	if (m.h.pos > s.n_past || s.unsynced) {
-		c.logf("seat %d: sequence %u at %d, a step at %d: computed again from its start", c.seat(), m.h.seq,
-		       s.n_past, m.h.pos);
+	if (m.h.pos < s.n_past || s.unsynced)
+		return;			// done before; or waiting for the round to change
+	if (m.h.pos > s.n_past) {
+		if (!gap && !again) {
+			need();
+			return;
+		}
+		c.logf("seat %d: sequence %u at %d, the oldest step kept for it at %d: computed again from its start",
+		       c.seat(), m.h.seq, s.n_past, m.h.pos);
 		lost_state(m.h.seq);
 		return;
 	}
+	if (gap)
+		return;
 	if (m.h.type == MSG_STEP)
-		start_step(m.h.seq, m.h.step, tokens, 1, nullptr, 0, true);
+		start_step(m.h.seq, m.h.step, tokens, 1, nullptr, 0, true, again);
 	else
-		start_step(m.h.seq, m.h.step, tokens, m.h.T, m.data.data() + tb, m.data.size() - tb, final);
+		start_step(m.h.seq, m.h.step, tokens, m.h.T, m.data.data() + tb, m.data.size() - tb, final, again);
 }
 
 // a step to the compute side; the core waits for it (Data::done) before the next data message
 void Data::start_step(uint32_t seq, uint32_t stepno, const int32_t *tokens, int T, const char *hidden, size_t hb,
-		      bool final)
+		      bool final, bool again)
 {
 	if (!c.is_primary())
 		return;
@@ -199,6 +214,7 @@ void Data::start_step(uint32_t seq, uint32_t stepno, const int32_t *tokens, int 
 	if (hidden)
 		j.hidden.assign(hidden, hidden + hb);
 	j.final = final;
+	j.again = again;
 	j.head_only = !lk.layers;
 	j.pack = c.lay.survival() && !c.m.followers().empty();
 	if (lk.layers)
@@ -225,7 +241,7 @@ void Data::next_piece(uint32_t seq)
 	const std::vector<int32_t> todo = s.todo;
 	if (b0 + n == T)
 		s.todo.clear();
-	start_step(seq, 0, todo.data() + b0, n, nullptr, 0, b0 + n == T);
+	start_step(seq, 0, todo.data() + b0, n, nullptr, 0, b0 + n == T, false);
 }
 
 void Data::outputs(const Job &j, const Done &d)
