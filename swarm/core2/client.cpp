@@ -1,0 +1,436 @@
+#include "swarm/core2/client.h"
+
+#include <algorithm>
+#include <cstdio>
+
+static const Said *said(const Record &r, uint32_t conv)
+{
+	for (const Said &s : r.convs)
+		if (s.conv == conv)
+			return &s;
+	return nullptr;
+}
+
+Client::Client(const Layout &l, Net &io_, int id_, uint32_t conv_, std::vector<int32_t> prompt, int n_gen,
+	       std::vector<int32_t> have)
+	: lay(l), set(l.set), io(io_), id(id_), conv(conv_)
+{
+	req.prompt = std::move(prompt);
+	req.n_gen = n_gen;
+	req.seg_len = set.seg_len;
+	M = Division((int)req.prompt.size(), req.seg_len).M();
+	out = std::move(have);
+	for (size_t t = 0; t < out.size(); t++)
+		toks[(int)t] = out[t];
+	stat.resize(lay.N);
+	heard.assign(lay.N, 0);
+	seat_of.resize(lay.N);
+	for (int n = 0; n < lay.N; n++)	// at first the client knows the layout: every node's home seat
+		seat_of[n] = lay.home(n);
+}
+
+Msg Client::msg(Kind k) const
+{
+	Msg m = make_msg((MsgType)k, conv, 0, 0, 0);
+	m.h.round = round;
+	m.h.src = id;
+	m.h.from = -1;
+	return m;
+}
+
+// a question to node n: directly, and through a few nodes heard lately when n has been quiet for two
+// ask periods (the relay layer, relay.cpp)
+void Client::ask_to(int n, Msg &&m)
+{
+	m.h.bytes = (uint32_t)m.data.size();
+	if (set.relay && now - (heard[n] ? heard[n] : t0) > 2 * lay.ns(set.ask_ms)) {
+		std::vector<int> near;
+		for (int x = 0; x < lay.N; x++)
+			if (x != n && heard[x] && !gone(x))
+				near.push_back(x);
+		for (int i = 0; i < set.relays && !near.empty(); i++) {
+			rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+			const size_t j = (size_t)((rng >> 33) % near.size());
+			Msg w = msg(K_RELAY);
+			w.h.pos = n;
+			w.data = pack_inner(m);
+			w.h.bytes = (uint32_t)w.data.size();
+			io.datagram(near[j], std::move(w));
+			near[j] = near.back();
+			near.pop_back();
+		}
+	}
+	io.datagram(n, std::move(m));
+}
+
+void Client::answer(int n, Msg &&m, bool reliable)
+{
+	m.h.bytes = (uint32_t)m.data.size();
+	if (via >= 0 && via != n && set.relay) {
+		Msg w = msg(K_RELAY);
+		w.h.pos = n;
+		w.data = pack_inner(m);
+		w.h.bytes = (uint32_t)w.data.size();
+		m = std::move(w);
+		n = via;
+	}
+	if (reliable)
+		io.send(n, std::move(m));
+	else
+		io.datagram(n, std::move(m));
+}
+
+void Client::start(uint64_t t)
+{
+	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1);
+	now = t0 = tok_last = t;
+	tok_t.assign(out.size(), t);
+	on = true;
+	hand_in();
+	t_poll = now - lay.ns(set.ask_ms);	// the first asking at once
+}
+
+// R8: the request to the nodes of group 0, with the tokens the client has. Only a hint: a node of
+// group 0 that lacks the request asks for it.
+void Client::hand_in()
+{
+	Request r = req;
+	r.have = out;
+	for (int n = 0; n < lay.N; n++)
+		if (seat_of[n] >= 0 && lay.first_group(seat_of[n])) {
+			Msg m = msg(K_REQUEST);
+			m.data = pack_request(r);
+			m.h.bytes = (uint32_t)m.data.size();
+			io.send(n, std::move(m));
+		}
+}
+
+void Client::tick(uint64_t t)
+{
+	now = t;
+	if (on && now - t_poll >= lay.ns(set.ask_ms)) {
+		t_poll = now;
+		period();
+	}
+}
+
+// the tokens it lacks, by name: from the nodes of group 0, and the next two from the last group's
+void Client::want()
+{
+	std::vector<Name> names;
+	for (int t = (int)out.size(); t < std::min(req.n_gen, (int)out.size() + 8); t++)
+		if (!toks.count(t))
+			names.push_back(Name{ V_TOKEN, 0, 0, M - 1 + t });
+	if (names.empty())
+		return;
+	t_want = now;
+	const std::vector<Name> two(names.begin(), names.begin() + std::min<size_t>(2, names.size()));
+	for (int n = 0; n < lay.N; n++) {
+		const int q = seat_of[n];
+		if (q < 0 || !(lay.first_group(q) || lay.last_group(q)))
+			continue;
+		Msg m = msg(K_ASK);
+		m.data = pack_names(lay.first_group(q) ? names : two);
+		ask_to(n, std::move(m));
+	}
+}
+
+void Client::message(uint64_t t, Msg &&m)
+{
+	now = t;
+	const int src = m.h.src;
+	if (!on || src < 0 || src >= lay.N)
+		return;
+	heard[src] = now;
+	if (m.h.type == K_RELAY) {	// an answer passed on
+		Msg inner;
+		if (m.h.pos != id || !unpack_inner(m.data, inner) || inner.h.type == K_RELAY)
+			return;
+		via = src;
+		message(t, std::move(inner));
+		via = -1;
+		return;
+	}
+	if (m.h.type != K_RECORD && m.h.seq != conv)	// a record is of every conversation
+		return;
+	switch ((Kind)m.h.type) {
+	case K_RECORD: {
+		Record rec;
+		std::vector<Name> names;
+		if (!unpack_record(m.data, rec, names))
+			return;
+		if (m.h.flags == REC_REFUSE) {
+			sent.erase(src);
+			pend.erase(m.h.to);
+			refused[src] = now;
+		} else if (m.h.flags == REC_POLL) {
+			seat_of[src] = rec.seat;
+			stat[src] = Stat{ std::move(rec), now, m.h.step };
+		}
+		return;
+	}
+	case K_VALUE: {
+		const Name n = value_name(m.h);
+		const int k = n.step - (M - 1);
+		if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || m.data.size() < 4)
+			return;
+		int32_t tok;
+		memcpy(&tok, m.data.data(), 4);
+		auto [it, fresh] = toks.try_emplace(k, tok);
+		if (!fresh) {
+			if (it->second != tok) {
+				char buf[160];
+				snprintf(buf, sizeof(buf), "client %d: WRONG: conversation %u token %d: %d from node %d, had %d", id, conv,
+					 k, tok, src, it->second);
+				io.log(buf);
+			}
+			return;
+		}
+		tok_last = now;
+		while (toks.count((int)out.size())) {
+			out.push_back(toks[(int)out.size()]);
+			tok_t.push_back(now);
+			char buf[120];
+			snprintf(buf, sizeof(buf), "client %d: conversation %u token %zu (from node %d)", id, conv, out.size() - 1, src);
+			io.log(buf);
+		}
+		// a later token came before an earlier one: that one's push was lost
+		if (!done() && now - t_want > lay.ns(set.trip_ms) && toks.rbegin()->first > (int)out.size())
+			want();
+		return;
+	}
+	case K_ASK: {		// a node of group 0 asks: the request, a token the client has
+		std::vector<Name> names;
+		if (!unpack_names(m.data, names))
+			return;
+		for (const Name &n : names) {
+			const int k = n.step - (M - 1);
+			if (n.kind == V_REQ) {
+				Request r = req;
+				r.have = out;
+				Msg a = msg(K_REQUEST);
+				a.data = pack_request(r);
+				answer(src, std::move(a), true);
+			} else if (n.kind == V_TOKEN && k >= 0 && k < (int)out.size()) {
+				Msg a = msg(K_VALUE);
+				set_name(a.h, n);
+				a.data.resize(4);
+				memcpy(a.data.data(), &out[k], 4);
+				answer(src, std::move(a), false);
+			}
+		}
+		return;
+	}
+	default:
+		return;
+	}
+}
+
+// once every ask period: what the answers to the last asking say, the two decisions, the next asking
+void Client::period()
+{
+	const uint64_t P = lay.ns(set.ask_ms);
+	std::map<int, const Stat *> fresh;
+	for (int n = 0; n < lay.N; n++)
+		if (stat[n].t && stat[n].poll == poll_no && stat[n].poll >= from_poll)
+			fresh[n] = &stat[n];
+	// another client has started a new round: follow it; the next asking's answers will count
+	uint64_t top = 0;
+	for (const auto &[n, s] : fresh)
+		if (const Said *sd = said(s->rec, conv))
+			top = std::max(top, sd->round);
+	if (top > round) {
+		char buf[120];
+		snprintf(buf, sizeof(buf), "client %d: conversation %u: follows round %llu", id, conv, (unsigned long long)top);
+		io.log(buf);
+		round = top;
+		from_poll = poll_no + 1;
+		fresh.clear();
+	}
+	if (!fresh.empty()) {
+		for (auto it = sent.begin(); it != sent.end();) {
+			auto f = fresh.find(it->first);
+			if (now - it->second.second > 3 * P || (f != fresh.end() && f->second->rec.ver != it->second.first))
+				it = sent.erase(it);
+			else
+				++it;
+		}
+		for (const auto &[n, x] : sent)	// assigned and not yet seen to have moved: left out of the picture
+			fresh.erase(n);
+		std::vector<std::vector<int>> ready(lay.S), loading(lay.S);
+		std::map<uint32_t, uint64_t> rounds;
+		for (const auto &[n, s] : fresh) {
+			if (s->rec.seat < 0 || s->rec.seat >= lay.S)
+				continue;
+			(s->rec.ready ? ready : loading)[s->rec.seat].push_back(n);
+			for (const Said &sd : s->rec.convs)
+				rounds[sd.conv] = std::max(rounds[sd.conv], sd.round);
+		}
+		rounds[conv] = round;
+		// A conversation's round: on each seat the nodes whose record says their state is usable.
+		// One behind the farthest of its seat by more than the values are kept does not count.
+		std::map<uint32_t, std::vector<std::vector<int>>> goods;
+		for (const auto &[k, rho] : rounds) {
+			std::vector<std::vector<int>> &g = goods[k];
+			g.resize(lay.S);
+			for (int q = 0; q < lay.S; q++) {
+				int32_t far = -1;
+				std::vector<std::pair<int, int32_t>> hs;
+				for (int n : ready[q]) {
+					const Said *sd = said(fresh[n]->rec, k);
+					if (sd && sd->round == rho && sd->usable) {
+						hs.push_back({ n, sd->done });
+						far = std::max(far, sd->done);
+					}
+				}
+				for (auto [n, d] : hs)
+					if (d + (k == conv ? keep(d + 1) : set.K) >= far)
+						g[q].push_back(n);
+			}
+		}
+		// R9: fill
+		for (int q = 0; q < lay.S; q++) {
+			auto pd = pend.find(q);
+			if (!ready[q].empty() || !loading[q].empty() || (pd != pend.end() && now - pd->second < 3 * P))
+				continue;
+			bool someone = false;
+			for (int n = 0; n < lay.N; n++)
+				someone = someone || (seat_of[n] == q && !gone(n));
+			if (someone)
+				continue;
+			// who can go: on each seat, not the lowest-numbered good node of any conversation (with no
+			// conversation there: not the lowest-numbered node), nor one that just refused
+			std::vector<int> cand;
+			std::map<int, std::vector<std::pair<uint32_t, int32_t>>> keep_of;
+			for (int qq = 0; qq < lay.S; qq++) {
+				std::set<int> stay;
+				std::vector<std::pair<uint32_t, int32_t>> kp;
+				for (const auto &[k, g] : goods)
+					if (!g[qq].empty()) {
+						const int lo = *std::min_element(g[qq].begin(), g[qq].end());
+						stay.insert(lo);
+						kp.push_back({ k, lo });
+					}
+				if (stay.empty()) {
+					int lo = -1;
+					for (int n : ready[qq])
+						lo = lo < 0 ? n : std::min(lo, n);
+					if (lo < 0)
+						for (int n : loading[qq])
+							lo = lo < 0 ? n : std::min(lo, n);
+					stay.insert(lo);
+				}
+				for (const auto *v : { &ready[qq], &loading[qq] })
+					for (int n : *v) {
+						auto rf = refused.find(n);
+						if ((blind || !stay.count(n)) && (rf == refused.end() || now - rf->second > 5 * P)) {
+							cand.push_back(n);
+							keep_of[n] = kp;
+						}
+					}
+			}
+			auto stores = [&](int n) {
+				const auto &s = fresh[n]->rec.stores;
+				return std::find(s.begin(), s.end(), q) != s.end();
+			};
+			std::sort(cand.begin(), cand.end(), [&](int a, int b) {
+				return std::make_pair(!stores(a), a) < std::make_pair(!stores(b), b);
+			});
+			if (cand.empty())
+				continue;
+			const int x = cand[0];
+			int from = -1;			// the share copied from a node that stores it
+			if (!stores(x)) {
+				for (const auto &[n, s] : fresh)
+					if (n != x && stores(n)) {
+						from = n;
+						break;
+					}
+				if (from < 0)
+					continue;
+			}
+			for (int qq = 0; qq < lay.S; qq++) {
+				std::erase(ready[qq], x);
+				std::erase(loading[qq], x);
+				for (auto &[k, g] : goods)
+					std::erase(g[qq], x);
+			}
+			pend[q] = now;
+			sent[x] = { fresh[x]->rec.ver, now };
+			assigns++;
+			char buf[160];
+			snprintf(buf, sizeof(buf), "client %d: seat %d has no node: assigns node %d (on seat %d)", id, q, x,
+				 fresh[x]->rec.seat);
+			io.log(buf);
+			Msg m = msg(K_ASSIGN);
+			m.h.to = q;
+			m.h.gen = fresh[x]->rec.ver;
+			m.h.pos = from;
+			m.data = pack_keep(keep_of[x]);
+			ask_to(x, std::move(m));
+		}
+		// R10: start over
+		// Every seat has a ready node: by each node's newest record while the node is there. Not by
+		// the latest asking's answers alone: this is the one judgement over all the seats at once,
+		// and with answers lost now and then the chance that every seat answers within the same
+		// period falls exponentially with their number (section 15.2, M40). Being ready changes
+		// only when a node is assigned (this client's own assignments are left out below), restarts
+		// or is gone, and the last two are what gone_ms judges.
+		bool all = true;
+		for (int q = 0; q < lay.S && all; q++) {
+			bool has = !ready[q].empty();
+			for (int n = 0; n < lay.N && !has; n++)
+				has = seat_of[n] == q && stat[n].t && stat[n].rec.ready && !gone(n) && !sent.count(n);
+			all = has;
+		}
+		if (all) {
+			const std::vector<std::vector<int>> &good = goods[conv];
+			// a node that has this round and whose state is not good
+			auto lack = [&](int n) {
+				auto f = fresh.find(n);
+				if (f == fresh.end())
+					return false;
+				const Said *sd = said(f->second->rec, conv);
+				const int q = f->second->rec.seat;
+				return sd && sd->round == round && q >= 0 && std::find(good[q].begin(), good[q].end(), n) == good[q].end();
+			};
+			std::vector<int> broken;
+			for (int q = 0; q < lay.S; q++) {
+				bool is = good[q].empty();
+				for (int n : ready[q])
+					is = is && lack(n);
+				for (int n = 0; n < lay.N && is; n++)
+					if (seat_of[n] == q)
+						is = gone(n) || lack(n);
+				if (blind)
+					for (int n : ready[q])
+						is = is || lack(n);
+				if (is)
+					broken.push_back(q);
+			}
+			if (!broken.empty() && !no_startover && !done() && (blind || now - tok_last >= P) &&
+			    (!on_startover || on_startover(broken))) {
+				round++;
+				from_poll = poll_no + 1;
+				startovers.push_back(StartOver{ now, broken, round });
+				std::string seats;
+				for (size_t i = 0; i < broken.size() && i < 8; i++)
+					seats += " " + std::to_string(broken[i]);
+				char buf[200];
+				snprintf(buf, sizeof(buf), "client %d: conversation %u starts over, round %llu: no usable state on seat%s%s", id,
+					 conv, (unsigned long long)round, seats.c_str(), broken.size() > 8 ? " ..." : "");
+				io.log(buf);
+				hand_in();
+			}
+		}
+	}
+	// R7: the next asking
+	poll_no++;
+	for (int n = 0; n < lay.N; n++) {
+		Msg m = msg(K_POLL);
+		m.h.step = poll_no;
+		ask_to(n, std::move(m));
+	}
+	if (!done())
+		want();
+}
