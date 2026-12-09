@@ -52,7 +52,10 @@ enum MsgType : uint16_t {
 	MSG_SNAPSHOT,		// a primary -> a node joining its seat: one sequence's whole state
 				// (State::save) at seq, pos = n_past; T = 1 on the last sequence
 	MSG_STORED,		// a node's storage record -> every node, when it changes: uint32 version,
-				// int32 count, the seats whose shares it stores (written by that node only)
+				// int32 count, the seats whose shares it stores (written by that node only).
+				// The protocol core: seq = the node it is of + 1 when another node passes it
+				// on (0: the sender's); flags 1, 2: not a record but the versions of the
+				// records the sender has, by node (anti-entropy, spread.cpp)
 	MSG_STORE,		// a seat's primary -> a node: will you store seat int32 q's share? answered by
 				// MSG_STORE back: int32 q, int32 yes (then the copy is timed, MSG_STORED)
 	MSG_KEEPALIVE,		// the owner -> the client, every 5 beats

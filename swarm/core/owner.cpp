@@ -4,8 +4,9 @@
 // goes on from what the client says it has. Without its client it starts nothing: no new step, no
 // new round (the client is where the demand comes from); what it owes is done when the client is back.
 // And it starts a round, a request's first or one computed again, only when every seat has a primary
-// to compute it, as far as it knows (a seat being claimed has none until its share is read): until
-// then the sequence waits, and the owner looks at those seats (Data::waits).
+// to compute it, as the seats say themselves (a seat being claimed has none until its share is
+// read): the owner waits on every seat, so it asks every seat (Membership::seats_there); until then
+// the sequence waits.
 #include <algorithm>
 #include <cstring>
 
@@ -44,8 +45,8 @@ void Data::request(Msg &m)
 			c.logf("request %u asks for no tokens", m.h.seq);
 			return;
 		}
-		if (m.h.src != c.id && !c.m.seats_missing().empty()) {
-			own.restart.insert(m.h.seq);	// started when every seat has a primary
+		if (m.h.src != c.id && !c.m.seats_there(c.beats(WAIT_BEATS))) {
+			own.restart.insert(m.h.seq);	// started when every seat says it has a primary
 			return;
 		}
 		Msg fw = m;
@@ -201,7 +202,7 @@ void Data::restart_seq(uint32_t seq)
 	own.held.erase(seq);
 	edges(seq_msg(MSG_RESET, seq, 0, 0, 0));
 	if (first)
-		c.logf("sequence %u starts, as round %llu: every seat has a primary now", seq, (unsigned long long)s.round);
+		c.logf("sequence %u starts, as round %llu: every seat says it has a primary now", seq, (unsigned long long)s.round);
 	else
 		c.logf("sequence %u round %llu computed again from its start as round %llu: %zu prompt tokens, %zu tokens "
 		       "given", seq, (unsigned long long)old, (unsigned long long)s.round, s.prompt.size(), s.out.size());

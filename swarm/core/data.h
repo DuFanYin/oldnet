@@ -1,8 +1,8 @@
 // The data plane (the design notes, sections 8 and 101): a seat's sequences and steps, split
 // layers' syncs, the passes between seats, the owner and its client, copies following their primary.
 // It reads the view and this node's role (Membership) and changes neither; Membership tells it when
-// the role changes (on_role) and asks it for snapshots, and for what it has of the sequences (have)
-// when two primaries of one seat meet.
+// the role changes (on_role) and asks it for snapshots, and for what it has of the sequences (have,
+// compare) when two primaries of one seat meet.
 //
 // What keeps a sequence going is one rule, the pull: whoever waits for something asks the node it
 // waits on, again and again at a fixed rate, and the node asked answers from what it has. The client
@@ -14,7 +14,10 @@
 // guess, and nothing is given up on a clock. The one fallback: a primary told that the oldest step
 // kept for it is beyond its state (a gap: more was lost than is kept, or the seat was claimed and
 // its state is gone) asks the owner to compute the sequence again from its start, and keeps asking
-// until the round changes; the owner starts a round when every seat has a primary to compute it.
+// until the round changes; the owner starts a round when every seat says it has a primary to compute
+// it (the owner waits on all of them: it asks them all). If the steps it lacks went to another node,
+// that node is asked first whether it has the seat's state (Membership::rival): a sequence is
+// computed again only when those asked say its state is nowhere.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -45,7 +48,8 @@ constexpr uint64_t KEEPALIVE_BEATS = 5;		// the owner to its client
 constexpr uint16_t AGAIN = 1;			// flags of a step's input: sent again (the step was given the
 						// seat before: its group sent that step's parts already)
 constexpr uint16_t GAP = 2;			// ... its header alone: the oldest step kept for the seat; a
-						// node that is behind it cannot go on from what is kept
+						// node that is behind it cannot go on from what is kept (its
+						// data: the node the steps went to, int32, -1 none)
 constexpr uint16_t NEED_STATE = 1;		// flags of MSG_NEED: from a follower, to its own seat's primary:
 						// the sequences it is out of step with are sent whole
 						// (MSG_SNAPSHOT)
@@ -96,7 +100,7 @@ std::vector<Have> unpack_have(const char *d, size_t len);
 bool beyond(const MsgHeader &kept, const Have *h);
 // a's sequences against b's, both of one seat: 1 a is ahead (further in one, behind in none), -1
 // behind, 0 neither (the same, or each ahead in one). A sequence one side does not list counts as
-// not begun.
+// not begun; one out of step, as at its start.
 int compare_have(const std::vector<Have> &a, const std::vector<Have> &b);
 
 // one sequence (a request) on this node
@@ -112,6 +116,8 @@ struct Seq {
 	// asked for the sequence to be computed again and waits for the round to change; a follower:
 	// it asks its primary for the state
 	bool unsynced = false;
+	int went = -1;			// ... a primary: the node the steps it lacks went to, as the seat
+					// before said (GAP): asked before the owner is (Membership::rival)
 	// the owner, and the copies of seat 0 (the record): the client's address, the prompt, the
 	// tokens given so far, how many to give
 	std::string client_ip;
@@ -186,9 +192,11 @@ struct Data {
 	void client_there();			// a message from the client, or one taken by it
 	// what this node has of its seat's sequences, for a node doing the same seat to compare with
 	// its own (`asked`: the other's, so that those it lists and this node saw end are told too);
-	// and whether this node is ahead of what another said
+	// and this node's against what another said: 1 ahead, -1 behind, 0 neither (compare_have)
 	std::vector<char> have(const std::vector<char> &asked) const;
-	bool ahead_of(const std::vector<char> &theirs) const;
+	int compare(const std::vector<char> &theirs) const;
+	void seat_kept() { need(); }		// this node keeps its seat over another's entry: what went
+						// to that node meanwhile is asked for
 
 	// events
 	void handle(Msg &&m);			// a data message (not while a step is computed: later)
@@ -229,7 +237,8 @@ struct Data {
 	void snapshot_msg(Msg &&m);
 	void pass_on(const Msg &m);
 	void shutdown(Msg &m);
-	void lost_state(uint32_t seq);		// its state is gone or wrong: computed again from its start
+	// its state is gone or wrong: computed again from its start (went: the node its steps went to)
+	void lost_state(uint32_t seq, int went = -1);
 
 	// sync.cpp
 	void keep_part(Msg &&m);

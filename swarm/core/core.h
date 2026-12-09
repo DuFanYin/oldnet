@@ -13,7 +13,7 @@
 // The seam: Membership tells Data when the role changes, and asks it for snapshots (and to drop
 // them); Data asks Membership to look at a seat it waits on and to correct a sender whose view is
 // old, tells it every snapshot for a node joining is sent, and reads the role, the view, the
-// followers, the seats without a primary and the primary of the seat this node joins. Core owns what
+// followers, whether every seat is there and the primary of the seat this node joins. Core owns what
 // the compute side holds (the epoch, the share in memory): reading a share starts a new epoch.
 //
 // One rule keeps both going: whoever waits asks, and keeps asking at a fixed rate; whoever is asked

@@ -102,6 +102,8 @@ docker exec swarm uv run -m lab.suite faults kill-copy # groups and scenarios by
 
 Each prints one line per run and exits 0 only if every run passes; each run's output stays in `runs/engine/`. Results: [results/survival.md](results/survival.md).
 
+The protocol core (`swarm/core/`) is practised at 512 and 1024 nodes in one process, without the emulator, by `swarm-drill` and `lab.drill`: [drill.md](drill.md).
+
 ## Measuring
 
 Every node writes a trace (`swarm/net/trace.h`): each message received and sent on the clock all nodes share, and per step its graph build, compute, graphs, time waiting for partial sums and, with the CPU padded, the padding and the memory-bound time (`StepTimes` in `model/runner.h`). `lab/analyze.py` puts them together: the critical path of a pipeline's token (computes, hops, waiting for a busy node), a split group's time and each sync's network and waiting for the slowest node.

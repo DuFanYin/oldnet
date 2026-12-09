@@ -4,9 +4,10 @@
 // seat's entry changes: a candidate busy now (reading a share for another claim, a copy whose primary
 // it does not hear) claims it once it is free. The first candidate free to claim writes itself in;
 // who that is, is asked, never inferred from the view, which after a mass loss is the least right it
-// ever is: at its turn a candidate looks at the seat itself, and if it finds it lost asks the
-// candidates before it, nearest first, whether they would claim it now; it waits only for one that
-// says so. The turns only keep the later candidates from asking while the earlier ones act.
+// ever is (the nodes gone stand in it as nodes with nothing to do, ahead of most that are left): when
+// the seat has been lost CLAIM_BEATS a candidate looks at it itself, and if it finds it lost asks the
+// candidates before it, nearest first and twice as many each time, whether they would claim it now;
+// it waits only for one that says so, and nobody waits for a place in the order.
 // The candidates, in an order every node computes alike from what changes least: the nodes that may
 // leave what they do (idle ones, copies of seats that keep another member; a seat's members are not
 // candidates for it), those storing the seat first (they read it), then the others (they copy the
@@ -70,7 +71,7 @@ bool Membership::claiming(int q) const
 	return it != claims.end() && view.seat[q].is(it->second.gen, it->second.by) && may_claim();
 }
 
-// seat q's entry here is of no member doing it: a candidate keeps a claim for it, its turn the k-th's
+// seat q's entry here is of no member doing it: a candidate keeps a claim for it
 void Membership::lost(int q)
 {
 	if (q < 0 || q >= view.S || q == role.held())
@@ -83,31 +84,31 @@ void Membership::lost(int q)
 	auto me = std::find(cand.begin(), cand.end(), c.id);
 	if (me == cand.end())
 		return;
-	const uint64_t k = std::min<uint64_t>(me - cand.begin(), CLAIM_TURNS);
 	Claim cl;
 	cl.gen = e.gen;
 	cl.by = e.by;
-	cl.at = c.now + c.beats(CLAIM_BEATS + k * CLAIM_STEP_BEATS);
+	cl.at = c.now + c.beats(CLAIM_BEATS);
 	claims.insert_or_assign(q, std::move(cl));
 }
 
-// the earlier candidates asked whether they would claim seat q: the next EARLIER of them, going back
-// from this node; false if none are left
+// the earlier candidates asked whether they would claim seat q: the next of them, going back from
+// this node, EARLIER first and then as many as were asked so far (a row of nodes gone is passed in
+// few questions' time); false if none are left
 bool Membership::ask_earlier(int q, Claim &cl)
 {
 	const std::vector<int> cand = candidates(q);
 	const size_t me = std::find(cand.begin(), cand.end(), c.id) - cand.begin();
 	if (me >= cand.size() || cl.back >= me)
 		return false;
-	const size_t hi = me - cl.back, lo = hi > (size_t)EARLIER ? hi - EARLIER : 0;
+	const size_t hi = me - cl.back, many = std::max<size_t>(EARLIER, cl.back), lo = hi > many ? hi - many : 0;
 	cl.earlier = prober.poll(std::vector<int>(cand.begin() + lo, cand.begin() + hi), q, c.beats(PROBE_BEATS));
 	cl.back = me - lo;
 	return true;
 }
 
-// the claims whose turn came, while this node is free to claim. The seat is looked at: a member doing
+// the claims whose time came, while this node is free to claim. The seat is looked at: a member doing
 // it, the claim goes; it cannot be told, later. Found lost: the earlier candidates are asked, and (not
-// storing its share) the nodes storing it. An earlier one that would claim it: its turn, later. Else
+// storing its share) the nodes storing it. An earlier one that would claim it: asked again later. Else
 // claimed, from storage, or copied from a node storing it that answered (none answering: later).
 void Membership::claims_due()
 {
@@ -190,22 +191,28 @@ void Membership::claims_due()
 
 // claim seat q: written loading (the other candidates are told too: they hold claims for it), its
 // share read (from storage, or copied from `from` first), then written loaded (Membership::loaded);
-// the primary of the seat this node was a copy of is to look at it (this node answers that it does
+// with the share in memory already (this node did the seat before), written loaded at once. The
+// primary of the seat this node was a copy of is to look at it (this node answers that it does
 // something else, and is dropped)
 void Membership::claim(int q, int from)
 {
 	if (!may_claim())
 		return;
 	const int old = role.held();
+	const bool ready = c.share == q && role.kind == Role::idle;
 	Entry ne = view.seat[q];
 	ne.members = { c.id };
-	ne.loading = true;
-	write(q, ne, "claims", candidates(q));	// those told it was lost are told it is claimed
-	if (view.seat[q].primary() != c.id)
+	ne.loading = !ready;
+	write(q, ne, ready ? "claims, its share in memory" : "claims", candidates(q));	// those told it was
+	if (view.seat[q].primary() != c.id)					// lost are told it is claimed
 		return;
 	if (join)
 		c.logf("gives up joining seat %d: seat %d has no primary", join->q, q);
 	join.reset();
+	if (ready) {
+		set_role(Role{ Role::primary, q });
+		return;
+	}
 	set_role(Role{ Role::loading, q });
 	if (old >= 0)
 		hint(old, { view.seat[old].primary() });

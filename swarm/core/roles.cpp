@@ -21,13 +21,32 @@ bool Membership::storing(int q) const
 	return view.stores[c.id].count(q) > 0;
 }
 
-std::vector<int> Membership::seats_missing() const
+bool Membership::leads() const
 {
-	std::vector<int> out;
-	for (int q = 0; q < view.S; q++)
-		if (view.seat[q].members.empty() || view.seat[q].loading)
-			out.push_back(q);
-	return out;
+	return role.kind == Role::primary && view.seat[role.q].primary() == c.id;
+}
+
+// The owner's question before it starts a round: is every seat there? Every token passes every seat,
+// so the owner waits on all of them, and asks them itself: the view is what it was told, and after a
+// mass loss a seat nobody was waiting on is in it as it was. A seat is there when a look at its entry
+// (look.cpp), finished within `within`, found its members saying what the entry says, the primary not
+// reading its share. The others are looked at (again, at that rate): one found lost is claimed, one
+// with members out is written by its member doing it, like any seat looked at.
+bool Membership::seats_there(uint64_t within)
+{
+	bool all = true;
+	for (int q = 0; q < view.S; q++) {
+		if (q == role.q)
+			continue;
+		const Entry &e = view.seat[q];
+		auto it = looks.find(q);
+		const bool fresh = it != looks.end() && e.is(it->second.gen, it->second.by) && it->second.at &&
+				   c.now - it->second.at < within;
+		if (!fresh)
+			look(q);
+		all = all && fresh && it->second.found.what == Found::same && !e.loading && !e.members.empty();
+	}
+	return all;
 }
 
 // the role changes here only; Data is told
@@ -73,13 +92,16 @@ void Membership::handle(Msg &&m)
 		a.h.seq = m.h.seq;
 		Answer an;
 		an.role = role;
+		const bool node = m.h.src >= 0 && m.h.src < c.lay.N;
 		if (m.h.to >= 0 && m.h.to < view.S) {
 			an.q = m.h.to;
 			an.e = view.seat[m.h.to];
 			an.claiming = claiming(m.h.to);
+			if (node && role.on(an.q))	// for a node doing the same seat (Membership::settle)
+				an.state = c.d.have(m.data);
 		}
 		a.data = pack_answer(an);
-		if (m.h.src >= 0 && m.h.src < c.lay.N)
+		if (node)
 			c.send(m.h.src, std::move(a));
 		else if (m.data.size() >= sizeof(int32_t)) {	// the client's: its address in the data
 			int32_t port;
@@ -119,13 +141,9 @@ void Membership::handle(Msg &&m)
 	case MSG_JOIN:
 		join_msg(m);
 		return;
-	case MSG_STORED: {
-		uint32_t ver;
-		std::set<int> seats;
-		if (m.h.src >= 0 && m.h.src < c.lay.N && unpack_stored(m.data.data(), m.data.size(), ver, seats))
-			view.adopt_stored(m.h.src, ver, seats);
+	case MSG_STORED:
+		stored_msg(m);
 		return;
-	}
 	default:
 		return;
 	}
@@ -144,6 +162,7 @@ void Membership::tick()
 	looks_due();
 	claims_due();
 	anti_entropy();
+	records_due();
 	rebalance();
 	joins_due();
 }
@@ -163,8 +182,11 @@ void Membership::write(int q, Entry ne, const char *what, std::vector<int> also)
 		announce(q, ne, also);
 }
 
-// e for seat q, taken if greater (View::adopt), and what follows from it here: this node's role (its
-// seat's primary, a copy of it, not a member any more; a seat it joins written with it)
+// e for seat q, taken if greater (View::adopt), and what follows from it here: this node's role (a
+// copy: its seat's primary, or not a member any more; a seat it joins written with it). A primary
+// whose seat's entry names another node goes on as it was and looks at the entry at once: which of
+// the two keeps the seat is settled by what the other says itself (Membership::settle), not by the
+// order of the entries alone.
 bool Membership::apply_view(int q, const Entry &e)
 {
 	if (q < 0 || q >= view.S)
@@ -172,13 +194,14 @@ bool Membership::apply_view(int q, const Entry &e)
 	if (!view.adopt(q, e))
 		return false;
 	c.logf("%s", view.describe(q).c_str());
-	if (role.held() == q) {
+	if (role.kind == Role::primary && role.q == q) {
+		if (e.primary() != c.id)
+			look(q);
+	} else if (role.held() == q) {
 		if (!e.has(c.id))
 			set_role(Role{ Role::idle, -1 });	// its share kept: it may join again
-		else if (e.primary() == c.id && role.kind == Role::copy && !e.loading)
+		else if (e.primary() == c.id && !e.loading)
 			set_role(Role{ Role::primary, q });
-		else if (e.primary() != c.id && role.kind == Role::primary)
-			set_role(Role{ Role::copy, q });	// stepped down: the state stays
 	} else if (role.kind == Role::joining && role.q == q && e.has(c.id)) {
 		join.reset();
 		set_role(Role{ Role::copy, q });

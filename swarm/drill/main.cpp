@@ -8,6 +8,8 @@
 //                    [--fault SPEC]... [--verbose] [--twice] [--other-seed S]
 //   SPEC: kill:N@T (blackhole), reset:N@T (connections reset), stop:N@T1-T2, cut:N@T1-T2,
 //         leaf:L@T1-T2, core@T1-T2, part:A-B@T1-T2 (nodes A..B on a side of their own),
+//         sever:A-B|C-D@T1-T2 (nodes A..B and C..D cannot reach each other, both reach the rest),
+//         flap:N@T1-T2/P (node N cut off for P seconds, back for P seconds, and so on),
 //         killrand:F@T (a fraction F of the nodes at random, blackhole)
 //   --twice: run again with the same seed: every event must be the same
 //   --other-seed S: run again with seed S (other timing): the tokens must be the same
@@ -17,6 +19,9 @@
 //                its tokens, end converged)
 // Checks: every request gets its tokens; no core or compute logged WRONG; the members of a seat
 // that end a sequence end it at the same position with the same state.
+// Every run also prints one line of key=value pairs ("drill-result: ...") for lab/drill.py, which runs
+// scenarios by seeds and tabulates them.
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -91,6 +96,25 @@ static void schedule(World &w, const std::string &f)
 					w.power_off(x, false);
 			});
 		}
+	} else if (!strncmp(s, "flap:", 5)) {
+		double period;
+		if ((ok = sscanf(s + 5, "%d@%lf-%lf/%lf", &n, &t1, &t2, &period) == 4 && t2 > t1 && period > 0)) {
+			bool cut = true;
+			for (double t = t1; t < t2; t += period, cut = !cut)
+				w.at(ns(t), [&w, n, cut] { w.set_cut(n, cut); });
+			w.at(ns(t2), [&w, n] { w.set_cut(n, false); });
+		}
+	} else if (!strncmp(s, "sever:", 6)) {
+		int a, b, x, y;
+		if ((ok = sscanf(s + 6, "%d-%d|%d-%d@%lf-%lf", &a, &b, &x, &y, &t1, &t2) == 6 && t2 > t1)) {
+			std::vector<int> sets(w.lay.N, 0);
+			for (int i = a; i <= b && i < w.lay.N; i++)
+				sets[i] = 1;
+			for (int i = x; i <= y && i < w.lay.N; i++)
+				sets[i] = 2;
+			w.at(ns(t1), [&w, sets] { w.set_sever(sets); });
+			w.at(ns(t2), [&w] { w.set_sever({}); });
+		}
 	} else if (!strncmp(s, "part:", 5)) {
 		int a, b;
 		if ((ok = sscanf(s + 5, "%d-%d@%lf-%lf", &a, &b, &t1, &t2) == 4 && t2 > t1)) {
@@ -122,7 +146,7 @@ struct Result {
 	bool done = false;
 	double secs = 0, ms_per_token = 0, ttft_s = 0, longest_s = 0;
 	std::vector<std::vector<int32_t>> tokens;
-	uint64_t hash = 0, delivered = 0, dropped = 0;
+	uint64_t hash = 0, delivered = 0, dropped = 0, seed = 0;
 	int wrong = 0, ends = 0, ends_bad = 0;
 	std::vector<std::string> unconverged;
 	std::vector<std::string> waiting;	// not done: where each sequence waits (World::waiting)
@@ -142,6 +166,7 @@ static Result run(const Options &o, const Layout &lay, uint64_t seed, bool verbo
 	w.run_until(ns(o.seconds), [&w] { return w.client->stopped; });
 	w.run_until(w.now + ns(o.settle));	// the ends reach every seat; repairs settle
 	Result r;
+	r.seed = seed;
 	r.unconverged = w.converged(o.redundancy);
 	r.counts = w.counts;
 	if (!w.emptied.empty())
@@ -172,18 +197,25 @@ static Result run(const Options &o, const Layout &lay, uint64_t seed, bool verbo
 	r.wrong = (int)w.wrong.size();
 	for (int i = 0; i < r.wrong && i < 5; i++)
 		printf("  %s\n", w.wrong[i].c_str());
-	for (const auto &[key, v] : w.endings) {	// the members of a seat that end it: the same place, state
-		std::map<int, std::pair<int32_t, uint64_t>> by_seat;
+	// the members of a seat that end a sequence at its end: the same state, bit for bit. A member
+	// that hears of the end while behind (it was cut off; the steps it missed are kept nowhere) has no
+	// end state to agree on: counted apart, and without faults there is none.
+	int behind = 0;
+	for (const auto &[key, v] : w.endings) {
+		std::map<std::pair<int, int32_t>, uint64_t> by_seat;	// (seat, where): the state there
 		for (const World::Ending &e : v) {
 			r.ends++;
-			bool bad = e.at != e.want;
-			auto [it, fresh] = by_seat.insert({ e.seat, { e.at, e.hash } });
-			bad = bad || (!fresh && it->second != std::make_pair(e.at, e.hash));
+			auto [it, fresh] = by_seat.insert({ { e.seat, e.at }, e.hash });
+			const bool short_of = e.at < e.want;
+			bool bad = e.at > e.want || (!fresh && it->second != e.hash) || (short_of && faults.empty());
+			behind += short_of;
 			if (bad && r.ends_bad++ < 5)
 				printf("  sequence %u round %llu: node %d (seat %d) ends at %d of %d, state %016llx\n", key.first,
 				       (unsigned long long)key.second, e.node, e.seat, e.at, e.want, (unsigned long long)e.hash);
 		}
 	}
+	if (behind)
+		r.counts["ends behind"] = behind;
 	return r;
 }
 
@@ -193,6 +225,20 @@ static std::string counts_of(const Result &r)
 	for (const auto &[k, v] : r.counts)
 		c += (c.empty() ? "" : ", ") + k + " " + std::to_string(v);
 	return c.empty() ? "no recoveries" : c;
+}
+
+// "computed again" -> computed_again: a key of the result line
+static std::string key_of(const std::string &k)
+{
+	std::string key;
+	for (char ch : k)
+		if (isalpha((unsigned char)ch))
+			key += ch;
+		else if (!key.empty() && key.back() != '_')
+			key += '_';
+	while (!key.empty() && key.back() == '_')
+		key.pop_back();
+	return key;
 }
 
 static void report(const char *what, const Result &r, const Options &o)
@@ -206,6 +252,21 @@ static void report(const char *what, const Result &r, const Options &o)
 		printf("  %s\n", r.unconverged[i].c_str());
 	for (const std::string &l : r.waiting)
 		printf("  %s\n", l.c_str());
+	// the same for a program to read (lab/drill.py)
+	uint64_t th = 1469598103934665603ULL;	// of the tokens every request got (FNV-1a)
+	for (const auto &q : r.tokens) {
+		for (int32_t t : q)
+			th = (th ^ (uint32_t)t) * 1099511628211ULL;
+		th = (th ^ 0xffffffffu) * 1099511628211ULL;
+	}
+	printf("drill-result: what=%s seed=%llu done=%d tokens=%016llx wrong=%d ends=%d ends_bad=%d unconverged=%zu "
+	       "secs=%.1f ttft_s=%.2f ms_per_token=%.1f pause_s=%.2f messages=%llu dropped=%llu",
+	       key_of(what).c_str(), (unsigned long long)r.seed, r.done, (unsigned long long)th, r.wrong, r.ends,
+	       r.ends_bad, r.unconverged.size(), r.secs, r.ttft_s, r.ms_per_token, r.longest_s,
+	       (unsigned long long)r.delivered, (unsigned long long)r.dropped);
+	for (const auto &[k, v] : r.counts)
+		printf(" %s=%d", key_of(k).c_str(), v);
+	printf("\n");
 	(void)o;
 }
 
@@ -249,18 +310,24 @@ struct NetScenario {
 
 static std::vector<NetScenario> net_suite(const Layout &lay)
 {
-	const int leaves = (lay.N + 31) / 32, half = lay.N / 2;
+	const int half = lay.N / 2, mid = lay.P * (lay.G() / 2) + 3;
 	auto n = [](int x) { return std::to_string(x); };
+	const std::string halves = "part:" + n(half) + "-" + n(lay.N - 1);
+	// two access switches' nodes that cannot reach each other, while both reach every other node
+	const std::string two = "sever:32-63|64-95";
 	std::vector<NetScenario> v = {
 		{ "core-2s", { "core@20-22" }, 0 },
 		{ "core-10s", { "core@20-30" }, -1 },
 		{ "leaf-5s", { "leaf:3@20-25" }, -1 },
 		{ "leaf-killed", {}, 1 },
-		{ "half-5s", { "part:" + n(half) + "-" + n(lay.N - 1) + "@20-25" }, -1 },
+		{ "half-5s", { halves + "@20-25" }, -1 },
+		{ "half-60s", { halves + "@20-80" }, -1 },	// long enough for both sides to claim and read
+		{ "sever-5s", { two + "@20-25" }, -1 },
+		{ "sever-60s", { two + "@20-80" }, -1 },
+		{ "flap", { "flap:" + n(mid) + "@20-40/1" }, -1 },
 	};
 	for (int i = 3 * 32; i < 4 * 32 && i < lay.N; i++)
 		v[3].faults.push_back("kill:" + n(i) + "@20");
-	(void)leaves;
 	return v;
 }
 

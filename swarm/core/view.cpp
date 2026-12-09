@@ -149,6 +149,8 @@ std::vector<char> pack_answer(const Answer &a)
 	put(d, (int32_t)a.role.kind);
 	put(d, (int32_t)a.role.q);
 	put(d, (int32_t)a.claiming);
+	put(d, (int32_t)a.state.size());
+	d.insert(d.end(), a.state.begin(), a.state.end());
 	if (a.q >= 0) {
 		const std::vector<char> e = pack_entry(a.q, a.e);
 		d.insert(d.end(), e.begin(), e.end());
@@ -158,16 +160,18 @@ std::vector<char> pack_answer(const Answer &a)
 
 bool unpack_answer(const char *d, size_t len, Answer &a)
 {
-	int32_t w[3];
+	int32_t w[4];
 	if (len < sizeof(w))
 		return false;
 	memcpy(w, d, sizeof(w));
-	if (w[0] < Role::idle || w[0] > Role::primary)
+	if (w[0] < Role::idle || w[0] > Role::primary || w[3] < 0 || len < sizeof(w) + (size_t)w[3])
 		return false;
 	Answer x;
 	x.role = Role{ (Role::Kind)w[0], w[1] };
 	x.claiming = w[2] != 0;
-	if (len > sizeof(w) && !unpack_entry(d + sizeof(w), len - sizeof(w), x.q, x.e))
+	x.state.assign(d + sizeof(w), d + sizeof(w) + w[3]);
+	const size_t at = sizeof(w) + (size_t)w[3];
+	if (len > at && !unpack_entry(d + at, len - at, x.q, x.e))
 		return false;
 	a = std::move(x);
 	return true;

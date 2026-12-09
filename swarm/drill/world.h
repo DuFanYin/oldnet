@@ -8,7 +8,9 @@
 // bytes' serialisation on every link it crosses (2 on one switch, 4 across the core); no queueing
 // between messages. Reliable messages (TCP) are kept in order per pair and held while the pair
 // cannot reach each other (TCP retransmits after a heal); datagrams (UDP) are dropped then, and lost
-// at random at `loss`. Power off has two kinds: the node's packets vanish (blackhole), or its peers'
+// at random at `loss`. A partition puts nodes on sides that do not reach each other; a severing
+// keeps two sets of nodes from each other while both reach the rest (reaching is not transitive
+// then). Power off has two kinds: the node's packets vanish (blackhole), or its peers'
 // connections are reset at once (rst). A stopped node's kernel still takes its messages, and its
 // compute waits too, until it runs again.
 //
@@ -170,6 +172,7 @@ struct World {
 	std::set<int> leaves_down;
 	bool core_down = false;
 	std::vector<int> part;					// by node: its side of a partition
+	std::vector<int> sever;					// by node: 1, 2: the two sets severed; 0 neither
 	bool verbose = false;
 	uint64_t hash = 1469598103934665603ULL;			// of every event handled (FNV-1a)
 	uint64_t delivered = 0, dropped = 0;
@@ -213,6 +216,7 @@ struct World {
 	void set_leaf(int leaf, bool down);
 	void set_core(bool down);
 	void set_part(const std::vector<int> &sides);	// empty: healed
+	void set_sever(const std::vector<int> &sets);	// by node: 1, 2 cannot reach each other; empty: healed
 
 	void log(const std::string &line);
 	void mix(uint64_t x);

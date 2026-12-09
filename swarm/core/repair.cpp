@@ -27,7 +27,8 @@ bool Membership::still_on(int n, int q, bool primary, uint64_t &since)
 	const Prober::Verdict *v = since ? prober.judged(n, since) : nullptr;
 	if (v && v->v == Prober::GONE)
 		return false;
-	if (v && v->v == Prober::THERE && v->direct && !(primary ? v->role == Role{ Role::primary, q } : v->role.on(q)))
+	if (v && v->v == Prober::THERE && v->direct &&
+	    !(primary ? v->said.role == Role{ Role::primary, q } : v->said.role.on(q)))
 		return false;
 	if ((!since || v) && prober.quiet(n, c.beats(DROP_BEATS))) {
 		prober.check(n, q);
@@ -36,12 +37,13 @@ bool Membership::still_on(int n, int q, bool primary, uint64_t &since)
 	return true;
 }
 
-// the copies and the nodes joining this node's seat: they get its steps
+// the copies and the nodes joining this node's seat: they get its steps (none while a greater entry
+// names another primary: its members are not this node's copies)
 std::vector<int> Membership::followers() const
 {
 	std::vector<int> out;
 	const int seat = role.held();
-	if (seat < 0)
+	if (seat < 0 || (role.kind == Role::primary && !leads()))
 		return out;
 	for (int n : view.seat[seat].members)
 		if (n != c.id)
@@ -56,7 +58,7 @@ std::vector<int> Membership::followers() const
 void Membership::rebalance()
 {
 	Recruit &r = recruit;
-	if (role.kind != Role::primary || view.seat[role.q].loading || c.now - r.last < c.beats(REPAIR_BEATS))
+	if (!leads() || view.seat[role.q].loading || c.now - r.last < c.beats(REPAIR_BEATS))
 		return;
 	r.last = c.now;
 	const int seat = role.q;
@@ -122,7 +124,7 @@ void Membership::join_msg(const Msg &m)
 		}
 		return;
 	case 0:				// agreed: it reads the share (one no longer asked is told so)
-		if (role.kind == Role::primary && q == role.q && from == r.asked) {
+		if (leads() && q == role.q && from == r.asked) {
 			r.at = c.now;
 			r.agreed = true;
 		} else
@@ -135,7 +137,7 @@ void Membership::join_msg(const Msg &m)
 		}
 		return;
 	case 2:				// loaded: every sequence's snapshot (Data), then phase 3
-		if (role.kind != Role::primary || q != role.q || from != r.asked) {
+		if (!leads() || q != role.q || from != r.asked) {
 			c.send(from, join_of(c, q, -2));
 			return;
 		}
@@ -155,7 +157,7 @@ void Membership::join_msg(const Msg &m)
 			c.send(from, join_of(c, q, 4));
 		return;
 	case 4: {			// the node is in step: written in
-		if (role.kind != Role::primary || q != role.q || !r.joining.count(from))
+		if (!leads() || q != role.q || !r.joining.count(from))
 			return;
 		r.joining.erase(from);
 		if (r.asked == from)
@@ -172,7 +174,7 @@ void Membership::join_msg(const Msg &m)
 // Data sent a node joining every snapshot
 void Membership::snapshots_sent(int node)
 {
-	if (role.kind == Role::primary && recruit.joining.count(node))
+	if (leads() && recruit.joining.count(node))
 		c.send(node, join_of(c, role.q, 3));
 }
 
@@ -188,7 +190,7 @@ void Membership::joins_due()
 			set_role(Role{ Role::idle, -1 });
 	}
 	for (auto it = recruit.joining.begin(); it != recruit.joining.end();) {
-		if (role.kind != Role::primary || !still_on(it->first, role.q, false, it->second)) {
+		if (!leads() || !still_on(it->first, role.q, false, it->second)) {
 			c.d.no_snapshots_for(it->first);
 			if (recruit.asked == it->first)
 				recruit.asked = -1;

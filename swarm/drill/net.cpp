@@ -23,6 +23,8 @@ bool World::path(int a, int b) const
 		return false;
 	if (la != lb && core_down)
 		return false;
+	if (sever[a] && sever[b] && sever[a] != sever[b])
+		return false;
 	return part[a] == part[b];
 }
 
@@ -308,6 +310,15 @@ void World::set_core(bool down)
 {
 	core_down = down;
 	log(std::string("drill: core switch ") + (down ? "down" : "up"));
+	flush();
+}
+
+void World::set_sever(const std::vector<int> &sets)
+{
+	sever.assign(lay.N + 1, 0);
+	for (size_t i = 0; i < sets.size() && i < sever.size(); i++)
+		sever[i] = sets[i];
+	log(std::string("drill: ") + (sets.empty() ? "severing healed" : "two sets of nodes severed"));
 	flush();
 }
 

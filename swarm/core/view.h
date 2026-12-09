@@ -85,12 +85,15 @@ std::vector<char> pack_stored(uint32_t ver, const std::set<int> &seats);
 bool unpack_stored(const char *d, size_t len, uint32_t &ver, std::set<int> &seats);
 
 // a node's answer to a probe (MSG_PING_ACK): what it is, whether it would claim the seat asked
-// about (a candidate free to claim it now), and that seat's entry as it has it
+// about (a candidate free to claim it now), that seat's entry as it has it, and, if it is doing that
+// seat, what it has of its sequences (Data::have: for another node doing the seat to compare with
+// its own)
 struct Answer {
 	Role role;
 	bool claiming = false;
 	int q = -1;			// the seat asked about (-1: none, no entry)
 	Entry e;
+	std::vector<char> state;
 };
 std::vector<char> pack_answer(const Answer &a);
 bool unpack_answer(const char *d, size_t len, Answer &a);

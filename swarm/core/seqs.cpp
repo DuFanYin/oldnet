@@ -58,6 +58,7 @@ void Data::forget_seq(uint32_t seq, uint64_t upto)
 	s.n_past = 0;
 	s.has_pending = false;
 	s.unsynced = false;
+	s.went = -1;
 	s.todo.clear();
 	sync.summed.erase(seq);
 	auto old = [&](const Msg &x) { return x.h.seq == seq && x.h.round < upto; };
@@ -179,9 +180,12 @@ void Data::compute_input(const Msg &m)
 			need();
 			return;
 		}
-		c.logf("seat %d: sequence %u at %d, the oldest step kept for it at %d: computed again from its start",
-		       c.seat(), m.h.seq, s.n_past, m.h.pos);
-		lost_state(m.h.seq);
+		int32_t went = -1;
+		if (gap && m.data.size() >= sizeof(went))
+			memcpy(&went, m.data.data(), sizeof(went));
+		c.logf("seat %d: sequence %u at %d, the oldest step kept for it at %d (they went to node %d): out of step",
+		       c.seat(), m.h.seq, s.n_past, m.h.pos, went);
+		lost_state(m.h.seq, went);
 		return;
 	}
 	if (gap)

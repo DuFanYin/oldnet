@@ -15,6 +15,7 @@ World::World(const Layout &l, const NetConfig &n, const FakeConfig &f, uint64_t 
 	nodes.resize(lay.N);
 	stored = lay.stores;
 	part.assign(lay.N + 1, 0);
+	sever.assign(lay.N + 1, 0);
 	for (int i = 0; i < lay.N; i++) {
 		nodes[i].io = std::make_unique<NodeIo>(*this, i);
 		nodes[i].core = std::make_unique<Core>(lay, i, *nodes[i].io);
@@ -94,7 +95,8 @@ void World::log(const std::string &line)
 		wrong.push_back(line);
 	static const char *kinds[] = { "takes over", "drops a copy", "claims:", "loaded:", "primary -> copy",
 				       "-> idle", "lost", "computed again", "no new steps", "unsettled", "adds a copy",
-				       "not where it was thought", "copies seat", "gives up joining", "drops seat" };
+				       "not where it was thought", "copies seat", "gives up joining", "drops seat",
+				       "keeps its seat", "steps down", "has not its state" };
 	for (const char *k : kinds)
 		if (line.find(k) != std::string::npos)
 			counts[k]++;

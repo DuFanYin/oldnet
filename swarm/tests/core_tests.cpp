@@ -82,6 +82,23 @@ static void test_wire()
 	CHECK(q == 9 && back == e && used == d.size());
 	CHECK(!unpack_entry(d.data(), d.size() - 1, q, back));	// cut short
 	CHECK(!unpack_entry(d.data(), 3, q, back));
+
+	// a probe's answer: the role, the seat's entry, and what the node has of the seat's sequences
+	Answer a;
+	a.role = Role{ Role::primary, 9 };
+	a.claiming = true;
+	a.q = 9;
+	a.e = e;
+	a.state = pack_have({ { 1, 0, 2, 12, 0 }, { 2, 0, 1, Have::LOST, 0 } });
+	const std::vector<char> ad = pack_answer(a);
+	Answer ab;
+	CHECK(unpack_answer(ad.data(), ad.size(), ab));
+	CHECK(ab.role == a.role && ab.claiming && ab.q == 9 && ab.e == e && ab.state == a.state);
+	CHECK(!unpack_answer(ad.data(), 12, ab));			// cut short, before the state's length
+	a.q = -1;							// about no seat: no entry
+	a.state.clear();
+	const std::vector<char> ad2 = pack_answer(a);
+	CHECK(unpack_answer(ad2.data(), ad2.size(), ab) && ab.q == -1 && ab.state.empty());
 }
 
 // the one rule of recovery: an entry against what its members said

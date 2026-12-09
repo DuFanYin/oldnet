@@ -124,6 +124,7 @@ void Data::immediate(Msg &&m)
 			if (w && m.h.seq == w->seq && m.h.round == w->round && m.h.pos == w->pos) {
 				c.logf("seat %d: sequence %u, a part of the step at %d is not kept", c.seat(), m.h.seq, m.h.pos);
 				c.io.abort(m.h.seq);
+				sync.wait.reset();	// the other ranks' answers to the same ask find nothing waited on
 				lost_state(m.h.seq);
 			}
 			return;
@@ -193,7 +194,7 @@ void Data::between_steps()
 		if (!c.is_owner())
 			own.restart.clear();
 		else if (!client_gone()) {
-			if (!own.restart.empty() && c.m.seats_missing().empty()) {
+			if (!own.restart.empty() && c.m.seats_there(c.beats(WAIT_BEATS))) {
 				const uint32_t s = *own.restart.begin();
 				own.restart.erase(own.restart.begin());
 				restart_seq(s);
@@ -317,15 +318,21 @@ void Data::out_of_step(uint32_t seq)
 }
 
 // a primary's sequence that cannot go on from its state: it is out of step until the round changes,
-// and the owner is asked to compute it again from its start (again every WAIT_BEATS, Data::waits)
-void Data::lost_state(uint32_t seq)
+// and the owner is asked to compute it again from its start (again every WAIT_BEATS, Data::waits).
+// If the steps it lacks went to another node (`went`), that node is asked first whether it has the
+// seat's state, and the owner only if it has not (Data::waits, Membership::rival).
+void Data::lost_state(uint32_t seq, int went)
 {
 	auto it = seqs.find(seq);
-	if (it != seqs.end())
+	if (went < 0 || went >= c.lay.N || went == c.id || it == seqs.end())
+		went = -1;
+	if (it != seqs.end()) {
 		it->second.unsynced = true;
+		it->second.went = went;
+	}
 	if (c.seat() == 0)
 		own.restart.insert(seq);
-	else
+	else if (went < 0)
 		c.send_seat(0, seq_msg(MSG_RESTART, seq, 0, 0, 0));
 }
 

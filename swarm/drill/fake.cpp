@@ -194,9 +194,11 @@ void World::run_next(int n)
 			const Core &c = *nd.core;
 			if (it != f.states.end()) {
 				endings[{ seq, t.round }].push_back(Ending{ n, c.seat(), it->second.n_past, t.job.pos, it->second.hash });
-				char buf[160];
-				snprintf(buf, sizeof(buf), "node %d: seat %d: sequence %u round %llu ends at %d, state %016llx", n,
+				char buf[200];
+				const bool behind = it->second.n_past < t.job.pos;
+				snprintf(buf, sizeof(buf), "node %d: seat %d: sequence %u round %llu ends at %d%s, state %016llx", n,
 					 c.seat(), seq, (unsigned long long)t.round, it->second.n_past,
+					 behind ? (" of " + std::to_string(t.job.pos) + ", behind").c_str() : "",
 					 (unsigned long long)it->second.hash);
 				log(buf);
 				f.states.erase(it);

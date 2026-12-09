@@ -31,6 +31,8 @@ uint32_t Prober::ping(int target, int ask_seat)
 	Msg p = c.msg(MSG_PING);
 	p.h.seq = k;
 	p.h.to = ask_seat;
+	if (ask_seat >= 0 && c.is_primary() && c.seat() == ask_seat)
+		p.data = c.d.have({});	// a primary asking about its own seat says what it has of it
 	c.send(target, std::move(p));
 	return k;
 }
@@ -197,7 +199,7 @@ void Prober::due()
 		const bool there = acked || k.said_there > 0;
 		const bool gone = !there && (int)k.gone_leaves.size() >= need;
 		const int v = gone ? GONE : there ? THERE : UNSETTLED;
-		verdicts[n] = Verdict{ v, c.now, acked, acked ? direct->role : Role{} };
+		verdicts[n] = Verdict{ v, c.now, acked, acked ? *direct : Answer{} };
 		if (!there && !gone)
 			c.logf("node %d does not answer; witnesses on %zu switch(es) cannot reach it either: unsettled", n,
 			       k.gone_leaves.size());

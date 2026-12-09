@@ -95,10 +95,10 @@ std::vector<char> Data::have(const std::vector<char> &asked) const
 	return pack_have(mine(true, &a));
 }
 
-bool Data::ahead_of(const std::vector<char> &theirs) const
+int Data::compare(const std::vector<char> &theirs) const
 {
 	const std::vector<Have> t = unpack_have(theirs.data(), theirs.size());
-	return compare_have(mine(true, &t), t) > 0;
+	return compare_have(mine(true, &t), t);
 }
 
 // ---------------------------------------------------------------- kept
@@ -170,12 +170,25 @@ void Data::need()
 // every tick: a primary whose step waits on a sync's parts has the seats of the ranks not in looked
 // at; a node with a sequence that has waited WAIT_BEATS asks again (a primary has the seats it
 // waits on looked at too, and one whose sequence is out of step asks again for it to be computed
-// again; the owner without its client waits for that, not for a seat; the owner with a round to
-// start has the seats without a primary looked at)
+// again; the owner without its client waits for that, not for a seat). A primary out of step whose
+// steps went to another node waits for that node's word before it asks the owner (Membership::rival).
 void Data::waits()
 {
 	const Role &r = c.m.role;
 	const uint64_t lim = c.beats(WAIT_BEATS);
+	if (r.kind == Role::primary && r.q != 0)
+		for (auto &[s, sq] : seqs) {
+			if (!sq.unsynced || sq.went < 0)
+				continue;
+			const int has = c.m.rival(sq.went);
+			if (has >= 0)
+				continue;	// being asked; or it has the seat's state, and takes the seat back
+			c.logf("seat %d: sequence %u: node %d, which its steps went to, has not its state: the owner is "
+			       "asked", r.q, s, sq.went);
+			sq.went = -1;
+			sq.heard = c.now;
+			c.send_seat(0, seq_msg(MSG_RESTART, s, 0, 0, 0));
+		}
 	if (r.kind == Role::primary) {
 		const Links &lk = c.lay.links[r.q];
 		if (sync.wait && c.now - sync.wait->since > lim) {
@@ -196,16 +209,13 @@ void Data::waits()
 				continue;
 			sq.heard = c.now;
 			ask = true;
-			if (sq.unsynced && r.q != 0)
+			if (sq.unsynced && r.q != 0 && sq.went < 0)
 				c.send_seat(0, seq_msg(MSG_RESTART, s, 0, 0, 0));
 		}
 		if (!ask)
 			return;
 		for (int src : c.lay.sources(r.q))
 			c.m.look(src);
-		if (r.q == 0 && !own.restart.empty())
-			for (int q : c.m.seats_missing())
-				c.m.look(q);
 		need();
 	} else if (r.kind == Role::copy || r.kind == Role::joining) {
 		bool ask = false;
@@ -254,6 +264,11 @@ void Data::needed(const Msg &m)
 			gap.h = first;
 			gap.h.from = -1;
 			gap.h.flags = GAP;
+			int32_t went = -1;	// the node the last of them went to: it may have the state
+			for (auto k = dq.rbegin(); k != dq.rend() && went < 0; ++k)
+				if (k->to != node)
+					went = k->to;
+			gap.data.assign((const char *)&went, (const char *)&went + sizeof(went));
 			c.send(node, std::move(gap));
 			told.insert(key.second);
 			continue;
