@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-ClientCore::ClientCore(Io &io_, int nodes_, int first, std::vector<std::vector<int32_t>> prompts, int n_gen_, int conc,
+ClientCore::ClientCore(Net &io_, int nodes_, int first, std::vector<std::vector<int32_t>> prompts, int n_gen_, int conc,
 		       uint64_t stall, std::string ip_, int port_, uint64_t seed)
 	: io(io_), nodes(nodes_), n_gen(n_gen_), concurrency(conc), stall_ns(stall), ip(std::move(ip_)), port(port_),
 	  owner(first), rng(seed)
@@ -78,12 +78,11 @@ void ClientCore::message(uint64_t t, Msg &&m)
 		heard = now;
 		return;
 	case MSG_PING_ACK: {		// an answer while looking for the owner: seat 0's entry
-		const size_t head = sizeof(int32_t) + sizeof(uint64_t);
-		int q;
-		Entry e;
-		if (m.h.seq != asking || m.data.size() <= head ||
-		    !unpack_entry(m.data.data() + head, m.data.size() - head, q, e) || q != 0 || e.primary() < 0)
+		Answer an;
+		if (m.h.seq != asking || !unpack_answer(m.data.data(), m.data.size(), an) || an.q != 0 ||
+		    an.e.primary() < 0)
 			return;
+		const Entry &e = an.e;
 		if (!found || e.newer_than(best)) {
 			best = e;
 			found = true;

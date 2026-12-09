@@ -83,8 +83,38 @@ static void test_wire()
 	CHECK(!unpack_entry(d.data(), 3, q, back));
 }
 
+// the one rule of recovery: an entry against what its members said
+static void test_assess()
+{
+	const Said D = Said::doing, O = Said::out, U = Said::unknown;
+	const Entry e = entry(4, 1, { 1, 2, 3 });
+	CHECK(assess(e, { D, D, D }).what == Found::same);
+	CHECK(assess(e, { D, U, D }).what == Found::same);		// nothing known to be wrong
+	Found f = assess(e, { D, O, D });				// the primary drops a copy
+	CHECK(f.what == Found::fix && f.e.members == std::vector<int>({ 1, 3 }));
+	f = assess(e, { D, O, U });					// ... and keeps one it cannot ask
+	CHECK(f.what == Found::fix && f.e.members == std::vector<int>({ 1, 3 }));
+	f = assess(e, { O, D, D });					// the first copy takes over
+	CHECK(f.what == Found::fix && f.e.members == std::vector<int>({ 2, 3 }));
+	f = assess(e, { O, O, D });					// ... the first one doing the seat
+	CHECK(f.what == Found::fix && f.e.members == std::vector<int>({ 3 }));
+	f = assess(e, { O, U, D });					// ... with the one that cannot be asked
+	CHECK(f.what == Found::fix && f.e.members == std::vector<int>({ 3, 2 }));
+	CHECK(assess(e, { U, D, D }).what == Found::wait);		// no primary replaced without evidence
+	CHECK(assess(e, { U, O, O }).what == Found::wait);
+	CHECK(assess(e, { O, U, O }).what == Found::wait);		// not lost while one cannot be asked
+	CHECK(assess(e, { O, O, O }).what == Found::lost);
+	CHECK(assess(entry(5, 2, {}), {}).what == Found::lost);		// a claimer gave up: nobody listed
+	const Entry l = entry(6, 9, { 9 }, true);			// claimed, its share being read
+	CHECK(assess(l, { D }).what == Found::same && assess(l, { O }).what == Found::lost &&
+	      assess(l, { U }).what == Found::wait);
+	f = assess(e, { O, D, O });
+	CHECK(f.e.gen == e.gen && f.e.by == e.by);			// the writer sets those (Membership::write)
+}
+
 int main()
 {
+	test_assess();
 	test_order();
 	test_layout_and_view();
 	test_adopt();

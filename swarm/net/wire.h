@@ -51,14 +51,16 @@ enum MsgType : uint16_t {
 				// q, int32 node (-1: no)
 	MSG_SNAPSHOT,		// a primary -> a node joining its seat: one sequence's whole state
 				// (State::save) at seq, pos = n_past; T = 1 on the last sequence
-	MSG_STORED,		// a node that now stores seat int32 q's share -> the nodes q concerns
+	MSG_STORED,		// a node's storage record -> every node, when it changes: uint32 version,
+				// int32 count, the seats whose shares it stores (written by that node only)
 	MSG_STORE,		// a seat's primary -> a node: will you store seat int32 q's share? answered by
 				// MSG_STORE back: int32 q, int32 yes (then the copy is timed, MSG_STORED)
 	MSG_KEEPALIVE,		// the owner -> the client, every 5 beats
 	MSG_LEAVE,		// a member that claimed another seat -> its old seat's primary: drop me
-	MSG_JOIN,		// joining a seat (section 10): int32 seat, int32 phase: 1 the seat's primary ->
-				// a donated node: load it; 2 the node -> the primary: loaded, send snapshots; 3
-				// the node -> the primary: in step, add me
+	MSG_JOIN,		// joining a seat: int32 seat, int32 phase: 1 the seat's primary -> an idle
+				// node: join; 0 the node: yes (it reads the share); -1 the node: no; 2 the node:
+				// read, send the snapshots; 3 the primary: all sent; 4 the node: in step, add
+				// me; -2 the primary: not expected (any more): give it up
 	MSG_VOTE,		// a voter's answer to a hello of ROLE_PREPARE or ROLE_ACCEPT (section 5), on its
 				// connection: flags 1 yes, 0 no; then its own entry of the seat (pack_entry),
 				// and for a promise int32 1 and the (uint64 ballot, entry) it accepted, or int32 0
@@ -72,9 +74,11 @@ enum MsgType : uint16_t {
 	MSG_PING_REQ,		// an indirect probe: is node int32 there, from where you are? seq = the
 				// asker's number, carried back by the answer
 	MSG_PING_REQ_ACK,	// its answer: seq as asked; int32 the node, int32 1 it answered, 0 it did not
+	MSG_LOOK,		// the protocol core's hint: a seat's entry (pack_entry) is not what its members
+				// say they do; the node told looks at the seat itself (swarm/core/look.cpp)
 };
 
-enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2, ROLE_PROBE = 3, ROLE_OWNER = 4, ROLE_PREPARE = 5,
+enum HelloRole : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2, ROLE_PROBE = 3, ROLE_OWNER = 4, ROLE_PREPARE = 5,
 		       ROLE_ACCEPT = 6 };
 // CLIENT: requests from a client; UPSTREAM: a node's messages; PROBE: is the node there?; OWNER:
 // the owner's outputs to a client; PREPARE, ACCEPT: a vote's two phases (section 5: `to` = the seat,

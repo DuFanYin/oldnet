@@ -111,7 +111,7 @@ bool Node::change(int q, const std::function<bool(const Entry &base, Entry &ne)>
 		for (int n : voters)
 			addrs.emplace_back(plan.nodes[n].ip, plan.nodes[n].port);
 		const uint64_t b = ballot_of(++attempt, id);
-		auto ask = [&](Role role, const Entry *e) {
+		auto ask = [&](HelloRole role, const Entry *e) {
 			Msg h = make_msg(MSG_HELLO, 0, role, id, 0);
 			h.h.to = q;
 			h.h.gen = ne.gen;

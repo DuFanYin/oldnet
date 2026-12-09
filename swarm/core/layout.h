@@ -34,9 +34,20 @@ struct Layout {
 	bool multicast = true;		// a split group's partial sums by multicast when it can
 	int target = 1;			// hot copies a seat should have
 	double beat_ms = 100;		// a heartbeat every this many ms
+	// the device's times, for the drill's made-up compute (the core waits on what nodes say they
+	// do, never on these)
+	double load_ms = 15000;		// a node reads a share from its storage (Duo 256M: its CPU repacks the experts)
+	double netcopy_ms = 12000;	// a share copied alone over a node's link (about 150 MiB on 100 Mbit)
 
 	bool survival() const { return target > 1 || store > 1; }	// copies or stored shares
 	int G() const { return S / P; }
+	int leaves() const			// access switches
+	{
+		int m = 0;
+		for (int l : leaf)
+			m = l > m ? l : m;
+		return m + 1;
+	}
 	int group(int q) const { return q / P; }
 	int rank(int q) const { return q % P; }
 	bool last_group(int q) const { return group(q) + 1 == G(); }

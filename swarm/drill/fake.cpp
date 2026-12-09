@@ -72,24 +72,14 @@ void World::NodeIo::forget(uint32_t seq)
 	w.run_next(id);
 }
 
-void World::NodeIo::load(int seat)
+// in order: the queue waits while the share is read (copied first from `from`, over the network:
+// World::bulk); then a new epoch, every state gone; the copy fails if its path stays broken for the
+// connection timeout, or its source no longer stores the share when it ends
+void World::NodeIo::load(int seat, int from, uint32_t epoch)
 {
-	w.later_for(id, (uint64_t)(w.fc.load_ms * 1e6), [this, seat] {
-		Node &nd = w.nodes[id];
-		nd.fake.states.clear();
-		nd.core->loaded(w.now, seat);
-	});
-}
-
-// the copy succeeds if its source is still there and reachable when it ends
-void World::NodeIo::fetch(int seat, int from)
-{
-	w.later_for(id, (uint64_t)((w.fc.netcopy_ms + w.fc.load_ms) * 1e6), [this, seat, from] {
-		Node &nd = w.nodes[id];
-		nd.fake.states.clear();
-		const bool ok = w.reachable(id, from) && w.nodes[from].power == Power::up;
-		nd.core->loaded(w.now, seat, ok);
-	});
+	Fake::Task t{ Fake::Task::load, Job{}, 0, seat, from, epoch };
+	w.nodes[id].fake.q.push_back(std::move(t));
+	w.run_next(id);
 }
 
 // in order with the steps: the state after the jobs before it
@@ -151,25 +141,62 @@ void World::run_next(int n)
 		f.q.pop_front();
 		const uint32_t seq = t.job.seq;
 		switch (t.kind) {
-		case Fake::Task::replay: {	// the copy's state follows: the hash after the tokens
+		case Fake::Task::replay: {	// the follower's state follows: the hash after the tokens
 			Fake::St &st = f.states[seq];
+			if (st.n_past != t.job.pos) {	// refused: not where the core thought
+				const uint32_t ep = f.epoch;
+				later_for(n, 0, [this, n, ep, seq] { nodes[n].core->out_of_step(now, ep, seq); });
+				continue;
+			}
 			uint64_t h;
 			memcpy(&h, t.job.hidden.data() + (size_t)t.job.T * sizeof(int32_t), 8);
-			if (st.n_past != t.job.pos)
-				log("drill: WRONG: node " + std::to_string(n) + " replays sequence " + std::to_string(seq) +
-				    " at " + std::to_string(t.job.pos) + ", its state at " + std::to_string(st.n_past));
 			st.hash = h;
 			st.n_past = t.job.pos + t.job.T;
 			continue;
+		}
+		case Fake::Task::load: {
+			// copied first (from >= 0: over the network, sharing the links), then read from storage
+			f.running = true;
+			const uint64_t g = ++f.gen;
+			const int from = t.from, seat = t.seat;
+			const uint32_t ep = t.epoch;
+			auto read = [this, n, g, seat, ep](bool copied) {
+				later_for(n, copied ? (uint64_t)(lay.load_ms * 1e6) : 0, [this, n, g, seat, ep, copied] {
+					Fake &ff = nodes[n].fake;
+					if (ff.gen != g)
+						return;
+					ff.states.clear();
+					ff.epoch = ep;
+					ff.running = false;
+					ff.gen++;
+					const bool ok = copied && stored[n].count(seat);
+					nodes[n].core->loaded(now, ep, ok);
+					run_next(n);
+				});
+			};
+			if (from < 0)
+				read(true);
+			else {
+				const double bytes = lay.netcopy_ms / 1000 * net.rate_mbit * 1e6 / 8;
+				bulk(from, n, bytes, [this, n, from, seat, read](bool ok) {
+					ok = ok && stored[from].count(seat) && nodes[n].power != Power::off;
+					if (ok) {
+						stored[n].insert(seat);
+						later_for(n, 0, [this, n, seat] { nodes[n].core->stored(now, seat); });
+					}
+					read(ok);
+				});
+			}
+			return;
 		}
 		case Fake::Task::finish: {
 			auto it = f.states.find(seq);
 			const Core &c = *nd.core;
 			if (it != f.states.end()) {
-				endings[{ seq, t.round }].push_back(Ending{ n, c.seat, it->second.n_past, t.job.pos, it->second.hash });
+				endings[{ seq, t.round }].push_back(Ending{ n, c.seat(), it->second.n_past, t.job.pos, it->second.hash });
 				char buf[160];
 				snprintf(buf, sizeof(buf), "node %d: seat %d: sequence %u round %llu ends at %d, state %016llx", n,
-					 c.seat, seq, (unsigned long long)t.round, it->second.n_past,
+					 c.seat(), seq, (unsigned long long)t.round, it->second.n_past,
 					 (unsigned long long)it->second.hash);
 				log(buf);
 				f.states.erase(it);
@@ -184,8 +211,9 @@ void World::run_next(int n)
 			std::vector<char> blob(8);
 			memcpy(blob.data(), &st.hash, 8);
 			const int32_t at = st.n_past;
-			later_for(n, (uint64_t)(fc.snapshot_ms * 1e6), [this, n, seq, at, blob]() mutable {
-				nodes[n].core->snapshot_ready(now, seq, at, std::move(blob));
+			const uint32_t ep = f.epoch;
+			later_for(n, (uint64_t)(fc.snapshot_ms * 1e6), [this, n, ep, seq, at, blob]() mutable {
+				nodes[n].core->snapshot_ready(now, ep, seq, at, std::move(blob));
 			});
 			continue;
 		}
@@ -205,9 +233,16 @@ void World::run_next(int n)
 		f.job = std::move(t.job);
 		f.seg = 0;
 		Fake::St &st = f.states[seq];
-		if (!f.job.head_only && st.n_past != f.job.pos)
-			log("drill: WRONG: node " + std::to_string(n) + " computes sequence " + std::to_string(seq) + " at " +
-			    std::to_string(f.job.pos) + ", its state at " + std::to_string(st.n_past));
+		if (!f.job.head_only && st.n_past != f.job.pos) {	// refused: not where the core thought
+			f.running = false;
+			const uint32_t ep = f.epoch;
+			later_for(n, 0, [this, n, ep] {
+				Done d;
+				d.out_of_step = true;
+				nodes[n].core->done(now, ep, std::move(d));
+			});
+			continue;
+		}
 		uint64_t d = mix64(st.hash, (uint64_t)f.job.pos);
 		for (int32_t tok : f.job.tokens)
 			d = mix64(d, (uint64_t)(uint32_t)tok);
@@ -226,14 +261,14 @@ void World::segment(int n, uint64_t g)
 	if (!f.running || f.gen != g || f.waiting)
 		return;
 	const Layout &L = lay;
-	const int q = nd.core->seat;
+	const int q = nd.core->seat();
 	const bool split = L.P > 1 && !f.job.head_only;
 	if (f.aborted || q < 0) {
 		f.running = false;
 		f.gen++;
 		Done d;
 		d.left = true;
-		nd.core->done(now, std::move(d));
+		nd.core->done(now, f.epoch, std::move(d));
 		run_next(n);
 		return;
 	}
@@ -241,7 +276,7 @@ void World::segment(int n, uint64_t g)
 		const uint64_t p = mix64(mix64(f.digest, (uint64_t)f.seg), (uint64_t)(q % L.P));
 		f.seg++;
 		f.waiting = true;
-		nd.core->part_out(now, f.job.seq, f.job.round, f.job.pos, (uint32_t)(f.seg - 1),
+		nd.core->part_out(now, f.epoch, f.job.seq, f.job.round, f.job.pos, (uint32_t)(f.seg - 1),
 				  bytes_of(p, fc.part_bytes * f.job.T));
 		return;
 	}
@@ -267,6 +302,6 @@ void World::segment(int n, uint64_t g)
 	}
 	f.running = false;
 	f.gen++;
-	nd.core->done(now, std::move(d));
+	nd.core->done(now, f.epoch, std::move(d));
 	run_next(n);
 }

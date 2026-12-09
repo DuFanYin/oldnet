@@ -20,7 +20,7 @@ struct ClientCore {
 		std::vector<uint64_t> at;
 		bool done = false;
 	};
-	Io &io;
+	Net &io;
 	int nodes;			// the run's nodes: 0 .. nodes - 1
 	std::vector<Req> reqs;
 	int n_gen, concurrency;
@@ -38,7 +38,7 @@ struct ClientCore {
 	bool found = false;
 	bool stopped = false;
 
-	ClientCore(Io &io_, int nodes_, int first, std::vector<std::vector<int32_t>> prompts, int n_gen_, int conc,
+	ClientCore(Net &io_, int nodes_, int first, std::vector<std::vector<int32_t>> prompts, int n_gen_, int conc,
 		   uint64_t stall, std::string ip_, int port_, uint64_t seed);
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);

@@ -143,6 +143,8 @@ static Result run(const Options &o, const Layout &lay, uint64_t seed, bool verbo
 	Result r;
 	r.unconverged = w.converged(o.redundancy);
 	r.counts = w.counts;
+	if (!w.emptied.empty())
+		r.counts["seats emptied"] = (int)w.emptied.size();
 	r.done = w.client->all_done();
 	r.secs = w.now / 1e9;
 	double tpot = 0, ttft = 0;
@@ -270,7 +272,7 @@ static bool suite(const Options &o, const Layout &lay)
 	for (const NetScenario &sc : list) {
 		const Result r = run(o, lay, o.seed, false, sc.faults);
 		const bool recovered = r.counts.count("takes over") || r.counts.count("drops a copy") ||
-				       r.counts.count("claims:") || r.counts.count("steps down");
+				       r.counts.count("claims:") || r.counts.count("primary -> copy");
 		const bool ok = r.done && r.tokens == ref.tokens && r.wrong == 0 && r.ends_bad == 0 &&
 				r.unconverged.empty() && (sc.recovers < 0 || recovered == (sc.recovers > 0));
 		total++;

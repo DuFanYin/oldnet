@@ -1,15 +1,17 @@
 // Repairs (the design notes, section 2.8): a seat short of hot copies gets one. Its primary
-// asks an idle node storing the seat (MSG_JOIN phase 1); the node agrees at once (phase 0: a node
-// that does not is skipped soon), reads the share unless it is in memory already, and says so
-// (phase 2); the primary sends it every sequence's snapshot, then phase 3; the node, following its
-// primary's steps since, answers phase 4, and the primary writes the seat's entry with it. The steps
-// computed meanwhile go to the joining node as to the copies.
+// asks an idle node, those storing the seat first, else one that copies the share from the primary
+// (MSG_JOIN phase 1); the node agrees at once (phase 0: a node that does not is skipped soon), reads
+// the share unless it is in memory already, and says so (phase 2); the primary has Data send it every
+// sequence's snapshot, then phase 3; the node, following the primary's steps since, answers phase 4,
+// and the primary writes the seat's entry with it. Neither side gives up on a clock: each waits while
+// the other is there and says it is in the join, and a primary that does not expect a node says so
+// (phase -2).
 #include <algorithm>
 #include <cstring>
 
 #include "swarm/core/core.h"
 
-static Msg join_msg_of(Core &c, int q, int phase)
+static Msg join_of(Core &c, int q, int phase)
 {
 	Msg j = c.msg(MSG_JOIN);
 	const int32_t w[2] = { q, phase };
@@ -17,216 +19,181 @@ static Msg join_msg_of(Core &c, int q, int phase)
 	return j;
 }
 
-// the primary, every REPAIR_BEATS: a copy short, an idle node storing the seat asked to join
-void Core::rebalance()
+// a node this one waits on (a node joining, the primary of the seat this node joins): is it still
+// doing seat q (as its primary, if `primary`)? Its word is its answer to a check asked for since the
+// last one read (`since`); a quiet one is checked
+bool Membership::still_on(int n, int q, bool primary, uint64_t &since)
 {
-	if (!is_primary() || loading >= 0 || view.seat[seat].loading || now - last_repair < REPAIR_BEATS * lay.beat_ns())
-		return;
-	last_repair = now;
-	if (asked >= 0) {
-		const uint64_t lim = (asked_agreed ? JOIN_BEATS : 2 * PROBE_BEATS) * lay.beat_ns();
-		if (now - asked_at < lim)
-			return;
-		refused.insert(asked);			// silent, or too slow: the next one is asked
-		joining.erase(asked);
-		snap_wait.erase(asked);
-		asked = -1;
+	const Prober::Verdict *v = since ? prober.judged(n, since) : nullptr;
+	if (v && v->v == Prober::GONE)
+		return false;
+	if (v && v->v == Prober::THERE && v->direct && !(primary ? v->role == Role{ Role::primary, q } : v->role.on(q)))
+		return false;
+	if ((!since || v) && prober.quiet(n, c.beats(DROP_BEATS))) {
+		prober.check(n, q);
+		since = c.now;
 	}
-	if ((int)(view.seat[seat].members.size() + joining.size()) >= lay.target || asked >= 0)
+	return true;
+}
+
+// the copies and the nodes joining this node's seat: they get its steps
+std::vector<int> Membership::followers() const
+{
+	std::vector<int> out;
+	const int seat = role.held();
+	if (seat < 0)
+		return out;
+	for (int n : view.seat[seat].members)
+		if (n != c.id)
+			out.push_back(n);
+	if (role.kind == Role::primary)
+		for (const auto &[n, since] : recruit.joining)
+			out.push_back(n);
+	return out;
+}
+
+// the primary, every REPAIR_BEATS: a copy short, an idle node asked to join
+void Membership::rebalance()
+{
+	Recruit &r = recruit;
+	if (role.kind != Role::primary || view.seat[role.q].loading || c.now - r.last < c.beats(REPAIR_BEATS))
 		return;
-	// idle nodes: those storing the seat first, then the others (they copy the share from here)
-	std::vector<std::pair<uint64_t, int>> cand;
-	for (int n = 0; n < lay.N; n++)
-		if (n != id && view.where[n] < 0 && !refused.count(n) && !view.seat[seat].has(n) && !joining.count(n)) {
+	r.last = c.now;
+	const int seat = role.q;
+	if (r.asked >= 0) {
+		// asked: it agrees within a probe's time; agreed: waited for while it says it is joining
+		// (copying and reading a share takes as long as the links allow)
+		if (r.agreed ? still_on(r.asked, seat, false, r.since) : c.now - r.at < c.beats(2 * PROBE_BEATS))
+			return;
+		c.logf("seat %d: node %d does not join", seat, r.asked);
+		r.refused.insert(r.asked);		// silent, or gave up: the next one is asked
+		r.joining.erase(r.asked);
+		c.d.no_snapshots_for(r.asked);
+		r.asked = -1;
+	}
+	if ((int)(view.seat[seat].members.size() + r.joining.size()) >= c.lay.target)
+		return;
+	std::vector<std::pair<uint64_t, int>> cand;	// those storing the seat first
+	for (int n = 0; n < c.lay.N; n++)
+		if (n != c.id && view.where[n] < 0 && !r.refused.count(n) && !view.seat[seat].has(n)) {
 			uint64_t h = ((uint64_t)seat * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)n * 0xc2b2ae3d27d4eb4fULL);
 			h = (h ^ (h >> 31)) >> 1;
 			cand.push_back({ (view.stores[n].count(seat) ? 0 : 1ULL << 63) | h, n });
 		}
 	if (cand.empty()) {
-		refused.clear();		// asked again later
+		r.refused.clear();		// asked again later
 		return;
 	}
 	std::sort(cand.begin(), cand.end());
-	asked = cand[0].second;
-	asked_at = now;
-	asked_agreed = false;
-	send(asked, join_msg_of(*this, seat, 1));
+	r.asked = cand[0].second;
+	r.at = c.now;
+	r.agreed = false;
+	r.since = 0;
+	c.logf("seat %d: asks node %d to join", seat, r.asked);
+	c.send(r.asked, join_of(c, seat, 1));
 }
 
-void Core::join_msg(Msg &&m)
+void Membership::join_msg(const Msg &m)
 {
 	int32_t w[2];
 	if (m.data.size() < sizeof(w))
 		return;
 	memcpy(w, m.data.data(), sizeof(w));
 	const int q = w[0], phase = w[1], from = m.h.src;
-	if (q < 0 || q >= lay.S || from < 0 || from >= lay.N)
+	if (q < 0 || q >= c.lay.S || from < 0 || from >= c.lay.N)
 		return;
+	Recruit &r = recruit;
 	switch (phase) {
-	case 1: {			// a primary asks this node to join its seat
-		const bool free = seat < 0 && loading < 0 && (join_seat < 0 || now - join_since > JOIN_BEATS * lay.beat_ns());
-		if (!free) {
-			send(from, join_msg_of(*this, q, -1));
+	case 1:				// a primary asks this node to join its seat
+		if (role.kind != Role::idle || join) {
+			c.send(from, join_of(c, q, -1));
 			return;
 		}
-		join_seat = q;
-		join_from = from;
-		join_since = now;
-		send(from, join_msg_of(*this, q, 0));
-		if (share == q) {
-			send(from, join_msg_of(*this, q, 2));
-			return;
+		join = Join{ q, from };
+		c.send(from, join_of(c, q, 0));
+		if (c.share == q) {	// in memory already: the snapshots next
+			set_role(Role{ Role::joining, q });
+			c.send(from, join_of(c, q, 2));
+		} else {
+			set_role(Role{ Role::loading, q });
+			if (!storing(q))		// copied from the primary's storage
+				make_room();
+			c.load(q, storing(q) ? -1 : from);
 		}
-		for (auto &[s, sq] : seqs)
-			sq.has_state = false;
-		seqs.clear();
-		join_loading = true;
-		if (view.stores[id].count(q))
-			io.load(q);
-		else
-			io.fetch(q, from);	// from the primary's storage
 		return;
-	}
-	case 0:				// agreed: it reads the share
-		if (from == asked) {
-			asked_at = now;
-			asked_agreed = true;
-		}
+	case 0:				// agreed: it reads the share (one no longer asked is told so)
+		if (role.kind == Role::primary && q == role.q && from == r.asked) {
+			r.at = c.now;
+			r.agreed = true;
+		} else
+			c.send(from, join_of(c, q, -2));
 		return;
 	case -1:			// will not
-		if (from == asked) {
-			refused.insert(from);
-			asked = -1;
+		if (from == r.asked) {
+			r.refused.insert(from);
+			r.asked = -1;
 		}
 		return;
-	case 2: {			// loaded: every sequence's snapshot, then phase 3
-		if (!is_primary() || q != seat || from != asked)
+	case 2:				// loaded: every sequence's snapshot (Data), then phase 3
+		if (role.kind != Role::primary || q != role.q || from != r.asked) {
+			c.send(from, join_of(c, q, -2));
 			return;
-		joining[from] = now;
-		std::set<uint32_t> &w2 = snap_wait[from];
-		for (auto &[s, sq] : seqs)
-			if (sq.has_state && w2.insert(s).second)
-				io.snapshot(s);
-		if (w2.empty()) {
-			snap_wait.erase(from);
-			send(from, join_msg_of(*this, q, 3));
+		}
+		r.joining[from] = 0;
+		c.d.snapshots_for(from);
+		return;
+	case -2:			// the primary does not expect this node: the join given up
+		if (join && join->q == q && from == join->from) {
+			c.logf("gives up joining seat %d: node %d does not expect it", q, from);
+			join.reset();
+			if (role.kind == Role::loading || role.kind == Role::joining)
+				set_role(Role{ Role::idle, -1 });
 		}
 		return;
-	}
 	case 3:				// every snapshot sent: in step from here on
-		if (join_seat == q && from == join_from)
-			send(from, join_msg_of(*this, q, 4));
+		if (join && join->q == q && from == join->from)
+			c.send(from, join_of(c, q, 4));
 		return;
 	case 4: {			// the node is in step: written in
-		if (!is_primary() || q != seat || !joining.count(from))
+		if (role.kind != Role::primary || q != role.q || !r.joining.count(from))
 			return;
-		joining.erase(from);
-		if (asked == from)
-			asked = -1;
-		Entry ne = view.seat[seat];
+		r.joining.erase(from);
+		if (r.asked == from)
+			r.asked = -1;
+		Entry ne = view.seat[q];
 		if (!ne.has(from))
 			ne.members.push_back(from);
-		write(seat, ne, "adds a copy");
+		write(q, ne, "adds a copy");
 		return;
 	}
 	}
 }
 
-// a snapshot made: to the nodes joining that wait for it (with the owner's record for seat 0)
-void Core::snapshot_ready(uint64_t t, uint32_t seq, int32_t n_past, std::vector<char> &&blob)
+// Data sent a node joining every snapshot
+void Membership::snapshots_sent(int node)
 {
-	now = t;
-	auto it = seqs.find(seq);
-	for (auto w = snap_wait.begin(); w != snap_wait.end();) {
-		const int n = w->first;
-		if (!w->second.erase(seq)) {
-			++w;
-			continue;
-		}
-		Msg sn = seq_msg(MSG_SNAPSHOT, seq, 0, n_past, 0);
-		sn.h.to = seat;
-		std::vector<char> rec;		// seat 0: the record (n_gen, client, prompt, tokens given)
-		if (seat == 0 && it != seqs.end()) {
-			const Seq &s = it->second;
-			const int32_t head[4] = { (int32_t)s.n_gen, s.client_port, (int32_t)s.client_ip.size(),
-						  (int32_t)s.prompt.size() };
-			rec.assign((const char *)head, (const char *)head + sizeof(head));
-			rec.insert(rec.end(), s.client_ip.begin(), s.client_ip.end());
-			rec.insert(rec.end(), (const char *)s.prompt.data(), (const char *)(s.prompt.data() + s.prompt.size()));
-			const int32_t no = (int32_t)s.out.size();
-			rec.insert(rec.end(), (const char *)&no, (const char *)&no + sizeof(no));
-			rec.insert(rec.end(), (const char *)s.out.data(), (const char *)(s.out.data() + s.out.size()));
-		}
-		const int32_t rl = (int32_t)rec.size();
-		sn.data.assign((const char *)&rl, (const char *)&rl + sizeof(rl));
-		sn.data.insert(sn.data.end(), rec.begin(), rec.end());
-		sn.data.insert(sn.data.end(), blob.begin(), blob.end());
-		send(n, std::move(sn));
-		if (w->second.empty()) {
-			send(n, join_msg_of(*this, seat, 3));
-			w = snap_wait.erase(w);
-		} else
-			++w;
-	}
-	drain();
+	if (role.kind == Role::primary && recruit.joining.count(node))
+		c.send(node, join_of(c, role.q, 3));
 }
 
-// the node joining: one sequence's whole state
-void Core::snapshot_msg(Msg &&m)
+// joins whose other side is gone or does something else, as it says itself: given up. The node
+// joining watches the primary (there, and the seat's primary); the primary, the nodes past the
+// snapshots (there, and joining it)
+void Membership::joins_due()
 {
-	if (join_seat < 0 || m.h.to != join_seat || m.h.src != join_from)
-		return;
-	if (m.data.size() < sizeof(int32_t))
-		return;
-	int32_t rl;
-	memcpy(&rl, m.data.data(), sizeof(rl));
-	Seq &s = seqs[m.h.seq];
-	s.round = m.h.round;
-	const char *p = m.data.data() + sizeof(rl);
-	if (rl > 0) {
-		int32_t head[4];
-		memcpy(head, p, sizeof(head));
-		s.n_gen = head[0];
-		s.client_port = head[1];
-		s.client_ip.assign(p + sizeof(head), p + sizeof(head) + head[2]);
-		const int32_t *pr = (const int32_t *)(p + sizeof(head) + head[2]);
-		s.prompt.assign(pr, pr + head[3]);
-		int32_t no;
-		memcpy(&no, pr + head[3], sizeof(no));
-		const int32_t *o = pr + head[3] + 1;
-		s.out.assign(o, o + no);
+	if (join && !still_on(join->from, join->q, true, join->since)) {
+		c.logf("gives up joining seat %d: node %d is not its primary", join->q, join->from);
+		join.reset();
+		if (role.kind == Role::loading || role.kind == Role::joining)
+			set_role(Role{ Role::idle, -1 });
 	}
-	std::vector<char> blob(p + rl, (const char *)m.data.data() + m.data.size());
-	io.restore(m.h.seq, m.h.pos, std::move(blob));
-	s.has_state = true;
-	s.n_past = m.h.pos;
-	s.unsynced = false;
-	s.has_pending = false;
-}
-
-// joins that take too long: given up (the node joining, the primary)
-void Core::joins_due()
-{
-	const uint64_t lim = JOIN_BEATS * lay.beat_ns();
-	if (join_seat >= 0 && now - join_since > lim) {
-		logf("gives up joining seat %d", join_seat);
-		join_seat = -1;
-		join_loading = false;
-	}
-	for (auto it = joining.begin(); it != joining.end();) {
-		if (now - it->second > lim) {
-			snap_wait.erase(it->first);
-			if (asked == it->first)
-				asked = -1;
-			it = joining.erase(it);
+	for (auto it = recruit.joining.begin(); it != recruit.joining.end();) {
+		if (role.kind != Role::primary || !still_on(it->first, role.q, false, it->second)) {
+			c.d.no_snapshots_for(it->first);
+			if (recruit.asked == it->first)
+				recruit.asked = -1;
+			it = recruit.joining.erase(it);
 		} else
 			++it;
 	}
-}
-
-// node n stores seat q's share now
-void Core::stored(int n, int q)
-{
-	if (n >= 0 && n < lay.N && q >= 0 && q < lay.S)
-		view.stores[n].insert(q);
 }
