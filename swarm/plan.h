@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "model/model.h"
+#include "swarm/core/layout.h"
 
 struct NodeSpec {
 	int id = 0, port = 0;
@@ -53,19 +54,6 @@ Plan read_plan(const std::string &path);
 
 // the multicast address of split group g: 239.193.0.0 + g + 1, in the organisation-local scope
 std::string multicast_group(int g);
-
-// Where a seat's messages go, from the roles, as seats (the node doing a seat's work is looked up
-// in the view when sending). A pipeline is groups of one seat: no followers, and its last seat with
-// layers sends the state to the seats with rows of the head.
-struct Links {
-	int P = 1, rank = 0;		// split layers: seats per group, this seat's place in its group
-	int next = -1;			// the seat that gets the hidden state after this seat's layers
-	std::vector<int> heads;		// the seats with rows of the head this seat sends the last state to
-	std::vector<int> followers;	// seat 0 with split layers: the rest of group 0, which step the
-					// sequences in the owner's order (requests, MSG_STEP, ends)
-	bool follower = false;		// one of seat 0's followers
-	int n_heads = 0;		// the seats with rows of the head (the owner takes the best of their tokens)
-};
 
 // Seat q's links, the plan checked first against the model (its layers and output rows): the
 // layers in order over the seats with layers, the rows of the head in order. A pipeline: the seats

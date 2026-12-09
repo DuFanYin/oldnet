@@ -45,5 +45,17 @@ add_executable(swarm-node swarm/node/main.cpp ${SWARM_NET} swarm/node/shared.cpp
 target_link_libraries(swarm-node swarm-model pthread)
 
 # the client: no ggml
+# swarm/core/: the protocol core (the design notes): every rule, no I/O, no clock, no model
+add_library(swarm-core STATIC swarm/core/layout.cpp swarm/core/view.cpp swarm/core/core.cpp swarm/core/detect.cpp
+            swarm/core/seqs.cpp swarm/core/sync.cpp swarm/core/owner.cpp swarm/core/client.cpp
+            swarm/core/recover.cpp swarm/core/repair.cpp)
+
+# swarm/drill/: the protocol cores of a run in one process, a made-up network, virtual time
+add_executable(swarm-drill swarm/drill/main.cpp swarm/drill/world.cpp swarm/drill/fake.cpp)
+target_link_libraries(swarm-drill swarm-core)
+
+add_executable(core-tests swarm/tests/core_tests.cpp)
+target_link_libraries(core-tests swarm-core)
+
 add_executable(swarm-client swarm/client/client.cpp ${SWARM_NET})
 target_link_libraries(swarm-client pthread)

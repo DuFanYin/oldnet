@@ -64,6 +64,14 @@ enum MsgType : uint16_t {
 				// and for a promise int32 1 and the (uint64 ballot, entry) it accepted, or int32 0
 	MSG_REVIVE,		// a node fenced and back as incarnation `inc` (idle, section 7.8): to the nodes
 				// the seats it stores concern and to the owner
+	// the protocol core's (the design notes)
+	MSG_PING,		// is the node there? over the node's ordinary channel; seq = a number the
+				// answer carries back; to = a seat whose entry the answer is to carry (-1: none)
+	MSG_PING_ACK,		// the answer: seq as asked; int32 the answering node's seat, uint64 its
+				// progress (steps done), then the entry asked for (pack_entry), if any
+	MSG_PING_REQ,		// an indirect probe: is node int32 there, from where you are? seq = the
+				// asker's number, carried back by the answer
+	MSG_PING_REQ_ACK,	// its answer: seq as asked; int32 the node, int32 1 it answered, 0 it did not
 };
 
 enum Role : uint32_t { ROLE_CLIENT = 1, ROLE_UPSTREAM = 2, ROLE_PROBE = 3, ROLE_OWNER = 4, ROLE_PREPARE = 5,
@@ -80,12 +88,13 @@ struct MsgHeader {
 	uint32_t step;		// generated tokens so far in this sequence (type-specific for HELLO, REQUEST)
 	int32_t pos;		// seat of the first token of this step
 	int32_t T;		// tokens in this step
-	uint64_t bytes;		// data after the header
-	uint64_t sent_ns;	// CLOCK_MONOTONIC when the sender started writing (shared by all nodes)
+	uint32_t bytes;		// data after the header
 	int32_t to = -1;	// the seat it is for (-1: the node itself)
+	uint64_t sent_ns;	// CLOCK_MONOTONIC when the sender started writing (shared by all nodes)
+	uint64_t round = 0;	// the sequence's round: computed again from its start, a greater one
+				// (the protocol core: seat 0's generation, its writer, a count; Core::new_round)
 	int32_t from = -1;	// the sender's seat
 	uint32_t gen = 0;	// from's generation in the sender's view
-	uint32_t round = 0;	// the sequence's round: computed again from its start, round + 1
 	int32_t src = -1;	// the node that sent it (Node::send sets it)
 	uint16_t flags = 0;	// type-specific
 	uint16_t inc = 0;	// src's incarnation (section 7.8)
@@ -93,7 +102,7 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4d525753;	// "SWRM"
-constexpr uint16_t MSG_VERSION = 2;
+constexpr uint16_t MSG_VERSION = 3;
 
 struct Msg {
 	MsgHeader h{};
