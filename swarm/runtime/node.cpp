@@ -1,6 +1,8 @@
 // swarm-node --plan <file> --id <n>: node n of a run (plan.h). Its protocol core (swarm/core/) on
 // a real network (endpoint.h), the model (compute.h) and a storage that outlives the process
 // (store.h). It runs until it is killed.
+#include <algorithm>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -11,7 +13,9 @@
 #include "model/util.h"
 #include "swarm/core/core.h"
 #include "swarm/runtime/compute.h"
+#include "swarm/runtime/copy.h"
 #include "swarm/runtime/endpoint.h"
+#include "swarm/runtime/mem.h"
 #include "swarm/runtime/store.h"
 
 namespace {
@@ -46,6 +50,28 @@ struct Stalls {
 	}
 };
 
+// SIGUSR1: the counts now (lab.rt asks for them before it ends the run)
+std::atomic<bool> counts_asked{ false };
+void ask_counts(int) { counts_asked = true; }
+
+// what the core sent of values and asked for (Core::Counts), and the most bytes of values it kept
+std::string core_counts(const Core &k)
+{
+	const Core::Counts &c = k.counts;
+	char b[600];
+	snprintf(b, sizeof(b),
+		 "values pushed %llu (%llu bytes), by rule L %llu (%llu bytes) in %llu times; answered %llu (%llu bytes); "
+		 "saves pushed %llu (%llu bytes), answered %llu (%llu bytes); asks %llu (at once %llu times; names: parts %llu, "
+		 "inputs %llu, tokens %llu); said no %llu; values kept at most %llu bytes",
+		 (unsigned long long)c.pushed, (unsigned long long)c.pushed_bytes, (unsigned long long)c.pushed_extra,
+		 (unsigned long long)c.pushed_extra_bytes, (unsigned long long)c.late, (unsigned long long)c.answered,
+		 (unsigned long long)c.answered_bytes, (unsigned long long)c.saves_pushed, (unsigned long long)c.saves_pushed_bytes,
+		 (unsigned long long)c.saves_answered, (unsigned long long)c.saves_answered_bytes, (unsigned long long)c.asks,
+		 (unsigned long long)c.asks_at_once, (unsigned long long)c.asked_parts, (unsigned long long)c.asked_inputs,
+		 (unsigned long long)c.asked_tokens, (unsigned long long)c.said_no, (unsigned long long)k.held_most);
+	return b;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -63,7 +89,9 @@ int main(int argc, char **argv)
 	}
 	if (plan_path.empty() || id < 0)
 		die("usage: swarm-node --plan <file> --id <n>");
+	tight_malloc();
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGUSR1, ask_counts);
 	const Plan plan = read_plan(plan_path);
 	if (id >= plan.lay.N)
 		die("node %d: the plan has %d nodes", id, plan.lay.N);
@@ -72,6 +100,20 @@ int main(int argc, char **argv)
 	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop,
 		     [&core](Msg &&m) { core->message(now_ns(), std::move(m)); });
 	DiskStore disk(plan.dir, id, plan.lay.stores[id]);
+	const std::string me = "node " + std::to_string(id) + ": ";
+	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
+	loop.slow_ns = 300000000;
+	loop.on_slow = [&net, me](uint64_t ns, bool tick) {
+		char buf[96];
+		snprintf(buf, sizeof(buf), "the loop's thread held %.3f s by one %s", ns / 1e9, tick ? "tick" : "event");
+		net.log(me + buf);
+	};
+	double pace = 0;	// a share it sends: read from its storage, and on one host the link
+	for (double r : { plan.storage_mbs, plan.netcopy_mbs })
+		if (r > 0)
+			pace = pace > 0 ? std::min(pace, r) : r;
+	ShareServer shares(plan.addr[id].first, plan.addr[id].second + COPY_PORT_OFFSET, pace,
+			   [&disk](int q) { return disk.holds(q); });
 	RealCompute cmp(plan, id, loop, net, disk);
 	core = std::make_unique<Core>(plan.lay, id, net, cmp, disk);
 	cmp.core = core.get();
@@ -80,14 +122,17 @@ int main(int argc, char **argv)
 	if (plan.break_sum)
 		net.log("node " + std::to_string(id) + ": broken on purpose: break_sum " + std::to_string(plan.break_sum));
 	net.start();
+	shares.start();
 	core->start(now_ns(), disk.inc, disk.stores, disk.held);
 	uint64_t last_counts = now_ns(), last_stalls = now_ns();
 	Stalls stalls;
 	loop.run(core->tick_ns(), [&] {
 		core->tick(now_ns());
-		if (now_ns() - last_counts > 10000000000ULL) {	// every 10 s
+		if (now_ns() - last_counts > 10000000000ULL || counts_asked.exchange(false)) {	// every 10 s, or asked
 			last_counts = now_ns();
 			net.log("node " + std::to_string(id) + ": " + net.counts_line());
+			net.log("node " + std::to_string(id) + ": " + core_counts(*core));
+			net.log("node " + std::to_string(id) + ": " + cmp.times_line());
 		}
 		if (now_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = now_ns();

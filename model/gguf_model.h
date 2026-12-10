@@ -39,6 +39,10 @@ struct GgufModel {
 	bool has_key(const std::string &key) const;
 	void print_keys(FILE *f) const;
 
+	// the metadata goes (Model::load drops it once read; the tokenizer's vocabulary alone is
+	// millions of bytes): the tensors' places and shapes stay, reading a key ends the process
+	void drop_metadata();
+
 	const TensorInfo *find(const std::string &name) const;
 	const TensorInfo &get(const std::string &name) const;	// dies if absent
 };

@@ -146,9 +146,9 @@ struct World {
 		void snapshot(uint32_t conv, uint32_t gen) override;
 		void restore(uint32_t conv, uint32_t gen, int32_t n_past, std::vector<char> &&blob) override;
 		void load(int seat, int from, uint32_t epoch) override;
-		bool save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &d) override
+		bool save_put(uint32_t conv, int seat, int32_t step, std::vector<char> &&d) override
 		{
-			w.flash[id][{ conv, seat, step }] = { d, w.now };
+			w.flash[id][{ conv, seat, step }] = { std::move(d), w.now };
 			return true;
 		}
 		bool save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &d) override

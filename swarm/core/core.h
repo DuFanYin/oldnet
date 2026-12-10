@@ -94,8 +94,9 @@ struct Compute {
 // (M45). They outlive the process. The defaults keep nothing.
 struct Store {
 	virtual ~Store() = default;
-	// false: not kept (the core does not say it holds it)
-	virtual bool save_put(uint32_t, int /*seat*/, int32_t /*step*/, const std::vector<char> &) { return false; }
+	// takes the save; false: not kept (the core does not say it holds it). A storage may write it
+	// later: save_get has it meanwhile
+	virtual bool save_put(uint32_t, int /*seat*/, int32_t /*step*/, std::vector<char> &&) { return false; }
 	virtual bool save_get(uint32_t, int, int32_t, std::vector<char> &) { return false; }
 	virtual void save_drop(uint32_t, int, int32_t) {}
 };
@@ -233,6 +234,23 @@ struct Core {
 	int pre_most = 0;		// conversations whose prompt's values it had at once: computing a step of
 					// a segment, or keeping a value of one (for the drill, M46)
 	int via = -1;			// the node that passed on the message being handled (-1: none)
+	// What this node sent of values, and how it asked for them (for measuring the settings: the
+	// waits, the pushers, rule L; nothing is decided by them). A multicast counts once; bytes are
+	// the messages' data.
+	struct Counts {
+		uint64_t pushed = 0, pushed_bytes = 0;	// values and tokens pushed
+		uint64_t pushed_extra = 0, pushed_extra_bytes = 0;	// ... of them by a node that pushes only
+							// because it was asked late for what it made (M47, L)
+		uint64_t late = 0;			// those asks: each one that began such a time
+		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked
+		uint64_t saves_pushed = 0, saves_pushed_bytes = 0;	// saves sent to the nodes that store
+		uint64_t saves_answered = 0, saves_answered_bytes = 0;	// ... and given when asked (M45)
+		uint64_t asks = 0, asks_at_once = 0;	// questions for values by name (one a node asked); of
+							// the times it asked, those at once (M50, M51)
+		uint64_t asked_parts = 0, asked_inputs = 0, asked_tokens = 0;	// names asked: a sync's
+							// part or sum, what a group hands on, a token
+		uint64_t said_no = 0;			// answers that what was asked for is not here
+	} counts;
 
 	Core(const Layout &l, int id_, Net &n, Compute &c, Store &s) : lay(l), set(l.set), id(id_), net(n), cmp(c), store(s)
 	{
@@ -343,17 +361,19 @@ struct Core {
 	// saves.cpp (M45)
 	bool save_step(const Conv &c, int32_t i) const;
 	void saved(Conv &c, std::vector<char> &&blob);
-	void keep_save(uint32_t conv_, int32_t q, int32_t step, const std::vector<char> &data);
+	void keep_save(uint32_t conv_, int32_t q, int32_t step, std::vector<char> data);
 	void drop_saves(uint32_t conv_, int32_t below);
 	bool from_save(Conv &c);
 	void restore_save(Conv &c, int32_t step, const std::vector<char> &data, int from);
-	void save_msg(Conv &c, const Msg &m);
+	void save_msg(Conv &c, Msg &m);
 	std::vector<int> save_holders(int32_t q) const;
 	void expire_saves();
 
 	// push.cpp
 	bool pusher(const Conv &c) const;
+	bool pushes_by_record(const Conv &c) const;
 	void push(Conv &c, const Name &n, Value &v);
+	void count_push(bool extra, size_t bytes);
 	// M47: this node's link up as it reckons it, and how long values take to come
 	uint64_t up_free = 0;
 	void on_link(size_t bytes);

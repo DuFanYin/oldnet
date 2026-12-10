@@ -7,6 +7,8 @@
 
 #include "ggml-cpu.h"
 #include "model/util.h"
+#include "swarm/runtime/copy.h"
+#include "swarm/runtime/mem.h"
 
 void RealCompute::Cpu::lock()
 {
@@ -228,15 +230,31 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 	runner->pad.ops = plan.pad_ops;
 	runner->pad.sw = plan.pad_sw;
 	runner->pad.bw = plan.pad_bw;
-	const double bytes = (double)model->w.bytes;
+	// the share in storage, and what of it is read at load: the lazy tensors (the n-gram table, the
+	// token embeddings) are read a few rows a token, so they are copied but not read now
+	const double bytes = (double)model->w.bytes, lazy = (double)model->w.lazy, read = bytes - lazy;
 	cpu.unlock();
-	uint64_t want = 0;
-	if (!stored) {			// copied from another node's storage first
-		if (plan.netcopy_mbs > 0)
-			want += (uint64_t)(bytes / (plan.netcopy_mbs * 1e6) * 1e9);
-		const uint64_t took = now_ns() - t0;
-		if (want > took)
-			sleep_ns(want - took);
+	trim_memory();		// what the load used and freed goes back to the system
+	// the model file stands for the storage: its read is part of the storage's time, counted from
+	// when the share is there to read (after a copy)
+	const uint64_t read_took = now_ns() - t0;
+	uint64_t r0 = t0;		// when the share was there to read
+	if (!stored) {			// copied from another node's storage first (copy.h)
+		const uint64_t c0 = now_ns();
+		const auto &[fip, fport] = plan.addr[from];
+		if (!copy_share(fip, fport + COPY_PORT_OFFSET, seat, (uint64_t)bytes, TCP_TIMEOUT_MS / 1e3,
+				[&] { return no != load_no; })) {
+			logf("could not copy seat %d's share from node %d (%.1f s)", seat, from, (now_ns() - c0) / 1e9);
+			cpu.lock();
+			runner.reset();
+			model.reset();
+			cpu.unlock();
+			later([ep](Core &k) { k.loaded(now_ns(), ep, false); });
+			return;
+		}
+		logf("copied seat %d's share from node %d (%.2f GiB, %.2f GiB of it read on demand) in %.1f s", seat, from,
+		     bytes / 1073741824.0, lazy / 1073741824.0, (now_ns() - c0) / 1e9);
+		r0 = now_ns() - read_took;
 		later([this, seat](Core &k) {
 			std::set<int> s = disk.stores;
 			s.insert(seat);
@@ -244,13 +262,12 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 			k.stored(now_ns(), seat);
 		});
 	}
-	if (plan.storage_mbs > 0)
-		want += (uint64_t)(bytes / (plan.storage_mbs * 1e6) * 1e9);
-	const uint64_t took = now_ns() - t0;
-	if (want > took)
-		sleep_ns(want - took);
-	logf("read seat %d's share (layers %d-%d, rows %lld-%lld of the head, %.2f GiB) in %.1f s", seat, part.first,
-	     part.last, (long long)part.head_lo, (long long)part.head_hi, bytes / 1073741824.0, (now_ns() - t0) / 1e9);
+	const uint64_t want = plan.storage_mbs > 0 ? (uint64_t)(read / (plan.storage_mbs * 1e6) * 1e9) : 0;
+	if (want > read_took)
+		sleep_ns(want - read_took);
+	logf("read seat %d's share (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB to read on demand) "
+	     "in %.1f s", seat, part.first, part.last, (long long)part.head_lo, (long long)part.head_hi, read / 1073741824.0,
+	     lazy / 1073741824.0, (now_ns() - r0) / 1e9);
 	later([ep](Core &k) { k.loaded(now_ns(), ep, true); });
 }
 
@@ -372,12 +389,16 @@ void RealCompute::step(Conv &c, Op &op)
 		const Job &j;
 		int first;
 		bool bad = false;	// a sum not of this sync: the step is left
+		uint64_t waited = 0;	// at the syncs
 		Ex(RealCompute &rc_, Conv &c_, uint64_t no_, uint32_t ep_, const Job &j_, int first_)
 			: rc(rc_), c(c_), no(no_), ep(ep_), j(j_), first(first_) {}
 		bool sum(int il, int k, std::vector<float> &v) override
 		{
 			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size())), s;
-			if (!rc.wait_sum(c, no, ep, j, (uint32_t)(2 * (il - first) + k), std::move(p), s))
+			const uint64_t w0 = now_ns();
+			const bool ok = rc.wait_sum(c, no, ep, j, (uint32_t)(2 * (il - first) + k), std::move(p), s);
+			waited += now_ns() - w0;
+			if (!ok)
 				return false;
 			if (s.size() != v.size() * sizeof(float)) {
 				rc.logf("WRONG: conversation %u step %d: a sum of %zu bytes for %zu", c.id, j.step, s.size(),
@@ -395,6 +416,7 @@ void RealCompute::step(Conv &c, Op &op)
 	in.T = j.T;
 	in.skip_head = !final;
 	StepOut out;
+	const uint64_t s0 = now_ns();
 	runner->step(st, in, out, plan.lay.P > 1 ? &ex : nullptr);
 	if (out.left) {		// left at a sync: the state is half written
 		runner->forget(st);
@@ -419,7 +441,10 @@ void RealCompute::step(Conv &c, Op &op)
 			std::vector<char> p(8), s;
 			memcpy(p.data(), &token, 4);
 			memcpy(p.data() + 4, &out.logits[i], 4);
-			if (!wait_sum(c, op.no, ep, j, head_syncs(part), std::move(p), s))
+			const uint64_t w0 = now_ns();
+			const bool ok = wait_sum(c, op.no, ep, j, head_syncs(part), std::move(p), s);
+			ex.waited += now_ns() - w0;
+			if (!ok)
 				return;
 			if (s.size() != 8) {
 				logf("WRONG: conversation %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());
@@ -433,7 +458,24 @@ void RealCompute::step(Conv &c, Op &op)
 		d.has_token = true;
 		d.token = token;
 	}
+	StepTimes &tm = times[j.T > 1];
+	tm.steps++;
+	tm.tokens += (uint64_t)j.T;
+	tm.sync_ns += ex.waited;
+	tm.compute_ns += now_ns() - s0 - ex.waited;
 	later([ep, conv = c.id, gen = j.gen, stp = j.step, d = std::move(d)](Core &k) mutable {
 		k.done(now_ns(), ep, conv, gen, stp, std::move(d));
 	});
+}
+
+std::string RealCompute::times_line() const
+{
+	const StepTimes &d = times[0], &p = times[1];
+	char b[300];
+	snprintf(b, sizeof(b),
+		 "steps: decode %llu (computing %.3f s, at syncs %.3f s); prompt %llu of %llu tokens (computing %.3f s, at "
+		 "syncs %.3f s)",
+		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.sync_ns / 1e9, (unsigned long long)p.steps,
+		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.sync_ns / 1e9);
+	return b;
 }

@@ -35,10 +35,15 @@ struct Loop {
 					q.pop_front();
 				}
 			}
-			if (f)
+			if (f) {
+				const uint64_t t = now_ns();
 				f();
+				held(now_ns() - t, false);
+			}
 			if (now_ns() >= next) {
+				const uint64_t t = now_ns();
 				tick();
+				held(now_ns() - t, true);
 				next = now_ns() + every;
 			}
 		}
@@ -46,7 +51,18 @@ struct Loop {
 
 	void stop() { stopped = true; }
 
+	// told of an event or tick that held the thread slow_ns or more (how long, whether a tick):
+	// while it runs, nothing else the process got is looked at
+	uint64_t slow_ns = 0;
+	std::function<void(uint64_t, bool)> on_slow;
+
 private:
+	void held(uint64_t ns, bool tick)
+	{
+		if (on_slow && slow_ns && ns >= slow_ns)
+			on_slow(ns, tick);
+	}
+
 	std::mutex mu;
 	std::condition_variable cv;
 	std::deque<std::function<void()>> q;

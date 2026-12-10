@@ -31,11 +31,12 @@ struct Endpoint : Net {
 	void multicast(Msg &&m) override;
 	void log(const std::string &line) override;
 
-	uint64_t t0 = now_ns();		// the log's times are since then
-	// messages by way: TCP, datagrams, multicast; in, out, and dropped going out
+	uint64_t t0 = now_ns();		// the log's times are since then (or the plan's log_t0)
+	// messages by way: TCP, datagrams, multicast; in, out, and dropped going out; bytes in and out
+	// (header and data: what a multicast sends once)
 	struct Counts {
 		std::atomic<uint64_t> in_tcp{ 0 }, in_udp{ 0 }, in_mc{ 0 }, out_tcp{ 0 }, out_udp{ 0 }, out_mc{ 0 },
-			lost{ 0 };
+			lost{ 0 }, in_bytes{ 0 }, out_bytes{ 0 };
 	} counts;
 	std::string counts_line() const;
 

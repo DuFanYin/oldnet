@@ -51,12 +51,12 @@ std::vector<int> Core::save_holders(int32_t q) const
 	return out;
 }
 
-void Core::keep_save(uint32_t conv_, int32_t q, int32_t step, const std::vector<char> &data)
+void Core::keep_save(uint32_t conv_, int32_t q, int32_t step, std::vector<char> data)
 {
 	auto &m = saves[conv_];
 	if (m.count({ q, step }))
 		return;
-	if (store.save_put(conv_, q, step, data))
+	if (store.save_put(conv_, q, step, std::move(data)))
 		m[{ q, step }] = now;
 	else
 		logf("conversation %u: seat %d's save at step %d could not be kept", conv_, q, step);
@@ -81,30 +81,41 @@ void Core::drop_saves(uint32_t conv_, int32_t below)
 }
 
 // The snapshot for a save is in: kept here, and sent to the nodes off the seat that store its share
+// (each its own copy, the storage takes the save itself)
 void Core::saved(Conv &c, std::vector<char> &&blob)
 {
 	std::vector<char> data = pack_save(state_of(c, c.done, std::move(blob)));
-	keep_save(c.id, seat, c.done, data);
-	if (!pusher(c))
-		return;
-	Msg m = msg(K_SAVE, c.id, c.round);
-	m.h.to = seat;
-	m.h.step = (uint32_t)c.done;
-	m.data = std::move(data);
-	for (int n = 0; n < lay.N; n++)
-		if (n != id && dir[n].seat != seat && lay.stores[n].count(seat))
-			to(n, Msg(m), true);
+	if (pusher(c)) {
+		Msg m = msg(K_SAVE, c.id, c.round);
+		m.h.to = seat;
+		m.h.step = (uint32_t)c.done;
+		for (int n = 0; n < lay.N; n++)
+			if (n != id && dir[n].seat != seat && lay.stores[n].count(seat)) {
+				counts.saves_pushed++;
+				counts.saves_pushed_bytes += data.size();
+				Msg x = m;
+				x.data = data;
+				to(n, std::move(x), true);
+			}
+	}
+	keep_save(c.id, seat, c.done, std::move(data));
 }
 
 // a save came: pushed to this node as one that stores the seat's share, or the answer to its asking
-void Core::save_msg(Conv &c, const Msg &m)
+// (the storage takes its data, unless the node starts from it)
+void Core::save_msg(Conv &c, Msg &m)
 {
 	const int32_t q = m.h.to, step = (int32_t)m.h.step;
 	if (q < 0 || q >= lay.S || step < 0)
 		return;
-	if (step >= c.common && (stores.count(q) || q == seat))
-		keep_save(c.id, q, step, m.data);
-	if (fetching(c) && q == seat && step == fetch_step(c))
+	const bool restore = fetching(c) && q == seat && step == fetch_step(c);
+	if (step >= c.common && (stores.count(q) || q == seat)) {
+		if (restore)
+			keep_save(c.id, q, step, m.data);
+		else
+			keep_save(c.id, q, step, std::move(m.data));
+	}
+	if (restore)
 		restore_save(c, step, m.data, m.h.src);
 }
 

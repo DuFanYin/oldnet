@@ -13,8 +13,10 @@
 // as usual (the core drops what is not of its conversation's generation and epoch).
 //
 // A share read (load) begins once every conversation's thread is done; the old share goes first.
-// Every share is read from the plan's one model file; storage_mbs and netcopy_mbs make a read from
-// storage and a copy over the network take as long as they would.
+// Every share is read from the plan's one model file; storage_mbs makes a read from storage take as
+// long as it would. A share the storage does not hold is first copied over the network from the
+// node the core names (copy.h): as many bytes as the share's, as fast as the links and the source
+// let them go; a copy that fails is a read that fails.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -44,6 +46,14 @@ struct RealCompute : Compute {
 	void snapshot(uint32_t conv, uint32_t gen) override;
 	void restore(uint32_t conv, uint32_t gen, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int seat, int from, uint32_t epoch) override;
+
+	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
+	// steps (more), computing (the weights read and the rest of the CPU) and waiting at the syncs
+	// for the group's parts (its own sent too); the time between steps is the rest
+	struct StepTimes {
+		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, sync_ns{ 0 };
+	} times[2];
+	std::string times_line() const;
 
 private:
 	// the CPU, taken in turn

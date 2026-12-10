@@ -12,10 +12,12 @@
 
 bool Core::pusher(const Conv &c) const
 {
-	if (set.pushers <= 0)
-		return false;
-	if (now < c.push_until)
-		return true;
+	return set.pushers > 0 && (now < c.push_until || pushes_by_record(c));
+}
+
+// one of the lowest-numbered Settings::pushers nodes of the seat whose records say usable
+bool Core::pushes_by_record(const Conv &c) const
+{
 	int before = 0;
 	for (int x : holders(seat)) {
 		auto p = c.peers.find(x);
@@ -104,16 +106,20 @@ void Core::push(Conv &c, const Name &n, Value &v)
 		return;
 	Msg m = value_msg(c, n, v);
 	const int g = lay.group(seat), k = lay.rank(seat);
+	const bool extra = !pushes_by_record(c);
+	auto sent = [&] { count_push(extra, m.data.size()); };
 	// M47: only to the nodes still there (a node not heard from asks for what it lacks)
 	auto skip = [&](int x) { return set.push_there && !there(x); };
 	if (n.kind == V_HIDDEN) {
 		for (int x : holders(lay.seat(g + 1, k))) {
 			if (skip(x))
 				continue;
+			sent();
 			to(x, Msg(m), true);
 			gone_to(v, x);
 		}
 	} else if (m.data.size() <= (size_t)set.multicast_max) {
+		sent();
 		on_link(m.data.size());
 		gone_to(v, -1);
 		net.multicast(std::move(m));
@@ -123,10 +129,21 @@ void Core::push(Conv &c, const Name &n, Value &v)
 				for (int x : holders(lay.seat(g, kk))) {
 					if (skip(x))
 						continue;
+					sent();
 					to(x, Msg(m), true);
 					gone_to(v, x);
 				}
 	v.out = up_free;
+}
+
+void Core::count_push(bool extra, size_t bytes)
+{
+	counts.pushed++;
+	counts.pushed_bytes += bytes;
+	if (extra) {
+		counts.pushed_extra++;
+		counts.pushed_extra_bytes += bytes;
+	}
 }
 
 // a step's token: the last group's nodes tell group 0 (the next step's input); they and group 0's
@@ -137,12 +154,17 @@ void Core::push_token(Conv &c, int32_t step)
 	if (it == c.ys.end() || !pusher(c))
 		return;
 	const Msg m = token_msg(c, step, it->second);
+	const bool extra = !pushes_by_record(c);
 	if (lay.last_group(seat) && lay.G > 1)
-		for (int x : holders(lay.seat(0, lay.rank(seat))))
+		for (int x : holders(lay.seat(0, lay.rank(seat)))) {
+			count_push(extra, m.data.size());
 			to(x, Msg(m), false);
+		}
 	if (!lay.last_group(seat) && !lay.first_group(seat))
 		return;
 	for (const auto &[cl, t] : c.clients)
-		if (now - t <= lay.ns(set.gone_ms) && it->second.token != NO_TOKEN)
+		if (now - t <= lay.ns(set.gone_ms) && it->second.token != NO_TOKEN) {
+			count_push(extra, m.data.size());
 			to(cl, Msg(m), false);
+		}
 }

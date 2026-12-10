@@ -8,8 +8,7 @@
 
 GgufModel::~GgufModel()
 {
-	for (gguf_context *g : shards)
-		gguf_free(g);
+	drop_metadata();
 	for (ggml_context *c : metas)
 		ggml_free(c);
 }
@@ -52,8 +51,19 @@ void GgufModel::open(const std::string &first)
 	}
 }
 
+void GgufModel::drop_metadata()
+{
+	for (gguf_context *&g : shards) {
+		if (g)
+			gguf_free(g);
+		g = nullptr;
+	}
+}
+
 static int64_t kv_index(const GgufModel &m, const std::string &key)
 {
+	if (m.shards.empty() || !m.shards[0])
+		die("%s: the model's metadata is not there (dropped after the load)", key.c_str());
 	return gguf_find_key(m.shards[0], key.c_str());
 }
 
@@ -125,6 +135,8 @@ std::vector<int64_t> GgufModel::key_arr_i(const std::string &key) const
 
 void GgufModel::print_keys(FILE *f) const
 {
+	if (shards.empty() || !shards[0])
+		die("the model's metadata is not there (dropped after the load)");
 	gguf_context *g = shards[0];
 	for (int64_t k = 0; k < gguf_get_n_kv(g); k++) {
 		const char *key = gguf_get_key(g, k);

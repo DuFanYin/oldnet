@@ -230,20 +230,27 @@ void Core::ask_msg(Conv &c, const Msg &m)
 	// a value asked for long after this node computed it and its push left (M47, L): its pushes are
 	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
-		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit))
+		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit)) {
+			counts.late += now >= c.push_until;
 			c.push_until = now + 2 * lay.ns(set.ask_ms);
+		}
+	};
+	auto give = [&](Msg &&a, bool reliable) {
+		counts.answered++;
+		counts.answered_bytes += a.data.size();
+		answer(src, std::move(a), reliable);
 	};
 	for (const Name &n : names) {
 		if (n.kind == V_TOKEN) {
 			auto it = c.ys.find(n.step);
 			if (it != c.ys.end()) {
 				late(it->second.mine, it->second.born, 4);
-				answer(src, token_msg(c, n.step, it->second), false);
+				give(token_msg(c, n.step, it->second), false);
 				continue;
 			}
 		} else if (n.kind == V_REQ) {
 			if (c.has_req) {
-				answer(src, request_msg(c), true);
+				give(request_msg(c), true);
 				continue;
 			}
 		} else if (n.kind == V_SAVE) {
@@ -254,6 +261,8 @@ void Core::ask_msg(Conv &c, const Msg &m)
 				a.h.to = n.at;
 				a.h.step = (uint32_t)n.step;
 				a.data = std::move(data);
+				counts.saves_answered++;
+				counts.saves_answered_bytes += a.data.size();
 				answer(src, std::move(a), true);
 				continue;
 			}
@@ -263,7 +272,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 				if (in_flight(it->second, src))	// M47, R: neither sent again nor said not to be here
 					continue;
 				late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
-				answer(src, value_msg(c, n, it->second), true);
+				give(value_msg(c, n, it->second), true);
 				gone_to(it->second, src);
 				continue;
 			}
@@ -274,7 +283,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 					if (n.at == seat)
 						late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
 					if (sums.insert(s).second && !in_flight(it->second, src)) {
-						answer(src, value_msg(c, s, it->second), true);
+						give(value_msg(c, s, it->second), true);
 						gone_to(it->second, src);
 					}
 					continue;
@@ -287,6 +296,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 	}
 	if (nots.empty() || src >= lay.N)
 		return;
+	counts.said_no++;
 	counter++;
 	Msg a = msg(K_RECORD, c.id, c.round);
 	a.h.flags = REC_NO;
@@ -471,8 +481,10 @@ void Core::wait_for(Conv &c)
 		unblock(c);
 	}
 	if (!c.block.empty() && !c.t_asked && !c.wide &&
-	    std::all_of(c.block.begin(), c.block.end(), [&](const Name &n) { return made(c, n); }))
+	    std::all_of(c.block.begin(), c.block.end(), [&](const Name &n) { return made(c, n); })) {
+		counts.asks_at_once++;
 		ask(c);
+	}
 }
 
 void Core::ask(Conv &c)
@@ -482,6 +494,12 @@ void Core::ask(Conv &c)
 		for (int x : targets(c, n, c.wide || n.kind == V_REQ))
 			by[x].push_back(n);
 	for (auto &[x, names] : by) {
+		for (const Name &n : names) {
+			counts.asked_parts += n.kind == V_PART || n.kind == V_SUM;
+			counts.asked_inputs += n.kind == V_HIDDEN;
+			counts.asked_tokens += n.kind == V_TOKEN;
+		}
+		counts.asks++;
 		Msg m = msg(K_ASK, c.id, c.round);
 		m.data = pack_names(names);
 		ask_to(x, std::move(m));

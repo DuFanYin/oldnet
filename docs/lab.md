@@ -5,7 +5,7 @@
 | module | what |
 |---|---|
 | `plan` | layouts (a pipeline's ranges of layers, the output head's rows, split groups) and the plan file every node reads, from the bytes each layer reads and stores (`model-info --costs`) |
-| `run` | one run: node processes in the container (`--local N`) or emulated nodes (`--nodes N`), a client, faults, the checks |
+| `rt` | one run of the runtime's node processes (`swarm/runtime/`) and clients, checked bit for bit against one process: on this host, or on the emulator (`--emulate duo256m`); faults; each node's memory, what it sent and asked, the shares copied and read |
 | `scenario` | scenarios (`configs/scenarios/`): the run a test needs and its faults, injected while the client generates; on node processes here, on emulated nodes through `sim/faults.py` |
 | `invariants` | the survival checks on the nodes' logs ([survival.md](survival.md#what-keeps-tokens-right)) |
 | `check` | builds the C++, makes llama.cpp's reference outputs, runs `swarm-check`: the model on one node against llama.cpp |
@@ -16,7 +16,18 @@
 | `survival_odds` | the odds that a layout survives a fraction of its nodes killed, computed |
 | `figures`, `topologies_figure` | the figures in `docs/figures/` |
 
-## Runs
+## Runs of the runtime (`lab.rt`)
+
+```bash
+docker exec swarm python3 -m lab.rt --groups 2 --P 2 --copies 2 --prompt p0 --prompt long0:150 --n-gen 32
+docker exec -u root swarm uv run -m lab.rt --emulate duo256m --groups 14 --P 16 --nodes 240 --storage-mbs 20 --n-gen 32
+```
+
+The module's docstring has every option. On this host every node is a process at the host's address (at most 32 without the owner's approval); with `--emulate DEVICE` every node and client is in a namespace, cgroup and resctrl group of its own, with the device's memory, CPU and link, the threads of `--cpus` (CCD 0-2 by default) shared in turn so that the nodes that compute at once are on different threads: a group's nodes, and the second nodes of its seats when there are more nodes than seats (the first nodes each alone on a core, the second ones on both threads of other cores; `network.json` says which process runs in which of the emulator's nodes). A share a node's storage does not hold is copied from a node that stores it over the network, as many bytes as the share has, the lazy tensors read on demand (the n-gram table, the token embeddings) included (`swarm/runtime/copy.h`); `--storage-mbs` bounds the read at load, which leaves them out. Every process's log counts from the same moment (the plan's `log_t0`); the faults' lines give that time too. A run whose conversations end before one of its faults is due fails: it did not test what it was asked to. `runs/rt/<time>-<name>/`: the plan, every node's log, the clients' tokens and times, `summary.txt`, `mem.tsv` (each node's memory over the run), `counts.tsv` (what each node sent and asked, and its steps' time computing and at the syncs; the summary gives a token's time so split, each group's nodes averaged and summed over the groups). A node that ends before it is ready stops the run, with how it ended and, emulated, its cgroup's oom kills and most memory.
+
+The sections below are the first stage's `lab.run`, removed with the old runtime (`fa609b0`); they are rewritten at the end of phase 2.
+
+## Runs (the first stage)
 
 ```bash
 docker exec swarm uv run -m lab.run --local 8 --split-layers 2 --copies 2 --check --fault "at 2 kill 1"

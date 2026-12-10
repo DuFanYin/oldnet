@@ -60,9 +60,9 @@ struct Part {
 };
 
 // What seat (g, k) of G groups of P seats holds of a model of n_layer layers and n_vocab rows of the
-// head: group g's layers [n_layer g / G, n_layer (g + 1) / G), split over the group's P seats, rank k
-// the k-th; the last group's rank k also rows [V k / P, V (k + 1) / P) of the head. The reference
-// (model/check) is G = 1.
+// head: group g's layers (n_layer / G each, the ones left over to the groups between the first and
+// the last first: model.cpp), split over the group's P seats, rank k the k-th; the last group's
+// rank k also rows [V k / P, V (k + 1) / P) of the head. The reference (model/check) is G = 1.
 Part seat_part(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
 
 // A split layer's sync: the P parts added in rank order, the first, then each next one added to it.

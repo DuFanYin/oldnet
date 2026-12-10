@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -246,6 +247,8 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		ggml_set_name(t, name.c_str());
 		index[name] = t;
 		bytes += sl.nbytes;
+		if (spec.lazy(name))
+			lazy += sl.nbytes;
 		if (w == MAPPED) {
 			if (ggml_backend_tensor_alloc(map_bufs[ti.shard], t, (char *)maps[ti.shard] + sl.offset) !=
 			    GGML_STATUS_SUCCESS)
@@ -258,7 +261,12 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	if (n[REPACKED] && !(buf_repack = ggml_backend_alloc_ctx_tensors_from_buft(ctx_repack, repack)))
 		die("cannot allocate the CPU_REPACK buffer");
 
-	// fill the private and repacked tensors (repacking happens as the data is set)
+	// fill the private and repacked tensors (repacking happens as the data is set). A private
+	// tensor's bytes go through a window of at most WINDOW: the load needs little memory besides the
+	// share (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for a Duo's
+	// seat's 1.6). A repacked one is set at once (CPU_REPACK takes a whole tensor), from a
+	// contiguous slice of its size: a range of experts, 9 MiB on a Duo's seat.
+	constexpr size_t WINDOW = 4 << 20;
 	Scratch buf;
 	std::vector<char> part;
 	std::vector<int> fds(m.paths.size(), -1);
@@ -268,19 +276,44 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 			continue;
 		const TensorInfo &ti = m.tensors.at(name);
 		const Slice sl = slice_of(name, ti, spec);
+		ggml_tensor *t = index[name];
 		const bool from_map = maps[ti.shard] && !spec.private_mem;	// mmap mode: straight from the mapping
-		if (sl.contiguous) {
-			if (from_map)
-				ggml_backend_tensor_set(index[name], (char *)maps[ti.shard] + sl.offset, 0, sl.nbytes);
-			else
-				ggml_backend_tensor_set(index[name], read_bytes(m, ti.shard, sl.offset, sl.nbytes, buf, fds, direct), 0,
-							sl.nbytes);
-		} else {
-			const char *src = from_map ? (char *)maps[ti.shard] + ti.offset
-						   : read_bytes(m, ti.shard, ti.offset, ti.nbytes, buf, fds, direct);
-			part.resize(sl.nbytes);
-			gather(ti.meta, sl, src, part.data());
-			ggml_backend_tensor_set(index[name], part.data(), 0, sl.nbytes);
+		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the shard's [off, off + n)
+			return from_map ? (char *)maps[ti.shard] + off : read_bytes(m, ti.shard, off, n, buf, fds, direct);
+		};
+		if (w == REPACKED && !sl.contiguous)
+			die("%s: a repacked tensor's slice must be one range of its bytes", name.c_str());
+		if (sl.contiguous && (w == REPACKED || from_map))
+			ggml_backend_tensor_set(t, bytes_at(sl.offset, sl.nbytes), 0, sl.nbytes);
+		else if (sl.contiguous)
+			for (size_t o = 0; o < sl.nbytes; o += WINDOW) {
+				const size_t n = std::min(WINDOW, sl.nbytes - o);
+				ggml_backend_tensor_set(t, bytes_at(sl.offset + o, n), o, n);
+			}
+		else {	// the blocks of the dimensions above the cut, as many as the window holds
+			const size_t per = sl.nbytes / sl.outer;	// a block's bytes of the slice
+			size_t to = 0;
+			for (size_t o = 0; o < sl.outer;) {
+				if (sl.stride > WINDOW) {	// a block larger than the window: its pieces one by one
+					for (auto [lo, hi] : sl.cut.segs) {
+						const size_t n = span(ti.meta, sl.cut.dim, hi - lo);
+						ggml_backend_tensor_set(
+							t, bytes_at(ti.offset + o * sl.stride + span(ti.meta, sl.cut.dim, lo), n), to, n);
+						to += n;
+					}
+					o++;
+					continue;
+				}
+				Slice some = sl;
+				some.outer = std::min(sl.outer - o, WINDOW / sl.stride);
+				part.resize(some.outer * per);
+				gather(ti.meta, some, bytes_at(ti.offset + o * sl.stride, some.outer * sl.stride), part.data());
+				ggml_backend_tensor_set(t, part.data(), to, part.size());
+				to += part.size();
+				o += some.outer;
+			}
+			if (to != sl.nbytes)
+				die("%s: %zu bytes of a slice of %zu set", name.c_str(), to, sl.nbytes);
 		}
 		(w == REPACKED ? repacked : priv) += sl.nbytes;
 	}

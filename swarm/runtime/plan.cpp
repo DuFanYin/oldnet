@@ -50,6 +50,8 @@ Plan read_plan(const std::string &path)
 			in >> p.storage_mbs;
 		else if (k == "netcopy_mbs")
 			in >> p.netcopy_mbs;
+		else if (k == "log_t0")
+			in >> p.log_t0;
 		else if (k == "node") {
 			int id, port;
 			std::string ip;

@@ -223,6 +223,7 @@ void Model::load(const std::string &path, const Part &part, bool private_mem)
 	spec.is_id = [](const std::string &n) { return n.find("_exps.") != std::string::npos; };
 	spec.n_used = hp.n_used;
 	spec.private_mem = private_mem;
+	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a Duo's node: 22 MiB of 200)
 	w.load(g, spec);
 	if (has_embd)
 		tok_embd = w.get("token_embd.weight");
@@ -407,11 +408,25 @@ void State::clear()
 	n_past = 0;
 }
 
+// Group g's layers: as many as the others, give or take one. The first group holds the dense part
+// of the embeddings besides its layers and the last one the output head's rows, so the layers that
+// do not divide evenly go to the groups between them first, then to the first, then to the last
+// (40 layers in 14 groups: 2, 3 x 12, 2; a Duo's node has 200 MiB, and a seat of three layers
+// and the head's rows did not fit).
+static int group_layers(int G, int n_layer, int g)
+{
+	const int extra = n_layer % G;
+	const int order = g == 0 ? std::max(G - 2, 0) : g == G - 1 ? G - 1 : g - 1;	// in taking one more
+	return n_layer / G + (order < extra ? 1 : 0);
+}
+
 Part seat_part(int G, int P, int g, int k, int n_layer, int64_t n_vocab)
 {
 	Part part;
-	part.first = n_layer * g / G;
-	part.last = n_layer * (g + 1) / G - 1;
+	part.first = 0;
+	for (int h = 0; h < g; h++)
+		part.first += group_layers(G, n_layer, h);
+	part.last = part.first + group_layers(G, n_layer, g) - 1;
 	if (part.first > part.last)
 		die("%d groups for %d layers: group %d has none", G, n_layer, g);
 	part.P = P;

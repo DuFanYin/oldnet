@@ -67,11 +67,15 @@ DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &fi
 		}
 		closedir(d);
 	}
+	writer = std::thread(&DiskStore::write_loop, this);
 }
 
 void DiskStore::set_stores(const std::set<int> &s)
 {
-	stores = s;
+	{
+		std::lock_guard<std::mutex> g(mu);
+		stores = s;
+	}
 	std::string text;
 	for (int q : s)
 		text += std::to_string(q) + "\n";
@@ -79,19 +83,54 @@ void DiskStore::set_stores(const std::set<int> &s)
 		die("cannot write %s/stores", dir.c_str());
 }
 
+bool DiskStore::holds(int seat) const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return stores.count(seat) > 0;
+}
+
+DiskStore::~DiskStore()
+{
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		stop = true;
+	}
+	wcv.notify_all();
+	if (writer.joinable())
+		writer.join();
+}
+
 std::string DiskStore::save_path(uint32_t conv, int seat, int32_t step) const
 {
 	return dir + "/saves/" + std::to_string(conv) + "_" + std::to_string(seat) + "_" + std::to_string(step);
 }
 
-bool DiskStore::save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &data)
+bool DiskStore::save_put(uint32_t conv, int seat, int32_t step, std::vector<char> &&data)
 {
-	return write_whole(save_path(conv, seat, step), data.data(), data.size());
+	auto d = std::make_shared<const std::vector<char>>(std::move(data));
+	const std::string p = save_path(conv, seat, step);
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		const uint64_t id = ++next_id;
+		unwritten[p] = { id, d };
+		ops.push_back(Op{ id, p, d });
+	}
+	wcv.notify_one();
+	return true;
 }
 
 bool DiskStore::save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &data)
 {
-	std::ifstream f(save_path(conv, seat, step), std::ios::binary);
+	const std::string p = save_path(conv, seat, step);
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		auto it = unwritten.find(p);
+		if (it != unwritten.end()) {
+			data = *it->second.second;
+			return true;
+		}
+	}
+	std::ifstream f(p, std::ios::binary);
 	if (!f)
 		return false;
 	data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
@@ -100,5 +139,78 @@ bool DiskStore::save_get(uint32_t conv, int seat, int32_t step, std::vector<char
 
 void DiskStore::save_drop(uint32_t conv, int seat, int32_t step)
 {
-	unlink(save_path(conv, seat, step).c_str());
+	const std::string p = save_path(conv, seat, step);
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		unwritten.erase(p);
+		ops.push_back(Op{ ++next_id, p, nullptr });
+	}
+	wcv.notify_one();
+}
+
+size_t DiskStore::waiting() const
+{
+	std::lock_guard<std::mutex> g(wmu);
+	return unwritten.size();
+}
+
+void DiskStore::flush()
+{
+	std::unique_lock<std::mutex> l(wmu);
+	const uint64_t upto = next_id;
+	done_cv.wait(l, [&] { return done_id >= upto; });
+}
+
+void DiskStore::write_loop()
+{
+	for (;;) {
+		Op op;
+		{
+			std::unique_lock<std::mutex> l(wmu);
+			wcv.wait(l, [&] { return stop || !ops.empty(); });
+			if (ops.empty())
+				return;
+			op = std::move(ops.front());
+			ops.pop_front();
+			if (op.data) {
+				auto it = unwritten.find(op.path);
+				if (it == unwritten.end() || it->second.first != op.id) {	// dropped or put again
+					done_id = op.id;
+					done_cv.notify_all();
+					continue;
+				}
+			}
+		}
+		if (!op.data) {
+			unlink(op.path.c_str());
+		} else {
+			const uint64_t t = now_ns();
+			const bool ok = write_whole(op.path, op.data->data(), op.data->size());
+			const uint64_t ns = now_ns() - t;
+			size_t left;
+			{
+				std::lock_guard<std::mutex> g(wmu);
+				auto it = unwritten.find(op.path);
+				if (it != unwritten.end() && it->second.first == op.id)
+					unwritten.erase(it);
+				left = unwritten.size();
+			}
+			const std::string name = op.path.substr(op.path.rfind('/') + 1);
+			char buf[200];
+			if (!ok)
+				snprintf(buf, sizeof(buf), "save %s (%zu bytes) could not be written", name.c_str(), op.data->size());
+			else if (ns >= SLOW_WRITE_NS)
+				snprintf(buf, sizeof(buf), "save %s (%zu bytes) written in %.3f s, %zu waiting", name.c_str(),
+					 op.data->size(), ns / 1e9, left);
+			else
+				buf[0] = 0;
+			if (buf[0] && log)
+				log(buf);
+		}
+		{
+			std::lock_guard<std::mutex> g(wmu);
+			done_id = op.id;
+		}
+		done_cv.notify_all();
+	}
 }

@@ -162,18 +162,24 @@ Result run(const Options &o, uint64_t seed, bool print)
 			}
 		// the most bytes of values a node's core kept at one time: of all its conversations, of one
 		uint64_t held = 0, held1 = 0;
+		Core::Counts cs;	// what the cores at the end sent of values and asked (core.h)
 		for (int n = 0; n < w.lay.N; n++)
-			if (w.nodes[n].core)
-				held = std::max(held, w.nodes[n].core->held_most), held1 = std::max(held1, w.nodes[n].core->held_most_conv);
+			if (const Core *k = w.nodes[n].core.get()) {
+				held = std::max(held, k->held_most), held1 = std::max(held1, k->held_most_conv);
+				cs.pushed += k->counts.pushed, cs.pushed_extra += k->counts.pushed_extra;
+				cs.answered += k->counts.answered, cs.asks += k->counts.asks, cs.said_no += k->counts.said_no;
+			}
 		printf("drill-result: ok=%d seed=%llu nodes=%d seats=%d convs=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
 		       "startovers=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_conv_mb=%.2f pre=%d pre0=%d "
-		       "late_cbs=%llu mem_mb=%.1f%s\n",
+		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_extra=%llu answered=%llu asks=%llu said_no=%llu%s\n",
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.convs, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.startovers, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
 		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0, most, wrong, held / 1e6, held1 / 1e6,
-		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, why.c_str());
+		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, (unsigned long long)cs.pushed,
+		       (unsigned long long)cs.pushed_extra, (unsigned long long)cs.answered, (unsigned long long)cs.asks,
+		       (unsigned long long)cs.said_no, why.c_str());
 	}
 	return r;
 }

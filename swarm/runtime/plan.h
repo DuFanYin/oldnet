@@ -14,12 +14,19 @@
 //   threads <n>              compute threads of a node
 //   pad <ops> <sw> <GB/s>    emulating a slower CPU (model/pad.h)
 //   multicast <port> <ttl> <loop>   a group's parts go to 239.193.0.(g + 1):port (needed when P > 1)
-//   storage_mbs <x>          reading a share from storage takes at least its bytes at this rate
-//   netcopy_mbs <x>          copying a share from another node's storage, at this rate (0: at once)
-//   node <id> <ip> <port>    one line per node, in order; TCP and UDP on the same port
+//   storage_mbs <x>          reading a share from storage takes at least the bytes read at load (all
+//                            but the lazy tensors, read on demand) at this rate; a node sending a
+//                            share it stores, all of it, reads it no faster either
+//   netcopy_mbs <x>          a share copied to another node goes no faster than this (for runs on one
+//                            host with no emulated links; 0: as fast as the links let it)
+//   node <id> <ip> <port>    one line per node, in order; TCP and UDP on the same port, its share
+//                            server (copy.h) on port + 1000
+//   log_t0 <ns>              the logs' times are since this CLOCK_MONOTONIC time: one origin for
+//                            every process of a run on one host (absent: since each one started)
 //
 // A client has an id >= N and is not in the plan: nodes learn its address from its datagrams.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,6 +41,7 @@ struct Plan {
 	int multicast_port = 0, multicast_ttl = 1;
 	bool multicast_loop = false;
 	double storage_mbs = 0, netcopy_mbs = 0;
+	uint64_t log_t0 = 0;
 	std::vector<std::pair<std::string, int>> addr;	// by node: ip, port
 };
 

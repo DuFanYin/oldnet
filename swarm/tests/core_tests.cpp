@@ -646,11 +646,11 @@ struct FakeIo : Io {
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the saves (M45)
 	int drops = 0;
 	bool flash_full = false;	// a save cannot be written
-	bool save_put(uint32_t c, int q, int32_t i, const std::vector<char> &d) override
+	bool save_put(uint32_t c, int q, int32_t i, std::vector<char> &&d) override
 	{
 		if (flash_full)
 			return false;
-		flash[{ c, q, i }] = d;
+		flash[{ c, q, i }] = std::move(d);
 		return true;
 	}
 	bool save_get(uint32_t c, int q, int32_t i, std::vector<char> &d) override
@@ -896,11 +896,14 @@ static void test_sum_kept()
 	// its own part: kept and given while the other seat's is not in
 	n.part_out(++t, n.epoch, 1, c.gen, 0, 0, { 3 });
 	CHECK(c.sync == 0 && c.vals.count(part(0, 0)) && io.sums.empty());
+	CHECK(n.counts.pushed == 1 && n.counts.pushed_bytes == 1 && n.counts.pushed_extra == 0);	// a multicast: once
 	ask({ part(0, 0) });	// M47, R: its multicast is still on its way: not sent again, nor said not to be here
 	CHECK(io.out.empty());
+	CHECK(n.counts.answered == 0 && n.counts.said_no == 0);
 	t += 1000000000ULL;
 	ask({ part(0, 0) });
 	CHECK(io.out.size() == 1 && io.out[0].first == 5 && value_name(io.out[0].second.h) == part(0, 0));
+	CHECK(n.counts.answered == 1 && n.counts.answered_bytes == 1 && n.counts.late == 1);	// asked late: rule L
 	ask({ part(0, 0) });	// ... and that answer too
 	CHECK(io.out.empty());
 	// the other seat's part comes: the sum is made, given to the compute side and kept; the parts go
@@ -910,6 +913,7 @@ static void test_sum_kept()
 	// asked for both parts: the sum, once
 	ask({ part(0, 0), part(0, 1) });
 	CHECK(io.out.size() == 1 && value_name(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
+	CHECK(n.counts.answered == 2 && n.counts.late == 1);	// its pushes held to be lost: not again
 	// a part of a sync that has its sum is not taken again
 	value(part(0, 1), { 4 });
 	CHECK(c.vals.size() == 1);
@@ -959,9 +963,32 @@ static void test_sum_kept()
 	// asked for a part of a step whose values are gone: its record, with the name
 	ask({ part(0, 0, 1) });
 	CHECK(io.out.size() == 1 && io.out[0].second.h.type == K_RECORD && io.out[0].second.h.flags == REC_NO);
+	CHECK(n.counts.said_no == 1 && n.counts.answered == 2);
 	// a part of a step done is not taken
 	value(part(0, 1, 3), { 1 });
 	CHECK(c.vals.size() == 4);
+	// Node 0, of the same seat, says it can go on: it pushes, not this node. Asked late for what it
+	// made, this node pushes too for two ask periods (rule L): counted apart. (The late ask above
+	// made it push too until 2 s after it.)
+	t += 3000000000ULL;
+	{
+		Record r;
+		r.seat = 0;
+		r.ready = true;
+		r.ver = 1u << 20;
+		r.counter = 1;
+		r.convs = { Said{ 1, make_round(1, -1), 3, true } };
+		n.message(++t, record_msg(r, 0));
+	}
+	const Core::Counts was = n.counts;
+	n.part_out(++t, n.epoch, 1, c.gen, 4, 0, { 5 });
+	CHECK(n.counts.pushed == was.pushed);
+	t += 1000000000ULL;
+	ask({ hidden(3) });
+	CHECK(io.out.size() == 1 && n.counts.answered == was.answered + 1 && n.counts.late == was.late + 1);
+	n.part_out(++t, n.epoch, 1, c.gen, 4, 1, { 6 });
+	CHECK(n.counts.pushed == was.pushed + 1 && n.counts.pushed_extra == was.pushed_extra + 1 &&
+	      n.counts.pushed_extra_bytes == was.pushed_extra_bytes + 1);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -1032,20 +1059,24 @@ static void test_made_asked_at_once()
 	n.tick(t += 10 * MS);
 	CHECK(asked(Name{ V_PART, 0, 3, 0 }).empty());
 	// node 3 says it has done step 2: the part was made; asked for at the next tick, not after the wait
+	CHECK(n.counts.asks == 0 && n.counts.asks_at_once == 0);
 	told(3, 3, 2);
 	n.tick(t += 10 * MS);
 	CHECK(asked(Name{ V_PART, 0, 3, 0 }) == std::set<int>{ 3 });
+	CHECK(n.counts.asks == 1 && n.counts.asks_at_once == 1 && n.counts.asked_parts == 1 && n.counts.asked_inputs == 0);
 	value(3, Name{ V_PART, 0, 3, 0 }, { 4 }, 0);
 	CHECK(io.sums.size() == 1 && c.nsync == 1);
 	// the next sync: asked for at once, as the part goes out
 	io.out.clear();
 	n.part_out(++t, n.epoch, 1, c.gen, 0, 1, { 3 });
 	CHECK(asked(Name{ V_PART, 1, 3, 0 }) == std::set<int>{ 3 });
+	CHECK(n.counts.asks_at_once == 2 && n.counts.asked_parts == 2);
 	value(3, Name{ V_PART, 1, 3, 0 }, { 4 }, 0);
 	// the step done: the next one's input, made long ago, asked for at once from the node that makes it
 	io.out.clear();
 	done(0);
 	CHECK(!c.computing && asked(Name{ V_HIDDEN, 0, 0, 1 }) == std::set<int>{ 0 });
+	CHECK(n.counts.asks_at_once == 3 && n.counts.asked_inputs == 1 && n.counts.asked_parts == 2);
 	hidden_in(1);
 	done(1);
 	hidden_in(2);
@@ -1055,8 +1086,11 @@ static void test_made_asked_at_once()
 	CHECK(c.done == 2 && asked(Name{ V_HIDDEN, 0, 0, 3 }).empty());
 	n.tick(t += 10 * MS);
 	CHECK(asked(Name{ V_HIDDEN, 0, 0, 3 }).empty());
+	const Core::Counts was = n.counts;
 	n.tick(t += lay.ns(lay.set.wait_in_ms) + 30 * MS);
 	CHECK(asked(Name{ V_HIDDEN, 0, 0, 3 }) == std::set<int>{ 0 });
+	CHECK(n.counts.asks == was.asks + 1 && n.counts.asked_inputs == was.asked_inputs + 1 &&
+	      n.counts.asks_at_once == was.asks_at_once);	// after the wait, not at once
 	CHECK(!io.logged("WRONG"));
 
 	// A token too: node 4 on seat 0 (group 0 of two), node 2 on seat 2 makes the tokens.

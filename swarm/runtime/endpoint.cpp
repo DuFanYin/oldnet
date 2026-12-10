@@ -12,6 +12,8 @@
 Endpoint::Endpoint(const Plan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
 	: plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d))
 {
+	if (plan.log_t0)
+		t0 = plan.log_t0;
 }
 
 void Endpoint::start()
@@ -38,11 +40,12 @@ std::string Endpoint::counts_line() const
 	uint64_t lost = counts.lost;
 	for (const auto &[k, sd] : out)
 		lost += sd ? sd->dropped() : 0;
-	char b[200];
-	snprintf(b, sizeof(b), "messages in: %llu tcp, %llu udp, %llu multicast; out: %llu tcp, %llu udp, %llu multicast; "
-		 "dropped going out %llu", (unsigned long long)counts.in_tcp, (unsigned long long)counts.in_udp,
-		 (unsigned long long)counts.in_mc, (unsigned long long)counts.out_tcp, (unsigned long long)counts.out_udp,
-		 (unsigned long long)counts.out_mc, (unsigned long long)lost);
+	char b[300];
+	snprintf(b, sizeof(b), "messages in: %llu tcp, %llu udp, %llu multicast, %llu bytes; out: %llu tcp, %llu udp, %llu multicast, "
+		 "%llu bytes; dropped going out %llu", (unsigned long long)counts.in_tcp, (unsigned long long)counts.in_udp,
+		 (unsigned long long)counts.in_mc, (unsigned long long)counts.in_bytes, (unsigned long long)counts.out_tcp,
+		 (unsigned long long)counts.out_udp, (unsigned long long)counts.out_mc, (unsigned long long)counts.out_bytes,
+		 (unsigned long long)lost);
 	return b;
 }
 
@@ -95,6 +98,7 @@ void Endpoint::send(int to, Msg &&m)
 		s->start_to(a, pt, 1000);
 	}
 	counts.out_tcp++;
+	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
 	s->send(std::move(m));
 }
 
@@ -112,6 +116,7 @@ void Endpoint::datagram(int to, Msg &&m)
 	int pt;
 	if (where(to, a, pt)) {
 		counts.out_udp++;
+		counts.out_bytes += sizeof(MsgHeader) + m.data.size();
 		udp_send(udp, a, pt, m);
 	} else
 		counts.lost++;
@@ -129,6 +134,7 @@ void Endpoint::multicast(Msg &&m)
 		return;
 	}
 	counts.out_mc++;
+	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
 	udp_send(udp, multicast_group(g), plan.multicast_port, m);
 }
 
@@ -163,6 +169,7 @@ void Endpoint::read_loop(int fd)
 	Msg m;
 	while (read_msg(fd, m)) {
 		counts.in_tcp++;
+		counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 		in(std::move(m));
 	}
 	close(fd);
@@ -194,6 +201,7 @@ void Endpoint::udp_loop()
 					learned[m.h.src] = { a, pt };
 				}
 				counts.in_udp++;
+				counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 				in(std::move(m));
 			}
 		if (mc >= 0 && pf[2].revents) {
@@ -202,6 +210,7 @@ void Endpoint::udp_loop()
 				while (udp_recv(mc, m, a, pt))
 					if (m.h.src != id) {	// not its own, looped back
 						counts.in_mc++;
+						counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 						in(std::move(m));
 					}
 		}

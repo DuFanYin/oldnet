@@ -41,6 +41,7 @@ struct WeightSpec {
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;
 	size_t bytes = 0, repacked = 0, mapped = 0, priv = 0;
+	size_t lazy = 0;	// of bytes, the lazy tensors': not read at load, but held in storage to be read on demand
 
 	Weights() = default;
 	Weights(const Weights &) = delete;
