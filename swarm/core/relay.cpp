@@ -56,7 +56,6 @@ void Core::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
 		return;
-	m.h.bytes = (uint32_t)m.data.size();
 	if (n < lay.N) {
 		const uint64_t last = set.relay_direct ? dir[n].direct : dir[n].heard;
 		if (relay_due(lay, now, last ? last : started, there(n), dir[n].relayed))
@@ -82,7 +81,6 @@ void Core::answer_via(int n, int through, Msg &&m, bool reliable)
 		to(n, std::move(m), reliable);
 		return;
 	}
-	m.h.bytes = (uint32_t)m.data.size();
 	Msg w = msg(K_RELAY);
 	w.h.pos = n;
 	w.data = pack_inner(m);

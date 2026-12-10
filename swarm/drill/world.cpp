@@ -2,17 +2,28 @@
 
 #include <cstdio>
 
-World::World(const Layout &l, const NetConfig &n, const FakeConfig &f, uint64_t seed) : lay(l), net(n), fc(f), rng(seed)
+// Everything a run has is set up here, in the same order whatever the run is for (the run itself or
+// a counterfactual of it, D6): the same seed gives the same events.
+World::World(const Layout &l, const NetConfig &n, const FakeConfig &f, uint64_t seed_)
+	: lay(l), net(n), fc(f), seed(seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
 {
 	nodes.resize(lay.N);
 	deaths_at.assign(lay.N, 0);
+	seat_at_death.assign(lay.N, -1);
+	stopped_at.assign(lay.N, 0);
 	stored = lay.stores;
 	flash.resize(lay.N);
-	for (int i = 0; i < lay.N; i++)
+	for (int i = 0; i < lay.N; i++) {
 		nodes[i].io = std::make_unique<NodeIo>(*this, i);
+		rng_cb.emplace_back(mix64(seed_, 0x636200000000ULL + (uint64_t)i));
+	}
 	for (int i = 0; i < lay.N; i++)		// each node starts at a time of its own within 100 ms
-		at(rng.next() % 100000000ULL, [this, i] { start_node(i); });
+		at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
+	at(200000000ULL, [this] { init_talk(); });
 	at(1000000000ULL, [this] { sweep(); });
+	at(1000000000ULL, [this] { judge_tick(); });
+	if (fc.mem_mb > 0)
+		at(100000000ULL, [this] { mem_tick(); });
 }
 
 // a node's process starts: its memory empty, its storage as it is. It reads its home seat's share.
@@ -24,17 +35,16 @@ void World::start_node(int n)
 	nd.power = Power::up;
 	nd.fake = Fake{};
 	nd.on_resume.clear();
+	nd.held.clear();
+	if (nd.core) {
+		nd.moves += nd.core->moves;
+		nd.refused += nd.core->refused;
+	}
 	nd.core = std::make_unique<Core>(lay, n, *nd.io);
 	std::vector<SaveHeld> saved;
 	for (const auto &[k, v] : flash[n])
 		saved.push_back(SaveHeld{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
 	nd.core->start(now, nd.inc, stored[n], saved);
-	std::deque<Msg> h = std::move(nd.held);
-	nd.held.clear();
-	for (Msg &m : h) {
-		delivered++;
-		nd.core->message(now, std::move(m));
-	}
 	struct Ticker {
 		static void go(World *w, int i, uint64_t life)
 		{
@@ -48,7 +58,8 @@ void World::start_node(int n)
 			w->at(w->now + nd.core->tick_ns(), [w, i, life] { go(w, i, life); });
 		}
 	};
-	at(now + 1 + rng.next() % nd.core->tick_ns(), [this, n, life] { Ticker::go(this, n, life); });
+	at(now + 1 + rng_start.next() % nd.core->tick_ns(), [this, n, life] { Ticker::go(this, n, life); });
+	net_changed(nd.inc > 1);
 }
 
 int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit)
@@ -73,8 +84,9 @@ int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, dou
 		clients[i].c = std::make_unique<Client>(lay, *clients[i].io, lay.N + i, conv, prompt, n_gen, have);
 		log("drill: client " + std::to_string(lay.N + i) + " starts conversation " + std::to_string(conv) +
 		    (inherit ? " (with " + std::to_string(have.size()) + " tokens)" : ""));
-		clients[i].c->blind = fc.blind;
-		clients[i].c->on_startover = [this, i](const std::vector<int> &seats) { return on_startover(i, seats); };
+		Client::Drill &d = clients[i].c->drill;
+		d.blind = fc.blind;
+		d.on_startover = [this, i](const std::vector<int> &seats) { return on_startover(i, seats); };
 		clients[i].c->start(now);
 		if (inherit)
 			clients[i].c->tok_t = when;	// when the user got them
@@ -82,7 +94,7 @@ int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, dou
 			static void go(World *w, int i)
 			{
 				w->mix(0xc1 ^ (uint64_t)i);
-				w->clients[i].c->no_startover = w->frozen || w->never_startover;
+				w->clients[i].c->drill.no_startover = w->frozen || w->never_startover;
 				w->clients[i].c->tick(w->now);
 				w->at(w->now + w->clients[i].c->tick_ns(), [w, i] { go(w, i); });
 			}
@@ -110,6 +122,22 @@ void World::run_until(uint64_t t, const std::function<bool()> &stop)
 	now = t;
 }
 
+uint64_t World::moves() const
+{
+	uint64_t m = 0;
+	for (const Node &nd : nodes)
+		m += nd.moves + (nd.core ? nd.core->moves : 0);
+	return m;
+}
+
+uint64_t World::refused() const
+{
+	uint64_t m = 0;
+	for (const Node &nd : nodes)
+		m += nd.refused + (nd.core ? nd.core->refused : 0);
+	return m;
+}
+
 void World::log(const std::string &line)
 {
 	mix(std::hash<std::string>{}(line));
@@ -122,6 +150,12 @@ void World::log(const std::string &line)
 			counts[k]++;
 	if (verbose)
 		printf("%10.3f %s\n", now / 1e9, line.c_str());
+}
+
+void World::note(const std::string &line)
+{
+	if (verbose)
+		printf("%10.3f drill: %s\n", now / 1e9, line.c_str());
 }
 
 void World::mix(uint64_t x)

@@ -18,7 +18,8 @@ enum Kind : uint16_t {		// MsgHeader::type
 				// the tokens the client has (pack_request)
 	K_VALUE,		// a value, pushed or in answer: its name in the header (value_name), its bytes.
 				// A token's: gen = 1 when the last group is known to have done the step in the
-				// message's round
+				// message's round. A part's or a sum's of the step the sender is computing: aux =
+				// that step's syncs that have their sum at the sender (M51; 0 otherwise)
 	K_ASK,			// names wanted (pack_names); flags ASK_VIA: answer through the node in `from`
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every ask period: step = the poll's number, carried
@@ -188,5 +189,5 @@ struct Save {
 };
 std::vector<char> pack_save(const Save &s);
 bool unpack_save(const std::vector<char> &d, Save &s);
-std::vector<char> pack_inner(const Msg &m);
+std::vector<char> pack_inner(const Msg &m);	// K_RELAY's data: the header (bytes set) and the data
 bool unpack_inner(const std::vector<char> &d, Msg &m);

@@ -49,7 +49,9 @@ struct Settings {
 					// (0: no limit)
 };
 
-// a setting by its name in Settings (the plan file's "set <name> <value>"); false: no such setting
+// a setting by its name in Settings (the plan file's "set <name> <value>"); false: no such setting,
+// or a value that is not one: a number for a number (whole for a count), 1, true, on, 0, false or off
+// for a switch
 bool set_setting(Settings &s, const std::string &name, const std::string &value);
 
 struct Layout {

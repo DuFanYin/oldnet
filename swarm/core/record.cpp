@@ -228,6 +228,7 @@ void Core::assign_msg(const Msg &m)
 			return;
 		}
 	}
+	moves++;
 	logf("assigned to seat %d (was on %d) by %d", q, seat, m.h.src);
 	move_to(q, stores.count(q) ? -1 : m.h.pos);
 }

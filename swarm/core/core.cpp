@@ -35,7 +35,6 @@ void Core::to(int n, Msg &&m, bool reliable)
 {
 	if (n == id || n < 0)
 		return;
-	m.h.bytes = (uint32_t)m.data.size();
 	on_link(m.data.size());
 	if (reliable || m.data.size() > (size_t)set.datagram_max)
 		net.send(n, std::move(m));
@@ -90,6 +89,8 @@ void Core::drop_state(Conv &c)
 	c.computing = c.snapping = false;
 	c.sync = -1;
 	c.nsync = 0;
+	c.told_step = -1;
+	c.told_syncs = 0;
 	c.done = -1;
 	c.n_past = 0;
 	c.vals.clear();

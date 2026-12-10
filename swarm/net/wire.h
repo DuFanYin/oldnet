@@ -12,9 +12,10 @@ struct MsgHeader {
 	uint32_t step;		// type-specific from here on, but for bytes and src
 	int32_t pos;
 	int32_t T;
-	uint32_t bytes;		// data after the header
+	uint32_t bytes;		// data after the header: set where the message goes out (Msg::data's size)
 	int32_t to = -1;
-	uint64_t unused = 0;
+	int32_t aux = 0;	// type-specific (swarm/core/msg.h)
+	uint32_t unused = 0;
 	uint64_t round = 0;	// the conversation's round (swarm/core/msg.h)
 	int32_t from = -1;
 	uint32_t gen = 0;

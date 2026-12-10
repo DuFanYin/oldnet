@@ -200,8 +200,10 @@ bool unpack_save(const std::vector<char> &d, Save &s)
 
 std::vector<char> pack_inner(const Msg &m)
 {
+	MsgHeader h = m.h;
+	h.bytes = (uint32_t)m.data.size();	// as the wire sets it on every message it sends
 	std::vector<char> d(sizeof(MsgHeader) + m.data.size());
-	memcpy(d.data(), &m.h, sizeof(MsgHeader));
+	memcpy(d.data(), &h, sizeof(MsgHeader));
 	if (!m.data.empty())
 		memcpy(d.data() + sizeof(MsgHeader), m.data.data(), m.data.size());
 	return d;

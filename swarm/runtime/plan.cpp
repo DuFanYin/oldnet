@@ -70,7 +70,7 @@ Plan read_plan(const std::string &path)
 	p.lay.set.ctx = ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.lay.set, n, v))
-			die("plan %s: no setting %s", path.c_str(), n.c_str());
+			die("plan %s: no setting %s, or %s is not a value of it", path.c_str(), n.c_str(), v.c_str());
 	return p;
 }
 

@@ -156,6 +156,8 @@ struct Conv {
 	std::vector<int32_t> step_tokens;
 	int sync = -1;			// the sync whose parts are waited for (-1: none)
 	int nsync = 0;			// the step's syncs that have their sum: the next sync's number
+	int32_t told_step = -1;		// M51: the latest step a part or a sum of this group's told of, and
+	int told_syncs = 0;		// how many of its syncs have their sum at the node that sent it
 	// what it knows of the conversation
 	bool has_req = false;
 	bool too_long = false;		// its request does not fit in Settings::ctx: not taken
@@ -225,7 +227,7 @@ struct Core {
 	// the saves this node's storage holds (M45): by conversation, (seat, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> saves;
 	uint64_t last_said = 0, rng = 0;
-	uint64_t refused = 0;		// assignments not taken (for the drill)
+	uint64_t refused = 0, moves = 0;	// assignments not taken, taken (for the drill)
 	uint64_t held_most = 0, held_most_conv = 0;	// bytes of values kept: all conversations, one (for the drill)
 	uint64_t held_now = 0;		// ... at the last measure
 	int pre_most = 0;		// conversations whose prompt's values it had at once: computing a step of

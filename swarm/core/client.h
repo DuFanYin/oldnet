@@ -66,13 +66,16 @@ struct Client {
 	std::map<int, uint64_t> pend;				// by seat: an assignment sent for it, when
 	std::map<int, std::pair<uint32_t, uint64_t>> sent;	// by node: assigned at this version, when
 	std::map<int, uint64_t> refused;			// by node: when it did not take one
-	// for the drill
-	bool no_startover = false;
-	bool blind = false;		// a broken client, to check the checks: it starts over as soon as one
-					// ready node of a seat has no usable state, whatever the others have and
-					// whether or not tokens are still coming; and it fills a seat with any
-					// node, a seat's lowest-numbered good one too
-	std::function<bool(const std::vector<int> &)> on_startover;	// before the round goes up; false: not now
+	// For the drill only (swarm/drill/): its counterfactuals, its judging of every start-over, and a
+	// broken client to check that its checks see one. A real client leaves them as they are.
+	struct Drill {
+		bool no_startover = false;
+		bool blind = false;	// a broken client: it starts over as soon as one ready node of a seat
+					// has no usable state, whatever the others have and whether or not tokens
+					// are still coming; and it fills a seat with any node, a seat's
+					// lowest-numbered good one too
+		std::function<bool(const std::vector<int> &)> on_startover;	// before the round goes up; false: not now
+	} drill;
 	std::vector<StartOver> startovers;
 	uint64_t assigns = 0;
 	int via = -1;			// the node that passed on the message being handled

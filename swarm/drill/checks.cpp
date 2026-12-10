@@ -12,8 +12,7 @@ Reference World::reference(uint32_t conv, const std::vector<int32_t> &prompt, in
 	r.prompt = prompt;
 	r.n_gen = n_gen;
 	r.div = Division((int)prompt.size(), lay.set.seg_len);
-	const int M = r.div.M(), last = M + n_gen - 2;
-	const int regular = lay.P < 2 ? 0 : fc.syncs;
+	const int M = r.div.M(), last = r.last();
 	std::vector<uint64_t> st(lay.S);
 	for (int q = 0; q < lay.S; q++)
 		st[q] = model::state0(q, conv);
@@ -29,7 +28,7 @@ Reference World::reference(uint32_t conv, const std::vector<int32_t> &prompt, in
 			uint64_t acc = model::input(pos, toks, hd);
 			if (lay.P < 2)
 				acc = mix64(acc, st[lay.seat(g, 0)]);
-			for (int j = 0; j < regular; j++) {
+			for (int j = 0; j < regular(); j++) {
 				uint64_t s = 0;
 				for (int k = 0; k < lay.P; k++)
 					s = mix64(s, model::digest_of_bytes(model::part(st[lay.seat(g, k)], acc, j), fc.part_bytes * T));
@@ -53,7 +52,24 @@ Reference World::reference(uint32_t conv, const std::vector<int32_t> &prompt, in
 	return r;
 }
 
-std::vector<std::string> World::verify(bool caught_up) const
+const Conv *World::usable_state(int x, uint32_t conv, uint64_t round) const
+{
+	if (!alive(x))
+		return nullptr;
+	auto it = nodes[x].core->convs.find(conv);
+	return it != nodes[x].core->convs.end() && it->second.round == round && nodes[x].core->usable(it->second) ? &it->second : nullptr;
+}
+
+uint64_t World::top_round(uint32_t conv) const
+{
+	uint64_t top = 0;
+	for (const Cl &cl : clients)
+		if (cl.c && cl.c->conv == conv)
+			top = std::max(top, cl.c->round);
+	return top;
+}
+
+std::vector<std::string> World::verify() const
 {
 	std::vector<std::string> bad;
 	char buf[900];
@@ -61,16 +77,16 @@ std::vector<std::string> World::verify(bool caught_up) const
 		bad.push_back(wrong[i]);
 	if (wrong.size() > 5)
 		bad.push_back("... " + std::to_string(wrong.size()) + " lines logged WRONG");
+	for (const std::string &p : problems)
+		bad.push_back(p);
 	// every conversation: a client has all its tokens, the reference's; every client's are the reference's
 	std::map<uint32_t, uint64_t> round;
 	for (const auto &[k, ref] : refs) {
 		const Client *best = nullptr;
+		round[k] = top_round(k);
 		for (const Cl &cl : clients)
-			if (cl.c && cl.c->conv == k) {
-				round[k] = std::max(round[k], cl.c->round);
-				if (!best || cl.c->out.size() > best->out.size())
-					best = cl.c.get();
-			}
+			if (cl.c && cl.c->conv == k && (!best || cl.c->out.size() > best->out.size()))
+				best = cl.c.get();
 		if (!best) {
 			bad.push_back("conversation " + std::to_string(k) + ": no client started");
 			continue;
@@ -95,16 +111,12 @@ std::vector<std::string> World::verify(bool caught_up) const
 	}
 	// every seat has a ready node
 	std::vector<int> on(lay.S, 0);
-	for (int n = 0; n < lay.N; n++) {
-		const Node &nd = nodes[n];
-		if (nd.inc && nd.power != Power::off && nd.core->ready)
-			on[nd.core->seat]++;
-	}
+	for (int n = 0; n < lay.N; n++)
+		if (alive(n) && nodes[n].core->ready)
+			on[nodes[n].core->seat]++;
 	for (int q = 0; q < lay.S; q++)
 		if (!on[q])
 			bad.push_back("seat " + std::to_string(q) + ": no ready node");
-	if (!caught_up)
-		return bad;
 	// no start-over that was not needed; no assignment that took a seat's last usable state away
 	for (const Verdict &v : verdicts)
 		if (v.why == "should not") {
@@ -131,18 +143,13 @@ std::vector<std::string> World::verify(bool caught_up) const
 	// best.) With the judge, the seat's best and whether the chain is broken are the judge's.
 	size_t behind = 0;
 	for (const auto &[k, ref] : refs) {
-		const int32_t last = ref.div.M() + ref.n_gen - 2;
+		const int32_t last = ref.last();
 		std::map<int, int32_t> best;
-		for (int n = 0; n < lay.N; n++) {
-			const Node &nd = nodes[n];
-			if (!nd.inc || nd.power == Power::off)
-				continue;
-			auto it = nd.core->convs.find(k);
-			if (it != nd.core->convs.end() && it->second.round == round[k] && nd.core->usable(it->second)) {
-				auto [b, fresh] = best.try_emplace(nd.core->seat, it->second.done);
-				b->second = std::max(b->second, it->second.done);
+		for (int n = 0; n < lay.N; n++)
+			if (const Conv *c = usable_state(n, k, round[k])) {
+				auto [b, fresh] = best.try_emplace(nodes[n].core->seat, c->done);
+				b->second = std::max(b->second, c->done);
 			}
-		}
 		bool broken = (int)best.size() < lay.S;
 		if (judge) {	// the drill's own judge in place of the cores' word (M47)
 			const Reach fp = fixed_point(k, round[k]);
@@ -156,7 +163,7 @@ std::vector<std::string> World::verify(bool caught_up) const
 		}
 		for (int n = 0; n < lay.N; n++) {
 			const Node &nd = nodes[n];
-			if (!nd.inc || nd.power == Power::off || !nd.core->ready || now - nd.t_ready < 3 * lay.ns(lay.set.ask_ms) ||
+			if (!alive(n) || !nd.core->ready || now - nd.t_ready < 3 * lay.ns(lay.set.ask_ms) ||
 			    !best.count(nd.core->seat))
 				continue;
 			auto it = nd.core->convs.find(k);
@@ -216,7 +223,7 @@ std::vector<std::string> World::waiting(size_t most) const
 			std::map<std::string, int> blocks;
 			for (int n = 0; n < lay.N; n++) {
 				const Node &nd = nodes[n];
-				if (!nd.inc || nd.power == Power::off || !nd.core->ready || lay.group(nd.core->seat) != g)
+				if (!alive(n) || !nd.core->ready || lay.group(nd.core->seat) != g)
 					continue;
 				nodes_++;
 				auto it = nd.core->convs.find(k);
@@ -253,10 +260,11 @@ bool World::on_startover(int i, const std::vector<int> &seats)
 {
 	const int k = startover_no++;
 	if (k == stop_at) {	// the counterfactual: from here the faults stay as they are, nobody starts over
+		replayed = hash == expect_hash;
 		frozen = true;
 		for (Cl &cl : clients)
 			if (cl.c)
-				cl.c->no_startover = true;
+				cl.c->drill.no_startover = true;
 		return false;
 	}
 	if (stop_at >= 0 || !rebuild)
@@ -264,26 +272,18 @@ bool World::on_startover(int i, const std::vector<int> &seats)
 	const Client &c = *clients[i].c;
 	const int ep = lay.N + i;
 	const uint32_t conv = c.conv;
-	const int32_t last = refs.at(conv).div.M() + refs.at(conv).n_gen - 2;
-	auto up = [&](const World &w, int x) { return w.nodes[x].inc && w.nodes[x].power != Power::off; };
-	// can the client ask it: directly, or through a third node (the relay layer)
-	auto asks = [&](int x) {
-		if (reachable(ep, x))
-			return true;
-		if (lay.set.relay)
-			for (int r = 0; r < lay.N; r++)
-				if (r != x && up(*this, r) && reachable(ep, r) && reachable(r, x))
-					return true;
-		return false;
-	};
+	const int32_t last = refs.at(conv).last();
+	// a holder: a node on the seat with a state of this round (stopped or not)
 	auto state_of = [&](const World &w, int x, int q) -> const Conv * {
-		if (!up(w, x) || w.nodes[x].core->seat != q || !w.nodes[x].core->ready)
+		if (!w.alive(x) || w.nodes[x].core->seat != q || !w.nodes[x].core->ready)
 			return nullptr;
 		auto it = w.nodes[x].core->convs.find(conv);
 		return it != w.nodes[x].core->convs.end() && it->second.round == c.round && it->second.has_state ? &it->second : nullptr;
 	};
-	// a fault ended within the time the picture takes to follow: the node's own (it hears the record
-	// of a node it can reach again within a period, then asks again after a wait), then the client's
+	// Two endpoints that could not talk came to within the time the picture takes to follow: the
+	// node's own (it hears the record of a node it can reach again within a period, then asks again
+	// after a wait), then the client's. Any such heal: whether a seat's holders can go on depends on
+	// every group of the chain.
 	const uint64_t window = 2 * lay.ns(lay.set.ask_ms) + lay.ns(lay.set.wait_in_ms) + lay.ns(100);
 	bool reconnected = false;
 	for (uint64_t t : heals)
@@ -295,11 +295,11 @@ bool World::on_startover(int i, const std::vector<int> &seats)
 	for (int q : seats) {
 		std::vector<int> have, near, ids;
 		for (int x = 0; x < lay.N; x++) {
-			if (up(*this, x) && nodes[x].core->seat == q && asks(x))
+			if (alive(x) && nodes[x].core->seat == q && reach(ep, x))
 				ids.push_back(x);
 			if (state_of(*this, x, q)) {
 				have.push_back(x);
-				if (asks(x))
+				if (reach(ep, x))
 					near.push_back(x);
 			}
 		}
@@ -315,13 +315,20 @@ bool World::on_startover(int i, const std::vector<int> &seats)
 			if (!cf) {	// this run again, to this moment and span_s on
 				cf = rebuild();
 				cf->stop_at = k;
+				cf->expect_hash = hash;
 				cf->run_until(now + (uint64_t)(span_s * 1e9));
+				if (!cf->replayed) {
+					char buf[160];
+					snprintf(buf, sizeof(buf), "at %.3f the counterfactual of start-over %d is not this run again (%s)", now / 1e9, k,
+						 cf->frozen ? "other events before it" : "it never came to it");
+					problems.push_back(buf);
+				}
 			}
 			// M46: a conversation still waiting its turn at group 0 does not move however its holders
 			// stand; a holder whose state can go on goes on when its turn comes
 			bool queued = false;
 			for (int x = 0; x < lay.N && !queued; x++) {
-				if (!up(*cf, x) || !cf->nodes[x].core->ready || !lay.first_group(cf->nodes[x].core->seat))
+				if (!cf->alive(x) || !cf->nodes[x].core->ready || !lay.first_group(cf->nodes[x].core->seat))
 					continue;
 				const Core &k = *cf->nodes[x].core;
 				auto it = k.convs.find(conv);
@@ -345,10 +352,10 @@ bool World::on_startover(int i, const std::vector<int> &seats)
 				snprintf(buf, sizeof(buf), "at %.3f conversation %u seat %d: the judge says %s (from step %d to %d), the counterfactual \"%s\"",
 					 now / 1e9, conv, q, can ? "it can go on" : "it cannot", fp.from[q], fp.to[q], why.c_str());
 				disagree.push_back(buf);
-				log(std::string("drill: ") + buf);
+				note(buf);
 			}
 		}
-		log("drill: the start-over, seat " + std::to_string(q) + ": " + why);
+		note("the start-over, seat " + std::to_string(q) + ": " + why);
 	}
 	return true;
 }
@@ -365,23 +372,17 @@ void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t
 	for (const auto &[k, c] : me.convs) {
 		uint64_t top = 0;
 		for (int x = 0; x < lay.N; x++)
-			if (nodes[x].inc && nodes[x].power != Power::off) {
+			if (alive(x)) {
 				auto it = nodes[x].core->convs.find(k);
 				if (it != nodes[x].core->convs.end())
 					top = std::max(top, it->second.round);
 			}
-		auto has = [&](int x) {
-			if (!nodes[x].inc || nodes[x].power == Power::off)
-				return false;
-			auto it = nodes[x].core->convs.find(k);
-			return it != nodes[x].core->convs.end() && it->second.round == top && nodes[x].core->usable(it->second);
-		};
-		if (!has(node))
+		if (!usable_state(node, k, top))
 			continue;
 		bool other = false;
 		int gap = -1;
 		for (int x = 0; x < lay.N; x++)
-			if (x != node && nodes[x].inc && nodes[x].core->seat == me.seat && has(x)) {
+			if (x != node && alive(x) && nodes[x].core->seat == me.seat && usable_state(x, k, top)) {
 				const int32_t d = nodes[x].core->convs.at(k).done;
 				other = other || d >= c.done;
 				gap = gap < 0 ? c.done - d : std::min(gap, (int)(c.done - d));
@@ -391,32 +392,32 @@ void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t
 	}
 }
 
-// it took the assignment. "Just": another node of the seat was powered off, lost its usable state or
-// was cut from the assigner within the time the assigner's picture is old (an ask period)
+// It took the assignment. "Just" (D5): the assigner's picture of another node of the seat (by the
+// seat it was on, a dead one by the seat it died on) was only just out of date: that node lost its
+// usable state within an ask period, or it and the assigner stopped talking within the time a node
+// is taken for gone and an ask period (it went off, was stopped or cut from it), or started again
+// within an ask period. Faults elsewhere are no excuse.
 void World::after_assign(int node, int was_on, int by, const std::vector<std::pair<uint32_t, int>> &last_of)
 {
-	const uint64_t w = lay.ns(lay.set.ask_ms) + lay.ns(100);
+	const uint64_t w = lay.ns(lay.set.ask_ms) + lay.ns(100), gone = w + lay.ns(lay.set.gone_ms);
+	const size_t E = lay.N + clients.size();
 	for (const auto &[k, gap] : last_of) {
 		bool just = false;
-		for (uint64_t t : heals)
-			just = just || now - t <= w;
-		just = just || now - last_fault <= w;
 		for (int x = 0; x < lay.N && !just; x++) {
-			if (x == node || !nodes[x].inc)
+			if (x == node || !nodes[x].inc || (alive(x) ? nodes[x].core->seat : seat_at_death[x]) != was_on)
 				continue;
-			if (nodes[x].power == Power::off) {
-				just = lay.home(x) == was_on && deaths_at[x] && now - deaths_at[x] <= w + lay.ns(lay.set.gone_ms);
-				continue;
+			const uint64_t t = changed(by, x);
+			if (t && talk.size() == E * E)
+				just = now - t <= (talk[by * E + x] ? w : gone);
+			if (alive(x)) {
+				auto it = nodes[x].core->convs.find(k);
+				just = just || (it != nodes[x].core->convs.end() && it->second.t_unusable && now - it->second.t_unusable <= w);
 			}
-			if (nodes[x].core->seat != was_on)
-				continue;
-			auto it = nodes[x].core->convs.find(k);
-			just = it != nodes[x].core->convs.end() && it->second.t_unusable && now - it->second.t_unusable <= w;
 		}
 		moved.push_back(Moved{ now, node, was_on, nodes[node].core->seat, by, k, just, gap });
-		log("drill: the assignment took seat " + std::to_string(was_on) + "'s farthest usable state of conversation " +
-		    std::to_string(k) + (gap < 0 ? ", no usable one is left" : ", the best left is " + std::to_string(gap) + " steps behind") +
-		    (just ? " (the others had only just gone)" : " (should not)"));
+		note("the assignment took seat " + std::to_string(was_on) + "'s farthest usable state of conversation " + std::to_string(k) +
+		     (gap < 0 ? ", no usable one is left" : ", the best left is " + std::to_string(gap) + " steps behind") +
+		     (just ? " (the others had only just gone)" : " (should not)"));
 	}
 }
 
@@ -425,19 +426,11 @@ std::vector<int> World::ended_broken() const
 {
 	std::vector<int> out;
 	for (const auto &[k, ref] : refs) {
-		uint64_t top = 0;
-		for (const Cl &cl : clients)
-			if (cl.c && cl.c->conv == k)
-				top = std::max(top, cl.c->round);
+		const uint64_t top = top_round(k);
 		std::vector<bool> ok(lay.S, false);
-		for (int n = 0; n < lay.N; n++) {
-			const Node &nd = nodes[n];
-			if (!nd.inc || nd.power == Power::off)
-				continue;
-			auto it = nd.core->convs.find(k);
-			if (it != nd.core->convs.end() && it->second.round == top && nd.core->usable(it->second))
-				ok[nd.core->seat] = true;
-		}
+		for (int n = 0; n < lay.N; n++)
+			if (usable_state(n, k, top))
+				ok[nodes[n].core->seat] = true;
 		for (int q = 0; q < lay.S; q++)
 			if (!ok[q])
 				out.push_back(q);

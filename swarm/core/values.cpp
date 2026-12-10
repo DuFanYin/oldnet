@@ -29,6 +29,8 @@ Msg Core::value_msg(const Conv &c, const Name &n, const Value &v) const
 	Msg m = msg(K_VALUE, c.id, c.round);
 	set_name(m.h, n, v.final);
 	m.h.gen = (uint32_t)(top(c) + 1);	// how far the last group is in this round, as the sender knows
+	if ((n.kind == V_PART || n.kind == V_SUM) && c.computing && c.step == n.step)
+		m.h.aux = c.nsync;		// M51: how far this node is in that step
 	m.h.pos = v.pos;
 	m.h.T = v.T;
 	m.data = v.data;
@@ -162,6 +164,11 @@ void Core::value_in(Conv &c, const Msg &m)
 		break;
 	default:
 		return;
+	}
+	// M51: how far the sender is in that step: those syncs' values are made
+	if (n.kind != V_HIDDEN && m.h.aux > 0 && n.step >= c.told_step) {
+		c.told_syncs = n.step > c.told_step ? m.h.aux : std::max(c.told_syncs, m.h.aux);
+		c.told_step = n.step;
 	}
 	if (!c.has_state || c.vals.count(n))
 		return;
@@ -428,9 +435,14 @@ bool Core::dead_end(const Conv &c, const Name &n) const
 
 // M50: a value that has been made in this round already, as this node knows: the last group has
 // done its step, or the record of a node of the group that makes it, or of a later group, says that
-// node has done the step (a token: the last group makes it). Its pushes are behind it.
+// node has done the step (a token: the last group makes it). Its pushes are behind it. M51: a part
+// of a sync that a node of this group, computing that step, said has its sum: its pushes are behind
+// it too (they missed a node that comes to the front of a step that stopped half done, or one its
+// pusher did not know of yet: each sync before is waited for otherwise).
 bool Core::made(const Conv &c, const Name &n) const
 {
+	if (n.kind == V_PART && n.step == c.told_step && n.sync < c.told_syncs)
+		return true;
 	int g;
 	if (n.kind == V_PART)
 		g = lay.group(n.at);

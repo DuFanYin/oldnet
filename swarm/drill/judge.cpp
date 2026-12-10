@@ -19,15 +19,14 @@
 // Repeated until nothing changes.
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <set>
 
 #include "swarm/drill/world.h"
 
 namespace {
 // what a node holds of a conversation: seat q's parts of step i, what group g hands on after step i,
-// the token of step i
-enum Kind { PART, HID, TOK };
+// the token of step i, the request
+enum Kind { PART, HID, TOK, REQ };
 using Item = std::tuple<int, int, int32_t>;
 }
 
@@ -36,22 +35,30 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 	const Reference &ref = refs.at(conv);
 	const Division &div = ref.div;
 	const int M = div.M();
-	const int32_t last = M + ref.n_gen - 2, start = round_start(round);
+	const int32_t last = ref.last(), start = round_start(round);
 	const int N = lay.N, S = lay.S;
-	auto up = [&](int x) { return nodes[x].inc && nodes[x].power == Power::up; };
-	auto on = [&](int x) { return up(x) && !nodes[x].fake.loading && nodes[x].fake.ok ? nodes[x].fake.seat : -1; };
-	// who reaches whom: directly, or through a node both reach
-	std::vector<std::vector<char>> direct(N, std::vector<char>(N, 0)), reach(N, std::vector<char>(N, 0));
+	// a node that runs, on a seat with its share read
+	auto on = [&](int x) { return running(x) && !nodes[x].fake.loading && nodes[x].fake.ok ? nodes[x].fake.seat : -1; };
+	// who reaches whom, both running (as World::reach: a connection, or two through a running node),
+	// as bit sets
+	const int words = (N + 63) / 64;
+	std::vector<std::vector<uint64_t>> direct(N, std::vector<uint64_t>(words, 0)), reach_bits(N, std::vector<uint64_t>(words, 0));
 	for (int a = 0; a < N; a++)
-		for (int b = 0; b < N; b++)
-			direct[a][b] = a == b || (up(a) && up(b) && reachable(a, b) && reachable(b, a));
-	for (int a = 0; a < N; a++)
-		for (int b = 0; b < N; b++) {
-			bool r = direct[a][b];
-			for (int c = 0; c < N && !r && lay.set.relay; c++)
-				r = direct[a][c] && direct[c][b] && up(c);
-			reach[a][b] = r;
-		}
+		for (int b = a; b < N; b++)
+			if (a == b || conn(a, b)) {
+				direct[a][b / 64] |= 1ULL << (b % 64);
+				direct[b][a / 64] |= 1ULL << (a % 64);
+			}
+	for (int a = 0; a < N; a++) {
+		if (!running(a))
+			continue;
+		reach_bits[a] = direct[a];
+		for (int c = 0; c < N && lay.set.relay; c++)
+			if (c != a && running(c) && (direct[a][c / 64] >> (c % 64) & 1))
+				for (int i = 0; i < words; i++)
+					reach_bits[a][i] |= direct[c][i];
+	}
+	auto reach_ = [&](int a, int b) { return running(a) && running(b) && (reach_bits[a][b / 64] >> (b % 64) & 1); };
 	// the clients of the conversation: what they have and whom they reach
 	std::vector<int> eps;
 	size_t client_tokens = 0;
@@ -62,7 +69,7 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 		}
 	auto client_near = [&](int x) {
 		for (int ep : eps)
-			if (reachable(ep, x) && reachable(x, ep))
+			if (reach(ep, x))
 				return true;
 		return false;
 	};
@@ -74,31 +81,31 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 				return i;
 		return (int32_t)-2;
 	};
-	auto syncs = [&](int q, int32_t i) { return lay.P < 2 ? 0 : fc.syncs + (lay.last_group(q) && div.final(i) ? 1 : 0); };
+	auto syncs = [&](int q, int32_t i) { return n_syncs(q, div.final(i)); };
 
 	std::vector<int32_t> done(N, -2);
 	std::map<Item, std::vector<int>> holders;
-	bool has_req = false;
 	for (int x = 0; x < N; x++) {
-		if (!up(x))
+		if (!running(x))
 			continue;
 		const Core &k = *nodes[x].core;
 		auto it = k.convs.find(conv);
 		if (it != k.convs.end()) {
 			const Conv &c = it->second;
-			has_req = has_req || c.has_req;
-			std::map<std::pair<int, int32_t>, int> parts;	// (seat, step) -> syncs held
+			if (c.has_req)
+				holders[{ REQ, 0, 0 }].push_back(x);
+			std::map<std::pair<int, int32_t>, std::set<int>> parts;	// (seat, step) -> the syncs held
 			for (const auto &[n, v] : c.vals) {
 				if (n.kind == V_HIDDEN)
 					holders[{ HID, n.at, n.step }].push_back(x);
 				else if (n.kind == V_PART)
-					parts[{ n.at, n.step }]++;
+					parts[{ n.at, n.step }].insert(n.sync);
 				else if (n.kind == V_SUM)		// stands for every seat's part of that sync
 					for (int kk = 0; kk < lay.P; kk++)
-						parts[{ lay.seat(n.at, kk), n.step }]++;
+						parts[{ lay.seat(n.at, kk), n.step }].insert(n.sync);
 			}
-			for (const auto &[qi, cnt] : parts)
-				if (cnt >= syncs(qi.first, qi.second))
+			for (const auto &[qi, held] : parts)
+				if ((int)held.size() >= syncs(qi.first, qi.second))
 					holders[{ PART, qi.first, qi.second }].push_back(x);
 			for (const auto &[i, t] : c.ys)
 				if (t.token != NO_TOKEN)
@@ -126,7 +133,7 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 		auto h = holders.find(it);
 		if (h != holders.end())
 			for (int y : h->second)
-				if (reach[x][y])
+				if (reach_(x, y))
 					return true;
 		return false;
 	};
@@ -150,11 +157,11 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 				continue;
 			int32_t best = done[x];
 			for (int y = 0; y < N; y++) {
-				if (!reach[x][y])
+				if (!reach_(x, y))
 					continue;
 				if (lay.set.snapshot && on(y) == q)
 					best = std::max(best, done[y]);
-				if (up(y) && (y == x || stateless[x]))
+				if (running(y) && (y == x || stateless[x]))
 					for (const auto &[key, v] : flash[y])
 						if (std::get<0>(key) == conv && std::get<1>(key) == q && std::get<2>(key) >= start &&
 						    std::get<2>(key) > best) {
@@ -180,7 +187,7 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 					if (g > 0)
 						in = has(x, { HID, g - 1, i });
 					else if (i < M)
-						in = has_req || client_near(x);
+						in = has(x, { REQ, 0, 0 }) || client_near(x);
 					else
 						in = has(x, { TOK, 0, i - 1 }) || (client_near(x) && client_tokens > (size_t)(i - (M - 1) - 1));
 					if (in)
@@ -197,7 +204,7 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 								continue;
 							ok = false;
 							for (int y : can)
-								ok = ok || (on(y) == q2 && reach[x][y]);
+								ok = ok || (on(y) == q2 && reach_(x, y));
 						}
 						if (!ok) {
 							can.erase(can.begin() + (long)a);
@@ -217,23 +224,6 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 				}
 			}
 	}
-	if (getenv("JUDGE_DEBUG")) {
-		fprintf(stderr, "fixed point at %.3f conv %u round %llu:\n", now / 1e9, conv, (unsigned long long)round);
-		for (int x = 0; x < N; x++)
-			if (up(x)) {
-				fprintf(stderr, "  node %d seat %d done %d reaches:", x, on(x), done[x]);
-				for (int y = 0; y < N; y++)
-					if (y != x && !reach[x][y])
-						fprintf(stderr, " -%d", y);
-				fprintf(stderr, " | tok:");
-				for (int32_t i = 0; i <= last; i++)
-					if (holders.count({ TOK, 0, i }))
-						for (int y : holders.at({ TOK, 0, i }))
-							if (y == x)
-								fprintf(stderr, " %d", i);
-				fprintf(stderr, "\n");
-			}
-	}
 	out.to.assign(S, -2);
 	for (int x = 0; x < N; x++)
 		if (on(x) >= 0)
@@ -251,7 +241,7 @@ World::Reach World::fixed_point(uint32_t conv, uint64_t round) const
 void World::judge_tick()
 {
 	at(now + 1000000000ULL, [this] { judge_tick(); });
-	if (frozen || stop_at >= 0)
+	if (!judge || frozen || stop_at >= 0)
 		return;
 	// the time to find a seat gone, fill it (a share copied and read) and see that the new node holds
 	// nothing: within it a client may wait (G5); then it must start over
@@ -262,8 +252,7 @@ void World::judge_tick()
 		const Client *c = clients[i].c.get();
 		if (!c || c->done() || !seen.insert(c->conv).second)
 			continue;
-		const Reference &ref = refs.at(c->conv);
-		const int32_t last = ref.div.M() + ref.n_gen - 2;
+		const int32_t last = refs.at(c->conv).last();
 		const Reach fp = fixed_point(c->conv, c->round);
 		bool whole = true;
 		int64_t progress = -1;
@@ -301,7 +290,7 @@ void World::judge_tick()
 		else if (!w.broken_since)
 			w.broken_since = now;
 		for (int x = 0; x < lay.N && !whole; x++)	// a seat it is short of being filled: the time runs
-			if (nodes[x].inc && nodes[x].power == Power::up && nodes[x].fake.loading && fp.to[nodes[x].fake.seat] != last)
+			if (running(x) && nodes[x].fake.loading && fp.to[nodes[x].fake.seat] != last)
 				w.filling = now;		// from when the last read ends (a failed copy is tried again)
 		const uint64_t since = std::max({ w.broken_since, last_fault, w.filling });	// broken, and the world as it is
 		if (!whole && reaches && now - since >= t_broken && !w.told) {
@@ -312,14 +301,14 @@ void World::judge_tick()
 			snprintf(buf, sizeof(buf), "at %.3f conversation %u: its chain broken for %.0f s (the drill's judge), no start-over;%s",
 				 now / 1e9, c->conv, (now - since) / 1e9, short_of.c_str());
 			stalls.push_back(buf);
-			log(std::string("drill: ") + buf);
+			note(buf);
 			w.told = true;
 		}
 		if (whole && now - std::max(w.moved_at, w.whole_since) >= t_still && now - last_fault >= t_still && !w.told) {
 			snprintf(buf, sizeof(buf), "at %.3f conversation %u: its chain whole (the drill's judge), no progress for %.0f s",
 				 now / 1e9, c->conv, (now - std::max(w.moved_at, w.whole_since)) / 1e9);
 			stalls.push_back(buf);
-			log(std::string("drill: ") + buf);
+			note(buf);
 			w.told = true;
 		}
 	}

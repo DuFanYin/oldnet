@@ -24,38 +24,40 @@ inline uint64_t mix64(uint64_t a, uint64_t b)
 
 namespace model {
 
-// of a value's bytes: their number and their first 64
-inline uint64_t digest(const char *p, size_t n)
+// Of a value's bytes: their number, and words sampled over the whole of them (the first 64 bytes, a
+// word every 256 after, the last), so that a value cut short, run on or changed anywhere in its
+// length gives another digest. word(i): the 8 bytes at offset i.
+template <class Word> inline uint64_t digest_words(size_t n, Word word)
 {
 	uint64_t h = 0x84222325cbf29ce4ULL ^ n;
-	for (size_t i = 0; i + 8 <= n && i < 64; i += 8) {
+	size_t last = SIZE_MAX;
+	for (size_t i = 0; i + 8 <= n; i += i < 64 ? 8 : 256)
+		h = mix64(h, word(last = i));
+	if (n >= 8 && last != n - 8)
+		h = mix64(h, word(n - 8));
+	return h;
+}
+inline uint64_t digest(const char *p, size_t n)
+{
+	return digest_words(n, [p](size_t i) {
 		uint64_t x;
 		memcpy(&x, p + i, 8);
-		h = mix64(h, x);
-	}
-	return h;
+		return x;
+	});
 }
 inline uint64_t digest(const std::vector<char> &d) { return digest(d.data(), d.size()); }
 
-// a value of n bytes that says h
+// a value of n bytes that says h: h, then zeros
 inline std::vector<char> bytes(uint64_t h, size_t n)
 {
 	std::vector<char> d(n < 8 ? 8 : n, 0);
 	memcpy(d.data(), &h, 8);
 	return d;
 }
+// the digest of bytes(h, n), without making them
 inline uint64_t digest_of_bytes(uint64_t h, size_t n)
 {
-	char buf[64] = {};
-	memcpy(buf, &h, 8);
-	n = n < 8 ? 8 : n;
-	uint64_t d = 0x84222325cbf29ce4ULL ^ n;
-	for (size_t i = 0; i + 8 <= n && i < 64; i += 8) {
-		uint64_t x;
-		memcpy(&x, buf + i, 8);
-		d = mix64(d, x);
-	}
-	return d;
+	return digest_words(n < 8 ? 8 : n, [h](size_t i) { return i == 0 ? h : 0; });
 }
 
 inline uint64_t state0(int seat, uint32_t conv) { return mix64(mix64(0x5ea7, (uint64_t)seat), conv); }

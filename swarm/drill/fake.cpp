@@ -2,6 +2,13 @@
 // step being computed; a step is syncs + 1 pieces of compute, and at each sync the node's part goes
 // to its core (part_out) and the step waits for the sum of the group's (sum_in). While a step waits, the CPU
 // goes to another conversation's step: the conversations take it in turn.
+//
+// It holds the core to the contract of core.h (Compute) and writes WRONG where the core breaks it:
+// a step asked while the share is not read, a second step of a conversation while one is computed, a
+// step beyond the conversation's last, a step given at another position than its state's, a state
+// restored from bytes that are not a state of its seat at that position. Its answers reach the core
+// a little later, as the runtime's do (FakeConfig::cb_ms); answers to work since replaced come too:
+// a share read that another read replaced still says it is done, with its epoch.
 #include <cstdio>
 
 #include "swarm/drill/world.h"
@@ -20,18 +27,47 @@ void World::later_for(int n, uint64_t dt, std::function<void()> fn)
 	});
 }
 
-// the syncs of a step on that seat, the head's included
-int World::n_syncs(int seat, const Job &j) const
+void World::answer(int n, std::function<void(Core &)> fn)
 {
-	if (lay.P < 2)
-		return 0;
-	return fc.syncs + (lay.last_group(seat) && j.final ? 1 : 0);
+	const uint64_t dt = fc.cb_ms > 0 ? (uint64_t)(fc.cb_ms * 1e6 * rng_cb[n].uniform()) : 0;
+	later_for(n, dt, [this, n, fn = std::move(fn)] { fn(*nodes[n].core); });
+}
+
+int World::n_syncs(int seat, bool final) const
+{
+	return lay.P < 2 ? 0 : regular() + (lay.last_group(seat) && final ? 1 : 0);
+}
+
+// A state's bytes, as a snapshot or a save carries them: its hash, its seat and position, then its
+// real size (FakeConfig::state_mb); 16 bytes with tiny
+std::vector<char> World::state_blob(int seat, const Fake::St &st) const
+{
+	const size_t n_bytes = 16 + (fc.tiny ? 0 : (size_t)((fc.state_mb + fc.state_attn_mb * std::min(1.0, st.n_past / fc.state_pos)) * 1e6));
+	std::vector<char> blob(n_bytes, 0);
+	const int32_t q = seat, n = st.n_past;
+	memcpy(blob.data(), &st.hash, 8);
+	memcpy(blob.data() + 8, &q, 4);
+	memcpy(blob.data() + 12, &n, 4);
+	return blob;
 }
 
 void World::NodeIo::compute(Job &&j)
 {
 	Fake &f = w.nodes[id].fake;
 	const uint32_t conv = j.conv;
+	char buf[240];
+	const char *bad = nullptr;
+	auto ref = w.refs.find(conv);
+	if (f.loading || !f.ok)
+		bad = "without its share read";
+	else if (f.runs.count(conv))
+		bad = "while a step of it is being computed";
+	else if (ref != w.refs.end() && j.step > ref->second.last())
+		bad = "beyond its last step";
+	if (bad) {
+		snprintf(buf, sizeof(buf), "node %d: WRONG: conversation %u step %d asked of the compute side %s", id, conv, j.step, bad);
+		w.log(buf);
+	}
 	Fake::Run r;
 	r.job = std::move(j);
 	r.no = ++w.serial;
@@ -99,14 +135,13 @@ void World::piece(int n, uint32_t conv, uint64_t run_no, uint64_t piece_no)
 		return;
 	}
 	Fake::Run &r = it->second;
-	const int regular = lay.P < 2 ? 0 : fc.syncs;
-	if (r.seg >= n_syncs(f.seat, r.job)) {
+	if (r.seg >= n_syncs(f.seat, r.job.final)) {
 		finish(n, conv);
 		schedule(n);
 		return;
 	}
 	std::vector<char> part;
-	if (r.seg < regular)	// this seat's part: what any node of the seat would give
+	if (r.seg < regular())	// this seat's part: what any node of the seat would give
 		part = model::bytes(model::part(f.states[conv].hash, r.acc, r.seg), fc.part_bytes * r.job.T);
 	else {			// the head: the best token of this seat's rows
 		const model::Best b = model::head(r.acc, lay.rank(f.seat), lay.P, fc.vocab);
@@ -114,19 +149,24 @@ void World::piece(int n, uint32_t conv, uint64_t run_no, uint64_t piece_no)
 		memcpy(part.data(), &b.token, 4);
 		memcpy(part.data() + 4, &b.logit, 4);
 	}
-	const uint32_t sync = (uint32_t)r.seg++, gen = r.job.gen;
+	const uint32_t sync = (uint32_t)r.seg++, gen = r.job.gen, ep = f.epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
-	nd.core->part_out(now, f.epoch, conv, gen, step, sync, std::move(part));
+	answer(n, [this, ep, conv, gen, step, sync, part = std::move(part)](Core &k) mutable {
+		k.part_out(now, ep, conv, gen, step, sync, std::move(part));
+	});
 	schedule(n);
 }
 
 // A sync's sum: of partial sums, a value of a part's size that says the hash of the parts in rank
-// order; of the head's parts, the best of them. A function of the parts alone.
+// order; of the head's parts, the best of them. A function of the parts alone; nothing when the
+// parts' sizes differ (the core's contract: it asks again).
 std::vector<char> World::NodeIo::sum(uint32_t, int32_t, uint32_t sync, std::vector<std::vector<char>> &&parts)
 {
-	const int regular = w.lay.P < 2 ? 0 : w.fc.syncs;
-	if ((int)sync < regular) {
+	for (const auto &p : parts)
+		if (p.size() != parts[0].size())
+			return {};
+	if ((int)sync < w.regular()) {
 		uint64_t s = 0;
 		for (const auto &p : parts)
 			s = mix64(s, model::digest(p));
@@ -156,8 +196,7 @@ void World::NodeIo::sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t s
 	if (!r.waiting || r.job.gen != gen || r.job.step != step || (int)sync != r.seg - 1 || sum.size() < 8)
 		return;
 	r.waiting = false;
-	const int regular = w.lay.P < 2 ? 0 : w.fc.syncs;
-	if ((int)sync < regular) {
+	if ((int)sync < w.regular()) {
 		uint64_t s;
 		memcpy(&s, sum.data(), 8);
 		r.acc = mix64(r.acc, s);
@@ -201,24 +240,26 @@ void World::finish(int n, uint32_t conv)
 		d.has_token = true;
 		d.token = lay.P < 2 ? model::head(r.acc, 0, 1, fc.vocab).token : r.token;
 	}
-	last_step = now;
-	nd.core->done(now, f.epoch, conv, r.job.gen, r.job.step, std::move(d));
+	last_work = now;
+	const uint32_t ep = f.epoch, gen = r.job.gen;
+	const int32_t step = r.job.step;
+	answer(n, [this, ep, conv, gen, step, d = std::move(d)](Core &k) mutable { k.done(now, ep, conv, gen, step, std::move(d)); });
 }
 
 // M47: a step the core no longer wants still calls back now and then (a real compute side finishes
 // what it began): with the generation it was given, and data that is not what it should be
 void World::late_callback(int n, const Fake::Run &r)
 {
-	if (fc.late_cb <= 0 || !r.begun || rng.uniform() >= fc.late_cb)
+	if (fc.late_cb <= 0 || !r.begun || rng_cb[n].uniform() >= fc.late_cb)
 		return;
 	late_cbs++;
 	const Job job = r.job;
 	const uint32_t ep = nodes[n].fake.epoch;
 	const int sync = r.seg;
 	const uint64_t acc = r.acc ^ 0x5a5a5a5a5a5a5a5aULL;
-	later_for(n, (uint64_t)(fc.step_ms * 1e6 * rng.uniform()), [this, n, job, ep, sync, acc] {
+	later_for(n, (uint64_t)(fc.step_ms * 1e6 * rng_cb[n].uniform()), [this, n, job, ep, sync, acc] {
 		Core &k = *nodes[n].core;
-		if (sync < (lay.P < 2 ? 0 : fc.syncs))
+		if (sync < regular())
 			k.part_out(now, ep, job.conv, job.gen, job.step, (uint32_t)sync, model::bytes(acc, fc.part_bytes * job.T));
 		Done d;
 		if (!lay.last_group(nodes[n].fake.seat))
@@ -237,7 +278,7 @@ void World::mem_tick()
 	at(now + 100000000ULL, [this] { mem_tick(); });
 	for (int n = 0; n < lay.N; n++) {
 		Node &nd = nodes[n];
-		if (!nd.inc || nd.power == Power::off)
+		if (!alive(n))
 			continue;
 		int T = 1;
 		for (const auto &[k, r] : nd.fake.runs)
@@ -268,24 +309,30 @@ void World::NodeIo::forget(uint32_t conv)
 	f.runs.erase(conv);
 }
 
-// asked between two steps: the state's hash and position, a little later
+// asked between two steps: the state's bytes, a little later
 void World::NodeIo::snapshot(uint32_t conv, uint32_t gen)
 {
-	const uint32_t ep = w.nodes[id].fake.epoch;
+	Fake &f0 = w.nodes[id].fake;
+	if (f0.loading || !f0.ok || f0.runs.count(conv)) {
+		char buf[200];
+		snprintf(buf, sizeof(buf), "node %d: WRONG: conversation %u's state asked for %s", id, conv,
+			 f0.runs.count(conv) ? "while a step of it is being computed" : "without its share read");
+		w.log(buf);
+	}
+	const uint32_t ep = f0.epoch;
 	w.later_for(id, (uint64_t)(w.fc.snapshot_ms * 1e6), [this, conv, gen, ep] {
 		Fake &f = w.nodes[id].fake;
 		auto it = f.states.find(conv);
 		if (f.epoch != ep)
 			return;
 		const Fake::St st = it == f.states.end() ? Fake::St{ 0, model::state0(f.seat, conv) } : it->second;
-		std::vector<char> blob(8);
-		if (!w.fc.tiny)	// M47: the state's real size, on the links (only the hash is read back)
-			blob.resize(8 + (size_t)((w.fc.state_mb + w.fc.state_attn_mb * std::min(1.0, st.n_past / w.fc.state_pos)) * 1e6));
-		memcpy(blob.data(), &st.hash, 8);
-		w.nodes[id].core->snapshot_ready(w.now, ep, conv, gen, st.n_past, std::move(blob));
+		w.answer(id, [this, ep, conv, gen, n_past = st.n_past, blob = w.state_blob(f.seat, st)](Core &k) mutable {
+			k.snapshot_ready(w.now, ep, conv, gen, n_past, std::move(blob));
+		});
 	});
 }
 
+// a state put in place: bytes that are not a state of this seat at that position are the core's error
 void World::NodeIo::restore(uint32_t conv, uint32_t, int32_t n_past, std::vector<char> &&blob)
 {
 	Fake &f = w.nodes[id].fake;
@@ -295,13 +342,25 @@ void World::NodeIo::restore(uint32_t conv, uint32_t, int32_t n_past, std::vector
 	f.runs.erase(conv);
 	Fake::St &st = f.states[conv];
 	st.n_past = n_past;
-	if (blob.size() >= 8)
+	int32_t q = -1, n = -1;
+	if (blob.size() >= 16) {
 		memcpy(&st.hash, blob.data(), 8);
+		memcpy(&q, blob.data() + 8, 4);
+		memcpy(&n, blob.data() + 12, 4);
+	}
+	const bool size_ok = blob.size() == w.state_blob(f.seat, Fake::St{ n_past, 0 }).size();
+	if (f.loading || !f.ok || q != f.seat || n != n_past || !size_ok) {
+		char buf[260];
+		snprintf(buf, sizeof(buf), "node %d: WRONG: conversation %u restored on seat %d at %d from %zu bytes of seat %d at %d%s", id,
+			 conv, f.seat, n_past, blob.size(), q, n, f.loading || !f.ok ? ", its share not read" : "");
+		w.log(buf);
+	}
 }
 
 // A share read: every state goes. Copied first when another node's storage has it and this one's has
 // not (over the network, sharing the links: World::bulk); the copy fails if its path stays broken
-// for the connection timeout, or its source no longer stores the share when it ends.
+// for the connection timeout, or its source no longer stores the share when it ends. A read that a
+// later one replaced still ends, and says so with its epoch; a copy that ends is in the storage.
 void World::NodeIo::load(int seat, int from, uint32_t epoch)
 {
 	World &W = w;
@@ -320,15 +379,16 @@ void World::NodeIo::load(int seat, int from, uint32_t epoch)
 	auto read = [&W, n, no, seat, epoch, warm](bool copied) {
 		W.later_for(n, copied && !warm ? (uint64_t)(W.lay.load_ms * 1e6) : 0, [&W, n, no, seat, epoch, copied] {
 			Node &nd = W.nodes[n];
-			if (nd.fake.load_no != no)
-				return;
-			nd.fake.loading = false;
 			const bool ok = copied && W.stored[n].count(seat);
-			nd.fake.ok = ok;
-			if (ok)
-				nd.t_ready = W.now;
-			nd.core->loaded(W.now, epoch, ok);
-			W.schedule(n);
+			W.last_work = W.now;
+			if (nd.fake.load_no == no) {
+				nd.fake.loading = false;
+				nd.fake.ok = ok;
+				if (ok)
+					nd.t_ready = W.now;
+				W.schedule(n);
+			}
+			W.answer(n, [&W, epoch, ok](Core &k) { k.loaded(W.now, epoch, ok); });
 		});
 	};
 	if (from < 0 || W.stored[n].count(seat)) {
@@ -336,14 +396,14 @@ void World::NodeIo::load(int seat, int from, uint32_t epoch)
 		return;
 	}
 	const double size = W.lay.netcopy_ms / 1000 * W.net.rate_mbit * 1e6 / 8;
-	W.bulk(from, n, size, [&W, n, from, seat, life, no, read](bool ok) {
+	W.bulk(from, n, size, [&W, n, from, seat, life, read](bool ok) {
 		Node &nd = W.nodes[n];
-		if (nd.life != life || nd.fake.load_no != no)
+		if (nd.life != life)
 			return;
 		ok = ok && W.stored[from].count(seat);
 		if (ok) {
 			W.stored[n].insert(seat);
-			nd.core->stored(W.now, seat);
+			W.answer(n, [&W, seat](Core &k) { k.stored(W.now, seat); });
 		}
 		read(ok);
 	});

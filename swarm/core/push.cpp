@@ -103,7 +103,6 @@ void Core::push(Conv &c, const Name &n, Value &v)
 	if (!pusher(c))
 		return;
 	Msg m = value_msg(c, n, v);
-	m.h.bytes = (uint32_t)m.data.size();
 	const int g = lay.group(seat), k = lay.rank(seat);
 	// M47: only to the nodes still there (a node not heard from asks for what it lacks)
 	auto skip = [&](int x) { return set.push_there && !there(x); };

@@ -1,15 +1,21 @@
-// The drill's network and faults (world.h): who can reach whom, a message's latency, reliable
-// messages held while their pair cannot reach each other, datagrams dropped, bulk copies sharing the
-// links they cross; nodes powered off and restarted, stopped, cut off, switches down, cuts.
+// The drill's network and faults (world.h): who can reach whom, a message's latency, connections
+// as the runtime has them, datagrams dropped, bulk copies sharing the links they cross; nodes powered
+// off and restarted, stopped, cut off, switches down, cuts.
 #include "swarm/drill/world.h"
 
 #include <algorithm>
 #include <cstdio>
 
+Rng &World::net_rng(int ep)
+{
+	while ((int)rng_net.size() <= ep)
+		rng_net.emplace_back(mix64(seed, 0x6e65740000ULL + rng_net.size()));
+	return rng_net[ep];
+}
+
 bool World::reachable(int a, int b) const
 {
-	auto on = [&](int x) { return !is_node(x) || nodes[x].power != Power::off; };
-	return on(a) && on(b) && path(a, b);
+	return alive(a) && alive(b) && path(a, b);
 }
 
 bool World::path(int a, int b) const
@@ -30,6 +36,18 @@ bool World::path(int a, int b) const
 	return true;
 }
 
+bool World::reach(int a, int b) const
+{
+	if (a == b || conn(a, b))
+		return true;
+	if (!lay.set.relay)
+		return false;
+	for (int c = 0; c < lay.N; c++)
+		if (c != a && c != b && running(c) && conn(a, c) && conn(c, b))
+			return true;
+	return false;
+}
+
 uint64_t World::latency(int a, int b, size_t n) const
 {
 	const int hops = leaf_of(a) == leaf_of(b) ? 2 : 4;
@@ -37,10 +55,10 @@ uint64_t World::latency(int a, int b, size_t n) const
 	return (uint64_t)(hops * per);
 }
 
-uint64_t World::arrive(int a, int b, size_t n)
+uint64_t World::arrive(int a, int b, size_t n, uint64_t t0)
 {
 	if (!net.queue)
-		return now + latency(a, b, n);
+		return t0 + latency(a, b, n);
 	const int hops = leaf_of(a) == leaf_of(b) ? 2 : 4;
 	const double bits = (sizeof(MsgHeader) + n) * 8.0;
 	const uint64_t ser = (uint64_t)(bits / (net.rate_mbit * 1e6) * 1e9), core = (uint64_t)(bits / (net.core_mbit * 1e6) * 1e9);
@@ -48,7 +66,7 @@ uint64_t World::arrive(int a, int b, size_t n)
 	uint64_t t = mc_out;
 	if (!t) {
 		uint64_t &up = up_free[a];
-		t = std::max(now, up) + ser;	// out of the sender's link up
+		t = std::max(t0, up) + ser;	// out of the sender's link up
 		up = t;
 	}
 	t += delay + (hops == 4 ? 2 * (core + delay) : 0);	// to the receiver's switch
@@ -60,48 +78,185 @@ uint64_t World::arrive(int a, int b, size_t n)
 
 void World::send(int from, int to, Msg &&m, bool reliable)
 {
-	if (to < 0 || to >= lay.N + (int)clients.size() || to == from || (is_node(from) && nodes[from].power != Power::up))
+	if (is_node(from) && nodes[from].power != Power::up)
 		return;
 	m.h.src = from;
-	if (reliable ? !conn(from, to) : !reachable(from, to)) {	// a connection needs both ways (its acknowledgements)
-		if (reliable)
-			hold(from, to, std::move(m), false);
-		else
-			dropped++;
+	if (!is_endpoint(to)) {		// D9: nothing sends to an endpoint that is not
+		char buf[160];
+		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d, which there is not",
+			 is_node(from) ? "node" : "client", from, m.h.type, to);
+		log(buf);
 		return;
 	}
-	if (!reliable && net.loss > 0 && rng.uniform() < net.loss) {
+	if (to == from) {		// handed back (the runtime posts it to its own loop)
+		at(now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
+		return;
+	}
+	Rng &r = net_rng(from);
+	if (!reliable) {
+		if (!reachable(from, to) || (net.loss > 0 && r.uniform() < net.loss)) {
+			dropped++;
+			return;
+		}
+		uint64_t t = arrive(from, to, m.data.size(), now);
+		const uint64_t lat = latency(from, to, m.data.size());
+		if (net.jitter > 0)
+			t += (uint64_t)(lat * net.jitter * r.uniform());
+		if (net.dup > 0 && r.uniform() < net.dup) {	// M47: delivered twice
+			const uint64_t t2 = t + (uint64_t)(lat * r.uniform());
+			at(t2, [this, to, m2 = Msg(m)]() mutable {
+				if (reachable(m2.h.src, to))
+					hand(to, std::move(m2));
+				else
+					dropped++;
+			});
+		}
+		if (net.late > 0 && r.uniform() < net.late)	// M47: long late
+			t += (uint64_t)(net.late_s * 1e9 * r.uniform());
+		at(t, [this, to, m = std::move(m)]() mutable {
+			if (reachable(m.h.src, to))	// a datagram on its way when the path broke is lost
+				hand(to, std::move(m));
+			else
+				dropped++;
+		});
+		return;
+	}
+	const auto k = std::make_pair(from, to);
+	auto it = conns.find(k);
+	if (it != conns.end() && it->second.st == Conn::DEAD && now - it->second.since >= (uint64_t)(net.connect_s * 1e9))
+		it = conns.end();	// a new connection
+	if (it == conns.end()) {
+		Conn c;
+		c.since = now;
+		if (conns.count(k))
+			c.gen = conns[k].gen + 1;
+		conns[k] = std::move(c);
+		Conn &cn = conns[k];
+		cn.q.push_back({ std::move(m), 0 });
+		connect(k);
+		if (cn.st == Conn::CONNECTING) {
+			const uint64_t gen = cn.gen;
+			at(now + (uint64_t)(net.connect_s * 1e9), [this, k, gen] {
+				auto i = conns.find(k);
+				if (i != conns.end() && i->second.gen == gen && i->second.st == Conn::CONNECTING)
+					connect(k);
+			});
+		}
+		return;
+	}
+	Conn &c = it->second;
+	switch (c.st) {
+	case Conn::DEAD:		// failed less than a second ago: lost
 		dropped++;
 		return;
+	case Conn::RESET:		// its write fails: lost, and the second after
+		dropped++;
+		c.st = Conn::DEAD;
+		c.since = now;
+		return;
+	case Conn::CONNECTING:
+		c.q.push_back({ std::move(m), 0 });
+		return;
+	case Conn::UP:
+		break;
 	}
-	uint64_t t = arrive(from, to, m.data.size());
-	if (net.jitter > 0)
-		t += (uint64_t)(latency(from, to, m.data.size()) * net.jitter * rng.uniform());
-	if (!reliable && net.dup > 0 && rng.uniform() < net.dup) {	// M47: delivered twice
-		const uint64_t t2 = t + (uint64_t)(latency(from, to, m.data.size()) * rng.uniform());
-		at(t2, [this, to, m2 = Msg(m)]() mutable { deliver(to, std::move(m2), false); });
+	uint64_t t = 0;
+	if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
+		t = std::max(arrive(from, to, m.data.size(), now), c.last);
+		if (net.jitter > 0)
+			t += (uint64_t)(latency(from, to, m.data.size()) * net.jitter * r.uniform());
+		c.last = t;
 	}
-	if (!reliable && net.late > 0 && rng.uniform() < net.late)	// M47: long late
-		t += (uint64_t)(net.late_s * 1e9 * rng.uniform());
-	if (reliable) {
-		uint64_t &last = last_at[{ from, to }];
-		t = std::max(t, last);
-		last = t;
+	c.q.push_back({ std::move(m), t });
+	if (t && !c.pumping) {
+		c.pumping = true;
+		const uint64_t gen = c.gen;
+		at(c.q.front().t, [this, k, gen] { pump(k, gen); });
 	}
-	at(t, [this, to, m = std::move(m), reliable]() mutable { deliver(to, std::move(m), reliable); });
 }
 
-void World::deliver(int to, Msg &&m, bool reliable)
+// A connection being made: made if the two can reach each other and the receiver's process is there
+// to take it (a node not started yet, or off, refuses or does not answer); given up after connect_s,
+// what it was given lost.
+void World::connect(std::pair<int, int> k)
 {
-	const int from = m.h.src;
-	const bool off = is_node(to) && nodes[to].power == Power::off;
-	if (off || (reliable ? !conn(from, to) : !reachable(from, to))) {
-		if (reliable && !off)
-			hold(from, to, std::move(m), true);	// cut on its way: sent again after a heal
-		else
-			dropped++;
+	Conn &c = conns[k];
+	const auto [from, to] = k;
+	const bool there = is_node(to) ? nodes[to].inc > 0 : clients[to - lay.N].c != nullptr;
+	if (conn(from, to) && there) {
+		c.st = Conn::UP;
+		c.peer = life_of(to);
+		c.broken = 0;
+		retime(c, from, to, true);
 		return;
 	}
+	if (now - c.since >= (uint64_t)(net.connect_s * 1e9)) {
+		dropped += c.q.size();
+		c.q.clear();
+		c.st = Conn::DEAD;
+		c.since = now;
+		c.gen++;
+	}
+}
+
+// what the connection holds goes (again) from now: after a heal the sender's TCP sends it again; a
+// new connection first takes a round trip
+void World::retime(Conn &c, int from, int to, bool handshake)
+{
+	c.gen++;
+	c.pumping = false;
+	const uint64_t t0 = now + (handshake ? 2 * latency(from, to, 0) : 0);
+	c.last = 0;
+	for (Conn::Out &o : c.q) {
+		o.t = std::max(arrive(from, to, o.m.data.size(), t0), c.last);
+		c.last = o.t;
+	}
+	if (!c.q.empty()) {
+		c.pumping = true;
+		const uint64_t gen = c.gen;
+		at(c.q.front().t, [this, k = std::make_pair(from, to), gen] { pump(k, gen); });
+	}
+}
+
+void World::pump(std::pair<int, int> k, uint64_t gen)
+{
+	auto it = conns.find(k);
+	if (it == conns.end() || it->second.gen != gen || it->second.st != Conn::UP)
+		return;
+	Conn &c = it->second;
+	c.pumping = false;
+	const auto [from, to] = k;
+	if (c.q.empty() || !c.q.front().t)
+		return;
+	if (!conn(from, to) || life_of(to) != c.peer) {	// broken on its way: it waits for the heal
+		for (Conn::Out &o : c.q)
+			o.t = 0;
+		if (!c.broken)
+			c.broken = now;
+		return;
+	}
+	Msg m = std::move(c.q.front().m);
+	c.q.pop_front();
+	if (!c.q.empty() && c.q.front().t) {
+		c.pumping = true;
+		at(std::max(now, c.q.front().t), [this, k, gen] { pump(k, gen); });
+	}
+	hand(to, std::move(m));
+}
+
+void World::reset(Conn &c)
+{
+	dropped += c.q.size();
+	c.q.clear();
+	c.st = Conn::RESET;
+	c.gen++;
+	c.pumping = false;
+}
+
+// A message the receiver's process takes in (D7: the one way in, whatever held it).
+void World::hand(int to, Msg &&m)
+{
+	const int from = m.h.src;
 	if (!is_node(to)) {
 		Cl &cl = clients[to - lay.N];
 		if (!cl.c) {
@@ -116,7 +271,11 @@ void World::deliver(int to, Msg &&m, bool reliable)
 		return;
 	}
 	Node &nd = nodes[to];
-	if (nd.power == Power::stopped || !nd.inc) {
+	if (!nd.inc || nd.power == Power::off) {
+		dropped++;
+		return;
+	}
+	if (nd.power == Power::stopped) {	// its kernel takes it; the process reads it when it runs again
 		nd.held.push_back(std::move(m));
 		return;
 	}
@@ -145,59 +304,73 @@ void World::deliver(int to, Msg &&m, bool reliable)
 	nd.core->message(now, std::move(m));
 }
 
-void World::hold(int from, int to, Msg &&m, bool front)
+uint64_t World::changed(int a, int b) const
 {
-	std::deque<Msg> &q = pending[{ from, to }];
-	if (q.empty())
-		held_since[{ from, to }] = now;
-	if (front)
-		q.push_front(std::move(m));
-	else
-		q.push_back(std::move(m));
+	const size_t E = lay.N + clients.size();
+	return talk_changed.size() == E * E ? talk_changed[a * E + b] : 0;
 }
 
-// a connection that could not deliver for tcp_timeout_s is reset: what it held is lost
+// who talks to whom once every node has started: from here a change is a fault or a heal
+void World::init_talk()
+{
+	const size_t E = lay.N + clients.size();
+	talk.assign(E * E, 0);
+	talk_changed.assign(E * E, 0);
+	for (size_t a = 0; a < E; a++)
+		for (size_t b = 0; b < E; b++)
+			talk[a * E + b] = a != b && running((int)a) && running((int)b) && conn((int)a, (int)b);
+}
+
+// After anything that changes who reaches whom: connections being made are made; broken ones wait
+// (or are reset, their peer restarted); healed ones send again. And who talks to whom (D5): a heal is
+// a moment two endpoints that could not talk can.
+void World::net_changed(bool heal)
+{
+	for (auto &[k, c] : conns) {
+		const auto [from, to] = k;
+		if (c.st == Conn::CONNECTING) {
+			connect(k);
+			continue;
+		}
+		if (c.st != Conn::UP)
+			continue;
+		const bool ok = conn(from, to);
+		if (ok && life_of(to) != c.peer)	// the new process answers with a reset
+			reset(c);
+		else if (!ok && !c.broken)
+			c.broken = now;
+		else if (ok && c.broken) {
+			c.broken = 0;
+			retime(c, from, to, false);
+		}
+	}
+	if (talk.empty())	// not yet: every node starting is no heal
+		return;
+	const size_t E = lay.N + clients.size();
+	bool healed = false;
+	for (size_t a = 0; a < E; a++)
+		for (size_t b = a + 1; b < E; b++) {
+			const char t = running((int)a) && running((int)b) && conn((int)a, (int)b);
+			if (t != talk[a * E + b]) {
+				talk[a * E + b] = talk[b * E + a] = t;
+				talk_changed[a * E + b] = talk_changed[b * E + a] = now;
+				healed = healed || t;
+			}
+		}
+	if (healed && heal) {
+		heals.push_back(now);
+		last_fault = now;
+	}
+}
+
+// a connection whose path stayed broken for the connection timeout is reset
 void World::sweep()
 {
 	const uint64_t lim = (uint64_t)(net.tcp_timeout_s * 1e9);
-	for (auto it = pending.begin(); it != pending.end();) {
-		if (now - held_since[it->first] < lim) {
-			++it;
-			continue;
-		}
-		dropped += it->second.size();
-		held_since.erase(it->first);
-		it = pending.erase(it);
-	}
+	for (auto &[k, c] : conns)
+		if (c.st == Conn::UP && c.broken && now - c.broken >= lim)
+			reset(c);
 	at(now + 1000000000ULL, [this] { sweep(); });
-}
-
-void World::flush()
-{
-	for (auto it = pending.begin(); it != pending.end();) {
-		const auto [a, b] = it->first;
-		const bool off = (is_node(a) && nodes[a].power == Power::off) || (is_node(b) && nodes[b].power == Power::off);
-		if (off) {
-			dropped += it->second.size();
-			held_since.erase(it->first);
-			it = pending.erase(it);
-			continue;
-		}
-		if (!conn(a, b)) {
-			++it;
-			continue;
-		}
-		std::deque<Msg> q = std::move(it->second);
-		held_since.erase(it->first);
-		it = pending.erase(it);
-		for (Msg &m : q) {	// as the sender sent them (the sender may be stopped: its kernel sends)
-			uint64_t t = arrive(a, b, m.data.size());
-			uint64_t &last = last_at[{ a, b }];
-			t = std::max(t, last);
-			last = t;
-			at(t, [this, b, m = std::move(m)]() mutable { deliver(b, std::move(m), true); });
-		}
-	}
 }
 
 void World::bulk(int from, int to, double n, std::function<void(bool)> done)
@@ -275,7 +448,7 @@ void World::NodeIo::multicast(Msg &&m)
 	}
 	for (int n = 0; n < w.lay.N; n++) {
 		const Node &nd = w.nodes[n];
-		if (n != id && nd.inc && nd.power != Power::off && nd.core->seat >= 0 && w.lay.group(nd.core->seat) == g)
+		if (n != id && w.alive(n) && nd.core->seat >= 0 && w.lay.group(nd.core->seat) == g)
 			w.send(id, n, Msg(m), false);
 	}
 	w.mc_out = 0;
@@ -288,20 +461,27 @@ void World::power_off(int n)
 		return;
 	nd.power = Power::off;
 	deaths_at[n] = now;
+	seat_at_death[n] = nd.core ? nd.core->seat : -1;
 	nd.life++;
 	nd.held.clear();
 	nd.on_resume.clear();
 	nd.fake = Fake{};
+	for (auto it = conns.begin(); it != conns.end();)	// its connections go with it, and what they held
+		if (it->first.first == n) {
+			dropped += it->second.q.size();
+			it = conns.erase(it);
+		} else
+			++it;
 	fault();
-	log("drill: node " + std::to_string(n) + " off (was on seat " + std::to_string(nd.core ? nd.core->seat : -1) + ")");
-	flush();
+	log("drill: node " + std::to_string(n) + " off (was on seat " + std::to_string(seat_at_death[n]) + ")");
+	net_changed();
 }
 
 void World::restart(int n)
 {
 	if (nodes[n].power != Power::off)
 		return;
-	healed();
+	fault();
 	log("drill: node " + std::to_string(n) + " restarts");
 	start_node(n);
 }
@@ -311,8 +491,10 @@ void World::stop(int n)
 	if (nodes[n].power != Power::up)
 		return;
 	nodes[n].power = Power::stopped;
+	stopped_at[n] = now;
 	fault();
 	log("drill: node " + std::to_string(n) + " stopped");
+	net_changed();
 }
 
 void World::resume(int n)
@@ -321,29 +503,25 @@ void World::resume(int n)
 	if (nd.power != Power::stopped)
 		return;
 	nd.power = Power::up;
-	healed();
+	fault();
 	log("drill: node " + std::to_string(n) + " runs again");
 	std::deque<Msg> h = std::move(nd.held);
 	nd.held.clear();
-	for (Msg &m : h) {
-		delivered++;
-		nd.core->message(now, std::move(m));
-	}
+	for (Msg &m : h)
+		hand(n, std::move(m));
 	std::vector<std::function<void()>> r = std::move(nd.on_resume);
 	nd.on_resume.clear();
 	for (auto &fn : r)
 		fn();
+	net_changed();
 }
 
 void World::set_cut(int n, bool c)
 {
 	nodes[n].cut = c;
-	if (c)
-		fault();
-	else
-		healed();
+	fault();
 	log("drill: node " + std::to_string(n) + (c ? " cut off" : " back"));
-	flush();
+	net_changed();
 }
 
 void World::set_leaf(int l, bool down)
@@ -352,23 +530,17 @@ void World::set_leaf(int l, bool down)
 		leaves_down.insert(l);
 	else
 		leaves_down.erase(l);
-	if (down)
-		fault();
-	else
-		healed();
+	fault();
 	log("drill: access switch " + std::to_string(l) + (down ? " down" : " up"));
-	flush();
+	net_changed();
 }
 
 void World::set_core(bool down)
 {
 	core_down = down;
-	if (down)
-		fault();
-	else
-		healed();
+	fault();
 	log(std::string("drill: core switch ") + (down ? "down" : "up"));
-	flush();
+	net_changed();
 }
 
 int World::add_cut(std::set<int> a, std::set<int> b, bool oneway)
@@ -378,14 +550,14 @@ int World::add_cut(std::set<int> a, std::set<int> b, bool oneway)
 	    (b.empty() ? "the rest" : std::to_string(b.size()) + " others") + (oneway ? ", one way" : ""));
 	cuts[id] = Cut{ std::move(a), std::move(b), oneway && !b.empty() };
 	fault();
-	flush();
+	net_changed();
 	return id;
 }
 
 void World::remove_cut(int id)
 {
 	cuts.erase(id);
-	healed();
+	fault();
 	log("drill: cut " + std::to_string(id) + " healed");
-	flush();
+	net_changed();
 }

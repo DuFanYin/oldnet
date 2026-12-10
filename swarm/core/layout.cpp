@@ -1,6 +1,8 @@
 #include "swarm/core/layout.h"
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 
 Layout ring_layout(int G, int P, int N, int c, int leaf_size)
@@ -24,8 +26,11 @@ Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 
 bool set_setting(Settings &s, const std::string &name, const std::string &value)
 {
-	const double v = atof(value.c_str());
+	char *end = nullptr;
+	const double v = strtod(value.c_str(), &end);
+	const bool num = !value.empty() && *end == 0;
 	const bool b = value == "1" || value == "true" || value == "on";
+	const bool sw = b || value == "0" || value == "false" || value == "off";
 	struct D {
 		const char *n;
 		double *p;
@@ -42,6 +47,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
 			    D{ "link_mbit", &s.link_mbit }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms } })
 		if (name == d.n) {
+			if (!num)
+				return false;
 			*d.p = v;
 			return true;
 		}
@@ -51,12 +58,16 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "part_bytes", &s.part_bytes }, I{ "hidden_bytes", &s.hidden_bytes },
 			    I{ "datagram_max", &s.datagram_max }, I{ "multicast_max", &s.multicast_max }, I{ "ctx", &s.ctx } })
 		if (name == d.n) {
+			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX)
+				return false;
 			*d.p = (int)v;
 			return true;
 		}
 	for (const B &d : { B{ "snapshot", &s.snapshot }, B{ "relay", &s.relay }, B{ "guard", &s.guard },
 			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct } })
 		if (name == d.n) {
+			if (!sw)
+				return false;
 			*d.p = b;
 			return true;
 		}

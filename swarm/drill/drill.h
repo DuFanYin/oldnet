@@ -1,0 +1,53 @@
+// swarm-drill's parts: its options, a run built and judged, the faults a run is given, the model's
+// scenarios and the runs with faults drawn from the seed.
+#pragma once
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "swarm/drill/world.h"
+
+struct Options {
+	int G = 14, P = 16, R = 2, spares = 0, store = 3, leaf = 0;
+	int convs = 1, n_gen = 16, prompt = 20;
+	double stagger = 2, seconds = 600, settle = 15, delegate = -1, second = -1;
+	Settings set;
+	NetConfig net;
+	FakeConfig fc;
+	uint64_t seed = 1, other = 0;
+	std::vector<std::string> faults;
+	std::vector<int> slow;
+	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_startover = false;
+	int random = 0, first = 0;
+	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
+	bool oneway = false;		// M47: half the cuts between two sets drawn are one way
+	std::set<std::string> given;	// the options given (D12: a mode does not change them behind one's back)
+};
+
+struct Result {
+	bool ok = false, done = false;
+	std::vector<std::string> problems;
+	std::map<uint32_t, std::vector<int32_t>> tokens;
+	std::map<uint32_t, uint64_t> rounds;
+	std::map<std::string, int> why;		// the start-overs' seats, by verdict
+	double first = 0, total = 0, pause = 0, t_end = 0;
+	int startovers = 0, ended_broken = 0;
+	int pre = 0, pre0 = 0;		// M46: the most conversations a node had in their prompt at once; of group 0
+	uint64_t assigns = 0, moves = 0, refused = 0, delivered = 0, hash = 0;
+};
+
+inline uint64_t ns(double s)
+{
+	return (uint64_t)(s * 1e9);
+}
+
+bool parse(Options &o, const std::vector<std::string> &args);			// options.cpp
+std::string describe(const Options &o);						// ... the switches a run had
+bool schedule(World &w, const std::string &fault, double &last);		// faults.cpp
+std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault = nullptr, bool *bad = nullptr);	// run.cpp
+Result run(const Options &o, uint64_t seed, bool print);
+int suite(const Options &base);							// suite.cpp
+Options drawn(const Options &base, int seed);					// random.cpp
+int random_runs(const Options &base);

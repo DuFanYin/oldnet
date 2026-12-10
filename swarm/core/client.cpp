@@ -44,7 +44,6 @@ Msg Client::msg(Kind k) const
 // relay layer, relay.cpp; M47 as for the nodes)
 void Client::ask_to(int n, Msg &&m)
 {
-	m.h.bytes = (uint32_t)m.data.size();
 	const uint64_t last = set.relay_direct ? direct[n] : heard[n];
 	if (relay_due(lay, now, last ? last : t0, !gone(n), relayed[n])) {
 		std::vector<int> near;
@@ -55,7 +54,6 @@ void Client::ask_to(int n, Msg &&m)
 			Msg w = msg(K_RELAY);
 			w.h.pos = n;
 			w.data = pack_inner(m);
-			w.h.bytes = (uint32_t)w.data.size();
 			io.datagram(r, std::move(w));
 		}
 	}
@@ -64,12 +62,10 @@ void Client::ask_to(int n, Msg &&m)
 
 void Client::answer(int n, Msg &&m, bool reliable)
 {
-	m.h.bytes = (uint32_t)m.data.size();
 	if (via >= 0 && via != n && set.relay) {
 		Msg w = msg(K_RELAY);
 		w.h.pos = n;
 		w.data = pack_inner(m);
-		w.h.bytes = (uint32_t)w.data.size();
 		m = std::move(w);
 		n = via;
 	}
@@ -106,7 +102,6 @@ void Client::hand_in()
 		if (seat_of[n] >= 0 && lay.first_group(seat_of[n])) {
 			Msg m = msg(K_REQUEST);
 			m.data = pack_request(r);
-			m.h.bytes = (uint32_t)m.data.size();
 			io.send(n, std::move(m));
 		}
 }
@@ -354,7 +349,7 @@ void Client::period()
 				for (const auto *v : { &ready[qq], &loading[qq] })
 					for (int n : *v) {
 						auto rf = refused.find(n);
-						if ((blind || !stay.count(n)) && (rf == refused.end() || now - rf->second > 5 * P)) {
+						if ((drill.blind || !stay.count(n)) && (rf == refused.end() || now - rf->second > 5 * P)) {
 							cand.push_back(n);
 							keep_of[n] = kp;
 						}
@@ -404,7 +399,7 @@ void Client::period()
 		// Every seat has a ready node: by each node's newest record while the node is there. Not by
 		// the latest asking's answers alone: this is the one judgement over all the seats at once,
 		// and with answers lost now and then the chance that every seat answers within the same
-		// period falls exponentially with their number (section 15.2, M40). Being ready changes
+		// period falls exponentially with their number (M40). Being ready changes
 		// only when a node is assigned (this client's own assignments are left out below), restarts
 		// or is gone, and the last two are what gone_ms judges.
 		bool all = true;
@@ -433,14 +428,14 @@ void Client::period()
 				for (int n = 0; n < lay.N && is; n++)
 					if (seat_of[n] == q)
 						is = gone(n) || lack(n);
-				if (blind)
+				if (drill.blind)
 					for (int n : ready[q])
 						is = is || lack(n);
 				if (is)
 					broken.push_back(q);
 			}
-			if (!broken.empty() && !no_startover && !done() && (blind || now - tok_last >= P) &&
-			    (!on_startover || on_startover(broken))) {
+			if (!broken.empty() && !drill.no_startover && !done() && (drill.blind || now - tok_last >= P) &&
+			    (!drill.on_startover || drill.on_startover(broken))) {
 				round = make_round(round_count(round) + 1, start);
 				common = start;		// M48: the common save belongs to a round
 				from_poll = poll_no + 1;
