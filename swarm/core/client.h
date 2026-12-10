@@ -58,7 +58,9 @@ struct Client {
 	// what the nodes said
 	std::vector<Stat> stat;
 	std::vector<int32_t> seat_of;	// the seat each node was last known on (at first: its home)
-	std::vector<uint64_t> heard;
+	std::vector<uint64_t> heard;	// by node: when last heard from, directly or passed on
+	std::vector<uint64_t> direct;	// ... directly (M47)
+	std::vector<uint64_t> relayed;	// ... when a question to it last also went through others
 	uint32_t poll_no = 0, from_poll = 0;	// answers to askings before from_poll do not count
 	uint64_t t_poll = 0;
 	std::map<int, uint64_t> pend;				// by seat: an assignment sent for it, when
@@ -83,6 +85,9 @@ struct Client {
 	void message(uint64_t t, Msg &&m);
 	void tick(uint64_t t);
 	bool done() const { return (int)out.size() >= req.n_gen; }
+	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
+	// its prompt and the tokens to generate fit in a node's state (Settings::ctx)
+	bool fits() const { return set.ctx <= 0 || (int64_t)req.prompt.size() + req.n_gen - 1 <= set.ctx; }
 
 	Msg msg(Kind k) const;
 	void ask_to(int n, Msg &&m);		// a question, also through other nodes when n has been quiet

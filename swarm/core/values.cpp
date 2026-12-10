@@ -83,6 +83,13 @@ void Core::request_in(Conv &c, const Msg &m)
 	Request r;
 	if (!unpack_request(m.data, r) || r.n_gen < 1 || r.prompt.empty())
 		return;
+	if (set.ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > set.ctx) {	// it would not fit in the state
+		if (!c.too_long)
+			logf("conversation %u: %zu prompt tokens and %d to generate do not fit in %d positions: not taken", c.id,
+			     r.prompt.size(), r.n_gen, set.ctx);
+		c.too_long = true;
+		return;
+	}
 	if (!c.has_req) {
 		c.div = Division((int)r.prompt.size(), r.seg_len);
 		shape_in(c, c.div.M(), c.div.M() + r.n_gen - 2);
@@ -216,7 +223,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 	// a value asked for long after this node computed it and its push left (M47, L): its pushes are
 	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
-		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)bytes * 320)	// + its bytes at 25 Mbit
+		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit))
 			c.push_until = now + 2 * lay.ns(set.ask_ms);
 	};
 	for (const Name &n : names) {
@@ -417,6 +424,43 @@ bool Core::dead_end(const Conv &c, const Name &n) const
 			return false;
 	}
 	return passed;
+}
+
+// M50: a value that has been made in this round already, as this node knows: the last group has
+// done its step, or the record of a node of the group that makes it, or of a later group, says that
+// node has done the step (a token: the last group makes it). Its pushes are behind it.
+bool Core::made(const Conv &c, const Name &n) const
+{
+	int g;
+	if (n.kind == V_PART)
+		g = lay.group(n.at);
+	else if (n.kind == V_HIDDEN)
+		g = n.at;
+	else if (n.kind == V_TOKEN)
+		g = lay.G - 1;
+	else
+		return false;
+	if (top(c) >= n.step)
+		return true;
+	for (const auto &[x, p] : c.peers)
+		if (p.round == c.round && p.done != NO_STATE && p.done >= n.step && dir[x].seat >= 0 && lay.group(dir[x].seat) >= g)
+			return true;
+	return false;
+}
+
+// What it waits for, looked at whenever that may have changed: the wait counts from when it began.
+// Values made long ago are asked for at once (M50): waiting for their pushes is waiting for nothing.
+// The rest are asked for after the wait (tick_conv); either is asked for again on the same terms.
+void Core::wait_for(Conv &c)
+{
+	std::vector<Name> w = wanted(c);
+	if (w != c.block) {
+		c.block = std::move(w);
+		unblock(c);
+	}
+	if (!c.block.empty() && !c.t_asked && !c.wide &&
+	    std::all_of(c.block.begin(), c.block.end(), [&](const Name &n) { return made(c, n); }))
+		ask(c);
 }
 
 void Core::ask(Conv &c)

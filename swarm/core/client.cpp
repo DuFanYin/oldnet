@@ -24,6 +24,8 @@ Client::Client(const Layout &l, Net &io_, int id_, uint32_t conv_, std::vector<i
 		toks[(int)t] = out[t];
 	stat.resize(lay.N);
 	heard.assign(lay.N, 0);
+	direct.assign(lay.N, 0);
+	relayed.assign(lay.N, 0);
 	seat_of.resize(lay.N);
 	for (int n = 0; n < lay.N; n++)	// at first the client knows the layout: every node's home seat
 		seat_of[n] = lay.home(n);
@@ -38,26 +40,23 @@ Msg Client::msg(Kind k) const
 	return m;
 }
 
-// a question to node n: directly, and through a few nodes heard lately when n has been quiet for two
-// ask periods (the relay layer, relay.cpp)
+// a question to node n: directly, and through a few nodes heard lately when relay_due says so (the
+// relay layer, relay.cpp; M47 as for the nodes)
 void Client::ask_to(int n, Msg &&m)
 {
 	m.h.bytes = (uint32_t)m.data.size();
-	if (set.relay && now - (heard[n] ? heard[n] : t0) > 2 * lay.ns(set.ask_ms)) {
+	const uint64_t last = set.relay_direct ? direct[n] : heard[n];
+	if (relay_due(lay, now, last ? last : t0, !gone(n), relayed[n])) {
 		std::vector<int> near;
 		for (int x = 0; x < lay.N; x++)
 			if (x != n && heard[x] && !gone(x))
 				near.push_back(x);
-		for (int i = 0; i < set.relays && !near.empty(); i++) {
-			rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
-			const size_t j = (size_t)((rng >> 33) % near.size());
+		for (int r : pick_relays(std::move(near), set.relays, rng)) {
 			Msg w = msg(K_RELAY);
 			w.h.pos = n;
 			w.data = pack_inner(m);
 			w.h.bytes = (uint32_t)w.data.size();
-			io.datagram(near[j], std::move(w));
-			near[j] = near.back();
-			near.pop_back();
+			io.datagram(r, std::move(w));
 		}
 	}
 	io.datagram(n, std::move(m));
@@ -82,6 +81,11 @@ void Client::answer(int n, Msg &&m, bool reliable)
 
 void Client::start(uint64_t t)
 {
+	if (!fits()) {
+		io.log("client " + std::to_string(id) + ": conversation " + std::to_string(conv) + " does not fit in the nodes' " +
+		       std::to_string(set.ctx) + " positions: not started");
+		return;
+	}
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1);
 	now = t0 = tok_last = t;
 	if (!req.key)
@@ -144,6 +148,8 @@ void Client::message(uint64_t t, Msg &&m)
 	if (!on || src < 0 || src >= lay.N)
 		return;
 	heard[src] = now;
+	if (via < 0)
+		direct[src] = now;
 	if (m.h.type == K_RELAY) {	// an answer passed on
 		Msg inner;
 		if (m.h.pos != id || !unpack_inner(m.data, inner) || inner.h.type == K_RELAY)

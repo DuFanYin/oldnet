@@ -84,7 +84,7 @@ int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, dou
 				w->mix(0xc1 ^ (uint64_t)i);
 				w->clients[i].c->no_startover = w->frozen || w->never_startover;
 				w->clients[i].c->tick(w->now);
-				w->at(w->now + 25000000ULL, [w, i] { go(w, i); });
+				w->at(w->now + w->clients[i].c->tick_ns(), [w, i] { go(w, i); });
 			}
 		};
 		Ticker::go(this, i);

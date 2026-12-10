@@ -40,7 +40,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	};
 	for (const D &d : { D{ "ask_ms", &s.ask_ms }, D{ "wait_part_ms", &s.wait_part_ms }, D{ "wait_in_ms", &s.wait_in_ms },
 			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
-			    D{ "link_mbit", &s.link_mbit } })
+			    D{ "link_mbit", &s.link_mbit }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms } })
 		if (name == d.n) {
 			*d.p = v;
 			return true;
@@ -48,7 +48,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	for (const I &d : { I{ "K", &s.K }, I{ "W", &s.W }, I{ "K_seg", &s.K_seg }, I{ "W_seg", &s.W_seg },
 			    I{ "seg_len", &s.seg_len }, I{ "ahead_kb", &s.ahead_kb }, I{ "pushers", &s.pushers },
 			    I{ "relays", &s.relays }, I{ "save_every", &s.save_every }, I{ "n_pre", &s.n_pre },
-			    I{ "part_bytes", &s.part_bytes }, I{ "hidden_bytes", &s.hidden_bytes } })
+			    I{ "part_bytes", &s.part_bytes }, I{ "hidden_bytes", &s.hidden_bytes },
+			    I{ "datagram_max", &s.datagram_max }, I{ "multicast_max", &s.multicast_max }, I{ "ctx", &s.ctx } })
 		if (name == d.n) {
 			*d.p = (int)v;
 			return true;

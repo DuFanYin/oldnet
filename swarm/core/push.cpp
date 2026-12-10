@@ -69,7 +69,7 @@ uint64_t Core::on_the_way(const Conv &c) const
 		uint64_t fan = 1;
 		if (n.kind == V_HIDDEN)
 			fan += holders(seat).size();
-		else if (b > 60000)
+		else if (b > (uint64_t)set.multicast_max)
 			for (int kk = 0; kk < lay.P; kk++)
 				if (lay.seat(g, kk) != n.at)
 					fan += holders(lay.seat(g, kk)).size();
@@ -114,7 +114,7 @@ void Core::push(Conv &c, const Name &n, Value &v)
 			to(x, Msg(m), true);
 			gone_to(v, x);
 		}
-	} else if (m.data.size() <= 60000) {
+	} else if (m.data.size() <= (size_t)set.multicast_max) {
 		on_link(m.data.size());
 		gone_to(v, -1);
 		io.multicast(std::move(m));

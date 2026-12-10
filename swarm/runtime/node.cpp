@@ -43,11 +43,10 @@ struct NodeIo : Io {
 		cmp.restore(conv, gen, n_past, std::move(blob));
 	}
 	void load(int seat, int from, uint32_t epoch) override { cmp.load(seat, from, epoch); }
-	void unstore(int seat) override { cmp.unstore(seat); }
 
-	void save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &d) override
+	bool save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &d) override
 	{
-		disk.save_put(conv, seat, step, d);
+		return disk.save_put(conv, seat, step, d);
 	}
 	bool save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &d) override
 	{
@@ -75,24 +74,9 @@ struct Stalls {
 				continue;
 			if (t - since < 1000000000ULL)
 				continue;
-			std::string w;
-			for (const Name &b : c.block) {
-				char one[64];
-				snprintf(one, sizeof(one), " %d.%d@%d/%d[", b.kind, b.sync, b.at, b.step);
-				w += one;
-				auto no = c.no.find(b);
-				if (no != c.no.end())
-					for (const auto &[x, a] : no->second)
-						w += std::to_string(x) + ":" + std::to_string((int)a) + " ";
-				w += "]";
-				if (w.size() > 240)
-					break;
-			}
-			char buf[400];
-			snprintf(buf, sizeof(buf), "node %d: conversation %u still at round %llu step %d%s for %.1f s (%s%s%s, sync %d, last group at %d, waits for%s)",
-				 core.id, k, (unsigned long long)round_count(c.round), c.done, c.has_state ? "" : " (no state)",
-				 (t - since) / 1e9, c.computing ? "computing" : "between steps", c.wide ? ", asking everyone" : "",
-				 c.stuck ? ", at a dead end" : "", c.sync, c.top, w.c_str());
+			char buf[640];
+			snprintf(buf, sizeof(buf), "node %d: conversation %u still for %.1f s at %s", core.id, k, (t - since) / 1e9,
+				 core.describe_wait(c).c_str());
 			net.log(buf);
 		}
 	}

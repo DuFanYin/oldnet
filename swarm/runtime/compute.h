@@ -44,7 +44,6 @@ struct RealCompute : Compute {
 	void snapshot(uint32_t conv, uint32_t gen) override;
 	void restore(uint32_t conv, uint32_t gen, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int seat, int from, uint32_t epoch) override;
-	void unstore(int seat) override;
 
 private:
 	// the CPU, taken in turn

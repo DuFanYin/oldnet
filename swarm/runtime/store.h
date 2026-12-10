@@ -19,7 +19,7 @@ struct DiskStore : Store {
 	std::vector<SaveHeld> held;	// the saves found at the start
 
 	void set_stores(const std::set<int> &s);
-	void save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &data) override;
+	bool save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &data) override;
 	bool save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &data) override;
 	void save_drop(uint32_t conv, int seat, int32_t step) override;
 

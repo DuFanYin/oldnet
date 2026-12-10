@@ -1,7 +1,8 @@
-// The protocol core (the design notes): every rule of the distributed layer, for one node.
-// Single-threaded and deterministic: it does no I/O, reads no clock and computes nothing of the
-// model. Events come in as calls (each with the time), effects go out through Io. The drill
-// (swarm/drill/) drives hundreds of them with a made-up network, made-up compute and virtual time.
+// The protocol core (the design notes, sections 7 and 15): every rule of the distributed
+// layer, for one node. Single-threaded and deterministic: it does no I/O, reads no clock and computes
+// nothing of the model. Events come in as calls (each with the time), effects go out through Io. The
+// drill (swarm/drill/) drives hundreds of them with a made-up network, made-up compute and virtual
+// time; the runtime (swarm/runtime/) drives one per process with real ones.
 //
 // The whole of it: one data rule (a value is asked for by name, and taken from anyone who has it),
 // two decisions (fill a seat no node is on; start a conversation over when a seat's state chain
@@ -16,7 +17,7 @@
 //   R6 it takes a greater round of a conversation, starting from the empty state (core.cpp)
 // On top, layers that can each be left out: pushing what was computed to those who will need it
 // (push.cpp), the whole state given to a node of the same seat that lacks it (steps.cpp), asking
-// through a third node (relay.cpp), the checks of an assignment (record.cpp).
+// through a third node (relay.cpp), the checks of an assignment (record.cpp), saves (saves.cpp).
 //
 // Safety needs none of this: a value's name decides its bits, and the compute side takes a step's
 // input only on the state before it. Whatever the rules do wrong costs time, never a wrong token.
@@ -51,22 +52,34 @@ struct Done {
 	int32_t token = NO_TOKEN;
 };
 
-// what the core asks of the network. Endpoints 0 .. N - 1 are nodes, the others clients.
+// What the core asks of the network. Endpoints 0 .. N - 1 are nodes, the others clients. Nothing
+// sent is sure to arrive: the core asks again for whatever it lacks (R4).
 struct Net {
 	virtual ~Net() = default;
-	virtual void send(int to, Msg &&m) = 0;		// reliable, in order per peer (TCP)
-	virtual void datagram(int to, Msg &&m) = 0;	// may be lost (UDP)
+	// in order per peer, and not lost while the connection to it lasts (TCP); what it holds when
+	// the connection breaks is lost (a connect that fails, a peer that restarts, a path broken for
+	// longer than the connection's timeout)
+	virtual void send(int to, Msg &&m) = 0;
+	virtual void datagram(int to, Msg &&m) = 0;	// may be lost, doubled, late (UDP)
 	virtual void multicast(Msg &&m) = 0;		// to the nodes on the seats of this node's group (UDP)
 	virtual void log(const std::string &line) = 0;
 };
 
-// what the core asks of the compute side. Conversations are independent of each other: a step
+// What the core asks of the compute side. Conversations are independent of each other: a step
 // waiting at a sync does not hold up another conversation's step (the model's yielding).
+//
+// Its answers come later, as calls into the core, each with the epoch and (for a conversation) the
+// state's generation it was asked in; the core drops those of an older epoch or generation, so the
+// compute side may answer late, or answer work that has been replaced. Between load() and the
+// loaded() of its epoch the core asks for no step, snapshot or restore. When the compute side
+// cannot do what it was asked (the blob it is given is not a state of its seat, a step fails), it
+// says so with Core::lost: the core takes it that the conversation's state is gone.
 struct Compute {
 	virtual ~Compute() = default;
 	// one step; then Core::part_out at each sync, Core::done at its end
 	virtual void compute(Job &&j) = 0;
-	// a sync's parts in rank order added: the same bits on every node, whatever its state
+	// A sync's parts in rank order added: the same bits on every node, whatever its state. Empty:
+	// they cannot be added (their sizes differ); the core drops the other seats' and asks again.
 	virtual std::vector<char> sum(uint32_t conv, int32_t step, uint32_t sync, std::vector<std::vector<char>> &&parts) = 0;
 	virtual void sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t sync, std::vector<char> &&sum) = 0;
 	virtual void forget(uint32_t conv) = 0;		// its state goes, and its step being computed
@@ -75,14 +88,14 @@ struct Compute {
 	// read seat's share (from >= 0: copied from that node's storage into this one's first, then
 	// Core::stored) as epoch `epoch`: every state goes; then Core::loaded
 	virtual void load(int seat, int from, uint32_t epoch) = 0;
-	virtual void unstore(int seat) = 0;
 };
 
 // What the core asks of the node's storage beyond the shares: the saves of conversations' states
 // (M45). They outlive the process. The defaults keep nothing.
 struct Store {
 	virtual ~Store() = default;
-	virtual void save_put(uint32_t, int /*seat*/, int32_t /*step*/, const std::vector<char> &) {}
+	// false: not kept (the core does not say it holds it)
+	virtual bool save_put(uint32_t, int /*seat*/, int32_t /*step*/, const std::vector<char> &) { return false; }
 	virtual bool save_get(uint32_t, int, int32_t, std::vector<char> &) { return false; }
 	virtual void save_drop(uint32_t, int, int32_t) {}
 };
@@ -145,6 +158,7 @@ struct Conv {
 	int nsync = 0;			// the step's syncs that have their sum: the next sync's number
 	// what it knows of the conversation
 	bool has_req = false;
+	bool too_long = false;		// its request does not fit in Settings::ctx: not taken
 	Request req;
 	Division div;
 	int32_t M = -1, last = -1;	// the prompt's steps, the last step (-1: not known)
@@ -187,6 +201,10 @@ struct Dir {
 	uint64_t relayed = 0;		// when a question to it was last also sent through others (M47)
 };
 
+// the relay layer's choices, the same for nodes and clients (relay.cpp)
+std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng);
+bool relay_due(const Layout &lay, uint64_t now, uint64_t last, bool there, uint64_t &relayed);
+
 struct Core {
 	const Layout &lay;
 	const Settings &set;
@@ -226,7 +244,8 @@ struct Core {
 			    std::vector<char> &&blob);
 	void loaded(uint64_t t, uint32_t ep, bool ok);
 	void stored(uint64_t t, int seat_);
-	uint64_t tick_ns() const { return lay.ns(25); }
+	void lost(uint64_t t, uint32_t ep, uint32_t conv, uint32_t gen);	// the compute side lost the state
+	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
 
 	// the definitions (all of them functions of records)
 	bool usable(const Conv &c) const { return ready && c.has_state && !c.stuck; }
@@ -279,6 +298,8 @@ struct Core {
 	// node of its own seat says that one is farther on in this round.
 	bool lags(const Conv &c) const;
 	bool dead_end(const Conv &c, const Name &n) const;
+	bool made(const Conv &c, const Name &n) const;
+	void wait_for(Conv &c);
 	void ask(Conv &c);
 	void trim(Conv &c);
 	void measure();
@@ -290,6 +311,11 @@ struct Core {
 	void tick_conv(Conv &c);
 	void snapreq_msg(Conv &c, const Msg &m);
 	void snapshot_msg(Conv &c, const Msg &m);
+	// a whole state: its own or another node's save, or a node of its seat's (the snapshot layer)
+	Save state_of(const Conv &c, int32_t upto, std::vector<char> &&blob) const;
+	void take_state(Conv &c, int32_t step, Save &&s);
+	// where a conversation is and what it waits for, for a node that tells of a stall
+	std::string describe_wait(const Conv &c) const;
 
 	// relay.cpp
 	std::vector<int> relays(int n, int most);

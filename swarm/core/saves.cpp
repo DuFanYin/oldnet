@@ -56,8 +56,12 @@ void Core::keep_save(uint32_t conv_, int32_t q, int32_t step, const std::vector<
 	auto &m = saves[conv_];
 	if (m.count({ q, step }))
 		return;
-	io.save_put(conv_, q, step, data);
-	m[{ q, step }] = now;
+	if (io.save_put(conv_, q, step, data))
+		m[{ q, step }] = now;
+	else
+		logf("conversation %u: seat %d's save at step %d could not be kept", conv_, q, step);
+	if (m.empty())
+		saves.erase(conv_);
 }
 
 void Core::drop_saves(uint32_t conv_, int32_t below)
@@ -79,15 +83,7 @@ void Core::drop_saves(uint32_t conv_, int32_t below)
 // The snapshot for a save is in: kept here, and sent to the nodes off the seat that store its share
 void Core::saved(Conv &c, std::vector<char> &&blob)
 {
-	Save s;
-	s.M = c.M;
-	s.last = c.last;
-	s.n_past = c.n_past;
-	for (const auto &[st, y] : c.ys)
-		if (st <= c.done && y.token != NO_TOKEN)
-			s.tokens.push_back({ st, y.token });
-	s.blob = std::move(blob);
-	std::vector<char> data = pack_save(s);
+	std::vector<char> data = pack_save(state_of(c, c.done, std::move(blob)));
 	keep_save(c.id, seat, c.done, data);
 	if (!pusher(c))
 		return;
@@ -147,27 +143,9 @@ void Core::restore_save(Conv &c, int32_t step, const std::vector<char> &data, in
 		return;
 	logf("conversation %u: starts from %s save at step %d", c.id, from < 0 ? "its own" : ("node " + std::to_string(from) + "'s").c_str(),
 	     step);
-	if (c.has_state || c.computing)
-		io.forget(c.id);
-	c.gen++;
-	c.has_state = true;
-	c.computing = c.snapping = false;
-	c.saving = NO_STATE;
-	c.sync = -1;
-	c.nsync = 0;
-	c.done = step;
-	c.n_past = s.n_past;
-	c.block.clear();
-	unblock(c);
-	c.snap_for.clear();
-	shape_in(c, s.M, s.last);
-	for (const auto &[st, tok] : s.tokens)
-		set_token(c, st, tok, 0, false);
-	io.restore(c.id, c.gen, c.n_past, std::move(s.blob));
 	if (from >= 0)		// a node on the seat stores its share: it keeps the save it fetched
 		keep_save(c.id, seat, step, data);
-	trim(c);
-	advance(c);
+	take_state(c, step, std::move(s));
 }
 
 // saves of a conversation that has gone, or that this node does not know (it restarted): they go

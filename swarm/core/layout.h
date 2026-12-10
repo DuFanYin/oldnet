@@ -1,5 +1,5 @@
 // What the protocol core knows of a run (the design notes): the seats, the nodes, what each
-// stores, its access switch, and the settings (section 13.5). No model, no addresses.
+// stores, its access switch, and the settings. No model, no addresses.
 //
 // A seat is (g, k): group g of G, rank k of P; seat number q = g * P + k. Every node is always on
 // a seat; with its memory empty it reads its home seat, n mod S.
@@ -40,6 +40,13 @@ struct Settings {
 	// another directly only if it heard it directly, and asks one that is gone through others only
 	// every few periods (false: as before, to compare)
 	bool push_there = true, relay_direct = true;
+	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
+	// the network's sizes and the core's clock
+	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP)
+	int multicast_max = 60000;	// ... a part is multicast with, at most (more: sent to each node)
+	double tick_ms = 25;		// the core is ticked at least this often
+	int ctx = 0;			// positions a node's state holds: a longer conversation is not taken
+					// (0: no limit)
 };
 
 // a setting by its name in Settings (the plan file's "set <name> <value>"); false: no such setting

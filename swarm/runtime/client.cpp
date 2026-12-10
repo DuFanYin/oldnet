@@ -88,7 +88,7 @@ int main(int argc, char **argv)
 	client.start(t0);
 	int code = 0;
 	size_t had = 0;
-	loop.run(plan.lay.ns(25), [&] {
+	loop.run(client.tick_ns(), [&] {
 		const uint64_t t = now_ns();
 		client.tick(t);
 		if (client.out.size() != had) {

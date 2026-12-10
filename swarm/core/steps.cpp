@@ -55,14 +55,18 @@ void Core::advance(Conv &c)
 			j.tokens.assign(c.req.prompt.begin() + j.pos, c.req.prompt.begin() + j.pos + j.T);
 		else {
 			auto it = c.ys.find(i - 1);
-			if (it == c.ys.end() || it->second.token == NO_TOKEN)
+			if (it == c.ys.end() || it->second.token == NO_TOKEN) {
+				wait_for(c);
 				return;
+			}
 			j.tokens = { it->second.token };
 		}
 	} else {
 		auto it = c.vals.find(Name{ V_HIDDEN, 0, g - 1, i });
-		if (it == c.vals.end())
+		if (it == c.vals.end()) {
+			wait_for(c);
 			return;
+		}
 		const Value &v = it->second;
 		const size_t head = 8 + (size_t)v.T * 4;
 		if (v.data.size() < head || v.pos != c.n_past) {
@@ -125,14 +129,26 @@ void Core::try_sum(Conv &c)
 	auto sum = c.vals.find(s);
 	if (sum == c.vals.end()) {
 		for (int kk = 0; kk < lay.P; kk++)
-			if (!c.vals.count(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step }))
+			if (!c.vals.count(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step })) {
+				wait_for(c);
 				return;
+			}
 		measure();
 		std::vector<std::vector<char>> parts;
-		for (int kk = 0; kk < lay.P; kk++)
-			parts.push_back(std::move(c.vals[Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step }].data));
+		for (int kk = 0; kk < lay.P; kk++) {
+			std::vector<char> &d = c.vals[Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step }].data;
+			parts.push_back(lay.seat(g, kk) == seat ? d : std::move(d));	// its own is kept, should they not add up
+		}
 		Value v;
 		v.data = io.sum(c.id, c.step, sync, std::move(parts));
+		if (v.data.empty()) {	// a part that is not one of this sync: the others' go, asked for again
+			logf("WRONG: conversation %u step %d sync %u: the parts do not add up", c.id, c.step, sync);
+			for (int kk = 0; kk < lay.P; kk++)
+				if (lay.seat(g, kk) != seat)
+					c.vals.erase(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step });
+			wait_for(c);
+			return;
+		}
 		v.pos = c.step_pos;
 		v.T = c.step_T;
 		sum = c.vals.emplace(s, std::move(v)).first;
@@ -225,11 +241,7 @@ void Core::tick_conv(Conv &c)
 	}
 	if (c.has_state)
 		advance(c);
-	std::vector<Name> w = wanted(c);
-	if (w != c.block) {
-		c.block = std::move(w);
-		unblock(c);
-	}
+	wait_for(c);
 	if (c.block.empty())
 		return;
 	const uint64_t wait = lay.ns(c.block[0].kind == V_PART ? set.wait_part_ms : set.wait_in_ms) + on_the_way(c);	// M47, W
@@ -309,24 +321,15 @@ void Core::snapshot_ready(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen,
 		return;
 	Conv &c = it->second;
 	c.snapping = false;
-	if (c.saving == c.done && usable(c) && n_past == c.n_past && !c.computing)
+	const bool now_ = usable(c) && n_past == c.n_past && !c.computing;
+	if (c.saving == c.done && now_)
 		saved(c, std::vector<char>(blob));
 	c.saving = NO_STATE;
-	if (usable(c) && n_past == c.n_past && !c.snap_for.empty()) {
+	if (now_ && !c.snap_for.empty()) {
 		Msg m = msg(K_SNAPSHOT, c.id, c.round);
 		m.h.to = seat;
 		m.h.step = (uint32_t)c.done;
-		m.h.pos = n_past;
-		Writer w;
-		w.put<int32_t>(c.M);
-		w.put<int32_t>(c.last);
-		w.put<int32_t>((int32_t)c.ys.size());
-		for (const auto &[st, y] : c.ys) {	// the tokens come with the state
-			w.put<int32_t>(st);
-			w.put<int32_t>(y.token);
-		}
-		w.d.insert(w.d.end(), blob.begin(), blob.end());
-		m.data = std::move(w.d);
+		m.data = pack_save(state_of(c, INT32_MAX, std::move(blob)));	// with every token it has
 		for (const auto &[x, through] : c.snap_for)
 			answer_via(x, through, Msg(m), true);
 	}
@@ -341,30 +344,86 @@ void Core::snapshot_msg(Conv &c, const Msg &m)
 		return;
 	if (c.has_state && !((c.stuck || behind(c) || lags(c)) && d > c.done))
 		return;
-	Reader r(m.data);
-	const int32_t M = r.get<int32_t>(), last = r.get<int32_t>(), n = r.get<int32_t>();
-	if (!r.ok || n < 0 || (size_t)n * 8 > r.left)
+	Save s;
+	if (!unpack_save(m.data, s))
 		return;
 	logf("conversation %u: takes node %d's state at step %d (had %s)", c.id, m.h.src, d,
 	     !c.has_state ? "none" : c.stuck ? "one it could not go on from" : "one less far");
+	take_state(c, d, std::move(s));
+}
+
+// what a state is made of, with the tokens up to step `upto`
+Save Core::state_of(const Conv &c, int32_t upto, std::vector<char> &&blob) const
+{
+	Save s;
+	s.M = c.M;
+	s.last = c.last;
+	s.n_past = c.n_past;
+	for (const auto &[st, y] : c.ys)
+		if (st <= upto && y.token != NO_TOKEN)
+			s.tokens.push_back({ st, y.token });
+	s.blob = std::move(blob);
+	return s;
+}
+
+// The state after step `step` replaces whatever this node had of the conversation; the compute side
+// is given its blob, and the steps after it go on
+void Core::take_state(Conv &c, int32_t step, Save &&s)
+{
 	if (c.has_state || c.computing)
 		io.forget(c.id);
 	c.gen++;
 	c.has_state = true;
 	c.computing = c.snapping = false;
+	c.saving = NO_STATE;
 	c.sync = -1;
 	c.nsync = 0;
-	c.done = d;
-	c.n_past = m.h.pos;
+	c.done = step;
+	c.n_past = s.n_past;
 	c.block.clear();
 	unblock(c);
 	c.snap_for.clear();
-	shape_in(c, M, last);
-	for (int32_t i = 0; i < n; i++) {
-		const int32_t st = r.get<int32_t>(), tok = r.get<int32_t>();
+	shape_in(c, s.M, s.last);
+	for (const auto &[st, tok] : s.tokens)
 		set_token(c, st, tok, 0, false);
-	}
-	io.restore(c.id, c.gen, c.n_past, std::vector<char>(r.p, r.p + r.left));
+	io.restore(c.id, c.gen, c.n_past, std::move(s.blob));
 	trim(c);
 	advance(c);
+}
+
+// the compute side could not keep the state (a blob that is not one of its seat, a step that
+// failed): as if it had none
+void Core::lost(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen)
+{
+	now = t;
+	auto it = convs.find(conv_);
+	if (ep != epoch || it == convs.end() || gen != it->second.gen)
+		return;
+	logf("conversation %u: the compute side lost its state at step %d", conv_, it->second.done);
+	drop_state(it->second);
+}
+
+std::string Core::describe_wait(const Conv &c) const
+{
+	std::string w;
+	for (const Name &b : c.block) {
+		char one[64];
+		snprintf(one, sizeof(one), " %d.%d@%d/%d[", b.kind, b.sync, b.at, b.step);
+		w += one;
+		auto no = c.no.find(b);
+		if (no != c.no.end())
+			for (const auto &[x, a] : no->second)
+				w += std::to_string(x) + ":" + std::to_string((int)a) + " ";
+		w += "]";
+		if (w.size() > 300) {
+			w += " ...";
+			break;
+		}
+	}
+	char buf[512];
+	snprintf(buf, sizeof(buf), "round %llu step %d%s (%s%s%s, sync %d, last group at %d, waits for%s)",
+		 (unsigned long long)round_count(c.round), c.done, c.has_state ? "" : " (no state)",
+		 c.computing ? "computing" : "between steps", c.wide ? ", asking everyone" : "", c.stuck ? ", at a dead end" : "",
+		 c.sync, top(c), w.c_str());
+	return buf;
 }

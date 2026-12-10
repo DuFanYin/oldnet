@@ -166,26 +166,11 @@ std::vector<std::string> World::verify(bool caught_up) const
 			const int32_t want = broken ? best[nd.core->seat] : last;
 			if (!c || c->round != round[k] || !c->has_state || c->done != want) {
 				if (behind++ < 8) {
-					if (c) {
-						// what it waits for, and who said what: a node left behind is one that
+					if (c)	// what it waits for, and who said what: a node left behind is one that
 						// neither went on nor found its dead end
-						std::string w;
-						for (const Name &b : c->block) {
-							char one[96];
-							snprintf(one, sizeof(one), " %d.%d@%d/%d[", b.kind, b.sync, b.at, b.step);
-							w += one;
-							auto no = c->no.find(b);
-							if (no != c->no.end())
-								for (const auto &[x, a] : no->second)
-									w += std::to_string(x) + ":" + std::to_string((int)a) + " ";
-							w += "]";
-						}
-						snprintf(buf, sizeof(buf), "node %d (seat %d): conversation %u at round %llu step %d%s, not round %llu step %d"
-							 " (%s%s%s, last group at %d, waits for%.300s)",
-							 n, nd.core->seat, k, (unsigned long long)round_count(c->round), c->done, c->has_state ? "" : " (no state)",
-							 (unsigned long long)round_count(round[k]), want, c->computing ? "computing" : "between steps",
-							 c->wide ? ", asking everyone" : "", c->stuck ? ", at a dead end" : "", nd.core->top(*c), w.c_str());
-					}
+						snprintf(buf, sizeof(buf), "node %d (seat %d): conversation %u not at round %llu step %d but at %s", n,
+							 nd.core->seat, k, (unsigned long long)round_count(round[k]), want,
+							 nd.core->describe_wait(*c).c_str());
 					else
 						snprintf(buf, sizeof(buf), "node %d (seat %d): has not heard of conversation %u", n, nd.core->seat, k);
 					bad.push_back(buf);

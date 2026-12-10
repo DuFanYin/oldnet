@@ -206,13 +206,6 @@ void RealCompute::load(int seat, int from, uint32_t ep)
 	std::thread([this, seat, from, ep, no, stored, wait_for] { load_share(seat, from, ep, no, stored, wait_for); }).detach();
 }
 
-void RealCompute::unstore(int seat)
-{
-	std::set<int> s = disk.stores;
-	s.erase(seat);
-	disk.set_stores(s);
-}
-
 // ---------------------------------------------------------------- the reading thread
 
 void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool stored,

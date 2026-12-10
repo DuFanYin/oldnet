@@ -11,13 +11,9 @@
 
 #include "swarm/core/core.h"
 
-// the nodes to ask through: up to `most` of those heard lately, at random
-std::vector<int> Core::relays(int n, int most)
+// Up to `most` of the endpoints in `near`, at random
+std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng)
 {
-	std::vector<int> near;
-	for (int x = 0; x < lay.N; x++)
-		if (x != id && x != n && there(x))
-			near.push_back(x);
 	std::vector<int> out;
 	while (!near.empty() && (int)out.size() < most) {
 		rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -29,30 +25,48 @@ std::vector<int> Core::relays(int n, int most)
 	return out;
 }
 
-// a question to node n; through others too when it has not been heard from directly for two
-// periods (M47: what others passed on from it does not say that it hears this node), and, when it
-// has not been heard from at all for the time to find a node gone, only every four periods
+// Does a question to an endpoint also go through others: it has not been heard from directly for two
+// periods (M47: what others passed on from it does not say that it hears the asker), and, when it is
+// not there (not heard from at all for the time to find a node gone), only every four periods.
+// last: when it was last heard from directly (or at all, without M47's rule); relayed: when a
+// question to it last went through others, set when one does now.
+bool relay_due(const Layout &lay, uint64_t now, uint64_t last, bool there, uint64_t &relayed)
+{
+	const Settings &set = lay.set;
+	if (!set.relay || now - last <= 2 * lay.ns(set.ask_ms))
+		return false;
+	if (set.relay_direct && !there && relayed && now - relayed < 4 * lay.ns(set.ask_ms))
+		return false;
+	relayed = now;
+	return true;
+}
+
+// the nodes to ask through: up to `most` of those heard lately, at random
+std::vector<int> Core::relays(int n, int most)
+{
+	std::vector<int> near;
+	for (int x = 0; x < lay.N; x++)
+		if (x != id && x != n && there(x))
+			near.push_back(x);
+	return pick_relays(std::move(near), most, rng);
+}
+
+// a question to node n; through others too when relay_due says so
 void Core::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
 		return;
 	m.h.bytes = (uint32_t)m.data.size();
-	bool through = false;
-	if (set.relay && n < lay.N) {
+	if (n < lay.N) {
 		const uint64_t last = set.relay_direct ? dir[n].direct : dir[n].heard;
-		through = now - (last ? last : started) > 2 * lay.ns(set.ask_ms);
-		if (through && set.relay_direct && !there(n) && dir[n].relayed && now - dir[n].relayed < 4 * lay.ns(set.ask_ms))
-			through = false;
-		if (through)
-			dir[n].relayed = now;
+		if (relay_due(lay, now, last ? last : started, there(n), dir[n].relayed))
+			for (int r : relays(n, set.relays)) {
+				Msg w = msg(K_RELAY);
+				w.h.pos = n;
+				w.data = pack_inner(m);
+				to(r, std::move(w), false);
+			}
 	}
-	if (through)
-		for (int r : relays(n, set.relays)) {
-			Msg w = msg(K_RELAY);
-			w.h.pos = n;
-			w.data = pack_inner(m);
-			to(r, std::move(w), false);
-		}
 	to(n, std::move(m), false);
 }
 

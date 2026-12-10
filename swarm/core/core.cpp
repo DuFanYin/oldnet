@@ -25,7 +25,7 @@ Msg Core::msg(Kind k, uint32_t conv_, uint64_t round) const
 	// to this node, itself or through others: only a client makes this newer
 	auto it = convs.find(conv_);
 	if (it != convs.end())
-		m.h.inc = (uint16_t)std::min<uint64_t>(65535, (now - it->second.last_client + 999999999ULL) / 1000000000ULL);
+		m.h.age = (uint16_t)std::min<uint64_t>(65535, (now - it->second.last_client + 999999999ULL) / 1000000000ULL);
 	return m;
 }
 
@@ -37,7 +37,7 @@ void Core::to(int n, Msg &&m, bool reliable)
 		return;
 	m.h.bytes = (uint32_t)m.data.size();
 	on_link(m.data.size());
-	if (reliable || m.data.size() > 1200)
+	if (reliable || m.data.size() > (size_t)set.datagram_max)
 		io.send(n, std::move(m));
 	else
 		io.datagram(n, std::move(m));
@@ -150,7 +150,7 @@ void Core::message(uint64_t t, Msg &&m)
 	// nodes, within Settings::expire_s. Nodes pass that age on; they cannot make it newer.
 	uint64_t seen = now;
 	if (src < lay.N) {
-		const uint64_t age = (uint64_t)m.h.inc * 1000000000ULL;
+		const uint64_t age = (uint64_t)m.h.age * 1000000000ULL;
 		if (age >= (uint64_t)(set.expire_s * 1e9))
 			return;
 		seen = age > now ? 0 : now - age;

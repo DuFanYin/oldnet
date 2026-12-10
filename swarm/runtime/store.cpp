@@ -84,9 +84,9 @@ std::string DiskStore::save_path(uint32_t conv, int seat, int32_t step) const
 	return dir + "/saves/" + std::to_string(conv) + "_" + std::to_string(seat) + "_" + std::to_string(step);
 }
 
-void DiskStore::save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &data)
+bool DiskStore::save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &data)
 {
-	write_whole(save_path(conv, seat, step), data.data(), data.size());
+	return write_whole(save_path(conv, seat, step), data.data(), data.size());
 }
 
 bool DiskStore::save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &data)

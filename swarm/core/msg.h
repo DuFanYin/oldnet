@@ -1,5 +1,5 @@
-// The messages of the protocol core (the design notes, section 13.3): nine kinds on the
-// 64-byte header of swarm/net/wire.h. Every message about a conversation carries it (seq) and the
+// The messages of the protocol core (the design notes): ten kinds on the 64-byte header of
+// swarm/net/wire.h. Every message about a conversation carries it (seq) and the
 // sender's round of it (round): a node that sees a greater round than its own takes it.
 //
 // A value has a name: what it is, where it is made, at which step. The same name is the same
@@ -12,7 +12,7 @@
 
 #include "swarm/net/wire.h"
 
-enum Kind : uint16_t {		// MsgHeader::type (above the old core's, which go when it goes)
+enum Kind : uint16_t {		// MsgHeader::type
 	K_REQUEST = 100,	// a client (or a node of group 0, in answer) -> a node of group 0: the
 				// conversation's prompt, how many tokens to generate, the segment length, and
 				// the tokens the client has (pack_request)
@@ -28,13 +28,12 @@ enum Kind : uint16_t {		// MsgHeader::type (above the old core's, which go when 
 				// data: per conversation, the node that stays on the seat it leaves and how
 				// far that node's record said it is (pack_keep)
 	K_SNAPREQ,		// a node -> the nodes of its own seat: send me the whole state
-	K_SNAPSHOT,		// the state: to = the seat, step = the last step done, pos = its position;
-				// data: int32 the prompt's steps, int32 the last step, int32 n, n x (int32
-				// step, int32 token): the tokens the sender has; then the compute side's blob
+	K_SNAPSHOT,		// the state: to = the seat, step = the last step done; data: a Save
+				// (pack_save) with every token the sender has
 	K_RELAY,		// pass the message inside on to node pos (the header and data of it)
 	K_SAVE,			// a save (M45): seat `to`'s state after step `step`, pushed to the nodes that
-				// store the seat's share, or in answer to an asking for V_SAVE; data: as a
-				// snapshot's, with int32 the position after the step before the tokens (pack_save)
+				// store the seat's share, or in answer to an asking for V_SAVE; data: a Save
+				// (pack_save) with the tokens up to the step
 };
 
 enum ValueKind : uint8_t {
@@ -179,7 +178,9 @@ struct Keep {
 };
 std::vector<char> pack_keep(const std::vector<Keep> &keep);
 bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep);
-// A save: what a conversation's state after a step is made of, the tokens up to that step with it.
+// A whole state (a save, a snapshot): what a conversation's state after a step is made of, with
+// tokens: int32 the prompt's steps, int32 the last step, int32 the position after the step, int32 n,
+// n x (int32 step, int32 token), then the compute side's blob.
 struct Save {
 	int32_t M = -1, last = -1, n_past = 0;
 	std::vector<std::pair<int32_t, int32_t>> tokens;	// (step, token)

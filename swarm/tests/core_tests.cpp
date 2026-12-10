@@ -611,8 +611,11 @@ struct FakeIo : Io {
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: conversation, step
 	void compute(Job &&j) override { jobs.emplace_back(j.conv, j.step); }
+	bool bad_sum = false;		// the parts cannot be added
 	std::vector<char> sum(uint32_t, int32_t, uint32_t, std::vector<std::vector<char>> &&parts) override
 	{
+		if (bad_sum)
+			return {};
 		std::vector<char> s(8, 0);	// the parts' first bytes added
 		for (const auto &p : parts)
 			if (!p.empty())
@@ -622,13 +625,20 @@ struct FakeIo : Io {
 	std::vector<std::vector<char>> sums;	// what the compute side was given to go on
 	void sum_in(uint32_t, uint32_t, int32_t, uint32_t, std::vector<char> &&s) override { sums.push_back(std::move(s)); }
 	void forget(uint32_t) override {}
-	void snapshot(uint32_t, uint32_t) override {}
+	int snapshots = 0;
+	void snapshot(uint32_t, uint32_t) override { snapshots++; }
 	void restore(uint32_t, uint32_t, int32_t, std::vector<char> &&) override { restores++; }
 	void load(int, int, uint32_t) override { loads++; }
-	void unstore(int) override {}
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the saves (M45)
 	int drops = 0;
-	void save_put(uint32_t c, int q, int32_t i, const std::vector<char> &d) override { flash[{ c, q, i }] = d; }
+	bool flash_full = false;	// a save cannot be written
+	bool save_put(uint32_t c, int q, int32_t i, const std::vector<char> &d) override
+	{
+		if (flash_full)
+			return false;
+		flash[{ c, q, i }] = d;
+		return true;
+	}
 	bool save_get(uint32_t c, int q, int32_t i, std::vector<char> &d) override
 	{
 		auto it = flash.find({ c, q, i });
@@ -646,6 +656,18 @@ struct FakeIo : Io {
 		return false;
 	}
 };
+
+// node src's state of conversation 1 on seat q after step `step`, as the snapshot layer sends it
+static Msg snapshot_from(int src, int q, uint64_t round, int32_t step, const Save &st)
+{
+	Msg m = make_msg((uint16_t)K_SNAPSHOT, 1, (uint32_t)step, 0, 0);
+	m.h.to = q;
+	m.h.round = round;
+	m.h.src = src;
+	m.data = pack_save(st);
+	m.h.bytes = (uint32_t)m.data.size();
+	return m;
+}
 
 // The prompt's steps and the last step are part of the request: a node learns them once, and a
 // snapshot from a node that does not know them (one that has just restarted and has not the request
@@ -685,17 +707,7 @@ static void test_shape_learned_once()
 	n.loaded(3 * S + 1, n.epoch, true);
 	CHECK(n.ready && n.seat == 1 && io.loads == 2 && !n.convs.at(1).has_state && n.convs.at(1).M == 1);
 	// the empty state from a node of seat 1 that knows neither number
-	Msg sn = make_msg((uint16_t)K_SNAPSHOT, 1, (uint32_t)-1, 0, 0);
-	sn.h.to = 1;
-	sn.h.round = make_round(1, -1);
-	sn.h.src = 1;
-	Writer w;
-	w.put<int32_t>(-1);
-	w.put<int32_t>(-1);
-	w.put<int32_t>(0);
-	sn.data = w.d;
-	sn.h.bytes = (uint32_t)sn.data.size();
-	n.message(4 * S, std::move(sn));
+	n.message(4 * S, snapshot_from(1, 1, make_round(1, -1), -1, Save{ -1, -1, 0, {}, {} }));
 	CHECK(io.restores == 1 && n.convs.at(1).has_state && n.convs.at(1).done == -1);
 	CHECK(n.convs.at(1).M == 1 && n.convs.at(1).last == 7);
 	// the client starts over with three tokens: they are the tokens of steps 0, 1, 2
@@ -704,18 +716,8 @@ static void test_shape_learned_once()
 	CHECK(ys.size() == 3 && ys.count(0) && ys.at(0).token == 70 && ys.at(1).token == 71 && ys.at(2).token == 72);
 	CHECK(!io.logged("WRONG"));
 	// two who know and do not agree: said aloud, and the node keeps what it had
-	Msg s2 = make_msg((uint16_t)K_SNAPSHOT, 1, 5, 0, 0);
-	s2.h.to = 1;
-	s2.h.round = make_round(2, -1);
-	s2.h.src = 1;
-	Writer w2;
-	w2.put<int32_t>(3);
-	w2.put<int32_t>(9);
-	w2.put<int32_t>(0);
-	s2.data = w2.d;
-	s2.h.bytes = (uint32_t)s2.data.size();
 	n.convs.at(1).stuck = true;	// it would take a state now
-	n.message(6 * S, std::move(s2));
+	n.message(6 * S, snapshot_from(1, 1, make_round(2, -1), 5, Save{ 3, 9, 0, {}, {} }));
 	CHECK(io.logged("WRONG") && n.convs.at(1).M == 1 && n.convs.at(1).last == 7);
 }
 
@@ -838,17 +840,7 @@ static void test_takes_farther_state()
 	told(3 * S + 300 * MS, 3);
 	n.tick(3 * S + 400 * MS);
 	CHECK(asked() == 1 && n.lags(c) && n.usable(c));
-	Msg sn = make_msg((uint16_t)K_SNAPSHOT, 1, 3, 0, 0);
-	sn.h.to = 2;
-	sn.h.round = make_round(1, -1);
-	sn.h.src = 2;
-	Writer w;
-	w.put<int32_t>(1);
-	w.put<int32_t>(7);
-	w.put<int32_t>(0);
-	sn.data = w.d;
-	sn.h.bytes = (uint32_t)sn.data.size();
-	n.message(3 * S + 500 * MS, std::move(sn));
+	n.message(3 * S + 500 * MS, snapshot_from(2, 2, make_round(1, -1), 3, Save{ 1, 7, 0, {}, {} }));
 	CHECK(io.restores == 1 && c.done == 3 && n.usable(c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
 }
@@ -968,6 +960,177 @@ static void test_sum_kept()
 	value(part(0, 1, 3), { 1 });
 	CHECK(c.vals.size() == 4);
 	CHECK(!io.logged("WRONG"));
+}
+
+// M50: a value made long ago is asked for as soon as it is waited for; one at the front after the
+// wait. Node 8 on seat 2 (group 1 of three, with seat 3); node 0 on seat 0 makes its input, node 3
+// on seat 3 the other part of each sync.
+static void test_made_asked_at_once()
+{
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	lay.set.guard = false;
+	FakeIo io;
+	Core n(lay, 8, io);
+	n.start(1 * S, 1, lay.stores[8]);
+	n.loaded(1 * S + 1, n.epoch, true);
+	uint64_t t = 2 * S;
+	uint32_t counter = 0;
+	auto told = [&](int x, int seat, int32_t done) {
+		Record r;
+		r.seat = seat;
+		r.ready = true;
+		r.ver = 1u << 20;
+		r.counter = ++counter;
+		r.convs = { Said{ 1, make_round(1, -1), done, true } };
+		Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		m.h.flags = REC_PERIODIC;
+		m.h.src = x;
+		m.data = pack_record(r);
+		m.h.bytes = (uint32_t)m.data.size();
+		n.message(++t, std::move(m));
+	};
+	auto value = [&](int from, Name nm, std::vector<char> d, int32_t pos) {
+		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, nm.step, 1);
+		set_name(m.h, nm);
+		m.h.round = make_round(1, -1);
+		m.h.src = from;
+		m.h.pos = pos;
+		m.h.T = 1;
+		m.data = std::move(d);
+		m.h.bytes = (uint32_t)m.data.size();
+		n.message(++t, std::move(m));
+	};
+	auto hidden_in = [&](int32_t step) {	// group 0's output of a step: M, last, the token, the bytes
+		Writer w;
+		w.put<int32_t>(1);
+		w.put<int32_t>(7);
+		w.put<int32_t>(5);
+		w.put<int32_t>(0);
+		value(0, Name{ V_HIDDEN, 0, 0, step }, w.d, step);
+	};
+	// asked for that name now, and to whom
+	auto asked = [&](Name nm) {
+		std::set<int> to;
+		for (const auto &[x, m] : io.out) {
+			std::vector<Name> names;
+			if (m.h.type == K_ASK && unpack_names(m.data, names) && std::count(names.begin(), names.end(), nm))
+				to.insert(x);
+		}
+		return to;
+	};
+	auto done = [&](int32_t step) {
+		Done d;
+		d.hidden = { 1 };
+		n.done(++t, n.epoch, 1, n.convs.at(1).gen, step, std::move(d));
+	};
+	told(0, 0, -1);
+	told(3, 3, -1);
+	hidden_in(0);
+	Conv &c = n.convs.at(1);
+	CHECK(c.computing && c.step == 0);
+	// at the front: the other seat's part is on its way; not asked for before the wait
+	io.out.clear();
+	n.part_out(++t, n.epoch, 1, c.gen, 0, 0, { 3 });
+	n.tick(t += 10 * MS);
+	CHECK(asked(Name{ V_PART, 0, 3, 0 }).empty());
+	// node 3 says it has done step 2: the part was made; asked for at the next tick, not after the wait
+	told(3, 3, 2);
+	n.tick(t += 10 * MS);
+	CHECK(asked(Name{ V_PART, 0, 3, 0 }) == std::set<int>{ 3 });
+	value(3, Name{ V_PART, 0, 3, 0 }, { 4 }, 0);
+	CHECK(io.sums.size() == 1 && c.nsync == 1);
+	// the next sync: asked for at once, as the part goes out
+	io.out.clear();
+	n.part_out(++t, n.epoch, 1, c.gen, 0, 1, { 3 });
+	CHECK(asked(Name{ V_PART, 1, 3, 0 }) == std::set<int>{ 3 });
+	value(3, Name{ V_PART, 1, 3, 0 }, { 4 }, 0);
+	// the step done: the next one's input, made long ago, asked for at once from the node that makes it
+	io.out.clear();
+	done(0);
+	CHECK(!c.computing && asked(Name{ V_HIDDEN, 0, 0, 1 }) == std::set<int>{ 0 });
+	hidden_in(1);
+	done(1);
+	hidden_in(2);
+	io.out.clear();
+	done(2);
+	// step 3 is beyond what anyone said: its input is waited for
+	CHECK(c.done == 2 && asked(Name{ V_HIDDEN, 0, 0, 3 }).empty());
+	n.tick(t += 10 * MS);
+	CHECK(asked(Name{ V_HIDDEN, 0, 0, 3 }).empty());
+	n.tick(t += lay.ns(lay.set.wait_in_ms) + 30 * MS);
+	CHECK(asked(Name{ V_HIDDEN, 0, 0, 3 }) == std::set<int>{ 0 });
+	CHECK(!io.logged("WRONG"));
+
+	// A token too: node 4 on seat 0 (group 0 of two), node 2 on seat 2 makes the tokens.
+	Layout lay2 = ring_layout(2, 2, 8, 2, 0);
+	lay2.set.guard = false;
+	FakeIo io2;
+	Core n2(lay2, 4, io2);
+	n2.start(1 * S, 1, lay2.stores[4]);
+	n2.loaded(1 * S + 1, n2.epoch, true);
+	t = 2 * S;
+	auto told2 = [&](int x, int seat, int32_t done_) {
+		Record r;
+		r.seat = seat;
+		r.ready = true;
+		r.ver = 1u << 20;
+		r.counter = ++counter;
+		r.convs = { Said{ 1, make_round(1, -1), done_, true } };
+		Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		m.h.flags = REC_PERIODIC;
+		m.h.src = x;
+		m.data = pack_record(r);
+		m.h.bytes = (uint32_t)m.data.size();
+		n2.message(++t, std::move(m));
+	};
+	auto asked2 = [&](Name nm) {
+		std::set<int> to;
+		for (const auto &[x, m] : io2.out) {
+			std::vector<Name> names;
+			if (m.h.type == K_ASK && unpack_names(m.data, names) && std::count(names.begin(), names.end(), nm))
+				to.insert(x);
+		}
+		return to;
+	};
+	auto done2 = [&](int32_t step) {
+		Done d;
+		d.hidden = { 1 };
+		n2.done(++t, n2.epoch, 1, n2.convs.at(1).gen, step, std::move(d));
+	};
+	told2(2, 2, -1);
+	Request q;		// a prompt of one token (step 0), then a token a step
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	Msg rq = make_msg((uint16_t)K_REQUEST, 1, 0, 0, 0);
+	rq.h.round = make_round(1, -1);
+	rq.h.src = 8;
+	rq.data = pack_request(q);
+	rq.h.bytes = (uint32_t)rq.data.size();
+	n2.message(++t, std::move(rq));
+	Conv &c2 = n2.convs.at(1);
+	CHECK(c2.computing && c2.step == 0);
+	io2.out.clear();
+	done2(0);
+	n2.tick(t += 10 * MS);
+	CHECK(!c2.computing && asked2(Name{ V_TOKEN, 0, 0, 0 }).empty());
+	told2(2, 2, 2);		// the last group has done step 2: token 0 was made
+	n2.tick(t += 10 * MS);
+	CHECK(asked2(Name{ V_TOKEN, 0, 0, 0 }) == (std::set<int>{ 2, 8 }));	// a token's clients have it too
+	Msg tk = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+	set_name(tk.h, Name{ V_TOKEN, 0, 0, 0 });
+	tk.h.round = make_round(1, -1);
+	tk.h.gen = 1;
+	tk.h.src = 2;
+	tk.data.resize(4);
+	const int32_t tok0 = 9;
+	memcpy(tk.data.data(), &tok0, 4);
+	tk.h.bytes = 4;
+	n2.message(++t, std::move(tk));
+	CHECK(c2.computing && c2.step == 1);
+	io2.out.clear();
+	done2(1);		// token 1 was made too: asked for at once
+	CHECK(asked2(Name{ V_TOKEN, 0, 0, 1 }) == (std::set<int>{ 2, 8 }));
+	CHECK(!io2.logged("WRONG"));
 }
 
 // M45: the client's common save, told in its poll; a start-over from it, or from the empty state
@@ -1243,6 +1406,199 @@ static void test_relay_direct()
 	}
 }
 
+// The compute side's and the storage's answers (core.h): a sum that cannot be made, a state the
+// compute side lost, late answers, a save not kept; the whole state given to a node of the seat; a
+// conversation too long for the nodes' memory.
+static void test_contract()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	lay.set.guard = false;
+	lay.set.ctx = 40;
+	FakeIo io;
+	Core n(lay, 4, io);	// seat 0: group 0, with seat 1; node 0 is on seat 0 too
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.epoch, true);
+	uint64_t t = 2 * S;
+	auto request = [&](int m, int n_gen) {
+		Request q;
+		q.n_gen = n_gen;
+		q.prompt.assign(m, 5);
+		Msg rq = make_msg((uint16_t)K_REQUEST, 1, 0, 0, 0);
+		rq.h.round = make_round(1, -1);
+		rq.h.src = 8;
+		rq.data = pack_request(q);
+		rq.h.bytes = (uint32_t)rq.data.size();
+		n.message(++t, std::move(rq));
+	};
+	// 36 prompt tokens and 6 to generate need 41 positions: not taken, said once
+	request(36, 6);
+	request(36, 6);
+	CHECK(n.convs.count(1) && !n.convs.at(1).has_req && n.convs.at(1).too_long && io.jobs.empty());
+	int said = 0;
+	for (const std::string &l : io.lines)
+		said += l.find("do not fit") != std::string::npos;
+	CHECK(said == 1);
+	n.convs.erase(1);
+	request(36, 5);		// 40: taken
+	Conv &c = n.convs.at(1);
+	CHECK(c.has_req && c.computing && c.step == 0);
+	auto value = [&](Name nm, std::vector<char> d) {
+		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, nm.step, 1);
+		set_name(m.h, nm);
+		m.h.round = make_round(1, -1);
+		m.h.src = 5;
+		m.data = std::move(d);
+		m.h.bytes = (uint32_t)m.data.size();
+		n.message(++t, std::move(m));
+	};
+	const Name mine{ V_PART, 0, 0, 0 }, other{ V_PART, 0, 1, 0 };
+	// parts that do not add up: said, the other seat's goes and is waited for again, its own stays
+	io.bad_sum = true;
+	n.part_out(++t, n.epoch, 1, c.gen, 0, 0, { 3 });
+	value(other, { 4 });
+	CHECK(io.logged("do not add up") && io.sums.empty() && c.sync == 0 && c.vals.count(mine) && !c.vals.count(other));
+	CHECK(c.vals.at(mine).data == std::vector<char>{ 3 });
+	CHECK(c.block == std::vector<Name>{ other });
+	io.bad_sum = false;
+	value(other, { 4 });
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.sync == -1);
+	// late answers: of the state before (gen), of the share before (epoch)
+	n.part_out(++t, n.epoch, 1, c.gen - 1, 0, 1, { 1 });
+	n.part_out(++t, n.epoch - 1, 1, c.gen, 0, 1, { 1 });
+	CHECK(c.sync == -1 && c.vals.size() == 1);
+	Done d;
+	d.hidden = { 1 };
+	n.done(++t, n.epoch, 1, c.gen - 1, 0, Done(d));
+	n.done(++t, n.epoch - 1, 1, c.gen, 0, Done(d));
+	CHECK(c.computing && c.done == -1);
+	n.done(++t, n.epoch, 1, c.gen, 0, Done(d));
+	CHECK(c.done == 0 && !c.computing);	// step 1's input is step 0's token, from the last group
+	n.loaded(++t, n.epoch - 1, false);	// a share read long replaced: nothing
+	CHECK(n.ready && n.seat == 0);
+	// the whole state asked for by node 0 of its seat: taken between steps, given as a save is
+	Msg rq = make_msg((uint16_t)K_SNAPREQ, 1, (uint32_t)NO_STATE, 0, 0);
+	rq.h.round = make_round(1, -1);
+	rq.h.src = 0;
+	rq.h.from = 0;
+	n.message(++t, std::move(rq));
+	CHECK(c.snap_for.count(0) && io.snapshots == 1 && c.snapping);
+	io.out.clear();
+	n.snapshot_ready(++t, n.epoch, 1, c.gen - 1, c.n_past, { 9 });	// late: nothing
+	CHECK(io.out.empty() && c.snapping);
+	n.snapshot_ready(++t, n.epoch, 1, c.gen, c.n_past, { 9, 8 });
+	CHECK(!c.snapping && c.snap_for.empty() && io.out.size() == 1 && io.out[0].first == 0);
+	const Msg &sn = io.out[0].second;
+	Save got;
+	CHECK(sn.h.type == K_SNAPSHOT && sn.h.to == 0 && (int32_t)sn.h.step == 0 && unpack_save(sn.data, got));
+	CHECK(got.M == c.M && got.last == c.last && got.n_past == c.n_past && got.blob == (std::vector<char>{ 9, 8 }));
+	// the compute side lost the state: as if it had none (a late word of it, nothing)
+	n.lost(++t, n.epoch, 1, c.gen - 1);
+	CHECK(c.has_state);
+	const uint32_t g = c.gen;
+	n.lost(++t, n.epoch, 1, g);
+	CHECK(!c.has_state && !c.computing && c.gen == g + 1 && io.logged("lost its state"));
+	Record r0;		// node 0 is ready on seat 0
+	r0.seat = 0;
+	r0.ready = true;
+	r0.ver = r0.counter = 1;
+	Msg rm = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	rm.h.src = 0;
+	rm.data = pack_record(r0);
+	rm.h.bytes = (uint32_t)rm.data.size();
+	n.message(++t, std::move(rm));
+	io.out.clear();
+	n.tick(t + 600 * MS);	// it asks its seat for the whole state
+	bool asked = false;
+	for (const auto &[x, m] : io.out)
+		asked = asked || (m.h.type == K_SNAPREQ && x == 0);
+	CHECK(asked);
+	// a save the storage could not keep is not said to be held
+	io.flash_full = true;
+	n.keep_save(1, 0, 3, { 1, 2 });
+	CHECK(!n.saves.count(1) && io.logged("could not be kept"));
+	io.flash_full = false;
+	n.keep_save(1, 0, 3, { 1, 2 });
+	CHECK(n.saves.count(1) && n.saves.at(1).count({ 0, 3 }));
+	// the client does not start a conversation that does not fit
+	FakeIo cio;
+	Client big(lay, cio, 8, 2, std::vector<int32_t>(40, 5), 2);
+	big.start(1 * S);
+	CHECK(!big.on && cio.logged("does not fit"));
+	Client fits(lay, cio, 8, 3, std::vector<int32_t>(39, 5), 2);
+	fits.start(1 * S);
+	CHECK(fits.on);
+}
+
+// M47, the client's side: it asks a node through others when it has not heard from it directly for
+// two periods, and a node that is gone only every four periods.
+static void test_client_relay()
+{
+	for (bool direct : { true, false }) {
+		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		lay.set.relay_direct = direct;
+		FakeIo io;
+		Client c(lay, io, 8, 1, { 5, 5 }, 4);
+		c.start(1 * S);
+		auto from = [&](uint64_t t, int x, int via) {	// a record of node x, through via (-1: directly)
+			Record r;
+			r.seat = lay.home(x);
+			r.ready = true;
+			Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+			m.h.src = x;
+			m.h.flags = REC_PERIODIC;
+			m.data = pack_record(r);
+			m.h.bytes = (uint32_t)m.data.size();
+			if (via >= 0) {
+				Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+				w.h.src = via;
+				w.h.pos = 8;
+				w.data = pack_inner(m);
+				w.h.bytes = (uint32_t)w.data.size();
+				c.message(t, std::move(w));
+			} else
+				c.message(t, std::move(m));
+		};
+		auto relayed = [&](uint64_t t) {	// asks node 1 at t: through others too?
+			io.out.clear();
+			c.now = t;
+			Msg q = c.msg(K_ASK);
+			q.data = pack_names({ Name{ V_TOKEN, 0, 0, 1 } });
+			c.ask_to(1, std::move(q));
+			bool through = false, straight = false;
+			for (const auto &[to, m] : io.out) {
+				through = through || (m.h.type == K_RELAY && m.h.pos == 1);
+				straight = straight || (m.h.type == K_ASK && to == 1);
+			}
+			CHECK(straight);
+			return through;
+		};
+		for (int x = 0; x < lay.N; x++)
+			from(1 * S + 1, x, -1);
+		for (uint64_t t = 2; t <= 5; t++) {
+			for (int x = 0; x < lay.N; x++)
+				if (x != 1)
+					from(t * S, x, -1);
+			from(t * S + 1, 1, 2);
+		}
+		CHECK(!relayed(2 * S + 2));			// heard directly a period ago
+		CHECK(relayed(5 * S + 2) == direct);		// directly four periods ago, through 2 since
+		std::vector<bool> got;
+		for (uint64_t t = 6; t <= 15; t++) {
+			for (int x = 0; x < lay.N; x++)
+				if (x != 1)
+					from(t * S, x, -1);
+			got.push_back(relayed(t * S + 2));
+		}
+		CHECK(c.gone(1));
+		// heard (through 2) at 5 s + 1 ns, gone_ms 4 s: gone from 9 s. Through others at 6, 7, 8;
+		// gone, four periods after the last time: 12
+		if (direct)
+			CHECK(got == (std::vector<bool>{ true, true, true, false, false, false, true, false, false, false }));
+		else	// heard (through 2) at 5 s: through others from 7 s on, every period
+			CHECK(got == (std::vector<bool>{ false, true, true, true, true, true, true, true, true, true }));
+	}
+}
+
 static void test_saves_node()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -1349,10 +1705,13 @@ int main()
 	test_leaves_for_farther();
 	test_takes_farther_state();
 	test_sum_kept();
+	test_made_asked_at_once();
 	test_saves_client();
 	test_saves_node();
 	test_common_round();
 	test_relay_direct();
+	test_client_relay();
+	test_contract();
 	test_admit();
 	printf("core-tests: %d checks passed\n", checks);
 	return 0;

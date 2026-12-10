@@ -159,7 +159,6 @@ void udp_send(int fd, const std::string &ip, int port, const Msg &m)
 		return;
 	MsgHeader h = m.h;
 	h.bytes = m.data.size();
-	h.sent_ns = now_ns();
 	iovec iov[2] = { { &h, sizeof(h) }, { (void *)m.data.data(), m.data.size() } };
 	msghdr mh{};
 	mh.msg_name = &a;
@@ -247,7 +246,6 @@ void Sender::start_to(const std::string &ip, int port, int timeout_ms)
 					continue;
 				}
 			}
-			m.h.sent_ns = now_ns();
 			iovec iov[2] = { { &m.h, sizeof(m.h) }, { m.data.data(), m.data.size() } };
 			const int cnt = m.data.empty() ? 1 : 2;
 			int idx = 0;		// the first piece not yet written whole
