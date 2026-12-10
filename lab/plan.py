@@ -1,4 +1,5 @@
-"""Lay the model out over the nodes of a pipeline and write the plan file swarm-node reads.
+"""The first stage's layouts: the model over the nodes of a pipeline or of split groups (the plan
+file the runtime's nodes read is lab.rt's).
 
 Each layer costs the bytes it reads per token (`model-info --costs`: its weights, with 8 of the
 256 stacked experts); the output head (523 MiB, about 8 layers) goes either with the last node
@@ -14,7 +15,6 @@ head's K and V projections and 1/P of the rest; the last group's nodes hold the 
 """
 import subprocess
 from itertools import pairwise
-from pathlib import Path
 
 from lab import BUILD
 

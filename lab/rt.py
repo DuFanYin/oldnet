@@ -20,14 +20,17 @@ threads, and adds the pieces in an order that depends on how many there are.
 Where the processes run: on this host as they are (every node at this host's address), or with
 --emulate DEVICE on the emulator (sim/, docs/emulator.md; needs root): every node and client in a
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch with the
-device's link (100 Mbit for duo256m; --loss), its memory bandwidth capped by resctrl and its CPU
-padded to the device's (the plan's pad line), the hardware threads of --cpus shared in turn
+device's link (100 Mbit for duo256m; --loss), its memory bandwidth capped by resctrl (one group a
+set of threads: the nodes on them take turns) and its CPU padded to the device's (the plan's pad
+line), the hardware threads of --cpus shared in turn
 (placement interleave: node i on the i-th thread, so that a group's P nodes are on P different cores;
 with more nodes than seats, the nodes that compute at once on different threads, see placement();
 checked before the nodes start, and network.json says which process runs in which of the emulator's
 nodes). The default --cpus are CCD 0-2's 45 threads, the first stage's.
-At most 32 node processes on this host without the owner's approval; at most 256 emulated (the owner
-approved about 240 for phase 2's step 4, 2026-12-10).
+At most 32 node processes on this host without the owner's approval; at most 244 processes emulated,
+nodes and clients (the owner approved about 240 for phase 2's step 4, 2026-12-10: 240 nodes and up to
+4 clients). --emulate takes a device emulated in real time (dilation 1: duo256m), or host (the
+network only). The run cleans up after itself however it ends: Ctrl-C, SIGTERM, SIGHUP.
 
 Measured besides the tokens (summary.txt; mem.tsv, counts.tsv): each node's memory from when every
 node is ready (its process's peak resident memory, reset then; emulated, its cgroup's anonymous and
@@ -56,7 +59,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -68,9 +71,14 @@ RT_REF = REF / "rt"
 RUNS = ROOT / "runs" / "rt"
 BASE_PORT = 7100
 MAX_NODES = 32
-MAX_EMULATED = 256
+MAX_EMULATED = 244       # processes: nodes and clients
 DUO_CPUS = "0-23,32-38,40-46,48-54"     # CCD 0-2, 15 threads each (docs/results/fewest-nodes.md)
 MIB = 1 << 20
+
+
+def group_of(a, i):
+    """the group of node i's home seat (node i's is seat i mod S)"""
+    return (i % (a.groups * a.P)) // a.P
 
 
 def no_core():
@@ -132,7 +140,7 @@ def options(argv=None):
     ap.add_argument("--copies", type=int, default=1, help="nodes a seat (N = copies * G * P)")
     ap.add_argument("--nodes", type=int, default=0, help="N, instead of copies")
     ap.add_argument("--store", type=int, default=1, help="shares a node stores at first")
-    ap.add_argument("--seg", type=int, default=64, help="a prompt's segments, tokens at most")
+    ap.add_argument("--seg", type=int, default=8, help="a prompt's segments, tokens at most")
     ap.add_argument("--prompt", action="append", default=[], help="a conversation's prompt (repeat)")
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
@@ -147,7 +155,8 @@ def options(argv=None):
                     help="a broken run: 1 parts added in the reverse order (P > 2), 2 sums one ulp off")
     ap.add_argument("--emulate", default="", metavar="DEVICE",
                     help="every process on the emulator as DEVICE (sim/devices.py: duo256m; host: the network only)")
-    ap.add_argument("--cpus", default=DUO_CPUS, help="emulated: the hardware threads the processes share")
+    ap.add_argument("--cpus", default=None, help=f"emulated: the hardware threads the processes share (default "
+                    f"{DUO_CPUS})")
     ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
                     "(default the device's)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
@@ -167,19 +176,26 @@ def options(argv=None):
     a.N = a.nodes or a.copies * S
     if any(s.split("=")[0] == "seg_len" for s in a.set):
         sys.exit("lab.rt: the segments' length is --seg (the reference is cut by it too)")
-    most = MAX_EMULATED if a.emulate else MAX_NODES
-    if a.N > most:
-        sys.exit(f"lab.rt: {a.N} node processes: more than {most} needs the owner's approval")
+    if a.emulate and a.N + len(a.prompt) > MAX_EMULATED:
+        sys.exit(f"lab.rt: {a.N} nodes and {len(a.prompt)} clients: more than {MAX_EMULATED} processes needs the "
+                 f"owner's approval")
+    if not a.emulate and a.N > MAX_NODES:
+        sys.exit(f"lab.rt: {a.N} node processes: more than {MAX_NODES} needs the owner's approval")
     if a.N < S:
         sys.exit(f"lab.rt: {a.N} nodes for {S} seats")
+    a.faults = faults(a.fault, a.N)
     if a.emulate:
         from sim.devices import DEVICES
         if a.emulate not in DEVICES:
             sys.exit(f"lab.rt: --emulate {a.emulate}: one of {', '.join(DEVICES)}")
+        if DEVICES[a.emulate].dilation != 1 and a.emulate != "host":
+            sys.exit(f"lab.rt: --emulate {a.emulate}: its nodes are emulated in dilated time; lab.rt runs in real "
+                     f"time (duo256m, or host: the network only)")
         if os.geteuid() != 0:
             sys.exit("lab.rt: --emulate needs root: docker exec -u root swarm uv run -m lab.rt ...")
-    elif a.node_mem or a.loss:
-        sys.exit("lab.rt: --node-mem and --loss are the emulator's (--emulate)")
+        a.cpus = a.cpus or DUO_CPUS
+    elif a.node_mem or a.loss or a.cpus:
+        sys.exit("lab.rt: --node-mem, --loss and --cpus are the emulator's (--emulate)")
     return a
 
 
@@ -198,19 +214,25 @@ def write_plan(a, d, place, log_t0):
     return d / "plan.txt"
 
 
-def faults(specs):
+def faults(specs, N):
     """[(t, what, node)] in time order: what is kill, restart, stop or cont"""
     ev = []
     for f in specs:
         kind, _, rest = f.partition(":")
         node, _, when = rest.partition("@")
-        if kind == "stop":
-            t1, _, t2 = when.partition("-")
-            ev += [(float(t1), "stop", int(node)), (float(t2), "cont", int(node))]
-        elif kind in ("kill", "restart"):
-            ev.append((float(when), kind, int(node)))
-        else:
-            sys.exit(f"lab.rt: unknown fault {f}")
+        try:
+            i = int(node)
+            if kind == "stop":
+                t1, _, t2 = when.partition("-")
+                ev += [(float(t1), "stop", i), (float(t2), "cont", i)]
+            elif kind in ("kill", "restart"):
+                ev.append((float(when), kind, i))
+            else:
+                sys.exit(f"lab.rt: unknown fault {f}")
+        except ValueError:
+            sys.exit(f"lab.rt: --fault {f}: kill:I@T, restart:I@T, stop:I@T1-T2")
+        if not 0 <= i < N:
+            sys.exit(f"lab.rt: --fault {f}: no node {i} of {N}")
     return sorted(ev)
 
 
@@ -235,8 +257,8 @@ class Local:
 
 
 class Emulated:
-    """the emulator: process i in node i's namespace, cgroup and resctrl group (the clients after the
-    nodes); multicast within the one switch"""
+    """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the clients
+    after the nodes) and the resctrl group of that node's threads; multicast within the one switch"""
     multicast = "1 0"
 
     def __init__(self, st, pad, slot):
@@ -298,7 +320,7 @@ def placement(topo, N, S, P):
             for s in window:
                 on[core[cpu[s]]] = on.get(core[cpu[s]], 0) + 1
             window.sort(key=lambda s: on[core[cpu[s]]] > 1)
-        for n, s in zip(first + more, window):
+        for n, s in zip(first + more, window, strict=False):
             slot[n] = s
         groups.append((g, first, more))
     shared = 0                  # first nodes on a core with another node of their group
@@ -324,7 +346,8 @@ def place_of(a, d):
     n = a.N + len(a.prompt)
     threads = len(parse_list(a.cpus))
     share = Fraction(1, -(-n // threads)) if n > threads else Fraction(1)
-    cfg = h.pi_nodes(f"rt{a.N}", n, f"{a.node_mem or dev.memory_mib}M", 1, placement="interleave" if share < 1 else "spread",
+    cfg = h.pi_nodes(f"rt{a.N}", n, f"{a.node_mem or dev.memory_mib}M", 1,
+                     placement="interleave" if share < 1 else "spread",
                      cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link, rdt=a.emulate != "host", share=share)
     shim = Shim(d)
     with h.up(shim, cfg) as st:
@@ -350,7 +373,15 @@ def proc_status(pid):
     return int(v.get("VmHWM", 0)) * 1024, int(v.get("VmRSS", 0)) * 1024
 
 
-def cgroup_memory(cg):
+def memory_events(cg):
+    """a cgroup's memory.events, {name: count} ({} if unreadable)"""
+    try:
+        return {k: int(v) for k, v in (line.split() for line in (cg / "memory.events").read_text().splitlines())}
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def memory_stat(cg):
     """anon, sock, kernel, file, file_dirty of a cgroup's memory.stat, bytes (None if unreadable)"""
     try:
         text = (cg / "memory.stat").read_text()
@@ -385,7 +416,7 @@ class MemWatch:
         self._stop = threading.Event()
 
     def reset(self):
-        for i, p in self.run.nodes.items():
+        for p in self.run.nodes.values():
             try:
                 Path(f"/proc/{p.pid}/clear_refs").write_text("5")
                 self.reset_pids.add(p.pid)
@@ -401,7 +432,7 @@ class MemWatch:
             if ps is None:
                 continue
             cg = self.run.place.cgroup(i)
-            cm = cgroup_memory(cg) if cg else None
+            cm = memory_stat(cg) if cg else None
             v = [ps[0], ps[1], *(cm[:3] if cm else (0, 0, 0))]
             v.append(sum(v[2:5]))
             v += cm[3:5] if cm else (0, 0)
@@ -411,7 +442,7 @@ class MemWatch:
             for k in range(len(v)):
                 m[k] = max(m[k], v[k])
             old = self.last.get(key)
-            if old is None or max(abs(a - b) for a, b in zip(v, old)) >= MIB // 4:
+            if old is None or max(abs(a - b) for a, b in zip(v, old, strict=True)) >= MIB // 4:
                 self.last[key] = v
                 self.out.write(f"{t:.2f}\t{i}\t{p.pid}\t" + "\t".join(f"{x / MIB:.2f}" for x in v[:5] + v[6:]) + "\n")
 
@@ -436,9 +467,8 @@ class MemWatch:
             try:
                 self.cg_peak[i] = int((cg / "memory.peak").read_text()) if cg else None
                 if cg:
-                    ev = dict(line.split() for line in (cg / "memory.events").read_text().splitlines())
                     full = next(x for x in (cg / "memory.pressure").read_text().splitlines() if x.startswith("full"))
-                    self.cg_stall[i] = (int(ev.get("max", 0)), int(full.split("total=")[1]))
+                    self.cg_stall[i] = (memory_events(cg).get("max", 0), int(full.split("total=")[1]))
             except (OSError, StopIteration, ValueError, IndexError):
                 pass
         return False
@@ -446,7 +476,6 @@ class MemWatch:
     def lines(self, a):
         """the summary: the most of every node reset when all were ready, the group it is in, and the
         processes started during the run"""
-        S = a.groups * a.P
         out = []
         ready = {k: v for k, v in self.most.items() if k[1] in self.reset_pids}
         if ready:
@@ -457,15 +486,16 @@ class MemWatch:
                     continue
                 (i, _), v = max(ready.items(), key=lambda e: e[1][k])
                 xs = sorted(x[k] for x in ready.values())
-                out.append(f"  memory, {name}: the most {v[k] / MIB:.1f} MiB (node {i}, group {(i % S) // a.P}), "
+                out.append(f"  memory, {name}: the most {v[k] / MIB:.1f} MiB (node {i}, group {group_of(a, i)}), "
                            f"median {xs[len(xs) // 2] / MIB:.1f}")
             loaded = sorted(self.first[k] for k in ready)
-            out.append(f"  memory once loaded (resident at the first look): {loaded[0] / MIB:.1f}-{loaded[-1] / MIB:.1f} MiB")
+            out.append(f"  memory once loaded (resident at the first look): {loaded[0] / MIB:.1f}-"
+                       f"{loaded[-1] / MIB:.1f} MiB")
         peaks = {i: v for i, v in self.cg_peak.items() if v}
         if peaks:
             i, v = max(peaks.items(), key=lambda e: e[1])
             out.append(f"  memory, the cgroup's peak since it was made (the share's read included): the most "
-                       f"{v / MIB:.1f} MiB (node {i}, group {(i % S) // a.P})")
+                       f"{v / MIB:.1f} MiB (node {i}, group {group_of(a, i)})")
         if self.cg_stall:
             i, v = max(self.cg_stall.items(), key=lambda e: e[1][1])
             at_max = sum(1 for x in self.cg_stall.values() if x[0])
@@ -473,7 +503,7 @@ class MemWatch:
             out.append(f"  memory, cgroups that reached memory.max: {at_max} of {len(self.cg_stall)} "
                        f"(the most {max(x[0] for x in self.cg_stall.values())} times); stalled on memory "
                        f"(memory.pressure, full, since made): the most {v[1] / 1e6:.1f} s (node {i}, group "
-                       f"{(i % S) // a.P}), {over} nodes 1 s or more")
+                       f"{group_of(a, i)}), {over} nodes 1 s or more")
         for (i, pid), v in sorted(self.most.items()):
             if pid not in self.reset_pids:
                 cg = f", anonymous {v[2] / MIB:.1f}, socket {v[3] / MIB:.1f}" if self.run.place.cgroup(i) else ""
@@ -486,19 +516,21 @@ COUNT_RES = {
     "net": re.compile(r"messages in: (\d+) tcp, (\d+) udp, (\d+) multicast, (\d+) bytes; out: (\d+) tcp, (\d+) udp, "
                       r"(\d+) multicast, (\d+) bytes; dropped going out (\d+)"),
     "core": re.compile(r"values pushed (\d+) \((\d+) bytes\), by rule L (\d+) \((\d+) bytes\) in (\d+) times; answered "
-                       r"(\d+) \((\d+) bytes\); saves pushed (\d+) \((\d+) bytes\), answered (\d+) \((\d+) bytes\); asks "
+                       r"(\d+) \((\d+) bytes\); saves pushed (\d+) \((\d+) bytes\), answered (\d+) \((\d+) bytes\); "
+                       r"asks "
                        r"(\d+) \(at once (\d+) times; names: parts (\d+), inputs (\d+), tokens (\d+)\); said no (\d+); "
                        r"values kept at most (\d+) bytes"),
-    "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at syncs ([\d.]+) s\); prompt (\d+) of (\d+) "
-                        r"tokens \(computing ([\d.]+) s, at syncs ([\d.]+) s\)"),
+    "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at syncs ([\d.]+) s, for the CPU ([\d.]+) s\); "
+                        r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at syncs ([\d.]+) s, for the CPU "
+                        r"([\d.]+) s\)"),
 }
 COUNT_NAMES = {
     "net": ("in_tcp", "in_udp", "in_mc", "in_bytes", "out_tcp", "out_udp", "out_mc", "out_bytes", "dropped"),
     "core": ("pushed", "pushed_bytes", "pushed_L", "pushed_L_bytes", "L_times", "answered", "answered_bytes",
              "saves_pushed", "saves_pushed_bytes", "saves_answered", "saves_answered_bytes", "asks", "asks_at_once",
              "asked_parts", "asked_inputs", "asked_tokens", "said_no", "values_kept_most"),
-    "times": ("decode_steps", "decode_compute_s", "decode_sync_s", "prompt_steps", "prompt_tokens", "prompt_compute_s",
-              "prompt_sync_s"),
+    "times": ("decode_steps", "decode_compute_s", "decode_sync_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
+              "prompt_compute_s", "prompt_sync_s", "prompt_cpu_s"),
 }
 
 
@@ -510,14 +542,15 @@ def counts_of(log):
         for m in rx.finditer(log):
             last = m
         if last:
-            out.update(zip(COUNT_NAMES[kind], (float(x) if "." in x else int(x) for x in last.groups())))
+            out.update(zip(COUNT_NAMES[kind], (float(x) if "." in x else int(x) for x in last.groups()), strict=True))
     return out
 
 
 SHARE_RES = (     # groups: seat, from node, GiB, seconds (absent: -1, 0)
     ("copied", re.compile(r"copied seat (?P<seat>\d+)'s share from node (?P<src>\d+) \((?P<gib>[\d.]+) GiB.*?\) "
                           r"in (?P<s>[\d.]+) s")),
-    ("copy failed", re.compile(r"could not copy seat (?P<seat>\d+)'s share from node (?P<src>\d+) \((?P<s>[\d.]+) s\)")),
+    ("copy failed", re.compile(r"could not copy seat (?P<seat>\d+)'s share from node (?P<src>\d+) "
+                               r"\((?P<s>[\d.]+) s\)")),
     ("read", re.compile(r"read seat (?P<seat>\d+)'s share \(layers.*?, (?P<gib>[\d.]+) GiB.*?\) in (?P<s>[\d.]+) s")),
 )
 
@@ -545,9 +578,12 @@ class Run:
         self.dir = RUNS / (stamp + (f"-{a.name}" if a.name else ""))
         self.dir.mkdir(parents=True)
         self.nodes = {}
+        self.clients = {}       # conversation (from 0) -> its client's process
         self.started = {}       # node -> how many times its process was started
         self.killed = set()     # processes ended by the run, not by themselves
         self.log_t0 = 0         # the plan's log_t0
+        self.place = None       # Local or Emulated, and the plan file: set once the place is up (main)
+        self.plan = None
 
     def log_time(self):
         """now, as the processes' logs count it"""
@@ -602,7 +638,9 @@ class Run:
         time.sleep(0.5)
 
     def stop_all(self):
-        for p in self.nodes.values():
+        """every node and client still running, killed (a stopped one continued first)"""
+        ps = list(self.nodes.values()) + list(self.clients.values())
+        for p in ps:
             if p.poll() is None:
                 try:
                     p.send_signal(signal.SIGCONT)
@@ -610,58 +648,59 @@ class Run:
                     p.kill()
                 except ProcessLookupError:
                     pass
-        for p in self.nodes.values():
+        for p in ps:
             p.wait()
 
-    def cgroup_memory(self, i):
-        """emulated: node i's cgroup's oom kills and the most memory it held (bytes); {} otherwise"""
-        cg = self.place.cgroup(i) if self.a.emulate else None
-        try:
-            ev = dict(line.split() for line in (cg / "memory.events").read_text().splitlines())
-            return {"oom_kill": int(ev.get("oom_kill", 0)), "peak": int((cg / "memory.peak").read_text())}
-        except (OSError, TypeError, ValueError):
-            return {}
-
     def how_ended(self, i):
-        """a node whose process ended: how, and what its cgroup says of its memory"""
+        """a node whose process ended: how, and, emulated, its cgroup's oom kills and most memory"""
         rc = self.nodes[i].returncode
         how = f"killed by signal {-rc}" if rc is not None and rc < 0 else f"exit status {rc}"
-        cg = self.cgroup_memory(i)
-        return f"  node {i}: {how}" + (f"; its cgroup: oom_kill {cg['oom_kill']}, at most {cg['peak'] / 2**20:.1f} MiB"
-                                       if cg else "")
+        cg = self.place.cgroup(i)
+        try:
+            peak = int((cg / "memory.peak").read_text()) if cg else None
+        except (OSError, ValueError):
+            peak = None
+        if peak is None:
+            return f"  node {i}: {how}"
+        return (f"  node {i}: {how}; its cgroup: oom_kill {memory_events(cg).get('oom_kill', 0)}, at most "
+                f"{peak / MIB:.1f} MiB")
 
     def oom_killed(self):
         """emulated: the nodes whose cgroup killed a process for memory"""
-        out = []
-        for i in range(self.a.N):
-            cg = self.place.cgroup(i)
-            try:
-                ev = dict(line.split() for line in (cg / "memory.events").read_text().splitlines()) if cg else {}
-            except OSError:
-                ev = {}
-            if int(ev.get("oom_kill", 0)):
-                out.append(i)
-        return out
+        cgs = {i: self.place.cgroup(i) for i in range(self.a.N)}
+        return [i for i, cg in cgs.items() if cg and memory_events(cg).get("oom_kill")]
 
 
 def summary_of(out_path, want):
     """a client's result: its tokens against the reference, when they came"""
-    lines = dict(l.split(" ", 1) for l in out_path.read_text().splitlines() if " " in l) if out_path.exists() else {}
+    text = out_path.read_text() if out_path.exists() else ""
+    lines = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
     toks = [int(x) for x in lines.get("tokens", "").split()]
     ms = [float(x) for x in lines.get("ms", "").split()]
     rest = lines.get("startovers", "0 assigns 0").split()
     same = toks == want
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
-    gaps = [b - a for a, b in zip(ms, ms[1:])]
+    gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
     longest = max(range(len(gaps)), key=lambda k: gaps[k]) if gaps else None
     return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None,
             "rate": (len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
             "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None,
-            "startovers": int(rest[0]), "assigns": int(rest[2]), "ms": ms}
+            "startovers": int(rest[0]), "assigns": int(rest[2])}
+
+
+def ended_by(sig, frame):
+    """Ctrl-C, SIGTERM, SIGHUP: out through every finally (the processes killed, the emulator down); a
+    second signal does not cut that short"""
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)
+    os.write(2, f"lab.rt: {signal.Signals(sig).name}: stopping every process\n".encode())
+    raise SystemExit(128 + sig)
 
 
 def main(argv=None):
     a = options(argv)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, ended_by)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
     want = references(a.model, a.P, a.seg, a.n_gen, prompts, a.threads, a.bin)
     r = Run(a)
@@ -670,15 +709,15 @@ def main(argv=None):
             r.place = place
             r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' now_ns
             r.plan = write_plan(a, r.dir, place, r.log_t0)
-            ok, text = run(a, r, prompts, want, shim)
+            ok, text = report(a, r, prompts, want, shim, run(a, r, prompts, shim))
+        print(text, flush=True)
+        (r.dir / "summary.txt").write_text(" ".join(sys.argv) + "\n" + text + "\n")
     finally:
+        for i in range(a.N):        # the nodes' storage: saves can be large, however the run ended
+            shutil.rmtree(r.dir / f"n{i}" / "saves", ignore_errors=True)
         if a.emulate:
             from sim import give_back
             give_back(r.dir, RT_REF)
-    print(text, flush=True)
-    (r.dir / "summary.txt").write_text(" ".join(sys.argv) + "\n" + text + "\n")
-    for i in range(a.N):        # the nodes' storage: saves can be large
-        shutil.rmtree(r.dir / f"n{i}" / "saves", ignore_errors=True)
     return 0 if ok else 1
 
 
@@ -687,55 +726,57 @@ def step_times(a, counts):
     seat's group), summed over the groups, as the first stage's lab.analyze did; per token"""
     out = []
     for kind, steps, per in (("decode", "decode_steps", "decode_steps"), ("prompt", "prompt_steps", "prompt_tokens")):
-        comp = sync = 0.0
+        comp = sync = cpu = 0.0
         groups = 0
         for g in range(a.groups):
-            ns = [c for i, c in counts.items() if (i % (a.groups * a.P)) // a.P == g and c.get(steps)]
+            ns = [c for i, c in counts.items() if group_of(a, i) == g and c.get(steps)]
             if ns:
                 groups += 1
                 comp += sum(c[f"{kind}_compute_s"] / c[per] for c in ns) / len(ns)
                 sync += sum(c[f"{kind}_sync_s"] / c[per] for c in ns) / len(ns)
+                cpu += sum(c[f"{kind}_cpu_s"] / c[per] for c in ns) / len(ns)
         if groups:
             out.append(f"  a {kind} token's time, each group's nodes averaged, summed over {groups} groups: computing "
-                       f"{comp:.2f} s, at syncs {sync:.2f} s (the rest of the token's time: between steps)")
+                       f"{comp:.2f} s, at syncs {sync:.2f} s, then for the CPU (another conversation's step on it) "
+                       f"{cpu:.2f} s (the rest of the token's time: between steps)")
     return out
 
 
-def run(a, r, prompts, want, shim):
+def run(a, r, prompts, shim):
+    """The run: the nodes started, the clients once every node is ready (the late ones later), the
+    faults when due; every process killed at the end however it ends. What it saw, for report()."""
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
     print(f"lab.rt: {a.groups} x {a.P} seats, {a.N} nodes {where}, {len(prompts)} conversation(s): {r.dir}", flush=True)
     for i in range(a.N):
         r.start_node(i)
-    noise = None
     try:
         took = r.wait_ready()
         print(f"  every node ready after {took:.1f} s", flush=True)
         if shim is not None:
             from sim import harness as h
             noise = h.Noise(shim, r.place.st, "conversations")
-        with MemWatch(r) as mem:
-            if noise:
-                noise.__enter__()
-            clients = {}
-
+        else:
+            noise = nullcontext()
+        with MemWatch(r) as mem, noise:
             def start_client(k):
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 cid = a.N + k
                 cmd = [a.bin / "swarm-client", "--plan", r.plan, "--id", cid, "--ip", r.place.ip(cid),
                        "--port", BASE_PORT + cid, "--conv", k + 1, "--prompt", r.dir / f"prompt{k}.txt",
                        "--n-gen", a.n_gen, "--out", r.dir / f"client{k}.out", "--timeout", a.timeout]
-                clients[k] = r.place.popen(cid, cmd, open(r.dir / f"client{k}.log", "w"))
+                r.clients[k] = r.place.popen(cid, cmd, open(r.dir / f"client{k}.log", "w"))
 
             for k in range(len(prompts)):
                 if k not in a.late:
                     start_client(k)
             t0 = time.time()
-            print(f"  the clients start at {r.log_time():.1f} s in the logs (the times below are since then)", flush=True)
-            pending = faults(a.fault)
-            while len(clients) < len(prompts) or any(c.poll() is None for c in clients.values()):
+            print(f"  the clients start at {r.log_time():.1f} s in the logs (the times below are since then)",
+                  flush=True)
+            pending = list(a.faults)
+            while len(r.clients) < len(prompts) or any(c.poll() is None for c in r.clients.values()):
                 now = time.time() - t0
                 for k, t in a.late.items():
-                    if k not in clients and now >= t:
+                    if k not in r.clients and now >= t:
                         print(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): conversation {k + 1} starts",
                               flush=True)
                         start_client(k)
@@ -748,14 +789,20 @@ def run(a, r, prompts, want, shim):
                         r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
                 time.sleep(0.05)
             took = time.time() - t0
-            if noise:
-                noise.__exit__(None, None, None)
-            r.ask_counts()
+        r.ask_counts()
         crashed = r.ended_by_themselves()
         oom = r.oom_killed() if a.emulate else []
     finally:
         r.stop_all()
-    wrong = [l for i in range(a.N) for l in r.node_log(i).splitlines() if "WRONG" in l]
+    return {"took": took, "pending": pending, "crashed": crashed, "oom": oom, "mem": mem}
+
+
+def report(a, r, prompts, want, shim, seen):
+    """the summary's lines and the verdict: every conversation's tokens against the reference, no node
+    WRONG, none ended by itself, every fault happened; then the memory, what the nodes sent and asked,
+    a token's time, the shares copied and read"""
+    wrong = [line for i in range(a.N) for line in r.node_log(i).splitlines() if "WRONG" in line]
+    crashed, pending = seen["crashed"], seen["pending"]
     ok = not wrong and not crashed
     lines = []
     for k in range(len(prompts)):
@@ -765,14 +812,14 @@ def run(a, r, prompts, want, shim):
                                             else f"{s['n']} of {len(want[k])} tokens")
         per = f"{1 / s['rate']:.2f} s a token" if s["rate"] else "-"
         lines.append(f"  conversation {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
-                     f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before token "
-                     f"{s['pause_at']}); start-overs {s['startovers']}, seats filled {s['assigns']}")
+                     f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
+                     f"token {s['pause_at']}); start-overs {s['startovers']}, seats filled {s['assigns']}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
-    if oom:
-        lines.append(f"  nodes killed for memory (their cgroup's oom_kill): {oom}")
-    lines += mem.lines(a)
+    if seen["oom"]:
+        lines.append(f"  nodes killed for memory (their cgroup's oom_kill): {seen['oom']}")
+    lines += seen["mem"].lines(a)
     # what the nodes sent and asked (their last counts lines), and the shares copied and read during the run
     counts = {i: counts_of(r.node_log(i)) for i in range(a.N)}
     with open(r.dir / "counts.tsv", "w") as f:
@@ -787,9 +834,10 @@ def run(a, r, prompts, want, shim):
                  f"({tot['pushed_L_bytes'] / 1e6:.2f} MB, {tot['L_times']} times); answered {tot['answered']} "
                  f"({tot['answered_bytes'] / 1e6:.1f} MB); saves pushed {tot['saves_pushed']} "
                  f"({tot['saves_pushed_bytes'] / 1e6:.1f} MB), answered {tot['saves_answered']}")
-    lines.append(f"  asks {tot['asks']} (at once {tot['asks_at_once']} times; names: parts {tot['asked_parts']}, inputs "
-                 f"{tot['asked_inputs']}, tokens {tot['asked_tokens']}); said no {tot['said_no']}; values kept at most "
-                 f"{max((c.get('values_kept_most', 0) for c in counts.values()), default=0) / 1e6:.2f} MB a node")
+    kept = max((c.get("values_kept_most", 0) for c in counts.values()), default=0)
+    lines.append(f"  asks {tot['asks']} (at once {tot['asks_at_once']} times; names: parts {tot['asked_parts']}, "
+                 f"inputs {tot['asked_inputs']}, tokens {tot['asked_tokens']}); said no {tot['said_no']}; values kept "
+                 f"at most {kept / 1e6:.2f} MB a node")
     lines += step_times(a, counts)
     # the shares read after the first (each node reads its home seat's at the start), and those copied
     for i in range(a.N):
@@ -797,7 +845,8 @@ def run(a, r, prompts, want, shim):
         if len(evs) > 1 or r.started.get(i, 1) > 1:
             lines.append(f"  node {i}: " + "; ".join(
                 f"{w} seat {q}" + (f" from node {f}" if f >= 0 else "") + f" in {sec:.1f} s" +
-                (f" ({gib:.2f} GiB, {gib * 1073.741824 / sec:.0f} MB/s)" if gib and sec else "") for w, q, sec, f, gib in evs))
+                (f" ({gib:.2f} GiB, {gib * 1073.741824 / sec:.0f} MB/s)" if gib and sec else "")
+                for w, q, sec, f, gib in evs))
     if pending:     # the run ended first: it did not test what it was asked to
         ok = False
         lines.append("  faults that never happened (the conversations ended first): " +
@@ -806,8 +855,8 @@ def run(a, r, prompts, want, shim):
         shim.lines, shim.quiet = [], True
         from sim import harness as h
         h.log_noise(shim)
-        lines += ["  " + l for l in shim.lines]
-    lines.append(f"{'PASS' if ok else 'FAIL'}: {r.dir} ({took:.1f} s of conversation)")
+        lines += ["  " + line for line in shim.lines]
+    lines.append(f"{'PASS' if ok else 'FAIL'}: {r.dir} ({seen['took']:.1f} s of conversation)")
     return ok, "\n".join(lines)
 
 

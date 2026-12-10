@@ -321,11 +321,11 @@ void Core::snapshot_ready(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen,
 		return;
 	Conv &c = it->second;
 	c.snapping = false;
-	const bool now_ = usable(c) && n_past == c.n_past && !c.computing;
+	const bool now_ = usable(c) && n_past == c.n_past && !c.computing, snap = now_ && !c.snap_for.empty();
 	if (c.saving == c.done && now_)
-		saved(c, std::vector<char>(blob));
+		saved(c, snap ? std::vector<char>(blob) : std::move(blob));	// a copy only if a snapshot is asked too
 	c.saving = NO_STATE;
-	if (now_ && !c.snap_for.empty()) {
+	if (snap) {
 		Msg m = msg(K_SNAPSHOT, c.id, c.round);
 		m.h.to = seat;
 		m.h.step = (uint32_t)c.done;

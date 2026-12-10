@@ -168,6 +168,7 @@ bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep)
 std::vector<char> pack_save(const Save &s)
 {
 	Writer w;
+	w.d.reserve(16 + 8 * s.tokens.size() + s.blob.size());	// the blob is most of it: once
 	w.put<int32_t>(s.M);
 	w.put<int32_t>(s.last);
 	w.put<int32_t>(s.n_past);

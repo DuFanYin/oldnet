@@ -87,8 +87,8 @@ void Core::answer_via(int n, int through, Msg &&m, bool reliable)
 	to(through, std::move(w), reliable);
 }
 
-// a message to pass on, or one passed on to this node: taken as if its sender had sent it here,
-// answered through the node that passed it on
+// a message to pass on (it leaves as this node's: Core::to), or one passed on to this node: taken as
+// if its sender had sent it here, answered through the node that passed it on
 void Core::relay_msg(Msg &&m)
 {
 	if (!set.relay)

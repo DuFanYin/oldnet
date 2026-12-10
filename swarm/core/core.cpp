@@ -30,11 +30,14 @@ Msg Core::msg(Kind k, uint32_t conv_, uint64_t round) const
 }
 
 // small messages go as datagrams (they may be lost: whoever needs something asks again), large ones
-// reliably
+// reliably. Whatever leaves this node says it is from this node, one passed on too: the receiver
+// answers a question through the node that passed it on (relay.cpp), and a runtime learns a
+// client's address from the datagrams that say they are from it (runtime/endpoint.cpp).
 void Core::to(int n, Msg &&m, bool reliable)
 {
 	if (n == id || n < 0)
 		return;
+	m.h.src = id;
 	on_link(m.data.size());
 	if (reliable || m.data.size() > (size_t)set.datagram_max)
 		net.send(n, std::move(m));

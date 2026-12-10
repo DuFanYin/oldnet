@@ -102,12 +102,7 @@ int main(int argc, char **argv)
 	DiskStore disk(plan.dir, id, plan.lay.stores[id]);
 	const std::string me = "node " + std::to_string(id) + ": ";
 	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
-	loop.slow_ns = 300000000;
-	loop.on_slow = [&net, me](uint64_t ns, bool tick) {
-		char buf[96];
-		snprintf(buf, sizeof(buf), "the loop's thread held %.3f s by one %s", ns / 1e9, tick ? "tick" : "event");
-		net.log(me + buf);
-	};
+	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
 	double pace = 0;	// a share it sends: read from its storage, and on one host the link
 	for (double r : { plan.storage_mbs, plan.netcopy_mbs })
 		if (r > 0)
@@ -117,22 +112,21 @@ int main(int argc, char **argv)
 	RealCompute cmp(plan, id, loop, net, disk);
 	core = std::make_unique<Core>(plan.lay, id, net, cmp, disk);
 	cmp.core = core.get();
-	net.log("node " + std::to_string(id) + ": incarnation " + std::to_string(disk.inc) + ", " +
-		std::to_string(disk.held.size()) + " saves in storage");
+	net.log(me + "incarnation " + std::to_string(disk.inc) + ", " + std::to_string(disk.held.size()) + " saves in storage");
 	if (plan.break_sum)
-		net.log("node " + std::to_string(id) + ": broken on purpose: break_sum " + std::to_string(plan.break_sum));
+		net.log(me + "broken on purpose: break_sum " + std::to_string(plan.break_sum));
 	net.start();
 	shares.start();
-	core->start(now_ns(), disk.inc, disk.stores, disk.held);
+	core->start(now_ns(), disk.inc, disk.seats(), disk.held);
 	uint64_t last_counts = now_ns(), last_stalls = now_ns();
 	Stalls stalls;
 	loop.run(core->tick_ns(), [&] {
 		core->tick(now_ns());
 		if (now_ns() - last_counts > 10000000000ULL || counts_asked.exchange(false)) {	// every 10 s, or asked
 			last_counts = now_ns();
-			net.log("node " + std::to_string(id) + ": " + net.counts_line());
-			net.log("node " + std::to_string(id) + ": " + core_counts(*core));
-			net.log("node " + std::to_string(id) + ": " + cmp.times_line());
+			net.log(me + net.counts_line());
+			net.log(me + core_counts(*core));
+			net.log(me + cmp.times_line());
 		}
 		if (now_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = now_ns();

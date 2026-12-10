@@ -540,12 +540,54 @@ bool check_split_layerwise(const CheckOpts &o)
 	return ok;
 }
 
+// Every byte of a state's tensors, the cells it has not used too
+static std::vector<char> all_bytes(const State &s)
+{
+	std::vector<char> out;
+	auto add = [&](const ggml_tensor *t) {
+		if (!t)
+			return;
+		const size_t at = out.size();
+		out.resize(at + ggml_nbytes(t));
+		ggml_backend_tensor_get(t, out.data() + at, 0, ggml_nbytes(t));
+	};
+	for (const auto *vec : { &s.conv, &s.ssm, &s.k, &s.v, &s.idx_raw, &s.idx_pool })
+		for (const ggml_tensor *t : *vec)
+			add(t);
+	add(s.ple_hist);
+	return out;
+}
+
+// A state saved and taken on by a new one, as a node does with a save or a snapshot: the new one must
+// be the old one byte for byte, and save the same bytes again
+static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be, Runner &r, int n_ctx)
+{
+	std::vector<char> blob, again;
+	st->save(blob);
+	if (State::n_past_of(blob.data(), blob.size()) != st->n_past)
+		die("reload: a save says it is at %d, the state is at %d", State::n_past_of(blob.data(), blob.size()),
+		    st->n_past);
+	auto fresh = std::make_unique<State>();
+	fresh->init(m, be, n_ctx);
+	if (!fresh->fits(blob.data(), blob.size()) || fresh->fits(blob.data(), blob.size() - 1))
+		die("reload: a save of %zu bytes at %d does not fit as it should", blob.size(), st->n_past);
+	fresh->load(blob.data(), blob.size());
+	fresh->save(again);
+	if (again != blob || fresh->n_past != st->n_past || fresh->tokens != st->tokens ||
+	    all_bytes(*fresh) != all_bytes(*st))
+		die("reload: the state taken on from a save of %zu bytes at %d is not the one saved", blob.size(),
+		    st->n_past);
+	r.forget(*st);
+	st = std::move(fresh);
+}
+
 // What the nodes of a run must give (swarm/runtime/): every layer split over P nodes as P threads of
 // this process, each conversation's prompt cut into steps as the protocol core cuts it (Division:
 // pieces of 512, segments of at most L tokens), then n generated greedily. With several
 // conversations they are computed at once: each node is one Runner, which one conversation's
 // step at a time holds, and a step gives it up while it waits for the others' parts at a sync (as a
-// node's compute side does), so the conversations' steps interleave at every sync.
+// node's compute side does), so the conversations' steps interleave at every sync. With reload, after
+// every step each node's state is saved and taken on by a new one (reload above).
 bool gen_split(const CheckOpts &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
@@ -599,6 +641,11 @@ bool gen_split(const CheckOpts &o)
 					});
 				for (auto &t : rk)
 					t.join();
+				if (o.reload)
+					for (int k = 0; k < P; k++) {
+						std::lock_guard<std::mutex> g(cpu[k]);
+						reload(st[k], *sg.m[k], sg.be[k], *sg.r[k], n_ctx);
+					}
 				if (final)
 					for (int k = 0; k < P; k++)
 						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);

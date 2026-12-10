@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <thread>
@@ -16,6 +17,12 @@ namespace {
 
 constexpr uint32_t MAGIC = 0x50435753;	// "SWCP"
 constexpr size_t CHUNK = 64 << 10;
+constexpr int GIVE_UP_MS = 200;		// a copy asks give_up() at least this often
+
+struct Ask {
+	uint32_t magic, seat;
+	uint64_t bytes;
+};
 
 // A bulk copy fills whatever buffers its connection has, and the kernel charges them to the node's
 // memory (its cgroup's sock): the 8 MB every connection of the protocol gets (net.cpp, doubled by
@@ -44,13 +51,20 @@ bool write_all(int fd, const void *p, size_t n)
 	return true;
 }
 
-// n bytes, waiting no longer than ms for each piece; false on an error, the end, or a wait too long
-bool read_all(int fd, void *p, size_t n, int ms)
+// n bytes, waiting no longer than ms for each piece; false on an error, the end, a wait too long,
+// or give_up() (asked every GIVE_UP_MS while waiting)
+bool read_all(int fd, void *p, size_t n, int ms, const std::function<bool()> &give_up = [] { return false; })
 {
 	char *c = (char *)p;
 	while (n) {
 		pollfd q = { fd, POLLIN, 0 };
-		if (poll(&q, 1, ms) != 1)
+		int waited = 0, r0;
+		while ((r0 = poll(&q, 1, std::min(GIVE_UP_MS, ms - waited))) == 0 || (r0 < 0 && errno == EINTR)) {
+			waited += r0 == 0 ? std::min(GIVE_UP_MS, ms - waited) : 0;
+			if (waited >= ms || give_up())
+				return false;
+		}
+		if (r0 < 0)
 			return false;
 		const ssize_t r = recv(fd, c, n, 0);
 		if (r < 0 && errno == EINTR)
@@ -87,10 +101,7 @@ void ShareServer::start()
 
 void ShareServer::serve(int fd)
 {
-	struct {
-		uint32_t magic, seat;
-		uint64_t bytes;
-	} ask;
+	Ask ask;
 	if (!read_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC) {
 		close(fd);
 		return;
@@ -124,16 +135,15 @@ bool copy_share(const std::string &ip, int port, int seat, uint64_t bytes, doubl
 		const std::function<bool()> &give_up)
 {
 	const int ms = (int)(stall_s * 1000);
-	const int fd = connect_to(ip, port, 3000);	// a source whose process is gone refuses at once
+	// a source whose process is gone refuses at once; one whose machine is gone, after 3 s (give_up is
+	// not asked meanwhile)
+	const int fd = connect_to(ip, port, 3000);
 	if (fd < 0)
 		return false;
 	small_buffers(fd);
-	struct {
-		uint32_t magic, seat;
-		uint64_t bytes;
-	} ask = { MAGIC, (uint32_t)seat, bytes };
+	const Ask ask = { MAGIC, (uint32_t)seat, bytes };
 	uint32_t yes = 0;
-	bool ok = write_all(fd, &ask, sizeof(ask)) && read_all(fd, &yes, sizeof(yes), ms) && yes == 1;
+	bool ok = write_all(fd, &ask, sizeof(ask)) && read_all(fd, &yes, sizeof(yes), ms, give_up) && yes == 1;
 	std::vector<char> buf(CHUNK);
 	uint64_t got = 0, last = now_ns();
 	while (ok && got < bytes) {
@@ -142,7 +152,7 @@ bool copy_share(const std::string &ip, int port, int seat, uint64_t bytes, doubl
 			break;
 		}
 		pollfd q = { fd, POLLIN, 0 };
-		const int r = poll(&q, 1, 200);	// give_up is asked at least this often
+		const int r = poll(&q, 1, GIVE_UP_MS);
 		if (r < 0 && errno == EINTR)
 			continue;
 		if (r == 0) {

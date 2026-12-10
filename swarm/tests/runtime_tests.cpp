@@ -76,7 +76,8 @@ void test_nobody_there()
 {
 	const uint64_t t0 = now_ns();
 	CHECK(!copy_share(LO, port_next++, 3, 1u << 20, 20, never));
-	CHECK(since(t0) < 5);		// refused: given up after the connect's 3 s, not the 20 s stall
+	CHECK(since(t0) < 5);		// nobody listens: refused (here at once; the connect's limit is 3 s), not
+					// the 20 s stall
 }
 
 void test_given_up()
@@ -120,6 +121,25 @@ int bad_source(uint64_t give, bool hold)
 		close(lfd);
 	}).detach();
 	return p;
+}
+
+// a newer load gives up a copy whose source took the connection and does not answer (a process
+// stopped, a machine about to be gone): at once, not after the 20 s stall
+void test_given_up_before_the_answer()
+{
+	const int p = port_next++;
+	const int lfd = listen_on(LO, p);	// the kernel takes the connection; nobody answers
+	std::atomic<bool> stop{ false };
+	std::thread t([&] {
+		usleep(300000);
+		stop = true;
+	});
+	const uint64_t t0 = now_ns();
+	const bool ok = copy_share(LO, p, 3, 1u << 20, 20, [&] { return stop.load(); });
+	t.join();
+	close(lfd);
+	CHECK(!ok);
+	CHECK(since(t0) < 1.5);
 }
 
 void test_source_dies()
@@ -184,13 +204,15 @@ void test_save_read_before_written()
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
-	CHECK(s.save_put(1, 0, 1, bytes(64u << 20, 'a')));	// the writer is busy with it a while
+	s.hold_writer(true);				// nothing is written until it is let go
 	const std::vector<char> want = bytes(3u << 20, 'b');
 	CHECK(s.save_put(1, 2, 3, std::vector<char>(want)));
+	CHECK(s.waiting() == 1 && gone(d + "/n0/saves/1_2_3"));
 	std::vector<char> got;
-	CHECK(s.save_get(1, 2, 3, got) && got == want);
+	CHECK(s.save_get(1, 2, 3, got) && got == want);	// from memory
+	s.hold_writer(false);
 	s.flush();
-	CHECK(s.waiting() == 0);
+	CHECK(s.waiting() == 0 && s.written() == 1);
 	CHECK(file_is(d + "/n0/saves/1_2_3", want));
 	got.clear();
 	CHECK(s.save_get(1, 2, 3, got) && got == want);	// from the file now
@@ -203,7 +225,7 @@ void test_save_dropped_or_put_again()
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
-	CHECK(s.save_put(1, 0, 1, bytes(64u << 20, 'a')));
+	s.hold_writer(true);
 	CHECK(s.save_put(1, 0, 2, bytes(1000, 'c')));
 	s.save_drop(1, 0, 2);
 	std::vector<char> got;
@@ -212,13 +234,45 @@ void test_save_dropped_or_put_again()
 	CHECK(s.save_put(1, 0, 3, bytes(1000, 'c')));
 	s.save_drop(1, 0, 3);
 	CHECK(s.save_put(1, 0, 3, std::vector<char>(second)));
+	s.hold_writer(false);
 	s.flush();
+	CHECK(s.written() == 1);			// neither the dropped one nor the one put again over
 	CHECK(gone(d + "/n0/saves/1_0_2"));
 	CHECK(file_is(d + "/n0/saves/1_0_3", second));
+	CHECK(s.save_put(1, 0, 1, bytes(1000, 'a')));
+	s.flush();
+	CHECK(s.written() == 2 && !gone(d + "/n0/saves/1_0_1"));
 	s.save_drop(1, 0, 1);				// dropped once written
 	s.flush();
 	CHECK(gone(d + "/n0/saves/1_0_1"));
 	CHECK(!s.save_get(1, 0, 1, got));
+}
+
+// What waits to be written is bounded: a save that would take it past MAX_UNWRITTEN is not taken (a
+// copy less), one put again counts once, and one alone is taken whatever its size
+void test_save_bounded()
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	DiskStore s(d, 0, { 1 });
+	const size_t most = DiskStore::MAX_UNWRITTEN;
+	s.hold_writer(true);
+	CHECK(s.save_put(1, 0, 1, bytes(most / 2, 'a')));
+	CHECK(!s.save_put(1, 0, 2, bytes(most / 2 + 1, 'b')));
+	std::vector<char> got;
+	CHECK(!s.save_get(1, 0, 2, got));
+	CHECK(s.save_put(1, 0, 3, bytes(most / 4, 'c')));
+	CHECK(s.save_put(1, 0, 1, bytes(most * 3 / 4, 'd')));	// put again: in place of its own bytes
+	CHECK(!s.save_put(1, 0, 4, bytes(1, 'e')));
+	s.save_drop(1, 0, 3);
+	CHECK(s.save_put(1, 0, 4, bytes(most / 4, 'e')));
+	s.hold_writer(false);
+	s.flush();
+	CHECK(s.written() == 2 && s.waiting() == 0);
+	CHECK(s.save_put(1, 0, 5, bytes(most * 2, 'f')));		// alone: taken
+	s.flush();
+	CHECK(file_is(d + "/n0/saves/1_0_5", bytes(most * 2, 'f')));
 }
 
 void test_save_written_before_the_end()
@@ -229,16 +283,21 @@ void test_save_written_before_the_end()
 	const std::vector<char> want = bytes(3u << 20, 'e');
 	{
 		DiskStore s(d, 0, { 1 });
-		CHECK(s.save_put(1, 0, 1, bytes(64u << 20, 'a')));
+		s.hold_writer(true);
+		CHECK(s.save_put(1, 0, 1, bytes(1u << 20, 'a')));
 		CHECK(s.save_put(1, 4, 5, std::vector<char>(want)));
+		CHECK(s.written() == 0);
 	}						// the store goes: what was put is written first
 	CHECK(file_is(d + "/n0/saves/1_4_5", want));
-	DiskStore again(d, 0, { 1 });			// the next incarnation finds it
+	FILE *f = fopen((d + "/n0/saves/1_4_6.tmp").c_str(), "w");	// a write a kill cut short
+	CHECK(f && fputs("half", f) >= 0 && fclose(f) == 0);
+	DiskStore again(d, 0, { 1 });			// the next incarnation finds it, and not the half
 	CHECK(again.inc == 2);
 	bool found = false;
 	for (const SaveHeld &h : again.held)
 		found = found || (h.conv == 1 && h.seat == 4 && h.step == 5);
 	CHECK(found && again.held.size() == 2);
+	CHECK(gone(d + "/n0/saves/1_4_6.tmp"));
 }
 
 struct Test {
@@ -256,10 +315,12 @@ int main()
 		{ "paced", test_paced },
 		{ "nobody_there", test_nobody_there },
 		{ "given_up", test_given_up },
+		{ "given_up_before_the_answer", test_given_up_before_the_answer },
 		{ "source_dies", test_source_dies },
 		{ "source_stops", test_source_stops },
 		{ "save_read_before_written", test_save_read_before_written },
 		{ "save_dropped_or_put_again", test_save_dropped_or_put_again },
+		{ "save_bounded", test_save_bounded },
 		{ "save_written_before_the_end", test_save_written_before_the_end },
 	};
 	for (const Test &t : tests) {

@@ -9,10 +9,12 @@
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
 //   swarm-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
-//               [--seg L] [--n-gen n] [-t N]     (L: 64 unless given, as the protocol core)
+//               [--seg L] [--n-gen n] [-t N] [--reload]   (L: the protocol core's seg_len unless given)
 //       the tokens a run of nodes must give (swarm/runtime/): each prompt (token ids) cut into steps
 //       as the protocol core cuts it, segments of at most L tokens, then n generated; several
 //       prompts are computed at once, their steps interleaving at every sync
+//       --reload: after every step each node's state is saved and taken on by a new one, which must
+//       be the same byte for byte (the tokens must then be those without it)
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -24,7 +26,8 @@ static void usage()
 {
 	die("usage: swarm-check --ref <dir> --model <model> [-t N] [--private] [--split P [--routes-out file]]\n"
 	    "       swarm-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
-	    "       swarm-check --gen <file> --model <model> --split P --prompt <file>... [--seg L] [--n-gen n] [-t N]");
+	    "       swarm-check --gen <file> --model <model> --split P --prompt <file>... [--seg L] [--n-gen n] [-t N]\n"
+	    "                   [--reload]");
 }
 
 int main(int argc, char **argv)
@@ -35,6 +38,10 @@ int main(int argc, char **argv)
 		const std::string a = argv[i];
 		if (a == "--private") {
 			o.private_mem = true;
+			continue;
+		}
+		if (a == "--reload") {
+			o.reload = true;
 			continue;
 		}
 		if (i + 1 >= argc)

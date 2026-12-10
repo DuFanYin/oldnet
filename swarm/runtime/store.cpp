@@ -1,9 +1,11 @@
 #include "swarm/runtime/store.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -11,18 +13,63 @@
 #include "model/util.h"
 #include "swarm/net/net.h"
 
+// Whole or not at all: written to path.tmp, synced, renamed into place (the rename does not outlive
+// the data); its pages then let go of (a page cache's pages are charged to the node's memory)
 static bool write_whole(const std::string &path, const void *data, size_t n)
 {
 	const std::string tmp = path + ".tmp";
-	FILE *f = fopen(tmp.c_str(), "wb");
-	if (!f)
+	const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
 		return false;
-	const bool ok = fwrite(data, 1, n, f) == n;
-	if (fclose(f) != 0 || !ok || rename(tmp.c_str(), path.c_str()) != 0) {
+	const char *p = (const char *)data;
+	bool ok = true;
+	while (ok && n) {
+		const ssize_t w = write(fd, p, n);
+		if (w < 0 && errno == EINTR)
+			continue;
+		ok = w > 0;
+		if (ok) {
+			p += w;
+			n -= (size_t)w;
+		}
+	}
+	ok = ok && fdatasync(fd) == 0;
+	if (ok)
+		posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	if (close(fd) != 0 || !ok || rename(tmp.c_str(), path.c_str()) != 0) {
 		unlink(tmp.c_str());
 		return false;
 	}
 	return true;
+}
+
+// a whole file in one read (its pages let go of after)
+static bool read_whole(const std::string &path, std::vector<char> &data)
+{
+	const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	struct stat sb;
+	bool ok = fstat(fd, &sb) == 0;
+	if (ok)
+		data.resize((size_t)sb.st_size);
+	size_t at = 0;
+	while (ok && at < data.size()) {
+		const ssize_t r = read(fd, data.data() + at, data.size() - at);
+		if (r < 0 && errno == EINTR)
+			continue;
+		ok = r > 0;
+		if (ok)
+			at += (size_t)r;
+	}
+	posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	close(fd);
+	return ok;
+}
+
+static bool is_tmp(const std::string &name)
+{
+	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
 DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores)
@@ -46,13 +93,18 @@ DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &fi
 			stores.insert(q);
 	} else
 		set_stores(first_stores);
-	// the saves held, with when each was put there (on this host's clock: its age only matters)
+	// the saves held, with when each was put there (on this host's clock: its age only matters); a
+	// write that a kill cut short goes
 	if (DIR *d = opendir((dir + "/saves").c_str())) {
 		const uint64_t now = now_ns();
 		timespec wall;
 		clock_gettime(CLOCK_REALTIME, &wall);
 		const uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
 		while (dirent *e = readdir(d)) {
+			if (is_tmp(e->d_name)) {
+				unlink((dir + "/saves/" + e->d_name).c_str());
+				continue;
+			}
 			unsigned c;
 			int q, st;
 			char tail;
@@ -83,10 +135,23 @@ void DiskStore::set_stores(const std::set<int> &s)
 		die("cannot write %s/stores", dir.c_str());
 }
 
+std::set<int> DiskStore::seats() const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return stores;
+}
+
 bool DiskStore::holds(int seat) const
 {
 	std::lock_guard<std::mutex> g(mu);
 	return stores.count(seat) > 0;
+}
+
+void DiskStore::add_seat(int seat)
+{
+	std::set<int> s = seats();
+	s.insert(seat);
+	set_stores(s);
 }
 
 DiskStore::~DiskStore()
@@ -111,8 +176,13 @@ bool DiskStore::save_put(uint32_t conv, int seat, int32_t step, std::vector<char
 	const std::string p = save_path(conv, seat, step);
 	{
 		std::lock_guard<std::mutex> g(wmu);
+		auto it = unwritten.find(p);
+		const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.second->size() : 0);
+		if (others > 0 && others + d->size() > MAX_UNWRITTEN)
+			return false;
 		const uint64_t id = ++next_id;
 		unwritten[p] = { id, d };
+		unwritten_bytes = others + d->size();
 		ops.push_back(Op{ id, p, d });
 	}
 	wcv.notify_one();
@@ -122,19 +192,18 @@ bool DiskStore::save_put(uint32_t conv, int seat, int32_t step, std::vector<char
 bool DiskStore::save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &data)
 {
 	const std::string p = save_path(conv, seat, step);
+	std::shared_ptr<const std::vector<char>> mem;
 	{
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
-		if (it != unwritten.end()) {
-			data = *it->second.second;
-			return true;
-		}
+		if (it != unwritten.end())
+			mem = it->second.second;
 	}
-	std::ifstream f(p, std::ios::binary);
-	if (!f)
-		return false;
-	data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-	return true;
+	if (mem) {
+		data = *mem;
+		return true;
+	}
+	return read_whole(p, data);
 }
 
 void DiskStore::save_drop(uint32_t conv, int seat, int32_t step)
@@ -142,7 +211,11 @@ void DiskStore::save_drop(uint32_t conv, int seat, int32_t step)
 	const std::string p = save_path(conv, seat, step);
 	{
 		std::lock_guard<std::mutex> g(wmu);
-		unwritten.erase(p);
+		auto it = unwritten.find(p);
+		if (it != unwritten.end()) {
+			unwritten_bytes -= it->second.second->size();
+			unwritten.erase(it);
+		}
 		ops.push_back(Op{ ++next_id, p, nullptr });
 	}
 	wcv.notify_one();
@@ -152,6 +225,21 @@ size_t DiskStore::waiting() const
 {
 	std::lock_guard<std::mutex> g(wmu);
 	return unwritten.size();
+}
+
+void DiskStore::hold_writer(bool on)
+{
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		held_ = on;
+	}
+	wcv.notify_all();
+}
+
+uint64_t DiskStore::written() const
+{
+	std::lock_guard<std::mutex> g(wmu);
+	return n_written;
 }
 
 void DiskStore::flush()
@@ -167,7 +255,7 @@ void DiskStore::write_loop()
 		Op op;
 		{
 			std::unique_lock<std::mutex> l(wmu);
-			wcv.wait(l, [&] { return stop || !ops.empty(); });
+			wcv.wait(l, [&] { return stop || (!held_ && !ops.empty()); });
 			if (ops.empty())
 				return;
 			op = std::move(ops.front());
@@ -191,9 +279,12 @@ void DiskStore::write_loop()
 			{
 				std::lock_guard<std::mutex> g(wmu);
 				auto it = unwritten.find(op.path);
-				if (it != unwritten.end() && it->second.first == op.id)
+				if (it != unwritten.end() && it->second.first == op.id) {
+					unwritten_bytes -= it->second.second->size();
 					unwritten.erase(it);
+				}
 				left = unwritten.size();
+				n_written += ok;
 			}
 			const std::string name = op.path.substr(op.path.rfind('/') + 1);
 			char buf[200];

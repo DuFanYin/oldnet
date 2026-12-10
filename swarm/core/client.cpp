@@ -260,6 +260,12 @@ void Client::period()
 		}
 		for (const auto &[n, x] : sent)	// assigned and not yet seen to have moved: left out of the picture
 			fresh.erase(n);
+		for (auto it = copying.begin(); it != copying.end();) {
+			auto f = fresh.find(it->first);
+			const bool over = gone(it->first) ||
+					  (f != fresh.end() && (f->second->rec.ready || f->second->rec.seat != it->second.first));
+			it = over ? copying.erase(it) : std::next(it);
+		}
 		std::vector<std::vector<int>> ready(lay.S), loading(lay.S);
 		std::map<uint32_t, uint64_t> rounds;
 		for (const auto &[n, s] : fresh) {
@@ -365,15 +371,26 @@ void Client::period()
 			if (cand.empty())
 				continue;
 			const int x = cand[0];
-			int from = -1;			// the share copied from a node that stores it
+			// The share copied from a node that stores it: a ready one before one that is moving itself
+			// (its record says it is reading a share: it may be given up, and it is busy), of those the
+			// one this client has the fewest copies going from (a source's link and storage are shared
+			// by its copies: two from one took twice as long, M52), then the lowest-numbered.
+			int from = -1;
+			std::pair<bool, int> best;
 			if (!stores(x)) {
-				for (const auto &[n, s] : fresh)
-					if (n != x && stores(n)) {
+				std::map<int, int> going;
+				for (const auto &[n, a] : copying)
+					going[a.second]++;
+				for (const auto &[n, s] : fresh) {
+					const std::pair<bool, int> k = { !s->rec.ready, going[n] };
+					if (n != x && stores(n) && (from < 0 || k < best)) {
 						from = n;
-						break;
+						best = k;
 					}
+				}
 				if (from < 0)
 					continue;
+				copying[x] = { q, from };
 			}
 			for (int qq = 0; qq < lay.S; qq++) {
 				std::erase(ready[qq], x);
@@ -387,7 +404,16 @@ void Client::period()
 			char buf[160];
 			snprintf(buf, sizeof(buf), "client %d: seat %d has no node: assigns node %d (on seat %d)", id, q, x,
 				 fresh[x]->rec.seat);
-			io.log(buf);
+			std::string line = buf;
+			if (from >= 0)
+				line += ", its share from node " + std::to_string(from);
+			for (int n = 0; n < lay.N; n++)		// the seat's nodes it last knew: last heard, directly
+				if (seat_of[n] == q) {
+					snprintf(buf, sizeof(buf), "; node %d heard %.1f s ago, directly %.1f", n,
+						 heard[n] ? (now - heard[n]) / 1e9 : -1.0, direct[n] ? (now - direct[n]) / 1e9 : -1.0);
+					line += buf;
+				}
+			io.log(line);
 			Msg m = msg(K_ASSIGN);
 			m.h.to = q;
 			m.h.gen = fresh[x]->rec.ver;

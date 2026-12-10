@@ -27,6 +27,12 @@ int suite(const Options &base)
 			fprintf(stderr, "--suite sets --%s itself, scenario by scenario\n", k);
 			return 2;
 		}
+	// The scenarios are written for no saves: a seat lost is computed again from the start. M53 made
+	// saves the default; the random sets run with it (and with --set save_every=0 to compare)
+	if (base.given.count("set save_every")) {
+		fprintf(stderr, "--suite sets save_every itself (0)\n");
+		return 2;
+	}
 	const double g0 = 0.802;
 	// A seat lost: gone_ms (4) + the client's next period (<= 1) + the share read (15) + two periods to
 	// see the node ready and decide (<= 2) + the conversation computed again to where it was (the
@@ -85,8 +91,10 @@ int suite(const Options &base)
 		  lost_hi + 2, 1, "no holder", "one start-over, the delegate's (its own waiting starts 1 s later)" },
 		{ "o  two clients of one conversation, a seat lost", { "--second", "1.02", "--fault", "kill:4@10", "--fault", "kill:13@10" },
 		  2, lost_lo, lost_hi, 1, "no holder", "both decide; the round ends 2, not 3; one node moves" },
-		{ "p  a prompt of five segments, no fault", { "--prompt", "320" }, 1, g0 - 0.03, g0 + 0.05, 0, "",
-		  "done; the first token after five segments, one in flight (5 x 4.45 s: 3 x 1.09 s of compute, 1.17 s for the segment's 2 MB and its partial sums on the links)" },
+		// (first written for segments of 64, one in flight: five segments, the first token after 5 x
+		// 4.45 s, 22.3 s measured; with M52's defaults, rewritten after the run: 16.4 s)
+		{ "p  a prompt of 40 segments, no fault", { "--prompt", "320" }, 1, g0 - 0.03, g0 + 0.05, 0, "",
+		  "done (segments of 8, up to 14 in flight: not checked, the pause is)" },
 		{ "p2 a node killed in the prompt", { "--prompt", "320", "--fault", "kill:4@5" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
 		  "no start-over: the other node of the seat computes the same segment" },
 		{ "p3 a seat lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" }, 2, -1, -1, 1,
@@ -103,17 +111,18 @@ int suite(const Options &base)
 	// one node and seat 5 both, with one message in twenty lost. The client sees a node in a period
 	// with probability 0.95 x 0.95; that all 224 seats answer within one period happens once in a
 	// hundred thousand periods, so a client that needed that would never start over. Without loss
-	// the same faults give: seat 5 filled at 14 s, read by 29 s, the start-over at 31 s, the second
-	// token two steps of 3.76 s later, 30.3 s after the first. With loss, a second more for each
-	// answer of seat 5's new node that is lost (one in ten), three more if the assignment is; and
-	// then the node assigned in its place may not store the share: 15 s more to copy it. (First written
-	// 29.5 - 51 s: the token before the fault is late too, by a lost answer: at 11.5 s, not 10.5, and
-	// the pause 29.4 s.)
+	// the same faults give: seat 5 filled at 14 s, read by 29 s, the start-over at 31 s, the prompt's
+	// three segments and the token again 7.2 s later, 26.7 s after the token before the fault. With
+	// loss, a second more for each answer of seat 5's new node that is lost (one in ten), three more
+	// if the assignment is; and then the node assigned in its place may not store the share: 15 s
+	// more to copy it; the token before the fault may be late too, by a lost answer (up to 2.8 s off
+	// the pause). (First written 29.5 - 51 s, then 27.5, with a prompt of one segment: 30.3 s
+	// without loss. M52's defaults cut it into segments of 8, 14 in flight: 3.6 s sooner.)
 	{
 		Scenario q{ "q  224 seats, 5% loss, 100 seats down to one node, a seat lost",
 			    { "--groups", "14", "--P", "16", "--copies", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
 			      "300", "--fault", "kill:5@10", "--fault", "kill:229@10" },
-			    2, 27.5, 51.0, 1, "no holder", "one fill, one start-over, as with no loss and two nodes on every seat" };
+			    2, 23.9, 47.4, 1, "no holder", "one fill, one start-over, as with no loss and two nodes on every seat" };
 		for (int n = 324; n < 424; n++) {
 			q.args.push_back("--fault");
 			q.args.push_back("kill:" + std::to_string(n) + "@10");
@@ -127,8 +136,11 @@ int suite(const Options &base)
 		// yielding they still go on, one after the other)
 		{ "x1 broken clients: start over as soon as one node lacks a state", { "--blind", "--fault", "restart:4@10-11" }, 0, -1, -1,
 		  -1, "", "node 4 comes back ready and without states: a start-over that should not have been", "could go on" },
+		// (both prompts at once: M46 with n_pre 1 would put them in one order on every seat of group 0)
 		{ "x2 a broken compute side: no yielding",
-		  { "--hold", "--convs", "2", "--stagger", "0", "--fault", "cut:c0|1,10,19@0-3", "--fault", "cut:c1|0,9,18@0-3" }, 0, -1, -1,
+		  { "--hold", "--convs", "2", "--stagger", "0", "--set", "n_pre=0", "--fault", "cut:c0|1,10,19@0-3", "--fault",
+		    "cut:c1|0,9,18@0-3" },
+		  0, -1, -1,
 		  -1, "", "seat 0 begins conversation 1 first, seat 1 conversation 2: each holds what the other waits for, no progress",
 		  "no progress" },
 		{ "x3 a node's states changed", { "--fault", "corrupt:4@10" }, 0, -1, -1, -1, "", "its states are not the reference's", "WRONG" },
@@ -142,6 +154,7 @@ int suite(const Options &base)
 	for (const Scenario &s : all) {
 		Options o = base;
 		o.G = 3, o.P = 3, o.R = 2, o.spares = 4, o.store = 3, o.n_gen = 40, o.seconds = 600;
+		o.set.save_every = 0;
 		if (!parse(o, s.args))
 			return 2;
 		const Result r = run(o, o.seed, false);

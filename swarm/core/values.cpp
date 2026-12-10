@@ -231,7 +231,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
 		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit)) {
-			counts.late += now >= c.push_until;
+			counts.late += now >= c.push_until && !pushes_by_record(c);	// only what rule L adds
 			c.push_until = now + 2 * lay.ns(set.ask_ms);
 		}
 	};

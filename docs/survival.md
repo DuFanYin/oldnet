@@ -95,7 +95,7 @@ Before each sync a node checks whether every primary of its group hangs off its 
 
 ## Faults and checks
 
-The invariants above are checked after every run with copies or stored shares (`lab/invariants.py`); scenarios, faults at random and the regression runs are in [lab.md](lab.md#scenarios).
+The first stage checked the invariants above after every run with copies or stored shares (`lab/invariants.py`, removed with the old runtime in `fa609b0`). Now the drill checks the protocol core's after every run ([drill.md](drill.md)), and the runtime's runs are checked by their tokens ([lab.md](lab.md#checks)).
 
 ## Settings
 

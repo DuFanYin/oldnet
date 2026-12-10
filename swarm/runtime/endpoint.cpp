@@ -196,7 +196,7 @@ void Endpoint::udp_loop()
 		int pt;
 		if (pf[0].revents)
 			while (udp_recv(udp, m, a, pt)) {
-				if (m.h.src >= (int)plan.addr.size()) {	// a client: where it is
+				if (m.h.src >= (int)plan.addr.size()) {	// a client: where it is (a node passes its messages on as its own)
 					std::lock_guard<std::mutex> l(mu);
 					learned[m.h.src] = { a, pt };
 				}

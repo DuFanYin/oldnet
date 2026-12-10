@@ -296,6 +296,7 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	last = m.last;
 	P = m.P;
 	rank = m.rank;
+	kpool = hp.kpool;
 	int n = 0;
 	for (int il = m.first; il <= m.last; il++)
 		n += 2 + hp.is_ple(il) + (hp.is_qsa(il) ? 2 : 0);
@@ -335,28 +336,45 @@ State::~State()
 		ggml_free(ctx);
 }
 
-// the state's tensors in a fixed order (save, load, hash)
-template <class F> static void each_tensor(const State &s, F f)
+// The state's tensors in a fixed order (save, load), each with the bytes of it that a state of
+// n_past positions has used: the first n_past cells of those with a row a cell (attention's keys and
+// values, the indexer's keys), the first blocks holding them of the pooled keys, and all of the rest
+// (the recurrent layers' state, the PLE history: of no position). A state's cells from n_past on
+// were never written (init clears them; a step left half done drops the state), so these bytes are
+// all of it.
+template <class F> static void each_used(const State &s, int n_past, F f)
 {
-	for (const auto *vec : { &s.conv, &s.ssm, &s.k, &s.v, &s.idx_raw, &s.idx_pool })
+	const int64_t blocks = s.kpool > 0 ? (n_past + s.kpool - 1) / s.kpool : 0;
+	auto rows = [&](ggml_tensor *t, int64_t n) { f(t, (size_t)std::min<int64_t>(n, t->ne[1]) * t->nb[1]); };
+	for (const auto *vec : { &s.conv, &s.ssm })
 		for (ggml_tensor *t : *vec)
 			if (t)
-				f(t);
+				f(t, ggml_nbytes(t));
+	for (const auto *vec : { &s.k, &s.v, &s.idx_raw })
+		for (ggml_tensor *t : *vec)
+			if (t)
+				rows(t, n_past);
+	for (ggml_tensor *t : s.idx_pool)
+		if (t)
+			rows(t, blocks);
 	if (s.ple_hist)
-		f(s.ple_hist);
+		f(s.ple_hist, ggml_nbytes(s.ple_hist));
 }
 
-static constexpr int32_t STATE_MAGIC = 0x54535753;	// "SWST"
+static constexpr int32_t STATE_MAGIC = 0x32535753;	// "SWS2": the cells used (before: "SWST", all of them)
 
 void State::save(std::vector<char> &out) const
 {
 	const int32_t head[8] = { STATE_MAGIC, n_past, (int32_t)tokens.size(), first, last, P, rank, n_ctx };
-	out.assign((const char *)head, (const char *)head + sizeof(head));
-	out.insert(out.end(), (const char *)tokens.data(), (const char *)(tokens.data() + tokens.size()));
-	each_tensor(*this, [&](ggml_tensor *t) {
-		const size_t at = out.size();
-		out.resize(at + ggml_nbytes(t));
-		ggml_backend_tensor_get(t, out.data() + at, 0, ggml_nbytes(t));
+	size_t at = sizeof(head) + tokens.size() * sizeof(int32_t), total = at;
+	each_used(*this, n_past, [&](ggml_tensor *, size_t n) { total += n; });
+	out.resize(total);
+	memcpy(out.data(), head, sizeof(head));
+	if (!tokens.empty())
+		memcpy(out.data() + sizeof(head), tokens.data(), tokens.size() * sizeof(int32_t));
+	each_used(*this, n_past, [&](ggml_tensor *t, size_t n) {
+		ggml_backend_tensor_get(t, out.data() + at, 0, n);
+		at += n;
 	});
 }
 
@@ -375,11 +393,11 @@ bool State::fits(const char *data, size_t n) const
 	if (n < sizeof(head))
 		return false;
 	memcpy(head, data, sizeof(head));
-	if (head[0] != STATE_MAGIC || head[1] < 0 || head[2] < 0 || head[3] != first || head[4] != last || head[5] != P ||
-	    head[6] != rank || head[7] != n_ctx)
+	if (head[0] != STATE_MAGIC || head[1] < 0 || head[1] > n_ctx || head[2] < 0 || head[3] != first ||
+	    head[4] != last || head[5] != P || head[6] != rank || head[7] != n_ctx)
 		return false;
 	size_t want = sizeof(head) + (size_t)head[2] * sizeof(int32_t);
-	each_tensor(*this, [&](ggml_tensor *t) { want += ggml_nbytes(t); });
+	each_used(*this, head[1], [&](ggml_tensor *, size_t b) { want += b; });
 	return n == want;
 }
 
@@ -390,13 +408,14 @@ void State::load(const char *data, size_t n)
 		    n_ctx);
 	int32_t head[8];
 	memcpy(head, data, sizeof(head));
+	ggml_backend_buffer_clear(buf, 0);	// the cells from n_past on, as a state that never wrote them
 	n_past = head[1];
 	const int32_t *tok = (const int32_t *)(data + sizeof(head));
 	tokens.assign(tok, tok + head[2]);
 	size_t at = sizeof(head) + (size_t)head[2] * sizeof(int32_t);
-	each_tensor(*this, [&](ggml_tensor *t) {
-		ggml_backend_tensor_set(t, data + at, 0, ggml_nbytes(t));
-		at += ggml_nbytes(t);
+	each_used(*this, n_past, [&](ggml_tensor *t, size_t b) {
+		ggml_backend_tensor_set(t, data + at, 0, b);
+		at += b;
 	});
 }
 

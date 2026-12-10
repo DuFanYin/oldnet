@@ -48,10 +48,11 @@ struct RealCompute : Compute {
 	void load(int seat, int from, uint32_t epoch) override;
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
-	// steps (more), computing (the weights read and the rest of the CPU) and waiting at the syncs
-	// for the group's parts (its own sent too); the time between steps is the rest
+	// steps (more), computing (the weights read and the rest of the CPU), waiting at the syncs for
+	// the group's parts (its own sent too), and, the sum in, waiting for the CPU while another
+	// conversation's step holds it; the time between steps is the rest
 	struct StepTimes {
-		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, sync_ns{ 0 };
+		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, sync_ns{ 0 }, cpu_ns{ 0 };
 	} times[2];
 	std::string times_line() const;
 
@@ -119,9 +120,11 @@ private:
 	void run(std::shared_ptr<Conv> c);
 	void step(Conv &c, Op &op);
 	bool wait_sum(Conv &c, uint64_t no, uint32_t ep, const Job &j, uint32_t sync, std::vector<char> &&part_,
-		      std::vector<char> &sum);
+		      std::vector<char> &sum, uint64_t &cpu_ns);
 	void load_share(int seat, int from, uint32_t ep, uint64_t no, bool stored,
 			std::vector<std::shared_ptr<Conv>> wait_for);
+	bool copy_in(int seat, int from, uint64_t no, double bytes, double lazy);
+	void load_failed(uint32_t ep);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*core); }); }
 	// the step could not be done or the state not taken: the core is told the state is gone

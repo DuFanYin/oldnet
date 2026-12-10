@@ -66,6 +66,9 @@ struct Client {
 	std::map<int, uint64_t> pend;				// by seat: an assignment sent for it, when
 	std::map<int, std::pair<uint32_t, uint64_t>> sent;	// by node: assigned at this version, when
 	std::map<int, uint64_t> refused;			// by node: when it did not take one
+	std::map<int, std::pair<int, int>> copying;		// by node assigned a seat whose share it copies:
+								// the seat, the node it copies from; until it is
+								// ready there, on another seat, or gone
 	// For the drill only (swarm/drill/): its counterfactuals, its judging of every start-over, and a
 	// broken client to check that its checks see one. A real client leaves them as they are.
 	struct Drill {

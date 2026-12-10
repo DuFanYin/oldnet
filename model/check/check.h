@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "swarm/core/layout.h"
+
 struct CheckOpts {
 	std::string dir, model;
 	int threads = 16;
@@ -15,7 +17,8 @@ struct CheckOpts {
 	// protocol core's default), the tokens to generate
 	std::string gen;
 	std::vector<std::vector<int32_t>> prompts;
-	int seg = 64, n_gen = 32;
+	int seg = Settings().seg_len, n_gen = 32;
+	bool reload = false;		// gen_split: every node's state saved and taken on anew after every step
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode

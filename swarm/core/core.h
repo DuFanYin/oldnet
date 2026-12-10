@@ -241,7 +241,8 @@ struct Core {
 		uint64_t pushed = 0, pushed_bytes = 0;	// values and tokens pushed
 		uint64_t pushed_extra = 0, pushed_extra_bytes = 0;	// ... of them by a node that pushes only
 							// because it was asked late for what it made (M47, L)
-		uint64_t late = 0;			// those asks: each one that began such a time
+		uint64_t late = 0;			// those asks: each one that began such a time, on a node
+							// that does not push by its records
 		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked
 		uint64_t saves_pushed = 0, saves_pushed_bytes = 0;	// saves sent to the nodes that store
 		uint64_t saves_answered = 0, saves_answered_bytes = 0;	// ... and given when asked (M45)

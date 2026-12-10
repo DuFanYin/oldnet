@@ -109,6 +109,7 @@ struct State {
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
 	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
 	int first = 0, last = -1, P = 1, rank = 0;	// whose: the model's layers and its share (init)
+	int kpool = 0;					// cells per pooled block of the indexer's keys
 	uint64_t id = 0;				// unique in the process: graphs kept for this state's
 							// tensors are found by it (Runner::forget)
 
@@ -119,8 +120,10 @@ struct State {
 	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();
 	// All of it, to give a node of the same seat (a snapshot, a save) and to take on one initialised
-	// for the same layers, share and n_ctx. The bytes begin with eight int32: "SWST", n_past, the
-	// tokens' count, first, last, P, rank, n_ctx; then the tokens, then every tensor.
+	// for the same layers, share and n_ctx. The bytes begin with eight int32: "SWS2", n_past, the
+	// tokens' count, first, last, P, rank, n_ctx; then the tokens, then every tensor as far as the
+	// state has used it: of the tensors with a cell a row, the first n_past cells (model.cpp). A
+	// Duo's node with an attention layer: 268 KiB and 1344 bytes a position used, not 2.95 MiB.
 	void save(std::vector<char> &out) const;
 	bool fits(const char *data, size_t n) const;	// bytes save() made of a state like this one
 	void load(const char *data, size_t n);		// dies unless they fit

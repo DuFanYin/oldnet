@@ -80,7 +80,12 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 {
 	if (is_node(from) && nodes[from].power != Power::up)
 		return;
-	m.h.src = from;
+	if (m.h.src != from) {		// a runtime sends the header as it is: the receiver takes its word
+		char buf[160];
+		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d says it is from %d",
+			 is_node(from) ? "node" : "client", from, m.h.type, to, m.h.src);
+		log(buf);
+	}
 	if (!is_endpoint(to)) {		// D9: nothing sends to an endpoint that is not
 		char buf[160];
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d, which there is not",
@@ -104,8 +109,8 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 			t += (uint64_t)(lat * net.jitter * r.uniform());
 		if (net.dup > 0 && r.uniform() < net.dup) {	// M47: delivered twice
 			const uint64_t t2 = t + (uint64_t)(lat * r.uniform());
-			at(t2, [this, to, m2 = Msg(m)]() mutable {
-				if (reachable(m2.h.src, to))
+			at(t2, [this, from, to, m2 = Msg(m)]() mutable {
+				if (reachable(from, to))
 					hand(to, std::move(m2));
 				else
 					dropped++;
@@ -113,8 +118,8 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		}
 		if (net.late > 0 && r.uniform() < net.late)	// M47: long late
 			t += (uint64_t)(net.late_s * 1e9 * r.uniform());
-		at(t, [this, to, m = std::move(m)]() mutable {
-			if (reachable(m.h.src, to))	// a datagram on its way when the path broke is lost
+		at(t, [this, from, to, m = std::move(m)]() mutable {
+			if (reachable(from, to))	// a datagram on its way when the path broke is lost
 				hand(to, std::move(m));
 			else
 				dropped++;

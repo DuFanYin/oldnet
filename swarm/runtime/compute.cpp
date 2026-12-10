@@ -198,7 +198,7 @@ void RealCompute::load(int seat, int from, uint32_t ep)
 	part_main = part_main_of(seat);
 	net.join_group(plan.lay.group(seat));
 	const uint64_t no = ++load_no;
-	const bool stored = disk.stores.count(seat) > 0;
+	const bool stored = disk.holds(seat);
 	std::thread([this, seat, from, ep, no, stored, wait_for] { load_share(seat, from, ep, no, stored, wait_for); }).detach();
 }
 
@@ -220,7 +220,7 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 	epoch = ep;
 	if (!stored && from < 0) {	// nothing to read it from
 		cpu.unlock();
-		later([ep](Core &k) { k.loaded(now_ns(), ep, false); });
+		load_failed(ep);
 		return;
 	}
 	part = part_main_of(seat);
@@ -240,25 +240,13 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 	const uint64_t read_took = now_ns() - t0;
 	uint64_t r0 = t0;		// when the share was there to read
 	if (!stored) {			// copied from another node's storage first (copy.h)
-		const uint64_t c0 = now_ns();
-		const auto &[fip, fport] = plan.addr[from];
-		if (!copy_share(fip, fport + COPY_PORT_OFFSET, seat, (uint64_t)bytes, TCP_TIMEOUT_MS / 1e3,
-				[&] { return no != load_no; })) {
-			logf("could not copy seat %d's share from node %d (%.1f s)", seat, from, (now_ns() - c0) / 1e9);
-			cpu.lock();
-			runner.reset();
-			model.reset();
-			cpu.unlock();
-			later([ep](Core &k) { k.loaded(now_ns(), ep, false); });
+		if (!copy_in(seat, from, no, bytes, lazy)) {
+			load_failed(ep);
 			return;
 		}
-		logf("copied seat %d's share from node %d (%.2f GiB, %.2f GiB of it read on demand) in %.1f s", seat, from,
-		     bytes / 1073741824.0, lazy / 1073741824.0, (now_ns() - c0) / 1e9);
 		r0 = now_ns() - read_took;
 		later([this, seat](Core &k) {
-			std::set<int> s = disk.stores;
-			s.insert(seat);
-			disk.set_stores(s);
+			disk.add_seat(seat);
 			k.stored(now_ns(), seat);
 		});
 	}
@@ -269,6 +257,32 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 	     "in %.1f s", seat, part.first, part.last, (long long)part.head_lo, (long long)part.head_hi, read / 1073741824.0,
 	     lazy / 1073741824.0, (now_ns() - r0) / 1e9);
 	later([ep](Core &k) { k.loaded(now_ns(), ep, true); });
+}
+
+// the share copied from node from's storage (as many bytes as the share's); false if it could not be,
+// or a newer load was asked meanwhile
+bool RealCompute::copy_in(int seat, int from, uint64_t no, double bytes, double lazy)
+{
+	const uint64_t c0 = now_ns();
+	const auto &[fip, fport] = plan.addr[from];
+	if (!copy_share(fip, fport + COPY_PORT_OFFSET, seat, (uint64_t)bytes, TCP_TIMEOUT_MS / 1e3,
+			[&] { return no != load_no; })) {
+		logf("could not copy seat %d's share from node %d (%.1f s)", seat, from, (now_ns() - c0) / 1e9);
+		return false;
+	}
+	logf("copied seat %d's share from node %d (%.2f GiB, %.2f GiB of it read on demand) in %.1f s", seat, from,
+	     bytes / 1073741824.0, lazy / 1073741824.0, (now_ns() - c0) / 1e9);
+	return true;
+}
+
+// the share could not be had: none is held, and the core is told
+void RealCompute::load_failed(uint32_t ep)
+{
+	cpu.lock();
+	runner.reset();
+	model.reset();
+	cpu.unlock();
+	later([ep](Core &k) { k.loaded(now_ns(), ep, false); });
 }
 
 // ---------------------------------------------------------------- a conversation's thread
@@ -333,7 +347,7 @@ void RealCompute::run(std::shared_ptr<Conv> cp)
 // Wait at a sync, the CPU held: the part to the core, the CPU given up, the sum taken (or the step
 // left: false), the CPU taken again.
 bool RealCompute::wait_sum(Conv &c, uint64_t no, uint32_t ep, const Job &j, uint32_t sync, std::vector<char> &&part_,
-			   std::vector<char> &out)
+			   std::vector<char> &out, uint64_t &cpu_ns)
 {
 	{
 		std::lock_guard<std::mutex> g(c.mu);
@@ -358,7 +372,9 @@ bool RealCompute::wait_sum(Conv &c, uint64_t no, uint32_t ep, const Job &j, uint
 		c.has_sum = false;
 		out = std::move(c.sum);
 	}
+	const uint64_t c0 = now_ns();
 	cpu.lock();
+	cpu_ns += now_ns() - c0;
 	return got;
 }
 
@@ -389,14 +405,15 @@ void RealCompute::step(Conv &c, Op &op)
 		const Job &j;
 		int first;
 		bool bad = false;	// a sum not of this sync: the step is left
-		uint64_t waited = 0;	// at the syncs
+		uint64_t waited = 0;	// at the syncs, the CPU taken again after them included
+		uint64_t cpu_waited = 0;	// ... of it, for the CPU
 		Ex(RealCompute &rc_, Conv &c_, uint64_t no_, uint32_t ep_, const Job &j_, int first_)
 			: rc(rc_), c(c_), no(no_), ep(ep_), j(j_), first(first_) {}
 		bool sum(int il, int k, std::vector<float> &v) override
 		{
 			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size())), s;
 			const uint64_t w0 = now_ns();
-			const bool ok = rc.wait_sum(c, no, ep, j, (uint32_t)(2 * (il - first) + k), std::move(p), s);
+			const bool ok = rc.wait_sum(c, no, ep, j, (uint32_t)(2 * (il - first) + k), std::move(p), s, cpu_waited);
 			waited += now_ns() - w0;
 			if (!ok)
 				return false;
@@ -442,7 +459,7 @@ void RealCompute::step(Conv &c, Op &op)
 			memcpy(p.data(), &token, 4);
 			memcpy(p.data() + 4, &out.logits[i], 4);
 			const uint64_t w0 = now_ns();
-			const bool ok = wait_sum(c, op.no, ep, j, head_syncs(part), std::move(p), s);
+			const bool ok = wait_sum(c, op.no, ep, j, head_syncs(part), std::move(p), s, ex.cpu_waited);
 			ex.waited += now_ns() - w0;
 			if (!ok)
 				return;
@@ -461,7 +478,8 @@ void RealCompute::step(Conv &c, Op &op)
 	StepTimes &tm = times[j.T > 1];
 	tm.steps++;
 	tm.tokens += (uint64_t)j.T;
-	tm.sync_ns += ex.waited;
+	tm.sync_ns += ex.waited - ex.cpu_waited;
+	tm.cpu_ns += ex.cpu_waited;
 	tm.compute_ns += now_ns() - s0 - ex.waited;
 	later([ep, conv = c.id, gen = j.gen, stp = j.step, d = std::move(d)](Core &k) mutable {
 		k.done(now_ns(), ep, conv, gen, stp, std::move(d));
@@ -471,11 +489,11 @@ void RealCompute::step(Conv &c, Op &op)
 std::string RealCompute::times_line() const
 {
 	const StepTimes &d = times[0], &p = times[1];
-	char b[300];
+	char b[360];
 	snprintf(b, sizeof(b),
-		 "steps: decode %llu (computing %.3f s, at syncs %.3f s); prompt %llu of %llu tokens (computing %.3f s, at "
-		 "syncs %.3f s)",
-		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.sync_ns / 1e9, (unsigned long long)p.steps,
-		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.sync_ns / 1e9);
+		 "steps: decode %llu (computing %.3f s, at syncs %.3f s, for the CPU %.3f s); prompt %llu of %llu tokens "
+		 "(computing %.3f s, at syncs %.3f s, for the CPU %.3f s)",
+		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.sync_ns / 1e9, d.cpu_ns / 1e9, (unsigned long long)p.steps,
+		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.sync_ns / 1e9, p.cpu_ns / 1e9);
 	return b;
 }

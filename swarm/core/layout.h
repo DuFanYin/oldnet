@@ -9,14 +9,16 @@
 #include <string>
 #include <vector>
 
+// The defaults are those measured at the Duo's scale (docs/results/duo-scale.md): 224 seats of
+// 200 MiB nodes on 100 Mbit links.
 struct Settings {
 	double ask_ms = 1000;		// the ask period: a node tells its record, a client asks for records
-	double wait_part_ms = 50;	// a sync's part not in after this long is asked for by name
+	double wait_part_ms = 20;	// a sync's part not in after this long is asked for by name
 	double wait_in_ms = 500;	// ... a group's input, a token
 	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
 	int K = 16, W = 16;		// decode steps: values kept, steps in flight (W <= K)
-	int K_seg = 1, W_seg = 1;	// a prompt's segments
-	int seg_len = 64;		// tokens in a segment of a prompt (the nodes' memory decides)
+	int K_seg = 1, W_seg = 14;	// a prompt's segments (W_seg: one in flight for each group of the Duo's 14)
+	int seg_len = 8;		// tokens in a segment of a prompt (the nodes' memory decides, with W_seg)
 	int ahead_kb = 1024;		// other seats' parts that came before their sync: kept up to this much
 	int pushers = 1;		// nodes of a seat that push what they compute (0: nobody pushes)
 	double trip_ms = 20;		// a value asked for this long after it was computed: its push was lost
@@ -28,9 +30,11 @@ struct Settings {
 					// (false, an experiment: it takes any)
 	bool keep_far = true;		// the node that stays on a seat: the one farthest on (false, an
 					// experiment: the lowest-numbered one whose record says usable)
-	int save_every = 0;		// M45: a save of every seat's state at the prompt's last step and
-					// every this many generated tokens after it (0: no saves)
-	int n_pre = 0;			// M46: conversations a node of group 0 has in their prompt at once
+	int save_every = 16;		// M45, M53: a save of every seat's state at the prompt's last step
+					// and every this many generated tokens after it (0: no saves). At
+					// most K: a seat that loses all its nodes then goes on from a save
+					// instead of starting over
+	int n_pre = 1;			// M46: conversations a node of group 0 has in their prompt at once
 					// (0: no limit)
 	// M47: its own link (each way) and the model's values a token, in bytes: how long a value takes
 	// to come, so it is not asked for again while it is on its way

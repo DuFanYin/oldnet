@@ -22,9 +22,18 @@ static int checks = 0;
 
 // ---- the layout and the division into steps
 
+// The tests are written for no saves, Settings' default before M53: their layouts take none, and the
+// tests of saves set save_every themselves
+static Layout layout_of(int G, int P, int N, int c, int leaf_size)
+{
+	Layout lay = ring_layout(G, P, N, c, leaf_size);
+	lay.set.save_every = 0;
+	return lay;
+}
+
 static void test_layout()
 {
-	const Layout lay = ring_layout(3, 4, 29, 2, 8);	// 12 seats, 29 nodes
+	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 seats, 29 nodes
 	CHECK(lay.S == 12 && lay.N == 29 && lay.G == 3 && lay.P == 4);
 	CHECK(lay.home(0) == 0 && lay.home(13) == 1 && lay.home(28) == 4);
 	CHECK(lay.stores[11] == (std::set<int>{ 11, 0 }));	// the shares wrap around
@@ -234,8 +243,15 @@ struct Cap : Net {
 
 // 2 groups of 2 seats, 8 nodes: nodes n and n + 4 are on seat n; node n stores seats n mod 4 and the
 // next. One client (endpoint 8), conversation 1: a prompt of one step, 4 tokens to generate.
+static Layout scene_layout()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.seg_len = 64;	// the prompt of 20 tokens is one step
+	return lay;
+}
+
 struct Scene {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = scene_layout();
 	Cap net;
 	Client c;
 
@@ -503,6 +519,53 @@ static void test_fill()
 		CHECK(m && to == 4 && m->h.to == 3 && m->h.pos == 2);	// node 2 stores seats 2 and 3
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 0, make_round(1, -1), -1 } }));
 	}
+	// Two seats filled at once, both shares copied, both stored by nodes 0 and 1: from different
+	// nodes (the lowest-numbered for both would put two copies on one link). Once the nodes are
+	// ready on their seats their copies are over.
+	{
+		Scene s;
+		auto who = s.all();
+		for (int n : { 2, 3, 6, 7 })
+			who.erase(n);
+		for (int n : { 0, 1 })
+			who[n].stores = { 0, 1, 2, 3 };
+		for (int n : { 4, 5 })
+			who[n].stores = { n % 4 };
+		for (int t = 2; t <= 6; t++)
+			s.period(t * S, who);
+		const auto v = s.net.of(K_ASSIGN);
+		CHECK(v.size() == 2 && s.c.assigns == 2);
+		std::map<int, std::pair<int, int>> got;		// seat -> node, its share's source
+		for (const auto *e : v)
+			got[e->second.h.to] = { e->first, e->second.h.pos };
+		CHECK(got == (std::map<int, std::pair<int, int>>{ { 2, { 4, 0 } }, { 3, { 5, 1 } } }));
+		CHECK(s.c.copying.size() == 2);
+		for (int n : { 4, 5 }) {
+			who[n].seat = n - 2;
+			who[n].ready = true;
+			who[n].ver++;
+		}
+		s.period(7 * S, who);
+		CHECK(s.c.copying.empty());
+	}
+	// A source that is moving itself (node 0, reading seat 0's share) comes after one that is ready
+	// (node 1), though nothing is copied from either.
+	{
+		Scene s;
+		auto who = s.all();
+		for (int n : { 3, 4, 7 })
+			who.erase(n);
+		who[0].ready = false;
+		who[0].stores = { 0, 3 };
+		who[1].stores = { 1, 3 };
+		who[2].stores = who[6].stores = { 2 };
+		who[5].stores = { 1 };
+		for (int t = 2; t <= 6; t++)
+			s.period(t * S, who);
+		int to = -1;
+		const Msg *m = assign(s.net, &to);
+		CHECK(m && to == 5 && m->h.to == 3 && m->h.pos == 1);
+	}
 	// the node does not take the assignment (its guard): another one is asked, not the same again
 	{
 		Scene s;
@@ -719,7 +782,7 @@ static Msg record_msg(const Record &r, int src, uint16_t why = REC_PERIODIC)
 // tokens a client handed in from the wrong step.
 static void test_shape_learned_once()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0; it stores the shares of seats 0 and 1
@@ -763,7 +826,7 @@ static void test_shape_learned_once()
 // than it is now: a later round; in the same round more steps done; as many and a lower number.
 static void test_leaves_for_farther()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0
 	n.start(1 * S, 1, lay.stores[4]);
@@ -809,7 +872,7 @@ static void test_leaves_for_farther()
 // farther on asks for that node's state and takes it; its own state stays usable all along.
 static void test_takes_farther_state()
 {
-	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Layout lay = layout_of(3, 2, 12, 2, 0);
 	FakeIo io;
 	Core n(lay, 8, io);	// seat 2 (group 1 of three), with node 2
 	n.start(1 * S, 1, lay.stores[8]);
@@ -856,7 +919,7 @@ static void test_takes_farther_state()
 
 static void test_sum_kept()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	lay.set.K = 2;
 	lay.set.ahead_kb = 1;
@@ -903,7 +966,8 @@ static void test_sum_kept()
 	t += 1000000000ULL;
 	ask({ part(0, 0) });
 	CHECK(io.out.size() == 1 && io.out[0].first == 5 && value_name(io.out[0].second.h) == part(0, 0));
-	CHECK(n.counts.answered == 1 && n.counts.answered_bytes == 1 && n.counts.late == 1);	// asked late: rule L
+	CHECK(n.counts.answered == 1 && n.counts.answered_bytes == 1);	// asked late: rule L, but it pushes by its
+	CHECK(n.counts.late == 0);					// records anyway: not counted
 	ask({ part(0, 0) });	// ... and that answer too
 	CHECK(io.out.empty());
 	// the other seat's part comes: the sum is made, given to the compute side and kept; the parts go
@@ -913,7 +977,7 @@ static void test_sum_kept()
 	// asked for both parts: the sum, once
 	ask({ part(0, 0), part(0, 1) });
 	CHECK(io.out.size() == 1 && value_name(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
-	CHECK(n.counts.answered == 2 && n.counts.late == 1);	// its pushes held to be lost: not again
+	CHECK(n.counts.answered == 2 && n.counts.late == 0);
 	// a part of a sync that has its sum is not taken again
 	value(part(0, 1), { 4 });
 	CHECK(c.vals.size() == 1);
@@ -997,7 +1061,7 @@ static void test_sum_kept()
 // on seat 3 the other part of each sync.
 static void test_made_asked_at_once()
 {
-	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Layout lay = layout_of(3, 2, 12, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 8, io);
@@ -1094,7 +1158,7 @@ static void test_made_asked_at_once()
 	CHECK(!io.logged("WRONG"));
 
 	// A token too: node 4 on seat 0 (group 0 of two), node 2 on seat 2 makes the tokens.
-	Layout lay2 = ring_layout(2, 2, 8, 2, 0);
+	Layout lay2 = layout_of(2, 2, 8, 2, 0);
 	lay2.set.guard = false;
 	FakeIo io2;
 	Core n2(lay2, 4, io2);
@@ -1226,7 +1290,7 @@ static void test_saves_client()
 // one heard to be through step 0 is taken up again whatever the limit.
 static void test_admit()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.n_pre = 1;
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0, group 0
@@ -1303,7 +1367,7 @@ static void test_admit()
 // round neither raises it nor drops a save
 static void test_common_round()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.save_every = 2;
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0; it stores the shares of seats 0 and 1
@@ -1354,7 +1418,7 @@ static void test_common_round()
 static void test_relay_direct()
 {
 	for (bool direct : { true, false }) {
-		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Layout lay = layout_of(2, 2, 8, 2, 0);
 		lay.set.relay_direct = direct;
 		FakeIo io;
 		Core n(lay, 4, io);
@@ -1421,7 +1485,7 @@ static void test_relay_direct()
 // conversation too long for the nodes' memory.
 static void test_contract()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	lay.set.ctx = 40;
 	FakeIo io;
@@ -1536,7 +1600,7 @@ static void test_contract()
 static void test_client_relay()
 {
 	for (bool direct : { true, false }) {
-		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Layout lay = layout_of(2, 2, 8, 2, 0);
 		lay.set.relay_direct = direct;
 		FakeIo io;
 		Client c(lay, io, 8, 1, { 5, 5 }, 4);
@@ -1598,7 +1662,7 @@ static void test_client_relay()
 
 static void test_saves_node()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.save_every = 2;
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0; it stores the shares of seats 0 and 1
@@ -1692,7 +1756,7 @@ static void test_saves_node()
 // that are asked for at once. Node 8 on seat 2 (group 1 of three, with seat 3); node 3 on seat 3.
 static void test_mid_step_asked_at_once()
 {
-	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Layout lay = layout_of(3, 2, 12, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 8, io);
@@ -1786,6 +1850,7 @@ static void test_mid_step_asked_at_once()
 static void test_settings()
 {
 	Settings s;
+	CHECK(s.save_every > 0 && s.save_every <= s.K);	// M53: a seat that loses all its nodes goes on from a save
 	CHECK(set_setting(s, "wait_part_ms", "70") && s.wait_part_ms == 70);
 	CHECK(set_setting(s, "wait_part_ms", "1e9") && s.wait_part_ms == 1e9);
 	CHECK(set_setting(s, "K", "8") && s.K == 8);
@@ -1804,7 +1869,7 @@ static void test_settings()
 static void test_dead_end()
 {
 	for (int beyond = 0; beyond < 2; beyond++) {
-		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Layout lay = layout_of(2, 2, 8, 2, 0);
 		lay.set.guard = false;
 		FakeIo io;
 		Core n(lay, 4, io);
@@ -1876,7 +1941,7 @@ static void test_dead_end()
 // of this round); one of this round is, and a greater round is taken
 static void test_old_round_values()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);	// seat 0: group 0, with seat 1
@@ -1912,7 +1977,7 @@ static void test_old_round_values()
 // (whose messages say how long ago that was: they cannot make it newer), within expire_s
 static void test_expiry()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);
@@ -1952,7 +2017,7 @@ static void test_expiry()
 // whose records say a usable state in this round; any node while its pushes are not arriving
 static void test_pusher()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);	// seat 0; node 0 is on seat 0 too
@@ -1996,12 +2061,13 @@ static void test_pusher()
 	CHECK(!n.pusher(c));
 }
 
-// The relay layer in the middle: a message for another node is passed on as it is; one for this
-// node is handled as if it came from the node inside, and the answer goes back the way it came; a
-// relay inside a relay is not
+// The relay layer in the middle: a message for another node is passed on as this node's (its
+// receiver answers through this node; a runtime would otherwise take this node's address for the
+// asker's); one for this node is handled as if it came from the node inside, and the answer goes
+// back the way it came; a relay inside a relay is not
 static void test_relay_middle()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);
@@ -2024,7 +2090,8 @@ static void test_relay_middle()
 		n.message(3 * S, std::move(w));
 	};
 	relay(6, ask);			// for node 6: passed on to it
-	CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.out[0].second.h.type == K_RELAY && io.out[0].second.h.pos == 6);
+	CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.out[0].second.h.type == K_RELAY && io.out[0].second.h.pos == 6 &&
+	      io.out[0].second.h.src == 4 && io.out[0].second.data == pack_inner(ask));
 	relay(4, ask);			// for this node: node 0 asks for the request, through node 1
 	Msg inner;
 	CHECK(io.out.size() == 1 && io.out[0].first == 1 && io.out[0].second.h.type == K_RELAY && io.out[0].second.h.pos == 0);
@@ -2046,7 +2113,7 @@ static void test_relay_middle()
 // and the node tells its clients it has it
 static void test_start_with_saves()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Save sv;
@@ -2083,7 +2150,7 @@ static void test_start_with_saves()
 // answer of a read since replaced does nothing
 static void test_load_failed()
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.guard = false;
 	FakeIo io;
 	Core n(lay, 4, io);	// home seat 0; it stores the shares of seats 0 and 1

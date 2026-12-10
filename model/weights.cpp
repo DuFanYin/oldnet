@@ -264,8 +264,9 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	// fill the private and repacked tensors (repacking happens as the data is set). A private
 	// tensor's bytes go through a window of at most WINDOW: the load needs little memory besides the
 	// share (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for a Duo's
-	// seat's 1.6). A repacked one is set at once (CPU_REPACK takes a whole tensor), from a
-	// contiguous slice of its size: a range of experts, 9 MiB on a Duo's seat.
+	// seat's 1.6). The window holds as long as each piece of a cut is smaller than it; a larger
+	// piece (fewer seats a group, larger pieces) is read whole. A repacked one is set at once (CPU_REPACK takes a whole
+	// tensor), from a contiguous slice of its size: a range of experts, 9 MiB on a Duo's seat.
 	constexpr size_t WINDOW = 4 << 20;
 	Scratch buf;
 	std::vector<char> part;

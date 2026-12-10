@@ -24,6 +24,7 @@ Results:
 - [docs/results/fewest-nodes.md](docs/results/fewest-nodes.md): the first part: 224 to 640 emulated Milk-V Duo 256M nodes against one holding the whole model.
 - [docs/results/speed.md](docs/results/speed.md): correctness, where a token's time goes, several requests, long context, split layers, Raspberry Pi 5 and 4 nodes.
 - [docs/results/survival.md](docs/results/survival.md): what swarm does under faults.
+- [docs/results/duo-scale.md](docs/results/duo-scale.md): the protocol core's runtime on 240 emulated Duo 256M processes: segments, conversations at once, recomputing, copies, saves, waits, and the settings they decide.
 - [docs/results/performance-model.md](docs/results/performance-model.md): a model of decoding speed fitted on the runs, and the bounds it gives for layouts not built yet.
 
 ## Layout
