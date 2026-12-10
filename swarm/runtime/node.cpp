@@ -16,45 +16,6 @@
 
 namespace {
 
-struct NodeIo : Io {
-	Endpoint &net;
-	RealCompute &cmp;
-	DiskStore &disk;
-	NodeIo(Endpoint &n, RealCompute &c, DiskStore &d) : net(n), cmp(c), disk(d) {}
-
-	void send(int to, Msg &&m) override { net.send(to, std::move(m)); }
-	void datagram(int to, Msg &&m) override { net.datagram(to, std::move(m)); }
-	void multicast(Msg &&m) override { net.multicast(std::move(m)); }
-	void log(const std::string &line) override { net.log(line); }
-
-	void compute(Job &&j) override { cmp.compute(std::move(j)); }
-	std::vector<char> sum(uint32_t conv, int32_t step, uint32_t sync, std::vector<std::vector<char>> &&parts) override
-	{
-		return cmp.sum(conv, step, sync, std::move(parts));
-	}
-	void sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t sync, std::vector<char> &&s) override
-	{
-		cmp.sum_in(conv, gen, step, sync, std::move(s));
-	}
-	void forget(uint32_t conv) override { cmp.forget(conv); }
-	void snapshot(uint32_t conv, uint32_t gen) override { cmp.snapshot(conv, gen); }
-	void restore(uint32_t conv, uint32_t gen, int32_t n_past, std::vector<char> &&blob) override
-	{
-		cmp.restore(conv, gen, n_past, std::move(blob));
-	}
-	void load(int seat, int from, uint32_t epoch) override { cmp.load(seat, from, epoch); }
-
-	bool save_put(uint32_t conv, int seat, int32_t step, const std::vector<char> &d) override
-	{
-		return disk.save_put(conv, seat, step, d);
-	}
-	bool save_get(uint32_t conv, int seat, int32_t step, std::vector<char> &d) override
-	{
-		return disk.save_get(conv, seat, step, d);
-	}
-	void save_drop(uint32_t conv, int seat, int32_t step) override { disk.save_drop(conv, seat, step); }
-};
-
 // A conversation that has not gone on for a second, once a second: how far it is and what it waits
 // for, as the drill tells of a node left behind (a value: kind.sync@seat/step, and who said no).
 struct Stalls {
@@ -62,7 +23,10 @@ struct Stalls {
 
 	void check(const Core &core, uint64_t t, Endpoint &net)
 	{
+		std::erase_if(seen, [&](const auto &e) { return !core.convs.count(e.first); });
 		for (const auto &[k, c] : core.convs) {
+			if (t - c.last_client > core.lay.ns(core.set.gone_ms))	// no client asks about it now
+				continue;
 			const int64_t at = ((int64_t)round_count(c.round) << 32) + (c.has_state ? c.done : NO_STATE);
 			auto it = seen.find(k);
 			if (it == seen.end() || it->second.first != at) {
@@ -109,11 +73,12 @@ int main(int argc, char **argv)
 		     [&core](Msg &&m) { core->message(now_ns(), std::move(m)); });
 	DiskStore disk(plan.dir, id, plan.lay.stores[id]);
 	RealCompute cmp(plan, id, loop, net, disk);
-	NodeIo io(net, cmp, disk);
-	core = std::make_unique<Core>(plan.lay, id, io);
+	core = std::make_unique<Core>(plan.lay, id, net, cmp, disk);
 	cmp.core = core.get();
 	net.log("node " + std::to_string(id) + ": incarnation " + std::to_string(disk.inc) + ", " +
 		std::to_string(disk.held.size()) + " saves in storage");
+	if (plan.break_sum)
+		net.log("node " + std::to_string(id) + ": broken on purpose: break_sum " + std::to_string(plan.break_sum));
 	net.start();
 	core->start(now_ns(), disk.inc, disk.stores, disk.held);
 	uint64_t last_counts = now_ns(), last_stalls = now_ns();

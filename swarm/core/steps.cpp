@@ -92,7 +92,7 @@ void Core::advance(Conv &c)
 	c.step_tokens = j.tokens;
 	c.sync = -1;
 	c.nsync = 0;
-	io.compute(std::move(j));
+	cmp.compute(std::move(j));
 }
 
 void Core::part_out(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t step, uint32_t sync,
@@ -140,7 +140,7 @@ void Core::try_sum(Conv &c)
 			parts.push_back(lay.seat(g, kk) == seat ? d : std::move(d));	// its own is kept, should they not add up
 		}
 		Value v;
-		v.data = io.sum(c.id, c.step, sync, std::move(parts));
+		v.data = cmp.sum(c.id, c.step, sync, std::move(parts));
 		if (v.data.empty()) {	// a part that is not one of this sync: the others' go, asked for again
 			logf("WRONG: conversation %u step %d sync %u: the parts do not add up", c.id, c.step, sync);
 			for (int kk = 0; kk < lay.P; kk++)
@@ -161,7 +161,7 @@ void Core::try_sum(Conv &c)
 		c.vals.erase(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step });
 	c.sync = -1;
 	c.nsync = (int)sync + 1;
-	io.sum_in(c.id, c.gen, c.step, sync, std::vector<char>(sum->second.data));
+	cmp.sum_in(c.id, c.gen, c.step, sync, std::vector<char>(sum->second.data));
 }
 
 void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t step, Done &&d)
@@ -206,7 +206,7 @@ void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t s
 		c.saving = step;
 	if ((c.saving == step || !c.snap_for.empty()) && !c.snapping && usable(c)) {
 		c.snapping = true;
-		io.snapshot(c.id, c.gen);
+		cmp.snapshot(c.id, c.gen);
 		return;
 	}
 	advance(c);
@@ -308,7 +308,7 @@ void Core::snapreq_msg(Conv &c, const Msg &m)
 	c.snap_for[m.h.src] = via;
 	if (!c.snapping && !c.computing) {
 		c.snapping = true;
-		io.snapshot(c.id, c.gen);
+		cmp.snapshot(c.id, c.gen);
 	}
 }
 
@@ -371,7 +371,7 @@ Save Core::state_of(const Conv &c, int32_t upto, std::vector<char> &&blob) const
 void Core::take_state(Conv &c, int32_t step, Save &&s)
 {
 	if (c.has_state || c.computing)
-		io.forget(c.id);
+		cmp.forget(c.id);
 	c.gen++;
 	c.has_state = true;
 	c.computing = c.snapping = false;
@@ -386,7 +386,7 @@ void Core::take_state(Conv &c, int32_t step, Save &&s)
 	shape_in(c, s.M, s.last);
 	for (const auto &[st, tok] : s.tokens)
 		set_token(c, st, tok, 0, false);
-	io.restore(c.id, c.gen, c.n_past, std::move(s.blob));
+	cmp.restore(c.id, c.gen, c.n_past, std::move(s.blob));
 	trim(c);
 	advance(c);
 }

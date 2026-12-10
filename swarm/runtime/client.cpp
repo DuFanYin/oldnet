@@ -83,6 +83,9 @@ int main(int argc, char **argv)
 	Endpoint net(plan, id, ip, port, loop, [&cl](Msg &&m) { cl->message(now_ns(), std::move(m)); });
 	Client client(plan.lay, net, id, conv, prompt, n_gen);
 	cl = &client;
+	if (!client.fits())
+		die("client %d: %zu prompt tokens and %d to generate do not fit in the nodes' %d positions", id, prompt.size(), n_gen,
+		    plan.lay.set.ctx);
 	net.start();
 	const uint64_t t0 = now_ns();
 	client.start(t0);

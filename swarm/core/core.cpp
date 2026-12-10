@@ -12,7 +12,7 @@ void Core::logf(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(buf + k, sizeof(buf) - k, fmt, ap);
 	va_end(ap);
-	io.log(buf);
+	net.log(buf);
 }
 
 Msg Core::msg(Kind k, uint32_t conv_, uint64_t round) const
@@ -38,9 +38,9 @@ void Core::to(int n, Msg &&m, bool reliable)
 	m.h.bytes = (uint32_t)m.data.size();
 	on_link(m.data.size());
 	if (reliable || m.data.size() > (size_t)set.datagram_max)
-		io.send(n, std::move(m));
+		net.send(n, std::move(m));
 	else
-		io.datagram(n, std::move(m));
+		net.datagram(n, std::move(m));
 }
 
 // R1: with its memory empty, a node reads its home seat; nobody assigns it
@@ -56,7 +56,7 @@ void Core::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored_,
 	ready = false;
 	ver = inc << 20;
 	epoch = 1;
-	io.load(seat, -1, epoch);
+	cmp.load(seat, -1, epoch);
 }
 
 // A conversation as this node has it; a greater round is taken (R6). A node that first hears of a
@@ -84,7 +84,7 @@ Conv &Core::conv(uint32_t id_, uint64_t round)
 void Core::drop_state(Conv &c)
 {
 	if (c.has_state || c.computing)
-		io.forget(c.id);
+		cmp.forget(c.id);
 	c.gen++;
 	c.has_state = false;
 	c.computing = c.snapping = false;

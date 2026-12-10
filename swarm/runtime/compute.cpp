@@ -1,5 +1,6 @@
 #include "swarm/runtime/compute.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
@@ -34,8 +35,6 @@ RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore
 	n_vocab = g.get("output.weight").meta->ne[1];
 	be = ggml_backend_cpu_init();
 	ggml_backend_cpu_set_n_threads(be, plan.threads);
-	const char *b = getenv("SWARM_BREAK_SUM");
-	break_sum = b ? atoi(b) : 0;
 }
 
 RealCompute::~RealCompute()
@@ -144,47 +143,42 @@ void RealCompute::sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t syn
 	c.cv.notify_all();
 }
 
-// A sync's sum, the same on every node: partial sums added in rank order (as model/check's
-// LocalExchange: the first, then each next one added to it); of the head's parts (the best token of
-// each seat's rows and its logit), the one with the highest logit, the lower rank of equals.
+// A sync's sum, the same on every node: partial sums added in rank order (add_parts, as the
+// reference adds them); of the head's parts (the best token of each seat's rows and its logit), the
+// one with the highest logit, the lower rank of equals. Parts of different sizes: none (the core
+// asks for them again).
 std::vector<char> RealCompute::sum(uint32_t conv, int32_t step, uint32_t sync, std::vector<std::vector<char>> &&parts)
 {
 	if (parts.empty())
 		return {};
-	const uint32_t head = 2 * (uint32_t)(part_main.last - part_main.first + 1);
-	if (sync >= head) {
-		std::vector<char> out = parts[0];
-		float best = 0;
-		bool any = false;
-		for (const auto &p : parts) {
-			float l;
-			if (p.size() != 8)
-				continue;
-			memcpy(&l, p.data() + 4, 4);
-			if (!any || l > best) {
-				best = l;
-				out = p;
-				any = true;
-			}
-		}
-		return out;
-	}
-	const size_t n = parts[0].size() / sizeof(float);
+	const bool head = sync >= head_syncs(part_main);
+	const size_t size = head ? 8 : parts[0].size();
 	for (const auto &p : parts)
-		if (p.size() != parts[0].size()) {
-			logf("WRONG: conversation %u step %d sync %u: parts of %zu and %zu bytes", conv, step, sync, parts[0].size(),
-			     p.size());
-			return parts[0];
+		if (p.size() != size || size % sizeof(float)) {
+			logf("conversation %u step %d sync %u: a part of %zu bytes, not %zu", conv, step, sync, p.size(), size);
+			return {};
 		}
-	const bool rev = break_sum == 1;
-	std::vector<char> out = parts[rev ? parts.size() - 1 : 0];
-	float *v = (float *)out.data();
-	for (size_t r = 1; r < parts.size(); r++) {
-		const float *a = (const float *)parts[rev ? parts.size() - 1 - r : r].data();
-		for (size_t i = 0; i < n; i++)
-			v[i] += a[i];
+	if (head) {
+		size_t best = 0;
+		for (size_t r = 1; r < parts.size(); r++) {
+			float l, b;
+			memcpy(&l, parts[r].data() + 4, 4);
+			memcpy(&b, parts[best].data() + 4, 4);
+			if (l > b)
+				best = r;
+		}
+		return parts[best];
 	}
-	if (break_sum == 2 && n)
+	const size_t n = size / sizeof(float);
+	std::vector<const float *> in;
+	for (const auto &p : parts)
+		in.push_back((const float *)p.data());
+	if (plan.break_sum == 1)
+		std::reverse(in.begin(), in.end());
+	std::vector<char> out(size);
+	float *v = (float *)out.data();
+	add_parts(v, in, n);
+	if (plan.break_sum == 2 && n)
 		v[0] = nextafterf(v[0], INFINITY);
 	return out;
 }
@@ -199,7 +193,7 @@ void RealCompute::load(int seat, int from, uint32_t ep)
 	}
 	convs.clear();
 	wait_for = dying;
-	part_main = seat_part(plan.lay, seat, n_layer, n_vocab);
+	part_main = part_main_of(seat);
 	net.join_group(plan.lay.group(seat));
 	const uint64_t no = ++load_no;
 	const bool stored = disk.stores.count(seat) > 0;
@@ -227,20 +221,13 @@ void RealCompute::load_share(int seat, int from, uint32_t ep, uint64_t no, bool 
 		later([ep](Core &k) { k.loaded(now_ns(), ep, false); });
 		return;
 	}
-	part = seat_part(plan.lay, seat, n_layer, n_vocab);
+	part = part_main_of(seat);
 	model = std::make_unique<Model>();
 	model->load(plan.model, part, true);
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.ops = plan.pad_ops;
 	runner->pad.sw = plan.pad_sw;
 	runner->pad.bw = plan.pad_bw;
-	{
-		State st;
-		st.init(*model, be, plan.ctx);
-		std::vector<char> b;
-		st.save(b);
-		blank_bytes = b.size();
-	}
 	const double bytes = (double)model->w.bytes;
 	cpu.unlock();
 	uint64_t want = 0;
@@ -298,7 +285,7 @@ void RealCompute::run(std::shared_ptr<Conv> cp)
 		const uint32_t ep = epoch;
 		if (!c.st) {
 			c.st = std::make_unique<State>();
-			c.st->init(*model, be, plan.ctx);
+			c.st->init(*model, be, plan.lay.set.ctx);
 		}
 		if (op.kind == Op::STEP) {
 			step(c, op);
@@ -312,14 +299,13 @@ void RealCompute::run(std::shared_ptr<Conv> cp)
 				k.snapshot_ready(now_ns(), ep, conv, gen, n_past, std::move(blob));
 			});
 		} else {		// RESTORE
-			int32_t head[2] = { -1, -1 };
-			if (op.blob.size() >= sizeof(head))
-				memcpy(head, op.blob.data(), sizeof(head));
-			if (head[1] < 0 || op.blob.size() != blank_bytes + (size_t)head[1] * sizeof(int32_t) || head[0] != op.n_past) {
-				logf("WRONG: conversation %u: a state of %zu bytes at %d to restore at %d", c.id, op.blob.size(),
-				     head[0], op.n_past);
+			const int32_t at = State::n_past_of(op.blob.data(), op.blob.size());
+			if (!c.st->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
+				logf("WRONG: conversation %u: %zu bytes at %d to restore at %d, not a state of this seat", c.id,
+				     op.blob.size(), at, op.n_past);
 				runner->forget(*c.st);
 				c.st.reset();
+				lost(ep, c.id, op.gen);
 			} else
 				c.st->load(op.blob.data(), op.blob.size());
 			cpu.unlock();
@@ -367,12 +353,14 @@ void RealCompute::step(Conv &c, Op &op)
 	const Hparams &hp = model->hp;
 	if (st.n_past != j.pos) {
 		logf("WRONG: conversation %u step %d given at %d, the state is at %d", c.id, j.step, j.pos, st.n_past);
+		lost(ep, c.id, j.gen);
 		return;
 	}
 	const size_t hidden_bytes = (size_t)hp.n_embd * hp.hc * j.T * sizeof(float);
 	if ((int)j.tokens.size() != j.T || (part.first > 0 && j.hidden.size() != hidden_bytes)) {
 		logf("WRONG: conversation %u step %d: %zu tokens for %d, %zu bytes of input", c.id, j.step, j.tokens.size(), j.T,
 		     j.hidden.size());
+		lost(ep, c.id, j.gen);
 		return;
 	}
 	const bool head = part.head_lo < part.head_hi, final = head && j.final;
@@ -383,6 +371,7 @@ void RealCompute::step(Conv &c, Op &op)
 		uint32_t ep;
 		const Job &j;
 		int first;
+		bool bad = false;	// a sum not of this sync: the step is left
 		Ex(RealCompute &rc_, Conv &c_, uint64_t no_, uint32_t ep_, const Job &j_, int first_)
 			: rc(rc_), c(c_), no(no_), ep(ep_), j(j_), first(first_) {}
 		bool sum(int il, int k, std::vector<float> &v) override
@@ -393,6 +382,7 @@ void RealCompute::step(Conv &c, Op &op)
 			if (s.size() != v.size() * sizeof(float)) {
 				rc.logf("WRONG: conversation %u step %d: a sum of %zu bytes for %zu", c.id, j.step, s.size(),
 					v.size() * sizeof(float));
+				bad = true;
 				return false;
 			}
 			memcpy(v.data(), s.data(), s.size());
@@ -409,6 +399,8 @@ void RealCompute::step(Conv &c, Op &op)
 	if (out.left) {		// left at a sync: the state is half written
 		runner->forget(st);
 		c.st.reset();
+		if (ex.bad)	// not for a forget, restore or load: the core has gone on from it
+			lost(ep, c.id, j.gen);
 		return;
 	}
 	Done d;
@@ -418,6 +410,7 @@ void RealCompute::step(Conv &c, Op &op)
 		const int rows = (int)(part.head_hi - part.head_lo);
 		if ((int)out.logits.size() != rows) {
 			logf("WRONG: conversation %u step %d: %zu logits for %d rows", c.id, j.step, out.logits.size(), rows);
+			lost(ep, c.id, j.gen);
 			return;
 		}
 		const int i = greedy(out.logits.data(), rows);
@@ -426,11 +419,13 @@ void RealCompute::step(Conv &c, Op &op)
 			std::vector<char> p(8), s;
 			memcpy(p.data(), &token, 4);
 			memcpy(p.data() + 4, &out.logits[i], 4);
-			const uint32_t sync = 2 * (uint32_t)(part.last - part.first + 1);
-			if (!ex.rc.wait_sum(c, op.no, ep, j, sync, std::move(p), s))
+			if (!wait_sum(c, op.no, ep, j, head_syncs(part), std::move(p), s))
 				return;
 			if (s.size() != 8) {
 				logf("WRONG: conversation %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());
+				runner->forget(st);
+				c.st.reset();
+				lost(ep, c.id, j.gen);
 				return;
 			}
 			memcpy(&token, s.data(), 4);

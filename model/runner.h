@@ -30,10 +30,9 @@ struct StepIn {
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
 // their inputs, reading results back and the host's work between graphs (with the CPU padded, its
-// padding too); compute: computing them; wait: in Exchange::sum. mem, pad: with the CPU padded, the
-// time memory bound and the padding (CpuPad), parts of compute and build.
+// padding too); compute: computing them; wait: in Exchange::sum.
 struct StepTimes {
-	uint64_t build = 0, compute = 0, wait = 0, mem = 0, pad = 0;
+	uint64_t build = 0, compute = 0, wait = 0;
 	int graphs = 0;
 };
 
@@ -73,8 +72,9 @@ struct Runner {
 	CpuPad pad;
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;	// last step's
-	// the last step (of any state) with an exchange: a hash of the hidden state it ended with, and
-	// per layer the router's experts [n_used, T] (for checking, with one state)
+	// diag, for checking with one state: the last step with an exchange keeps a hash of the hidden
+	// state it ended with, and per layer the router's experts [n_used, T]
+	bool diag = false;
 	uint64_t state_hash = 0;
 	std::vector<std::vector<int32_t>> routes;
 
@@ -86,18 +86,13 @@ struct Runner {
 	// One step. Without an exchange (a node holding whole layers) the step is one graph. With one
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
 	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this
-	// node has rows of it, gives their logits.
+	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
+	// a sync, the caller having let another state's step use the Runner).
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
 
-	// A node with only rows of the head: their logits for the last of T positions of the hidden
-	// state [n_embd, hc, T] (out.logits).
-	void head(const float *hidden, int T, StepOut &out);
-
-	// st is going away: drop the graphs kept for it (they compute on its tensors)
+	// st is going away: drop the graphs kept for it (they compute on its tensors). Not while its
+	// step is under way.
 	void forget(const State &st);
-
-	// what the graphs hold beyond the weights and the states, for the node's log
-	std::string memory() const;
 
 	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
 
@@ -108,7 +103,6 @@ private:
 	std::unique_ptr<GraphCache> cache;
 	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
 	StepTimes times;		// the step being run (put aside while it waits in a sync)
-	size_t carried_most = 0;	// the most bytes a step carried from graph to graph (memory())
 
 	std::unique_ptr<Carry> carry(int T);
 	void drop_graphs();

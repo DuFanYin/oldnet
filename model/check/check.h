@@ -11,11 +11,11 @@ struct CheckOpts {
 	int split = 0;			// check_split: nodes per layer
 	std::string routes_out;		// check_split: write every step's routing here: per step int32 T, then per
 					// layer int32 [n_used, T], the router's experts of each token
-	std::string gen_out;		// check_split: also generate greedily from the prompt (no reference
-					// tokens fed) and write the tokens here, as dump-ref's tokens.txt
-	// gen_split: the conversations' prompts, their segments' length, the tokens to generate
+	// gen_split: where the tokens go, the conversations' prompts, their segments' length (the
+	// protocol core's default), the tokens to generate
+	std::string gen;
 	std::vector<std::vector<int32_t>> prompts;
-	int seg = 512, n_gen = 32;
+	int seg = 64, n_gen = 32;
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode
@@ -42,6 +42,6 @@ bool check_split(const CheckOpts &o);
 // (the reference's ffn_moe_probs, dump-ref's default since 12-08).
 bool check_split_layerwise(const CheckOpts &o);
 
-// The tokens the nodes of a run must give (swarm/runtime/), written to o.gen_out (".<i>" after it for
+// The tokens the nodes of a run must give (swarm/runtime/), written to o.gen (".<i>" after it for
 // the i-th of several conversations): see check.cpp.
 bool gen_split(const CheckOpts &o);

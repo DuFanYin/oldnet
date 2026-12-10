@@ -242,7 +242,7 @@ void Core::ask_msg(Conv &c, const Msg &m)
 		} else if (n.kind == V_SAVE) {
 			auto it = saves.find(c.id);
 			std::vector<char> data;
-			if (it != saves.end() && it->second.count({ n.at, n.step }) && io.save_get(c.id, n.at, n.step, data)) {
+			if (it != saves.end() && it->second.count({ n.at, n.step }) && store.save_get(c.id, n.at, n.step, data)) {
 				Msg a = msg(K_SAVE, c.id, c.round);
 				a.h.to = n.at;
 				a.h.step = (uint32_t)n.step;

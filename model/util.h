@@ -12,7 +12,7 @@
 {
 	va_list ap;
 	va_start(ap, fmt);
-	fprintf(stderr, "swarm-node: ");
+	fprintf(stderr, "%s: ", program_invocation_short_name);
 	vfprintf(stderr, fmt, ap);
 	fprintf(stderr, "\n");
 	va_end(ap);

@@ -209,7 +209,9 @@ struct Core {
 	const Layout &lay;
 	const Settings &set;
 	const int id;
-	Io &io;
+	Net &net;
+	Compute &cmp;
+	Store &store;
 	uint64_t now = 0, started = 0;
 	uint32_t inc = 1;		// this process's incarnation (a restart: + 1)
 	// this node's record
@@ -230,7 +232,11 @@ struct Core {
 					// a segment, or keeping a value of one (for the drill, M46)
 	int via = -1;			// the node that passed on the message being handled (-1: none)
 
-	Core(const Layout &l, int id_, Io &io_) : lay(l), set(l.set), id(id_), io(io_) { dir.resize(l.N); }
+	Core(const Layout &l, int id_, Net &n, Compute &c, Store &s) : lay(l), set(l.set), id(id_), net(n), cmp(c), store(s)
+	{
+		dir.resize(l.N);
+	}
+	Core(const Layout &l, int id_, Io &io) : Core(l, id_, io, io, io) {}
 
 	// events (from the compute side: with the epoch it was in)
 	// its memory empty: incarnation counts its restarts from 1, stored: the shares its storage holds

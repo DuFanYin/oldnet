@@ -7,10 +7,9 @@
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
-//       --gen-out <file>: the greedy tokens without llama.cpp's fed;
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
 //   swarm-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
-//               [--seg L] [--n-gen n] [-t N]
+//               [--seg L] [--n-gen n] [-t N]     (L: 64 unless given, as the protocol core)
 //       the tokens a run of nodes must give (swarm/runtime/): each prompt (token ids) cut into steps
 //       as the protocol core cuts it, segments of at most L tokens, then n generated; several
 //       prompts are computed at once, their steps interleaving at every sync
@@ -23,7 +22,7 @@
 
 static void usage()
 {
-	die("usage: swarm-check --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file] [--routes-out file]]\n"
+	die("usage: swarm-check --ref <dir> --model <model> [-t N] [--private] [--split P [--routes-out file]]\n"
 	    "       swarm-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
 	    "       swarm-check --gen <file> --model <model> --split P --prompt <file>... [--seg L] [--n-gen n] [-t N]");
 }
@@ -42,7 +41,7 @@ int main(int argc, char **argv)
 			usage();
 		if (a == "--gen") {
 			mode = a;
-			o.gen_out = argv[++i];
+			o.gen = argv[++i];
 		} else if (a == "--prompt") {
 			FILE *f = fopen(argv[++i], "r");
 			if (!f)
@@ -66,8 +65,6 @@ int main(int argc, char **argv)
 			o.threads = atoi(argv[++i]);
 		else if (a == "--split")
 			o.split = atoi(argv[++i]);
-		else if (a == "--gen-out")
-			o.gen_out = argv[++i];
 		else if (a == "--routes-out")
 			o.routes_out = argv[++i];
 		else

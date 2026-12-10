@@ -117,15 +117,12 @@ struct GraphKey {
 struct GraphCache {
 	std::map<GraphKey, std::unique_ptr<Built>> graphs;
 	size_t bytes = 0;			// the kept graphs' buffers and metadata
-	size_t most = 0, most_n = 0;		// the most at once (bytes, graphs), for Runner::memory
 
 	static size_t size(const Built &b) { return b.mem.size() + ggml_gallocr_get_buffer_size(b.ga, 0); }
 
 	Built &keep(const GraphKey &k, std::unique_ptr<Built> b)
 	{
 		bytes += size(*b);
-		most = std::max(most, bytes);
-		most_n = std::max(most_n, graphs.size() + 1);
 		return *(graphs[k] = std::move(b));
 	}
 	using It = std::map<GraphKey, std::unique_ptr<Built>>::iterator;
@@ -229,17 +226,10 @@ Runner::~Runner()
 	ggml_gallocr_free(ga);
 }
 
-std::string Runner::memory() const
-{
-	const double MiB = 1 << 20;
-	return strf("graphs kept, at most %zu (%.1f MiB of buffers and metadata); the steps' graphs %.1f MiB of buffer "
-		    "and %.1f MiB of metadata; carried values, a step's at most %.1f MiB",
-		    cache->most_n, cache->most / MiB, ggml_gallocr_get_buffer_size(ga, 0) / MiB, graph_mem.size() / MiB,
-		    carried_most / MiB);
-}
-
 void Runner::forget(const State &st)
 {
+	if (stepping.count(st.id))
+		die("Runner::forget: a state whose step is under way");
 	auto &g = cache->graphs;
 	for (auto it = g.lower_bound(GraphKey{ st.id, INT32_MIN, 0, 0, 0, 0, 0 }); it != g.end() && it->first.state == st.id;)
 		it = cache->drop(it);
@@ -261,7 +251,6 @@ std::unique_ptr<Carry> Runner::carry(int T)
 	c->buf = ggml_backend_alloc_ctx_tensors(c->ctx, be);
 	if (!c->buf)
 		die("cannot allocate the carried values");
-	carried_most = std::max(carried_most, ggml_backend_buffer_get_size(c->buf));
 	return c;
 }
 
@@ -383,6 +372,8 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 		die("this node has no layers: Runner::head");
 	if (n_end > st.n_ctx)
 		die("context %d exceeds %d", n_end, st.n_ctx);
+	if (stepping.count(st.id))
+		die("Runner::step: a state whose step is under way");
 	if (m.has_embd && !in.tokens)
 		die("the first node needs the token ids");
 	if (!m.has_embd && !in.hidden)
@@ -400,8 +391,6 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 		~Done()
 		{
 			r.stepping.erase(id);
-			r.times.mem = r.pad.mem_ns;
-			r.times.pad = r.pad.pad_ns;
 			out.times = r.times;
 		}
 	} done{ *this, st.id, out };
@@ -582,8 +571,10 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			get(b.outs[0], sel);
 			get(b.outs[1], wts);
 			once.reset();
-			routes.resize(hp.n_layer);
-			routes[il] = sel;
+			if (diag) {
+				routes.resize(hp.n_layer);
+				routes[il] = sel;
+			}
 			const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
 
 			// C: this node's experts and rows of the shared expert -> its part
@@ -619,11 +610,13 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 		get(f.outs[0], out.hidden);
 		if (head)
 			get(f.outs[1], out.logits);
-		state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal on
-		for (float x : out.hidden) {		// the nodes of a split layer
-			uint32_t w;
-			memcpy(&w, &x, sizeof(w));
-			state_hash = (state_hash ^ w) * 1099511628211ull;
+		if (diag) {
+			state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal
+			for (float x : out.hidden) {		// on the nodes of a split layer
+				uint32_t w;
+				memcpy(&w, &x, sizeof(w));
+				state_hash = (state_hash ^ w) * 1099511628211ull;
+			}
 		}
 		if (head)
 			out.hidden.clear();

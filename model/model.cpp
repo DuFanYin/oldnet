@@ -291,6 +291,10 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	id = next++;
 	const Hparams &hp = m.hl;	// this node's share of the heads
 	n_ctx = (n_ctx_ + 255) / 256 * 256;	// llama.cpp pads the cells attention reads to 256
+	first = m.first;
+	last = m.last;
+	P = m.P;
+	rank = m.rank;
 	int n = 0;
 	for (int il = m.first; il <= m.last; il++)
 		n += 2 + hp.is_ple(il) + (hp.is_qsa(il) ? 2 : 0);
@@ -341,9 +345,11 @@ template <class F> static void each_tensor(const State &s, F f)
 		f(s.ple_hist);
 }
 
+static constexpr int32_t STATE_MAGIC = 0x54535753;	// "SWST"
+
 void State::save(std::vector<char> &out) const
 {
-	const int32_t head[2] = { n_past, (int32_t)tokens.size() };
+	const int32_t head[8] = { STATE_MAGIC, n_past, (int32_t)tokens.size(), first, last, P, rank, n_ctx };
 	out.assign((const char *)head, (const char *)head + sizeof(head));
 	out.insert(out.end(), (const char *)tokens.data(), (const char *)(tokens.data() + tokens.size()));
 	each_tensor(*this, [&](ggml_tensor *t) {
@@ -353,43 +359,44 @@ void State::save(std::vector<char> &out) const
 	});
 }
 
+int32_t State::n_past_of(const char *data, size_t n)
+{
+	int32_t head[8];
+	if (n < sizeof(head))
+		return -1;
+	memcpy(head, data, sizeof(head));
+	return head[0] == STATE_MAGIC ? head[1] : -1;
+}
+
+bool State::fits(const char *data, size_t n) const
+{
+	int32_t head[8];
+	if (n < sizeof(head))
+		return false;
+	memcpy(head, data, sizeof(head));
+	if (head[0] != STATE_MAGIC || head[1] < 0 || head[2] < 0 || head[3] != first || head[4] != last || head[5] != P ||
+	    head[6] != rank || head[7] != n_ctx)
+		return false;
+	size_t want = sizeof(head) + (size_t)head[2] * sizeof(int32_t);
+	each_tensor(*this, [&](ggml_tensor *t) { want += ggml_nbytes(t); });
+	return n == want;
+}
+
 void State::load(const char *data, size_t n)
 {
-	int32_t head[2];
-	if (n < sizeof(head))
-		die("state: a snapshot of %zu bytes", n);
+	if (!fits(data, n))
+		die("state: %zu bytes that are not a state of layers %d-%d, rank %d of %d, %d cells", n, first, last, rank, P,
+		    n_ctx);
+	int32_t head[8];
 	memcpy(head, data, sizeof(head));
-	size_t at = sizeof(head) + head[1] * sizeof(int32_t);
-	if (head[1] < 0 || at > n)
-		die("state: a snapshot of %zu bytes", n);
-	n_past = head[0];
-	tokens.assign((const int32_t *)(data + sizeof(head)), (const int32_t *)(data + sizeof(head)) + head[1]);
+	n_past = head[1];
+	const int32_t *tok = (const int32_t *)(data + sizeof(head));
+	tokens.assign(tok, tok + head[2]);
+	size_t at = sizeof(head) + (size_t)head[2] * sizeof(int32_t);
 	each_tensor(*this, [&](ggml_tensor *t) {
-		if (at + ggml_nbytes(t) > n)
-			die("state: a snapshot short of its tensors");
 		ggml_backend_tensor_set(t, data + at, 0, ggml_nbytes(t));
 		at += ggml_nbytes(t);
 	});
-	if (at != n)
-		die("state: a snapshot %zu bytes too long", n - at);
-}
-
-uint64_t State::hash() const
-{
-	uint64_t h = 1469598103934665603ull;
-	auto add = [&](const void *p, size_t n) {
-		for (size_t i = 0; i < n; i++)
-			h = (h ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
-	};
-	std::vector<uint8_t> b;
-	each_tensor(*this, [&](ggml_tensor *t) {
-		b.resize(ggml_nbytes(t));
-		ggml_backend_tensor_get(t, b.data(), 0, b.size());
-		add(b.data(), b.size());
-	});
-	add(&n_past, sizeof(n_past));
-	add(tokens.data(), tokens.size() * sizeof(int32_t));
-	return h;
 }
 
 void State::clear()
@@ -398,4 +405,21 @@ void State::clear()
 		ggml_backend_buffer_clear(buf, 0);
 	tokens.clear();
 	n_past = 0;
+}
+
+Part seat_part(int G, int P, int g, int k, int n_layer, int64_t n_vocab)
+{
+	Part part;
+	part.first = n_layer * g / G;
+	part.last = n_layer * (g + 1) / G - 1;
+	if (part.first > part.last)
+		die("%d groups for %d layers: group %d has none", G, n_layer, g);
+	part.P = P;
+	part.rank = k;
+	if (g == G - 1) {
+		part.head_lo = n_vocab * k / P;
+		part.head_hi = n_vocab * (k + 1) / P;
+	} else
+		part.head_lo = part.head_hi = 0;
+	return part;
 }

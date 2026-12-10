@@ -59,6 +59,23 @@ struct Part {
 	int P = 1, rank = 0;			// split layers: nodes per layer, this node's place among them
 };
 
+// What seat (g, k) of G groups of P seats holds of a model of n_layer layers and n_vocab rows of the
+// head: group g's layers [n_layer g / G, n_layer (g + 1) / G), split over the group's P seats, rank k
+// the k-th; the last group's rank k also rows [V k / P, V (k + 1) / P) of the head. The reference
+// (model/check) is G = 1.
+Part seat_part(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
+
+// A split layer's sync: the P parts added in rank order, the first, then each next one added to it.
+// Every node adds them so and gets the same bits; the reference does the same.
+inline void add_parts(float *out, const std::vector<const float *> &parts, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		out[i] = parts[0][i];
+	for (size_t r = 1; r < parts.size(); r++)
+		for (size_t i = 0; i < n; i++)
+			out[i] += parts[r][i];
+}
+
 struct Model {
 	GgufModel g;
 	Hparams hp;
@@ -91,6 +108,7 @@ struct State {
 	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
 	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
+	int first = 0, last = -1, P = 1, rank = 0;	// whose: the model's layers and its share (init)
 	uint64_t id = 0;				// unique in the process: graphs kept for this state's
 							// tensors are found by it (Runner::forget)
 
@@ -100,12 +118,13 @@ struct State {
 	~State();
 	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();
-	uint64_t hash() const;		// every tensor's bytes, n_past and the tokens (FNV-1a): a copy's
-					// state against its primary's (docs/survival.md)
-	// all of it, to give a node joining a position (MSG_SNAPSHOT) and to take on one initialised
-	// for the same layers
+	// All of it, to give a node of the same seat (a snapshot, a save) and to take on one initialised
+	// for the same layers, share and n_ctx. The bytes begin with eight int32: "SWST", n_past, the
+	// tokens' count, first, last, P, rank, n_ctx; then the tokens, then every tensor.
 	void save(std::vector<char> &out) const;
-	void load(const char *data, size_t n);
+	bool fits(const char *data, size_t n) const;	// bytes save() made of a state like this one
+	void load(const char *data, size_t n);		// dies unless they fit
+	static int32_t n_past_of(const char *data, size_t n);	// -1: not a state's bytes
 };
 
 // The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).

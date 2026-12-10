@@ -12,7 +12,7 @@ Plan read_plan(const std::string &path)
 	if (!f)
 		die("cannot read the plan %s", path.c_str());
 	Plan p;
-	int G = 0, P = 0, N = 0, store = 1, leaf_size = 0;
+	int G = 0, P = 0, N = 0, store = 1, leaf_size = 0, ctx = 2048;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -35,7 +35,9 @@ Plan read_plan(const std::string &path)
 			in >> n >> v;
 			sets.push_back({ n, v });
 		} else if (k == "ctx")
-			in >> p.ctx;
+			in >> ctx;
+		else if (k == "break_sum")
+			in >> p.break_sum;
 		else if (k == "threads")
 			in >> p.threads;
 		else if (k == "pad")
@@ -62,29 +64,14 @@ Plan read_plan(const std::string &path)
 	}
 	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != N || p.model.empty() || p.dir.empty())
 		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
+	if (P > 1 && p.multicast_port <= 0)
+		die("plan %s: %d seats a group need multicast (a multicast line with a port)", path.c_str(), P);
 	p.lay = ring_layout(G, P, N, store, leaf_size);
+	p.lay.set.ctx = ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.lay.set, n, v))
 			die("plan %s: no setting %s", path.c_str(), n.c_str());
 	return p;
-}
-
-Part seat_part(const Layout &lay, int q, int n_layer, int64_t n_vocab)
-{
-	const int g = lay.group(q), k = lay.rank(q);
-	Part part;
-	part.first = n_layer * g / lay.G;
-	part.last = n_layer * (g + 1) / lay.G - 1;
-	if (part.first > part.last)
-		die("%d groups for %d layers: group %d has none", lay.G, n_layer, g);
-	part.P = lay.P;
-	part.rank = k;
-	if (lay.last_group(q)) {
-		part.head_lo = n_vocab * k / lay.P;
-		part.head_hi = n_vocab * (k + 1) / lay.P;
-	} else
-		part.head_lo = part.head_hi = 0;
-	return part;
 }
 
 std::string multicast_group(int g)

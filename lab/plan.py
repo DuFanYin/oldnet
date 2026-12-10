@@ -118,11 +118,6 @@ def node_costs(read, head, ranges):
     return [sum(read[a:b + 1]) + (head if b == L - 1 else 0) for a, b in ranges]
 
 
-def node_reads(c, ranges, rows):
-    """bytes each node reads per token, in node order"""
-    return node_costs(c["read"], 0 if rows else c["head"], ranges) + [shard_bytes(c, lo, hi) for lo, hi in rows]
-
-
 def node_stored(c, ranges, rows, ctx=0):
     """bytes of weights each node stores, in node order, and the cache of ctx tokens of context"""
     return ([s + ctx * k for s, k in zip(node_costs(c["stored"], 0 if rows else c["head"], ranges),
@@ -156,49 +151,3 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
             x = sum(per[a:b + 1]) + (ctx * sum(c["cache"][a:b + 1]) if key == "stored" else 0)
             out.append(x + (shard_bytes(c, *rows[r]) if g == len(ranges) - 1 else 0))
     return out
-
-
-def write(path, model, c, ranges, rows, addrs, ctx=2048, threads=1, trace=None, P=0, pad=None, multicast=0,
-          leaves=None, survival=None):
-    """the plan file; split layers over P nodes: ranges are the groups', rows the last group's nodes';
-    pad (ops, sw, wall GB/s): emulating a slower CPU (the design notes); multicast: the
-    port the groups' partial results go to by multicast (the design notes), 0 for TCP;
-    leaves: each node's access switch. survival (split layers; docs/survival.md): {"copies": nodes
-    per seat, addrs having copy 0's nodes first, then copy 1's...;
-    "beat_ms", "storage_mbs", "netcopy_mbs": wall clock; "store": shares a node stores; "target":
-    hot copies a seat should have}"""
-    sv = survival or {}
-    copies = sv.get("copies", 1)
-    lines = [f"model {model}", f"ctx {ctx}", f"threads {threads}"]
-    if multicast:
-        lines.append(f"multicast {multicast}")
-    if pad:
-        lines.append(f"pad {pad[0]:.4g} {pad[1]:.4g} {pad[2]:.4g}")
-    if trace:
-        lines.append(f"trace {trace}")
-    for key, name in (("beat_ms", "beat"), ("store", "store"), ("storage_mbs", "storage"),
-                      ("netcopy_mbs", "netcopy"), ("target", "target")):
-        if sv.get(key):
-            lines.append(f"{name} {sv[key]:g}")
-    if P:
-        S = len(ranges) * P
-        if len(addrs) != S * copies:
-            raise ValueError(f"{len(addrs)} addresses for {S} seats x {copies} copies")
-        for i, (ip, port) in enumerate(addrs):
-            k, s = divmod(i, S)
-            g, r = divmod(s, P)
-            a, b = ranges[g]
-            head = f" head {rows[r][0]} {rows[r][1]}" if g == len(ranges) - 1 else ""
-            leaf = f" leaf {leaves[i]}" if leaves else ""
-            lines.append(f"node {i} {ip} {port}{leaf} layers {a} {b}{head} split {g} {r} {P}" +
-                         (f" copy {k}" if k else ""))
-        Path(path).write_text("\n".join(lines) + "\n")
-        return
-    if copies != 1:
-        raise ValueError("copies need split layers")
-    for i, ((a, b), (ip, port)) in enumerate(zip(ranges, addrs, strict=False)):  # addrs go on with the head's nodes
-        whole = f" head 0 {c['vocab']}" if not rows and i == len(ranges) - 1 else ""
-        lines.append(f"node {i} {ip} {port} layers {a} {b}{whole}")
-    for j, ((lo, hi), (ip, port)) in enumerate(zip(rows, addrs[len(ranges):], strict=True)):
-        lines.append(f"node {len(ranges) + j} {ip} {port} head {lo} {hi}")
-    Path(path).write_text("\n".join(lines) + "\n")

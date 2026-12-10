@@ -268,10 +268,10 @@ struct LocalExchange : Exchange {
 	{
 		s.part[rank] = v;
 		s.barrier();
-		v = s.part[0];
-		for (int r = 1; r < s.P; r++)
-			for (size_t i = 0; i < v.size(); i++)
-				v[i] += s.part[r][i];
+		std::vector<const float *> in;
+		for (int r = 0; r < s.P; r++)
+			in.push_back(s.part[r].data());
+		add_parts(v.data(), in, v.size());	// as the nodes add them
 		s.barrier();
 		return true;
 	}
@@ -316,23 +316,26 @@ struct SplitGroup {
 	std::vector<std::unique_ptr<LocalExchange>> ex;
 	LocalSum sum;
 
-	SplitGroup(const CheckOpts &o, int n_ctx) : P(o.split), threads(std::max(1, o.threads / o.split)), sum(o.split)
+	// n_ctx 0: no states (the caller keeps its own); diag: the runners keep what checking compares
+	SplitGroup(const CheckOpts &o, int n_ctx, bool diag = true)
+		: P(o.split), threads(std::max(1, o.threads / o.split)), sum(o.split)
 	{
 		GgufModel g;
 		g.open(o.model);
 		const int64_t V = g.get("output.weight").meta->ne[1];
+		Hparams hp;
+		hp.load(g);
 		for (int k = 0; k < P; k++) {
-			Part part;
-			part.P = P;
-			part.rank = k;
-			part.head_lo = V * k / P;
-			part.head_hi = V * (k + 1) / P;
+			const Part part = seat_part(1, P, 0, k, hp.n_layer, V);	// as a node of one group holds it
 			m.push_back(std::make_unique<Model>());
 			m[k]->load(o.model, part, o.private_mem);
 			be.push_back(cpu_backend(threads));
-			st.push_back(std::make_unique<State>());
-			st[k]->init(*m[k], be[k], n_ctx);
+			if (n_ctx) {
+				st.push_back(std::make_unique<State>());
+				st[k]->init(*m[k], be[k], n_ctx);
+			}
 			r.push_back(std::make_unique<Runner>(*m[k], be[k]));
+			r[k]->diag = diag;
 			ex.push_back(std::make_unique<LocalExchange>(sum, k));
 		}
 	}
@@ -461,29 +464,6 @@ bool check_split(const CheckOpts &o)
 		fclose(routes);
 		printf("routing of every step: %s\n", o.routes_out.c_str());
 	}
-	if (!o.gen_out.empty()) {	// greedy from the prompt: what the nodes of a pipeline split alike must give
-		for (auto &sk : sg.st)
-			sk->clear();
-		for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
-			const int n = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
-			run(prompt.data() + b0, n, b0 + n == prompt.size());
-		}
-		FILE *f = fopen(o.gen_out.c_str(), "w");
-		if (!f)
-			die("cannot write %s", o.gen_out.c_str());
-		fprintf(f, "prompt");
-		for (int32_t t : prompt)
-			fprintf(f, " %d", t);
-		fprintf(f, "\n");
-		for (size_t k = 0; k < gen.size(); k++) {
-			int32_t t = greedy(logits.data(), V);
-			fprintf(f, "%d\n", t);
-			if (k + 1 < gen.size())
-				run(&t, 1, true);
-		}
-		fclose(f);
-		printf("greedy tokens without llama.cpp's fed: %s\n", o.gen_out.c_str());
-	}
 	const bool exact = worst_full == 0 && match == (int)gen.size();
 	const bool ok = same_state && (P > 1 || exact);
 	printf("\n%s\n", !ok ? "FAIL" : exact ? "PASS: bit for bit" : "PASS: the nodes agree (rounding apart from llama.cpp, see above)");
@@ -569,9 +549,10 @@ bool check_split_layerwise(const CheckOpts &o)
 bool gen_split(const CheckOpts &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
-	SplitGroup sg(o, 2048);
+	const int n_ctx = 2048;		// a node's (swarm/runtime/plan.h)
+	SplitGroup sg(o, 0, false);
 	for (const auto &pr : o.prompts)
-		if ((int)pr.size() + o.n_gen > sg.st[0]->n_ctx)
+		if ((int)pr.size() + o.n_gen > n_ctx)
 			die("a prompt of %zu tokens and %d generated exceed the context", pr.size(), o.n_gen);
 	const int V = sg.m[0]->hp.n_vocab;
 	std::vector<std::mutex> cpu(P);		// a node's Runner: one step at a time
@@ -600,7 +581,7 @@ bool gen_split(const CheckOpts &o)
 				{
 					std::lock_guard<std::mutex> g(cpu[k]);
 					st.push_back(std::make_unique<State>());
-					st[k]->init(*sg.m[k], sg.be[k], 2048);
+					st[k]->init(*sg.m[k], sg.be[k], n_ctx);
 				}
 				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k]));
 			}
@@ -640,7 +621,7 @@ bool gen_split(const CheckOpts &o)
 	for (auto &t : th)
 		t.join();
 	for (int c = 0; c < C; c++) {
-		const std::string path = C == 1 ? o.gen_out : o.gen_out + "." + std::to_string(c);
+		const std::string path = C == 1 ? o.gen : o.gen + "." + std::to_string(c);
 		FILE *f = fopen(path.c_str(), "w");
 		if (!f)
 			die("cannot write %s", path.c_str());

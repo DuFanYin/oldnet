@@ -10,13 +10,16 @@ given in seconds after the clients start:
   restart:I@T   node I started again: its storage is kept (a new incarnation, memory empty)
   stop:I@T1-T2  node I stopped (SIGSTOP) from T1, continued (SIGCONT) at T2
 When the clients end, every node is killed. A run passes when every conversation got the tokens of
-the same model split over P threads of one process (swarm-check --gen: every layer split as the
-nodes split it, the prompt cut into the same steps, runs/ref/rt/), and no node logged WRONG.
+the same model split over P ranks of one process (swarm-check --gen: every layer split as the
+nodes split it, the prompt cut into the same steps, each rank with a node's threads, runs/ref/rt/),
+no node logged WRONG and none ended by itself. A rank's thread count is part of the bits: ggml's
+attention for one token over 512 positions or more splits the work by threads, and adds the pieces
+in an order that depends on how many there are.
 
 Prompts: p0-p3 (lab.check's PROMPTS, as tokenized for their llama.cpp references), long0:M (the
 first M tokens of the first long one), or a file of token ids. --break-sum 1|2: every node adds the
 parts of a sync in the reverse order, or makes each sum one unit in the last place off (a broken
-run, to check the check). At most 32 node processes without the owner's approval.
+run, to check the check; the plan says so). At most 32 node processes without the owner's approval.
 """
 import argparse
 import fcntl
@@ -33,6 +36,7 @@ import time
 from pathlib import Path
 
 from lab import BUILD, MODEL, ROOT, model_tag
+from lab.check import ref_dir, ref_dir_long
 
 REF = ROOT / "runs" / "ref"
 RT_REF = REF / "rt"
@@ -53,25 +57,24 @@ def host_ip(ifname="eth0"):
 
 def prompt_tokens(spec, model):
     """the token ids of a prompt spec (see the module's doc)"""
-    tag = model_tag(model) + "-dd3417b"
     if spec.startswith("p") and spec[1:].isdigit():
         k = int(spec[1:])
-        d = REF / (tag if k == 0 else f"{tag}-p{k}")
-        return [int(x) for x in (d / "tokens.txt").read_text().splitlines()[0].split()[1:]]
+        return [int(x) for x in (ref_dir(model, k) / "tokens.txt").read_text().splitlines()[0].split()[1:]]
     if spec.startswith("long"):
         name, _, m = spec.partition(":")
-        toks = [int(x) for x in (REF / f"{tag}-{name}" / "tokens.txt").read_text().splitlines()[0].split()[1:]]
+        d = ref_dir_long(model, int(name[4:] or 0))
+        toks = [int(x) for x in (d / "tokens.txt").read_text().splitlines()[0].split()[1:]]
         return toks[:int(m)] if m else toks
     return [int(x) for x in Path(spec).read_text().split()]
 
 
-def references(model, P, seg, n_gen, prompts, threads=16):
-    """the tokens each prompt must give (made once per model, P, seg, n_gen and prompt)"""
+def references(model, P, seg, n_gen, prompts, threads):
+    """the tokens each prompt must give (made once per model, P, seg, n_gen, a node's threads and prompt)"""
     RT_REF.mkdir(parents=True, exist_ok=True)
     paths, missing = [], []
     for p in prompts:
         h = hashlib.sha1(" ".join(map(str, p)).encode()).hexdigest()[:12]
-        path = RT_REF / f"{model_tag(model)}-P{P}-L{seg}-n{n_gen}-{h}.txt"
+        path = RT_REF / f"{model_tag(model)}-P{P}-L{seg}-n{n_gen}-t{threads}-{h}.txt"
         paths.append(path)
         if not path.exists():
             missing.append((p, path))
@@ -79,7 +82,7 @@ def references(model, P, seg, n_gen, prompts, threads=16):
         tmp = RT_REF / f"tmp-{os.getpid()}"
         tmp.mkdir(exist_ok=True)
         cmd = [BUILD / "swarm-check", "--gen", tmp / "gen", "--model", model, "--split", P, "--seg", seg,
-               "--n-gen", n_gen, "-t", threads]
+               "--n-gen", n_gen, "-t", threads * P]       # each rank a node's threads
         for i, (p, _) in enumerate(missing):
             (tmp / f"prompt{i}.txt").write_text(" ".join(map(str, p)) + "\n")
             cmd += ["--prompt", tmp / f"prompt{i}.txt"]
@@ -119,6 +122,8 @@ def options(argv=None):
         a.prompt = ["p0"]
     S = a.groups * a.P
     a.N = a.nodes or a.copies * S
+    if any(s.split("=")[0] == "seg_len" for s in a.set):
+        sys.exit("lab.rt: the segments' length is --seg (the reference is cut by it too)")
     if a.N > MAX_NODES:
         sys.exit(f"lab.rt: {a.N} node processes: more than {MAX_NODES} needs the owner's approval")
     if a.N < S:
@@ -130,6 +135,8 @@ def write_plan(a, d, ip):
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.groups} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"multicast {BASE_PORT - 1} 0 1", f"storage_mbs {a.storage_mbs}",
              f"netcopy_mbs {a.netcopy_mbs}", f"set seg_len {a.seg}"]
+    if a.break_sum:
+        lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     lines += [f"node {i} {ip} {BASE_PORT + i}" for i in range(a.N)]
     (d / "plan.txt").write_text("\n".join(lines) + "\n")
@@ -161,15 +168,27 @@ class Run:
         self.ip = host_ip()
         self.plan = write_plan(a, self.dir, self.ip)
         self.nodes = {}
-        env = dict(os.environ)
-        if a.break_sum:
-            env["SWARM_BREAK_SUM"] = str(a.break_sum)
-        self.env = env
+        self.killed = set()     # processes ended by the run, not by themselves
 
     def start_node(self, i):
+        old = self.nodes.get(i)
+        if old is not None and old.poll() is None:      # a restart of a node still running: it goes first
+            self.signal(i, signal.SIGKILL)
+            old.wait()
         log = open(self.dir / f"node{i}.log", "a")
         self.nodes[i] = subprocess.Popen([str(BUILD / "swarm-node"), "--plan", str(self.plan), "--id", str(i)],
-                                         stdout=log, stderr=subprocess.STDOUT, env=self.env, preexec_fn=no_core)
+                                         stdout=log, stderr=subprocess.STDOUT, preexec_fn=no_core)
+
+    def signal(self, i, sig):
+        p = self.nodes[i]
+        if p.poll() is None:
+            if sig == signal.SIGKILL:
+                self.killed.add(p.pid)
+            p.send_signal(sig)
+
+    def ended_by_themselves(self):
+        """the nodes whose process ended without the run killing it"""
+        return sorted(i for i, p in self.nodes.items() if p.poll() is not None and p.pid not in self.killed)
 
     def node_log(self, i):
         p = self.dir / f"node{i}.log"
@@ -193,6 +212,7 @@ class Run:
             if p.poll() is None:
                 try:
                     p.send_signal(signal.SIGCONT)
+                    self.killed.add(p.pid)
                     p.kill()
                 except ProcessLookupError:
                     pass
@@ -217,7 +237,7 @@ def summary_of(out_path, want):
 def main(argv=None):
     a = options(argv)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
-    want = references(a.model, a.P, a.seg, a.n_gen, prompts)
+    want = references(a.model, a.P, a.seg, a.n_gen, prompts, a.threads)
     r = Run(a)
     print(f"lab.rt: {a.groups} x {a.P} seats, {a.N} nodes, {len(prompts)} conversation(s): {r.dir}", flush=True)
     for i in range(a.N):
@@ -243,15 +263,15 @@ def main(argv=None):
                 print(f"  at {now:.1f} s: {what} node {i}", flush=True)
                 if what == "restart":
                     r.start_node(i)
-                elif r.nodes[i].poll() is None:
-                    r.nodes[i].send_signal({"kill": signal.SIGKILL, "stop": signal.SIGSTOP,
-                                            "cont": signal.SIGCONT}[what])
+                else:
+                    r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
             time.sleep(0.05)
         took = time.time() - t0
+        crashed = r.ended_by_themselves()
     finally:
         r.stop_all()
     wrong = [l for i in range(a.N) for l in r.node_log(i).splitlines() if "WRONG" in l]
-    ok = not wrong
+    ok = not wrong and not crashed
     lines = []
     for k in range(len(prompts)):
         s = summary_of(r.dir / f"client{k}.out", want[k])
@@ -262,6 +282,8 @@ def main(argv=None):
                      f"after {s['first_ms'] or 0:.0f} ms, then {s['rate']:.1f} tokens/s, longest pause "
                      f"{s['pause_ms']:.0f} ms; start-overs {s['startovers']}, seats filled {s['assigns']}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
+    if crashed:
+        lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
     lines.append(f"{'PASS' if ok else 'FAIL'}: {r.dir} ({took:.1f} s of conversation)")
     text = "\n".join(lines)
     print(text, flush=True)

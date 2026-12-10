@@ -88,9 +88,6 @@ private:
 	DiskStore &disk;
 	int n_layer = 0;
 	int64_t n_vocab = 0;
-	int break_sum = 0;		// a broken compute side, to check the checks (SWARM_BREAK_SUM): 1 the
-					// parts added in the reverse order (the same sum unless P > 2: a + b
-					// is b + a), 2 the sum's first number one unit in the last place up
 	// the loop's thread
 	std::map<uint32_t, std::shared_ptr<Conv>> convs;
 	std::vector<std::shared_ptr<Conv>> dying;
@@ -104,7 +101,6 @@ private:
 	std::unique_ptr<Runner> runner;
 	Part part;
 	uint32_t epoch = 0;
-	size_t blank_bytes = 0;		// a state's snapshot with no tokens
 	std::mutex load_mu;		// one share read at a time
 
 	std::shared_ptr<Conv> conv_of(uint32_t c);
@@ -118,4 +114,15 @@ private:
 			std::vector<std::shared_ptr<Conv>> wait_for);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*core); }); }
+	// the step could not be done or the state not taken: the core is told the state is gone
+	void lost(uint32_t ep, uint32_t conv, uint32_t gen)
+	{
+		later([ep, conv, gen](Core &k) { k.lost(now_ns(), ep, conv, gen); });
+	}
+	// a seat's syncs of its layers: two a layer; the head's is the next
+	static uint32_t head_syncs(const Part &p) { return 2 * (uint32_t)(p.last - p.first + 1); }
+	Part part_main_of(int seat) const
+	{
+		return seat_part(plan.lay.G, plan.lay.P, plan.lay.group(seat), plan.lay.rank(seat), n_layer, n_vocab);
+	}
 };

@@ -124,8 +124,10 @@ void Endpoint::multicast(Msg &&m)
 		std::lock_guard<std::mutex> l(mu);
 		g = group;
 	}
-	if (g < 0 || plan.multicast_port <= 0 || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM)
+	if (g < 0 || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {	// not on a group yet; too large
+		counts.lost++;
 		return;
+	}
 	counts.out_mc++;
 	udp_send(udp, multicast_group(g), plan.multicast_port, m);
 }

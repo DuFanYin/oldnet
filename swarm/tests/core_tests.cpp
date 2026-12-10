@@ -1256,7 +1256,7 @@ static void test_admit()
 	// an earlier one: conversation 2 is given back (its step 0 is not done, and not heard done)
 	request(3 * S, 1, 100);
 	ticks(3 * S + 1, 4 * S);
-	const Conv &c1 = n.convs.at(1), &c2 = n.convs.at(2), &c3 = n.convs.at(3);
+	const Conv &c1 = n.convs.at(1), &c2 = n.convs.at(2);
 	CHECK(started(1) == 1 && io.logged("gives back conversation 2 for 1"));
 	CHECK(!c2.computing && c2.has_state && c2.done == -1 && n.waits(c2) && started(3) == 0);
 	// node 5, of seat 1, has done step 0 of conversation 2 with this seat's part: it is taken up again

@@ -117,7 +117,7 @@ void Core::push(Conv &c, const Name &n, Value &v)
 	} else if (m.data.size() <= (size_t)set.multicast_max) {
 		on_link(m.data.size());
 		gone_to(v, -1);
-		io.multicast(std::move(m));
+		net.multicast(std::move(m));
 	} else
 		for (int kk = 0; kk < lay.P; kk++)
 			if (kk != k)

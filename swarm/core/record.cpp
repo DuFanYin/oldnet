@@ -242,7 +242,7 @@ void Core::move_to(int q, int from)
 	ready = false;
 	ver++;
 	epoch++;
-	io.load(q, from, epoch);
+	cmp.load(q, from, epoch);
 	for (int n : neighbours(seat))
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);

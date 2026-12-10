@@ -56,7 +56,7 @@ void Core::keep_save(uint32_t conv_, int32_t q, int32_t step, const std::vector<
 	auto &m = saves[conv_];
 	if (m.count({ q, step }))
 		return;
-	if (io.save_put(conv_, q, step, data))
+	if (store.save_put(conv_, q, step, data))
 		m[{ q, step }] = now;
 	else
 		logf("conversation %u: seat %d's save at step %d could not be kept", conv_, q, step);
@@ -71,7 +71,7 @@ void Core::drop_saves(uint32_t conv_, int32_t below)
 		return;
 	for (auto s = it->second.begin(); s != it->second.end();) {
 		if (s->first.second < below) {
-			io.save_drop(conv_, s->first.first, s->first.second);
+			store.save_drop(conv_, s->first.first, s->first.second);
 			s = it->second.erase(s);
 		} else
 			++s;
@@ -127,7 +127,7 @@ bool Core::from_save(Conv &c)
 	if (best == NO_STATE || (c.has_state && best <= c.done))
 		return false;
 	std::vector<char> data;
-	if (!io.save_get(c.id, seat, best, data)) {
+	if (!store.save_get(c.id, seat, best, data)) {
 		logf("conversation %u: its save at step %d cannot be read", c.id, best);
 		it->second.erase({ seat, best });
 		return false;
@@ -160,7 +160,7 @@ void Core::expire_saves()
 		}
 		for (auto s = it->second.begin(); s != it->second.end();) {
 			if (now - s->second > life) {
-				io.save_drop(it->first, s->first.first, s->first.second);
+				store.save_drop(it->first, s->first.first, s->first.second);
 				s = it->second.erase(s);
 			} else
 				++s;

@@ -22,7 +22,6 @@ from functools import cache
 from pathlib import Path
 
 from lab import BUILD, LLAMA, MODEL, ROOT, model_tag
-from sim import give_back
 
 PROMPTS = [     # different texts, so that requests in flight have different histories
     "The history of distributed computing begins with",
@@ -80,27 +79,6 @@ def make_long_refs(model):
             sys.exit(f"lab.check: dump-ref failed\n{p.stderr[-3000:]}")
         print("  " + p.stderr.strip().splitlines()[-1], flush=True)
     return refs
-
-
-def ref_tokens(ref):
-    """(prompt, greedy tokens) from dump-ref's tokens.txt: "prompt id id ...", then one line per token."""
-    lines = (Path(ref) / "tokens.txt").read_text().splitlines()
-    return [int(x) for x in lines[0].split()[1:]], [int(line.split()[0]) for line in lines[1:] if line.strip()]
-
-
-def split_ref(ref, model, P):
-    """(prompt, greedy tokens) of llama.cpp's prompt in ref with every layer split over P nodes in one
-    process, a thread each as a node: what split nodes must give, bit for bit (made once, as
-    <ref>/split<P>.txt; a change to model/ that adds the parts in another order must delete it)"""
-    path = Path(ref) / f"split{P}.txt"
-    if not path.exists():
-        print(f"making the {P}-way split's tokens in one process: {path}", flush=True)
-        p = run([BUILD / "swarm-check", "--ref", ref, "--model", model, "--split", P, "-t", P, "--gen-out", path])
-        if p.returncode or not path.exists():
-            sys.exit(f"lab.check: the split in one process failed\n{(p.stdout + p.stderr)[-3000:]}")
-        give_back(path)             # made as root with emulated nodes
-    lines = path.read_text().splitlines()
-    return [int(x) for x in lines[0].split()[1:]], [int(x) for x in lines[1:]]
 
 
 def main():
