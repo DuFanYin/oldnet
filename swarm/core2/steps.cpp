@@ -4,7 +4,8 @@
 // A step's input: for group 0 its tokens (a prompt's segment from the request, a generated token
 // from the step before), for the other groups what the group before hands on. At each sync the
 // compute side gives this seat's partial sum and waits for the sum of the group's; the core gathers
-// the other seats' parts. A step waiting at a sync does not hold up another conversation's step:
+// the other seats' parts, has them added, and keeps the sum in their place (or takes the sum from a
+// node that has it). A step waiting at a sync does not hold up another conversation's step:
 // the compute side takes them as independent (yielding, which is all that keeps several
 // conversations from deadlocking). In the last group a step whose head runs has one more sync: each
 // seat's part is the best token of its rows of the head, and the best of the parts is the step's
@@ -45,6 +46,8 @@ void Core::advance(Conv &c)
 		const bool segment = i < c.M;
 		if (i > top(c) + (segment ? set.W_seg : set.W))	// the steps in flight
 			return;
+		if (i == 0 && set.n_pre > 0 && !admitted(c))	// M46: conversations in their prompt at once
+			return;
 		j.pos = c.div.pos(i);
 		j.T = c.div.T(i);
 		j.final = c.div.final(i);
@@ -72,6 +75,7 @@ void Core::advance(Conv &c)
 		j.tokens.resize(v.T);
 		memcpy(j.tokens.data(), v.data.data() + 8, (size_t)v.T * 4);
 		j.hidden.assign(v.data.begin() + head, v.data.end());
+		c.vals.erase(it);	// used: the nodes that made it keep it
 	}
 	j.conv = c.id;
 	j.gen = c.gen;
@@ -83,6 +87,7 @@ void Core::advance(Conv &c)
 	c.step_final = j.final;
 	c.step_tokens = j.tokens;
 	c.sync = -1;
+	c.nsync = 0;
 	io.compute(std::move(j));
 }
 
@@ -108,22 +113,39 @@ void Core::part_out(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32
 	try_sum(c);
 }
 
-// every seat's part of the sync is in: the compute side goes on
+// The sync's sum is here, or every seat's part of it (then they are added, and the sum is what is
+// kept): the compute side goes on.
 void Core::try_sum(Conv &c)
 {
 	if (!c.computing || c.sync < 0)
 		return;
 	const int g = lay.group(seat);
-	std::vector<std::vector<char>> parts;
-	for (int kk = 0; kk < lay.P; kk++) {
-		auto it = c.vals.find(Name{ V_PART, (uint8_t)c.sync, lay.seat(g, kk), c.step });
-		if (it == c.vals.end())
-			return;
-		parts.push_back(it->second.data);
-	}
 	const uint32_t sync = (uint32_t)c.sync;
+	const Name s{ V_SUM, (uint8_t)sync, g, c.step };
+	auto sum = c.vals.find(s);
+	if (sum == c.vals.end()) {
+		for (int kk = 0; kk < lay.P; kk++)
+			if (!c.vals.count(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step }))
+				return;
+		measure();
+		std::vector<std::vector<char>> parts;
+		for (int kk = 0; kk < lay.P; kk++)
+			parts.push_back(std::move(c.vals[Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step }].data));
+		Value v;
+		v.data = io.sum(c.id, c.step, sync, std::move(parts));
+		v.pos = c.step_pos;
+		v.T = c.step_T;
+		sum = c.vals.emplace(s, std::move(v)).first;
+	}
+	if (!sum->second.mine) {	// this node's part of it is computed now
+		sum->second.mine = true;
+		sum->second.born = now;
+	}
+	for (int kk = 0; kk < lay.P; kk++)
+		c.vals.erase(Name{ V_PART, (uint8_t)sync, lay.seat(g, kk), c.step });
 	c.sync = -1;
-	io.sum_in(c.id, c.gen, c.step, sync, std::move(parts));
+	c.nsync = (int)sync + 1;
+	io.sum_in(c.id, c.gen, c.step, sync, std::vector<char>(sum->second.data));
 }
 
 void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t step, Done &&d)
@@ -137,6 +159,7 @@ void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t s
 		return;
 	c.computing = false;
 	c.sync = -1;
+	c.nsync = 0;
 	c.done = step;
 	c.n_past = c.step_pos + c.step_T;
 	unblock(c);
@@ -160,8 +183,12 @@ void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t s
 		push(c, n, c.vals[n] = std::move(v));
 	} else		// the last group: the step's token (a prompt's segment before its last gives none)
 		set_token(c, step, d.has_token ? d.token : NO_TOKEN, c.round, true);
+	measure();
 	trim(c);
-	if (!c.snap_for.empty() && !c.snapping && usable(c)) {	// a state asked for while the step ran
+	// a save (M45), not of a step older than the common save; a state asked for while the step ran
+	if (save_step(c, step) && step >= c.common && usable(c))
+		c.saving = step;
+	if ((c.saving == step || !c.snap_for.empty()) && !c.snapping && usable(c)) {
 		c.snapping = true;
 		io.snapshot(c.id, c.gen);
 		return;
@@ -169,37 +196,35 @@ void Core::done(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen, int32_t s
 	advance(c);
 }
 
-// every tick: is this node far behind its seat; the whole state asked for; what it waits for asked
+// every tick: what nobody can need any more goes; the whole state asked for; what it waits for asked
 // for by name; a dead end found
 void Core::tick_conv(Conv &c)
 {
-	const bool was_far = c.far;
-	c.far = false;
-	if (c.has_state)
-		for (int x : holders(seat)) {
-			auto p = c.peers.find(x);
-			if (there(x) && p != c.peers.end() && p->second.round == c.round && p->second.done != NO_STATE &&
-			    p->second.done > c.done + keep_of(c, c.done + 1))
-				c.far = true;
-		}
-	if (c.far && !was_far)
-		c.t_unusable = now;
-	// R6: a state that cannot go on is dropped, to wait for the next round. With the snapshot
-	// layer it is kept until a node of the same seat gives its own, whole.
-	if (!set.snapshot && c.has_state && (c.stuck || c.far)) {
-		logf("conversation %u: drops its state at step %d (%s)", c.id, c.done, c.far ? "far behind" : "a dead end");
-		drop_state(c);
-	}
-	if (!c.has_state || c.stuck || c.far) {
+	if (c.has_state && top(c) != c.trimmed)	// the last group has gone on: what nobody can need goes
+		trim(c);
+	// A state that cannot go on is kept and said to be so, until a node of the same seat gives its
+	// own, whole (the snapshot layer), or a greater round comes (R6). A state so far behind the
+	// last group that the values of its next step have most likely gone asks too: that is a guess,
+	// so it only asks (taking a state farther on loses nothing); it stays usable until it has
+	// asked for the value and found its dead end. So does one that has waited an ask period while
+	// a node of its seat is farther on: when everything has stopped (a seat without a node), the
+	// nodes of a seat come to hold the same state of every conversation, and all but one can go.
+	// M45: its own save, when it has none or one that cannot go on
+	if (!c.has_state || c.stuck || behind(c))
+		from_save(c);
+	if (!c.has_state || c.stuck || behind(c) || lags(c)) {
 		if (set.snapshot && now - c.t_snapreq >= lay.ns(set.wait_in_ms)) {
 			c.t_snapreq = now;
+			Msg q = msg(K_SNAPREQ, c.id, c.round);
+			q.h.step = (uint32_t)(c.has_state ? c.done : NO_STATE);	// only a state farther on is of use
 			for (int x : holders(seat))
-				ask_to(x, msg(K_SNAPREQ, c.id, c.round));
+				ask_to(x, Msg(q));
 		}
-		if (!c.has_state)
+		if (!c.has_state && !fetching(c))
 			return;
 	}
-	advance(c);
+	if (c.has_state)
+		advance(c);
 	std::vector<Name> w = wanted(c);
 	if (w != c.block) {
 		c.block = std::move(w);
@@ -207,7 +232,7 @@ void Core::tick_conv(Conv &c)
 	}
 	if (c.block.empty())
 		return;
-	const uint64_t wait = lay.ns(c.block[0].kind == V_PART ? set.wait_part_ms : set.wait_in_ms);
+	const uint64_t wait = lay.ns(c.block[0].kind == V_PART ? set.wait_part_ms : set.wait_in_ms) + on_the_way(c);	// M47, W
 	// The nodes near by that make a value are asked first. When none of them gives hope (it is not
 	// there, or its record says the value will not come from it), everyone who can have it is asked.
 	if (!c.wide && now - c.t_block >= wait)
@@ -238,11 +263,26 @@ void Core::tick_conv(Conv &c)
 			if (dead_end(c, n)) {
 				c.stuck = true;
 				c.t_unusable = now;
-				logf("conversation %u: a dead end at step %d (round %llu)", c.id, n.step, (unsigned long long)c.round);
+				logf("conversation %u: a dead end at step %d (round %llu): value %d.%d of %d, the last group at %d", c.id, n.step,
+				     (unsigned long long)round_count(c.round), n.kind, n.sync, n.at, top(c));
 				break;
 			}
-	if (now - c.t_block >= wait && now - c.t_asked >= wait)
+	// asked again and again: after the wait while only the nodes near by are asked; once everyone
+	// is asked, each time twice as long after the last, up to once an ask period
+	if (now - c.t_block >= wait && now - c.t_asked >= (c.wide && c.t_asked ? c.gap : wait)) {
+		c.gap = c.wide ? std::min<uint64_t>(lay.ns(set.ask_ms), std::max<uint64_t>(wait, c.gap * 2)) : 0;
 		ask(c);
+	}
+}
+
+bool Core::lags(const Conv &c) const
+{
+	if (!c.has_state || c.block.empty() || now - c.t_block < lay.ns(set.ask_ms))
+		return false;
+	for (const auto &[x, p] : c.peers)
+		if (x != id && dir[x].seat == seat && dir[x].ready && there(x) && p.round == c.round && p.usable && p.done > c.done)
+			return true;
+	return false;
 }
 
 // The snapshot layer: a node without a usable state of a conversation asks the nodes of its own
@@ -250,6 +290,8 @@ void Core::tick_conv(Conv &c)
 void Core::snapreq_msg(Conv &c, const Msg &m)
 {
 	if (!set.snapshot || m.h.src >= lay.N || !usable(c))
+		return;
+	if (m.h.from != seat || c.done <= (int32_t)m.h.step)	// not of this seat; or it is as far as this node
 		return;
 	c.snap_for[m.h.src] = via;
 	if (!c.snapping && !c.computing) {
@@ -267,7 +309,10 @@ void Core::snapshot_ready(uint64_t t, uint32_t ep, uint32_t conv_, uint32_t gen,
 		return;
 	Conv &c = it->second;
 	c.snapping = false;
-	if (usable(c) && n_past == c.n_past) {
+	if (c.saving == c.done && usable(c) && n_past == c.n_past && !c.computing)
+		saved(c, std::vector<char>(blob));
+	c.saving = NO_STATE;
+	if (usable(c) && n_past == c.n_past && !c.snap_for.empty()) {
 		Msg m = msg(K_SNAPSHOT, c.id, c.round);
 		m.h.to = seat;
 		m.h.step = (uint32_t)c.done;
@@ -294,23 +339,23 @@ void Core::snapshot_msg(Conv &c, const Msg &m)
 	const int32_t d = (int32_t)m.h.step;
 	if (!set.snapshot || !ready || m.h.to != seat || m.h.round != c.round)
 		return;
-	if (c.has_state && !((c.stuck || c.far) && d > c.done))
+	if (c.has_state && !((c.stuck || behind(c) || lags(c)) && d > c.done))
 		return;
 	Reader r(m.data);
 	const int32_t M = r.get<int32_t>(), last = r.get<int32_t>(), n = r.get<int32_t>();
 	if (!r.ok || n < 0 || (size_t)n * 8 > r.left)
 		return;
 	logf("conversation %u: takes node %d's state at step %d (had %s)", c.id, m.h.src, d,
-	     c.has_state ? "one it could not go on from" : "none");
+	     !c.has_state ? "none" : c.stuck ? "one it could not go on from" : "one less far");
 	if (c.has_state || c.computing)
 		io.forget(c.id);
 	c.gen++;
 	c.has_state = true;
 	c.computing = c.snapping = false;
 	c.sync = -1;
+	c.nsync = 0;
 	c.done = d;
 	c.n_past = m.h.pos;
-	c.far = false;
 	c.block.clear();
 	unblock(c);
 	c.snap_for.clear();

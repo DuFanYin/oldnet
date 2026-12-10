@@ -12,7 +12,9 @@
 //       conversation
 //   R10 start over: every seat has a ready node, and on some seat no node has a usable state of the
 //       conversation in this round, by the nodes' own records or their silence: the conversation's
-//       round goes up by one, and every node that hears of it computes from the start again
+//       round goes up by one, and every node that hears of it computes from the round's start again:
+//       the common save (M45: the greatest step every seat has a save of on a node heard from in the
+//       latest asking), or the empty state when that is older than the common save it has told
 // A client that sees a greater round of its conversation than its own (another client's doing: a
 // delegate) follows it.
 #pragma once
@@ -43,7 +45,11 @@ struct Client {
 	int M = 0;			// the prompt's steps
 	uint64_t now = 0, t0 = 0;
 	bool on = false;
-	uint64_t round = 1;
+	uint64_t round = make_round(1, -1);
+	int32_t common = -1;		// the common save it tells the nodes in this round (M45): a start-over
+					// sets it to the round's start (M48)
+	int32_t told = -1;		// the greatest it has ever told: older saves may be gone, so it neither
+					// starts from nor tells one older (M48)
 	// the tokens
 	std::map<int, int32_t> toks;	// by number (0: the first generated)
 	std::vector<int32_t> out;	// those in order from the first

@@ -6,7 +6,7 @@
 // A seat's state of a conversation is a hash, at first of the seat. A step's input (its position,
 // its tokens, what the group before handed on) is the same on every seat of a group. At each sync a
 // seat's part is a hash of its state and of the step so far; the sum is a hash of the parts in rank
-// order. What the group hands on is a hash of the step at its end, the same on every seat; a seat's
+// order (a value of a part's size that says it). What the group hands on is a hash of the step at its end, the same on every seat; a seat's
 // state takes the step in. In the last group a step whose head runs has one more sync: a seat's part
 // is the best token of its rows and its logit, and the best of the parts is the step's token.
 #pragma once

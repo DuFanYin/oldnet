@@ -16,13 +16,29 @@ struct Settings {
 	int K = 16, W = 16;		// decode steps: values kept, steps in flight (W <= K)
 	int K_seg = 1, W_seg = 1;	// a prompt's segments
 	int seg_len = 64;		// tokens in a segment of a prompt (the nodes' memory decides)
+	int ahead_kb = 1024;		// other seats' parts that came before their sync: kept up to this much
 	int pushers = 1;		// nodes of a seat that push what they compute (0: nobody pushes)
 	double trip_ms = 20;		// a value asked for this long after it was computed: its push was lost
 	double expire_s = 600;		// a conversation no client asked about this long is dropped
 	bool snapshot = true;		// the layers that can be switched off
 	bool relay = true;
 	int relays = 4;			// nodes a question is also sent through, to a node not heard from
-	bool guard = true;
+	bool guard = true;		// R9's node side: a node checks an assignment before it leaves its seat
+					// (false, an experiment: it takes any)
+	bool keep_far = true;		// the node that stays on a seat: the one farthest on (false, an
+					// experiment: the lowest-numbered one whose record says usable)
+	int save_every = 0;		// M45: a save of every seat's state at the prompt's last step and
+					// every this many generated tokens after it (0: no saves)
+	int n_pre = 0;			// M46: conversations a node of group 0 has in their prompt at once
+					// (0: no limit)
+	// M47: its own link (each way) and the model's values a token, in bytes: how long a value takes
+	// to come, so it is not asked for again while it is on its way
+	double link_mbit = 100;
+	int part_bytes = 8192, hidden_bytes = 32768;
+	// M47, the rows of section 11.2: a value is pushed only to nodes still there; a node reaches
+	// another directly only if it heard it directly, and asks one that is gone through others only
+	// every few periods (false: as before, to compare)
+	bool push_there = true, relay_direct = true;
 };
 
 struct Layout {

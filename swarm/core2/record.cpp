@@ -16,10 +16,14 @@ Record Core::record(bool with_stores) const
 	r.ready = ready;
 	r.ver = ver;
 	r.counter = counter;
-	if (with_stores)
+	if (with_stores) {
 		r.stores.assign(stores.begin(), stores.end());
+		for (const auto &[k, m] : saves)
+			for (const auto &[qs, t] : m)
+				r.saves.push_back(SaveSaid{ k, qs.first, qs.second });
+	}
 	for (const auto &[k, c] : convs)
-		r.convs.push_back(Said{ k, c.round, c.has_state ? c.done : NO_STATE, usable(c) });
+		r.convs.push_back(Said{ k, c.round, c.has_state ? c.done : NO_STATE, said_usable(c) });
 	return r;
 }
 
@@ -164,31 +168,37 @@ void Core::record_msg(const Msg &m)
 		if (s.round > c.round)
 			new_round(c, s.round);
 		c.peers[src] = Peer{ s.round, s.done, s.usable };
-		// R4: a node that had not the value answered with its record. What its "no" means is read
-		// from the record: it makes such values and is beyond that step, or has no usable state,
-		// or neither (it has not got there, or it only takes the value as input too).
+		// R4: a node that had not the value answered with its record and what its "no" means: it
+		// makes such values and is beyond this one (it says so itself, name by name), or has no
+		// usable state, or neither (it has not got there, or it only takes the value as input too).
 		if (m.h.flags == REC_NO && m.h.seq == s.conv && s.round == c.round)
-			for (const Name &n : names) {
+			for (Name n : names) {
+				const bool is_beyond = n.kind & NAME_BEYOND;
+				n.kind &= (uint8_t)~NAME_BEYOND;
 				if (std::find(c.block.begin(), c.block.end(), n) == c.block.end())
 					continue;
 				Answer a = NOT_YET;
 				if (makes(rec.seat, n))
-					a = !s.usable ? NO_HOPE : s.done >= n.step ? PASSED : NOT_YET;
+					a = !s.usable ? NO_HOPE : is_beyond ? PASSED : NOT_YET;
 				c.no[n][src] = a;
 			}
 	}
 }
 
 // R9, the node's side. An assignment carries the version of this node's record its client saw,
-// and for each conversation the node that stays on the seat this node leaves. Not taken (the
-// layer of guards): the record has changed since; or this node holds a usable state of some
-// conversation and the assignment does not name a lower-numbered node that stays for it.
+// and for each conversation the node that stays on the seat this node leaves, with how far that
+// node's record said its state is. Not taken: the record has changed since; or this node holds a
+// usable state of some conversation and the node named for it is not farther on than this node is
+// now (a later round; in the same round more steps done; as many and a lower number). A state
+// farther on along the same chain is all that this one could become, so nothing is lost by
+// leaving; and since every node that leaves names one that is farther on in this one order, the
+// farthest of a seat never leaves, whatever several clients believe at the same time.
 void Core::assign_msg(const Msg &m)
 {
 	const int q = m.h.to;
 	if (q < 0 || q >= lay.S || q == seat)
 		return;
-	std::vector<std::pair<uint32_t, int32_t>> keep;
+	std::vector<Keep> keep;
 	unpack_keep(m.data, keep);
 	if (set.guard) {
 		bool no = m.h.gen != ver;
@@ -196,8 +206,15 @@ void Core::assign_msg(const Msg &m)
 			if (!usable(c))
 				continue;
 			bool stays = false;
-			for (const auto &[conv_, node] : keep)
-				stays = stays || (conv_ == k && node >= 0 && node < id);
+			for (const Keep &kp : keep) {
+				if (kp.conv != k || kp.node < 0 || kp.node == id)
+					continue;
+				if (!set.keep_far)
+					stays = stays || kp.node < id;
+				else
+					stays = stays || kp.round > c.round ||
+						(kp.round == c.round && (kp.done > c.done || (kp.done == c.done && kp.node < id)));
+			}
 			no = no || !stays;
 		}
 		if (no) {

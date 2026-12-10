@@ -1,5 +1,10 @@
 // Values: kept (R3), asked for by name (R4), given to whoever asks.
 //
+// A node keeps what it made: each sync's sum and what its group hands on, for the last K steps. A
+// sync's parts are needed only for their sum, so once a node has the sum it keeps that and not the
+// parts, and gives it to whoever asks for one of them. What a node takes (the group before's
+// output, the other seats' parts) it keeps until it has used it.
+//
 // A node that lacks a value it needs waits a while (the value is usually pushed to it), then asks
 // for it by name, again and again at a fixed rate. It asks the nodes near it that can have it: those
 // that make it on the seat it comes from, the nodes of its own seat (which take the same inputs),
@@ -23,6 +28,7 @@ Msg Core::value_msg(const Conv &c, const Name &n, const Value &v) const
 {
 	Msg m = msg(K_VALUE, c.id, c.round);
 	set_name(m.h, n, v.final);
+	m.h.gen = (uint32_t)(top(c) + 1);	// how far the last group is in this round, as the sender knows
 	m.h.pos = v.pos;
 	m.h.T = v.T;
 	m.data = v.data;
@@ -33,7 +39,7 @@ Msg Core::token_msg(const Conv &c, int32_t step, const Token &t) const
 {
 	Msg m = msg(K_VALUE, c.id, c.round);
 	set_name(m.h, Name{ V_TOKEN, 0, 0, step });
-	m.h.gen = (uint32_t)t.made;
+	m.h.gen = t.made && t.made == c.round;
 	if (t.token != NO_TOKEN) {
 		m.data.resize(4);
 		memcpy(m.data.data(), &t.token, 4);
@@ -102,7 +108,7 @@ void Core::set_token(Conv &c, int32_t step, int32_t token, uint64_t made, bool m
 		t.born = now;
 	} else if (t.token != token)
 		logf("WRONG: conversation %u step %d: token %d, had %d", c.id, step, token, t.token);
-	const bool news = made && made == (uint32_t)c.round && t.made != made;
+	const bool news = made && made == c.round && t.made != made;
 	if (made > t.made)
 		t.made = made;
 	if (news) {
@@ -120,21 +126,68 @@ void Core::value_in(Conv &c, const Msg &m)
 		int32_t tok = NO_TOKEN;
 		if (m.data.size() >= 4)
 			memcpy(&tok, m.data.data(), 4);
-		set_token(c, n.step, tok, m.h.gen, false);
+		set_token(c, n.step, tok, m.h.gen ? m.h.round : 0, false);
 		advance(c);
 		return;
 	}
-	if (n.kind != V_HIDDEN && n.kind != V_PART)
+	// A value sent by a node still in an earlier round is not taken: that node drops its state
+	// when it hears of this round, so what it sends says nothing of where this round's chain is
+	// (F6: a token made in a round is to prove that each seat did the step before in that round).
+	if (m.h.round < c.round)
 		return;
-	// only what this seat takes as input; its own part it computes itself (its state comes of it)
+	if (m.h.gen)
+		c.top = std::max(c.top, (int32_t)m.h.gen - 1);
+	// only what this seat takes: what the group before hands on; the other seats' parts of its
+	// group's syncs (its own part it computes itself: its state comes of it), or their sum
 	const int g = lay.group(seat);
-	if (n.kind == V_HIDDEN ? (g == 0 || n.at != g - 1) : (n.at < 0 || n.at >= lay.S || lay.group(n.at) != g || n.at == seat))
+	switch (n.kind) {
+	case V_HIDDEN:
+		if (g == 0 || n.at != g - 1)
+			return;
+		break;
+	case V_PART:
+		if (n.at < 0 || n.at >= lay.S || lay.group(n.at) != g || n.at == seat)
+			return;
+		break;
+	case V_SUM:
+		if (n.at != g)
+			return;
+		break;
+	default:
 		return;
+	}
 	if (!c.has_state || c.vals.count(n))
 		return;
 	const int k = keep_of(c, n.step, m.h.T);
-	if (n.step < c.done - k || n.step > c.done + k + 1)	// R3: the window
+	if (n.step <= c.done || n.step > c.done + k + 1)	// of a step done, nothing is taken
 		return;
+	if (n.kind == V_HIDDEN) {
+		if (c.computing && n.step == c.step)	// the step has its input (a second copy of it)
+			return;
+	} else {
+		const int32_t next = c.computing ? c.step : c.done + 1;
+		const int nsync = c.computing ? c.nsync : 0;
+		if (n.step == next && n.sync < nsync)	// that sync has its sum here
+			return;
+		if (n.kind == V_PART) {
+			if (c.vals.count(Name{ V_SUM, n.sync, g, n.step }))
+				return;
+			// A part that came before its sync is kept only while there is room: the next
+			// sync's always; of the syncs beyond, Settings::ahead_kb in all. What is not kept
+			// is asked for by name when its sync comes.
+			if (n.step != next || n.sync != nsync) {
+				size_t ahead = m.data.size();
+				for (const auto &[o, v] : c.vals)
+					if (o.kind == V_PART && o.at != seat && (o.step != next || o.sync != nsync))
+						ahead += v.data.size();
+				if (ahead > (size_t)set.ahead_kb * 1024)
+					return;
+			}
+		} else	// the sum stands for the parts
+			for (int kk = 0; kk < lay.P; kk++)
+				if (lay.seat(g, kk) != seat)
+					c.vals.erase(Name{ V_PART, n.sync, lay.seat(g, kk), n.step });
+	}
 	Value v;
 	v.data = m.data;
 	v.pos = m.h.pos;
@@ -151,14 +204,17 @@ void Core::value_in(Conv &c, const Msg &m)
 	advance(c);
 }
 
-// R4, asked: the value if this node has it, whoever asks; else its record, with the names
+// R4, asked: the value if this node has it, whoever asks; else its record, with the names. Asked for
+// parts of a sync whose sum it has, it gives the sum, once.
 void Core::ask_msg(Conv &c, const Msg &m)
 {
 	std::vector<Name> names, nots;
+	std::set<Name> sums;
 	if (!unpack_names(m.data, names))
 		return;
 	const int src = m.h.src;
-	// a value asked for long after this node computed it: its pushes are not arriving (push.cpp)
+	// a value asked for long after this node computed it and its push left (M47, L): its pushes are
+	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
 		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)bytes * 320)	// + its bytes at 25 Mbit
 			c.push_until = now + 2 * lay.ns(set.ask_ms);
@@ -176,15 +232,44 @@ void Core::ask_msg(Conv &c, const Msg &m)
 				answer(src, request_msg(c), true);
 				continue;
 			}
+		} else if (n.kind == V_SAVE) {
+			auto it = saves.find(c.id);
+			std::vector<char> data;
+			if (it != saves.end() && it->second.count({ n.at, n.step }) && io.save_get(c.id, n.at, n.step, data)) {
+				Msg a = msg(K_SAVE, c.id, c.round);
+				a.h.to = n.at;
+				a.h.step = (uint32_t)n.step;
+				a.data = std::move(data);
+				answer(src, std::move(a), true);
+				continue;
+			}
 		} else {
 			auto it = c.vals.find(n);
 			if (it != c.vals.end()) {
-				late(it->second.mine, it->second.born, it->second.data.size());
+				if (in_flight(it->second, src))	// M47, R: neither sent again nor said not to be here
+					continue;
+				late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
 				answer(src, value_msg(c, n, it->second), true);
+				gone_to(it->second, src);
 				continue;
+			}
+			if (n.kind == V_PART && n.at >= 0 && n.at < lay.S) {
+				const Name s{ V_SUM, n.sync, lay.group(n.at), n.step };
+				it = c.vals.find(s);
+				if (it != c.vals.end()) {
+					if (n.at == seat)
+						late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
+					if (sums.insert(s).second && !in_flight(it->second, src)) {
+						answer(src, value_msg(c, s, it->second), true);
+						gone_to(it->second, src);
+					}
+					continue;
+				}
 			}
 		}
 		nots.push_back(n);
+		if (beyond(c, n))
+			nots.back().kind |= NAME_BEYOND;
 	}
 	if (nots.empty() || src >= lay.N)
 		return;
@@ -199,11 +284,13 @@ void Core::ask_msg(Conv &c, const Msg &m)
 std::vector<Name> Core::wanted(const Conv &c) const
 {
 	std::vector<Name> out;
+	if (fetching(c))	// the save the round starts from (M45)
+		out.push_back(Name{ V_SAVE, 0, seat, fetch_step(c) });
 	if (!ready || !c.has_state)
 		return out;
 	const int g = lay.group(seat), k = lay.rank(seat);
 	if (c.computing) {
-		if (c.sync >= 0)
+		if (c.sync >= 0 && !c.vals.count(Name{ V_SUM, (uint8_t)c.sync, g, c.step }))
 			for (int kk = 0; kk < lay.P; kk++) {
 				const Name n{ V_PART, (uint8_t)c.sync, lay.seat(g, kk), c.step };
 				if (kk != k && !c.vals.count(n))
@@ -256,6 +343,8 @@ bool Core::makes(int32_t seat_, const Name &n) const
 std::vector<int> Core::targets(const Conv &c, const Name &n, bool wide) const
 {
 	const int g = lay.group(seat), k = lay.rank(seat);
+	if (n.kind == V_SAVE)
+		return save_holders(n.at);
 	std::vector<int> out = wide ? group_holders(g) : holders(seat);
 	auto add = [&](std::vector<int> v) { out.insert(out.end(), v.begin(), v.end()); };
 	switch (n.kind) {
@@ -282,16 +371,35 @@ std::vector<int> Core::targets(const Conv &c, const Name &n, bool wide) const
 	return out;
 }
 
+// This node makes such values and its state is beyond the point where it made this one: a step
+// done; within the step being computed, a sync that has its sum.
+bool Core::beyond(const Conv &c, const Name &n) const
+{
+	if (!c.has_state || !makes(seat, n))
+		return false;
+	if (c.done >= n.step)
+		return true;
+	return n.kind == V_PART && c.computing && c.step == n.step && c.nsync > n.sync;
+}
+
 // A value is at a dead end: of the nodes that make it and can be asked, those with a usable
-// state are all beyond that step (at least one), and every other node that can be asked has
+// state are all beyond it (at least one), and every other node that can be asked has
 // answered too, none with the value. Then nobody has it and nobody will compute it again.
 // A token is never at one: a node of the last group whose state is beyond a step has its token
 // (the step gave it; a state taken whole comes with the tokens).
 bool Core::dead_end(const Conv &c, const Name &n) const
 {
+	auto it = c.no.find(n);
+	if (n.kind == V_SAVE) {		// every node that can hold it and is there has said it has not
+		if (it == c.no.end())
+			return false;
+		for (int x : targets(c, n, true))
+			if (x < lay.N && there(x) && !it->second.count(x))
+				return false;
+		return true;
+	}
 	if (n.kind != V_PART && n.kind != V_HIDDEN)
 		return false;
-	auto it = c.no.find(n);
 	if (it == c.no.end())
 		return false;
 	bool passed = false;
@@ -327,21 +435,40 @@ void Core::ask(Conv &c)
 		c.t_wide = now;
 }
 
-// R3: the values of the last K steps stay (a prompt's segments: K_seg)
+// R3: what this node made in the last K steps stays (a prompt's segments: K_seg): each sync's sum,
+// what its group hands on. What it took of a step done goes: the nodes that made it keep it.
 void Core::trim(Conv &c)
 {
-	uint64_t all = 0;	// what is kept, at its most (for the drill: the nodes' memory decides K and the segment length)
+	c.trimmed = top(c);
+	const int g = lay.group(seat);
+	for (auto it = c.vals.begin(); it != c.vals.end();) {
+		const Name &n = it->first;
+		const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g);
+		if (made ? n.step <= top(c) - keep_of(c, n.step, it->second.T) : n.step <= c.done)
+			it = c.vals.erase(it);
+		else
+			++it;
+	}
+}
+
+// the bytes of values this node has, at their most: at a step's end, and when a sync's parts are
+// all in (for the drill: the nodes' memory decides K and the segment length)
+void Core::measure()
+{
+	uint64_t all = 0;
+	int pre = 0;
 	for (const auto &[k, cc] : convs) {
 		uint64_t one = 0;
-		for (const auto &[n, v] : cc.vals)
+		bool in_prompt = cc.computing && cc.step < cc.M;
+		for (const auto &[n, v] : cc.vals) {
 			one += v.data.size();
+			in_prompt |= n.step < cc.M;
+		}
+		pre += in_prompt;
 		held_most_conv = std::max(held_most_conv, one);
 		all += one;
 	}
 	held_most = std::max(held_most, all);
-	for (auto it = c.vals.begin(); it != c.vals.end();)
-		if (it->first.step < c.done - keep_of(c, it->first.step, it->second.T))
-			it = c.vals.erase(it);
-		else
-			++it;
+	held_now = all;
+	pre_most = std::max(pre_most, pre);
 }

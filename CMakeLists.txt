@@ -57,8 +57,9 @@ target_link_libraries(swarm-drill swarm-core)
 # swarm/core2/, swarm/drill2/: the protocol core of the design notes and its drill, side by side
 # with the old ones until they replace them
 add_library(swarm-core2 STATIC swarm/core2/layout.cpp swarm/core2/msg.cpp swarm/core2/core.cpp swarm/core2/record.cpp
-            swarm/core2/values.cpp swarm/core2/steps.cpp swarm/core2/push.cpp swarm/core2/relay.cpp swarm/core2/client.cpp)
-add_executable(swarm-drill2 swarm/drill2/main.cpp swarm/drill2/world.cpp swarm/drill2/net.cpp swarm/drill2/fake.cpp swarm/drill2/checks.cpp)
+            swarm/core2/values.cpp swarm/core2/steps.cpp swarm/core2/push.cpp swarm/core2/relay.cpp swarm/core2/client.cpp
+            swarm/core2/saves.cpp swarm/core2/admit.cpp)
+add_executable(swarm-drill2 swarm/drill2/main.cpp swarm/drill2/world.cpp swarm/drill2/net.cpp swarm/drill2/fake.cpp swarm/drill2/checks.cpp swarm/drill2/judge.cpp)
 target_link_libraries(swarm-drill2 swarm-core2)
 
 add_executable(core-tests swarm/tests/core_tests.cpp)

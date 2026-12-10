@@ -3,9 +3,22 @@
 // The same seed gives the same run.
 //
 // usage: swarm-drill2 [--groups 14] [--P 16] [--copies 2] [--spares 0] [--store 3] [--leaf 0]
-//                     [--convs 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seg 64]
+//                     [--convs 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seg 64] [--k-seg 1]
 //                     [--seconds 600] [--settle 15] [--seed 1] [--loss 0] [--step-ms 260] [--syncs 2]
 //                     [--pushers 1] [--no-snapshot] [--no-relay] [--no-guard] [--cold] [--jitter 0]
+//                     [--keep-lowest]  (an experiment: the lowest-numbered good node stays on a seat)
+//                     [--save-every C]  (M45: saves at the prompt's last step and every C tokens)
+//                     [--judge]  (M47: every start-over judged by the drill's own fixed point too, and every
+//                     second: a chain broken without a start-over, a chain whole without progress)
+//                     [--no-startover] [--no-ask]  (broken clients, a broken core: the judge must say so)
+//                     [--queue]  (M47: messages queue on every node's link up and link down)
+//                     [--dup P] [--late P] [--late-s 5]  (M47: datagrams delivered twice; up to 5 s late)
+//                     [--late-cb P]  (M47: a step forgotten still calls back, its data wrong)
+//                     [--mem-mb M]  (M47: a node over M MiB of memory, as section 11.1 counts it, goes off)
+//                     [--tiny-states]  (a snapshot or save of 8 bytes, as before M47; else its real size)
+//                     [--push-all] [--relay-heard]  (M47 off, to compare: push to every node of the
+//                                  directory; ask through others by any message heard)
+//                     [--n-pre N]  (M46: conversations a node of group 0 has in their prompt at once)
 //                     [--hold] [--blind]  (a broken compute side, broken clients: the checks must say so)
 //                     [--ask-ms 1000] [--gone-ms 4000] [--K 16] [--W 16] [--slow N]...
 //                     [--delegate T]  (a second client takes conversation 1 over at T seconds, with
@@ -13,9 +26,14 @@
 //                     [--second T]    (a second client of conversation 1 from T seconds on)
 //                     [--fault SPEC]... [--verbose] [--twice] [--other-seed S]
 //        swarm-drill2 --suite                     the model's scenarios, each with its prediction
-//        swarm-drill2 --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill]
-//                                                 N runs with faults drawn from the seed
+//        swarm-drill2 --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
+//                     [--oneway]  (M47: half the cuts drawn between two sets, two thirds of those
+//                                  between nodes and a client, are one way)
+//                                                 N runs with faults drawn from the seed (--each: a
+//                                                 line for every seed that has a start-over)
 //   SPEC: kill:N@T, restart:N@T1-T2 (off at T1, its process starts again at T2), stop:N@T1-T2,
+//         oneway:SET|SET@T1-T2 (what the first set sends the second is lost; a connection between
+//         them does not work, its acknowledgements lost),
 //         cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other,
 //         both reach the rest; no T2: for good), leaf:L@T1-T2, core@T1-T2,
 //         killrand:F@T (a fraction F of the nodes), corrupt:N@T (node N's states changed: the checks
@@ -49,9 +67,10 @@ struct Options {
 	uint64_t seed = 1, other = 0;
 	std::vector<std::string> faults;
 	std::vector<int> slow;
-	bool verbose = false, twice = false, suite = false, shape = false;
+	bool verbose = false, twice = false, suite = false, shape = false, each = false, judge = false, no_startover = false;
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
+	bool oneway = false;		// M47: half the cuts between two sets drawn are one way
 };
 
 struct Result {
@@ -62,6 +81,7 @@ struct Result {
 	std::map<std::string, int> why;		// the start-overs' seats, by verdict
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	int startovers = 0, moves = 0, moved_last = 0, ended_broken = 0;
+	int pre = 0, pre0 = 0;		// M46: the most conversations a node had in their prompt at once; of group 0
 	uint64_t assigns = 0, refused = 0, delivered = 0, hash = 0;
 };
 
@@ -86,11 +106,21 @@ static bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--n-gen") o.n_gen = (int)num();
 		else if (a == "--prompt") o.prompt = (int)num();
 		else if (a == "--seg") o.set.seg_len = (int)num();
+		else if (a == "--k-seg") o.set.K_seg = (int)num();
 		else if (a == "--seconds") o.seconds = num();
 		else if (a == "--settle") o.settle = num();
 		else if (a == "--seed") o.seed = (uint64_t)num();
 		else if (a == "--other-seed") o.other = (uint64_t)num();
 		else if (a == "--loss") o.net.loss = num();
+		else if (a == "--queue") o.net.queue = true;
+		else if (a == "--dup") o.net.dup = num();
+		else if (a == "--late") o.net.late = num();
+		else if (a == "--late-s") o.net.late_s = num();
+		else if (a == "--late-cb") o.fc.late_cb = num();
+		else if (a == "--mem-mb") o.fc.mem_mb = num();
+		else if (a == "--tiny-states") o.fc.tiny = true;
+		else if (a == "--push-all") o.set.push_there = false;
+		else if (a == "--relay-heard") o.set.relay_direct = false;
 		else if (a == "--step-ms") o.fc.step_ms = num();
 		else if (a == "--syncs") o.fc.syncs = (int)num();
 		else if (a == "--pushers") o.set.pushers = (int)num();
@@ -101,6 +131,9 @@ static bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--no-snapshot") o.set.snapshot = false;
 		else if (a == "--no-relay") o.set.relay = false;
 		else if (a == "--no-guard") o.set.guard = false;
+		else if (a == "--keep-lowest") o.set.keep_far = false;
+		else if (a == "--save-every") o.set.save_every = (int)num();
+		else if (a == "--n-pre") o.set.n_pre = (int)num();
 		else if (a == "--cold") o.fc.warm = false;
 		else if (a == "--hold") o.fc.hold = true;
 		else if (a == "--blind") o.fc.blind = true;
@@ -110,6 +143,11 @@ static bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--second") o.second = num();
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--verbose") o.verbose = true;
+		else if (a == "--each") o.each = true;
+		else if (a == "--oneway") o.oneway = true;
+		else if (a == "--judge") o.judge = true;
+		else if (a == "--no-startover") o.no_startover = true;
+		else if (a == "--no-ask") o.set.wait_part_ms = o.set.wait_in_ms = 1e9;
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;
 		else if (a == "--random") o.random = (int)num();
@@ -191,13 +229,16 @@ static bool schedule(World &w, const std::string &f, double &last)
 	} else if (kind == "core" && span) {
 		on(t1, [W] { W->set_core(true); });
 		on(t2, [W] { W->set_core(false); });
-	} else if (kind == "cut") {
+	} else if (kind == "cut" || kind == "oneway") {
 		std::set<int> a, b;
 		const size_t bar = arg.find('|');
 		if (!parse_set(w, arg.substr(0, bar), a) || (bar != std::string::npos && !parse_set(w, arg.substr(bar + 1), b)))
 			return false;
+		const bool one = kind == "oneway";
+		if (one && b.empty())
+			return false;
 		auto id = std::make_shared<int>(-1);
-		on(t1, [W, a, b, id] { *id = W->add_cut(a, b); });
+		on(t1, [W, a, b, id, one] { *id = W->add_cut(a, b, one); });
 		if (span)
 			on(t2, [W, id] {
 				if (*id >= 0)
@@ -233,6 +274,9 @@ static std::unique_ptr<World> build(const Options &o, uint64_t seed, double *las
 {
 	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.leaf);
 	lay.set = o.set;
+	lay.set.link_mbit = o.net.rate_mbit;	// M47: the core knows its link and the model's sizes
+	lay.set.part_bytes = (int)o.fc.part_bytes;
+	lay.set.hidden_bytes = (int)o.fc.hidden_bytes;
 	auto w = std::make_unique<World>(lay, o.net, o.fc, seed);
 	if (!o.slow.empty()) {
 		w->slow.assign(lay.N, 1.0);
@@ -272,6 +316,12 @@ static Result run(const Options &o, uint64_t seed, bool print)
 	}
 	w.verbose = o.verbose && print;
 	w.rebuild = [o, seed] { return build(o, seed); };
+	w.judge = o.judge;
+	w.never_startover = o.no_startover;
+	if (o.judge)
+		w.at(1000000000ULL, [&w] { w.judge_tick(); });
+	if (o.fc.mem_mb > 0)
+		w.at(100000000ULL, [&w] { w.mem_tick(); });
 	auto conv_done = [&](uint32_t k) {
 		for (const auto &cl : w.clients)
 			if (cl.c && cl.c->conv == k && cl.c->done())
@@ -295,6 +345,12 @@ static Result run(const Options &o, uint64_t seed, bool print)
 	r.hash = w.hash;
 	r.t_end = w.now / 1e9;
 	r.delivered = w.delivered;
+	for (int n = 0; n < w.lay.N; n++)
+		if (w.nodes[n].core) {
+			r.pre = std::max(r.pre, w.nodes[n].core->pre_most);
+			if (w.lay.group(w.lay.home(n)) == 0)	// by its home seat
+				r.pre0 = std::max(r.pre0, w.nodes[n].core->pre_most);
+		}
 	r.ended_broken = (int)w.ended_broken().size();
 	r.moves = w.counts["assigned to seat"];
 	for (const auto &v : w.verdicts)
@@ -338,10 +394,10 @@ static Result run(const Options &o, uint64_t seed, bool print)
 		for (const auto &[k, v] : w.counts)
 			cnt += " \"" + k + "\"=" + std::to_string(v);
 		printf("counts:%s\n", cnt.c_str());
-		static const char *names[] = { "request", "value", "ask", "record", "poll", "assign", "snapreq", "snapshot", "relay" };
+		static const char *names[] = { "request", "value", "ask", "record", "poll", "assign", "snapreq", "snapshot", "relay", "save" };
 		std::string kinds;
 		for (const auto &[k, v] : w.by_kind)
-			kinds += std::string(" ") + (k >= 100 && k < 109 ? names[k - 100] : "?") + "=" + std::to_string(v);
+			kinds += std::string(" ") + (k >= 100 && k < 110 ? names[k - 100] : "?") + "=" + std::to_string(v);
 		printf("messages:%s\n", kinds.c_str());
 		std::string why;
 		for (const auto &[k, v] : r.why)
@@ -377,12 +433,13 @@ static Result run(const Options &o, uint64_t seed, bool print)
 				held = std::max(held, w.nodes[n].core->held_most), held1 = std::max(held1, w.nodes[n].core->held_most_conv);
 		printf("drill-result: ok=%d seed=%llu nodes=%d seats=%d convs=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
 		       "startovers=%d assigns=%llu moves=%d refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
-		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_conv_mb=%.2f%s\n",
+		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_conv_mb=%.2f pre=%d pre0=%d "
+		       "late_cbs=%llu mem_mb=%.1f%s\n",
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.convs, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.startovers, (unsigned long long)r.assigns, r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
 		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0, most, wrong, held / 1e6, held1 / 1e6,
-		       why.c_str());
+		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, why.c_str());
 	}
 	return r;
 }
@@ -465,6 +522,13 @@ static int suite(const Options &base)
 		  "no start-over: the other node of the seat computes the same segment" },
 		{ "p3 a seat lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" }, 2, -1, -1, 1,
 		  "no holder", "one start-over; the whole prompt again" },
+		// M47: what node 7 sends the nodes it needs values from is lost, what they send it arrives.
+		// They pass on to it what they want of it, through others; a node that took that for hearing
+		// them did not ask them through others (--relay-heard: 6.2 s, and with 160 tokens no progress
+		// at all). Written after a run of the same faults: 2.55 s
+		{ "r  one way: a node's own messages to the nodes it needs lost",
+		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 1, g0 - 0.03, 3.5, 0, "",
+		  "no start-over; the node asks through others two periods after it last heard them directly" },
 	};
 	// The real number of seats, answers lost, most seats down to one node (M40). A hundred seats lose
 	// one node and seat 5 both, with one message in twenty lost. The client sees a node in a period
@@ -472,12 +536,13 @@ static int suite(const Options &base)
 	// hundred thousand periods, so a client that needed that would never start over. Without loss
 	// the same faults give: seat 5 filled at 14 s, read by 29 s, the start-over at 31 s, the second
 	// token two steps of 3.76 s later, 30.3 s after the first. With loss, a second more for each
-	// answer of seat 5's new node that is lost (one in ten), three more if the assignment is.
+	// answer of seat 5's new node that is lost (one in ten), three more if the assignment is; and
+	// then the node assigned in its place may not store the share: 15 s more to copy it.
 	{
 		Scenario q{ "q  224 seats, 5% loss, 100 seats down to one node, a seat lost",
 			    { "--groups", "14", "--P", "16", "--copies", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
 			      "300", "--fault", "kill:5@10", "--fault", "kill:229@10" },
-			    2, 29.5, 36.0, 1, "no holder", "one fill, one start-over, as with no loss and two nodes on every seat" };
+			    2, 29.5, 51.0, 1, "no holder", "one fill, one start-over, as with no loss and two nodes on every seat" };
 		for (int n = 324; n < 424; n++) {
 			q.args.push_back("--fault");
 			q.args.push_back("kill:" + std::to_string(n) + "@10");
@@ -493,8 +558,8 @@ static int suite(const Options &base)
 		const Result r = run(o, o.seed, false);
 		std::string miss;
 		for (const auto &[k, rho] : r.rounds)
-			if (rho != s.round)
-				miss += " round " + std::to_string(rho) + " (predicted " + std::to_string(s.round) + ")";
+			if (round_count(rho) != s.round)
+				miss += " round " + std::to_string(round_count(rho)) + " (predicted " + std::to_string(s.round) + ")";
 		if (s.pause_lo >= 0 && (r.pause < s.pause_lo || r.pause > s.pause_hi))
 			miss += " pause outside the prediction";
 		if (s.moves >= 0 && r.moves != s.moves)
@@ -631,17 +696,21 @@ static Options drawn(const Options &base, int seed)
 			for (int n : every)
 				if (std::find(a.begin(), a.end(), n) == a.end())
 					rest.push_back(n);
-			o.faults.push_back("cut:" + list(a) + "|" + list(sample(rest, 1 + pick(6))) + span(t, t + uni(0.5, 25)));
-		} else
-			o.faults.push_back("cut:" + list(sample(every, 1 + pick(6))) + "|c" + std::to_string(pick(n_clients)) +
+			const char *k = base.oneway && rng.uniform() < 0.5 ? "oneway:" : "cut:";
+			o.faults.push_back(k + list(a) + "|" + list(sample(rest, 1 + pick(6))) + span(t, t + uni(0.5, 25)));
+		} else {
+			const std::string nodes_ = list(sample(every, 1 + pick(6))), cl = "c" + std::to_string(pick(n_clients));
+			const int way = base.oneway ? pick(3) : 0;	// both ways; nodes to the client; the client to nodes
+			o.faults.push_back((way == 0 ? "cut:" + nodes_ + "|" + cl : way == 1 ? "oneway:" + nodes_ + "|" + cl : "oneway:" + cl + "|" + nodes_) +
 					   span(t, t + uni(0.5, 25)));
+		}
 	}
 	return o;
 }
 
 static int random_runs(const Options &base)
 {
-	int bad = 0, startovers = 0, ended_broken = 0, moves = 0, total = 0;
+	int bad = 0, startovers = 0, ended_broken = 0, moves = 0, total = 0, pre = 0, pre0 = 0;
 	uint64_t refused = 0, delivered = 0;
 	std::map<std::string, int> why;
 	std::vector<double> pauses;
@@ -652,12 +721,20 @@ static int random_runs(const Options &base)
 		startovers += r.startovers;
 		ended_broken += r.ended_broken > 0;
 		moves = std::max(moves, r.moves);
+		pre = std::max(pre, r.pre);
+		pre0 = std::max(pre0, r.pre0);
 		refused += r.refused;
 		delivered += r.delivered;
 		for (const auto &[k, n] : r.why)
 			why[k] += n;
 		if (r.done)
 			pauses.push_back(r.pause);
+		if (base.each && (r.startovers || r.pause >= 10)) {	// which seeds have which start-overs, long pauses
+			std::string w;
+			for (const auto &[k, n] : r.why)
+				w += " " + std::to_string(n) + " x \"" + k + "\"";
+			printf("  seed %d: pause %.1f s, start-overs %d, their seats:%s\n", seed, r.pause, r.startovers, w.c_str());
+		}
 		if (!r.ok) {
 			bad++;
 			if (bad <= 12) {
@@ -686,6 +763,7 @@ static int random_runs(const Options &base)
 	printf("  messages a run %.0f thousand; ended with a seat without a usable state (not computed again) %d; "
 	       "most moves in a run %d; assignments not taken %llu\n", delivered / 1e3 / std::max(1, total), ended_broken, moves,
 	       (unsigned long long)refused);
+	printf("  the most conversations a node had in their prompt at once %d, a node of group 0 (by its home seat) %d\n", pre, pre0);
 	return bad ? 1 : 0;
 }
 

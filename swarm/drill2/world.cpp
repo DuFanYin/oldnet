@@ -7,6 +7,7 @@ World::World(const Layout &l, const NetConfig &n, const FakeConfig &f, uint64_t 
 	nodes.resize(lay.N);
 	deaths_at.assign(lay.N, 0);
 	stored = lay.stores;
+	flash.resize(lay.N);
 	for (int i = 0; i < lay.N; i++)
 		nodes[i].io = std::make_unique<NodeIo>(*this, i);
 	for (int i = 0; i < lay.N; i++)		// each node starts at a time of its own within 100 ms
@@ -24,7 +25,10 @@ void World::start_node(int n)
 	nd.fake = Fake{};
 	nd.on_resume.clear();
 	nd.core = std::make_unique<Core>(lay, n, *nd.io);
-	nd.core->start(now, nd.inc, stored[n]);
+	std::vector<SaveHeld> saved;
+	for (const auto &[k, v] : flash[n])
+		saved.push_back(SaveHeld{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
+	nd.core->start(now, nd.inc, stored[n], saved);
 	std::deque<Msg> h = std::move(nd.held);
 	nd.held.clear();
 	for (Msg &m : h) {
@@ -78,7 +82,7 @@ int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, dou
 			static void go(World *w, int i)
 			{
 				w->mix(0xc1 ^ (uint64_t)i);
-				w->clients[i].c->no_startover = w->frozen;
+				w->clients[i].c->no_startover = w->frozen || w->never_startover;
 				w->clients[i].c->tick(w->now);
 				w->at(w->now + 25000000ULL, [w, i] { go(w, i); });
 			}

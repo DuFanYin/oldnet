@@ -10,7 +10,7 @@
 //   R1 it is always on a seat (its home seat when its memory is empty; another only when assigned)
 //   R2 ready, holding a conversation's state after step i - 1 and having step i's input, it computes
 //      step i; every node of a seat computes, none is first among them           (steps.cpp)
-//   R3 it keeps the values of the last K steps                                   (values.cpp)
+//   R3 it keeps the values it made in the last K steps                           (values.cpp)
 //   R4 lacking a value for a while, it asks for it by name; asked, it gives the value or its record
 //   R5 it tells its record every ask period to its neighbours, and to whoever asks (record.cpp)
 //   R6 it takes a greater round of a conversation, starting from the empty state (core.cpp)
@@ -21,6 +21,7 @@
 // Safety needs none of this: a value's name decides its bits, and the compute side takes a step's
 // input only on the state before it. Whatever the rules do wrong costs time, never a wrong token.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -65,8 +66,9 @@ struct Compute {
 	virtual ~Compute() = default;
 	// one step; then Core::part_out at each sync, Core::done at its end
 	virtual void compute(Job &&j) = 0;
-	virtual void sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t sync,
-			    std::vector<std::vector<char>> &&parts) = 0;	// a sync's parts in rank order
+	// a sync's parts in rank order added: the same bits on every node, whatever its state
+	virtual std::vector<char> sum(uint32_t conv, int32_t step, uint32_t sync, std::vector<std::vector<char>> &&parts) = 0;
+	virtual void sum_in(uint32_t conv, uint32_t gen, int32_t step, uint32_t sync, std::vector<char> &&sum) = 0;
 	virtual void forget(uint32_t conv) = 0;		// its state goes, and its step being computed
 	virtual void snapshot(uint32_t conv, uint32_t gen) = 0;	// asked between steps; then Core::snapshot_ready
 	virtual void restore(uint32_t conv, uint32_t gen, int32_t n_past, std::vector<char> &&blob) = 0;
@@ -76,14 +78,33 @@ struct Compute {
 	virtual void unstore(int seat) = 0;
 };
 
-struct Io : Net, Compute {};
+// What the core asks of the node's storage beyond the shares: the saves of conversations' states
+// (M45). They outlive the process. The defaults keep nothing.
+struct Store {
+	virtual ~Store() = default;
+	virtual void save_put(uint32_t, int /*seat*/, int32_t /*step*/, const std::vector<char> &) {}
+	virtual bool save_get(uint32_t, int, int32_t, std::vector<char> &) { return false; }
+	virtual void save_drop(uint32_t, int, int32_t) {}
+};
+
+// a save the storage holds when the process starts, with when it was put there
+struct SaveHeld {
+	uint32_t conv = 0;
+	int32_t seat = -1, step = -1;
+	uint64_t t = 0;
+};
+
+struct Io : Net, Compute, Store {};
 
 struct Value {
 	std::vector<char> data;
 	int32_t pos = 0, T = 0;		// the step's position and tokens
 	bool final = false;
-	bool mine = false;		// computed here
+	bool mine = false;		// computed here (a sum: this node's part of it was)
 	uint64_t born = 0;		// when this node had it
+	uint64_t out = 0;		// when its push left this node's link up (as this node reckons)
+	std::map<int, uint64_t> sent;	// to whom it went (-1: the group, by multicast), and when it
+					// should be there: it is not sent to them again before (M47)
 };
 
 struct Token {
@@ -100,9 +121,9 @@ struct Peer {
 	bool usable = false;
 };
 
-enum Answer : uint8_t {		// of a node asked for a value it did not give, read from its record
+enum Answer : uint8_t {		// of a node asked for a value it did not give, as it says itself
 	NOT_YET = 1,		// it can still make it, or was never to make it
-	PASSED,			// it makes such values, its state is usable and beyond that step: not kept
+	PASSED,			// it makes such values, its state is usable and beyond that value: not kept
 	NO_HOPE,		// it makes such values and has no usable state
 };
 
@@ -121,23 +142,26 @@ struct Conv {
 	bool step_final = false;
 	std::vector<int32_t> step_tokens;
 	int sync = -1;			// the sync whose parts are waited for (-1: none)
+	int nsync = 0;			// the step's syncs that have their sum: the next sync's number
 	// what it knows of the conversation
 	bool has_req = false;
 	Request req;
 	Division div;
 	int32_t M = -1, last = -1;	// the prompt's steps, the last step (-1: not known)
-	std::map<Name, Value> vals;	// the last steps' values (R3)
+	// R3: what this node made in the last K steps (each sync's sum, what the group hands on);
+	// what it takes and has not used yet (the next step's input, the other seats' parts)
+	std::map<Name, Value> vals;
 	std::map<int32_t, Token> ys;	// every token, by the step that gives it
 	int32_t top = -1;		// the step the last group has done in this round, as heard
 	std::map<int, Peer> peers;
 	// waiting
 	std::vector<Name> block;	// the values it waits for
-	uint64_t t_block = 0, t_asked = 0;
+	uint64_t t_block = 0, t_asked = 0, gap = 0;	// gap: between two askings of everyone
 	std::map<Name, std::map<int, Answer>> no;	// who said no to each, and how
 	bool wide = false;		// a node that makes a value it waits for said it will not: everyone
 	uint64_t t_wide = 0;		// who can have it is asked (since when)
 	bool stuck = false;		// a value it waits for is at a dead end
-	bool far = false;		// a node of its seat is ahead by more than is kept
+	int32_t trimmed = NO_STATE;	// how far the last group was when the values were last gone through
 	uint64_t t_unusable = 0;	// when its state last became one that cannot go on
 	uint64_t push_until = 0;	// asked for a value long computed: its pushes are not arriving
 	// the whole state, given and asked for
@@ -146,6 +170,10 @@ struct Conv {
 	uint64_t t_snapreq = 0;
 	std::map<int, uint64_t> clients;	// the clients heard of it, and when
 	uint64_t last_client = 0;
+	// saves (M45)
+	int32_t common = -1;		// the greatest common save its clients told in this round (M48): older
+					// saves go
+	int32_t saving = NO_STATE;	// the step whose save the snapshot being taken is for
 };
 
 // another node's record, as far as nodes use it
@@ -155,6 +183,8 @@ struct Dir {
 	uint32_t ver = 0;
 	uint32_t counter = 0;
 	uint64_t heard = 0;		// the last message of any kind from it (0: none)
+	uint64_t direct = 0;		// ... that came directly, not passed on by a third node (M47)
+	uint64_t relayed = 0;		// when a question to it was last also sent through others (M47)
 };
 
 struct Core {
@@ -172,16 +202,21 @@ struct Core {
 	uint32_t epoch = 0;		// the compute side's: a share read starts a new one
 	std::vector<Dir> dir;		// the directory: used only to decide whom to ask and tell
 	std::map<uint32_t, Conv> convs;
+	// the saves this node's storage holds (M45): by conversation, (seat, step) -> when put
+	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> saves;
 	uint64_t last_said = 0, rng = 0;
 	uint64_t refused = 0;		// assignments not taken (for the drill)
 	uint64_t held_most = 0, held_most_conv = 0;	// bytes of values kept: all conversations, one (for the drill)
+	uint64_t held_now = 0;		// ... at the last measure
+	int pre_most = 0;		// conversations whose prompt's values it had at once: computing a step of
+					// a segment, or keeping a value of one (for the drill, M46)
 	int via = -1;			// the node that passed on the message being handled (-1: none)
 
 	Core(const Layout &l, int id_, Io &io_) : lay(l), set(l.set), id(id_), io(io_) { dir.resize(l.N); }
 
 	// events (from the compute side: with the epoch it was in)
 	// its memory empty: incarnation counts its restarts from 1, stored: the shares its storage holds
-	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored);
+	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<SaveHeld> &saved = {});
 	void message(uint64_t t, Msg &&m);	// m.h.src: the sender (>= lay.N: a client)
 	void tick(uint64_t t);			// at least every tick_ns()
 	void part_out(uint64_t t, uint32_t ep, uint32_t conv, uint32_t gen, int32_t step, uint32_t sync,
@@ -194,7 +229,13 @@ struct Core {
 	uint64_t tick_ns() const { return lay.ns(25); }
 
 	// the definitions (all of them functions of records)
-	bool usable(const Conv &c) const { return ready && c.has_state && !c.stuck && !c.far; }
+	bool usable(const Conv &c) const { return ready && c.has_state && !c.stuck; }
+	// M45: a node without a state gets the save of the round's start or of the common save its
+	// clients told, the later; until then its record says its state is usable (else the client
+	// would start over again at once)
+	int32_t fetch_step(const Conv &c) const { return std::max(round_start(c.round), c.common); }
+	bool fetching(const Conv &c) const { return ready && !c.has_state && fetch_step(c) >= 0; }
+	bool said_usable(const Conv &c) const { return usable(c) || (fetching(c) && !c.stuck); }
 	bool there(int n) const { return dir[n].heard && now - dir[n].heard <= lay.ns(set.gone_ms); }
 	std::vector<int> holders(int q) const;	// the nodes the directory has ready on seat q
 	std::vector<int> neighbours(int q) const;	// the nodes this node exchanges values with on seat q
@@ -231,9 +272,16 @@ struct Core {
 	std::vector<int> group_holders(int g) const;
 	void unblock(Conv &c);
 	bool makes(int32_t seat_, const Name &n) const;
+	bool beyond(const Conv &c, const Name &n) const;
+	// its next step's values are older than what the nodes that made them keep, by what this node knows
+	bool behind(const Conv &c) const { return c.has_state && c.done + 1 <= top(c) - keep_of(c, c.done + 1); }
+	// Another hint: it has waited an ask period for what its next step needs, and the record of a
+	// node of its own seat says that one is farther on in this round.
+	bool lags(const Conv &c) const;
 	bool dead_end(const Conv &c, const Name &n) const;
 	void ask(Conv &c);
 	void trim(Conv &c);
+	void measure();
 
 	// steps.cpp
 	void advance(Conv &c);
@@ -250,8 +298,35 @@ struct Core {
 	void answer_via(int n, int through, Msg &&m, bool reliable);
 	void relay_msg(Msg &&m);
 
+	// admit.cpp (M46)
+	bool finished(const Conv &c) const;
+	bool passed(const Conv &c) const;
+	bool holds(const Conv &c) const;
+	bool waits(const Conv &c) const;
+	bool admitted(const Conv &c) const;
+	void give_back();
+
+	// saves.cpp (M45)
+	bool save_step(const Conv &c, int32_t i) const;
+	void saved(Conv &c, std::vector<char> &&blob);
+	void keep_save(uint32_t conv_, int32_t q, int32_t step, const std::vector<char> &data);
+	void drop_saves(uint32_t conv_, int32_t below);
+	bool from_save(Conv &c);
+	void restore_save(Conv &c, int32_t step, const std::vector<char> &data, int from);
+	void save_msg(Conv &c, const Msg &m);
+	std::vector<int> save_holders(int32_t q) const;
+	void expire_saves();
+
 	// push.cpp
 	bool pusher(const Conv &c) const;
-	void push(Conv &c, const Name &n, const Value &v);
+	void push(Conv &c, const Name &n, Value &v);
+	// M47: this node's link up as it reckons it, and how long values take to come
+	uint64_t up_free = 0;
+	void on_link(size_t bytes);
+	uint64_t link_ns(uint64_t bytes) const;
+	uint64_t value_bytes(const Conv &c, const Name &n) const;
+	uint64_t on_the_way(const Conv &c) const;
+	bool in_flight(const Value &v, int x) const;
+	void gone_to(Value &v, int x);
 	void push_token(Conv &c, int32_t step);
 };

@@ -29,13 +29,24 @@ std::vector<int> Core::relays(int n, int most)
 	return out;
 }
 
-// a question to node n
+// a question to node n; through others too when it has not been heard from directly for two
+// periods (M47: what others passed on from it does not say that it hears this node), and, when it
+// has not been heard from at all for the time to find a node gone, only every four periods
 void Core::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
 		return;
 	m.h.bytes = (uint32_t)m.data.size();
-	if (set.relay && n < lay.N && now - (dir[n].heard ? dir[n].heard : started) > 2 * lay.ns(set.ask_ms))
+	bool through = false;
+	if (set.relay && n < lay.N) {
+		const uint64_t last = set.relay_direct ? dir[n].direct : dir[n].heard;
+		through = now - (last ? last : started) > 2 * lay.ns(set.ask_ms);
+		if (through && set.relay_direct && !there(n) && dir[n].relayed && now - dir[n].relayed < 4 * lay.ns(set.ask_ms))
+			through = false;
+		if (through)
+			dir[n].relayed = now;
+	}
+	if (through)
 		for (int r : relays(n, set.relays)) {
 			Msg w = msg(K_RELAY);
 			w.h.pos = n;

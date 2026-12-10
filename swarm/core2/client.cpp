@@ -84,6 +84,8 @@ void Client::start(uint64_t t)
 {
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1);
 	now = t0 = tok_last = t;
+	if (!req.key)
+		req.key = t;
 	tok_t.assign(out.size(), t);
 	on = true;
 	hand_in();
@@ -241,7 +243,7 @@ void Client::period()
 			top = std::max(top, sd->round);
 	if (top > round) {
 		char buf[120];
-		snprintf(buf, sizeof(buf), "client %d: conversation %u: follows round %llu", id, conv, (unsigned long long)top);
+		snprintf(buf, sizeof(buf), "client %d: conversation %u: follows round %llu", id, conv, (unsigned long long)round_count(top));
 		io.log(buf);
 		round = top;
 		from_poll = poll_no + 1;
@@ -267,25 +269,38 @@ void Client::period()
 				rounds[sd.conv] = std::max(rounds[sd.conv], sd.round);
 		}
 		rounds[conv] = round;
+		// M45: the common save, by the saves the nodes heard from hold; told to the nodes, which drop
+		// the older ones. A start-over starts from it. M48: the one told is this round's; none older
+		// than the greatest ever told is started from or told (those saves may be gone).
+		int32_t now_common = -1;
+		if (set.save_every > 0) {
+			std::vector<std::set<int32_t>> at(lay.S);
+			for (const auto &[n, s] : fresh)
+				for (const SaveSaid &v : s->rec.saves)
+					if (v.conv == conv && v.seat >= 0 && v.seat < lay.S)
+						at[v.seat].insert(v.step);
+			for (int32_t st : at[0]) {
+				bool all = true;
+				for (int q = 1; q < lay.S && all; q++)
+					all = at[q].count(st) != 0;
+				if (all)
+					now_common = std::max(now_common, st);
+			}
+		}
+		const int32_t start = now_common >= told ? now_common : -1;
+		if (now_common > common && now_common >= told)
+			told = std::max(told, common = now_common);
 		// A conversation's round: on each seat the nodes whose record says their state is usable.
-		// One behind the farthest of its seat by more than the values are kept does not count.
 		std::map<uint32_t, std::vector<std::vector<int>>> goods;
 		for (const auto &[k, rho] : rounds) {
 			std::vector<std::vector<int>> &g = goods[k];
 			g.resize(lay.S);
 			for (int q = 0; q < lay.S; q++) {
-				int32_t far = -1;
-				std::vector<std::pair<int, int32_t>> hs;
 				for (int n : ready[q]) {
 					const Said *sd = said(fresh[n]->rec, k);
-					if (sd && sd->round == rho && sd->usable) {
-						hs.push_back({ n, sd->done });
-						far = std::max(far, sd->done);
-					}
-				}
-				for (auto [n, d] : hs)
-					if (d + (k == conv ? keep(d + 1) : set.K) >= far)
+					if (sd && sd->round == rho && sd->usable)
 						g[q].push_back(n);
+				}
 			}
 		}
 		// R9: fill
@@ -298,18 +313,28 @@ void Client::period()
 				someone = someone || (seat_of[n] == q && !gone(n));
 			if (someone)
 				continue;
-			// who can go: on each seat, not the lowest-numbered good node of any conversation (with no
-			// conversation there: not the lowest-numbered node), nor one that just refused
+			// who can go: on each seat, not the node that stays for any conversation (with no
+			// conversation there: not the lowest-numbered node), nor one that just refused. The node
+			// that stays for a conversation is the good one farthest on, the lowest-numbered of those
+			// as far: a state farther on along the same chain is all that the others could become.
 			std::vector<int> cand;
-			std::map<int, std::vector<std::pair<uint32_t, int32_t>>> keep_of;
+			std::map<int, std::vector<Keep>> keep_of;
 			for (int qq = 0; qq < lay.S; qq++) {
 				std::set<int> stay;
-				std::vector<std::pair<uint32_t, int32_t>> kp;
+				std::vector<Keep> kp;
 				for (const auto &[k, g] : goods)
 					if (!g[qq].empty()) {
-						const int lo = *std::min_element(g[qq].begin(), g[qq].end());
+						int lo = -1;
+						int32_t far = NO_STATE;
+						for (int n : g[qq]) {
+							const int32_t d = said(fresh[n]->rec, k)->done;
+							if (lo < 0 || (set.keep_far && d > far) || ((!set.keep_far || d == far) && n < lo)) {
+								lo = n;
+								far = d;
+							}
+						}
 						stay.insert(lo);
-						kp.push_back({ k, lo });
+						kp.push_back(Keep{ k, lo, rounds[k], far });
 					}
 				if (stay.empty()) {
 					int lo = -1;
@@ -410,15 +435,16 @@ void Client::period()
 			}
 			if (!broken.empty() && !no_startover && !done() && (blind || now - tok_last >= P) &&
 			    (!on_startover || on_startover(broken))) {
-				round++;
+				round = make_round(round_count(round) + 1, start);
+				common = start;		// M48: the common save belongs to a round
 				from_poll = poll_no + 1;
 				startovers.push_back(StartOver{ now, broken, round });
 				std::string seats;
 				for (size_t i = 0; i < broken.size() && i < 8; i++)
 					seats += " " + std::to_string(broken[i]);
-				char buf[200];
-				snprintf(buf, sizeof(buf), "client %d: conversation %u starts over, round %llu: no usable state on seat%s%s", id,
-					 conv, (unsigned long long)round, seats.c_str(), broken.size() > 8 ? " ..." : "");
+				char buf[220];
+				snprintf(buf, sizeof(buf), "client %d: conversation %u starts over, round %llu from step %d: no usable state on seat%s%s",
+					 id, conv, (unsigned long long)round_count(round), start, seats.c_str(), broken.size() > 8 ? " ..." : "");
 				io.log(buf);
 				hand_in();
 			}
@@ -429,6 +455,7 @@ void Client::period()
 	for (int n = 0; n < lay.N; n++) {
 		Msg m = msg(K_POLL);
 		m.h.step = poll_no;
+		m.h.pos = common;
 		ask_to(n, std::move(m));
 	}
 	if (!done())
