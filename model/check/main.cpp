@@ -7,8 +7,14 @@
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
-//       --gen-out <file>: the greedy tokens without llama.cpp's fed, for lab/run.py --check;
+//       --gen-out <file>: the greedy tokens without llama.cpp's fed;
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
+//   swarm-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
+//               [--seg L] [--n-gen n] [-t N]
+//       the tokens a run of nodes must give (swarm/runtime/): each prompt (token ids) cut into steps
+//       as the protocol core cuts it, segments of at most L tokens, then n generated; several
+//       prompts are computed at once, their steps interleaving at every sync
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -18,7 +24,8 @@
 static void usage()
 {
 	die("usage: swarm-check --ref <dir> --model <model> [-t N] [--private] [--split P [--gen-out file] [--routes-out file]]\n"
-	    "       swarm-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]");
+	    "       swarm-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
+	    "       swarm-check --gen <file> --model <model> --split P --prompt <file>... [--seg L] [--n-gen n] [-t N]");
 }
 
 int main(int argc, char **argv)
@@ -33,7 +40,24 @@ int main(int argc, char **argv)
 		}
 		if (i + 1 >= argc)
 			usage();
-		if (a == "--ref" || a == "--layerwise") {
+		if (a == "--gen") {
+			mode = a;
+			o.gen_out = argv[++i];
+		} else if (a == "--prompt") {
+			FILE *f = fopen(argv[++i], "r");
+			if (!f)
+				die("cannot read %s", argv[i]);
+			std::vector<int32_t> p;
+			int t;
+			while (fscanf(f, "%d", &t) == 1)
+				p.push_back(t);
+			fclose(f);
+			o.prompts.push_back(p);
+		} else if (a == "--seg")
+			o.seg = atoi(argv[++i]);
+		else if (a == "--n-gen")
+			o.n_gen = atoi(argv[++i]);
+		else if (a == "--ref" || a == "--layerwise") {
 			mode = a;
 			o.dir = argv[++i];
 		} else if (a == "--model")
@@ -51,6 +75,8 @@ int main(int argc, char **argv)
 	}
 	if (mode.empty() || o.model.empty())
 		usage();
+	if (mode == "--gen")
+		return o.split > 0 && !o.prompts.empty() && gen_split(o) ? 0 : 1;
 	if (o.split > 0)
 		return (mode == "--ref" ? check_split(o) : check_split_layerwise(o)) ? 0 : 1;
 	return (mode == "--ref" ? check_ref(o) : check_layerwise(o)) ? 0 : 1;

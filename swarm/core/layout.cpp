@@ -1,6 +1,7 @@
 #include "swarm/core/layout.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 {
@@ -19,6 +20,46 @@ Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 		lay.leaf[n] = leaf_size > 0 ? n / leaf_size : 0;
 	}
 	return lay;
+}
+
+bool set_setting(Settings &s, const std::string &name, const std::string &value)
+{
+	const double v = atof(value.c_str());
+	const bool b = value == "1" || value == "true" || value == "on";
+	struct D {
+		const char *n;
+		double *p;
+	};
+	struct I {
+		const char *n;
+		int *p;
+	};
+	struct B {
+		const char *n;
+		bool *p;
+	};
+	for (const D &d : { D{ "ask_ms", &s.ask_ms }, D{ "wait_part_ms", &s.wait_part_ms }, D{ "wait_in_ms", &s.wait_in_ms },
+			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
+			    D{ "link_mbit", &s.link_mbit } })
+		if (name == d.n) {
+			*d.p = v;
+			return true;
+		}
+	for (const I &d : { I{ "K", &s.K }, I{ "W", &s.W }, I{ "K_seg", &s.K_seg }, I{ "W_seg", &s.W_seg },
+			    I{ "seg_len", &s.seg_len }, I{ "ahead_kb", &s.ahead_kb }, I{ "pushers", &s.pushers },
+			    I{ "relays", &s.relays }, I{ "save_every", &s.save_every }, I{ "n_pre", &s.n_pre },
+			    I{ "part_bytes", &s.part_bytes }, I{ "hidden_bytes", &s.hidden_bytes } })
+		if (name == d.n) {
+			*d.p = (int)v;
+			return true;
+		}
+	for (const B &d : { B{ "snapshot", &s.snapshot }, B{ "relay", &s.relay }, B{ "guard", &s.guard },
+			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct } })
+		if (name == d.n) {
+			*d.p = b;
+			return true;
+		}
+	return false;
 }
 
 Division::Division(int m_, int L_) : m(m_), L(std::max(2, L_))

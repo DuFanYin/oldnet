@@ -1,7 +1,7 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the swarm container).
 
-Used by sim.validate (the emulator's checks), lab.baseline_llama (llama.cpp's RPC) and lab.run
+Used by sim.validate (the emulator's checks), lab.baseline_llama (llama.cpp's RPC) and the first stage's lab.run
 (swarm). Each run writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes' output,
 and the configs it brought up.
 """

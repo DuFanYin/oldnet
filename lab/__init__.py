@@ -1,8 +1,7 @@
-"""The experiments on swarm (docs/lab.md): laying the model out (plan), runs on node processes or
-emulated nodes (run) from scenarios (scenario: configs/scenarios/) and the survival checks on the
-nodes' logs (invariants), the model against llama.cpp (check), where the time goes (analyze), the regression
-runs (suite), the llama.cpp RPC baseline (baseline_llama), the performance model (speed_model), the
-odds of surviving (survival_odds) and the figures in docs/figures/ (figures)."""
+"""The experiments on swarm (docs/lab.md): laying the model out (plan), runs of real node processes
+against one process (rt), the model against llama.cpp (check), where the time went in the first
+stage's runs (analyze), the llama.cpp RPC baseline (baseline_llama), the performance model
+(speed_model), the odds of surviving (survival_odds) and the figures in docs/figures/ (figures)."""
 from pathlib import Path
 
 from sim import ROOT

@@ -1,6 +1,8 @@
 // Checking the engine against llama.cpp's reference outputs (tools/dump_ref.cpp).
 #pragma once
+#include <cstdint>
 #include <string>
+#include <vector>
 
 struct CheckOpts {
 	std::string dir, model;
@@ -11,6 +13,9 @@ struct CheckOpts {
 					// layer int32 [n_used, T], the router's experts of each token
 	std::string gen_out;		// check_split: also generate greedily from the prompt (no reference
 					// tokens fed) and write the tokens here, as dump-ref's tokens.txt
+	// gen_split: the conversations' prompts, their segments' length, the tokens to generate
+	std::vector<std::vector<int32_t>> prompts;
+	int seg = 512, n_gen = 32;
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode
@@ -36,3 +41,7 @@ bool check_split(const CheckOpts &o);
 // 1e-6 and every layer within 1e-2. Tokens routed to other experts than llama.cpp's are reported
 // (the reference's ffn_moe_probs, dump-ref's default since 12-08).
 bool check_split_layerwise(const CheckOpts &o);
+
+// The tokens the nodes of a run must give (swarm/runtime/), written to o.gen_out (".<i>" after it for
+// the i-th of several conversations): see check.cpp.
+bool gen_split(const CheckOpts &o);

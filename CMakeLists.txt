@@ -31,7 +31,7 @@ target_link_libraries(model-info swarm-model)
 
 # model/check/: the model against llama.cpp's reference outputs, and dump-ref, which makes them
 add_executable(swarm-check model/check/main.cpp model/check/check.cpp)
-target_link_libraries(swarm-check swarm-model)
+target_link_libraries(swarm-check swarm-model swarm-core)
 
 add_executable(dump-ref model/check/dump_ref.cpp)
 target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
@@ -45,3 +45,11 @@ target_link_libraries(swarm-drill swarm-core)
 
 add_executable(core-tests swarm/tests/core_tests.cpp)
 target_link_libraries(core-tests swarm-core)
+
+# swarm/runtime/: the protocol core on real nodes and clients (processes, sockets, the model)
+add_library(swarm-runtime STATIC swarm/net/net.cpp swarm/runtime/plan.cpp swarm/runtime/endpoint.cpp)
+target_link_libraries(swarm-runtime swarm-core swarm-model pthread)
+add_executable(swarm-node swarm/runtime/node.cpp swarm/runtime/compute.cpp swarm/runtime/store.cpp)
+target_link_libraries(swarm-node swarm-runtime swarm-core swarm-model pthread)
+add_executable(swarm-client swarm/runtime/client.cpp)
+target_link_libraries(swarm-client swarm-runtime swarm-core swarm-model pthread)

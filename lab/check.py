@@ -6,7 +6,7 @@ Builds the C++ (build/), makes llama.cpp's reference outputs once per model, lla
 prompt (runs/ref/<model>-<commit>[-p<k>]/, with build/dump-ref), then runs swarm-check: the first prompt
 with the weights mapped, with the weights loaded as a node does, and every layer alone, and the
 other prompts with the weights mapped. Exits 0 only if every saved tensor and every greedy token
-matches. lab.run --check gives the requests these prompts in turn.
+matches. lab.rt takes its prompts from these references.
 
 --split: also split layers (the design notes) in one process: with 1 node per layer
 bit for bit; every layer alone split over 2, 4 and 8 nodes, rounding apart from llama.cpp (the
@@ -98,7 +98,7 @@ def split_ref(ref, model, P):
         p = run([BUILD / "swarm-check", "--ref", ref, "--model", model, "--split", P, "-t", P, "--gen-out", path])
         if p.returncode or not path.exists():
             sys.exit(f"lab.check: the split in one process failed\n{(p.stdout + p.stderr)[-3000:]}")
-        give_back(path)             # lab.run makes it as root with emulated nodes
+        give_back(path)             # made as root with emulated nodes
     lines = path.read_text().splitlines()
     return [int(x) for x in lines[0].split()[1:]], [int(x) for x in lines[1:]]
 

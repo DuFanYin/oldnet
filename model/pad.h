@@ -25,6 +25,8 @@ struct CpuPad {
 	bool on() const { return ops > 0 || sw > 0; }
 	void compute(ggml_backend_t be, ggml_cgraph *gf);	// whole, or op by op with padding
 	void point();			// pads this thread's CPU work since the last point or graph (sw)
+	void resume() { mark = 0; }	// another thread ran meanwhile: what comes before the next point
+					// is not padded (a step that waited at a sync goes on)
 
 private:
 	std::unordered_set<const ggml_tensor *> weights;	// products reading them are memory bound

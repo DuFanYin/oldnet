@@ -1,4 +1,4 @@
-"""What a run of lab.run measured: token rates from the client's results, and where a generated
+"""What a run of the first stage's lab.run (now gone) measured: token rates from the client's results, and where a generated
 token's time goes from the nodes' traces. All in emulated time: wall-clock times divided by the
 run's dilation, rates multiplied by it.
 

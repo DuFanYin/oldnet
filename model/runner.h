@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -27,29 +28,35 @@ struct StepIn {
 	bool skip_head = false;			// a node with the head: no logits (a prompt piece before the last)
 };
 
-struct StepOut {
-	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
-	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
-	bool left = false;			// the exchange said to leave the step: the state is half
-						// written and nothing came out (the sequence is dropped)
-};
-
-// A split layer's sync (the design notes, section 3): every node of the layer gives its
-// partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
-// the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
-// sum returns false if the step is to be left (its sequence starts again: docs/survival.md).
-struct Exchange {
-	virtual ~Exchange() = default;
-	virtual bool sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
-};
-
-// Where the last step's wall time went, in ns. build: building graphs, allocating them, setting
+// Where a step's wall time went, in ns. build: building graphs, allocating them, setting
 // their inputs, reading results back and the host's work between graphs (with the CPU padded, its
 // padding too); compute: computing them; wait: in Exchange::sum. mem, pad: with the CPU padded, the
 // time memory bound and the padding (CpuPad), parts of compute and build.
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0, mem = 0, pad = 0;
 	int graphs = 0;
+};
+
+struct StepOut {
+	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
+	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
+	bool left = false;			// the exchange said to leave the step: the state is half
+						// written and nothing came out (it is to be dropped)
+	StepTimes times;
+};
+
+// A split layer's sync (the design notes, section 3): every node of the layer gives its
+// partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
+// the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
+// sum returns false if the step is to be left (the state it was computed on is given up).
+//
+// A step may yield in sum: another thread may run another state's step on the same Runner
+// meanwhile, as long as only one thread uses the Runner at a time (the caller's lock, given up in
+// sum and taken again before it returns). What a step carries from one graph to the next is its
+// own, and the graphs kept for a state are not dropped while that state's step is under way.
+struct Exchange {
+	virtual ~Exchange() = default;
+	virtual bool sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
 };
 
 struct Built;		// a graph and what it takes and gives (runner.cpp)
@@ -66,9 +73,10 @@ struct Runner {
 	CpuPad pad;
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;	// last step's
-	StepTimes times;		// last step's
-	uint64_t state_hash = 0;	// last step with an exchange: a hash of the hidden state it ended with
-	std::vector<std::vector<int32_t>> routes;	// last step with an exchange, per layer: the router's experts [n_used, T]
+	// the last step (of any state) with an exchange: a hash of the hidden state it ended with, and
+	// per layer the router's experts [n_used, T] (for checking, with one state)
+	uint64_t state_hash = 0;
+	std::vector<std::vector<int32_t>> routes;
 
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
@@ -91,16 +99,6 @@ struct Runner {
 	// what the graphs hold beyond the weights and the states, for the node's log
 	std::string memory() const;
 
-	// Copies standing by (docs/survival.md, Copies). record: keep what the DeltaNet layers'
-	// projections gave in each step. pack: what a copy needs to follow the last step (T tokens
-	// from n_past) of st: its tokens, per layer the recorded projections (DeltaNet) or the cache
-	// rows the step wrote (attention), the PLE history's new columns. replay: a copy's st follows
-	// it: the cache rows written, the DeltaNet recurrence run on the projections (the same ops as
-	// the primary's, so the state is the same bit for bit).
-	bool record = false;
-	void pack(const State &st, int n_past, int T, std::vector<char> &out) const;
-	void replay(State &st, const char *data, size_t n, int T);
-
 	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
 
 private:
@@ -108,13 +106,12 @@ private:
 	// the same shape is run again with new inputs, not built and allocated again. Larger steps
 	// build theirs each time.
 	std::unique_ptr<GraphCache> cache;
-	// split layers: the values a step carries from one graph to the next (the residual stream and
-	// the mixes' weights), in the node's memory, not the host's: for one token, and for the last
-	// larger step
-	std::unique_ptr<Carry> carry1, carryT;
-	std::vector<std::vector<float>> rec_qkv, rec_g, rec_beta;	// record: by layer, the last step's
+	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
+	StepTimes times;		// the step being run (put aside while it waits in a sync)
+	size_t carried_most = 0;	// the most bytes a step carried from graph to graph (memory())
 
-	Carry &carry(int T);
+	std::unique_ptr<Carry> carry(int T);
+	void drop_graphs();
 	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
 		     std::unique_ptr<Built> &once);
 	void run(Built &b, const Inputs &d, bool fresh, uint64_t t0);

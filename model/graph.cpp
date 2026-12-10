@@ -324,13 +324,10 @@ ggml_tensor *G::deltanet_recur(const LayerW &l, State &st, int il, ggml_tensor *
 	return o;
 }
 
-ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores,
-			 DeltaIn *rec)
+ggml_tensor *G::deltanet(const LayerW &l, State &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores)
 {
 	const int S = hp.ssm_state, Hv = hp.ssm_vheads;
 	const DeltaIn d = deltanet_in(l, x, il);
-	if (rec)
-		*rec = d;
 	ggml_tensor *o = deltanet_recur(l, st, il, d.qkv3, d.g, d.beta, stores);
 	ggml_tensor *z4 = ggml_view_4d(ctx, d.z, S, Hv, T, 1, ggml_row_size(d.z->type, S), d.z->nb[1], d.z->nb[1] * T, 0);
 	ggml_tensor *on = ggml_mul(ctx, norm(o, l.ssm_norm), ggml_sigmoid(ctx, z4));

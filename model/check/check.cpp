@@ -15,6 +15,7 @@
 #include "ggml-cpu.h"
 #include "model/runner.h"
 #include "model/util.h"
+#include "swarm/core/layout.h"
 
 namespace {
 
@@ -368,7 +369,6 @@ bool check_split(const CheckOpts &o)
 	const int P = o.split;
 	SplitGroup sg(o, std::max<int>(2048, prompt.size() + gen.size()));
 	auto &m = sg.m;
-	auto &r = sg.r;
 	const int threads = sg.threads;
 	const int V = m[0]->hp.n_vocab;
 	double gib = 0;
@@ -440,10 +440,10 @@ bool check_split(const CheckOpts &o)
 			break;
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
 		run(&t, 1, true);
-		build += r[0]->times.build / 1e6;
-		compute += r[0]->times.compute / 1e6;
-		wait += r[0]->times.wait / 1e6;
-		graphs += r[0]->times.graphs;
+		build += out[0].times.build / 1e6;
+		compute += out[0].times.compute / 1e6;
+		wait += out[0].times.wait / 1e6;
+		graphs += out[0].times.graphs;
 	}
 	const double n = gen.size() - 1;
 	printf("decode, node 0, per step: %.0f graphs, build %.2f ms, compute %.2f ms, waiting for the others %.2f ms\n",
@@ -558,4 +558,101 @@ bool check_split_layerwise(const CheckOpts &o)
 	       med_qsa, worst,
 	       !ok ? "FAIL" : sg.P == 1 ? "PASS: bit for bit" : "PASS: rounding (medians within 1e-6, every layer within 1e-2)");
 	return ok;
+}
+
+// What the nodes of a run must give (swarm/runtime/): every layer split over P nodes as P threads of
+// this process, each conversation's prompt cut into steps as the protocol core cuts it (Division:
+// pieces of 512, segments of at most L tokens), then n generated greedily. With several
+// conversations they are computed at once: each node is one Runner, which one conversation's
+// step at a time holds, and a step gives it up while it waits for the others' parts at a sync (as a
+// node's compute side does), so the conversations' steps interleave at every sync.
+bool gen_split(const CheckOpts &o)
+{
+	const int P = o.split, C = (int)o.prompts.size();
+	SplitGroup sg(o, 2048);
+	for (const auto &pr : o.prompts)
+		if ((int)pr.size() + o.n_gen > sg.st[0]->n_ctx)
+			die("a prompt of %zu tokens and %d generated exceed the context", pr.size(), o.n_gen);
+	const int V = sg.m[0]->hp.n_vocab;
+	std::vector<std::mutex> cpu(P);		// a node's Runner: one step at a time
+	struct Yield : Exchange {
+		LocalExchange ex;
+		std::mutex &cpu;
+		std::unique_lock<std::mutex> *held = nullptr;
+		Yield(LocalSum &s, int r, std::mutex &c) : ex(s, r), cpu(c) {}
+		bool sum(int il, int k, std::vector<float> &v) override
+		{
+			held->unlock();
+			const bool on = ex.sum(il, k, v);
+			held->lock();
+			return on;
+		}
+	};
+	std::vector<std::vector<int32_t>> gen(C);
+	std::vector<std::thread> th;
+	for (int c = 0; c < C; c++)
+		th.emplace_back([&, c] {
+			const std::vector<int32_t> &prompt = o.prompts[c];
+			LocalSum sum(P);
+			std::vector<std::unique_ptr<State>> st;
+			std::vector<std::unique_ptr<Yield>> ex;
+			for (int k = 0; k < P; k++) {
+				{
+					std::lock_guard<std::mutex> g(cpu[k]);
+					st.push_back(std::make_unique<State>());
+					st[k]->init(*sg.m[k], sg.be[k], 2048);
+				}
+				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k]));
+			}
+			std::vector<float> logits(V);
+			auto step = [&](const int32_t *tokens, int T, bool final) {
+				std::vector<StepOut> out(P);
+				std::vector<std::thread> rk;
+				for (int k = 0; k < P; k++)
+					rk.emplace_back([&, k] {
+						StepIn in{ tokens, nullptr, T, false };
+						in.skip_head = !final;
+						std::unique_lock<std::mutex> g(cpu[k]);
+						ex[k]->held = &g;
+						sg.r[k]->step(*st[k], in, out[k], ex[k].get());
+					});
+				for (auto &t : rk)
+					t.join();
+				if (final)
+					for (int k = 0; k < P; k++)
+						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);
+			};
+			const Division div((int)prompt.size(), o.seg);
+			for (int i = 0; i < div.M(); i++)
+				step(prompt.data() + div.pos(i), div.T(i), div.final(i));
+			for (int g = 0; g < o.n_gen; g++) {
+				const int32_t t = greedy(logits.data(), V);
+				gen[c].push_back(t);
+				if (g + 1 < o.n_gen)
+					step(&t, 1, true);
+			}
+			for (int k = 0; k < P; k++) {
+				std::lock_guard<std::mutex> g(cpu[k]);
+				sg.r[k]->forget(*st[k]);
+				st[k].reset();
+			}
+		});
+	for (auto &t : th)
+		t.join();
+	for (int c = 0; c < C; c++) {
+		const std::string path = C == 1 ? o.gen_out : o.gen_out + "." + std::to_string(c);
+		FILE *f = fopen(path.c_str(), "w");
+		if (!f)
+			die("cannot write %s", path.c_str());
+		fprintf(f, "prompt");
+		for (int32_t t : o.prompts[c])
+			fprintf(f, " %d", t);
+		fprintf(f, "\n");
+		for (int32_t t : gen[c])
+			fprintf(f, "%d\n", t);
+		fclose(f);
+		printf("%s: %zu prompt tokens in %d steps (segments of at most %d), %d generated\n", path.c_str(),
+		       o.prompts[c].size(), Division((int)o.prompts[c].size(), o.seg).M(), o.seg, o.n_gen);
+	}
+	return true;
 }

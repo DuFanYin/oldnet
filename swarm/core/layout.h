@@ -6,6 +6,7 @@
 #pragma once
 #include <cstdint>
 #include <set>
+#include <string>
 #include <vector>
 
 struct Settings {
@@ -40,6 +41,9 @@ struct Settings {
 	// every few periods (false: as before, to compare)
 	bool push_there = true, relay_direct = true;
 };
+
+// a setting by its name in Settings (the plan file's "set <name> <value>"); false: no such setting
+bool set_setting(Settings &s, const std::string &name, const std::string &value);
 
 struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
