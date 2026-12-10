@@ -37,35 +37,11 @@ add_executable(dump-ref model/check/dump_ref.cpp)
 target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
 
 # swarm/: the distributed system, using the model only through Model, State, Runner and Exchange
-set(SWARM_NET swarm/plan.cpp swarm/control/view.cpp swarm/net/net.cpp swarm/net/trace.cpp)
-
-add_executable(swarm-node swarm/node/main.cpp ${SWARM_NET} swarm/node/shared.cpp swarm/node/node.cpp
-               swarm/node/steps.cpp swarm/node/sync.cpp swarm/node/owner.cpp swarm/control/membership.cpp
-               swarm/control/failover.cpp swarm/control/repair.cpp)
-target_link_libraries(swarm-node swarm-model pthread)
-
-# the client: no ggml
-# swarm/core/: the protocol core (the design notes): every rule, no I/O, no clock, no model
-add_library(swarm-core STATIC swarm/core/layout.cpp swarm/core/view.cpp swarm/core/core.cpp swarm/core/data.cpp
-            swarm/core/seqs.cpp swarm/core/sync.cpp swarm/core/owner.cpp swarm/core/prober.cpp swarm/core/spread.cpp
-            swarm/core/roles.cpp swarm/core/look.cpp swarm/core/pull.cpp swarm/core/claim.cpp swarm/core/repair.cpp swarm/core/client.cpp)
-
-# swarm/drill/: the protocol cores of a run in one process, a made-up network, virtual time
-add_executable(swarm-drill swarm/drill/main.cpp swarm/drill/world.cpp swarm/drill/net.cpp swarm/drill/fake.cpp swarm/drill/checks.cpp)
+add_library(swarm-core STATIC swarm/core/layout.cpp swarm/core/msg.cpp swarm/core/core.cpp swarm/core/record.cpp
+            swarm/core/values.cpp swarm/core/steps.cpp swarm/core/push.cpp swarm/core/relay.cpp swarm/core/client.cpp
+            swarm/core/saves.cpp swarm/core/admit.cpp)
+add_executable(swarm-drill swarm/drill/main.cpp swarm/drill/world.cpp swarm/drill/net.cpp swarm/drill/fake.cpp swarm/drill/checks.cpp swarm/drill/judge.cpp)
 target_link_libraries(swarm-drill swarm-core)
-
-# swarm/core2/, swarm/drill2/: the protocol core of the design notes and its drill, side by side
-# with the old ones until they replace them
-add_library(swarm-core2 STATIC swarm/core2/layout.cpp swarm/core2/msg.cpp swarm/core2/core.cpp swarm/core2/record.cpp
-            swarm/core2/values.cpp swarm/core2/steps.cpp swarm/core2/push.cpp swarm/core2/relay.cpp swarm/core2/client.cpp
-            swarm/core2/saves.cpp swarm/core2/admit.cpp)
-add_executable(swarm-drill2 swarm/drill2/main.cpp swarm/drill2/world.cpp swarm/drill2/net.cpp swarm/drill2/fake.cpp swarm/drill2/checks.cpp swarm/drill2/judge.cpp)
-target_link_libraries(swarm-drill2 swarm-core2)
 
 add_executable(core-tests swarm/tests/core_tests.cpp)
 target_link_libraries(core-tests swarm-core)
-add_executable(core2-tests swarm/tests/core2_tests.cpp)
-target_link_libraries(core2-tests swarm-core2)
-
-add_executable(swarm-client swarm/client/client.cpp ${SWARM_NET})
-target_link_libraries(swarm-client pthread)

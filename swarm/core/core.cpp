@@ -1,196 +1,222 @@
-// A node's events in, dispatched to its two parts (core.h): control messages to Membership, data
-// messages to Data; the compute side's reports, if of the current epoch, to Data; sending.
+// The core's events and the round (R6).
 #include "swarm/core/core.h"
 
 #include <cstdarg>
 #include <cstdio>
 
-void Core::start(uint64_t t)
-{
-	now = started = t;
-	share = lay.start[id];
-	d.client_there();
-	m.start();
-}
-
-void Core::message(uint64_t t, Msg &&msg)
-{
-	now = t;
-	receive(std::move(msg));
-	drain();
-}
-
-// the messages this node sent itself while handling an event
-void Core::drain()
-{
-	while (!selfq.empty()) {
-		Msg x = std::move(selfq.front());
-		selfq.pop_front();
-		receive(std::move(x));
-	}
-}
-
-void Core::receive(Msg &&msg)
-{
-	m.heard(msg);
-	if (msg.h.src >= lay.N)		// the client's: it is there
-		d.client_there();
-	switch (msg.h.type) {
-	case MSG_KEEPALIVE:
-	case MSG_HERE:
-		return;
-	case MSG_BEAT:
-	case MSG_PING:
-	case MSG_PING_ACK:
-	case MSG_PING_REQ:
-	case MSG_PING_REQ_ACK:
-	case MSG_VIEW:
-	case MSG_LOOK:
-	case MSG_JOIN:
-	case MSG_STORED:
-		m.handle(std::move(msg));
-		return;
-	default:
-		break;
-	}
-	if (d.takes_now(msg)) {
-		d.immediate(std::move(msg));
-		return;
-	}
-	if (d.busy) {			// the data's messages wait for the step being computed
-		d.later.push_back(std::move(msg));
-		return;
-	}
-	d.handle(std::move(msg));
-	d.between_steps();
-}
-
-void Core::closed(uint64_t t, int peer)
-{
-	now = t;
-	if (peer >= 0 && peer < lay.N) {
-		m.prober.closed(peer);
-		d.peer_closed(peer);
-	}
-	drain();
-}
-
-void Core::tick(uint64_t t)
-{
-	now = t;
-	m.tick();
-	d.tick();
-	drain();
-}
-
-void Core::part_out(uint64_t t, uint32_t ep, uint32_t seq, uint64_t round, int32_t pos, uint32_t sync,
-		    std::vector<char> &&part)
-{
-	now = t;
-	if (ep != epoch)
-		return;
-	d.part_out(seq, round, pos, sync, std::move(part));
-	drain();
-}
-
-void Core::done(uint64_t t, uint32_t ep, Done &&dn)
-{
-	now = t;
-	if (ep != epoch)
-		return;
-	d.done(std::move(dn));
-	drain();
-}
-
-void Core::out_of_step(uint64_t t, uint32_t ep, uint32_t seq)
-{
-	now = t;
-	if (ep != epoch)
-		return;
-	d.out_of_step(seq);
-	drain();
-}
-
-void Core::snapshot_ready(uint64_t t, uint32_t ep, uint32_t seq, int32_t n_past, std::vector<char> &&blob)
-{
-	now = t;
-	if (ep != epoch)
-		return;
-	d.snapshot_ready(seq, n_past, std::move(blob));
-	drain();
-}
-
-void Core::loaded(uint64_t t, uint32_t ep, bool ok)
-{
-	now = t;
-	if (ep != epoch)
-		return;
-	share = ok ? reading : -1;
-	reading = -1;
-	m.loaded(ok);
-	drain();
-}
-
-// what the storage holds is the compute side's to say: a copy it finished is recorded even if the
-// epoch it was asked in is over
-void Core::stored(uint64_t t, int seat)
-{
-	now = t;
-	m.now_stored(seat);
-	drain();
-}
-
-// a share read: a new epoch; every state goes (Data drops what it knew of them first)
-void Core::load(int q, int from)
-{
-	epoch++;
-	share = -1;
-	reading = q;
-	d.new_epoch();
-	io.load(q, from, epoch);
-}
-
-void Core::send(int to, Msg &&msg)
-{
-	msg.h.src = id;
-	msg.h.inc = (uint16_t)inc;
-	const int q = seat();
-	if (msg.h.from < 0 && q >= 0) {
-		msg.h.from = q;
-		msg.h.gen = m.view.seat[q].gen;
-	}
-	msg.h.bytes = (uint32_t)msg.data.size();
-	if (to == id) {			// to itself: after the event being handled
-		selfq.push_back(std::move(msg));
-		return;
-	}
-	if (to >= 0)
-		io.send(to, std::move(msg));
-}
-
-void Core::send_seat(int q, Msg &&msg)
-{
-	msg.h.to = q;
-	const int p = m.view.seat[q].primary();
-	if (p >= 0)
-		send(p, std::move(msg));
-}
-
-Msg Core::msg(MsgType t)
-{
-	Msg x = make_msg(t, 0, 0, id, 0);
-	x.h.src = id;
-	x.h.inc = (uint16_t)inc;
-	return x;
-}
-
 void Core::logf(const char *fmt, ...)
 {
-	char buf[1024];
+	char buf[512];
 	int k = snprintf(buf, sizeof(buf), "node %d: ", id);
 	va_list ap;
 	va_start(ap, fmt);
 	vsnprintf(buf + k, sizeof(buf) - k, fmt, ap);
 	va_end(ap);
 	io.log(buf);
+}
+
+Msg Core::msg(Kind k, uint32_t conv_, uint64_t round) const
+{
+	Msg m = make_msg((uint16_t)k, conv_, 0, 0, 0);
+	m.h.round = round;
+	m.h.src = id;
+	m.h.from = seat;
+	// how long ago, in seconds and rounded up, a client's message about the conversation last got
+	// to this node, itself or through others: only a client makes this newer
+	auto it = convs.find(conv_);
+	if (it != convs.end())
+		m.h.inc = (uint16_t)std::min<uint64_t>(65535, (now - it->second.last_client + 999999999ULL) / 1000000000ULL);
+	return m;
+}
+
+// small messages go as datagrams (they may be lost: whoever needs something asks again), large ones
+// reliably
+void Core::to(int n, Msg &&m, bool reliable)
+{
+	if (n == id || n < 0)
+		return;
+	m.h.bytes = (uint32_t)m.data.size();
+	on_link(m.data.size());
+	if (reliable || m.data.size() > 1200)
+		io.send(n, std::move(m));
+	else
+		io.datagram(n, std::move(m));
+}
+
+// R1: with its memory empty, a node reads its home seat; nobody assigns it
+void Core::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored_, const std::vector<SaveHeld> &saved_)
+{
+	now = started = t;
+	inc = incarnation;
+	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1) + inc;
+	stores = stored_;
+	for (const SaveHeld &s : saved_)
+		saves[s.conv][{ s.seat, s.step }] = s.t;
+	seat = lay.home(id);
+	ready = false;
+	ver = inc << 20;
+	epoch = 1;
+	io.load(seat, -1, epoch);
+}
+
+// A conversation as this node has it; a greater round is taken (R6). A node that first hears of a
+// conversation while ready starts from the empty state (from a save, when the round starts from
+// one: M45); one that is reading its share has none.
+Conv &Core::conv(uint32_t id_, uint64_t round)
+{
+	auto it = convs.find(id_);
+	if (it == convs.end()) {
+		Conv &c = convs[id_];
+		c.id = id_;
+		c.round = round;
+		c.top = round_start(round);
+		c.has_state = ready && c.top < 0;
+		c.last_client = now;
+		if (!c.has_state)
+			from_save(c);
+		return c;
+	}
+	if (round > it->second.round)
+		new_round(it->second, round);
+	return it->second;
+}
+
+void Core::drop_state(Conv &c)
+{
+	if (c.has_state || c.computing)
+		io.forget(c.id);
+	c.gen++;
+	c.has_state = false;
+	c.computing = c.snapping = false;
+	c.sync = -1;
+	c.nsync = 0;
+	c.done = -1;
+	c.n_past = 0;
+	c.vals.clear();
+	unblock(c);
+	c.block.clear();
+	c.snap_for.clear();
+	c.trimmed = NO_STATE;
+}
+
+// what it waited for is no longer what it waits for
+void Core::unblock(Conv &c)
+{
+	c.t_block = now;
+	c.t_asked = 0;
+	c.gap = 0;
+	c.no.clear();
+	c.stuck = c.wide = false;
+	c.t_wide = 0;
+}
+
+// R6: the conversation is computed again from the round's start: the empty state, or the save of
+// the round's start step (M45). Tokens are kept: a token does not depend on the round it was made in.
+void Core::new_round(Conv &c, uint64_t round)
+{
+	drop_state(c);
+	c.round = round;
+	c.top = round_start(round);	// the last group is there: the round starts after it
+	c.common = round_start(round);	// M48: the common save belongs to a round
+	c.has_state = ready && c.top < 0;
+	if (!c.has_state)
+		from_save(c);
+}
+
+void Core::message(uint64_t t, Msg &&m)
+{
+	now = t;
+	const int src = m.h.src;
+	if (!started || src < 0 || src == id)
+		return;
+	if (src < lay.N)
+		dir[src].heard = now;
+	if (src < lay.N && via < 0)
+		dir[src].direct = now;
+	switch ((Kind)m.h.type) {
+	case K_RECORD:
+		record_msg(m);
+		return;
+	case K_ASSIGN:
+		assign_msg(m);
+		return;
+	case K_RELAY:
+		relay_msg(std::move(m));
+		return;
+	default:
+		break;
+	}
+	// A conversation lives on a node while a client's message reached it, itself or through other
+	// nodes, within Settings::expire_s. Nodes pass that age on; they cannot make it newer.
+	uint64_t seen = now;
+	if (src < lay.N) {
+		const uint64_t age = (uint64_t)m.h.inc * 1000000000ULL;
+		if (age >= (uint64_t)(set.expire_s * 1e9))
+			return;
+		seen = age > now ? 0 : now - age;
+	}
+	const bool known = convs.count(m.h.seq) != 0;
+	Conv &c = conv(m.h.seq, m.h.round);
+	c.last_client = known ? std::max(c.last_client, seen) : seen;
+	if (src >= lay.N)
+		c.clients[src] = now;
+	switch ((Kind)m.h.type) {
+	case K_REQUEST:
+		request_in(c, m);
+		break;
+	case K_VALUE:
+		value_in(c, m);
+		break;
+	case K_ASK:
+		ask_msg(c, m);
+		break;
+	case K_POLL:
+		// the client's common save (M45): the saves older than the greatest one heard in this round
+		// go (M48: a poll of an older round is late, its common save is not this round's)
+		if (m.h.round == c.round && (int32_t)m.h.pos > c.common) {
+			c.common = (int32_t)m.h.pos;
+			drop_saves(c.id, c.common);
+		}
+		tell(REC_POLL, { src }, m.h.step);
+		break;
+	case K_SAVE:
+		save_msg(c, m);
+		break;
+	case K_SNAPREQ:
+		snapreq_msg(c, m);
+		break;
+	case K_SNAPSHOT:
+		snapshot_msg(c, m);
+		break;
+	default:
+		break;
+	}
+}
+
+void Core::tick(uint64_t t)
+{
+	now = t;
+	if (!started)
+		return;
+	if (now - last_said >= lay.ns(set.ask_ms)) {	// R5, every ask period
+		last_said = now;
+		tell(REC_PERIODIC, neighbours(seat));
+		versions_due();
+		// a conversation no client asked about for a long time goes
+		for (auto it = convs.begin(); it != convs.end();) {
+			if (now - it->second.last_client > (uint64_t)(set.expire_s * 1e9)) {
+				drop_state(it->second);
+				drop_saves(it->first, INT32_MAX);
+				it = convs.erase(it);
+			} else
+				++it;
+		}
+		expire_saves();
+	}
+	if (!ready)
+		return;
+	if (set.n_pre > 0 && lay.group(seat) == 0)
+		give_back();
+	for (auto &[k, c] : convs)
+		tick_conv(c);
 }

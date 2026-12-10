@@ -22,7 +22,7 @@
 // and is never given back. That can make a node hold more than n_pre: one more for each that it gave
 // back and came back so; while it holds more, giving one back would make no room, and it waits for
 // those (they are through step 0, so they go on). The checks: a local tool --flags local.
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 static bool before(const Conv &a, const Conv &b)
 {

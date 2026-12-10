@@ -1,63 +1,82 @@
-// What the protocol core knows of a run (the design notes): the seats and how they link, the
-// nodes, where each starts, what each stores, its access switch. No model, no addresses: the
-// runtime builds it from the plan (swarm/plan.h), the drill makes one up.
+// What the protocol core knows of a run (the design notes): the seats, the nodes, what each
+// stores, its access switch, and the settings (section 13.5). No model, no addresses.
+//
+// A seat is (g, k): group g of G, rank k of P; seat number q = g * P + k. Every node is always on
+// a seat; with its memory empty it reads its home seat, n mod S.
 #pragma once
 #include <cstdint>
 #include <set>
 #include <vector>
 
-// Where a seat's messages go, from the roles, as seats (the node doing a seat's work is looked up
-// in the view when sending). A pipeline is groups of one seat: no followers, and its last seat with
-// layers sends the state to the seats with rows of the head.
-struct Links {
-	int P = 1, rank = 0;		// split layers: seats per group, this seat's place in its group
-	int next = -1;			// the seat that gets the hidden state after this seat's layers
-	std::vector<int> heads;		// the seats with rows of the head this seat sends the last state to
-	std::vector<int> followers;	// seat 0 with split layers: the rest of group 0, which step the
-					// sequences in the owner's order (requests, steps, ends)
-	bool follower = false;		// one of seat 0's followers
-	int n_heads = 0;		// the seats with rows of the head (the owner takes the best of their tokens)
-	bool layers = true;		// the seat holds layers (a pipeline's head-only seats do not)
-	bool head = false;		// the seat holds rows of the head
+struct Settings {
+	double ask_ms = 1000;		// the ask period: a node tells its record, a client asks for records
+	double wait_part_ms = 50;	// a sync's part not in after this long is asked for by name
+	double wait_in_ms = 500;	// ... a group's input, a token
+	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
+	int K = 16, W = 16;		// decode steps: values kept, steps in flight (W <= K)
+	int K_seg = 1, W_seg = 1;	// a prompt's segments
+	int seg_len = 64;		// tokens in a segment of a prompt (the nodes' memory decides)
+	int ahead_kb = 1024;		// other seats' parts that came before their sync: kept up to this much
+	int pushers = 1;		// nodes of a seat that push what they compute (0: nobody pushes)
+	double trip_ms = 20;		// a value asked for this long after it was computed: its push was lost
+	double expire_s = 600;		// a conversation no client asked about this long is dropped
+	bool snapshot = true;		// the layers that can be switched off
+	bool relay = true;
+	int relays = 4;			// nodes a question is also sent through, to a node not heard from
+	bool guard = true;		// R9's node side: a node checks an assignment before it leaves its seat
+					// (false, an experiment: it takes any)
+	bool keep_far = true;		// the node that stays on a seat: the one farthest on (false, an
+					// experiment: the lowest-numbered one whose record says usable)
+	int save_every = 0;		// M45: a save of every seat's state at the prompt's last step and
+					// every this many generated tokens after it (0: no saves)
+	int n_pre = 0;			// M46: conversations a node of group 0 has in their prompt at once
+					// (0: no limit)
+	// M47: its own link (each way) and the model's values a token, in bytes: how long a value takes
+	// to come, so it is not asked for again while it is on its way
+	double link_mbit = 100;
+	int part_bytes = 8192, hidden_bytes = 32768;
+	// M47, the rows of section 11.2: a value is pushed only to nodes still there; a node reaches
+	// another directly only if it heard it directly, and asks one that is gone through others only
+	// every few periods (false: as before, to compare)
+	bool push_there = true, relay_direct = true;
 };
 
 struct Layout {
-	int S = 0;			// seats
-	int P = 1;			// seats per split group (1: a pipeline)
-	int N = 0;			// nodes
-	std::vector<Links> links;	// by seat
-	std::vector<int> start;		// by node: the seat it starts in, -1 idle (a spare)
-	std::vector<std::set<int>> stores;	// by node: the seats whose shares its storage holds
-	std::vector<int> leaf;		// by node: its access switch
-	int store = 1;			// shares a node stores at the start (its seat's and the next ones)
-	int store_cap = 1;		// shares a node's storage holds at most
-	bool multicast = true;		// a split group's partial sums by multicast when it can
-	int target = 1;			// hot copies a seat should have
-	double beat_ms = 100;		// a heartbeat every this many ms
-	// the device's times, for the drill's made-up compute (the core waits on what nodes say they
-	// do, never on these)
-	double load_ms = 15000;		// a node reads a share from its storage (Duo 256M: its CPU repacks the experts)
-	double netcopy_ms = 12000;	// a share copied alone over a node's link (about 150 MiB on 100 Mbit)
+	int G = 1, P = 1, S = 1, N = 1;
+	std::vector<std::set<int>> stores;	// by node: the seats whose shares its storage holds at the start
+	std::vector<int> leaf;			// by node: its access switch
+	int store = 1, store_cap = 1;		// shares stored at the start, at most
+	Settings set;
+	// the device's times, for the drill's made-up compute (the core never waits on these)
+	double load_ms = 15000;		// a share read from storage
+	double netcopy_ms = 12000;	// a share copied alone over a node's link
 
-	bool survival() const { return target > 1 || store > 1; }	// copies or stored shares
-	int G() const { return S / P; }
-	int leaves() const			// access switches
-	{
-		int m = 0;
-		for (int l : leaf)
-			m = l > m ? l : m;
-		return m + 1;
-	}
+	int home(int n) const { return n % S; }
 	int group(int q) const { return q / P; }
 	int rank(int q) const { return q % P; }
-	bool last_group(int q) const { return group(q) + 1 == G(); }
-	// the seats seat q waits on: the one that passes it the hidden state (or the owner's seat, for
-	// the rest of group 0); for the owner's seat, the seats with rows of the head (their tokens)
-	std::vector<int> sources(int q) const;
-	uint64_t beat_ns() const { return (uint64_t)(beat_ms * 1e6); }
+	int seat(int g, int k) const { return ((g % G + G) % G) * P + k; }
+	bool first_group(int q) const { return q / P == 0; }
+	bool last_group(int q) const { return q / P == G - 1; }
+	uint64_t ns(double ms) const { return (uint64_t)(ms * 1e6); }
 };
 
-// A layout of split layers made up for the drill and tests: G groups of P seats, R nodes per seat
-// at the start (node k * S + q is copy k of seat q), then `spares` idle nodes; node i stores the
-// shares of seats i mod S .. + c - 1; nodes on access switches of leaf_size in order (0: one switch)
-Layout split_layout(int G, int P, int R, int spares, int c, int leaf_size);
+// G groups of P seats, N nodes (node n's home seat is n mod S, it stores the shares of seats
+// n mod S .. + c - 1), access switches of leaf_size nodes in order (0: one switch)
+Layout ring_layout(int G, int P, int N, int c, int leaf_size);
+
+// How a conversation's tokens are divided into steps (the model's L2: the state depends on which
+// tokens are computed alone, so the division is part of the request and a start-over repeats it).
+// The prompt's m tokens are cut into pieces of 512 (as one node would), each piece into segments of
+// at most L tokens, none of one token unless its piece is one token; then every generated token is
+// a step of its own.
+struct Division {
+	int m = 0, L = 64;
+	std::vector<int> start;		// by prompt step: the position of its first token; then m
+
+	Division() = default;
+	Division(int m_, int L_);
+	int M() const { return (int)start.size() - 1; }	// the prompt's steps
+	int pos(int i) const { return i < M() ? start[i] : m + (i - M()); }
+	int T(int i) const { return i < M() ? start[i + 1] - start[i] : 1; }
+	bool final(int i) const { return i >= M() - 1; }	// the head runs: a token comes of it
+};

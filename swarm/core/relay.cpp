@@ -9,7 +9,7 @@
 // goes directly or not at all.
 #include <algorithm>
 
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 // the nodes to ask through: up to `most` of those heard lately, at random
 std::vector<int> Core::relays(int n, int most)

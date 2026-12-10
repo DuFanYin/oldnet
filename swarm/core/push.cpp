@@ -8,7 +8,7 @@
 // as many more partial sums on every link of the group. The others compute all the same and push
 // only when shown that the pushes are not arriving: asked by name for a value computed a while
 // ago, a node pushes too for the next two ask periods; by then the records say who is the lowest.
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 bool Core::pusher(const Conv &c) const
 {

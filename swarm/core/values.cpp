@@ -16,7 +16,7 @@
 // compute it again.
 #include <algorithm>
 
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 int Core::keep_of(const Conv &c, int32_t step, int T) const
 {

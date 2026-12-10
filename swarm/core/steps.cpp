@@ -17,7 +17,7 @@
 // segments, a conversation started over.
 #include <algorithm>
 
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 // how far the last group is in this round: the tokens it made, or its nodes' own records
 int32_t Core::top(const Conv &c) const

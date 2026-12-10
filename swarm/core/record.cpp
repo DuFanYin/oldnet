@@ -7,7 +7,7 @@
 // directory, used only to decide whom to ask and whom to tell.
 #include <algorithm>
 
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 Record Core::record(bool with_stores) const
 {

@@ -1,52 +1,95 @@
-// The client's rules (the design notes), as the protocol core's: no I/O, no clock. Requests go
-// to a node, which passes them to the owner (seat 0's primary); the owner pushes the tokens, each
-// with its index; a token that came already is dropped. When the owner changes, the new one says so
-// (MSG_HERE) and the client tells it what it has (MSG_RESUME); if nothing (no token, no keepalive)
-// comes for a while, the client asks 16 nodes picked at random for seat 0's entry, goes to the
-// primary of the greatest one it hears of, and tells it what it has (a lost output or link is slower,
-// never stuck). Up to `concurrency` requests are in flight. After the last, the run is told to stop.
+// A conversation's client (the design notes, R7 - R10): the one place where the two decisions
+// are made. Like the protocol core it does no I/O and reads no clock.
+//
+//   R7  every ask period it asks every node for its record; a node is not there once the client
+//       itself has waited gone_ms for it in vain. What makes it act (a seat without a node to fill,
+//       a seat without a usable state, the node it moves and the one that stays) is taken from the
+//       answers to its latest asking only. That a seat has a ready node is taken from the node's
+//       newest record while the node is there (M40)
+//   R8  it hands the request to the nodes of group 0 and asks for the tokens it lacks by name
+//   R9  fill: a seat with no node on it (none ready, none reading its share, every node last seen on
+//       it not there) is given a node that is not the lowest-numbered good one of its seat for any
+//       conversation
+//   R10 start over: every seat has a ready node, and on some seat no node has a usable state of the
+//       conversation in this round, by the nodes' own records or their silence: the conversation's
+//       round goes up by one, and every node that hears of it computes from the round's start again:
+//       the common save (M45: the greatest step every seat has a save of on a node heard from in the
+//       latest asking), or the empty state when that is older than the common save it has told
+// A client that sees a greater round of its conversation than its own (another client's doing: a
+// delegate) follows it.
 #pragma once
-#include <cstdint>
-#include <string>
+#include <functional>
+#include <map>
 #include <vector>
 
 #include "swarm/core/core.h"
 
-struct ClientCore {
-	struct Req {
-		std::vector<int32_t> prompt;
-		uint64_t sent = 0;
-		std::vector<int32_t> toks;
-		std::vector<uint64_t> at;
-		bool done = false;
+struct Client {
+	struct Stat {
+		Record rec;
+		uint64_t t = 0;		// when it was heard
+		uint32_t poll = 0;	// the asking it answers
 	};
-	Net &io;
-	int nodes;			// the run's nodes: 0 .. nodes - 1
-	std::vector<Req> reqs;
-	int n_gen, concurrency;
-	uint64_t stall_ns;
-	std::string ip;			// where the owner reaches this client
-	int port;
-	int owner;			// the node requests go to: the owner once known
-	size_t next = 0, finished = 0;
-	uint64_t now = 0, heard = 0;
-	uint64_t rng;
-	// looking for the owner: the answers, until when
-	uint32_t asking = 0;
-	uint64_t ask_until = 0;
-	Entry best;
-	bool found = false;
-	bool stopped = false;
+	struct StartOver {
+		uint64_t t;
+		std::vector<int> seats;	// the seats without a usable state
+		uint64_t round;		// the new round
+	};
 
-	ClientCore(Net &io_, int nodes_, int first, std::vector<std::vector<int32_t>> prompts, int n_gen_, int conc,
-		   uint64_t stall, std::string ip_, int port_, uint64_t seed);
+	const Layout &lay;
+	const Settings &set;
+	Net &io;
+	const int id;			// its endpoint (>= lay.N)
+	const uint32_t conv;
+	Request req;
+	int M = 0;			// the prompt's steps
+	uint64_t now = 0, t0 = 0;
+	bool on = false;
+	uint64_t round = make_round(1, -1);
+	int32_t common = -1;		// the common save it tells the nodes in this round (M45): a start-over
+					// sets it to the round's start (M48)
+	int32_t told = -1;		// the greatest it has ever told: older saves may be gone, so it neither
+					// starts from nor tells one older (M48)
+	// the tokens
+	std::map<int, int32_t> toks;	// by number (0: the first generated)
+	std::vector<int32_t> out;	// those in order from the first
+	std::vector<uint64_t> tok_t;	// when each came
+	uint64_t tok_last = 0, t_want = 0;
+	// what the nodes said
+	std::vector<Stat> stat;
+	std::vector<int32_t> seat_of;	// the seat each node was last known on (at first: its home)
+	std::vector<uint64_t> heard;
+	uint32_t poll_no = 0, from_poll = 0;	// answers to askings before from_poll do not count
+	uint64_t t_poll = 0;
+	std::map<int, uint64_t> pend;				// by seat: an assignment sent for it, when
+	std::map<int, std::pair<uint32_t, uint64_t>> sent;	// by node: assigned at this version, when
+	std::map<int, uint64_t> refused;			// by node: when it did not take one
+	// for the drill
+	bool no_startover = false;
+	bool blind = false;		// a broken client, to check the checks: it starts over as soon as one
+					// ready node of a seat has no usable state, whatever the others have and
+					// whether or not tokens are still coming; and it fills a seat with any
+					// node, a seat's lowest-numbered good one too
+	std::function<bool(const std::vector<int> &)> on_startover;	// before the round goes up; false: not now
+	std::vector<StartOver> startovers;
+	uint64_t assigns = 0;
+	int via = -1;			// the node that passed on the message being handled
+	uint64_t rng = 0;
+
+	// have: the generated tokens the user already has (a delegate's taking over)
+	Client(const Layout &l, Net &io_, int id_, uint32_t conv_, std::vector<int32_t> prompt, int n_gen,
+	       std::vector<int32_t> have = {});
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);
 	void tick(uint64_t t);
-	bool all_done() const { return finished == reqs.size(); }
+	bool done() const { return (int)out.size() >= req.n_gen; }
 
-	void send_next();
-	void resume();
-	void go_to(int n);
-	void address(std::vector<char> &d) const;
+	Msg msg(Kind k) const;
+	void ask_to(int n, Msg &&m);		// a question, also through other nodes when n has been quiet
+	void answer(int n, Msg &&m, bool reliable);
+	void hand_in();
+	void period();
+	void want();
+	bool gone(int n) const { return now - (heard[n] ? heard[n] : t0) > lay.ns(set.gone_ms); }
+	int keep(int32_t step) const { return step < M ? set.K_seg : set.K; }
 };

@@ -2,72 +2,94 @@
 
 #include <cstdio>
 
-uint64_t mix64(uint64_t a, uint64_t b)
-{
-	uint64_t z = a ^ (b + 0x9e3779b97f4a7c15ULL + (a << 6) + (a >> 2));
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
-
 World::World(const Layout &l, const NetConfig &n, const FakeConfig &f, uint64_t seed) : lay(l), net(n), fc(f), rng(seed)
 {
 	nodes.resize(lay.N);
+	deaths_at.assign(lay.N, 0);
 	stored = lay.stores;
-	part.assign(lay.N + 1, 0);
-	sever.assign(lay.N + 1, 0);
-	for (int i = 0; i < lay.N; i++) {
+	flash.resize(lay.N);
+	for (int i = 0; i < lay.N; i++)
 		nodes[i].io = std::make_unique<NodeIo>(*this, i);
-		nodes[i].core = std::make_unique<Core>(lay, i, *nodes[i].io);
-	}
-	for (int i = 0; i < lay.N; i++) {
-		// each node starts at a time of its own within a beat, and ticks from then on
-		const uint64_t t0 = rng.next() % lay.beat_ns();
-		at(t0, [this, i] {
-			Node &nd = nodes[i];
-			nd.core->start(now);
-			nd.begun = true;
-			std::deque<Msg> h = std::move(nd.held);
-			for (Msg &m : h) {
-				delivered++;
-				nd.core->message(now, std::move(m));
-			}
-		});
-		const uint64_t step = nodes[i].core->tick_ns();
-		struct Ticker {
-			static void go(World *w, int i, uint64_t step)
-			{
-				Node &nd = w->nodes[i];
-				if (nd.power == Power::off)
-					return;
-				if (nd.power == Power::up) {
-					w->mix(0x7c ^ (uint64_t)i);
-					nd.core->tick(w->now);
-				}
-				w->at(w->now + step, [w, i, step] { go(w, i, step); });
-			}
-		};
-		at(t0 + 1, [this, i, step] { Ticker::go(this, i, step); });
-	}
+	for (int i = 0; i < lay.N; i++)		// each node starts at a time of its own within 100 ms
+		at(rng.next() % 100000000ULL, [this, i] { start_node(i); });
 	at(1000000000ULL, [this] { sweep(); });
 }
 
-// the client starts 1 s after the nodes (all started by then), and ticks every 50 ms
-void World::add_client(std::vector<std::vector<int32_t>> prompts, int n_gen, int conc, double stall_ms)
+// a node's process starts: its memory empty, its storage as it is. It reads its home seat's share.
+void World::start_node(int n)
 {
-	client_io = std::make_unique<ClientIo>(*this);
-	client = std::make_unique<ClientCore>(*client_io, lay.N, 0, std::move(prompts), n_gen, conc,
-					      (uint64_t)(stall_ms * 1e6), "client", 7300, rng.next());
-	at(1000000000ULL, [this] { client->start(now); });
+	Node &nd = nodes[n];
+	nd.inc++;
+	const uint64_t life = ++nd.life;
+	nd.power = Power::up;
+	nd.fake = Fake{};
+	nd.on_resume.clear();
+	nd.core = std::make_unique<Core>(lay, n, *nd.io);
+	std::vector<SaveHeld> saved;
+	for (const auto &[k, v] : flash[n])
+		saved.push_back(SaveHeld{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
+	nd.core->start(now, nd.inc, stored[n], saved);
+	std::deque<Msg> h = std::move(nd.held);
+	nd.held.clear();
+	for (Msg &m : h) {
+		delivered++;
+		nd.core->message(now, std::move(m));
+	}
 	struct Ticker {
-		static void go(World *w)
+		static void go(World *w, int i, uint64_t life)
 		{
-			w->client->tick(w->now);
-			if (!w->client->stopped)
-				w->at(w->now + 50000000ULL, [w] { go(w); });
+			Node &nd = w->nodes[i];
+			if (nd.life != life || nd.power == Power::off)
+				return;
+			if (nd.power == Power::up) {
+				w->mix(0x7c ^ (uint64_t)i);
+				nd.core->tick(w->now);
+			}
+			w->at(w->now + nd.core->tick_ns(), [w, i, life] { go(w, i, life); });
 		}
 	};
-	at(1000000001ULL, [this] { Ticker::go(this); });
+	at(now + 1 + rng.next() % nd.core->tick_ns(), [this, n, life] { Ticker::go(this, n, life); });
+}
+
+int World::add_client(uint32_t conv, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit)
+{
+	const int i = (int)clients.size();
+	if (!refs.count(conv))
+		refs[conv] = reference(conv, prompt, n_gen);
+	clients.emplace_back();
+	clients[i].io = std::make_unique<ClientIo>(*this, lay.N + i);
+	clients[i].t_start = (uint64_t)(t_start_s * 1e9);
+	at(clients[i].t_start, [this, i, conv, prompt = std::move(prompt), n_gen, inherit] {
+		if (frozen)
+			return;
+		std::vector<int32_t> have;
+		std::vector<uint64_t> when;
+		if (inherit)		// a delegate takes over with the tokens the user has
+			for (const Cl &o : clients)
+				if (o.c && o.c->conv == conv && o.c->out.size() > have.size()) {
+					have = o.c->out;
+					when = o.c->tok_t;
+				}
+		clients[i].c = std::make_unique<Client>(lay, *clients[i].io, lay.N + i, conv, prompt, n_gen, have);
+		log("drill: client " + std::to_string(lay.N + i) + " starts conversation " + std::to_string(conv) +
+		    (inherit ? " (with " + std::to_string(have.size()) + " tokens)" : ""));
+		clients[i].c->blind = fc.blind;
+		clients[i].c->on_startover = [this, i](const std::vector<int> &seats) { return on_startover(i, seats); };
+		clients[i].c->start(now);
+		if (inherit)
+			clients[i].c->tok_t = when;	// when the user got them
+		struct Ticker {
+			static void go(World *w, int i)
+			{
+				w->mix(0xc1 ^ (uint64_t)i);
+				w->clients[i].c->no_startover = w->frozen || w->never_startover;
+				w->clients[i].c->tick(w->now);
+				w->at(w->now + 25000000ULL, [w, i] { go(w, i); });
+			}
+		};
+		Ticker::go(this, i);
+	});
+	return i;
 }
 
 void World::at(uint64_t t, std::function<void()> fn)
@@ -91,12 +113,10 @@ void World::run_until(uint64_t t, const std::function<bool()> &stop)
 void World::log(const std::string &line)
 {
 	mix(std::hash<std::string>{}(line));
-	if (line.find("WRONG") != std::string::npos || line.find("BUG") != std::string::npos)
+	if (line.find("WRONG") != std::string::npos)
 		wrong.push_back(line);
-	static const char *kinds[] = { "takes over", "drops a copy", "claims:", "loaded:", "primary -> copy",
-				       "-> idle", "lost", "computed again", "no new steps", "unsettled", "adds a copy",
-				       "not where it was thought", "copies seat", "gives up joining", "drops seat",
-				       "keeps its seat", "steps down", "has not its state" };
+	static const char *kinds[] = { "starts over", "assigns node", "assigned to seat", "a dead end", "takes node",
+				       "drops its state", "ready on seat", "could not read", "follows round" };
 	for (const char *k : kinds)
 		if (line.find(k) != std::string::npos)
 			counts[k]++;

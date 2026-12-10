@@ -1,4 +1,4 @@
-#include "swarm/core2/msg.h"
+#include "swarm/core/msg.h"
 
 static void put_names(Writer &w, const std::vector<Name> &names)
 {

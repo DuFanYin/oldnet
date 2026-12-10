@@ -1,9 +1,0 @@
-description = """
-no faults: 2 groups of 2 seats, 2 copies of each; the copies follow their primaries bit for bit"""
-
-[run]
-local = 8
-split_layers = 2
-copies = 2
-threads = 2
-check = true

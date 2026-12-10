@@ -22,7 +22,7 @@
 #include <cstdlib>
 #include <set>
 
-#include "swarm/drill2/world.h"
+#include "swarm/drill/world.h"
 
 namespace {
 // what a node holds of a conversation: seat q's parts of step i, what group g hands on after step i,

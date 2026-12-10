@@ -30,7 +30,7 @@
 // (a save's push may have been lost: a node must not depend on it).
 #include <algorithm>
 
-#include "swarm/core2/core.h"
+#include "swarm/core/core.h"
 
 // a save is taken after the prompt's last step and every save_every generated tokens after it; not
 // after the conversation's last step (nothing comes after it)
