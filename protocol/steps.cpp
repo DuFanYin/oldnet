@@ -4,9 +4,9 @@
 // A step's input: for stage 0 its tokens (a prompt's chunk from the request, a generated token
 // from the step before), for the other stages what the stage before hands on. At each all-reduce the
 // compute side gives this shard's partial sum and waits for the sum of the stage's; the protocol gathers
-// the other shards' partial sums, has them added, and keeps the sum in their place (or takes the sum from a
-// node that has it). A step waiting at an all-reduce does not hold up another request's step:
-// the compute side takes them as independent (yielding, which is all that keeps several
+// the other shards' partial sums and has the compute side add them, which gives the sum back to be kept in
+// their place (or takes the sum from a node that has it). A step waiting at an all-reduce does not hold up
+// another request's step: the compute side takes them as independent (yielding, which is all that keeps several
 // requests from deadlocking). In the last stage a step whose head runs has one more all-reduce: each
 // shard's partial sum is the best token of its rows of the head, and the best of the partial sums is the step's
 // token. So a node of the last stage whose state is beyond a step has that step's token.
@@ -94,6 +94,7 @@ void NodeProtocol::advance(RequestState &c)
 	c.computing.final = j.final;
 	c.computing.tokens = j.tokens;
 	c.computing.allreduce = -1;
+	c.computing.adding = -1;
 	c.computing.allreduces_done = 0;
 	cmp.compute(std::move(j));
 }
@@ -120,51 +121,86 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 	try_sum(c);
 }
 
-// The all-reduce's sum is here, or every shard's partial sum of it (then they are added, and the sum is what is
-// kept): the compute side goes on.
+// The all-reduce's sum is here (from a node that has it): the compute side goes on with it. Or every shard's
+// partial sum of it: the compute side adds them, goes on, and gives the sum back (sum_made), which is then kept in
+// their place. Meanwhile this node's own is kept (others may pull it), the others' are given away.
 void NodeProtocol::try_sum(RequestState &c)
 {
-	if (!c.computing.on || c.computing.allreduce < 0)
+	if (!c.computing.on || c.computing.allreduce < 0 || c.computing.adding == c.computing.allreduce)
 		return;
 	const int g = lay.stage(shard);
 	const uint32_t allreduce = (uint32_t)c.computing.allreduce;
-	const Name s{ V_SUM, (uint8_t)allreduce, g, c.computing.step };
-	auto sum = c.kept.vals.find(s);
-	if (sum == c.kept.vals.end()) {
-		for (int kk = 0; kk < lay.P; kk++)
-			if (!c.kept.vals.count(Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step })) {
-				wait_for(c);
-				return;
-			}
-		measure();
-		std::vector<std::vector<char>> partials;
-		for (int kk = 0; kk < lay.P; kk++) {
-			std::vector<char> &d = c.kept.vals[Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step }].data;
-			partials.push_back(lay.shard(g, kk) == shard ? d : std::move(d));	// its own is kept, should they not add up
-		}
-		Value v;
-		v.data = cmp.sum(c.id, c.computing.step, allreduce, std::move(partials));
-		if (v.data.empty()) {	// a partial sum that is not one of this all-reduce: the others' go, pulled again
-			logf("WRONG: request %u step %d all-reduce %u: the partial sums do not add up", c.id, c.computing.step, allreduce);
-			for (int kk = 0; kk < lay.P; kk++)
-				if (lay.shard(g, kk) != shard)
-					c.kept.vals.erase(Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step });
+	auto sum = c.kept.vals.find(Name{ V_SUM, (uint8_t)allreduce, g, c.computing.step });
+	if (sum != c.kept.vals.end()) {
+		summed(c, allreduce, sum->second);
+		cmp.sum_in(c.id, c.state.version, c.computing.step, allreduce, std::vector<char>(sum->second.data));
+		return;
+	}
+	auto partial = [&](int kk) { return Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step }; };
+	for (int kk = 0; kk < lay.P; kk++)
+		if (!c.kept.vals.count(partial(kk))) {
 			wait_for(c);
 			return;
 		}
-		v.pos = c.computing.pos;
-		v.T = c.computing.T;
-		sum = c.kept.vals.emplace(s, std::move(v)).first;
+	measure();
+	const size_t size = c.kept.vals.at(partial(0)).data.size();
+	for (int kk = 1; kk < lay.P; kk++)
+		if (c.kept.vals.at(partial(kk)).data.size() != size) {	// one is not of this all-reduce: the others' go,
+									// pulled again
+			logf("WRONG: request %u step %d all-reduce %u: the partial sums do not add up", c.id, c.computing.step, allreduce);
+			for (int k = 0; k < lay.P; k++)
+				if (lay.shard(g, k) != shard)
+					c.kept.vals.erase(partial(k));
+			wait_for(c);
+			return;
+		}
+	std::vector<std::vector<char>> partials;
+	for (int kk = 0; kk < lay.P; kk++) {
+		auto it = c.kept.vals.find(partial(kk));
+		if (lay.shard(g, kk) == shard)
+			partials.push_back(it->second.data);
+		else {
+			partials.push_back(std::move(it->second.data));
+			c.kept.vals.erase(it);
+		}
 	}
-	if (!sum->second.mine) {	// this node's partial sum of it is computed now
-		sum->second.mine = true;
-		sum->second.born = now;
+	c.computing.adding = (int)allreduce;
+	cmp.add(c.id, c.state.version, c.computing.step, allreduce, std::move(partials));
+}
+
+// the sum of an all-reduce of the step being computed, as the compute side added it
+void NodeProtocol::sum_made(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, uint32_t allreduce,
+			    std::vector<char> &&s)
+{
+	now = t;
+	auto it = requests.find(req_id_);
+	if (load_epoch_ != load_epoch || it == requests.end() || s.empty())
+		return;
+	RequestState &c = it->second;
+	if (state_version != c.state.version || !c.computing.on || step != c.computing.step || (int)allreduce < c.computing.allreduces_done)
+		return;
+	if (c.computing.adding == (int)allreduce)
+		c.computing.adding = -1;
+	Value v;
+	v.data = std::move(s);
+	v.pos = c.computing.pos;
+	v.T = c.computing.T;
+	summed(c, allreduce, c.kept.vals.emplace(Name{ V_SUM, (uint8_t)allreduce, lay.stage(shard), step }, std::move(v)).first->second);
+}
+
+// the all-reduce has its sum, kept: its partial sums go, the step goes on
+void NodeProtocol::summed(RequestState &c, uint32_t allreduce, Value &sum)
+{
+	if (!sum.mine) {	// this node's partial sum of it is computed now
+		sum.mine = true;
+		sum.born = now;
 	}
+	const int g = lay.stage(shard);
 	for (int kk = 0; kk < lay.P; kk++)
 		c.kept.vals.erase(Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step });
-	c.computing.allreduce = -1;
-	c.computing.allreduces_done = (int)allreduce + 1;
-	cmp.sum_in(c.id, c.state.version, c.computing.step, allreduce, std::vector<char>(sum->second.data));
+	if (c.computing.allreduce == (int)allreduce)
+		c.computing.allreduce = -1;
+	c.computing.allreduces_done = std::max(c.computing.allreduces_done, (int)allreduce + 1);
 }
 
 void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, Done &&d)

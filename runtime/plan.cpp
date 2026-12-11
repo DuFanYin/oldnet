@@ -1,5 +1,6 @@
 #include "runtime/plan.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 #include <sstream>
 
 #include "model/util.h"
+#include "runtime/net.h"
 
 Plan read_plan(const std::string &path)
 {
@@ -14,7 +16,8 @@ Plan read_plan(const std::string &path)
 	if (!f)
 		die("cannot read the plan %s", path.c_str());
 	Plan p;
-	int G = 0, P = 0, N = 0, store = 1, leaf_size = 0, ctx = 2048;
+	int G = 0, P = 0, N = 0, store = 1, ctx = 2048;
+	std::vector<int> leaf;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -30,8 +33,6 @@ Plan read_plan(const std::string &path)
 			in >> G >> P >> N;
 		else if (k == "store")
 			in >> store;
-		else if (k == "leaf_size")
-			in >> leaf_size;
 		else if (k == "set") {
 			std::string n, v;
 			in >> n >> v;
@@ -79,10 +80,23 @@ Plan read_plan(const std::string &path)
 		else if (k == "node") {
 			int id, port;
 			std::string ip;
+			int l = -1;	// no access switch given
 			in >> id >> ip >> port;
+			if (!in.fail()) {
+				std::string sw;
+				if (in >> sw) {
+					char *end = nullptr;
+					const long v = strtol(sw.c_str(), &end, 10);
+					if (*end || v < 0 || v > 65535)
+						die("plan %s: a node's access switch, 0 or more: %s", path.c_str(), line.c_str());
+					l = (int)v;
+				} else
+					in.clear();
+			}
 			if (id != (int)p.addr.size())
 				die("plan %s: node %d out of order", path.c_str(), id);
 			p.addr.push_back({ ip, port });
+			leaf.push_back(l);
 		} else
 			die("plan %s: unknown line: %s", path.c_str(), line.c_str());
 		if (in.fail())
@@ -94,11 +108,19 @@ Plan read_plan(const std::string &path)
 		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
 	if (p.threads > 1 && (p.pad_ops > 0 || p.pad_sw > 0))
 		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
-	p.lay = ring_layout(G, P, N, store, leaf_size);
+	p.lay = ring_layout(G, P, N, store, 0);
+	if (std::count(leaf.begin(), leaf.end(), -1) != 0 && std::count(leaf.begin(), leaf.end(), -1) != N)
+		die("plan %s: an access switch on every node line or on none", path.c_str());
+	if (N > 0 && leaf[0] >= 0)
+		p.lay.leaf = leaf;
 	p.lay.set.ctx = ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.lay.set, n, v))
 			die("plan %s: no setting %s, or %s is not a value of it", path.c_str(), n.c_str(), v.c_str());
+	const int most = (int)(MAX_DATAGRAM - sizeof(MsgHeader));	// a datagram's data, at most
+	if (p.lay.set.datagram_max < 0 || p.lay.set.datagram_max > most || p.lay.set.multicast_max < 1 ||
+	    p.lay.set.multicast_max > most)
+		die("plan %s: datagram_max 0 to %d, multicast_max 1 to %d", path.c_str(), most, most);
 	return p;
 }
 

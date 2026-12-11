@@ -137,6 +137,12 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 		return;
 	if (src < lay.N)
 		directory.heard_from(src, now, via < 0);
+	if (m.h.part) {		// a piece of a message (pieces.h)
+		std::optional<Msg> whole = pieces.add(now, std::move(m));
+		if (!whole)
+			return;
+		m = std::move(*whole);
+	}
 	switch ((Kind)m.h.type) {
 	case K_RECORD:
 		record_msg(m);
@@ -181,7 +187,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 			c.checkpoints.common = (int32_t)m.h.pos;
 			drop_checkpoints(c.id, c.checkpoints.common);
 		}
-		tell(REC_POLL, { src }, m.h.step);
+		tell(REC_POLL, { src }, m.h.step, c.id);
 		break;
 	case K_CHECKPOINT:
 		checkpoint_msg(c, m);

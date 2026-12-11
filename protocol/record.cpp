@@ -10,7 +10,8 @@
 
 #include "protocol/node.h"
 
-Record NodeProtocol::record(bool with_stores) const
+// with_stores (a client's poll answered): the shards its storage holds, and its checkpoints of the poll's request
+Record NodeProtocol::record(bool with_stores, uint32_t req_id) const
 {
 	Record r;
 	r.shard = shard;
@@ -19,22 +20,23 @@ Record NodeProtocol::record(bool with_stores) const
 	r.counter = counter;
 	if (with_stores) {
 		r.stores.assign(stores.begin(), stores.end());
-		for (const auto &[k, m] : checkpoints)
-			for (const auto &[qs, t] : m)
-				r.checkpoints.push_back(CheckpointSaid{ k, qs.first, qs.second });
+		auto it = checkpoints.find(req_id);
+		if (it != checkpoints.end())
+			for (const auto &[qs, t] : it->second)
+				r.checkpoints.push_back(CheckpointSaid{ req_id, qs.first, qs.second });
 	}
 	for (const auto &[k, c] : requests)
 		r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c) });
 	return r;
 }
 
-void NodeProtocol::tell(uint16_t why, const std::vector<int> &whom, uint32_t echo)
+void NodeProtocol::tell(uint16_t why, const std::vector<int> &whom, uint32_t echo, uint32_t req_id)
 {
 	counter++;
 	Msg m = msg(K_RECORD);
 	m.h.flags = why;
 	m.h.step = echo;
-	m.data = pack_record(record(why == REC_POLL));
+	m.data = pack_record(record(why == REC_POLL, req_id));
 	for (int n : whom)
 		if (why == REC_POLL)
 			answer(n, Msg(m), false);

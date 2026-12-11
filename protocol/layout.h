@@ -49,7 +49,7 @@ struct Settings {
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
 	// the network's sizes and the protocol's clock
 	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP)
-	int multicast_max = 60000;	// ... a partial sum is multicast with, at most (more: sent to each node)
+	int multicast_max = 60000;	// ... a multicast datagram has, at most (a larger partial sum goes in pieces)
 	double tick_ms = 25;		// the protocol is ticked at least this often
 	double load_retry_ms = 5000;	// R1: a node whose home shard could not be loaded loads it again after this long
 	int ctx = 0;			// positions a node's state holds: a longer request is not taken
@@ -83,6 +83,10 @@ struct Layout {
 // G stages of P shards, N nodes (node n's home shard is n mod S, it stores shards
 // n mod S .. + c - 1), access switches of leaf_size nodes in order (0: one switch)
 Layout ring_layout(int G, int P, int N, int c, int leaf_size);
+
+// each node under its home stage's access switch, k stages a switch in order (the emulator's placement:
+// experiments/run/placement.py, leaves_of), so that a stage's multicast reaches all its nodes at the start
+void stage_switches(Layout &lay, int k);
 
 // How a request's tokens are divided into steps (the model's L2: the state depends on which
 // tokens are computed alone, so the division is part of the request and a recomputation repeats it).

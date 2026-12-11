@@ -101,17 +101,28 @@ def routes(switch_names, fabric_links, subnets, partial=False):
     return out
 
 
-def build(topology, nodes, leaf_size, spines, access, fabric_link, shape):
+def build(topology, nodes, leaf_size, spines, access, fabric_link, shape, leaves=None):
     """The network of nodes (emulator/topo.py's, given "id" and "ns"; this sets their "leaf", "ip",
-    "gateway"): leaves of leaf_size nodes (all of them for a star), switches above as the topology
-    has, access links to every node and fabric links between switches (link parameters as
-    configured; shape(link) gives what tc gets, dilated)."""
+    "gateway"): leaves of leaf_size consecutive nodes (all of them for a star), or each node under
+    the access switch leaves[i] gives (0, 1, ..., every one with a node), switches above as the
+    topology has, access links to every node and fabric links between switches (link parameters as
+    configured; shape(link) gives what tc gets, dilated). "leaf_size" in the result is the most
+    nodes on one access switch."""
     count = len(nodes)
-    if topology == "star":
-        leaf_size = count
-    if count % leaf_size:
-        raise ValueError(f"leaf size {leaf_size} does not divide {count} nodes")
-    n_leaves = count // leaf_size
+    if leaves is None:
+        if topology == "star":
+            leaf_size = count
+        if count % leaf_size:
+            raise ValueError(f"leaf size {leaf_size} does not divide {count} nodes")
+        leaves = [i // leaf_size for i in range(count)]
+    elif topology == "star":
+        raise ValueError("a star has one access switch: no leaves")
+    if len(leaves) != count or not leaves or sorted(set(leaves)) != list(range(max(leaves) + 1)):
+        raise ValueError(f"leaves: {count} access switches 0, 1, ..., each with a node")
+    members = [[] for _ in range(max(leaves) + 1)]
+    for n, x in zip(nodes, leaves, strict=True):
+        members[x].append(n)
+    n_leaves, leaf_size = len(members), max(len(m) for m in members)
     if leaf_size > LEAF_MAX:
         raise ValueError(f"{leaf_size} nodes on one access switch: a bridge takes {LEAF_MAX} and its querier")
     if topology == "ring" and n_leaves < 3:
@@ -136,7 +147,7 @@ def build(topology, nodes, leaf_size, spines, access, fabric_link, shape):
     links = []
     for x, sw in enumerate(switches[:n_leaves]):
         hosts = ipaddress.ip_network(sw["subnet"]).hosts()
-        for n in nodes[x * leaf_size:(x + 1) * leaf_size]:
+        for n in members[x]:
             n["leaf"], n["ip"], n["gateway"] = x, str(next(hosts)), sw["gateway"]
             links.append({"kind": "access", "link": access, "shaping": shape(access),
                           "ends": [{"ns": n["ns"], "dev": "eth0", "ip": n["ip"], "mac": mac_of(n["ip"])},

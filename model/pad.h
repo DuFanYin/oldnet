@@ -25,6 +25,13 @@ struct PadCounts {
 	uint64_t pad_ops_ns = 0;		// of pad_ns, the graph ops'
 };
 
+// Between two ops of a graph, the step computing it may let the CPU go to another state's step and take it
+// again (model/runner.h's Turn): wanted asks whether it is to (cheap: asked after every op), give does it.
+struct Between {
+	virtual bool wanted() = 0;
+	virtual void give() = 0;
+};
+
 struct CpuPad {
 	double ops = 0, sw = 0;
 	double bw = 0;			// the node's memory bandwidth, bytes per wall-clock ns: ops on data
@@ -40,7 +47,10 @@ struct CpuPad {
 	CpuPad &operator=(const CpuPad &) = delete;
 
 	bool on() const { return ops > 0 || sw > 0; }
-	void compute(ggml_backend_t be, ggml_cgraph *gf);	// whole, or op by op with padding
+	// whole, or op by op with padding; between ops, between's (if any). Whole, between is asked from ggml's
+	// abort callback on be, which is set for the compute (a CPU backend of one thread: ggml calls it after
+	// each op and the other threads would wait in a barrier meanwhile), and never aborts
+	void compute(ggml_backend_t be, ggml_cgraph *gf, Between *between = nullptr);
 	void point();			// pads this thread's CPU work since the last point or graph (sw)
 	void resume();			// another thread ran meanwhile (a step that waited at an all-reduce goes
 					// on; the Runner, and so this, is shared by its requests' threads):

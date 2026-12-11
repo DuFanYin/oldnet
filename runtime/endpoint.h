@@ -14,7 +14,8 @@
 //   connection's reader takes at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
 // - multicast: to the stage this node is on (join_group), looped back to the host's other processes when the
-//   plan says so; the copy of its own that comes back is dropped.
+//   plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
+//   protocol multicasts a large message in pieces: protocol/pieces.h).
 // - A client (id >= N) is not in the plan: its address is learned from its datagrams.
 // - log: the process's log (log.h), from any thread.
 #pragma once

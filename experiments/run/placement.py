@@ -98,6 +98,26 @@ def emulated_nodes(n, threads, extra_rows):
     return rows * threads, Fraction(1, rows)
 
 
+def leaves_of(slot, count, N, S, P, clients, stages_per_leaf):
+    """Each of the emulator's count nodes' access switch, for a topology of several (--topology): the access
+    switches do not route multicast, so a stage's partial sums reach only its nodes on the sender's switch
+    (docs/emulator.md), and every node of a stage goes under one switch: node process n (in the emulator's node
+    slot[n]) under its home stage's, (n mod S) // P, stages_per_leaf stages a switch in order; the clients (in the
+    emulator's nodes N, N + 1, ...) under the first; the emulator's nodes no process has over the switches in
+    turn. A node that takes over a shard of a stage under another switch gets that stage's partial sums, and
+    they its, in datagrams of their own (protocol/push.cpp)."""
+    switches = -(-(S // P) // stages_per_leaf)
+    out = [None] * count
+    for n in range(N):
+        out[slot[n]] = ((n % S) // P) // stages_per_leaf
+    for c in range(N, N + clients):
+        out[c] = 0
+    rest = [s for s in range(count) if out[s] is None]
+    for i, s in enumerate(rest):
+        out[s] = i % switches
+    return out
+
+
 def interleaved(spread, count):
     """the CPU of each of count emulator nodes placed interleave (node s on thread s mod T of the spread order)"""
     return [spread[s % len(spread)] for s in range(count)]

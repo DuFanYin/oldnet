@@ -45,7 +45,9 @@ def describe(t):
     if t["topology"] == "star":
         return "star"
     spines = f", {len(t['switches']) - t['leaves']} spines" if t["topology"] == "leaf-spine" else ""
-    return f"{t['topology']} ({t['leaves']} access switches of {t['leaf_size']} nodes{spines})"
+    sizes = sorted({sum(1 for n in t["nodes"] if n["leaf"] == x) for x in range(t["leaves"])})
+    of = f"{sizes[0]}" if len(sizes) == 1 else f"{sizes[0]}-{sizes[-1]}"
+    return f"{t['topology']} ({t['leaves']} access switches of {of} nodes{spines})"
 
 
 def print_graph(t):

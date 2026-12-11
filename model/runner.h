@@ -18,6 +18,21 @@ struct Probe {
 	std::vector<float> data;
 };
 
+// The CPU a step holds in turn when several states' steps share a Runner, each on a thread of its own
+// (runtime/compute.h): besides at an all-reduce (Exchange::sum), the step lets it go mid-graph, between two
+// ops, when another step is to have it first (wanted, asked after every op; give lets it go and takes it
+// again). Meanwhile the other step uses the Runner: what the waiting step's graph has computed stays where
+// it is (a kept graph's buffer is its own and is not dropped while its state's step is under way; a graph
+// not kept takes the Runner's allocator and metadata along, and the Runner makes new ones). The step
+// computes on be, its own: ggml keeps a graph's work buffer in the backend, which another step's compute
+// may move meanwhile. Only on a CPU backend of one thread (ggml's other threads would wait in a barrier).
+struct Turn {
+	virtual ~Turn() = default;
+	virtual bool wanted() = 0;
+	virtual void give() = 0;
+	ggml_backend_t be = nullptr;
+};
+
 // One step of T <= UBATCH tokens of one sequence through this node's layers.
 struct StepIn {
 	const int32_t *tokens = nullptr;	// the T token ids: needed with the embeddings or the PLE layer
@@ -25,16 +40,18 @@ struct StepIn {
 	int T = 0;
 	bool all_logits = false;		// last node: logits of every position, else of the last one
 	bool skip_head = false;			// a node with the head: no logits (a prompt piece before the last)
+	Turn *turn = nullptr;			// the CPU shared with other states' steps (above)
 };
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
 // their inputs, reading results back and the host's work between graphs (with the CPU padded, its
 // padding too); compute: computing them, and with the padding slept, sleeping until the work is due;
-// wait: in Exchange::sum.
+// wait: in Exchange::sum, and for the CPU mid-graph (Turn::give).
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0;
 	uint64_t late = 0;		// padding slept: woken after the work was due
 	int graphs = 0;
+	int gave = 0;			// the CPU let go mid-graph
 };
 
 struct StepOut {
@@ -51,13 +68,16 @@ struct StepOut {
 // the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
 // sum returns false if the step is to be left (the state it was computed on is given up).
 //
-// A step may yield in sum: another thread may run another state's step on the same Runner
-// meanwhile, as long as only one thread uses the Runner at a time (the caller's lock, given up in
-// sum and taken again before it returns). What a step carries from one graph to the next is its
+// A step may yield in sum (and mid-graph: Turn): another thread may run another state's step on the
+// same Runner meanwhile, as long as only one thread uses the Runner at a time (the caller's lock, given
+// up in sum and taken again before it returns). What a step carries from one graph to the next is its
 // own, and the graphs kept for a state are not dropped while that state's step is under way.
+// finish follows sum, the step's own again: work done there (adding the partial results that sum
+// waited for) is the step's, padded as the rest of its work.
 struct Exchange {
 	virtual ~Exchange() = default;
 	virtual bool sum(int il, int k, std::vector<float> &partial) = 0;	// [n_embd, T] in, the sum out
+	virtual bool finish(int, int, std::vector<float> &) { return true; }
 };
 
 // The graphs a Runner keeps (decode steps' and prompt chunks', runner.cpp), and what became of them
@@ -91,7 +111,6 @@ struct Inputs;
 struct Runner {
 	Model &m;
 	ggml_backend_t be;
-	ggml_gallocr_t ga;
 	CpuPad pad;
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;	// last step's
@@ -113,13 +132,10 @@ struct Runner {
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
 	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this
 	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
-	// an all-reduce, the caller having let another state's step use the Runner). A state is
+	// an all-reduce or mid-graph, the caller having let another state's step use the Runner). A state is
 	// stepped on one Runner, which keeps graphs of its tensors until it goes away: a state goes
 	// away under the same lock as its steps, never while its step is under way.
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
-
-	// The graphs kept for st go now (they go anyway when it goes away). Not while its step is under way.
-	void forget(State &st);
 
 	// Decode steps (one token) and a prompt's chunks of the chunk length keep their graphs: the next
 	// step's graph in the same place and of the same shape is run again with new inputs, not built and
@@ -128,9 +144,11 @@ struct Runner {
 	size_t graph_cap = GRAPH_CAP;
 	GraphStats graph_stats() const;
 
-	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
-
 private:
+	// the metadata of graphs as they are built and the allocator of those not kept, reused from step to
+	// step; a step that lets the CPU go mid-graph takes them along (Turn)
+	struct Scratch;
+	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
 	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
 	std::unique_ptr<FileRows> file_rows;	// made when first wanted, if rows is not set
@@ -145,9 +163,10 @@ private:
 	bool away(const std::function<bool()> &wait);
 	void settle_step();		// what it did since the last graph padded and settled, as a step ends
 	std::unique_ptr<Carry> carry(int T);
-	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
-		     std::unique_ptr<Built> &once);
-	void run(Built &b, const Inputs &d, uint64_t t0);
+	Built &graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hparams &hp,
+		     const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once);
+	void run(StepRun &s, Built &b, uint64_t t0);
+	void give_back(StepRun &s);	// the scratch the step took along, once its graph's outputs are read
 };
 
 // Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).

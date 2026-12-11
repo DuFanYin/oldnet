@@ -152,6 +152,8 @@ void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::
 // after Settings::expire_s from when they were put
 void NodeProtocol::expire_checkpoints()
 {
+	for (auto it = checkpoints_given.begin(); it != checkpoints_given.end();)
+		it = now >= it->second ? checkpoints_given.erase(it) : std::next(it);
 	const uint64_t life = (uint64_t)(set.expire_s * 1e9);
 	for (auto it = checkpoints.begin(); it != checkpoints.end();) {
 		if (requests.count(it->first)) {

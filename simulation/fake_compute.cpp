@@ -1,12 +1,16 @@
 // The simulation's compute side (world.h, model.h). A node has one CPU. Each request has at most one
 // step being computed; a step is all-reduces + 1 pieces of compute, and at each all-reduce the node's partial sum goes
-// to its protocol (partial_out) and the step waits for the sum of the stage's (sum_in). While a step waits, the CPU
-// goes to another request's step: the requests take it in turn.
+// to its protocol (partial_out) and the step waits for the stage's partial sums (add) or their sum (sum_in).
+// While a step waits, the CPU goes to another request's step, in the runtime's order (Turns, runtime/shard.h):
+// the steps of fewer tokens first, then the lower request number; one that becomes ready before the step
+// computing takes the CPU from it at once (the runtime's does at the next op), and the rest of that piece is
+// computed when it has the CPU again.
 //
 // It holds the protocol to the contract of node.h (Compute) and writes WRONG where the protocol breaks it:
 // a step asked while the shard is not read, a second step of a request while one is computed, a
 // step beyond the request's last, a step given at another position than its state's, a state
-// restored from bytes that are not a state of its shard at that position. Its answers reach the protocol
+// restored from bytes that are not a state of its shard at that position, partial sums given that
+// cannot be added. Its answers reach the protocol
 // a little later, as the runtime's do (FakeConfig::cb_ms); answers to work since replaced come too:
 // a shard load that another load replaced still says it is done, with its load epoch.
 #include <cstdio>
@@ -76,27 +80,36 @@ void World::NodeIo::compute(Job &&j)
 	w.schedule(id);
 }
 
-// the CPU to the next request whose step wants it
+// the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it
 void World::schedule(int n)
 {
 	Node &nd = nodes[n];
 	Fake &f = nd.fake;
-	if (f.busy || f.loading || f.runs.empty())
+	if (f.loading || f.runs.empty())
 		return;
 	bool held = false;		// the broken compute side: a step begun keeps the others out
 	if (fc.hold)
 		for (const auto &[k, r] : f.runs)
 			held = held || r.begun;
+	auto before = [](const Fake::Run &a, const Fake::Run &b) {
+		return a.job.T != b.job.T ? a.job.T < b.job.T : a.job.req_id < b.job.req_id;
+	};
 	Fake::Run *pick = nullptr;
-	auto it = f.runs.upper_bound(f.last);
-	for (size_t i = 0; i < f.runs.size() && !pick; i++, ++it) {
-		if (it == f.runs.end())
-			it = f.runs.begin();
-		if (it->second.ready && (!held || it->second.begun))
-			pick = &it->second;
-	}
+	for (auto &[k, r] : f.runs)
+		if (r.ready && (!held || r.begun) && (!pick || before(r, *pick)))
+			pick = &r;
 	if (!pick)
 		return;
+	if (f.busy) {		// a step forgotten meanwhile ends its piece
+		auto cur = f.runs.find(f.running);
+		if (fc.hold || cur == f.runs.end() || cur->second.no != f.running_no || !before(*pick, cur->second))
+			return;
+		cur->second.left = f.piece_end - now;
+		cur->second.cut = true;
+		cur->second.ready = true;
+		f.busy = false;
+		f.piece = ++serial;	// its piece's end does nothing
+	}
 	Fake::Run &r = *pick;
 	const uint32_t req_id = r.job.req_id;
 	if (!r.begun) {
@@ -114,10 +127,14 @@ void World::schedule(int n)
 	}
 	r.ready = false;
 	f.busy = true;
-	f.last = req_id;
+	f.running = req_id;
+	f.running_no = r.no;
 	const uint64_t piece_no = f.piece = ++serial, run_no = r.no;
-	const uint64_t dt = (uint64_t)(fc.step_ms * 1e6 / (fc.allreduces + 1) * (r.job.T == 1 ? 1 : 1 + 0.05 * r.job.T) *
-				       (slow.empty() ? 1.0 : slow[n]));
+	const uint64_t dt = r.cut ? r.left
+				  : (uint64_t)(fc.step_ms * 1e6 / (fc.allreduces + 1) * (r.job.T == 1 ? 1 : 1 + 0.05 * r.job.T) *
+					       (slow.empty() ? 1.0 : slow[n]));
+	r.cut = false;
+	f.piece_end = now + dt;
 	later_for(n, dt, [this, n, req_id, run_no, piece_no] { piece(n, req_id, run_no, piece_no); });
 }
 
@@ -159,31 +176,49 @@ void World::piece(int n, uint32_t req_id, uint64_t run_no, uint64_t piece_no)
 }
 
 // An all-reduce's sum: of partial sums, a value of a partial sum's size that says the hash of the partial sums in rank
-// order; of the head's partial sums, the best of them. A function of the partial sums alone; nothing when the
-// partial sums' sizes differ (the protocol's contract: it asks again).
-std::vector<char> World::NodeIo::sum(uint32_t, int32_t, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
+// order; of the head's partial sums, the best of them. A function of the partial sums alone. The step goes on with
+// it, and it is given back to the protocol at once (as the runtime's comes before the step's next partial sum).
+void World::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
+	std::vector<char> out;
+	bool ok = !partials.empty();
 	for (const auto &p : partials)
-		if (p.size() != partials[0].size())
-			return {};
-	if ((int)allreduce < w.regular()) {
+		ok = ok && p.size() == partials[0].size();
+	if (ok && (int)allreduce < w.regular()) {
 		uint64_t s = 0;
 		for (const auto &p : partials)
 			s = mix64(s, model::digest(p));
-		return model::bytes(s, partials.empty() ? 8 : partials[0].size());
-	}
-	std::vector<char> out(8, 0);
-	float best = -1;		// the head: the highest logit, the lower rank of equals
-	for (const auto &p : partials) {
-		float l = -1;
-		if (p.size() >= 8)
-			memcpy(&l, p.data() + 4, 4);
-		if (l > best) {
-			best = l;
-			out = p;
+		out = model::bytes(s, partials[0].size());
+	} else if (ok) {
+		out.assign(8, 0);
+		float best = -1;		// the head: the highest logit, the lower rank of equals
+		for (const auto &p : partials) {
+			float l = -1;
+			if (p.size() >= 8)
+				memcpy(&l, p.data() + 4, 4);
+			if (l > best) {
+				best = l;
+				out = p;
+			}
 		}
 	}
-	return out;
+	if (out.size() < 8) {
+		char buf[200];
+		snprintf(buf, sizeof(buf), "node %d: WRONG: request %u step %d all-reduce %u: partial sums given that do not add up", id,
+			 req_id, step, allreduce);
+		w.log(buf);
+		return;
+	}
+	Fake &f = w.nodes[id].fake;
+	auto it = f.runs.find(req_id);
+	if (it == f.runs.end() || !it->second.waiting || it->second.job.state_version != state_version || it->second.job.step != step ||
+	    (int)allreduce != it->second.allreduces_done - 1)
+		return;
+	const uint32_t load_epoch = f.load_epoch;
+	w.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, s = out]() mutable {
+		w.nodes[id].protocol->sum_made(w.now, load_epoch, req_id, state_version, step, allreduce, std::move(s));
+	});
+	sum_in(req_id, state_version, step, allreduce, std::move(out));
 }
 
 void World::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)

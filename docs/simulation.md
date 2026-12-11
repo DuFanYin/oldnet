@@ -4,8 +4,8 @@
 
 What is real in it: the rules, every line of `protocol/`, the same code the runtime's processes run. What is made up:
 
-- the network: links with a delay and a rate, access switches and a core switch, TCP connections as the runtime has them (in order while a connection holds, what it holds lost when it breaks), datagrams that can be lost, doubled or late, multicast to a stage, shards fetched over the links they cross;
-- the compute side: a node has one CPU; a step is its all-reduces plus one pieces of compute (`--step-ms` a decode step), and a step waiting at an all-reduce gives the CPU to another request's step, as the runtime's does; its answers reach the protocol a little later (`--cb-ms`);
+- the network: links with a delay and a rate, access switches and a core switch, TCP connections as the runtime has them (in order while a connection holds, what it holds lost when it breaks), datagrams that can be lost, doubled or late, multicast to a stage's nodes under the sender's access switch (no switch routes it), shards fetched over the links they cross;
+- the compute side: a node has one CPU; a step is its all-reduces plus one pieces of compute (`--step-ms` a decode step), and a step waiting at an all-reduce gives the CPU to another request's step, in the runtime's order (fewer tokens, then the lower request number; one to go first that becomes ready takes the CPU at once, the rest of the piece computed later); its answers reach the protocol a little later (`--cb-ms`);
 - the model: everything a step gives is a hash of what went in, so any node computing a shard's step gives the same bits, a state that missed anything gives other bits, and the tokens do not depend on timing.
 
 ## One run
@@ -18,7 +18,7 @@ docker exec oldnet ./build/simulate --stages 3 --P 3 --replicas 2 --spares 4 --n
 
 | | options |
 |---|---|
-| layout | `--stages`, `--P`, `--replicas`, `--spares`, `--store`, `--leaf` (nodes on an access switch; 0: one switch) |
+| layout | `--stages`, `--P`, `--replicas`, `--spares`, `--store`, `--leaf` (nodes on an access switch, in order; 0: one switch), or `--leaf-stages K` (each node under its home stage's switch, K stages a switch: the emulator's placement) |
 | requests | `--requests`, `--stagger` (seconds between them), `--prompt` (tokens), `--n-gen` |
 | network | `--loss`, `--jitter`, `--queue` (links that queue), `--dup P` (datagrams doubled), `--late P` and `--late-s` (datagrams up to this many seconds late) |
 | compute side | `--step-ms`, `--allreduces` (a step's), `--cb-ms`, `--late-cb P` (a step replaced still calls back, a little later), `--mem-mb` (a node over this much memory goes off), `--load-ms` (a shard read from storage), `--fetch-ms` (a shard fetched over one link with nothing else on it: its size at the link's rate), `--slow N` (node N computes slower), `--cold` (every node loads its home shard at the start, as a node with its memory empty), `--tiny-states` |
@@ -62,7 +62,7 @@ docker exec oldnet ./build/simulate --random 50 --first 2000 --prefill --request
 docker exec oldnet ./build/simulate --random 50 --first 1 --hard --oneway --allreduces 6
 ```
 
-`--random N` runs N seeds from `--first`, on 3 stages of 3 shards with two nodes each and 4 spare nodes unless given. Each seed draws its faults (nodes killed, restarted, stopped, cut off, switches down, nodes killed at random, as many as leave every shard a node and a node that stores it) and the world's switches (links that queue, datagrams doubled and late, the compute side's answers late, a memory bound, access switches). Predicted before any run: every request done; no recomputation that was not needed; no node left behind; no assignment that took a shard's last usable state away. The last lines give the seeds with a problem, the recomputations and why, the longest pauses, and how many runs had each fault and switch.
+`--random N` runs N seeds from `--first`, on 3 stages of 3 shards with two nodes each and 4 spare nodes unless given. Each seed draws its faults (nodes killed, restarted, stopped, cut off, switches down, nodes killed at random, as many as leave every shard a node and a node that stores it) and the world's switches (links that queue, datagrams doubled and late, the compute side's answers late, a memory bound, access switches: of S nodes each, a replica of every shard under each, or of a stage's nodes each). Predicted before any run: every request done; no recomputation that was not needed; no node left behind; no assignment that took a shard's last usable state away. The last lines give the seeds with a problem, the recomputations and why, the longest pauses, and how many runs had each fault and switch.
 
 | option | the runs |
 |---|---|

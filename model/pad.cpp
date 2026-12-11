@@ -5,6 +5,7 @@
 #include <time.h>
 #include <vector>
 
+#include "ggml-cpu.h"
 #include "model/util.h"
 
 // a core's cache on the emulated machine: ops on more data than this read it from memory. A Raspberry
@@ -113,16 +114,27 @@ uint64_t CpuPad::weight_bytes(const ggml_tensor *t)
 	return n * (ggml_nbytes(w) / w->ne[2]);
 }
 
-void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf)
+void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, Between *between)
 {
 	if (!on()) {
-		if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS)
+		if (between)
+			ggml_backend_cpu_set_abort_callback(be, [](void *b) {
+				if (((Between *)b)->wanted())
+					((Between *)b)->give();
+				return false;
+			}, between);
+		const ggml_status st = ggml_backend_graph_compute(be, gf);
+		if (between)
+			ggml_backend_cpu_set_abort_callback(be, nullptr, nullptr);
+		if (st != GGML_STATUS_SUCCESS)
 			die("compute failed");
 		return;
 	}
 	// op by op, the same ops in the same order: the same numbers. Running one op alone costs some CPU
 	// beyond the op (the least seen on ops that do nothing), which is not padded.
 	for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+		if (between && i > 0 && between->wanted())
+			between->give();
 		ggml_tensor *t = ggml_graph_node(gf, i);
 		ggml_graph_clear(one);
 		ggml_graph_add_node(one, t);

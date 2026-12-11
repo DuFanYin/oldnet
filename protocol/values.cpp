@@ -255,8 +255,15 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 			}
 		} else if (n.kind == V_CHECKPOINT) {
 			auto it = checkpoints.find(c.id);
+			const bool have = it != checkpoints.end() && it->second.count({ n.at, n.step });
+			// M47, R: one given to this node a while ago is still on its way: neither read and sent again nor
+			// said not to be here
+			const auto given = std::make_tuple(c.id, n.at, n.step, src);
+			auto g = checkpoints_given.find(given);
+			if (have && g != checkpoints_given.end() && now < g->second)
+				continue;
 			std::vector<char> data;
-			if (it != checkpoints.end() && it->second.count({ n.at, n.step }) && store.checkpoint_get(c.id, n.at, n.step, data)) {
+			if (have && store.checkpoint_get(c.id, n.at, n.step, data)) {
 				Msg a = msg(K_CHECKPOINT, c.id, c.attempt);
 				a.h.to = n.at;
 				a.h.step = (uint32_t)n.step;
@@ -264,6 +271,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 				counts.checkpoints_answered++;
 				counts.checkpoints_answered_bytes += a.data.size();
 				answer(src, std::move(a), true);
+				checkpoints_given[given] = up_free + lay.ns(set.wait_in_ms);
 				continue;
 			}
 		} else {
@@ -314,7 +322,8 @@ std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);
 	if (c.computing.on) {
-		if (c.computing.allreduce >= 0 && !c.kept.vals.count(Name{ V_SUM, (uint8_t)c.computing.allreduce, g, c.computing.step }))
+		if (c.computing.allreduce >= 0 && c.computing.adding != c.computing.allreduce &&
+		    !c.kept.vals.count(Name{ V_SUM, (uint8_t)c.computing.allreduce, g, c.computing.step }))
 			for (int kk = 0; kk < lay.P; kk++) {
 				const Name n{ V_PARTIAL, (uint8_t)c.computing.allreduce, lay.shard(g, kk), c.computing.step };
 				if (kk != k && !c.kept.vals.count(n))

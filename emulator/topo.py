@@ -230,7 +230,7 @@ def build(cfg, limits, cpu_info):
 
     # network (emulator/network.py)
     net = cfg.get("network", {})
-    unknown = set(net) - {"impl", "topology", "access", "leaf_size", "spines", "fabric", "initcwnd"}
+    unknown = set(net) - {"impl", "topology", "access", "leaf_size", "leaves", "spines", "fabric", "initcwnd"}
     if unknown:
         raise ConfigError(f"network: unknown keys {sorted(unknown)}")
     topology = net.get("topology", "star")
@@ -243,22 +243,33 @@ def build(cfg, limits, cpu_info):
     initcwnd = net.get("initcwnd")      # segments; None keeps Linux's (10)
     if initcwnd is not None and (type(initcwnd) is not int or not 1 <= initcwnd <= 1024):
         raise ConfigError("network.initcwnd: an integer from 1 to 1024 (segments)")
-    leaf_size, spines, fabric = count, 0, None
+    leaf_size, leaves, spines, fabric = count, None, 0, None
     if topology != "star":
-        leaf_size = net.get("leaf_size")
-        if not isinstance(leaf_size, int) or leaf_size < 1 or count % leaf_size:
-            raise ConfigError(f"network.leaf_size: must divide nodes.count ({count})")
+        if "leaves" in net:
+            leaves = net["leaves"]
+            if "leaf_size" in net:
+                raise ConfigError("network: leaf_size or leaves, not both")
+            if (not isinstance(leaves, list) or len(leaves) != count or any(type(x) is not int for x in leaves)
+                    or sorted(set(leaves)) != list(range(max(leaves, default=-1) + 1))):
+                raise ConfigError(f"network.leaves: each of the {count} nodes' access switch, 0, 1, ..., "
+                                  f"every one with a node")
+            n_leaves = max(leaves) + 1
+        else:
+            leaf_size = net.get("leaf_size")
+            if not isinstance(leaf_size, int) or leaf_size < 1 or count % leaf_size:
+                raise ConfigError(f"network.leaf_size: must divide nodes.count ({count})")
+            n_leaves = count // leaf_size
         fabric = _link(net.get("fabric", {}), "network.fabric", "10gbit")
-        if topology == "ring" and count // leaf_size < 3:
-            raise ConfigError("network.leaf_size: a ring needs at least 3 access switches")
+        if topology == "ring" and n_leaves < 3:
+            raise ConfigError("network: a ring needs at least 3 access switches")
     if topology == "leaf-spine":
         spines = net.get("spines")
         if not isinstance(spines, int) or not 1 <= spines <= 64:
             raise ConfigError("network.spines: an integer from 1 to 64")
     elif "spines" in net:
         raise ConfigError("network.spines: only for leaf-spine")
-    if topology == "star" and ("leaf_size" in net or "fabric" in net):
-        raise ConfigError("network: a star has one access switch, no leaf_size or fabric")
+    if topology == "star" and ("leaf_size" in net or "leaves" in net or "fabric" in net):
+        raise ConfigError("network: a star has one access switch, no leaf_size, leaves or fabric")
 
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
@@ -297,7 +308,8 @@ def build(cfg, limits, cpu_info):
         })
 
     try:
-        graph = network.build(topology, nodes, leaf_size, spines, access, fabric, lambda ln: dilate(ln, dilation))
+        graph = network.build(topology, nodes, leaf_size, spines, access, fabric, lambda ln: dilate(ln, dilation),
+                              leaves)
     except ValueError as e:
         raise ConfigError(f"network: {e}") from e
     rdt = rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways) if use_rdt else None

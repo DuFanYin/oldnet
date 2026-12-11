@@ -29,11 +29,13 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "protocol/directory.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/pieces.h"
 
 // a step for the compute side
 struct Job {
@@ -80,9 +82,10 @@ struct Compute {
 	virtual ~Compute() = default;
 	// one step; then NodeProtocol::partial_out at each all-reduce, NodeProtocol::done at its end
 	virtual void compute(Job &&j) = 0;
-	// An all-reduce's partial sums in rank order added: the same bits on every node, whatever its state. Empty:
-	// they cannot be added (their sizes differ); the protocol drops the other shards' and pulls again.
-	virtual std::vector<char> sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) = 0;
+	// The all-reduce the step waits at: the stage's partial sums, in rank order and of one size (this node's own
+	// among them), which the compute side adds (the same bits on every node, whatever its state), goes on with
+	// and gives back (NodeProtocol::sum_made); or their sum, from a node that has it
+	virtual void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) = 0;
 	virtual void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) = 0;
 	virtual void forget(uint32_t req_id) = 0;		// its state goes, and its step being computed
 	virtual void snapshot(uint32_t req_id, uint32_t state_version) = 0;	// asked between steps; then NodeProtocol::snapshot_ready
@@ -163,6 +166,7 @@ struct RequestState {
 		bool final = false;
 		std::vector<int32_t> tokens;
 		int allreduce = -1;		// the all-reduce whose partial sums are waited for (-1: none)
+		int adding = -1;		// ... whose partial sums the compute side is adding
 		int allreduces_done = 0;	// the step's all-reduces that have their sum: the next all-reduce's number
 	} computing;
 	// what it knows of the request
@@ -243,9 +247,12 @@ struct NodeProtocol {
 	uint32_t load_epoch = 0;	// the compute side's: a shard load starts a new one
 	std::optional<uint64_t> load_again;	// R1: when its home shard, which could not be loaded, is loaded again
 	Directory directory;		// the others' records; used only to decide whom to ask and tell
+	Pieces pieces;			// multicast messages in pieces being put together
 	std::map<uint32_t, RequestState> requests;
 	// the checkpoints this node's storage holds (M45): by request, (shard, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
+	// ... given when asked: (request, shard, step, to whom) -> until when it is on its way (M47, R)
+	std::map<std::tuple<uint32_t, int32_t, int32_t, int>, uint64_t> checkpoints_given;
 	uint64_t last_said = 0, rng = 0;
 	uint32_t digest_turn = 0;	// the digests it answered: where the next answer's groups begin
 	int via = -1;			// the node that passed on the message being handled (-1: none)
@@ -257,6 +264,8 @@ struct NodeProtocol {
 		uint64_t pushed = 0, pushed_bytes = 0;	// values and tokens pushed
 		uint64_t pushed_rule_l = 0, pushed_rule_l_bytes = 0;	// ... of them by a node that pushes only
 							// because what it made was pulled late (M47, L)
+		uint64_t pushed_away = 0, pushed_away_bytes = 0;	// ... partial sums sent to a node of the stage
+								// under another access switch (push.cpp)
 		uint64_t rule_l_times = 0;		// the times rule L began: a late pull, on a node
 							// that does not push by its records
 		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked
@@ -277,6 +286,7 @@ struct NodeProtocol {
 	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)
 		: lay(l), set(l.set), id(id_), net(n), cmp(c), store(s), directory(l, id_)
 	{
+		note_switches();
 	}
 	NodeProtocol(const Layout &l, int id_, Io &io) : NodeProtocol(l, id_, io, io, io) {}
 
@@ -287,6 +297,8 @@ struct NodeProtocol {
 	void tick(uint64_t t);			// at least every tick_ns()
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
 		      std::vector<char> &&partial);
+	void sum_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
+		      std::vector<char> &&sum);
 	void done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, Done &&d);
 	void snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t n_past,
 			    std::vector<char> &&blob);
@@ -317,8 +329,8 @@ struct NodeProtocol {
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 	// record.cpp
-	Record record(bool with_stores) const;
-	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0);
+	Record record(bool with_stores, uint32_t req_id = 0) const;
+	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t req_id = 0);
 	void record_msg(const Msg &m);
 	void learn(int x, int32_t shard_, bool ready_, uint64_t version);
 	uint64_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
@@ -361,6 +373,7 @@ struct NodeProtocol {
 	// steps.cpp
 	void advance(RequestState &c);
 	void try_sum(RequestState &c);
+	void summed(RequestState &c, uint32_t allreduce, Value &sum);
 	int32_t top(const RequestState &c) const;
 	void tick_request(RequestState &c);
 	void state_req_msg(RequestState &c, const Msg &m);
@@ -401,6 +414,14 @@ struct NodeProtocol {
 	bool pushes_by_record(const RequestState &c) const;
 	void push(RequestState &c, const Name &n, Value &v);
 	void count_push(bool by_rule_l, size_t bytes);
+	// the access switches (they do not route multicast): whether the layout has more than one, and by
+	// (switch, stage) how many nodes under it have their home shard on the stage
+	bool switches = false;
+	std::map<std::pair<int, int>, int> homes_under;
+	void note_switches();
+	int switch_of(int x) const;
+	bool near_and_away(int x, int q, std::vector<int> &away) const;
+	uint64_t partial_fan(int q) const;
 	// M47: this node's link up as it reckons it, and how long values take to come
 	uint64_t up_free = 0;
 	void on_link(size_t bytes);

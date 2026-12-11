@@ -11,6 +11,7 @@
 
 struct Options {
 	int G = 14, P = 16, R = 2, spares = 0, store = 3, leaf = 0;
+	int leaf_stages = 0;		// each node under its home stage's switch, this many stages a switch (not with leaf)
 	int requests = 1, n_gen = 16, prompt = 20;
 	double stagger = 2, seconds = 600, settle = 15, delegate = -1, second = -1;
 	double load_ms = 0, fetch_ms = 0;	// a shard loaded, fetched alone (0: the layout's, protocol/layout.h)

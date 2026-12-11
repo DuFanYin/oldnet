@@ -90,6 +90,8 @@ def toml_value(v):
         return json.dumps(v)
     if isinstance(v, dict):
         return "{ " + ", ".join(f"{k} = {toml_value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, list):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
     raise TypeError(v)
 
 
@@ -108,14 +110,14 @@ def config_file(name):
 
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
              cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None, spines=None,
-             fabric=None, rdt=True, share=1):
+             fabric=None, rdt=True, share=1, leaves=None):
     """count nodes standing for device (emulator/devices.py): one hardware thread each, memory bandwidth
     capped by resctrl at the device's / dilation with 2 MB of L3 (also with dilation 1: a device slower
     than the host, emulator/devices.py), all on one switch with emulator/topologies/tree32.toml's access links (1 Gbit,
     0.2 ms; rate, delay and loss if given,
     e.g. "10gbit", "0.05ms", "1%") unless links is False; or another topology (emulator/network.py) of
-    access switches of leaf_size nodes, with tree32's fabric links unless fabric is given ({"rate",
-    "delay"}), and spines for leaf-spine. placement "ccd"
+    access switches of leaf_size nodes (or each node under the access switch leaves gives), with tree32's
+    fabric links unless fabric is given ({"rate", "delay"}), and spines for leaf-spine. placement "ccd"
     puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus:
     CCD 0 unless given (the container may have more; the host is shared, so wider runs are chosen).
     rdt False: no memory bandwidth cap (resctrl gives 15 groups a CCD; for testing what nodes do,
@@ -135,7 +137,10 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
             access["loss"] = loss
         cfg["network"] = {"topology": topology, "access": access}
         if topology != "star":
-            cfg["network"]["leaf_size"] = leaf_size
+            if leaves is not None:
+                cfg["network"]["leaves"] = list(leaves)
+            else:
+                cfg["network"]["leaf_size"] = leaf_size
             cfg["network"]["fabric"] = fabric or dict(config_file("tree32.toml")["network"]["fabric"])
         if topology == "leaf-spine":
             cfg["network"]["spines"] = spines

@@ -25,6 +25,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--spares") o.spares = (int)num();
 		else if (a == "--store") o.store = (int)num();
 		else if (a == "--leaf") o.leaf = (int)num();
+		else if (a == "--leaf-stages") o.leaf_stages = (int)num();
 		else if (a == "--requests") o.requests = (int)num();
 		else if (a == "--stagger") o.stagger = num();
 		else if (a == "--n-gen") o.n_gen = (int)num();
@@ -92,14 +93,19 @@ bool parse(Options &o, const std::vector<std::string> &args)
 			return false;
 		}
 	}
+	if (o.leaf > 0 && o.leaf_stages > 0) {
+		fprintf(stderr, "--leaf and --leaf-stages: one or the other\n");
+		return false;
+	}
 	return true;
 }
 
 std::string describe(const Options &o)
 {
 	char buf[400];
-	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d, n-gen %d, loss %g jitter %g%s dup %g late %g, cb-ms %g late-cb %g%s",
-		 o.G, o.P, o.R, o.spares, o.store, o.leaf, o.n_gen, o.net.loss, o.net.jitter, o.net.queue ? " queue" : "", o.net.dup,
+	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d%s, n-gen %d, loss %g jitter %g%s dup %g late %g, cb-ms %g late-cb %g%s",
+		 o.G, o.P, o.R, o.spares, o.store, o.leaf,
+		 o.leaf_stages > 0 ? (" leaf-stages " + std::to_string(o.leaf_stages)).c_str() : "", o.n_gen, o.net.loss, o.net.jitter, o.net.queue ? " queue" : "", o.net.dup,
 		 o.net.late, o.fc.cb_ms, o.fc.late_cb, o.fc.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.fc.mem_mb)).c_str() : "");
 	return buf;
 }

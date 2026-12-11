@@ -15,7 +15,7 @@ from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, RUNS
 from experiments.run.measure import MemWatch, counts_time
-from experiments.run.placement import NoRoom, emulated_nodes, runner_cpus
+from experiments.run.placement import NoRoom, emulated_nodes, leaves_of, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -65,6 +65,9 @@ class Local:
     def ip(self, i):
         return self.host
 
+    def leaf(self, i):
+        return None
+
     def popen(self, i, cmd, out):
         return subprocess.Popen([str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT, preexec_fn=child_setup)
 
@@ -74,7 +77,7 @@ class Local:
 
 class Emulated:
     """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the clients
-    after the nodes) and the resctrl group of that node's thread; multicast within the one switch"""
+    after the nodes) and the resctrl group of that node's thread; multicast within an access switch"""
     multicast = "1 0"
 
     def __init__(self, st, pad, slot):
@@ -88,6 +91,9 @@ class Emulated:
 
     def ip(self, i):
         return self.at(i)["ip"]
+
+    def leaf(self, i):
+        return self.at(i)["leaf"]
 
     def popen(self, i, cmd, out):
         from emulator import launch
@@ -106,35 +112,67 @@ def place_of(a, d, rec):
         yield Local()
         return
     from emulator import harness as h
+    from emulator import lifecycle
     from emulator.cpus import topology
     from emulator.devices import DEVICES, cpu_padding
     pad, dev = a.padding, DEVICES[a.emulate]
     n = a.N + len(a.prompt)
+    S = a.stages * a.P
     count, share = emulated_nodes(n, len(parse_list(a.cpus)), pad.extra_rows)
-    cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
-                     placement="interleave" if share < 1 else "spread",
-                     cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link, rdt=pad.rdt(a.emulate), share=share)
-    if pad.burn:
-        cfg["emulation"]["burn"] = True
+
+    def config(**network):
+        cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
+                         placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
+                         loss=a.loss, rate=dev.link, rdt=pad.rdt(a.emulate), share=share, **network)
+        if pad.burn:
+            cfg["emulation"]["burn"] = True
+        return cfg
+
+    # the processes placed on the emulator's nodes by their threads, before it is up (the network does not
+    # change where its nodes run): a topology of several switches puts each stage's under one (leaves_of())
+    try:
+        pre = lifecycle.topo_of(config())
+    except lifecycle.Refused as e:
+        raise SystemExit(f"experiments.run: the emulator: {e}") from e
+    burners = len(pre.get("burn", []))
+    if share < 1:
+        cpu = [parse_list(x["cpus"])[0] for x in pre["nodes"]]
+        try:
+            slot, lines = pad.place(cpu, topology(sorted(set(cpu))), a.N, S, a.P, len(a.prompt), burners)
+        except NoRoom as e:
+            raise SystemExit(f"experiments.run: placement: {e}") from e
+    else:
+        slot, lines = list(range(a.N)), pad.one_each(a.N, S, burners)
+    cfg = config()
+    if a.topology != "star":
+        cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
+                     leaves=leaves_of(slot, count, a.N, S, a.P, len(a.prompt), a.leaf_stages))
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         topo = st["topo"]
-        burners = len(topo.get("burn", []))
-        S = a.stages * a.P
-        if share < 1:
-            cpu = [parse_list(x["cpus"])[0] for x in topo["nodes"]]
-            try:
-                slot, lines = pad.place(cpu, topology(sorted(set(cpu))), a.N, S, a.P, len(a.prompt), burners)
-            except NoRoom as e:
-                raise SystemExit(f"experiments.run: placement: {e}") from e
-        else:
-            slot, lines = list(range(a.N)), pad.one_each(a.N, S, burners)
+        if [x["cpus"] for x in topo["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
+            raise SystemExit("experiments.run: the emulator's nodes are not on the threads the placement took")
         for line in lines:
             rec.log(line)
+        if a.topology != "star":
+            rec.log(network_line(a, topo))
         where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the clients'
         (d / "network.json").write_text(json.dumps(
-            {"nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
-                       for s, x in enumerate(topo["nodes"])]}, indent=1))
+            {"topology": topo["topology"], "nodes": [{"process": where.get(s),
+                                                      **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
+                                                     for s, x in enumerate(topo["nodes"])]}, indent=1))
         yield Emulated(st, cpu_padding(a.emulate, 1), slot)
+
+
+def network_line(a, topo):
+    """what the run's switches are"""
+    G, k = a.stages, a.leaf_stages
+    spans = [f"{x * k}" + (f"-{min(G, x * k + k) - 1}" if min(G, x * k + k) - 1 > x * k else "")
+             for x in range(topo["leaves"])]
+    fab = topo["fabric"]
+    spines = f", {len(topo['switches']) - topo['leaves']} spines" if a.topology == "leaf-spine" else ""
+    return (f"  network: {a.topology}, {topo['leaves']} access switches{spines} (stages {', '.join(spans)}; the "
+            f"clients under the first), links between switches {fab['rate']} {fab['delay']}: a node that takes over "
+            f"a shard of a stage under another switch gets that stage's partial sums in datagrams of its own")
 
 
 class Run:

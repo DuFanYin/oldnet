@@ -135,9 +135,9 @@ def pings(t, topo):
     if len(nodes) <= 15:
         pairs = [(a, b) for a in nodes for b in nodes if a is not b]
     else:   # every node to another of its access switch; the switches' first nodes to each other
-        ls = topo["leaf_size"]
-        pairs = [(a, nodes[a["leaf"] * ls + (a["id"] + 1) % ls]) for a in nodes if ls > 1]
-        firsts = nodes[::ls]
+        by_leaf = members(nodes)
+        pairs = [(a, m[(i + 1) % len(m)]) for m in by_leaf for i, a in enumerate(m) if len(m) > 1]
+        firsts = [m[0] for m in by_leaf]
         pairs += [(a, b) for a in firsts for b in firsts if a is not b]
     cmd = ["ping", "-n", "-c", "3", "-i", "0.2", "-W", "2"]
     with ThreadPoolExecutor(max_workers=16) as ex:
@@ -179,14 +179,22 @@ def tx_packets(topo):
     return out
 
 
+def members(nodes):
+    """each access switch's nodes, in order"""
+    out = [[] for _ in range(max(n["leaf"] for n in nodes) + 1)]
+    for n in nodes:
+        out[n["leaf"]].append(n)
+    return out
+
+
 def multicast(t, topo):
-    """in access switch 0: node 1 joins, node 0 sends, node 2 does not join; and a node elsewhere"""
-    nodes = topo["nodes"]
-    if topo["leaf_size"] < 3:
-        t.log("multicast: skipped (fewer than 3 nodes per access switch)")
+    """in access switch 0: its second node joins, its first sends, its third does not join; and a node elsewhere"""
+    by_leaf = members(topo["nodes"])
+    if len(by_leaf[0]) < 3:
+        t.log("multicast: skipped (fewer than 3 nodes on access switch 0)")
         return []
-    member, sender = nodes[1], nodes[0]
-    others = [nodes[2]] + ([nodes[topo["leaf_size"]]] if topo["leaves"] > 1 else [])
+    sender, member = by_leaf[0][0], by_leaf[0][1]
+    others = [by_leaf[0][2]] + ([by_leaf[1][0]] if len(by_leaf) > 1 else [])
     rp = subprocess.Popen(launch.argv(topo, member, ["python3", "-c", RECV, member["ip"]]),
                           stdout=subprocess.PIPE, text=True)
     time.sleep(3)                                   # the join's report; the querier's response interval

@@ -34,9 +34,9 @@ struct Inputs {
 	int T = 0, n_past = 0, n_kv = 0;	// for QSA's inputs
 };
 
-// A graph with what it takes and gives: built for one step (in Runner::graph_mem, allocated by
-// the runner's shared allocator), or kept with metadata, allocator and buffer of its own, so that
-// its tensors stay where they are.
+// A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
+// the scratch's memory, allocated by its allocator), or kept with metadata, allocator and buffer of its
+// own, so that its tensors stay where they are.
 struct Built {
 	std::vector<uint8_t> mem;	// a kept graph's metadata
 	ggml_context *ctx = nullptr;
@@ -327,6 +327,19 @@ struct Carry {
 	}
 };
 
+// The metadata of graphs as they are built, and the allocator of those not kept: the Runner's, reused
+// from step to step, or taken along by a step that lets the CPU go mid-graph (Turn)
+struct Runner::Scratch {
+	std::vector<uint8_t> mem;
+	ggml_gallocr_t ga;
+
+	explicit Scratch(ggml_backend_t be) : ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(be))) {}
+	Scratch(const Scratch &) = delete;
+	Scratch &operator=(const Scratch &) = delete;
+	~Scratch() { ggml_gallocr_free(ga); }
+	size_t bytes() const { return mem.size() + ggml_gallocr_get_buffer_size(ga, 0); }
+};
+
 namespace {
 
 // a graph of `cap` nodes' metadata
@@ -388,21 +401,14 @@ constexpr size_t SPLIT_NODES = 4096;	// a split layer's graph, at most
 
 } // namespace
 
-Runner::Runner(Model &m_, ggml_backend_t be_) : m(m_), be(be_), pad(m_.w), cache(std::make_unique<GraphCache>())
+Runner::Runner(Model &m_, ggml_backend_t be_)
+	: m(m_), be(be_), pad(m_.w), scratch(std::make_unique<Scratch>(be_)), cache(std::make_unique<GraphCache>())
 {
-	ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
 }
 
 Runner::~Runner()
 {
 	cache.reset();
-	ggml_gallocr_free(ga);
-}
-
-void Runner::forget(State &st)
-{
-	if (st.watch == cache.get())
-		cache->gone(st);
 }
 
 GraphStats Runner::graph_stats() const
@@ -439,10 +445,13 @@ std::unique_ptr<Carry> Runner::carry(int T)
 }
 
 // The graph for k: kept from an earlier step, or built now by build. A graph to keep is built twice,
-// once to count its tensors and once in metadata of that size.
-Built &Runner::graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
-		     std::unique_ptr<Built> &once)
+// once to count its tensors and once in metadata of that size. The step's graph before it is done with.
+Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hparams &hp,
+		     const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once)
 {
+	give_back(s);
+	if (!scratch)		// taken along by a step that let the CPU go mid-graph
+		scratch = std::make_unique<Scratch>(be);
 	if (Built *b = keep ? cache->find(k) : nullptr)
 		return *b;
 	cache->stats.built++;
@@ -460,12 +469,13 @@ Built &Runner::graph(const GraphKey &k, bool keep, int T, const Hparams &hp, con
 		for (const auto &[name, t] : b.named)	// probe copies of views (G::probe)
 			ggml_build_forward_expand(b.gf, t);
 	};
-	if (graph_mem.size() < graph_bytes(cap))
-		graph_mem.resize(graph_bytes(cap));
+	std::vector<uint8_t> &mem = scratch->mem;
+	if (mem.size() < graph_bytes(cap))
+		mem.resize(graph_bytes(cap));
 	auto b = std::make_unique<Built>();
-	make(*b, graph_mem.data(), graph_bytes(cap), cap);
+	make(*b, mem.data(), graph_bytes(cap), cap);
 	if (!keep) {
-		if (!ggml_gallocr_alloc_graph(ga, b->gf))
+		if (!ggml_gallocr_alloc_graph(scratch->ga, b->gf))
 			die("cannot allocate the compute graph");
 		once = std::move(b);
 		return *once;
@@ -490,37 +500,6 @@ Built &Runner::graph(const GraphKey &k, bool keep, int T, const Hparams &hp, con
 	return cache->keep(k, std::move(b));
 }
 
-// Run b on the inputs d: set them, compute (with the CPU padded if it is), keep the probes. t0: when
-// the graph's build (or lookup) began.
-void Runner::run(Built &b, const Inputs &d, uint64_t t0)
-{
-	for (int k = 0; k < IN_N; k++)
-		if (b.in[k] && b.in[k]->buffer) {	// inputs no op reads are not allocated
-			if (!d.data[k])
-				die("a graph's input %d has no data", k);
-			ggml_backend_tensor_set(b.in[k], d.data[k], 0, ggml_nbytes(b.in[k]));
-		}
-	if (b.has_qi) {
-		if (b.ran)	// built for an earlier step: its QSA inputs are that step's
-			b.qi.fill(m.hl, d.n_past, d.T, d.n_kv);
-		b.qi.set();
-	}
-	b.ran = true;
-	pad.point();		// building the graph and the host's work since the last graph
-	const uint64_t t1 = mono_ns();
-	pad.compute(be, b.gf);
-	times.build += t1 - t0;
-	times.compute += mono_ns() - t1;
-	times.graphs++;
-	for (const auto &[name, t] : b.named) {
-		if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t))
-			die("probe %s is not contiguous f32", name.c_str());
-		Probe p{ name, { t->ne[0], t->ne[1], t->ne[2], t->ne[3] }, std::vector<float>(ggml_nelements(t)) };
-		ggml_backend_tensor_get(t, p.data.data(), 0, ggml_nbytes(t));
-		out_probes.push_back(std::move(p));
-	}
-}
-
 // One step's inputs and shapes, and what its graphs are built from (Runner::step).
 struct Runner::StepRun {
 	Runner &r;
@@ -543,6 +522,8 @@ struct Runner::StepRun {
 	QsaIn::Shape qs;
 	const QsaIn no_qsa;			// for attention without an indexer
 
+	std::unique_ptr<Scratch> held;		// the scratch its graph is in, taken along (Mid, in run)
+
 	StepRun(Runner &r_, State &st_, const StepIn &in_, StepOut &out_, Exchange *ex_)
 		: r(r_), st(st_), in(in_), out(out_), ex(ex_), m(r_.m), hp(r_.m.hl), T(in_.T), n_past(st_.n_past),
 		  n_end(n_past + T), n_kv(kv_cells(st_, n_end)), E(hp.n_embd), HC(hp.hc), head(m.has_head && !in_.skip_head),
@@ -552,6 +533,9 @@ struct Runner::StepRun {
 			attends = attends || !hp.is_recurrent(il);
 		qs = QsaIn::shape(hp, n_past, T);
 	}
+	~StepRun() { r.give_back(*this); }
+	StepRun(const StepRun &) = delete;
+	StepRun &operator=(const StepRun &) = delete;
 
 	// the step's inputs; the tokens join the state's. False: the tables' rows could not be had
 	bool prepare()
@@ -629,6 +613,76 @@ struct Runner::StepRun {
 		return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, attends ? qs.n_new : 0, place, mx, flags };
 	}
 };
+
+// The scratch a step took along (Turn) back to the Runner once its graph is done with, the larger one
+// kept if the Runner has made another meanwhile
+void Runner::give_back(StepRun &s)
+{
+	if (s.held && (!scratch || s.held->bytes() > scratch->bytes()))
+		scratch = std::move(s.held);
+	s.held.reset();
+}
+
+// Run b on the step's inputs: set them, compute (with the CPU padded if it is; letting it go between ops
+// if the step has a turn), keep the probes. t0: when the graph's build (or lookup) began.
+void Runner::run(StepRun &s, Built &b, uint64_t t0)
+{
+	const Inputs &d = s.d;
+	for (int k = 0; k < IN_N; k++)
+		if (b.in[k] && b.in[k]->buffer) {	// inputs no op reads are not allocated
+			if (!d.data[k])
+				die("a graph's input %d has no data", k);
+			ggml_backend_tensor_set(b.in[k], d.data[k], 0, ggml_nbytes(b.in[k]));
+		}
+	if (b.has_qi) {
+		if (b.ran)	// built for an earlier step: its QSA inputs are that step's
+			b.qi.fill(m.hl, d.n_past, d.T, d.n_kv);
+		b.qi.set();
+	}
+	b.ran = true;
+	pad.point();		// building the graph and the host's work since the last graph
+	// Mid-graph, the CPU let go: what was computed so far settled first (as before what it made goes
+	// out), the step's times and padding put aside meanwhile (another step's are counted in them), and
+	// a graph not kept takes the scratch it is in along
+	struct Mid final : Between {
+		Runner &r;
+		StepRun &s;
+		const bool own;		// the graph's buffer is its own (kept)
+		uint64_t waited = 0;
+		Mid(Runner &r_, StepRun &s_, bool own_) : r(r_), s(s_), own(own_) {}
+		bool wanted() override { return s.in.turn->wanted(); }
+		void give() override
+		{
+			r.pad.settle();
+			if (!own && !s.held)
+				s.held = std::move(r.scratch);
+			const StepTimes mine = r.times;
+			const PadCounts padded = r.pad.n;
+			const uint64_t w0 = mono_ns();
+			s.in.turn->give();
+			const uint64_t w = mono_ns() - w0;
+			r.times = mine;
+			r.pad.n = padded;
+			r.pad.resume();
+			r.times.wait += w;
+			r.times.gave++;
+			waited += w;
+		}
+	} mid(*this, s, b.ga != nullptr);
+	Turn *turn = s.in.turn;
+	const uint64_t t1 = mono_ns();
+	pad.compute(turn && turn->be ? turn->be : be, b.gf, turn ? &mid : nullptr);
+	times.build += t1 - t0;
+	times.compute += mono_ns() - t1 - mid.waited;
+	times.graphs++;
+	for (const auto &[name, t] : b.named) {
+		if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t))
+			die("probe %s is not contiguous f32", name.c_str());
+		Probe p{ name, { t->ne[0], t->ne[1], t->ne[2], t->ne[3] }, std::vector<float>(ggml_nelements(t)) };
+		ggml_backend_tensor_get(t, p.data.data(), 0, ggml_nbytes(t));
+		out_probes.push_back(std::move(p));
+	}
+}
 
 bool Runner::away(const std::function<bool()> &wait)
 {
@@ -710,7 +764,7 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 	const Hparams &hp = s.hp;
 	const GraphKey k = s.key(-1, 0, s.head_flags);
 	std::unique_ptr<Built> once;
-	Built &b = graph(k, s.keep, s.T, hp, [&](Builder &bd) {
+	Built &b = graph(s, k, s.keep, s.T, hp, [&](Builder &bd) {
 		G &g = bd.g;
 		ggml_tensor *res = m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, s.E, s.HC, s.T);
 		for (int il = m.first; il <= m.last; il++) {
@@ -725,7 +779,7 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 		}
 		bd.out(s.head ? head_graph(g, m, res, s.in.all_logits) : res);
 	}, once);
-	run(b, s.d, t_start);
+	run(s, b, t_start);
 	get(b.outs[0], s.head ? s.out.logits : s.out.hidden);
 }
 
@@ -773,14 +827,14 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 	};
 	std::vector<float> partial, wts, lw;	// a partial sum, then the sum; the router's weights
 	std::vector<int32_t> sel, lid;
-	auto sum = [&](int il, int k) { return away([&] { return s.ex->sum(il, k, partial); }); };
+	auto sum = [&](int il, int k) { return away([&] { return s.ex->sum(il, k, partial); }) && s.ex->finish(il, k, partial); };
 	auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
 		const uint64_t t0 = mono_ns();
-		Built &b = graph(k, keep, T, hp, build, once);
+		Built &b = graph(s, k, keep, T, hp, build, once);
 		s.d.data[IN_CUR] = partial.data();
 		s.d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
 		s.d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
-		run(b, s.d, t0);
+		run(s, b, t0);
 		for (int c = 0; c < C_N; c++)
 			if (b.carried[c])
 				src[c] = b.carried[c];

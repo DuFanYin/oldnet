@@ -30,7 +30,7 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 | topology | switches | links between switches |
 |---|---|---|
 | `star` | one access switch | none |
-| `tree` | access switches of `leaf_size` nodes under a core switch | one from each access switch to the core |
+| `tree` | access switches of `leaf_size` nodes (or as `leaves` puts them) under a core switch | one from each access switch to the core |
 | `leaf-spine` | access switches and `spines` spine switches | one from each access switch to each spine |
 | `ring` | access switches (at least 3) | each to the next, the last to the first |
 
@@ -97,7 +97,8 @@ mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a m
 [network]
 impl = "netem"
 topology = "tree"          # star, tree, leaf-spine, ring
-leaf_size = 8              # not for a star: nodes per access switch; must divide count
+leaf_size = 8              # not for a star: nodes per access switch, consecutive ones; must divide count
+# leaves = [0, 0, 1, 1]    # or instead: each node's access switch (0, 1, ..., every one with a node)
 spines = 2                 # leaf-spine only
 access = { rate = "1gbit", delay = "0.2ms", jitter = "0ms", loss = "0%" }
 fabric = { rate = "10gbit", delay = "0.3ms" }   # not for a star: links between switches
@@ -127,7 +128,7 @@ Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine i
 
 With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
 
-The access switches' bridges snoop IGMP, as managed switches do: multicast goes only to the ports of nodes that joined its group, and no switch routes it, so a stage must sit under one access switch (`experiments.run` puts every node on one switch). Each access switch has its querier on a bridge of its own (`q`, joined to `br` by a veth; a bridge that is its own querier floods all multicast in this kernel), whose port on `br` is not a multicast router port, so it gets no copy of the groups' traffic; it sends its first queries a second apart, and the bridges trust the reports after one second, so a run's multicast is confined well before its nodes have loaded. `verify` checks it: a node that did not join, under the same switch or another, gets the queries and nothing else, and nothing reaches the bridge itself or the fabric links.
+The access switches' bridges snoop IGMP, as managed switches do: multicast goes only to the ports of nodes that joined its group, and no switch routes it, so a stage's nodes sit under one access switch (`experiments.run --topology` puts every node under its home stage's, [experiments.md](experiments.md)), and a node of the stage under another gets its partial sums in datagrams of its own (the protocol knows each node's switch from the plan). Each access switch has its querier on a bridge of its own (`q`, joined to `br` by a veth; a bridge that is its own querier floods all multicast in this kernel), whose port on `br` is not a multicast router port, so it gets no copy of the groups' traffic; it sends its first queries a second apart, and the bridges trust the reports after one second, so a run's multicast is confined well before its nodes have loaded. `verify` checks it: a node that did not join, under the same switch or another, gets the queries and nothing else, and nothing reaches the bridge itself or the fabric links.
 
 `check` and `up` refuse a config whose nodes need more CPUs or memory than the container has, or CPUs outside its cpuset.
 

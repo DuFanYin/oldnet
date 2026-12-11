@@ -2,7 +2,7 @@
 // compute, a made-up network, virtual time, faults (the design notes, section 12). The same
 // seed gives the same run.
 //
-// usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--leaf 0]
+// usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--leaf 0 | --leaf-stages K]
 //                     [--requests 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seconds 600] [--settle 15]
 //                     [--seed 1] [--set name=value]...  (the protocol's settings, protocol/layout.h)
 //                     the network: [--loss 0] [--jitter 0] [--queue] [--dup P] [--late P] [--late-s 5]

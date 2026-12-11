@@ -404,25 +404,65 @@ void test_reduce_partials()
 	CHECK(reduce_partials({}, false, 0, why).empty() && why.empty());
 }
 
-// the CPU's turns go in the order they were asked for
+// the CPU's turns: by claim (fewer tokens, then the lower request), equal claims in the order they were
+// asked for; the holder is outranked by a claim before its own waiting, and yields to it
 void test_turns()
 {
+	auto order_of = [](const std::vector<uint64_t> &claims) {
+		Turns cpu;
+		std::vector<int> order;
+		cpu.lock(Turns::claim(1, 0));
+		std::vector<std::thread> th;
+		for (int k = 0; k < (int)claims.size(); k++) {
+			th.emplace_back([&, k] {
+				cpu.lock(claims[k]);
+				order.push_back(k);
+				cpu.unlock();
+			});
+			sleep_ns(20000000);	// each asks before the next
+		}
+		cpu.unlock();
+		for (auto &t : th)
+			t.join();
+		return order;
+	};
+	const uint64_t a = Turns::claim(1, 7);
+	CHECK((order_of({ a, a, a, a }) == std::vector<int>{ 0, 1, 2, 3 }));
+	CHECK((order_of({ Turns::claim(8, 1), Turns::claim(1, 9), Turns::claim(8, 0), Turns::claim(1, 9), Turns::claim(4, 5) }) ==
+	       std::vector<int>{ 1, 3, 4, 2, 0 }));
+	CHECK(Turns::claim(1, 0xffffffffu) < Turns::claim(2, 0) && Turns::claim(0, 0) < Turns::claim(1, 0));
+
 	Turns cpu;
 	std::vector<int> order;
-	cpu.lock();
-	std::vector<std::thread> th;
-	for (int k = 0; k < 4; k++) {
-		th.emplace_back([&, k] {
-			cpu.lock();
-			order.push_back(k);
-			cpu.unlock();
-		});
-		sleep_ns(20000000);	// each asks before the next
-	}
+	cpu.lock(Turns::claim(8, 3));
+	const bool alone = !cpu.outranked();
+	std::thread later([&] {			// after the holder: no matter
+		cpu.lock(Turns::claim(8, 4));
+		order.push_back(2);
+		cpu.unlock();
+	});
+	sleep_ns(20000000);
+	const bool behind = !cpu.outranked();
+	std::thread first([&] {			// before it
+		cpu.lock(Turns::claim(1, 9));
+		order.push_back(1);
+		cpu.unlock();
+	});
+	for (int i = 0; i < 1000 && !cpu.outranked(); i++)
+		sleep_ns(1000000);
+	const bool outranked = cpu.outranked();
+	order.push_back(0);
+	cpu.yield();				// to the one before it, then back before the one after it
+	order.push_back(3);
+	const bool again = !cpu.outranked();
 	cpu.unlock();
-	for (auto &t : th)
-		t.join();
-	CHECK((order == std::vector<int>{ 0, 1, 2, 3 }));
+	later.join();
+	first.join();
+	CHECK(alone);
+	CHECK(behind);
+	CHECK(outranked);
+	CHECK(again);
+	CHECK((order == std::vector<int>{ 0, 1, 3, 2 }));
 }
 
 // a shard server destroyed while it serves a fetch: its threads end at once, the fetch fails

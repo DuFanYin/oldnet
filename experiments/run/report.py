@@ -119,7 +119,9 @@ def report(a, d, prompts, want, seen):
     tot = {n: sum(c.get(n, 0) for c in counts.values()) for n in NAMES}
     lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, {tot['out_udp']} udp, "
                  f"{tot['out_mc']} multicast), dropped going out {tot['dropped']}")
-    lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), "
+    away = (f", to nodes under another switch {tot['pushed_away']} ({tot['pushed_away_bytes'] / 1e6:.1f} MB)"
+            if any("pushed_away" in c for c in counts.values()) else "")     # nodes that count them
+    lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB){away}, "
                  f"by rule L {tot['pushed_rule_l']} ({tot['pushed_rule_l_bytes'] / 1e6:.2f} MB, "
                  f"{tot['rule_l_times']} times); answered {tot['answered']} "
                  f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "
@@ -128,6 +130,9 @@ def report(a, d, prompts, want, seen):
     lines.append(f"  pulls {tot['pulls']} (at once {tot['pulls_at_once']} times; names: partial sums "
                  f"{tot['pulled_partials']}, inputs {tot['pulled_inputs']}, tokens {tot['pulled_tokens']}); said no "
                  f"{tot['said_no']}; values kept at most {kept / 1e6:.2f} MB a node")
+    if any("pieces_whole" in c for c in counts.values()):     # nodes that count them
+        lines.append(f"  multicast messages in pieces put together {tot['pieces_whole']}, given up "
+                     f"{tot['pieces_given_up']}, pieces that did not fit {tot['pieces_wrong']}")
     lines += step_times(counts, a.stages, a.P, a.padding.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}

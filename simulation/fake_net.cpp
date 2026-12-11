@@ -450,7 +450,8 @@ void World::reflow()
 		fn(ok);
 }
 
-// to the nodes that are on a shard of the sender's stage now (they joined the stage's multicast group)
+// to the nodes that are on a shard of the sender's stage now (they joined the stage's multicast group) under
+// the sender's access switch: the switches do not route multicast (docs/emulator.md)
 void World::NodeIo::multicast(Msg &&m)
 {
 	const int g = w.lay.stage(w.nodes[id].protocol->shard);
@@ -461,7 +462,8 @@ void World::NodeIo::multicast(Msg &&m)
 	}
 	for (int n = 0; n < w.lay.N; n++) {
 		const Node &nd = w.nodes[n];
-		if (n != id && w.alive(n) && nd.protocol->shard >= 0 && w.lay.stage(nd.protocol->shard) == g)
+		if (n != id && w.alive(n) && nd.protocol->shard >= 0 && w.lay.stage(nd.protocol->shard) == g &&
+		    w.leaf_of(n) == w.leaf_of(id))
 			w.send(id, n, Msg(m), false);
 	}
 	w.mc_out = 0;

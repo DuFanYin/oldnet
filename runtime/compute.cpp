@@ -137,10 +137,28 @@ void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, 
 	RequestState &c = *it->second;
 	{
 		std::lock_guard<std::mutex> g(c.mu);
-		if (!c.waiting || c.has_sum || c.w_state_version != state_version || c.w_step != step || c.w_allreduce != allreduce)
+		if (!c.waiting || c.has_sum || c.has_partials || c.w_state_version != state_version || c.w_step != step ||
+		    c.w_allreduce != allreduce)
 			return;
 		c.sum = std::move(s);
 		c.has_sum = true;
+	}
+	c.cv.notify_all();
+}
+
+void RealCompute::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
+{
+	auto it = requests.find(req_id);
+	if (it == requests.end())
+		return;
+	RequestState &c = *it->second;
+	{
+		std::lock_guard<std::mutex> g(c.mu);
+		if (!c.waiting || c.has_sum || c.has_partials || c.w_state_version != state_version || c.w_step != step ||
+		    c.w_allreduce != allreduce)
+			return;
+		c.partials = std::move(partials);
+		c.has_partials = true;
 	}
 	c.cv.notify_all();
 }
@@ -181,15 +199,6 @@ std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials
 	return out;
 }
 
-std::vector<char> RealCompute::sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
-{
-	std::string why;
-	std::vector<char> s = reduce_partials(partials, allreduce >= head_allreduces(slice_main), plan.break_sum, why);
-	if (!why.empty())
-		logf("request %u step %d all-reduce %u: %s", req_id, step, allreduce, why.c_str());
-	return s;
-}
-
 void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 {
 	reap();
@@ -198,7 +207,6 @@ void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 		dying.push_back(c);
 	}
 	requests.clear();
-	slice_main = slot.slice_of(shard);
 	net.join_group(plan.lay.stage(shard));
 	slot.load(shard, from, load_epoch_, disk.holds(shard), [wait_for = dying] {
 		for (const auto &c : wait_for)
@@ -213,6 +221,17 @@ void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 void RealCompute::run(std::shared_ptr<RequestState> cp)
 {
 	RequestState &c = *cp;
+	struct Own {
+		ggml_backend_t &be;
+		~Own()
+		{
+			if (be)
+				ggml_backend_free(be);
+			be = nullptr;
+		}
+	} own{ c.be };
+	if (plan.threads == 1)	// its steps let the CPU go mid-graph (Turn)
+		c.be = cpu_backend(1);
 	for (;;) {
 		Op op;
 		{
@@ -223,7 +242,8 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			if (op.no < c.cut)	// asked before a forget, restore or load
 				continue;
 		}
-		cpu.lock();
+		c.claim = Turns::claim(op.kind == Op::STEP ? op.job.T : 1, c.id);
+		cpu.lock(c.claim);
 		bool cut;
 		{
 			std::lock_guard<std::mutex> g(c.mu);
@@ -234,9 +254,7 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			continue;
 		}
 		if (op.kind == Op::FORGET) {
-			if (c.st && slot.runner)
-				slot.runner->forget(*c.st);
-			c.st.reset();
+			c.st.reset();	// its graphs go with it (StateWatch)
 			note_graphs();
 			cpu.unlock();
 			c.finished = true;
@@ -268,7 +286,6 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			if (!c.st->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
 				logf("WRONG: request %u: %zu bytes at %d to restore at %d, not a state of this shard", c.id,
 				     op.blob.size(), at, op.n_past);
-				slot.runner->forget(*c.st);
 				c.st.reset();
 				lost(load_epoch_, c.id, op.state_version);
 			} else
@@ -278,17 +295,17 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 	}
 }
 
-// Wait at an all-reduce, the CPU held: the partial sum to the protocol, the CPU given up, the sum taken (or the step
-// left: false), the CPU taken again.
+// Wait at an all-reduce, the CPU held: the partial sum to the protocol, the CPU given up, the sum or the partial sums
+// taken (or the step left: false), the CPU taken again.
 bool RealCompute::wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
-			   std::vector<char> &out, uint64_t &cpu_ns)
+			   Given &out, uint64_t &cpu_ns)
 {
 	{
 		std::lock_guard<std::mutex> g(c.mu);
 		if (no < c.cut)
 			return false;
 		c.waiting = true;
-		c.has_sum = false;
+		c.has_sum = c.has_partials = false;
 		c.w_state_version = j.state_version;
 		c.w_step = j.step;
 		c.w_allreduce = allreduce;
@@ -300,16 +317,36 @@ bool RealCompute::wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, c
 	bool got;
 	{
 		std::unique_lock<std::mutex> g(c.mu);
-		c.cv.wait(g, [&] { return c.has_sum || no < c.cut; });
-		got = c.has_sum;
+		c.cv.wait(g, [&] { return c.has_sum || c.has_partials || no < c.cut; });
+		got = c.has_sum || c.has_partials;
+		out.partials = c.has_partials;
+		out.sum = std::move(c.sum);
+		out.parts = std::move(c.partials);
 		c.waiting = false;
-		c.has_sum = false;
-		out = std::move(c.sum);
+		c.has_sum = c.has_partials = false;
 	}
 	const uint64_t c0 = now_ns();
-	cpu.lock();
+	cpu.lock(c.claim);
 	cpu_ns += now_ns() - c0;
 	return got;
+}
+
+// The all-reduce's sum: as given, or the partial sums given added, and then given back to the protocol (empty: they
+// cannot be added, logged)
+std::vector<char> RealCompute::sum_of(const RequestState &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given)
+{
+	if (!given.partials)
+		return std::move(given.sum);
+	std::string why;
+	std::vector<char> s = reduce_partials(given.parts, head, plan.break_sum, why);
+	if (s.empty()) {
+		logf("WRONG: request %u step %d all-reduce %u: %s", c.id, j.step, allreduce, why.c_str());
+		return s;
+	}
+	later([load_epoch_, req_id = c.id, state_version = j.state_version, step = j.step, allreduce, s2 = s](NodeProtocol &k) mutable {
+		k.sum_made(now_ns(), load_epoch_, req_id, state_version, step, allreduce, std::move(s2));
+	});
+	return s;
 }
 
 void RealCompute::step(RequestState &c, Op &op)
@@ -343,19 +380,24 @@ void RealCompute::step(RequestState &c, Op &op)
 		bool bad = false;	// a sum not of this all-reduce: the step is left
 		uint64_t waited = 0;	// at the all-reduces, the CPU taken again after them included
 		uint64_t cpu_waited = 0;	// ... of it, for the CPU
+		Given given;
 		Ex(RealCompute &rc_, RequestState &c_, uint64_t no_, uint32_t load_epoch_, const Job &j_, int first_)
 			: rc(rc_), c(c_), no(no_), load_epoch(load_epoch_), j(j_), first(first_) {}
 		bool sum(int il, int k, std::vector<float> &v) override
 		{
-			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size())), s;
+			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size()));
 			const uint64_t w0 = now_ns();
-			const bool ok = rc.wait_sum(c, no, load_epoch, j, (uint32_t)(2 * (il - first) + k), std::move(p), s, cpu_waited);
+			const bool ok = rc.wait_sum(c, no, load_epoch, j, (uint32_t)(2 * (il - first) + k), std::move(p), given, cpu_waited);
 			waited += now_ns() - w0;
-			if (!ok)
-				return false;
+			return ok;
+		}
+		bool finish(int il, int k, std::vector<float> &v) override	// the CPU held, padded
+		{
+			const std::vector<char> s = rc.sum_of(c, load_epoch, j, (uint32_t)(2 * (il - first) + k), false, std::move(given));
 			if (s.size() != v.size() * sizeof(float)) {
-				rc.logf("WRONG: request %u step %d: a sum of %zu bytes for %zu", c.id, j.step, s.size(),
-					v.size() * sizeof(float));
+				if (!s.empty())
+					rc.logf("WRONG: request %u step %d: a sum of %zu bytes for %zu", c.id, j.step, s.size(),
+						v.size() * sizeof(float));
 				bad = true;
 				return false;
 			}
@@ -363,16 +405,32 @@ void RealCompute::step(RequestState &c, Op &op)
 			return true;
 		}
 	} ex(*this, c, op.no, load_epoch_, j, slice.first);
+	// mid-graph, the CPU to a step to go first (Turns::outranked), on the request's own backend
+	struct Mid final : Turn {
+		Turns &cpu;
+		Ex &ex;
+		Mid(Turns &cpu_, Ex &ex_) : cpu(cpu_), ex(ex_) {}
+		bool wanted() override { return cpu.outranked(); }
+		void give() override
+		{
+			const uint64_t w0 = now_ns();
+			cpu.yield();
+			const uint64_t w = now_ns() - w0;
+			ex.waited += w;
+			ex.cpu_waited += w;
+		}
+	} mid(cpu, ex);
+	mid.be = c.be;
 	StepIn in;
 	in.tokens = j.tokens.data();
 	in.hidden = slice.first > 0 ? (const float *)j.hidden.data() : nullptr;
 	in.T = j.T;
 	in.skip_head = !final;
+	in.turn = c.be ? &mid : nullptr;
 	StepOut out;
 	const uint64_t s0 = now_ns();
 	runner.step(st, in, out, plan.lay.P > 1 ? &ex : nullptr);
 	if (out.left) {		// left at an all-reduce: the state is half written
-		runner.forget(st);
 		c.st.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
 			lost(load_epoch_, c.id, j.state_version);
@@ -391,17 +449,19 @@ void RealCompute::step(RequestState &c, Op &op)
 		const int i = greedy(out.logits.data(), rows);
 		int32_t token = (int32_t)(slice.head_lo + i);
 		if (plan.lay.P > 1) {	// the stage's best: one more all-reduce
-			std::vector<char> p(8), s;
+			std::vector<char> p(8);
 			memcpy(p.data(), &token, 4);
 			memcpy(p.data() + 4, &out.logits[i], 4);
 			const uint64_t w0 = now_ns();
-			const bool ok = wait_sum(c, op.no, load_epoch_, j, head_allreduces(slice), std::move(p), s, ex.cpu_waited);
+			Given given;
+			const bool ok = wait_sum(c, op.no, load_epoch_, j, head_allreduces(slice), std::move(p), given, ex.cpu_waited);
 			ex.waited += now_ns() - w0;
 			if (!ok)
 				return;
+			const std::vector<char> s = sum_of(c, load_epoch_, j, head_allreduces(slice), true, std::move(given));
 			if (s.size() != 8) {
-				logf("WRONG: request %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());
-				runner.forget(st);
+				if (!s.empty())
+					logf("WRONG: request %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());
 				c.st.reset();
 				lost(load_epoch_, c.id, j.state_version);
 				return;
@@ -418,6 +478,7 @@ void RealCompute::step(RequestState &c, Op &op)
 	tm.cpu_ns += ex.cpu_waited;
 	tm.compute_ns += now_ns() - s0 - ex.waited;
 	tm.late_ns += out.times.late;
+	tm.gave += (uint64_t)out.times.gave;
 	later([load_epoch_, req_id = c.id, state_version = j.state_version, stp = j.step, d = std::move(d)](NodeProtocol &k) mutable {
 		k.done(now_ns(), load_epoch_, req_id, state_version, stp, std::move(d));
 	});
@@ -444,10 +505,10 @@ std::string RealCompute::times_line() const
 	snprintf(b, sizeof(b),
 		 "steps: decode %llu (computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); prompt %llu of %llu tokens "
 		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); late %.3f s; graphs kept %zu (%.2f MiB, at most "
-		 "%.2f MiB), built %llu, run again %llu, evicted %llu",
+		 "%.2f MiB), built %llu, run again %llu, evicted %llu; the CPU let go mid-graph %llu times",
 		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.allreduce_ns / 1e9, d.cpu_ns / 1e9, (unsigned long long)p.steps,
 		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.allreduce_ns / 1e9, p.cpu_ns / 1e9,
 		 (d.late_ns + p.late_ns) / 1e9, g.kept, g.bytes / 1048576.0, g.most / 1048576.0, (unsigned long long)g.built,
-		 (unsigned long long)g.again, (unsigned long long)g.evicted);
+		 (unsigned long long)g.again, (unsigned long long)g.evicted, (unsigned long long)(d.gave + p.gave));
 	return b;
 }

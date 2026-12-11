@@ -12,6 +12,7 @@ from pathlib import Path
 
 import experiments.run as package
 from emulator import give_back, runs_dir
+from emulator.network import TOPOLOGIES
 from emulator.stats import parse_list
 from experiments import BUILD, MODEL, model_tag
 from experiments.model_check import ref_dir, ref_dir_long
@@ -96,6 +97,14 @@ def parser():
                          "host: the network only)")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: CCD "
                     "0-2's 45 threads; with --pad-sleep one thread of each core of CCD 0-2 but the first)")
+    ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
+                    help="emulated: the switches (emulator/network.py): star, one access switch; tree, leaf-spine, "
+                    "ring, access switches of --leaf-stages stages each, every node under its home stage's (the "
+                    "switches do not route multicast) and the clients under the first")
+    ap.add_argument("--leaf-stages", type=int, default=1, metavar="K", help="not a star: stages an access switch")
+    ap.add_argument("--spines", type=int, default=2, help="leaf-spine: the spine switches")
+    ap.add_argument("--fabric", default=None, metavar="RATE/DELAY", help="not a star: the links between switches, "
+                    "e.g. 1gbit/0.3ms (default emulator/topologies/tree32.toml's, 10gbit/0.3ms)")
     ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
@@ -165,11 +174,35 @@ def options(argv=None, checking=True):
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
             cpus_of(a)
-    elif a.node_mem or a.loss or a.cpus or a.pad_sleep:
-        sys.exit(f"{PROG}: --node-mem, --loss, --cpus and --pad-sleep are the emulator's (--emulate)")
+    elif a.node_mem or a.loss or a.cpus or a.pad_sleep or a.topology != "star":
+        sys.exit(f"{PROG}: --node-mem, --loss, --cpus, --pad-sleep and --topology are the emulator's (--emulate)")
+    switches(a)
     if a.pad_sleep and a.emulate == "host":
         sys.exit(f"{PROG}: --pad-sleep: the host's CPU is not padded (--emulate duo256m)")
     return a
+
+
+def switches(a):
+    """--topology's options checked, and --fabric made the emulator's {"rate", "delay"}"""
+    if a.topology == "star":
+        if a.leaf_stages != 1 or a.spines != 2 or a.fabric:
+            sys.exit(f"{PROG}: --leaf-stages, --spines and --fabric are for a topology of several switches")
+        return
+    if a.leaf_stages < 1:
+        sys.exit(f"{PROG}: --leaf-stages: at least 1")
+    leaves = -(-a.stages // a.leaf_stages)
+    if leaves < (3 if a.topology == "ring" else 2):
+        sys.exit(f"{PROG}: --topology {a.topology}: {leaves} access switch(es) of {a.leaf_stages} stage(s) "
+                 f"({a.stages} stages); a ring needs 3, the others 2 (one switch: star)")
+    if a.topology != "leaf-spine" and a.spines != 2:
+        sys.exit(f"{PROG}: --spines: only for leaf-spine")
+    if a.spines < 1:
+        sys.exit(f"{PROG}: --spines: at least 1")
+    if a.fabric:
+        rate, _, delay = a.fabric.partition("/")
+        if not rate or not delay:
+            sys.exit(f"{PROG}: --fabric RATE/DELAY, e.g. 1gbit/0.3ms")
+        a.fabric = {"rate": rate, "delay": delay}
 
 
 def cpus_of(a):
@@ -201,7 +234,8 @@ def write_plan(a, d, place, log_t0):
     if a.break_sum:
         lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
-    lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" for i in range(a.N)]
+    lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + (f" {place.leaf(i)}" if place.leaf(i) is not None else "")
+              for i in range(a.N)]
     (d / "plan.txt").write_text("\n".join(lines) + "\n")
     return d / "plan.txt"
 

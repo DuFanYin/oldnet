@@ -3,10 +3,14 @@
 //
 // Each request with a state here has a thread of its own that does what the protocol asks of it in
 // order: steps, snapshots, restores, and at last forgetting it. The node's CPU (its Runner) is held
-// by one of them at a time, taken in turn (Turns). A step that reaches an all-reduce gives its partial
-// sum to the protocol, gives up the CPU and waits for the sum (sum_in): meanwhile another request's
-// step is computed. That is all that keeps several requests from waiting on each other in a circle
-// (yielding, the design notes).
+// by one of them at a time (Turns: the steps of fewer tokens first, then the lower request number, so
+// that every node of a stage computes the same request's step at once). A step that reaches an all-reduce
+// gives its partial sum to the protocol, gives up the CPU and waits for the stage's partial sums (add) or
+// their sum (sum_in): meanwhile another request's step is computed. With the CPU again it adds them, as part
+// of its own work (Exchange::finish: padded), and gives the sum back (NodeProtocol::sum_made). That is all
+// that keeps several requests from waiting on each other in a circle (yielding, the design notes). A step
+// also lets the CPU go mid-graph, between two ops, when one to go first waits for it (model/runner.h's
+// Turn; with threads 1, on a CPU backend of the request's own).
 //
 // forget, restore and load leave what was asked before them: a step under way stops at its next
 // all-reduce (its state is given up), and one between its last all-reduce and its end finishes and calls back
@@ -37,7 +41,7 @@ struct RealCompute : Compute {
 	NodeProtocol *protocol = nullptr;
 
 	void compute(Job &&j) override;
-	std::vector<char> sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
+	void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 	void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
 	void forget(uint32_t req_id) override;
 	void snapshot(uint32_t req_id, uint32_t state_version) override;
@@ -51,6 +55,7 @@ struct RealCompute : Compute {
 	struct StepTimes {
 		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, allreduce_ns{ 0 }, cpu_ns{ 0 };
 		std::atomic<uint64_t> late_ns{ 0 };	// padding slept: woken after the work was due (of compute_ns)
+		std::atomic<uint64_t> gave{ 0 };	// the CPU let go mid-graph (its wait is in cpu_ns)
 	} times[2];
 	// and the graphs the shard's Runner keeps, since the shard was loaded (model/runner.h)
 	std::string times_line() const;
@@ -79,11 +84,14 @@ private:
 		bool waiting = false;		// a step waits at this all-reduce for its sum
 		uint32_t w_state_version = 0, w_allreduce = 0;
 		int32_t w_step = 0;
-		bool has_sum = false;
+		bool has_sum = false, has_partials = false;
 		std::vector<char> sum;
+		std::vector<std::vector<char>> partials;
 		std::atomic<bool> finished{ false };
 		std::thread th;
 		std::unique_ptr<State> st;	// its thread's
+		uint64_t claim = 0;		// on the CPU (Turns) for what its thread does now
+		ggml_backend_t be = nullptr;	// its steps', with threads 1 (Turn); its thread's
 	};
 
 	const Plan &plan;
@@ -95,7 +103,6 @@ private:
 	std::map<uint32_t, std::shared_ptr<RequestState>> requests;
 	std::vector<std::shared_ptr<RequestState>> dying;
 	uint64_t op_no = 0;
-	Slice slice_main;			// the shard being read or held: its all-reduces (sum)
 	struct Backend {
 		ggml_backend_t be;
 		~Backend() { ggml_backend_free(be); }
@@ -108,8 +115,15 @@ private:
 	void reap();
 	void run(std::shared_ptr<RequestState> c);
 	void step(RequestState &c, Op &op);
+	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add
+	struct Given {
+		bool partials = false;
+		std::vector<char> sum;
+		std::vector<std::vector<char>> parts;
+	};
 	bool wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
-		      std::vector<char> &sum, uint64_t &cpu_ns);
+		      Given &given, uint64_t &cpu_ns);
+	std::vector<char> sum_of(const RequestState &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
 	// the step could not be done or the state not taken: the protocol is told the state is gone

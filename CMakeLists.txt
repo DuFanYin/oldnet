@@ -48,7 +48,7 @@ target_link_libraries(pad-bench model)
 
 # protocol/: the distributed system's rules, using the model only through Model, State, Runner and Exchange
 add_library(protocol STATIC protocol/layout.cpp protocol/msg.cpp protocol/node.cpp protocol/record.cpp
-            protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/relay.cpp protocol/client.cpp
+            protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/pieces.cpp protocol/relay.cpp protocol/client.cpp
             protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp)
 
 # simulation/: the protocol in one process, with a made-up network and compute and virtual time

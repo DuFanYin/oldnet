@@ -58,12 +58,12 @@ uint64_t NodeProtocol::value_bytes(const RequestState &c, const Name &n) const
 
 // How much longer than the wait the values waited for may take to come (M47, W): their bytes on
 // this node's link down, and the most a node that pushes one of them sends of it one after another
-// on its link up (to each node of the stage's other shards, when too large for a datagram; to each
-// node of this shard, what the stage before hands on). Its directory says how many those are.
+// on its link up (a partial sum once, to the stage, and once to each node of the stage under another
+// switch; what the stage before hands on, to each node of this shard: its directory says how many
+// those are).
 uint64_t NodeProtocol::on_the_way(const RequestState &c) const
 {
 	uint64_t down = 0, up = 0;
-	const int g = lay.stage(shard);
 	for (const Name &n : c.wait.block) {
 		if (n.kind != V_PARTIAL && n.kind != V_HIDDEN)
 			continue;
@@ -71,14 +71,67 @@ uint64_t NodeProtocol::on_the_way(const RequestState &c) const
 		uint64_t fan = 1;
 		if (n.kind == V_HIDDEN)
 			fan += directory.holders(shard).size();
-		else if (b > (uint64_t)set.multicast_max)
-			for (int kk = 0; kk < lay.P; kk++)
-				if (lay.shard(g, kk) != n.at)
-					fan += directory.holders(lay.shard(g, kk)).size();
+		else if (switches && n.at >= 0 && n.at < lay.S)
+			fan = partial_fan(n.at);
 		down += b;
 		up = std::max(up, fan * b);
 	}
 	return down || up ? link_ns(down) + link_ns(up) : 0;
+}
+
+// The access switches do not route multicast (docs/emulator.md): a partial sum multicast reaches only the
+// nodes of the stage under the sender's switch, and each of the others gets a copy of its own, in the
+// same datagrams. The layout says which switch each node is under; one switch (as before them) changes
+// nothing.
+void NodeProtocol::note_switches()
+{
+	for (int n = 0; n < lay.N && n < (int)lay.leaf.size(); n++) {
+		switches |= lay.leaf[n] != lay.leaf[0];
+		homes_under[{ lay.leaf[n], lay.stage(lay.home(n)) }]++;
+	}
+}
+
+// a node's switch (-1: a client, or one the layout does not place)
+int NodeProtocol::switch_of(int x) const
+{
+	return x >= 0 && x < lay.N && x < (int)lay.leaf.size() ? lay.leaf[x] : -1;
+}
+
+// Node x on shard q: the nodes of the other shards of q's stage under another switch than x's (into away),
+// and whether one is under x's: one the directory has, or one whose home shard is on the stage (early on
+// the directory may not have them yet)
+bool NodeProtocol::near_and_away(int x, int q, std::vector<int> &away) const
+{
+	const int sw = switch_of(x), g = lay.stage(q);
+	auto h = homes_under.find({ sw, g });
+	bool near = h != homes_under.end() && h->second > (lay.stage(lay.home(x)) == g ? 1 : 0);
+	for (int r = 0; r < lay.P; r++) {
+		if (r == lay.rank(q))
+			continue;
+		for (int y : directory.holders(lay.shard(g, r)))
+			if (y == x)
+				continue;
+			else if (switch_of(y) == sw)
+				near = true;
+			else
+				away.push_back(y);
+	}
+	return near;
+}
+
+// the most a node of shard q sends of a partial sum one after another on its link up: once to the stage
+// (when a node of it is under its switch), and once to each node of the stage under another, this node
+// among them (it waits for the partial sum: it is on the stage; its directory does not have itself)
+uint64_t NodeProtocol::partial_fan(int q) const
+{
+	uint64_t most = 1;
+	std::vector<int> away;
+	for (int x : directory.holders(q)) {
+		away.clear();
+		const bool near = near_and_away(x, q, away), me = switch_of(id) != switch_of(x);
+		most = std::max<uint64_t>(most, (near || !me ? 1 : 0) + away.size() + (me ? 1 : 0));
+	}
+	return most;
 }
 
 // M47, R: a value sent to a node is not sent to it again before it should be there: when it leaves
@@ -89,8 +142,8 @@ bool NodeProtocol::in_flight(const Value &v, int x) const
 	auto a = v.sent.find(x);
 	if (a != v.sent.end() && now < a->second)
 		return true;
-	a = v.sent.find(-1);
-	return a != v.sent.end() && now < a->second;
+	a = v.sent.find(-1);	// the multicast: only to the nodes under this node's switch
+	return a != v.sent.end() && now < a->second && (!switches || switch_of(x) == switch_of(id));
 }
 
 void NodeProtocol::gone_to(Value &v, int x)
@@ -98,8 +151,9 @@ void NodeProtocol::gone_to(Value &v, int x)
 	v.sent[x] = up_free + lay.ns(set.partial_timeout_ms) + link_ns(v.data.size() * (uint64_t)lay.P);
 }
 
-// an all-reduce's partial sum: to the stage (multicast; too large for a datagram: to each node of the stage's other
-// shards); what the stage hands on: to the nodes of this rank in the next stage
+// an all-reduce's partial sum: to the stage (multicast, in pieces when too large for one datagram: pieces.h), and
+// the same datagrams to each node of the stage under another switch; what the stage hands on: to the nodes of
+// this rank in the next stage
 void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 {
 	if (!pusher(c))
@@ -118,21 +172,32 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 			to(x, Msg(m), true);
 			gone_to(v, x);
 		}
-	} else if (m.data.size() <= (size_t)set.multicast_max) {
-		sent();
-		on_link(m.data.size());
-		gone_to(v, -1);
-		net.multicast(std::move(m));
-	} else
-		for (int kk = 0; kk < lay.P; kk++)
-			if (kk != k)
-				for (int x : directory.holders(lay.shard(g, kk))) {
-					if (skip(x))
-						continue;
-					sent();
-					to(x, Msg(m), true);
-					gone_to(v, x);
-				}
+	} else {
+		std::vector<int> away;
+		const bool near = !switches || near_and_away(id, shard, away);
+		const size_t bytes = m.data.size();
+		std::vector<Msg> ps = pieces_of(std::move(m), (size_t)set.multicast_max);
+		if (near) {
+			count_push(by_rule_l, bytes);
+			for (Msg &p : ps) {
+				on_link(p.data.size());
+				net.multicast(away.empty() ? std::move(p) : Msg(p));
+			}
+			gone_to(v, -1);
+		}
+		for (int x : away) {
+			if (skip(x))
+				continue;
+			count_push(by_rule_l, bytes);
+			counts.pushed_away++;
+			counts.pushed_away_bytes += bytes;
+			for (const Msg &p : ps) {
+				on_link(p.data.size());
+				net.datagram(x, Msg(p));
+			}
+			gone_to(v, x);
+		}
+	}
 	v.out = up_free;
 }
 

@@ -29,6 +29,24 @@ class Counts(unittest.TestCase):
         self.assertEqual((c["decode_steps"], c["decode_compute_s"], c["prompt_tokens"]), (63, 10.448, 7))
         self.assertEqual(c["late_s"], 0.012)
 
+    def test_pieces(self):
+        c = counts_of(PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0")
+        self.assertEqual((c["values_kept_most"], c["pieces_whole"], c["pieces_given_up"], c["pieces_wrong"]),
+                         (1204416, 52, 1, 0))
+        self.assertNotIn("pieces_whole", counts_of(PROTOCOL))
+
+    def test_pushed_away(self):
+        pieces = PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0"
+        c = counts_of(pieces + "; partial sums sent to nodes under another switch 31 (253952 bytes)")
+        self.assertEqual((c["pieces_whole"], c["pushed_away"], c["pushed_away_bytes"]), (52, 31, 253952))
+        self.assertNotIn("pushed_away", counts_of(pieces))
+
+    def test_gave(self):
+        c = counts_of(STEPS + "; late 0.012 s; graphs kept 3 (1.20 MiB, at most 2.00 MiB), built 9, run again 4, "
+                      "evicted 0; the CPU let go mid-graph 17 times")
+        self.assertEqual((c["late_s"], c["gave"]), (0.012, 17))
+        self.assertNotIn("gave", counts_of(STEPS + "; late 0.012 s; graphs kept 3 (1.20 MiB, at most 2.00 MiB)"))
+
     def test_without_late(self):
         c = counts_of(STEPS)
         self.assertEqual(c["late_s"], 0.0)

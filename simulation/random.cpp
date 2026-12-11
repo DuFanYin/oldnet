@@ -85,10 +85,14 @@ Options drawn(const Options &base, int seed)
 						// chunks at once on a node unless only one is let in (M46)
 	if (!given("mem-mb"))
 		o.fc.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) ? 200 : 0;
+	// access switches with a core switch between them: of S nodes each (a replica of every shard; a stage's partial
+	// sums go to the nodes under the other switches one by one), or of a stage's nodes each (the emulator's)
 	const double p_leaf = sw.uniform();
-	if (!given("leaf"))
-		o.leaf = p_leaf < 0.3 ? S : 0;	// access switches of S nodes each, a core switch between them
-	const int leaves = o.leaf > 0 ? (N + o.leaf - 1) / o.leaf : 1;
+	if (!given("leaf") && !given("leaf-stages")) {
+		o.leaf = p_leaf < 0.15 ? S : 0;
+		o.leaf_stages = p_leaf >= 0.15 && p_leaf < 0.3 ? 1 : 0;
+	}
+	const int leaves = o.leaf > 0 ? (N + o.leaf - 1) / o.leaf : o.leaf_stages > 0 ? (o.G + o.leaf_stages - 1) / o.leaf_stages : 1;
 
 	int n_clients = o.requests;
 	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
@@ -219,6 +223,8 @@ int random_runs(const Options &base)
 		on["late-cb"] += o.fc.late_cb > 0;
 		on["mem-mb"] += o.fc.mem_mb > 0;
 		on["leaf"] += o.leaf > 0;
+		if (o.leaf_stages > 0)
+			on["leaf-stages"]++;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;

@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <condition_variable>
@@ -592,7 +593,8 @@ static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be
 // requests they are computed at once: each node is one Runner, which one request's
 // step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
 // node's compute side does), so the requests' steps interleave at every all-reduce. With reload, after
-// every step each node's state is saved and taken on by a new one (reload above).
+// every step each node's state is saved and taken on by a new one (reload above). With yield, a step also
+// lets its node go mid-graph after every o.yield ops (Turn), on a backend of its own.
 bool gen_split(const CheckOpts &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
@@ -605,18 +607,43 @@ bool gen_split(const CheckOpts &o)
 		if ((int)pr.size() + o.n_gen > n_ctx)
 			die("a prompt of %zu tokens and %d generated exceed the context", pr.size(), o.n_gen);
 	const int V = sg.m[0]->hp.n_vocab;
+	if (o.yield > 0 && sg.threads != 1)
+		die("--yield: a node's threads 1 (-t %d for --split %d)", P, P);
 	std::vector<std::mutex> cpu(P);		// a node's Runner: one step at a time
+	std::vector<std::atomic<uint64_t>> taken(P);	// times a node's Runner was taken
+	std::atomic<uint64_t> gave{ 0 }, others{ 0 };	// let go mid-graph; and another step had it meanwhile
 	struct Yield : Exchange {
 		LocalExchange ex;
 		std::mutex &cpu;
+		std::atomic<uint64_t> &taken;
 		std::unique_lock<std::mutex> *held = nullptr;
-		Yield(LocalSum &s, int r, std::mutex &c) : ex(s, r), cpu(c) {}
+		Yield(LocalSum &s, int r, std::mutex &c, std::atomic<uint64_t> &t) : ex(s, r), cpu(c), taken(t) {}
 		bool sum(int il, int k, std::vector<float> &v) override
 		{
 			held->unlock();
 			const bool on = ex.sum(il, k, v);
 			held->lock();
+			taken++;
 			return on;
+		}
+	};
+	struct Mid : Turn {
+		int every;
+		uint64_t n = 0;
+		std::unique_lock<std::mutex> *held = nullptr;
+		std::atomic<uint64_t> &taken, &gave, &others;
+		Mid(int e, std::atomic<uint64_t> &t, std::atomic<uint64_t> &g, std::atomic<uint64_t> &x)
+			: every(e), taken(t), gave(g), others(x) {}
+		bool wanted() override { return ++n % every == 0; }
+		void give() override
+		{
+			const uint64_t t0 = taken.load();
+			held->unlock();
+			std::this_thread::yield();
+			held->lock();
+			gave++;
+			if (++taken > t0 + 1)
+				others++;
 		}
 	};
 	std::vector<std::vector<int32_t>> gen(C);
@@ -627,13 +654,17 @@ bool gen_split(const CheckOpts &o)
 			LocalSum sum(P);
 			std::vector<std::unique_ptr<State>> st;
 			std::vector<std::unique_ptr<Yield>> ex;
+			std::vector<std::unique_ptr<Mid>> mid;
 			for (int k = 0; k < P; k++) {
 				{
 					std::lock_guard<std::mutex> g(cpu[k]);
 					st.push_back(std::make_unique<State>());
 					st[k]->init(*sg.m[k], sg.be[k], n_ctx);
 				}
-				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k]));
+				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k], taken[k]));
+				mid.push_back(std::make_unique<Mid>(o.yield, taken[k], gave, others));
+				if (o.yield > 0)
+					mid[k]->be = cpu_backend(1);
 			}
 			std::vector<float> logits(V);
 			auto step = [&](const int32_t *tokens, int T, bool final) {
@@ -643,8 +674,10 @@ bool gen_split(const CheckOpts &o)
 					rk.emplace_back([&, k] {
 						StepIn in{ tokens, nullptr, T, false };
 						in.skip_head = !final;
+						in.turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
-						ex[k]->held = &g;
+						taken[k]++;
+						ex[k]->held = mid[k]->held = &g;
 						sg.r[k]->step(*st[k], in, out[k], ex[k].get());
 					});
 				for (auto &t : rk)
@@ -670,6 +703,8 @@ bool gen_split(const CheckOpts &o)
 			for (int k = 0; k < P; k++) {	// its graphs go with it
 				std::lock_guard<std::mutex> g(cpu[k]);
 				st[k].reset();
+				if (mid[k]->be)
+					ggml_backend_free(mid[k]->be);
 			}
 		});
 	for (auto &t : th)
@@ -683,6 +718,9 @@ bool gen_split(const CheckOpts &o)
 	printf("node 0's graphs: %llu built, %llu kept ones run again, %llu evicted, at most %.1f MiB kept\n",
 	       (unsigned long long)g0.built, (unsigned long long)g0.again, (unsigned long long)g0.evicted,
 	       g0.most / 1048576.0);
+	if (o.yield > 0)
+		printf("the nodes let go mid-graph %llu times, another request's step had the node meanwhile %llu times\n",
+		       (unsigned long long)gave.load(), (unsigned long long)others.load());
 	for (int c = 0; c < C; c++) {
 		const std::string path = C == 1 ? o.gen : o.gen + "." + std::to_string(c);
 		FILE *f = fopen(path.c_str(), "w");

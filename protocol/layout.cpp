@@ -24,6 +24,12 @@ Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 	return lay;
 }
 
+void stage_switches(Layout &lay, int k)
+{
+	for (int n = 0; n < lay.N; n++)
+		lay.leaf[n] = lay.stage(lay.home(n)) / std::max(k, 1);
+}
+
 bool set_setting(Settings &s, const std::string &name, const std::string &value)
 {
 	char *end = nullptr;

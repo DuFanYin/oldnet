@@ -39,6 +39,16 @@ def load_topo(path):
         raise Refused(f"{path}: {e}") from e
 
 
+def topo_of(cfg):
+    """load_topo() of a config given as a dict, nothing brought up: where its nodes would go"""
+    cpus_s, mem = cgroup.limits()
+    allowed = parse_list(cpus_s)
+    try:
+        return topomod.build(cfg, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
+    except (topomod.ConfigError, OSError) as e:
+        raise Refused(f"{cfg.get('name')}: {e}") from e
+
+
 def up(config, log=print):
     """Bring up the config at path config: namespaces, links, bridges, routes, shaping, cgroups, burners with
     [emulation] burn, resctrl groups with rdt. Returns the state (also in runs/emulator-up/active.json and

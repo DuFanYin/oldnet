@@ -109,6 +109,8 @@ struct Fake {
 		bool ready = false;	// wants the CPU
 		bool waiting = false;	// at an all-reduce
 		bool begun = false;
+		bool cut = false;	// its piece cut short by a step to go first: left ns of it to compute
+		uint64_t left = 0;
 		int32_t token = NO_TOKEN;
 	};
 	int shard = -1;
@@ -118,7 +120,8 @@ struct Fake {
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the judge's fact)
 	uint64_t piece = 0, load_no = 0;	// stale timers do nothing
-	uint32_t last = 0;			// the request that had the CPU last
+	uint32_t running = 0;			// busy: the request whose piece is computed, and its run
+	uint64_t running_no = 0, piece_end = 0;
 };
 
 struct Reference {			// a request computed in one place
@@ -140,7 +143,7 @@ struct World {
 		void multicast(Msg &&m) override;
 		void log(const std::string &line) override { w.log(line); }
 		void compute(Job &&j) override;
-		std::vector<char> sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
+		void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 		void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
 		void forget(uint32_t req_id) override;
 		void snapshot(uint32_t req_id, uint32_t state_version) override;
