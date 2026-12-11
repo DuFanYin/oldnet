@@ -57,7 +57,10 @@ int main(int argc, char **argv)
 			int t;
 			while (fscanf(f, "%d", &t) == 1)
 				p.push_back(t);
+			const bool all = feof(f);
 			fclose(f);
+			if (!all || p.empty())
+				die("%s: %s", argv[i], p.empty() ? "no token ids" : "not only token ids");
 			o.prompts.push_back(p);
 		} else if (a == "--chunk-len")
 			o.chunk_len = atoi(argv[++i]);

@@ -304,8 +304,6 @@ std::vector<std::vector<std::pair<int, float>>> read_top5(const std::string &dir
 	return top;
 }
 
-} // namespace
-
 // P nodes of one stage holding all layers, the head's rows in rank order, in this process
 struct SplitStage {
 	int P, threads;
@@ -363,6 +361,8 @@ struct SplitStage {
 		return true;
 	}
 };
+
+} // namespace
 
 bool check_split(const CheckOpts &o)
 {

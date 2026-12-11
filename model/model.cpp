@@ -76,6 +76,11 @@ void Hparams::load(const GgufModel &g)
 	if ((int)ple_mult.size() < ple_ngram || (int)ple_off.size() != ple_heads || (int)ple_vocab.size() != ple_heads)
 		die("PLE arrays (%zu multipliers, %zu offsets, %zu vocab sizes) do not fit %d heads of %d-grams", ple_mult.size(),
 		    ple_off.size(), ple_vocab.size(), ple_heads, ple_ngram);
+	if (ple_layers.size() > 1)		// a State keeps one PLE history (ple_hist)
+		die("%zu PLE layers: this engine implements one", ple_layers.size());
+	for (int64_t l : ple_layers)
+		if (l < 0 || l >= n_layer)
+			die("PLE layer %lld of %d layers", (long long)l, n_layer);
 	for (const char *key : { "rope.scaling.type", "rope.scaling.factor", "rope.scaling.original_context_length" })
 		if (g.has_key(std::string(A) + key))
 			die("%s%s is set: this engine implements RoPE without scaling", A, key);

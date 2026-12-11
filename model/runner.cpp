@@ -101,9 +101,10 @@ struct Builder {
 };
 
 // A graph's sequence, place and shape: a kept graph is run again only for the same key. state:
-// the State whose tensors it reads and writes (State::id, 0 for none). place: -1 a whole step, -2
-// the head alone, 3 il + 0, 1, 2 a split layer's graphs, 3 n_layer the last one. n_kv, n_pool,
-// n_new: the step's attention cells and QSA inputs; mx: this node's experts per token (graph C).
+// the State whose tensors it reads and writes (State::id, 0 for none). place: -1 a whole step,
+// 3 il + 0, 1, 2 a split layer's graphs, 3 n_layer the last one. n_kv, n_pool, n_new: the step's
+// attention cells and QSA inputs (0 on a node with no attention layer); mx: this node's experts per
+// token (graph C).
 struct GraphKey {
 	uint64_t state;
 	int place, n_kv, n_pool, n_new, mx, flags;
@@ -134,8 +135,30 @@ struct GraphCache {
 	void clear()
 	{
 		graphs.clear();
+		shapes.clear();
 		bytes = 0;
 	}
+
+	// The graphs kept for a state are of the shape of its last steps (cells, QSA pool; 0, 0 on a node
+	// with no attention layer): when they grow (every few hundred positions) or the state is restored
+	// elsewhere, the older shapes do not come back, and go.
+	std::map<uint64_t, std::pair<int, int>> shapes;
+	void reshape(uint64_t state, std::pair<int, int> now)
+	{
+		auto [it, fresh] = shapes.try_emplace(state, now);
+		if (fresh || it->second == now)
+			return;
+		it->second = now;
+		for (auto k = first(state); k != graphs.end() && k->first.state == state;)
+			k = (k->first.n_kv == now.first && k->first.n_pool == now.second) ? std::next(k) : drop(k);
+	}
+	void forget(uint64_t state)
+	{
+		shapes.erase(state);
+		for (auto k = first(state); k != graphs.end() && k->first.state == state;)
+			k = drop(k);
+	}
+	It first(uint64_t state) { return graphs.lower_bound(GraphKey{ state, INT32_MIN, 0, 0, 0, 0, 0 }); }
 };
 
 // The carried values of split layers for steps of T tokens that are not kept, in a buffer of the
@@ -230,9 +253,7 @@ void Runner::forget(const State &st)
 {
 	if (stepping.count(st.id))
 		die("Runner::forget: a state whose step is under way");
-	auto &g = cache->graphs;
-	for (auto it = g.lower_bound(GraphKey{ st.id, INT32_MIN, 0, 0, 0, 0, 0 }); it != g.end() && it->first.state == st.id;)
-		it = cache->drop(it);
+	cache->forget(st.id);
 }
 
 // The values a step of T tokens carries from graph to graph when its graphs are not kept: the
@@ -352,36 +373,149 @@ void Runner::run(Built &b, const Inputs &d, bool fresh, uint64_t t0)
 	}
 }
 
-// With an exchange, a layer is three graphs cut where the partial results are summed
-// (the design notes, section 4): A, the mixer's mix and this node's heads of the mixer
-// -> its partial sum, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
-// back; C, this node's experts and rows of the shared expert -> its partial sum, summed. The FFN's
-// combine opens the next layer's A (or the last graph, with the head). Between the graphs only the
-// partial sums and the router's choice go through the host; the rest is carried in the node's memory
-// (Carry). Without an exchange, the same ops with the experts chosen in the graph, all in one graph.
+// One step's inputs and shapes, and what its graphs are built from (Runner::step).
+struct Runner::StepRun {
+	Runner &r;
+	State &st;
+	const StepIn &in;
+	StepOut &out;
+	Exchange *ex;
+	const Model &m;
+	const Hparams &hp;
+	const int T, n_past, n_end, n_kv, E, HC;
+	const bool head, keep;
+	const int head_flags;
+	bool attends = false;			// a layer of this node has attention: graphs differ by the context
+	std::vector<int32_t> pos, rows;		// rope positions; PLE n-grams
+	std::vector<int64_t> cells;		// where this step's keys and values go
+	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer
+	Inputs d;
+	QsaIn::Shape qs;
+	const QsaIn no_qsa;			// for attention without an indexer
+
+	StepRun(Runner &r_, State &st_, const StepIn &in_, StepOut &out_, Exchange *ex_)
+		: r(r_), st(st_), in(in_), out(out_), ex(ex_), m(r_.m), hp(r_.m.hl), T(in_.T), n_past(st_.n_past),
+		  n_end(n_past + T), n_kv(kv_cells(st_, n_end)), E(hp.n_embd), HC(hp.hc), head(m.has_head && !in_.skip_head),
+		  keep(T == 1 && !r_.probes), head_flags((head ? 1 : 0) | (in_.all_logits ? 2 : 0))
+	{
+		for (int il = m.first; il <= m.last; il++)
+			attends = attends || !hp.is_recurrent(il);
+		qs = QsaIn::shape(hp, n_past, T);
+	}
+
+	// the step's inputs; the tokens join the state's
+	void prepare()
+	{
+		pos = rope_positions(n_past, T);
+		cells.resize(T);
+		for (int i = 0; i < T; i++)
+			cells[i] = n_past + i;
+		for (int il = m.first; il <= m.last; il++)
+			if (!hp.is_recurrent(il) && !hp.is_qsa(il)) {
+				mask = causal_mask(n_past, T, n_kv);
+				break;
+			}
+		if (in.tokens)
+			st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
+		for (int il = m.first; il <= m.last; il++)
+			if (hp.is_ple(il)) {
+				if ((int)st.tokens.size() < n_end)
+					die("the PLE layer needs the token ids");
+				ple_rows(hp, st.tokens, T, rows);
+			}
+		d.T = T;
+		d.n_past = n_past;
+		d.n_kv = n_kv;
+		d.data[IN_TOKENS] = in.tokens;
+		d.data[IN_HIDDEN] = in.hidden;
+		d.data[IN_ROWS] = rows.empty() ? nullptr : rows.data();
+		d.data[IN_POS] = pos.data();
+		d.data[IN_MASK] = mask.empty() ? nullptr : mask.data();
+		d.data[IN_KV_IDX] = cells.data();
+	}
+
+	// a layer's mixer on x, its writes to the state in stores
+	ggml_tensor *mixer(Builder &bd, const LayerW &l, int il, ggml_tensor *x)
+	{
+		if (hp.is_recurrent(il))
+			return bd.g.deltanet(l, st, il, x, bd.b.stores);
+		ggml_tensor *p = bd.in(IN_POS, GGML_TYPE_I32, 4 * T);
+		ggml_tensor *msk = mask.empty() ? nullptr : bd.in(IN_MASK, GGML_TYPE_F16, n_kv, T);
+		ggml_tensor *kvi = bd.in(IN_KV_IDX, GGML_TYPE_I64, T);
+		return bd.g.attention(bd.b.gf, l, st, il, x, p, msk, kvi, n_kv, hp.is_qsa(il) ? bd.qsa(n_past, n_kv) : no_qsa);
+	}
+
+	// the first layer's input: the tokens' embeddings, hc times
+	ggml_tensor *embed(Builder &bd)
+	{
+		ggml_tensor *e = ggml_get_rows(bd.b.ctx, m.tok_embd, bd.in(IN_TOKENS, GGML_TYPE_I32, T));
+		return bd.g.probe(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
+	}
+
+	ggml_tensor *ple(Builder &bd, const LayerW &l, ggml_tensor *res)
+	{
+		return bd.g.ple(l, st, m.ple_table, bd.in(IN_ROWS, GGML_TYPE_I32, hp.ple_heads * T), res, bd.b.stores);
+	}
+
+	// a graph of this step: the step's shape for all of them, as a kept split graph reads the one before
+	// it (built for a step of the same shape). With no attention layer, every context's graphs are the same
+	GraphKey key(int place, int mx, int flags) const
+	{
+		return attends ? GraphKey{ st.id, place, n_kv, qs.n_pool, qs.n_new, mx, flags }
+			       : GraphKey{ st.id, place, 0, 0, 0, mx, flags };
+	}
+};
+
+bool Runner::away(const std::function<bool()> &wait)
+{
+	const uint64_t t = mono_ns();
+	pad.point();		// what it did up to here, before what it made goes out
+	const uint64_t slept = pad.settle();
+	const uint64_t t2 = mono_ns();
+	times.build += t2 - t - slept;
+	times.compute += slept;
+	// another state's step may run meanwhile: this one's times and padding put aside
+	const StepTimes mine = times;
+	const PadCounts padded = pad.n;
+	const bool on = wait();
+	times = mine;
+	pad.n = padded;
+	pad.resume();
+	times.wait += mono_ns() - t2;
+	return on;
+}
+
+void Runner::settle_step()
+{
+	const uint64_t tp = mono_ns();	// reading the results back
+	pad.point();
+	const uint64_t slept = pad.settle();
+	times.build += mono_ns() - tp - slept;
+	times.compute += slept;
+}
+
 void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 {
 	const uint64_t t_start = mono_ns();
-	const Hparams &hp = m.hl;
-	const int T = in.T, n_past = st.n_past, n_end = n_past + T, n_kv = kv_cells(st, n_end);
-	const bool head = m.has_head && !in.skip_head, split = ex != nullptr;
-	const int E = hp.n_embd, HC = hp.hc;
-	if (T <= 0 || T > UBATCH)
-		die("a step of %d tokens: 1 to %d", T, UBATCH);
+	if (in.T <= 0 || in.T > UBATCH)
+		die("a step of %d tokens: 1 to %d", in.T, UBATCH);
 	if (!m.has_layers())
-		die("this node has no layers: Runner::head");
-	if (n_end > st.n_ctx)
-		die("context %d exceeds %d", n_end, st.n_ctx);
+		die("this node has no layers: a node of the head alone is not run");
+	if (st.n_past + in.T > st.n_ctx)
+		die("context %d exceeds %d", st.n_past + in.T, st.n_ctx);
 	if (stepping.count(st.id))
 		die("Runner::step: a state whose step is under way");
 	if (m.has_embd && !in.tokens)
 		die("the first node needs the token ids");
 	if (!m.has_embd && !in.hidden)
 		die("this node needs the hidden state of the node before");
+	StepRun s(*this, st, in, out, ex);
 	times = {};
 	pad.n = {};
 	pad.resume();
 	out_probes.clear();
+	if (s.keep)
+		cache->reshape(st.id, s.attends ? std::pair<int, int>{ s.n_kv, s.qs.n_pool } : std::pair<int, int>{ 0, 0 });
 	drop_graphs();
 	stepping.insert(st.id);
 	struct Done {		// however the step ends
@@ -394,241 +528,188 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			out.times = r.times;
 		}
 	} done{ *this, st.id, out };
+	s.prepare();
+	if (!ex)
+		whole(s, t_start);
+	else if (!layers(s, t_start)) {
+		out.left = true;
+		return;
+	}
+	settle_step();
+	times.late = pad.n.late_ns;
+	st.n_past += s.T;
+}
 
-	const std::vector<int32_t> pos = rope_positions(n_past, T);
-	std::vector<int64_t> cells(T);		// where this step's keys and values go
-	for (int i = 0; i < T; i++)
-		cells[i] = n_past + i;
-	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer
-	for (int il = m.first; il <= m.last; il++)
-		if (!hp.is_recurrent(il) && !hp.is_qsa(il)) {
-			mask = causal_mask(n_past, T, n_kv);
-			break;
-		}
-	if (in.tokens)
-		st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
-	std::vector<int32_t> rows;		// PLE n-grams
-	for (int il = m.first; il <= m.last; il++)
-		if (hp.is_ple(il)) {
-			if ((int)st.tokens.size() < n_end)
-				die("the PLE layer needs the token ids");
-			ple_rows(hp, st.tokens, T, rows);
-		}
-
-	Inputs d;
-	d.T = T;
-	d.n_past = n_past;
-	d.n_kv = n_kv;
-	d.data[IN_TOKENS] = in.tokens;
-	d.data[IN_HIDDEN] = in.hidden;
-	d.data[IN_ROWS] = rows.empty() ? nullptr : rows.data();
-	d.data[IN_POS] = pos.data();
-	d.data[IN_MASK] = mask.empty() ? nullptr : mask.data();
-	d.data[IN_KV_IDX] = cells.data();
-	const bool keep = T == 1 && !probes;
-	const QsaIn::Shape qs = QsaIn::shape(hp, n_past, T);
-	const QsaIn no_qsa;			// for attention without an indexer
-
-	// a layer's mixer on x, its writes to the state in stores (rec: a DeltaNet layer's projections)
-	auto mixer = [&](Builder &bd, const LayerW &l, int il, ggml_tensor *x) {
-		if (hp.is_recurrent(il))
-			return bd.g.deltanet(l, st, il, x, bd.b.stores);
-		ggml_tensor *p = bd.in(IN_POS, GGML_TYPE_I32, 4 * T);
-		ggml_tensor *msk = mask.empty() ? nullptr : bd.in(IN_MASK, GGML_TYPE_F16, n_kv, T);
-		ggml_tensor *kvi = bd.in(IN_KV_IDX, GGML_TYPE_I64, T);
-		return bd.g.attention(bd.b.gf, l, st, il, x, p, msk, kvi, n_kv, hp.is_qsa(il) ? bd.qsa(n_past, n_kv) : no_qsa);
-	};
-	auto embed = [&](Builder &bd) {		// the first layer's input: the tokens' embeddings, hc times
-		ggml_tensor *e = ggml_get_rows(bd.b.ctx, m.tok_embd, bd.in(IN_TOKENS, GGML_TYPE_I32, T));
-		return bd.g.probe(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
-	};
-	// a graph of this step: the step's shape for all of them, as a kept split graph reads the one
-	// before it (built for a step of the same shape)
-	auto step_key = [&](int place, int mx, int flags) {
-		return GraphKey{ st.id, place, n_kv, qs.n_pool, qs.n_new, mx, flags };
-	};
-	const int head_flags = (head ? 1 : 0) | (in.all_logits ? 2 : 0);
-
-	if (!split) {
-		const GraphKey k = step_key(-1, 0, head_flags);
-		std::unique_ptr<Built> once;
-		const bool fresh = !keep || !cache->graphs.count(k);
-		Built &b = graph(k, keep, T, hp, [&](Builder &bd) {
-			G &g = bd.g;
-			ggml_tensor *res = m.has_embd ? embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T);
-			for (int il = m.first; il <= m.last; il++) {
-				const LayerW &l = m.L[il];
-				if (hp.is_ple(il))
-					res = g.ple(l, st, m.ple_table, bd.in(IN_ROWS, GGML_TYPE_I32, hp.ple_heads * T), res, bd.b.stores);
-				G::Mix am = g.hc_mix(res, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
-				res = g.hc_combine(res, mixer(bd, l, il, am.cur), am.inject);
-				G::Mix fm = g.hc_mix(res, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
-				ggml_tensor *cur = g.probe(g.ffn(l, fm.cur, il), "ffn_out", il);
-				res = g.probe(g.hc_combine(res, cur, fm.inject), "l_last", il);
-			}
-			bd.out(head ? head_graph(g, m, res, in.all_logits) : res);
-		}, once);
-		run(b, d, fresh, t_start);
-		get(b.outs[0], head ? out.logits : out.hidden);
-	} else {
-		// the carried values the next graph reads: a kept graph's outputs, or else the Carry's tensors
-		// (written at the end of each graph)
-		ggml_tensor *src[C_N] = {};
-		std::unique_ptr<Carry> own;
-		if (!keep) {
-			own = carry(T);
-			for (int k = 0; k < C_N; k++)
-				src[k] = own->v[k];
-		}
-		// what a graph reads of it: a kept graph's output as a tensor of this graph with the same data
-		// and no sources (a tensor with sources would bring the graph that computed it along)
-		auto carried = [&](Builder &bd, Carried k) {
-			if (!keep)
-				return src[k];
-			ggml_tensor *a = ggml_new_tensor(bd.b.ctx, src[k]->type, GGML_MAX_DIMS, src[k]->ne);
-			a->data = src[k]->data;
-			a->buffer = src[k]->buffer;
-			return a;
-		};
-		auto carry_out = [&](Builder &bd, Carried k, ggml_tensor *t) {
-			if (!keep) {
-				bd.store(t, src[k]);
-				return;
-			}
-			if (t->view_src)
-				t = ggml_cont(bd.b.ctx, t);
-			ggml_set_output(t);
-			bd.b.stores.push_back(t);	// computed with the rest; the next graphs read it
-			bd.b.carried[k] = t;
-		};
-		std::vector<float> partial, wts, lw;	// a partial sum, then the sum; the router's weights
-		std::vector<int32_t> sel, lid;
-		auto sum = [&](int il, int k, std::vector<float> &v) {
-			const uint64_t t = mono_ns();
-			pad.point();		// reading the partial sum back, before it goes out
-			const uint64_t slept = pad.settle();
-			const uint64_t t2 = mono_ns();
-			times.build += t2 - t - slept;
-			times.compute += slept;
-			// another state's step may run meanwhile: this one's times and padding put aside
-			const StepTimes mine = times;
-			const PadCounts padded = pad.n;
-			const bool on = ex->sum(il, k, v);
-			times = mine;
-			pad.n = padded;
-			pad.resume();
-			times.wait += mono_ns() - t2;
-			return on;
-		};
-		auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
-			const uint64_t t0 = mono_ns();
-			const bool fresh = !keep || !cache->graphs.count(k);
-			Built &b = graph(k, keep, T, hp, build, once);
-			d.data[IN_CUR] = partial.data();
-			d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
-			d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
-			run(b, d, fresh, t0);
-			for (int c = 0; c < C_N; c++)
-				if (b.carried[c])
-					src[c] = b.carried[c];
-			return b;
-		};
-		times.build += mono_ns() - t_start;	// the step's own setup
+// Without an exchange: the same ops as split layers, with the experts chosen in the graph, all in one
+// graph.
+void Runner::whole(StepRun &s, uint64_t t_start)
+{
+	const Hparams &hp = s.hp;
+	const GraphKey k = s.key(-1, 0, s.head_flags);
+	std::unique_ptr<Built> once;
+	const bool fresh = !s.keep || !cache->graphs.count(k);
+	Built &b = graph(k, s.keep, s.T, hp, [&](Builder &bd) {
+		G &g = bd.g;
+		ggml_tensor *res = m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, s.E, s.HC, s.T);
 		for (int il = m.first; il <= m.last; il++) {
 			const LayerW &l = m.L[il];
-			const bool first = il == m.first;
-			std::unique_ptr<Built> once;
-			// A: the mixer's partial sum
-			Built &a = graph_run(step_key(3 * il, 0, first ? (m.has_embd ? 1 : 2) : 0), [&](Builder &bd) {
-				G &g = bd.g;
-				ggml_tensor *r = first ? (m.has_embd ? embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T))
-						       : g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
-				if (hp.is_ple(il))
-					r = g.ple(l, st, m.ple_table, bd.in(IN_ROWS, GGML_TYPE_I32, hp.ple_heads * T), r, bd.b.stores);
-				G::Mix am = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
-				bd.out(mixer(bd, l, il, am.cur));
-				carry_out(bd, C_RES, r);
-				carry_out(bd, C_INJ, am.inject);
-			}, once);
-			get(a.outs[0], partial);
-			once.reset();
-			if (!sum(il, 0, partial)) {
-				out.left = true;
-				return;
-			}
-
-			// B: the residual combine, the FFN's mix, the router -> the experts to the host
-			Built &b = graph_run(step_key(3 * il + 1, 0, 0), [&](Builder &bd) {
-				G &g = bd.g;
-				ggml_tensor *rb = g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_INJ));
-				G::Mix fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
-				G::Route rt = g.route(l, fm.cur, il);
-				bd.out(rt.sel);
-				bd.out(rt.wts);
-				carry_out(bd, C_RES, rb);
-				carry_out(bd, C_X, fm.cur);
-				carry_out(bd, C_FINJ, fm.inject);
-			}, once);
-			get(b.outs[0], sel);
-			get(b.outs[1], wts);
-			once.reset();
-			if (diag) {
-				routes.resize(hp.n_layer);
-				routes[il] = sel;
-			}
-			const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
-
-			// C: this node's experts and rows of the shared expert -> its partial sum
-			if (mx > 0 || l.up_sh) {
-				Built &cg = graph_run(step_key(3 * il + 2, mx, 0), [&](Builder &bd) {
-					G &g = bd.g;
-					ggml_tensor *o = nullptr, *x = carried(bd, C_X);
-					if (mx > 0)
-						o = g.experts(l, x, bd.in(IN_LID, GGML_TYPE_I32, mx, T), bd.in(IN_LW, GGML_TYPE_F32, 1, mx, T), il);
-					if (l.up_sh)
-						o = o ? ggml_add(bd.b.ctx, o, g.shared(l, x, il)) : g.shared(l, x, il);
-					bd.out(o);
-				}, once);
-				get(cg.outs[0], partial);
-				once.reset();
-			} else
-				partial.assign((size_t)E * T, 0.0f);
-			if (!sum(il, 1, partial)) {
-				out.left = true;
-				return;
-			}
+			if (hp.is_ple(il))
+				res = s.ple(bd, l, res);
+			G::Mix am = g.hc_mix(res, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
+			res = g.hc_combine(res, s.mixer(bd, l, il, am.cur), am.inject);
+			G::Mix fm = g.hc_mix(res, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
+			ggml_tensor *cur = g.probe(g.ffn(l, fm.cur, il), "ffn_out", il);
+			res = g.probe(g.hc_combine(res, cur, fm.inject), "l_last", il);
 		}
+		bd.out(s.head ? head_graph(g, m, res, s.in.all_logits) : res);
+	}, once);
+	run(b, s.d, fresh, t_start);
+	get(b.outs[0], s.head ? s.out.logits : s.out.hidden);
+}
 
-		// the last combine, then the head (this node's rows) and the hidden state (for the next
-		// nodes, and state_hash)
-		std::unique_ptr<Built> once;
-		Built &f = graph_run(step_key(3 * hp.n_layer, 0, head_flags), [&](Builder &bd) {
-			ggml_tensor *r = bd.g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
-			bd.out(r);
-			if (head)
-				bd.out(head_graph(bd.g, m, r, in.all_logits));
-		}, once);
-		get(f.outs[0], out.hidden);
-		if (head)
-			get(f.outs[1], out.logits);
-		if (diag) {
-			state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal
-			for (float x : out.hidden) {		// on the nodes of a split layer
-				uint32_t w;
-				memcpy(&w, &x, sizeof(w));
-				state_hash = (state_hash ^ w) * 1099511628211ull;
-			}
-		}
-		if (head)
-			out.hidden.clear();
+// With an exchange, a layer is three graphs cut where the partial results are summed
+// (the design notes, section 4): A, the mixer's mix and this node's heads of the mixer
+// -> its partial sum, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
+// back; C, this node's experts and rows of the shared expert -> its partial sum, summed. The FFN's
+// combine opens the next layer's A (or the last graph, with the head). Between the graphs only the
+// partial sums and the router's choice go through the host; the rest is carried in the node's memory
+// (Carry). False: the exchange said to leave the step.
+bool Runner::layers(StepRun &s, uint64_t t_start)
+{
+	const Hparams &hp = s.hp;
+	const int E = s.E, HC = s.HC, T = s.T;
+	const bool keep = s.keep;
+	// the carried values the next graph reads: a kept graph's outputs, or else the Carry's tensors
+	// (written at the end of each graph)
+	ggml_tensor *src[C_N] = {};
+	std::unique_ptr<Carry> own;
+	if (!keep) {
+		own = carry(T);
+		for (int k = 0; k < C_N; k++)
+			src[k] = own->v[k];
 	}
-	const uint64_t tp = mono_ns();	// reading the results back
-	pad.point();
-	const uint64_t slept = pad.settle();
-	times.build += mono_ns() - tp - slept;
-	times.compute += slept;
-	times.late = pad.n.late_ns;
-	st.n_past += T;
+	// what a graph reads of it: a kept graph's output as a tensor of this graph with the same data
+	// and no sources (a tensor with sources would bring the graph that computed it along)
+	auto carried = [&](Builder &bd, Carried k) {
+		if (!keep)
+			return src[k];
+		ggml_tensor *a = ggml_new_tensor(bd.b.ctx, src[k]->type, GGML_MAX_DIMS, src[k]->ne);
+		a->data = src[k]->data;
+		a->buffer = src[k]->buffer;
+		return a;
+	};
+	auto carry_out = [&](Builder &bd, Carried k, ggml_tensor *t) {
+		if (!keep) {
+			bd.store(t, src[k]);
+			return;
+		}
+		if (t->view_src)
+			t = ggml_cont(bd.b.ctx, t);
+		ggml_set_output(t);
+		bd.b.stores.push_back(t);	// computed with the rest; the next graphs read it
+		bd.b.carried[k] = t;
+	};
+	std::vector<float> partial, wts, lw;	// a partial sum, then the sum; the router's weights
+	std::vector<int32_t> sel, lid;
+	auto sum = [&](int il, int k) { return away([&] { return s.ex->sum(il, k, partial); }); };
+	auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
+		const uint64_t t0 = mono_ns();
+		const bool fresh = !keep || !cache->graphs.count(k);
+		Built &b = graph(k, keep, T, hp, build, once);
+		s.d.data[IN_CUR] = partial.data();
+		s.d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
+		s.d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
+		run(b, s.d, fresh, t0);
+		for (int c = 0; c < C_N; c++)
+			if (b.carried[c])
+				src[c] = b.carried[c];
+		return b;
+	};
+	times.build += mono_ns() - t_start;	// the step's own setup
+	for (int il = m.first; il <= m.last; il++) {
+		const LayerW &l = m.L[il];
+		const bool first = il == m.first;
+		std::unique_ptr<Built> once;
+		// A: the mixer's partial sum
+		Built &a = graph_run(s.key(3 * il, 0, first ? (m.has_embd ? 1 : 2) : 0), [&](Builder &bd) {
+			G &g = bd.g;
+			ggml_tensor *r = first ? (m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T))
+					       : g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
+			if (hp.is_ple(il))
+				r = s.ple(bd, l, r);
+			G::Mix am = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
+			bd.out(s.mixer(bd, l, il, am.cur));
+			carry_out(bd, C_RES, r);
+			carry_out(bd, C_INJ, am.inject);
+		}, once);
+		get(a.outs[0], partial);
+		once.reset();
+		if (!sum(il, 0))
+			return false;
+
+		// B: the residual combine, the FFN's mix, the router -> the experts to the host
+		Built &b = graph_run(s.key(3 * il + 1, 0, 0), [&](Builder &bd) {
+			G &g = bd.g;
+			ggml_tensor *rb = g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_INJ));
+			G::Mix fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
+			G::Route rt = g.route(l, fm.cur, il);
+			bd.out(rt.sel);
+			bd.out(rt.wts);
+			carry_out(bd, C_RES, rb);
+			carry_out(bd, C_X, fm.cur);
+			carry_out(bd, C_FINJ, fm.inject);
+		}, once);
+		get(b.outs[0], sel);
+		get(b.outs[1], wts);
+		once.reset();
+		if (diag) {
+			routes.resize(hp.n_layer);
+			routes[il] = sel;
+		}
+		const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
+
+		// C: this node's experts and rows of the shared expert -> its partial sum
+		if (mx > 0 || l.up_sh) {
+			Built &cg = graph_run(s.key(3 * il + 2, mx, 0), [&](Builder &bd) {
+				G &g = bd.g;
+				ggml_tensor *o = nullptr, *x = carried(bd, C_X);
+				if (mx > 0)
+					o = g.experts(l, x, bd.in(IN_LID, GGML_TYPE_I32, mx, T), bd.in(IN_LW, GGML_TYPE_F32, 1, mx, T), il);
+				if (l.up_sh)
+					o = o ? ggml_add(bd.b.ctx, o, g.shared(l, x, il)) : g.shared(l, x, il);
+				bd.out(o);
+			}, once);
+			get(cg.outs[0], partial);
+			once.reset();
+		} else
+			partial.assign((size_t)E * T, 0.0f);
+		if (!sum(il, 1))
+			return false;
+	}
+
+	// the last combine, then the head (this node's rows) and the hidden state (for the next
+	// nodes, and state_hash)
+	std::unique_ptr<Built> once;
+	Built &f = graph_run(s.key(3 * hp.n_layer, 0, s.head_flags), [&](Builder &bd) {
+		ggml_tensor *r = bd.g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
+		bd.out(r);
+		if (s.head)
+			bd.out(head_graph(bd.g, m, r, s.in.all_logits));
+	}, once);
+	get(f.outs[0], s.out.hidden);
+	if (s.head)
+		get(f.outs[1], s.out.logits);
+	if (diag) {
+		state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal
+		for (float x : s.out.hidden) {		// on the nodes of a split layer
+			uint32_t w;
+			memcpy(&w, &x, sizeof(w));
+			state_hash = (state_hash ^ w) * 1099511628211ull;
+		}
+	}
+	if (s.head)
+		s.out.hidden.clear();
+	return true;
 }
 
 int greedy(const float *logits, int n_vocab)

@@ -106,6 +106,14 @@ private:
 	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
 	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
 
+	struct StepRun;			// a step's inputs and shapes (runner.cpp)
+	void whole(StepRun &s, uint64_t t_start);
+	bool layers(StepRun &s, uint64_t t_start);	// false: the exchange said to leave the step
+	// The step lets the CPU go while wait() blocks (another state's step may run meanwhile): what it did
+	// so far is padded and settled first (before what it made goes out), its times and padding are put
+	// aside meanwhile. Returns what wait returns.
+	bool away(const std::function<bool()> &wait);
+	void settle_step();		// what it did since the last graph padded and settled, as a step ends
 	std::unique_ptr<Carry> carry(int T);
 	void drop_graphs();
 	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,

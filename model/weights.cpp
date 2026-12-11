@@ -54,6 +54,8 @@ static ggml_context *meta_ctx(size_t n)
 	return ggml_init(ip);
 }
 
+namespace {
+
 // A buffer for reads that bypass the page cache (O_DIRECT): aligned, grown as needed.
 struct Scratch {
 	char *p = nullptr;
@@ -71,6 +73,20 @@ struct Scratch {
 	}
 	static constexpr size_t DIRECT_ALIGN = 4096;
 };
+
+// The part of a tensor a node loads (Cut) and where its bytes are: one contiguous range of the
+// file (offset, nbytes), or pieces gathered from the whole tensor (gather()).
+struct Part {
+	int64_t ne[4];
+	int n_dims;
+	size_t nbytes;
+	bool whole = true, contiguous = true;
+	size_t offset;		// if contiguous
+	Cut cut;
+	size_t outer = 1, stride = 0;	// gather: blocks of the dimensions above the cut, their stride
+};
+
+} // namespace
 
 // n bytes of a file at offset, read straight from the disk (O_DIRECT: whole aligned blocks around
 // them), not through the page cache: the copy in the node's memory is what counts (a real node
@@ -107,18 +123,6 @@ static const char *read_bytes(const GgufModel &m, int file, size_t offset, size_
 	return p + (offset - lo);
 }
 
-// The part of a tensor a node loads (Cut) and where its bytes are: one contiguous range of the
-// file (offset, nbytes), or pieces gathered from the whole tensor (gather()).
-struct Slice {
-	int64_t ne[4];
-	int n_dims;
-	size_t nbytes;
-	bool whole = true, contiguous = true;
-	size_t offset;		// if contiguous
-	Cut cut;
-	size_t outer = 1, stride = 0;	// gather: blocks of the dimensions above the cut, their stride
-};
-
 Weights::~Weights()
 {
 	for (ggml_backend_buffer_t b : { buf_priv, buf_repack })
@@ -140,10 +144,10 @@ static size_t span(const ggml_tensor *t, int dim, int64_t n)	// bytes of n indic
 	return dim == 0 ? ggml_row_size(t->type, n) : (size_t)n * t->nb[dim];
 }
 
-static Slice slice_of(const std::string &name, const TensorInfo &ti, const WeightSpec &spec)
+static Part part_of(const std::string &name, const TensorInfo &ti, const WeightSpec &spec)
 {
 	const ggml_tensor *t = ti.meta;
-	Slice s;
+	Part s;
 	s.n_dims = ggml_n_dims(t);
 	for (int d = 0; d < 4; d++)
 		s.ne[d] = t->ne[d];
@@ -180,7 +184,7 @@ static Slice slice_of(const std::string &name, const TensorInfo &ti, const Weigh
 }
 
 // a non-contiguous slice from the whole tensor's bytes
-static void gather(const ggml_tensor *t, const Slice &s, const char *src, char *dst)
+static void gather(const ggml_tensor *t, const Part &s, const char *src, char *dst)
 {
 	for (size_t o = 0; o < s.outer; o++)
 		for (auto [lo, hi] : s.cut.segs) {
@@ -203,7 +207,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	for (const auto &[name, t] : m.tensors) {
 		if (!spec.want(name))
 			continue;
-		const Slice sl = slice_of(name, t, spec);
+		const Part sl = part_of(name, t, spec);
 		Where w = (spec.lazy(name) || (!spec.private_mem && sl.contiguous)) ? MAPPED : PRIVATE;
 		// repacking interleaves rows in groups: a cut through the rows stays in the plain layout;
 		// a range of stacked experts keeps every expert's rows
@@ -242,7 +246,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 				 ctx_repack = meta_ctx(n[REPACKED]) };
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
-		const Slice sl = slice_of(name, ti, spec);
+		const Part sl = part_of(name, ti, spec);
 		ggml_tensor *t = ggml_new_tensor(ctx[w], ti.meta->type, sl.n_dims, sl.ne);
 		ggml_set_name(t, name.c_str());
 		index[name] = t;
@@ -276,7 +280,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		if (w == MAPPED)
 			continue;
 		const TensorInfo &ti = m.tensors.at(name);
-		const Slice sl = slice_of(name, ti, spec);
+		const Part sl = part_of(name, ti, spec);
 		ggml_tensor *t = index[name];
 		const bool from_map = maps[ti.file] && !spec.private_mem;	// mmap mode: straight from the mapping
 		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the file's [off, off + n)
@@ -305,7 +309,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 					o++;
 					continue;
 				}
-				Slice some = sl;
+				Part some = sl;
 				some.outer = std::min(sl.outer - o, WINDOW / sl.stride);
 				part.resize(some.outer * per);
 				gather(ti.meta, some, bytes_at(ti.offset + o * sl.stride, some.outer * sl.stride), part.data());

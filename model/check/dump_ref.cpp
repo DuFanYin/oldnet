@@ -53,12 +53,14 @@ static FILE *open_or_die(const std::string &path, const char *mode)
 	return f;
 }
 
+namespace {
 struct Dump {
 	std::vector<std::string> names;
 	std::vector<int> layers;	// also every tensor named "<anything>-<il>" for these layers
 	std::string dir;		// current step's directory, empty: not dumping
 	FILE *index = nullptr;
 };
+} // namespace
 
 static bool wanted(const Dump &d, const char *name)
 {
