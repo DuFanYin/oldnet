@@ -25,6 +25,13 @@ bool exists(const std::string &path)
 	return access(path.c_str(), F_OK) == 0;
 }
 
+// StepIn::again of a prompt's piece of T tokens that ends at `end` of n, the prompt cut into pieces of
+// UBATCH: the next piece is of as many tokens, or a piece of one token is followed by a decode step
+bool again_after(size_t n, size_t end, int T, bool decodes)
+{
+	return end < n ? std::min<size_t>(UBATCH, n - end) == (size_t)T : T == 1 && decodes;
+}
+
 struct RefStep {
 	std::string dir;
 	std::map<std::string, int64_t> numel;
@@ -157,7 +164,9 @@ bool check_ref(const CheckOpts &o)
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
 		last = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
 		r.probes = has_step0 && b0 + last == prompt.size();
-		r.step(st, { prompt.data() + b0, nullptr, last, true }, out);
+		StepIn in{ prompt.data() + b0, nullptr, last, true };
+		in.again = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
+		r.step(st, in, out);
 	}
 	if (has_step0) {
 		RefStep s0;
@@ -177,7 +186,9 @@ bool check_ref(const CheckOpts &o)
 		const std::string sdir = o.dir + "/step" + std::to_string(k + 1);
 		r.probes = k + 1 <= 2 && exists(sdir + "/index.txt");
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
-		r.step(st, { &t, nullptr, 1, false }, out);
+		StepIn in{ &t, nullptr, 1, false };
+		in.again = k + 2 < gen.size();
+		r.step(st, in, out);
 		if (r.probes) {
 			RefStep sk;
 			sk.open(sdir);
@@ -392,9 +403,10 @@ bool check_split(const CheckOpts &o)
 	FILE *routes = nullptr;
 	if (!o.routes_out.empty() && !(routes = fopen(o.routes_out.c_str(), "wb")))
 		die("cannot write %s", o.routes_out.c_str());
-	auto run = [&](const int32_t *tokens, int T, bool final) {
+	auto run = [&](const int32_t *tokens, int T, bool final, bool again) {
 		StepIn in{ tokens, nullptr, T, false };
 		in.skip_head = !final;
+		in.again = again;
 		same_state = sg.step(in, out) && same_state;
 		if (routes) {
 			const int32_t t = T;
@@ -408,7 +420,7 @@ bool check_split(const CheckOpts &o)
 	};
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
 		const int n = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
-		run(prompt.data() + b0, n, b0 + n == prompt.size());
+		run(prompt.data() + b0, n, b0 + n == prompt.size(), again_after(prompt.size(), b0 + n, n, gen.size() > 1));
 	}
 
 	{	// the prefill's last position against llama.cpp's
@@ -448,7 +460,7 @@ bool check_split(const CheckOpts &o)
 		if (k + 1 == gen.size())
 			break;
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
-		run(&t, 1, true);
+		run(&t, 1, true, k + 2 < gen.size());
 		build += out[0].times.build / 1e6;
 		compute += out[0].times.compute / 1e6;
 		wait += out[0].times.wait / 1e6;
@@ -667,13 +679,14 @@ bool gen_split(const CheckOpts &o)
 					mid[k]->be = cpu_backend(1);
 			}
 			std::vector<float> logits(V);
-			auto step = [&](const int32_t *tokens, int T, bool final) {
+			auto step = [&](const int32_t *tokens, int T, bool final, bool again) {
 				std::vector<StepOut> out(P);
 				std::vector<std::thread> rk;
 				for (int k = 0; k < P; k++)
 					rk.emplace_back([&, k] {
 						StepIn in{ tokens, nullptr, T, false };
 						in.skip_head = !final;
+						in.again = again;
 						in.turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
 						taken[k]++;
@@ -691,14 +704,16 @@ bool gen_split(const CheckOpts &o)
 					for (int k = 0; k < P; k++)
 						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);
 			};
+			// the steps, and whether each is followed by one of as many tokens, as a node is told (Job::again)
 			const Division div((int)prompt.size(), o.chunk_len);
+			const int last = div.M() + o.n_gen - 2;
 			for (int i = 0; i < div.M(); i++)
-				step(prompt.data() + div.pos(i), div.T(i), div.final(i));
+				step(prompt.data() + div.pos(i), div.T(i), div.final(i), i < last && div.T(i + 1) == div.T(i));
 			for (int g = 0; g < o.n_gen; g++) {
 				const int32_t t = greedy(logits.data(), V);
 				gen[c].push_back(t);
 				if (g + 1 < o.n_gen)
-					step(&t, 1, true);
+					step(&t, 1, true, g + 2 < o.n_gen);
 			}
 			for (int k = 0; k < P; k++) {	// its graphs go with it
 				std::lock_guard<std::mutex> g(cpu[k]);

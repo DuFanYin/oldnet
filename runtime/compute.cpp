@@ -426,6 +426,7 @@ void RealCompute::step(RequestState &c, Op &op)
 	in.hidden = slice.first > 0 ? (const float *)j.hidden.data() : nullptr;
 	in.T = j.T;
 	in.skip_head = !final;
+	in.again = j.again;
 	in.turn = c.be ? &mid : nullptr;
 	StepOut out;
 	const uint64_t s0 = now_ns();

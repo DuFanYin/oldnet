@@ -135,9 +135,13 @@ struct GraphKey {
 };
 
 // The graphs kept for steps run again, by state, shape and place (the design notes):
-//   - Which steps keep theirs: decode steps (one token), and a prompt's chunks of the chunk length. The
-//     Runner is not told that length: a prompt is cut into chunks of one length but the last
-//     (Division, protocol/layout.h), so a chunk as long as the step of its state before it is of it.
+//   - Which steps keep theirs: a step followed by one of as many tokens (StepIn::again, from the
+//     request's division into steps, protocol/layout.h): a decode step but the last, a prompt's chunk
+//     followed by one of its length. A graph kept has an allocator and a buffer of its own, dearer to
+//     build and to run the first time than one built in the Runner's scratch: it is built so only to be
+//     run again. A step not followed by one of its length runs the graphs its state keeps of its shape
+//     (the step before it was of its length), and keeps any it builds beside them (a kept graph reads
+//     what the one before it carries); with none, it builds its graphs in the scratch.
 //   - A state's graphs are of the shape of its last step: when the shape changes (more cells or pooled
 //     blocks every few hundred positions, the prompt done, the state restored elsewhere, other layers) the
 //     older ones go, as they do not come back.
@@ -172,7 +176,6 @@ struct GraphCache final : StateWatch {
 	};
 	std::map<uint64_t, Of> states;
 	uint64_t clock = 0;
-	int chunk = 0;			// a prompt's chunks of this many tokens keep their graphs
 	size_t alone[2] = {};		// the most one state's graphs have taken, of decode steps and of chunks
 
 	GraphCache() = default;
@@ -184,9 +187,9 @@ struct GraphCache final : StateWatch {
 			o.st->watch = nullptr;
 	}
 
-	// A step of st of shape sh begins (st's step is under way until end). True: it keeps its graphs,
-	// if the caller lets it (may).
-	bool begin(State &st, const Shape &sh, bool may)
+	// A step of st of shape sh begins (st's step is under way until end); again: st's next step is of as
+	// many tokens. True: it keeps its graphs, if the caller lets it (may).
+	bool begin(State &st, const Shape &sh, bool may, bool again)
 	{
 		if (st.watch && st.watch != this)
 			die("Runner::step: a state whose graphs another Runner keeps");
@@ -198,8 +201,6 @@ struct GraphCache final : StateWatch {
 		}
 		if (o.stepping)
 			die("Runner::step: a state whose step is under way");
-		if (sh.T > 1 && sh.T == o.shape.T)	// a prompt's chunk as long as the one before it
-			chunk = sh.T;
 		if (!(sh == o.shape)) {
 			drop(o, false);
 			o.shape = sh;
@@ -209,7 +210,8 @@ struct GraphCache final : StateWatch {
 		o.stepping = true;
 		const size_t most = alone[sh.T > 1];
 		const size_t need = o.bytes ? o.bytes : most;	// what its graphs take, or would
-		const bool keeps = may && cap > 0 && (sh.T == 1 || sh.T == chunk) && most <= cap;
+		// graphs of this shape kept by the step before: run, with any built beside them kept too
+		const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
 		if (keeps)
 			room(o, need);
 		if (most > cap || others(o) + need > cap) {	// its graphs, if any, go
@@ -731,7 +733,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	pad.resume();
 	out_probes.clear();
 	cache->cap = graph_cap;
-	s.keep = cache->begin(st, s.shape(), !probes);
+	s.keep = cache->begin(st, s.shape(), !probes, in.again);
 	struct Done {		// however the step ends
 		Runner &r;
 		uint64_t id;

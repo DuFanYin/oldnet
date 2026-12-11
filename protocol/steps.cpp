@@ -52,6 +52,7 @@ void NodeProtocol::advance(RequestState &c)
 		j.pos = c.known.div.pos(i);
 		j.T = c.known.div.T(i);
 		j.final = c.known.div.final(i);
+		j.again = i < c.known.last && c.known.div.T(i + 1) == j.T;
 		if (chunk)
 			j.tokens.assign(c.known.req.prompt.begin() + j.pos, c.known.req.prompt.begin() + j.pos + j.T);
 		else {
@@ -79,6 +80,7 @@ void NodeProtocol::advance(RequestState &c)
 		j.pos = v.pos;
 		j.T = v.T;
 		j.final = v.final;
+		j.again = v.again;
 		j.tokens.resize(v.T);
 		memcpy(j.tokens.data(), v.data.data() + 8, (size_t)v.T * 4);
 		j.hidden.assign(v.data.begin() + head, v.data.end());
@@ -92,6 +94,7 @@ void NodeProtocol::advance(RequestState &c)
 	c.computing.pos = j.pos;
 	c.computing.T = j.T;
 	c.computing.final = j.final;
+	c.computing.again = j.again;
 	c.computing.tokens = j.tokens;
 	c.computing.allreduce = -1;
 	c.computing.adding = -1;
@@ -232,6 +235,7 @@ void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint
 		v.pos = c.computing.pos;
 		v.T = c.computing.T;
 		v.final = c.computing.final;
+		v.again = c.computing.again;
 		v.mine = true;
 		v.born = now;
 		const Name n{ V_HIDDEN, 0, g, step };

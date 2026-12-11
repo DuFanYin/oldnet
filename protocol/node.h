@@ -47,6 +47,9 @@ struct Job {
 	std::vector<int32_t> tokens;
 	std::vector<char> hidden;	// from the stage before (none for stage 0)
 	bool final = true;		// the head runs (a prompt's last chunk, a generated token's step)
+	bool again = false;		// the request's next step is of as many tokens (a prompt's chunk followed
+					// by one of its length, a generated token's step but the last): what the
+					// compute side builds for this step it may keep, to run it again
 };
 
 // what a step gave
@@ -126,6 +129,7 @@ struct Value {
 	std::vector<char> data;
 	int32_t pos = 0, T = 0;		// the step's position and tokens
 	bool final = false;
+	bool again = false;		// a stage's input: the step's Job::again, handed on
 	bool mine = false;		// computed here (a sum: this node's partial sum of it was)
 	uint64_t born = 0;		// when this node had it
 	uint64_t out = 0;		// when its push left this node's link up (as this node reckons)
@@ -170,7 +174,7 @@ struct RequestState {
 	struct Computing {
 		bool on = false;
 		int32_t step = -1, pos = 0, T = 0;
-		bool final = false;
+		bool final = false, again = false;
 		std::vector<int32_t> tokens;
 		int allreduce = -1;		// the all-reduce whose partial sums are waited for (-1: none)
 		int adding = -1;		// ... whose partial sums the compute side is adding

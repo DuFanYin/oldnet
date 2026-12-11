@@ -192,13 +192,18 @@ static void test_packing()
 	w.put<int32_t>(-1);
 	CHECK(!unpack_names(w.d, names2) && !unpack_keep(w.d, keep2));
 
-	// a value's name in the header
-	for (const Name &n : names)
-		for (bool final : { false, true }) {
-			MsgHeader h{};
-			set_name(h, n, final);
-			CHECK(value_name(h) == n && ((h.flags & FINAL) != 0) == final);
-		}
+	// a value's name in the header, with FINAL and AGAIN beside it (an all-reduce's number up to 255); the bits a
+	// value does not use (0x1000, 0x4000) stay clear
+	std::vector<Name> in_header = names;
+	in_header.push_back(Name{ V_SUM, 255, 3, 7 });
+	for (const Name &n : in_header)
+		for (bool final : { false, true })
+			for (bool again : { false, true }) {
+				MsgHeader h{};
+				set_name(h, n, final, again);
+				CHECK(value_name(h) == n && ((h.flags & FINAL) != 0) == final && ((h.flags & AGAIN) != 0) == again &&
+				      (h.flags & 0x5000) == 0);
+			}
 
 	// a message inside a relay
 	Msg m = make_msg((uint16_t)K_PULL, 3, 12, 5, 0);
@@ -744,7 +749,12 @@ struct FakeIo : Io {
 	void multicast(Msg &&m) override { mc.push_back(std::move(m)); }
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step
-	void compute(Job &&j) override { jobs.emplace_back(j.req_id, j.step); }
+	std::vector<bool> again;			// ... and whether the next step is of as many tokens
+	void compute(Job &&j) override
+	{
+		jobs.emplace_back(j.req_id, j.step);
+		again.push_back(j.again);
+	}
 	// partial sums given to add: their sum (their first bytes added) is what the compute side goes on with, and
 	// what it gives back when the test says (give_sums)
 	struct Add {
@@ -2868,6 +2878,70 @@ static void test_wrong_input_dropped()
 	CHECK(wrong == 1 && !c.kept.vals.count(Name{ V_HIDDEN, 0, 0, 0 }) && !c.computing.on && io.jobs.empty());
 }
 
+// M8: the compute side is told whether the request's next step is of as many tokens (Job::again), so that it
+// builds a step's graphs to be kept only when they are to be run again. Stage 0 has it from the request's
+// division, the next stage from its input's header (AGAIN), as the stage before was told. A prompt of 25
+// tokens in chunks of 8 is cut 8, 8, 7, 2; then two generated tokens' steps, the last followed by none.
+static void test_steps_again()
+{
+	const std::vector<bool> want = { true, false, false, false, true, false };
+	CHECK(Division(25, 8).M() == 4 && Division(25, 8).T(2) == 7);
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.guard = false;
+	FakeIo io, io1;
+	NodeProtocol n(lay, 4, io);	// shard 0: stage 0
+	NodeProtocol n1(lay, 6, io1);	// shard 2: stage 1, of the same rank
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	n1.start(1 * S, 1, lay.stores[6]);
+	n1.loaded(1 * S + 1, n1.load_epoch, true);
+	uint64_t t = 2 * S;
+	Record r;		// node 6, told to node 4: it hands its steps on to node 6
+	r.shard = 2;
+	r.ready = true;
+	r.version = 1u << 20;
+	r.counter = 1;
+	n.message(++t, record_msg(r, 6));
+	Request q;
+	q.n_gen = 3;
+	q.chunk_len = 8;
+	q.prompt.assign(25, 5);
+	n.message(++t, request_msg(q, make_attempt(1, -1), 8));
+	for (int32_t step = 0; step < 6; step++) {
+		RequestState &c = n.requests.at(1);
+		if (step >= 4) {	// a generated token's step: the token of the step before, from the last stage
+			Msg tk = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+			set_name(tk.h, Name{ V_TOKEN, 0, 0, step - 1 });
+			tk.h.attempt = make_attempt(1, -1);
+			tk.h.aux2 = 1;
+			tk.h.src = 6;
+			tk.data.resize(4);
+			const int32_t tok = 9;
+			memcpy(tk.data.data(), &tok, 4);
+			n.message(++t, std::move(tk));
+		}
+		CHECK(c.computing.on && c.computing.step == step);
+		Done d;
+		d.hidden = { 1 };
+		n.done(++t, n.load_epoch, 1, c.state.version, step, std::move(d));
+	}
+	CHECK(io.jobs.size() == 6 && io.again == want);
+	// what it handed on: AGAIN as it was told; given to node 6, which is told the same
+	int handed = 0;
+	for (const auto &[x, m] : io.out)
+		if (x == 6 && m.h.type == K_VALUE && value_name(m.h).kind == V_HIDDEN) {
+			const int32_t step = value_name(m.h).step;
+			CHECK(step == handed && ((m.h.flags & AGAIN) != 0) == want[step]);
+			handed++;
+			n1.message(++t, Msg(m));
+			RequestState &c1 = n1.requests.at(1);
+			CHECK(c1.computing.on && c1.computing.step == step);
+			n1.done(++t, n1.load_epoch, 1, c1.state.version, step, Done{});
+		}
+	CHECK(handed == 6 && io1.again == want);
+	CHECK(!io.logged("WRONG") && !io1.logged("WRONG"));
+}
+
 // A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
 static void test_start_at_zero()
 {
@@ -2989,6 +3063,7 @@ int main()
 	test_directory_digest();
 	test_start_at_zero();
 	test_wrong_input_dropped();
+	test_steps_again();
 	test_load_failed();
 	test_home_load_failed();
 	printf("protocol-tests: %d checks passed\n", checks);

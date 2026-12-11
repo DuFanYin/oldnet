@@ -56,10 +56,17 @@ uint64_t World::latency(int a, int b, size_t n) const
 	return (uint64_t)(hops * per);
 }
 
-uint64_t World::arrive(int a, int b, size_t n, uint64_t t0)
+// Links that queue (NetConfig::queue, M47), a message whole (store-and-forward, as without them). The
+// sender's link up serves its messages in the order they are sent, so it is taken when one is sent; a
+// multicast leaves it once (mc_out). Then the link's delay to the access switch, and across the core
+// its two links (at the core's rate, not queued). The receiver's link down is taken when the message
+// gets to the receiver's switch (via_switch: an event at that time), so that it serves messages in the
+// order they come there, as a switch serves a port. Taken when a message was sent (before X12's fix),
+// a small message behind a long queue on its sender's link up held the receiver's link, idle, for every
+// message that came to the switch after it was sent and before it got there: 654 ms at step 5's 1024
+// nodes, behind 20 checkpoint copies, which made a stage's all-reduces late and rule L push.
+uint64_t World::to_switch(int a, int b, size_t n, uint64_t t0)
 {
-	if (!net.queue)
-		return t0 + latency(a, b, n);
 	const int hops = leaf_of(a) == leaf_of(b) ? 2 : 4;
 	const double bits = (sizeof(MsgHeader) + n) * 8.0;
 	const uint64_t ser = (uint64_t)(bits / (net.rate_mbit * 1e6) * 1e9), core = (uint64_t)(bits / (net.core_mbit * 1e6) * 1e9);
@@ -70,11 +77,42 @@ uint64_t World::arrive(int a, int b, size_t n, uint64_t t0)
 		t = std::max(t0, up) + ser;	// out of the sender's link up
 		up = t;
 	}
-	t += delay + (hops == 4 ? 2 * (core + delay) : 0);	// to the receiver's switch
-	uint64_t &down = down_free[b];
-	t = std::max(t, down) + ser;		// out of the receiver's link down
-	down = t;
-	return t + delay;
+	return t + delay + (hops == 4 ? 2 * (core + delay) : 0);	// to the receiver's switch
+}
+
+void World::via_switch(uint64_t t, std::function<void(uint64_t)> fn)
+{
+	at(t, [this, fn = std::move(fn)] { fn(now); });
+}
+
+uint64_t World::down(int b, size_t n, uint64_t t)
+{
+	const uint64_t ser = (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (net.rate_mbit * 1e6) * 1e9);
+	uint64_t &busy = down_free[b];
+	busy = std::max(t, busy) + ser;		// out of the receiver's link down
+	return busy + (uint64_t)(net.delay_ms * 1e6);
+}
+
+// a connection's message at the receiver's switch: when it arrives, in order after the one before it
+void World::reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t)
+{
+	auto it = conns.find(k);
+	if (it == conns.end() || it->second.generation != generation || it->second.st != Conn::UP)
+		return;		// sent again since (a heal, a connect), or lost (a reset)
+	Conn &c = it->second;
+	for (Conn::Out &o : c.q) {
+		if (o.seq != seq)
+			continue;
+		if (o.t != Conn::ON_WAY)	// its path broke on the way: it waits for the heal
+			return;
+		o.t = std::max(down(k.second, o.m.data.size(), t), c.last) + o.jitter;
+		c.last = o.t;
+		if (&o == &c.q.front() && !c.pumping) {
+			c.pumping = true;
+			at(o.t, [this, k, generation] { pump(k, generation); });
+		}
+		return;
+	}
 }
 
 void World::send(int from, int to, Msg &&m, bool reliable)
@@ -107,27 +145,34 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 			dropped++;
 			return;
 		}
-		uint64_t t = arrive(from, to, m.data.size(), now);
+		// drawn now, in this order, whenever it gets to the receiver's switch
 		const uint64_t lat = latency(from, to, m.data.size());
-		if (net.jitter > 0)
-			t += (uint64_t)(lat * net.jitter * r.uniform());
-		if (net.dup > 0 && r.uniform() < net.dup) {	// M47: delivered twice
-			const uint64_t t2 = t + (uint64_t)(lat * r.uniform());
-			at(t2, [this, from, to, m2 = Msg(m)]() mutable {
-				if (reachable(from, to))
-					hand(to, std::move(m2));
+		const uint64_t jitter = net.jitter > 0 ? (uint64_t)(lat * net.jitter * r.uniform()) : 0;
+		const bool twice = net.dup > 0 && r.uniform() < net.dup;	// M47: delivered twice
+		const uint64_t again = twice ? (uint64_t)(lat * r.uniform()) : 0;
+		const uint64_t late = net.late > 0 && r.uniform() < net.late ? (uint64_t)(net.late_s * 1e9 * r.uniform()) : 0;	// M47: long late
+		auto go = [this, from, to, jitter, twice, again, late](uint64_t t, Msg &&m) {	// t: when it arrives
+			t += jitter;
+			if (twice)
+				at(t + again, [this, from, to, m2 = Msg(m)]() mutable {
+					if (reachable(from, to))
+						hand(to, std::move(m2));
+					else
+						dropped++;
+				});
+			at(t + late, [this, from, to, m = std::move(m)]() mutable {
+				if (reachable(from, to))	// a datagram on its way when the path broke is lost
+					hand(to, std::move(m));
 				else
 					dropped++;
 			});
+		};
+		if (!net.queue) {
+			go(now + lat, std::move(m));
+			return;
 		}
-		if (net.late > 0 && r.uniform() < net.late)	// M47: long late
-			t += (uint64_t)(net.late_s * 1e9 * r.uniform());
-		at(t, [this, from, to, m = std::move(m)]() mutable {
-			if (reachable(from, to))	// a datagram on its way when the path broke is lost
-				hand(to, std::move(m));
-			else
-				dropped++;
-		});
+		const size_t n = m.data.size();
+		via_switch(to_switch(from, to, n, now), [this, to, n, go, m = std::move(m)](uint64_t t) mutable { go(down(to, n, t), std::move(m)); });
 		return;
 	}
 	const auto k = std::make_pair(from, to);
@@ -142,6 +187,7 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		conns[k] = std::move(c);
 		Conn &cn = conns[k];
 		cn.q.push_back({ std::move(m), 0 });
+		cn.q.back().seq = ++cn.seq;
 		connect(k);
 		if (cn.st == Conn::CONNECTING) {
 			const uint64_t generation = cn.generation;
@@ -165,18 +211,33 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		return;
 	case Conn::CONNECTING:
 		c.q.push_back({ std::move(m), 0 });
+		c.q.back().seq = ++c.seq;
 		return;
 	case Conn::UP:
 		break;
 	}
+	if (net.queue) {
+		c.q.push_back({ std::move(m), 0 });
+		Conn::Out &o = c.q.back();
+		o.seq = ++c.seq;
+		if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
+			o.t = Conn::ON_WAY;
+			if (net.jitter > 0)
+				o.jitter = (uint64_t)(latency(from, to, o.m.data.size()) * net.jitter * r.uniform());
+			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), now), c.at_switch);
+			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
+		}
+		return;
+	}
 	uint64_t t = 0;
 	if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
-		t = std::max(arrive(from, to, m.data.size(), now), c.last);
+		t = std::max(now + latency(from, to, m.data.size()), c.last);
 		if (net.jitter > 0)
 			t += (uint64_t)(latency(from, to, m.data.size()) * net.jitter * r.uniform());
 		c.last = t;
 	}
 	c.q.push_back({ std::move(m), t });
+	c.q.back().seq = ++c.seq;
 	if (t && !c.pumping) {
 		c.pumping = true;
 		const uint64_t generation = c.generation;
@@ -216,8 +277,19 @@ void World::retime(Conn &c, int from, int to, bool handshake)
 	c.pumping = false;
 	const uint64_t t0 = now + (handshake ? 2 * latency(from, to, 0) : 0);
 	c.last = 0;
+	if (net.queue) {	// each taken by the receiver's link down when it gets to the switch (the first then pumped)
+		c.at_switch = 0;
+		const auto k = std::make_pair(from, to);
+		for (Conn::Out &o : c.q) {
+			o.t = Conn::ON_WAY;
+			o.jitter = 0;
+			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), t0), c.at_switch);
+			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
+		}
+		return;
+	}
 	for (Conn::Out &o : c.q) {
-		o.t = std::max(arrive(from, to, o.m.data.size(), t0), c.last);
+		o.t = std::max(t0 + latency(from, to, o.m.data.size()), c.last);
 		c.last = o.t;
 	}
 	if (!c.q.empty()) {
@@ -235,7 +307,7 @@ void World::pump(std::pair<int, int> k, uint64_t generation)
 	Conn &c = it->second;
 	c.pumping = false;
 	const auto [from, to] = k;
-	if (c.q.empty() || !c.q.front().t)
+	if (c.q.empty() || !c.q.front().t || c.q.front().t == Conn::ON_WAY)
 		return;
 	if (!conn(from, to) || life_of(to) != c.peer) {	// broken on its way: it waits for the heal
 		for (Conn::Out &o : c.q)
@@ -246,7 +318,7 @@ void World::pump(std::pair<int, int> k, uint64_t generation)
 	}
 	Msg m = std::move(c.q.front().m);
 	c.q.pop_front();
-	if (!c.q.empty() && c.q.front().t) {
+	if (!c.q.empty() && c.q.front().t && c.q.front().t != Conn::ON_WAY) {	// on its way: pumped when it gets to the switch
 		c.pumping = true;
 		at(std::max(now, c.q.front().t), [this, k, generation] { pump(k, generation); });
 	}
@@ -277,6 +349,10 @@ void World::tally(const Msg &m)
 // A message the receiver's process takes in (D7: the one way in, whatever held it).
 void World::hand(int to, Msg &&m)
 {
+	if (on_hand) {		// --check-net
+		on_hand(to, m);
+		return;
+	}
 	const int from = m.h.src;
 	if (!is_node(to)) {
 		Cl &cl = clients[to - lay.N];

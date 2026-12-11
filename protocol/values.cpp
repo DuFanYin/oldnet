@@ -27,7 +27,7 @@ int NodeProtocol::keep_of(const RequestState &c, int32_t step, int T) const
 Msg NodeProtocol::value_msg(const RequestState &c, const Name &n, const Value &v) const
 {
 	Msg m = msg(K_VALUE, c.id, c.attempt);
-	set_name(m.h, n, v.final);
+	set_name(m.h, n, v.final, v.again);
 	m.h.aux2 = (uint32_t)(top(c) + 1);	// how far the last stage is in this attempt, as the sender knows
 	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing.on && c.computing.step == n.step)
 		m.h.aux = c.computing.allreduces_done;		// M51: how far this node is in that step
@@ -207,6 +207,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 	v.pos = m.h.pos;
 	v.T = m.h.T;
 	v.final = (m.h.flags & FINAL) != 0;
+	v.again = (m.h.flags & AGAIN) != 0;
 	v.born = now;
 	if (n.kind == V_HIDDEN && v.data.size() >= 8) {
 		int32_t M, last;

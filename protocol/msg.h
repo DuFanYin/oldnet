@@ -44,7 +44,7 @@ enum ValueKind : uint8_t {
 			// stage to have done the step in the message's attempt
 	V_HIDDEN,	// H(g, i): what stage g hands on after step i; at = g. Data: int32 the prompt's
 			// steps, int32 the last step, int32 x T the step's tokens, then the bytes;
-			// FINAL in flags
+			// FINAL and AGAIN in flags
 	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum; at the
 			// last stage's last all-reduce of a step whose head runs, the best token of the
 			// shard's rows and its logit (the "sum" is the best of them)
@@ -62,11 +62,15 @@ struct Name {
 	auto operator<=>(const Name &) const = default;
 };
 
-// header fields of a value: flags = kind | all-reduce << 4 | FINAL; to = at; step
+// header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | AGAIN | FINAL; to = at; step. FINAL:
+// the step's head runs (Job::final); AGAIN: the request's next step is of as many tokens (Job::again). Stage 0
+// knows both from the request, the other stages from their input. A value does not use 0x1000 and 0x4000.
 constexpr uint16_t FINAL = 0x8000;
-inline void set_name(MsgHeader &h, const Name &n, bool final = false)
+constexpr uint16_t AGAIN = 0x2000;
+static_assert(((FINAL | AGAIN) & 0xfff) == 0 && (FINAL & AGAIN) == 0, "a value's flags: one bit each");
+inline void set_name(MsgHeader &h, const Name &n, bool final = false, bool again = false)
 {
-	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0));
+	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
 	h.to = n.at;
 	h.step = (uint32_t)n.step;
 }

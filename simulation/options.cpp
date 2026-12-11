@@ -76,6 +76,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--no-judge") o.judge = false;
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;
+		else if (a == "--check-net") o.check_net = true;
 		else if (a == "--random") o.random = (int)num();
 		else if (a == "--first") o.first = (int)num();
 		else if (a == "--each") o.each = true;

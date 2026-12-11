@@ -54,7 +54,7 @@ add_library(protocol STATIC protocol/layout.cpp protocol/msg.cpp protocol/node.c
 # simulation/: the protocol in one process, with a made-up network and compute and virtual time
 add_executable(simulate simulation/main.cpp simulation/options.cpp simulation/faults.cpp simulation/run.cpp
                simulation/suite.cpp simulation/random.cpp simulation/world.cpp simulation/fake_net.cpp
-               simulation/fake_compute.cpp simulation/invariants.cpp simulation/judge.cpp)
+               simulation/fake_compute.cpp simulation/invariants.cpp simulation/judge.cpp simulation/net_check.cpp)
 target_link_libraries(simulate protocol)
 
 add_executable(protocol-tests tests/protocol_tests.cpp)
@@ -62,6 +62,7 @@ target_link_libraries(protocol-tests protocol)
 enable_testing()	# ctest: the unit tests, and the simulation's scenarios (a few minutes)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
+add_test(NAME simulation-net COMMAND simulate --check-net)
 
 # runtime/: the protocol on real nodes and clients (processes, sockets, the model)
 add_library(runtime STATIC runtime/net.cpp runtime/log.cpp runtime/loop.cpp runtime/process.cpp runtime/plan.cpp

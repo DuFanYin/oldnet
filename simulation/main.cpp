@@ -16,6 +16,7 @@
 //                     [--fault SPEC]... (faults.cpp) [--verbose] [--no-judge] [--twice] [--other-seed S]
 //        simulate --suite                     the model's scenarios, each with its prediction, and
 //                                                the checks broken on purpose, each with what it must report
+//        simulate --check-net                 the links that queue, on messages sent by hand
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (M47: half the cuts drawn between two sets, two thirds of those
 //                                  between nodes and a client, are one way)
@@ -41,6 +42,8 @@ int main(int argc, char **argv)
 		return 2;
 	if (o.suite)
 		return suite(o);
+	if (o.check_net)
+		return check_net();
 	if (o.random)
 		return random_runs(o);
 	Result r = run(o, o.seed, true);

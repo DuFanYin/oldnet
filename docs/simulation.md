@@ -4,7 +4,7 @@
 
 What is real in it: the rules, every line of `protocol/`, the same code the runtime's processes run. What is made up:
 
-- the network: links with a delay and a rate, access switches and a core switch, TCP connections as the runtime has them (in order while a connection holds, what it holds lost when it breaks), datagrams that can be lost (`--loss`: an IP packet's chance; a datagram larger than one is lost when one of its fragments is), doubled or late, multicast to a stage's nodes under the sender's access switch (no switch routes it), shards fetched over the links they cross;
+- the network: links with a delay and a rate, access switches and a core switch, TCP connections as the runtime has them (in order while a connection holds, what it holds lost when it breaks), datagrams that can be lost (`--loss`: an IP packet's chance; a datagram larger than one is lost when one of its fragments is), doubled or late, multicast to a stage's nodes under the sender's access switch (no switch routes it), shards fetched over the links they cross; with `--queue` a message waits on its sender's link up behind the messages sent before it, and on its receiver's link down behind those that reached the receiver's access switch before it, as a switch serves a port (whole messages, store-and-forward; the links to and from the core do not queue; a connection's messages stay in order on the way). Until X12's fix the link down was taken when a message was sent: a small message queued behind its sender's checkpoint copies held the receiver's link idle for the messages that came before it, which made step 5's runs of 512 to 1024 nodes late and their bytes high;
 - the compute side: a node has one CPU; a step is its all-reduces plus one pieces of compute (`--step-ms` a decode step), and a step waiting at an all-reduce gives the CPU to another request's step, in the runtime's order (fewer tokens, then the lower request number; one to go first that becomes ready takes the CPU at once, the rest of the piece computed later); its answers reach the protocol a little later (`--cb-ms`);
 - the model: everything a step gives is a hash of what went in, so any node computing a shard's step gives the same bits, a state that missed anything gives other bits, and the tokens do not depend on timing.
 
@@ -50,6 +50,8 @@ docker exec oldnet ./build/simulate --suite
 ```
 
 Thirty scenarios on 3 stages of 3 shards, two nodes each and 4 spare nodes. Twenty-five try the protocol, each with what it predicts before it runs: done or not, how many recomputations, the longest pause between two tokens. A node killed, both nodes of a shard, a cut in halves, a client cut off from a shard, a delegate taking over, two clients of one request, a fault in a long prompt, messages lost one way. Five break something on purpose: clients that recompute too soon or never, a compute side that does not yield, a node's states changed, a protocol that never pulls; each must be reported. `ctest` runs it as `simulation-suite`.
+
+`simulate --check-net` (`ctest`: `simulation-net`) checks the links that queue on messages sent by hand, no protocol running: a message sent later that reaches the receiver's switch first goes first, as datagrams and on connections; a connection across the core, with jitter, delivers in order.
 
 ## Runs with faults drawn from the seed
 

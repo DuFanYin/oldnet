@@ -21,7 +21,7 @@ struct Options {
 	uint64_t seed = 1, other = 0;
 	std::vector<std::string> faults;
 	std::vector<int> slow;
-	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false;
+	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false, check_net = false;
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
 	bool oneway = false;		// M47: half the cuts between two sets drawn are one way
@@ -51,5 +51,6 @@ bool schedule(World &w, const std::string &fault, double &last);		// faults.cpp
 std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault = nullptr, bool *bad = nullptr);	// run.cpp
 Result run(const Options &o, uint64_t seed, bool print);
 int suite(const Options &base);							// suite.cpp
+int check_net();								// net_check.cpp
 Options drawn(const Options &base, int seed);					// random.cpp
 int random_runs(const Options &base);

@@ -41,12 +41,16 @@ struct StepIn {
 	bool all_logits = false;		// last node: logits of every position, else of the last one
 	bool skip_head = false;			// a node with the head: no logits (a prompt piece before the last)
 	Turn *turn = nullptr;			// the CPU shared with other states' steps (above)
+	bool again = false;			// the state's next step is of as many tokens (a generated token's
+						// step but the last, a prompt's chunk followed by one of its length):
+						// the graphs built for this step are kept, to be run again (Runner)
 };
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
-// their inputs, reading results back and the host's work between graphs (with the CPU padded, its
-// padding too); compute: computing them, and with the padding slept, sleeping until the work is due;
-// wait: in Exchange::sum, and for the CPU mid-graph (Turn::give).
+// their inputs, reading results back and the host's work between graphs; compute: computing them. With
+// the padding spun, each with its padding; slept, compute also has the sleeping until the step's work is
+// due, the padding of its building too. wait: in Exchange::sum, for table rows that come from elsewhere
+// (RowSource::waits), and for the CPU mid-graph (Turn::give).
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0;
 	uint64_t late = 0;		// padding slept: woken after the work was due
@@ -137,10 +141,12 @@ struct Runner {
 	// away under the same lock as its steps, never while its step is under way.
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
 
-	// Decode steps (one token) and a prompt's chunks of the chunk length keep their graphs: the next
-	// step's graph in the same place and of the same shape is run again with new inputs, not built and
-	// allocated again (runner.cpp). Other steps build theirs each time. What is kept between steps
-	// stays within graph_cap bytes (a node's: the plan's graph_cap line, runtime/plan.h).
+	// A step followed by one of as many tokens (StepIn::again: decode steps, a prompt's chunks of one
+	// length) keeps its graphs: the next step's graph in the same place and of the same shape is run
+	// again with new inputs, not built and allocated again (runner.cpp). So does a step whose state keeps
+	// graphs of its shape (the step before it was of its length), running those; other steps build
+	// theirs each time. What is kept between steps stays within graph_cap bytes (a node's: the plan's
+	// graph_cap line, runtime/plan.h).
 	size_t graph_cap = GRAPH_CAP;
 	GraphStats graph_stats() const;
 

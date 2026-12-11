@@ -164,12 +164,14 @@ int main(int argc, char **argv)
 	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\n");
 	StepOut out;
 	int done = 0;
+	auto len = [&](int at) { return at < n_prompt ? std::min(8, n_prompt - at) : 1; };	// a step's tokens
 	for (int s = 0; done < n_prompt + n_steps; s++) {
-		const int T = done < n_prompt ? std::min(8, n_prompt - done) : 1;
+		const int T = len(done);
 		StepIn in;
 		in.tokens = tokens.data() + done;
 		in.hidden = m.has_embd ? nullptr : hidden.data();
 		in.T = T;
+		in.again = done + T < n_prompt + n_steps && len(done + T) == T;	// as a node is told (Job::again)
 		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
 		r.step(st, in, out, slice.P > 1 ? &ex : nullptr);
 		const uint64_t wall = mono_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
