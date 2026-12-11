@@ -4,7 +4,8 @@
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
 //   lost; a connection between them does not work, its acknowledgements lost), leaf:L@T1-T2,
 //   core@T1-T2, killrand:F@T (a fraction F of the nodes, drawn then from those not off),
-//   corrupt:N@T (node N's states changed: the checks must say so)
+//   corrupt:N@T (node N's states changed: the checks must say so), wipe:N@T1-T2 (as restart, its storage
+//   wiped: its incarnation and checkpoints gone, its shards there again; P5)
 //   SET: nodes and ranges of nodes, "c" for every client, "cI" for client I: 0-15,40,c
 #include <cstdio>
 #include <cstdlib>
@@ -63,15 +64,16 @@ bool schedule(World &w, const std::string &f, double &last)
 				fn();
 		});
 	};
-	const bool node = kind == "kill" || kind == "restart" || kind == "stop" || kind == "corrupt";
+	const bool node = kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "corrupt";
 	if (node && (n < 0 || n >= w.lay.N))
 		return false;
 	last = std::max(last, span ? t2 : t1);
 	if (kind == "kill")
 		on(t1, [W, n] { W->power_off(n); });
-	else if (kind == "restart" && span) {
+	else if ((kind == "restart" || kind == "wipe") && span) {
+		const bool wiped = kind == "wipe";
 		on(t1, [W, n] { W->power_off(n); });
-		on(t2, [W, n] { W->restart(n); });
+		on(t2, [W, n, wiped] { W->restart(n, wiped); });
 	} else if (kind == "stop" && span) {
 		on(t1, [W, n] { W->stop(n); });
 		on(t2, [W, n] { W->resume(n); });

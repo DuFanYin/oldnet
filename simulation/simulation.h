@@ -22,9 +22,11 @@ struct Options {
 	std::vector<std::string> faults;
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false, check_net = false;
+	bool done_at_once = false;	// P3: the clients say they have every token at once, not after the checks at the end
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
 	bool oneway = false;		// M47: half the cuts between two sets drawn are one way
+	bool wipes = false;		// P5: the restarts drawn wipe the node's storage
 	std::set<std::string> given;	// the options given (D12: a mode does not change them behind one's back)
 };
 

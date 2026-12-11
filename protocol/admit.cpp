@@ -35,7 +35,7 @@ static bool before(const RequestState &a, const RequestState &b)
 // while the nodes are busy with other prompts the next step can be long in coming.
 bool NodeProtocol::finished(const RequestState &c) const
 {
-	return !c.known.has_req || top(c) >= std::min(c.known.last, c.known.M - 1 + set.chunks_kept);
+	return !c.known.has_req || c.over || top(c) >= std::min(c.known.last, c.known.M - 1 + set.chunks_kept);
 }
 
 // some node is through step 0 in this attempt

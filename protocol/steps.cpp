@@ -244,9 +244,8 @@ void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint
 		set_token(c, step, d.has_token ? d.token : NO_TOKEN, c.attempt, true);
 	measure();
 	trim(c);
-	// a checkpoint (M45), not of a step older than the common checkpoint; a state asked for while the step ran
-	if (checkpoint_step(c, step) && step >= c.checkpoints.common && usable(c))
-		c.checkpoints.taking = step;
+	// a checkpoint (C1, checkpoints.cpp); a state asked for while the step ran
+	take_checkpoint(c, step);
 	if ((c.checkpoints.taking == step || !c.transfer.asked_by.empty()) && !c.transfer.snapping && usable(c)) {
 		c.transfer.snapping = true;
 		cmp.snapshot(c.id, c.state.version);
@@ -268,7 +267,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	// pulled the value and found its dead end. So does one that has waited a poll period while
 	// a node of its shard is farther on: when everything has stopped (a shard without a node), the
 	// nodes of a shard come to hold the same state of every request, and all but one can go.
-	// M45: its own checkpoint, when it has none or one that cannot go on
+	// C6: its own checkpoint, when it has none or one that cannot go on
 	if (!c.state.held || c.wait.stuck || behind(c))
 		from_checkpoint(c);
 	if (!c.state.held || c.wait.stuck || behind(c) || lags(c)) {
@@ -368,8 +367,8 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 	RequestState &c = it->second;
 	c.transfer.snapping = false;
 	const bool now_ = usable(c) && n_past == c.state.n_past && !c.computing.on, transfer = now_ && !c.transfer.asked_by.empty();
-	if (c.checkpoints.taking == c.state.done && now_)
-		checkpoint_ready(c, transfer ? std::vector<char>(blob) : std::move(blob));	// a copy only if a snapshot is asked too
+	if (c.checkpoints.taking == c.state.done && now_)	// C1: the checkpoint (a copy only if a snapshot is asked too)
+		checkpoint_ready(c, transfer ? std::vector<char>(blob) : std::move(blob));
 	c.checkpoints.taking = NO_STATE;
 	if (transfer) {
 		Msg m = msg(K_STATE, c.id, c.attempt);
@@ -398,7 +397,7 @@ void NodeProtocol::state_msg(RequestState &c, const Msg &m)
 	take_state(c, d, std::move(s));
 }
 
-// what a state is made of, with the tokens up to step `upto`
+// what a state is made of, with the tokens this node has of the steps up to `upto` (D1: a checkpoint's)
 Snapshot NodeProtocol::state_of(const RequestState &c, int32_t upto, std::vector<char> &&blob) const
 {
 	Snapshot s;

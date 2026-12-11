@@ -6,14 +6,14 @@
 // output, the other shards' partial sums) it keeps until it has used it.
 //
 // A node that lacks a value it needs waits a while (the value is usually pushed to it), then pulls
-// it by name, again and again at a fixed rate. It pulls from the nodes near it that can have it: those
+// it by name, and again after each wait. It pulls from the nodes near it that can have it: those
 // that make it on the shard it comes from, the nodes of its own shard (which take the same inputs),
 // and for a token the request's clients. A node pulled from gives the value if it has it, whoever
 // pulls; if not, it answers with its record. When none of the nodes near by that make the value gives
 // hope (it is not there, or its record says it is beyond that step or has no usable state), the
 // node pulls from everyone who can have it: the whole stage that makes it and the whole stage that takes
-// it. From their records it can tell when the value is at a dead end: nobody has it and nobody will
-// compute it again.
+// it, each time twice as long after the last, up to once a poll period (tick_request). From their records
+// it can tell when the value is at a dead end: nobody has it and nobody will compute it again.
 #include <algorithm>
 
 #include "protocol/node.h"
@@ -241,8 +241,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		counts.answered_bytes += a.data.size();
 		answer(src, std::move(a), reliable);
 	};
-	// X13: a checkpoint it has that goes later (being read, or on its way): its record says it is there, so
-	// that the node pulling it, which may not have heard of it (it does not store the node's shard: it
+	// D3, X13: a checkpoint it has that goes later (being read, or on its way): its record says it is there,
+	// so that the node pulling it, which may not have heard of it (it does not store the node's shard: it
 	// is not near), does not take it for gone and that checkpoint for a dead end
 	bool coming = false;
 	for (const Name &n : names) {
@@ -259,18 +259,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 				continue;
 			}
 		} else if (n.kind == V_CHECKPOINT) {
-			auto it = checkpoints.find(c.id);
-			const bool have = it != checkpoints.end() && it->second.count({ n.at, n.step });
-			// M47, R: one given to this node a while ago is still on its way: neither read and sent again nor
-			// said not to be here
-			const auto given = std::make_tuple(c.id, n.at, n.step, src);
-			auto g = checkpoints_given.find(given);
-			if (have && g != checkpoints_given.end() && now < g->second) {
-				coming = true;
-				continue;
-			}
-			if (have) {	// X13: read off the loop, once for whoever pulls it meanwhile; sent when read
-				read_checkpoint(c.id, n.at, n.step).to.insert(src);
+			if (give_checkpoint(c, n, src)) {	// checkpoints.cpp
 				coming = true;
 				continue;
 			}
@@ -316,8 +305,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 {
 	std::vector<Name> out;
-	if (fetching(c) && own_checkpoint(c) != fetch_step(c))	// the checkpoint the attempt starts from (M45), unless
-		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });	// its own (being read: X13)
+	if (pulls_checkpoint(c))	// C6: the checkpoint the attempt starts from, or the common checkpoint (M45)
+		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });
 	if (!ready || !c.state.held)
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);
@@ -376,8 +365,8 @@ bool NodeProtocol::makes(int32_t shard_, const Name &n) const
 std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, bool wide) const
 {
 	const int g = lay.stage(shard), k = lay.rank(shard);
-	if (n.kind == V_CHECKPOINT)
-		return directory.checkpoint_holders(n.at);
+	if (n.kind == V_CHECKPOINT)	// D2: the givers, near or wide
+		return checkpoint_givers(n.at);
 	std::vector<int> out = wide ? directory.stage_holders(g) : directory.holders(shard);
 	auto add = [&](const std::vector<int> &v) { out.insert(out.end(), v.begin(), v.end()); };
 	switch (n.kind) {
@@ -422,15 +411,9 @@ bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 // (the step gave it; a state taken whole comes with the tokens).
 bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 {
+	if (n.kind == V_CHECKPOINT)	// every giver that is there has said it has not (checkpoints.cpp)
+		return checkpoint_dead_end(c, n);
 	auto it = c.wait.no.find(n);
-	if (n.kind == V_CHECKPOINT) {		// every node that can hold it and is there has said it has not
-		if (it == c.wait.no.end())
-			return false;
-		for (int x : targets(c, n, true))
-			if (x < lay.N && there(x) && !it->second.count(x))
-				return false;
-		return true;
-	}
 	if (n.kind != V_PARTIAL && n.kind != V_HIDDEN)
 		return false;
 	if (it == c.wait.no.end())

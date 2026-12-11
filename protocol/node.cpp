@@ -32,17 +32,34 @@ Msg NodeProtocol::msg(Kind k, uint32_t req_id_, uint64_t attempt) const
 // small messages go as datagrams (they may be lost: whoever needs something asks again), large ones
 // reliably. Whatever leaves this node says it is from this node, one passed on too: the receiver
 // answers a question through the node that passed it on (relay.cpp), and a runtime learns a
-// client's address from the datagrams that say they are from it (runtime/endpoint.cpp).
+// client's address from the datagrams that say they are from it (runtime/endpoint.cpp). It says too
+// whether this node hears the receiver (P8: the receiver's relay_due).
 void NodeProtocol::to(int n, Msg &&m, bool reliable)
 {
 	if (n == id || n < 0)
 		return;
 	m.h.src = id;
+	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears(n) ? HEARD : 0));
+	if (n < lay.N)
+		directory.sent_to(n, now);
+	else if (auto it = client_links.find(n); it != client_links.end() && !it->second.unheard)
+		it->second.unheard = now;
 	on_link(m.data.size());
 	if (reliable || m.data.size() > (size_t)set.datagram_max)
 		net.send(n, std::move(m));
 	else
 		net.datagram(n, std::move(m));
+}
+
+// P8: endpoint n heard from directly within the last two poll periods
+bool NodeProtocol::hears(int n) const
+{
+	uint64_t t = 0;
+	if (n < lay.N)
+		t = directory[n].direct;
+	else if (auto it = client_links.find(n); it != client_links.end())
+		t = it->second.direct;
+	return t && now - t <= 2 * lay.ns(set.poll_ms);
 }
 
 // R1: with its memory empty, a node loads its home shard; nobody assigns it
@@ -53,11 +70,12 @@ void NodeProtocol::start(uint64_t t, uint32_t incarnation_, const std::set<int> 
 	incarnation = incarnation_;
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1) + incarnation;
 	stores = stored_;
-	for (const CheckpointHeld &s : checkpoints_)
-		checkpoints[s.req_id][{ s.shard, s.step }] = s.t;
+	held_checkpoints(checkpoints_);
 	shard = lay.home(id);
 	ready = false;
 	record_version = (uint64_t)incarnation << 32;
+	told_older.assign(lay.N, 0);
+	taken_from.assign(lay.N, 0);
 	load_epoch = 1;
 	cmp.load(shard, -1, load_epoch);
 }
@@ -76,10 +94,10 @@ RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 		c.state.held = ready && c.heard.top < 0;
 		c.clients.last = now;
 		if (!c.state.held)
-			from_checkpoint(c);
+			from_checkpoint(c);	// C6
 		return c;
 	}
-	if (attempt > it->second.attempt)
+	if (attempt > it->second.attempt && !it->second.over)
 		new_attempt(it->second, attempt);
 	return it->second;
 }
@@ -119,15 +137,26 @@ void NodeProtocol::unblock(RequestState &c)
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
 // the attempt's start step (M45). Tokens are kept: a token does not depend on the attempt it was made in.
+// P3: a client has every token of the request: its state, values and checkpoints go, its tokens stay (other
+// clients of it may pull them) until it expires (Settings::expire_s), and nothing more is done for it
+void NodeProtocol::over(RequestState &c)
+{
+	logf("request %u is over: its client has every token", c.id);
+	drop_state(c);
+	drop_checkpoints(c.id, INT32_MAX);	// C4: a request's, once its client has every token
+	c.kept.push_until = 0;
+	c.over = true;
+}
+
 void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 {
 	drop_state(c);
 	c.attempt = attempt;
 	c.heard.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
-	c.checkpoints.common = attempt_start(attempt);	// M48: the common checkpoint belongs to an attempt
+	c.checkpoints.common = attempt_start(attempt);	// C3, M48: the common checkpoint belongs to an attempt
 	c.state.held = ready && c.heard.top < 0;
 	if (!c.state.held)
-		from_checkpoint(c);
+		from_checkpoint(c);	// C6
 }
 
 void NodeProtocol::message(uint64_t t, Msg &&m)
@@ -136,8 +165,18 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	const int src = m.h.src;
 	if (!started || src < 0 || src == id)
 		return;
+	const bool heard_you = (m.h.flags & HEARD) != 0;
+	m.h.flags &= (uint16_t)~HEARD;
 	if (src < lay.N)
-		directory.heard_from(src, now, via < 0);
+		directory.heard_from(src, now, via < 0, heard_you);
+	else {
+		ClientLink &l = client_links[src];
+		l.heard = now;
+		if (via < 0)
+			l.direct = now;
+		if (via < 0 && heard_you)
+			l.unheard = 0;
+	}
 	if (m.h.part) {		// a piece of a message (pieces.h)
 		std::optional<Msg> whole = pieces.add(now, std::move(m));
 		if (!whole)
@@ -168,6 +207,8 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	}
 	const bool known = requests.count(m.h.req_id) != 0;
 	RequestState &c = request_state(m.h.req_id, m.h.attempt);
+	if (c.over && m.h.type != K_POLL && m.h.type != K_PULL)	// P3: a pull is answered (its tokens), nothing else
+		return;
 	c.clients.last = known ? std::max(c.clients.last, seen) : seen;
 	if (src >= lay.N)
 		c.clients.heard[src] = now;
@@ -182,12 +223,10 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 		pull_msg(c, m);
 		break;
 	case K_POLL:
-		// the client's common checkpoint (M45): the checkpoints older than the greatest one heard in this attempt
-		// go (M48: a poll of an older attempt is late, its common checkpoint is not this attempt's)
-		if (m.h.attempt == c.attempt && (int32_t)m.h.pos > c.checkpoints.common) {
-			c.checkpoints.common = (int32_t)m.h.pos;
-			drop_checkpoints(c.id, c.checkpoints.common);
-		}
+		if ((m.h.flags & POLL_DONE) && !c.over)
+			over(c);
+		if (!c.over)
+			common_heard(c, m.h.attempt, (int32_t)m.h.pos);	// C3: the client's common checkpoint
 		tell(REC_POLL, { src }, m.h.step, c.id);
 		break;
 	case K_CHECKPOINT:
@@ -213,7 +252,7 @@ void NodeProtocol::tick(uint64_t t)
 		last_said = now;
 		tell(REC_PERIODIC, directory.neighbours(shard));
 		versions_due();
-		// a request no client asked about for a long time goes
+		// a request no client asked about for a long time goes, its checkpoints with it (C4)
 		for (auto it = requests.begin(); it != requests.end();) {
 			if (now - it->second.clients.last > (uint64_t)(set.expire_s * 1e9)) {
 				drop_state(it->second);
@@ -222,7 +261,8 @@ void NodeProtocol::tick(uint64_t t)
 			} else
 				++it;
 		}
-		expire_checkpoints();
+		expire_checkpoints();	// C4: of requests not known here
+		std::erase_if(client_links, [&](const auto &e) { return now - e.second.heard > (uint64_t)(set.expire_s * 1e9); });
 	}
 	if (load_again && now >= *load_again) {	// R1: its home shard, which could not be loaded
 		load_again.reset();
@@ -235,5 +275,6 @@ void NodeProtocol::tick(uint64_t t)
 	if (set.n_pre > 0 && lay.stage(shard) == 0)
 		give_back();
 	for (auto &[k, c] : requests)
-		tick_request(c);
+		if (!c.over)
+			tick_request(c);
 }

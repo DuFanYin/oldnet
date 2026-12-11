@@ -67,6 +67,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--hold") o.fc.hold = true;
 		else if (a == "--blind") o.fc.blind = true;
 		else if (a == "--no-recompute") o.no_recompute = true;
+		else if (a == "--done-at-once") o.done_at_once = true;
 		// the run
 		else if (a == "--delegate") o.delegate = num();
 		else if (a == "--second") o.second = num();
@@ -83,6 +84,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--hard") o.hard = true;
 		else if (a == "--long") o.longer = true;
 		else if (a == "--csever") o.csever = true;
+		else if (a == "--wipes") o.wipes = true;
 		else if (a == "--deleg") o.deleg = true;
 		else if (a == "--prefill") o.prefill = true;
 		else if (a == "--oneway") o.oneway = true;

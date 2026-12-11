@@ -23,6 +23,7 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 	auto w = std::make_unique<World>(lay, o.net, o.fc, seed);
 	w->judge = o.judge;
 	w->never_recompute = o.no_recompute;
+	w->hold_done = !o.done_at_once;
 	w->rebuild = [o, seed] { return build(o, seed); };
 	if (!o.slow.empty()) {
 		w->slow.assign(lay.N, 1.0);
@@ -84,6 +85,26 @@ Result run(const Options &o, uint64_t seed, bool print)
 		return w.now >= std::max({ t_done, w.last_fault, ns(last), w.last_work }) + ns(o.settle);
 	});
 	r.problems = w.verify();
+	// P5: no node has a record of another of an earlier life of it (its storage wiped since: its records would
+	// not be taken): newer than its own, or of its version and not the same (another shard or readiness, or told
+	// more times than it has told it); and a node learns its incarnation from others only after a wipe
+	for (int y = 0, k = 0; y < w.lay.N && k < 8; y++)
+		for (int x = 0; x < w.lay.N && k < 8; x++) {
+			if (x == y || !w.running(x) || !w.running(y) || !w.nodes[x].protocol || !w.nodes[y].protocol)
+				continue;
+			const DirectoryEntry &e = w.nodes[y].protocol->directory[x];
+			const NodeProtocol &p = *w.nodes[x].protocol;
+			if (e.version > p.record_version ||
+			    (e.version == p.record_version && (e.shard != p.shard || e.ready != p.ready || e.counter > p.counter))) {
+				char b[200];
+				snprintf(b, sizeof(b), "node %d has a record of node %d of an earlier life (%llx, told %u times; its own %llx, %u)",
+					 y, x, (unsigned long long)e.version, e.counter, (unsigned long long)p.record_version, p.counter);
+				r.problems.push_back(b);
+				k++;
+			}
+		}
+	if (w.incarnations_learnt && !w.storages_wiped)
+		r.problems.push_back("a node learnt its incarnation from others, no storage having been wiped");
 	r.ok = r.problems.empty();
 	r.done = t_done != 0;
 	r.hash = w.hash;
@@ -193,6 +214,14 @@ Result run(const Options &o, uint64_t seed, bool print)
 				 (unsigned long long)w.checkpoints_refused, w.read_back_ns / 1e9);
 			storage = b;
 		}
+		if (w.storages_wiped) {	// P5
+			uint64_t told = 0;
+			for (int n = 0; n < w.lay.N; n++)
+				if (const NodeProtocol *k = w.nodes[n].protocol.get())
+					told += k->counts.told_older;
+			storage += " wiped=" + std::to_string(w.storages_wiped) + " learnt=" + std::to_string(w.incarnations_learnt) +
+				   " told_older=" + std::to_string(told);
+		}
 		printf("simulation-result: ok=%d seed=%llu nodes=%d shards=%d requests=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
 		       "recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f pre=%d pre0=%d "
@@ -205,6 +234,18 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
 		       (unsigned long long)cs.said_no,
 		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", storage.c_str(), why.c_str());
+	}
+	// P3: the clients that have every token say so now, the nodes' states looked at (--done-at-once: they
+	// said so at once); a few poll periods later every node a client gets to has let the request go
+	if (t_done) {
+		w.hold_done = false;
+		w.run_until(w.now + 3 * w.lay.ns(w.lay.set.poll_ms) + w.lay.ns(w.lay.set.poll_ms) / 2);
+		for (const std::string &s : w.let_go()) {
+			r.problems.push_back(s);
+			r.ok = false;
+			if (print)
+				printf("  PROBLEM: %s\n", s.c_str());
+		}
 	}
 	return r;
 }

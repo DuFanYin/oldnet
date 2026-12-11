@@ -8,13 +8,14 @@
 //       newest record while the node is there (M40)
 //   R8  it hands the request to the nodes of stage 0 and pulls the tokens it lacks by name
 //   R9  assign: a shard with no node on it (none ready, none loading it, every node last seen on
-//       it not there) is given a node that is not the lowest-numbered good one of its shard for any
-//       request
+//       it not there) is given a node that is not the one that stays on its shard for any request:
+//       of the shard's good nodes the one farthest on, the lowest-numbered of those as far (keep_far;
+//       without it the lowest-numbered good one); with no request there, the lowest-numbered node
 //   R10 recompute: every shard has a ready node, and on some shard no node has a usable state of the
 //       request in this attempt, by the nodes' own records or their silence: the request's
 //       attempt goes up by one, and every node that hears of it computes from the attempt's start again:
-//       the common checkpoint (M45: the greatest step every shard has a checkpoint of on a node heard from in the
-//       latest poll), or the empty state when that is older than the common checkpoint it has told
+//       the common checkpoint (C3: the greatest step every shard has a checkpoint of on a node heard from in the
+//       latest poll), or the empty state when that is older than the greatest common checkpoint it has told (C5)
 // A client that sees a greater attempt of its request than its own (another client's doing: a
 // delegate) follows it.
 #pragma once
@@ -46,10 +47,10 @@ struct ClientProtocol {
 	uint64_t now = 0, t0 = 0;
 	bool on = false;
 	uint64_t attempt = make_attempt(1, -1);
-	int32_t common = -1;		// the common checkpoint it tells the nodes in this attempt (M45): a recomputation
+	int32_t common = -1;		// C3: the common checkpoint it tells the nodes in this attempt (M45): a recomputation
 					// sets it to the attempt's start (M48)
-	int32_t told = -1;		// the greatest it has ever told: older checkpoints may be gone, so it neither
-					// starts from nor tells one older (M48)
+	int32_t told = -1;		// C3: the greatest it has ever told, never below common: older checkpoints may be
+					// gone, so it neither starts from (C5) nor tells one older (M48)
 	// the tokens
 	std::map<int, int32_t> toks;	// by number (0: the first generated)
 	std::vector<int32_t> out;	// those in order from the first
@@ -60,8 +61,11 @@ struct ClientProtocol {
 	std::vector<int32_t> shard_of;	// the shard each node was last known on (at first: its home)
 	std::vector<uint64_t> heard;	// by node: when last heard from, directly or passed on
 	std::vector<uint64_t> direct;	// ... directly (M47)
+	std::vector<uint64_t> unheard;	// ... P8: when first sent a message directly since it last said it heard
+					// this client directly (0: none since)
 	std::vector<uint64_t> relayed;	// ... when a question to it last also went through others
 	uint32_t poll_no = 0, from_poll = 0;	// answers to polls before from_poll do not count
+	uint32_t done_poll = 0;			// P3: the first poll that said it has every token (0: none yet)
 	uint64_t t_poll = 0;
 	std::map<int, uint64_t> pend;				// by shard: an assignment sent for it, when
 	std::map<int, std::pair<uint64_t, uint64_t>> sent;	// by node: assigned at this version, when
@@ -78,6 +82,7 @@ struct ClientProtocol {
 					// are still coming; and it assigns any node to a shard, a shard's
 					// lowest-numbered good one too
 		std::function<bool(const std::vector<int> &)> on_recompute;	// before the attempt goes up; false: not now
+		bool hold_done = false;	// its polls do not say it has every token (P3) until this is false again
 	} simulation;
 	// what it did, for the simulation and the runtime's output: nothing is decided by them
 	struct Counts {
@@ -94,6 +99,8 @@ struct ClientProtocol {
 	void message(uint64_t t, Msg &&m);
 	void tick(uint64_t t);
 	bool done() const { return (int)out.size() >= req.n_gen; }
+	// P3: it has said it has every token, and every node not gone has answered since
+	bool told_done() const;
 	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
 	// its prompt and the tokens to generate fit in a node's state (Settings::ctx)
 	bool fits() const { return set.ctx <= 0 || (int64_t)req.prompt.size() + req.n_gen - 1 <= set.ctx; }
@@ -101,6 +108,8 @@ struct ClientProtocol {
 	Msg msg(Kind k) const;
 	void ask_to(int n, Msg &&m);		// a question, also through other nodes when n has been quiet
 	void answer(int n, Msg &&m, bool reliable);
+	void send(int n, Msg &&m, bool reliable);	// any message to node n, directly
+	void through_others(int n, const Msg &m, bool reliable);
 	void hand_in();
 	void period();
 	void want();
@@ -123,7 +132,11 @@ struct ClientProtocol {
 	Answers latest() const;
 	uint64_t greatest_attempt(const Answers &fresh) const;
 	Picture picture(const Answers &fresh) const;
+	// the checkpoints (docs/protocol.md; the node's side is checkpoints.cpp): the common checkpoint the answers
+	// make (C3), the one it tells from now on (C3), the step a recomputation starts from (C5)
 	int32_t common_checkpoint(const Answers &fresh) const;
+	int32_t common_to_tell(int32_t made) const;
+	int32_t recompute_from(int32_t made) const;
 	bool without_node(int q, const Picture &pic) const;
 	std::vector<Move> movable(int q, const Answers &fresh, const Picture &pic) const;
 	int fetch_from(int x, int q, const Answers &fresh) const;

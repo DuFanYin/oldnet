@@ -279,6 +279,22 @@ void test_checkpoint_read_before_written()
 	s.flush();
 }
 
+// P5: an incarnation learnt is written at once, and the next start goes on from it
+void test_incarnation_kept()
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	{
+		DiskStore s(d, 0, { 1 });
+		CHECK(s.incarnation == 1);
+		s.incarnation_kept(7);
+		CHECK(s.incarnation == 7);
+	}
+	DiskStore s(d, 0, { 1 });
+	CHECK(s.incarnation == 8);
+}
+
 void test_checkpoint_dropped_or_put_again()
 {
 	const RunDir rd;
@@ -757,6 +773,7 @@ int main()
 		{ "source_stops", test_source_stops },
 		{ "checkpoint_read_before_written", test_checkpoint_read_before_written },
 		{ "checkpoint_dropped_or_put_again", test_checkpoint_dropped_or_put_again },
+		{ "incarnation_kept", test_incarnation_kept },
 		{ "checkpoint_bounded", test_checkpoint_bounded },
 		{ "checkpoint_written_before_the_end", test_checkpoint_written_before_the_end },
 		{ "checkpoint_at_rate", test_checkpoint_at_rate },

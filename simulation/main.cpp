@@ -14,12 +14,14 @@
 //                                      the tokens the user has)
 //                     [--second T]    (a second client of request 1 from T seconds on)
 //                     [--fault SPEC]... (faults.cpp) [--verbose] [--no-judge] [--twice] [--other-seed S]
+//                     [--done-at-once]  (P3: the clients say they have every token at once, not after the checks)
 //        simulate --suite                     the model's scenarios, each with its prediction, and
 //                                                the checks broken on purpose, each with what it must report
 //        simulate --check-net                 the links that queue, on messages sent by hand
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (M47: half the cuts drawn between two sets, two thirds of those
 //                                  between nodes and a client, are one way)
+//                     [--wipes]   (P5: the restarts drawn wipe the node's storage)
 //                                                 N runs with faults and switches drawn from the seed
 //                                                 (--each: a line for every seed that has a recomputation)
 //   --twice: run again with the same seed: every event must be the same
@@ -29,7 +31,8 @@
 // ready node; every ready node ends with every request's state at its end, bit for bit the
 // reference's; no recomputation that was not needed (World::on_recompute); no assignment that took a
 // shard's last usable state away; the simulation's judge (judge.cpp, on unless --no-judge) agrees, and saw
-// no chain broken without a recomputation, nor whole without progress. One line of key=value pairs
+// no chain broken without a recomputation, nor whole without progress; a few poll periods after the clients
+// with every token say so, every node they reach has let the request go (World::let_go). One line of key=value pairs
 // ("simulation-result: ...") a run.
 #include <cstdio>
 

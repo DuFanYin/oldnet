@@ -52,6 +52,7 @@ struct DiskStore : Store {
 	bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&data) override;
 	void checkpoint_read(uint32_t req_id, int shard, int32_t step) override;
 	void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override;
+	void incarnation_kept(uint32_t v) override;	// P5: written at once; the next start takes v + 1
 	size_t waiting() const;		// checkpoints put and not written yet
 	void flush();			// returns once every checkpoint put and drop before it is done
 	// for the tests: the writer takes nothing more while held; the checkpoints it has written

@@ -43,9 +43,9 @@ struct Settings {
 	double link_mbit = 100;
 	int partial_bytes = 8192, hidden_bytes = 32768;
 	// M47, the rows of section 11.2: a value is pushed only to nodes still there; a node reaches
-	// another directly only if it heard it directly, and asks one that is gone through others only
-	// every few periods (false: as before, to compare)
-	bool push_there = true, relay_direct = true;
+	// another directly only if it heard it directly (P8: and the other said lately that it heard this
+	// node), and asks one that is gone through others only every few periods (false: as before, to compare)
+	bool push_there = true, relay_direct = true, relay_heard = true;
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
 	// the network's sizes and the protocol's clock
 	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP)
@@ -72,6 +72,14 @@ struct Layout {
 	double fetch_ms = 12000;	// a shard fetched alone over a node's link
 
 	int home(int n) const { return n % S; }
+	// P1: whether node n, on shard `on`, is a giver of shard q's checkpoints (D2, docs/protocol.md): on it, or
+	// storing it by the layout. A checkpoint is pulled from these alone (NodeProtocol::checkpoint_givers), a
+	// client counts only the checkpoints these say they have (ClientProtocol::common_checkpoint), and a node
+	// keeps a checkpoint only while it is one of them (NodeProtocol::keeps_checkpoints_of, move_to)
+	bool gives_checkpoint(int n, int on, int q) const
+	{
+		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));
+	}
 	int stage(int q) const { return q / P; }
 	int rank(int q) const { return q % P; }
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }

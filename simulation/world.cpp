@@ -60,7 +60,7 @@ void World::start_node(int n)
 		}
 	};
 	at(now + 1 + rng_start.next() % nd.protocol->tick_ns(), [this, n, life] { Ticker::go(this, n, life); });
-	net_changed(nd.incarnation > 1);
+	net_changed(life > 1);
 }
 
 int World::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit)
@@ -87,6 +87,7 @@ int World::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, d
 		    (inherit ? " (with " + std::to_string(have.size()) + " tokens)" : ""));
 		ClientProtocol::Simulation &d = clients[i].c->simulation;
 		d.blind = fc.blind;
+		d.hold_done = hold_done;
 		d.on_recompute = [this, i](const std::vector<int> &shards) { return on_recompute(i, shards); };
 		clients[i].c->start(now);
 		if (inherit)
@@ -96,6 +97,7 @@ int World::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, d
 			{
 				w->mix(0xc1 ^ (uint64_t)i);
 				w->clients[i].c->simulation.no_recompute = w->frozen || w->never_recompute;
+				w->clients[i].c->simulation.hold_done = w->hold_done;
 				w->clients[i].c->tick(w->now);
 				w->at(w->now + w->clients[i].c->tick_ns(), [w, i] { go(w, i); });
 			}

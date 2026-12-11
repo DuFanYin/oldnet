@@ -5,12 +5,13 @@
 // grows with every change of either (and with a restart), and for each request its attempt, the
 // last step done and whether its state is usable. Every definition of the model is a function of
 // records; there is nothing else to agree on. What a node has of the others' records is its
-// directory (directory.h), used only to decide whom to ask and whom to tell.
+// directory (directory.h): whom to ask and whom to tell, and whom a dead end waits for (a node it does
+// not have on a stage that can have the value is not waited for).
 #include <algorithm>
 
 #include "protocol/node.h"
 
-// with_stores (a client's poll answered): the shards its storage holds, and its checkpoints of the poll's request
+// with_stores (a client's poll answered): the shards its storage holds, and its checkpoints of the poll's request (C2)
 Record NodeProtocol::record(bool with_stores, uint32_t req_id) const
 {
 	Record r;
@@ -20,13 +21,11 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id) const
 	r.counter = counter;
 	if (with_stores) {
 		r.stores.assign(stores.begin(), stores.end());
-		auto it = checkpoints.find(req_id);
-		if (it != checkpoints.end())
-			for (const auto &[qs, t] : it->second)
-				r.checkpoints.push_back(CheckpointSaid{ req_id, qs.first, qs.second });
+		r.checkpoints = checkpoints_said(req_id);
 	}
 	for (const auto &[k, c] : requests)
-		r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c) });
+		if (!c.over)
+			r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c) });
 	return r;
 }
 
@@ -141,6 +140,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 	Writer w;
 	int k = 0;
 	std::vector<int> older;
+	uint64_t seen = 0;
 	w.put<int32_t>(0);
 	const int32_t n = r.get<int32_t>();
 	for (int i = 0; i < n && r.ok; i++) {
@@ -152,6 +152,8 @@ void NodeProtocol::versions_msg(const Msg &m)
 			const uint64_t theirs = r.get<uint64_t>(), mine = version_of(x);
 			if (!r.ok)
 				return;
+			if (x == id && theirs > mine)	// P5: a record of an earlier life of this node
+				seen = std::max(seen, theirs);
 			newer = newer || theirs > mine;
 			if (mine <= theirs || w.d.size() + 20 > (size_t)set.datagram_max)
 				continue;
@@ -164,6 +166,8 @@ void NodeProtocol::versions_msg(const Msg &m)
 		if (newer)
 			older.push_back(g);
 	}
+	if (seen)
+		learnt_self(seen);
 	if (k) {
 		memcpy(w.d.data(), &k, 4);
 		Msg a = msg(K_RECORD);
@@ -184,11 +188,61 @@ void NodeProtocol::records_of_msg(const Msg &m)
 {
 	Reader r(m.data);
 	const int32_t k = r.get<int32_t>();
+	uint64_t seen = 0;
 	for (int i = 0; i < k && r.left >= 20; i++) {
 		const int32_t x = r.get<int32_t>(), s = r.get<int32_t>();
 		const bool rd = r.get<uint32_t>() != 0;
-		learn(x, s, rd, r.get<uint64_t>());
+		const uint64_t v = r.get<uint64_t>();
+		if (x != id) {
+			learn(x, s, rd, v);
+			continue;
+		}
+		// P5: this node's own record, as another node has it: of an earlier life of this node when newer
+		// than its own, or of its version but not the same (another shard or readiness, or told more times
+		// than this life has told it)
+		const uint64_t told = m.h.attempt;	// in answer to an older record: its counter + 1
+		if (v > record_version || (v == record_version && (s != shard || rd != ready || (told && told - 1 > counter))))
+			seen = std::max(seen, v);
 	}
+	if (seen)
+		learnt_self(seen);
+}
+
+// P5: a node whose record here is newer than the one it told, or of its version but not the same, is told the
+// one here (REC_OF, with its counter), once a poll period at most
+void NodeProtocol::older_record(int src)
+{
+	const DirectoryEntry &e = directory[src];
+	if (!e.version || (told_older[src] && now - told_older[src] < lay.ns(set.poll_ms)))
+		return;
+	told_older[src] = now;
+	counts.told_older++;
+	Writer w;
+	w.put<int32_t>(1);
+	w.put<int32_t>(src);
+	w.put<int32_t>(e.shard);
+	w.put<uint32_t>(e.ready);
+	w.put<uint64_t>(e.version);
+	Msg a = msg(K_RECORD);
+	a.h.flags = REC_OF;
+	a.h.attempt = (uint64_t)e.counter + 1;
+	a.data = std::move(w.d);
+	to(src, std::move(a), false);
+}
+
+// P5: another node has a record of this node newer than its own, or of its version and not the same: of an
+// earlier life of it (its incarnation is kept in its storage, which was wiped since). Its records would not
+// be taken; it takes the incarnation after that one, keeps it in its storage and tells its neighbours.
+void NodeProtocol::learnt_self(uint64_t seen)
+{
+	const uint32_t was = incarnation;
+	incarnation = (uint32_t)(seen >> 32) + 1;
+	record_version = (uint64_t)incarnation << 32;
+	counts.incarnations_learnt++;
+	logf("a record of an earlier life of this node is newer than its own (its storage was wiped): incarnation %u, not %u",
+	     incarnation, was);
+	store.incarnation_kept(incarnation);
+	tell(REC_PERIODIC, directory.neighbours(shard));
 }
 
 // Node x's record into the directory. A newer version means the node has since moved, restarted or
@@ -223,8 +277,20 @@ void NodeProtocol::record_msg(const Msg &m)
 	if (!unpack_record(m.data, rec, names))
 		return;
 	learn(src, rec.shard, rec.ready, rec.version);
-	if (!directory.told(src, rec.version, rec.counter))	// an older telling of it
+	// P5: a record older than the one here, or of its version but not the same, is not taken. One of its
+	// version but not the same is of an earlier life of the node, whose storage was wiped since and its
+	// incarnation with it; an older one or one told no more times may be too, or may be one told late or
+	// twice in this life, which comes among ones taken. The node is told what is here, so that it learns
+	// that its records are taken for old: for one not the same, or when nothing of it was taken for a poll
+	// period (all an earlier life's are refused)
+	const DirectoryEntry &e = directory[src];
+	const bool other = rec.version == e.version && (rec.shard != e.shard || rec.ready != e.ready);
+	if (other || !directory.told(src, rec.version, rec.counter)) {	// an older telling of it
+		if (other || !taken_from[src] || now - taken_from[src] >= lay.ns(set.poll_ms))
+			older_record(src);
 		return;
+	}
+	taken_from[src] = now;
 	for (const Said &s : rec.requests) {
 		auto it = requests.find(s.req_id);
 		if (it == requests.end())		// a record does not start a request here: its values and
@@ -302,12 +368,16 @@ void NodeProtocol::assign_msg(const Msg &m)
 	move_to(q, stores.count(q) ? -1 : m.h.pos);
 }
 
-// to another shard: every state goes; the new record is told to the old neighbours too
+// to another shard: every state goes, and the checkpoints of the shard left unless the node stores it by the
+// layout (C4, P1: it is no longer a giver of it, no node pulls them from it); the new record is told to the old
+// neighbours too
 void NodeProtocol::move_to(int q, int from)
 {
 	std::vector<int> whom = directory.neighbours(shard);
 	for (auto &[k, c] : requests)
 		drop_state(c);
+	if (shard != q && !lay.gives_checkpoint(id, q, shard))
+		drop_shard_checkpoints(shard);
 	shard = q;
 	ready = false;
 	record_version++;

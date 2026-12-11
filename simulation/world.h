@@ -163,6 +163,11 @@ struct World {
 		bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d) override;
 		void checkpoint_read(uint32_t req_id, int shard, int32_t step) override;
 		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override;
+		void incarnation_kept(uint32_t v) override
+		{
+			w.nodes[id].incarnation = v;
+			w.incarnations_learnt++;
+		}
 	};
 	struct ClientIo : Net {
 		World &w;
@@ -285,6 +290,7 @@ struct World {
 	// P6, X13: fetches stopped (their load replaced, their source a new process), checkpoints lost with
 	// their process before they were written, and refused (too much waiting); the storages' time reading back
 	uint64_t fetches_cut = 0, checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0;
+	uint64_t storages_wiped = 0, incarnations_learnt = 0;	// P5: restarts with the storage wiped; incarnations learnt
 	std::map<int, uint64_t> by_kind;	// messages delivered, by kind
 	// records (K_RECORD) delivered, by why they were told (flags): how many, bytes with the header
 	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;
@@ -367,7 +373,7 @@ struct World {
 	// faults
 	void start_node(int n);			// its protocol starts with an empty memory
 	void power_off(int n);
-	void restart(int n);
+	void restart(int n, bool wiped = false);	// wiped (P5): its storage lost its incarnation and checkpoints
 	void stop(int n);
 	void resume(int n);
 	void set_cut(int n, bool cut);
@@ -393,6 +399,7 @@ struct World {
 	// nothing was logged WRONG; every shard has a ready node; every ready node has every
 	// request's state at its end in its last attempt, bit for bit the reference's
 	std::vector<std::string> verify() const;
+	std::vector<std::string> let_go() const;
 	std::vector<int> ended_broken() const;	// shards left without a usable state of a request at the end
 	// A client is about to recompute a request because of those shards. Each shard is judged:
 	// "no holder" (no node on it has a state of this attempt), "holders on the other side" (none the
@@ -451,4 +458,6 @@ struct World {
 	std::map<uint32_t, Watch> watch;
 	std::vector<std::string> stalls;
 	bool never_recompute = false;		// broken clients, to check the judge: they never recompute
+	bool hold_done = true;			// P3: the clients do not say they have every token (until the checks at the
+						// end have looked at the nodes' states; --done-at-once: false from the start)
 };

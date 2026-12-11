@@ -97,6 +97,7 @@ int main(int argc, char **argv)
 	client.start(t0);
 	int code = 0;
 	size_t had = 0;
+	uint64_t t_done = 0;	// P3: with every token it says so, and goes once every node there has answered (at most 2.5 periods)
 	loop.on_signal([&](int sig) {
 		if (ends_process(sig)) {
 			code = 3;
@@ -111,9 +112,12 @@ int main(int argc, char **argv)
 			net.log("client " + std::to_string(id) + ": request " + std::to_string(req_id) + ": " +
 				std::to_string(had) + " of " + std::to_string(n_gen) + " tokens");
 		}
-		if (client.done())
-			loop.stop();
-		else if (t - t0 > (uint64_t)(timeout_s * 1e9)) {
+		if (client.done()) {
+			if (!t_done)
+				t_done = t;
+			if (client.told_done() || t - t_done > 2 * plan.lay.ns(plan.lay.set.poll_ms) + plan.lay.ns(plan.lay.set.poll_ms) / 2)
+				loop.stop();
+		} else if (t - t0 > (uint64_t)(timeout_s * 1e9)) {
 			code = 2;
 			loop.stop();
 		}

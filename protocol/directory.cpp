@@ -56,11 +56,13 @@ bool Directory::told(int n, uint64_t version, uint32_t counter)
 	return true;
 }
 
-void Directory::heard_from(int n, uint64_t now, bool direct)
+void Directory::heard_from(int n, uint64_t now, bool direct, bool heard_you)
 {
 	entries[n].heard = now;
 	if (direct)
 		entries[n].direct = now;
+	if (direct && heard_you)
+		entries[n].unheard = 0;
 }
 
 const std::vector<int> &Directory::holders(int q) const

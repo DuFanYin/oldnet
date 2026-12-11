@@ -170,6 +170,8 @@ std::vector<std::string> World::verify() const
 			const RequestState *c = it == nd.protocol->requests.end() ? nullptr : &it->second;
 			if (!lay.set.state_transfer && (!c || !c->state.held))	// without that feature it waits for the next attempt
 				continue;
+			if (c && c->over)	// P3: let go, a client having every token (--done-at-once)
+				continue;
 			const int32_t want = broken ? best[nd.protocol->shard] : last;
 			if (!c || c->attempt != attempt[k] || !c->state.held || c->state.done != want) {
 				if (behind++ < 8) {
@@ -196,6 +198,41 @@ std::vector<std::string> World::verify() const
 	}
 	if (behind > 8)
 		bad.push_back("... " + std::to_string(behind) + " nodes not where their shard's best is");
+	return bad;
+}
+
+// P3: every node that runs and that a client with every token of a request reaches (its polls say so) has let
+// the request go: nothing of it kept but its tokens, on the protocol's side or the compute's
+std::vector<std::string> World::let_go() const
+{
+	std::vector<std::string> bad;
+	char buf[200];
+	for (int n = 0; n < lay.N; n++) {
+		const Node &nd = nodes[n];
+		if (!running(n) || !nd.protocol)
+			continue;
+		for (const auto &[k, c] : nd.protocol->requests) {
+			const char *what = nullptr;
+			bool told = false;
+			for (size_t i = 0; i < clients.size() && !told; i++)
+				told = clients[i].c && clients[i].c->req_id == k && clients[i].c->done() && reach(lay.N + (int)i, n);
+			if (!c.over) {
+				if (told)
+					what = "not let go";
+			} else if (c.state.held || c.computing.on)
+				what = "let go, a state still held";
+			else if (!c.kept.vals.empty())
+				what = "let go, values still kept";
+			else if (nd.protocol->checkpoints.count(k))
+				what = "let go, checkpoints still kept";
+			else if (nd.fake.states.count(k) || nd.fake.runs.count(k))
+				what = "let go, the compute side still has it";
+			if (what && bad.size() < 8) {
+				snprintf(buf, sizeof(buf), "node %d: request %u %s after a client had every token", n, k, what);
+				bad.push_back(buf);
+			}
+		}
+	}
 	return bad;
 }
 
@@ -262,9 +299,13 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 	if (k == stop_at) {	// the counterfactual: from here the faults stay as they are, nobody recomputes
 		replayed = hash == expect_hash;
 		frozen = true;
+		// P3: nor says it has every token (--done-at-once): the judge looks at the holders' states
+		hold_done = true;
 		for (Cl &cl : clients)
-			if (cl.c)
+			if (cl.c) {
 				cl.c->simulation.no_recompute = true;
+				cl.c->simulation.hold_done = true;
+			}
 		return false;
 	}
 	if (stop_at >= 0 || !rebuild)

@@ -23,7 +23,8 @@ enum Kind : uint16_t {		// MsgHeader::type
 	K_PULL,			// names wanted (pack_names)
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
-				// back by the answer (a record, REC_POLL)
+				// back by the answer (a record, REC_POLL); pos = its common checkpoint; flags:
+				// POLL_DONE once it has every token
 	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
 				// the client saw (an assignment is of no request: the field holds the 64-bit
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
@@ -34,8 +35,9 @@ enum Kind : uint16_t {		// MsgHeader::type
 				// (pack_snapshot) with every token the sender has
 	K_RELAY,		// pass the message inside on to node pos (the header and data of it)
 	K_CHECKPOINT,		// a checkpoint (M45): shard `to`'s state after step `step`, pushed to the nodes that
-				// store the shard, or in answer to a pull of V_CHECKPOINT; data: a Snapshot
-				// (pack_snapshot) with the tokens up to the step
+				// store the shard by the layout and are not on it, or in answer to a pull of
+				// V_CHECKPOINT; data: a Snapshot (pack_snapshot) with the tokens the node that took
+				// it has of the steps up to it
 };
 
 enum ValueKind : uint8_t {
@@ -64,10 +66,18 @@ struct Name {
 
 // header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | AGAIN | FINAL; to = at; step. FINAL:
 // the step's head runs (Job::final); AGAIN: the request's next step is of as many tokens (Job::again). Stage 0
-// knows both from the request, the other stages from their input. A value does not use 0x1000 and 0x4000.
+// knows both from the request, the other stages from their input. A value does not use 0x1000; 0x4000 is HEARD
+// in every message sent to one endpoint (P8, below), a value too.
 constexpr uint16_t FINAL = 0x8000;
 constexpr uint16_t AGAIN = 0x2000;
-static_assert(((FINAL | AGAIN) & 0xfff) == 0 && (FINAL & AGAIN) == 0, "a value's flags: one bit each");
+
+// Any message's flags, besides its own: the sender heard the receiver directly within the last two poll
+// periods (P8). Set where a message leaves for one endpoint (NodeProtocol::to, ClientProtocol::send) and taken
+// off where it arrives, before anything else looks at flags. A multicast and the pieces pushed to a node under
+// another switch do not have it.
+constexpr uint16_t HEARD = 0x4000;
+static_assert(((FINAL | AGAIN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN) == 0 && ((FINAL | AGAIN) & HEARD) == 0,
+	      "a value's flags and HEARD: one bit each");
 inline void set_name(MsgHeader &h, const Name &n, bool final = false, bool again = false)
 {
 	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
@@ -86,13 +96,16 @@ constexpr uint8_t NAME_BEYOND = 0x80;
 
 // why a record is told (K_RECORD's flags)
 constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
+constexpr uint16_t POLL_DONE = 1;	// in a poll: the client has every token of its request (P3)
 constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
 constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record (none: a
 					// checkpoint pulled that it has goes later, X13)
 constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
 constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
 					// has them: int32 how many, then each: int32 the node, int32 its shard,
-					// uint32 ready, uint64 the version
+					// uint32 ready, uint64 the version. In answer to a record of the node
+					// told older than the one here (P5): that one alone, attempt = its
+					// counter + 1
 constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has, of some groups of
 					// DIGEST_GROUP nodes: int32 how many groups, then each: int32 the group, then
 					// uint64 a version by node of it (anti-entropy; an answer to a digest)
@@ -201,5 +214,6 @@ struct Snapshot {
 };
 std::vector<char> pack_snapshot(const Snapshot &s);
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s);
+bool snapshot_whole(const std::vector<char> &d);	// its header and tokens are there (not the state's bytes)
 std::vector<char> pack_inner(const Msg &m);	// K_RELAY's data: the header (bytes set) and the data
 bool unpack_inner(const std::vector<char> &d, Msg &m);

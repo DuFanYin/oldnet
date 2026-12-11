@@ -100,12 +100,15 @@ int suite(const Options &base)
 		{ "p3 a shard lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" }, 2, -1, -1, 1,
 		  "no holder", "one recomputation; the whole prompt again" },
 		// M47: what node 7 sends the nodes it needs values from is lost, what they send it arrives.
-		// They pass on to it what they want of it, through others; a node that took that for hearing
-		// them did not ask them through others (--relay-heard: 6.2 s, and with 160 tokens no progress
-		// at all). Written after a run of the same faults: 2.55 s
+		// They ask it through others (they do not hear it), and it answers them that way too; it hears
+		// them all the time, so it asks them through others, and answers the questions that come
+		// directly through others too, only once they have not said for two periods that they hear it
+		// (P8; with relay_heard off: no progress until 60 s). They say so for two periods after they last
+		// heard it (8 s): about four periods and a token. Written after a run of the same faults: 4.22 s
+		// (as a cut both ways, which the simulation made of a one-way cut before S: 2.45 s)
 		{ "r  one way: a node's own messages to the nodes it needs lost",
-		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 1, g0 - 0.03, 3.5, 0, "",
-		  "no recomputation; the node asks through others two periods after it last heard them directly" },
+		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 1, g0 - 0.03, 5.0, 0, "",
+		  "no recomputation; the node asks and answers through others two periods after they last said they hear it" },
 	};
 	// The real number of shards, answers lost, most shards down to one node (M40). A hundred shards lose
 	// one node and shard 5 both, with one message in twenty lost. The client sees a node in a period

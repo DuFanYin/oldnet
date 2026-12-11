@@ -4,7 +4,9 @@
 // (simulate --suite, --random). Exits 1 on the first failure.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 
 #include "protocol/client.h"
@@ -24,10 +26,13 @@ static int checks = 0;
 
 // The tests are written for no checkpoints, Settings' default before M53: their layouts take none, and the
 // tests of checkpoints set checkpoint_every themselves
+// relay_heard off: the messages the tests make up do not say whether their senders hear the node (HEARD), and
+// a node would ask and answer them through others too (P8, tested on its own: test_relay_heard and the like)
 static Layout layout_of(int G, int P, int N, int c, int leaf_size)
 {
 	Layout lay = ring_layout(G, P, N, c, leaf_size);
 	lay.set.checkpoint_every = 0;
+	lay.set.relay_heard = false;
 	return lay;
 }
 
@@ -680,6 +685,92 @@ static void test_assign()
 	}
 }
 
+// R9 with access switches. The switches do not route multicast: a node of a stage under another switch
+// than the node that takes a shard of it over costs a copy of every partial sum. Of the nodes that can
+// go, those that store the shard first, then those under the switch with most of the stage, then by
+// number; the shard is fetched from a node under the same switch of those as ready and as busy. With
+// one switch, or none given, the order is the old one.
+static void test_assign_switches()
+{
+	// 2 stages of 2 shards, 12 nodes: n, n + 4 and n + 8 on shard n mod 4, node n storing shards n mod 4
+	// and the next. Shard 3's nodes (3, 7, 11) are gone. Who can go: 4 and 8 (shard 0), 5 and 9 (shard 1),
+	// 6 and 10 (shard 2); 6 and 10 store shard 3.
+	Layout lay = layout_of(2, 2, 12, 2, 0);
+	lay.set.chunk_len = 64;
+	Cap net;
+	ClientProtocol c(lay, net, 12, 1, std::vector<int32_t>(20, 5), 4);
+	c.start(1 * S);
+	std::vector<ClientProtocol::PollAnswer> ans(lay.N);
+	ClientProtocol::Answers fresh;
+	for (int n = 0; n < lay.N; n++)
+		if (lay.home(n) != 3) {
+			Record &r = ans[n].rec;
+			r.shard = lay.home(n);
+			r.ready = true;
+			r.version = 1u << 20;
+			r.stores.assign(lay.stores[n].begin(), lay.stores[n].end());
+			r.requests = { Said{ 1, make_attempt(1, -1), -1, true } };
+			ans[n].t = 1 * S;
+			fresh[n] = &ans[n];
+		}
+	auto order = [&] {
+		std::vector<int> v;
+		for (const auto &m : c.movable(3, fresh, c.picture(fresh)))
+			v.push_back(m.node);
+		return v;
+	};
+	// one switch, or none given: those that store the shard, then by number
+	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
+	lay.leaf = std::vector<int>();
+	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
+	// Three switches; on stage 1, nodes 2 and 10 under switch 1, node 6 under switch 2. Of those that
+	// store shard 3, node 10 (one of the stage under another switch) before node 6 (two); then node 8
+	// (switch 1: one), node 5 (switch 2: two), nodes 4 and 9 (switch 0: three)
+	lay.leaf = { 0, 0, 1, 1, 0, 2, 2, 2, 1, 0, 1, 2 };
+	CHECK(order() == (std::vector<int>{ 10, 6, 8, 5, 4, 9 }));
+	// a node loading a shard of the stage is on it: node 5 (switch 2) loads shard 2, and switches 1 and 2
+	// have two of the stage each
+	ans[5].rec.shard = 2;
+	ans[5].rec.ready = false;
+	CHECK(order() == (std::vector<int>{ 6, 10, 5, 8, 4, 9 }));
+	ans[5].rec.shard = 1;
+	ans[5].rec.ready = true;
+
+	// node 4 (switch 0) fetches shard 3, which nodes 2, 6 and 10 store: from node 6, under switch 0
+	lay.leaf = { 0, 0, 1, 1, 0, 2, 0, 2, 1, 0, 1, 2 };
+	CHECK(c.fetch_from(4, 3, fresh) == 6);
+	CHECK(c.fetch_from(8, 3, fresh) == 2);		// node 8, under switch 1: node 2 (10 is too)
+	// one that is ready, or has fewer fetches going from it, comes first all the same
+	ans[6].rec.ready = false;
+	CHECK(c.fetch_from(4, 3, fresh) == 2);
+	ans[6].rec.ready = true;
+	c.fetching[9] = { 3, 6 };
+	CHECK(c.fetch_from(4, 3, fresh) == 2);
+	c.fetching.clear();
+	// one switch: the lowest-numbered
+	lay.leaf.assign(lay.N, 0);
+	CHECK(c.fetch_from(4, 3, fresh) == 2);
+
+	// The two together, by the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on
+	// shard n). Shard 3's nodes never answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and
+	// 2 do. With one switch node 4 goes and fetches the shard from node 1.
+	for (bool switches : { false, true }) {
+		Scene s;
+		if (switches)	// stage 1's nodes 2 and 6 under switch 1, with node 5; node 1 under switch 0
+			s.lay.leaf = { 0, 0, 1, 1, 0, 1, 1, 1 };
+		auto who = s.all();
+		who.erase(3);
+		who.erase(7);
+		who[1].stores = { 1, 3 };
+		who[6].stores = { 2 };
+		for (int t = 2; t <= 6; t++)
+			s.period(t * S, who);
+		int to = -1;
+		const Msg *m = assign(s.net, &to);
+		CHECK(m && m->h.to == 3 && to == (switches ? 5 : 4) && m->h.pos == (switches ? 2 : 1));
+	}
+}
+
 // R10's premise when an answer is lost (M40): shard 3 has one node (node 7 never answers), and in the
 // period in which both nodes of shard 2 say they have no usable state, node 3's answer to the latest
 // poll is missing. Node 3's newest record stands while node 3 is there, so the client decides. A
@@ -810,6 +901,8 @@ struct FakeIo : Io {
 		}
 	}
 	void checkpoint_drop(uint32_t c, int q, int32_t i) override { drops += (int)flash.erase({ c, q, i }); }
+	uint32_t incarnation = 0;	// P5: the incarnation kept, learnt from the others
+	void incarnation_kept(uint32_t v) override { incarnation = v; }
 	bool logged(const std::string &what) const
 	{
 		for (const std::string &l : lines)
@@ -852,6 +945,12 @@ static Msg assign_msg(int shard, uint64_t version, int src, const std::vector<Ke
 }
 
 // node src's record, told for `why` (REC_*)
+// why a record that a node sent was told, the HEARD bit aside (P8)
+static uint16_t why_of(const Msg &m)
+{
+	return (uint16_t)(m.h.flags & ~HEARD);
+}
+
 static Msg record_msg(const Record &r, int src, uint16_t why = REC_PERIODIC)
 {
 	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
@@ -1150,7 +1249,7 @@ static void test_sum_kept()
 	CHECK(c.kept.vals.size() == 4 && !c.kept.vals.count(sum(0, 1)) && !c.kept.vals.count(hidden(1)) && c.kept.vals.count(hidden(2)) && c.kept.vals.count(hidden(3)));
 	// pulled a partial sum of a step whose values are gone: its record, with the name
 	pull({ partial(0, 0, 1) });
-	CHECK(io.out.size() == 1 && io.out[0].second.h.type == K_RECORD && io.out[0].second.h.flags == REC_NO);
+	CHECK(io.out.size() == 1 && io.out[0].second.h.type == K_RECORD && why_of(io.out[0].second) == REC_NO);
 	CHECK(n.counts.said_no == 1 && n.counts.answered == 3);
 	// a partial sum of a step done is not taken
 	value(partial(0, 1, 3), { 1 });
@@ -1365,7 +1464,7 @@ static void test_checkpoints_client()
 		CHECK(!s.net.of(K_POLL).empty());
 		for (const auto *p : s.net.of(K_POLL))
 			CHECK(p->second.h.pos == 0);
-		who[7].checkpoints = { CheckpointSaid{ 1, 3, 8 } };	// shard 3's on a node off the shard does as well
+		who[7].checkpoints = { CheckpointSaid{ 1, 3, 8 } };	// shard 3's on its other node does as well
 		s.period(4 * S, who);
 		CHECK(s.c.common == 8 && s.c.counts.recomputations.empty());
 		who[2] = s.rec(2, false);
@@ -1417,6 +1516,26 @@ static void test_checkpoints_client()
 		for (const auto *p : s.net.of(K_POLL))
 			CHECK(p->second.h.pos == 16);
 	}
+	// P1: a checkpoint counts only on a node the shard's nodes pull it from: on the shard, or storing it
+	// (nodes n stores shards n mod 4 and n + 1 mod 4). Node 5 is on shard 1 and stores 1 and 2: shard 3's
+	// checkpoint it says it has (it was on shard 3 and left) is not counted; on shard 3 it is; so is node 6's,
+	// which stores shard 3 from shard 2
+	for (int k = 0; k < 3; k++) {
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		auto who = s.all();
+		for (int n = 0; n < 4; n++) {
+			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 } };
+			if (n < 3)
+				who[n].checkpoints.push_back(CheckpointSaid{ 1, n, 8 });
+		}
+		const int by = k == 2 ? 6 : 5;
+		who[by].checkpoints = { CheckpointSaid{ 1, 3, 8 } };
+		if (k == 1)
+			who[5].shard = 3;
+		s.period(2 * S, who);
+		CHECK(s.c.common == (k == 0 ? 0 : 8));
+	}
 	{	// no checkpoints in the settings: none counted
 		Scene s;
 		auto who = s.all();
@@ -1425,6 +1544,169 @@ static void test_checkpoints_client()
 		s.period(2 * S, who);
 		CHECK(s.c.common == -1);
 	}
+}
+
+// P1: a node keeps a checkpoint only while the shard's nodes would pull it from it: on the shard or storing
+// it. Moved off a shard it does not store, it drops that shard's checkpoints; off one it stores, it keeps them.
+static void test_checkpoints_leave()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.checkpoint_every = 2;
+	lay.set.guard = false;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	auto checkpoint = [&](uint64_t t, int from, int q, int32_t step) {
+		Snapshot sv;
+		sv.M = 1;
+		sv.last = 7;
+		sv.n_past = 20 + step;
+		for (int32_t i = 0; i <= step; i++)
+			sv.tokens.push_back({ i, 100 + i });
+		sv.blob = std::vector<char>(8, (char)step);
+		Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		m.h.attempt = make_attempt(1, -1);
+		m.h.src = from;
+		m.h.to = q;
+		m.h.step = (uint32_t)step;
+		m.data = pack_snapshot(sv);
+		n.message(t, std::move(m));
+	};
+	auto has = [&](int q, int32_t step) { return n.checkpoints.count(1) && n.checkpoints.at(1).count({ q, step }); };
+	checkpoint(2 * S, 1, 1, 2);	// it stores shard 1
+	checkpoint(2 * S, 0, 0, 4);	// its shard
+	CHECK(has(1, 2) && has(0, 4) && io.flash.size() == 2);
+	n.message(3 * S, assign_msg(2, n.record_version, 8, {}));	// to shard 2, which it does not store by the layout
+	n.loaded(3 * S + 1, n.load_epoch, true);
+	n.stored(3 * S + 2, 2);		// its storage holds shard 2 now, fetched: no node pulls shard 2's checkpoints from it
+	CHECK(n.shard == 2 && has(1, 2) && has(0, 4) && io.drops == 0);	// it stores shards 0 and 1 still
+	checkpoint(4 * S, 6, 2, 6);	// its shard's, now
+	CHECK(has(2, 6) && io.flash.size() == 3);
+	n.message(5 * S, assign_msg(3, n.record_version, 8, {}));	// to shard 3: off shard 2, which it does not store
+	n.loaded(5 * S + 1, n.load_epoch, true);
+	CHECK(n.shard == 3 && !has(2, 6) && has(1, 2) && has(0, 4) && io.drops == 1 && io.flash.size() == 2);
+	checkpoint(6 * S, 6, 2, 8);	// shard 2's: neither on it nor storing it, it keeps none
+	CHECK(!has(2, 8) && io.flash.size() == 2);
+	// a client's poll is answered with the checkpoints it keeps
+	Msg pm = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+	pm.h.attempt = make_attempt(1, -1);
+	pm.h.src = 8;
+	pm.h.step = 1;
+	pm.h.pos = -1;
+	io.out.clear();
+	n.message(7 * S, std::move(pm));
+	Record rec;
+	std::vector<Name> names;
+	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names));
+	CHECK(rec.shard == 3 && rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 4 }, { 1, 1, 2 } }));
+	n.message(8 * S, assign_msg(0, n.record_version, 8, {}));	// back home: off shard 3, which it does not store
+	n.loaded(8 * S + 1, n.load_epoch, true);
+	CHECK(n.shard == 0 && has(1, 2) && has(0, 4) && io.drops == 1);
+	CHECK(!io.logged("WRONG"));
+}
+
+// P3: a client's poll that says it has every token: the node lets the request go (its state, values and
+// checkpoints), says nothing more of it in its record, keeps its tokens and answers a pull of one, and does
+// nothing more for it (a later attempt, its ticks)
+static void test_request_over()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.checkpoint_every = 2;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// home shard 0, of stage 0
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(20, 5);
+	q.have = { 70, 71 };
+	const uint64_t r1 = make_attempt(1, -1);
+	n.message(2 * S, request_msg(q, r1, 8));
+	RequestState &c = n.requests.at(1);
+	CHECK(c.state.held && c.computing.on && c.kept.ys.size() == 2 && io.jobs.size() == 1);
+	Snapshot sv;
+	sv.M = 1;
+	sv.last = 7;
+	sv.n_past = 22;
+	sv.tokens = { { 0, 70 }, { 1, 71 }, { 2, 72 } };
+	sv.blob = std::vector<char>(8, 2);
+	Msg cp = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+	cp.h.attempt = r1;
+	cp.h.src = 0;
+	cp.h.to = 0;
+	cp.h.step = 2;
+	cp.data = pack_snapshot(sv);
+	n.message(2 * S + 1, std::move(cp));
+	CHECK(io.flash.size() == 1 && n.checkpoints.count(1));
+	auto poll = [&](uint64_t t, uint16_t flags) {
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		m.h.attempt = r1;
+		m.h.src = 8;
+		m.h.step = 1;
+		m.h.pos = -1;
+		m.h.flags = flags;
+		io.out.clear();
+		n.message(t, std::move(m));
+	};
+	Record rec;
+	std::vector<Name> names;
+	poll(3 * S, 0);
+	CHECK(!c.over && io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.size() == 1);
+	poll(4 * S, POLL_DONE);
+	CHECK(c.over && !c.state.held && !c.computing.on && c.kept.vals.empty() && c.kept.ys.size() == 2);
+	CHECK(!n.checkpoints.count(1) && io.drops == 1 && io.logged("request 1 is over"));
+	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.empty() && rec.checkpoints.empty());
+	// nothing more is done for it: a later attempt, a checkpoint, a value, a state given are not taken; its ticks
+	// ask nobody for anything (a node without its state asks for one: state transfer)
+	const size_t jobs = io.jobs.size();
+	io.out.clear();
+	n.message(5 * S, request_msg(q, make_attempt(2, -1), 8));
+	CHECK(c.attempt == r1 && !c.state.held && io.jobs.size() == jobs);
+	Msg cp2 = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+	cp2.h.attempt = r1;
+	cp2.h.src = 0;
+	cp2.h.to = 0;
+	cp2.h.step = 2;
+	cp2.data = pack_snapshot(sv);
+	n.message(5 * S + 1, std::move(cp2));
+	CHECK(!n.checkpoints.count(1) && io.flash.empty());
+	Msg v = make_msg((uint16_t)K_VALUE, 1, 0, 3, 1);
+	set_name(v.h, Name{ V_PARTIAL, 0, 1, 3 });
+	v.h.attempt = r1;
+	v.h.src = 5;
+	v.data = std::vector<char>(8, 1);
+	n.message(5 * S + 2, std::move(v));
+	CHECK(c.kept.vals.empty());
+	sv.n_past = 23;
+	n.message(5 * S + 3, state_from(0, 0, r1, 3, sv));
+	CHECK(!c.state.held);
+	Record r0;	// node 0, ready on shard 0: a node to ask for the state
+	r0.shard = 0;
+	r0.ready = true;
+	r0.version = 1u << 20;
+	n.message(5 * S + 4, record_msg(r0, 0));
+	bool has0 = false;
+	for (int x : n.directory.holders(0))
+		has0 = has0 || x == 0;
+	CHECK(has0);
+	n.tick(6 * S);
+	n.tick(7 * S);
+	n.tick(9 * S);
+	int asked = 0;
+	for (const auto &[to, m] : io.out)
+		asked += m.h.req_id == 1 && m.h.type != K_RECORD;
+	CHECK(io.jobs.size() == jobs && !c.state.held && c.over && asked == 0);
+	// a pull of a token it keeps is answered
+	Msg pm = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+	pm.h.attempt = r1;
+	pm.h.src = 8;
+	const int32_t first = c.kept.ys.begin()->first;
+	pm.data = pack_names({ Name{ V_TOKEN, 0, 0, first } });
+	io.out.clear();
+	n.message(10 * S, std::move(pm));
+	CHECK(io.out.size() == 1 && io.out[0].first == 8 && value_name(io.out[0].second.h) == (Name{ V_TOKEN, 0, 0, first }));
+	CHECK(!io.logged("WRONG"));
 }
 
 // M45, a node: it keeps the checkpoints of the shards it stores; tells them in answer to a
@@ -1560,21 +1842,22 @@ static void test_common_attempt()
 // M47: a node asks a node through others when it has not heard from it directly for two poll
 // periods; what others passed on from it does not count (it says the other hears them, not that it
 // hears this node). One not heard from at all for gone_ms is asked through others every four
-// periods only. With relay_direct off: as before (any message heard; every period).
+// periods only. With relay_direct off (and P8's relay_heard): as before (any message heard; every period).
 static void test_relay_direct()
 {
 	for (bool direct : { true, false }) {
 		Layout lay = layout_of(2, 2, 8, 2, 0);
-		lay.set.relay_direct = direct;
+		lay.set.relay_direct = lay.set.relay_heard = direct;
 		FakeIo io;
 		NodeProtocol n(lay, 4, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.load_epoch, true);
-		auto from = [&](uint64_t t, int x, int via) {
+		auto from = [&](uint64_t t, int x, int via) {	// node x hears this node (P8)
 			Record r;
 			r.shard = lay.home(x);
 			r.ready = true;
 			Msg m = record_msg(r, x, 0);
+			m.h.flags |= HEARD;
 			if (via >= 0) {
 				Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
 				w.h.src = via;
@@ -1623,6 +1906,189 @@ static void test_relay_direct()
 			CHECK(got == (std::vector<bool>{ true, true, true, false, false, false, true, false, false, false }));
 		else	// heard (through 2) at 6 s: through others from 8 s on, every period
 			CHECK(got == (std::vector<bool>{ false, true, true, true, true, true, true, true, true, true }));
+	}
+}
+
+// X15: a question to a client goes through others as one to a node does. A node that hears a client only
+// through other nodes asks it through others too (a node of stage 0 cut from the client pulls the
+// request); a client not heard of for Settings::expire_s is forgotten.
+static void test_relay_client()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	const int cl = lay.N;	// the client
+	auto poll = [&](uint64_t t, int via) {	// a poll from the client, directly or through `via`
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, -1, 0);
+		m.h.src = cl;
+		if (via >= 0) {
+			Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+			w.h.src = via;
+			w.h.pos = 4;
+			w.data = pack_inner(m);
+			n.message(t, std::move(w));
+		} else
+			n.message(t, std::move(m));
+	};
+	auto node = [&](uint64_t t, int x) {
+		Record r;
+		r.shard = lay.home(x);
+		r.ready = true;
+		n.message(t, record_msg(r, x, 0));
+	};
+	auto relayed = [&](uint64_t t) {	// asks the client for the request at t: through others too?
+		io.out.clear();
+		n.now = t;
+		Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+		q.data = pack_names({ Name{ V_REQ, 0, 0, 0 } });
+		n.ask_to(cl, std::move(q));
+		bool through = false, straight = false;
+		for (const auto &[to, m] : io.out) {
+			through = through || (m.h.type == K_RELAY && m.h.pos == cl && (to == 2 || to == 3));
+			straight = straight || (m.h.type == K_PULL && to == cl);
+		}
+		CHECK(straight);
+		return through;
+	};
+	// nodes 2 and 3 heard directly every second; the client directly at 2 s, then only through node 2
+	poll(2 * S, -1);
+	for (uint64_t t = 2; t <= 6; t++) {
+		node(t * S, 2);
+		node(t * S, 3);
+		if (t > 2)
+			poll(t * S + 1, 2);
+	}
+	CHECK(n.client_links.count(cl) && n.client_links[cl].direct == 2 * S && n.client_links[cl].heard == 6 * S + 1);
+	CHECK(!relayed(3 * S + 2));	// heard directly a period ago
+	CHECK(relayed(6 * S + 2));	// directly four periods ago, through 2 since
+	// heard directly again: directly only
+	poll(7 * S, -1);
+	CHECK(!relayed(7 * S + 2));
+	// not heard of for expire_s: forgotten at the next period
+	const uint64_t later = 7 * S + (uint64_t)(lay.set.expire_s * 1e9);
+	n.tick(later);
+	CHECK(n.client_links.count(cl));
+	n.tick(later + 2 * S);
+	CHECK(!n.client_links.count(cl));
+}
+
+// P8: that a node is heard directly says nothing of whether it hears this one. A node asks another through
+// others too when what it sent it directly for two poll periods has not been heard, as far as the other said
+// (HEARD in what it sent directly; what others pass on from it does not count). What a node sends to a node or
+// a client says whether it heard that one directly within two periods; HEARD is taken off a message before
+// anything looks at its flags. With relay_heard off: as before (M47).
+static void test_relay_heard()
+{
+	for (bool on : { true, false }) {
+		Layout lay = layout_of(2, 2, 8, 2, 0);
+		lay.set.relay_heard = on;
+		FakeIo io;
+		NodeProtocol n(lay, 4, io);
+		n.start(1 * S, 1, lay.stores[4]);
+		n.loaded(1 * S + 1, n.load_epoch, true);
+		auto from = [&](uint64_t t, int x, bool heard_you, int via) {	// a record of node x, through via (-1: directly)
+			Record r;
+			r.shard = lay.home(x);
+			r.ready = true;
+			Msg m = record_msg(r, x, 0);
+			if (heard_you)
+				m.h.flags |= HEARD;
+			if (via >= 0) {
+				Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+				w.h.src = via;
+				w.h.pos = 4;
+				w.h.flags = HEARD;	// node via hears this node
+				w.data = pack_inner(m);
+				n.message(t, std::move(w));
+			} else
+				n.message(t, std::move(m));
+		};
+		bool heard = false, heard_relays = true;	// what the question said: heard node 1, ... the relays
+		auto relayed = [&](uint64_t t) {	// asks node 1 at t: sent through others too?
+			io.out.clear();
+			n.now = t;
+			Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+			q.data = pack_names({ Name{ V_PARTIAL, 0, 1, 3 } });
+			n.ask_to(1, std::move(q));
+			bool through = false, straight = false;
+			for (const auto &[to, m] : io.out)
+				if (m.h.type == K_RELAY && m.h.pos == 1 && (to == 2 || to == 3)) {
+					through = true;
+					heard_relays = heard_relays && (m.h.flags & HEARD);
+				} else if (m.h.type == K_PULL && to == 1) {
+					straight = true;
+					heard = (m.h.flags & HEARD) != 0;
+				}
+			CHECK(straight);
+			return through;
+		};
+		for (int x : { 1, 2, 3 })
+			from(2 * S, x, true, -1);
+		CHECK(n.directory[1].unheard == 0);
+		CHECK(!relayed(2 * S + 2) && heard && n.directory[1].unheard == 2 * S + 2);
+		// from 3 s on node 1 is heard directly every second, but it does not hear this node, and says so
+		for (uint64_t t = 3; t <= 5; t++) {
+			for (int x : { 2, 3 })
+				from(t * S, x, true, -1);
+			from(t * S, 1, false, -1);
+			if (t == 4)
+				CHECK(!relayed(4 * S + 2));	// two periods after the first message to it: not past them
+		}
+		CHECK(n.directory[1].unheard == 2 * S + 2 && n.directory[1].direct == 5 * S);
+		CHECK(relayed(5 * S + 2) == on && heard);	// past them: through others too, while heard directly
+		// node 1 says it heard this node: directly only
+		from(6 * S, 1, true, -1);
+		CHECK(n.directory[1].unheard == 0 && !relayed(6 * S + 2) && n.directory[1].unheard == 6 * S + 2);
+		// what node 2 passes on from node 1, saying it heard this node, does not count
+		for (uint64_t t = 7; t <= 9; t++) {
+			from(t * S, 1, false, -1);
+			from(t * S + 1, 1, true, 2);
+		}
+		CHECK(n.directory[1].unheard == 6 * S + 2 && n.directory[1].direct == 9 * S);
+		CHECK(relayed(9 * S + 2) == on && heard_relays);
+		// to a node heard directly within two periods (2, at 9 s + 1, as the relay): HEARD; not (3, at 5 s)
+		io.out.clear();
+		n.now = 9 * S + 3;
+		n.to(2, make_msg((uint16_t)K_PULL, 1, 0, 0, 0), false);
+		n.to(3, make_msg((uint16_t)K_PULL, 1, 0, 0, 0), false);
+		CHECK(io.out.size() == 2 && (io.out[0].second.h.flags & HEARD) && !(io.out[1].second.h.flags & HEARD));
+		// a pull that came directly from node 1, which does not say it hears this node: the answer (not here) goes
+		// directly and through others too; from node 2, which says so, directly only
+		auto pulled = [&](uint64_t t, int x) {	// x pulls directly at t: answers to x, directly and through others
+			Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+			q.h.src = x;
+			q.h.flags = x == 2 ? HEARD : 0;
+			q.data = pack_names({ Name{ V_PARTIAL, 0, 1, 3 } });
+			io.out.clear();
+			n.message(t, std::move(q));
+			std::pair<int, int> k{ 0, 0 };
+			for (const auto &[to, m] : io.out) {
+				k.first += to == x && m.h.type == K_RECORD;
+				k.second += m.h.type == K_RELAY && m.h.pos == x;
+			}
+			return k;
+		};
+		CHECK(pulled(9 * S + 4, 1) == std::make_pair(1, on ? 1 : 0));
+		CHECK(pulled(9 * S + 5, 2) == std::make_pair(1, 0));
+		// a client: its poll heard directly, the answer says so; two periods later, not
+		Msg poll = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		poll.h.src = 8;
+		poll.h.step = 1;
+		io.out.clear();
+		n.message(10 * S, std::move(poll));
+		CHECK(io.out.size() == 1 && io.out[0].first == 8 && why_of(io.out[0].second) == REC_POLL &&
+		      (io.out[0].second.h.flags & HEARD));
+		io.out.clear();
+		n.now = 12 * S + 1;
+		n.to(8, make_msg((uint16_t)K_VALUE, 1, 0, 0, 0), false);
+		CHECK(io.out.size() == 1 && !(io.out[0].second.h.flags & HEARD));
+		// HEARD is taken off before the flags are looked at: records passed on, with it, are taken as such
+		Msg of = passed_on_msg({ { 6, 2, true, (uint64_t)5 << 32 } }, 2);
+		of.h.flags |= HEARD;
+		n.message(13 * S, std::move(of));
+		CHECK(n.version_of(6) == (uint64_t)5 << 32 && n.directory[6].shard == 2);
 	}
 }
 
@@ -1751,20 +2217,21 @@ static void test_contract()
 }
 
 // M47, the client's side: it asks a node through others when it has not heard from it directly for
-// two periods, and a node that is gone only every four periods.
+// two periods, and a node that is gone only every four periods. With relay_direct off (and relay_heard): as before.
 static void test_client_relay()
 {
 	for (bool direct : { true, false }) {
 		Layout lay = layout_of(2, 2, 8, 2, 0);
-		lay.set.relay_direct = direct;
+		lay.set.relay_direct = lay.set.relay_heard = direct;
 		FakeIo io;
 		ClientProtocol c(lay, io, 8, 1, { 5, 5 }, 4);
 		c.start(1 * S);
-		auto from = [&](uint64_t t, int x, int via) {	// a record of node x, through via (-1: directly)
+		auto from = [&](uint64_t t, int x, int via) {	// a record of node x, through via (-1: directly); x hears the client
 			Record r;
 			r.shard = lay.home(x);
 			r.ready = true;
 			Msg m = record_msg(r, x);
+			m.h.flags |= HEARD;
 			if (via >= 0) {
 				Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
 				w.h.src = via;
@@ -1812,6 +2279,232 @@ static void test_client_relay()
 			CHECK(got == (std::vector<bool>{ true, true, true, false, false, false, true, false, false, false }));
 		else	// heard (through 2) at 5 s: through others from 7 s on, every period
 			CHECK(got == (std::vector<bool>{ false, true, true, true, true, true, true, true, true, true }));
+	}
+}
+
+// P3, the client's side: its polls say it has every token once it has them, not before, nor while held (the
+// simulation's, until it has checked the run)
+static void test_client_done()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	auto flags = [&](ClientProtocol &c) {
+		io.out.clear();
+		c.now = 2 * S;
+		c.poll();
+		std::set<uint16_t> f;
+		for (const auto &[to, m] : io.out)
+			if (m.h.type == K_POLL)
+				f.insert(m.h.flags);
+		return f;
+	};
+	ClientProtocol a(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+	a.start(1 * S);
+	CHECK(!a.done() && flags(a) == (std::set<uint16_t>{ 0 }));
+	ClientProtocol b(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71, 72, 73 });
+	b.start(1 * S);
+	CHECK(b.done() && flags(b) == (std::set<uint16_t>{ POLL_DONE }));
+	b.simulation.hold_done = true;
+	CHECK(flags(b) == (std::set<uint16_t>{ 0 }));
+	b.simulation.hold_done = false;
+	CHECK(flags(b) == (std::set<uint16_t>{ POLL_DONE }));
+	// with its last token it says so at once (not held), and has told it once every node not gone answered since
+	for (bool held : { false, true }) {
+		ClientProtocol c(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+		c.start(1 * S);
+		c.simulation.hold_done = held;
+		auto token = [&](uint64_t t, int k) {
+			Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 0);
+			set_name(m.h, Name{ V_TOKEN, 0, 0, c.M - 1 + k });
+			m.h.src = 0;
+			m.data.resize(4);
+			const int32_t tok = 70 + k;
+			memcpy(m.data.data(), &tok, 4);
+			io.out.clear();
+			c.message(t, std::move(m));
+		};
+		auto polls_done = [&] {
+			int k = 0;
+			for (const auto &[to, m] : io.out)
+				k += m.h.type == K_POLL && (m.h.flags & POLL_DONE);
+			return k;
+		};
+		token(1 * S + 1, 2);
+		CHECK(!c.done() && polls_done() == 0 && c.done_poll == 0);
+		token(1 * S + 2, 3);
+		CHECK(c.done() && polls_done() == (held ? 0 : lay.N) && c.done_poll == (held ? 0 : c.poll_no) && !c.told_done());
+		if (held)
+			continue;
+		auto answer = [&](uint64_t t, int x, uint32_t poll) {
+			Record r;
+			r.shard = lay.home(x);
+			r.ready = true;
+			r.version = 1u << 20;
+			Msg m = record_msg(r, x, REC_POLL);
+			m.h.step = poll;
+			c.message(t, std::move(m));
+		};
+		for (int x = 0; x < lay.N; x++)
+			answer(1 * S + 3, x, x == 5 ? c.done_poll - 1 : c.done_poll);	// node 5 answers an earlier poll
+		CHECK(!c.told_done());
+		answer(1 * S + 4, 5, c.done_poll);
+		CHECK(c.told_done());
+	}
+}
+
+// P8, the client's side: it asks a node through others too when what it sent it directly for two periods has
+// not been heard, as far as the node said; HEARD is taken off before a record's flags are looked at.
+// P8 with X15: a node asks a client through others too while the client, heard directly, does not say it hears
+// this node; the client says whether it hears a node in what it sends it
+static void test_relay_heard_client()
+{
+	for (bool on : { true, false }) {
+		Layout lay = layout_of(2, 2, 8, 2, 0);
+		lay.set.relay_heard = on;
+		FakeIo io;
+		NodeProtocol n(lay, 4, io);
+		n.start(1 * S, 1, lay.stores[4]);
+		n.loaded(1 * S + 1, n.load_epoch, true);
+		const int cl = lay.N;
+		auto poll = [&](uint64_t t, bool heard_you) {	// a poll from the client, directly
+			Msg m = make_msg((uint16_t)K_POLL, 1, 0, -1, 0);
+			m.h.src = cl;
+			if (heard_you)
+				m.h.flags |= HEARD;
+			n.message(t, std::move(m));
+		};
+		auto relayed = [&](uint64_t t) {	// asks the client for the request at t: through others too?
+			io.out.clear();
+			n.now = t;
+			Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+			q.data = pack_names({ Name{ V_REQ, 0, 0, 0 } });
+			n.ask_to(cl, std::move(q));
+			bool through = false, straight = false;
+			for (const auto &[to, m] : io.out) {
+				through = through || (m.h.type == K_RELAY && m.h.pos == cl);
+				straight = straight || (m.h.type == K_PULL && to == cl);
+			}
+			CHECK(straight);
+			return through;
+		};
+		auto nodes = [&](uint64_t t) {	// nodes 2 and 3 heard directly, hearing this node
+			for (int x : { 2, 3 }) {
+				Record r;
+				r.shard = lay.home(x);
+				r.ready = true;
+				Msg m = record_msg(r, x, 0);
+				m.h.flags |= HEARD;
+				n.message(t, std::move(m));
+			}
+		};
+		nodes(2 * S);
+		poll(2 * S + 1, true);	// answered directly: unheard from then
+		CHECK(n.client_links[cl].unheard == 2 * S + 1 && !relayed(2 * S + 2));
+		// heard directly every second from 3 s on, but the client does not say it hears this node
+		for (uint64_t t = 3; t <= 5; t++) {
+			nodes(t * S);
+			poll(t * S + 1, false);
+		}
+		CHECK(n.client_links[cl].direct == 5 * S + 1 && n.client_links[cl].unheard == 2 * S + 1);
+		CHECK(relayed(5 * S + 2) == on);
+		nodes(6 * S);
+		poll(6 * S + 1, true);	// it says it does (the poll's answer starts a new count): directly only
+		CHECK(n.client_links[cl].unheard == 6 * S + 1 && !relayed(6 * S + 2));
+	}
+	// the client's messages say whether it heard the node directly within two periods
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.relay_heard = true;
+	FakeIo io;
+	ClientProtocol c(lay, io, 8, 1, { 5, 5 }, 4);
+	c.start(1 * S);
+	Record r;
+	r.shard = lay.home(1);
+	r.ready = true;
+	c.message(2 * S, record_msg(r, 1));
+	auto said = [&](uint64_t t) {	// the client's question to node 1 at t says it heard node 1?
+		io.out.clear();
+		c.now = t;
+		Msg q = c.msg(K_PULL);
+		q.data = pack_names({ Name{ V_TOKEN, 0, 0, 1 } });
+		c.ask_to(1, std::move(q));
+		for (const auto &[to, m] : io.out)
+			if (to == 1 && m.h.type == K_PULL)
+				return (m.h.flags & HEARD) != 0;
+		CHECK(false);
+		return false;
+	};
+	CHECK(said(3 * S));
+	CHECK(!said(5 * S));
+}
+
+static void test_client_relay_heard()
+{
+	for (bool on : { true, false }) {
+		Layout lay = layout_of(2, 2, 8, 2, 0);
+		lay.set.relay_heard = on;
+		FakeIo io;
+		ClientProtocol c(lay, io, 8, 1, { 5, 5 }, 4);
+		c.start(1 * S);
+		auto from = [&](uint64_t t, int x, bool heard_you) {	// a record of node x, directly
+			Record r;
+			r.shard = lay.home(x);
+			r.ready = true;
+			Msg m = record_msg(r, x);
+			if (heard_you)
+				m.h.flags |= HEARD;
+			c.message(t, std::move(m));
+		};
+		auto relayed = [&](uint64_t t) {	// asks node 1 at t: through others too?
+			io.out.clear();
+			c.now = t;
+			Msg q = c.msg(K_PULL);
+			q.data = pack_names({ Name{ V_TOKEN, 0, 0, 1 } });
+			c.ask_to(1, std::move(q));
+			bool through = false, straight = false;
+			for (const auto &[to, m] : io.out) {
+				through = through || (m.h.type == K_RELAY && m.h.pos == 1);
+				straight = straight || (m.h.type == K_PULL && to == 1);
+			}
+			CHECK(straight);
+			return through;
+		};
+		for (int x = 0; x < lay.N; x++)
+			from(1 * S + 1, x, true);
+		CHECK(c.unheard[1] == 0 && !relayed(1 * S + 2) && c.unheard[1] == 1 * S + 2);
+		for (uint64_t t = 2; t <= 4; t++) {
+			for (int x = 0; x < lay.N; x++)
+				from(t * S, x, x != 1);
+			if (t == 3)
+				CHECK(!relayed(3 * S + 2));	// two periods after the first message to it: not past them
+		}
+		CHECK(c.unheard[1] == 1 * S + 2 && c.direct[1] == 4 * S && relayed(4 * S + 2) == on);
+		// the client's answer to a question that came directly: through others too on the same terms
+		auto pulled = [&](uint64_t t) {	// node 1 pulls the request directly: answered through others too?
+			Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+			q.h.src = 1;
+			q.data = pack_names({ Name{ V_REQ, 0, 0, 0 } });
+			io.out.clear();
+			c.message(t, std::move(q));
+			bool straight = false, through = false;
+			for (const auto &[to, m] : io.out) {
+				straight = straight || (to == 1 && m.h.type == K_REQUEST);
+				through = through || (m.h.type == K_RELAY && m.h.pos == 1);
+			}
+			CHECK(straight);
+			return through;
+		};
+		CHECK(pulled(4 * S + 3) == on);
+		from(5 * S, 1, true);
+		CHECK(c.unheard[1] == 0 && !relayed(5 * S + 2) && !pulled(5 * S + 3));
+		// a poll's answer with HEARD is taken as one
+		Record r;
+		r.shard = 3;
+		r.ready = true;
+		Msg a = record_msg(r, 2, REC_POLL);
+		a.h.step = 7;
+		a.h.flags |= HEARD;
+		c.message(6 * S, std::move(a));
+		CHECK(c.poll_answers[2].t == 6 * S && c.shard_of[2] == 3);
 	}
 }
 
@@ -1888,7 +2581,7 @@ static void test_checkpoints_node()
 		for (const auto &[x, m] : io.out) {
 			Record r;
 			std::vector<Name> v;
-			k += x == to && m.h.type == K_RECORD && m.h.flags == REC_NO && unpack_record(m.data, r, v) && v.empty();
+			k += x == to && m.h.type == K_RECORD && why_of(m) == REC_NO && unpack_record(m.data, r, v) && v.empty();
 		}
 		return k;
 	};
@@ -1898,9 +2591,30 @@ static void test_checkpoints_node()
 	pull_checkpoint(4 * S + 1, 5);
 	pull_checkpoint(4 * S + 1, 6);
 	CHECK(io.reads.size() == 1 && io.out.size() == 3 && coming(5) == 2 && coming(6) == 1);
+	// one pulled through another node (3 through 2) is sent it the same way, as an answer given at once is: where
+	// the pull did not come, a connection may not work (the two cut from each other, both reaching the rest)
+	{
+		Msg m = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+		m.h.attempt = make_attempt(1, -1);
+		m.h.src = 3;
+		m.data = pack_names({ Name{ V_CHECKPOINT, 0, 0, 4 } });
+		Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+		w.h.src = 2;
+		w.h.pos = 4;
+		w.data = pack_inner(m);
+		n.message(4 * S + 1, std::move(w));
+	}
+	CHECK(io.reads.size() == 1 && io.out.size() == 4 && n.via == -1);
 	io.out.clear();
 	io.give_reads(n, 4 * S + 2);
-	CHECK(io.out.size() == 2 && sent(5) == 1 && sent(6) == 1 && n.counts.checkpoints_answered == given + 2 && n.reading.empty());
+	int through = 0;
+	for (const auto &[x, m] : io.out) {
+		Msg inner;
+		through += x == 2 && m.h.type == K_RELAY && m.h.pos == 3 && unpack_inner(m.data, inner) && inner.h.type == K_CHECKPOINT &&
+			   inner.h.step == 4;
+	}
+	CHECK(io.out.size() == 3 && sent(5) == 1 && sent(6) == 1 && sent(3) == 0 && through == 1 &&
+	      n.counts.checkpoints_answered == given + 3 && n.reading.empty());
 	// M47, R: a checkpoint given is not read and sent again to the same node while it is on its way, nor said not to
 	// be here (its record says it is there); to another node it is
 	io.out.clear();
@@ -1911,7 +2625,7 @@ static void test_checkpoints_node()
 	pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) + 10 * MS, 5);
 	pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) + 10 * MS, 7);
 	io.give_reads(n, 4 * S + lay.ns(lay.set.wait_in_ms) + 11 * MS);
-	CHECK(sent(5) == 1 && sent(7) == 1 && n.counts.checkpoints_answered == given + 4);
+	CHECK(sent(5) == 1 && sent(7) == 1 && n.counts.checkpoints_answered == given + 5);
 	// an attempt from step 4: its own checkpoint, read off the loop; usable meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
 	const RequestState &c = n.requests.at(1);
@@ -1972,6 +2686,18 @@ static void test_checkpoints_node()
 	io.out.clear();
 	io.give_reads(n, 12 * S + 1);
 	CHECK(io.out.empty() && !n.checkpoints.at(1).count({ 0, 6 }) && io.logged("its checkpoint of shard 0 at step 6 cannot be read"));
+	// one read but not whole (its tokens cut off): forgotten as one that cannot be read, here and in the storage
+	io.flash[{ 1, 0, 7 }] = std::vector<char>(20, 0);
+	io.flash[{ 1, 0, 7 }][12] = 9;	// 9 tokens, none there
+	n.checkpoints[1][{ 0, 7 }] = 12 * S;
+	const int drops = io.drops;
+	io.out.clear();
+	pull_checkpoint(12 * S + 2, 5, 7, make_attempt(4, 8));
+	CHECK(io.reads.size() == 1 && io.out.size() == 1 && coming(5) == 1);
+	io.out.clear();
+	io.give_reads(n, 12 * S + 3);
+	CHECK(io.out.empty() && !n.checkpoints.at(1).count({ 0, 7 }) && io.drops == drops + 1 && !io.flash.count({ 1, 0, 7 }) &&
+	      io.logged("its checkpoint of shard 0 at step 7 cannot be read whole"));
 	// A dead end waits for the answers to settle. An attempt from step 10: node 0's "no" comes long after the node
 	// pulled from everyone (as after a cut); node 3, not heard of before, answers a moment later that it has the
 	// checkpoint and sends it later: no dead end while it is there. Heard no more, it is gone and the dead end comes.
@@ -2669,7 +3395,7 @@ static void test_start_with_checkpoints()
 	std::vector<Name> names;
 	bool said = false;
 	for (const auto &[x, o] : io.out)
-		if (x == 8 && o.h.type == K_RECORD && o.h.flags == REC_POLL && unpack_record(o.data, rec, names))
+		if (x == 8 && o.h.type == K_RECORD && why_of(o) == REC_POLL && unpack_record(o.data, rec, names))
 			said = rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6 } });
 	CHECK(said);
 	// X13: a checkpoint read that comes when it is no longer the one to start from (here an attempt from the empty
@@ -2728,16 +3454,167 @@ static void test_record_versions()
 	v.h.src = 4;
 	v.data = n.versions({ 0 });
 	m.message(7 * S, std::move(v));
-	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && io5.out[0].second.h.flags == REC_OF &&
-	      io5.out[1].first == 4 && io5.out[1].second.h.flags == REC_VERSIONS2);
+	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && why_of(io5.out[0].second) == REC_OF &&
+	      io5.out[1].first == 4 && why_of(io5.out[1].second) == REC_VERSIONS2);
 	io.out.clear();
 	n.message(8 * S, std::move(io5.out[0].second));
 	CHECK(n.version_of(5) == m.record_version && n.directory[5].shard == 1 && !n.directory[5].ready);
 	n.message(8 * S, std::move(io5.out[1].second));
-	CHECK(io.out.size() == 1 && io.out[0].first == 5 && io.out[0].second.h.flags == REC_OF);
+	CHECK(io.out.size() == 1 && io.out[0].first == 5 && why_of(io.out[0].second) == REC_OF);
 	m.message(9 * S, std::move(io.out[0].second));
 	CHECK(m.version_of(0) == after.record_version && m.directory[0].shard == 0 && !m.directory[0].ready);
 	CHECK(m.version_of(4) == n.record_version && m.directory[4].shard == 0 && m.directory[4].ready);
+}
+
+// P5: a node's storage wiped, its incarnation starts again from 1. A node with a record of it newer than the one it
+// tells, or of its version but not the same, does not take it and tells it the one it has (REC_OF, with the
+// counter, once a poll period at most); the node, told so or seeing it in the exchange of versions, takes the
+// incarnation after that one, keeps it in its storage and tells its neighbours. A record told twice or late in
+// the same life is not taken for one of an earlier life.
+static void test_storage_wiped()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io4;
+	NodeProtocol m(lay, 4, io4);
+	m.start(1 * S, 1, lay.stores[4]);
+	m.loaded(1 * S + 1, m.load_epoch, true);
+	auto rec = [&](int32_t shard, bool ready, uint64_t version, uint32_t counter) {
+		Record r;
+		r.shard = shard;
+		r.ready = ready;
+		r.version = version;
+		r.counter = counter;
+		return record_msg(r, 5);
+	};
+	auto told = [&](Record &r, uint64_t &attempt) {	// the REC_OF node 4 sent node 5, with node 5's record
+		int k = 0;
+		for (auto &[to, msg] : io4.out)
+			if (to == 5 && msg.h.type == K_RECORD && why_of(msg) == REC_OF) {
+				Reader rd(msg.data);
+				k += rd.get<int32_t>() == 1 && rd.get<int32_t>() == 5;
+				r.shard = rd.get<int32_t>();
+				r.ready = rd.get<uint32_t>() != 0;
+				r.version = rd.get<uint64_t>();
+				attempt = msg.h.attempt;
+			}
+		return k;
+	};
+	const uint64_t old = 3ull << 32 | 2;	// node 5's record in an earlier life: incarnation 3
+	m.message(2 * S, rec(1, true, old, 10));
+	CHECK(m.version_of(5) == old && m.directory[5].ready && m.directory[5].counter == 10);
+	Record r;
+	uint64_t a = 0;
+	io4.out.clear();
+	m.message(3 * S, rec(1, false, 1ull << 32, 1));	// the storage wiped: incarnation 1
+	CHECK(m.version_of(5) == old && m.directory[5].counter == 10 && told(r, a) == 1);
+	CHECK(r.shard == 1 && r.ready && r.version == old && a == 11 && m.counts.told_older == 1);
+	io4.out.clear();
+	m.message(3 * S + 1, rec(1, true, 1ull << 32 | 1, 2));	// once a poll period at most
+	CHECK(told(r, a) == 0 && m.directory[5].counter == 10);
+	m.message(5 * S, rec(2, true, old, 11));	// its version, not the same: not taken
+	CHECK(told(r, a) == 1 && m.directory[5].shard == 1 && m.directory[5].counter == 10);
+	io4.out.clear();
+	m.message(7 * S, rec(1, true, old, 12));	// the same: taken, nobody told
+	CHECK(told(r, a) == 0 && m.directory[5].counter == 12);
+	m.message(9 * S, rec(1, true, old, 12));	// told twice, nothing taken for a period: not taken, told
+	CHECK(told(r, a) == 1 && a == 13 && m.directory[5].counter == 12);
+	io4.out.clear();
+	const uint64_t n_told = m.counts.told_older;
+	m.message(11 * S, rec(1, true, old, 13));	// taken
+	m.message(11 * S + S / 2, rec(1, true, old, 12));	// late or told twice, among ones taken: not told
+	m.message(11 * S + S / 2 + 1, rec(1, true, old - 1, 9));	// one from before its last change, late: not told
+	CHECK(told(r, a) == 0 && m.counts.told_older == n_told && m.directory[5].counter == 13 && m.version_of(5) == old);
+	m.message(11 * S + S / 2 + 2, rec(2, true, old, 14));	// its version, not the same: told at once
+	CHECK(told(r, a) == 1 && m.directory[5].shard == 1);
+	// node 5's side
+	auto wiped = [&](FakeIo &io) {
+		auto n = std::make_unique<NodeProtocol>(lay, 5, io);
+		n->start(1 * S, 1, lay.stores[5]);
+		n->loaded(1 * S + 1, n->load_epoch, true);
+		n->tell(REC_PERIODIC, { 4 });
+		n->tell(REC_PERIODIC, { 4 });
+		io.out.clear();
+		return n;
+	};
+	auto of = [&](int32_t shard, bool ready, uint64_t version, uint64_t attempt) {	// node 4 tells node 5 its record
+		Writer w;
+		w.put<int32_t>(1);
+		w.put<int32_t>(5);
+		w.put<int32_t>(shard);
+		w.put<uint32_t>(ready);
+		w.put<uint64_t>(version);
+		Msg x = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		x.h.flags = REC_OF;
+		x.h.src = 4;
+		x.h.attempt = attempt;
+		x.data = std::move(w.d);
+		return x;
+	};
+	auto said = [&](FakeIo &io) {	// its record told its neighbours, after the change
+		int k = 0;
+		for (auto &[to, msg] : io.out)
+			k += msg.h.type == K_RECORD && why_of(msg) == REC_PERIODIC;
+		return k;
+	};
+	{	// a newer one (passed on, no counter)
+		FakeIo io;
+		auto n = wiped(io);
+		CHECK(n->record_version == (1ull << 32 | 1) && n->counter >= 2);
+		n->message(4 * S, of(1, true, old, 0));
+		CHECK(n->incarnation == 4 && n->record_version == 4ull << 32 && io.incarnation == 4 && said(io) > 0);
+		CHECK(io.logged("earlier life") && n->counts.incarnations_learnt == 1);
+		Record t = n->record(false);
+		CHECK(t.version > old);
+		io.out.clear();
+		n->message(5 * S, of(1, true, old, 0));	// learnt once
+		CHECK(n->incarnation == 4 && said(io) == 0);
+	}
+	{	// its own version, told as here: as often as it told it, or less (late, twice): nothing changes
+		FakeIo io;
+		auto n = wiped(io);
+		const uint64_t v = n->record_version;
+		const uint32_t c = n->counter;	// told as often as this life told it (attempt: counter + 1), or less
+		n->message(4 * S, of(1, true, v, c + 1));
+		n->message(4 * S, of(1, true, v, 1));
+		n->message(4 * S, of(1, true, v, 0));
+		CHECK(n->incarnation == 1 && n->record_version == v && io.incarnation == 0 && said(io) == 0);
+		n->message(4 * S, of(1, true, v - 1, 0));	// an older one: nothing either
+		CHECK(n->incarnation == 1 && n->record_version == v);
+		n->message(5 * S, of(1, true, v, c + 2));	// told more often than this life told it: an earlier life's
+		CHECK(n->incarnation == 2 && n->record_version == 2ull << 32 && io.incarnation == 2 && said(io) > 0);
+	}
+	{	// its version, not the same: an earlier life's
+		FakeIo io;
+		auto n = wiped(io);
+		n->message(4 * S, of(3, true, n->record_version, 0));
+		CHECK(n->incarnation == 2 && io.incarnation == 2);
+	}
+	{	// in the exchange of versions: another's version of it, newer
+		FakeIo io;
+		auto n = wiped(io);
+		NodeProtocol z(lay, 4, io4);
+		z.start(1 * S, 1, lay.stores[4]);
+		z.message(2 * S, rec(1, true, old, 10));
+		Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		v.h.flags = REC_VERSIONS;
+		v.h.src = 4;
+		v.data = z.versions({ 0 });
+		n->message(4 * S, std::move(v));
+		CHECK(n->incarnation == 4 && io.incarnation == 4);
+		// its versions back carry the new one
+		bool back = false;
+		for (auto &[to, msg] : io.out)
+			if (to == 4 && why_of(msg) == REC_VERSIONS2) {
+				Reader rd(msg.data);
+				rd.get<int32_t>();
+				rd.get<int32_t>();
+				for (int x = 0; x < 5; x++)	// nodes 0 to 4, then node 5's
+					rd.get<uint64_t>();
+				back = rd.get<uint64_t>() == 4ull << 32;
+			}
+		CHECK(back);
+	}
+	CHECK(!io4.logged("WRONG"));
 }
 
 // the digest node n tells in the directory's anti-entropy
@@ -2784,15 +3661,15 @@ static void test_directory_digest()
 	CHECK(a.groups() == 7 && digest_msg(a).data.size() == 56);
 	// a and b know only themselves: their digests differ in group 0 alone
 	b.message(2 * S, digest_msg(a));
-	CHECK(ib.out.size() == 1 && ib.out[0].first == 0 && ib.out[0].second.h.flags == REC_VERSIONS &&
+	CHECK(ib.out.size() == 1 && ib.out[0].first == 0 && why_of(ib.out[0].second) == REC_VERSIONS &&
 	      groups_in(ib.out[0].second) == std::vector<int>{ 0 });
 	a.message(2 * S, std::move(ib.out[0].second));
 	ib.out.clear();
-	CHECK(ia.out.size() == 2 && ia.out[0].second.h.flags == REC_OF && ia.out[1].second.h.flags == REC_VERSIONS2);
+	CHECK(ia.out.size() == 2 && why_of(ia.out[0].second) == REC_OF && why_of(ia.out[1].second) == REC_VERSIONS2);
 	b.message(3 * S, std::move(ia.out[0].second));
 	b.message(3 * S, std::move(ia.out[1].second));
 	ia.out.clear();
-	CHECK(b.version_of(0) == a.record_version && ib.out.size() == 1 && ib.out[0].second.h.flags == REC_OF);
+	CHECK(b.version_of(0) == a.record_version && ib.out.size() == 1 && why_of(ib.out[0].second) == REC_OF);
 	a.message(4 * S, std::move(ib.out[0].second));
 	ib.out.clear();
 	CHECK(a.version_of(1) == b.record_version && ia.out.empty());
@@ -2813,7 +3690,7 @@ static void test_directory_digest()
 	      ib.out[0].second.data.size() <= (size_t)lay.set.datagram_max);
 	c.message(8 * S, std::move(ib.out[0].second));
 	ib.out.clear();
-	CHECK(ic.out.size() == 1 && ic.out[0].second.h.flags == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.set.datagram_max &&
+	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.set.datagram_max &&
 	      ic.out[0].second.data.size() + 20 > (size_t)lay.set.datagram_max);
 	ic.out.clear();
 	// b and c exchange until they agree: every message a datagram, a few exchanges
@@ -3034,6 +3911,7 @@ int main()
 	test_client_polls();
 	test_start_over();
 	test_assign();
+	test_assign_switches();
 	test_ready_while_there();
 	test_shape_learned_once();
 	test_leaves_for_farther();
@@ -3043,12 +3921,19 @@ int main()
 	test_mid_step_pulled_at_once();
 	test_checkpoints_client();
 	test_checkpoints_node();
+	test_request_over();
+	test_client_done();
+	test_checkpoints_leave();
 	test_pieces();
 	test_push_across_switches();
 	test_checkpoint_of_dropped_state();
 	test_common_attempt();
 	test_relay_direct();
+	test_relay_heard();
+	test_relay_client();
+	test_relay_heard_client();
 	test_client_relay();
+	test_client_relay_heard();
 	test_contract();
 	test_admit();
 	test_settings();
@@ -3060,6 +3945,7 @@ int main()
 	test_relay_middle();
 	test_start_with_checkpoints();
 	test_record_versions();
+	test_storage_wiped();
 	test_directory_digest();
 	test_start_at_zero();
 	test_wrong_input_dropped();

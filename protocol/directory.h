@@ -20,6 +20,8 @@ struct DirectoryEntry {
 	uint32_t counter = 0;
 	uint64_t heard = 0;		// the last message of any kind from it (0: none)
 	uint64_t direct = 0;		// ... that came directly, not passed on by a third node (M47)
+	uint64_t unheard = 0;		// P8: when this node first sent it a message directly since it last said
+					// it heard this node directly (0: none since)
 	uint64_t relayed = 0;		// when a question to it was last also sent through others (M47)
 };
 
@@ -32,8 +34,10 @@ struct Directory {
 	// a telling of node n's record at `version`, with n's counter of its tellings: true when that is the
 	// version the directory has and the telling is later than any before (which it then is)
 	bool told(int n, uint64_t version, uint32_t counter);
-	// a message from node n: directly, or passed on by a third node
-	void heard_from(int n, uint64_t now, bool direct);
+	// a message from node n: directly, or passed on by a third node; heard_you: n said it heard this node (P8)
+	void heard_from(int n, uint64_t now, bool direct, bool heard_you);
+	// a message to node n, directly (P8)
+	void sent_to(int n, uint64_t now) { if (!entries[n].unheard) entries[n].unheard = now; }
 	uint64_t &relayed(int n) { return entries[n].relayed; }
 	// heard from within the time to find a node gone
 	bool there(int n, uint64_t now) const { return entries[n].heard && now - entries[n].heard <= lay.ns(lay.set.gone_ms); }
@@ -45,7 +49,7 @@ struct Directory {
 	// same rank's of the stages before and after (the last stage and stage 0 are adjacent). Those the
 	// directory has there, and those whose home is there (how an empty directory starts).
 	std::vector<int> neighbours(int q) const;
-	std::vector<int> checkpoint_holders(int q) const;	// that can hold shard q's checkpoints: on it, or storing it
+	std::vector<int> checkpoint_holders(int q) const;	// that can give shard q's checkpoints (Layout::gives_checkpoint)
 	std::vector<int> storers_off(int q) const;	// whose storage holds shard q (the layout's) and not on it
 	std::vector<int> there_but(int n, uint64_t now) const;	// there, other than node n
 

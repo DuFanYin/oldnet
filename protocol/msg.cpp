@@ -199,6 +199,18 @@ bool unpack_snapshot(const std::vector<char> &d, Snapshot &s)
 	return r.ok;
 }
 
+// whether d is a whole snapshot as far as this side can tell: its header and its tokens are there (the state's
+// bytes are the compute side's); unlike unpack_snapshot, nothing is copied
+bool snapshot_whole(const std::vector<char> &d)
+{
+	Reader r(d);
+	r.get<int32_t>();
+	r.get<int32_t>();
+	r.get<int32_t>();
+	const int32_t n = r.get<int32_t>();
+	return r.ok && n >= 0 && (size_t)n * 8 <= r.left;
+}
+
 std::vector<char> pack_inner(const Msg &m)
 {
 	MsgHeader h = m.h;

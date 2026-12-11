@@ -218,6 +218,15 @@ void DiskStore::at_rate(uint64_t t0, size_t bytes) const
 		sleep_ns(want - took);
 }
 
+// P5: an incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
+void DiskStore::incarnation_kept(uint32_t v)
+{
+	incarnation = v;
+	const std::string s = std::to_string(v) + "\n";
+	if (!write_whole(dir + "/incarnation", s.data(), s.size()) && log)
+		log("cannot write " + dir + "/incarnation");
+}
+
 void DiskStore::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
 {
 	const std::string p = checkpoint_path(req_id, shard, step);

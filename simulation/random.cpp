@@ -155,7 +155,7 @@ Options drawn(const Options &base, int seed)
 					continue;
 				char buf[64];
 				if (back)
-					snprintf(buf, sizeof(buf), "restart:%d@%.3f-%.3f", n, t, t2);
+					snprintf(buf, sizeof(buf), "%s:%d@%.3f-%.3f", base.wipes ? "wipe" : "restart", n, t, t2);
 				else
 					snprintf(buf, sizeof(buf), "kill:%d@%.3f", n, t);
 				o.faults.push_back(buf);

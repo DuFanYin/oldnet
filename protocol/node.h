@@ -14,7 +14,8 @@
 //   R3 it keeps the values it made for steps_kept steps                          (values.cpp)
 //   R4 lacking a value for a while, it pulls it by name; pulled from, it gives the value or its record
 //   R5 it tells its record every poll period to its neighbours, and to whoever asks (record.cpp)
-//   R6 it takes a greater attempt of a request, starting from the empty state (node.cpp)
+//   R6 it takes a greater attempt of a request, starting from the attempt's start: the empty state, or the
+//      checkpoint of that step (node.cpp; checkpoints.cpp, C6)
 // On top, features that can each be left out: pushing what was computed to those who will need it
 // (push.cpp), the whole state given to a node of the same shard that lacks it (steps.cpp), asking
 // through a third node (relay.cpp), the checks of an assignment (record.cpp), checkpoints (checkpoints.cpp).
@@ -114,6 +115,8 @@ struct Store {
 	// could be read, and its bytes
 	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/) {}
 	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
+	// P5: the node's incarnation, greater than its storage had (it was wiped): kept for its next start
+	virtual void incarnation_kept(uint32_t) {}
 };
 
 // a checkpoint the storage holds when the process starts, with when it was put there
@@ -226,17 +229,19 @@ struct RequestState {
 		uint64_t last = 0;		// when a client's message about it last got to this node, itself or
 						// through other nodes
 	} clients;
-	// checkpoints (M45)
+	// checkpoints (M45, checkpoints.cpp)
 	struct Checkpoints {
-		int32_t common = -1;		// the greatest common checkpoint its clients told in this attempt (M48): older
-						// checkpoints go
-		int32_t taking = NO_STATE;	// the step whose checkpoint the snapshot being taken is for
+		int32_t common = -1;		// C3: the greatest common checkpoint its clients told in this attempt (M48): older
+						// checkpoints go (C4)
+		int32_t taking = NO_STATE;	// C1: the step whose checkpoint the snapshot being taken is for
 	} checkpoints;
+	bool over = false;	// P3: its client has every token: it keeps the tokens alone, and does nothing more for it
 };
 
 // the relay feature, the same for nodes and clients (relay.cpp): its choices, and its messages
 std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng);
-bool relay_due(const Layout &lay, uint64_t now, uint64_t heard, uint64_t direct, uint64_t since, bool there, uint64_t &relayed);
+bool relay_due(const Layout &lay, uint64_t now, uint64_t heard, uint64_t direct, uint64_t unheard, uint64_t since,
+	       bool there, uint64_t &relayed);
 Msg relay_wrap(Msg &&w, int to, const Msg &m);
 bool relay_unwrap(const Msg &w, Msg &inner);
 
@@ -255,20 +260,32 @@ struct NodeProtocol {
 	bool ready = false;
 	uint64_t record_version = 0;	// incarnation << 32 | changes of shard or readiness
 	uint32_t counter = 0;		// of the records it told
+	std::vector<uint64_t> told_older;	// P5: by node, when this node last told it its record here was newer
+	std::vector<uint64_t> taken_from;	// P5: by node, when a record of it was last taken here
 	std::set<int> stores;
 	uint32_t load_epoch = 0;	// the compute side's: a shard load starts a new one
 	std::optional<uint64_t> load_again;	// R1: when its home shard, which could not be loaded, is loaded again
-	Directory directory;		// the others' records; used only to decide whom to ask and tell
+	// The others' records: whom to ask and whom to tell, and whom a dead end waits for (dead_end: a node it
+	// does not have on a stage that can have the value is not waited for)
+	Directory directory;
+	// the clients heard from, as the directory has it of the nodes: when last heard, at all and directly,
+	// when this node first sent one a message directly since it last said it heard this node (P8), and when
+	// a question to one last went through others (relay.cpp); one not heard of for Settings::expire_s goes
+	struct ClientLink {
+		uint64_t heard = 0, direct = 0, unheard = 0, relayed = 0;
+	};
+	std::map<int, ClientLink> client_links;
 	Pieces pieces;			// multicast messages in pieces being put together
 	std::map<uint32_t, RequestState> requests;
-	// the checkpoints this node's storage holds (M45): by request, (shard, step) -> when put
+	// the checkpoints this node's storage holds (M45; C1, C2, C4): by request, (shard, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
-	// ... given when asked: (request, shard, step, to whom) -> until when it is on its way (M47, R)
+	// D3, on its way: given when asked: (request, shard, step, to whom) -> until when it is on its way (M47, R)
 	std::map<std::tuple<uint32_t, int32_t, int32_t, int>, uint64_t> checkpoints_given;
 	// ... being read from the storage (X13), (request, shard, step): the nodes that pulled it meanwhile, each
-	// sent it once it is read; whether this node would start from it
+	// with the node its pull came through (-1: directly), sent it once it is read the way each pull came;
+	// whether this node would start from it (C6)
 	struct Reading {
-		std::set<int> to;
+		std::set<std::pair<int, int>> to;
 		bool start = false;
 	};
 	std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> reading;
@@ -300,6 +317,8 @@ struct NodeProtocol {
 		uint64_t held_now = 0;			// ... at the last measure
 		int pre_most = 0;			// requests whose prompt's values it had at once: computing a
 							// step of a chunk, or keeping a value of one (M46)
+		uint64_t told_older = 0;		// P5: nodes told that their record here is newer than theirs
+		uint64_t incarnations_learnt = 0;	// ... and the times this node learnt so of its own
 	} counts;
 
 	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)
@@ -329,12 +348,9 @@ struct NodeProtocol {
 
 	// the definitions (all of them functions of records)
 	bool usable(const RequestState &c) const { return ready && c.state.held && !c.wait.stuck; }
-	// M45: a node without a state gets the checkpoint of the attempt's start or of the common checkpoint its
-	// clients told, the later; until then its record says its state is usable (else the client
-	// would recompute again at once). X13: so does one that has its own checkpoint to start from, while
-	// its storage reads it, as it will once started from it.
-	int32_t fetch_step(const RequestState &c) const { return std::max(attempt_start(c.attempt), c.checkpoints.common); }
-	bool fetching(const RequestState &c) const { return ready && !c.state.held && fetch_step(c) >= 0; }
+	// C6: a node that pulls the checkpoint to start from says its state is usable until it has it or finds it
+	// at a dead end (else the client would recompute again at once); so does one that has its own checkpoint
+	// to start from, while its storage reads it (X13), as it will once started from it
 	bool said_usable(const RequestState &c) const
 	{
 		return usable(c) || (fetching(c) && !c.wait.stuck) || own_checkpoint(c) != NO_STATE;
@@ -347,9 +363,11 @@ struct NodeProtocol {
 	// node.cpp
 	RequestState &request_state(uint32_t id_, uint64_t attempt);
 	void new_attempt(RequestState &c, uint64_t attempt);
+	void over(RequestState &c);
 	void drop_state(RequestState &c);
 	Msg msg(Kind k, uint32_t req_id_ = 0, uint64_t attempt = 0) const;
 	void to(int n, Msg &&m, bool reliable);
+	bool hears(int n) const;
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 	// record.cpp
@@ -365,6 +383,8 @@ struct NodeProtocol {
 	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
 	void records_of_msg(const Msg &m);
+	void older_record(int src);
+	void learnt_self(uint64_t seen);
 	void assign_msg(const Msg &m);
 	void move_to(int q, int from);
 
@@ -410,6 +430,7 @@ struct NodeProtocol {
 
 	// relay.cpp
 	std::vector<int> relays(int n, int most);
+	bool relay_due_to(int n);
 	void ask_to(int n, Msg &&m);
 	void answer(int n, Msg &&m, bool reliable);
 	void answer_via(int n, int through, Msg &&m, bool reliable);
@@ -423,17 +444,39 @@ struct NodeProtocol {
 	bool admitted(const RequestState &c) const;
 	void give_back();
 
-	// checkpoints.cpp (M45)
+	// checkpoints.cpp (M45): the node's side of the three definitions and six rules (docs/protocol.md)
+	// D1 the checkpoint: the steps it is taken at
 	bool checkpoint_step(const RequestState &c, int32_t i) const;
+	// D2 the givers: whom a checkpoint of shard q is pulled from; whether this node keeps one
+	std::vector<int> checkpoint_givers(int32_t q) const;
+	bool keeps_checkpoints_of(int32_t q) const;
+	// D3 on its way: a pull of a checkpoint this node has, answered later; its read off the loop
+	bool give_checkpoint(const RequestState &c, const Name &n, int src);
+	Reading &read_checkpoint(uint32_t req_id_, int32_t q, int32_t step);
+	// C1 take and keep
+	void held_checkpoints(const std::vector<CheckpointHeld> &held);
+	void take_checkpoint(RequestState &c, int32_t step);
 	void checkpoint_ready(RequestState &c, std::vector<char> &&blob);
 	void keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, std::vector<char> data);
-	void drop_checkpoints(uint32_t req_id_, int32_t below);
-	void from_checkpoint(RequestState &c);
-	int32_t own_checkpoint(const RequestState &c) const;
-	Reading &read_checkpoint(uint32_t req_id_, int32_t q, int32_t step);
-	void restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from);
 	void checkpoint_msg(RequestState &c, Msg &m);
+	// C2 tell
+	std::vector<CheckpointSaid> checkpoints_said(uint32_t req_id_) const;
+	// C3 the common checkpoint, as a poll tells it
+	void common_heard(RequestState &c, uint64_t attempt, int32_t common);
+	// C4 drop
+	void drop_checkpoints(uint32_t req_id_, int32_t below);
 	void expire_checkpoints();
+	void forget_checkpoint(uint32_t req_id_, int32_t q, int32_t step);
+	void drop_shard_checkpoints(int32_t q);
+	// C6 get: the checkpoint to pull, the attempt's start or the common checkpoint its clients told, the later
+	// (C5: the attempt carries its start); whether it is pulled; its own to start from; a dead end
+	int32_t fetch_step(const RequestState &c) const { return std::max(attempt_start(c.attempt), c.checkpoints.common); }
+	bool fetching(const RequestState &c) const { return ready && !c.state.held && fetch_step(c) >= 0; }
+	bool pulls_checkpoint(const RequestState &c) const;
+	int32_t own_checkpoint(const RequestState &c) const;
+	void from_checkpoint(RequestState &c);
+	void restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from);
+	bool checkpoint_dead_end(const RequestState &c, const Name &n) const;
 
 	// push.cpp
 	bool pusher(const RequestState &c) const;

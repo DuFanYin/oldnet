@@ -340,7 +340,7 @@ void World::tally(const Msg &m)
 	by_kind[m.h.type]++;
 	bytes += m.data.size();
 	if (m.h.type == K_RECORD) {
-		auto &r = records[m.h.flags];
+		auto &r = records[m.h.flags & ~HEARD];
 		r.first++;
 		r.second += sizeof(MsgHeader) + m.data.size();
 	}
@@ -579,12 +579,17 @@ void World::power_off(int n)
 	net_changed();
 }
 
-void World::restart(int n)
+void World::restart(int n, bool wiped)
 {
 	if (nodes[n].power != Power::off)
 		return;
 	fault();
-	log("simulation: node " + std::to_string(n) + " restarts");
+	log("simulation: node " + std::to_string(n) + " restarts" + (wiped ? ", its storage wiped" : ""));
+	if (wiped) {	// what the protocol keeps there: its incarnation, its checkpoints (its shards are there again)
+		storages_wiped++;
+		nodes[n].incarnation = 0;
+		flash[n].clear();
+	}
 	start_node(n);
 }
 
@@ -648,9 +653,10 @@ void World::set_core(bool down)
 int World::add_cut(std::set<int> a, std::set<int> b, bool oneway)
 {
 	const int id = cut_no++;
-	log("simulation: cut " + std::to_string(id) + ": " + std::to_string(a.size()) + " endpoints " + (oneway ? "to " : "from ") +
-	    (b.empty() ? "the rest" : std::to_string(b.size()) + " others") + (oneway ? ", one way" : ""));
-	cuts[id] = Cut{ std::move(a), std::move(b), oneway && !b.empty() };
+	Cut &c = cuts[id] = Cut{ std::move(a), std::move(b), oneway };
+	c.oneway = c.oneway && !c.b.empty();	// of the cut as made (b moved into it: one way was never taken, 8f5f4b2)
+	log("simulation: cut " + std::to_string(id) + ": " + std::to_string(c.a.size()) + " endpoints " + (c.oneway ? "to " : "from ") +
+	    (c.b.empty() ? "the rest" : std::to_string(c.b.size()) + " others") + (c.oneway ? ", one way" : ""));
 	fault();
 	net_changed();
 	return id;
