@@ -15,7 +15,7 @@
 #include "ggml-cpu.h"
 #include "model/runner.h"
 #include "model/util.h"
-#include "swarm/core/layout.h"
+#include "protocol/layout.h"
 
 namespace {
 
@@ -135,7 +135,7 @@ bool check_ref(const CheckOpts &o)
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, Part{}, o.private_mem);
+	m.load(o.model, Slice{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
 	State st;
 	st.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
@@ -179,7 +179,7 @@ bool check_ref(const CheckOpts &o)
 			RefStep sk;
 			sk.open(sdir);
 			printf("decode step %zu:\n", k + 1);
-			worst = fmax(worst, compare(sk, r.out_probes, getenv("SWARM_CHECK_VERBOSE") != nullptr));
+			worst = fmax(worst, compare(sk, r.out_probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
 		}
 		tok = greedy(out.logits.data(), V);
 	}
@@ -196,7 +196,7 @@ bool check_layerwise(const CheckOpts &o)
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, Part{}, o.private_mem);
+	m.load(o.model, Slice{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
 	State st;
 	st.init(m, be, m.hp.qsa_budget);
@@ -236,16 +236,16 @@ bool check_layerwise(const CheckOpts &o)
 
 namespace {
 
-// P threads of one process as the nodes of a split layer: each puts its part, all wait, each adds
-// the parts in rank order, all wait again (so no part is overwritten while being read)
+// P threads of one process as the nodes of a split layer: each puts its partial sum, all wait, each adds
+// the partial sums in rank order, all wait again (so no partial sum is overwritten while being read)
 struct LocalSum {
 	int P;
-	std::vector<std::vector<float>> part;
+	std::vector<std::vector<float>> partial;
 	std::mutex mu;
 	std::condition_variable cv;
 	int arrived = 0, phase = 0;
 
-	explicit LocalSum(int p) : P(p), part(p) {}
+	explicit LocalSum(int p) : P(p), partial(p) {}
 
 	void barrier()
 	{
@@ -266,12 +266,12 @@ struct LocalExchange : Exchange {
 	LocalExchange(LocalSum &s_, int r) : s(s_), rank(r) {}
 	bool sum(int, int, std::vector<float> &v) override
 	{
-		s.part[rank] = v;
+		s.partial[rank] = v;
 		s.barrier();
 		std::vector<const float *> in;
 		for (int r = 0; r < s.P; r++)
-			in.push_back(s.part[r].data());
-		add_parts(v.data(), in, v.size());	// as the nodes add them
+			in.push_back(s.partial[r].data());
+		add_partials(v.data(), in, v.size());	// as the nodes add them
 		s.barrier();
 		return true;
 	}
@@ -306,8 +306,8 @@ std::vector<std::vector<std::pair<int, float>>> read_top5(const std::string &dir
 
 } // namespace
 
-// P nodes of one split group holding all layers, the head's rows in rank order, in this process
-struct SplitGroup {
+// P nodes of one stage holding all layers, the head's rows in rank order, in this process
+struct SplitStage {
 	int P, threads;
 	std::vector<std::unique_ptr<Model>> m;
 	std::vector<ggml_backend_t> be;
@@ -317,7 +317,7 @@ struct SplitGroup {
 	LocalSum sum;
 
 	// n_ctx 0: no states (the caller keeps its own); diag: the runners keep what checking compares
-	SplitGroup(const CheckOpts &o, int n_ctx, bool diag = true)
+	SplitStage(const CheckOpts &o, int n_ctx, bool diag = true)
 		: P(o.split), threads(std::max(1, o.threads / o.split)), sum(o.split)
 	{
 		GgufModel g;
@@ -326,9 +326,9 @@ struct SplitGroup {
 		Hparams hp;
 		hp.load(g);
 		for (int k = 0; k < P; k++) {
-			const Part part = seat_part(1, P, 0, k, hp.n_layer, V);	// as a node of one group holds it
+			const Slice slice = shard_slice(1, P, 0, k, hp.n_layer, V);	// as a node of one stage holds it
 			m.push_back(std::make_unique<Model>());
-			m[k]->load(o.model, part, o.private_mem);
+			m[k]->load(o.model, slice, o.private_mem);
 			be.push_back(cpu_backend(threads));
 			if (n_ctx) {
 				st.push_back(std::make_unique<State>());
@@ -340,7 +340,7 @@ struct SplitGroup {
 		}
 	}
 
-	~SplitGroup()
+	~SplitStage()
 	{
 		r.clear();
 		st.clear();
@@ -370,7 +370,7 @@ bool check_split(const CheckOpts &o)
 	read_tokens(o.dir, prompt, gen);
 	const auto top = read_top5(o.dir);
 	const int P = o.split;
-	SplitGroup sg(o, std::max<int>(2048, prompt.size() + gen.size()));
+	SplitStage sg(o, std::max<int>(2048, prompt.size() + gen.size()));
 	auto &m = sg.m;
 	const int threads = sg.threads;
 	const int V = m[0]->hp.n_vocab;
@@ -435,7 +435,7 @@ bool check_split(const CheckOpts &o)
 			sk.open(o.dir + "/step" + std::to_string(k));
 			if (sk.load("result_output", want) && want.size() == logits.size()) {
 				worst_full = std::max(worst_full, rel_error(logits, want));
-				if (getenv("SWARM_CHECK_VERBOSE"))
+				if (getenv("MODEL_CHECK_VERBOSE"))
 					printf("decode step %zu: logits rel error %.2e\n", k, rel_error(logits, want));
 			}
 		}
@@ -474,7 +474,7 @@ bool check_split_layerwise(const CheckOpts &o)
 {
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
-	SplitGroup sg(o, 2048);
+	SplitStage sg(o, 2048);
 	RefStep ref;
 	ref.open(o.dir + "/step0");
 	const int T = prompt.size(), L = sg.m[0]->hp.n_layer;
@@ -581,18 +581,18 @@ static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be
 	st = std::move(fresh);
 }
 
-// What the nodes of a run must give (swarm/runtime/): every layer split over P nodes as P threads of
-// this process, each conversation's prompt cut into steps as the protocol core cuts it (Division:
-// pieces of 512, segments of at most L tokens), then n generated greedily. With several
-// conversations they are computed at once: each node is one Runner, which one conversation's
-// step at a time holds, and a step gives it up while it waits for the others' parts at a sync (as a
-// node's compute side does), so the conversations' steps interleave at every sync. With reload, after
+// What the nodes of a run must give (runtime/): every layer split over P nodes as P threads of
+// this process, each request's prompt cut into steps as the protocol cuts it (Division:
+// pieces of 512, chunks of at most C tokens), then n generated greedily. With several
+// requests they are computed at once: each node is one Runner, which one request's
+// step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
+// node's compute side does), so the requests' steps interleave at every all-reduce. With reload, after
 // every step each node's state is saved and taken on by a new one (reload above).
 bool gen_split(const CheckOpts &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
-	const int n_ctx = 2048;		// a node's (swarm/runtime/plan.h)
-	SplitGroup sg(o, 0, false);
+	const int n_ctx = 2048;		// a node's (runtime/plan.h)
+	SplitStage sg(o, 0, false);
 	for (const auto &pr : o.prompts)
 		if ((int)pr.size() + o.n_gen > n_ctx)
 			die("a prompt of %zu tokens and %d generated exceed the context", pr.size(), o.n_gen);
@@ -650,7 +650,7 @@ bool gen_split(const CheckOpts &o)
 					for (int k = 0; k < P; k++)
 						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);
 			};
-			const Division div((int)prompt.size(), o.seg);
+			const Division div((int)prompt.size(), o.chunk_len);
 			for (int i = 0; i < div.M(); i++)
 				step(prompt.data() + div.pos(i), div.T(i), div.final(i));
 			for (int g = 0; g < o.n_gen; g++) {
@@ -679,8 +679,8 @@ bool gen_split(const CheckOpts &o)
 		for (int32_t t : gen[c])
 			fprintf(f, "%d\n", t);
 		fclose(f);
-		printf("%s: %zu prompt tokens in %d steps (segments of at most %d), %d generated\n", path.c_str(),
-		       o.prompts[c].size(), Division((int)o.prompts[c].size(), o.seg).M(), o.seg, o.n_gen);
+		printf("%s: %zu prompt tokens in %d steps (chunks of at most %d), %d generated\n", path.c_str(),
+		       o.prompts[c].size(), Division((int)o.prompts[c].size(), o.chunk_len).M(), o.chunk_len, o.n_gen);
 	}
 	return true;
 }

@@ -1,7 +1,7 @@
-# Environment for swarm: many emulated small nodes (network namespaces,
+# Environment for OldNet: many emulated small nodes (network namespaces,
 # veth, tc netem or eBPF + fq, cgroups) and microvm nodes on one host
 # without sudo. KVM, tun and vhost-net come in with --device; see
-# README.md (Setup). No build context is needed: docker build -t swarm:26.04 - < Dockerfile
+# README.md (Setup). No build context is needed: docker build -t oldnet:26.04 - < Dockerfile
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive

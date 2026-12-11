@@ -1,4 +1,4 @@
-// A GGUF model on disk, possibly split into shards: metadata and where every tensor lives.
+// A GGUF model on disk, possibly in several files: metadata and where every tensor lives.
 // Nothing is loaded here; weights.cpp reads the tensors a node needs.
 #pragma once
 #include <cstdint>
@@ -11,7 +11,7 @@ struct ggml_context;
 struct ggml_tensor;
 
 struct TensorInfo {
-	int shard;		// index into GgufModel::paths
+	int file;		// index into GgufModel::paths
 	uint64_t offset;	// absolute file offset of the data
 	uint64_t nbytes;
 	ggml_tensor *meta;	// type and shape, no data
@@ -19,7 +19,7 @@ struct TensorInfo {
 
 struct GgufModel {
 	std::vector<std::string> paths;
-	std::vector<gguf_context *> shards;
+	std::vector<gguf_context *> files;
 	std::vector<ggml_context *> metas;
 	std::map<std::string, TensorInfo> tensors;
 	std::string arch;
@@ -29,10 +29,10 @@ struct GgufModel {
 	GgufModel &operator=(const GgufModel &) = delete;
 	~GgufModel();
 
-	// open the first shard and every other shard it names (split.count)
+	// open the first file and every other file it names (split.count)
 	void open(const std::string &first);
 
-	// metadata of the first shard
+	// metadata of the first file
 	int64_t key_i(const std::string &key, int64_t dflt = -1) const;
 	float key_f(const std::string &key, float dflt = 0) const;
 	std::vector<int64_t> key_arr_i(const std::string &key) const;

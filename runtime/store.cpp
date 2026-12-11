@@ -1,0 +1,307 @@
+#include "runtime/store.h"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+
+#include "model/util.h"
+#include "runtime/net.h"
+
+// Whole or not at all: written to path.tmp, synced, renamed into place (the rename does not outlive
+// the data); its pages then let go of (a page cache's pages are charged to the node's memory)
+static bool write_whole(const std::string &path, const void *data, size_t n)
+{
+	const std::string tmp = path + ".tmp";
+	const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return false;
+	const char *p = (const char *)data;
+	bool ok = true;
+	while (ok && n) {
+		const ssize_t w = write(fd, p, n);
+		if (w < 0 && errno == EINTR)
+			continue;
+		ok = w > 0;
+		if (ok) {
+			p += w;
+			n -= (size_t)w;
+		}
+	}
+	ok = ok && fdatasync(fd) == 0;
+	if (ok)
+		posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	if (close(fd) != 0 || !ok || rename(tmp.c_str(), path.c_str()) != 0) {
+		unlink(tmp.c_str());
+		return false;
+	}
+	return true;
+}
+
+// a whole file in one read (its pages let go of after)
+static bool read_whole(const std::string &path, std::vector<char> &data)
+{
+	const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	struct stat sb;
+	bool ok = fstat(fd, &sb) == 0;
+	if (ok)
+		data.resize((size_t)sb.st_size);
+	size_t at = 0;
+	while (ok && at < data.size()) {
+		const ssize_t r = read(fd, data.data() + at, data.size() - at);
+		if (r < 0 && errno == EINTR)
+			continue;
+		ok = r > 0;
+		if (ok)
+			at += (size_t)r;
+	}
+	posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	close(fd);
+	return ok;
+}
+
+static bool is_tmp(const std::string &name)
+{
+	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
+}
+
+DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores)
+{
+	dir = run_dir + "/n" + std::to_string(id);
+	mkdir(run_dir.c_str(), 0755);
+	mkdir(dir.c_str(), 0755);
+	mkdir((dir + "/checkpoints").c_str(), 0755);
+	{
+		std::ifstream f(dir + "/incarnation");
+		f >> incarnation;
+	}
+	incarnation++;
+	const std::string s = std::to_string(incarnation) + "\n";
+	if (!write_whole(dir + "/incarnation", s.data(), s.size()))
+		die("cannot write %s/incarnation", dir.c_str());
+	std::ifstream f(dir + "/stores");
+	if (f) {
+		int q;
+		while (f >> q)
+			stores.insert(q);
+	} else
+		set_stores(first_stores);
+	// the checkpoints held, with when each was put there (on this host's clock: its age only matters); a
+	// write that a kill cut short goes
+	if (DIR *d = opendir((dir + "/checkpoints").c_str())) {
+		const uint64_t now = now_ns();
+		timespec wall;
+		clock_gettime(CLOCK_REALTIME, &wall);
+		const uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
+		while (dirent *e = readdir(d)) {
+			if (is_tmp(e->d_name)) {
+				unlink((dir + "/checkpoints/" + e->d_name).c_str());
+				continue;
+			}
+			unsigned c;
+			int q, st;
+			char tail;
+			if (sscanf(e->d_name, "%u_%d_%d%c", &c, &q, &st, &tail) != 3)
+				continue;
+			struct stat sb;
+			if (stat((dir + "/checkpoints/" + e->d_name).c_str(), &sb) != 0)
+				continue;
+			const uint64_t put = (uint64_t)sb.st_mtim.tv_sec * 1000000000ULL + sb.st_mtim.tv_nsec;
+			const uint64_t age = wall_ns > put ? wall_ns - put : 0;
+			held.push_back(CheckpointHeld{ c, q, st, now > age ? now - age : 0 });
+		}
+		closedir(d);
+	}
+	writer = std::thread(&DiskStore::write_loop, this);
+}
+
+void DiskStore::set_stores(const std::set<int> &s)
+{
+	{
+		std::lock_guard<std::mutex> g(mu);
+		stores = s;
+	}
+	std::string text;
+	for (int q : s)
+		text += std::to_string(q) + "\n";
+	if (!write_whole(dir + "/stores", text.data(), text.size()))
+		die("cannot write %s/stores", dir.c_str());
+}
+
+std::set<int> DiskStore::shards() const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return stores;
+}
+
+bool DiskStore::holds(int shard) const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return stores.count(shard) > 0;
+}
+
+void DiskStore::add_shard(int shard)
+{
+	std::set<int> s = shards();
+	s.insert(shard);
+	set_stores(s);
+}
+
+DiskStore::~DiskStore()
+{
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		stop = true;
+	}
+	wcv.notify_all();
+	if (writer.joinable())
+		writer.join();
+}
+
+std::string DiskStore::checkpoint_path(uint32_t req_id, int shard, int32_t step) const
+{
+	return dir + "/checkpoints/" + std::to_string(req_id) + "_" + std::to_string(shard) + "_" + std::to_string(step);
+}
+
+bool DiskStore::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&data)
+{
+	auto d = std::make_shared<const std::vector<char>>(std::move(data));
+	const std::string p = checkpoint_path(req_id, shard, step);
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		auto it = unwritten.find(p);
+		const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.second->size() : 0);
+		if (others > 0 && others + d->size() > MAX_UNWRITTEN)
+			return false;
+		const uint64_t id = ++next_id;
+		unwritten[p] = { id, d };
+		unwritten_bytes = others + d->size();
+		ops.push_back(Op{ id, p, d });
+	}
+	wcv.notify_one();
+	return true;
+}
+
+bool DiskStore::checkpoint_get(uint32_t req_id, int shard, int32_t step, std::vector<char> &data)
+{
+	const std::string p = checkpoint_path(req_id, shard, step);
+	std::shared_ptr<const std::vector<char>> mem;
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		auto it = unwritten.find(p);
+		if (it != unwritten.end())
+			mem = it->second.second;
+	}
+	if (mem) {
+		data = *mem;
+		return true;
+	}
+	return read_whole(p, data);
+}
+
+void DiskStore::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
+{
+	const std::string p = checkpoint_path(req_id, shard, step);
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		auto it = unwritten.find(p);
+		if (it != unwritten.end()) {
+			unwritten_bytes -= it->second.second->size();
+			unwritten.erase(it);
+		}
+		ops.push_back(Op{ ++next_id, p, nullptr });
+	}
+	wcv.notify_one();
+}
+
+size_t DiskStore::waiting() const
+{
+	std::lock_guard<std::mutex> g(wmu);
+	return unwritten.size();
+}
+
+void DiskStore::hold_writer(bool on)
+{
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		held_ = on;
+	}
+	wcv.notify_all();
+}
+
+uint64_t DiskStore::written() const
+{
+	std::lock_guard<std::mutex> g(wmu);
+	return n_written;
+}
+
+void DiskStore::flush()
+{
+	std::unique_lock<std::mutex> l(wmu);
+	const uint64_t upto = next_id;
+	done_cv.wait(l, [&] { return done_id >= upto; });
+}
+
+void DiskStore::write_loop()
+{
+	for (;;) {
+		Op op;
+		{
+			std::unique_lock<std::mutex> l(wmu);
+			wcv.wait(l, [&] { return stop || (!held_ && !ops.empty()); });
+			if (ops.empty())
+				return;
+			op = std::move(ops.front());
+			ops.pop_front();
+			if (op.data) {
+				auto it = unwritten.find(op.path);
+				if (it == unwritten.end() || it->second.first != op.id) {	// dropped or put again
+					done_id = op.id;
+					done_cv.notify_all();
+					continue;
+				}
+			}
+		}
+		if (!op.data) {
+			unlink(op.path.c_str());
+		} else {
+			const uint64_t t = now_ns();
+			const bool ok = write_whole(op.path, op.data->data(), op.data->size());
+			const uint64_t ns = now_ns() - t;
+			size_t left;
+			{
+				std::lock_guard<std::mutex> g(wmu);
+				auto it = unwritten.find(op.path);
+				if (it != unwritten.end() && it->second.first == op.id) {
+					unwritten_bytes -= it->second.second->size();
+					unwritten.erase(it);
+				}
+				left = unwritten.size();
+				n_written += ok;
+			}
+			const std::string name = op.path.substr(op.path.rfind('/') + 1);
+			char buf[200];
+			if (!ok)
+				snprintf(buf, sizeof(buf), "checkpoint %s (%zu bytes) could not be written", name.c_str(), op.data->size());
+			else if (ns >= SLOW_WRITE_NS)
+				snprintf(buf, sizeof(buf), "checkpoint %s (%zu bytes) written in %.3f s, %zu waiting", name.c_str(),
+					 op.data->size(), ns / 1e9, left);
+			else
+				buf[0] = 0;
+			if (buf[0] && log)
+				log(buf);
+		}
+		{
+			std::lock_guard<std::mutex> g(wmu);
+			done_id = op.id;
+		}
+		done_cv.notify_all();
+	}
+}

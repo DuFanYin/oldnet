@@ -1,55 +1,88 @@
 # The system
 
-swarm runs Qwen4-35B-A3B Q4_K_M (35B parameters, 20 GiB) over many small nodes, CPU only, so that no node matters: any can die, stop, come back or be cut off with its switch, and the model goes on answering, every token the same as on one machine. This page is the whole of it and a map of the code; [compute.md](compute.md) is how a node computes its share, [survival.md](survival.md) how the nodes survive faults.
+The system runs Qwen4-35B-A3B Q4_K_M (35B parameters, 20 GiB) over many small nodes, CPU only, so that no node matters: any can die, stop, come back or be cut off with its switch, and the model goes on answering, every token the same as on one machine. This page is the whole of it and a map of the code; [compute.md](compute.md) is how a node computes its shard, [protocol.md](protocol.md) how the nodes and clients survive faults.
 
 ## Roles
 
-- The model is laid out over **seats**: a pipeline's ranges of layers, or split groups of P seats that each hold a share of every layer of the group's range; the last seats also hold rows of the output head. `lab/plan.py` picks the layout and writes the plan file every node reads.
-- Each seat is held by its **members**: the first, its **primary**, computes; the others are hot **copies**, following the primary's state step by step. Every node's storage also holds shares of other seats, and nodes holding no seat are **idle**, ready to load one.
-- The **owner**, seat 0's primary, takes a client's requests, orders group 0's steps, takes the best token of the head's rows from the last seats and pushes it to the client.
-- A token's way: the owner's step goes through group 0, whose seats sum their partial results twice per layer (the **syncs**) and pass the hidden state to the same rank of the next group, and so on; the last group's seats each send their best token to the owner.
-- Who holds which seat is each node's **view**: one entry per seat, changed only by a vote of that seat's voters. Detection, recovery and repairs all work through it; correctness does not depend on it (every step is deterministic, every receiver drops what it has had).
+- **Shards.** The model is laid out as G stages of P shards: stage g holds a range of layers, and shard (g, k) holds rank k's slice of every layer of that range (with P = 1, the whole layers: a pipeline); the last stage's shards also hold rows of the output head. A run has S = G × P shards, numbered q = g × P + k.
+- **Nodes.** Every node is always on one shard: at the start its home shard (node n's is n mod S), later another only when a client assigns it. The nodes on a shard are its replicas, and every one of them computes every step: none is first among them. A node's storage holds a few shards (at the start its home shard and the next c − 1) and checkpoints of requests' states; a node loads a shard from its storage, or fetches it first from a node that stores it.
+- **Clients.** A request has a client. It hands the request to stage 0, pulls the tokens, polls every node for its record every poll period, and makes the protocol's two decisions: it assigns a node to a shard no node is on, and recomputes the request when a shard has no usable state of it.
+- **A token's way.** Stage 0's nodes take a step's tokens (a chunk of the prompt, or the token before). Each layer has two all-reduces: every shard of the stage gives its partial sum, and every node adds the stage's partial sums in rank order, so every node of the stage ends the step with the same hidden state, bit for bit. The stage hands the hidden state on to the next stage's nodes. In the last stage each shard's best token of its rows of the head is its partial sum at one more all-reduce, and the best of them is the step's token, which stage 0 takes for the next step and the client pulls.
+- **Values by name.** Everything the nodes exchange is a value with a name: what it is, the stage or shard it is made on, the step. The same name is the same bits whoever computed it, so a value is taken from anyone who has it. One node of a shard pushes what it computes to the nodes that need it; a node that lacks a value pulls it by name.
 
 ## Code
 
-The C++ is two parts, and the dependency goes one way: `swarm/` uses `model/`, never the other way. `model/` knows nothing of networks; `swarm/` uses the model only through `Model` (load a seat's share), `State` (a sequence's state: hashed, saved, loaded), `Runner` (a step; the head's rows alone; a step packed for the copies and replayed on them) and `Exchange` (a split layer's sync, which `swarm/` implements over the network). Includes are written from the repository's root (`"model/runner.h"`); one `CMakeLists.txt` at the root builds everything into `build/`.
+The C++ is four parts. `model/` is the model on one node and knows nothing of networks. `protocol/` is every rule of the distributed system and knows nothing of the model: it does no I/O and reads no clock. `runtime/` puts the two together in real processes on a real network; `simulation/` runs the protocol of a whole run in one process with a made-up network and made-up compute. Includes are written from the repository's root (`"protocol/node.h"`); one `CMakeLists.txt` at the root builds everything into `build/`, and `ctest` in `build/` runs `protocol-tests`, `runtime-tests` and `simulation-suite`.
 
 ### model/: the model on one node
 
 | file | what |
 |---|---|
-| `util.h` | fatal errors, formatted strings, clocks (both parts use it) |
+| `util.h` | fatal errors, formatted strings, clocks |
 | `gguf_model` | GGUF files and their metadata |
-| `weights` | a node's tensors: mapped, in its own memory, repacked; a share of each with split layers |
-| `model` | hyper-parameters, loading a node's part, a sequence's state (`State`) |
+| `weights` | a node's tensors: mapped, in its own memory, repacked; its slice of each with split layers |
+| `model` | hyper-parameters, loading a node's slice (`Slice`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
-| `runner` | one step: one graph, or three per layer cut at the syncs; decode steps' graphs kept; a step packed for the copies and replayed (`Runner`, `Exchange`) |
+| `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange`; decode steps' graphs kept |
 | `pad` | emulating a slower CPU |
-| `info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `lab/plan.py`) |
-| `check/` | program `swarm-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; program `dump-ref`: llama.cpp's reference outputs |
+| `info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
+| `check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; program `dump-ref`: llama.cpp's reference outputs |
 
-### swarm/: the distributed system
+### protocol/: the distributed system's rules
 
 | file | what |
 |---|---|
-| `plan` | the plan file: who holds what at the start, where a seat's messages go |
-| `net/wire.h` | the protocol: message types, the header, roles |
-| `net/net` | TCP connections, each written by a sender thread of its own; UDP; multicast; probes |
-| `net/trace` | the events every node records (`lab/analyze.py` reads them) |
-| `control/view` | a node's view: per seat its entry, per node its incarnation and stored shares (pure logic) |
-| `control/membership.cpp` | a seat's entry voted on (single-decree Paxos), announced, adopted; anti-entropy |
-| `control/failover.cpp` | heartbeats, suspicion, probes; taking over, dropping a copy, claiming a lost seat; fencing and incarnations |
-| `control/repair.cpp` | repairs in the background: hot copies added, stored shares copied again, a primary moved back to its group's switch |
-| `node/node_impl.h` | a node's state, grouped by the files that use it |
-| `node/node.cpp` | the main loop, the work every half beat, the two message tables, the receiver thread, sending, the seat |
-| `node/shared` | what the node's threads share, each with its own lock |
-| `node/steps.cpp` | a seat's sequences: admitting messages (the epoch), computing, outputs, kept messages, copies following |
-| `node/sync.cpp` | split layers' partial sums: sent, kept, asked for again, summed |
-| `node/owner.cpp` | the owner and its client: requests, tokens, computing a sequence again, a new owner resuming, the watchdog |
-| `node/main.cpp` | program `swarm-node` |
-| `client/client.cpp` | program `swarm-client` |
+| `node.h` | a node's protocol (`NodeProtocol`): its rules R1-R6, the features, what it asks of the network (`Net`), the compute side (`Compute`) and the storage (`Store`) |
+| `node.cpp` | the events, the attempt (R6) |
+| `steps.cpp` | steps (R2): computing, the all-reduces, the steps in flight; the whole state given to a node of the same shard |
+| `values.cpp` | values kept (R3), pulled by name (R4), given to whoever pulls them |
+| `record.cpp` | a node's record and its directory of the others' (R1, R5), the node's side of an assignment |
+| `push.cpp` | the push feature, rule L |
+| `relay.cpp` | the relay feature: asking through a third node |
+| `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
+| `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
+| `client.h`, `client.cpp` | a request's client (`ClientProtocol`): its rules R7-R10, the two decisions |
+| `layout.h`, `layout.cpp` | what the protocol knows of a run (`Layout`): shards, nodes, stored shards, access switches; the settings (`Settings`); a request's division into steps |
+| `msg.h`, `msg.cpp` | the messages and the values' names, packed |
+| `wire.h` | the wire format: a 64-byte header and data |
+
+### runtime/: the protocol in real processes
+
+| file | what |
+|---|---|
+| `node.cpp` | program `compute-node`: a node's protocol, its compute side, its storage, its network |
+| `client.cpp` | program `client`: one request's client |
+| `compute` | the compute side on the model: a thread per request, the CPU taken in turn, the all-reduces, snapshots, restores, loading and fetching a shard |
+| `endpoint` | a process's network for the protocol: TCP, UDP, multicast to its stage |
+| `net` | TCP connections, each written by a sender thread of its own; UDP; multicast |
+| `loop.h` | the one thread that touches the protocol |
+| `store` | a node's storage, which outlives its process: its incarnation, the shards it stores, checkpoints |
+| `fetch` | fetching a shard from a node whose storage holds it |
+| `plan` | the plan file every node and client of a run reads (`experiments/run.py` writes it) |
+| `mem.h` | glibc's malloc tuned for a node with little memory |
+
+### simulation/: the protocol of a whole run in one process
+
+| file | what |
+|---|---|
+| `main.cpp` | program `simulate`; its usage |
+| `options.cpp` | its options |
+| `world.h`, `world.cpp` | the world: every node's protocol, the clients, virtual time, one queue of events |
+| `fake_net.cpp` | the made-up network: links, switches, connections, datagrams, faults on them |
+| `fake_compute.cpp`, `fake_model.h` | the made-up compute side and model: a step gives a hash of what went in |
+| `faults.cpp` | the faults a run is given |
+| `run.cpp` | a run built, run until it settles, judged, its line of results |
+| `invariants.cpp` | the reference request computed in one place, the checks at a run's end |
+| `judge.cpp` | the simulation's own judge of a shard's chain of states |
+| `suite.cpp` | the scenarios (`--suite`), each with its prediction |
+| `random.cpp` | runs with faults drawn from the seed (`--random`) |
+
+### tests/
+
+`protocol_tests.cpp` (program `protocol-tests`): the protocol's rules one by one on given messages and records. `runtime_tests.cpp` (program `runtime-tests`): fetching a shard and a node's storage of checkpoints.
 
 ### Around it
 
-- `sim/`: the emulator the nodes run on, and the faults it can make (a node's power or link, a switch, a link between switches); `sim/validate/`: how faithful it is ([emulator.md](emulator.md)).
-- `lab/`: the experiments: layouts, runs, fault scenarios, checks, analysis, regression runs, the llama.cpp baseline, the performance model, the figures ([lab.md](lab.md)).
+- `emulator/`: the emulator the nodes run on ([emulator.md](emulator.md)); `emulator/validate/`: how faithful it is.
+- `experiments/`: runs of the runtime on this host or on the emulator, the model against llama.cpp, the llama.cpp baseline ([experiments.md](experiments.md)).
+- `analysis/`: layouts, the performance model, the odds of surviving, the first phase's analysis and the figures.

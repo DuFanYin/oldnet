@@ -72,43 +72,43 @@ struct Scratch {
 	static constexpr size_t DIRECT_ALIGN = 4096;
 };
 
-// n bytes of a shard at offset, read straight from the disk (O_DIRECT: whole aligned blocks around
+// n bytes of a file at offset, read straight from the disk (O_DIRECT: whole aligned blocks around
 // them), not through the page cache: the copy in the node's memory is what counts (a real node
 // reads its storage, it has no host's disk cache), and a load does not wait for the kernel to
 // reclaim cache when the host's memory is short. Where O_DIRECT is refused, an ordinary read whose
 // pages are then dropped from the cache. Returns where the bytes are in buf.
-static const char *read_bytes(const GgufModel &m, int shard, size_t offset, size_t n, Scratch &buf,
+static const char *read_bytes(const GgufModel &m, int file, size_t offset, size_t n, Scratch &buf,
 			      std::vector<int> &fds, std::vector<bool> &direct)
 {
-	int &fd = fds[shard];
+	int &fd = fds[file];
 	if (fd < 0) {
-		fd = open(m.paths[shard].c_str(), O_RDONLY | O_DIRECT);
-		direct[shard] = fd >= 0;
-		if (fd < 0 && (fd = open(m.paths[shard].c_str(), O_RDONLY)) < 0)
-			die("cannot open %s", m.paths[shard].c_str());
+		fd = open(m.paths[file].c_str(), O_RDONLY | O_DIRECT);
+		direct[file] = fd >= 0;
+		if (fd < 0 && (fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
+			die("cannot open %s", m.paths[file].c_str());
 	}
 	const size_t A = Scratch::DIRECT_ALIGN, lo = offset / A * A, hi = (offset + n + A - 1) / A * A;
 	char *p = buf.get(hi - lo);
 	for (size_t done = 0; lo + done < offset + n;) {
 		const ssize_t r = pread(fd, p + done, hi - lo - done, lo + done);
-		if (r < 0 && errno == EINVAL && direct[shard]) {	// not on this file system after all
+		if (r < 0 && errno == EINVAL && direct[file]) {	// not on this file system after all
 			close(fd);
-			if ((fd = open(m.paths[shard].c_str(), O_RDONLY)) < 0)
-				die("cannot open %s", m.paths[shard].c_str());
-			direct[shard] = false;
+			if ((fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
+				die("cannot open %s", m.paths[file].c_str());
+			direct[file] = false;
 			continue;
 		}
 		if (r <= 0)
-			die("cannot read %s", m.paths[shard].c_str());
+			die("cannot read %s", m.paths[file].c_str());
 		done += r;
 	}
-	if (!direct[shard])
+	if (!direct[file])
 		posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
 	return p + (offset - lo);
 }
 
 // The part of a tensor a node loads (Cut) and where its bytes are: one contiguous range of the
-// shard (offset, nbytes), or pieces gathered from the whole tensor (gather()).
+// file (offset, nbytes), or pieces gathered from the whole tensor (gather()).
 struct Slice {
 	int64_t ne[4];
 	int n_dims;
@@ -199,7 +199,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	std::vector<std::pair<std::string, Where>> plan;
 	ggml_context *probe_ctx = meta_ctx(m.tensors.size());	// shapes of the slices, for the repack probe
 	size_t n[3] = { 0, 0, 0 };
-	std::vector<bool> shard_mapped(m.paths.size(), false);
+	std::vector<bool> file_mapped(m.paths.size(), false);
 	for (const auto &[name, t] : m.tensors) {
 		if (!spec.want(name))
 			continue;
@@ -214,7 +214,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		plan.push_back({ name, w });
 		n[w]++;
 		if (w == MAPPED)
-			shard_mapped[t.shard] = true;
+			file_mapped[t.file] = true;
 	}
 
 	ggml_free(probe_ctx);
@@ -223,7 +223,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	map_sizes.assign(m.paths.size(), 0);
 	map_bufs.assign(m.paths.size(), nullptr);
 	for (size_t s = 0; s < m.paths.size(); s++) {
-		if (!shard_mapped[s])
+		if (!file_mapped[s])
 			continue;
 		int fd = open(m.paths[s].c_str(), O_RDONLY);
 		struct stat st;
@@ -250,7 +250,7 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		if (spec.lazy(name))
 			lazy += sl.nbytes;
 		if (w == MAPPED) {
-			if (ggml_backend_tensor_alloc(map_bufs[ti.shard], t, (char *)maps[ti.shard] + sl.offset) !=
+			if (ggml_backend_tensor_alloc(map_bufs[ti.file], t, (char *)maps[ti.file] + sl.offset) !=
 			    GGML_STATUS_SUCCESS)
 				die("cannot place %s", name.c_str());
 			mapped += sl.nbytes;
@@ -263,10 +263,10 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 
 	// fill the private and repacked tensors (repacking happens as the data is set). A private
 	// tensor's bytes go through a window of at most WINDOW: the load needs little memory besides the
-	// share (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for a Duo's
-	// seat's 1.6). The window holds as long as each piece of a cut is smaller than it; a larger
-	// piece (fewer seats a group, larger pieces) is read whole. A repacked one is set at once (CPU_REPACK takes a whole
-	// tensor), from a contiguous slice of its size: a range of experts, 9 MiB on a Duo's seat.
+	// shard (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for one of 224
+	// shards' 1.6). The window holds as long as each piece of a cut is smaller than it; a larger
+	// piece (fewer shards a stage, larger pieces) is read whole. A repacked one is set at once (CPU_REPACK takes a whole
+	// tensor), from a contiguous slice of its size: a range of experts, 9 MiB on one of 224 shards.
 	constexpr size_t WINDOW = 4 << 20;
 	Scratch buf;
 	std::vector<char> part;
@@ -278,9 +278,9 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		const TensorInfo &ti = m.tensors.at(name);
 		const Slice sl = slice_of(name, ti, spec);
 		ggml_tensor *t = index[name];
-		const bool from_map = maps[ti.shard] && !spec.private_mem;	// mmap mode: straight from the mapping
-		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the shard's [off, off + n)
-			return from_map ? (char *)maps[ti.shard] + off : read_bytes(m, ti.shard, off, n, buf, fds, direct);
+		const bool from_map = maps[ti.file] && !spec.private_mem;	// mmap mode: straight from the mapping
+		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the file's [off, off + n)
+			return from_map ? (char *)maps[ti.file] + off : read_bytes(m, ti.file, off, n, buf, fds, direct);
 		};
 		if (w == REPACKED && !sl.contiguous)
 			die("%s: a repacked tensor's slice must be one range of its bytes", name.c_str());

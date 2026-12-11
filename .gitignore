@@ -1,4 +1,4 @@
-# swarm tracks code, configs, docs and figures only.
+# Tracked: code, configs, docs and figures only.
 
 # Local-only notes: plans, design choices, research (in Chinese). What the
 # project produces (code, configs, docs/, docs/figures/) is tracked.
@@ -24,4 +24,3 @@ __pycache__/
 # Core dumps of crashed runs (large); run with ulimit -c 0
 core
 core.[0-9]*
-!/swarm/core/

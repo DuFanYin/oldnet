@@ -1,0 +1,192 @@
+// The messages of the protocol (the design notes): ten kinds on the 64-byte header of
+// protocol/wire.h. Every message about a request carries it (req_id) and the
+// sender's attempt of it (attempt): a node that sees a greater attempt than its own takes it.
+//
+// A value has a name: what it is, where it is made, at which step. The same name is the same
+// bits whoever computed it and in whichever attempt, so a value is taken from anyone who has it.
+#pragma once
+#include <compare>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "protocol/wire.h"
+
+enum Kind : uint16_t {		// MsgHeader::type
+	K_REQUEST = 100,	// a client (or a node of stage 0, in answer) -> a node of stage 0: the
+				// request's prompt, how many tokens to generate, the chunk length, and
+				// the tokens the client has (pack_request)
+	K_VALUE,		// a value, pushed or in answer: its name in the header (value_name), its bytes.
+				// A token's: aux2 = 1 when the last stage is known to have done the step in the
+				// message's attempt. A partial sum's or a sum's of the step the sender is computing: aux =
+				// that step's all-reduces that have their sum at the sender (M51; 0 otherwise)
+	K_PULL,			// names wanted (pack_names)
+	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
+	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
+				// back by the answer (a record, REC_POLL)
+	K_ASSIGN,		// a client -> a node: load shard `to`; aux2 = the version of the node's record
+				// the client saw; pos = a node to fetch the shard from (-1: the node stores it);
+				// data: per request, the node that stays on the shard it leaves and how
+				// far that node's record said it is (pack_keep)
+	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state
+	K_STATE,		// the state: to = the shard, step = the last step done; data: a Snapshot
+				// (pack_snapshot) with every token the sender has
+	K_RELAY,		// pass the message inside on to node pos (the header and data of it)
+	K_CHECKPOINT,		// a checkpoint (M45): shard `to`'s state after step `step`, pushed to the nodes that
+				// store the shard, or in answer to a pull of V_CHECKPOINT; data: a Snapshot
+				// (pack_snapshot) with the tokens up to the step
+};
+
+enum ValueKind : uint8_t {
+	V_TOKEN = 1,	// Y(i): the token step i gives (no data: the step gives none, a prompt's chunk
+			// before its last); at = 0. aux2 in the header: 1 when the sender knows the last
+			// stage to have done the step in the message's attempt
+	V_HIDDEN,	// H(g, i): what stage g hands on after step i; at = g. Data: int32 the prompt's
+			// steps, int32 the last step, int32 x T the step's tokens, then the bytes;
+			// FINAL in flags
+	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum; at the
+			// last stage's last all-reduce of a step whose head runs, the best token of the
+			// shard's rows and its logit (the "sum" is the best of them)
+	V_REQ,		// the request itself (pulled by a node of stage 0 that lacks it)
+	V_SUM,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i, added in rank order;
+			// at = g. It stands for each of the partial sums: a node that has the sum gives it when
+			// a partial sum is pulled
+	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (M45); at = q. Only pulled: the answer
+			// is a K_CHECKPOINT
+};
+
+struct Name {
+	uint8_t kind = 0, allreduce = 0;
+	int32_t at = 0, step = 0;
+	auto operator<=>(const Name &) const = default;
+};
+
+// header fields of a value: flags = kind | all-reduce << 4 | FINAL; to = at; step
+constexpr uint16_t FINAL = 0x8000;
+inline void set_name(MsgHeader &h, const Name &n, bool final = false)
+{
+	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0));
+	h.to = n.at;
+	h.step = (uint32_t)n.step;
+}
+inline Name value_name(const MsgHeader &h)
+{
+	return Name{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to, (int32_t)h.step };
+}
+
+// In a "no" (REC_NO), a name's kind with this bit: the node that answers makes such values and its
+// state is beyond the point where it made this one. It says so itself: by the step alone the
+// node that pulls cannot tell (within a step a node is beyond the all-reduces that have their sum).
+constexpr uint8_t NAME_BEYOND = 0x80;
+
+// why a record is told (K_RECORD's flags)
+constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
+constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
+constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record
+constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
+constexpr uint16_t REC_OF = 4;		// another node's record passed on: pos = the node it is of
+constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has,
+constexpr uint16_t REC_VERSIONS2 = 6;	// by node (anti-entropy; 2: in answer, not answered again)
+
+constexpr int32_t NO_STATE = INT32_MIN;
+
+// A request's attempt: how many times it was started (from 1), and the step it starts from this
+// time (its start: -1 is the empty state; a checkpoint's step otherwise, M45). Attempts are ordered as
+// numbers: by the count, then by the start, so two clients that recompute at the same time from
+// different steps agree on the greater.
+inline uint64_t make_attempt(uint64_t count, int32_t start) { return count << 32 | (uint32_t)(start + 1); }
+inline uint64_t attempt_count(uint64_t r) { return r >> 32; }
+inline int32_t attempt_start(uint64_t r) { return (int32_t)(uint32_t)r - 1; }	// a request's last step done, of a node without its state
+constexpr int32_t NO_TOKEN = -1;
+
+// a request's part of a record
+struct Said {
+	uint32_t req_id = 0;
+	uint64_t attempt = 0;
+	int32_t done = NO_STATE;	// the last step done (-1: the empty state)
+	bool usable = false;		// its state can go on (the model's definition)
+};
+
+// a checkpoint a node holds (M45)
+struct CheckpointSaid {
+	uint32_t req_id = 0;
+	int32_t shard = -1, step = -1;
+	bool operator==(const CheckpointSaid &) const = default;
+};
+
+struct Record {
+	int32_t shard = -1;
+	bool ready = false;
+	uint32_t version = 0;		// incarnation << 20 | changes of shard or readiness
+	uint32_t counter = 0;		// of the records this node told: an older one is not taken
+	std::vector<int32_t> stores;	// told to clients only
+	std::vector<CheckpointSaid> checkpoints;	// told to clients only
+	std::vector<Said> requests;
+};
+
+struct Request {
+	uint64_t key = 0;		// M46: when the client began the request, by its clock; with the
+					// request's number, the order every node takes requests in
+	int32_t n_gen = 0, chunk_len = 64;
+	std::vector<int32_t> prompt, have;	// have: the tokens generated so far that the sender has
+};
+
+// ---- packing (plain little-endian structs, as the rest of the wire)
+struct Writer {
+	std::vector<char> d;
+	template <class T> void put(const T &x)
+	{
+		const size_t at = d.size();
+		d.resize(at + sizeof(T));
+		memcpy(d.data() + at, &x, sizeof(T));
+	}
+};
+struct Reader {
+	const char *p;
+	size_t left;
+	bool ok = true;
+	Reader(const std::vector<char> &d, size_t from = 0) : p(d.data() + from), left(d.size() - from) {}
+	template <class T> T get()
+	{
+		T x{};
+		if (left < sizeof(T)) {
+			ok = false;
+			left = 0;
+			return x;
+		}
+		memcpy(&x, p, sizeof(T));
+		p += sizeof(T);
+		left -= sizeof(T);
+		return x;
+	}
+};
+
+std::vector<char> pack_record(const Record &r, const std::vector<Name> &names = {});
+bool unpack_record(const std::vector<char> &d, Record &r, std::vector<Name> &names);
+std::vector<char> pack_names(const std::vector<Name> &names);
+bool unpack_names(const std::vector<char> &d, std::vector<Name> &names);
+std::vector<char> pack_request(const Request &r);
+bool unpack_request(const std::vector<char> &d, Request &r);
+// In an assignment, by request: the node that stays on the shard the assigned node leaves, and
+// how far that node's state is as its record said (its attempt, the last step it has done).
+struct Keep {
+	uint32_t req_id = 0;
+	int32_t node = -1;
+	uint64_t attempt = 0;
+	int32_t done = NO_STATE;
+	bool operator==(const Keep &) const = default;
+};
+std::vector<char> pack_keep(const std::vector<Keep> &keep);
+bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep);
+// A whole state (a checkpoint, a snapshot): what a request's state after a step is made of, with
+// tokens: int32 the prompt's steps, int32 the last step, int32 the position after the step, int32 n,
+// n x (int32 step, int32 token), then the compute side's blob.
+struct Snapshot {
+	int32_t M = -1, last = -1, n_past = 0;
+	std::vector<std::pair<int32_t, int32_t>> tokens;	// (step, token)
+	std::vector<char> blob;					// the compute side's
+};
+std::vector<char> pack_snapshot(const Snapshot &s);
+bool unpack_snapshot(const std::vector<char> &d, Snapshot &s);
+std::vector<char> pack_inner(const Msg &m);	// K_RELAY's data: the header (bytes set) and the data
+bool unpack_inner(const std::vector<char> &d, Msg &m);

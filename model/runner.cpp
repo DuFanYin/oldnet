@@ -5,7 +5,7 @@
 //   - recurrent state (DeltaNet conv and ssm state, PLE conv history) and the values carried to
 //     the next graph are read by the graph and written back at its end (Built::stores, added
 //     after the outputs).
-// Split into graphs at the syncs, every graph holds whole layers' state reads and writes, so the
+// Split into graphs at the all-reduces, every graph holds whole layers' state reads and writes, so the
 // same holds for each. A graph kept for decode steps (the design notes) is the same
 // graph run again: what changes from step to step (positions, cells, tokens, experts) comes in
 // as inputs, never as a constant in the graph.
@@ -236,7 +236,7 @@ void Runner::forget(const State &st)
 }
 
 // The values a step of T tokens carries from graph to graph when its graphs are not kept: the
-// step's own, so that another state's step may run while it waits in a sync
+// step's own, so that another state's step may run while it waits in an all-reduce
 std::unique_ptr<Carry> Runner::carry(int T)
 {
 	const Hparams &hp = m.hl;
@@ -354,10 +354,10 @@ void Runner::run(Built &b, const Inputs &d, bool fresh, uint64_t t0)
 
 // With an exchange, a layer is three graphs cut where the partial results are summed
 // (the design notes, section 4): A, the mixer's mix and this node's heads of the mixer
-// -> its part, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
-// back; C, this node's experts and rows of the shared expert -> its part, summed. The FFN's
+// -> its partial sum, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
+// back; C, this node's experts and rows of the shared expert -> its partial sum, summed. The FFN's
 // combine opens the next layer's A (or the last graph, with the head). Between the graphs only the
-// parts and the router's choice go through the host; the rest is carried in the node's memory
+// partial sums and the router's choice go through the host; the rest is carried in the node's memory
 // (Carry). Without an exchange, the same ops with the experts chosen in the graph, all in one graph.
 void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 {
@@ -501,11 +501,11 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			bd.b.stores.push_back(t);	// computed with the rest; the next graphs read it
 			bd.b.carried[k] = t;
 		};
-		std::vector<float> part, wts, lw;	// a part, then the sum; the router's weights
+		std::vector<float> partial, wts, lw;	// a partial sum, then the sum; the router's weights
 		std::vector<int32_t> sel, lid;
 		auto sum = [&](int il, int k, std::vector<float> &v) {
 			const uint64_t t = mono_ns();
-			pad.point();		// reading the part back, before it goes out
+			pad.point();		// reading the partial sum back, before it goes out
 			const uint64_t t2 = mono_ns();
 			times.build += t2 - t;
 			// another state's step may run meanwhile: this one's times and padding put aside
@@ -523,7 +523,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			const uint64_t t0 = mono_ns();
 			const bool fresh = !keep || !cache->graphs.count(k);
 			Built &b = graph(k, keep, T, hp, build, once);
-			d.data[IN_CUR] = part.data();
+			d.data[IN_CUR] = partial.data();
 			d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
 			d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
 			run(b, d, fresh, t0);
@@ -537,7 +537,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			const LayerW &l = m.L[il];
 			const bool first = il == m.first;
 			std::unique_ptr<Built> once;
-			// A: the mixer's part
+			// A: the mixer's partial sum
 			Built &a = graph_run(step_key(3 * il, 0, first ? (m.has_embd ? 1 : 2) : 0), [&](Builder &bd) {
 				G &g = bd.g;
 				ggml_tensor *r = first ? (m.has_embd ? embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T))
@@ -549,9 +549,9 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 				carry_out(bd, C_RES, r);
 				carry_out(bd, C_INJ, am.inject);
 			}, once);
-			get(a.outs[0], part);
+			get(a.outs[0], partial);
 			once.reset();
-			if (!sum(il, 0, part)) {
+			if (!sum(il, 0, partial)) {
 				out.left = true;
 				return;
 			}
@@ -577,7 +577,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			}
 			const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
 
-			// C: this node's experts and rows of the shared expert -> its part
+			// C: this node's experts and rows of the shared expert -> its partial sum
 			if (mx > 0 || l.up_sh) {
 				Built &cg = graph_run(step_key(3 * il + 2, mx, 0), [&](Builder &bd) {
 					G &g = bd.g;
@@ -588,11 +588,11 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 						o = o ? ggml_add(bd.b.ctx, o, g.shared(l, x, il)) : g.shared(l, x, il);
 					bd.out(o);
 				}, once);
-				get(cg.outs[0], part);
+				get(cg.outs[0], partial);
 				once.reset();
 			} else
-				part.assign((size_t)E * T, 0.0f);
-			if (!sum(il, 1, part)) {
+				partial.assign((size_t)E * T, 0.0f);
+			if (!sum(il, 1, partial)) {
 				out.left = true;
 				return;
 			}

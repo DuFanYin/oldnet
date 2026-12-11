@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="410" viewBox="0 0 900 410" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#666666"/></marker></defs><rect width="100%" height="100%" fill="#ffffff"/><rect x="10" y="10" width="880" height="390" rx="8" fill="#f9f9f9" stroke="#c2c2c2" stroke-width="1"/>
 <text x="26" y="34" font-size="13" fill="#666666" font-weight="normal" text-anchor="start">host · 4 CCDs</text>
 <rect x="26" y="48" width="848" height="336" rx="8" fill="#ffffff" stroke="#c2c2c2" stroke-width="1"/>
-<text x="42" y="72" font-size="13" fill="#191919" font-weight="bold" text-anchor="start">container swarm · CCD 0</text>
+<text x="42" y="72" font-size="13" fill="#191919" font-weight="bold" text-anchor="start">container · CCD 0</text>
 <rect x="42" y="92" width="170" height="48" rx="8" fill="#ffffff" stroke="#666666" stroke-width="1"/>
 <text x="127" y="121" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">config</text>
 <rect x="42" y="168" width="170" height="48" rx="8" fill="#ffffff" stroke="#666666" stroke-width="1"/>
-<text x="127" y="197" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">sim</text>
+<text x="127" y="197" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">emulator</text>
 <rect x="42" y="244" width="170" height="48" rx="8" fill="#ffffff" stroke="#666666" stroke-width="1"/>
 <text x="127" y="273" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">launch</text>
 <line x1="127" y1="140" x2="127" y2="168" stroke="#666666" stroke-width="1.5" stroke-linecap="round" marker-end="url(#arrow)"/>
 <line x1="127" y1="216" x2="127" y2="244" stroke="#666666" stroke-width="1.5" stroke-linecap="round" marker-end="url(#arrow)"/>
 <rect x="42" y="320" width="170" height="48" rx="8" fill="#ffffff" stroke="#666666" stroke-width="1"/>
-<text x="127" y="349" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">lab, sim.validate</text>
+<text x="127" y="349" font-size="13" fill="#191919" font-weight="normal" text-anchor="middle">experiments, emulator.validate</text>
 <line x1="212" y1="268" x2="262" y2="268" stroke="#666666" stroke-width="1.5" stroke-linecap="round" marker-end="url(#arrow)"/>
 <rect x="262" y="92" width="596" height="36" rx="8" fill="#ffffff" stroke="#c2c2c2" stroke-width="1"/>
-<text x="560" y="115" font-size="12" fill="#191919" font-weight="normal" text-anchor="middle">cgroup /swarm/n*</text>
+<text x="560" y="115" font-size="12" fill="#191919" font-weight="normal" text-anchor="middle">cgroup /nodes/n*</text>
 <rect x="262" y="148" width="136" height="88" rx="8" fill="#cce3fd" stroke="#257de0" stroke-width="1"/>
 <text x="330" y="180" font-size="13" fill="#191919" font-weight="bold" text-anchor="middle">n0</text>
 <text x="330" y="202" font-size="11" fill="#666666" font-weight="normal" text-anchor="middle">netns + cgroup</text>
@@ -35,4 +35,4 @@
 <rect x="762" y="254" width="48" height="18" rx="4" fill="#ffffff" stroke="#f47230" stroke-width="1"/>
 <text x="786" y="267" font-size="10" fill="#666666" font-weight="normal" text-anchor="middle">netem</text>
 <rect x="262" y="292" width="596" height="36" rx="8" fill="#ffffff" stroke="#c2c2c2" stroke-width="1"/>
-<text x="560" y="315" font-size="12" fill="#191919" font-weight="normal" text-anchor="middle">group bridges ─ core bridge</text></svg>
+<text x="560" y="315" font-size="12" fill="#191919" font-weight="normal" text-anchor="middle">access switch bridges ─ core bridge</text></svg>

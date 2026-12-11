@@ -1,0 +1,11 @@
+# 12 Pi-class nodes, star (emulator verify).
+name = "star12"
+
+[nodes]
+count = 12
+profile = "pi5"
+
+[network]
+impl = "netem"
+topology = "star"
+access = { rate = "1gbit", delay = "0.2ms" }

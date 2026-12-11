@@ -8,7 +8,7 @@
 //   private   in node mode everything else, read into the node's own memory, so that it counts
 //             against the node's cgroup like a real machine's RAM (read with O_DIRECT, past the
 //             page cache, as a real node reads its own storage); in mmap mode the parts of
-//             tensors that are not one contiguous range (a split layer's share, see Cut)
+//             tensors that are not one contiguous range (a split layer's slice, see Cut)
 #pragma once
 #include <functional>
 #include <map>
@@ -46,13 +46,13 @@ struct Weights {
 	Weights() = default;
 	Weights(const Weights &) = delete;
 	Weights &operator=(const Weights &) = delete;
-	~Weights();		// the buffers freed, the shards unmapped (a node loading another share)
+	~Weights();		// the buffers freed, the files unmapped (a node loading another shard)
 	void load(const GgufModel &m, const WeightSpec &spec);
 	ggml_tensor *find(const std::string &name) const;
 	ggml_tensor *get(const std::string &name) const;	// dies if absent
 
 private:
-	std::vector<void *> maps;				// per shard, null if not mapped
+	std::vector<void *> maps;				// per file, null if not mapped
 	std::vector<size_t> map_sizes;
 	std::vector<ggml_backend_buffer_t> map_bufs;
 	ggml_context *ctx_map = nullptr, *ctx_priv = nullptr, *ctx_repack = nullptr;

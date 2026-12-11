@@ -1,0 +1,36 @@
+// Fetching a shard into a node's storage from a node whose storage holds it (fetch first, then
+// take the shard: the protocol's load with from >= 0). Each node serves the shards its storage
+// holds over TCP, on its plan port + FETCH_PORT_OFFSET. As many bytes go as the shard has, at the
+// rate the network and the source's storage allow: what a fetch puts on the links and how long it
+// takes are a real fetch's. Their content is not the shard's: every shard is read from the plan's
+// one model file (compute.h), so a node that fetched it reads it from there.
+//
+//   asked:    "ONSH", u32 shard, u64 bytes
+//   answered: u32 1 (the bytes follow) or 0 (not stored here)
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+
+constexpr int FETCH_PORT_OFFSET = 1000;
+
+// The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch.
+// holds(shard) is asked from those threads. pace_mbs > 0: no faster than that (the source's storage
+// read; on one host with no emulated links, the link too).
+struct ShardServer {
+	ShardServer(const std::string &ip, int port, double pace_mbs, std::function<bool(int)> holds);
+	void start();
+
+private:
+	std::string ip;
+	int port;
+	double pace_mbs;
+	std::function<bool(int)> holds;
+	void serve(int fd);
+};
+
+// bytes of shard from the node serving at ip:port. False when it does not hold it, the
+// connection could not be made or broke, nothing came for stall_s seconds, or give_up() said so
+// (asked now and then).
+bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s,
+		const std::function<bool()> &give_up);

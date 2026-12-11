@@ -1,18 +1,18 @@
-// swarm-check: the model on one node against llama.cpp's reference outputs (dump-ref).
+// model-check: the model on one node against llama.cpp's reference outputs (dump-ref).
 //
-//   swarm-check --ref <dir> --model <model.gguf> [-t 16] [--private]
+//   model-check --ref <dir> --model <model.gguf> [-t 16] [--private]
 //       llama.cpp's reference prompt on all layers in this process, compared with the tensors and
 //       tokens dump-ref saved in <dir>; exit 0 only if all match bit for bit
-//   swarm-check --layerwise <dir> --model <model.gguf> [-t 16] [--private]
+//   model-check --layerwise <dir> --model <model.gguf> [-t 16] [--private]
 //       the same, every layer alone on llama.cpp's input for it
 //   --private: load the weights as a node does (private memory) instead of mapping them
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
-//   swarm-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
-//               [--seg L] [--n-gen n] [-t N] [--reload]   (L: the protocol core's seg_len unless given)
-//       the tokens a run of nodes must give (swarm/runtime/): each prompt (token ids) cut into steps
-//       as the protocol core cuts it, segments of at most L tokens, then n generated; several
-//       prompts are computed at once, their steps interleaving at every sync
+//   model-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
+//               [--chunk-len C] [--n-gen n] [-t N] [--reload]   (C: the protocol's chunk_len unless given)
+//       the tokens a run of nodes must give (runtime/): each prompt (token ids) cut into steps
+//       as the protocol cuts it, chunks of at most C tokens, then n generated; several
+//       prompts are computed at once, their steps interleaving at every all-reduce
 //       --reload: after every step each node's state is saved and taken on by a new one, which must
 //       be the same byte for byte (the tokens must then be those without it)
 #include <cstdio>
@@ -24,9 +24,9 @@
 
 static void usage()
 {
-	die("usage: swarm-check --ref <dir> --model <model> [-t N] [--private] [--split P [--routes-out file]]\n"
-	    "       swarm-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
-	    "       swarm-check --gen <file> --model <model> --split P --prompt <file>... [--seg L] [--n-gen n] [-t N]\n"
+	die("usage: model-check --ref <dir> --model <model> [-t N] [--private] [--split P [--routes-out file]]\n"
+	    "       model-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
+	    "       model-check --gen <file> --model <model> --split P --prompt <file>... [--chunk-len C] [--n-gen n] [-t N]\n"
 	    "                   [--reload]");
 }
 
@@ -59,8 +59,8 @@ int main(int argc, char **argv)
 				p.push_back(t);
 			fclose(f);
 			o.prompts.push_back(p);
-		} else if (a == "--seg")
-			o.seg = atoi(argv[++i]);
+		} else if (a == "--chunk-len")
+			o.chunk_len = atoi(argv[++i]);
 		else if (a == "--n-gen")
 			o.n_gen = atoi(argv[++i]);
 		else if (a == "--ref" || a == "--layerwise") {

@@ -1,5 +1,5 @@
 [project]
-name = "swarm"
+name = "oldnet"
 version = "0.1.0"
 description = "Emulate one LLM split across many small, slow machines on a network, on one host"
 readme = "README.md"
@@ -28,4 +28,4 @@ line-length = 120
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["sim", "lab"]
+known-first-party = ["emulator", "experiments", "analysis"]

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1926" height="760" viewBox="0 0 1926 760" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#666666"/></marker></defs><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="30" font-size="15" fill="#191919" font-weight="bold" text-anchor="start">Threadripper PRO 9975WX as swarm uses it: one column per thread, data moves up and along</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1926" height="760" viewBox="0 0 1926 760" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#666666"/></marker></defs><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="30" font-size="15" fill="#191919" font-weight="bold" text-anchor="start">Threadripper PRO 9975WX as OldNet uses it: one column per thread, data moves up and along</text>
 <text x="20" y="74" font-size="12" fill="#191919" font-weight="bold" text-anchor="start">nodes' network</text>
 <text x="20" y="89" font-size="10" fill="#666666" font-weight="normal" text-anchor="start">bridge · veth · 1 Gbit, 0.2 ms ×4</text>
 <text x="20" y="108" font-size="12" fill="#191919" font-weight="bold" text-anchor="start">netem</text>
@@ -632,7 +632,7 @@
 <line id="ddr-6" x1="1417.375" y1="454" x2="1417.375" y2="520" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
 <line id="ddr-7" x1="1603.125" y1="454" x2="1603.125" y2="520" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
 <rect x="210" y="584" width="1486" height="30" rx="4" fill="#efefef" stroke="#c2c2c2" stroke-width="1"/>
-<text x="220" y="604" font-size="10" fill="#666666" font-weight="normal" text-anchor="start">container swarm 64 GiB (the nodes' weights above, caches, buffers) · rest of the machine 439 GiB</text>
+<text x="220" y="604" font-size="10" fill="#666666" font-weight="normal" text-anchor="start">container 64 GiB (the nodes' weights above, caches, buffers) · rest of the machine 439 GiB</text>
 <line id="pcie" x1="1696" y1="432" x2="1736" y2="432" stroke="#f2a600" stroke-width="2.5" stroke-linecap="round"/>
 <rect id="nvme0" x="1736" y="404" width="180" height="56" rx="6" fill="#cce3fd" stroke="#f2a600" stroke-width="2"/>
 <text x="1746" y="426" font-size="12" fill="#191919" font-weight="bold" text-anchor="start">nvme0 · 4 TB</text>

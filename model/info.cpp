@@ -1,8 +1,8 @@
-// model-info: what the model holds, for people and for lab/plan.py.
+// model-info: what the model holds, for people and for analysis/layouts.py.
 //
 //   model-info --info <model.gguf> [--layers a-b]   the model's metadata and tensors (of layers a-b)
 //   model-info --costs <model.gguf>                 bytes each layer reads per token and stores, and the
-//                                                   model's shape (lab/plan.py lays the model out with them)
+//                                                   model's shape (analysis/layouts.py lays the model out with them)
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -17,7 +17,7 @@ static void info(const std::string &path, int la, int lb)
 {
 	GgufModel m;
 	m.open(path);
-	printf("arch %s, %zu shards, %zu tensors\n", m.arch.c_str(), m.paths.size(), m.tensors.size());
+	printf("arch %s, %zu files, %zu tensors\n", m.arch.c_str(), m.paths.size(), m.tensors.size());
 	m.print_keys(stdout);
 	uint64_t total = 0;
 	for (const auto &[name, t] : m.tensors)
@@ -31,9 +31,9 @@ static void info(const std::string &path, int la, int lb)
 		if (!want)
 			continue;
 		const ggml_tensor *tm = t.meta;
-		printf("%-40s %-6s [%lld, %lld, %lld, %lld] %10.2f MiB shard %d\n", name.c_str(), ggml_type_name(tm->type),
+		printf("%-40s %-6s [%lld, %lld, %lld, %lld] %10.2f MiB file %d\n", name.c_str(), ggml_type_name(tm->type),
 		       (long long)tm->ne[0], (long long)tm->ne[1], (long long)tm->ne[2], (long long)tm->ne[3],
-		       t.nbytes / 1048576.0, t.shard);
+		       t.nbytes / 1048576.0, t.file);
 	}
 }
 
@@ -42,7 +42,7 @@ static void info(const std::string &path, int la, int lb)
 // every node of a split layer reads and stores whole and those of the K and V projections (split
 // by KV head, not by node);
 // for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
-// (a shard of the head reads the rest whole and its share of the rows). lab/plan.py splits with these
+// (a shard of the head reads the rest whole and its share of the rows). analysis/layouts.py splits with these
 static void costs(const std::string &path)
 {
 	GgufModel m;

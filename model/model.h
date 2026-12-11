@@ -52,28 +52,28 @@ struct LayerW {
 // output head (token ids). The defaults are the whole model. With P > 1 every layer of the range
 // is split over P nodes (the design notes) and this node is the rank-th of them: it
 // holds its share of the heads, experts and shared expert, and all of the rest.
-struct Part {
+struct Slice {
 	int first = 0, last = -1;		// layers; last -1: through the last layer; first -1: none
 	int64_t head_lo = 0, head_hi = -1;	// output rows [lo, hi); hi -1: all of them if the node
 						// has the last layer, else none
 	int P = 1, rank = 0;			// split layers: nodes per layer, this node's place among them
 };
 
-// What seat (g, k) of G groups of P seats holds of a model of n_layer layers and n_vocab rows of the
-// head: group g's layers (n_layer / G each, the ones left over to the groups between the first and
-// the last first: model.cpp), split over the group's P seats, rank k the k-th; the last group's
+// What shard (g, k) of G stages of P shards holds of a model of n_layer layers and n_vocab rows of the
+// head: stage g's layers (n_layer / G each, the ones left over to the stages between the first and
+// the last first: model.cpp), split over the stage's P shards, rank k the k-th; the last stage's
 // rank k also rows [V k / P, V (k + 1) / P) of the head. The reference (model/check) is G = 1.
-Part seat_part(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
+Slice shard_slice(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
 
-// A split layer's sync: the P parts added in rank order, the first, then each next one added to it.
+// A split layer's all-reduce: the P partial sums added in rank order, the first, then each next one added to it.
 // Every node adds them so and gets the same bits; the reference does the same.
-inline void add_parts(float *out, const std::vector<const float *> &parts, size_t n)
+inline void add_partials(float *out, const std::vector<const float *> &partials, size_t n)
 {
 	for (size_t i = 0; i < n; i++)
-		out[i] = parts[0][i];
-	for (size_t r = 1; r < parts.size(); r++)
+		out[i] = partials[0][i];
+	for (size_t r = 1; r < partials.size(); r++)
 		for (size_t i = 0; i < n; i++)
-			out[i] += parts[r][i];
+			out[i] += partials[r][i];
 }
 
 struct Model {
@@ -81,7 +81,7 @@ struct Model {
 	Hparams hp;
 	Hparams hl;			// hp with this node's share of the heads (= hp unless split): the
 					// layer graphs and the state use it; the router sees all experts
-	int P = 1, rank = 0;		// split layers (Part)
+	int P = 1, rank = 0;		// split layers (Slice)
 	int64_t e_lo = 0, n_exp = 0;	// this node's routed experts: [e_lo, e_lo + n_exp)
 	Weights w;
 	int first = 0, last = -1;	// this node's layers (none if first > last)
@@ -94,7 +94,7 @@ struct Model {
 	// A node holds layers, rows of the head, or both if it has the last layer (and the whole head
 	// unless it is split).
 	// private_mem: node mode (weights in the process's own memory), else everything mapped
-	void load(const std::string &path, const Part &part, bool private_mem);
+	void load(const std::string &path, const Slice &slice, bool private_mem);
 	bool has_layers() const { return first <= last; }
 };
 
@@ -108,7 +108,7 @@ struct State {
 	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
 	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
-	int first = 0, last = -1, P = 1, rank = 0;	// whose: the model's layers and its share (init)
+	int first = 0, last = -1, P = 1, rank = 0;	// whose: the model's layers and its shard (init)
 	int kpool = 0;					// cells per pooled block of the indexer's keys
 	uint64_t id = 0;				// unique in the process: graphs kept for this state's
 							// tensors are found by it (Runner::forget)
@@ -119,11 +119,11 @@ struct State {
 	~State();
 	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
 	void clear();
-	// All of it, to give a node of the same seat (a snapshot, a save) and to take on one initialised
-	// for the same layers, share and n_ctx. The bytes begin with eight int32: "SWS2", n_past, the
+	// All of it, to give a node of the same shard (a snapshot, a checkpoint) and to take on one initialised
+	// for the same layers, shard and n_ctx. The bytes begin with eight int32: "ONST", n_past, the
 	// tokens' count, first, last, P, rank, n_ctx; then the tokens, then every tensor as far as the
 	// state has used it: of the tensors with a cell a row, the first n_past cells (model.cpp). A
-	// Duo's node with an attention layer: 268 KiB and 1344 bytes a position used, not 2.95 MiB.
+	// node of 224 shards with an attention layer: 268 KiB and 1344 bytes a position used, not 2.95 MiB.
 	void save(std::vector<char> &out) const;
 	bool fits(const char *data, size_t n) const;	// bytes save() made of a state like this one
 	void load(const char *data, size_t n);		// dies unless they fit

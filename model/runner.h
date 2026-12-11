@@ -44,7 +44,7 @@ struct StepOut {
 	StepTimes times;
 };
 
-// A split layer's sync (the design notes, section 3): every node of the layer gives its
+// A split layer's all-reduce (the design notes, section 3): every node of the layer gives its
 // partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
 // the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
 // sum returns false if the step is to be left (the state it was computed on is given up).
@@ -55,7 +55,7 @@ struct StepOut {
 // own, and the graphs kept for a state are not dropped while that state's step is under way.
 struct Exchange {
 	virtual ~Exchange() = default;
-	virtual bool sum(int il, int k, std::vector<float> &part) = 0;	// [n_embd, T] in, the sum out
+	virtual bool sum(int il, int k, std::vector<float> &partial) = 0;	// [n_embd, T] in, the sum out
 };
 
 struct Built;		// a graph and what it takes and gives (runner.cpp)
@@ -87,7 +87,7 @@ struct Runner {
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
 	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this
 	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
-	// a sync, the caller having let another state's step use the Runner).
+	// an all-reduce, the caller having let another state's step use the Runner).
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
 
 	// st is going away: drop the graphs kept for it (they compute on its tensors). Not while its
@@ -102,7 +102,7 @@ private:
 	// build theirs each time.
 	std::unique_ptr<GraphCache> cache;
 	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
-	StepTimes times;		// the step being run (put aside while it waits in a sync)
+	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
 
 	std::unique_ptr<Carry> carry(int T);
 	void drop_graphs();

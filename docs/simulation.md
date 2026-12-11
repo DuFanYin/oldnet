@@ -1,0 +1,75 @@
+# The simulation
+
+`simulate` (`simulation/`) runs the protocol of a whole run in one process: every node's `NodeProtocol` and every request's `ClientProtocol` (`protocol/`), a made-up network, a made-up compute side and virtual time. One thread, one queue of events ordered by time; every random draw comes from the seed, so the same seed gives the same run, event for event. Hundreds of nodes run for minutes of virtual time in seconds of real time, so the rules can be tried on hundreds of seeds and on faults no test bench can make: deterministic simulation testing.
+
+What is real in it: the rules, every line of `protocol/`, the same code the runtime's processes run. What is made up:
+
+- the network: links with a delay and a rate, access switches and a core switch, TCP connections as the runtime has them (in order while a connection holds, what it holds lost when it breaks), datagrams that can be lost, doubled or late, multicast to a stage, shards fetched over the links they cross;
+- the compute side: a node has one CPU; a step is its all-reduces plus one pieces of compute (`--step-ms` a decode step), and a step waiting at an all-reduce gives the CPU to another request's step, as the runtime's does; its answers reach the protocol a little later (`--cb-ms`);
+- the model: everything a step gives is a hash of what went in, so any node computing a shard's step gives the same bits, a state that missed anything gives other bits, and the tokens do not depend on timing.
+
+## One run
+
+```bash
+docker exec oldnet ./build/simulate --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10
+```
+
+`--stages` G and `--P` P make S = G × P shards, each with `--replicas` nodes (node n's home shard is n mod S), and `--spares` nodes beyond them; each node's storage holds `--store` shards. The defaults are the layout of 224 shards: 14 stages of 16, two nodes each. The options are in `simulation/main.cpp`; the protocol's settings go by name (`--set name=value`, [protocol.md](protocol.md#settings)).
+
+| | options |
+|---|---|
+| layout | `--stages`, `--P`, `--replicas`, `--spares`, `--store`, `--leaf` (nodes on an access switch; 0: one switch) |
+| requests | `--requests`, `--stagger` (seconds between them), `--prompt` (tokens), `--n-gen` |
+| network | `--loss`, `--jitter`, `--queue` (links that queue), `--dup P` (datagrams doubled), `--late P` and `--late-s` (datagrams up to this many seconds late) |
+| compute side | `--step-ms`, `--allreduces` (a step's), `--cb-ms`, `--late-cb P` (a step replaced still calls back, a little later), `--mem-mb` (a node over this much memory goes off), `--slow N` (node N computes slower), `--cold` (every node loads its home shard at the start, as a node with its memory empty), `--tiny-states` |
+| clients | `--delegate T` (a second client takes request 1 over at T seconds, with the tokens the user has), `--second T` (a second client of request 1 from T seconds on) |
+| a run | `--seed`, `--seconds` (the most a run goes on), `--settle` (how long it goes on after the requests are done, the last fault and the last work), `--verbose` (every node's log with the virtual time), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--no-judge` |
+
+Faults (`--fault`, any number):
+
+| fault | what |
+|---|---|
+| `kill:N@T` | node N's power off at T seconds: what it had in memory is gone |
+| `restart:N@T1-T2` | off at T1, its process starts again at T2 with its storage |
+| `stop:N@T1-T2` | node N stopped, then running again |
+| `cut:SET@T1-T2` | SET cut off from everything else (no T2: for good) |
+| `cut:SET\|SET@T1-T2` | the two sets cut off from each other; both reach the rest |
+| `oneway:SET\|SET@T1-T2` | what the first set sends the second is lost |
+| `leaf:L@T1-T2`, `core@T1-T2` | an access switch, the core switch down |
+| `killrand:F@T` | a fraction F of the nodes, drawn from those not off |
+| `corrupt:N@T` | node N's states changed: the checks must say so |
+
+A SET is nodes and ranges of nodes, `c` for every client, `cI` for client I: `0-15,40,c`.
+
+A run passes when every request gets its tokens, those of the request computed in one place; nothing logged `WRONG` (the compute side holds the protocol to its contract); every shard ends with a ready node, and every ready node with every request's state at its end, bit for bit the reference's; there was no recomputation that was not needed and no assignment that took a shard's last usable state away; and the simulation's own judge (`judge.cpp`, which shares no code with the protocol and reads facts only) agrees, and saw no shard's chain of states broken without a recomputation, nor whole without progress. A run prints what its nodes did (`counts:`), its messages by kind (`messages:`), each problem (`PROBLEM:`), and one line of results, `simulation-result: ok=... pause=... recomputations=... assigns=...`. A run that did not finish says where each request waits.
+
+## The scenarios
+
+```bash
+docker exec oldnet ./build/simulate --suite
+```
+
+Thirty scenarios on 3 stages of 3 shards, two nodes each and 4 spare nodes. Twenty-five try the protocol, each with what it predicts before it runs: done or not, how many recomputations, the longest pause between two tokens. A node killed, both nodes of a shard, a cut in halves, a client cut off from a shard, a delegate taking over, two clients of one request, a fault in a long prompt, messages lost one way. Five break something on purpose: clients that recompute too soon or never, a compute side that does not yield, a node's states changed, a protocol that never pulls; each must be reported. `ctest` runs it as `simulation-suite`.
+
+## Runs with faults drawn from the seed
+
+```bash
+docker exec oldnet ./build/simulate --random 100 --first 1 --hard --oneway
+docker exec oldnet ./build/simulate --random 50 --first 1000 --long --oneway --set checkpoint_every=8
+docker exec oldnet ./build/simulate --random 50 --first 3000 --deleg --oneway
+docker exec oldnet ./build/simulate --random 50 --first 4000 --csever --oneway
+docker exec oldnet ./build/simulate --random 50 --first 2000 --prefill --requests 3 --oneway
+docker exec oldnet ./build/simulate --random 50 --first 1 --hard --oneway --allreduces 6
+```
+
+`--random N` runs N seeds from `--first`, on 3 stages of 3 shards with two nodes each and 4 spare nodes unless given. Each seed draws its faults (nodes killed, restarted, stopped, cut off, switches down, nodes killed at random, as many as leave every shard a node and a node that stores it) and the world's switches (links that queue, datagrams doubled and late, the compute side's answers late, a memory bound, access switches). Predicted before any run: every request done; no recomputation that was not needed; no node left behind; no assignment that took a shard's last usable state away. The last lines give the seeds with a problem, the recomputations and why, the longest pauses, and how many runs had each fault and switch.
+
+| option | the runs |
+|---|---|
+| `--hard` | 5% loss, jitter, two slow nodes, and half the nodes killed come back |
+| `--long` | 160 tokens and 3-9 faults a run |
+| `--csever` | cuts between a client and nodes too |
+| `--deleg` | the first client cut off for a while or for good, and a delegate takes over |
+| `--prefill` | a prompt of 256 tokens, faults from 0.5 s |
+| `--oneway` | half the cuts between two sets one way |
+| `--each` | a line for every seed with a recomputation or a long pause |

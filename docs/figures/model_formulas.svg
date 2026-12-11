@@ -78,7 +78,7 @@ z
    </g>
   </g>
   <g id="text_3">
-   <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #666666" x="10.8" y="107.638594" transform="rotate(-0 10.8 107.638594)">one request, every layer split over P nodes, G groups (as built, nodes with a Pi 5's CPU)</text>
+   <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #666666" x="10.8" y="107.638594" transform="rotate(-0 10.8 107.638594)">one request, every layer split over P nodes, G stages (as built, nodes with a Pi 5's CPU)</text>
   </g>
   <g id="text_4">
    <!-- $T_P = \sum_l \dfrac{r_l + k_l/2 + (d_l - r_l - k_l)/P + n e/P}{b_S} + \dfrac{W_H}{P\,b_H} + L\,(c_r + c_s/P) + L\,s\,(2\delta + (P{-}1)\,m/R + (m_P - n/P)\,e/b_S + j_P) + G\,\tau_{hop}$ -->

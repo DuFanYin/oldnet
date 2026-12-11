@@ -1,10 +1,10 @@
-// Checking the engine against llama.cpp's reference outputs (tools/dump_ref.cpp).
+// Checking the engine against llama.cpp's reference outputs (dump_ref.cpp).
 #pragma once
 #include <cstdint>
 #include <string>
 #include <vector>
 
-#include "swarm/core/layout.h"
+#include "protocol/layout.h"
 
 struct CheckOpts {
 	std::string dir, model;
@@ -13,11 +13,11 @@ struct CheckOpts {
 	int split = 0;			// check_split: nodes per layer
 	std::string routes_out;		// check_split: write every step's routing here: per step int32 T, then per
 					// layer int32 [n_used, T], the router's experts of each token
-	// gen_split: where the tokens go, the conversations' prompts, their segments' length (the
-	// protocol core's default), the tokens to generate
+	// gen_split: where the tokens go, the requests' prompts, their chunks' length (the
+	// protocol's default), the tokens to generate
 	std::string gen;
 	std::vector<std::vector<int32_t>> prompts;
-	int seg = Settings().seg_len, n_gen = 32;
+	int chunk_len = Settings().chunk_len, n_gen = 32;
 	bool reload = false;		// gen_split: every node's state saved and taken on anew after every step
 };
 
@@ -45,6 +45,6 @@ bool check_split(const CheckOpts &o);
 // (the reference's ffn_moe_probs, dump-ref's default since 12-08).
 bool check_split_layerwise(const CheckOpts &o);
 
-// The tokens the nodes of a run must give (swarm/runtime/), written to o.gen (".<i>" after it for
-// the i-th of several conversations): see check.cpp.
+// The tokens the nodes of a run must give (runtime/), written to o.gen (".<i>" after it for
+// the i-th of several requests): see check.cpp.
 bool gen_split(const CheckOpts &o);

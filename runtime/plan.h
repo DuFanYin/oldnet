@@ -1,0 +1,51 @@
+// The plan of a run (experiments/run.py writes it): the layout and its settings, the model, where each node
+// listens, and the device it emulates. Every node and client of the run reads the same file.
+//
+//   model <gguf>             the model; every shard is read from it
+//   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (store.h)
+//   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
+//   store <c>                shards a node's storage holds at first: its home shard and the next c - 1
+//   leaf_size <n>            nodes on an access switch, in order (0: one switch)
+//   set <name> <value>       a setting of the protocol (protocol/layout.h, Settings)
+//   ctx <n>                  the context a request's state holds (Settings::ctx)
+//   break_sum <n>            a broken compute side, to check the checks: 1 the partial sums added in the
+//                            reverse order (the same sum unless P > 2), 2 the sum's first number one
+//                            unit in the last place up
+//   threads <n>              compute threads of a node
+//   pad <ops> <sw> <GB/s>    emulating a slower CPU (model/pad.h)
+//   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
+//   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
+//                            but the lazy tensors, read on demand) at this rate; a node sending a
+//                            shard it stores, all of it, reads it no faster either
+//   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one
+//                            host with no emulated links; 0: as fast as the links let it)
+//   node <id> <ip> <port>    one line per node, in order; TCP and UDP on the same port, its shard
+//                            server (fetch.h) on port + 1000
+//   log_t0 <ns>              the logs' times are since this CLOCK_MONOTONIC time: one origin for
+//                            every process of a run on one host (absent: since each one started)
+//
+// A client has an id >= N and is not in the plan: nodes learn its address from its datagrams.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "protocol/layout.h"
+
+struct Plan {
+	std::string model, dir;
+	Layout lay;
+	int threads = 1, break_sum = 0;
+	double pad_ops = 0, pad_sw = 0, pad_bw = 0;
+	int multicast_port = 0, multicast_ttl = 1;
+	bool multicast_loop = false;
+	double storage_mbs = 0, fetch_mbs = 0;
+	uint64_t log_t0 = 0;
+	std::vector<std::pair<std::string, int>> addr;	// by node: ip, port
+};
+
+Plan read_plan(const std::string &path);
+
+// stage g's multicast address
+std::string multicast_group(int g);
