@@ -14,7 +14,7 @@ hundreds of nodes).
 import argparse
 import time
 
-from emulator.harness import Test, log_noise, needs_root_and_nothing_up
+from emulator.harness import Test, end_on, log_noise, needs_root_and_nothing_up
 from emulator.validate import cpu, isolation, memory, network, scheduling
 from emulator.validate.common import build_probes
 
@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--quick", action="store_true", help="short runs, to try the driver out")
     a = ap.parse_args()
     needs_root_and_nothing_up("emulator.validate")
+    end_on("emulator.validate")
     build_probes()
     for name in list(CHECKS) if "all" in a.checks else a.checks:
         t = Test(name, "emulator", a.quick)

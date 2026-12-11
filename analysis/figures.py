@@ -9,7 +9,6 @@ figures with matplotlib.
 """
 import json
 import statistics
-import subprocess
 import sys
 from xml.sax.saxutils import escape
 
@@ -17,7 +16,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
 from analysis import topologies_figure
-from emulator import ROOT
+from emulator import ROOT, git_version
 
 plt.switch_backend("svg")
 RUNS, OLD_RUNS = ROOT / "runs" / "emulator", ROOT / "runs" / "stage0"
@@ -563,8 +562,7 @@ def fig_llama_rpc():
     runs = [r for r in (baseline_run(p.format(n)) for _, p in series for n in nodes) if r] + ([ref] if ref else [])
     stamps = sorted(r["_run"].rsplit("-", 2)[-2] + "-" + r["_run"].rsplit("-", 1)[-1] for r in runs)
     llama = next((r["_summary"]["llama.cpp"] for r in runs if r["_summary"].get("llama.cpp")), None) \
-        or subprocess.run(["git", "-C", str(ROOT / "third_party" / "llama.cpp"), "rev-parse", "--short=7", "HEAD"],
-                          capture_output=True, text=True).stdout.strip()
+        or git_version(ROOT / "third_party" / "llama.cpp", dirty=False)
     gits = sorted({r["_summary"]["git"] for r in runs if r["_summary"].get("git")})
     footer(fig, f"llama.cpp {llama} · runs/baseline/*-{stamps[0]} … {stamps[-1]}" +
            (f" · commit{'s' if len(gits) > 1 else ''} {', '.join(gits)}" if gits else ""))

@@ -7,41 +7,41 @@
 
 #include "ggml-cpu.h"
 #include "model/util.h"
-#include "runtime/fetch.h"
-#include "runtime/mem.h"
 
-void RealCompute::Cpu::lock()
+static ggml_backend_t cpu_backend(int threads)
 {
-	std::unique_lock<std::mutex> g(mu);
-	const uint64_t t = next++;
-	cv.wait(g, [&] { return serving == t; });
-}
-
-void RealCompute::Cpu::unlock()
-{
-	{
-		std::lock_guard<std::mutex> g(mu);
-		serving++;
-	}
-	cv.notify_all();
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, threads);
+	return be;
 }
 
 RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore &d)
-	: plan(p), id(id_), loop(l), net(n), disk(d)
+	: plan(p), id(id_), loop(l), net(n), disk(d), backend{ cpu_backend(p.threads) },
+	  slot(p, backend.be, cpu,
+	       { [this](const std::string &s) { logf("%s", s.c_str()); },
+		 [this](uint32_t epoch, bool ok) { later([epoch, ok](NodeProtocol &k) { k.loaded(now_ns(), epoch, ok); }); },
+		 [this](int shard) {
+			 later([this, shard](NodeProtocol &k) {
+				 disk.add_shard(shard);
+				 k.stored(now_ns(), shard);
+			 });
+		 } })
 {
-	GgufModel g;
-	g.open(plan.model);
-	Hparams hp;
-	hp.load(g);
-	n_layer = hp.n_layer;
-	n_vocab = g.get("output.weight").meta->ne[1];
-	be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, plan.threads);
 }
 
+// Every request's thread ends: what it was asked is left (a step under way stops at its next
+// all-reduce), its state forgotten. Then the shard's thread (slot), then the backend. What they post
+// to the loop is not run.
 RealCompute::~RealCompute()
 {
-	// the process ends: the threads are left as they are
+	for (auto &[k, c] : requests) {
+		push(*c, Op(Op::FORGET), true);
+		dying.push_back(c);
+	}
+	requests.clear();
+	for (auto &c : dying)
+		c->th.join();
+	dying.clear();
 }
 
 void RealCompute::logf(const char *fmt, ...)
@@ -145,19 +145,14 @@ void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, 
 	c.cv.notify_all();
 }
 
-// An all-reduce's sum, the same on every node: partial sums added in rank order (add_partials, as the
-// reference adds them); of the head's partial sums (the best token of each shard's rows and its logit), the
-// one with the highest logit, the lower rank of equals. Partial sums of different sizes: none (the protocol
-// asks for them again).
-std::vector<char> RealCompute::sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, int break_sum, std::string &why)
 {
 	if (partials.empty())
 		return {};
-	const bool head = allreduce >= head_allreduces(slice_main);
 	const size_t size = head ? 8 : partials[0].size();
 	for (const auto &p : partials)
 		if (p.size() != size || size % sizeof(float)) {
-			logf("request %u step %d all-reduce %u: a partial sum of %zu bytes, not %zu", req_id, step, allreduce, p.size(), size);
+			why = "a partial sum of " + std::to_string(p.size()) + " bytes, not " + std::to_string(size);
 			return {};
 		}
 	if (head) {
@@ -175,115 +170,42 @@ std::vector<char> RealCompute::sum(uint32_t req_id, int32_t step, uint32_t allre
 	std::vector<const float *> in;
 	for (const auto &p : partials)
 		in.push_back((const float *)p.data());
-	if (plan.break_sum == 1)
+	if (break_sum == 1)
 		std::reverse(in.begin(), in.end());
 	std::vector<char> out(size);
 	float *v = (float *)out.data();
 	add_partials(v, in, n);
-	if (plan.break_sum == 2 && n)
-		v[0] = nextafterf(v[0], INFINITY);
+	if (break_sum == 2)
+		for (size_t i = 0; i < n; i++)
+			v[i] = nextafterf(v[i], INFINITY);
 	return out;
+}
+
+std::vector<char> RealCompute::sum(uint32_t req_id, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
+{
+	std::string why;
+	std::vector<char> s = reduce_partials(partials, allreduce >= head_allreduces(slice_main), plan.break_sum, why);
+	if (!why.empty())
+		logf("request %u step %d all-reduce %u: %s", req_id, step, allreduce, why.c_str());
+	return s;
 }
 
 void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 {
 	reap();
-	std::vector<std::shared_ptr<RequestState>> wait_for;
 	for (auto &[k, c] : requests) {
 		push(*c, Op(Op::FORGET), true);
 		dying.push_back(c);
 	}
 	requests.clear();
-	wait_for = dying;
-	slice_main = slice_of(shard);
+	slice_main = slot.slice_of(shard);
 	net.join_group(plan.lay.stage(shard));
-	const uint64_t no = ++load_no;
-	const bool stored = disk.holds(shard);
-	std::thread([this, shard, from, load_epoch_, no, stored, wait_for] { load_shard(shard, from, load_epoch_, no, stored, wait_for); }).detach();
-}
-
-// ---------------------------------------------------------------- the reading thread
-
-void RealCompute::load_shard(int shard, int from, uint32_t load_epoch_, uint64_t no, bool stored,
-			     std::vector<std::shared_ptr<RequestState>> wait_for)
-{
-	std::lock_guard<std::mutex> lm(load_mu);
-	if (no != load_no)	// another was asked meanwhile
-		return;
-	for (auto &c : wait_for)
-		while (!c->finished)
-			sleep_ns(1000000);
-	const uint64_t t0 = now_ns();
-	cpu.lock();
-	runner.reset();
-	model.reset();
-	load_epoch = load_epoch_;
-	if (!stored && from < 0) {	// nothing to read it from
-		cpu.unlock();
-		load_failed(load_epoch_);
-		return;
-	}
-	slice = slice_of(shard);
-	model = std::make_unique<Model>();
-	model->load(plan.model, slice, true);
-	runner = std::make_unique<Runner>(*model, be);
-	runner->pad.ops = plan.pad_ops;
-	runner->pad.sw = plan.pad_sw;
-	runner->pad.bw = plan.pad_bw;
-	runner->pad.sleep = plan.pad_sleep;
-	// the shard in storage, and what of it is read at load: the lazy tensors (the n-gram table, the
-	// token embeddings) are read a few rows a token, so they are fetched but not read now
-	const double bytes = (double)model->w.bytes, lazy = (double)model->w.lazy, read = bytes - lazy;
-	cpu.unlock();
-	trim_memory();		// what the load used and freed goes back to the system
-	// the model file stands for the storage: its read is part of the storage's time, counted from
-	// when the shard is there to read (after a fetch)
-	const uint64_t read_took = now_ns() - t0;
-	uint64_t r0 = t0;		// when the shard was there to read
-	if (!stored) {			// fetched from another node's storage first (fetch.h)
-		if (!fetch(shard, from, no, bytes, lazy)) {
-			load_failed(load_epoch_);
-			return;
-		}
-		r0 = now_ns() - read_took;
-		later([this, shard](NodeProtocol &k) {
-			disk.add_shard(shard);
-			k.stored(now_ns(), shard);
-		});
-	}
-	const uint64_t want = plan.storage_mbs > 0 ? (uint64_t)(read / (plan.storage_mbs * 1e6) * 1e9) : 0;
-	if (want > read_took)
-		sleep_ns(want - read_took);
-	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB to read on demand) "
-	     "in %.1f s", shard, slice.first, slice.last, (long long)slice.head_lo, (long long)slice.head_hi, read / 1073741824.0,
-	     lazy / 1073741824.0, (now_ns() - r0) / 1e9);
-	later([load_epoch_](NodeProtocol &k) { k.loaded(now_ns(), load_epoch_, true); });
-}
-
-// the shard fetched from node from's storage (as many bytes as the shard's); false if it could not be,
-// or a newer load was asked meanwhile
-bool RealCompute::fetch(int shard, int from, uint64_t no, double bytes, double lazy)
-{
-	const uint64_t c0 = now_ns();
-	const auto &[fip, fport] = plan.addr[from];
-	if (!fetch_shard(fip, fport + FETCH_PORT_OFFSET, shard, (uint64_t)bytes, TCP_TIMEOUT_MS / 1e3,
-			[&] { return no != load_no; })) {
-		logf("could not fetch shard %d from node %d (%.1f s)", shard, from, (now_ns() - c0) / 1e9);
-		return false;
-	}
-	logf("fetched shard %d from node %d (%.2f GiB, %.2f GiB of it read on demand) in %.1f s", shard, from,
-	     bytes / 1073741824.0, lazy / 1073741824.0, (now_ns() - c0) / 1e9);
-	return true;
-}
-
-// the shard could not be had: none is held, and the protocol is told
-void RealCompute::load_failed(uint32_t load_epoch_)
-{
-	cpu.lock();
-	runner.reset();
-	model.reset();
-	cpu.unlock();
-	later([load_epoch_](NodeProtocol &k) { k.loaded(now_ns(), load_epoch_, false); });
+	slot.load(shard, from, load_epoch_, disk.holds(shard), [wait_for = dying] {
+		for (const auto &c : wait_for)
+			if (!c->finished)
+				return false;
+		return true;
+	});
 }
 
 // ---------------------------------------------------------------- a request's thread
@@ -312,21 +234,21 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			continue;
 		}
 		if (op.kind == Op::FORGET) {
-			if (c.st && runner)
-				runner->forget(*c.st);
+			if (c.st && slot.runner)
+				slot.runner->forget(*c.st);
 			c.st.reset();
 			cpu.unlock();
 			c.finished = true;
 			return;
 		}
-		if (!runner) {		// no shard: nothing to compute on
+		if (!slot.runner) {	// no shard: nothing to compute on
 			cpu.unlock();
 			continue;
 		}
-		const uint32_t load_epoch_ = load_epoch;
+		const uint32_t load_epoch_ = slot.epoch;
 		if (!c.st) {
 			c.st = std::make_unique<State>();
-			c.st->init(*model, be, plan.lay.set.ctx);
+			c.st->init(*slot.model, backend.be, plan.lay.set.ctx);
 		}
 		if (op.kind == Op::STEP) {
 			step(c, op);
@@ -344,7 +266,7 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			if (!c.st->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
 				logf("WRONG: request %u: %zu bytes at %d to restore at %d, not a state of this shard", c.id,
 				     op.blob.size(), at, op.n_past);
-				runner->forget(*c.st);
+				slot.runner->forget(*c.st);
 				c.st.reset();
 				lost(load_epoch_, c.id, op.state_version);
 			} else
@@ -391,9 +313,11 @@ bool RealCompute::wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, c
 void RealCompute::step(RequestState &c, Op &op)
 {
 	const Job &j = op.job;
-	const uint32_t load_epoch_ = load_epoch;
+	const uint32_t load_epoch_ = slot.epoch;
 	State &st = *c.st;
-	const Hparams &hp = model->hp;
+	const Hparams &hp = slot.model->hp;
+	const Slice &slice = slot.slice;
+	Runner &runner = *slot.runner;
 	if (st.n_past != j.pos) {
 		logf("WRONG: request %u step %d given at %d, the state is at %d", c.id, j.step, j.pos, st.n_past);
 		lost(load_epoch_, c.id, j.state_version);
@@ -444,9 +368,9 @@ void RealCompute::step(RequestState &c, Op &op)
 	in.skip_head = !final;
 	StepOut out;
 	const uint64_t s0 = now_ns();
-	runner->step(st, in, out, plan.lay.P > 1 ? &ex : nullptr);
+	runner.step(st, in, out, plan.lay.P > 1 ? &ex : nullptr);
 	if (out.left) {		// left at an all-reduce: the state is half written
-		runner->forget(st);
+		runner.forget(st);
 		c.st.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
 			lost(load_epoch_, c.id, j.state_version);
@@ -475,7 +399,7 @@ void RealCompute::step(RequestState &c, Op &op)
 				return;
 			if (s.size() != 8) {
 				logf("WRONG: request %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());
-				runner->forget(st);
+				runner.forget(st);
 				c.st.reset();
 				lost(load_epoch_, c.id, j.state_version);
 				return;

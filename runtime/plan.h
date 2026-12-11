@@ -9,7 +9,7 @@
 //   set <name> <value>       a setting of the protocol (protocol/layout.h, Settings)
 //   ctx <n>                  the context a request's state holds (Settings::ctx)
 //   break_sum <n>            a broken compute side, to check the checks: 1 the partial sums added in the
-//                            reverse order (the same sum unless P > 2), 2 the sum's first number one
+//                            reverse order (the same sum unless P > 2), 2 every number of the sum one
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
 //   pad <ops> <sw> <GB/s> [sleep]   emulating a slower CPU (model/pad.h): padding spun, or slept

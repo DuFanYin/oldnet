@@ -9,34 +9,9 @@ experiment's CPUs and cpu.max limits it.
 from fractions import Fraction
 from pathlib import Path
 
+from emulator.stats import parse_list
+
 SYS = Path("/sys/devices/system/cpu")
-
-
-def parse_list(s):
-    """'0-7,32-39' -> [0..7, 32..39]"""
-    out = []
-    for part in s.strip().split(","):
-        if not part:
-            continue
-        if "-" in part:
-            a, b = part.split("-")
-            out += range(int(a), int(b) + 1)
-        else:
-            out.append(int(part))
-    return out
-
-
-def fmt_list(cpus):
-    """[0,1,2,5] -> '0-2,5'"""
-    cpus = sorted(cpus)
-    out, i = [], 0
-    while i < len(cpus):
-        j = i
-        while j + 1 < len(cpus) and cpus[j + 1] == cpus[j] + 1:
-            j += 1
-        out.append(str(cpus[i]) if i == j else f"{cpus[i]}-{cpus[j]}")
-        i = j + 1
-    return ",".join(out)
 
 
 def topology(cpus):
@@ -49,6 +24,13 @@ def topology(cpus):
         ccd = int(l3.read_text()) if l3.exists() else 0
         info[c] = (ccd, core)
     return info
+
+
+def sibling(cpu):
+    """the other hardware thread of cpu's core, or None"""
+    p = SYS / f"cpu{cpu}" / "topology" / "thread_siblings_list"
+    others = [c for c in parse_list(p.read_text()) if c != cpu] if p.exists() else []
+    return others[0] if others else None
 
 
 def order(cpus, info, placement):

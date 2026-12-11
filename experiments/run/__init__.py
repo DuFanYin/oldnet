@@ -1,0 +1,78 @@
+"""A run of real node processes (runtime/), checked against one process.
+
+  docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
+  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --storage-mbs 20
+  docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
+
+Writes the plan (runtime/plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
+nodes (compute-node, each logging to node<i>.log, its storage in n<i>/), waits until every node
+says it is ready, then starts one client (client) per prompt, all at once. Faults are
+given in seconds after the clients start, of a node I or a set of them (0-3,7, as the simulation's):
+  kill:I@T      node I killed (SIGKILL)
+  restart:I@T   node I started again: its storage is kept (a new incarnation, memory empty)
+  stop:I@T1-T2  node I stopped (SIGSTOP) from T1, continued (SIGCONT) at T2
+When the clients end, every node is asked for its counts (SIGUSR1; the run waits until each has written
+them, and names those that did not) and killed. A run passes when every request got the tokens of the
+same model split over P ranks of one process (model-check --gen: every layer split as the nodes split it,
+the prompt cut into the same steps, each rank with a node's threads, runs/ref/runtime/), no node logged
+WRONG and none ended by itself. A rank's thread count is part of the bits: ggml's attention for one
+token over 512 positions or more splits the work by threads, and adds the pieces in an order that
+depends on how many there are. With --stops the faults leave a shard no node can serve
+(analysis.survival_odds --draw ... --want infeasible): the run passes when every request ends at the
+clients' --timeout with fewer tokens than asked for, each of them the reference's.
+
+Where the processes run: on this host as they are (every node at this host's address), or with
+--emulate DEVICE on the emulator (emulator/, docs/emulator.md; needs root): every node and client in a
+network namespace and cgroup of its own with the device's memory (--node-mem), on one switch with the
+device's link (100 Mbit for duo256m; --loss), its CPU padded to the device's (the plan's pad line), the
+hardware threads of --cpus shared in turn (placement.py). The padding is spun by default: the memory
+bandwidth capped by resctrl (one group a thread: the nodes on it take turns), a stage's first nodes each
+alone on a core and its other nodes on other cores' threads, one a thread or two where they must
+(placement()), the emulator brought up with two rows of the threads more than the processes; --cpus by
+default CCD 0-2's 45 threads. With --pad-sleep it is slept: no bandwidth cap, a burner on each thread, a
+stage's nodes spread evenly over the threads (placement_slept()), no rows more than needed; --cpus by
+default one thread of each core of CCD 0-2 but core 0 (of the container's CPUs), and never both threads
+of a core. Both checked before the nodes start; network.json says which process runs in which of the
+emulator's nodes. Emulated, the run itself (its polling, MemWatch) is pinned to the container's CPUs
+off the nodes' cores.
+At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
+nodes and clients (the owner approved 512 nodes on 2026-12-11, and up to 4 clients).
+--emulate takes a device emulated in real time (dilation 1: duo256m), or host (the network only).
+The run cleans up after itself however it ends: Ctrl-C, SIGTERM, SIGHUP (emulator.harness.end_on), and
+none of them cuts short the emulator's bring-up or teardown or the processes' stopping.
+
+Measured besides the tokens (summary.txt; mem.tsv, counts.tsv): each node's memory from when every
+node is ready (its process's peak resident memory, reset then; emulated, its cgroup's anonymous and
+socket memory too, and whether it was killed for memory), what it sent and how it pulled values
+(its counts lines), each shard fetched and loaded and how long it took, and, emulated, the CPU others
+used on the run's threads meanwhile, per thread. Everything the run prints is in run.log too, and
+summary.txt holds the run's own lines (the CPUs, the placement, the faults as they came) before the
+report. seen.json keeps what the run saw that its files do not (how processes ended, the memory's
+peaks, the noise); --report RUN_DIR writes the report again from a run directory's files and
+seen.json (summary-report.txt), without running anything.
+
+Prompts: p0-p3 (experiments.model_check's PROMPTS, as tokenized for their llama.cpp references), long0:M (the
+first M tokens of the first long one), or a file of token ids. --break-sum 1|2: every node adds the
+partial sums of an all-reduce in the reverse order, or makes each sum one unit in the last place off (a broken
+run, to check the check; the plan says so). --bin: the binaries to run (a batch copies them, so that
+a build meanwhile does not change what it runs).
+
+The modules: cli (the options, prompts, faults, the reference, the plan; main), placement (where the
+processes run on the threads, the padding's mode), procs (the processes: starting, signalling, stopping;
+the run itself), measure (memory, the nodes' log lines), report (the summary).
+"""
+from experiments import ROOT
+
+PROG = "experiments.run"
+REF = ROOT / "runs" / "ref"
+RUN_REF = REF / "runtime"
+RUNS = ROOT / "runs" / "runtime"
+BASE_PORT = 7100
+MAX_NODES = 32
+MAX_EMULATED = 516       # processes: nodes and clients
+MIB = 1 << 20
+
+
+def stage_of(i, stages, P):
+    """the stage of node i's home shard (node i's is shard i mod S, S = stages * P)"""
+    return (i % (stages * P)) // P

@@ -38,9 +38,10 @@ import argparse
 import json
 import math
 import random
-import subprocess
 import sys
 
+from emulator import git_version
+from emulator.stats import fmt_list
 from experiments import ROOT
 
 S_PHASE2 = 224                  # 14 stages of 16 (the design notes, 12-09)
@@ -173,25 +174,12 @@ def matching(on, c, S):
     return sum(augment(q, set()) for q in range(S))
 
 
-def as_set(nodes):
-    """0-3,7: ranges of consecutive nodes"""
-    out, nodes = [], sorted(nodes)
-    i = 0
-    while i < len(nodes):
-        j = i
-        while j + 1 < len(nodes) and nodes[j + 1] == nodes[j] + 1:
-            j += 1
-        out.append(f"{nodes[i]}" if i == j else f"{nodes[i]}-{nodes[j]}")
-        i = j + 1
-    return ",".join(out)
-
-
 def draw(N, c, k, seed, S=S_PHASE2, want=None):
     for s in range(seed, seed + 100000):
         killed = sorted(random.Random(s).sample(range(N), k))
         res = judge(N, c, killed, S)
         if want is None or res["feasible"] == (want == "feasible"):
-            return {"N": N, "c": c, "k": k, "S": S, "seed": s, "killed": as_set(killed), **res}
+            return {"N": N, "c": c, "k": k, "S": S, "seed": s, "killed": fmt_list(killed), **res}
     sys.exit(f"survival_odds: no {want} kill set of {k} in 100000 seeds from {seed}")
 
 
@@ -290,8 +278,7 @@ def figure(S):
     ax.set_ylabel("% that can be killed, 90% odds")
     ax.set_title("More nodes: a larger fraction can be killed")
     fg.end_labels(ax, items)
-    describe = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=ROOT, capture_output=True,
-                              text=True).stdout.strip()
+    describe = git_version(ROOT)
     fg.footer(fig, f"computed, analysis/survival_odds.py (S = {S} shards, ring storage; {describe})")
     fig.tight_layout()
     fg.save(fig, "survival_odds")

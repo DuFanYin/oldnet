@@ -15,13 +15,13 @@ every layer of its kind by 1e-2 and more); the first prompt split over 8 nodes, 
 agree (its tokens follow llama.cpp's up to rounding, reported).
 """
 import argparse
-import resource
 import subprocess
 import sys
 from functools import cache
 from pathlib import Path
 
-from experiments import BUILD, LLAMA, MODEL, ROOT, model_tag
+from emulator import git_version
+from experiments import BUILD, LLAMA, MODEL, ROOT, model_tag, no_core
 
 PROMPTS = [     # different texts, so that requests in flight have different histories
     "The history of distributed computing begins with",
@@ -34,10 +34,6 @@ LONG_PROMPTS = [("docs/speculative.md", 6000), ("docs/speculative.md", None), ("
 LONG_CTX = 16384        # llama.cpp's KV cache size for them; the references use one thread, as a node does
 
 
-def no_core():
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))    # a crash must not leave a 20 GB core file
-
-
 def run(cmd, **kw):
     return subprocess.run([str(c) for c in cmd], text=True, capture_output=True, preexec_fn=no_core, **kw)
 
@@ -45,7 +41,7 @@ def run(cmd, **kw):
 @cache
 def llama_commit():
     """the llama.cpp commit checked out (its references depend on it)"""
-    return run(["git", "-c", "safe.directory=*", "-C", LLAMA, "rev-parse", "--short=7", "HEAD"]).stdout.strip()
+    return git_version(LLAMA, dirty=False) or ""
 
 
 def ref_dir(model, k=0):

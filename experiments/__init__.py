@@ -1,6 +1,7 @@
 """The experiments (docs/experiments.md): runs of real node processes against one process (run), the model
 against llama.cpp (model_check) and the llama.cpp RPC baseline (baseline_llama). Where the files are
 and which model they use."""
+import resource
 from pathlib import Path
 
 from emulator import ROOT
@@ -16,3 +17,8 @@ MODEL = MODELS_RAM / MODEL_FILE if (MODELS_RAM / MODEL_FILE).exists() else ROOT 
 def model_tag(model):
     """the model's name without the file's number: Qwen4-35B-A3B-Q4_K_M"""
     return Path(model).name.split("-0000")[0]
+
+
+def no_core():
+    """in a process about to exec a program of ours: no core file (a crash must not leave a 20 GB one)"""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

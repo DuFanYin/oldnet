@@ -92,10 +92,10 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 		auto it = k.requests.find(req_id);
 		if (it != k.requests.end()) {
 			const RequestState &c = it->second;
-			if (c.has_req)
+			if (c.known.has_req)
 				holders[{ REQ, 0, 0 }].push_back(x);
 			std::map<std::pair<int, int32_t>, std::set<int>> partials;	// (shard, step) -> the all-reduces held
-			for (const auto &[n, v] : c.vals) {
+			for (const auto &[n, v] : c.kept.vals) {
 				if (n.kind == V_HIDDEN)
 					holders[{ HID, n.at, n.step }].push_back(x);
 				else if (n.kind == V_PARTIAL)
@@ -107,7 +107,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 			for (const auto &[qi, held] : partials)
 				if ((int)held.size() >= allreduces(qi.first, qi.second))
 					holders[{ PART, qi.first, qi.second }].push_back(x);
-			for (const auto &[i, t] : c.ys)
+			for (const auto &[i, t] : c.kept.ys)
 				if (t.token != NO_TOKEN)
 					holders[{ TOK, 0, i }].push_back(x);
 		}
@@ -118,7 +118,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 		if (it != k.requests.end() && it->second.attempt == attempt) {
 			if (st != nodes[x].fake.states.end())
 				done[x] = step_of(st->second.n_past);
-			else if (start < 0 && it->second.has_state)
+			else if (start < 0 && it->second.state.held)
 				done[x] = -1;	// it holds the empty state (it heard of the attempt while ready, R6);
 						// one that heard while loading its shard takes a node's state or none
 		} else if (start < 0 && (it == k.requests.end() || it->second.attempt < attempt))

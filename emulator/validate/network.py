@@ -6,10 +6,10 @@ import sys
 import time
 from pathlib import Path
 
-from emulator import cpus as cpumod
 from emulator import network as netgraph
+from emulator import stats
 from emulator import topo as topomod
-from emulator.harness import collect, node_usage, proc_stat, run_nodes, spawn, up
+from emulator.harness import collect, node_usage, run_nodes, spawn, up
 from emulator.validate.common import BUILD, fmt_stats, hist_merge, hist_stats, late, start_at, tree32
 
 
@@ -48,7 +48,7 @@ def net_checks(t, cfg):
         topo, nodes = st["topo"], st["topo"]["nodes"]
         f = topo["dilation"]
         hosts = Path(st["run_dir"]) / "hosts.tsv"
-        cpus = cpumod.parse_list(topo["cpu"]["cpus"])
+        cpus = stats.parse_list(topo["cpu"]["cpus"])
         acc, fab = topo["access"], topo["fabric"]
         t.log(f"== {topo['name']}: {len(nodes)} nodes, {topo['topology']}, {topo['leaves']} access switch(es); access "
               f"{acc['rate']} {acc['delay']}" + (f", fabric {fab['rate']} {fab['delay']}" if fab else "") +
@@ -90,11 +90,11 @@ def net_checks(t, cfg):
         mesh = []
         for period_us in (100000, 10000, 2000):         # emulated time
             s = start_at()
-            ps0, (nu0, _) = proc_stat(cpus), node_usage(topo)
+            ps0, (nu0, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(topo)
             r = run_nodes(t, st, {n["id"]: [BUILD / "latency", "--hosts", hosts, "--self", n["id"], "--size", size,
                                             "--period-us", round(period_us * f), "--start", s,
                                             "--dur", d * f] for n in nodes}, f"mesh-{period_us}")
-            ps1, (nu1, _) = proc_stat(cpus), node_usage(topo)
+            ps1, (nu1, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(topo)
             sent = sum(x["sent"] for x in r.values())
             recv = sum(x["recv"] for x in r.values())
             row = {"period_us": period_us, "msgs_per_s": round(sent / d), "wall_msgs_per_s": round(sent / d / f),

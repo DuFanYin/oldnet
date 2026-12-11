@@ -29,16 +29,16 @@ struct Stalls {
 	{
 		std::erase_if(seen, [&](const auto &e) { return !protocol.requests.count(e.first); });
 		for (const auto &[k, c] : protocol.requests) {
-			if (t - c.last_client > protocol.lay.ns(protocol.set.gone_ms))	// no client asks about it now
+			if (t - c.clients.last > protocol.lay.ns(protocol.set.gone_ms))	// no client asks about it now
 				continue;
-			const int64_t at = ((int64_t)attempt_count(c.attempt) << 32) + (c.has_state ? c.done : NO_STATE);
+			const int64_t at = ((int64_t)attempt_count(c.attempt) << 32) + (c.state.held ? c.state.done : NO_STATE);
 			auto it = seen.find(k);
 			if (it == seen.end() || it->second.first != at) {
 				seen[k] = { at, t };
 				continue;
 			}
 			const uint64_t since = it->second.second;
-			if (c.last >= 0 && c.done >= c.last)
+			if (c.known.last >= 0 && c.state.done >= c.known.last)
 				continue;
 			if (t - since < 1000000000ULL)
 				continue;
@@ -68,7 +68,7 @@ std::string protocol_counts(const NodeProtocol &k)
 		 (unsigned long long)c.answered_bytes, (unsigned long long)c.checkpoints_pushed, (unsigned long long)c.checkpoints_pushed_bytes,
 		 (unsigned long long)c.checkpoints_answered, (unsigned long long)c.checkpoints_answered_bytes, (unsigned long long)c.pulls,
 		 (unsigned long long)c.pulls_at_once, (unsigned long long)c.pulled_partials, (unsigned long long)c.pulled_inputs,
-		 (unsigned long long)c.pulled_tokens, (unsigned long long)c.said_no, (unsigned long long)k.held_most);
+		 (unsigned long long)c.pulled_tokens, (unsigned long long)c.said_no, (unsigned long long)c.held_most);
 	return b;
 }
 

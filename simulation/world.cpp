@@ -37,8 +37,8 @@ void World::start_node(int n)
 	nd.on_resume.clear();
 	nd.held.clear();
 	if (nd.protocol) {
-		nd.moves += nd.protocol->moves;
-		nd.refused += nd.protocol->refused;
+		nd.moves += nd.protocol->counts.moves;
+		nd.refused += nd.protocol->counts.refused;
 	}
 	nd.protocol = std::make_unique<NodeProtocol>(lay, n, *nd.io);
 	std::vector<CheckpointHeld> checkpointed;
@@ -126,7 +126,7 @@ uint64_t World::moves() const
 {
 	uint64_t m = 0;
 	for (const Node &nd : nodes)
-		m += nd.moves + (nd.protocol ? nd.protocol->moves : 0);
+		m += nd.moves + (nd.protocol ? nd.protocol->counts.moves : 0);
 	return m;
 }
 
@@ -134,7 +134,7 @@ uint64_t World::refused() const
 {
 	uint64_t m = 0;
 	for (const Node &nd : nodes)
-		m += nd.refused + (nd.protocol ? nd.protocol->refused : 0);
+		m += nd.refused + (nd.protocol ? nd.protocol->counts.refused : 0);
 	return m;
 }
 

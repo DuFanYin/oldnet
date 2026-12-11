@@ -27,10 +27,10 @@ copies one after another over TCP or one by multicast, the links, reading).
 
 At the bandwidth cap ("corrected"): resctrl's cap does not hold for a node that reads in bursts
 (python -m emulator.validate burst: up to 1.7 times the cap at 2.4 ms on, 3.1 ms off), as nodes of split layers
-and nodes with the CPU padded do. With the bandwidth each node read at (memory_bandwidth(), MBM),
-its memory-bound time (with the CPU padded, EV_CPU; else its compute) is scaled to the cap (the
-device's bandwidth, summary.json's mem_bw), and the time per token corrected: along the critical
-path in a pipeline, by each stage's mean change with split layers.
+and nodes with the CPU padded do. With the bandwidth each node read at (summary.json's mbm: its resctrl
+group's monitoring counter, MBM, over its computing time), its memory-bound time (with the CPU padded,
+EV_CPU; else its compute) is scaled to the cap (the device's bandwidth, summary.json's mem_bw), and the time
+per token corrected: along the critical path in a pipeline, by each stage's mean change with split layers.
 """
 import argparse
 import json
@@ -129,39 +129,13 @@ def node_steps(events):
 
 def cap_factors(summary):
     """Per node, how much longer its memory-bound time is at the bandwidth cap than at the bandwidth
-    it read at (MBM, memory_bandwidth()): measured / cap - 1; None without MBM. resctrl lets bursts through
+    it read at (summary.json's mbm, from MBM): measured / cap - 1; None without MBM. resctrl lets bursts through
     (python -m emulator.validate burst), so the measured bandwidth is above the cap."""
     gbs = (summary.get("mbm") or {}).get("gb_s")
     if not gbs or None in gbs:
         return None
     cap = summary.get("mem_bw") or PIPE_GBS
     return [g / cap - 1 for g in gbs]
-
-
-def memory_bandwidth(t, before, after, f):
-    """Each node's memory bandwidth while computing: the bytes its resctrl group read (MBM, before and
-    after the client) over the time its steps computed (with the CPU padded, the memory-bound time),
-    in emulated GB/s (times the dilation), and the bytes per step, into the run's summary (t, a
-    harness Test). Checks the bytes the plan assumes and the bandwidth the caps give."""
-    if None in before or None in after:
-        t.log("memory bandwidth: no MBM counters")
-        return
-    comp, mem, steps = {}, {}, {}
-    for (_, _, node), d in node_steps(load(t.out)).items():
-        if "compute" in d:
-            comp[node] = comp.get(node, 0) + d["compute"]
-            steps[node] = steps.get(node, 0) + d["n"]
-        if "mem" in d:
-            mem[node] = mem.get(node, 0) + d["mem"]
-    if mem:
-        comp = mem
-    gbs = [round((b - a) / (comp.get(i, 0) / 1e9) * f / 1e9, 2) if comp.get(i) else None
-           for i, (a, b) in enumerate(zip(before, after, strict=True))]
-    per = [round((b - a) / steps[i] / 2**20, 1) if steps.get(i) else None
-           for i, (a, b) in enumerate(zip(before, after, strict=True))]
-    t.data["mbm"] = {"gb_s": gbs, "mib_per_step": per}
-    t.log(f"memory bandwidth while computing (MBM), emulated GB/s per node: {' '.join(str(x) for x in gbs)}")
-    t.log(f"  MiB read per step (prefill included): {' '.join(str(x) for x in per)}")
 
 
 def breakdown(run):

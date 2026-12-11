@@ -220,31 +220,34 @@ def multicast(t, topo):
 
 def main():
     h.need_root("verify")
+    h.end_on("verify")
     if not ACTIVE.exists():
         sys.exit("verify: nothing is up")
     topo = json.loads(ACTIVE.read_text())["topo"]
     launch.build()
     t = h.Test(f"topo-{topo['name']}", "emulator")
-    t.log(f"{topo['name']}: {len(topo['nodes'])} nodes, {topo['topology']}, {topo['leaves']} access switch(es), "
-          f"{len(topo['switches']) - topo['leaves']} above")
-    bad = readback(topo)
-    t.log(f"read back: {'as the graph' if not bad else f'{len(bad)} differences'}")
-    before = tx_packets(topo)
-    bad += pings(t, topo)
-    after = tx_packets(topo)
-    bad += fabric_pings(t, topo)
-    if topo["topology"] == "leaf-spine":
-        spines = [s["name"] for s in topo["switches"] if "subnet" not in s]
-        per = {s: sum(after[k][0] - before[k][0] for k in after if k[0] == s and k in before) for s in spines}
-        t.log("pings through each spine: " + ", ".join(f"{s} {v}" for s, v in per.items()))
-        t.data["spines"] = per
-        bad += [f"{s} carried no pings" for s, v in per.items() if v < 10]
-    bad += multicast(t, topo)
-    t.data["bad"] = bad
-    for b in bad:
-        t.log(f"FAIL {b}")
-    t.log("PASS" if not bad else f"FAIL: {len(bad)} problems")
-    t.save()
+    try:
+        t.log(f"{topo['name']}: {len(topo['nodes'])} nodes, {topo['topology']}, {topo['leaves']} access switch(es), "
+              f"{len(topo['switches']) - topo['leaves']} above")
+        bad = readback(topo)
+        t.log(f"read back: {'as the graph' if not bad else f'{len(bad)} differences'}")
+        before = tx_packets(topo)
+        bad += pings(t, topo)
+        after = tx_packets(topo)
+        bad += fabric_pings(t, topo)
+        if topo["topology"] == "leaf-spine":
+            spines = [s["name"] for s in topo["switches"] if "subnet" not in s]
+            per = {s: sum(after[k][0] - before[k][0] for k in after if k[0] == s and k in before) for s in spines}
+            t.log("pings through each spine: " + ", ".join(f"{s} {v}" for s, v in per.items()))
+            t.data["spines"] = per
+            bad += [f"{s} carried no pings" for s, v in per.items() if v < 10]
+        bad += multicast(t, topo)
+        t.data["bad"] = bad
+        for b in bad:
+            t.log(f"FAIL {b}")
+        t.log("PASS" if not bad else f"FAIL: {len(bad)} problems")
+    finally:
+        t.save()
     return 1 if bad else 0
 
 

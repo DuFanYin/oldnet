@@ -1,44 +1,76 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the container).
 
-Used by emulator.validate (the emulator's checks), experiments.baseline_llama (llama.cpp's RPC),
-experiments.run and the first phase's runtime. Each run writes to runs/<base>/<name>-<time>/: summary.txt,
-summary.json, the nodes' output, and the configs it brought up.
+Used by emulator.validate (the emulator's checks), emulator.verify, experiments.baseline_llama (llama.cpp's RPC)
+and experiments.run. A Test writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes' output,
+and the configs it brought up. The emulator comes up and goes down in the experiment's own process
+(emulator/lifecycle.py), and end_on() is the one way the experiments end on Ctrl-C, SIGTERM and SIGHUP:
+through every finally, the emulator brought down.
 """
 import json
 import os
+import signal
 import statistics
 import subprocess
 import sys
-import threading
 import time
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from emulator import ACTIVE, ROOT, cgroup, give_back, launch, need_root, rdt
-from emulator import cpus as cpumod
+from emulator import ACTIVE, ROOT, cgroup, git_version, give_back, launch, lifecycle, need_root, new_run_dir, stats
+from emulator.cpus import sibling
+from emulator.signals import ENDING, held
 
 NOISY = 0.10            # runs with more CPU busy outside the nodes than this are flagged
 DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
 CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
 
 
-class Test:
-    def __init__(self, name, base, quick=False):
-        self.name, self.quick = name, quick
-        while True:             # a run started in the same second as another waits for the next one
-            self.out = ROOT / "runs" / base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-            if not self.out.exists():
-                break
-            time.sleep(1)
-        self.out.mkdir(parents=True)
+def end_on(prog):
+    """From now on Ctrl-C, SIGTERM and SIGHUP raise SystemExit(128 + the signal) in the main thread, so that prog
+    leaves through every finally (what it started stopped, the emulator brought down): the first says so on
+    stderr; later ones are ignored, so that a second Ctrl-C does not cut that short. Every experiment's policy."""
+    def ended_by(sig, frame):
+        for s in ENDING:
+            signal.signal(s, signal.SIG_IGN)
+        os.write(2, f"{prog}: {signal.Signals(sig).name}: stopping, cleaning up first\n".encode())
+        raise SystemExit(128 + sig)
+
+    for s in ENDING:
+        signal.signal(s, ended_by)
+
+
+class Record:
+    """What an experiment keeps as it goes: its directory (out), the lines it printed (lines; with log, each also
+    appended to out/<log> at once), the host's noise (noise: Noise's records) and what goes to summary.json
+    (data). What up() and Noise use of an experiment."""
+
+    def __init__(self, out, log=None):
+        self.out = Path(out)
         self.lines, self.data, self.noise = [], {}, []
-        self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
+        self._log = open(self.out / log, "a") if log else None
 
     def log(self, s=""):
         print(s, flush=True)
         self.lines.append(s)
+        if self._log:
+            self._log.write(s + "\n")
+            self._log.flush()
+
+    def close(self):
+        if self._log:
+            self._log.close()
+            self._log = None
+
+
+class Test(Record):
+    """an emulator check or a baseline: runs/<base>/<name>-<time>/, its summary.txt the lines it printed"""
+
+    def __init__(self, name, base, quick=False):
+        super().__init__(new_run_dir(ROOT / "runs" / base, name.replace("%", "%%") + "-%Y%m%d-%H%M%S"))
+        self.name, self.quick = name, quick
+        self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
 
     def dur(self, normal, quick):
         return quick if self.quick else normal
@@ -47,22 +79,6 @@ class Test:
         (self.out / "summary.txt").write_text("\n".join(self.lines) + "\n")
         (self.out / "summary.json").write_text(json.dumps({"git": self.git, **self.data}, indent=1))
         give_back(self.out)
-
-
-def git_version(repo):
-    """Commit of a git tree, with -dirty if it has uncommitted changes (run as root on a tree owned by
-    the host user, hence safe.directory)."""
-    p = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), "describe", "--always", "--dirty",
-                        "--abbrev=7"], capture_output=True, text=True)
-    return p.stdout.strip() or None
-
-
-def emulator(*args):
-    """The emulator's command line (emulator/__main__.py), e.g. emulator("up", path); its output."""
-    p = subprocess.run([sys.executable, "-m", "emulator", *map(str, args)], cwd=ROOT, text=True, capture_output=True)
-    if p.returncode:
-        raise RuntimeError(f"emulator {' '.join(map(str, args))} failed:\n{p.stderr}{p.stdout}")
-    return p.stdout
 
 
 def toml_value(v):
@@ -129,18 +145,37 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
 
 
 @contextmanager
-def up(t, cfg):
-    """Bring up cfg (a dict, written next to the results, or a config path); always bring it down."""
+def up(t, cfg, log=None):
+    """Bring up cfg (a dict, written next to the results, or a config path) in this process, and bring it down
+    however the block ends; neither is cut short by a signal (emulator/lifecycle.py). log: where the emulator's
+    lines go (none by default). Something the teardown could not remove is printed, and raised (NotDown) unless
+    the block is already ending on an error."""
     if isinstance(cfg, dict):
         path = t.out / f"{cfg['name']}.toml"
         path.write_text(to_toml(cfg))
     else:
         path = Path(cfg)
-    emulator("up", path)
+    say = log or (lambda s: None)
+    st = None
     try:
-        yield json.loads(ACTIVE.read_text())
-    finally:
-        emulator("down")
+        with held():
+            st = lifecycle.up(path, say)
+        yield st
+    except BaseException:
+        if st is not None:
+            _down(say, raising=False)
+        raise
+    if st is not None:
+        _down(say, raising=True)
+
+
+def _down(log, raising):
+    try:
+        lifecycle.down(log)
+    except lifecycle.NotDown as e:
+        print(f"emulator: {e}", file=sys.stderr, flush=True)
+        if raising:
+            raise
 
 
 def spawn(t, st, node_id, cmd, tag):
@@ -166,88 +201,67 @@ def collect(procs, parse=True):
     return res
 
 
-def proc_stat(cpus):
-    names = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
-    want, tot = {f"cpu{c}" for c in cpus}, [0] * len(names)
-    for line in open("/proc/stat"):
-        f = line.split()
-        if f[0] in want:
-            for i in range(len(names)):
-                tot[i] += int(f[1 + i])
-    return dict(zip(names, tot, strict=True))
-
-
 def node_usage(topo):
     """CPU time of the node cgroups (usec): summed ({"usage_usec", "user_usec", "system_usec"}), and
     each node's usage_usec ({node id: usec})"""
     tot = {"usage_usec": 0, "user_usec": 0, "system_usec": 0}
     each = {}
     for n in topo["nodes"]:
-        for line in (cgroup.NODES / n["ns"] / "cpu.stat").read_text().splitlines():
-            k, v = line.split()
-            if k in tot:
-                tot[k] += int(v)
-            if k == "usage_usec":
-                each[n["id"]] = int(v)
+        v = stats.keyed(cgroup.NODES / n["ns"] / "cpu.stat")
+        for k in tot:
+            tot[k] += v.get(k, 0)
+        each[n["id"]] = v.get("usage_usec", 0)
     return tot, each
 
 
-def cpu_busy():
-    """{cpu: busy ticks} for every logical CPU (all but idle and iowait)"""
+def thread_use(busy, used, pinned, burn, dt):
+    """Per thread that nodes are pinned to, shares of dt seconds: busy (all of it, from /proc/stat), nodes (every
+    node pinned to it, ours), burn (its burner, ours too, at the lowest priority) and others (the rest: other
+    users of the host, interrupts and softirqs; not below 0). busy: {cpu: s}; used: {node: s of CPU};
+    pinned: {node: the one CPU it is pinned to}; burn: {cpu: s}. Returns {cpu: {busy, nodes, burn, others}}."""
+    ours = {}
+    for i, c in pinned.items():
+        ours[c] = ours.get(c, 0.0) + used.get(i, 0.0)
     out = {}
-    for line in open("/proc/stat"):
-        f = line.split()
-        if f[0].startswith("cpu") and f[0] != "cpu":
-            v = list(map(int, f[1:9]))
-            out[int(f[0][3:])] = sum(v) - v[3] - v[4]
+    for c in sorted(ours):
+        b, n, u = busy.get(c, 0.0), ours[c], burn.get(c, 0.0)
+        out[c] = {"busy": round(b / dt, 4), "nodes": round(n / dt, 4), "burn": round(u / dt, 4),
+                  "others": round(max(0.0, b - n - u) / dt, 4)}
     return out
-
-
-def sibling(cpu):
-    """the other hardware thread of cpu's core, or None"""
-    p = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
-    others = [c for c in cpumod.parse_list(p.read_text().strip()) if c != cpu] if p.exists() else []
-    return others[0] if others else None
 
 
 class Noise:
     """CPU time on the experiment's CPUs not charged to any node cgroup (nor to the burners) while it runs:
-    other users of the shared host, plus interrupts and softirqs (network processing) that land there. Also,
-    per node, the same on its own CPU, and how busy the other thread of its core was (whoever ran
-    there: it shares the core) and whether a node of ours is pinned there."""
+    other users of the shared host, plus interrupts and softirqs (network processing) that land there
+    (other_cpu). Also per thread that nodes are pinned to (thread_use()): how busy it was in all, by our nodes, by
+    its burner and by others; and how busy the other thread of its core was (whoever ran there: it shares the
+    core) and whether nodes of ours are pinned there too."""
 
     def __init__(self, t, st, tag):
         self.t, self.topo, self.tag = t, st["topo"], tag
-        self.cpus = cpumod.parse_list(self.topo["cpu"]["cpus"])
-        self.node_cpu = {n["id"]: cpumod.parse_list(n["cpus"]) for n in self.topo["nodes"]}
+        self.cpus = stats.parse_list(self.topo["cpu"]["cpus"])
+        self.node_cpu = {n["id"]: stats.parse_list(n["cpus"]) for n in self.topo["nodes"]}
 
     def __enter__(self):
-        self.ps, (self.nu, self.each), self.t0 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
-        self.cb = cpu_busy()
+        self.ps, (self.nu, self.each), self.t0 = stats.proc_stat(), node_usage(self.topo), time.monotonic()
         self.burn = cgroup.burn_usage()
         return self
 
     def __exit__(self, *exc):
-        ps, (nu, each), t1 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
-        cb = cpu_busy()
+        ps, (nu, each), t1 = stats.proc_stat(), node_usage(self.topo), time.monotonic()
         tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
-        busy = sum(ps[k] - self.ps[k] for k in ps if k not in ("idle", "iowait")) / tick
+        busy = {c: (stats.busy(ps[c]) - stats.busy(self.ps[c])) / tick for c in ps if c in self.ps}
         burn = {c: (u - self.burn.get(c, 0)) / 1e6 for c, u in cgroup.burn_usage().items()}    # ours, idle
-        other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6 - sum(burn.values())) / (
-            len(self.cpus) * dt)
-        pinned = {c: i for i, cs in self.node_cpu.items() if len(cs) == 1 for c in cs}
-        nodes = []
-        for i, cs in self.node_cpu.items():
-            if len(cs) != 1:            # per node only for nodes with a CPU of their own
-                continue
-            c = cs[0]
+        other = max(0.0, sum(busy.get(c, 0.0) for c in self.cpus) - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6
+                    - sum(burn.values())) / (len(self.cpus) * dt)
+        pinned = {i: cs[0] for i, cs in self.node_cpu.items() if len(cs) == 1}
+        used = {i: (each[i] - self.each.get(i, 0)) / 1e6 for i in each}
+        threads = []
+        for c, x in thread_use(busy, used, pinned, burn, dt).items():
             s = sibling(c)
-            mine = (each[i] - self.each[i]) / 1e6
-            nodes.append({"id": i, "cpu": c, "busy": round(mine / dt, 4),
-                          "other": round(max(0.0, (cb[c] - self.cb[c]) / tick - mine - burn.get(c, 0)) / dt, 4),
-                          "sibling": s, "sibling_node": pinned.get(s),
-                          "sibling_busy": round((cb[s] - self.cb[s]) / tick / dt, 4) if s is not None else None})
-        self.t.noise.append({"tag": self.tag, "other_cpu": round(other, 4), "nodes": nodes})
+            threads.append({"cpu": c, **x, "sibling": s, "sibling_nodes": s in pinned.values(),
+                            "sibling_busy": round(busy[s] / dt, 4) if s in busy else None})
+        self.t.noise.append({"tag": self.tag, "other_cpu": round(other, 4), "threads": threads})
         return False
 
 
@@ -257,82 +271,40 @@ def run_nodes(t, st, cmds, tag, parse=True):
         return collect({i: spawn(t, st, i, c, tag) for i, c in cmds.items()}, parse)
 
 
-def log_noise(t):
-    xs = [n["other_cpu"] for n in t.noise]
-    if xs:
-        worst = max(t.noise, key=lambda n: n["other_cpu"])
-        t.log(f"== CPU busy outside the node cgroups on the experiment's CPUs (other host users, irq, "
-              f"softirq), per run: mean {statistics.mean(xs):.1%}, max {worst['other_cpu']:.1%} ({worst['tag']})")
-        noisy = [n for n in t.noise if n["other_cpu"] > NOISY]
-        if noisy:
-            t.log(f"   over {NOISY:.0%} (treat with care or rerun): " +
-                  ", ".join(f"{n['tag']} {n['other_cpu']:.0%}" for n in noisy))
-        for n in t.noise:
-            if n.get("nodes"):
-                on_own = max(x["other"] for x in n["nodes"])
-                free = [x for x in n["nodes"] if x["sibling_node"] is None and x["sibling_busy"] is not None]
-                t.log(f"   {n['tag']}: others on a node's own CPU up to {on_own:.1%}" +
-                      (f"; on the free other thread of its core up to {max(x['sibling_busy'] for x in free):.1%}"
-                       if free else "; every other thread holds a node"))
-    t.data["other_cpu"] = t.noise
-
-
-class AnonPeak:
-    """Each node's most anonymous memory while it lasts (its cgroup's memory.stat anon, read every
-    interval s): what its process holds, without the page cache its file reads leave, which memory.peak
-    counts. .peak: bytes per node."""
-
-    def __init__(self, topo, interval=2.0):
-        self.topo, self.interval = topo, interval
-        self.peak = [0] * len(topo["nodes"])
-        self._stop = threading.Event()
-
-    def sample(self):
-        for i, n in enumerate(self.topo["nodes"]):
-            try:
-                stat = (cgroup.NODES / n["ns"] / "memory.stat").read_text()
-            except OSError:
-                continue
-            anon = next((int(line.split()[1]) for line in stat.splitlines() if line.startswith("anon ")), 0)
-            self.peak[i] = max(self.peak[i], anon)
-
-    def _run(self):
-        while not self._stop.wait(self.interval):
-            self.sample()
-
-    def __enter__(self):
-        self.sample()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        self._stop.set()
-        self._thread.join()
-        self.sample()
-        return False
-
-
-def mbm_bytes(topo):
-    """per node, the bytes it has read from memory so far: MBM's mbm_total_bytes of its resctrl group in
-    its CCD's L3 domain (a group spans the k-th CPU set of every CCD); None where no counter is
-    available or another node of its CCD shares its group"""
-    def l3(n):      # its CCD's L3 id; no id, no counter (OSError)
-        cpu = cpumod.parse_list(n["cpus"])[0]
-        return int(Path(f"/sys/devices/system/cpu/cpu{cpu}/cache/index3/id").read_text())
-
-    try:
-        where = [(n["rdt"], l3(n)) for n in topo["nodes"]]
-    except (KeyError, OSError, ValueError):
-        return [None] * len(topo["nodes"])
-    out = []
-    for group, dom in where:
-        try:
-            out.append(None if where.count((group, dom)) > 1 else
-                       int((rdt.group_dir(group) / "mon_data" / f"mon_L3_{dom:02d}" / "mbm_total_bytes").read_text()))
-        except (OSError, ValueError):
-            out.append(None)
+def noise_lines(noise):
+    """the lines that say what Noise recorded (its records, a list)"""
+    xs = [n["other_cpu"] for n in noise]
+    if not xs:
+        return []
+    worst = max(noise, key=lambda n: n["other_cpu"])
+    out = [f"== CPU busy outside the node cgroups on the experiment's CPUs (other host users, irq, "
+           f"softirq), per run: mean {statistics.mean(xs):.1%}, max {worst['other_cpu']:.1%} ({worst['tag']})"]
+    noisy = [n for n in noise if n["other_cpu"] > NOISY]
+    if noisy:
+        out.append(f"   over {NOISY:.0%} (treat with care or rerun): " +
+                   ", ".join(f"{n['tag']} {n['other_cpu']:.0%}" for n in noisy))
+    for n in noise:
+        ths = n.get("threads")
+        if ths:
+            w = max(ths, key=lambda x: x["others"])
+            free = [x for x in ths if not x["sibling_nodes"] and x["sibling_busy"] is not None]
+            line = (f"   {n['tag']}: per thread of our nodes, others up to {w['others']:.1%} (CPU {w['cpu']}: busy "
+                    f"{w['busy']:.1%}, our nodes {w['nodes']:.1%}, burner {w['burn']:.1%}), mean "
+                    f"{statistics.mean(x['others'] for x in ths):.1%}")
+            if free:
+                f = max(free, key=lambda x: x["sibling_busy"])
+                line += (f"; their core's other thread, free of nodes, busy up to {f['sibling_busy']:.1%} "
+                         f"(CPU {f['sibling']})")
+            else:
+                line += "; every other thread of their cores holds nodes too"
+            out.append(line)
     return out
+
+
+def log_noise(t):
+    for line in noise_lines(t.noise):
+        t.log(line)
+    t.data["other_cpu"] = t.noise
 
 
 def needs_root_and_nothing_up(prog):

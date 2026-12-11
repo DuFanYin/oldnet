@@ -1,22 +1,17 @@
-// A node's compute side (the protocol's Compute) on the model (model/): its shard's
-// weights, the requests' states, and their steps.
+// A node's compute side (the protocol's Compute) on the model (model/): its shard (shard.h), the requests'
+// states, and their steps.
 //
 // Each request with a state here has a thread of its own that does what the protocol asks of it in
 // order: steps, snapshots, restores, and at last forgetting it. The node's CPU (its Runner) is held
-// by one of them at a time, taken in turn (first come, first served). A step that reaches an all-reduce
-// gives its partial sum to the protocol, gives up the CPU and waits for the sum (sum_in): meanwhile another
-// request's step is computed. That is all that keeps several requests from waiting on
-// each other in a circle (yielding, the design notes).
+// by one of them at a time, taken in turn (Turns). A step that reaches an all-reduce gives its partial
+// sum to the protocol, gives up the CPU and waits for the sum (sum_in): meanwhile another request's
+// step is computed. That is all that keeps several requests from waiting on each other in a circle
+// (yielding, the design notes).
 //
 // forget, restore and load leave what was asked before them: a step under way stops at its next
 // all-reduce (its state is given up), and one between its last all-reduce and its end finishes and calls back
-// as usual (the protocol drops what is not of its request's state version and load epoch).
-//
-// A shard load begins once every request's thread is done; the old shard goes first.
-// Every shard is read from the plan's one model file; storage_mbs makes a read from storage take as
-// long as it would. A shard the storage does not hold is first fetched over the network from the
-// node the protocol names (fetch.h): as many bytes as the shard's, as fast as the links and the source
-// let them go; a fetch that fails is a read that fails.
+// as usual (the protocol drops what is not of its request's state version and load epoch). A shard
+// load begins once every request's thread is done.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -24,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -32,6 +28,7 @@
 #include "runtime/endpoint.h"
 #include "runtime/loop.h"
 #include "runtime/plan.h"
+#include "runtime/shard.h"
 #include "runtime/store.h"
 
 struct RealCompute : Compute {
@@ -58,14 +55,6 @@ struct RealCompute : Compute {
 	std::string times_line() const;
 
 private:
-	// the CPU, taken in turn
-	struct Cpu {
-		std::mutex mu;
-		std::condition_variable cv;
-		uint64_t next = 0, serving = 0;
-		void lock();
-		void unlock();
-	};
 	struct Op {
 		enum Kind { STEP, SNAPSHOT, RESTORE, FORGET } kind = STEP;
 		Op() = default;
@@ -98,22 +87,17 @@ private:
 	Loop &loop;
 	Endpoint &net;
 	DiskStore &disk;
-	int n_layer = 0;
-	int64_t n_vocab = 0;
 	// the loop's thread
 	std::map<uint32_t, std::shared_ptr<RequestState>> requests;
 	std::vector<std::shared_ptr<RequestState>> dying;
 	uint64_t op_no = 0;
 	Slice slice_main;			// the shard being read or held: its all-reduces (sum)
-	std::atomic<uint64_t> load_no{ 0 };
-	// held with the CPU
-	Cpu cpu;
-	ggml_backend_t be = nullptr;
-	std::unique_ptr<Model> model;
-	std::unique_ptr<Runner> runner;
-	Slice slice;
-	uint32_t load_epoch = 0;
-	std::mutex load_mu;		// one shard load at a time
+	struct Backend {
+		ggml_backend_t be;
+		~Backend() { ggml_backend_free(be); }
+	} backend;
+	Turns cpu;
+	ShardSlot slot;				// held with the CPU
 
 	std::shared_ptr<RequestState> request_of(uint32_t c);
 	void push(RequestState &c, Op &&op, bool cut);
@@ -122,10 +106,6 @@ private:
 	void step(RequestState &c, Op &op);
 	bool wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
 		      std::vector<char> &sum, uint64_t &cpu_ns);
-	void load_shard(int shard, int from, uint32_t load_epoch_, uint64_t no, bool stored,
-			std::vector<std::shared_ptr<RequestState>> wait_for);
-	bool fetch(int shard, int from, uint64_t no, double bytes, double lazy);
-	void load_failed(uint32_t load_epoch_);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
 	// the step could not be done or the state not taken: the protocol is told the state is gone
@@ -135,8 +115,11 @@ private:
 	}
 	// a shard's all-reduces of its layers: two a layer; the head's is the next
 	static uint32_t head_allreduces(const Slice &p) { return 2 * (uint32_t)(p.last - p.first + 1); }
-	Slice slice_of(int shard) const
-	{
-		return shard_slice(plan.lay.G, plan.lay.P, plan.lay.stage(shard), plan.lay.rank(shard), n_layer, n_vocab);
-	}
 };
+
+// An all-reduce's sum, the same on every node: partial sums added in rank order (add_partials, as the
+// reference adds them); of the head's partial sums (the best token of each shard's rows and its logit), the
+// one with the highest logit, the lower rank of equals. Partial sums of different sizes, or not of floats:
+// none, and why says so. break_sum (plan.h): 1 adds them in the reverse order (the same bits when there
+// are two), 2 puts every word of the sum one unit in the last place off.
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, int break_sum, std::string &why);

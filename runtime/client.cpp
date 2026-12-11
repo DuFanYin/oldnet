@@ -28,7 +28,7 @@ static void write_out(const std::string &path, const ClientProtocol &c)
 	fprintf(f, "\nms");
 	for (uint64_t t : c.tok_t)
 		fprintf(f, " %.1f", (t - c.t0) / 1e6);
-	fprintf(f, "\nrecomputations %zu assigns %llu\n", c.recomputations.size(), (unsigned long long)c.assigns);
+	fprintf(f, "\nrecomputations %zu assigns %llu\n", c.counts.recomputations.size(), (unsigned long long)c.counts.assigns);
 	fclose(f);
 }
 

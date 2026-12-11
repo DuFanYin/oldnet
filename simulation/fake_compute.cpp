@@ -284,7 +284,7 @@ void World::mem_tick()
 		for (const auto &[k, r] : nd.fake.runs)
 			if (r.begun)
 				T = std::max(T, r.job.T);
-		double mb = fc.mem_base + fc.mem_tok_kb * T / 1024 + nd.protocol->held_now / 1048576.0;
+		double mb = fc.mem_base + fc.mem_tok_kb * T / 1024 + nd.protocol->counts.held_now / 1048576.0;
 		for (const auto &[k, st] : nd.fake.states)
 			mb += fc.graph_mb + fc.state_kb * st.n_past / 1024;
 		mem_most = std::max(mem_most, mb);

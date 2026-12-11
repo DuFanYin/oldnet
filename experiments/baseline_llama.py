@@ -108,10 +108,11 @@ def rpc_session(t, cfg, a, bench, tag):
                   f"{max(peaks[1:]) / 2**30:.2f} GiB")
             t.data.setdefault("memory_peak_gib", {})[tag] = [round(p / 2**30, 3) for p in peaks]
         finally:
-            for p in servers.values():
-                p.terminate()
-            for p in servers.values():
-                p.wait()
+            with h.held():
+                for p in servers.values():
+                    p.terminate()
+                for p in servers.values():
+                    p.wait()
     return res, wall, {"to_node0_bytes": tx1 - tx0, "from_node0_bytes": rx1 - rx0}, f
 
 
@@ -184,6 +185,7 @@ def main():
     ap.add_argument("--warm", action="store_true", help="load once over undilated links first to fill the tensor cache")
     a = ap.parse_args()
     h.needs_root_and_nothing_up("experiments.baseline_llama")
+    h.end_on("experiments.baseline_llama")
     if not MODEL.exists():
         sys.exit(f"experiments.baseline_llama: no model at {MODEL}")
     name = ("single" if a.single else "single-pi" if a.single_pi else

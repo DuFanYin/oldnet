@@ -25,7 +25,7 @@ Msg NodeProtocol::msg(Kind k, uint32_t req_id_, uint64_t attempt) const
 	// to this node, itself or through others: only a client makes this newer
 	auto it = requests.find(req_id_);
 	if (it != requests.end())
-		m.h.age = (uint16_t)std::min<uint64_t>(65535, (now - it->second.last_client + 999999999ULL) / 1000000000ULL);
+		m.h.age = (uint16_t)std::min<uint64_t>(65535, (now - it->second.clients.last + 999999999ULL) / 1000000000ULL);
 	return m;
 }
 
@@ -71,10 +71,10 @@ RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 		RequestState &c = requests[id_];
 		c.id = id_;
 		c.attempt = attempt;
-		c.top = attempt_start(attempt);
-		c.has_state = ready && c.top < 0;
-		c.last_client = now;
-		if (!c.has_state)
+		c.heard.top = attempt_start(attempt);
+		c.state.held = ready && c.heard.top < 0;
+		c.clients.last = now;
+		if (!c.state.held)
 			from_checkpoint(c);
 		return c;
 	}
@@ -85,33 +85,33 @@ RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 
 void NodeProtocol::drop_state(RequestState &c)
 {
-	if (c.has_state || c.computing)
+	if (c.state.held || c.computing.on)
 		cmp.forget(c.id);
-	c.state_version++;
-	c.has_state = false;
-	c.computing = c.snapping = false;
-	c.allreduce = -1;
-	c.allreduces_done = 0;
-	c.told_step = -1;
-	c.told_allreduces = 0;
-	c.done = -1;
-	c.n_past = 0;
-	c.vals.clear();
+	c.state.version++;
+	c.state.held = false;
+	c.computing.on = c.transfer.snapping = false;
+	c.computing.allreduce = -1;
+	c.computing.allreduces_done = 0;
+	c.heard.told_step = -1;
+	c.heard.told_allreduces = 0;
+	c.state.done = -1;
+	c.state.n_past = 0;
+	c.kept.vals.clear();
 	unblock(c);
-	c.block.clear();
-	c.state_for.clear();
-	c.trimmed = NO_STATE;
+	c.wait.block.clear();
+	c.transfer.asked_by.clear();
+	c.kept.trimmed = NO_STATE;
 }
 
 // what it waited for is no longer what it waits for
 void NodeProtocol::unblock(RequestState &c)
 {
-	c.t_block = now;
-	c.t_pulled = 0;
-	c.gap = 0;
-	c.no.clear();
-	c.stuck = c.wide = false;
-	c.t_wide = 0;
+	c.wait.t_block = now;
+	c.wait.t_pulled = 0;
+	c.wait.gap = 0;
+	c.wait.no.clear();
+	c.wait.stuck = c.wait.wide = false;
+	c.wait.t_wide = 0;
 }
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
@@ -120,10 +120,10 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 {
 	drop_state(c);
 	c.attempt = attempt;
-	c.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
-	c.common = attempt_start(attempt);	// M48: the common checkpoint belongs to an attempt
-	c.has_state = ready && c.top < 0;
-	if (!c.has_state)
+	c.heard.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
+	c.checkpoints.common = attempt_start(attempt);	// M48: the common checkpoint belongs to an attempt
+	c.state.held = ready && c.heard.top < 0;
+	if (!c.state.held)
 		from_checkpoint(c);
 }
 
@@ -134,9 +134,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	if (!started || src < 0 || src == id)
 		return;
 	if (src < lay.N)
-		directory[src].heard = now;
-	if (src < lay.N && via < 0)
-		directory[src].direct = now;
+		directory.heard_from(src, now, via < 0);
 	switch ((Kind)m.h.type) {
 	case K_RECORD:
 		record_msg(m);
@@ -161,9 +159,9 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	}
 	const bool known = requests.count(m.h.req_id) != 0;
 	RequestState &c = request_state(m.h.req_id, m.h.attempt);
-	c.last_client = known ? std::max(c.last_client, seen) : seen;
+	c.clients.last = known ? std::max(c.clients.last, seen) : seen;
 	if (src >= lay.N)
-		c.clients[src] = now;
+		c.clients.heard[src] = now;
 	switch ((Kind)m.h.type) {
 	case K_REQUEST:
 		request_in(c, m);
@@ -177,9 +175,9 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	case K_POLL:
 		// the client's common checkpoint (M45): the checkpoints older than the greatest one heard in this attempt
 		// go (M48: a poll of an older attempt is late, its common checkpoint is not this attempt's)
-		if (m.h.attempt == c.attempt && (int32_t)m.h.pos > c.common) {
-			c.common = (int32_t)m.h.pos;
-			drop_checkpoints(c.id, c.common);
+		if (m.h.attempt == c.attempt && (int32_t)m.h.pos > c.checkpoints.common) {
+			c.checkpoints.common = (int32_t)m.h.pos;
+			drop_checkpoints(c.id, c.checkpoints.common);
 		}
 		tell(REC_POLL, { src }, m.h.step);
 		break;
@@ -204,11 +202,11 @@ void NodeProtocol::tick(uint64_t t)
 		return;
 	if (now - last_said >= lay.ns(set.poll_ms)) {	// R5, every poll period
 		last_said = now;
-		tell(REC_PERIODIC, neighbours(shard));
+		tell(REC_PERIODIC, directory.neighbours(shard));
 		versions_due();
 		// a request no client asked about for a long time goes
 		for (auto it = requests.begin(); it != requests.end();) {
-			if (now - it->second.last_client > (uint64_t)(set.expire_s * 1e9)) {
+			if (now - it->second.clients.last > (uint64_t)(set.expire_s * 1e9)) {
 				drop_state(it->second);
 				drop_checkpoints(it->first, INT32_MAX);
 				it = requests.erase(it);

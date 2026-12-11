@@ -9,6 +9,7 @@ import tomllib
 from emulator import cpus as cpumod
 from emulator import network
 from emulator.devices import DEVICES
+from emulator.stats import fmt_list, parse_list
 
 IMPLS = ("netem",)
 PLACEMENTS = ("ccd", "spread", "pack", "interleave")
@@ -111,7 +112,7 @@ def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
     every CCD. Sets node["rdt"] to the group's name."""
     sets = {}                                     # cpus -> (ccd, first cpu, nodes)
     for n in nodes:
-        cpus = cpumod.parse_list(n["cpus"])
+        cpus = parse_list(n["cpus"])
         ccds = {cpu_info[c][0] for c in cpus}
         if len(ccds) > 1:
             raise ConfigError(f"emulation.rdt: node {n['id']} spans CCDs {sorted(ccds)}")
@@ -194,16 +195,16 @@ def build(cfg, limits, cpu_info):
         raise ConfigError(f"nodes.placement: {placement!r}, one of {', '.join(PLACEMENTS)}")
 
     # CPUs for this experiment, inside the container's cpuset
-    want = cpumod.parse_list(nodes_cfg["cpus"]) if "cpus" in nodes_cfg else list(limits["cpus"])
+    want = parse_list(nodes_cfg["cpus"]) if "cpus" in nodes_cfg else list(limits["cpus"])
     outside = sorted(set(want) - set(limits["cpus"]))
     if outside:
-        raise ConfigError(f"nodes.cpus: {cpumod.fmt_list(outside)} are outside the container's cpuset "
-                          f"{cpumod.fmt_list(limits['cpus'])}; widen it with docker update --cpuset-cpus")
+        raise ConfigError(f"nodes.cpus: {fmt_list(outside)} are outside the container's cpuset "
+                          f"{fmt_list(limits['cpus'])}; widen it with docker update --cpuset-cpus")
     workers = count - 1 if head else count
     need = workers * share + (hshare or 0)
     if need > len(want):
         raise ConfigError(f"{count} nodes need {float(need):g} CPUs, but only "
-                          f"{len(want)} are available ({cpumod.fmt_list(want)})")
+                          f"{len(want)} are available ({fmt_list(want)})")
     total_mem = workers * mem + (hmem or 0)
     if limits.get("memory") and total_mem > limits["memory"]:
         raise ConfigError(f"{count} nodes need {total_mem >> 20} MiB, more than the "
@@ -289,7 +290,7 @@ def build(cfg, limits, cpu_info):
         nodes.append({
             "id": i,
             "ns": f"n{i}",            # network namespace and cgroup name
-            "cpus": cpumod.fmt_list(placed[i]),
+            "cpus": fmt_list(placed[i]),
             "profile": head if head and i == 0 else pname,
             "share": float(hshare if head and i == 0 else share),
             "memory": hmem if head and i == 0 else mem,
@@ -304,7 +305,7 @@ def build(cfg, limits, cpu_info):
     warnings = []
     if placement == "ccd" and mode == "pin":
         for x in range(graph["leaves"]):
-            ccds = {cpu_info[c][0] for n in nodes if n["leaf"] == x for c in cpumod.parse_list(n["cpus"])}
+            ccds = {cpu_info[c][0] for n in nodes if n["leaf"] == x for c in parse_list(n["cpus"])}
             if len(ccds) > 1:
                 warnings.append(f"access switch {x}'s nodes span CCDs {sorted(ccds)}")
 
@@ -319,8 +320,8 @@ def build(cfg, limits, cpu_info):
         "head": {"name": head, "cpu": float(hshare), "memory": hmem} if head else None,
         "dilation": float(dilation),
         "rdt": rdt,
-        "burn": sorted({c for n in nodes for c in cpumod.parse_list(n["cpus"])}) if burn else [],
-        "cpu": {"mode": mode, "placement": placement, "cpus": cpumod.fmt_list(want),
+        "burn": sorted({c for n in nodes for c in parse_list(n["cpus"])}) if burn else [],
+        "cpu": {"mode": mode, "placement": placement, "cpus": fmt_list(want),
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,
         "warnings": warnings,

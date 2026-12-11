@@ -49,7 +49,7 @@ target_link_libraries(pad-bench model)
 # protocol/: the distributed system's rules, using the model only through Model, State, Runner and Exchange
 add_library(protocol STATIC protocol/layout.cpp protocol/msg.cpp protocol/node.cpp protocol/record.cpp
             protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/relay.cpp protocol/client.cpp
-            protocol/checkpoints.cpp protocol/admit.cpp)
+            protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp)
 
 # simulation/: the protocol in one process, with a made-up network and compute and virtual time
 add_executable(simulate simulation/main.cpp simulation/options.cpp simulation/faults.cpp simulation/run.cpp
@@ -64,12 +64,13 @@ add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 
 # runtime/: the protocol on real nodes and clients (processes, sockets, the model)
-add_library(runtime STATIC runtime/net.cpp runtime/plan.cpp runtime/endpoint.cpp runtime/fetch.cpp runtime/store.cpp)
+add_library(runtime STATIC runtime/net.cpp runtime/plan.cpp runtime/endpoint.cpp runtime/fetch.cpp runtime/store.cpp
+            runtime/shard.cpp runtime/compute.cpp)
 target_link_libraries(runtime protocol model pthread)
 add_executable(runtime-tests tests/runtime_tests.cpp)
 target_link_libraries(runtime-tests runtime)
 add_test(NAME runtime-tests COMMAND runtime-tests)
-add_executable(compute-node runtime/node.cpp runtime/compute.cpp)
+add_executable(compute-node runtime/node.cpp)
 target_link_libraries(compute-node runtime protocol model pthread)
 add_executable(client runtime/client.cpp)
 target_link_libraries(client runtime protocol model pthread)

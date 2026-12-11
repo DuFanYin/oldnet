@@ -89,9 +89,9 @@ Result run(const Options &o, uint64_t seed, bool print)
 	r.delivered = w.delivered;
 	for (int n = 0; n < w.lay.N; n++)
 		if (w.nodes[n].protocol) {
-			r.pre = std::max(r.pre, w.nodes[n].protocol->pre_most);
+			r.pre = std::max(r.pre, w.nodes[n].protocol->counts.pre_most);
 			if (w.lay.stage(w.lay.home(n)) == 0)	// by its home shard
-				r.pre0 = std::max(r.pre0, w.nodes[n].protocol->pre_most);
+				r.pre0 = std::max(r.pre0, w.nodes[n].protocol->counts.pre_most);
 		}
 	r.ended_broken = (int)w.ended_broken().size();
 	r.moves = w.moves();
@@ -105,8 +105,8 @@ Result run(const Options &o, uint64_t seed, bool print)
 		for (const auto &cl : w.clients)
 			if (cl.c && cl.c->req_id == k) {
 				t0 = std::min(t0, cl.t_start);
-				r.recomputations += (int)cl.c->recomputations.size();
-				r.assigns += cl.c->assigns;
+				r.recomputations += (int)cl.c->counts.recomputations.size();
+				r.assigns += cl.c->counts.assigns;
 				r.attempts[k] = std::max(r.attempts[k], cl.c->attempt);
 				if (!best || (cl.c->done() && (!best->done() || cl.c->tok_t.back() < best->tok_t.back())) ||
 				    (!best->done() && !cl.c->done() && cl.c->out.size() > best->out.size()))
@@ -169,7 +169,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		NodeProtocol::Counts cs;	// what the protocols at the end sent of values and pulled (node.h)
 		for (int n = 0; n < w.lay.N; n++)
 			if (const NodeProtocol *k = w.nodes[n].protocol.get()) {
-				held = std::max(held, k->held_most), held1 = std::max(held1, k->held_most_request);
+				held = std::max(held, k->counts.held_most), held1 = std::max(held1, k->counts.held_most_request);
 				cs.pushed += k->counts.pushed, cs.pushed_rule_l += k->counts.pushed_rule_l;
 				cs.answered += k->counts.answered, cs.pulls += k->counts.pulls, cs.said_no += k->counts.said_no;
 			}

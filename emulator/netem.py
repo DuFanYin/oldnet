@@ -27,5 +27,4 @@ def apply(topo):
         spec = netem_args(ln["shaping"])
         for e in ln["ends"]:
             by_ns.setdefault(e["ns"], []).append(f"qdisc replace dev {e['dev']} root netem {spec}")
-    for ns, lines in by_ns.items():
-        netns.run_batch(lines, netns=ns, tool="tc")
+    netns.each_ns(lambda e: netns.run_batch(e[1], netns=e[0], tool="tc"), by_ns.items())

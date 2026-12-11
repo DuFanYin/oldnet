@@ -147,8 +147,8 @@ std::vector<std::string> World::verify() const
 		std::map<int, int32_t> best;
 		for (int n = 0; n < lay.N; n++)
 			if (const RequestState *c = usable_state(n, k, attempt[k])) {
-				auto [b, fresh] = best.try_emplace(nodes[n].protocol->shard, c->done);
-				b->second = std::max(b->second, c->done);
+				auto [b, fresh] = best.try_emplace(nodes[n].protocol->shard, c->state.done);
+				b->second = std::max(b->second, c->state.done);
 			}
 		bool broken = (int)best.size() < lay.S;
 		if (judge) {	// the simulation's own judge in place of the protocols' word (M47)
@@ -168,10 +168,10 @@ std::vector<std::string> World::verify() const
 				continue;
 			auto it = nd.protocol->requests.find(k);
 			const RequestState *c = it == nd.protocol->requests.end() ? nullptr : &it->second;
-			if (!lay.set.state_transfer && (!c || !c->has_state))	// without that feature it waits for the next attempt
+			if (!lay.set.state_transfer && (!c || !c->state.held))	// without that feature it waits for the next attempt
 				continue;
 			const int32_t want = broken ? best[nd.protocol->shard] : last;
-			if (!c || c->attempt != attempt[k] || !c->has_state || c->done != want) {
+			if (!c || c->attempt != attempt[k] || !c->state.held || c->state.done != want) {
 				if (behind++ < 8) {
 					if (c)	// what it waits for, and who said what: a node left behind is one that
 						// neither went on nor found its dead end
@@ -227,17 +227,17 @@ std::vector<std::string> World::waiting(size_t most) const
 					continue;
 				nodes_++;
 				auto it = nd.protocol->requests.find(k);
-				if (it == nd.protocol->requests.end() || !it->second.has_state) {
+				if (it == nd.protocol->requests.end() || !it->second.state.held) {
 					nostate++;
 					continue;
 				}
 				const RequestState &c = it->second;
-				lo = std::min(lo, c.done);
-				hi = std::max(hi, c.done);
-				stuck += c.stuck;
-				computing += c.computing;
-				if (!c.block.empty()) {
-					const Name &b = c.block[0];
+				lo = std::min(lo, c.state.done);
+				hi = std::max(hi, c.state.done);
+				stuck += c.wait.stuck;
+				computing += c.computing.on;
+				if (!c.wait.block.empty()) {
+					const Name &b = c.wait.block[0];
 					snprintf(buf, sizeof(buf), "%s(%d,%d,%d)", kind_name(b.kind), b.at, (int)b.allreduce, b.step);
 					blocks[buf]++;
 				}
@@ -278,7 +278,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 		if (!w.alive(x) || w.nodes[x].protocol->shard != q || !w.nodes[x].protocol->ready)
 			return nullptr;
 		auto it = w.nodes[x].protocol->requests.find(req_id);
-		return it != w.nodes[x].protocol->requests.end() && it->second.attempt == c.attempt && it->second.has_state ? &it->second : nullptr;
+		return it != w.nodes[x].protocol->requests.end() && it->second.attempt == c.attempt && it->second.state.held ? &it->second : nullptr;
 	};
 	// Two endpoints that could not talk came to within the time the picture takes to follow: the
 	// node's own (it hears the record of a node it can reach again within a period, then asks again
@@ -311,7 +311,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 		else {
 			int32_t d0 = -1;
 			for (int x : near)
-				d0 = std::max(d0, state_of(*this, x, q)->done);
+				d0 = std::max(d0, state_of(*this, x, q)->state.done);
 			if (!cf) {	// this run again, to this moment and span_s on
 				cf = rebuild();
 				cf->stop_at = k;
@@ -337,7 +337,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 			bool went_on = false;
 			for (int x : ids) {
 				const RequestState *s = state_of(*cf, x, q);
-				went_on = went_on || (s && (s->done > d0 || s->done == last || (queued && !s->stuck)));
+				went_on = went_on || (s && (s->state.done > d0 || s->state.done == last || (queued && !s->wait.stuck)));
 			}
 			why = !went_on ? "holders cannot go on" : reconnected ? "just reconnected" : "should not";
 		}
@@ -383,9 +383,9 @@ void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t
 		int gap = -1;
 		for (int x = 0; x < lay.N; x++)
 			if (x != node && alive(x) && nodes[x].protocol->shard == me.shard && usable_state(x, k, top)) {
-				const int32_t d = nodes[x].protocol->requests.at(k).done;
-				other = other || d >= c.done;
-				gap = gap < 0 ? c.done - d : std::min(gap, (int)(c.done - d));
+				const int32_t d = nodes[x].protocol->requests.at(k).state.done;
+				other = other || d >= c.state.done;
+				gap = gap < 0 ? c.state.done - d : std::min(gap, (int)(c.state.done - d));
 			}
 		if (!other)
 			last_of.push_back({ k, gap });
@@ -411,7 +411,7 @@ void World::after_assign(int node, int was_on, int by, const std::vector<std::pa
 				just = now - t <= (talk[by * E + x] ? w : gone);
 			if (alive(x)) {
 				auto it = nodes[x].protocol->requests.find(k);
-				just = just || (it != nodes[x].protocol->requests.end() && it->second.t_unusable && now - it->second.t_unusable <= w);
+				just = just || (it != nodes[x].protocol->requests.end() && it->second.wait.t_unusable && now - it->second.wait.t_unusable <= w);
 			}
 		}
 		moved.push_back(Moved{ now, node, was_on, nodes[node].protocol->shard, by, k, just, gap });

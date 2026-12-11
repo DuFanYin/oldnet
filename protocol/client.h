@@ -79,8 +79,11 @@ struct ClientProtocol {
 					// lowest-numbered good one too
 		std::function<bool(const std::vector<int> &)> on_recompute;	// before the attempt goes up; false: not now
 	} simulation;
-	std::vector<Recomputation> recomputations;
-	uint64_t assigns = 0;
+	// what it did, for the simulation and the runtime's output: nothing is decided by them
+	struct Counts {
+		std::vector<Recomputation> recomputations;
+		uint64_t assigns = 0;
+	} counts;
 	int via = -1;			// the node that passed on the message being handled
 	uint64_t rng = 0;
 
@@ -101,6 +104,37 @@ struct ClientProtocol {
 	void hand_in();
 	void period();
 	void want();
+
+	// What period() goes by: the answers to the latest poll, by node, and the picture they make
+	using Answers = std::map<int, const PollAnswer *>;
+	struct Picture {
+		std::vector<std::vector<int>> ready, loading;	// by shard: the nodes ready on it, loading it
+		std::map<uint32_t, uint64_t> attempts;		// by request: the greatest attempt heard (this one's: the
+								// client's own)
+		std::map<uint32_t, std::vector<std::vector<int>>> goods;	// by request and shard: the ready nodes
+								// whose record says their state is usable in that attempt
+		void without(int n);				// node n left out (assigned)
+	};
+	struct Move {			// R9: a node that can go to another shard
+		int node = -1;
+		std::vector<Keep> keep;	// by request: the node that stays on the shard it leaves
+	};
+	// what the answers say (functions of them and of what the client has done)
+	Answers latest() const;
+	uint64_t greatest_attempt(const Answers &fresh) const;
+	Picture picture(const Answers &fresh) const;
+	int32_t common_checkpoint(const Answers &fresh) const;
+	bool without_node(int q, const Picture &pic) const;
+	std::vector<Move> movable(int q, const Answers &fresh, const Picture &pic) const;
+	int fetch_from(int x, int q, const Answers &fresh) const;
+	bool all_ready(const Picture &pic) const;
+	std::vector<int> broken(const Answers &fresh, const Picture &pic) const;
+	// what the client does on them
+	void follow(uint64_t top);
+	void refresh(Answers &fresh);
+	void assign(const Answers &fresh, Picture &pic);
+	void recompute(const std::vector<int> &shards, int32_t start);
+	void poll();
 	bool gone(int n) const { return now - (heard[n] ? heard[n] : t0) > lay.ns(set.gone_ms); }
 	int keep(int32_t step) const { return step < M ? set.chunks_kept : set.steps_kept; }
 };

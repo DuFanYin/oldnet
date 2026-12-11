@@ -20,7 +20,7 @@
 
 int NodeProtocol::keep_of(const RequestState &c, int32_t step, int T) const
 {
-	const bool chunk = c.M >= 0 ? step < c.M : T > 1;
+	const bool chunk = c.known.M >= 0 ? step < c.known.M : T > 1;
 	return chunk ? set.chunks_kept : set.steps_kept;
 }
 
@@ -29,8 +29,8 @@ Msg NodeProtocol::value_msg(const RequestState &c, const Name &n, const Value &v
 	Msg m = msg(K_VALUE, c.id, c.attempt);
 	set_name(m.h, n, v.final);
 	m.h.aux2 = (uint32_t)(top(c) + 1);	// how far the last stage is in this attempt, as the sender knows
-	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing && c.step == n.step)
-		m.h.aux = c.allreduces_done;		// M51: how far this node is in that step
+	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing.on && c.computing.step == n.step)
+		m.h.aux = c.computing.allreduces_done;		// M51: how far this node is in that step
 	m.h.pos = v.pos;
 	m.h.T = v.T;
 	m.data = v.data;
@@ -52,11 +52,11 @@ Msg NodeProtocol::token_msg(const RequestState &c, int32_t step, const Token &t)
 // the request as this node has it, with the generated tokens it has from the first on
 Msg NodeProtocol::request_msg(const RequestState &c) const
 {
-	Request r = c.req;
+	Request r = c.known.req;
 	r.have.clear();
-	for (int32_t s = c.M - 1;; s++) {
-		auto it = c.ys.find(s);
-		if (it == c.ys.end() || it->second.token == NO_TOKEN)
+	for (int32_t s = c.known.M - 1;; s++) {
+		auto it = c.kept.ys.find(s);
+		if (it == c.kept.ys.end() || it->second.token == NO_TOKEN)
 			break;
 		r.have.push_back(it->second.token);
 	}
@@ -73,11 +73,11 @@ void NodeProtocol::shape_in(RequestState &c, int32_t M, int32_t last)
 {
 	if (M < 1)
 		return;
-	if (c.M < 1) {
-		c.M = M;
-		c.last = last;
-	} else if (c.M != M || c.last != last)
-		logf("WRONG: request %u: %d steps of prompt and last step %d, had %d and %d", c.id, M, last, c.M, c.last);
+	if (c.known.M < 1) {
+		c.known.M = M;
+		c.known.last = last;
+	} else if (c.known.M != M || c.known.last != last)
+		logf("WRONG: request %u: %d steps of prompt and last step %d, had %d and %d", c.id, M, last, c.known.M, c.known.last);
 }
 
 void NodeProtocol::request_in(RequestState &c, const Msg &m)
@@ -86,22 +86,22 @@ void NodeProtocol::request_in(RequestState &c, const Msg &m)
 	if (!unpack_request(m.data, r) || r.n_gen < 1 || r.prompt.empty())
 		return;
 	if (set.ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > set.ctx) {	// it would not fit in the state
-		if (!c.too_long)
+		if (!c.known.too_long)
 			logf("request %u: %zu prompt tokens and %d to generate do not fit in %d positions: not taken", c.id,
 			     r.prompt.size(), r.n_gen, set.ctx);
-		c.too_long = true;
+		c.known.too_long = true;
 		return;
 	}
-	if (!c.has_req) {
-		c.div = Division((int)r.prompt.size(), r.chunk_len);
-		shape_in(c, c.div.M(), c.div.M() + r.n_gen - 2);
-		c.req = std::move(r);
-		c.has_req = true;
+	if (!c.known.has_req) {
+		c.known.div = Division((int)r.prompt.size(), r.chunk_len);
+		shape_in(c, c.known.div.M(), c.known.div.M() + r.n_gen - 2);
+		c.known.req = std::move(r);
+		c.known.has_req = true;
 	} else
-		c.req.have = std::move(r.have);
-	for (size_t t = 0; t < c.req.have.size(); t++)
-		set_token(c, c.M - 1 + (int32_t)t, c.req.have[t], 0, false);
-	c.req.have.clear();
+		c.known.req.have = std::move(r.have);
+	for (size_t t = 0; t < c.known.req.have.size(); t++)
+		set_token(c, c.known.M - 1 + (int32_t)t, c.known.req.have[t], 0, false);
+	c.known.req.have.clear();
 	advance(c);
 }
 
@@ -109,7 +109,7 @@ void NodeProtocol::request_in(RequestState &c, const Msg &m)
 // to have done the step; of this attempt, it says how far the last stage is (the steps in flight).
 void NodeProtocol::set_token(RequestState &c, int32_t step, int32_t token, uint64_t made, bool mine)
 {
-	auto [it, fresh] = c.ys.try_emplace(step);
+	auto [it, fresh] = c.kept.ys.try_emplace(step);
 	Token &t = it->second;
 	if (fresh) {
 		t.token = token;
@@ -123,7 +123,7 @@ void NodeProtocol::set_token(RequestState &c, int32_t step, int32_t token, uint6
 	if (news) {
 		t.mine = mine;
 		t.born = now;
-		c.top = std::max(c.top, step);
+		c.heard.top = std::max(c.heard.top, step);
 		push_token(c, step);
 	}
 }
@@ -145,7 +145,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 	if (m.h.attempt < c.attempt)
 		return;
 	if (m.h.aux2)
-		c.top = std::max(c.top, (int32_t)m.h.aux2 - 1);
+		c.heard.top = std::max(c.heard.top, (int32_t)m.h.aux2 - 1);
 	// only what this shard takes: what the stage before hands on; the other shards' partial sums of its
 	// stage's all-reduces (its own partial sum it computes itself: its state comes of it), or their sum
 	const int g = lay.stage(shard);
@@ -166,32 +166,32 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 		return;
 	}
 	// M51: how far the sender is in that step: those all-reduces' values are made
-	if (n.kind != V_HIDDEN && m.h.aux > 0 && n.step >= c.told_step) {
-		c.told_allreduces = n.step > c.told_step ? m.h.aux : std::max(c.told_allreduces, m.h.aux);
-		c.told_step = n.step;
+	if (n.kind != V_HIDDEN && m.h.aux > 0 && n.step >= c.heard.told_step) {
+		c.heard.told_allreduces = n.step > c.heard.told_step ? m.h.aux : std::max(c.heard.told_allreduces, m.h.aux);
+		c.heard.told_step = n.step;
 	}
-	if (!c.has_state || c.vals.count(n))
+	if (!c.state.held || c.kept.vals.count(n))
 		return;
 	const int k = keep_of(c, n.step, m.h.T);
-	if (n.step <= c.done || n.step > c.done + k + 1)	// of a step done, nothing is taken
+	if (n.step <= c.state.done || n.step > c.state.done + k + 1)	// of a step done, nothing is taken
 		return;
 	if (n.kind == V_HIDDEN) {
-		if (c.computing && n.step == c.step)	// the step has its input (a second copy of it)
+		if (c.computing.on && n.step == c.computing.step)	// the step has its input (a second copy of it)
 			return;
 	} else {
-		const int32_t next = c.computing ? c.step : c.done + 1;
-		const int allreduces_done = c.computing ? c.allreduces_done : 0;
+		const int32_t next = c.computing.on ? c.computing.step : c.state.done + 1;
+		const int allreduces_done = c.computing.on ? c.computing.allreduces_done : 0;
 		if (n.step == next && n.allreduce < allreduces_done)	// that all-reduce has its sum here
 			return;
 		if (n.kind == V_PARTIAL) {
-			if (c.vals.count(Name{ V_SUM, n.allreduce, g, n.step }))
+			if (c.kept.vals.count(Name{ V_SUM, n.allreduce, g, n.step }))
 				return;
 			// A partial sum that came before its all-reduce is kept only while there is room: the next
 			// all-reduce's always; of the all-reduces beyond, Settings::ahead_kb in all. What is not kept
 			// is pulled by name when its all-reduce comes.
 			if (n.step != next || n.allreduce != allreduces_done) {
 				size_t ahead = m.data.size();
-				for (const auto &[o, v] : c.vals)
+				for (const auto &[o, v] : c.kept.vals)
 					if (o.kind == V_PARTIAL && o.at != shard && (o.step != next || o.allreduce != allreduces_done))
 						ahead += v.data.size();
 				if (ahead > (size_t)set.ahead_kb * 1024)
@@ -200,7 +200,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 		} else	// the sum stands for the partial sums
 			for (int kk = 0; kk < lay.P; kk++)
 				if (lay.shard(g, kk) != shard)
-					c.vals.erase(Name{ V_PARTIAL, n.allreduce, lay.shard(g, kk), n.step });
+					c.kept.vals.erase(Name{ V_PARTIAL, n.allreduce, lay.shard(g, kk), n.step });
 	}
 	Value v;
 	v.data = m.data;
@@ -214,7 +214,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 		memcpy(&last, v.data.data() + 4, 4);
 		shape_in(c, M, last);
 	}
-	c.vals[n] = std::move(v);
+	c.kept.vals[n] = std::move(v);
 	advance(c);
 }
 
@@ -231,8 +231,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
 		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit)) {
-			counts.rule_l_times += now >= c.push_until && !pushes_by_record(c);	// only what rule L adds
-			c.push_until = now + 2 * lay.ns(set.poll_ms);
+			counts.rule_l_times += now >= c.kept.push_until && !pushes_by_record(c);	// only what rule L adds
+			c.kept.push_until = now + 2 * lay.ns(set.poll_ms);
 		}
 	};
 	auto give = [&](Msg &&a, bool reliable) {
@@ -242,14 +242,14 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 	};
 	for (const Name &n : names) {
 		if (n.kind == V_TOKEN) {
-			auto it = c.ys.find(n.step);
-			if (it != c.ys.end()) {
+			auto it = c.kept.ys.find(n.step);
+			if (it != c.kept.ys.end()) {
 				late(it->second.mine, it->second.born, 4);
 				give(token_msg(c, n.step, it->second), false);
 				continue;
 			}
 		} else if (n.kind == V_REQ) {
-			if (c.has_req) {
+			if (c.known.has_req) {
 				give(request_msg(c), true);
 				continue;
 			}
@@ -267,8 +267,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 				continue;
 			}
 		} else {
-			auto it = c.vals.find(n);
-			if (it != c.vals.end()) {
+			auto it = c.kept.vals.find(n);
+			if (it != c.kept.vals.end()) {
 				if (in_flight(it->second, src))	// M47, R: neither sent again nor said not to be here
 					continue;
 				late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
@@ -278,8 +278,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 			}
 			if (n.kind == V_PARTIAL && n.at >= 0 && n.at < lay.S) {
 				const Name s{ V_SUM, n.allreduce, lay.stage(n.at), n.step };
-				it = c.vals.find(s);
-				if (it != c.vals.end()) {
+				it = c.kept.vals.find(s);
+				if (it != c.kept.vals.end()) {
 					if (n.at == shard)
 						late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
 					if (sums.insert(s).second && !in_flight(it->second, src)) {
@@ -310,33 +310,33 @@ std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 	std::vector<Name> out;
 	if (fetching(c))	// the checkpoint the attempt starts from (M45)
 		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });
-	if (!ready || !c.has_state)
+	if (!ready || !c.state.held)
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);
-	if (c.computing) {
-		if (c.allreduce >= 0 && !c.vals.count(Name{ V_SUM, (uint8_t)c.allreduce, g, c.step }))
+	if (c.computing.on) {
+		if (c.computing.allreduce >= 0 && !c.kept.vals.count(Name{ V_SUM, (uint8_t)c.computing.allreduce, g, c.computing.step }))
 			for (int kk = 0; kk < lay.P; kk++) {
-				const Name n{ V_PARTIAL, (uint8_t)c.allreduce, lay.shard(g, kk), c.step };
-				if (kk != k && !c.vals.count(n))
+				const Name n{ V_PARTIAL, (uint8_t)c.computing.allreduce, lay.shard(g, kk), c.computing.step };
+				if (kk != k && !c.kept.vals.count(n))
 					out.push_back(n);
 			}
 		return out;
 	}
-	const int32_t i = c.done + 1;
+	const int32_t i = c.state.done + 1;
 	if (g > 0) {
-		if ((c.last < 0 || i <= c.last) && !c.vals.count(Name{ V_HIDDEN, 0, g - 1, i }))
+		if ((c.known.last < 0 || i <= c.known.last) && !c.kept.vals.count(Name{ V_HIDDEN, 0, g - 1, i }))
 			out.push_back(Name{ V_HIDDEN, 0, g - 1, i });
 		return out;
 	}
-	if (!c.has_req)
+	if (!c.known.has_req)
 		out.push_back(Name{ V_REQ, 0, 0, 0 });
-	else if (i <= c.last) {
+	else if (i <= c.known.last) {
 		// a generated token's step waits for the token before it. A step held by the steps in
 		// flight waits for the last stage to have done step i - steps_in_flight in this attempt:
 		// that step's token, made in this attempt, says so
-		const int w = i < c.M ? set.chunks_in_flight : set.steps_in_flight;
-		auto it = c.ys.find(i - 1);
-		if (i >= c.M && (it == c.ys.end() || it->second.token == NO_TOKEN))
+		const int w = in_flight_at(c, i);
+		auto it = c.kept.ys.find(i - 1);
+		if (i >= c.known.M && (it == c.kept.ys.end() || it->second.token == NO_TOKEN))
 			out.push_back(Name{ V_TOKEN, 0, 0, i - 1 });
 		else if (i > top(c) + w)
 			out.push_back(Name{ V_TOKEN, 0, 0, i - w });
@@ -368,22 +368,22 @@ std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, boo
 {
 	const int g = lay.stage(shard), k = lay.rank(shard);
 	if (n.kind == V_CHECKPOINT)
-		return checkpoint_holders(n.at);
-	std::vector<int> out = wide ? stage_holders(g) : holders(shard);
-	auto add = [&](std::vector<int> v) { out.insert(out.end(), v.begin(), v.end()); };
+		return directory.checkpoint_holders(n.at);
+	std::vector<int> out = wide ? directory.stage_holders(g) : directory.holders(shard);
+	auto add = [&](const std::vector<int> &v) { out.insert(out.end(), v.begin(), v.end()); };
 	switch (n.kind) {
 	case V_PARTIAL:
 		if (!wide)
-			add(holders(n.at));
+			add(directory.holders(n.at));
 		break;
 	case V_HIDDEN:
-		add(wide ? stage_holders(n.at) : holders(lay.shard(n.at, k)));
+		add(wide ? directory.stage_holders(n.at) : directory.holders(lay.shard(n.at, k)));
 		break;
 	case V_TOKEN:
-		add(wide ? stage_holders(lay.G - 1) : holders(lay.shard(lay.G - 1, k)));
+		add(wide ? directory.stage_holders(lay.G - 1) : directory.holders(lay.shard(lay.G - 1, k)));
 		[[fallthrough]];
 	case V_REQ:
-		for (const auto &[cl, t] : c.clients)
+		for (const auto &[cl, t] : c.clients.heard)
 			if (now - t <= lay.ns(set.gone_ms))
 				out.push_back(cl);
 		break;
@@ -399,11 +399,11 @@ std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, boo
 // done; within the step being computed, an all-reduce that has its sum.
 bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 {
-	if (!c.has_state || !makes(shard, n))
+	if (!c.state.held || !makes(shard, n))
 		return false;
-	if (c.done >= n.step)
+	if (c.state.done >= n.step)
 		return true;
-	return n.kind == V_PARTIAL && c.computing && c.step == n.step && c.allreduces_done > n.allreduce;
+	return n.kind == V_PARTIAL && c.computing.on && c.computing.step == n.step && c.computing.allreduces_done > n.allreduce;
 }
 
 // A value is at a dead end: of the nodes that make it and can be pulled from, those with a
@@ -413,9 +413,9 @@ bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 // (the step gave it; a state taken whole comes with the tokens).
 bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 {
-	auto it = c.no.find(n);
+	auto it = c.wait.no.find(n);
 	if (n.kind == V_CHECKPOINT) {		// every node that can hold it and is there has said it has not
-		if (it == c.no.end())
+		if (it == c.wait.no.end())
 			return false;
 		for (int x : targets(c, n, true))
 			if (x < lay.N && there(x) && !it->second.count(x))
@@ -424,7 +424,7 @@ bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 	}
 	if (n.kind != V_PARTIAL && n.kind != V_HIDDEN)
 		return false;
-	if (it == c.no.end())
+	if (it == c.wait.no.end())
 		return false;
 	bool passed = false;
 	for (int x : targets(c, n, true)) {
@@ -451,7 +451,7 @@ bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 // pusher did not know of yet: each all-reduce before is waited for otherwise).
 bool NodeProtocol::made(const RequestState &c, const Name &n) const
 {
-	if (n.kind == V_PARTIAL && n.step == c.told_step && n.allreduce < c.told_allreduces)
+	if (n.kind == V_PARTIAL && n.step == c.heard.told_step && n.allreduce < c.heard.told_allreduces)
 		return true;
 	int g;
 	if (n.kind == V_PARTIAL)
@@ -464,7 +464,7 @@ bool NodeProtocol::made(const RequestState &c, const Name &n) const
 		return false;
 	if (top(c) >= n.step)
 		return true;
-	for (const auto &[x, p] : c.peers)
+	for (const auto &[x, p] : c.heard.peers)
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= n.step && directory[x].shard >= 0 &&
 		    lay.stage(directory[x].shard) >= g)
 			return true;
@@ -477,12 +477,12 @@ bool NodeProtocol::made(const RequestState &c, const Name &n) const
 void NodeProtocol::wait_for(RequestState &c)
 {
 	std::vector<Name> w = wanted(c);
-	if (w != c.block) {
-		c.block = std::move(w);
+	if (w != c.wait.block) {
+		c.wait.block = std::move(w);
 		unblock(c);
 	}
-	if (!c.block.empty() && !c.t_pulled && !c.wide &&
-	    std::all_of(c.block.begin(), c.block.end(), [&](const Name &n) { return made(c, n); })) {
+	if (!c.wait.block.empty() && !c.wait.t_pulled && !c.wait.wide &&
+	    std::all_of(c.wait.block.begin(), c.wait.block.end(), [&](const Name &n) { return made(c, n); })) {
 		counts.pulls_at_once++;
 		pull(c);
 	}
@@ -491,8 +491,8 @@ void NodeProtocol::wait_for(RequestState &c)
 void NodeProtocol::pull(RequestState &c)
 {
 	std::map<int, std::vector<Name>> by;
-	for (const Name &n : c.block)
-		for (int x : targets(c, n, c.wide || n.kind == V_REQ))
+	for (const Name &n : c.wait.block)
+		for (int x : targets(c, n, c.wait.wide || n.kind == V_REQ))
 			by[x].push_back(n);
 	for (auto &[x, names] : by) {
 		for (const Name &n : names) {
@@ -505,22 +505,22 @@ void NodeProtocol::pull(RequestState &c)
 		m.data = pack_names(names);
 		ask_to(x, std::move(m));
 	}
-	c.t_pulled = now;
-	if (c.wide && !c.t_wide)
-		c.t_wide = now;
+	c.wait.t_pulled = now;
+	if (c.wait.wide && !c.wait.t_wide)
+		c.wait.t_wide = now;
 }
 
 // R3: what this node made stays for steps_kept steps (a prompt's chunks: chunks_kept): each all-reduce's
 // sum, what its stage hands on. What it took of a step done goes: the nodes that made it keep it.
 void NodeProtocol::trim(RequestState &c)
 {
-	c.trimmed = top(c);
+	c.kept.trimmed = top(c);
 	const int g = lay.stage(shard);
-	for (auto it = c.vals.begin(); it != c.vals.end();) {
+	for (auto it = c.kept.vals.begin(); it != c.kept.vals.end();) {
 		const Name &n = it->first;
 		const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g);
-		if (made ? n.step <= top(c) - keep_of(c, n.step, it->second.T) : n.step <= c.done)
-			it = c.vals.erase(it);
+		if (made ? n.step <= top(c) - keep_of(c, n.step, it->second.T) : n.step <= c.state.done)
+			it = c.kept.vals.erase(it);
 		else
 			++it;
 	}
@@ -534,16 +534,16 @@ void NodeProtocol::measure()
 	int pre = 0;
 	for (const auto &[k, cc] : requests) {
 		uint64_t one = 0;
-		bool in_prompt = cc.computing && cc.step < cc.M;
-		for (const auto &[n, v] : cc.vals) {
+		bool in_prompt = cc.computing.on && cc.computing.step < cc.known.M;
+		for (const auto &[n, v] : cc.kept.vals) {
 			one += v.data.size();
-			in_prompt |= n.step < cc.M;
+			in_prompt |= n.step < cc.known.M;
 		}
 		pre += in_prompt;
-		held_most_request = std::max(held_most_request, one);
+		counts.held_most_request = std::max(counts.held_most_request, one);
 		all += one;
 	}
-	held_most = std::max(held_most, all);
-	held_now = all;
-	pre_most = std::max(pre_most, pre);
+	counts.held_most = std::max(counts.held_most, all);
+	counts.held_now = all;
+	counts.pre_most = std::max(counts.pre_most, pre);
 }

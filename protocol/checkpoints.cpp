@@ -36,19 +36,9 @@
 // after the request's last step (nothing comes after it)
 bool NodeProtocol::checkpoint_step(const RequestState &c, int32_t i) const
 {
-	if (set.checkpoint_every <= 0 || c.M < 1 || i < c.M - 1 || i >= c.last)
+	if (set.checkpoint_every <= 0 || c.known.M < 1 || i < c.known.M - 1 || i >= c.known.last)
 		return false;
-	return (i - (c.M - 1)) % set.checkpoint_every == 0;
-}
-
-// the nodes that can hold shard q's checkpoints: those that store its shard, and those on it
-std::vector<int> NodeProtocol::checkpoint_holders(int32_t q) const
-{
-	std::vector<int> out;
-	for (int n = 0; n < lay.N; n++)
-		if (n != id && (directory[n].shard == q || lay.stores[n].count(q)))
-			out.push_back(n);
-	return out;
+	return (i - (c.known.M - 1)) % set.checkpoint_every == 0;
 }
 
 void NodeProtocol::keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, std::vector<char> data)
@@ -84,21 +74,20 @@ void NodeProtocol::drop_checkpoints(uint32_t req_id_, int32_t below)
 // (each its own copy, the storage takes the checkpoint itself)
 void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 {
-	std::vector<char> data = pack_snapshot(state_of(c, c.done, std::move(blob)));
+	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
 	if (pusher(c)) {
 		Msg m = msg(K_CHECKPOINT, c.id, c.attempt);
 		m.h.to = shard;
-		m.h.step = (uint32_t)c.done;
-		for (int n = 0; n < lay.N; n++)
-			if (n != id && directory[n].shard != shard && lay.stores[n].count(shard)) {
-				counts.checkpoints_pushed++;
-				counts.checkpoints_pushed_bytes += data.size();
-				Msg x = m;
-				x.data = data;
-				to(n, std::move(x), true);
-			}
+		m.h.step = (uint32_t)c.state.done;
+		for (int n : directory.storers_off(shard)) {
+			counts.checkpoints_pushed++;
+			counts.checkpoints_pushed_bytes += data.size();
+			Msg x = m;
+			x.data = data;
+			to(n, std::move(x), true);
+		}
 	}
-	keep_checkpoint(c.id, shard, c.done, std::move(data));
+	keep_checkpoint(c.id, shard, c.state.done, std::move(data));
 }
 
 // a checkpoint came: pushed to this node as one that stores the shard, or the answer to its pull
@@ -109,7 +98,7 @@ void NodeProtocol::checkpoint_msg(RequestState &c, Msg &m)
 	if (q < 0 || q >= lay.S || step < 0)
 		return;
 	const bool restore = fetching(c) && q == shard && step == fetch_step(c);
-	if (step >= c.common && (stores.count(q) || q == shard)) {
+	if (step >= c.checkpoints.common && (stores.count(q) || q == shard)) {
 		if (restore)
 			keep_checkpoint(c.id, q, step, m.data);
 		else
@@ -125,7 +114,7 @@ void NodeProtocol::checkpoint_msg(RequestState &c, Msg &m)
 // cannot go on or is far behind, when the checkpoint is farther on (as it takes a snapshot)
 bool NodeProtocol::from_checkpoint(RequestState &c)
 {
-	if (!ready || (c.has_state && !(c.stuck || behind(c))) || c.computing)
+	if (!ready || (c.state.held && !(c.wait.stuck || behind(c))) || c.computing.on)
 		return false;
 	auto it = checkpoints.find(c.id);
 	if (it == checkpoints.end())
@@ -135,7 +124,7 @@ bool NodeProtocol::from_checkpoint(RequestState &c)
 	for (const auto &[k, t] : it->second)
 		if (k.first == shard && k.second >= s && k.second <= hi)
 			best = std::max(best, k.second);
-	if (best == NO_STATE || (c.has_state && best <= c.done))
+	if (best == NO_STATE || (c.state.held && best <= c.state.done))
 		return false;
 	std::vector<char> data;
 	if (!store.checkpoint_get(c.id, shard, best, data)) {
@@ -144,7 +133,7 @@ bool NodeProtocol::from_checkpoint(RequestState &c)
 		return false;
 	}
 	restore_checkpoint(c, best, data, -1);
-	return c.has_state;
+	return c.state.held;
 }
 
 void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from)

@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "protocol/directory.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
 
@@ -146,67 +147,79 @@ struct RequestState {
 	uint32_t id = 0;
 	uint64_t attempt = 0;
 	// its state on the compute side
-	bool has_state = false;
-	int32_t done = -1;		// the last step done (-1: the empty state)
-	int32_t n_past = 0;		// the position after it
-	uint32_t state_version = 0;
+	struct State {
+		bool held = false;
+		int32_t done = -1;		// the last step done (-1: the empty state)
+		int32_t n_past = 0;		// the position after it
+		uint32_t version = 0;
+	} state;
 	// the step being computed
-	bool computing = false;
-	int32_t step = -1, step_pos = 0, step_T = 0;
-	bool step_final = false;
-	std::vector<int32_t> step_tokens;
-	int allreduce = -1;			// the all-reduce whose partial sums are waited for (-1: none)
-	int allreduces_done = 0;			// the step's all-reduces that have their sum: the next all-reduce's number
-	int32_t told_step = -1;		// M51: the latest step a partial sum or a sum of this stage's told of, and
-	int told_allreduces = 0;		// how many of its all-reduces have their sum at the node that sent it
+	struct Computing {
+		bool on = false;
+		int32_t step = -1, pos = 0, T = 0;
+		bool final = false;
+		std::vector<int32_t> tokens;
+		int allreduce = -1;		// the all-reduce whose partial sums are waited for (-1: none)
+		int allreduces_done = 0;	// the step's all-reduces that have their sum: the next all-reduce's number
+	} computing;
 	// what it knows of the request
-	bool has_req = false;
-	bool too_long = false;		// its request does not fit in Settings::ctx: not taken
-	Request req;
-	Division div;
-	int32_t M = -1, last = -1;	// the prompt's steps, the last step (-1: not known)
+	struct Known {
+		bool has_req = false;
+		bool too_long = false;		// its request does not fit in Settings::ctx: not taken
+		Request req;
+		Division div;
+		int32_t M = -1, last = -1;	// the prompt's steps, the last step (-1: not known)
+	} known;
 	// R3: what this node made in the last steps_kept steps (each all-reduce's sum, what the stage hands on);
 	// what it takes and has not used yet (the next step's input, the other shards' partial sums)
-	std::map<Name, Value> vals;
-	std::map<int32_t, Token> ys;	// every token, by the step that gives it
-	int32_t top = -1;		// the step the last stage has done in this attempt, as heard
-	std::map<int, Peer> peers;
-	// waiting
-	std::vector<Name> block;	// the values it waits for
-	uint64_t t_block = 0, t_pulled = 0, gap = 0;	// gap: between two pulls from everyone
-	std::map<Name, std::map<int, Answer>> no;	// who said no to each, and how
-	bool wide = false;		// a node that makes a value it waits for said it will not: everyone
-	uint64_t t_wide = 0;		// pulled from everyone who can have it (since when)
-	bool stuck = false;		// a value it waits for is at a dead end
-	int32_t trimmed = NO_STATE;	// how far the last stage was when the values were last gone through
-	uint64_t t_unusable = 0;	// when its state last became one that cannot go on
-	uint64_t push_until = 0;	// a value computed long ago was pulled: its pushes are not arriving
-	// the whole state, given and asked for
-	std::map<int, int> state_for;	// who asked for it, and through which node (-1: directly)
-	bool snapping = false;
-	uint64_t t_state_req = 0;
-	std::map<int, uint64_t> clients;	// the clients heard of it, and when
-	uint64_t last_client = 0;
+	struct Kept {
+		std::map<Name, Value> vals;
+		std::map<int32_t, Token> ys;	// every token, by the step that gives it
+		int32_t trimmed = NO_STATE;	// how far the last stage was when the values were last gone through
+		uint64_t push_until = 0;	// a value computed long ago was pulled: its pushes are not arriving
+	} kept;
+	// where the other nodes are, as heard
+	struct Heard {
+		int32_t top = -1;		// the step the last stage has done in this attempt
+		std::map<int, Peer> peers;	// their records
+		int32_t told_step = -1;		// M51: the latest step a partial sum or a sum of this stage's told of, and
+		int told_allreduces = 0;	// how many of its all-reduces have their sum at the node that sent it
+	} heard;
+	// waiting for values, and pulling them (R4)
+	struct Wait {
+		std::vector<Name> block;	// the values it waits for
+		uint64_t t_block = 0, t_pulled = 0, gap = 0;	// gap: between two pulls from everyone
+		std::map<Name, std::map<int, Answer>> no;	// who said no to each, and how
+		bool wide = false;		// a node that makes a value it waits for said it will not: everyone
+		uint64_t t_wide = 0;		// pulled from everyone who can have it (since when)
+		bool stuck = false;		// a value it waits for is at a dead end
+		uint64_t t_unusable = 0;	// when its state last became one that cannot go on
+	} wait;
+	// the whole state, given and asked for (state transfer)
+	struct Transfer {
+		std::map<int, int> asked_by;	// who asked for it, and through which node (-1: directly)
+		bool snapping = false;		// a snapshot is being taken (for them, or for a checkpoint)
+		uint64_t t_asked = 0;		// when this node last asked the nodes of its shard for theirs
+	} transfer;
+	// its clients
+	struct Clients {
+		std::map<int, uint64_t> heard;	// the clients heard of it, and when
+		uint64_t last = 0;		// when a client's message about it last got to this node, itself or
+						// through other nodes
+	} clients;
 	// checkpoints (M45)
-	int32_t common = -1;		// the greatest common checkpoint its clients told in this attempt (M48): older
-					// checkpoints go
-	int32_t checkpointing = NO_STATE;	// the step whose checkpoint the snapshot being taken is for
+	struct Checkpoints {
+		int32_t common = -1;		// the greatest common checkpoint its clients told in this attempt (M48): older
+						// checkpoints go
+		int32_t taking = NO_STATE;	// the step whose checkpoint the snapshot being taken is for
+	} checkpoints;
 };
 
-// an entry of the directory: another node's record, as far as nodes use it
-struct DirectoryEntry {
-	int32_t shard = -1;
-	bool ready = false;
-	uint32_t version = 0;
-	uint32_t counter = 0;
-	uint64_t heard = 0;		// the last message of any kind from it (0: none)
-	uint64_t direct = 0;		// ... that came directly, not passed on by a third node (M47)
-	uint64_t relayed = 0;		// when a question to it was last also sent through others (M47)
-};
-
-// the relay feature's choices, the same for nodes and clients (relay.cpp)
+// the relay feature, the same for nodes and clients (relay.cpp): its choices, and its messages
 std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng);
-bool relay_due(const Layout &lay, uint64_t now, uint64_t last, bool there, uint64_t &relayed);
+bool relay_due(const Layout &lay, uint64_t now, uint64_t heard, uint64_t direct, uint64_t since, bool there, uint64_t &relayed);
+Msg relay_wrap(Msg &&w, int to, const Msg &m);
+bool relay_unwrap(const Msg &w, Msg &inner);
 
 struct NodeProtocol {
 	const Layout &lay;
@@ -223,20 +236,16 @@ struct NodeProtocol {
 	uint32_t record_version = 0, counter = 0;
 	std::set<int> stores;
 	uint32_t load_epoch = 0;	// the compute side's: a shard load starts a new one
-	std::vector<DirectoryEntry> directory;	// by node; used only to decide whom to ask and tell
+	Directory directory;		// the others' records; used only to decide whom to ask and tell
 	std::map<uint32_t, RequestState> requests;
 	// the checkpoints this node's storage holds (M45): by request, (shard, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
 	uint64_t last_said = 0, rng = 0;
-	uint64_t refused = 0, moves = 0;	// assignments not taken, taken (for the simulation)
-	uint64_t held_most = 0, held_most_request = 0;	// bytes of values kept: all requests, one (for the simulation)
-	uint64_t held_now = 0;		// ... at the last measure
-	int pre_most = 0;		// requests whose prompt's values it had at once: computing a step of
-					// a chunk, or keeping a value of one (for the simulation, M46)
 	int via = -1;			// the node that passed on the message being handled (-1: none)
-	// What this node sent of values, and how it pulled them (for measuring the settings: the
-	// waits, the pushers, rule L; nothing is decided by them). A multicast counts once; bytes are
-	// the messages' data.
+	// What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
+	// by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
+	// pushers, rule L; a multicast counts once; bytes are the messages' data); the assignments it took;
+	// the most it kept (the nodes' memory decides steps_kept and chunk_len).
 	struct Counts {
 		uint64_t pushed = 0, pushed_bytes = 0;	// values and tokens pushed
 		uint64_t pushed_rule_l = 0, pushed_rule_l_bytes = 0;	// ... of them by a node that pushes only
@@ -251,11 +260,16 @@ struct NodeProtocol {
 		uint64_t pulled_partials = 0, pulled_inputs = 0, pulled_tokens = 0;	// names pulled: an all-reduce's
 							// partial sum or sum, what a stage hands on, a token
 		uint64_t said_no = 0;			// answers that what was pulled is not here
+		uint64_t refused = 0, moves = 0;	// assignments not taken, taken
+		uint64_t held_most = 0, held_most_request = 0;	// bytes of values kept: all requests, one
+		uint64_t held_now = 0;			// ... at the last measure
+		int pre_most = 0;			// requests whose prompt's values it had at once: computing a
+							// step of a chunk, or keeping a value of one (M46)
 	} counts;
 
-	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s) : lay(l), set(l.set), id(id_), net(n), cmp(c), store(s)
+	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)
+		: lay(l), set(l.set), id(id_), net(n), cmp(c), store(s), directory(l, id_)
 	{
-		directory.resize(l.N);
 	}
 	NodeProtocol(const Layout &l, int id_, Io &io) : NodeProtocol(l, id_, io, io, io) {}
 
@@ -275,17 +289,17 @@ struct NodeProtocol {
 	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
 
 	// the definitions (all of them functions of records)
-	bool usable(const RequestState &c) const { return ready && c.has_state && !c.stuck; }
+	bool usable(const RequestState &c) const { return ready && c.state.held && !c.wait.stuck; }
 	// M45: a node without a state gets the checkpoint of the attempt's start or of the common checkpoint its
 	// clients told, the later; until then its record says its state is usable (else the client
 	// would recompute again at once)
-	int32_t fetch_step(const RequestState &c) const { return std::max(attempt_start(c.attempt), c.common); }
-	bool fetching(const RequestState &c) const { return ready && !c.has_state && fetch_step(c) >= 0; }
-	bool said_usable(const RequestState &c) const { return usable(c) || (fetching(c) && !c.stuck); }
-	bool there(int n) const { return directory[n].heard && now - directory[n].heard <= lay.ns(set.gone_ms); }
-	std::vector<int> holders(int q) const;	// the nodes the directory has ready on shard q
-	std::vector<int> neighbours(int q) const;	// the nodes this node exchanges values with on shard q
+	int32_t fetch_step(const RequestState &c) const { return std::max(attempt_start(c.attempt), c.checkpoints.common); }
+	bool fetching(const RequestState &c) const { return ready && !c.state.held && fetch_step(c) >= 0; }
+	bool said_usable(const RequestState &c) const { return usable(c) || (fetching(c) && !c.wait.stuck); }
+	bool there(int n) const { return directory.there(n, now); }
 	int keep_of(const RequestState &c, int32_t step, int T = 1) const;	// steps a value of that step is kept
+	// the steps in flight at step i: stage 0 starts it once the last stage has done step i - this many
+	int in_flight_at(const RequestState &c, int32_t i) const { return i < c.known.M ? set.chunks_in_flight : set.steps_in_flight; }
 
 	// node.cpp
 	RequestState &request_state(uint32_t id_, uint64_t attempt);
@@ -299,8 +313,11 @@ struct NodeProtocol {
 	Record record(bool with_stores) const;
 	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0);
 	void record_msg(const Msg &m);
-	void learn(int n, int32_t shard_, bool ready_, uint32_t version);
+	uint32_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
+	std::vector<char> versions() const;
 	void versions_due();
+	void versions_msg(const Msg &m);
+	void records_of_msg(const Msg &m);
 	void assign_msg(const Msg &m);
 	void move_to(int q, int from);
 
@@ -315,12 +332,11 @@ struct NodeProtocol {
 	void pull_msg(RequestState &c, const Msg &m);
 	std::vector<Name> wanted(const RequestState &c) const;
 	std::vector<int> targets(const RequestState &c, const Name &n, bool wide) const;
-	std::vector<int> stage_holders(int g) const;
 	void unblock(RequestState &c);
 	bool makes(int32_t shard_, const Name &n) const;
 	bool beyond(const RequestState &c, const Name &n) const;
 	// its next step's values are older than what the nodes that made them keep, by what this node knows
-	bool behind(const RequestState &c) const { return c.has_state && c.done + 1 <= top(c) - keep_of(c, c.done + 1); }
+	bool behind(const RequestState &c) const { return c.state.held && c.state.done + 1 <= top(c) - keep_of(c, c.state.done + 1); }
 	// Another hint: it has waited a poll period for what its next step needs, and the record of a
 	// node of its own shard says that one is farther on in this attempt.
 	bool lags(const RequestState &c) const;
@@ -367,7 +383,6 @@ struct NodeProtocol {
 	bool from_checkpoint(RequestState &c);
 	void restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from);
 	void checkpoint_msg(RequestState &c, Msg &m);
-	std::vector<int> checkpoint_holders(int32_t q) const;
 	void expire_checkpoints();
 
 	// push.cpp

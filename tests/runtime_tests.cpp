@@ -1,6 +1,6 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
-// (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h) and the plan file
-// (plan.h).
+// (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
+// (plan.h), an all-reduce's sum and the CPU's turns (compute.h, shard.h).
 //
 //   runtime-tests        every test; a line per test, and "N failed" at the end (exit 1 if any)
 #include <netinet/in.h>
@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include "model/util.h"
+#include "runtime/compute.h"
 #include "runtime/net.h"
 #include "runtime/fetch.h"
 #include "runtime/plan.h"
@@ -331,7 +334,8 @@ bool plan_refused(const std::string &path)
 	fflush(stdout);		// the child's exit would write what is buffered again
 	const pid_t pid = fork();
 	if (pid == 0) {
-		freopen("/dev/null", "w", stderr);
+		if (!freopen("/dev/null", "w", stderr))
+			_exit(2);
 		read_plan(path);
 		_exit(0);
 	}
@@ -353,6 +357,70 @@ void test_plan_pad()
 	CHECK(plan_refused(plan_with("pad 21.4 21.4\n")));
 	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n")));
 	CHECK(!plan_refused(plan_with("threads 2\n")));
+}
+
+std::vector<char> floats(std::initializer_list<float> v)
+{
+	std::vector<char> b(v.size() * sizeof(float));
+	memcpy(b.data(), v.begin(), b.size());
+	return b;
+}
+
+float word(const std::vector<char> &b, size_t i)
+{
+	float f;
+	memcpy(&f, b.data() + i * sizeof(float), sizeof(f));
+	return f;
+}
+
+void test_reduce_partials()
+{
+	std::string why;
+	// in rank order, each added to the sum so far: 1 + 1e8 rounds to 1e8, so the first word is 0; the
+	// other way round, 1
+	const std::vector<std::vector<char>> p = { floats({ 1, 2 }), floats({ 1e8f, 3 }), floats({ -1e8f, 4 }) };
+	std::vector<char> s = reduce_partials(p, false, 0, why);
+	CHECK(why.empty() && s.size() == 8 && word(s, 0) == 0 && word(s, 1) == 9);
+	s = reduce_partials(p, false, 1, why);
+	CHECK(word(s, 0) == 1 && word(s, 1) == 9);
+	s = reduce_partials(p, false, 2, why);
+	CHECK(word(s, 0) > 0 && word(s, 0) < 1e-40f && word(s, 1) == nextafterf(9, INFINITY));
+	// the head's: the highest logit, the lower rank of equals
+	auto best = [](int32_t token, float logit) {
+		std::vector<char> b(8);
+		memcpy(b.data(), &token, 4);
+		memcpy(b.data() + 4, &logit, 4);
+		return b;
+	};
+	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, true, 0, why);
+	CHECK(s == best(8, 3));
+	// sizes that do not match: none, and why
+	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, false, 0, why).empty() && !why.empty());
+	why.clear();
+	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, true, 0, why).empty() && !why.empty());
+	why.clear();
+	CHECK(reduce_partials({}, false, 0, why).empty() && why.empty());
+}
+
+// the CPU's turns go in the order they were asked for
+void test_turns()
+{
+	Turns cpu;
+	std::vector<int> order;
+	cpu.lock();
+	std::vector<std::thread> th;
+	for (int k = 0; k < 4; k++) {
+		th.emplace_back([&, k] {
+			cpu.lock();
+			order.push_back(k);
+			cpu.unlock();
+		});
+		sleep_ns(20000000);	// each asks before the next
+	}
+	cpu.unlock();
+	for (auto &t : th)
+		t.join();
+	CHECK((order == std::vector<int>{ 0, 1, 2, 3 }));
 }
 
 struct Test {
@@ -379,6 +447,8 @@ int main()
 		{ "checkpoint_bounded", test_checkpoint_bounded },
 		{ "checkpoint_written_before_the_end", test_checkpoint_written_before_the_end },
 		{ "plan_pad", test_plan_pad },
+		{ "reduce_partials", test_reduce_partials },
+		{ "turns", test_turns },
 	};
 	for (const Test &t : tests) {
 		const int before = failed;

@@ -1,0 +1,321 @@
+"""A run's processes: where they run (Local, Emulated, place_of() bringing the emulator up), starting, signalling
+and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner())."""
+import fcntl
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import time
+from contextlib import contextmanager, nullcontext
+
+from emulator.signals import held
+from emulator.stats import fmt_list, keyed, parse_list
+from experiments import no_core
+from experiments.run import BASE_PORT, MIB, RUNS
+from experiments.run.measure import MemWatch, counts_time
+from experiments.run.placement import NoRoom, emulated_nodes, runner_cpus
+
+_affinity = None        # the CPUs this process had before pin_runner(): what its children get back
+
+
+def child_setup():
+    """in a process the run starts, before it execs: no core files (a crash must not leave a 20 GB one), and the
+    CPUs the run had before pin_runner(), so that a node's own cgroup alone decides where it runs"""
+    no_core()
+    if _affinity:
+        os.sched_setaffinity(0, _affinity)
+
+
+def pin_runner(node_cpus):
+    """This process (its threads to come; its children get their CPUs back, child_setup()) on the container's
+    CPUs off the nodes' cores (placement.runner_cpus()), so that its polling, MemWatch and the waits do not
+    run on the nodes' threads or beside them, nor count as other users there. The line that says where."""
+    global _affinity
+    from emulator.cpus import topology
+    allowed = sorted(os.sched_getaffinity(0))
+    try:
+        core_of = topology(sorted(set(allowed) | set(node_cpus)))
+    except OSError as e:
+        return f"  the run itself: not pinned (the CPUs' topology: {e})"
+    mine = runner_cpus(allowed, node_cpus, core_of)
+    if not mine:
+        return (f"  the run itself: not pinned (every CPU of its {fmt_list(allowed)} is on a core of the nodes' "
+                f"threads)")
+    _affinity = set(allowed)
+    os.sched_setaffinity(0, mine)
+    return f"  the run itself (polling, MemWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
+
+
+def host_ip(ifname="eth0"):
+    """this host's address on ifname: multicast looped back on it reaches the other processes"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    return socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", ifname.encode()))[20:24])
+
+
+class Local:
+    """this host: every process at its address, one port each; multicast looped back to the others"""
+    multicast = "0 1"
+    pad = None
+
+    def __init__(self):
+        self.host = host_ip()
+
+    def ip(self, i):
+        return self.host
+
+    def popen(self, i, cmd, out):
+        return subprocess.Popen([str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT, preexec_fn=child_setup)
+
+    def cgroup(self, i):
+        return None
+
+
+class Emulated:
+    """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the clients
+    after the nodes) and the resctrl group of that node's thread; multicast within the one switch"""
+    multicast = "1 0"
+
+    def __init__(self, st, pad, slot):
+        from emulator import cgroup
+        self.st, self.topo, self.pad = st, st["topo"], pad
+        self.slot = slot        # the emulator's node a process runs in (placement)
+        self.cg = cgroup.NODES
+
+    def at(self, i):
+        return self.topo["nodes"][self.slot[i] if i < len(self.slot) else i]
+
+    def ip(self, i):
+        return self.at(i)["ip"]
+
+    def popen(self, i, cmd, out):
+        from emulator import launch
+        return subprocess.Popen(launch.argv(self.topo, self.at(i), cmd), stdout=out,
+                                stderr=subprocess.STDOUT, preexec_fn=child_setup)
+
+    def cgroup(self, i):
+        return self.cg / self.at(i)["ns"]
+
+
+@contextmanager
+def place_of(a, d, rec):
+    """Local(), or the emulator brought up for the run's nodes and clients and the processes placed on its
+    nodes (always brought down; the placement's lines and the emulator's go to rec)"""
+    if not a.emulate:
+        yield Local()
+        return
+    from emulator import harness as h
+    from emulator.cpus import topology
+    from emulator.devices import DEVICES, cpu_padding
+    pad, dev = a.padding, DEVICES[a.emulate]
+    n = a.N + len(a.prompt)
+    count, share = emulated_nodes(n, len(parse_list(a.cpus)), pad.extra_rows)
+    cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
+                     placement="interleave" if share < 1 else "spread",
+                     cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link, rdt=pad.rdt(a.emulate), share=share)
+    if pad.burn:
+        cfg["emulation"]["burn"] = True
+    with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
+        topo = st["topo"]
+        burners = len(topo.get("burn", []))
+        S = a.stages * a.P
+        if share < 1:
+            cpu = [parse_list(x["cpus"])[0] for x in topo["nodes"]]
+            try:
+                slot, lines = pad.place(cpu, topology(sorted(set(cpu))), a.N, S, a.P, len(a.prompt), burners)
+            except NoRoom as e:
+                raise SystemExit(f"experiments.run: placement: {e}") from e
+        else:
+            slot, lines = list(range(a.N)), pad.one_each(a.N, S, burners)
+        for line in lines:
+            rec.log(line)
+        where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the clients'
+        (d / "network.json").write_text(json.dumps(
+            {"nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
+                       for s, x in enumerate(topo["nodes"])]}, indent=1))
+        yield Emulated(st, cpu_padding(a.emulate, 1), slot)
+
+
+class Run:
+    def __init__(self, a):
+        from emulator import new_run_dir
+        self.a = a
+        self.dir = new_run_dir(RUNS, "%m%d-%H%M%S" + (f"-{a.name}".replace("%", "%%") if a.name else ""))
+        self.nodes = {}
+        self.clients = {}       # request (from 0) -> its client's process
+        self.started = {}       # node -> how many times its process was started
+        self.killed = set()     # processes ended by the run, not by themselves
+        self.log_t0 = 0         # the plan's log_t0
+        self.place = None       # Local or Emulated, and the plan file: set once the place is up (main)
+        self.plan = None
+
+    def log_time(self):
+        """now, as the processes' logs count it"""
+        return (time.monotonic_ns() - self.log_t0) / 1e9
+
+    def start_node(self, i):
+        old = self.nodes.get(i)
+        if old is not None and old.poll() is None:      # a restart of a node still running: it goes first
+            self.signal(i, signal.SIGKILL)
+            old.wait()
+        log = open(self.dir / f"node{i}.log", "a")
+        self.nodes[i] = self.place.popen(i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i], log)
+        self.started[i] = self.started.get(i, 0) + 1
+
+    def signal(self, i, sig):
+        p = self.nodes[i]
+        if p.poll() is None:
+            if sig == signal.SIGKILL:
+                self.killed.add(p.pid)
+            p.send_signal(sig)
+
+    def ended_by_themselves(self):
+        """the nodes whose process ended without the run killing it"""
+        return sorted(i for i, p in self.nodes.items() if p.poll() is not None and p.pid not in self.killed)
+
+    def node_log(self, i):
+        p = self.dir / f"node{i}.log"
+        return p.read_text(errors="replace") if p.exists() else ""
+
+    def log_tail(self, i, size=1 << 14):
+        """the end of node i's log (its last size bytes)"""
+        try:
+            with open(self.dir / f"node{i}.log", "rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - size))
+                return f.read().decode(errors="replace")
+        except OSError:
+            return ""
+
+    def wait_ready(self, timeout=900):
+        t0 = time.time()
+        while True:
+            ready = [i for i in range(self.a.N) if "ready on shard" in self.node_log(i)]
+            dead = [i for i, p in self.nodes.items() if p.poll() is not None]
+            if dead:
+                raise SystemExit(f"experiments.run: node(s) {dead} ended before being ready (see {self.dir})\n" +
+                                 "\n".join(self.how_ended(i) for i in dead))
+            if len(ready) == self.a.N:
+                return time.time() - t0
+            if time.time() - t0 > timeout:
+                raise SystemExit(f"experiments.run: {self.a.N - len(ready)} node(s) not ready after {timeout} s "
+                                 f"(see {self.dir})")
+            time.sleep(0.5)
+
+    def ask_counts(self, wait=5.0):
+        """every node still running asked for its counts now (SIGUSR1: its loop writes them within a tick); waits
+        until each has written its counts lines since, at most wait s. Returns the nodes that did not (their counts
+        in the summary are older ones)."""
+        t_ask = self.log_time()
+        asked = []
+        for i, p in self.nodes.items():
+            if p.poll() is None:
+                try:
+                    p.send_signal(signal.SIGUSR1)
+                    asked.append(i)
+                except ProcessLookupError:
+                    pass
+        end = time.monotonic() + wait
+        waiting = set(asked)
+        while waiting:
+            waiting = {i for i in waiting if (counts_time(self.log_tail(i)) or -1.0) < t_ask}
+            if not waiting or time.monotonic() > end:
+                break
+            time.sleep(0.05)
+        return sorted(waiting)
+
+    def stop_all(self):
+        """every node and client still running, killed (a stopped one continued first); not cut short by a signal"""
+        with held():
+            ps = list(self.nodes.values()) + list(self.clients.values())
+            for p in ps:
+                if p.poll() is None:
+                    try:
+                        p.send_signal(signal.SIGCONT)
+                        self.killed.add(p.pid)
+                        p.kill()
+                    except ProcessLookupError:
+                        pass
+            for p in ps:
+                p.wait()
+
+    def how_ended(self, i):
+        """a node whose process ended: how, and, emulated, its cgroup's oom kills and most memory"""
+        rc = self.nodes[i].returncode
+        how = f"killed by signal {-rc}" if rc is not None and rc < 0 else f"exit status {rc}"
+        cg = self.place.cgroup(i)
+        try:
+            peak = int((cg / "memory.peak").read_text()) if cg else None
+        except (OSError, ValueError):
+            peak = None
+        if peak is None:
+            return f"  node {i}: {how}"
+        return (f"  node {i}: {how}; its cgroup: oom_kill {keyed(cg / 'memory.events').get('oom_kill', 0)}, at most "
+                f"{peak / MIB:.1f} MiB")
+
+    def oom_killed(self):
+        """emulated: the nodes whose cgroup killed a process for memory"""
+        cgs = {i: self.place.cgroup(i) for i in range(self.a.N)}
+        return [i for i, cg in cgs.items() if cg and keyed(cg / "memory.events").get("oom_kill")]
+
+
+def run(a, r, prompts, rec):
+    """The run: the nodes started, the clients once every node is ready (those of --start at their time), the
+    faults when due; every process killed at the end however it ends. What it saw, for report() (as seen.json
+    keeps it); its lines go to rec."""
+    where = f"emulated {a.emulate}" if a.emulate else "on this host"
+    rec.log(f"experiments.run: {a.stages} x {a.P} shards, {a.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
+    for i in range(a.N):
+        r.start_node(i)
+    try:
+        took = r.wait_ready()
+        rec.log(f"  every node ready after {took:.1f} s")
+        if a.emulate:
+            from emulator import harness as h
+            noise = h.Noise(rec, r.place.st, "requests")
+        else:
+            noise = nullcontext()
+        with MemWatch(r) as mem, noise:
+            def start_client(k):
+                (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
+                cid = a.N + k
+                cmd = [a.bin / "client", "--plan", r.plan, "--id", cid, "--ip", r.place.ip(cid),
+                       "--port", BASE_PORT + cid, "--req-id", k + 1, "--prompt", r.dir / f"prompt{k}.txt",
+                       "--n-gen", a.n_gen, "--out", r.dir / f"client{k}.out", "--timeout", a.timeout]
+                r.clients[k] = r.place.popen(cid, cmd, open(r.dir / f"client{k}.log", "w"))
+
+            for k in range(len(prompts)):
+                if k not in a.start:
+                    start_client(k)
+            t0 = time.time()
+            rec.log(f"  the clients start at {r.log_time():.1f} s in the logs (the times below are since then)")
+            pending = list(a.faults)
+            while len(r.clients) < len(prompts) or any(c.poll() is None for c in r.clients.values()):
+                now = time.time() - t0
+                for k, t in a.start.items():
+                    if k not in r.clients and now >= t:
+                        rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): request {k + 1} starts")
+                        start_client(k)
+                due = []
+                while pending and pending[0][0] <= now:
+                    due.append(pending.pop(0))
+                for what in dict.fromkeys(w for _, w, _ in due):
+                    ids = [i for _, w, i in due if w == what]
+                    rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): {what} node{'s' * (len(ids) > 1)} "
+                            f"{fmt_list(ids)}")
+                for _, what, i in due:
+                    if what == "restart":
+                        r.start_node(i)
+                    else:
+                        r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
+                time.sleep(0.05)
+            took = time.time() - t0
+        unanswered = r.ask_counts()
+        crashed = r.ended_by_themselves()
+        oom = r.oom_killed() if a.emulate else []
+    finally:
+        r.stop_all()
+    return {"took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,
+            "unanswered": unanswered, "started": [[i, k] for i, k in sorted(r.started.items())],
+            "memory": mem.state()}
+

@@ -3,12 +3,16 @@
 Runs as root inside the container; nothing goes into the host's namespaces. Every node and
 every switch of emulator/network.py's graph is a network namespace; every link a veth pair made with
 its ends in their two namespaces. Commands go to iproute2 in batches (ip -batch), one per
-namespace, so that bring-up time grows with the work, not with process starts.
+namespace, so that bring-up time grows with the work, not with process starts; the namespaces' batches
+run side by side (each_ns()), as they touch nothing of each other's. Every iproute2 process is in a process
+group of its own, so that a Ctrl-C at the terminal does not cut a bring-up or a teardown short (the Python
+side holds it back until it is over, emulator/signals.py).
 """
 import json
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from emulator import network
 
@@ -32,15 +36,31 @@ QUERIER_OPTS = ("mcast_querier 1 mcast_query_use_ifaddr 1 mcast_startup_query_in
                 "mcast_startup_query_count 5")
 
 
-def run_batch(lines, netns=None, tool="ip"):
-    """Feed lines to `ip -batch -` (or tc, or bridge), optionally inside netns; stop on the first error."""
+POOL = 32         # iproute2 processes at once
+
+
+def each_ns(fn, items):
+    """fn(item) for every item, POOL at a time (one iproute2 process each, in its namespace); their results in
+    order; the first error raised once all are done"""
+    items = list(items)
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=min(POOL, len(items))) as ex:
+        return list(ex.map(fn, items))
+
+
+def run_batch(lines, netns=None, tool="ip", force=False):
+    """Feed lines to `ip -batch -` (or tc, or bridge), optionally inside netns; stop on the first error, or with
+    force go on past errors (RuntimeError at the end all the same)."""
     if not lines:
         return
     cmd = [tool]
     if netns:
         cmd += ["-n", netns]
+    if force:
+        cmd.append("-force")
     cmd += ["-batch", "-"]
-    p = subprocess.run(cmd, input="\n".join(lines) + "\n", text=True, capture_output=True)
+    p = subprocess.run(cmd, input="\n".join(lines) + "\n", text=True, capture_output=True, process_group=0)
     if p.returncode != 0:
         where = f" in {netns}" if netns else ""
         raise RuntimeError(f"{tool} -batch{where} failed:\n{p.stderr.strip()}")
@@ -48,7 +68,7 @@ def run_batch(lines, netns=None, tool="ip"):
 
 def ip_json(args, netns=None):
     cmd = ["ip"] + (["-n", netns] if netns else []) + ["-j"] + args
-    return json.loads(subprocess.run(cmd, text=True, capture_output=True, check=True).stdout or "[]")
+    return json.loads(subprocess.run(cmd, text=True, capture_output=True, check=True, process_group=0).stdout or "[]")
 
 
 def sysctl(netns, values):
@@ -56,13 +76,13 @@ def sysctl(netns, values):
     mount of /proc is not (ip netns exec gives the command a mount namespace of its own)."""
     sets = " ".join(f"{k}={v}" for k, v in values.items())
     subprocess.run(["ip", "netns", "exec", netns, "sh", "-c", f"mount -t proc proc /proc && sysctl -qw {sets}"],
-                   check=True, capture_output=True, text=True)
+                   check=True, capture_output=True, text=True, process_group=0)
 
 
 def read_sysctl(netns, key):
     path = "/proc/sys/" + key.replace(".", "/")
     return subprocess.run(["ip", "netns", "exec", netns, "cat", path],
-                          check=True, capture_output=True, text=True).stdout.strip()
+                          check=True, capture_output=True, text=True, process_group=0).stdout.strip()
 
 
 def _leaf_lines(s, plen):
@@ -135,18 +155,17 @@ def up(topo):
     for ns, entries in network.neighbours(topo, nodes).items():
         by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
 
-    for s in switches:
-        sysctl(s["name"], SWITCH_SYSCTL)
-    for ns, lines in by_ns.items():
-        run_batch(lines, netns=ns)
-    for ns, lines in fdb.items():
-        run_batch(lines, netns=ns, tool="bridge")
-    for s in switches:
+    each_ns(lambda s: sysctl(s["name"], SWITCH_SYSCTL), switches)
+    each_ns(lambda e: run_batch(e[1], netns=e[0]), by_ns.items())
+    each_ns(lambda e: run_batch(e[1], netns=e[0], tool="bridge"), fdb.items())     # once the ports are the bridges'
+
+    def check(s):
         for key, want in SWITCH_SYSCTL.items():
             if read_sysctl(s["name"], key) != want:
                 raise RuntimeError(f"{s['name']}: {key} is not {want}")
         if read_sysctl(s["name"], "net.ipv4.conf.all.rp_filter") == "1":
             raise RuntimeError(f"{s['name']}: strict rp_filter would drop ECMP's asymmetric paths")
+    each_ns(check, switches)
     wait_up(topo)
 
 
@@ -159,9 +178,11 @@ def wait_up(topo, timeout=10.0):
         for e in ln["ends"]:
             want.setdefault(e["ns"], set()).add(e["dev"])
     end = time.monotonic() + timeout
+
+    def up_in(ns):
+        return {x["ifname"].split("@")[0] for x in ip_json(["link", "show"], ns) if x.get("operstate") == "UP"}
     while want:
-        for ns in list(want):
-            up = {x["ifname"].split("@")[0] for x in ip_json(["link", "show"], ns) if x.get("operstate") == "UP"}
+        for ns, up in zip(list(want), each_ns(up_in, list(want)), strict=True):
             want[ns] -= up
             if not want[ns]:
                 del want[ns]
@@ -186,11 +207,22 @@ def down():
     """Remove every namespace of the emulator's, and first the veths in the switches' (an end takes its pair
     along): a namespace the kernel still holds once its name is gone (processes left in it, or IP
     fragments waiting in it to be put together) would keep its veths, and the next up could not
-    make them again. Processes in the nodes must be gone first (cgroup.destroy)."""
+    make them again. Processes in the nodes must be gone first (cgroup.destroy). Goes on past what it cannot
+    remove; returns how many namespaces there were and what could not be removed."""
     names = existing()
     skip = {"lo", network.QUERIER_UPLINK}           # the querier's veth goes with its other end
-    for sw in filter(SWITCH_RE.match, names):
-        devs = [e["ifname"].split("@")[0] for e in ip_json(["link", "show"], sw)]
-        run_batch([f"link del dev {d}" for d in devs if d not in skip], netns=sw)
-    run_batch([f"netns del {n}" for n in names])
-    return len(names)
+    left = []
+
+    def links_del(sw):
+        try:
+            devs = [e["ifname"].split("@")[0] for e in ip_json(["link", "show"], sw)]
+            run_batch([f"link del dev {d}" for d in devs if d not in skip], netns=sw, force=True)
+        except (RuntimeError, OSError, subprocess.CalledProcessError, ValueError) as e:
+            left.append(f"links in {sw} ({str(e).strip()[:200]})")
+    for sw in filter(SWITCH_RE.match, names):      # one after another: a link's end goes with the other
+        links_del(sw)
+    try:
+        run_batch([f"netns del {n}" for n in names], force=True)
+    except (RuntimeError, OSError) as e:
+        left.append(f"namespaces ({str(e).strip()[:300]})")
+    return len(names), left

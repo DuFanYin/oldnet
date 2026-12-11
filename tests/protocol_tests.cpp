@@ -211,6 +211,62 @@ static void test_packing()
 	CHECK(!unpack_inner(std::vector<char>(63), in));
 }
 
+// ---- a node's directory
+
+// Its lists, kept by shard, are what a scan of every entry gives, in the same order, whatever records
+// it takes (newer ones only), and it never lists itself.
+static void test_directory()
+{
+	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const int self = 5;
+	Directory d(lay, self);
+	auto scan = [&](auto in) {
+		std::vector<int> out;
+		for (int n = 0; n < lay.N; n++)
+			if (n != self && in(n, d[n]))
+				out.push_back(n);
+		return out;
+	};
+	auto check = [&] {
+		for (int q = 0; q < lay.S; q++) {
+			const int g = lay.stage(q), k = lay.rank(q);
+			auto near = [&](int s) { return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k)); };
+			CHECK(d.holders(q) == scan([&](int, const DirectoryEntry &e) { return e.shard == q && e.ready; }));
+			CHECK(d.neighbours(q) == scan([&](int n, const DirectoryEntry &e) { return near(e.shard) || near(lay.home(n)); }));
+			CHECK(d.checkpoint_holders(q) ==
+			      scan([&](int n, const DirectoryEntry &e) { return e.shard == q || lay.stores[n].count(q); }));
+			CHECK(d.storers_off(q) == scan([&](int n, const DirectoryEntry &e) { return e.shard != q && lay.stores[n].count(q); }));
+		}
+		for (int g = 0; g < lay.G; g++)
+			CHECK(d.stage_holders(g) ==
+			      scan([&](int, const DirectoryEntry &e) { return e.shard >= 0 && lay.stage(e.shard) == g && e.ready; }));
+	};
+	check();
+	uint64_t rng = 7;
+	auto draw = [&](uint64_t m) {
+		rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+		return (int)((rng >> 33) % m);
+	};
+	for (int i = 0; i < 2000; i++) {
+		const int n = draw(lay.N);
+		const DirectoryEntry was = d[n];
+		const uint32_t v = was.version + (uint32_t)draw(3);	// a third of them not newer: not taken
+		const int32_t q = draw(lay.S + 1) - 1;		// -1 now and then: on no shard
+		const bool ready = draw(2);
+		d.learn(n, q, ready, v);
+		if (n != self && v > was.version)
+			CHECK(d[n].shard == q && d[n].ready == ready && d[n].version == v);
+		else
+			CHECK(d[n].shard == was.shard && d[n].ready == was.ready && d[n].version == was.version);
+		check();
+	}
+	CHECK(d.holders(-1).empty() && d.holders(lay.S).empty() && d.stage_holders(lay.G).empty());
+	// a telling of a record is taken once, at its version
+	d.learn(3, 2, true, 1u << 21);
+	CHECK(d[3].counter == 0 && !d.told(3, 1u << 20, 4) && d.told(3, 1u << 21, 4) && !d.told(3, 1u << 21, 4) && d.told(3, 1u << 21, 5));
+	CHECK(d[3].counter == 5);
+}
+
 // ---- the client's decisions on given records
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; gone_ms is four of them
@@ -319,7 +375,7 @@ static void test_client_polls()
 	CHECK(unpack_request(s.net.of(K_REQUEST)[0]->second.data, q) && q.n_gen == 4 && q.prompt.size() == 20 && q.have.empty());
 	// nothing wrong: no decision
 	s.period(2 * S, s.all());
-	CHECK(s.c.assigns == 0 && s.c.recomputations.empty() && attempt_count(s.c.attempt) == 1);
+	CHECK(s.c.counts.assigns == 0 && s.c.counts.recomputations.empty() && attempt_count(s.c.attempt) == 1);
 	CHECK(s.net.of(K_POLL).size() == 8 && s.net.of(K_POLL)[0]->second.h.step == 2 && s.net.of(K_ASSIGN).empty());
 
 	// tokens: taken in order whatever order they come in; a different token for the same step is reported
@@ -353,14 +409,14 @@ static void test_start_over()
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(2 * S, who);
-		CHECK(s.c.recomputations.size() == 1 && s.c.recomputations[0].shards == (std::vector<int>{ 2 }) && attempt_count(s.c.attempt) == 2);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }) && attempt_count(s.c.attempt) == 2);
 		CHECK(s.net.of(K_REQUEST).size() == 4 && s.net.of(K_REQUEST)[0]->second.h.attempt == make_attempt(2, -1));
 		// records that are still of the old attempt say nothing about the new one
 		s.period(3 * S, who);
-		CHECK(s.c.recomputations.size() == 1);
+		CHECK(s.c.counts.recomputations.size() == 1);
 		// the new attempt, usable everywhere: nothing
 		s.period(4 * S, s.all(make_attempt(2, -1)));
-		CHECK(s.c.recomputations.size() == 1 && attempt_count(s.c.attempt) == 2);
+		CHECK(s.c.counts.recomputations.size() == 1 && attempt_count(s.c.attempt) == 2);
 	}
 	// one node of the shard has a usable state: no recomputation
 	{
@@ -369,7 +425,7 @@ static void test_start_over()
 		who[2] = s.rec(2, false);
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty() && s.c.assigns == 0);
+		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 0);
 	}
 	// a state that is not usable does not set how far the shard is: node 2, at step 0, is all the
 	// shard has, and that is enough
@@ -380,7 +436,7 @@ static void test_start_over()
 		who[6] = s.rec(6, false, make_attempt(1, -1), 40);
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 	}
 	// the other node of the shard is silent: it counts as lacking only once the client itself has
 	// waited gone_ms for it (the client started at 1 s: not at 5 s, at 6 s)
@@ -391,10 +447,10 @@ static void test_start_over()
 		who.erase(6);
 		for (int t = 2; t <= 5; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 		s.period(6 * S, who);
-		CHECK(s.c.recomputations.size() == 1 && s.c.recomputations[0].t == 6 * S && s.c.recomputations[0].shards == (std::vector<int>{ 2 }));
-		CHECK(s.c.assigns == 0);	// the shard has a ready node: nothing to assign
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].t == 6 * S && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }));
+		CHECK(s.c.counts.assigns == 0);	// the shard has a ready node: nothing to assign
 	}
 	// tokens are still coming: first-hand evidence that every shard can go on. Not now.
 	{
@@ -404,9 +460,9 @@ static void test_start_over()
 		who[6] = s.rec(6, false);
 		s.token(1 * S + S / 2, 0, 0, 70);
 		s.period(2 * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 		s.period(3 * S, who);
-		CHECK(s.c.recomputations.size() == 1);
+		CHECK(s.c.counts.recomputations.size() == 1);
 	}
 	// a shard without a ready node: recomputing would not help. Assign first (it is being read: wait).
 	{
@@ -417,7 +473,7 @@ static void test_start_over()
 		who[3].ready = who[7].ready = false;
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty() && s.c.assigns == 0);
+		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 0);
 	}
 	// the client has all its tokens: it does not recompute
 	{
@@ -430,7 +486,7 @@ static void test_start_over()
 		CHECK(s.c.done());
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 	}
 	// another client started a new attempt: follow it, and decide on the next poll's answers only
 	{
@@ -440,9 +496,9 @@ static void test_start_over()
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(2 * S, who);
-		CHECK(attempt_count(s.c.attempt) == 3 && s.c.recomputations.empty() && s.net.logged("follows attempt 3"));
+		CHECK(attempt_count(s.c.attempt) == 3 && s.c.counts.recomputations.empty() && s.net.logged("follows attempt 3"));
 		s.period(3 * S, s.all(make_attempt(3, -1)));
-		CHECK(attempt_count(s.c.attempt) == 3 && s.c.recomputations.empty());
+		CHECK(attempt_count(s.c.attempt) == 3 && s.c.counts.recomputations.empty());
 	}
 }
 
@@ -468,32 +524,32 @@ static void test_assign()
 		who.erase(7);
 		for (int t = 2; t <= 5; t++)
 			s.period(t * S, who);
-		CHECK(s.c.assigns == 0);
+		CHECK(s.c.counts.assigns == 0);
 		s.period(6 * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
 		std::vector<Keep> keep;
-		CHECK(m && s.c.assigns == 1 && to == 6);	// 4 and 5 could go too; 6 stores shard 3
+		CHECK(m && s.c.counts.assigns == 1 && to == 6);	// 4 and 5 could go too; 6 stores shard 3
 		CHECK(m->h.to == 3 && m->h.pos == -1 && m->h.aux2 == (1u << 20));
 		// by request, the node that stays on the shard it leaves and how far that one is
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 2, make_attempt(1, -1), -1 } }));
-		CHECK(s.c.recomputations.empty());	// a shard without a ready node: no recomputation yet
+		CHECK(s.c.counts.recomputations.empty());	// a shard without a ready node: no recomputation yet
 		// one assignment at a time for a shard, while the node has not been seen to move
 		s.period(7 * S, who);
-		CHECK(s.c.assigns == 1 && s.net.of(K_ASSIGN).empty());
+		CHECK(s.c.counts.assigns == 1 && s.net.of(K_ASSIGN).empty());
 		// it moved and loads the shard: the shard is no longer without a node
 		who[6].shard = 3;
 		who[6].ready = false;
 		who[6].version++;
 		for (int t = 8; t <= 12; t++)
 			s.period(t * S, who);
-		CHECK(s.c.assigns == 1 && s.c.recomputations.empty());
+		CHECK(s.c.counts.assigns == 1 && s.c.counts.recomputations.empty());
 		// ready, with no state of the request's attempt: now the chain of shard 3 is broken
 		who[6].ready = true;
 		who[6].version++;
 		who[6].requests = { Said{ 1, make_attempt(1, -1), NO_STATE, false } };
 		s.period(13 * S, who);
-		CHECK(s.c.recomputations.size() == 1 && s.c.recomputations[0].shards == (std::vector<int>{ 3 }) && s.c.assigns == 1);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }) && s.c.counts.assigns == 1);
 	}
 	// every other shard has one node left: nobody can go, and the shard stays empty
 	{
@@ -503,7 +559,7 @@ static void test_assign()
 			who[n] = s.rec(n);
 		for (int t = 2; t <= 9; t++)
 			s.period(t * S, who);
-		CHECK(s.c.assigns == 0 && s.c.recomputations.empty());
+		CHECK(s.c.counts.assigns == 0 && s.c.counts.recomputations.empty());
 	}
 	// nobody who can go stores the shard: it is fetched from a node that does
 	{
@@ -534,7 +590,7 @@ static void test_assign()
 		for (int t = 2; t <= 6; t++)
 			s.period(t * S, who);
 		const auto v = s.net.of(K_ASSIGN);
-		CHECK(v.size() == 2 && s.c.assigns == 2);
+		CHECK(v.size() == 2 && s.c.counts.assigns == 2);
 		std::map<int, std::pair<int, int>> got;		// shard -> node, its shard's source
 		for (const auto *e : v)
 			got[e->second.h.to] = { e->first, e->second.h.pos };
@@ -579,7 +635,7 @@ static void test_assign()
 		s.tell(6 * S + 1, 6, who[6], REC_REFUSE, 3);
 		s.period(7 * S, who);
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 4 && m->h.pos == 2 && s.c.assigns == 2);
+		CHECK(m && to == 4 && m->h.pos == 2 && s.c.counts.assigns == 2);
 	}
 	// The node that stays on a shard is the good one farthest on, not the lowest-numbered: node 2's
 	// record says its state is usable (a state is usable until its node has found that it cannot go
@@ -599,7 +655,7 @@ static void test_assign()
 		std::vector<Keep> keep;
 		CHECK(m && to == 2 && m->h.to == 3);
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 6, make_attempt(1, -1), 40 } }));
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 	}
 	// a node that is its shard's only good one is not taken even when it is not the lowest-numbered:
 	// node 0's state is not usable, so node 4 stays on shard 0
@@ -631,12 +687,12 @@ static void test_ready_while_there()
 		who.erase(7);
 		for (int t = 2; t <= 6; t++)
 			s.period(t * S, who);
-		CHECK(s.c.recomputations.empty() && s.c.assigns == 0);
+		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 0);
 		who.erase(3);
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(7 * S, who);
-		CHECK(s.c.recomputations.size() == 1 && s.c.recomputations[0].shards == (std::vector<int>{ 2 }) && s.c.assigns == 0);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }) && s.c.counts.assigns == 0);
 	}
 	// node 3 has been silent for gone_ms (heard last at 1.5 s): its record no longer stands, shard 3
 	// has no node, and the client assigns it a node before it recomputes anything
@@ -651,7 +707,7 @@ static void test_ready_while_there()
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(6 * S, who);
-		CHECK(s.c.recomputations.empty() && s.c.assigns == 1);
+		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 1);
 	}
 	// the nodes of shard 2 said a period ago that they have no usable state, and their answers to
 	// the latest poll are missing: not enough to recompute
@@ -662,17 +718,17 @@ static void test_ready_while_there()
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(2 * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 		who.erase(2);
 		who.erase(6);
 		s.period(3 * S, who);
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 		who[2] = s.rec(2, false);
 		s.period(4 * S, who);			// one of the two answers again: the other is not gone
-		CHECK(s.c.recomputations.empty());
+		CHECK(s.c.counts.recomputations.empty());
 		who[6] = s.rec(6, false);
 		s.period(5 * S, who);
-		CHECK(s.c.recomputations.size() == 1);
+		CHECK(s.c.counts.recomputations.size() == 1);
 	}
 }
 
@@ -798,25 +854,25 @@ static void test_shape_learned_once()
 		n.message(t, std::move(m));
 	};
 	request(2 * S, make_attempt(1, -1), {});
-	CHECK(n.requests.count(1) && n.requests.at(1).has_req && n.requests.at(1).M == 1 && n.requests.at(1).last == 7);
+	CHECK(n.requests.count(1) && n.requests.at(1).known.has_req && n.requests.at(1).known.M == 1 && n.requests.at(1).known.last == 7);
 	// assigned to shard 1: every state goes, the request is still known
 	Msg a = assign_msg(1, n.record_version, 8, {});
 	n.message(3 * S, std::move(a));
 	n.loaded(3 * S + 1, n.load_epoch, true);
-	CHECK(n.ready && n.shard == 1 && io.loads == 2 && !n.requests.at(1).has_state && n.requests.at(1).M == 1);
+	CHECK(n.ready && n.shard == 1 && io.loads == 2 && !n.requests.at(1).state.held && n.requests.at(1).known.M == 1);
 	// the empty state from a node of shard 1 that knows neither number
 	n.message(4 * S, state_from(1, 1, make_attempt(1, -1), -1, Snapshot{ -1, -1, 0, {}, {} }));
-	CHECK(io.restores == 1 && n.requests.at(1).has_state && n.requests.at(1).done == -1);
-	CHECK(n.requests.at(1).M == 1 && n.requests.at(1).last == 7);
+	CHECK(io.restores == 1 && n.requests.at(1).state.held && n.requests.at(1).state.done == -1);
+	CHECK(n.requests.at(1).known.M == 1 && n.requests.at(1).known.last == 7);
 	// the client recomputes with three tokens: they are the tokens of steps 0, 1, 2
 	request(5 * S, make_attempt(2, -1), { 70, 71, 72 });
-	const auto &ys = n.requests.at(1).ys;
+	const auto &ys = n.requests.at(1).kept.ys;
 	CHECK(ys.size() == 3 && ys.count(0) && ys.at(0).token == 70 && ys.at(1).token == 71 && ys.at(2).token == 72);
 	CHECK(!io.logged("WRONG"));
 	// two who know and do not agree: said aloud, and the node keeps what it had
-	n.requests.at(1).stuck = true;	// it would take a state now
+	n.requests.at(1).wait.stuck = true;	// it would take a state now
 	n.message(6 * S, state_from(1, 1, make_attempt(2, -1), 5, Snapshot{ 3, 9, 0, {}, {} }));
-	CHECK(io.logged("WRONG") && n.requests.at(1).M == 1 && n.requests.at(1).last == 7);
+	CHECK(io.logged("WRONG") && n.requests.at(1).known.M == 1 && n.requests.at(1).known.last == 7);
 }
 
 // An all-reduce's partial sums are kept only until they are all in: then their sum is, and the sum is given to a
@@ -836,24 +892,24 @@ static void test_leaves_for_farther()
 	q.prompt.assign(20, 5);
 	Msg r = request_msg(q, make_attempt(2, -1), 8);
 	n.message(2 * S, std::move(r));
-	CHECK(n.ready && n.shard == 0 && n.requests.at(1).has_state && n.requests.at(1).done == -1 && n.requests.at(1).attempt == make_attempt(2, -1));
+	CHECK(n.ready && n.shard == 0 && n.requests.at(1).state.held && n.requests.at(1).state.done == -1 && n.requests.at(1).attempt == make_attempt(2, -1));
 	uint64_t t = 3 * S;
 	auto assign_ = [&](std::vector<Keep> keep) {
 		Msg a = assign_msg(1, n.record_version, 8, keep);
 		n.message(++t, std::move(a));
 	};
 	assign_({});				// nobody is said to stay
-	CHECK(n.shard == 0 && n.refused == 1);
+	CHECK(n.shard == 0 && n.counts.refused == 1);
 	assign_({ { 1, 7, make_attempt(2, -1), -1 } });		// as far, a higher number
-	CHECK(n.shard == 0 && n.refused == 2);
+	CHECK(n.shard == 0 && n.counts.refused == 2);
 	assign_({ { 1, 0, make_attempt(1, -1), 30 } });		// an earlier attempt
-	CHECK(n.shard == 0 && n.refused == 3);
+	CHECK(n.shard == 0 && n.counts.refused == 3);
 	assign_({ { 1, 4, make_attempt(2, -1), 30 } });		// itself
-	CHECK(n.shard == 0 && n.refused == 4);
+	CHECK(n.shard == 0 && n.counts.refused == 4);
 	assign_({ { 7, 0, make_attempt(2, -1), 30 } });		// another request's
-	CHECK(n.shard == 0 && n.refused == 5);
+	CHECK(n.shard == 0 && n.counts.refused == 5);
 	assign_({ { 1, 7, make_attempt(2, -1), 0 } });		// farther on
-	CHECK(n.shard == 1 && n.refused == 5 && !n.requests.at(1).has_state);
+	CHECK(n.shard == 1 && n.counts.refused == 5 && !n.requests.at(1).state.held);
 	// as far and a lower number; a later attempt
 	for (const Keep &k : { Keep{ 1, 0, make_attempt(2, -1), -1 }, Keep{ 1, 7, make_attempt(3, -1), NO_STATE + 1 } }) {
 		FakeIo io2;
@@ -864,7 +920,7 @@ static void test_leaves_for_farther()
 		m.message(2 * S, std::move(r2));
 		Msg a = assign_msg(1, m.record_version, 8, { k });
 		m.message(3 * S, std::move(a));
-		CHECK(m.shard == 1 && m.refused == 0);
+		CHECK(m.shard == 1 && m.counts.refused == 0);
 	}
 }
 
@@ -883,7 +939,7 @@ static void test_takes_farther_state()
 	Msg rq = request_msg(q, make_attempt(1, -1), 12);
 	n.message(2 * S, std::move(rq));
 	RequestState &c = n.requests.at(1);
-	CHECK(c.has_state && c.done == -1 && n.usable(c));	// it waits for stage 0's hidden state of step 0
+	CHECK(c.state.held && c.state.done == -1 && n.usable(c));	// it waits for stage 0's hidden state of step 0
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int32_t done) {
 		Record r;
@@ -913,7 +969,7 @@ static void test_takes_farther_state()
 	n.tick(3 * S + 400 * MS);
 	CHECK(asked() == 1 && n.lags(c) && n.usable(c));
 	n.message(3 * S + 500 * MS, state_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {} }));
-	CHECK(io.restores == 1 && c.done == 3 && n.usable(c) && io.logged("one less far"));
+	CHECK(io.restores == 1 && c.state.done == 3 && n.usable(c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -934,7 +990,7 @@ static void test_sum_kept()
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n.message(2 * S, std::move(rq));
 	RequestState &c = n.requests.at(1);
-	CHECK(c.computing && c.step == 0);
+	CHECK(c.computing.on && c.computing.step == 0);
 	uint64_t t = 2 * S;
 	auto value = [&](Name nm, std::vector<char> d, int32_t top = -1) {
 		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, nm.step, 1);
@@ -957,8 +1013,8 @@ static void test_sum_kept()
 	auto sum = [&](uint8_t allreduce, int32_t step = 0) { return Name{ V_SUM, allreduce, 0, step }; };
 	auto hidden = [&](int32_t step) { return Name{ V_HIDDEN, 0, 0, step }; };
 	// its own partial sum: kept and given while the other shard's is not in
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
-	CHECK(c.allreduce == 0 && c.vals.count(partial(0, 0)) && io.sums.empty());
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
+	CHECK(c.computing.allreduce == 0 && c.kept.vals.count(partial(0, 0)) && io.sums.empty());
 	CHECK(n.counts.pushed == 1 && n.counts.pushed_bytes == 1 && n.counts.pushed_rule_l == 0);	// a multicast: once
 	pull({ partial(0, 0) });	// M47, R: its multicast is still on its way: not sent again, nor said not to be here
 	CHECK(io.out.empty());
@@ -972,65 +1028,65 @@ static void test_sum_kept()
 	CHECK(io.out.empty());
 	// the other shard's partial sum comes: the sum is made, given to the compute side and kept; the partial sums go
 	value(partial(0, 1), { 4 });
-	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.allreduce == -1 && c.allreduces_done == 1);
-	CHECK(c.vals.count(sum(0)) && !c.vals.count(partial(0, 0)) && !c.vals.count(partial(0, 1)) && c.vals.size() == 1);
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce == -1 && c.computing.allreduces_done == 1);
+	CHECK(c.kept.vals.count(sum(0)) && !c.kept.vals.count(partial(0, 0)) && !c.kept.vals.count(partial(0, 1)) && c.kept.vals.size() == 1);
 	// pulled both partial sums: the sum, once
 	pull({ partial(0, 0), partial(0, 1) });
 	CHECK(io.out.size() == 1 && value_name(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
 	CHECK(n.counts.answered == 2 && n.counts.rule_l_times == 0);
 	// a partial sum of an all-reduce that has its sum is not taken again
 	value(partial(0, 1), { 4 });
-	CHECK(c.vals.size() == 1);
+	CHECK(c.kept.vals.size() == 1);
 	// before their all-reduce: the next all-reduce's partial sum is taken whatever its size, the ones beyond while
 	// there is room (1 KB here)
 	value(partial(1, 1), std::vector<char>(4000, 1));
-	CHECK(c.vals.count(partial(1, 1)));
+	CHECK(c.kept.vals.count(partial(1, 1)));
 	value(partial(2, 1), std::vector<char>(2000, 1));
-	CHECK(!c.vals.count(partial(2, 1)));
+	CHECK(!c.kept.vals.count(partial(2, 1)));
 	value(partial(2, 1), std::vector<char>(500, 1));
-	CHECK(c.vals.count(partial(2, 1)));
+	CHECK(c.kept.vals.count(partial(2, 1)));
 	value(partial(3, 1), std::vector<char>(600, 1));
-	CHECK(!c.vals.count(partial(3, 1)));
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 1, { 1 });
-	CHECK(io.sums.size() == 2 && io.sums[1][0] == 2 && c.allreduces_done == 2);
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 2, { 2 });
-	CHECK(io.sums.size() == 3 && io.sums[2][0] == 3 && c.allreduces_done == 3);
+	CHECK(!c.kept.vals.count(partial(3, 1)));
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 1, { 1 });
+	CHECK(io.sums.size() == 2 && io.sums[1][0] == 2 && c.computing.allreduces_done == 2);
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 2, { 2 });
+	CHECK(io.sums.size() == 3 && io.sums[2][0] == 3 && c.computing.allreduces_done == 3);
 	// waiting at an all-reduce, given the sum by a node that has it: the compute side goes on
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 3, { 9 });
-	CHECK(c.allreduce == 3 && io.sums.size() == 3);
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 3, { 9 });
+	CHECK(c.computing.allreduce == 3 && io.sums.size() == 3);
 	value(sum(3), { 42, 0, 0, 0, 0, 0, 0, 0 });
-	CHECK(io.sums.size() == 4 && io.sums[3][0] == 42 && c.allreduce == -1);
-	CHECK(c.vals.size() == 4 && c.vals.count(sum(3)) && c.vals.at(sum(3)).mine);
+	CHECK(io.sums.size() == 4 && io.sums[3][0] == 42 && c.computing.allreduce == -1);
+	CHECK(c.kept.vals.size() == 4 && c.kept.vals.count(sum(3)) && c.kept.vals.at(sum(3)).mine);
 	// the step's end: what the stage hands on is kept with the sums
 	auto done = [&](int32_t step) {
 		Done d;
 		d.hidden = { 1, 2, 3 };
-		n.done(++t, n.load_epoch, 1, c.state_version, step, std::move(d));
+		n.done(++t, n.load_epoch, 1, c.state.version, step, std::move(d));
 	};
 	done(0);
-	CHECK(c.done == 0 && c.vals.size() == 5 && c.vals.count(hidden(0)) && c.computing && c.step == 1);
+	CHECK(c.state.done == 0 && c.kept.vals.size() == 5 && c.kept.vals.count(hidden(0)) && c.computing.on && c.computing.step == 1);
 	// What it made stays while a node at the front of a shard can need it: until the last stage is
 	// steps_kept steps beyond it (2 here; the prompt's chunk: chunks_kept, 1). How far the last stage
 	// is comes with every value. Its own progress drops nothing.
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 1, 0, { 1 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 1, 0, { 1 });
 	value(partial(0, 1, 1), { 1 });
 	done(1);
 	done(2);
 	done(3);
-	CHECK(c.vals.size() == 9 && c.computing && c.step == 4 && n.top(c) == -1);
+	CHECK(c.kept.vals.size() == 9 && c.computing.on && c.computing.step == 4 && n.top(c) == -1);
 	value(partial(0, 1, 4), { 1 }, 1);		// the last stage has done step 1: the chunk (step 0) goes
 	n.tick(++t);
-	CHECK(n.top(c) == 1 && c.vals.size() == 5 && !c.vals.count(hidden(0)) && c.vals.count(sum(0, 1)) && c.vals.count(hidden(1)));
+	CHECK(n.top(c) == 1 && c.kept.vals.size() == 5 && !c.kept.vals.count(hidden(0)) && c.kept.vals.count(sum(0, 1)) && c.kept.vals.count(hidden(1)));
 	value(partial(1, 1, 4), { 1 }, 3);		// step 3: what was made at step 1 goes
 	n.tick(++t);
-	CHECK(c.vals.size() == 4 && !c.vals.count(sum(0, 1)) && !c.vals.count(hidden(1)) && c.vals.count(hidden(2)) && c.vals.count(hidden(3)));
+	CHECK(c.kept.vals.size() == 4 && !c.kept.vals.count(sum(0, 1)) && !c.kept.vals.count(hidden(1)) && c.kept.vals.count(hidden(2)) && c.kept.vals.count(hidden(3)));
 	// pulled a partial sum of a step whose values are gone: its record, with the name
 	pull({ partial(0, 0, 1) });
 	CHECK(io.out.size() == 1 && io.out[0].second.h.type == K_RECORD && io.out[0].second.h.flags == REC_NO);
 	CHECK(n.counts.said_no == 1 && n.counts.answered == 2);
 	// a partial sum of a step done is not taken
 	value(partial(0, 1, 3), { 1 });
-	CHECK(c.vals.size() == 4);
+	CHECK(c.kept.vals.size() == 4);
 	// Node 0, of the same shard, says it can go on: it pushes, not this node. What it made pulled
 	// late, this node pushes too for two poll periods (rule L): counted apart. (The late pull above
 	// made it push too until 2 s after it.)
@@ -1045,12 +1101,12 @@ static void test_sum_kept()
 		n.message(++t, record_msg(r, 0));
 	}
 	const NodeProtocol::Counts was = n.counts;
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 4, 0, { 5 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 4, 0, { 5 });
 	CHECK(n.counts.pushed == was.pushed);
 	t += 1000000000ULL;
 	pull({ hidden(3) });
 	CHECK(io.out.size() == 1 && n.counts.answered == was.answered + 1 && n.counts.rule_l_times == was.rule_l_times + 1);
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 4, 1, { 6 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 4, 1, { 6 });
 	CHECK(n.counts.pushed == was.pushed + 1 && n.counts.pushed_rule_l == was.pushed_rule_l + 1 &&
 	      n.counts.pushed_rule_l_bytes == was.pushed_rule_l_bytes + 1);
 	CHECK(!io.logged("WRONG"));
@@ -1110,16 +1166,16 @@ static void test_made_pulled_at_once()
 	auto done = [&](int32_t step) {
 		Done d;
 		d.hidden = { 1 };
-		n.done(++t, n.load_epoch, 1, n.requests.at(1).state_version, step, std::move(d));
+		n.done(++t, n.load_epoch, 1, n.requests.at(1).state.version, step, std::move(d));
 	};
 	told(0, 0, -1);
 	told(3, 3, -1);
 	hidden_in(0);
 	RequestState &c = n.requests.at(1);
-	CHECK(c.computing && c.step == 0);
+	CHECK(c.computing.on && c.computing.step == 0);
 	// at the front: the other shard's partial sum is on its way; not pulled before the wait
 	io.out.clear();
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
 	n.tick(t += 10 * MS);
 	CHECK(pulled(Name{ V_PARTIAL, 0, 3, 0 }).empty());
 	// node 3 says it has done step 2: the partial sum was made; pulled at the next tick, not after the wait
@@ -1129,17 +1185,17 @@ static void test_made_pulled_at_once()
 	CHECK(pulled(Name{ V_PARTIAL, 0, 3, 0 }) == std::set<int>{ 3 });
 	CHECK(n.counts.pulls == 1 && n.counts.pulls_at_once == 1 && n.counts.pulled_partials == 1 && n.counts.pulled_inputs == 0);
 	value(3, Name{ V_PARTIAL, 0, 3, 0 }, { 4 }, 0);
-	CHECK(io.sums.size() == 1 && c.allreduces_done == 1);
+	CHECK(io.sums.size() == 1 && c.computing.allreduces_done == 1);
 	// the next all-reduce: pulled at once, as the partial sum goes out
 	io.out.clear();
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 1, { 3 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 1, { 3 });
 	CHECK(pulled(Name{ V_PARTIAL, 1, 3, 0 }) == std::set<int>{ 3 });
 	CHECK(n.counts.pulls_at_once == 2 && n.counts.pulled_partials == 2);
 	value(3, Name{ V_PARTIAL, 1, 3, 0 }, { 4 }, 0);
 	// the step done: the next one's input, made long ago, pulled at once from the node that makes it
 	io.out.clear();
 	done(0);
-	CHECK(!c.computing && pulled(Name{ V_HIDDEN, 0, 0, 1 }) == std::set<int>{ 0 });
+	CHECK(!c.computing.on && pulled(Name{ V_HIDDEN, 0, 0, 1 }) == std::set<int>{ 0 });
 	CHECK(n.counts.pulls_at_once == 3 && n.counts.pulled_inputs == 1 && n.counts.pulled_partials == 2);
 	hidden_in(1);
 	done(1);
@@ -1147,7 +1203,7 @@ static void test_made_pulled_at_once()
 	io.out.clear();
 	done(2);
 	// step 3 is beyond what anyone said: its input is waited for
-	CHECK(c.done == 2 && pulled(Name{ V_HIDDEN, 0, 0, 3 }).empty());
+	CHECK(c.state.done == 2 && pulled(Name{ V_HIDDEN, 0, 0, 3 }).empty());
 	n.tick(t += 10 * MS);
 	CHECK(pulled(Name{ V_HIDDEN, 0, 0, 3 }).empty());
 	const NodeProtocol::Counts was = n.counts;
@@ -1187,7 +1243,7 @@ static void test_made_pulled_at_once()
 	auto done2 = [&](int32_t step) {
 		Done d;
 		d.hidden = { 1 };
-		n2.done(++t, n2.load_epoch, 1, n2.requests.at(1).state_version, step, std::move(d));
+		n2.done(++t, n2.load_epoch, 1, n2.requests.at(1).state.version, step, std::move(d));
 	};
 	told2(2, 2, -1);
 	Request q;		// a prompt of one token (step 0), then a token a step
@@ -1196,11 +1252,11 @@ static void test_made_pulled_at_once()
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n2.message(++t, std::move(rq));
 	RequestState &c2 = n2.requests.at(1);
-	CHECK(c2.computing && c2.step == 0);
+	CHECK(c2.computing.on && c2.computing.step == 0);
 	io2.out.clear();
 	done2(0);
 	n2.tick(t += 10 * MS);
-	CHECK(!c2.computing && pulled2(Name{ V_TOKEN, 0, 0, 0 }).empty());
+	CHECK(!c2.computing.on && pulled2(Name{ V_TOKEN, 0, 0, 0 }).empty());
 	told2(2, 2, 2);		// the last stage has done step 2: token 0 was made
 	n2.tick(t += 10 * MS);
 	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 0 }) == (std::set<int>{ 2, 8 }));	// a token's clients have it too
@@ -1213,7 +1269,7 @@ static void test_made_pulled_at_once()
 	const int32_t tok0 = 9;
 	memcpy(tk.data.data(), &tok0, 4);
 	n2.message(++t, std::move(tk));
-	CHECK(c2.computing && c2.step == 1);
+	CHECK(c2.computing.on && c2.computing.step == 1);
 	io2.out.clear();
 	done2(1);		// token 1 was made too: pulled at once
 	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 1 }) == (std::set<int>{ 2, 8 }));
@@ -1242,12 +1298,12 @@ static void test_checkpoints_client()
 			CHECK(p->second.h.pos == 0);
 		who[7].checkpoints = { CheckpointSaid{ 1, 3, 8 } };	// shard 3's on a node off the shard does as well
 		s.period(4 * S, who);
-		CHECK(s.c.common == 8 && s.c.recomputations.empty());
+		CHECK(s.c.common == 8 && s.c.counts.recomputations.empty());
 		who[2] = s.rec(2, false);
 		who[2].checkpoints = { CheckpointSaid{ 1, 2, 0 }, CheckpointSaid{ 1, 2, 8 } };
 		who[6] = s.rec(6, false);
 		s.period(5 * S, who);
-		CHECK(s.c.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.net.logged("attempt 2 from step 8"));
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.net.logged("attempt 2 from step 8"));
 	}
 	{
 		Scene s;
@@ -1265,7 +1321,7 @@ static void test_checkpoints_client()
 		who[6] = s.rec(6, false);
 		s.period(3 * S, who);
 		// M48: the common checkpoint belongs to an attempt: the new one's is its start
-		CHECK(s.c.recomputations.size() == 1 && s.c.attempt == make_attempt(2, -1) && s.c.common == -1);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, -1) && s.c.common == -1);
 		s.period(4 * S, who);
 		CHECK(!s.net.of(K_POLL).empty());
 		for (const auto *p : s.net.of(K_POLL))
@@ -1337,7 +1393,7 @@ static void test_admit()
 	ticks(3 * S + 1, 4 * S);
 	const RequestState &c1 = n.requests.at(1), &c2 = n.requests.at(2);
 	CHECK(started(1) == 1 && io.logged("gives back request 2 for 1"));
-	CHECK(!c2.computing && c2.has_state && c2.done == -1 && n.waits(c2) && started(3) == 0);
+	CHECK(!c2.computing.on && c2.state.held && c2.state.done == -1 && n.waits(c2) && started(3) == 0);
 	// node 5, of shard 1, has done step 0 of request 2 with this shard's partial sum: it is taken up again
 	record(4 * S, 5, 1, 2, 0);
 	ticks(4 * S + 1, 5 * S);
@@ -1399,16 +1455,16 @@ static void test_common_attempt()
 	};
 	const uint64_t r1 = make_attempt(1, -1), r2 = make_attempt(2, -1);
 	poll(2 * S, r1, 4);
-	CHECK(n.requests.at(1).common == 4 && n.fetch_step(n.requests.at(1)) == 4);
+	CHECK(n.requests.at(1).checkpoints.common == 4 && n.fetch_step(n.requests.at(1)) == 4);
 	poll(3 * S, r2, -1);
 	const RequestState &c = n.requests.at(1);
-	CHECK(c.attempt == r2 && c.common == -1 && n.fetch_step(c) == -1 && c.has_state && c.done == -1);
+	CHECK(c.attempt == r2 && c.checkpoints.common == -1 && n.fetch_step(c) == -1 && c.state.held && c.state.done == -1);
 	checkpoint(4 * S, 1, 2, r2);
 	CHECK(n.checkpoints.at(1).count({ 1, 2 }));
 	poll(5 * S, r1, 4);		// late, of attempt 1
-	CHECK(c.common == -1 && n.checkpoints.at(1).count({ 1, 2 }));
+	CHECK(c.checkpoints.common == -1 && n.checkpoints.at(1).count({ 1, 2 }));
 	poll(6 * S, r2, 2);
-	CHECK(c.common == 2 && n.checkpoints.at(1).count({ 1, 2 }));
+	CHECK(c.checkpoints.common == 2 && n.checkpoints.at(1).count({ 1, 2 }));
 }
 
 // M47: a node asks a node through others when it has not heard from it directly for two poll
@@ -1503,7 +1559,7 @@ static void test_contract()
 	// 36 prompt tokens and 6 to generate need 41 positions: not taken, said once
 	request(36, 6);
 	request(36, 6);
-	CHECK(n.requests.count(1) && !n.requests.at(1).has_req && n.requests.at(1).too_long && io.jobs.empty());
+	CHECK(n.requests.count(1) && !n.requests.at(1).known.has_req && n.requests.at(1).known.too_long && io.jobs.empty());
 	int said = 0;
 	for (const std::string &l : io.lines)
 		said += l.find("do not fit") != std::string::npos;
@@ -1511,7 +1567,7 @@ static void test_contract()
 	n.requests.erase(1);
 	request(36, 5);		// 40: taken
 	RequestState &c = n.requests.at(1);
-	CHECK(c.has_req && c.computing && c.step == 0);
+	CHECK(c.known.has_req && c.computing.on && c.computing.step == 0);
 	auto value = [&](Name nm, std::vector<char> d) {
 		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, nm.step, 1);
 		set_name(m.h, nm);
@@ -1523,25 +1579,25 @@ static void test_contract()
 	const Name mine{ V_PARTIAL, 0, 0, 0 }, other{ V_PARTIAL, 0, 1, 0 };
 	// partial sums that do not add up: said, the other shard's goes and is waited for again, its own stays
 	io.bad_sum = true;
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
 	value(other, { 4 });
-	CHECK(io.logged("do not add up") && io.sums.empty() && c.allreduce == 0 && c.vals.count(mine) && !c.vals.count(other));
-	CHECK(c.vals.at(mine).data == std::vector<char>{ 3 });
-	CHECK(c.block == std::vector<Name>{ other });
+	CHECK(io.logged("do not add up") && io.sums.empty() && c.computing.allreduce == 0 && c.kept.vals.count(mine) && !c.kept.vals.count(other));
+	CHECK(c.kept.vals.at(mine).data == std::vector<char>{ 3 });
+	CHECK(c.wait.block == std::vector<Name>{ other });
 	io.bad_sum = false;
 	value(other, { 4 });
-	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.allreduce == -1);
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce == -1);
 	// late answers: of the state before (state version), of the shard before (load epoch)
-	n.partial_out(++t, n.load_epoch, 1, c.state_version - 1, 0, 1, { 1 });
-	n.partial_out(++t, n.load_epoch - 1, 1, c.state_version, 0, 1, { 1 });
-	CHECK(c.allreduce == -1 && c.vals.size() == 1);
+	n.partial_out(++t, n.load_epoch, 1, c.state.version - 1, 0, 1, { 1 });
+	n.partial_out(++t, n.load_epoch - 1, 1, c.state.version, 0, 1, { 1 });
+	CHECK(c.computing.allreduce == -1 && c.kept.vals.size() == 1);
 	Done d;
 	d.hidden = { 1 };
-	n.done(++t, n.load_epoch, 1, c.state_version - 1, 0, Done(d));
-	n.done(++t, n.load_epoch - 1, 1, c.state_version, 0, Done(d));
-	CHECK(c.computing && c.done == -1);
-	n.done(++t, n.load_epoch, 1, c.state_version, 0, Done(d));
-	CHECK(c.done == 0 && !c.computing);	// step 1's input is step 0's token, from the last stage
+	n.done(++t, n.load_epoch, 1, c.state.version - 1, 0, Done(d));
+	n.done(++t, n.load_epoch - 1, 1, c.state.version, 0, Done(d));
+	CHECK(c.computing.on && c.state.done == -1);
+	n.done(++t, n.load_epoch, 1, c.state.version, 0, Done(d));
+	CHECK(c.state.done == 0 && !c.computing.on);	// step 1's input is step 0's token, from the last stage
 	n.loaded(++t, n.load_epoch - 1, false);	// a shard load long replaced: nothing
 	CHECK(n.ready && n.shard == 0);
 	// the whole state asked for by node 0 of its shard: taken between steps, given as a checkpoint is
@@ -1550,22 +1606,22 @@ static void test_contract()
 	rq.h.src = 0;
 	rq.h.from = 0;
 	n.message(++t, std::move(rq));
-	CHECK(c.state_for.count(0) && io.snapshots == 1 && c.snapping);
+	CHECK(c.transfer.asked_by.count(0) && io.snapshots == 1 && c.transfer.snapping);
 	io.out.clear();
-	n.snapshot_ready(++t, n.load_epoch, 1, c.state_version - 1, c.n_past, { 9 });	// late: nothing
-	CHECK(io.out.empty() && c.snapping);
-	n.snapshot_ready(++t, n.load_epoch, 1, c.state_version, c.n_past, { 9, 8 });
-	CHECK(!c.snapping && c.state_for.empty() && io.out.size() == 1 && io.out[0].first == 0);
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version - 1, c.state.n_past, { 9 });	// late: nothing
+	CHECK(io.out.empty() && c.transfer.snapping);
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
+	CHECK(!c.transfer.snapping && c.transfer.asked_by.empty() && io.out.size() == 1 && io.out[0].first == 0);
 	const Msg &sn = io.out[0].second;
 	Snapshot got;
 	CHECK(sn.h.type == K_STATE && sn.h.to == 0 && (int32_t)sn.h.step == 0 && unpack_snapshot(sn.data, got));
-	CHECK(got.M == c.M && got.last == c.last && got.n_past == c.n_past && got.blob == (std::vector<char>{ 9, 8 }));
+	CHECK(got.M == c.known.M && got.last == c.known.last && got.n_past == c.state.n_past && got.blob == (std::vector<char>{ 9, 8 }));
 	// the compute side lost the state: as if it had none (a late word of it, nothing)
-	n.lost(++t, n.load_epoch, 1, c.state_version - 1);
-	CHECK(c.has_state);
-	const uint32_t g = c.state_version;
+	n.lost(++t, n.load_epoch, 1, c.state.version - 1);
+	CHECK(c.state.held);
+	const uint32_t g = c.state.version;
 	n.lost(++t, n.load_epoch, 1, g);
-	CHECK(!c.has_state && !c.computing && c.state_version == g + 1 && io.logged("lost its state"));
+	CHECK(!c.state.held && !c.computing.on && c.state.version == g + 1 && io.logged("lost its state"));
 	Record r0;		// node 0 is ready on shard 0
 	r0.shard = 0;
 	r0.ready = true;
@@ -1704,17 +1760,17 @@ static void test_checkpoints_node()
 	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names));
 	CHECK(rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 4 }, { 1, 1, 2 } }));
 	poll(4 * S, r1, 4);		// the common checkpoint: step 4
-	CHECK(n.checkpoints.at(1).size() == 1 && io.drops == 1 && n.requests.at(1).common == 4);
+	CHECK(n.checkpoints.at(1).size() == 1 && io.drops == 1 && n.requests.at(1).checkpoints.common == 4);
 	checkpoint(4 * S, 1, 1, 2, r1);	// older than the common checkpoint: not kept
 	CHECK(n.checkpoints.at(1).size() == 1);
 	// an attempt from step 4: its own checkpoint
 	poll(5 * S, make_attempt(2, 4), 4);
 	const RequestState &c = n.requests.at(1);
-	CHECK(c.has_state && c.done == 4 && c.n_past == 24 && io.restores == 1 && c.ys.size() == 5 && c.ys.at(4).token == 104);
-	CHECK(c.top == 4 && io.logged("starts from its own checkpoint at step 4"));
+	CHECK(c.state.held && c.state.done == 4 && c.state.n_past == 24 && io.restores == 1 && c.kept.ys.size() == 5 && c.kept.ys.at(4).token == 104);
+	CHECK(c.heard.top == 4 && io.logged("starts from its own checkpoint at step 4"));
 	// an attempt from step 6, which it has not: it pulls it, and its record says usable meanwhile
 	poll(6 * S, make_attempt(3, 6), 4);
-	CHECK(!c.has_state && n.fetching(c) && n.said_usable(c));
+	CHECK(!c.state.held && n.fetching(c) && n.said_usable(c));
 	std::set<int> pulled;
 	for (uint64_t t = 6 * S; t < 7 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -1725,10 +1781,10 @@ static void test_checkpoints_node()
 	}
 	CHECK(pulled == (std::set<int>{ 0, 3, 7 }));	// the nodes that store shard 0
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));
-	CHECK(c.has_state && c.done == 6 && io.restores == 2 && n.checkpoints.at(1).count({ 0, 6 }) && io.logged("starts from node 0's checkpoint at step 6"));
+	CHECK(c.state.held && c.state.done == 6 && io.restores == 2 && n.checkpoints.at(1).count({ 0, 6 }) && io.logged("starts from node 0's checkpoint at step 6"));
 	// an attempt from step 8: node 0, the only one heard from, has not got it: a dead end
 	poll(8 * S, make_attempt(4, 8), 4);
-	CHECK(n.said_usable(c) && !c.has_state);
+	CHECK(n.said_usable(c) && !c.state.held);
 	Msg no = make_msg((uint16_t)K_RECORD, 1, 0, 0, 0);
 	no.h.flags = REC_NO;
 	no.h.src = 0;
@@ -1741,12 +1797,12 @@ static void test_checkpoints_node()
 	bool stuck = false;
 	for (uint64_t t = 8 * S; t < 12 * S && !stuck; t += n.tick_ns()) {
 		n.tick(t);
-		if (!n.requests.at(1).no.empty() || t > 9 * S) {
+		if (!n.requests.at(1).wait.no.empty() || t > 9 * S) {
 			r0.counter++;
 			no.data = pack_record(r0, { Name{ V_CHECKPOINT, 0, 0, 8 } });
 			n.message(t, Msg(no));
 		}
-		stuck = c.stuck;
+		stuck = c.wait.stuck;
 	}
 	CHECK(stuck && !n.said_usable(c) && io.logged("a dead end"));
 }
@@ -1804,28 +1860,28 @@ static void test_mid_step_pulled_at_once()
 	w.put<int32_t>(0);
 	value(Name{ V_HIDDEN, 0, 0, 0 }, w.d, -1, 0);
 	RequestState &c = n.requests.at(1);
-	CHECK(c.computing && c.step == 0);
+	CHECK(c.computing.on && c.computing.step == 0);
 	// all-reduce 0: nothing says the partial sum was made; pulled after the wait. Node 3 has the sum of the
 	// first three all-reduces: it gives all-reduce 0's, and says so
 	io.out.clear();
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
 	n.tick(t += 10 * MS);
 	CHECK(pulled(partial(0)).empty());
 	n.tick(t += lay.ns(lay.set.partial_timeout_ms) + 30 * MS);
 	CHECK(pulled(partial(0)) == std::set<int>{ 3 });
 	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-	CHECK(io.sums.size() == 1 && c.allreduces_done == 1 && c.told_step == 0 && c.told_allreduces == 3);
+	CHECK(io.sums.size() == 1 && c.computing.allreduces_done == 1 && c.heard.told_step == 0 && c.heard.told_allreduces == 3);
 	// all-reduces 1 and 2: pulled at once, as its partial sum goes out
 	for (uint8_t s = 1; s <= 2; s++) {
 		io.out.clear();
-		n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, s, { 3 });
+		n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, s, { 3 });
 		CHECK(pulled(partial(s)) == std::set<int>{ 3 });
 		value(sum(s), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-		CHECK(c.allreduces_done == s + 1);
+		CHECK(c.computing.allreduces_done == s + 1);
 	}
 	// all-reduce 3: the stage's front; waited for
 	io.out.clear();
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 3, { 3 });
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 3, { 3 });
 	n.tick(t += 10 * MS);
 	CHECK(pulled(partial(3)).empty());
 	// what it sends says how far it is: a partial sum of the step it computes, its all-reduces with their sum
@@ -1905,9 +1961,9 @@ static void test_dead_end()
 		q.prompt.assign(1, 5);
 		n.message(++t, request_msg(q, make_attempt(1, -1), 8));
 		RequestState &c = n.requests.at(1);
-		CHECK(c.computing && c.step == 0);
-		n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
-		CHECK(c.allreduce == 0);
+		CHECK(c.computing.on && c.computing.step == 0);
+		n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
+		CHECK(c.computing.allreduce == 0);
 		// every node the partial sum is pulled from says no at once; every node tells its record every second
 		auto run = [&](uint64_t until) {
 			for (; t < until; t += n.tick_ns()) {
@@ -1924,15 +1980,15 @@ static void test_dead_end()
 			}
 		};
 		run(6 * S);
-		CHECK(c.no.count(want) && c.no.at(want).at(1) == NO_HOPE && c.no.at(want).at(5) == NOT_YET && c.no.at(want).at(0) == NOT_YET);
-		CHECK(!c.wide && !c.stuck && n.usable(c));	// node 5 can still make it
+		CHECK(c.wait.no.count(want) && c.wait.no.at(want).at(1) == NO_HOPE && c.wait.no.at(want).at(5) == NOT_YET && c.wait.no.at(want).at(0) == NOT_YET);
+		CHECK(!c.wait.wide && !c.wait.stuck && n.usable(c));	// node 5 can still make it
 		says[5] = beyond ? 2 : 1;
 		run(12 * S);
-		CHECK(c.no.at(want).at(5) == (beyond ? PASSED : NO_HOPE) && c.wide);	// no hope near by: everyone is pulled from
+		CHECK(c.wait.no.at(want).at(5) == (beyond ? PASSED : NO_HOPE) && c.wait.wide);	// no hope near by: everyone is pulled from
 		if (beyond)
-			CHECK(c.stuck && !n.usable(c) && io.logged("a dead end at step 0"));
+			CHECK(c.wait.stuck && !n.usable(c) && io.logged("a dead end at step 0"));
 		else
-			CHECK(!c.stuck && n.usable(c) && !io.logged("a dead end"));
+			CHECK(!c.wait.stuck && n.usable(c) && !io.logged("a dead end"));
 		CHECK(!io.logged("WRONG"));
 	}
 }
@@ -1953,8 +2009,8 @@ static void test_old_attempt_values()
 	q.prompt.assign(1, 5);
 	n.message(++t, request_msg(q, make_attempt(2, -1), 8));
 	RequestState &c = n.requests.at(1);
-	n.partial_out(++t, n.load_epoch, 1, c.state_version, 0, 0, { 3 });
-	CHECK(c.computing && c.step == 0 && c.allreduce == 0);
+	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
+	CHECK(c.computing.on && c.computing.step == 0 && c.computing.allreduce == 0);
 	auto partial = [&](uint64_t attempt) {
 		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
 		set_name(m.h, Name{ V_PARTIAL, 0, 1, 0 });
@@ -1965,11 +2021,11 @@ static void test_old_attempt_values()
 		n.message(++t, std::move(m));
 	};
 	partial(make_attempt(1, -1));
-	CHECK(io.sums.empty() && c.allreduce == 0 && c.top == -1 && c.attempt == make_attempt(2, -1));
+	CHECK(io.sums.empty() && c.computing.allreduce == 0 && c.heard.top == -1 && c.attempt == make_attempt(2, -1));
 	partial(make_attempt(2, -1));
-	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.allreduce == -1 && c.top == 5);
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce == -1 && c.heard.top == 5);
 	partial(make_attempt(3, -1));		// a greater attempt: taken, step 0 computed again from the empty state
-	CHECK(c.attempt == make_attempt(3, -1) && c.has_state && c.done == -1 && c.computing && c.step == 0 && c.top == 5);
+	CHECK(c.attempt == make_attempt(3, -1) && c.state.held && c.state.done == -1 && c.computing.on && c.computing.step == 0 && c.heard.top == 5);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -2052,10 +2108,10 @@ static void test_pusher()
 	CHECK(n.pusher(c));		// silent for gone_ms: not there
 	told(12 * S, make_attempt(2, -1), true);
 	CHECK(!n.pusher(c));
-	n.requests.at(1).push_until = 13 * S;
+	n.requests.at(1).kept.push_until = 13 * S;
 	CHECK(n.pusher(c));
 	lay.set.pushers = 2;
-	n.requests.at(1).push_until = 0;
+	n.requests.at(1).kept.push_until = 0;
 	CHECK(n.pusher(c));
 	lay.set.pushers = 0;
 	CHECK(!n.pusher(c));
@@ -2135,7 +2191,7 @@ static void test_start_with_checkpoints()
 	m.h.pos = 6;
 	n.message(2 * S, std::move(m));
 	const RequestState &c = n.requests.at(1);
-	CHECK(c.has_state && c.done == 6 && c.n_past == 26 && io.restores == 1 && c.ys.size() == 7 && c.ys.at(6).token == 106);
+	CHECK(c.state.held && c.state.done == 6 && c.state.n_past == 26 && io.restores == 1 && c.kept.ys.size() == 7 && c.kept.ys.at(6).token == 106);
 	CHECK(io.logged("request 1: starts from its own checkpoint at step 6"));
 	Record rec;
 	std::vector<Name> names;
@@ -2176,6 +2232,7 @@ int main()
 	test_layout();
 	test_division();
 	test_packing();
+	test_directory();
 	test_client_polls();
 	test_start_over();
 	test_assign();

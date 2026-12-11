@@ -36,7 +36,8 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `node.cpp` | the events, the attempt (R6) |
 | `steps.cpp` | steps (R2): computing, the all-reduces, the steps in flight; the whole state given to a node of the same shard |
 | `values.cpp` | values kept (R3), pulled by name (R4), given to whoever pulls them |
-| `record.cpp` | a node's record and its directory of the others' (R1, R5), the node's side of an assignment |
+| `record.cpp` | a node's record (R1, R5), the anti-entropy of its directory, the node's side of an assignment |
+| `directory.h`, `directory.cpp` | a node's directory of the others' records (`Directory`): whom it asks and tells, the nodes ready on each shard kept by shard |
 | `push.cpp` | the push feature, rule L |
 | `relay.cpp` | the relay feature: asking through a third node |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
@@ -52,13 +53,14 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 |---|---|
 | `node.cpp` | program `compute-node`: a node's protocol, its compute side, its storage, its network |
 | `client.cpp` | program `client`: one request's client |
-| `compute` | the compute side on the model: a thread per request, the CPU taken in turn, the all-reduces, snapshots, restores, loading and fetching a shard |
+| `compute` | the compute side on the model: a thread per request, the all-reduces and their sum, snapshots, restores |
+| `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU, taken in turn (`Turns`) |
 | `endpoint` | a process's network for the protocol: TCP, UDP, multicast to its stage |
 | `net` | TCP connections, each written by a sender thread of its own; UDP; multicast |
 | `loop.h` | the one thread that touches the protocol |
 | `store` | a node's storage, which outlives its process: its incarnation, the shards it stores, checkpoints |
 | `fetch` | fetching a shard from a node whose storage holds it |
-| `plan` | the plan file every node and client of a run reads (`experiments/run.py` writes it) |
+| `plan` | the plan file every node and client of a run reads (`experiments/run/` writes it) |
 | `mem.h` | glibc's malloc tuned for a node with little memory |
 
 ### simulation/: the protocol of a whole run in one process

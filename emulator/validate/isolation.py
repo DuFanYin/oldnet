@@ -2,8 +2,8 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator import cpus as cpumod
 from emulator.harness import run_nodes, spawn, up
+from emulator.stats import keyed, parse_list
 from emulator.validate.common import tree32
 
 
@@ -21,7 +21,7 @@ def isolation(t):
             lines = res[n["id"]].split()
             cg, cpus = lines[0], lines[-1]
             want_cg = f"0::/{cgroup.NODES.relative_to(cgroup.CG)}/{n['ns']}"
-            if cg != want_cg or cpumod.parse_list(cpus) != cpumod.parse_list(n["cpus"]):
+            if cg != want_cg or parse_list(cpus) != parse_list(n["cpus"]):
                 bad.append(f"{n['ns']}: {cg} on {cpus}, want {n['cpus']}")
         t.log(f"== placement: {len(nodes)} nodes, {len(bad)} wrong" + "".join("\n  " + b for b in bad))
         t.data["placement_wrong"] = bad
@@ -31,8 +31,7 @@ def isolation(t):
         limit = int((cgroup.NODES / nodes[victim]["ns"] / "memory.max").read_text())
 
         def ooms():
-            return {n["id"]: int(dict(line.split() for line in (cgroup.NODES / n["ns"] / "memory.events")
-                                      .read_text().splitlines())["oom_kill"]) for n in nodes}
+            return {n["id"]: keyed(cgroup.NODES / n["ns"] / "memory.events")["oom_kill"] for n in nodes}
         before = ooms()
         p = spawn(t, st, victim, ["python3", "-c", f"a = bytearray({limit + (512 << 20)}); print('allocated')"],
                   "oom")

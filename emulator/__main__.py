@@ -17,9 +17,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from emulator import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, need_root, netem, netns, rdt, verify
-from emulator import cpus as cpumod
-from emulator import topo as topomod
+from emulator import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, lifecycle, need_root, netns, runs_dir, verify
+from emulator.stats import fmt_list
 
 PROG = "emulator"
 
@@ -35,12 +34,10 @@ def load_active():
 
 
 def load_topo(path):
-    cpus_s, mem = cgroup.limits()
-    allowed = cpumod.parse_list(cpus_s)
     try:
-        return topomod.load(path, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
-    except (topomod.ConfigError, OSError) as e:
-        die(f"{path}: {e}")
+        return lifecycle.load_topo(path)
+    except lifecycle.Refused as e:
+        die(str(e))
 
 
 def describe(t):
@@ -82,6 +79,8 @@ def cmd_check(args):
         caps = sorted({v["gbs"] for x in g for v in x["domains"].values()})
         print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
               f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
+    if t.get("burn"):
+        print(f"burn: a burner on each of the nodes' {len(t['burn'])} CPUs ({fmt_list(t['burn'])}), in nodes/burn<cpu>")
     shaped = {ln["kind"]: ln["shaping"] for ln in t["links"]}
     for kind in ("access", "fabric"):
         if t[kind]:
@@ -99,8 +98,7 @@ def cmd_cginit(args):
         cgroup.undo()
         print("cgroup delegation undone")
     elif args.test:
-        STATE.mkdir(parents=True, exist_ok=True)
-        give_back(STATE)
+        runs_dir(STATE)
         sys.exit(0 if cgroup.init_test(CG_OK, args.test) else 1)
     else:
         cgroup.init()
@@ -109,66 +107,28 @@ def cmd_cginit(args):
 
 def cmd_up(args):
     need_root(PROG)
-    if not cgroup.is_ready():
-        die("cgroup controllers are not delegated: run cginit --test 30 first")
-    topo = load_topo(args.config)
-    for w in topo["warnings"]:
-        print(f"warning: {w}", file=sys.stderr)
-    names = netns.existing()
-    if names or ACTIVE.exists():
-        die(f"already up ({len(names)} namespaces): run down first")
-    launch.build()
-
-    run_dir = STATE / topo["name"]
-    run_dir.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
     try:
-        netns.up(topo)
-        t1 = time.monotonic()
-        netem.apply(topo)
-        t2 = time.monotonic()
-        cgroup.create(topo)
-        if topo.get("burn"):
-            cgroup.burners_on(topo["burn"], launch.BURN)
-        if topo.get("rdt"):
-            rdt.destroy()           # leftovers of a run that did not come down cleanly
-            rdt.create(topo)
-        t3 = time.monotonic()
-    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
-        print(f"{PROG}: bring-up failed, cleaning up\n{e}", file=sys.stderr)
-        cgroup.destroy()
-        rdt.destroy()
-        netns.down()
-        sys.exit(1)
-
-    state = {"config": str(Path(args.config).resolve()), "run_dir": str(run_dir),
-             "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-             "timing_s": {"netns": round(t1 - t0, 3), "shape": round(t2 - t1, 3), "cgroup": round(t3 - t2, 3)},
-             "topo": topo}
-    (run_dir / "state.json").write_text(json.dumps(state, indent=1))
-    (run_dir / "hosts.tsv").write_text(
-        "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['leaf']}\t{n['cpus']}\n" for n in topo["nodes"]))
-    ACTIVE.write_text(json.dumps(state, indent=1))
-    give_back(STATE)
-    print(f"{topo['name']}: {len(topo['nodes'])} nodes up in {t3 - t0:.2f} s "
-          f"(namespaces {t1 - t0:.2f} s, shaping {t2 - t1:.2f} s, cgroups {t3 - t2:.2f} s); "
-          f"addresses in {run_dir}/hosts.tsv")
+        lifecycle.up(args.config)
+    except lifecycle.Refused as e:
+        die(str(e))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        die(f"bring-up failed: {e}")
 
 
 def cmd_down(args):
     need_root(PROG)
-    n_cg = cgroup.destroy()
-    n_rdt = rdt.destroy()
-    n_ns = netns.down()
-    if ACTIVE.exists():
-        ACTIVE.unlink()
-    print(f"removed {n_cg} node cgroups, {n_rdt} resctrl groups and {n_ns} namespaces (nodes and switches)")
+    try:
+        lifecycle.down()
+    except lifecycle.NotDown as e:
+        die(str(e))
 
 
 def cmd_status(args):
     names = netns.existing()
     if not ACTIVE.exists():
-        print(f"nothing recorded as up; found {len(names)} namespaces")
+        burners = cgroup.burners()
+        print(f"nothing recorded as up; found {len(names)} namespaces" +
+              (f", burners' cgroups on CPUs {fmt_list(burners)}" if burners else ""))
         return
     st = json.loads(ACTIVE.read_text())
     t = st["topo"]
@@ -182,6 +142,13 @@ def cmd_status(args):
           (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))
     print(f"namespaces present {len(want) - len(missing)}/{len(want)}" +
           (f", missing {missing[:10]}" if missing else ""))
+    burners = cgroup.burners()
+    if t.get("burn") or burners:
+        idle = sorted(c for c, pids in burners.items() if not pids)
+        absent = sorted(set(t.get("burn", [])) - set(burners))
+        print(f"burners: {len(burners) - len(idle)} running of {len(t.get('burn', []))} "
+              f"({fmt_list(t.get('burn', []))})" + (f", none on {fmt_list(idle)}" if idle else "") +
+              (f", no cgroup on {fmt_list(absent)}" if absent else ""))
 
 
 def select(nodes, target):
@@ -210,8 +177,7 @@ def cmd_exec(args):
     if len(picked) == 1:
         sys.exit(launch.exit_code(subprocess.run(launch.argv(topo, picked[0], args.cmd)).returncode))
 
-    out_dir = Path(st["run_dir"]) / "exec" / time.strftime("%Y%m%d-%H%M%S")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = runs_dir(Path(st["run_dir"]) / "exec" / time.strftime("%Y%m%d-%H%M%S"))
 
     def one(n):
         with open(out_dir / f"{n['ns']}.out", "w") as f:
@@ -223,7 +189,7 @@ def cmd_exec(args):
     failed = [n["ns"] for n, rc in results if rc != 0]
     print(f"{len(picked)} nodes, {len(failed)} failed{': ' + ' '.join(failed[:20]) if failed else ''}; "
           f"output in {out_dir}")
-    give_back(out_dir.parent)
+    give_back(out_dir)
     if args.print:
         for n, _ in results:
             for line in (out_dir / f"{n['ns']}.out").read_text().splitlines():

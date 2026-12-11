@@ -28,11 +28,15 @@ std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng)
 // Does a question to an endpoint also go through others: it has not been heard from directly for two
 // periods (M47: what others passed on from it does not say that it hears the asker), and, when it is
 // not there (not heard from at all for the time to find a node gone), only every four periods.
-// last: when it was last heard from directly (or at all, without M47's rule); relayed: when a
-// question to it last went through others, set when one does now.
-bool relay_due(const Layout &lay, uint64_t now, uint64_t last, bool there, uint64_t &relayed)
+// heard, direct: when it was last heard from, at all and directly (0: never; then since, when the asker
+// started, counts); without M47's rule, heard at all is enough. relayed: when a question to it last went
+// through others, set when one does now.
+bool relay_due(const Layout &lay, uint64_t now, uint64_t heard, uint64_t direct, uint64_t since, bool there, uint64_t &relayed)
 {
 	const Settings &set = lay.set;
+	uint64_t last = set.relay_direct ? direct : heard;
+	if (!last)
+		last = since;
 	if (!set.relay || now - last <= 2 * lay.ns(set.poll_ms))
 		return false;
 	if (set.relay_direct && !there && relayed && now - relayed < 4 * lay.ns(set.poll_ms))
@@ -41,14 +45,24 @@ bool relay_due(const Layout &lay, uint64_t now, uint64_t last, bool there, uint6
 	return true;
 }
 
+// m to be passed on to endpoint `to`, in w: a K_RELAY of the endpoint that sends it
+Msg relay_wrap(Msg &&w, int to, const Msg &m)
+{
+	w.h.pos = to;
+	w.data = pack_inner(m);
+	return std::move(w);
+}
+
+// the message inside a K_RELAY; false: none (one passed on twice is not taken)
+bool relay_unwrap(const Msg &w, Msg &inner)
+{
+	return unpack_inner(w.data, inner) && inner.h.type != K_RELAY;
+}
+
 // the nodes to ask through: up to `most` of those heard lately, at random
 std::vector<int> NodeProtocol::relays(int n, int most)
 {
-	std::vector<int> near;
-	for (int x = 0; x < lay.N; x++)
-		if (x != id && x != n && there(x))
-			near.push_back(x);
-	return pick_relays(std::move(near), most, rng);
+	return pick_relays(directory.there_but(n, now), most, rng);
 }
 
 // a question to node n; through others too when relay_due says so
@@ -56,16 +70,9 @@ void NodeProtocol::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
 		return;
-	if (n < lay.N) {
-		const uint64_t last = set.relay_direct ? directory[n].direct : directory[n].heard;
-		if (relay_due(lay, now, last ? last : started, there(n), directory[n].relayed))
-			for (int r : relays(n, set.relays)) {
-				Msg w = msg(K_RELAY);
-				w.h.pos = n;
-				w.data = pack_inner(m);
-				to(r, std::move(w), false);
-			}
-	}
+	if (n < lay.N && relay_due(lay, now, directory[n].heard, directory[n].direct, started, there(n), directory.relayed(n)))
+		for (int r : relays(n, set.relays))
+			to(r, relay_wrap(msg(K_RELAY), n, m), false);
 	to(n, std::move(m), false);
 }
 
@@ -81,10 +88,7 @@ void NodeProtocol::answer_via(int n, int through, Msg &&m, bool reliable)
 		to(n, std::move(m), reliable);
 		return;
 	}
-	Msg w = msg(K_RELAY);
-	w.h.pos = n;
-	w.data = pack_inner(m);
-	to(through, std::move(w), reliable);
+	to(through, relay_wrap(msg(K_RELAY), n, m), reliable);
 }
 
 // a message to pass on (it leaves as this node's: NodeProtocol::to), or one passed on to this node: taken as
@@ -98,7 +102,7 @@ void NodeProtocol::relay_msg(Msg &&m)
 		return;
 	}
 	Msg inner;
-	if (!unpack_inner(m.data, inner) || inner.h.type == K_RELAY)
+	if (!relay_unwrap(m, inner))
 		return;
 	via = m.h.src;
 	message(now, std::move(inner));

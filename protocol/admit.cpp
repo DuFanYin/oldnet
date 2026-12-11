@@ -26,7 +26,7 @@
 
 static bool before(const RequestState &a, const RequestState &b)
 {
-	return a.req.key != b.req.key ? a.req.key < b.req.key : a.id < b.id;
+	return a.known.req.key != b.known.req.key ? a.known.req.key < b.known.req.key : a.id < b.id;
 }
 
 // Through its prompt: the last stage is far enough on in this attempt that the values of the prompt's
@@ -35,15 +35,15 @@ static bool before(const RequestState &a, const RequestState &b)
 // while the nodes are busy with other prompts the next step can be long in coming.
 bool NodeProtocol::finished(const RequestState &c) const
 {
-	return !c.has_req || top(c) >= std::min(c.last, c.M - 1 + set.chunks_kept);
+	return !c.known.has_req || top(c) >= std::min(c.known.last, c.known.M - 1 + set.chunks_kept);
 }
 
 // some node is through step 0 in this attempt
 bool NodeProtocol::passed(const RequestState &c) const
 {
-	if (c.done >= 0 || top(c) >= 0)
+	if (c.state.done >= 0 || top(c) >= 0)
 		return true;
-	for (const auto &[x, p] : c.peers)
+	for (const auto &[x, p] : c.heard.peers)
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= 0)
 			return true;
 	return false;
@@ -52,13 +52,13 @@ bool NodeProtocol::passed(const RequestState &c) const
 // started here, still in its prompt
 bool NodeProtocol::holds(const RequestState &c) const
 {
-	return c.has_req && !finished(c) && (c.done >= 0 || (c.computing && c.step == 0));
+	return c.known.has_req && !finished(c) && (c.state.done >= 0 || (c.computing.on && c.computing.step == 0));
 }
 
 // to be started here
 bool NodeProtocol::waits(const RequestState &c) const
 {
-	return c.has_req && !finished(c) && c.has_state && c.done == -1 && !c.computing && !passed(c);
+	return c.known.has_req && !finished(c) && c.state.held && c.state.done == -1 && !c.computing.on && !passed(c);
 }
 
 bool NodeProtocol::admitted(const RequestState &c) const
@@ -67,7 +67,7 @@ bool NodeProtocol::admitted(const RequestState &c) const
 		return true;
 	int earlier = 0, held = 0;
 	for (const auto &[k, d] : requests) {
-		if (&d == &c || !d.has_req || finished(d))
+		if (&d == &c || !d.known.has_req || finished(d))
 			continue;
 		if (before(d, c)) {
 			if (waits(d))
@@ -94,12 +94,12 @@ void NodeProtocol::give_back()
 		return;
 	RequestState *back = nullptr;
 	for (auto &[k, d] : requests)
-		if (d.computing && d.step == 0 && d.done == -1 && holds(d) && !passed(d) && before(*first, d) &&
+		if (d.computing.on && d.computing.step == 0 && d.state.done == -1 && holds(d) && !passed(d) && before(*first, d) &&
 		    (!back || before(*back, d)))
 			back = &d;
 	if (!back)
 		return;
 	logf("gives back request %u for %u (M46)", back->id, first->id);
 	drop_state(*back);
-	back->has_state = true;		// the empty state: a prompt is never started from a checkpoint
+	back->state.held = true;		// the empty state: a prompt is never started from a checkpoint
 }

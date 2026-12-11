@@ -12,16 +12,16 @@
 
 bool NodeProtocol::pusher(const RequestState &c) const
 {
-	return set.pushers > 0 && (now < c.push_until || pushes_by_record(c));
+	return set.pushers > 0 && (now < c.kept.push_until || pushes_by_record(c));
 }
 
 // one of the lowest-numbered Settings::pushers nodes of the shard whose records say usable
 bool NodeProtocol::pushes_by_record(const RequestState &c) const
 {
 	int before = 0;
-	for (int x : holders(shard)) {
-		auto p = c.peers.find(x);
-		before += x < id && there(x) && p != c.peers.end() && p->second.attempt == c.attempt && p->second.usable;
+	for (int x : directory.holders(shard)) {
+		auto p = c.heard.peers.find(x);
+		before += x < id && there(x) && p != c.heard.peers.end() && p->second.attempt == c.attempt && p->second.usable;
 	}
 	return before < set.pushers;
 }
@@ -43,12 +43,12 @@ void NodeProtocol::on_link(size_t bytes)
 uint64_t NodeProtocol::value_bytes(const RequestState &c, const Name &n) const
 {
 	uint64_t T;
-	if (c.computing && n.step == c.step && c.step_T > 0)
-		T = (uint64_t)c.step_T;
-	else if (c.has_req && c.div.M() > 0)
-		T = n.step < c.div.M() ? (uint64_t)c.div.T(n.step) : 1;
+	if (c.computing.on && n.step == c.computing.step && c.computing.T > 0)
+		T = (uint64_t)c.computing.T;
+	else if (c.known.has_req && c.known.div.M() > 0)
+		T = n.step < c.known.div.M() ? (uint64_t)c.known.div.T(n.step) : 1;
 	else
-		T = c.M > 0 && n.step >= c.M ? 1 : (uint64_t)set.chunk_len;
+		T = c.known.M > 0 && n.step >= c.known.M ? 1 : (uint64_t)set.chunk_len;
 	if (n.kind == V_PARTIAL || n.kind == V_SUM)
 		return T * (uint64_t)set.partial_bytes;
 	if (n.kind == V_HIDDEN)
@@ -64,17 +64,17 @@ uint64_t NodeProtocol::on_the_way(const RequestState &c) const
 {
 	uint64_t down = 0, up = 0;
 	const int g = lay.stage(shard);
-	for (const Name &n : c.block) {
+	for (const Name &n : c.wait.block) {
 		if (n.kind != V_PARTIAL && n.kind != V_HIDDEN)
 			continue;
 		const uint64_t b = value_bytes(c, n);
 		uint64_t fan = 1;
 		if (n.kind == V_HIDDEN)
-			fan += holders(shard).size();
+			fan += directory.holders(shard).size();
 		else if (b > (uint64_t)set.multicast_max)
 			for (int kk = 0; kk < lay.P; kk++)
 				if (lay.shard(g, kk) != n.at)
-					fan += holders(lay.shard(g, kk)).size();
+					fan += directory.holders(lay.shard(g, kk)).size();
 		down += b;
 		up = std::max(up, fan * b);
 	}
@@ -111,7 +111,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 	// M47: only to the nodes still there (a node not heard from pulls what it lacks)
 	auto skip = [&](int x) { return set.push_there && !there(x); };
 	if (n.kind == V_HIDDEN) {
-		for (int x : holders(lay.shard(g + 1, k))) {
+		for (int x : directory.holders(lay.shard(g + 1, k))) {
 			if (skip(x))
 				continue;
 			sent();
@@ -126,7 +126,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 	} else
 		for (int kk = 0; kk < lay.P; kk++)
 			if (kk != k)
-				for (int x : holders(lay.shard(g, kk))) {
+				for (int x : directory.holders(lay.shard(g, kk))) {
 					if (skip(x))
 						continue;
 					sent();
@@ -150,19 +150,19 @@ void NodeProtocol::count_push(bool by_rule_l, size_t bytes)
 // tell the request's clients
 void NodeProtocol::push_token(RequestState &c, int32_t step)
 {
-	auto it = c.ys.find(step);
-	if (it == c.ys.end() || !pusher(c))
+	auto it = c.kept.ys.find(step);
+	if (it == c.kept.ys.end() || !pusher(c))
 		return;
 	const Msg m = token_msg(c, step, it->second);
 	const bool by_rule_l = !pushes_by_record(c);
 	if (lay.last_stage(shard) && lay.G > 1)
-		for (int x : holders(lay.shard(0, lay.rank(shard)))) {
+		for (int x : directory.holders(lay.shard(0, lay.rank(shard)))) {
 			count_push(by_rule_l, m.data.size());
 			to(x, Msg(m), false);
 		}
 	if (!lay.last_stage(shard) && !lay.first_stage(shard))
 		return;
-	for (const auto &[cl, t] : c.clients)
+	for (const auto &[cl, t] : c.clients.heard)
 		if (now - t <= lay.ns(set.gone_ms) && it->second.token != NO_TOKEN) {
 			count_push(by_rule_l, m.data.size());
 			to(cl, Msg(m), false);

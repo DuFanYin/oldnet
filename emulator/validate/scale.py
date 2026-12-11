@@ -14,35 +14,23 @@ Output: runs/emulator/scale-idle-<time>/ (summary, every config, every verify's 
 """
 import argparse
 import math
-import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 
-from emulator import ROOT, network
-from emulator import cpus as cpumod
+from emulator import ROOT, cgroup, network, stats
 from emulator import harness as h
-
-CG = Path("/sys/fs/cgroup")
 
 
 def kernel_bytes():
     """the container's kernel memory (slab, sockets, page tables, ...): what namespaces and links take"""
-    stat = (CG / "memory.stat").read_text()
-    return next(int(line.split()[1]) for line in stat.splitlines() if line.startswith("kernel "))
+    return stats.keyed(cgroup.CG / "memory.stat")["kernel"]
 
 
 def busy(cpus):
     """(busy, total) jiffies of the CPUs so far"""
-    b = t = 0
-    for line in Path("/proc/stat").read_text().splitlines():
-        m = re.match(r"cpu(\d+) (.*)", line)
-        if m and int(m.group(1)) in cpus:
-            v = [int(x) for x in m.group(2).split()]
-            t += sum(v[:8])
-            b += sum(v[:8]) - v[3] - v[4]          # all but idle and iowait
-    return b, t
+    v = stats.cpu_sum(stats.proc_stat(), cpus)
+    return stats.busy(v), sum(v.values())
 
 
 def busy_for(cpus, seconds):
@@ -55,7 +43,7 @@ def busy_for(cpus, seconds):
 
 def config(n, topology, a):
     """n idle nodes: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
-    cpus = cpumod.parse_list(a.cpus)
+    cpus = stats.parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
     net = {"topology": topology, "access": dict(h.config_file("tree32.toml")["network"]["access"])}
     if topology != "star":
@@ -71,25 +59,20 @@ def config(n, topology, a):
 
 def one(t, n, topology, a):
     cfg = config(n, topology, a)
-    path = t.out / f"{cfg['name']}.toml"
-    path.write_text(h.to_toml(cfg))
-    cpus = set(cpumod.parse_list(a.cpus))
+    cpus = set(stats.parse_list(a.cpus))
     before = busy_for(cpus, a.idle)             # the shared host's own load, nothing up
     k0 = kernel_bytes()
     t0 = time.monotonic()
-    h.emulator("up", path)
-    up_s = time.monotonic() - t0
-    try:
+    with h.up(t, cfg):                          # brought down at the end of the block, timed from its last line
+        up_s = time.monotonic() - t0
         k1 = kernel_bytes()
         during = busy_for(cpus, a.idle)
         t0 = time.monotonic()
         v = subprocess.run([sys.executable, "-m", "emulator", "verify"], cwd=ROOT, text=True, capture_output=True)
         verify_s = time.monotonic() - t0
         (t.out / f"{cfg['name']}.verify.txt").write_text(v.stdout + v.stderr)
-    finally:
         t0 = time.monotonic()
-        h.emulator("down")
-        down_s = time.monotonic() - t0
+    down_s = time.monotonic() - t0
     res = {"nodes": n, "topology": topology, "up_s": round(up_s, 2), "down_s": round(down_s, 2),
            "kernel_mib": round((k1 - k0) / 2**20, 1), "cpu_before": round(before, 4), "cpu_up": round(during, 4),
            "verify_s": round(verify_s, 1), "verify": "PASS" if v.returncode == 0 else "FAIL"}
@@ -114,6 +97,7 @@ def main():
                     help="seconds the CPUs are measured, before bring-up and with the network up (default 30)")
     a = ap.parse_args()
     h.needs_root_and_nothing_up("emulator.validate.scale")
+    h.end_on("emulator.validate.scale")
     t = h.Test("scale-idle", "emulator")
     t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each; access switches of {a.leaf_size} nodes, "
           f"{a.spines} spines for leaf-spine")
