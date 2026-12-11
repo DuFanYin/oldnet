@@ -53,6 +53,7 @@ struct RealCompute : Compute {
 	// request's step holds it; the time between steps is the rest
 	struct StepTimes {
 		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, allreduce_ns{ 0 }, cpu_ns{ 0 };
+		std::atomic<uint64_t> late_ns{ 0 };	// padding slept: woken after the work was due (of compute_ns)
 	} times[2];
 	std::string times_line() const;
 

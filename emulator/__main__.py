@@ -128,6 +128,8 @@ def cmd_up(args):
         netem.apply(topo)
         t2 = time.monotonic()
         cgroup.create(topo)
+        if topo.get("burn"):
+            cgroup.burners_on(topo["burn"], launch.BURN)
         if topo.get("rdt"):
             rdt.destroy()           # leftovers of a run that did not come down cleanly
             rdt.create(topo)

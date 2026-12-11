@@ -47,7 +47,7 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `quota` mode: every node may run on all the experiment's CPUs, and `cpu.max` caps it. The period is at least 1 ms / share, since cgroup v2 quotas are at least 1 ms. It is less accurate than `share` and lets nodes migrate.
 - Placement: `ccd` and `pack` put both threads of a core next to each other, core after core; `spread` uses the first thread of every core before any second thread. A node on a busy SMT sibling has about 57% of a free core's compute.
 - Slice: 0.3 ms by default. The host kernel has HZ=1000 and HRTICK off, so busy nodes on one CPU take turns of whole ticks: a 0.3 ms slice gives 1 ms turns, the kernel default (2.8 ms) gives 3 ms. `slice = "default"` keeps the kernel's.
-- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime pads its own CPU work to the device's speed instead (the plan's `pad` line, [compute.md](compute.md#nodes-as-devices)): it measures each piece of CPU work with the thread's CPU clock and spins for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much.
+- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime pads its own CPU work to the device's speed instead (the plan's `pad` line, [compute.md](compute.md#nodes-as-devices)): it measures each piece of CPU work with the thread's CPU clock and spins for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much. Or the node sleeps through its padding (`pad ... sleep`): then it needs its thread only a few percent of a step, and `[emulation] burn` keeps the thread busy meanwhile, so that the core does not clock down (one shard's step, padding 14.2 ms on a core left idle while the node slept, 8.0 ms spinning until the same moments, 7.6 ms slept beside a burner): a burner (`emulator/burn.c`, a PAUSE loop at `SCHED_IDLE`) on each of the nodes' CPUs, in `nodes/burn<cpu>` with `cpu.idle` 1, so that a node takes the thread from it at once. The burners' CPU is not counted as others' use. Even a PAUSE loop slows the core's other thread (7.8 to 11.4 ms of CPU for a node's step there): with burners, put nodes on one thread of each core.
 
 ## Memory
 
@@ -112,6 +112,7 @@ period = "10ms"            # quota mode only
 dilation = 4               # default 1
 rdt = true                 # cap memory bandwidth and L3 per node with resctrl; default false
 l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
+burn = false               # a burner on each of the nodes' CPUs, for padding slept (needs pin); default false
 ```
 
 Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine it stands for, from `emulator/devices.py`, whose memory bandwidth resctrl caps):

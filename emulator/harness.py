@@ -211,8 +211,8 @@ def sibling(cpu):
 
 
 class Noise:
-    """CPU time on the experiment's CPUs not charged to any node cgroup while it runs: other users
-    of the shared host, plus interrupts and softirqs (network processing) that land there. Also,
+    """CPU time on the experiment's CPUs not charged to any node cgroup (nor to the burners) while it runs:
+    other users of the shared host, plus interrupts and softirqs (network processing) that land there. Also,
     per node, the same on its own CPU, and how busy the other thread of its core was (whoever ran
     there: it shares the core) and whether a node of ours is pinned there."""
 
@@ -224,6 +224,7 @@ class Noise:
     def __enter__(self):
         self.ps, (self.nu, self.each), self.t0 = proc_stat(self.cpus), node_usage(self.topo), time.monotonic()
         self.cb = cpu_busy()
+        self.burn = cgroup.burn_usage()
         return self
 
     def __exit__(self, *exc):
@@ -231,7 +232,9 @@ class Noise:
         cb = cpu_busy()
         tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
         busy = sum(ps[k] - self.ps[k] for k in ps if k not in ("idle", "iowait")) / tick
-        other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6) / (len(self.cpus) * dt)
+        burn = {c: (u - self.burn.get(c, 0)) / 1e6 for c, u in cgroup.burn_usage().items()}    # ours, idle
+        other = max(0.0, busy - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6 - sum(burn.values())) / (
+            len(self.cpus) * dt)
         pinned = {c: i for i, cs in self.node_cpu.items() if len(cs) == 1 for c in cs}
         nodes = []
         for i, cs in self.node_cpu.items():
@@ -241,7 +244,7 @@ class Noise:
             s = sibling(c)
             mine = (each[i] - self.each[i]) / 1e6
             nodes.append({"id": i, "cpu": c, "busy": round(mine / dt, 4),
-                          "other": round(max(0.0, (cb[c] - self.cb[c]) / tick - mine) / dt, 4),
+                          "other": round(max(0.0, (cb[c] - self.cb[c]) / tick - mine - burn.get(c, 0)) / dt, 4),
                           "sibling": s, "sibling_node": pinned.get(s),
                           "sibling_busy": round((cb[s] - self.cb[s]) / tick / dt, 4) if s is not None else None})
         self.t.noise.append({"tag": self.tag, "other_cpu": round(other, 4), "nodes": nodes})

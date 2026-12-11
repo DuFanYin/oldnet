@@ -1,10 +1,12 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
-// (fetch.h), on this host's loopback, and a node's storage of checkpoints (store.h).
+// (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h) and the plan file
+// (plan.h).
 //
 //   runtime-tests        every test; a line per test, and "N failed" at the end (exit 1 if any)
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -19,6 +21,7 @@
 
 #include "runtime/net.h"
 #include "runtime/fetch.h"
+#include "runtime/plan.h"
 #include "runtime/store.h"
 
 namespace {
@@ -68,6 +71,19 @@ void test_paced()
 	const int p = server(10);	// 10 MB/s: 2 MB in 0.2 s at least
 	const uint64_t t0 = now_ns();
 	CHECK(fetch_shard(LO, p, 3, 2000000, 5, never));
+	CHECK(since(t0) >= 0.19);
+	CHECK(since(t0) < 2);
+}
+
+void test_paced_together()
+{
+	const int p = server(10);	// 10 MB/s in all: two fetches of 1 MB at once take 0.2 s at least
+	const uint64_t t0 = now_ns();
+	bool a = false;
+	std::thread t([&] { a = fetch_shard(LO, p, 3, 1000000, 5, never); });
+	const bool b = fetch_shard(LO, p, 3, 1000000, 5, never);
+	t.join();
+	CHECK(a && b);
 	CHECK(since(t0) >= 0.19);
 	CHECK(since(t0) < 2);
 }
@@ -300,6 +316,45 @@ void test_checkpoint_written_before_the_end()
 	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
 }
 
+// a plan of one node with these lines after the layout
+std::string plan_with(const std::string &lines)
+{
+	static int k = 0;
+	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(k++);
+	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\n" << lines;
+	return path;
+}
+
+// read_plan(path) ends the program (die) or not, in a child
+bool plan_refused(const std::string &path)
+{
+	fflush(stdout);		// the child's exit would write what is buffered again
+	const pid_t pid = fork();
+	if (pid == 0) {
+		freopen("/dev/null", "w", stderr);
+		read_plan(path);
+		_exit(0);
+	}
+	int st = 0;
+	waitpid(pid, &st, 0);
+	unlink(path.c_str());
+	return !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+void test_plan_pad()
+{
+	const std::string spun = plan_with("pad 21.4 21.4 0.4\n"), slept = plan_with("pad 21.4 21.4 0.4 sleep\n");
+	const Plan a = read_plan(spun), b = read_plan(slept);
+	unlink(spun.c_str());
+	unlink(slept.c_str());
+	CHECK(a.pad_ops == 21.4 && a.pad_sw == 21.4 && a.pad_bw == 0.4 && !a.pad_sleep);
+	CHECK(b.pad_ops == 21.4 && b.pad_bw == 0.4 && b.pad_sleep);
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 spun\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4\n")));
+	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n")));
+	CHECK(!plan_refused(plan_with("threads 2\n")));
+}
+
 struct Test {
 	const char *name;
 	void (*f)();
@@ -313,6 +368,7 @@ int main()
 		{ "serves_what_it_holds", test_serves_what_it_holds },
 		{ "refuses_what_it_does_not_hold", test_refuses_what_it_does_not_hold },
 		{ "paced", test_paced },
+		{ "paced_together", test_paced_together },
 		{ "nobody_there", test_nobody_there },
 		{ "given_up", test_given_up },
 		{ "given_up_before_the_answer", test_given_up_before_the_answer },
@@ -322,6 +378,7 @@ int main()
 		{ "checkpoint_dropped_or_put_again", test_checkpoint_dropped_or_put_again },
 		{ "checkpoint_bounded", test_checkpoint_bounded },
 		{ "checkpoint_written_before_the_end", test_checkpoint_written_before_the_end },
+		{ "plan_pad", test_plan_pad },
 	};
 	for (const Test &t : tests) {
 		const int before = failed;

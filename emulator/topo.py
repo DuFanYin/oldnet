@@ -262,7 +262,7 @@ def build(cfg, limits, cpu_info):
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
     emu = cfg.get("emulation", {})
-    unknown = set(emu) - {"dilation", "rdt", "l3_ways"}
+    unknown = set(emu) - {"dilation", "rdt", "l3_ways", "burn"}
     if unknown:
         raise ConfigError(f"emulation: unknown keys {sorted(unknown)}")
     dilation = emu.get("dilation", 1)
@@ -274,6 +274,9 @@ def build(cfg, limits, cpu_info):
         raise ConfigError("emulation.rdt needs cpu.mode pin (groups follow the CPUs nodes are pinned to)")
     if not isinstance(l3_ways, int) or not 1 <= l3_ways <= L3_WAYS:
         raise ConfigError(f"emulation.l3_ways: an integer from 1 to {L3_WAYS}")
+    burn = emu.get("burn", False)
+    if burn and mode != "pin":
+        raise ConfigError("emulation.burn needs cpu.mode pin (a burner on each of the nodes' CPUs)")
 
     if head and mode == "pin":
         head_cpus = cpumod.order(want, cpu_info, placement)[:int(hshare)]
@@ -316,6 +319,7 @@ def build(cfg, limits, cpu_info):
         "head": {"name": head, "cpu": float(hshare), "memory": hmem} if head else None,
         "dilation": float(dilation),
         "rdt": rdt,
+        "burn": sorted({c for n in nodes for c in cpumod.parse_list(n["cpus"])}) if burn else [],
         "cpu": {"mode": mode, "placement": placement, "cpus": cpumod.fmt_list(want),
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,

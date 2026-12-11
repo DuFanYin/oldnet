@@ -10,13 +10,15 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 
 constexpr int FETCH_PORT_OFFSET = 1000;
 
 // The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch.
-// holds(shard) is asked from those threads. pace_mbs > 0: no faster than that (the source's storage
-// read; on one host with no emulated links, the link too).
+// holds(shard) is asked from those threads. pace_mbs > 0: no faster than that in all, however many
+// fetches it serves at once (the source's storage read; on one host with no emulated links, the link
+// too).
 struct ShardServer {
 	ShardServer(const std::string &ip, int port, double pace_mbs, std::function<bool(int)> holds);
 	void start();
@@ -26,6 +28,9 @@ private:
 	int port;
 	double pace_mbs;
 	std::function<bool(int)> holds;
+	std::mutex mu;
+	uint64_t paced = 0;		// when the bytes reserved so far have been read, at pace_mbs
+	uint64_t reserve(uint64_t bytes);	// when these bytes, read after those, are read
 	void serve(int fd);
 };
 

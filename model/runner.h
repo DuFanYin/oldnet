@@ -30,9 +30,11 @@ struct StepIn {
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
 // their inputs, reading results back and the host's work between graphs (with the CPU padded, its
-// padding too); compute: computing them; wait: in Exchange::sum.
+// padding too); compute: computing them, and with the padding slept, sleeping until the work is due;
+// wait: in Exchange::sum.
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0;
+	uint64_t late = 0;		// padding slept: woken after the work was due
 	int graphs = 0;
 };
 

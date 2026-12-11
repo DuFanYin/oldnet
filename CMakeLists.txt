@@ -42,6 +42,10 @@ target_link_libraries(model-check model protocol)
 add_executable(dump-ref model/check/dump_ref.cpp)
 target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
 
+# pad-bench: one shard's steps with the CPU padded spun or slept (the design notes)
+add_executable(pad-bench model/check/pad_bench.cpp)
+target_link_libraries(pad-bench model)
+
 # protocol/: the distributed system's rules, using the model only through Model, State, Runner and Exchange
 add_library(protocol STATIC protocol/layout.cpp protocol/msg.cpp protocol/node.cpp protocol/record.cpp
             protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/relay.cpp protocol/client.cpp

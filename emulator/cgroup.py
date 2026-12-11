@@ -112,11 +112,45 @@ def create(topo):
         _w(d / "pids.max", 4096)
 
 
+def burners_on(cpus, exe):
+    """A burner (burn.c) on each of cpus, each in nodes/burn<cpu>: cpu.idle 1 beside the nodes' cgroups, so
+    that a node takes the thread from it at once and it gets no share against them (in the container's
+    own cgroup it got half a thread against them). It keeps the core from clocking down while the nodes
+    on it sleep through their padding."""
+    for c in cpus:
+        d = NODES / f"burn{c}"
+        d.mkdir()
+        _w(d / "cpuset.cpus", c)
+        _w(d / "cpu.idle", 1)
+
+        def idle(c=c):
+            os.sched_setaffinity(0, {c})
+            os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+        p = subprocess.Popen([str(exe)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=idle)
+        _w(d / "cgroup.procs", p.pid)
+
+
+def burn_usage():
+    """CPU time of the burners (usec), by CPU"""
+    out = {}
+    if NODES.is_dir():
+        for d in NODES.iterdir():
+            m = re.fullmatch(r"burn(\d+)", d.name)
+            if m and d.is_dir():
+                for line in (d / "cpu.stat").read_text().splitlines():
+                    k, v = line.split()
+                    if k == "usage_usec":
+                        out[int(m.group(1))] = int(v)
+    return out
+
+
 def destroy():
-    """Kill whatever runs in the nodes (only processes we started there) and remove their cgroups."""
+    """Kill whatever runs in the nodes (only processes we started there) and the burners, and remove
+    their cgroups. Returns how many node cgroups there were."""
     if not NODES.is_dir():
         return 0
-    dirs = [d for d in NODES.iterdir() if d.is_dir() and re.fullmatch(r"n\d+", d.name)]
+    dirs = [d for d in NODES.iterdir() if d.is_dir() and re.fullmatch(r"n\d+|burn\d+", d.name)]
     for d in dirs:
         if _procs(d):
             _w(d / "cgroup.kill", 1)
@@ -126,4 +160,4 @@ def destroy():
                 break
             time.sleep(0.01)
         d.rmdir()
-    return len(dirs)
+    return sum(1 for d in dirs if d.name.startswith("n"))

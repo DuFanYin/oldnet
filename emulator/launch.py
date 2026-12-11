@@ -1,4 +1,4 @@
-"""Running programs inside nodes: the command line of launch (launch.c) and exit codes."""
+"""Running programs inside nodes: the command line of launch (launch.c) and exit codes; burn (burn.c)."""
 import subprocess
 from pathlib import Path
 
@@ -6,14 +6,17 @@ from emulator import cgroup, give_back, rdt
 
 SRC = Path(__file__).resolve().parent / "launch.c"
 LAUNCH = SRC.parent / "build" / "launch"
+BURN = SRC.parent / "build" / "burn"
 
 
 def build():
-    """Compile launch if it is missing or older than its source."""
-    if not LAUNCH.exists() or LAUNCH.stat().st_mtime < SRC.stat().st_mtime:
-        LAUNCH.parent.mkdir(exist_ok=True)
-        subprocess.run(["cc", "-O2", "-Wall", "-o", str(LAUNCH), str(SRC)], check=True)
-        give_back(LAUNCH.parent)
+    """Compile launch and burn if they are missing or older than their sources."""
+    for exe in (LAUNCH, BURN):
+        src = SRC.parent / f"{exe.name}.c"
+        if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
+            exe.parent.mkdir(exist_ok=True)
+            subprocess.run(["cc", "-O2", "-Wall", "-o", str(exe), str(src)], check=True)
+            give_back(exe.parent)
 
 
 def argv(topo, n, cmd):

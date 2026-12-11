@@ -40,9 +40,19 @@ Plan read_plan(const std::string &path)
 			in >> p.break_sum;
 		else if (k == "threads")
 			in >> p.threads;
-		else if (k == "pad")
+		else if (k == "pad") {
 			in >> p.pad_ops >> p.pad_sw >> p.pad_bw;
-		else if (k == "multicast") {
+			if (!in.fail()) {
+				std::string how;
+				if (in >> how) {
+					if (how != "sleep")
+						die("plan %s: pad <ops> <sw> <GB/s>, then sleep or nothing: %s", path.c_str(),
+						    line.c_str());
+					p.pad_sleep = true;
+				} else
+					in.clear();	// nothing after the bandwidth: spun
+			}
+		} else if (k == "multicast") {
 			int loop = 0;
 			in >> p.multicast_port >> p.multicast_ttl >> loop;
 			p.multicast_loop = loop != 0;
@@ -68,6 +78,8 @@ Plan read_plan(const std::string &path)
 		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
 	if (P > 1 && p.multicast_port <= 0)
 		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
+	if (p.threads > 1 && (p.pad_ops > 0 || p.pad_sw > 0))
+		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
 	p.lay = ring_layout(G, P, N, store, leaf_size);
 	p.lay.set.ctx = ctx;
 	for (const auto &[n, v] : sets)

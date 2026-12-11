@@ -230,6 +230,7 @@ void RealCompute::load_shard(int shard, int from, uint32_t load_epoch_, uint64_t
 	runner->pad.ops = plan.pad_ops;
 	runner->pad.sw = plan.pad_sw;
 	runner->pad.bw = plan.pad_bw;
+	runner->pad.sleep = plan.pad_sleep;
 	// the shard in storage, and what of it is read at load: the lazy tensors (the n-gram table, the
 	// token embeddings) are read a few rows a token, so they are fetched but not read now
 	const double bytes = (double)model->w.bytes, lazy = (double)model->w.lazy, read = bytes - lazy;
@@ -301,6 +302,15 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 				continue;
 		}
 		cpu.lock();
+		bool cut;
+		{
+			std::lock_guard<std::mutex> g(c.mu);
+			cut = op.no < c.cut;	// or while it waited for the CPU
+		}
+		if (cut) {
+			cpu.unlock();
+			continue;
+		}
 		if (op.kind == Op::FORGET) {
 			if (c.st && runner)
 				runner->forget(*c.st);
@@ -481,6 +491,7 @@ void RealCompute::step(RequestState &c, Op &op)
 	tm.allreduce_ns += ex.waited - ex.cpu_waited;
 	tm.cpu_ns += ex.cpu_waited;
 	tm.compute_ns += now_ns() - s0 - ex.waited;
+	tm.late_ns += out.times.late;
 	later([load_epoch_, req_id = c.id, state_version = j.state_version, stp = j.step, d = std::move(d)](NodeProtocol &k) mutable {
 		k.done(now_ns(), load_epoch_, req_id, state_version, stp, std::move(d));
 	});
@@ -492,8 +503,9 @@ std::string RealCompute::times_line() const
 	char b[360];
 	snprintf(b, sizeof(b),
 		 "steps: decode %llu (computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); prompt %llu of %llu tokens "
-		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s)",
+		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); late %.3f s",
 		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.allreduce_ns / 1e9, d.cpu_ns / 1e9, (unsigned long long)p.steps,
-		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.allreduce_ns / 1e9, p.cpu_ns / 1e9);
+		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.allreduce_ns / 1e9, p.cpu_ns / 1e9,
+		 (d.late_ns + p.late_ns) / 1e9);
 	return b;
 }

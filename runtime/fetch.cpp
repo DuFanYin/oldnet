@@ -99,6 +99,15 @@ void ShardServer::start()
 	}).detach();
 }
 
+uint64_t ShardServer::reserve(uint64_t bytes)
+{
+	if (pace_mbs <= 0)
+		return 0;
+	std::lock_guard<std::mutex> g(mu);
+	paced = std::max(paced, now_ns()) + (uint64_t)(bytes / (pace_mbs * 1e6) * 1e9);
+	return paced;
+}
+
 void ShardServer::serve(int fd)
 {
 	Ask ask;
@@ -112,18 +121,15 @@ void ShardServer::serve(int fd)
 		return;
 	}
 	std::vector<char> buf(CHUNK, 0);
-	const uint64_t t0 = now_ns();
 	uint64_t sent = 0;
 	while (sent < ask.bytes) {
 		const size_t n = (size_t)std::min<uint64_t>(CHUNK, ask.bytes - sent);
+		const uint64_t due = reserve(n);
 		if (!write_all(fd, buf.data(), n))
 			break;
 		sent += n;
-		if (pace_mbs > 0) {	// no sooner than at pace_mbs
-			const uint64_t due = t0 + (uint64_t)(sent / (pace_mbs * 1e6) * 1e9), now = now_ns();
-			if (due > now)
-				sleep_ns(due - now);
-		}
+		if (const uint64_t now = now_ns(); due > now)
+			sleep_ns(due - now);
 	}
 	shutdown(fd, SHUT_WR);
 	char c;

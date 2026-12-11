@@ -12,11 +12,12 @@
 //                            reverse order (the same sum unless P > 2), 2 the sum's first number one
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
-//   pad <ops> <sw> <GB/s>    emulating a slower CPU (model/pad.h)
+//   pad <ops> <sw> <GB/s> [sleep]   emulating a slower CPU (model/pad.h): padding spun, or slept
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
 //   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
-//                            but the lazy tensors, read on demand) at this rate; a node sending a
-//                            shard it stores, all of it, reads it no faster either
+//                            but the lazy tensors, read on demand) at this rate; a node sending
+//                            shards it stores, all of each, reads them no faster either, all its
+//                            fetches together
 //   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one
 //                            host with no emulated links; 0: as fast as the links let it)
 //   node <id> <ip> <port>    one line per node, in order; TCP and UDP on the same port, its shard
@@ -38,6 +39,7 @@ struct Plan {
 	Layout lay;
 	int threads = 1, break_sum = 0;
 	double pad_ops = 0, pad_sw = 0, pad_bw = 0;
+	bool pad_sleep = false;
 	int multicast_port = 0, multicast_ttl = 1;
 	bool multicast_loop = false;
 	double storage_mbs = 0, fetch_mbs = 0;

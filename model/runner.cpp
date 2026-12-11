@@ -379,7 +379,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	if (!m.has_embd && !in.hidden)
 		die("this node needs the hidden state of the node before");
 	times = {};
-	pad.mem_ns = pad.pad_ns = 0;
+	pad.n = {};
 	pad.resume();
 	out_probes.clear();
 	drop_graphs();
@@ -506,15 +506,16 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 		auto sum = [&](int il, int k, std::vector<float> &v) {
 			const uint64_t t = mono_ns();
 			pad.point();		// reading the partial sum back, before it goes out
+			const uint64_t slept = pad.settle();
 			const uint64_t t2 = mono_ns();
-			times.build += t2 - t;
+			times.build += t2 - t - slept;
+			times.compute += slept;
 			// another state's step may run meanwhile: this one's times and padding put aside
 			const StepTimes mine = times;
-			const uint64_t mem = pad.mem_ns, padded = pad.pad_ns;
+			const PadCounts padded = pad.n;
 			const bool on = ex->sum(il, k, v);
 			times = mine;
-			pad.mem_ns = mem;
-			pad.pad_ns = padded;
+			pad.n = padded;
 			pad.resume();
 			times.wait += mono_ns() - t2;
 			return on;
@@ -623,7 +624,10 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	}
 	const uint64_t tp = mono_ns();	// reading the results back
 	pad.point();
-	times.build += mono_ns() - tp;
+	const uint64_t slept = pad.settle();
+	times.build += mono_ns() - tp - slept;
+	times.compute += slept;
+	times.late = pad.n.late_ns;
 	st.n_past += T;
 }
 

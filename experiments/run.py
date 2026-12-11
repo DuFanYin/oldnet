@@ -169,6 +169,9 @@ def options(argv=None):
     ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
                     "(default the device's)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
+    ap.add_argument("--pad-sleep", action="store_true", help="emulated: the CPU's padding slept rather than spun "
+                    "(model/pad.h): no bandwidth cap, a burner on each thread, a stage's nodes spread evenly "
+                    "over the threads")
     ap.add_argument("--bin", type=Path, default=BUILD, help="the directory of compute-node, client, model-check")
     ap.add_argument("--name", default="")
     ap.add_argument("--model", type=Path, default=MODEL)
@@ -203,8 +206,10 @@ def options(argv=None):
         if os.geteuid() != 0:
             sys.exit("experiments.run: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
         a.cpus = a.cpus or DUO_CPUS
-    elif a.node_mem or a.loss or a.cpus:
-        sys.exit("experiments.run: --node-mem, --loss and --cpus are the emulator's (--emulate)")
+    elif a.node_mem or a.loss or a.cpus or a.pad_sleep:
+        sys.exit("experiments.run: --node-mem, --loss, --cpus and --pad-sleep are the emulator's (--emulate)")
+    if a.pad_sleep and a.emulate == "host":
+        sys.exit("experiments.run: --pad-sleep: the host's CPU is not padded (--emulate duo256m)")
     return a
 
 
@@ -214,7 +219,7 @@ def write_plan(a, d, place, log_t0):
              f"threads {a.threads}", f"multicast {BASE_PORT - 1} {place.multicast}", f"storage_mbs {a.storage_mbs}",
              f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}", f"log_t0 {log_t0}"]
     if place.pad:
-        lines.append("pad " + " ".join(f"{x:g}" for x in place.pad))
+        lines.append("pad " + " ".join(f"{x:g}" for x in place.pad) + (" sleep" if a.pad_sleep else ""))
     if a.break_sum:
         lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
@@ -415,6 +420,40 @@ def placement(topo, N, S, P, clients):
     return slot, shared, pairs
 
 
+def placement_slept(topo, N, S, P, clients):
+    """Which of the emulator's nodes each node process runs in, with the padding slept (--pad-sleep): a
+    node's thread is busy only a few percent of a step (the design notes: about 2% of a decode
+    step), so the nodes of a stage, which compute at once, need not have a thread or a core each; they
+    are spread evenly over the threads, so that no thread has many more of them than another. In each
+    stage, the largest first, each node goes on the thread with the fewest of the stage's nodes, of
+    those the one with the most of the emulator's nodes left. The clients' nodes are theirs, as in
+    placement(). Returns the slots and the most nodes of one stage on a thread."""
+    from emulator.cpus import parse_list
+    total = len(topo["nodes"])
+    cpu = {s: parse_list(topo["nodes"][s]["cpus"])[0] for s in range(total)}
+    free = {}
+    for s in reversed(range(total)):
+        if not N <= s < N + clients:
+            free.setdefault(cpu[s], []).append(s)
+    stages = {}
+    for n in range(N):
+        stages.setdefault((n % S) // P, []).append(n)
+    slot, most = [None] * N, 0
+    for g in sorted(stages, key=lambda g: (-len(stages[g]), g)):
+        on = {t: 0 for t in free}
+        for n in stages[g]:
+            room = [t for t in free if free[t]]
+            if not room:
+                sys.exit("experiments.run: placement: no room left on the threads (--cpus)")
+            t = min(room, key=lambda t: (on[t], -len(free[t]), t))
+            slot[n] = free[t].pop()
+            on[t] += 1
+        most = max(most, max(on.values()))
+    if None in slot or len(set(slot)) < N:
+        sys.exit("experiments.run: placement: a node without a place, or two in one")
+    return slot, most
+
+
 def emulated_nodes(n, threads):
     """the emulator's nodes for n processes on that many threads, and the share of a thread each: as many
     as there are, or with more processes than threads whole rows of the threads, two more than needed
@@ -439,12 +478,22 @@ def place_of(a, d):
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
     cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
                      placement="interleave" if share < 1 else "spread",
-                     cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link, rdt=a.emulate != "host", share=share)
+                     cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link,
+                     rdt=a.emulate != "host" and not a.pad_sleep, share=share)
+    if a.pad_sleep:
+        cfg["emulation"]["burn"] = True
     shim = Shim(d)
     with h.up(shim, cfg) as st:
-        slot, shared, pairs = (placement(st["topo"], a.N, a.stages * a.P, a.P, len(a.prompt)) if share < 1
-                               else (list(range(a.N)), 0, []))
-        if a.N > a.stages * a.P:
+        if a.pad_sleep:
+            slot, most = (placement_slept(st["topo"], a.N, a.stages * a.P, a.P, len(a.prompt)) if share < 1
+                          else (list(range(a.N)), 1))
+            shared, pairs = 0, []
+            shim.log(f"placement (padding slept): a stage's nodes spread over the threads, at most {most} on one; "
+                     f"a burner on each of {len(st['topo']['burn'])} threads")
+        else:
+            slot, shared, pairs = (placement(st["topo"], a.N, a.stages * a.P, a.P, len(a.prompt)) if share < 1
+                                   else (list(range(a.N)), 0, []))
+        if a.N > a.stages * a.P and not a.pad_sleep:
             shim.log(f"placement: stages' first nodes on a core with another node of their stage: {shared}")
         if pairs:
             shim.log(f"placement: two nodes of a stage, neither a first one, on one thread: {len(pairs)} threads ("
@@ -618,7 +667,7 @@ COUNT_RES = {
     "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
                         r"([\d.]+) s\); "
                         r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
-                        r"([\d.]+) s\)"),
+                        r"([\d.]+) s\)(?:; late ([\d.]+) s)?"),
 }
 COUNT_NAMES = {
     "net": ("in_tcp", "in_udp", "in_mc", "in_bytes", "out_tcp", "out_udp", "out_mc", "out_bytes", "dropped"),
@@ -628,7 +677,7 @@ COUNT_NAMES = {
              "pulls", "pulls_at_once",
              "pulled_partials", "pulled_inputs", "pulled_tokens", "said_no", "values_kept_most"),
     "times": ("decode_steps", "decode_compute_s", "decode_allreduce_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
-              "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s"),
+              "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s", "late_s"),
 }
 
 
@@ -640,7 +689,8 @@ def counts_of(log):
         for m in rx.finditer(log):
             last = m
         if last:
-            out.update(zip(COUNT_NAMES[kind], (float(x) if "." in x else int(x) for x in last.groups()), strict=True))
+            out.update(zip(COUNT_NAMES[kind], (0.0 if x is None else float(x) if "." in x else int(x)
+                                               for x in last.groups()), strict=True))
     return out
 
 
@@ -838,6 +888,15 @@ def step_times(a, counts):
             out.append(f"  a {kind} token's time, each stage's nodes averaged, summed over {stages} stages: computing "
                        f"{comp:.2f} s, at all-reduces {allreduce:.2f} s, then for the CPU (another request's step on "
                        f"it) {cpu:.2f} s (the rest of the token's time: between steps)")
+    late = {i: c["late_s"] / (c["decode_compute_s"] + c["prompt_compute_s"]) for i, c in counts.items()
+            if c.get("late_s") is not None and c.get("decode_compute_s", 0) + c.get("prompt_compute_s", 0) > 0}
+    if a.pad_sleep and late:
+        comp = sum(c["decode_compute_s"] + c["prompt_compute_s"] for c in counts.values() if "late_s" in c)
+        worst = max(late, key=late.get)
+        out.append(f"  padding slept, woken after the work was due: {sum(c.get('late_s', 0) for c in counts.values()):.2f}"
+                   f" s of {comp:.1f} s computing ({sum(c.get('late_s', 0) for c in counts.values()) / comp:.2%}); "
+                   f"the most a node {late[worst]:.2%} (node {worst}); nodes over 1%: "
+                   f"{sum(1 for v in late.values() if v > 0.01)}")
     return out
 
 
