@@ -37,6 +37,113 @@ void World::answer(int n, std::function<void(NodeProtocol &)> fn)
 	later_for(n, dt, [this, n, fn = std::move(fn)] { fn(*nodes[n].protocol); });
 }
 
+// X13: a node's checkpoints, as the runtime's storage keeps them (runtime/store.h): put, one is read from
+// memory until the storage has written it; refused while CHECKPOINTS_UNWRITTEN_MAX bytes of others wait;
+// what is not written is lost with the process; dropped, it goes at once. The storage does one thing at a
+// time, at FakeConfig::storage_mbs: a read (those asked go first), or else the next write; the protocol is
+// told of a read when it is done, off its loop (checkpoint_read_done), one from memory at once after.
+// storage_mbs 0: written and read at once, none lost.
+static uint64_t storage_ns(const FakeConfig &fc, size_t bytes)
+{
+	return (uint64_t)(bytes / (fc.storage_mbs * 1e6) * 1e9);
+}
+
+bool World::NodeIo::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d)
+{
+	const CheckpointKey k{ req_id, shard, step };
+	if (w.fc.storage_mbs <= 0) {
+		w.flash[id][k] = { std::move(d), w.now };
+		return true;
+	}
+	Node &nd = w.nodes[id];
+	auto it = nd.unwritten.find(k);
+	const size_t others = nd.unwritten_bytes - (it != nd.unwritten.end() ? it->second.data.size() : 0);
+	if (others > 0 && others + d.size() > CHECKPOINTS_UNWRITTEN_MAX) {
+		w.checkpoints_refused++;
+		return false;
+	}
+	const uint64_t no = ++w.serial;
+	nd.unwritten_bytes = others + d.size();
+	nd.unwritten[k] = Node::Put{ std::move(d), w.now, no };
+	nd.writes.push_back({ k, no });
+	w.storage_next(id);
+	return true;
+}
+
+void World::NodeIo::checkpoint_read(uint32_t req_id, int shard, int32_t step)
+{
+	const CheckpointKey k{ req_id, shard, step };
+	Node &nd = w.nodes[id];
+	auto u = nd.unwritten.find(k);
+	if (u == nd.unwritten.end() && w.fc.storage_mbs > 0) {
+		nd.reads.push_back(k);
+		w.storage_next(id);
+		return;
+	}
+	auto f = w.flash[id].find(k);
+	const bool ok = u != nd.unwritten.end() || f != w.flash[id].end();
+	auto data = std::make_shared<std::vector<char>>(u != nd.unwritten.end() ? u->second.data : ok ? f->second.first : std::vector<char>());
+	w.later_for(id, 0, [this, k, ok, data] {
+		w.nodes[id].protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
+	});
+}
+
+void World::NodeIo::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
+{
+	const CheckpointKey k{ req_id, shard, step };
+	Node &nd = w.nodes[id];
+	auto u = nd.unwritten.find(k);
+	if (u != nd.unwritten.end()) {
+		nd.unwritten_bytes -= u->second.data.size();
+		nd.unwritten.erase(u);
+	}
+	w.flash[id].erase(k);
+}
+
+void World::storage_next(int n)
+{
+	Node &nd = nodes[n];
+	if (nd.busy)
+		return;
+	if (!nd.reads.empty()) {
+		const CheckpointKey k = nd.reads.front();
+		nd.reads.pop_front();
+		auto f = flash[n].find(k);
+		const uint64_t dt = storage_ns(fc, f != flash[n].end() ? f->second.first.size() : 0);
+		nd.busy = true;
+		read_back_ns += dt;
+		later_for(n, dt, [this, n, k] {
+			nodes[n].busy = false;
+			auto f = flash[n].find(k);	// as the storage has it now
+			const bool ok = f != flash[n].end();
+			nodes[n].protocol->checkpoint_read_done(now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok,
+								ok ? std::vector<char>(f->second.first) : std::vector<char>());
+			storage_next(n);
+		});
+		return;
+	}
+	while (!nd.writes.empty()) {
+		const auto [k, no] = nd.writes.front();
+		nd.writes.pop_front();
+		auto u = nd.unwritten.find(k);
+		if (u == nd.unwritten.end() || u->second.id != no)	// dropped, or put again
+			continue;
+		nd.busy = true;
+		later_for(n, storage_ns(fc, u->second.data.size()), [this, n, k = k, no = no] {
+			Node &d = nodes[n];
+			d.busy = false;
+			auto v = d.unwritten.find(k);
+			if (v != d.unwritten.end() && v->second.id == no) {
+				d.unwritten_bytes -= v->second.data.size();
+				flash[n][k] = { std::move(v->second.data), v->second.t };
+				d.unwritten.erase(v);
+			}
+			storage_next(n);
+		});
+		return;
+	}
+}
+
 int World::n_allreduces(int shard, bool final) const
 {
 	return lay.P < 2 ? 0 : regular() + (lay.last_stage(shard) && final ? 1 : 0);
@@ -394,8 +501,11 @@ void World::NodeIo::restore(uint32_t req_id, uint32_t, int32_t n_past, std::vect
 
 // A shard load: every state goes. Fetched first when another node's storage has it and this one's has
 // not (over the network, sharing the links: World::bulk); the fetch fails if its path stays broken
-// for the connection timeout, or its source no longer stores the shard when it ends. A read that a
-// later one replaced still ends, and says so with its load epoch; a fetch that ends is in the storage.
+// for the connection timeout from when it broke, or its source no longer stores the shard when it ends.
+// A read from storage that a later one replaced still ends, and says so with its load epoch; a fetch
+// that ends is in the storage. P6: a fetch stops, failed, as the runtime's (runtime/shard.cpp), when a
+// later load replaces it, when the node is gone, or when its source is up again after a restart (the new
+// process does not serve it).
 void World::NodeIo::load(int shard, int from, uint32_t load_epoch)
 {
 	World &W = w;
@@ -410,6 +520,11 @@ void World::NodeIo::load(int shard, int from, uint32_t load_epoch)
 	f.shard = shard;
 	f.load_epoch = load_epoch;
 	const uint64_t no = f.load_no = ++W.serial, life = W.nodes[n].life;
+	for (const auto &[k, t] : W.transfers)
+		if (t.wanted && !t.wanted()) {	// a fetch for a load this one replaces: stopped now
+			W.reflow();
+			break;
+		}
 	const bool warm = W.fc.warm && W.nodes[n].incarnation == 1 && from < 0 && W.now < 1000000000ULL;
 	auto read = [&W, n, no, shard, load_epoch, warm](bool in_storage) {
 		W.later_for(n, in_storage && !warm ? (uint64_t)(W.lay.load_ms * 1e6) : 0, [&W, n, no, shard, load_epoch, in_storage] {
@@ -431,15 +546,22 @@ void World::NodeIo::load(int shard, int from, uint32_t load_epoch)
 		return;
 	}
 	const double size = W.lay.fetch_ms / 1000 * W.net.rate_mbit * 1e6 / 8;
-	W.bulk(from, n, size, [&W, n, from, shard, life, read](bool ok) {
-		Node &nd = W.nodes[n];
-		if (nd.life != life)
-			return;
-		ok = ok && W.stored[from].count(shard);
-		if (ok) {
-			W.stored[n].insert(shard);
-			W.answer(n, [&W, shard](NodeProtocol &k) { k.stored(W.now, shard); });
-		}
-		read(ok);
-	});
+	const uint64_t from_life = W.nodes[from].life;
+	W.bulk(
+		from, n, size,
+		[&W, n, from, shard, life, read](bool ok) {
+			Node &nd = W.nodes[n];
+			if (nd.life != life)
+				return;
+			ok = ok && W.stored[from].count(shard);
+			if (ok) {
+				W.stored[n].insert(shard);
+				W.answer(n, [&W, shard](NodeProtocol &k) { k.stored(W.now, shard); });
+			}
+			read(ok);
+		},
+		[&W, n, no, life, from, from_life] {
+			const Node &s = W.nodes[from];
+			return W.nodes[n].life == life && W.nodes[n].fake.load_no == no && (s.life == from_life || s.power == Power::off);
+		});
 }

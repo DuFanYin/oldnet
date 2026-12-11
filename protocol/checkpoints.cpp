@@ -110,30 +110,74 @@ void NodeProtocol::checkpoint_msg(RequestState &c, Msg &m)
 
 // A node without a state takes its own latest checkpoint of its shard from the attempt's start up to the
 // last stage's step or the checkpoint it would pull (at an attempt's start: the checkpoint the attempt starts
-// from); so does one whose state
-// cannot go on or is far behind, when the checkpoint is farther on (as it takes a snapshot)
-bool NodeProtocol::from_checkpoint(RequestState &c)
+// from); so does one whose state cannot go on or is far behind, when the checkpoint is farther on (as it
+// takes a snapshot). X13: it is read from the storage off the loop, and taken when read if it is still the
+// one (its state, the attempt, its shard can change meanwhile).
+void NodeProtocol::from_checkpoint(RequestState &c)
+{
+	const int32_t best = own_checkpoint(c);
+	if (best != NO_STATE)
+		read_checkpoint(c.id, shard, best).start = true;
+}
+
+// the step of its own checkpoint this node would start the request from now (NO_STATE: none)
+int32_t NodeProtocol::own_checkpoint(const RequestState &c) const
 {
 	if (!ready || (c.state.held && !(c.wait.stuck || behind(c))) || c.computing.on)
-		return false;
+		return NO_STATE;
 	auto it = checkpoints.find(c.id);
 	if (it == checkpoints.end())
-		return false;
+		return NO_STATE;
 	const int32_t s = attempt_start(c.attempt), hi = std::max({ s, top(c), fetch_step(c) });
 	int32_t best = NO_STATE;
 	for (const auto &[k, t] : it->second)
 		if (k.first == shard && k.second >= s && k.second <= hi)
 			best = std::max(best, k.second);
-	if (best == NO_STATE || (c.state.held && best <= c.state.done))
-		return false;
-	std::vector<char> data;
-	if (!store.checkpoint_get(c.id, shard, best, data)) {
-		logf("request %u: its checkpoint at step %d cannot be read", c.id, best);
-		it->second.erase({ shard, best });
-		return false;
+	return c.state.held && best <= c.state.done ? NO_STATE : best;
+}
+
+// X13: a checkpoint read from the storage, for whoever asked while it was read
+NodeProtocol::Reading &NodeProtocol::read_checkpoint(uint32_t req_id_, int32_t q, int32_t step)
+{
+	auto [it, fresh] = reading.try_emplace({ req_id_, q, step });
+	if (fresh)
+		store.checkpoint_read(req_id_, q, step);
+	return it->second;
+}
+
+// ... read: sent to each node that pulled it meanwhile, and started from if it is still the one this node
+// would start from. One that could not be read is forgotten (a pull of it is then told it is not here).
+void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
+{
+	now = t;
+	auto r = reading.find({ req_id_, q, step });
+	if (r == reading.end())
+		return;
+	const Reading rd = std::move(r->second);
+	reading.erase(r);
+	if (!ok) {
+		logf("request %u: its checkpoint of shard %d at step %d cannot be read", req_id_, q, step);
+		auto it = checkpoints.find(req_id_);
+		if (it != checkpoints.end() && it->second.erase({ q, step }) && it->second.empty())
+			checkpoints.erase(it);
+		return;
 	}
-	restore_checkpoint(c, best, data, -1);
-	return c.state.held;
+	auto it = requests.find(req_id_);
+	if (it == requests.end())
+		return;
+	RequestState &c = it->second;
+	for (int src : rd.to) {
+		Msg a = msg(K_CHECKPOINT, c.id, c.attempt);
+		a.h.to = q;
+		a.h.step = (uint32_t)step;
+		a.data = data;
+		counts.checkpoints_answered++;
+		counts.checkpoints_answered_bytes += a.data.size();
+		answer(src, std::move(a), true);
+		checkpoints_given[{ c.id, q, step, src }] = up_free + lay.ns(set.wait_in_ms);
+	}
+	if (rd.start && q == shard && own_checkpoint(c) == step)
+		restore_checkpoint(c, step, data, -1);
 }
 
 void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from)

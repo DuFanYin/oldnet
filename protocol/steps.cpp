@@ -308,8 +308,10 @@ void NodeProtocol::tick_request(RequestState &c)
 				break;
 			}
 		}
-	// a dead end is looked for once everyone who can have the value has had the time to answer
-	if (!c.wait.stuck && c.wait.t_wide && now - c.wait.t_wide >= wait)
+	// a dead end is looked for once everyone who can have the value has had the time to answer: since
+	// it was pulled from everyone, and since the answers last changed (a node not heard for a while, as
+	// after a cut, counts as gone until it answers: the first answers back must not end the wait for it)
+	if (!c.wait.stuck && c.wait.t_wide && now - c.wait.t_wide >= wait && now - c.wait.t_no >= wait)
 		for (const Name &n : c.wait.block)
 			if (dead_end(c, n)) {
 				c.wait.stuck = true;

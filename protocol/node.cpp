@@ -112,6 +112,7 @@ void NodeProtocol::unblock(RequestState &c)
 	c.wait.t_pulled = 0;
 	c.wait.gap = 0;
 	c.wait.no.clear();
+	c.wait.t_no = 0;
 	c.wait.stuck = c.wait.wide = false;
 	c.wait.t_wide = 0;
 }

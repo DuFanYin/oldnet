@@ -102,9 +102,13 @@ int main(int argc, char **argv)
 	std::unique_ptr<NodeProtocol> protocol;
 	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop,
 		     [&protocol](Msg &&m) { protocol->message(now_ns(), std::move(m)); });
-	DiskStore disk(plan.dir, id, plan.lay.stores[id]);
+	DiskStore disk(plan.dir, id, plan.lay.stores[id], plan.storage_mbs);
 	const std::string me = "node " + std::to_string(id) + ": ";
 	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
+	disk.read_done = [&loop, &protocol](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
+		auto d = std::make_shared<std::vector<char>>(std::move(data));
+		loop.post([&protocol, r, q, st, ok, d] { protocol->checkpoint_read_done(now_ns(), r, q, st, ok, std::move(*d)); });
+	};
 	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
 	double pace = 0;	// a shard it sends: read from its storage, and on one host the link
 	for (double r : { plan.storage_mbs, plan.fetch_mbs })

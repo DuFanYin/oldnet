@@ -36,6 +36,7 @@ void World::start_node(int n)
 	nd.fake = Fake{};
 	nd.on_resume.clear();
 	nd.held.clear();
+	checkpoints_lost += nd.lose_unwritten();	// X13: a restart loses what its storage had not written
 	if (nd.protocol) {
 		nd.moves += nd.protocol->counts.moves;
 		nd.refused += nd.protocol->counts.refused;

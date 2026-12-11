@@ -185,10 +185,18 @@ Result run(const Options &o, uint64_t seed, bool print)
 				cs.pushed_away += k->counts.pushed_away;
 				cs.answered += k->counts.answered, cs.pulls += k->counts.pulls, cs.said_no += k->counts.said_no;
 			}
+		std::string storage;	// P6, X13: what happened only with them
+		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
+			char b[160];
+			snprintf(b, sizeof(b), " fetches_cut=%llu checkpoints_lost=%llu checkpoints_refused=%llu read_back_s=%.3f",
+				 (unsigned long long)w.fetches_cut, (unsigned long long)w.checkpoints_lost,
+				 (unsigned long long)w.checkpoints_refused, w.read_back_ns / 1e9);
+			storage = b;
+		}
 		printf("simulation-result: ok=%d seed=%llu nodes=%d shards=%d requests=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
 		       "recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f pre=%d pre0=%d "
-		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu%s%s\n",
+		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu%s%s%s\n",
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
@@ -196,7 +204,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, (unsigned long long)cs.pushed,
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
 		       (unsigned long long)cs.said_no,
-		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", why.c_str());
+		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", storage.c_str(), why.c_str());
 	}
 	return r;
 }

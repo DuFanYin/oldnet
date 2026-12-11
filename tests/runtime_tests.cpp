@@ -12,11 +12,13 @@
 
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -219,25 +221,62 @@ bool gone(const std::string &p)
 	return stat(p.c_str(), &sb) != 0;
 }
 
+// X13: a store's reads (off the caller's thread, but for one not written yet), waited for
+struct Reads {
+	std::mutex m;
+	std::condition_variable cv;
+	int n = 0;
+	bool ok = false;
+	std::vector<char> data;
+	explicit Reads(DiskStore &s)
+	{
+		s.read_done = [this](uint32_t, int, int32_t, bool k, std::vector<char> &&d) {
+			std::lock_guard<std::mutex> g(m);
+			ok = k;
+			data = std::move(d);
+			n++;
+			cv.notify_all();
+		};
+	}
+	bool get(DiskStore &s, uint32_t r, int q, int32_t st, std::vector<char> &got)
+	{
+		std::unique_lock<std::mutex> l(m);
+		const int want = n + 1;
+		l.unlock();
+		s.checkpoint_read(r, q, st);
+		l.lock();
+		cv.wait(l, [&] { return n >= want; });
+		got = data;
+		return ok;
+	}
+};
+
 void test_checkpoint_read_before_written()
 {
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
+	Reads reads(s);
 	s.hold_writer(true);				// nothing is written until it is let go
 	const std::vector<char> want = bytes(3u << 20, 'b');
 	CHECK(s.checkpoint_put(1, 2, 3, std::vector<char>(want)));
 	CHECK(s.waiting() == 1 && gone(d + "/n0/checkpoints/1_2_3"));
 	std::vector<char> got;
-	CHECK(s.checkpoint_get(1, 2, 3, got) && got == want);	// from memory
+	CHECK(reads.get(s, 1, 2, 3, got) && got == want);	// from memory
 	s.hold_writer(false);
 	s.flush();
 	CHECK(s.waiting() == 0 && s.written() == 1);
 	CHECK(file_is(d + "/n0/checkpoints/1_2_3", want));
 	got.clear();
-	CHECK(s.checkpoint_get(1, 2, 3, got) && got == want);	// from the file now
-	CHECK(!s.checkpoint_get(1, 2, 4, got));
+	CHECK(reads.get(s, 1, 2, 3, got) && got == want);	// from the file now
+	CHECK(!reads.get(s, 1, 2, 4, got));
+	s.hold_writer(true);				// a read does not wait for the writes
+	CHECK(s.checkpoint_put(1, 2, 5, bytes(1000, 'x')));
+	got.clear();
+	CHECK(reads.get(s, 1, 2, 3, got) && got == want && s.waiting() == 1);
+	s.hold_writer(false);
+	s.flush();
 }
 
 void test_checkpoint_dropped_or_put_again()
@@ -246,11 +285,12 @@ void test_checkpoint_dropped_or_put_again()
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
+	Reads reads(s);
 	s.hold_writer(true);
 	CHECK(s.checkpoint_put(1, 0, 2, bytes(1000, 'c')));
 	s.checkpoint_drop(1, 0, 2);
 	std::vector<char> got;
-	CHECK(!s.checkpoint_get(1, 0, 2, got));		// dropped before it was written: gone at once
+	CHECK(!reads.get(s, 1, 0, 2, got));		// dropped before it was written: gone at once
 	const std::vector<char> second = bytes(2000, 'd');
 	CHECK(s.checkpoint_put(1, 0, 3, bytes(1000, 'c')));
 	s.checkpoint_drop(1, 0, 3);
@@ -266,7 +306,7 @@ void test_checkpoint_dropped_or_put_again()
 	s.checkpoint_drop(1, 0, 1);				// dropped once written
 	s.flush();
 	CHECK(gone(d + "/n0/checkpoints/1_0_1"));
-	CHECK(!s.checkpoint_get(1, 0, 1, got));
+	CHECK(!reads.get(s, 1, 0, 1, got));
 }
 
 // What waits to be written is bounded: a checkpoint that would take it past MAX_UNWRITTEN is not taken (a
@@ -277,12 +317,13 @@ void test_checkpoint_bounded()
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
+	Reads reads(s);
 	const size_t most = DiskStore::MAX_UNWRITTEN;
 	s.hold_writer(true);
 	CHECK(s.checkpoint_put(1, 0, 1, bytes(most / 2, 'a')));
 	CHECK(!s.checkpoint_put(1, 0, 2, bytes(most / 2 + 1, 'b')));
 	std::vector<char> got;
-	CHECK(!s.checkpoint_get(1, 0, 2, got));
+	CHECK(!reads.get(s, 1, 0, 2, got));
 	CHECK(s.checkpoint_put(1, 0, 3, bytes(most / 4, 'c')));
 	CHECK(s.checkpoint_put(1, 0, 1, bytes(most * 3 / 4, 'd')));	// put again: in place of its own bytes
 	CHECK(!s.checkpoint_put(1, 0, 4, bytes(1, 'e')));
@@ -319,6 +360,32 @@ void test_checkpoint_written_before_the_end()
 		found = found || (h.req_id == 1 && h.shard == 4 && h.step == 5);
 	CHECK(found && again.held.size() == 2);
 	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
+}
+
+// With a storage rate (X13) a checkpoint takes its bytes at that rate to write, and to read back from the
+// storage; one not written yet is read from memory at once
+void test_checkpoint_at_rate()
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	DiskStore s(d, 0, { 1 }, 10);			// 10 MB/s: 2 MB in 0.2 s
+	Reads reads(s);
+	const std::vector<char> want = bytes(2000000, 'r');
+	s.hold_writer(true);
+	CHECK(s.checkpoint_put(1, 0, 1, std::vector<char>(want)));
+	std::vector<char> got;
+	uint64_t t = now_ns();
+	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
+	CHECK(now_ns() - t < 100000000);		// from memory
+	t = now_ns();
+	s.hold_writer(false);
+	s.flush();
+	CHECK(now_ns() - t >= 200000000);		// written
+	got.clear();
+	t = now_ns();
+	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
+	CHECK(now_ns() - t >= 200000000);		// read back
 }
 
 // a plan of one node with these lines after the layout
@@ -692,6 +759,7 @@ int main()
 		{ "checkpoint_dropped_or_put_again", test_checkpoint_dropped_or_put_again },
 		{ "checkpoint_bounded", test_checkpoint_bounded },
 		{ "checkpoint_written_before_the_end", test_checkpoint_written_before_the_end },
+		{ "checkpoint_at_rate", test_checkpoint_at_rate },
 		{ "plan_pad", test_plan_pad },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },

@@ -13,8 +13,9 @@
 // is what is sent in the second after; a connection whose path is broken holds what it was given and
 // delivers it when the path heals, unless the path stays broken for the connection timeout; one to a
 // process that has since restarted is reset; reset, what it held is lost, and the next message too
-// (its write fails). Datagrams (UDP) are dropped while there is no path, and lost at random at
-// `loss`. A message to oneself is handed back.
+// (its write fails). Datagrams (UDP) are dropped while there is no path, and lost at random, an IP
+// packet at `loss` (P6). A message to oneself is handed back. A node's storage writes its checkpoints and
+// reads them back one at a time at FakeConfig::storage_mbs, off the node's loop (X13).
 // Faults: a node's power off (its packets vanish), its restart (memory empty, storage as it was), a
 // node stopped (its kernel still takes its messages; it and its compute go on when it runs again), a
 // node cut off, a switch down, and cuts: two sets of endpoints that cannot reach each other while
@@ -30,11 +31,14 @@
 #include <queue>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "protocol/client.h"
 #include "protocol/node.h"
 #include "simulation/fake_model.h"
+
+using CheckpointKey = std::tuple<uint32_t, int, int32_t>;	// request, shard, step
 
 struct Rng {			// splitmix64
 	uint64_t s;
@@ -53,7 +57,9 @@ struct NetConfig {
 	double delay_ms = 0.2;		// one-way, per link
 	double rate_mbit = 100;		// a node's link to its access switch, each way
 	double core_mbit = 1000;	// an access switch's link to the core switch, each way
-	double loss = 0;		// datagrams lost at random
+	double loss = 0;		// IP packets lost at random: a datagram larger than one goes in fragments of
+					// mtu - 20 bytes, and is lost when one of them is (P6)
+	int mtu = 1500;
 	double jitter = 0;		// a message takes up to this fraction longer, at random
 	double tcp_timeout_s = TCP_TIMEOUT_S;	// a connection whose path is broken this long is reset
 	double connect_s = CONNECT_S;		// a connect gives up after this long; sends this long after are lost
@@ -89,6 +95,8 @@ struct FakeConfig {
 	double late_cb = 0;		// M47: a step forgotten (or its state replaced, or the shard loaded again)
 					// still calls back, at random, a little later, with what it had: its data
 					// changed, so that a protocol that took it would go wrong
+	double storage_mbs = 20;	// X13: a node's storage writes and reads checkpoints at this rate (the
+					// device's 20 MB/s); 0: at once, and none lost with the process
 };
 
 enum class Power { up, stopped, off };
@@ -149,20 +157,9 @@ struct World {
 		void snapshot(uint32_t req_id, uint32_t state_version) override;
 		void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) override;
 		void load(int shard, int from, uint32_t load_epoch) override;
-		bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d) override
-		{
-			w.flash[id][{ req_id, shard, step }] = { std::move(d), w.now };
-			return true;
-		}
-		bool checkpoint_get(uint32_t req_id, int shard, int32_t step, std::vector<char> &d) override
-		{
-			auto it = w.flash[id].find({ req_id, shard, step });
-			if (it == w.flash[id].end())
-				return false;
-			d = it->second.first;
-			return true;
-		}
-		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override { w.flash[id].erase({ req_id, shard, step }); }
+		bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d) override;
+		void checkpoint_read(uint32_t req_id, int shard, int32_t step) override;
+		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override;
 	};
 	struct ClientIo : Net {
 		World &w;
@@ -185,6 +182,28 @@ struct World {
 		std::deque<Msg> held;		// came while stopped
 		std::vector<std::function<void()>> on_resume;	// compute that waited while stopped
 		uint64_t moves = 0, refused = 0;	// of its protocols before this one
+		// X13: the checkpoints put and not written yet, read from memory meanwhile, and lost with the process
+		// (as the runtime's writer thread: runtime/store.h); the writes in the order they came, the reads
+		// asked (before them); whether the storage is writing or reading one
+		struct Put {
+			std::vector<char> data;
+			uint64_t t = 0, id = 0;
+		};
+		std::map<CheckpointKey, Put> unwritten;
+		size_t unwritten_bytes = 0;
+		std::deque<std::pair<CheckpointKey, uint64_t>> writes;	// a write (its put's id)
+		std::deque<CheckpointKey> reads;
+		bool busy = false;
+		size_t lose_unwritten()	// the process goes: what its storage had not written, and what it was asked
+		{
+			const size_t n = unwritten.size();
+			unwritten.clear();
+			unwritten_bytes = 0;
+			writes.clear();
+			reads.clear();
+			busy = false;
+			return n;
+		}
 	};
 	struct Cl {
 		std::unique_ptr<ClientIo> io;
@@ -221,6 +240,7 @@ struct World {
 		double rate = 0;	// bits per second now (0: its path is broken)
 		uint64_t broken_since = 0;
 		std::function<void(bool)> done;
+		std::function<bool()> wanted;	// false: cut short, done(false) (P6: the load it is for replaced)
 	};
 
 	Layout lay;
@@ -234,8 +254,8 @@ struct World {
 	Rng &net_rng(int endpoint);
 	std::vector<Node> nodes;
 	std::vector<std::set<int>> stored;	// by node: the shards its storage really holds
-	// by node: the checkpoints its storage holds (M45), (request, shard, step) -> (bytes, when put)
-	std::vector<std::map<std::tuple<uint32_t, int, int32_t>, std::pair<std::vector<char>, uint64_t>>> flash;
+	// by node: the checkpoints its storage holds, written (M45), (request, shard, step) -> (bytes, when put)
+	std::vector<std::map<CheckpointKey, std::pair<std::vector<char>, uint64_t>>> flash;
 	std::vector<Cl> clients;		// client i is endpoint lay.N + i
 	std::map<uint32_t, Reference> refs;	// by request
 	uint64_t now = 0, no = 0, serial = 0;
@@ -250,6 +270,9 @@ struct World {
 	bool verbose = false;
 	uint64_t hash = 1469598103934665603ULL;	// of every event handled (FNV-1a)
 	uint64_t delivered = 0, dropped = 0, bytes = 0;
+	// P6, X13: fetches stopped (their load replaced, their source a new process), checkpoints lost with
+	// their process before they were written, and refused (too much waiting); the storages' time reading back
+	uint64_t fetches_cut = 0, checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0;
 	std::map<int, uint64_t> by_kind;	// messages delivered, by kind
 	// records (K_RECORD) delivered, by why they were told (flags): how many, bytes with the header
 	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;
@@ -297,7 +320,7 @@ struct World {
 	void reset(Conn &c);				// a connection reset: what it held is lost
 	void net_changed(bool heal = true);		// after any fault or heal: the connections, who talks to whom
 	void sweep();					// every second: connections broken too long reset
-	void bulk(int from, int to, double bytes, std::function<void(bool)> done);
+	void bulk(int from, int to, double bytes, std::function<void(bool)> done, std::function<bool()> wanted = {});
 	void reflow();
 	// D5: who talks to whom (both running, a connection between them), and when that last changed
 	std::vector<char> talk;
@@ -313,6 +336,7 @@ struct World {
 	void piece(int n, uint32_t req_id, uint64_t run_no, uint64_t piece_no);
 	void finish(int n, uint32_t req_id);
 	void later_for(int n, uint64_t dt, std::function<void()> fn);	// waits while the node is stopped
+	void storage_next(int n);				// X13: the storage's next read, or write
 	void answer(int n, std::function<void(NodeProtocol &)> fn);		// a compute side's answer, a little later
 	void late_callback(int n, const Fake::Run &r);	// FakeConfig::late_cb
 	std::vector<char> state_blob(int shard, const Fake::St &st) const;

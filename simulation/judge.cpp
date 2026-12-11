@@ -161,14 +161,20 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 					continue;
 				if (lay.set.state_transfer && on(y) == q)
 					best = std::max(best, done[y]);
-				if (running(y) && (y == x || stateless[x]))
-					for (const auto &[key, v] : flash[y])
+				if (running(y) && (y == x || stateless[x])) {
+					auto take = [&](const CheckpointKey &key) {
 						if (std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start &&
 						    std::get<2>(key) > best) {
 							best = std::get<2>(key);
 							for (int32_t i = M - 1; i <= best; i++)	// a checkpoint carries the tokens
 								give(x, { TOK, 0, i });
 						}
+					};
+					for (const auto &[key, v] : flash[y])
+						take(key);
+					for (const auto &[key, v] : nodes[y].unwritten)	// X13: not written yet, read from memory
+						take(key);
+				}
 			}
 			if (best > done[x]) {
 				done[x] = best;

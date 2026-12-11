@@ -240,6 +240,10 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		counts.answered_bytes += a.data.size();
 		answer(src, std::move(a), reliable);
 	};
+	// X13: a checkpoint it has that goes later (being read, or on its way): its record says it is there, so
+	// that the node pulling it, which may not have heard of it (it does not store the node's shard: it
+	// is not near), does not take it for gone and that checkpoint for a dead end
+	bool coming = false;
 	for (const Name &n : names) {
 		if (n.kind == V_TOKEN) {
 			auto it = c.kept.ys.find(n.step);
@@ -260,18 +264,13 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 			// said not to be here
 			const auto given = std::make_tuple(c.id, n.at, n.step, src);
 			auto g = checkpoints_given.find(given);
-			if (have && g != checkpoints_given.end() && now < g->second)
+			if (have && g != checkpoints_given.end() && now < g->second) {
+				coming = true;
 				continue;
-			std::vector<char> data;
-			if (have && store.checkpoint_get(c.id, n.at, n.step, data)) {
-				Msg a = msg(K_CHECKPOINT, c.id, c.attempt);
-				a.h.to = n.at;
-				a.h.step = (uint32_t)n.step;
-				a.data = std::move(data);
-				counts.checkpoints_answered++;
-				counts.checkpoints_answered_bytes += a.data.size();
-				answer(src, std::move(a), true);
-				checkpoints_given[given] = up_free + lay.ns(set.wait_in_ms);
+			}
+			if (have) {	// X13: read off the loop, once for whoever pulls it meanwhile; sent when read
+				read_checkpoint(c.id, n.at, n.step).to.insert(src);
+				coming = true;
 				continue;
 			}
 		} else {
@@ -302,9 +301,9 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		if (beyond(c, n))
 			nots.back().kind |= NAME_BEYOND;
 	}
-	if (nots.empty() || src >= lay.N)
+	if ((nots.empty() && !coming) || src >= lay.N)
 		return;
-	counts.said_no++;
+	counts.said_no += !nots.empty();
 	counter++;
 	Msg a = msg(K_RECORD, c.id, c.attempt);
 	a.h.flags = REC_NO;
@@ -316,8 +315,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 {
 	std::vector<Name> out;
-	if (fetching(c))	// the checkpoint the attempt starts from (M45)
-		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });
+	if (fetching(c) && own_checkpoint(c) != fetch_step(c))	// the checkpoint the attempt starts from (M45), unless
+		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });	// its own (being read: X13)
 	if (!ready || !c.state.held)
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);

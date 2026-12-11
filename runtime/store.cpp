@@ -72,7 +72,7 @@ static bool is_tmp(const std::string &name)
 	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
-DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores)
+DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores, double storage_mbs) : mbs(storage_mbs)
 {
 	dir = run_dir + "/n" + std::to_string(id);
 	mkdir(run_dir.c_str(), 0755);
@@ -189,7 +189,7 @@ bool DiskStore::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::ve
 	return true;
 }
 
-bool DiskStore::checkpoint_get(uint32_t req_id, int shard, int32_t step, std::vector<char> &data)
+void DiskStore::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 {
 	const std::string p = checkpoint_path(req_id, shard, step);
 	std::shared_ptr<const std::vector<char>> mem;
@@ -198,12 +198,24 @@ bool DiskStore::checkpoint_get(uint32_t req_id, int shard, int32_t step, std::ve
 		auto it = unwritten.find(p);
 		if (it != unwritten.end())
 			mem = it->second.second;
+		else
+			reads.push_back(Read{ req_id, shard, step });
 	}
-	if (mem) {
-		data = *mem;
-		return true;
+	if (!mem) {
+		wcv.notify_one();
+		return;
 	}
-	return read_whole(p, data);
+	if (read_done)		// not written yet: from memory
+		read_done(req_id, shard, step, true, std::vector<char>(*mem));
+}
+
+void DiskStore::at_rate(uint64_t t0, size_t bytes) const
+{
+	if (mbs <= 0)
+		return;
+	const uint64_t want = (uint64_t)(bytes / (mbs * 1e6) * 1e9), took = now_ns() - t0;
+	if (want > took)
+		sleep_ns(want - took);
 }
 
 void DiskStore::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
@@ -255,8 +267,21 @@ void DiskStore::write_loop()
 		Op op;
 		{
 			std::unique_lock<std::mutex> l(wmu);
-			wcv.wait(l, [&] { return stop || (!held_ && !ops.empty()); });
-			if (ops.empty())
+			wcv.wait(l, [&] { return stop || !reads.empty() || (!held_ && !ops.empty()); });
+			if (!stop && !reads.empty()) {	// a read first: the node waits for it, not for the writes
+				const Read r = reads.front();
+				reads.pop_front();
+				l.unlock();
+				std::vector<char> data;
+				const uint64_t t = now_ns();
+				const bool ok = read_whole(checkpoint_path(r.req_id, r.shard, r.step), data);
+				if (ok)
+					at_rate(t, data.size());
+				if (read_done)
+					read_done(r.req_id, r.shard, r.step, ok, std::move(data));
+				continue;
+			}
+			if (ops.empty())	// ended: the reads asked are of no use now
 				return;
 			op = std::move(ops.front());
 			ops.pop_front();
@@ -274,7 +299,9 @@ void DiskStore::write_loop()
 		} else {
 			const uint64_t t = now_ns();
 			const bool ok = write_whole(op.path, op.data->data(), op.data->size());
-			const uint64_t ns = now_ns() - t;
+			const uint64_t ns = now_ns() - t;	// the write itself: the rate's wait is no slow storage
+			if (ok)
+				at_rate(t, op.data->size());
 			size_t left;
 			{
 				std::lock_guard<std::mutex> g(wmu);

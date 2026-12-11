@@ -245,7 +245,11 @@ void NodeProtocol::record_msg(const Msg &m)
 				Answer a = NOT_YET;
 				if (makes(rec.shard, n))
 					a = !s.usable ? NO_HOPE : is_beyond ? PASSED : NOT_YET;
-				c.wait.no[n][src] = a;
+				auto [w, fresh] = c.wait.no[n].try_emplace(src, a);
+				if (fresh || w->second != a) {
+					w->second = a;
+					c.wait.t_no = now;
+				}
 			}
 	}
 }

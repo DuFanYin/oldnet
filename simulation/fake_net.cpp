@@ -4,6 +4,7 @@
 #include "simulation/world.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 Rng &World::net_rng(int endpoint)
@@ -99,7 +100,10 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 	}
 	Rng &r = net_rng(from);
 	if (!reliable) {
-		if (!reachable(from, to) || (net.loss > 0 && r.uniform() < net.loss)) {
+		// P6: lost when one of its IP packets is (its UDP and our headers, in fragments of mtu - 20 bytes)
+		const double k = std::ceil((8.0 + sizeof(MsgHeader) + m.data.size()) / (net.mtu - 20));
+		const double p = k <= 1 ? net.loss : 1 - std::pow(1 - net.loss, k);
+		if (!reachable(from, to) || (net.loss > 0 && r.uniform() < p)) {
 			dropped++;
 			return;
 		}
@@ -357,6 +361,8 @@ void World::net_changed(bool heal)
 			retime(c, from, to, false);
 		}
 	}
+	if (!transfers.empty())	// P6: the fetches follow the paths (shared anew, broken since now, or their source a new process)
+		reflow();
 	if (talk.empty())	// not yet: every node starting is no heal
 		return;
 	const size_t E = lay.N + clients.size();
@@ -386,10 +392,10 @@ void World::sweep()
 	at(now + 1000000000ULL, [this] { sweep(); });
 }
 
-void World::bulk(int from, int to, double n, std::function<void(bool)> done)
+void World::bulk(int from, int to, double n, std::function<void(bool)> done, std::function<bool()> wanted)
 {
 	reflow();
-	transfers[transfer_no++] = Transfer{ from, to, n * 8, 0, 0, std::move(done) };
+	transfers[transfer_no++] = Transfer{ from, to, n * 8, 0, 0, std::move(done), std::move(wanted) };
 	reflow();
 }
 
@@ -407,7 +413,11 @@ void World::reflow()
 			t.broken_since = 0;
 		else if (!t.broken_since)
 			t.broken_since = now;
-		if (t.bits <= 1 || (!ok && now - t.broken_since >= lim)) {
+		if (t.wanted && !t.wanted()) {
+			fetches_cut++;
+			over.push_back({ std::move(t.done), false });
+			it = transfers.erase(it);
+		} else if (t.bits <= 1 || (!ok && now - t.broken_since >= lim)) {
 			over.push_back({ std::move(t.done), ok });
 			it = transfers.erase(it);
 		} else
@@ -481,6 +491,7 @@ void World::power_off(int n)
 	nd.held.clear();
 	nd.on_resume.clear();
 	nd.fake = Fake{};
+	checkpoints_lost += nd.lose_unwritten();	// X13: what its storage had not written is lost
 	for (auto it = conns.begin(); it != conns.end();)	// its connections go with it, and what they held
 		if (it->first.first == n) {
 			dropped += it->second.q.size();

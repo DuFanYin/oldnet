@@ -4,7 +4,8 @@
 //                   themselves are all read from the plan's one model file
 //   checkpoints/<req_id>_<shard>_<step>   the checkpoints (M45); written whole or not at all (written to a .tmp
 //                   file, synced, renamed into place; a .tmp left by a process killed while writing
-//                   is deleted at the next start). Their write time is not emulated.
+//                   is deleted at the next start). With a storage rate (the plan's storage_mbs: X13), a
+//                   checkpoint takes at least its bytes at that rate to write, and to read back.
 //
 // The checkpoints are written and deleted by a thread of their own, in the order they were put and
 // dropped: the loop's thread does not wait on the storage to write. A checkpoint step writes a checkpoint on
@@ -14,8 +15,9 @@
 // read from memory; one that could not be written, or put while more than MAX_UNWRITTEN bytes wait
 // (the storage slower than the checkpoints come), is a copy less (a matter of budget), and a line in the
 // log. A written checkpoint's pages leave the page cache once on the storage (they are charged to the
-// node's memory). Reading a checkpoint back (to answer for it, or to start from it) is on the loop's
-// thread, one read of the whole file: once in a shard's loss.
+// node's memory). A checkpoint is read back (to answer for it, or to start from it) by the same thread,
+// before the writes waiting (X13): the loop's thread does not wait for the storage to read either; it is
+// told by read_done.
 #pragma once
 #include <condition_variable>
 #include <cstdint>
@@ -32,20 +34,23 @@
 #include "protocol/node.h"
 
 struct DiskStore : Store {
-	DiskStore(const std::string &dir, int id, const std::set<int> &first_stores);
+	DiskStore(const std::string &dir, int id, const std::set<int> &first_stores, double storage_mbs = 0);
 	~DiskStore() override;		// writes what is still to be written first
 	uint32_t incarnation = 0;
 	std::vector<CheckpointHeld> held;	// the checkpoints found at the start
 	// told (from the writer's thread) of a checkpoint written in SLOW_WRITE_NS or more, or not written
 	std::function<void(const std::string &)> log;
+	// told of a checkpoint read, whether it could be, and its bytes: from the writer's thread, or from the
+	// caller's for one not written yet (so it must not call the protocol at once: node.cpp posts it to the loop)
+	std::function<void(uint32_t req_id, int shard, int32_t step, bool ok, std::vector<char> &&data)> read_done;
 	static constexpr uint64_t SLOW_WRITE_NS = 100000000;
-	static constexpr size_t MAX_UNWRITTEN = 16u << 20;
+	static constexpr size_t MAX_UNWRITTEN = CHECKPOINTS_UNWRITTEN_MAX;
 
 	std::set<int> shards() const;	// the shards it holds (from any thread)
 	bool holds(int shard) const;	// ...
 	void add_shard(int shard);	// a shard fetched (the loop's thread)
 	bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&data) override;
-	bool checkpoint_get(uint32_t req_id, int shard, int32_t step, std::vector<char> &data) override;
+	void checkpoint_read(uint32_t req_id, int shard, int32_t step) override;
 	void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override;
 	size_t waiting() const;		// checkpoints put and not written yet
 	void flush();			// returns once every checkpoint put and drop before it is done
@@ -61,7 +66,14 @@ private:
 	std::string checkpoint_path(uint32_t req_id, int shard, int32_t step) const;
 
 	// the writer's work, in order: a checkpoint to write (data) or a file to delete (no data). A checkpoint
-	// dropped, or put again, before it is written is not written (its id is no longer the path's).
+	// dropped, or put again, before it is written is not written (its id is no longer the path's). The
+	// reads asked go first.
+	struct Read {
+		uint32_t req_id = 0;
+		int shard = -1;
+		int32_t step = -1;
+	};
+	std::deque<Read> reads;
 	struct Op {
 		uint64_t id = 0;
 		std::string path;
@@ -76,4 +88,6 @@ private:
 	bool stop = false, held_ = false;
 	std::thread writer;
 	void write_loop();
+	double mbs = 0;		// the storage's rate (0: as fast as it goes)
+	void at_rate(uint64_t t0, size_t bytes) const;	// waits until bytes at mbs from t0
 };

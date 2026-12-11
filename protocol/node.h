@@ -97,12 +97,19 @@ struct Compute {
 
 // What the protocol asks of the node's storage beyond the shards: the checkpoints of requests' states
 // (M45). They outlive the process. The defaults keep nothing.
+// A storage that writes them later takes one while less than CHECKPOINTS_UNWRITTEN_MAX bytes wait to be
+// written (the runtime's DiskStore, the simulation's): a storage slower than the checkpoints come keeps
+// fewer copies, not more memory.
+constexpr size_t CHECKPOINTS_UNWRITTEN_MAX = 16u << 20;
 struct Store {
 	virtual ~Store() = default;
 	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it
-	// later: checkpoint_get has it meanwhile
+	// later: a read has it meanwhile
 	virtual bool checkpoint_put(uint32_t, int /*shard*/, int32_t /*step*/, std::vector<char> &&) { return false; }
-	virtual bool checkpoint_get(uint32_t, int, int32_t, std::vector<char> &) { return false; }
+	// X13: reads a checkpoint off the node's loop, so that a slow storage holds up no message and no step; the
+	// node is told by NodeProtocol::checkpoint_read_done, later (never from within this call), whether it
+	// could be read, and its bytes
+	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/) {}
 	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
 };
 
@@ -197,6 +204,7 @@ struct RequestState {
 		std::vector<Name> block;	// the values it waits for
 		uint64_t t_block = 0, t_pulled = 0, gap = 0;	// gap: between two pulls from everyone
 		std::map<Name, std::map<int, Answer>> no;	// who said no to each, and how
+		uint64_t t_no = 0;		// when that last changed: a dead end waits for the answers to settle
 		bool wide = false;		// a node that makes a value it waits for said it will not: everyone
 		uint64_t t_wide = 0;		// pulled from everyone who can have it (since when)
 		bool stuck = false;		// a value it waits for is at a dead end
@@ -253,6 +261,13 @@ struct NodeProtocol {
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
 	// ... given when asked: (request, shard, step, to whom) -> until when it is on its way (M47, R)
 	std::map<std::tuple<uint32_t, int32_t, int32_t, int>, uint64_t> checkpoints_given;
+	// ... being read from the storage (X13), (request, shard, step): the nodes that pulled it meanwhile, each
+	// sent it once it is read; whether this node would start from it
+	struct Reading {
+		std::set<int> to;
+		bool start = false;
+	};
+	std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> reading;
 	uint64_t last_said = 0, rng = 0;
 	uint32_t digest_turn = 0;	// the digests it answered: where the next answer's groups begin
 	int via = -1;			// the node that passed on the message being handled (-1: none)
@@ -304,6 +319,7 @@ struct NodeProtocol {
 			    std::vector<char> &&blob);
 	void loaded(uint64_t t, uint32_t load_epoch, bool ok);
 	void stored(uint64_t t, int shard_);
+	void checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data);
 	void lost(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version);	// the compute side lost the state
 	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
 
@@ -311,10 +327,14 @@ struct NodeProtocol {
 	bool usable(const RequestState &c) const { return ready && c.state.held && !c.wait.stuck; }
 	// M45: a node without a state gets the checkpoint of the attempt's start or of the common checkpoint its
 	// clients told, the later; until then its record says its state is usable (else the client
-	// would recompute again at once)
+	// would recompute again at once). X13: so does one that has its own checkpoint to start from, while
+	// its storage reads it, as it will once started from it.
 	int32_t fetch_step(const RequestState &c) const { return std::max(attempt_start(c.attempt), c.checkpoints.common); }
 	bool fetching(const RequestState &c) const { return ready && !c.state.held && fetch_step(c) >= 0; }
-	bool said_usable(const RequestState &c) const { return usable(c) || (fetching(c) && !c.wait.stuck); }
+	bool said_usable(const RequestState &c) const
+	{
+		return usable(c) || (fetching(c) && !c.wait.stuck) || own_checkpoint(c) != NO_STATE;
+	}
 	bool there(int n) const { return directory.there(n, now); }
 	int keep_of(const RequestState &c, int32_t step, int T = 1) const;	// steps a value of that step is kept
 	// the steps in flight at step i: stage 0 starts it once the last stage has done step i - this many
@@ -404,7 +424,9 @@ struct NodeProtocol {
 	void checkpoint_ready(RequestState &c, std::vector<char> &&blob);
 	void keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, std::vector<char> data);
 	void drop_checkpoints(uint32_t req_id_, int32_t below);
-	bool from_checkpoint(RequestState &c);
+	void from_checkpoint(RequestState &c);
+	int32_t own_checkpoint(const RequestState &c) const;
+	Reading &read_checkpoint(uint32_t req_id_, int32_t q, int32_t step);
 	void restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from);
 	void checkpoint_msg(RequestState &c, Msg &m);
 	void expire_checkpoints();

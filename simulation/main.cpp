@@ -7,7 +7,8 @@
 //                     [--seed 1] [--set name=value]...  (the protocol's settings, protocol/layout.h)
 //                     the network: [--loss 0] [--jitter 0] [--queue] [--dup P] [--late P] [--late-s 5]
 //                     the compute side: [--step-ms 260] [--allreduces 2] [--cb-ms 1] [--late-cb P] [--mem-mb M]
-//                                       [--load-ms 15000] [--fetch-ms 12000] [--tiny-states] [--cold] [--slow N]...
+//                                       [--load-ms 15000] [--fetch-ms 12000] [--storage-mbs 20] [--tiny-states]
+//                                       [--cold] [--slow N]...
 //                     broken on purpose, to check the checks: [--hold] [--blind] [--no-recompute]
 //                     [--delegate T]  (a second client takes request 1 over at T seconds, with
 //                                      the tokens the user has)

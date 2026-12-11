@@ -83,7 +83,8 @@ constexpr uint8_t NAME_BEYOND = 0x80;
 // why a record is told (K_RECORD's flags)
 constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
 constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
-constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record
+constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record (none: a
+					// checkpoint pulled that it has goes later, X13)
 constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
 constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
 					// has them: int32 how many, then each: int32 the node, int32 its shard,

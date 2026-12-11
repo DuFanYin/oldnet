@@ -93,6 +93,12 @@ Options drawn(const Options &base, int seed)
 		o.leaf_stages = p_leaf >= 0.15 && p_leaf < 0.3 ? 1 : 0;
 	}
 	const int leaves = o.leaf > 0 ? (N + o.leaf - 1) / o.leaf : o.leaf_stages > 0 ? (o.G + o.leaf_stages - 1) / o.leaf_stages : 1;
+	// X13: now and then a slow storage (its checkpoints written seconds late, lost with their process, or
+	// refused), else the given one (the device's); drawn apart, so that the draws above stay as they were
+	Rng st(mix64((uint64_t)seed, 0x7374));
+	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
+	if (!given("storage-mbs") && p_st < 0.3)
+		o.fc.storage_mbs = mbs;
 
 	int n_clients = o.requests;
 	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
@@ -223,6 +229,7 @@ int random_runs(const Options &base)
 		on["late-cb"] += o.fc.late_cb > 0;
 		on["mem-mb"] += o.fc.mem_mb > 0;
 		on["leaf"] += o.leaf > 0;
+		on["storage-mbs"] += o.fc.storage_mbs != base.fc.storage_mbs;
 		if (o.leaf_stages > 0)
 			on["leaf-stages"]++;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full

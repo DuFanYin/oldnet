@@ -18,7 +18,8 @@
 //   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
 //                            but the tables, read a few rows a step) at this rate; a node sending
 //                            shards it stores, all of each, reads them no faster either, all its
-//                            fetches together
+//                            fetches together; and a checkpoint is written, or read back, no faster
+//                            (runtime/store.h)
 //   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one
 //                            host with no emulated links; 0: as fast as the links let it)
 //   node <id> <ip> <port> [<leaf>]  one line per node, in order; TCP and UDP on the same port, its

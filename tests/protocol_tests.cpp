@@ -788,13 +788,16 @@ struct FakeIo : Io {
 		flash[{ c, q, i }] = std::move(d);
 		return true;
 	}
-	bool checkpoint_get(uint32_t c, int q, int32_t i, std::vector<char> &d) override
+	std::vector<std::tuple<uint32_t, int, int32_t>> reads;	// X13: asked of the storage, told by give_reads
+	void checkpoint_read(uint32_t c, int q, int32_t i) override { reads.push_back({ c, q, i }); }
+	void give_reads(NodeProtocol &n, uint64_t t)
 	{
-		auto it = flash.find({ c, q, i });
-		if (it == flash.end())
-			return false;
-		d = it->second;
-		return true;
+		const auto rs = std::move(reads);
+		reads.clear();
+		for (const auto &[c, q, i] : rs) {
+			auto it = flash.find({ c, q, i });
+			n.checkpoint_read_done(t, c, q, i, it != flash.end(), it != flash.end() ? std::vector<char>(it->second) : std::vector<char>());
+		}
 	}
 	void checkpoint_drop(uint32_t c, int q, int32_t i) override { drops += (int)flash.erase({ c, q, i }); }
 	bool logged(const std::string &what) const
@@ -1853,26 +1856,65 @@ static void test_checkpoints_node()
 	CHECK(n.checkpoints.at(1).size() == 1 && io.drops == 1 && n.requests.at(1).checkpoints.common == 4);
 	checkpoint(4 * S, 1, 1, 2, r1);	// older than the common checkpoint: not kept
 	CHECK(n.checkpoints.at(1).size() == 1);
-	// M47, R: a checkpoint given is not read and sent again to the same node while it is on its way, nor said not to
-	// be here; to another node it is
+	// X13: a checkpoint pulled is read from the storage once for the nodes that pull it meanwhile, sent to each when
+	// read; while it is read nobody is told it is not here: each is answered with the node's record, with no "no"
+	// (it may not have heard of this node, which is not near it: it is not gone)
 	const uint64_t given = n.counts.checkpoints_answered;
-	auto pull_checkpoint = [&](uint64_t t, int from) {
+	auto pull_checkpoint = [&](uint64_t t, int from, int32_t step = 4, uint64_t attempt = make_attempt(1, -1)) {
 		Msg m = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
-		m.h.attempt = r1;
+		m.h.attempt = attempt;
 		m.h.src = from;
-		m.data = pack_names({ Name{ V_CHECKPOINT, 0, 0, 4 } });
-		io.out.clear();
+		m.data = pack_names({ Name{ V_CHECKPOINT, 0, 0, step } });
 		n.message(t, std::move(m));
-		return io.out.size() == 1 && io.out[0].first == from && io.out[0].second.h.type == K_CHECKPOINT;
 	};
-	CHECK(pull_checkpoint(4 * S + 1, 5) && n.counts.checkpoints_answered == given + 1);
-	CHECK(!pull_checkpoint(4 * S + 2, 5) && io.out.empty() && n.counts.checkpoints_answered == given + 1);
-	CHECK(pull_checkpoint(4 * S + 3, 6) && n.counts.checkpoints_answered == given + 2);
-	CHECK(!pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) - MS, 5) && io.out.empty());
-	CHECK(pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) + 10 * MS, 5) && n.counts.checkpoints_answered == given + 3);
-	// an attempt from step 4: its own checkpoint
+	auto sent = [&](int to) {
+		int k = 0;
+		for (const auto &[x, m] : io.out)
+			k += x == to && m.h.type == K_CHECKPOINT && m.h.step == 4;
+		return k;
+	};
+	auto coming = [&](int to) {	// its record, with no "no"
+		int k = 0;
+		for (const auto &[x, m] : io.out) {
+			Record r;
+			std::vector<Name> v;
+			k += x == to && m.h.type == K_RECORD && m.h.flags == REC_NO && unpack_record(m.data, r, v) && v.empty();
+		}
+		return k;
+	};
+	io.out.clear();
+	pull_checkpoint(4 * S + 1, 5);
+	CHECK(io.reads.size() == 1 && io.out.size() == 1 && coming(5) == 1);
+	pull_checkpoint(4 * S + 1, 5);
+	pull_checkpoint(4 * S + 1, 6);
+	CHECK(io.reads.size() == 1 && io.out.size() == 3 && coming(5) == 2 && coming(6) == 1);
+	io.out.clear();
+	io.give_reads(n, 4 * S + 2);
+	CHECK(io.out.size() == 2 && sent(5) == 1 && sent(6) == 1 && n.counts.checkpoints_answered == given + 2 && n.reading.empty());
+	// M47, R: a checkpoint given is not read and sent again to the same node while it is on its way, nor said not to
+	// be here (its record says it is there); to another node it is
+	io.out.clear();
+	pull_checkpoint(4 * S + 3, 5);
+	CHECK(io.reads.empty() && io.out.size() == 1 && coming(5) == 1);
+	pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) - MS, 5);
+	CHECK(io.reads.empty() && io.out.size() == 2 && coming(5) == 2);
+	pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) + 10 * MS, 5);
+	pull_checkpoint(4 * S + lay.ns(lay.set.wait_in_ms) + 10 * MS, 7);
+	io.give_reads(n, 4 * S + lay.ns(lay.set.wait_in_ms) + 11 * MS);
+	CHECK(sent(5) == 1 && sent(7) == 1 && n.counts.checkpoints_answered == given + 4);
+	// an attempt from step 4: its own checkpoint, read off the loop; usable meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
 	const RequestState &c = n.requests.at(1);
+	CHECK(!c.state.held && n.said_usable(c) && io.reads.size() == 1 && io.restores == 0);
+	bool pulls_it = false;				// it has it: it does not pull it from the others
+	for (uint64_t t = 5 * S + 1; t < 6 * S; t += n.tick_ns()) {
+		io.out.clear();
+		n.tick(t);
+		for (const auto &[to, m] : io.out)
+			pulls_it = pulls_it || (m.h.type == K_PULL && unpack_names(m.data, names) && !names.empty() && names[0].kind == V_CHECKPOINT);
+	}
+	CHECK(io.reads.size() == 1 && !pulls_it);	// read once
+	io.give_reads(n, 6 * S - 1);
 	CHECK(c.state.held && c.state.done == 4 && c.state.n_past == 24 && io.restores == 1 && c.kept.ys.size() == 5 && c.kept.ys.at(4).token == 104);
 	CHECK(c.heard.top == 4 && io.logged("starts from its own checkpoint at step 4"));
 	// an attempt from step 6, which it has not: it pulls it, and its record says usable meanwhile
@@ -1912,6 +1954,57 @@ static void test_checkpoints_node()
 		stuck = c.wait.stuck;
 	}
 	CHECK(stuck && !n.said_usable(c) && io.logged("a dead end"));
+	// a checkpoint that cannot be read: forgotten, and nothing sent when that is found
+	io.flash.erase({ 1, 0, 6 });
+	io.out.clear();
+	pull_checkpoint(12 * S, 5, 6, make_attempt(4, 8));
+	CHECK(io.reads.size() == 1 && io.out.size() == 1 && coming(5) == 1);
+	io.out.clear();
+	io.give_reads(n, 12 * S + 1);
+	CHECK(io.out.empty() && !n.checkpoints.at(1).count({ 0, 6 }) && io.logged("its checkpoint of shard 0 at step 6 cannot be read"));
+	// A dead end waits for the answers to settle. An attempt from step 10: node 0's "no" comes long after the node
+	// pulled from everyone (as after a cut); node 3, not heard of before, answers a moment later that it has the
+	// checkpoint and sends it later: no dead end while it is there. Heard no more, it is gone and the dead end comes.
+	poll(13 * S, make_attempt(5, 10), 4);
+	CHECK(!c.state.held && n.fetching(c) && n.said_usable(c) && !n.there(3));
+	const uint64_t t0 = 15 * S, half = lay.ns(lay.set.wait_in_ms) / 2;
+	for (uint64_t t = 13 * S; t < t0; t += n.tick_ns())
+		n.tick(t);
+	CHECK(!c.wait.stuck && c.wait.t_wide && c.wait.t_wide + lay.ns(lay.set.wait_in_ms) < t0 && !n.there(0));
+	r0.requests = { Said{ 1, make_attempt(5, 10), NO_STATE, false } };
+	auto no0 = [&](uint64_t t) {
+		r0.counter++;
+		no.data = pack_record(r0, { Name{ V_CHECKPOINT, 0, 0, 10 } });
+		n.message(t, Msg(no));
+	};
+	no0(t0);
+	bool early = false;
+	for (uint64_t t = t0; t < t0 + half; t += n.tick_ns()) {
+		n.tick(t);
+		early = early || c.wait.stuck;
+	}
+	CHECK(!early && n.there(0) && n.said_usable(c));	// the answers have not settled
+	Record r3 = r0;
+	r3.shard = 3;
+	Msg rec3 = make_msg((uint16_t)K_RECORD, 1, 0, 0, 0);
+	rec3.h.flags = REC_NO;
+	rec3.h.src = 3;
+	for (uint64_t t = t0 + half; t < t0 + 3 * S; t += n.tick_ns()) {	// each pull answered by both
+		no0(t);
+		r3.counter++;
+		rec3.data = pack_record(r3, {});
+		n.message(t, Msg(rec3));
+		n.tick(t);
+		early = early || c.wait.stuck;
+	}
+	CHECK(!early && n.there(3) && n.said_usable(c));
+	stuck = false;
+	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + lay.ns(lay.set.gone_ms) + 2 * S && !stuck; t += n.tick_ns()) {
+		no0(t);
+		n.tick(t);
+		stuck = c.wait.stuck;
+	}
+	CHECK(stuck && !n.there(3) && !n.said_usable(c));
 }
 
 // A state dropped while the snapshot for a checkpoint was being taken (here: a new attempt): that
@@ -2559,6 +2652,7 @@ static void test_start_with_checkpoints()
 	m.h.pos = 6;
 	n.message(2 * S, std::move(m));
 	const RequestState &c = n.requests.at(1);
+	io.give_reads(n, 2 * S + 1);
 	CHECK(c.state.held && c.state.done == 6 && c.state.n_past == 26 && io.restores == 1 && c.kept.ys.size() == 7 && c.kept.ys.at(6).token == 106);
 	CHECK(io.logged("request 1: starts from its own checkpoint at step 6"));
 	Record rec;
@@ -2568,6 +2662,32 @@ static void test_start_with_checkpoints()
 		if (x == 8 && o.h.type == K_RECORD && o.h.flags == REC_POLL && unpack_record(o.data, rec, names))
 			said = rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6 } });
 	CHECK(said);
+	// X13: a checkpoint read that comes when it is no longer the one to start from (here an attempt from the empty
+	// state came meanwhile) is not taken
+	auto poll = [&](uint64_t t, uint64_t attempt, int32_t common) {
+		Msg p = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		p.h.attempt = attempt;
+		p.h.src = 8;
+		p.h.step = 1;
+		p.h.pos = common;
+		n.message(t, std::move(p));
+	};
+	poll(3 * S, make_attempt(4, 6), 6);
+	CHECK(!c.state.held && io.reads.size() == 1);
+	poll(3 * S + 1, make_attempt(5, -1), -1);
+	CHECK(c.state.held && c.state.done == -1);
+	io.give_reads(n, 3 * S + 2);
+	CHECK(io.restores == 1 && c.state.held && c.state.done == -1 && n.reading.empty());
+	// ... one without a state in the middle of an attempt, with its own checkpoint to start from, says its state is
+	// usable while it is read, as it will once started from it
+	RequestState &w = n.requests.at(1);
+	w.heard.top = 6;			// the last stage is at step 6
+	n.lost(4 * S, n.load_epoch, 1, w.state.version);
+	CHECK(!w.state.held && !n.fetching(w) && n.said_usable(w));
+	n.tick(4 * S + 1);
+	CHECK(io.reads.size() == 1 && n.said_usable(w));
+	io.give_reads(n, 4 * S + 2);
+	CHECK(w.state.held && w.state.done == 6 && io.restores == 2);
 }
 
 // A record's version is the node's incarnation and a count of the record's changes: a later incarnation's
