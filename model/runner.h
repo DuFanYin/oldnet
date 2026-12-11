@@ -41,8 +41,9 @@ struct StepTimes {
 struct StepOut {
 	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
 	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
-	bool left = false;			// the exchange said to leave the step: the state is half
-						// written and nothing came out (it is to be dropped)
+	bool left = false;			// the exchange said to leave the step, or a table's rows
+						// could not be had: the state is half written and nothing
+						// came out (it is to be dropped)
 	StepTimes times;
 };
 
@@ -79,6 +80,9 @@ struct Runner {
 	bool diag = false;
 	uint64_t state_hash = 0;
 	std::vector<std::vector<int32_t>> routes;
+	// Where a step's table rows come from (tables.h): the owner's, if it sets one (it outlives the
+	// Runner); else the model's own files.
+	RowSource *rows = nullptr;
 
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
@@ -105,6 +109,8 @@ private:
 	std::unique_ptr<GraphCache> cache;
 	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
 	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
+	std::unique_ptr<FileRows> file_rows;	// made when first wanted, if rows is not set
+	RowSource &row_source();
 
 	struct StepRun;			// a step's inputs and shapes (runner.cpp)
 	void whole(StepRun &s, uint64_t t_start);

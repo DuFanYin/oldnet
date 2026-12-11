@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -129,7 +130,9 @@ struct Token {
 	uint64_t made = 0;		// the attempt in which the last stage is known to have done the step
 };
 
-// what another node said of a request (its record)
+// what another node said of a request (its record). Kept while the directory has that record's version
+// (NodeProtocol::learn): another version means the node has since moved, restarted or loaded its shard,
+// and holds no state of that time; so the node's shard in the directory is the one it said this on.
 struct Peer {
 	uint64_t attempt = 0;
 	int32_t done = NO_STATE;
@@ -181,7 +184,7 @@ struct RequestState {
 	// where the other nodes are, as heard
 	struct Heard {
 		int32_t top = -1;		// the step the last stage has done in this attempt
-		std::map<int, Peer> peers;	// their records
+		std::map<int, Peer> peers;	// their records, at the versions the directory has
 		int32_t told_step = -1;		// M51: the latest step a partial sum or a sum of this stage's told of, and
 		int told_allreduces = 0;	// how many of its all-reduces have their sum at the node that sent it
 	} heard;
@@ -228,14 +231,17 @@ struct NodeProtocol {
 	Net &net;
 	Compute &cmp;
 	Store &store;
-	uint64_t now = 0, started = 0;
+	uint64_t now = 0;
+	std::optional<uint64_t> started;	// when it started (none: not yet)
 	uint32_t incarnation = 1;	// a restart: + 1
 	// this node's record
 	int shard = -1;
 	bool ready = false;
-	uint32_t record_version = 0, counter = 0;
+	uint64_t record_version = 0;	// incarnation << 32 | changes of shard or readiness
+	uint32_t counter = 0;		// of the records it told
 	std::set<int> stores;
 	uint32_t load_epoch = 0;	// the compute side's: a shard load starts a new one
+	std::optional<uint64_t> load_again;	// R1: when its home shard, which could not be loaded, is loaded again
 	Directory directory;		// the others' records; used only to decide whom to ask and tell
 	std::map<uint32_t, RequestState> requests;
 	// the checkpoints this node's storage holds (M45): by request, (shard, step) -> when put
@@ -313,7 +319,8 @@ struct NodeProtocol {
 	Record record(bool with_stores) const;
 	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0);
 	void record_msg(const Msg &m);
-	uint32_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
+	void learn(int x, int32_t shard_, bool ready_, uint64_t version);
+	uint64_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
 	std::vector<char> versions() const;
 	void versions_due();
 	void versions_msg(const Msg &m);

@@ -22,7 +22,8 @@
 #include "model/util.h"
 
 // The host data a graph's inputs take, by kind; a graph has the kinds it uses.
-enum In { IN_TOKENS, IN_HIDDEN, IN_CUR, IN_ROWS, IN_POS, IN_MASK, IN_KV_IDX, IN_LID, IN_LW, IN_N };
+// IN_EMBD, IN_PLE: the tables' rows the step reads (tables.h), as floats
+enum In { IN_EMBD, IN_HIDDEN, IN_CUR, IN_PLE, IN_POS, IN_MASK, IN_KV_IDX, IN_LID, IN_LW, IN_N };
 
 // What split layers carry from one graph to the next: the residual stream [n_embd, hc, T], the
 // mixer's weights [hc, T], the FFN's input [n_embd, T] and weights [hc, T].
@@ -256,6 +257,15 @@ void Runner::forget(const State &st)
 	cache->forget(st.id);
 }
 
+RowSource &Runner::row_source()
+{
+	if (rows)
+		return *rows;
+	if (!file_rows)
+		file_rows = std::make_unique<FileRows>(m.g.paths, m.tables);
+	return *file_rows;
+}
+
 // The values a step of T tokens carries from graph to graph when its graphs are not kept: the
 // step's own, so that another state's step may run while it waits in an all-reduce
 std::unique_ptr<Carry> Runner::carry(int T)
@@ -386,7 +396,8 @@ struct Runner::StepRun {
 	const bool head, keep;
 	const int head_flags;
 	bool attends = false;			// a layer of this node has attention: graphs differ by the context
-	std::vector<int32_t> pos, rows;		// rope positions; PLE n-grams
+	std::vector<int32_t> pos;		// rope positions
+	std::vector<float> rows[TAB_N];		// the tables' rows the step reads
 	std::vector<int64_t> cells;		// where this step's keys and values go
 	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer
 	Inputs d;
@@ -403,8 +414,8 @@ struct Runner::StepRun {
 		qs = QsaIn::shape(hp, n_past, T);
 	}
 
-	// the step's inputs; the tokens join the state's
-	void prepare()
+	// the step's inputs; the tokens join the state's. False: the tables' rows could not be had
+	bool prepare()
 	{
 		pos = rope_positions(n_past, T);
 		cells.resize(T);
@@ -417,21 +428,29 @@ struct Runner::StepRun {
 			}
 		if (in.tokens)
 			st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
-		for (int il = m.first; il <= m.last; il++)
-			if (hp.is_ple(il)) {
-				if ((int)st.tokens.size() < n_end)
-					die("the PLE layer needs the token ids");
-				ple_rows(hp, st.tokens, T, rows);
-			}
+		if (m.tables[TAB_PLE].there && (int)st.tokens.size() < n_end)
+			die("the PLE layer needs the token ids");
+		StepRows ids;
+		step_rows(hp, m.tables, st.tokens, T, ids);
+		RowSource &src = r.row_source();
+		for (int t = 0; t < TAB_N; t++) {
+			if (!m.tables[t].there)
+				continue;
+			rows[t].resize(ids.ids[t].size() * m.tables[t].row_len);
+			auto read = [&] { return src.read((TableId)t, ids.ids[t].data(), ids.ids[t].size(), rows[t].data()); };
+			if (!(src.waits() ? r.away(read) : read()))
+				return false;
+		}
 		d.T = T;
 		d.n_past = n_past;
 		d.n_kv = n_kv;
-		d.data[IN_TOKENS] = in.tokens;
+		d.data[IN_EMBD] = rows[TAB_EMBD].empty() ? nullptr : rows[TAB_EMBD].data();
 		d.data[IN_HIDDEN] = in.hidden;
-		d.data[IN_ROWS] = rows.empty() ? nullptr : rows.data();
+		d.data[IN_PLE] = rows[TAB_PLE].empty() ? nullptr : rows[TAB_PLE].data();
 		d.data[IN_POS] = pos.data();
 		d.data[IN_MASK] = mask.empty() ? nullptr : mask.data();
 		d.data[IN_KV_IDX] = cells.data();
+		return true;
 	}
 
 	// a layer's mixer on x, its writes to the state in stores
@@ -448,13 +467,13 @@ struct Runner::StepRun {
 	// the first layer's input: the tokens' embeddings, hc times
 	ggml_tensor *embed(Builder &bd)
 	{
-		ggml_tensor *e = ggml_get_rows(bd.b.ctx, m.tok_embd, bd.in(IN_TOKENS, GGML_TYPE_I32, T));
+		ggml_tensor *e = bd.in(IN_EMBD, GGML_TYPE_F32, E, T);
 		return bd.g.probe(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
 	}
 
 	ggml_tensor *ple(Builder &bd, const LayerW &l, ggml_tensor *res)
 	{
-		return bd.g.ple(l, st, m.ple_table, bd.in(IN_ROWS, GGML_TYPE_I32, hp.ple_heads * T), res, bd.b.stores);
+		return bd.g.ple(l, st, bd.in(IN_PLE, GGML_TYPE_F32, hp.ple_dim * hp.ple_heads, T), res, bd.b.stores);
 	}
 
 	// a graph of this step: the step's shape for all of them, as a kept split graph reads the one before
@@ -528,7 +547,10 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 			out.times = r.times;
 		}
 	} done{ *this, st.id, out };
-	s.prepare();
+	if (!s.prepare()) {		// its tokens joined the state, no rows came: it is given up
+		out.left = true;
+		return;
+	}
 	if (!ex)
 		whole(s, t_start);
 	else if (!layers(s, t_start)) {

@@ -288,6 +288,11 @@ void ClientProtocol::follow(uint64_t top)
 	snprintf(buf, sizeof(buf), "client %d: request %u: follows attempt %llu", id, req_id, (unsigned long long)attempt_count(top));
 	io.log(buf);
 	attempt = top;
+	// M48: the common checkpoint belongs to an attempt: the one told in this attempt's polls is its start
+	// (one above it would have the nodes drop the checkpoint the attempt starts from); the greatest ever
+	// told rises with it
+	common = attempt_start(top);
+	told = std::max(told, common);
 	from_poll = poll_no + 1;
 }
 
@@ -495,7 +500,7 @@ void ClientProtocol::assign(const Answers &fresh, Picture &pic)
 		io.log(line);
 		Msg m = msg(K_ASSIGN);
 		m.h.to = q;
-		m.h.aux2 = rec.version;
+		m.h.attempt = rec.version;	// an assignment is of no request
 		m.h.pos = from;
 		m.data = pack_keep(moves[0].keep);
 		ask_to(x, std::move(m));

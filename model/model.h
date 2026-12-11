@@ -9,6 +9,7 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "model/gguf_model.h"
+#include "model/tables.h"
 #include "model/weights.h"
 
 // A step carries at most this many tokens: llama.cpp processes a prompt in pieces of n_ubatch
@@ -87,7 +88,9 @@ struct Model {
 	int first = 0, last = -1;	// this node's layers (none if first > last)
 	int64_t head_lo = 0, head_hi = 0;	// its rows of the output head (none if equal)
 	bool has_embd = false, has_head = false;
-	ggml_tensor *tok_embd = nullptr, *ple_table = nullptr;
+	// the tables it reads rows of (tables.h): the token embeddings with layer 0, the PLE n-gram table with
+	// the PLE layer; not weights it holds
+	TableInfo tables[TAB_N];
 	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr, *output = nullptr;
 	std::vector<LayerW> L;
 
@@ -96,6 +99,7 @@ struct Model {
 	// private_mem: node mode (weights in the process's own memory), else everything mapped
 	void load(const std::string &path, const Slice &slice, bool private_mem);
 	bool has_layers() const { return first <= last; }
+	uint64_t table_bytes() const { return tables[TAB_EMBD].bytes() + tables[TAB_PLE].bytes(); }
 };
 
 // State of one sequence on this node's layers: written by Runner::step (see runner.cpp on the order).

@@ -408,11 +408,9 @@ ggml_tensor *G::attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, g
 	return probe(ggml_mul_mat(ctx, l.wo, ggml_mul(ctx, a, ggml_sigmoid(ctx, gate))), "attn_output", il);
 }
 
-ggml_tensor *G::ple(const LayerW &l, State &st, ggml_tensor *table, ggml_tensor *rows, ggml_tensor *res,
-		 std::vector<ggml_tensor *> &stores)
+ggml_tensor *G::ple(const LayerW &l, State &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores)
 {
 	const int hc = hp.hc, hc_dim = hc * hp.n_embd;
-	ggml_tensor *emb = ggml_reshape_2d(ctx, ggml_get_rows(ctx, table, rows), hp.ple_dim * hp.ple_heads, T);
 	ggml_tensor *key = grouped_norm(ggml_mul_mat(ctx, l.ple_key, emb), l.ple_norm_key);
 	ggml_tensor *value = ggml_mul_mat(ctx, l.ple_value, emb);
 	ggml_tensor *query = grouped_norm(res, l.ple_norm_query);

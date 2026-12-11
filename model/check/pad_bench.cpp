@@ -127,9 +127,11 @@ int main(int argc, char **argv)
 	r.pad.settle_spin = settle_spin;
 	Wait ex;
 	ex.ar_ns = ar_ns;
-	fprintf(stderr, "shard %d (layers %d-%d, rank %d of %d, head rows %lld-%lld): %.3f GiB, loaded in %.1f s\n", shard,
-		slice.first, slice.last, slice.rank, slice.P, (long long)slice.head_lo, (long long)slice.head_hi,
-		m.w.bytes / 1073741824.0, (mono_ns() - l0) / 1e9);
+	fprintf(stderr,
+		"shard %d (layers %d-%d, rank %d of %d, head rows %lld-%lld): %.3f GiB, and %.3f GiB of tables read by rows, "
+		"loaded in %.1f s\n",
+		shard, slice.first, slice.last, slice.rank, slice.P, (long long)slice.head_lo, (long long)slice.head_hi,
+		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (mono_ns() - l0) / 1e9);
 
 	// the same inputs every run: token ids, and the hidden state of a node before
 	const int E = m.hl.n_embd, HC = m.hl.hc;

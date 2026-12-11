@@ -31,10 +31,10 @@ void Directory::place(int n, bool in)
 		put(ready_on[e.shard]);
 }
 
-void Directory::learn(int n, int32_t shard, bool ready, uint32_t version)
+bool Directory::learn(int n, int32_t shard, bool ready, uint64_t version)
 {
 	if (n < 0 || n >= lay.N || n == self || version <= entries[n].version)
-		return;
+		return false;
 	DirectoryEntry &e = entries[n];
 	if (e.shard != shard || e.ready != ready) {
 		place(n, false);
@@ -44,9 +44,10 @@ void Directory::learn(int n, int32_t shard, bool ready, uint32_t version)
 	}
 	e.version = version;
 	e.counter = 0;
+	return true;
 }
 
-bool Directory::told(int n, uint32_t version, uint32_t counter)
+bool Directory::told(int n, uint64_t version, uint32_t counter)
 {
 	DirectoryEntry &e = entries[n];
 	if (version != e.version || counter <= e.counter)	// an older telling of it

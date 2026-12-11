@@ -21,6 +21,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `util.h` | fatal errors, formatted strings, clocks |
 | `gguf_model` | GGUF files and their metadata |
 | `weights` | a node's tensors: mapped, in its own memory, repacked; its slice of each with split layers |
+| `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as floats, from a `RowSource` (the model's files: `FileRows`) |
 | `model` | hyper-parameters, loading a node's slice (`Slice`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
 | `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange`; decode steps' graphs kept |

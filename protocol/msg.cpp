@@ -33,7 +33,7 @@ std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 	Writer w;
 	w.put<int32_t>(rec.shard);
 	w.put<uint32_t>(rec.ready);
-	w.put<uint32_t>(rec.version);
+	w.put<uint64_t>(rec.version);
 	w.put<uint32_t>(rec.counter);
 	w.put<int32_t>((int32_t)rec.stores.size());
 	for (int32_t s : rec.stores)
@@ -60,7 +60,7 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	Reader r(d);
 	rec.shard = r.get<int32_t>();
 	rec.ready = r.get<uint32_t>() != 0;
-	rec.version = r.get<uint32_t>();
+	rec.version = r.get<uint64_t>();
 	rec.counter = r.get<uint32_t>();
 	int32_t k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)

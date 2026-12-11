@@ -14,7 +14,7 @@ So whatever the rules do wrong costs time, never a wrong token. Every run of the
 
 ## Records and the directory
 
-- A node's **record** is written by the node alone: the shard it is on, whether it is ready, a version that grows with every change of either and with every restart (its incarnation, from its storage), and for each request its attempt, the last step done and whether its state is usable. Every decision is made from records; there is nothing else to agree on.
+- A node's **record** is written by the node alone: the shard it is on, whether it is ready, a version that grows with every change of either and with every restart (64 bits: its incarnation, from its storage, in the high 32, the changes since in the low 32), and for each request its attempt, the last step done and whether its state is usable. Every decision is made from records; there is nothing else to agree on.
 - A node tells its record every poll period to its **neighbours** (the nodes on the shards it exchanges values with: its stage's and the same rank's of the stages before and after; the last stage and stage 0 are adjacent), and to whoever asks: a client's poll, a pull it cannot answer.
 - What a node has of the others' records is its **directory**, with when it last heard from each, directly or through another node. It is used only to decide whom to ask and whom to tell. Every poll period a node also tells one node picked at random the versions of the records it has, and the two send each other the records the other lacks.
 
@@ -80,4 +80,5 @@ The protocol's settings are `Settings` in `protocol/layout.h`, set by name: `set
 | `link_mbit`, `partial_bytes`, `hidden_bytes` | 100, 8192, 32768 | a node's link and the values' sizes, for how long a value takes to come |
 | `datagram_max`, `multicast_max` | 1200, 60000 | the most bytes a message goes as a datagram, a partial sum is multicast with |
 | `tick_ms` | 25 | the protocol is ticked at least this often |
+| `load_retry_ms` | 5000 | a node whose home shard could not be loaded loads it again after this long |
 | `ctx` | 0 | positions a node's state holds: a longer request is not taken (0: no limit) |

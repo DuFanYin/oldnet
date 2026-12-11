@@ -15,7 +15,7 @@
 //   pad <ops> <sw> <GB/s> [sleep]   emulating a slower CPU (model/pad.h): padding spun, or slept
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
 //   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
-//                            but the lazy tensors, read on demand) at this rate; a node sending
+//                            but the tables, read a few rows a step) at this rate; a node sending
 //                            shards it stores, all of each, reads them no faster either, all its
 //                            fetches together
 //   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one

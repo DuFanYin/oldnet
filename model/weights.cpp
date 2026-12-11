@@ -208,11 +208,11 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		if (!spec.want(name))
 			continue;
 		const Part sl = part_of(name, t, spec);
-		Where w = (spec.lazy(name) || (!spec.private_mem && sl.contiguous)) ? MAPPED : PRIVATE;
+		Where w = !spec.private_mem && sl.contiguous ? MAPPED : PRIVATE;
 		// repacking interleaves rows in groups: a cut through the rows stays in the plain layout;
 		// a range of stacked experts keeps every expert's rows
 		ggml_tensor *probe_meta = ggml_new_tensor(probe_ctx, t.meta->type, sl.n_dims, sl.ne);
-		if (!spec.lazy(name) && repack && spec.repackable(name) && (sl.whole || sl.cut.dim == 2) &&
+		if (repack && spec.repackable(name) && (sl.whole || sl.cut.dim == 2) &&
 		    repack_supported(dev, repack, probe_meta, spec.is_id(name), spec.n_used))
 			w = REPACKED;
 		plan.push_back({ name, w });
@@ -251,8 +251,6 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		ggml_set_name(t, name.c_str());
 		index[name] = t;
 		bytes += sl.nbytes;
-		if (spec.lazy(name))
-			lazy += sl.nbytes;
 		if (w == MAPPED) {
 			if (ggml_backend_tensor_alloc(map_bufs[ti.file], t, (char *)maps[ti.file] + sl.offset) !=
 			    GGML_STATUS_SUCCESS)

@@ -118,9 +118,9 @@ void ShardSlot::read(const Ask &a)
 	runner->pad.sw = plan.pad_sw;
 	runner->pad.bw = plan.pad_bw;
 	runner->pad.sleep = plan.pad_sleep;
-	// the shard in storage, and what of it is read at load: the lazy tensors (the n-gram table, the
-	// token embeddings) are read a few rows a token, so they are fetched but not read now
-	const double bytes = (double)model->w.bytes, lazy = (double)model->w.lazy, read = bytes - lazy;
+	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
+	// the n-gram table) are read a few rows a token, so they are fetched but not read now
+	const double tables = (double)model->table_bytes(), read = (double)model->w.bytes, bytes = read + tables;
 	const Slice s = slice;
 	cpu.unlock();
 	trim_memory();		// what the load used and freed goes back to the system
@@ -129,7 +129,7 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t read_took = now_ns() - t0;
 	uint64_t r0 = t0;		// when the shard was there to read
 	if (!a.stored) {		// fetched from another node's storage first (fetch.h)
-		if (!fetch(a, bytes, lazy)) {
+		if (!fetch(a, bytes, tables)) {
 			failed(a.epoch);
 			return;
 		}
@@ -139,15 +139,15 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t want = plan.storage_mbs > 0 ? (uint64_t)(read / (plan.storage_mbs * 1e6) * 1e9) : 0;
 	if (want > read_took && !wait_ns(want - read_took, a.no))
 		return;			// a newer load
-	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB to read on demand) "
+	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB of tables read by rows) "
 	     "in %.1f s", a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
-	     lazy / 1073741824.0, (now_ns() - r0) / 1e9);
+	     tables / 1073741824.0, (now_ns() - r0) / 1e9);
 	hooks.loaded(a.epoch, true);
 }
 
 // the shard fetched from node from's storage (as many bytes as the shard's); false if it could not be,
 // or a newer load was asked meanwhile
-bool ShardSlot::fetch(const Ask &a, double bytes, double lazy)
+bool ShardSlot::fetch(const Ask &a, double bytes, double tables)
 {
 	const uint64_t c0 = now_ns();
 	const auto &[fip, fport] = plan.addr[a.from];
@@ -158,8 +158,8 @@ bool ShardSlot::fetch(const Ask &a, double bytes, double lazy)
 		logf("could not fetch shard %d from node %d (%.1f s)", a.shard, a.from, (now_ns() - c0) / 1e9);
 		return false;
 	}
-	logf("fetched shard %d from node %d (%.2f GiB, %.2f GiB of it read on demand) in %.1f s", a.shard, a.from,
-	     bytes / 1073741824.0, lazy / 1073741824.0, (now_ns() - c0) / 1e9);
+	logf("fetched shard %d from node %d (%.2f GiB, %.2f GiB of it tables) in %.1f s", a.shard, a.from,
+	     bytes / 1073741824.0, tables / 1073741824.0, (now_ns() - c0) / 1e9);
 	return true;
 }
 

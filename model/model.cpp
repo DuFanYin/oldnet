@@ -199,14 +199,6 @@ void Model::load(const std::string &path, const Slice &slice, bool private_mem)
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
 			return il >= first && il <= last;
-		if (name == "token_embd.weight")
-			return has_embd;
-		if (name == "per_layer_token_embd.weight") {
-			for (int64_t l : hp.ple_layers)
-				if (l >= first && l <= last)
-					return true;
-			return false;
-		}
 		if (name.rfind("output", 0) == 0)
 			return has_head;
 		return false;
@@ -216,23 +208,20 @@ void Model::load(const std::string &path, const Slice &slice, bool private_mem)
 	spec.cut = [&](const std::string &n) {	// output.weight: one row per token id
 		return n == "output.weight" ? Cut{ 1, { { head_lo, head_hi } } } : split_cut(hp, n, P, rank);
 	};
-	// tables read a row per token stay mapped, read on demand: the n-gram table and the token
-	// embeddings (with split layers every node of stage 0 has them; a node keeps them on disk)
-	spec.lazy = [](const std::string &n) { return n == "per_layer_token_embd.weight" || n == "token_embd.weight"; };
-	// the matrices of matrix products may be repacked; not the tables read with get_rows, not
-	// the conv kernels (reshaped in the graph)
+	// the matrices of matrix products may be repacked; not the conv kernels (reshaped in the graph)
 	spec.repackable = [](const std::string &n) {
-		return n.find("token_embd") == std::string::npos && n.find("conv1d") == std::string::npos && n.size() > 7 &&
-		       n.compare(n.size() - 7, 7, ".weight") == 0;
+		return n.find("conv1d") == std::string::npos && n.size() > 7 && n.compare(n.size() - 7, 7, ".weight") == 0;
 	};
 	spec.is_id = [](const std::string &n) { return n.find("_exps.") != std::string::npos; };
 	spec.n_used = hp.n_used;
 	spec.private_mem = private_mem;
 	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of it)
 	w.load(g, spec);
-	if (has_embd)
-		tok_embd = w.get("token_embd.weight");
-	ple_table = w.find("per_layer_token_embd.weight");
+	bool ple = false;
+	for (int64_t l : hp.ple_layers)
+		ple = ple || (l >= first && l <= last);
+	tables[TAB_EMBD] = table_info(g, TAB_EMBD, has_embd);
+	tables[TAB_PLE] = table_info(g, TAB_PLE, ple);
 	if (has_head) {
 		out_norm = w.get("output_hc_norm.weight");
 		out_down = w.get("output_hc_down.weight");

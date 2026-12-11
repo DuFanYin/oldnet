@@ -141,9 +141,11 @@ bool check_ref(const CheckOpts &o)
 	st.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
 	Runner r(m, be);
 	const int V = m.hp.n_vocab;
-	printf("%s weights: %.2f GiB, %.2f repacked, %.2f mapped, %.2f private; prompt %zu tokens, %zu reference tokens\n",
+	printf("%s weights: %.2f GiB, %.2f repacked, %.2f mapped, %.2f private; tables %.2f GiB read by rows; prompt %zu "
+	       "tokens, %zu reference tokens\n",
 	       o.private_mem ? "node-mode" : "mmap-mode", m.w.bytes / 1073741824.0, m.w.repacked / 1073741824.0,
-	       m.w.mapped / 1073741824.0, m.w.priv / 1073741824.0, prompt.size(), gen.size());
+	       m.w.mapped / 1073741824.0, m.w.priv / 1073741824.0, m.table_bytes() / 1073741824.0, prompt.size(),
+	       gen.size());
 
 	double worst = 0;
 	StepOut out;

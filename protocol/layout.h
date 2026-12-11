@@ -51,6 +51,7 @@ struct Settings {
 	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP)
 	int multicast_max = 60000;	// ... a partial sum is multicast with, at most (more: sent to each node)
 	double tick_ms = 25;		// the protocol is ticked at least this often
+	double load_retry_ms = 5000;	// R1: a node whose home shard could not be loaded loads it again after this long
 	int ctx = 0;			// positions a node's state holds: a longer request is not taken
 					// (0: no limit)
 };

@@ -48,7 +48,8 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 // R1: with its memory empty, a node loads its home shard; nobody assigns it
 void NodeProtocol::start(uint64_t t, uint32_t incarnation_, const std::set<int> &stored_, const std::vector<CheckpointHeld> &checkpoints_)
 {
-	now = started = t;
+	now = t;
+	started = t;
 	incarnation = incarnation_;
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1) + incarnation;
 	stores = stored_;
@@ -56,7 +57,7 @@ void NodeProtocol::start(uint64_t t, uint32_t incarnation_, const std::set<int> 
 		checkpoints[s.req_id][{ s.shard, s.step }] = s.t;
 	shard = lay.home(id);
 	ready = false;
-	record_version = incarnation << 20;
+	record_version = (uint64_t)incarnation << 32;
 	load_epoch = 1;
 	cmp.load(shard, -1, load_epoch);
 }
@@ -90,6 +91,7 @@ void NodeProtocol::drop_state(RequestState &c)
 	c.state.version++;
 	c.state.held = false;
 	c.computing.on = c.transfer.snapping = false;
+	c.checkpoints.taking = NO_STATE;	// the snapshot being taken, of the state that goes, comes to nothing
 	c.computing.allreduce = -1;
 	c.computing.allreduces_done = 0;
 	c.heard.told_step = -1;
@@ -214,6 +216,12 @@ void NodeProtocol::tick(uint64_t t)
 				++it;
 		}
 		expire_checkpoints();
+	}
+	if (load_again && now >= *load_again) {	// R1: its home shard, which could not be loaded
+		load_again.reset();
+		logf("loads shard %d again", shard);
+		load_epoch++;
+		cmp.load(shard, -1, load_epoch);
 	}
 	if (!ready)
 		return;

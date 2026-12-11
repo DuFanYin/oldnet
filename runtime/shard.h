@@ -77,7 +77,7 @@ private:
 
 	void run();
 	void read(const Ask &a);
-	bool fetch(const Ask &a, double bytes, double lazy);
+	bool fetch(const Ask &a, double bytes, double tables);
 	void failed(uint32_t epoch_);
 	bool wait_ns(uint64_t ns, uint64_t no);		// false: a newer load, or stopping, meanwhile
 	bool stale(uint64_t no) const { return no != newest; }

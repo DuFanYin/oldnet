@@ -119,8 +119,8 @@ struct G {
 	ggml_tensor *attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, ggml_tensor *x, ggml_tensor *pos,
 			       ggml_tensor *mask, ggml_tensor *kv_idx, int n_kv, const QsaIn &qi);
 
-	ggml_tensor *ple(const LayerW &l, State &st, ggml_tensor *table, ggml_tensor *rows, ggml_tensor *res,
-			 std::vector<ggml_tensor *> &stores);
+	// the PLE layer on res, its n-gram table's rows emb [ple_dim * ple_heads, T] (tables.h)
+	ggml_tensor *ple(const LayerW &l, State &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores);
 };
 // The output head (this node's rows of it) on the hidden state res [n_embd, hc, T]: logits of
 // every position, or of the last one (the head is per token, so taking the last position first

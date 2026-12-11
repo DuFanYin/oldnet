@@ -24,8 +24,9 @@ enum Kind : uint16_t {		// MsgHeader::type
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
 				// back by the answer (a record, REC_POLL)
-	K_ASSIGN,		// a client -> a node: load shard `to`; aux2 = the version of the node's record
-				// the client saw; pos = a node to fetch the shard from (-1: the node stores it);
+	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
+				// the client saw (an assignment is of no request: the field holds the 64-bit
+				// version); pos = a node to fetch the shard from (-1: the node stores it);
 				// data: per request, the node that stays on the shard it leaves and how
 				// far that node's record said it is (pack_keep)
 	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state
@@ -84,8 +85,10 @@ constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
 constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
 constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record
 constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
-constexpr uint16_t REC_OF = 4;		// another node's record passed on: pos = the node it is of
-constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has,
+constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
+					// has them: int32 how many, then each: int32 the node, int32 its shard,
+					// uint32 ready, uint64 the version
+constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has, uint64
 constexpr uint16_t REC_VERSIONS2 = 6;	// by node (anti-entropy; 2: in answer, not answered again)
 
 constexpr int32_t NO_STATE = INT32_MIN;
@@ -117,7 +120,7 @@ struct CheckpointSaid {
 struct Record {
 	int32_t shard = -1;
 	bool ready = false;
-	uint32_t version = 0;		// incarnation << 20 | changes of shard or readiness
+	uint64_t version = 0;		// incarnation << 32 | changes of shard or readiness
 	uint32_t counter = 0;		// of the records this node told: an older one is not taken
 	std::vector<int32_t> stores;	// told to clients only
 	std::vector<CheckpointSaid> checkpoints;	// told to clients only

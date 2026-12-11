@@ -70,8 +70,10 @@ void NodeProtocol::advance(RequestState &c)
 		}
 		const Value &v = it->second;
 		const size_t head = 8 + (size_t)v.T * 4;
-		if (v.data.size() < head || v.pos != c.state.n_past) {
+		if (v.data.size() < head || v.pos != c.state.n_past) {	// logged once: it goes, to be pulled again
 			logf("WRONG: request %u step %d: input at %d, the state at %d", c.id, i, v.pos, c.state.n_past);
+			c.kept.vals.erase(it);
+			wait_for(c);
 			return;
 		}
 		j.pos = v.pos;

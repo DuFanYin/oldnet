@@ -50,7 +50,7 @@ std::vector<char> NodeProtocol::versions() const
 {
 	Writer w;
 	for (int x = 0; x < lay.N; x++)
-		w.put<uint32_t>(version_of(x));
+		w.put<uint64_t>(version_of(x));
 	return std::move(w.d);
 }
 
@@ -76,15 +76,15 @@ void NodeProtocol::versions_msg(const Msg &m)
 	int k = 0;
 	bool older = false;
 	w.put<int32_t>(0);
-	for (int x = 0; x < lay.N && r.left >= 4; x++) {
-		const uint32_t theirs = r.get<uint32_t>(), mine = version_of(x);
+	for (int x = 0; x < lay.N && r.left >= 8; x++) {
+		const uint64_t theirs = r.get<uint64_t>(), mine = version_of(x);
 		older = older || theirs > mine;
 		if (mine <= theirs)
 			continue;
 		w.put<int32_t>(x);
 		w.put<int32_t>(x == id ? shard : directory[x].shard);
 		w.put<uint32_t>(x == id ? ready : directory[x].ready);
-		w.put<uint32_t>(mine);
+		w.put<uint64_t>(mine);
 		k++;
 	}
 	if (k) {
@@ -107,11 +107,21 @@ void NodeProtocol::records_of_msg(const Msg &m)
 {
 	Reader r(m.data);
 	const int32_t k = r.get<int32_t>();
-	for (int i = 0; i < k && r.left >= 16; i++) {
+	for (int i = 0; i < k && r.left >= 20; i++) {
 		const int32_t x = r.get<int32_t>(), s = r.get<int32_t>();
 		const bool rd = r.get<uint32_t>() != 0;
-		directory.learn(x, s, rd, r.get<uint32_t>());
+		learn(x, s, rd, r.get<uint64_t>());
 	}
+}
+
+// Node x's record into the directory. A newer version means the node has since moved, restarted or
+// loaded its shard: it holds no state of the time of its last record, and what that record said of its
+// progress, on the shard it was on, no longer counts.
+void NodeProtocol::learn(int x, int32_t shard_, bool ready_, uint64_t version)
+{
+	if (directory.learn(x, shard_, ready_, version))
+		for (auto &[k, c] : requests)
+			c.heard.peers.erase(x);
 }
 
 void NodeProtocol::record_msg(const Msg &m)
@@ -131,7 +141,7 @@ void NodeProtocol::record_msg(const Msg &m)
 	std::vector<Name> names;
 	if (!unpack_record(m.data, rec, names))
 		return;
-	directory.learn(src, rec.shard, rec.ready, rec.version);
+	learn(src, rec.shard, rec.ready, rec.version);
 	if (!directory.told(src, rec.version, rec.counter))	// an older telling of it
 		return;
 	for (const Said &s : rec.requests) {
@@ -175,7 +185,7 @@ void NodeProtocol::assign_msg(const Msg &m)
 	std::vector<Keep> keep;
 	unpack_keep(m.data, keep);
 	if (set.guard) {
-		bool no = m.h.aux2 != record_version;
+		bool no = m.h.attempt != record_version;
 		for (const auto &[k, c] : requests) {
 			if (!usable(c))
 				continue;
@@ -217,6 +227,7 @@ void NodeProtocol::move_to(int q, int from)
 	ready = false;
 	record_version++;
 	load_epoch++;
+	load_again.reset();
 	cmp.load(q, from, load_epoch);
 	for (int n : directory.neighbours(shard))
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
@@ -230,10 +241,13 @@ void NodeProtocol::loaded(uint64_t t, uint32_t load_epoch_, bool ok)
 	if (load_epoch_ != load_epoch)
 		return;
 	if (!ok) {		// the shard could not be fetched: back to the home shard (R1); the client,
-				// seeing the shard still empty, assigns again
+				// seeing the shard still empty, assigns again. The home shard itself: loaded
+				// again after a while (no client assigns a node to the shard it is on)
 		logf("could not load shard %d", shard);
 		if (shard != lay.home(id) && stores.count(lay.home(id)))
 			move_to(lay.home(id), -1);
+		else if (shard == lay.home(id) && !ready)
+			load_again = now + lay.ns(set.load_retry_ms);
 		return;
 	}
 	ready = true;

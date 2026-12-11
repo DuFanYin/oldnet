@@ -16,7 +16,7 @@
 struct DirectoryEntry {
 	int32_t shard = -1;
 	bool ready = false;
-	uint32_t version = 0;
+	uint64_t version = 0;
 	uint32_t counter = 0;
 	uint64_t heard = 0;		// the last message of any kind from it (0: none)
 	uint64_t direct = 0;		// ... that came directly, not passed on by a third node (M47)
@@ -27,11 +27,11 @@ struct Directory {
 	Directory(const Layout &lay, int self);
 	const DirectoryEntry &operator[](int n) const { return entries[n]; }
 
-	// node n's record, taken when its version is newer than the one the directory has
-	void learn(int n, int32_t shard, bool ready, uint32_t version);
+	// node n's record, taken when its version is newer than the one the directory has (then true)
+	bool learn(int n, int32_t shard, bool ready, uint64_t version);
 	// a telling of node n's record at `version`, with n's counter of its tellings: true when that is the
 	// version the directory has and the telling is later than any before (which it then is)
-	bool told(int n, uint32_t version, uint32_t counter);
+	bool told(int n, uint64_t version, uint32_t counter);
 	// a message from node n: directly, or passed on by a third node
 	void heard_from(int n, uint64_t now, bool direct);
 	uint64_t &relayed(int n) { return entries[n].relayed; }

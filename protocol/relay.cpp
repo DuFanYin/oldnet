@@ -70,7 +70,8 @@ void NodeProtocol::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
 		return;
-	if (n < lay.N && relay_due(lay, now, directory[n].heard, directory[n].direct, started, there(n), directory.relayed(n)))
+	if (n < lay.N && relay_due(lay, now, directory[n].heard, directory[n].direct, started.value_or(now), there(n),
+				   directory.relayed(n)))
 		for (int r : relays(n, set.relays))
 			to(r, relay_wrap(msg(K_RELAY), n, m), false);
 	to(n, std::move(m), false);

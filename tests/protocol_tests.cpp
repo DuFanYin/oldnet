@@ -250,7 +250,7 @@ static void test_directory()
 	for (int i = 0; i < 2000; i++) {
 		const int n = draw(lay.N);
 		const DirectoryEntry was = d[n];
-		const uint32_t v = was.version + (uint32_t)draw(3);	// a third of them not newer: not taken
+		const uint64_t v = was.version + (uint64_t)draw(3);	// a third of them not newer: not taken
 		const int32_t q = draw(lay.S + 1) - 1;		// -1 now and then: on no shard
 		const bool ready = draw(2);
 		d.learn(n, q, ready, v);
@@ -530,7 +530,7 @@ static void test_assign()
 		const Msg *m = assign(s.net, &to);
 		std::vector<Keep> keep;
 		CHECK(m && s.c.counts.assigns == 1 && to == 6);	// 4 and 5 could go too; 6 stores shard 3
-		CHECK(m->h.to == 3 && m->h.pos == -1 && m->h.aux2 == (1u << 20));
+		CHECK(m->h.to == 3 && m->h.pos == -1 && m->h.attempt == (1u << 20));
 		// by request, the node that stays on the shard it leaves and how far that one is
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 2, make_attempt(1, -1), -1 } }));
 		CHECK(s.c.counts.recomputations.empty());	// a shard without a ready node: no recomputation yet
@@ -812,11 +812,11 @@ static Msg request_msg(const Request &q, uint64_t attempt, int src, uint32_t req
 }
 
 // a client's assignment of a node to `shard`, the node's record at version `version` seen
-static Msg assign_msg(int shard, uint32_t version, int src, const std::vector<Keep> &keep)
+static Msg assign_msg(int shard, uint64_t version, int src, const std::vector<Keep> &keep)
 {
 	Msg m = make_msg((uint16_t)K_ASSIGN, 0, 0, -1, 0);
 	m.h.to = shard;
-	m.h.aux2 = version;
+	m.h.attempt = version;
 	m.h.src = src;
 	m.data = pack_keep(keep);
 	return m;
@@ -829,6 +829,31 @@ static Msg record_msg(const Record &r, int src, uint16_t why = REC_PERIODIC)
 	m.h.flags = why;
 	m.h.src = src;
 	m.data = pack_record(r);
+	return m;
+}
+
+// other nodes' records passed on by node src (REC_OF): for each, the node, its shard, whether it is
+// ready and the record's version
+struct PassedOn {
+	int node;
+	int32_t shard;
+	bool ready;
+	uint64_t version;
+};
+static Msg passed_on_msg(const std::vector<PassedOn> &recs, int src)
+{
+	Writer w;
+	w.put<int32_t>((int32_t)recs.size());
+	for (const PassedOn &p : recs) {
+		w.put<int32_t>(p.node);
+		w.put<int32_t>(p.shard);
+		w.put<uint32_t>(p.ready);
+		w.put<uint64_t>(p.version);
+	}
+	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	m.h.flags = REC_OF;
+	m.h.src = src;
+	m.data = std::move(w.d);
 	return m;
 }
 
@@ -1327,6 +1352,27 @@ static void test_checkpoints_client()
 		for (const auto *p : s.net.of(K_POLL))
 			CHECK(p->second.h.pos == -1 && p->second.h.attempt == make_attempt(2, -1));
 	}
+	{	// another client's attempt, followed: its common checkpoint is that attempt's start, and so is the one
+		// told in the polls (M48); one told above it would have the nodes drop the checkpoint the attempt
+		// starts from
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		auto who = s.all();
+		for (int n = 0; n < 4; n++)
+			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
+		s.period(2 * S, who);
+		CHECK(s.c.common == 8 && s.c.told == 8);
+		s.period(3 * S, s.all(make_attempt(2, 0)));
+		CHECK(s.c.attempt == make_attempt(2, 0) && s.c.common == 0 && s.c.told == 8 && s.c.counts.recomputations.empty());
+		CHECK(!s.net.of(K_POLL).empty());
+		for (const auto *p : s.net.of(K_POLL))
+			CHECK(p->second.h.pos == 0 && p->second.h.attempt == make_attempt(2, 0));
+		// one from a step beyond the greatest told: told in the polls, it is the greatest told
+		s.period(4 * S, s.all(make_attempt(3, 16)));
+		CHECK(s.c.attempt == make_attempt(3, 16) && s.c.common == 16 && s.c.told == 16);
+		for (const auto *p : s.net.of(K_POLL))
+			CHECK(p->second.h.pos == 16);
+	}
 	{	// no checkpoints in the settings: none counted
 		Scene s;
 		auto who = s.all();
@@ -1807,6 +1853,57 @@ static void test_checkpoints_node()
 	CHECK(stuck && !n.said_usable(c) && io.logged("a dead end"));
 }
 
+// A state dropped while the snapshot for a checkpoint was being taken (here: a new attempt): that
+// checkpoint is not taken when the node comes to the step again, in an attempt whose common
+// checkpoint is beyond it (M45)
+static void test_checkpoint_of_dropped_state()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.guard = false;
+	lay.set.checkpoint_every = 2;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// shard 0: stage 0
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Request q;		// a prompt of one token (step 0); the client has the tokens of steps 0 .. 4
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	q.have = { 70, 71, 72, 73, 74 };
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
+	RequestState &c = n.requests.at(1);
+	uint64_t t = 2 * S;
+	auto done = [&](int32_t step) {
+		Done d;
+		d.hidden = { 1 };
+		n.done(++t, n.load_epoch, 1, c.state.version, step, std::move(d));
+	};
+	auto poll = [&](uint64_t attempt, int32_t common) {
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		m.h.attempt = attempt;
+		m.h.src = 8;
+		m.h.step = 1;
+		m.h.pos = common;
+		n.message(++t, std::move(m));
+		n.tick(++t);
+	};
+	done(0);	// a checkpoint step: its snapshot, then the checkpoint
+	CHECK(io.snapshots == 1 && c.checkpoints.taking == 0);
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, std::vector<char>(8, 0));
+	CHECK(io.flash.count({ 1, 0, 0 }) && c.computing.on && c.computing.step == 1);
+	done(1);
+	done(2);	// the next checkpoint's snapshot is being taken ...
+	CHECK(io.snapshots == 2 && c.transfer.snapping && c.checkpoints.taking == 2);
+	poll(make_attempt(2, -1), -1);	// ... when another attempt, from the empty state, drops the state
+	CHECK(c.attempt == make_attempt(2, -1) && !c.transfer.snapping && c.computing.on && c.computing.step == 0);
+	poll(make_attempt(2, -1), 4);	// the common checkpoint of this attempt: step 4
+	CHECK(c.checkpoints.common == 4 && io.flash.empty());
+	done(0);
+	done(1);
+	done(2);	// older than the common checkpoint: no checkpoint
+	CHECK(io.snapshots == 2 && !c.transfer.snapping && c.computing.on && c.computing.step == 3);
+	CHECK(!io.logged("WRONG"));
+}
+
 // M51: a node that comes to a step that stopped half done (its shard was empty) waits once, at the
 // first all-reduce; what it is given then says how far the stage is in the step, and the all-reduces before
 // that are pulled at once. Node 8 on shard 2 (stage 1 of three, with shard 3); node 3 on shard 3.
@@ -1910,6 +2007,7 @@ static void test_settings()
 	CHECK(set_setting(s, "partial_timeout_ms", "70") && s.partial_timeout_ms == 70);
 	CHECK(set_setting(s, "partial_timeout_ms", "1e9") && s.partial_timeout_ms == 1e9);
 	CHECK(set_setting(s, "steps_kept", "8") && s.steps_kept == 8);
+	CHECK(set_setting(s, "load_retry_ms", "2000") && s.load_retry_ms == 2000);
 	CHECK(!set_setting(s, "steps_kept", "8.5") && !set_setting(s, "steps_kept", "1e12") && s.steps_kept == 8);
 	CHECK(!set_setting(s, "poll_ms", "") && !set_setting(s, "poll_ms", "abc") && !set_setting(s, "poll_ms", "5x") && s.poll_ms == 1000);
 	CHECK(set_setting(s, "relay", "off") && !s.relay && set_setting(s, "relay", "1") && s.relay);
@@ -2117,6 +2215,48 @@ static void test_pusher()
 	CHECK(!n.pusher(c));
 }
 
+// P4: what a node's record tells of a request is its progress on the shard it is on. Once its record has
+// another version (it has moved or restarted: its state is gone), that progress counts no more, on its old
+// shard or its new one; its record at the new version tells how far it is there.
+static void test_peer_moved()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// shard 0
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	const uint64_t a = make_attempt(1, -1);
+	n.message(2 * S, request_msg(q, a, 8));
+	const RequestState &c = n.requests.at(1);
+	auto told = [&](uint64_t t, int x, int32_t on, uint64_t version, const std::vector<Said> &said) {
+		Record r;
+		r.shard = on;
+		r.ready = true;
+		r.version = version;
+		r.counter = 1;
+		r.requests = said;
+		n.message(t, record_msg(r, x));
+	};
+	const uint64_t v = (uint64_t)1 << 32;
+	told(3 * S, 1, 1, v, { Said{ 1, a, 5, true } });	// node 1 on shard 1, through step 5
+	told(3 * S, 3, 1, v, { Said{ 1, a, 2, true } });	// node 3 on shard 1 too
+	told(3 * S, 6, 2, v, { Said{ 1, a, 3, true } });	// node 6 on shard 2, through step 3
+	const Name hidden{ V_HIDDEN, 0, 1, 4 };			// stage 1's output of step 4
+	CHECK(n.top(c) == 3 && !n.made(c, hidden) && n.pusher(c));
+	// node 1 has moved to shard 3, node 3 to this node's shard: their new records passed on by node 2
+	n.message(4 * S, passed_on_msg({ { 1, 3, true, v + 1 }, { 3, 0, true, v + 1 } }, 2));
+	CHECK(n.top(c) == 3 && !n.made(c, hidden) && n.pusher(c));
+	// node 6 has restarted: its record does not tell of the request
+	told(5 * S, 6, 2, (uint64_t)2 << 32, {});
+	CHECK(n.top(c) == -1);
+	// node 1's own record at its new version: through step 4 on shard 3
+	told(6 * S, 1, 3, v + 1, { Said{ 1, a, 4, true } });
+	CHECK(n.top(c) == 4 && n.made(c, hidden));
+}
+
 // The relay feature in the middle: a message for another node is passed on as this node's (its
 // receiver answers through this node; a runtime would otherwise take this node's address for the
 // asker's); one for this node is handled as if it came from the node inside, and the answer goes
@@ -2182,7 +2322,7 @@ static void test_start_with_checkpoints()
 	io.flash[{ 1, 0, 6 }] = pack_snapshot(sv);
 	NodeProtocol n(lay, 4, io);
 	n.start(1 * S, 2, lay.stores[4], { CheckpointHeld{ 1, 0, 6, 1 * S } });
-	CHECK(n.checkpoints.count(1) && n.checkpoints.at(1).count({ 0, 6 }) && n.incarnation == 2 && n.record_version == 2u << 20);
+	CHECK(n.checkpoints.count(1) && n.checkpoints.at(1).count({ 0, 6 }) && n.incarnation == 2 && n.record_version == (uint64_t)2 << 32);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Msg m = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
 	m.h.attempt = make_attempt(3, 6);
@@ -2200,6 +2340,98 @@ static void test_start_with_checkpoints()
 		if (x == 8 && o.h.type == K_RECORD && o.h.flags == REC_POLL && unpack_record(o.data, rec, names))
 			said = rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6 } });
 	CHECK(said);
+}
+
+// A record's version is the node's incarnation and a count of the record's changes: a later incarnation's
+// is newer, however many restarts there were; so it is in the directories and in their exchange
+static void test_record_versions()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io, io0, io5;
+	NodeProtocol n(lay, 4, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	NodeProtocol before(lay, 0, io0);	// node 0 at its 4095th start, then at its 4096th
+	before.start(2 * S, 4095, lay.stores[0]);
+	before.loaded(2 * S + 1, before.load_epoch, true);
+	n.message(3 * S, record_msg(before.record(false), 0));
+	CHECK(n.directory[0].ready && n.version_of(0) == before.record_version);
+	NodeProtocol after(lay, 0, io0);
+	after.start(4 * S, 4096, lay.stores[0]);
+	CHECK(after.record_version > before.record_version);
+	n.message(5 * S, record_msg(after.record(false), 0));
+	CHECK(!n.directory[0].ready && n.version_of(0) == after.record_version);
+	// node 5 learns it in the exchange: node 4's versions; back, the record node 4 lacks (node 5's own)
+	// and node 5's versions, as it has older ones; then the records node 5 lacks
+	NodeProtocol m(lay, 5, io5);
+	m.start(6 * S, 1, lay.stores[5]);
+	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	v.h.flags = REC_VERSIONS;
+	v.h.src = 4;
+	v.data = n.versions();
+	m.message(7 * S, std::move(v));
+	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && io5.out[0].second.h.flags == REC_OF &&
+	      io5.out[1].first == 4 && io5.out[1].second.h.flags == REC_VERSIONS2);
+	io.out.clear();
+	n.message(8 * S, std::move(io5.out[0].second));
+	CHECK(n.version_of(5) == m.record_version && n.directory[5].shard == 1 && !n.directory[5].ready);
+	n.message(8 * S, std::move(io5.out[1].second));
+	CHECK(io.out.size() == 1 && io.out[0].first == 5 && io.out[0].second.h.flags == REC_OF);
+	m.message(9 * S, std::move(io.out[0].second));
+	CHECK(m.version_of(0) == after.record_version && m.directory[0].shard == 0 && !m.directory[0].ready);
+	CHECK(m.version_of(4) == n.record_version && m.directory[4].shard == 0 && m.directory[4].ready);
+}
+
+// An input that does not fit the state (a position other than the state's) is logged once and dropped,
+// to be pulled again; not logged on every tick
+static void test_wrong_input_dropped()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.guard = false;
+	FakeIo io;
+	NodeProtocol n(lay, 6, io);	// shard 2: stage 1
+	n.start(1 * S, 1, lay.stores[6]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Writer w;	// stage 0's output of step 0: M, last, the token, the bytes
+	w.put<int32_t>(1);
+	w.put<int32_t>(7);
+	w.put<int32_t>(5);
+	w.put<int32_t>(0);
+	Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+	set_name(m.h, Name{ V_HIDDEN, 0, 0, 0 });
+	m.h.attempt = make_attempt(1, -1);
+	m.h.src = 0;
+	m.h.pos = 3;		// the state is at position 0
+	m.h.T = 1;
+	m.data = w.d;
+	n.message(2 * S, std::move(m));
+	for (uint64_t t = 2 * S; t < 3 * S; t += n.tick_ns())
+		n.tick(t);
+	int wrong = 0;
+	for (const std::string &l : io.lines)
+		wrong += l.find("WRONG") != std::string::npos;
+	const RequestState &c = n.requests.at(1);
+	CHECK(wrong == 1 && !c.kept.vals.count(Name{ V_HIDDEN, 0, 0, 0 }) && !c.computing.on && io.jobs.empty());
+}
+
+// A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
+static void test_start_at_zero()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);
+	n.start(0, 1, lay.stores[4]);
+	n.loaded(1, n.load_epoch, true);
+	Record r;
+	r.shard = 1;
+	r.ready = true;
+	r.version = (uint64_t)1 << 32;
+	r.counter = 1;
+	n.message(2, record_msg(r, 1));
+	CHECK(n.directory[1].ready && n.directory[1].shard == 1);
+	io.out.clear();
+	n.tick(lay.ns(lay.set.poll_ms));
+	CHECK(!io.out.empty());		// its record, told to its neighbours
 }
 
 // R1: a shard that could not be loaded sends the node back to its home shard, to load its own; an
@@ -2227,6 +2459,44 @@ static void test_load_failed()
 	CHECK(n.shard == 0 && io.loads == 3);
 }
 
+// R1: a node whose home shard could not be loaded (its memory empty) stays on it, and loads it again
+// after a while; then again, while it cannot
+static void test_home_load_failed()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// home shard 0
+	n.start(1 * S, 1, lay.stores[4]);
+	CHECK(io.loads == 1);
+	n.loaded(2 * S, n.load_epoch, false);
+	CHECK(n.shard == 0 && !n.ready && io.loads == 1 && io.logged("could not load shard 0"));
+	uint64_t t = 2 * S;
+	for (; t < 12 * S && io.loads == 1; t += n.tick_ns())
+		n.tick(t);
+	const uint64_t retry = lay.ns(lay.set.load_retry_ms);	// the tick after load_retry_ms, then one more
+	CHECK(io.loads == 2 && t > 2 * S + retry && t <= 2 * S + retry + 2 * n.tick_ns() && io.logged("loads shard 0 again"));
+	CHECK(n.shard == 0 && !n.ready);
+	n.loaded(t, n.load_epoch, false);
+	for (const uint64_t from = t; t < from + 10 * S && io.loads == 2; t += n.tick_ns())
+		n.tick(t);
+	CHECK(io.loads == 3 && n.shard == 0 && !n.ready);
+	n.loaded(t, n.load_epoch, true);
+	CHECK(n.ready && n.shard == 0);
+	for (const uint64_t from = t; t < from + 20 * S; t += n.tick_ns())
+		n.tick(t);
+	CHECK(io.loads == 3);
+	// assigned to another shard meanwhile: it loads that one, not its home shard again
+	FakeIo io2;
+	NodeProtocol m(lay, 4, io2);
+	m.start(1 * S, 1, lay.stores[4]);
+	m.loaded(2 * S, m.load_epoch, false);
+	m.message(3 * S, assign_msg(1, m.record_version, 8, {}));
+	CHECK(m.shard == 1 && io2.loads == 2);
+	for (t = 3 * S; t < 20 * S; t += m.tick_ns())
+		m.tick(t);
+	CHECK(m.shard == 1 && io2.loads == 2);
+}
+
 int main()
 {
 	test_layout();
@@ -2245,6 +2515,7 @@ int main()
 	test_mid_step_pulled_at_once();
 	test_checkpoints_client();
 	test_checkpoints_node();
+	test_checkpoint_of_dropped_state();
 	test_common_attempt();
 	test_relay_direct();
 	test_client_relay();
@@ -2255,9 +2526,14 @@ int main()
 	test_old_attempt_values();
 	test_expiry();
 	test_pusher();
+	test_peer_moved();
 	test_relay_middle();
 	test_start_with_checkpoints();
+	test_record_versions();
+	test_start_at_zero();
+	test_wrong_input_dropped();
 	test_load_failed();
+	test_home_load_failed();
 	printf("protocol-tests: %d checks passed\n", checks);
 	return 0;
 }

@@ -3,12 +3,13 @@
 // Every tensor goes to one of three places:
 //   repacked  the matrices ggml's CPU backend can repack (CPU_REPACK: an interleaved layout with
 //             faster kernels, as llama.cpp loads them): the routed experts
-//   mapped    lazy tensors read from disk on demand (the PLE n-gram table, the token embeddings), and in mmap mode
-//             everything else too (fast to start, for single-process development)
+//   mapped    in mmap mode, everything else that is one contiguous range of its file (fast to start,
+//             for single-process development)
 //   private   in node mode everything else, read into the node's own memory, so that it counts
 //             against the node's cgroup like a real machine's RAM (read with O_DIRECT, past the
 //             page cache, as a real node reads its own storage); in mmap mode the parts of
 //             tensors that are not one contiguous range (a split layer's slice, see Cut)
+// The tables a step reads a few rows of are not weights (tables.h).
 #pragma once
 #include <functional>
 #include <map>
@@ -30,7 +31,6 @@ struct Cut {
 
 struct WeightSpec {
 	std::function<bool(const std::string &)> want;		// tensors this node needs
-	std::function<bool(const std::string &)> lazy;		// stay mapped, read on demand
 	std::function<bool(const std::string &)> repackable;	// may go to CPU_REPACK if supported
 	std::function<bool(const std::string &)> is_id;		// used by mul_mat_id (stacked experts)
 	std::function<Cut(const std::string &)> cut;		// the part of a tensor to load; unset: all
@@ -41,7 +41,6 @@ struct WeightSpec {
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;
 	size_t bytes = 0, repacked = 0, mapped = 0, priv = 0;
-	size_t lazy = 0;	// of bytes, the lazy tensors': not read at load, but held in storage to be read on demand
 
 	Weights() = default;
 	Weights(const Weights &) = delete;

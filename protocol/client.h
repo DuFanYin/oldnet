@@ -64,7 +64,7 @@ struct ClientProtocol {
 	uint32_t poll_no = 0, from_poll = 0;	// answers to polls before from_poll do not count
 	uint64_t t_poll = 0;
 	std::map<int, uint64_t> pend;				// by shard: an assignment sent for it, when
-	std::map<int, std::pair<uint32_t, uint64_t>> sent;	// by node: assigned at this version, when
+	std::map<int, std::pair<uint64_t, uint64_t>> sent;	// by node: assigned at this version, when
 	std::map<int, uint64_t> refused;			// by node: when it did not take one
 	std::map<int, std::pair<int, int>> fetching;		// by node assigned a shard it fetches:
 								// the shard, the node it fetches from; until it is
