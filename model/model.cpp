@@ -324,6 +324,8 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 
 State::~State()
 {
+	if (watch)
+		watch->gone(*this);
 	if (buf)
 		ggml_backend_buffer_free(buf);
 	if (ctx)

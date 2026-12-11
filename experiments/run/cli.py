@@ -96,6 +96,8 @@ def parser():
                          "host: the network only)")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: CCD "
                     "0-2's 45 threads; with --pad-sleep one thread of each core of CCD 0-2 but the first)")
+    ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
+                    "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
                     "(default the device's)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
@@ -144,10 +146,18 @@ def options(argv=None, checking=True):
     if a.N < S:
         sys.exit(f"{PROG}: {a.N} nodes for {S} shards")
     a.faults = faults(a.fault, a.N)
+    if a.graph_cap is not None and a.graph_cap != "none":
+        try:
+            if float(a.graph_cap) < 0:
+                raise ValueError
+        except ValueError:
+            sys.exit(f"{PROG}: --graph-cap MIB or none")
     if a.emulate:
         from emulator.devices import DEVICES
         if a.emulate not in DEVICES:
             sys.exit(f"{PROG}: --emulate {a.emulate}: one of {', '.join(DEVICES)}")
+        if a.graph_cap is None and DEVICES[a.emulate].graph_cap is not None:
+            a.graph_cap = f"{DEVICES[a.emulate].graph_cap:g}"
         if DEVICES[a.emulate].dilation != 1 and a.emulate != "host":
             sys.exit(f"{PROG}: --emulate {a.emulate}: its nodes are emulated in dilated time; "
                      f"{PROG} runs in real time (duo256m, or host: the network only)")
@@ -184,7 +194,8 @@ def write_plan(a, d, place, log_t0):
     """the plan file; log_t0 (CLOCK_MONOTONIC ns): every process's log times are since then"""
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"multicast {BASE_PORT - 1} {place.multicast}", f"storage_mbs {a.storage_mbs}",
-             f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}", f"log_t0 {log_t0}"]
+             f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}", f"log_t0 {log_t0}",
+             f"graph_cap {a.graph_cap or 'none'}"]
     if place.pad:
         lines.append("pad " + " ".join(f"{x:g}" for x in place.pad) + a.padding.plan_word)
     if a.break_sum:

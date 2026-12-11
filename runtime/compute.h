@@ -52,9 +52,13 @@ struct RealCompute : Compute {
 		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, allreduce_ns{ 0 }, cpu_ns{ 0 };
 		std::atomic<uint64_t> late_ns{ 0 };	// padding slept: woken after the work was due (of compute_ns)
 	} times[2];
+	// and the graphs the shard's Runner keeps, since the shard was loaded (model/runner.h)
 	std::string times_line() const;
 
 private:
+	mutable std::mutex graphs_mu;
+	GraphStats graphs;		// the Runner's, as the last step or forget left them
+	void note_graphs();		// with the CPU held
 	struct Op {
 		enum Kind { STEP, SNAPSHOT, RESTORE, FORGET } kind = STEP;
 		Op() = default;

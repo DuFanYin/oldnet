@@ -13,6 +13,8 @@
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
 //   pad <ops> <sw> <GB/s> [sleep]   emulating a slower CPU (model/pad.h): padding spun, or slept
+//   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/runner.h, graph_cap;
+//                            absent: GRAPH_CAP, 16 MiB; none: no cap; 0 keeps none)
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
 //   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
 //                            but the tables, read a few rows a step) at this rate; a node sending
@@ -40,6 +42,7 @@ struct Plan {
 	int threads = 1, break_sum = 0;
 	double pad_ops = 0, pad_sw = 0, pad_bw = 0;
 	bool pad_sleep = false;
+	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none
 	int multicast_port = 0, multicast_ttl = 1;
 	bool multicast_loop = false;
 	double storage_mbs = 0, fetch_mbs = 0;

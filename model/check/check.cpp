@@ -185,6 +185,9 @@ bool check_ref(const CheckOpts &o)
 		}
 		tok = greedy(out.logits.data(), V);
 	}
+	const GraphStats gs = r.graph_stats();
+	printf("graphs: %llu built, %llu kept ones run again, %llu evicted, at most %.1f MiB kept\n",
+	       (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted, gs.most / 1048576.0);
 	printf("greedy tokens: %d of %zu match the reference", match, gen.size());
 	if (first_miss >= 0)
 		printf(", first difference at %d", first_miss);
@@ -561,8 +564,9 @@ static std::vector<char> all_bytes(const State &s)
 }
 
 // A state saved and taken on by a new one, as a node does with a save or a snapshot: the new one must
-// be the old one byte for byte, and save the same bytes again
-static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be, Runner &r, int n_ctx)
+// be the old one byte for byte, and save the same bytes again. The old one goes, and the graphs its
+// Runner kept of it with it.
+static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be, int n_ctx)
 {
 	std::vector<char> blob, again;
 	st->save(blob);
@@ -579,7 +583,6 @@ static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be
 	    all_bytes(*fresh) != all_bytes(*st))
 		die("reload: the state taken on from a save of %zu bytes at %d is not the one saved", blob.size(),
 		    st->n_past);
-	r.forget(*st);
 	st = std::move(fresh);
 }
 
@@ -595,6 +598,9 @@ bool gen_split(const CheckOpts &o)
 	const int P = o.split, C = (int)o.prompts.size();
 	const int n_ctx = 2048;		// a node's (runtime/plan.h)
 	SplitStage sg(o, 0, false);
+	if (o.graph_cap_mib >= 0)
+		for (auto &r : sg.r)
+			r->graph_cap = (size_t)(o.graph_cap_mib * 1048576);
 	for (const auto &pr : o.prompts)
 		if ((int)pr.size() + o.n_gen > n_ctx)
 			die("a prompt of %zu tokens and %d generated exceed the context", pr.size(), o.n_gen);
@@ -646,7 +652,7 @@ bool gen_split(const CheckOpts &o)
 				if (o.reload)
 					for (int k = 0; k < P; k++) {
 						std::lock_guard<std::mutex> g(cpu[k]);
-						reload(st[k], *sg.m[k], sg.be[k], *sg.r[k], n_ctx);
+						reload(st[k], *sg.m[k], sg.be[k], n_ctx);
 					}
 				if (final)
 					for (int k = 0; k < P; k++)
@@ -661,14 +667,22 @@ bool gen_split(const CheckOpts &o)
 				if (g + 1 < o.n_gen)
 					step(&t, 1, true);
 			}
-			for (int k = 0; k < P; k++) {
+			for (int k = 0; k < P; k++) {	// its graphs go with it
 				std::lock_guard<std::mutex> g(cpu[k]);
-				sg.r[k]->forget(*st[k]);
 				st[k].reset();
 			}
 		});
 	for (auto &t : th)
 		t.join();
+	for (int k = 0; k < P; k++) {
+		const GraphStats g = sg.r[k]->graph_stats();
+		if (g.kept || g.bytes)
+			die("node %d: %zu graphs (%zu bytes) kept after every state went", k, g.kept, g.bytes);
+	}
+	const GraphStats g0 = sg.r[0]->graph_stats();
+	printf("node 0's graphs: %llu built, %llu kept ones run again, %llu evicted, at most %.1f MiB kept\n",
+	       (unsigned long long)g0.built, (unsigned long long)g0.again, (unsigned long long)g0.evicted,
+	       g0.most / 1048576.0);
 	for (int c = 0; c < C; c++) {
 		const std::string path = C == 1 ? o.gen : o.gen + "." + std::to_string(c);
 		FILE *f = fopen(path.c_str(), "w");

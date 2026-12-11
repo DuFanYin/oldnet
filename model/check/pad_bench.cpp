@@ -4,11 +4,14 @@
 // so only computing is measured; the numbers are not a real run's, but the same in every mode.
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N] [--pad OPS SW GBS] [--sleep]
-//             [--settle-spin] [--start-at NS] [--ar-us US]
+//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB]
 //
 // --settle-spin: slept, but waiting until the work is due by spinning (the thread never idle).
 // --start-at: CLOCK_MONOTONIC ns to start the first step at (every node's clock is the host's), so
-// that several of them step at once. One line a step on stdout (tab separated, a header first).
+// that several of them step at once. --graph-cap: the Runner's cap on the graphs it keeps (runner.h).
+// One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
+// gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, and
+// the process's heap in use (malloc's: its arena and its mapped blocks).
 // A slept node's thread must not idle meanwhile, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (the design notes, section 6).
@@ -68,6 +71,7 @@ int main(int argc, char **argv)
 	double ops = 0, sw = 0, gbs = 0;
 	bool sleep = false, settle_spin = false;
 	uint64_t start_at = 0, ar_ns = 0;
+	double graph_cap_mib = -1;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> const char * {
@@ -98,6 +102,8 @@ int main(int argc, char **argv)
 			start_at = strtoull(next(), nullptr, 10);
 		else if (a == "--ar-us")
 			ar_ns = strtoull(next(), nullptr, 10) * 1000;
+		else if (a == "--graph-cap")
+			graph_cap_mib = atof(next());
 		else
 			die("unknown option %s", a.c_str());
 	}
@@ -125,6 +131,8 @@ int main(int argc, char **argv)
 	r.pad.bw = gbs;			// GB/s = bytes per ns
 	r.pad.sleep = sleep;
 	r.pad.settle_spin = settle_spin;
+	if (graph_cap_mib >= 0)
+		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
 	ex.ar_ns = ar_ns;
 	fprintf(stderr,
@@ -153,7 +161,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "started %.3f s late\n", (now - start_at) / 1e9);
 	}
 	printf("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
-	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\n");
+	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\n");
 	StepOut out;
 	int done = 0;
 	for (int s = 0; done < n_prompt + n_steps; s++) {
@@ -166,12 +174,17 @@ int main(int argc, char **argv)
 		r.step(st, in, out, slice.P > 1 ? &ex : nullptr);
 		const uint64_t wall = mono_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
 		const PadCounts &n = r.pad.n;
-		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\n", s, T,
+		const GraphStats gs = r.graph_stats();
+		const struct mallinfo2 mi = mallinfo2();
+		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
+		       "%llu\t%zu\n", s, T,
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
 		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
 		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.big_ops,
-		       (unsigned long long)n.big_cpu_ns, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits));
+		       (unsigned long long)n.big_cpu_ns, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
+		       gs.kept, gs.bytes, (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted,
+		       mi.uordblks + mi.hblkhd);
 		fflush(stdout);
 		done += T;
 	}

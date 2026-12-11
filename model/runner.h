@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -61,6 +60,27 @@ struct Exchange {
 	virtual bool sum(int il, int k, std::vector<float> &partial) = 0;	// [n_embd, T] in, the sum out
 };
 
+// The graphs a Runner keeps (decode steps' and prompt chunks', runner.cpp), and what became of them
+// since it was made. bytes: the kept graphs' metadata and buffers.
+struct GraphStats {
+	size_t kept = 0, bytes = 0;
+	size_t most = 0;		// the most bytes kept at once
+	uint64_t built = 0;		// graphs built, kept or not
+	uint64_t again = 0;		// kept graphs run again
+	uint64_t evicted = 0;		// kept graphs dropped to stay within the cap
+};
+
+// What a Runner keeps of graphs at most, in bytes, as a step begins (runner.cpp); 0: none. Measured with
+// pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 2.1-2.5 MiB on a
+// shard with an attention layer (twice as many graphs: a step that completes a QSA block has its own), a
+// prompt's chunk graphs 6-8 MiB; ggml's allocator keeps about 20 KB a graph more of its own, not counted.
+// 16 MiB holds one prompt's chunk graphs beside the decode graphs of 3-7 requests, on a node of 200 MiB
+// (docs/results/runtime-240-nodes.md: 167-178 MiB in use with three requests and the decode graphs kept).
+// On a node of many layers one request's graphs are over it alone, and none of that kind are kept (20
+// layers at P = 2: a prompt's chunk graphs 67 MiB, a request's decode graphs 23 MiB at its first step
+// and 53-57 MiB after 40, as more experts per token and QSA's blocks give graphs of their own).
+constexpr size_t GRAPH_CAP = 16ull << 20;
+
 struct Built;		// a graph and what it takes and gives (runner.cpp)
 struct Builder;
 struct GraphKey;
@@ -93,21 +113,25 @@ struct Runner {
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
 	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this
 	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
-	// an all-reduce, the caller having let another state's step use the Runner).
+	// an all-reduce, the caller having let another state's step use the Runner). A state is
+	// stepped on one Runner, which keeps graphs of its tensors until it goes away: a state goes
+	// away under the same lock as its steps, never while its step is under way.
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
 
-	// st is going away: drop the graphs kept for it (they compute on its tensors). Not while its
-	// step is under way.
-	void forget(const State &st);
+	// The graphs kept for st go now (they go anyway when it goes away). Not while its step is under way.
+	void forget(State &st);
+
+	// Decode steps (one token) and a prompt's chunks of the chunk length keep their graphs: the next
+	// step's graph in the same place and of the same shape is run again with new inputs, not built and
+	// allocated again (runner.cpp). Other steps build theirs each time. What is kept between steps
+	// stays within graph_cap bytes (a node's: the plan's graph_cap line, runtime/plan.h).
+	size_t graph_cap = GRAPH_CAP;
+	GraphStats graph_stats() const;
 
 	std::vector<uint8_t> graph_mem;		// metadata of the graphs built for one step, reused
 
 private:
-	// Decode steps (one token) keep their graphs: the next step's graph in the same place and of
-	// the same shape is run again with new inputs, not built and allocated again. Larger steps
-	// build theirs each time.
 	std::unique_ptr<GraphCache> cache;
-	std::set<uint64_t> stepping;	// the states whose step is under way (their kept graphs stay)
 	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
 	std::unique_ptr<FileRows> file_rows;	// made when first wanted, if rows is not set
 	RowSource &row_source();
@@ -121,10 +145,9 @@ private:
 	bool away(const std::function<bool()> &wait);
 	void settle_step();		// what it did since the last graph padded and settled, as a step ends
 	std::unique_ptr<Carry> carry(int T);
-	void drop_graphs();
 	Built &graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
 		     std::unique_ptr<Built> &once);
-	void run(Built &b, const Inputs &d, bool fresh, uint64_t t0);
+	void run(Built &b, const Inputs &d, uint64_t t0);
 };
 
 // Greedy sampling: the token with the largest logit (the first of equal ones, as llama.cpp).

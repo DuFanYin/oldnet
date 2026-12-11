@@ -102,6 +102,17 @@ struct Model {
 	uint64_t table_bytes() const { return tables[TAB_EMBD].bytes() + tables[TAB_PLE].bytes(); }
 };
 
+struct State;
+
+// What keeps something made on a state's tensors (a Runner's kept graphs, runner.h): told when the
+// state goes away, so that nothing kept outlives it.
+struct StateWatch {
+	virtual void gone(State &st) = 0;
+
+protected:
+	~StateWatch() = default;
+};
+
 // State of one sequence on this node's layers: written by Runner::step (see runner.cpp on the order).
 struct State {
 	ggml_context *ctx = nullptr;
@@ -115,7 +126,9 @@ struct State {
 	int first = 0, last = -1, P = 1, rank = 0;	// whose: the model's layers and its shard (init)
 	int kpool = 0;					// cells per pooled block of the indexer's keys
 	uint64_t id = 0;				// unique in the process: graphs kept for this state's
-							// tensors are found by it (Runner::forget)
+							// tensors are found by it
+	StateWatch *watch = nullptr;			// the Runner keeping graphs of its tensors, if one is:
+							// told as it goes away (in the destructor)
 
 	State() = default;
 	State(const State &) = delete;

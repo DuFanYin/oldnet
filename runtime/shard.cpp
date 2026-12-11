@@ -118,6 +118,8 @@ void ShardSlot::read(const Ask &a)
 	runner->pad.sw = plan.pad_sw;
 	runner->pad.bw = plan.pad_bw;
 	runner->pad.sleep = plan.pad_sleep;
+	if (plan.graph_cap >= 0)
+		runner->graph_cap = (size_t)plan.graph_cap;
 	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
 	// the n-gram table) are read a few rows a token, so they are fetched but not read now
 	const double tables = (double)model->table_bytes(), read = (double)model->w.bytes, bytes = read + tables;

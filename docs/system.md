@@ -24,7 +24,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as floats, from a `RowSource` (the model's files: `FileRows`) |
 | `model` | hyper-parameters, loading a node's slice (`Slice`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
-| `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange`; decode steps' graphs kept |
+| `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange`; decode steps' and a prompt's chunks' graphs kept, within a cap |
 | `pad` | emulating a slower CPU |
 | `info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
 | `check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; program `dump-ref`: llama.cpp's reference outputs |

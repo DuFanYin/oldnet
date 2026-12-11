@@ -1,6 +1,8 @@
 #include "runtime/plan.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -51,6 +53,18 @@ Plan read_plan(const std::string &path)
 					p.pad_sleep = true;
 				} else
 					in.clear();	// nothing after the bandwidth: spun
+			}
+		} else if (k == "graph_cap") {
+			std::string v;
+			in >> v;
+			if (v == "none")
+				p.graph_cap = INT64_MAX;
+			else {
+				char *end = nullptr;
+				const double mib = strtod(v.c_str(), &end);
+				if (v.empty() || *end || !(mib >= 0) || mib > 1e9)
+					die("plan %s: graph_cap <MiB> or none: %s", path.c_str(), line.c_str());
+				p.graph_cap = (int64_t)(mib * 1048576);
 			}
 		} else if (k == "multicast") {
 			int loop = 0;

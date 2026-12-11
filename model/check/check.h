@@ -19,6 +19,8 @@ struct CheckOpts {
 	std::vector<std::vector<int32_t>> prompts;
 	int chunk_len = Settings().chunk_len, n_gen = 32;
 	bool reload = false;		// gen_split: every node's state saved and taken on anew after every step
+	double graph_cap_mib = -1;	// gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
+					// below 0 its default
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode

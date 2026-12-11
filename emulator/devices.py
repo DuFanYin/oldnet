@@ -31,12 +31,13 @@ class Device:
     link: str = "1gbit"     # its network port
     memory_mib: int = 4096  # what a node may use on it (memory.max): the device's less its system's
     dilation: float = 4     # time dilation for nodes of it
+    graph_cap: float | None = None  # MiB a node keeps of its steps' graphs (model/runner.h); None: no cap
 
 
 DEVICES = {
     "pi4": Device(4, (4.62, 10.44), "1gbit", 900),
     "zero2w": Device(1.5, (9.3, 22.4), "100mbit", 350),
-    "duo256m": Device(0.4, (22.4, 22.4), "100mbit", 200, dilation=1),
+    "duo256m": Device(0.4, (22.4, 22.4), "100mbit", 200, dilation=1, graph_cap=16),
     "pi5": Device(10, (2.1, 4.35)),
     "laptop": Device(20, None),
     "host": Device(10, None),

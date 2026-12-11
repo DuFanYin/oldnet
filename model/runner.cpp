@@ -6,9 +6,9 @@
 //     the next graph are read by the graph and written back at its end (Built::stores, added
 //     after the outputs).
 // Split into graphs at the all-reduces, every graph holds whole layers' state reads and writes, so the
-// same holds for each. A graph kept for decode steps (the design notes) is the same
-// graph run again: what changes from step to step (positions, cells, tokens, experts) comes in
-// as inputs, never as a constant in the graph.
+// same holds for each. A graph kept (decode steps, a prompt's chunks: the design notes)
+// is the same graph run again: what changes from step to step (positions, cells, tokens, experts)
+// comes in as inputs, never as a constant in the graph.
 #include "model/runner.h"
 
 #include <algorithm>
@@ -35,13 +35,15 @@ struct Inputs {
 };
 
 // A graph with what it takes and gives: built for one step (in Runner::graph_mem, allocated by
-// the runner's shared allocator), or kept for decode steps with metadata, allocator and buffer of
-// its own, so that its tensors stay where they are.
+// the runner's shared allocator), or kept with metadata, allocator and buffer of its own, so that
+// its tensors stay where they are.
 struct Built {
 	std::vector<uint8_t> mem;	// a kept graph's metadata
 	ggml_context *ctx = nullptr;
 	ggml_cgraph *gf = nullptr;
 	ggml_gallocr_t ga = nullptr;	// a kept graph's allocator
+	size_t bytes = 0;		// a kept graph's metadata and buffer
+	bool ran = false;		// run before: its QSA inputs hold an earlier step's values
 	ggml_tensor *in[IN_N] = {};
 	ggml_tensor *carried[C_N] = {};	// a kept graph's values for the next graphs, in its buffer
 	std::vector<ggml_tensor *> outs, stores;
@@ -101,65 +103,208 @@ struct Builder {
 	}
 };
 
-// A graph's sequence, place and shape: a kept graph is run again only for the same key. state:
-// the State whose tensors it reads and writes (State::id, 0 for none). place: -1 a whole step,
-// 3 il + 0, 1, 2 a split layer's graphs, 3 n_layer the last one. n_kv, n_pool, n_new: the step's
-// attention cells and QSA inputs (0 on a node with no attention layer); mx: this node's experts per
-// token (graph C).
-struct GraphKey {
-	uint64_t state;
-	int place, n_kv, n_pool, n_new, mx, flags;
-	bool operator<(const GraphKey &o) const
+// A step's shape, as its graphs are: the layers it computes and whether the first takes the tokens (the
+// model's, which model-check narrows to one layer at a time), its tokens, and with an attention layer the
+// cells attention reads and QSA's pooled blocks (0, 0 on a node with none: every context's graphs are the
+// same).
+struct Shape {
+	int first = 0, last = -1;
+	bool embd = false;
+	int T = 0, n_kv = 0, n_pool = 0;
+	bool operator==(const Shape &o) const
 	{
-		return std::tie(state, place, n_kv, n_pool, n_new, mx, flags) <
-		       std::tie(o.state, o.place, o.n_kv, o.n_pool, o.n_new, o.mx, o.flags);
+		return std::tie(first, last, embd, T, n_kv, n_pool) ==
+		       std::tie(o.first, o.last, o.embd, o.T, o.n_kv, o.n_pool);
 	}
 };
 
-struct GraphCache {
-	std::map<GraphKey, std::unique_ptr<Built>> graphs;
-	size_t bytes = 0;			// the kept graphs' buffers and metadata
+// A graph's sequence, shape and place: a kept graph is run again only for the same key, and only while
+// its state's steps are of the shape it was built for (a state's graphs go when its shape changes, the
+// layers it computes included: GraphCache::begin). state: the State whose tensors it reads and writes
+// (State::id). place: -1 a whole step, 3 il + 0, 1, 2 a split layer's graphs, 3 n_layer the last one.
+// n_new: the blocks the step's QSA inputs pool (0 on a node with no attention layer); mx: this node's
+// experts per token (graph C); flags: the first graph's input, the head's logits.
+struct GraphKey {
+	uint64_t state;
+	int T, n_kv, n_pool, n_new, place, mx, flags;
+	bool operator<(const GraphKey &o) const
+	{
+		return std::tie(state, T, n_kv, n_pool, n_new, place, mx, flags) <
+		       std::tie(o.state, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
+	}
+};
 
-	static size_t size(const Built &b) { return b.mem.size() + ggml_gallocr_get_buffer_size(b.ga, 0); }
+// The graphs kept for steps run again, by state, shape and place (the design notes):
+//   - Which steps keep theirs: decode steps (one token), and a prompt's chunks of the chunk length. The
+//     Runner is not told that length: a prompt is cut into chunks of one length but the last
+//     (Division, protocol/layout.h), so a chunk as long as the step of its state before it is of it.
+//   - A state's graphs are of the shape of its last step: when the shape changes (more cells or pooled
+//     blocks every few hundred positions, the prompt done, the state restored elsewhere, other layers) the
+//     older ones go, as they do not come back.
+//   - What is kept stays within the cap (bytes of metadata and buffers). As a step begins, its state keeps
+//     its graphs if they fit beside what the others keep, a state whose step is under way counted at
+//     what it began to keep if more (its graphs are being built: steps yield at the all-reduces), and a
+//     state with none counted at the most one state's graphs of that kind (decode steps, chunks) have
+//     taken. Room is made first from the states idle since its step before, the least recently stepped
+//     first, never from one stepped since (a node's requests step in turn, so the state least recently
+//     stepped is often the next to step) nor from one whose step is under way (a step's graphs read each
+//     other's outputs). A state that does not fit gives its graphs up and builds them each step until
+//     there is room: the states that fit keep theirs, rather than every state rebuilding every step.
+//     Once one state's graphs of a kind were over the cap alone, no state keeps that kind. So the cache
+//     is over the cap only while the first graphs of a kind are measured (several states' steps at
+//     once), or while a state's graphs grow within its step (a new count of experts a token, a new QSA
+//     block); a graph kept makes room as a step begins does.
+//   - A state's graphs go together (a kept graph reads what the one before it carries straight from that
+//     graph's buffer), and with the state (State::watch).
+struct GraphCache final : StateWatch {
+	size_t cap = GRAPH_CAP;
+	GraphStats stats;
+	std::map<GraphKey, std::unique_ptr<Built>> graphs;
+
+	struct Of {			// a state's
+		State *st = nullptr;
+		Shape shape;		// its last step's, which its graphs are of
+		size_t bytes = 0;	// its graphs'
+		size_t want = 0;	// while its step is under way and keeps: what it began to keep
+		uint64_t began = 0;	// when its last step began, on the cache's clock
+		uint64_t before = 0;	// when the step before it began: only states idle since make room for it
+		bool stepping = false;	// its step is under way
+	};
+	std::map<uint64_t, Of> states;
+	uint64_t clock = 0;
+	int chunk = 0;			// a prompt's chunks of this many tokens keep their graphs
+	size_t alone[2] = {};		// the most one state's graphs have taken, of decode steps and of chunks
+
+	GraphCache() = default;
+	GraphCache(const GraphCache &) = delete;
+	GraphCache &operator=(const GraphCache &) = delete;
+	~GraphCache()
+	{
+		for (auto &[id, o] : states)
+			o.st->watch = nullptr;
+	}
+
+	// A step of st of shape sh begins (st's step is under way until end). True: it keeps its graphs,
+	// if the caller lets it (may).
+	bool begin(State &st, const Shape &sh, bool may)
+	{
+		if (st.watch && st.watch != this)
+			die("Runner::step: a state whose graphs another Runner keeps");
+		auto [it, fresh] = states.try_emplace(st.id);
+		Of &o = it->second;
+		if (fresh) {
+			o.st = &st;
+			st.watch = this;
+		}
+		if (o.stepping)
+			die("Runner::step: a state whose step is under way");
+		if (sh.T > 1 && sh.T == o.shape.T)	// a prompt's chunk as long as the one before it
+			chunk = sh.T;
+		if (!(sh == o.shape)) {
+			drop(o, false);
+			o.shape = sh;
+		}
+		o.before = o.began;
+		o.began = ++clock;
+		o.stepping = true;
+		const size_t most = alone[sh.T > 1];
+		const size_t need = o.bytes ? o.bytes : most;	// what its graphs take, or would
+		const bool keeps = may && cap > 0 && (sh.T == 1 || sh.T == chunk) && most <= cap;
+		if (keeps)
+			room(o, need);
+		if (most > cap || others(o) + need > cap) {	// its graphs, if any, go
+			drop(o, true);
+			return false;
+		}
+		if (keeps)
+			o.want = need;
+		return keeps;
+	}
+
+	void end(uint64_t state)
+	{
+		auto it = states.find(state);
+		if (it != states.end()) {
+			it->second.stepping = false;
+			it->second.want = 0;
+		}
+	}
+
+	Built *find(const GraphKey &k)
+	{
+		auto it = graphs.find(k);
+		if (it == graphs.end())
+			return nullptr;
+		stats.again++;
+		return it->second.get();
+	}
 
 	Built &keep(const GraphKey &k, std::unique_ptr<Built> b)
 	{
-		bytes += size(*b);
-		return *(graphs[k] = std::move(b));
-	}
-	using It = std::map<GraphKey, std::unique_ptr<Built>>::iterator;
-	It drop(It it)
-	{
-		bytes -= size(*it->second);
-		return graphs.erase(it);
-	}
-	void clear()
-	{
-		graphs.clear();
-		shapes.clear();
-		bytes = 0;
+		b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);
+		Of &o = states.at(k.state);
+		room(o, o.bytes + b->bytes);
+		o.bytes += b->bytes;
+		alone[o.shape.T > 1] = std::max(alone[o.shape.T > 1], o.bytes);
+		stats.bytes += b->bytes;
+		stats.most = std::max(stats.most, stats.bytes);
+		Built &kept = *(graphs[k] = std::move(b));
+		stats.kept = graphs.size();
+		return kept;
 	}
 
-	// The graphs kept for a state are of the shape of its last steps (cells, QSA pool; 0, 0 on a node
-	// with no attention layer): when they grow (every few hundred positions) or the state is restored
-	// elsewhere, the older shapes do not come back, and go.
-	std::map<uint64_t, std::pair<int, int>> shapes;
-	void reshape(uint64_t state, std::pair<int, int> now)
+	// What the states but o keep, a state whose step is under way at what it began to keep if more
+	size_t others(const Of &o) const
 	{
-		auto [it, fresh] = shapes.try_emplace(state, now);
-		if (fresh || it->second == now)
+		size_t n = 0;
+		for (const auto &[id, s] : states)
+			if (&s != &o)
+				n += std::max(s.bytes, s.want);
+		return n;
+	}
+
+	// Room for o to keep need bytes: the graphs of states idle since o's step before go, the least
+	// recently stepped first
+	void room(const Of &o, size_t need)
+	{
+		while (others(o) + need > cap) {
+			Of *old = nullptr;
+			for (auto &[id, s] : states)
+				if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
+					old = &s;
+			if (!old)
+				return;
+			drop(*old, true);
+		}
+	}
+
+	// o's graphs go; evicted: to stay within the cap
+	void drop(Of &o, bool evicted)
+	{
+		const uint64_t id = o.st->id;
+		size_t n = 0;
+		for (auto k = graphs.lower_bound(GraphKey{ id, INT_MIN, 0, 0, 0, 0, 0, 0 });
+		     k != graphs.end() && k->first.state == id; n++) {
+			stats.bytes -= k->second->bytes;
+			k = graphs.erase(k);
+		}
+		o.bytes = 0;
+		stats.kept = graphs.size();
+		if (evicted)
+			stats.evicted += n;
+	}
+
+	void gone(State &st) override
+	{
+		auto it = states.find(st.id);
+		if (it == states.end())
 			return;
-		it->second = now;
-		for (auto k = first(state); k != graphs.end() && k->first.state == state;)
-			k = (k->first.n_kv == now.first && k->first.n_pool == now.second) ? std::next(k) : drop(k);
+		if (it->second.stepping)
+			die("a state goes away while its step is under way");
+		drop(it->second, false);
+		states.erase(it);
+		st.watch = nullptr;
 	}
-	void forget(uint64_t state)
-	{
-		shapes.erase(state);
-		for (auto k = first(state); k != graphs.end() && k->first.state == state;)
-			k = drop(k);
-	}
-	It first(uint64_t state) { return graphs.lower_bound(GraphKey{ state, INT32_MIN, 0, 0, 0, 0, 0 }); }
 };
 
 // The carried values of split layers for steps of T tokens that are not kept, in a buffer of the
@@ -197,36 +342,42 @@ template <class V> void get(ggml_tensor *t, V &v)
 }
 
 // This node's experts of every token, in the token's order: ids among the node's [mx, T] and
-// weights [1, mx, T], mx the most any token has. The rest are padding: experts the token does not
-// use (a token's ids must differ), with weight 0, which add nothing. Returns mx.
+// weights [1, mx, T], mx the most any token has. The rest are padding, with weight 0, which adds
+// nothing: experts the token does not use (a token's ids must differ) that other tokens of the step
+// do, so that the products read no expert for the padding alone. There are enough: the token with mx
+// uses mx of them. Returns mx.
 int local_experts(const Model &m, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
 		  std::vector<int32_t> &lid, std::vector<float> &lw)
 {
+	auto local = [&](int32_t e) { return e >= m.e_lo && e < m.e_lo + m.n_exp; };
+	std::vector<char> used(m.n_exp, 0);	// by any of the step's tokens
 	int mx = 0;
 	for (int t = 0; t < T; t++) {
 		int n = 0;
 		for (int k = 0; k < U; k++)
-			n += sel[t * U + k] >= m.e_lo && sel[t * U + k] < m.e_lo + m.n_exp;
+			if (local(sel[t * U + k])) {
+				used[sel[t * U + k] - m.e_lo] = 1;
+				n++;
+			}
 		mx = std::max(mx, n);
 	}
 	lid.assign((size_t)mx * T, 0);
 	lw.assign((size_t)mx * T, 0.0f);
 	for (int t = 0; t < T; t++) {
+		int32_t *ids = lid.data() + (size_t)t * mx;
 		int j = 0;
-		for (int k = 0; k < U; k++) {
-			const int32_t e = sel[t * U + k];
-			if (e >= m.e_lo && e < m.e_lo + m.n_exp) {
-				lid[(size_t)t * mx + j] = e - (int32_t)m.e_lo;
+		for (int k = 0; k < U; k++)
+			if (local(sel[t * U + k])) {
+				ids[j] = sel[t * U + k] - (int32_t)m.e_lo;
 				lw[(size_t)t * mx + j] = wts[t * U + k];
 				j++;
 			}
-		}
-		for (int32_t pad = 0; j < mx; pad++) {
-			bool used = false;
-			for (int i = 0; i < j; i++)
-				used = used || lid[(size_t)t * mx + i] == pad;
-			if (!used)
-				lid[(size_t)t * mx + j++] = pad;
+		const int own = j;
+		for (int32_t e = 0; j < mx; e++) {
+			if (e == m.n_exp)
+				die("local_experts: no expert of the step left to pad token %d with", t);
+			if (used[e] && std::find(ids, ids + own, e) == ids + own)
+				ids[j++] = e;
 		}
 	}
 	return mx;
@@ -234,8 +385,6 @@ int local_experts(const Model &m, int U, int T, const std::vector<int32_t> &sel,
 
 constexpr size_t STEP_NODES = 32768;	// a whole step's graph, at most
 constexpr size_t SPLIT_NODES = 4096;	// a split layer's graph, at most
-constexpr size_t KEPT_GRAPHS = 4096;	// more before a step, and the kept graphs are dropped (old steps'
-					// shapes; never a step's under way, whose graphs read each other)
 
 } // namespace
 
@@ -250,11 +399,15 @@ Runner::~Runner()
 	ggml_gallocr_free(ga);
 }
 
-void Runner::forget(const State &st)
+void Runner::forget(State &st)
 {
-	if (stepping.count(st.id))
-		die("Runner::forget: a state whose step is under way");
-	cache->forget(st.id);
+	if (st.watch == cache.get())
+		cache->gone(st);
+}
+
+GraphStats Runner::graph_stats() const
+{
+	return cache->stats;
 }
 
 RowSource &Runner::row_source()
@@ -285,29 +438,14 @@ std::unique_ptr<Carry> Runner::carry(int T)
 	return c;
 }
 
-// Too many graphs kept (old steps' shapes): those of the states whose step is not under way go
-// (a step's graphs read each other's outputs)
-void Runner::drop_graphs()
-{
-	if (cache->graphs.size() <= KEPT_GRAPHS)
-		return;
-	for (auto it = cache->graphs.begin(); it != cache->graphs.end();)
-		if (stepping.count(it->first.state))
-			++it;
-		else
-			it = cache->drop(it);
-}
-
-// The graph for k: kept from an earlier decode step, or built now by build. A graph to keep is
-// built twice, once to count its tensors and once in metadata of that size.
+// The graph for k: kept from an earlier step, or built now by build. A graph to keep is built twice,
+// once to count its tensors and once in metadata of that size.
 Built &Runner::graph(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
 		     std::unique_ptr<Built> &once)
 {
-	if (keep) {
-		auto it = cache->graphs.find(k);
-		if (it != cache->graphs.end())
-			return *it->second;
-	}
+	if (Built *b = keep ? cache->find(k) : nullptr)
+		return *b;
+	cache->stats.built++;
 	const size_t cap = k.place == -1 ? STEP_NODES : SPLIT_NODES;
 	auto make = [&](Built &b, void *mem, size_t bytes, size_t size) {	// graph of size nodes in bytes of metadata
 		ggml_init_params ip = { bytes, mem, true };
@@ -352,10 +490,9 @@ Built &Runner::graph(const GraphKey &k, bool keep, int T, const Hparams &hp, con
 	return cache->keep(k, std::move(b));
 }
 
-// Run b on the inputs d: set them, compute (with the CPU padded if it is), keep the probes.
-// fresh: built for this step (its QSA inputs hold this step's values already). t0: when the
-// graph's build (or lookup) began.
-void Runner::run(Built &b, const Inputs &d, bool fresh, uint64_t t0)
+// Run b on the inputs d: set them, compute (with the CPU padded if it is), keep the probes. t0: when
+// the graph's build (or lookup) began.
+void Runner::run(Built &b, const Inputs &d, uint64_t t0)
 {
 	for (int k = 0; k < IN_N; k++)
 		if (b.in[k] && b.in[k]->buffer) {	// inputs no op reads are not allocated
@@ -364,10 +501,11 @@ void Runner::run(Built &b, const Inputs &d, bool fresh, uint64_t t0)
 			ggml_backend_tensor_set(b.in[k], d.data[k], 0, ggml_nbytes(b.in[k]));
 		}
 	if (b.has_qi) {
-		if (!fresh)
+		if (b.ran)	// built for an earlier step: its QSA inputs are that step's
 			b.qi.fill(m.hl, d.n_past, d.T, d.n_kv);
 		b.qi.set();
 	}
+	b.ran = true;
 	pad.point();		// building the graph and the host's work since the last graph
 	const uint64_t t1 = mono_ns();
 	pad.compute(be, b.gf);
@@ -393,8 +531,9 @@ struct Runner::StepRun {
 	const Model &m;
 	const Hparams &hp;
 	const int T, n_past, n_end, n_kv, E, HC;
-	const bool head, keep;
+	const bool head;
 	const int head_flags;
+	bool keep = false;			// its graphs are kept (GraphCache::begin)
 	bool attends = false;			// a layer of this node has attention: graphs differ by the context
 	std::vector<int32_t> pos;		// rope positions
 	std::vector<float> rows[TAB_N];		// the tables' rows the step reads
@@ -407,7 +546,7 @@ struct Runner::StepRun {
 	StepRun(Runner &r_, State &st_, const StepIn &in_, StepOut &out_, Exchange *ex_)
 		: r(r_), st(st_), in(in_), out(out_), ex(ex_), m(r_.m), hp(r_.m.hl), T(in_.T), n_past(st_.n_past),
 		  n_end(n_past + T), n_kv(kv_cells(st_, n_end)), E(hp.n_embd), HC(hp.hc), head(m.has_head && !in_.skip_head),
-		  keep(T == 1 && !r_.probes), head_flags((head ? 1 : 0) | (in_.all_logits ? 2 : 0))
+		  head_flags((head ? 1 : 0) | (in_.all_logits ? 2 : 0))
 	{
 		for (int il = m.first; il <= m.last; il++)
 			attends = attends || !hp.is_recurrent(il);
@@ -476,12 +615,18 @@ struct Runner::StepRun {
 		return bd.g.ple(l, st, bd.in(IN_PLE, GGML_TYPE_F32, hp.ple_dim * hp.ple_heads, T), res, bd.b.stores);
 	}
 
+	// the step's shape; with no attention layer, every context's graphs are the same
+	Shape shape() const
+	{
+		return Shape{ m.first, m.last, m.has_embd, T, attends ? n_kv : 0, attends ? qs.n_pool : 0 };
+	}
+
 	// a graph of this step: the step's shape for all of them, as a kept split graph reads the one before
-	// it (built for a step of the same shape). With no attention layer, every context's graphs are the same
+	// it (built for a step of the same shape)
 	GraphKey key(int place, int mx, int flags) const
 	{
-		return attends ? GraphKey{ st.id, place, n_kv, qs.n_pool, qs.n_new, mx, flags }
-			       : GraphKey{ st.id, place, 0, 0, 0, mx, flags };
+		const Shape sh = shape();
+		return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, attends ? qs.n_new : 0, place, mx, flags };
 	}
 };
 
@@ -522,8 +667,6 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 		die("this node has no layers: a node of the head alone is not run");
 	if (st.n_past + in.T > st.n_ctx)
 		die("context %d exceeds %d", st.n_past + in.T, st.n_ctx);
-	if (stepping.count(st.id))
-		die("Runner::step: a state whose step is under way");
 	if (m.has_embd && !in.tokens)
 		die("the first node needs the token ids");
 	if (!m.has_embd && !in.hidden)
@@ -533,17 +676,15 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	pad.n = {};
 	pad.resume();
 	out_probes.clear();
-	if (s.keep)
-		cache->reshape(st.id, s.attends ? std::pair<int, int>{ s.n_kv, s.qs.n_pool } : std::pair<int, int>{ 0, 0 });
-	drop_graphs();
-	stepping.insert(st.id);
+	cache->cap = graph_cap;
+	s.keep = cache->begin(st, s.shape(), !probes);
 	struct Done {		// however the step ends
 		Runner &r;
 		uint64_t id;
 		StepOut &out;
 		~Done()
 		{
-			r.stepping.erase(id);
+			r.cache->end(id);
 			out.times = r.times;
 		}
 	} done{ *this, st.id, out };
@@ -569,7 +710,6 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 	const Hparams &hp = s.hp;
 	const GraphKey k = s.key(-1, 0, s.head_flags);
 	std::unique_ptr<Built> once;
-	const bool fresh = !s.keep || !cache->graphs.count(k);
 	Built &b = graph(k, s.keep, s.T, hp, [&](Builder &bd) {
 		G &g = bd.g;
 		ggml_tensor *res = m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, s.E, s.HC, s.T);
@@ -585,7 +725,7 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 		}
 		bd.out(s.head ? head_graph(g, m, res, s.in.all_logits) : res);
 	}, once);
-	run(b, s.d, fresh, t_start);
+	run(b, s.d, t_start);
 	get(b.outs[0], s.head ? s.out.logits : s.out.hidden);
 }
 
@@ -636,12 +776,11 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 	auto sum = [&](int il, int k) { return away([&] { return s.ex->sum(il, k, partial); }); };
 	auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
 		const uint64_t t0 = mono_ns();
-		const bool fresh = !keep || !cache->graphs.count(k);
 		Built &b = graph(k, keep, T, hp, build, once);
 		s.d.data[IN_CUR] = partial.data();
 		s.d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
 		s.d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
-		run(b, s.d, fresh, t0);
+		run(b, s.d, t0);
 		for (int c = 0; c < C_N; c++)
 			if (b.carried[c])
 				src[c] = b.carried[c];

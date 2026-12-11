@@ -237,6 +237,7 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 			if (c.st && slot.runner)
 				slot.runner->forget(*c.st);
 			c.st.reset();
+			note_graphs();
 			cpu.unlock();
 			c.finished = true;
 			return;
@@ -252,6 +253,7 @@ void RealCompute::run(std::shared_ptr<RequestState> cp)
 		}
 		if (op.kind == Op::STEP) {
 			step(c, op);
+			note_graphs();
 			cpu.unlock();
 		} else if (op.kind == Op::SNAPSHOT) {
 			std::vector<char> blob;
@@ -421,15 +423,31 @@ void RealCompute::step(RequestState &c, Op &op)
 	});
 }
 
+void RealCompute::note_graphs()
+{
+	if (!slot.runner)
+		return;
+	const GraphStats g = slot.runner->graph_stats();
+	std::lock_guard<std::mutex> l(graphs_mu);
+	graphs = g;
+}
+
 std::string RealCompute::times_line() const
 {
 	const StepTimes &d = times[0], &p = times[1];
-	char b[360];
+	GraphStats g;
+	{
+		std::lock_guard<std::mutex> l(graphs_mu);
+		g = graphs;
+	}
+	char b[512];
 	snprintf(b, sizeof(b),
 		 "steps: decode %llu (computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); prompt %llu of %llu tokens "
-		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); late %.3f s",
+		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); late %.3f s; graphs kept %zu (%.2f MiB, at most "
+		 "%.2f MiB), built %llu, run again %llu, evicted %llu",
 		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.allreduce_ns / 1e9, d.cpu_ns / 1e9, (unsigned long long)p.steps,
 		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.allreduce_ns / 1e9, p.cpu_ns / 1e9,
-		 (d.late_ns + p.late_ns) / 1e9);
+		 (d.late_ns + p.late_ns) / 1e9, g.kept, g.bytes / 1048576.0, g.most / 1048576.0, (unsigned long long)g.built,
+		 (unsigned long long)g.again, (unsigned long long)g.evicted);
 	return b;
 }
