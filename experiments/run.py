@@ -6,7 +6,7 @@
 Writes the plan (runtime/plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
 nodes (compute-node, each logging to node<i>.log, its storage in n<i>/), waits until every node
 says it is ready, then starts one client (client) per prompt, all at once. Faults are
-given in seconds after the clients start:
+given in seconds after the clients start, of a node I or a set of them (0-3,7, as the simulation's):
   kill:I@T      node I killed (SIGKILL)
   restart:I@T   node I started again: its storage is kept (a new incarnation, memory empty)
   stop:I@T1-T2  node I stopped (SIGSTOP) from T1, continued (SIGCONT) at T2
@@ -15,7 +15,10 @@ every request got the tokens of the same model split over P ranks of one process
 --gen: every layer split as the nodes split it, the prompt cut into the same steps, each rank with a
 node's threads, runs/ref/runtime/), no node logged WRONG and none ended by itself. A rank's thread count
 is part of the bits: ggml's attention for one token over 512 positions or more splits the work by
-threads, and adds the pieces in an order that depends on how many there are.
+threads, and adds the pieces in an order that depends on how many there are. With --stops the
+faults leave a shard no node can serve (analysis.survival_odds --draw ... --want infeasible): the
+run passes when every request ends at the clients' --timeout with fewer tokens than asked for, each
+of them the reference's.
 
 Where the processes run: on this host as they are (every node at this host's address), or with
 --emulate DEVICE on the emulator (emulator/, docs/emulator.md; needs root): every node and client in a
@@ -24,11 +27,12 @@ device's link (100 Mbit for duo256m; --loss), its memory bandwidth capped by res
 set of threads: the nodes on them take turns) and its CPU padded to the device's (the plan's pad
 line), the hardware threads of --cpus shared in turn
 (placement interleave: node i on the i-th thread, so that a stage's P nodes are on P different cores;
-with more nodes than shards, the nodes that compute at once on different threads, see placement();
+with more nodes than shards, the nodes that compute at once on different threads, but for two nodes
+of one shard that do not push where a stage has more nodes than threads, see placement();
 checked before the nodes start, and network.json says which process runs in which of the emulator's
 nodes). The default --cpus are CCD 0-2's 45 threads, the first phase's.
-At most 32 node processes on this host without the owner's approval; at most 244 processes emulated,
-nodes and clients (the owner approved about 240 on 2026-12-10: 240 nodes and up to 4 clients).
+At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
+nodes and clients (the owner approved 512 nodes on 2026-12-11, and up to 4 clients).
 --emulate takes a device emulated in real time (dilation 1: duo256m), or host (the network only).
 The run cleans up after itself however it ends: Ctrl-C, SIGTERM, SIGHUP.
 
@@ -71,9 +75,10 @@ RUN_REF = REF / "runtime"
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
 MAX_NODES = 32
-MAX_EMULATED = 244       # processes: nodes and clients
+MAX_EMULATED = 516       # processes: nodes and clients
 DUO_CPUS = "0-23,32-38,40-46,48-54"     # CCD 0-2, 15 threads each (docs/results/fewest-nodes.md)
 MIB = 1 << 20
+EXTRA_ROWS = 2          # the emulator's nodes beyond the processes, rows of the threads (placement())
 
 
 def stage_of(a, i):
@@ -145,7 +150,10 @@ def options(argv=None):
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
-    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2")
+    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node "
+                    "or a set, 0-3,7)")
+    ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
+                    "request must end at --timeout with the reference's first tokens")
     ap.add_argument("--start", action="append", default=[], metavar="K@T",
                     help="request K (from 1) starts at T s, the others at 0 (repeat)")
     ap.add_argument("--storage-mbs", type=float, default=0)
@@ -215,25 +223,48 @@ def write_plan(a, d, place, log_t0):
     return d / "plan.txt"
 
 
+def node_set(text):
+    """0-3,7 -> [0, 1, 2, 3, 7] (ValueError if it is not one)"""
+    out = []
+    for part in text.split(","):
+        lo, dash, hi = part.partition("-")
+        out += range(int(lo), int(hi) + 1) if dash else [int(lo)]
+    return out
+
+
+def set_text(nodes):
+    """[0, 1, 2, 3, 7] -> 0-3,7"""
+    out, nodes = [], sorted(nodes)
+    i = 0
+    while i < len(nodes):
+        j = i
+        while j + 1 < len(nodes) and nodes[j + 1] == nodes[j] + 1:
+            j += 1
+        out.append(f"{nodes[i]}" if i == j else f"{nodes[i]}-{nodes[j]}")
+        i = j + 1
+    return ",".join(out)
+
+
 def faults(specs, N):
     """[(t, what, node)] in time order: what is kill, restart, stop or cont"""
     ev = []
     for f in specs:
         kind, _, rest = f.partition(":")
-        node, _, when = rest.partition("@")
+        nodes, _, when = rest.partition("@")
         try:
-            i = int(node)
+            ids = node_set(nodes)
             if kind == "stop":
                 t1, _, t2 = when.partition("-")
-                ev += [(float(t1), "stop", i), (float(t2), "cont", i)]
+                ev += [(float(t1), "stop", i) for i in ids] + [(float(t2), "cont", i) for i in ids]
             elif kind in ("kill", "restart"):
-                ev.append((float(when), kind, i))
+                ev += [(float(when), kind, i) for i in ids]
             else:
                 sys.exit(f"experiments.run: unknown fault {f}")
         except ValueError:
-            sys.exit(f"experiments.run: --fault {f}: kill:I@T, restart:I@T, stop:I@T1-T2")
-        if not 0 <= i < N:
-            sys.exit(f"experiments.run: --fault {f}: no node {i} of {N}")
+            sys.exit(f"experiments.run: --fault {f}: kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node or a set, 0-3,7)")
+        bad = [i for i in ids if not 0 <= i < N]
+        if bad:
+            sys.exit(f"experiments.run: --fault {f}: no node {bad[0]} of {N}")
     return sorted(ev)
 
 
@@ -295,44 +326,103 @@ class Shim:
         self.lines.append(s)
 
 
-def placement(topo, N, S, P):
+def placement(topo, N, S, P, clients):
     """Which of the emulator's nodes each node process runs in, when they share threads (placement
-    interleave: the emulator's node s on thread s mod T of the spread order, so that consecutive ones
-    are on different threads, and up to about T/2 of them on different cores). The nodes that compute
-    at once are a stage's: every node whose shard at the start is one of the stage's (node n's
-    is n mod S). They must be on different threads, or they would take turns on one, as busy as the
-    padding keeps them (run 1210-060831-e1: stage 0's nodes 0-14 and 225-239 two to a thread, 360 ms
-    a step against 150). So each stage takes the next of the emulator's nodes, the stages in order
-    (up to S nodes, node n in the emulator's node n); in a stage with more nodes than shards, its first
-    nodes (the ones that push) take the threads whose core has no other thread in the stage, each
-    alone on a core, and its other nodes the rest, two to a core where they must."""
+    interleave: the emulator's node s on thread s mod T of the spread order). The emulator has more
+    nodes than there are processes (place_of(): whole rows of T, two more than needed), so that every
+    thread has as many and each stage can take the threads it needs; the clients' are theirs (client k,
+    process N + k, in the emulator's node N + k). The nodes that compute at once are a stage's: every
+    node whose shard at the start is one of the stage's (node n's is n mod S), its first nodes (the
+    ones that push) and the others, which compute the same steps and send nothing unless they take
+    over. Two of them on one thread take turns, as busy as the padding keeps them (run 1210-060831-e1:
+    stage 0's nodes 0-14 and 225-239 two to a thread, 360 ms a step against 150), and one whose core's
+    other thread is busy too has about 57% of the core (docs/emulator.md; the padding spins). So in
+    each stage, the largest first, the first nodes are each on a core no other node of the stage is on,
+    the cores with one thread first (those whose other thread is the host's), and the other nodes on
+    the threads of whole cores, those whose threads have the most of the emulator's nodes left (so that
+    they run out evenly): one a thread, or, with too few, two a thread, two nodes of one shard first.
+    A step of those two is a token's only once the shard's first node is gone and one of them pushes;
+    then, and for a node that took over on a core whose other thread has a node of the stage, that
+    stage's step takes up to twice as long (the pairs are in the log). Returns the slots, how many
+    first nodes are on a core with another node of their stage (none), and the pairs of nodes on one
+    thread."""
     from emulator.cpus import parse_list, topology
-    cpu = [parse_list(topo["nodes"][s]["cpus"])[0] for s in range(N)]
-    info = topology(sorted(set(cpu)))
-    core = {c: info[c][:2] for c in cpu}
-    slot, at, stages = [None] * N, 0, []
+    total = len(topo["nodes"])
+    cpu = {s: parse_list(topo["nodes"][s]["cpus"])[0] for s in range(total)}
+    info = topology(sorted(set(cpu.values())))
+    core = {c: info[c][:2] for c in set(cpu.values())}
+    free = {}                   # thread -> the emulator's nodes on it that no process has, lowest last
+    for s in reversed(range(total)):
+        if not N <= s < N + clients:
+            free.setdefault(cpu[s], []).append(s)
+    threads = {}                # core -> its threads
+    for t in sorted(free):
+        threads.setdefault(core[t], []).append(t)
+    stages = {}
+    for n in range(N):
+        stages.setdefault((n % S) // P, []).append(n)
+    slot, pairs = [None] * N, []
+    for g in sorted(stages, key=lambda g: (-len(stages[g]), g)):
+        first = [n for n in stages[g] if n < S]
+        more = [n for n in stages[g] if n >= S]
+        left = {t: len(v) for t, v in free.items()}
+        lone = sorted((c for c, ts in threads.items() if len(ts) == 1 and left[ts[0]]),
+                      key=lambda c: (-left[threads[c][0]], c))
+        whole = [c for c, ts in threads.items() if len(ts) > 1 and any(left[t] for t in ts)]
+        # the other nodes' cores: whole ones with room on both threads, a thread for each node if there are
+        # cores enough besides those the first nodes need
+        theirs = sorted((c for c in whole if all(left[t] for t in threads[c])),
+                        key=lambda c: (-min(left[t] for t in threads[c]), c))
+        theirs = theirs[:max(0, min(len(whole) - max(0, len(first) - len(lone)), -(-len(more) // 2)))]
+        mine = (lone + sorted((c for c in whole if c not in theirs),
+                              key=lambda c: (-max(left[t] for t in threads[c]), c)))[:len(first)]
+        if len(mine) < len(first):
+            sys.exit(f"experiments.run: stage {g}: {len(first)} first nodes, {len(mine)} cores with room (--cpus)")
+        for n, c in zip(first, mine, strict=True):
+            t = max(threads[c], key=lambda t: (left[t], -t))
+            slot[n] = free[t].pop()
+        room = sorted((t for c in theirs for t in threads[c]), key=lambda t: (-len(free[t]), t))
+        twice = max(0, len(more) - len(room))
+        if twice > len(room) or any(len(free[t]) < 2 for t in room[:twice]):
+            sys.exit(f"experiments.run: stage {g}: {len(stages[g])} nodes, too few threads with room (--cpus)")
+        by_shard = {}
+        for n in more:
+            by_shard.setdefault(n % S, []).append(n)
+        two = [ns[-2:] for ns in by_shard.values() if len(ns) > 1][:twice]
+        rest = [n for n in more if not any(n in p for p in two)]
+        while len(two) < twice:             # two nodes of different shards
+            two.append([rest.pop(), rest.pop()])
+        for (n1, n2), t in zip(two, room[:twice], strict=True):
+            slot[n1], slot[n2] = free[t].pop(), free[t].pop()
+        for n, t in zip(rest, room[twice:], strict=False):
+            slot[n] = free[t].pop()
+        pairs += two
+    # the check, apart from the above: every node placed, once; on every thread at most two of a stage's
+    # nodes, neither a first one; how many first nodes are on a core with another node of their stage
+    shared = 0
+    if None in slot or len(set(slot)) < N:
+        sys.exit("experiments.run: placement: a node without a place, or two in one")
     for g in range(-(-min(N, S) // P)):
-        first = list(range(g * P, min((g + 1) * P, S, N)))
-        more = [n for n in range(S, N) if (n % S) // P == g]
-        window = list(range(at, at + len(first) + len(more)))
-        at += len(window)
-        if more:                # alone on its core in the stage first (a stable sort)
-            on = {}
-            for s in window:
-                on[core[cpu[s]]] = on.get(core[cpu[s]], 0) + 1
-            window.sort(key=lambda s: on[core[cpu[s]]] > 1)
-        for n, s in zip(first + more, window, strict=False):
-            slot[n] = s
-        stages.append((g, first, more))
-    shared = 0                  # first nodes on a core with another node of their stage
-    for g, first, more in stages:
-        cs = [cpu[slot[n]] for n in first + more]
-        if len(set(cs)) < len(cs) or len({core[c] for c in cs[:len(first)]}) < len(first):
-            sys.exit(f"experiments.run: the nodes of stage {g} share threads, or its first nodes cores: "
-                     f"--cpus needs more cores, and a core's two threads at least {P} apart in the spread order "
-                     f"(emulator/cpus.py)")
-        shared += sum(1 for c in cs[:len(first)] if sum(core[x] == core[c] for x in cs) > 1)
-    return slot, shared
+        nodes = [n for n in range(N) if (n % S) // P == g]
+        on_thread = {}
+        for n in nodes:
+            on_thread.setdefault(cpu[slot[n]], []).append(n)
+        if any(len(ns) > 2 or (len(ns) == 2 and min(ns) < S) for ns in on_thread.values()):
+            sys.exit(f"experiments.run: placement: stage {g} has a first node on a thread with another node, or "
+                     f"three on one")
+        cores = [core[cpu[slot[n]]] for n in nodes]
+        shared += sum(1 for n, c in zip(nodes, cores, strict=True) if n < S and cores.count(c) > 1)
+    return slot, shared, pairs
+
+
+def emulated_nodes(n, threads):
+    """the emulator's nodes for n processes on that many threads, and the share of a thread each: as many
+    as there are, or with more processes than threads whole rows of the threads, two more than needed
+    (placement(): with one, 448 nodes and a client did not fit; with two, 512 nodes have the fewest pairs)"""
+    if n <= threads:
+        return n, Fraction(1)
+    rows = -(-n // threads) + EXTRA_ROWS
+    return rows * threads, Fraction(1, rows)
 
 
 @contextmanager
@@ -346,19 +436,22 @@ def place_of(a, d):
     from emulator.devices import DEVICES, cpu_padding
     dev = DEVICES[a.emulate]
     n = a.N + len(a.prompt)
-    threads = len(parse_list(a.cpus))
-    share = Fraction(1, -(-n // threads)) if n > threads else Fraction(1)
-    cfg = h.pi_nodes(f"run{a.N}", n, f"{a.node_mem or dev.memory_mib}M", 1,
+    count, share = emulated_nodes(n, len(parse_list(a.cpus)))
+    cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
                      placement="interleave" if share < 1 else "spread",
                      cpus=a.cpus, device=a.emulate, loss=a.loss, rate=dev.link, rdt=a.emulate != "host", share=share)
     shim = Shim(d)
     with h.up(shim, cfg) as st:
-        slot, shared = placement(st["topo"], a.N, a.stages * a.P, a.P) if share < 1 else (list(range(a.N)), 0)
+        slot, shared, pairs = (placement(st["topo"], a.N, a.stages * a.P, a.P, len(a.prompt)) if share < 1
+                               else (list(range(a.N)), 0, []))
         if a.N > a.stages * a.P:
             shim.log(f"placement: stages' first nodes on a core with another node of their stage: {shared}")
-        where = {s: i for i, s in enumerate(slot)}
+        if pairs:
+            shim.log(f"placement: two nodes of a stage, neither a first one, on one thread: {len(pairs)} threads ("
+                     + ", ".join(f"{n1}+{n2}" for n1, n2 in pairs) + ")")
+        where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the clients'
         (d / "network.json").write_text(json.dumps(
-            {"nodes": [{"process": where.get(s, s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
+            {"nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
                        for s, x in enumerate(st["topo"]["nodes"])]}, indent=1))
         yield Emulated(st, cpu_padding(a.emulate, 1), slot), shim
 
@@ -787,9 +880,14 @@ def run(a, r, prompts, shim):
                         print(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): request {k + 1} starts",
                               flush=True)
                         start_client(k)
+                due = []
                 while pending and pending[0][0] <= now:
-                    t, what, i = pending.pop(0)
-                    print(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): {what} node {i}", flush=True)
+                    due.append(pending.pop(0))
+                for what in dict.fromkeys(w for _, w, _ in due):
+                    ids = [i for _, w, i in due if w == what]
+                    print(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): {what} node{'s' * (len(ids) > 1)} "
+                          f"{set_text(ids)}", flush=True)
+                for _, what, i in due:
                     if what == "restart":
                         r.start_node(i)
                     else:
@@ -814,9 +912,15 @@ def report(a, r, prompts, want, shim, seen):
     lines = []
     for k in range(len(prompts)):
         s = summary_of(r.dir / f"client{k}.out", want[k])
-        ok = ok and s["same"]
-        verdict = "same" if s["same"] else (f"DIFFERENT from token {s['first_diff']}" if s["first_diff"] is not None
-                                            else f"{s['n']} of {len(want[k])} tokens")
+        if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
+            good = s["first_diff"] is None and s["n"] < len(want[k])
+        else:
+            good = s["same"]
+        ok = ok and good
+        verdict = ("same" if s["same"] else f"DIFFERENT from token {s['first_diff']}" if s["first_diff"] is not None
+                   else f"{s['n']} of {len(want[k])} tokens, the reference's")
+        if a.stops:
+            verdict += " (stopped, as it must)" if good else " (it must stop)"
         per = f"{1 / s['rate']:.2f} s a token" if s["rate"] else "-"
         lines.append(f"  request {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "

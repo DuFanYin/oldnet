@@ -11,6 +11,10 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 {
 	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.leaf);
 	lay.set = o.set;
+	if (o.load_ms > 0)
+		lay.load_ms = o.load_ms;
+	if (o.fetch_ms > 0)
+		lay.fetch_ms = o.fetch_ms;
 	lay.set.link_mbit = o.net.rate_mbit;	// M47: the protocol knows its link and the model's sizes
 	lay.set.partial_bytes = (int)o.fc.partial_bytes;
 	lay.set.hidden_bytes = (int)o.fc.hidden_bytes;

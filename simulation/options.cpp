@@ -52,6 +52,8 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--late-s") o.net.late_s = num();
 		// the compute side
 		else if (a == "--step-ms") o.fc.step_ms = num();
+		else if (a == "--load-ms") o.load_ms = num();
+		else if (a == "--fetch-ms") o.fetch_ms = num();
 		else if (a == "--allreduces") o.fc.allreduces = (int)num();
 		else if (a == "--cb-ms") o.fc.cb_ms = num();
 		else if (a == "--late-cb") o.fc.late_cb = num();

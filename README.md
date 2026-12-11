@@ -25,6 +25,7 @@ Results:
 - [docs/results/fewest-nodes.md](docs/results/fewest-nodes.md): the first part: 224 to 640 compute nodes, each equivalent to a Milk-V Duo 256M, against one holding the whole model.
 - [docs/results/speed.md](docs/results/speed.md): the first phase's runtime: correctness, where a token's time goes, several requests, long context, split layers, nodes equivalent to a Raspberry Pi 5 or 4.
 - [docs/results/runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the runtime on 240 compute nodes, each equivalent to a Milk-V Duo 256M: a prompt's chunks, requests at once, recomputing, fetching shards, checkpoints, waits, rule L, and the settings they decide.
+- [docs/results/surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds that the requests can still be completed, the protocol in the simulation (256 to 1024 nodes), and the runtime on 256, 448 and 512 compute nodes, each equivalent to a Milk-V Duo 256M.
 - [docs/results/performance-model.md](docs/results/performance-model.md): a model of decoding speed fitted on the first phase's runs, and the bounds it gives for layouts not built yet.
 
 ## Layout
