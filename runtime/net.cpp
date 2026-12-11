@@ -36,11 +36,11 @@ static sockaddr_in must_addr(const std::string &ip, int port)
 	return a;
 }
 
-// small messages must not wait for Nagle; large buffers; a peer that acknowledges nothing for
-// TCP_TIMEOUT_MS closes the connection (also through keepalives when nothing is being sent)
-static void tune(int fd)
+// small messages must not wait for Nagle; a peer that acknowledges nothing for TCP_TIMEOUT_MS closes the
+// connection (also through keepalives when nothing is being sent)
+void tune(int fd)
 {
-	int one = 1, buf = 8 << 20, tmo = TCP_TIMEOUT_MS, idle = 5, intvl = 2, cnt = 10;
+	int one = 1, buf = TCP_BUF, tmo = TCP_TIMEOUT_MS, idle = 5, intvl = 2, cnt = 10;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &buf, sizeof(buf)) != 0)	// root; else best effort
 		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
@@ -55,21 +55,46 @@ static void tune(int fd)
 
 int listen_on(const std::string &ip, int port)
 {
-	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 	sockaddr_in a = must_addr(ip, port);
-	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 256) != 0)
+	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 || listen(fd, SOMAXCONN) != 0)
 		die("cannot listen on %s:%d: %s", ip.c_str(), port, strerror(errno));
 	return fd;
 }
 
 int accept_one(int lfd)
 {
+	pollfd p = { lfd, POLLIN, 0 };
+	if (poll(&p, 1, -1) != 1)
+		return -1;
 	int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
 	if (fd >= 0)
 		tune(fd);
 	return fd;
+}
+
+int connect_begin(const std::string &ip, int port, int &err)
+{
+	sockaddr_in a;
+	if (!addr_of(ip, port, a))
+		return -1;
+	const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -1;
+	tune(fd);
+	err = connect(fd, (sockaddr *)&a, sizeof(a)) == 0 ? 0 : errno;
+	return fd;
+}
+
+int connect_error(int fd)
+{
+	int err = 0;
+	socklen_t len = sizeof(err);
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0)
+		return errno;
+	return err;
 }
 
 int connect_to(const std::string &ip, int port, int timeout_ms)
@@ -104,36 +129,8 @@ int connect_to(const std::string &ip, int port, int timeout_ms)
 		close(fd);
 		if (now_ns() > end)
 			return -1;
-		usleep(20000);
+		usleep((useconds_t)(CONNECT_RETRY_S * 1e6));
 	}
-}
-
-static bool read_full(int fd, void *buf, size_t n)
-{
-	char *p = (char *)buf;
-	while (n) {
-		ssize_t r = read(fd, p, n);
-		if (r == 0)
-			return false;
-		if (r < 0) {
-			if (errno == EINTR)
-				continue;
-			return false;		// the peer is gone (reset, timed out, unreachable)
-		}
-		p += r;
-		n -= r;
-	}
-	return true;
-}
-
-bool read_msg(int fd, Msg &m)
-{
-	if (!read_full(fd, &m.h, sizeof(m.h)))
-		return false;
-	if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes > (1u << 30))
-		return false;
-	m.data.resize(m.h.bytes);
-	return !m.h.bytes || read_full(fd, m.data.data(), m.h.bytes);
 }
 
 // ---------------------------------------------------------------- datagrams
@@ -168,7 +165,7 @@ void udp_send(int fd, const std::string &ip, int port, const Msg &m)
 	sendmsg(fd, &mh, MSG_DONTWAIT);		// lost if it cannot go now, as on a network
 }
 
-bool udp_recv(int fd, Msg &m, std::string &ip, int &port)
+int udp_recv(int fd, Msg &m, std::string &ip, int &port)
 {
 	static thread_local std::vector<char> buf(MAX_DATAGRAM + 1);
 	sockaddr_in a{};
@@ -177,16 +174,18 @@ bool udp_recv(int fd, Msg &m, std::string &ip, int &port)
 	do
 		r = recvfrom(fd, buf.data(), buf.size(), MSG_DONTWAIT, (sockaddr *)&a, &len);
 	while (r < 0 && errno == EINTR);
+	if (r < 0)
+		return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
 	if (r < (ssize_t)sizeof(m.h))
-		return false;
+		return -1;
 	memcpy(&m.h, buf.data(), sizeof(m.h));
 	if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes != (uint64_t)r - sizeof(m.h))
-		return false;
+		return -1;
 	m.data.assign(buf.data() + sizeof(m.h), buf.data() + r);
 	char s[INET_ADDRSTRLEN];
 	ip = inet_ntop(AF_INET, &a.sin_addr, s, sizeof(s)) ? s : "";
 	port = ntohs(a.sin_port);
-	return true;
+	return 1;
 }
 
 int multicast_rx(const std::string &group, int port, const std::string &if_ip)
@@ -214,90 +213,4 @@ void multicast_setup(int fd, const std::string &if_ip, int ttl, bool loop)
 	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &t, sizeof(t)) != 0 ||
 	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &l, sizeof(l)) != 0)
 		die("cannot send multicast from %s: %s", if_ip.c_str(), strerror(errno));
-}
-
-// ---------------------------------------------------------------- sender
-
-Sender::Sender(size_t cap) : s(std::make_shared<Shared>())
-{
-	s->cap = cap;
-}
-
-void Sender::start_to(const std::string &ip, int port, int timeout_ms)
-{
-	std::thread([sh = s, ip, port, timeout_ms] {
-		const int fd = connect_to(ip, port, timeout_ms);
-		if (fd < 0) {
-			sh->dead_at = now_ns();
-			sh->dead = true;
-		}
-		for (;;) {
-			Msg m;
-			{
-				std::unique_lock<std::mutex> g(sh->mu);
-				sh->cv.wait(g, [&] { return sh->stopping || !sh->q.empty(); });
-				if (sh->stopping)
-					break;
-				m = std::move(sh->q.front());
-				sh->q.pop_front();
-				sh->bytes -= m.data.size();
-				if (sh->dead) {		// never connected, or a write failed: dropped
-					sh->dropped++;
-					continue;
-				}
-			}
-			iovec iov[2] = { { &m.h, sizeof(m.h) }, { m.data.data(), m.data.size() } };
-			const int cnt = m.data.empty() ? 1 : 2;
-			int idx = 0;		// the first piece not yet written whole
-			while (idx < cnt) {
-				ssize_t w = writev(fd, iov + idx, cnt - idx);
-				if (w < 0) {
-					if (errno == EINTR)
-						continue;
-					std::lock_guard<std::mutex> g(sh->mu);	// the peer is gone: the rest dropped
-					sh->dead_at = now_ns();
-					sh->dead = true;
-					sh->dropped += 1 + sh->q.size();
-					sh->q.clear();
-					sh->bytes = 0;
-					break;
-				}
-				while (w > 0) {
-					const size_t take = (size_t)w < iov[idx].iov_len ? (size_t)w : iov[idx].iov_len;
-					iov[idx].iov_base = (char *)iov[idx].iov_base + take;
-					iov[idx].iov_len -= take;
-					w -= take;
-					if (iov[idx].iov_len == 0)
-						idx++;
-				}
-			}
-		}
-		if (fd >= 0)
-			close(fd);
-	}).detach();
-}
-
-void Sender::send(Msg &&m)
-{
-	if (s->dead)
-		return;
-	m.h.bytes = m.data.size();
-	{
-		std::lock_guard<std::mutex> g(s->mu);
-		if (s->bytes + m.data.size() > s->cap) {
-			s->dropped++;
-			return;
-		}
-		s->bytes += m.data.size();
-		s->q.push_back(std::move(m));
-	}
-	s->cv.notify_one();
-}
-
-Sender::~Sender()
-{
-	std::lock_guard<std::mutex> g(s->mu);
-	s->stopping = true;
-	s->q.clear();
-	s->cv.notify_one();
 }

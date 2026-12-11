@@ -137,6 +137,15 @@ Result run(const Options &o, uint64_t seed, bool print)
 		for (const auto &[k, v] : w.by_kind)
 			kinds += std::string(" ") + (k >= 100 && k < 110 ? names[k - 100] : "?") + "=" + std::to_string(v);
 		printf("messages:%s\n", kinds.c_str());
+		static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest" };
+		std::string recs;
+		for (const auto &[k, v] : w.records)
+			recs += std::string(" ") + (k < 8 ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
+				std::to_string(v.second) + "B";
+		printf("records:%s\n", recs.c_str());
+		printf("directories: stale %.3f%% on average, %.3f%% at most (looked at %llu times)\n",
+		       w.stale_looks ? 100 * w.stale_sum / (double)w.stale_looks : 0.0, 100 * w.stale_most,
+		       (unsigned long long)w.stale_looks);
 		std::string why;
 		for (const auto &[k, v] : r.why)
 			why += " \"" + k + "\"=" + std::to_string(v);

@@ -247,6 +247,7 @@ struct NodeProtocol {
 	// the checkpoints this node's storage holds (M45): by request, (shard, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
 	uint64_t last_said = 0, rng = 0;
+	uint32_t digest_turn = 0;	// the digests it answered: where the next answer's groups begin
 	int via = -1;			// the node that passed on the message being handled (-1: none)
 	// What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 	// by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
@@ -321,8 +322,11 @@ struct NodeProtocol {
 	void record_msg(const Msg &m);
 	void learn(int x, int32_t shard_, bool ready_, uint64_t version);
 	uint64_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
-	std::vector<char> versions() const;
+	int groups() const { return (lay.N + DIGEST_GROUP - 1) / DIGEST_GROUP; }
+	uint64_t digest(int g) const;			// of the versions this node has of group g's nodes
+	std::vector<char> versions(const std::vector<int> &gs) const;	// of groups gs' nodes (REC_VERSIONS)
 	void versions_due();
+	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
 	void records_of_msg(const Msg &m);
 	void assign_msg(const Msg &m);

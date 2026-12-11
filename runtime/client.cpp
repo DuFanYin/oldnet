@@ -6,7 +6,8 @@
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since the client began
 //   recomputations <n> assigns <n>    how often it recomputed the request, assigned a shard a node
-// Exit code 0 when it has them all; 2 if the timeout came first (what it had is written).
+// Exit code 0 when it has them all; 2 if the timeout came first, 3 if it was asked to end (SIGINT, SIGTERM,
+// SIGHUP) first (what it had is written either way).
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,8 @@
 #include "model/util.h"
 #include "protocol/client.h"
 #include "runtime/endpoint.h"
+#include "runtime/log.h"
+#include "runtime/process.h"
 
 static void write_out(const std::string &path, const ClientProtocol &c)
 {
@@ -64,10 +67,12 @@ int main(int argc, char **argv)
 	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0 || !req_id)
 		die("usage: client --plan <file> --id <n> --ip <ip> --port <p> --req-id <c> --prompt <file> --n-gen <k> "
 		    "--out <file> [--timeout <s>]");
-	signal(SIGPIPE, SIG_IGN);
+	process_setup();
 	const Plan plan = read_plan(plan_path);
 	if (id < plan.lay.N)
 		die("a client's id is at least the number of nodes, %d", plan.lay.N);
+	if (plan.log_t0)
+		log_since(plan.log_t0);
 	std::vector<int32_t> prompt;
 	{
 		FILE *f = fopen(prompt_path.c_str(), "r");
@@ -92,6 +97,12 @@ int main(int argc, char **argv)
 	client.start(t0);
 	int code = 0;
 	size_t had = 0;
+	loop.on_signal([&](int sig) {
+		if (ends_process(sig)) {
+			code = 3;
+			loop.stop();
+		}
+	});
 	loop.run(client.tick_ns(), [&] {
 		const uint64_t t = now_ns();
 		client.tick(t);
@@ -107,8 +118,8 @@ int main(int argc, char **argv)
 			loop.stop();
 		}
 	});
+	process_ending();
 	net.log("client " + std::to_string(id) + ": " + net.counts_line());
 	write_out(out_path, client);
-	fflush(stderr);
-	_exit(code);
+	return code;
 }

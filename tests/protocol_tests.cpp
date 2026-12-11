@@ -2361,14 +2361,14 @@ static void test_record_versions()
 	CHECK(after.record_version > before.record_version);
 	n.message(5 * S, record_msg(after.record(false), 0));
 	CHECK(!n.directory[0].ready && n.version_of(0) == after.record_version);
-	// node 5 learns it in the exchange: node 4's versions; back, the record node 4 lacks (node 5's own)
-	// and node 5's versions, as it has older ones; then the records node 5 lacks
+	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
+	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
 	NodeProtocol m(lay, 5, io5);
 	m.start(6 * S, 1, lay.stores[5]);
 	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
 	v.h.flags = REC_VERSIONS;
 	v.h.src = 4;
-	v.data = n.versions();
+	v.data = n.versions({ 0 });
 	m.message(7 * S, std::move(v));
 	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && io5.out[0].second.h.flags == REC_OF &&
 	      io5.out[1].first == 4 && io5.out[1].second.h.flags == REC_VERSIONS2);
@@ -2380,6 +2380,112 @@ static void test_record_versions()
 	m.message(9 * S, std::move(io.out[0].second));
 	CHECK(m.version_of(0) == after.record_version && m.directory[0].shard == 0 && !m.directory[0].ready);
 	CHECK(m.version_of(4) == n.record_version && m.directory[4].shard == 0 && m.directory[4].ready);
+}
+
+// the digest node n tells in the directory's anti-entropy
+static Msg digest_msg(const NodeProtocol &n)
+{
+	Writer w;
+	for (int g = 0; g < n.groups(); g++)
+		w.put<uint64_t>(n.digest(g));
+	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	m.h.flags = REC_DIGEST;
+	m.h.src = n.id;
+	m.data = std::move(w.d);
+	return m;
+}
+
+// the groups a REC_VERSIONS or REC_VERSIONS2 holds
+static std::vector<int> groups_in(const Msg &m)
+{
+	Reader r(m.data);
+	std::vector<int> gs;
+	const int32_t k = r.get<int32_t>();
+	for (int i = 0; i < k && r.ok; i++) {
+		const int32_t g = r.get<int32_t>();
+		gs.push_back(g);
+		for (int x = 0; x < DIGEST_GROUP && r.left >= 8; x++)
+			r.get<uint64_t>();
+	}
+	return gs;
+}
+
+// The directory's anti-entropy by digests: nodes whose directories agree exchange a digest only; one
+// newer entry costs its group's versions and its record; when more groups differ than a datagram holds,
+// an answer takes some and the next begins elsewhere; the records passed on are as many as a datagram
+// holds; two nodes that know nothing of each other's directories come to agree, every message a datagram.
+static void test_directory_digest()
+{
+	Layout lay = layout_of(2, 2, 200, 2, 0);	// 7 groups of 32 nodes, the last of 8
+	CHECK(lay.N == 200);
+	FakeIo ia, ib, ic;
+	NodeProtocol a(lay, 0, ia), b(lay, 1, ib), c(lay, 2, ic);
+	a.start(1 * S, 1, lay.stores[0]);
+	b.start(1 * S, 1, lay.stores[1]);
+	c.start(1 * S, 1, lay.stores[2]);
+	CHECK(a.groups() == 7 && digest_msg(a).data.size() == 56);
+	// a and b know only themselves: their digests differ in group 0 alone
+	b.message(2 * S, digest_msg(a));
+	CHECK(ib.out.size() == 1 && ib.out[0].first == 0 && ib.out[0].second.h.flags == REC_VERSIONS &&
+	      groups_in(ib.out[0].second) == std::vector<int>{ 0 });
+	a.message(2 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(ia.out.size() == 2 && ia.out[0].second.h.flags == REC_OF && ia.out[1].second.h.flags == REC_VERSIONS2);
+	b.message(3 * S, std::move(ia.out[0].second));
+	b.message(3 * S, std::move(ia.out[1].second));
+	ia.out.clear();
+	CHECK(b.version_of(0) == a.record_version && ib.out.size() == 1 && ib.out[0].second.h.flags == REC_OF);
+	a.message(4 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(a.version_of(1) == b.record_version && ia.out.empty());
+	b.message(5 * S, digest_msg(a));	// they agree: nothing comes back
+	CHECK(ib.out.empty());
+	// c has the records of every node: all of b's groups differ from c's; an answer holds 4 (a datagram of
+	// 1200 bytes), each answer starting one group further on (b has answered once already, a's digest: from
+	// group 1, then from group 2)
+	std::vector<PassedOn> all;
+	for (int x = 3; x < lay.N; x++)
+		all.push_back({ x, lay.home(x), true, ((uint64_t)1 << 32) + 1 });
+	c.message(6 * S, passed_on_msg(all, 3));
+	c.message(6 * S, passed_on_msg({ { 0, lay.home(0), false, a.record_version }, { 1, lay.home(1), false, b.record_version } }, 3));
+	b.message(7 * S, digest_msg(c));
+	b.message(7 * S, digest_msg(c));
+	CHECK(ib.out.size() == 2 && groups_in(ib.out[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
+	      groups_in(ib.out[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
+	      ib.out[0].second.data.size() <= (size_t)lay.set.datagram_max);
+	c.message(8 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(ic.out.size() == 1 && ic.out[0].second.h.flags == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.set.datagram_max &&
+	      ic.out[0].second.data.size() + 20 > (size_t)lay.set.datagram_max);
+	ic.out.clear();
+	// b and c exchange until they agree: every message a datagram, a few exchanges
+	std::map<int, std::pair<NodeProtocol *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
+	int exchanges = 0;
+	bool small = true;
+	for (; exchanges < 40; exchanges++) {
+		bool agree = true;
+		for (int g = 0; g < b.groups(); g++)
+			agree = agree && b.digest(g) == c.digest(g);
+		if (agree)
+			break;
+		(exchanges % 2 ? b : c).message((9 + exchanges) * S, digest_msg(exchanges % 2 ? c : b));
+		for (bool moved = true; moved;) {
+			moved = false;
+			for (auto &[id, nio] : at) {
+				std::vector<std::pair<int, Msg>> out = std::move(nio.second->out);
+				nio.second->out.clear();
+				for (auto &[to, m] : out) {
+					small = small && m.data.size() <= (size_t)lay.set.datagram_max;
+					if (at.count(to)) {
+						at[to].first->message((9 + exchanges) * S, std::move(m));
+						moved = true;
+					}
+				}
+			}
+		}
+	}
+	CHECK(exchanges > 2 && exchanges < 20 && small);
+	CHECK(b.version_of(199) == ((uint64_t)1 << 32) + 1 && c.version_of(1) == b.record_version);
 }
 
 // An input that does not fit the state (a position other than the state's) is logged once and dropped,
@@ -2530,6 +2636,7 @@ int main()
 	test_relay_middle();
 	test_start_with_checkpoints();
 	test_record_versions();
+	test_directory_digest();
 	test_start_at_zero();
 	test_wrong_input_dropped();
 	test_load_failed();

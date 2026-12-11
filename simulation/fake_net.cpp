@@ -258,6 +258,18 @@ void World::reset(Conn &c)
 	c.pumping = false;
 }
 
+void World::tally(const Msg &m)
+{
+	delivered++;
+	by_kind[m.h.type]++;
+	bytes += m.data.size();
+	if (m.h.type == K_RECORD) {
+		auto &r = records[m.h.flags];
+		r.first++;
+		r.second += sizeof(MsgHeader) + m.data.size();
+	}
+}
+
 // A message the receiver's process takes in (D7: the one way in, whatever held it).
 void World::hand(int to, Msg &&m)
 {
@@ -268,9 +280,7 @@ void World::hand(int to, Msg &&m)
 			dropped++;
 			return;
 		}
-		delivered++;
-		by_kind[m.h.type]++;
-		bytes += m.data.size();
+		tally(m);
 		mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ m.h.type);
 		cl.c->message(now, std::move(m));
 		return;
@@ -284,9 +294,7 @@ void World::hand(int to, Msg &&m)
 		nd.held.push_back(std::move(m));
 		return;
 	}
-	delivered++;
-	by_kind[m.h.type]++;
-	bytes += m.data.size();
+	tally(m);
 	mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ m.h.type);
 	if (m.h.type == K_ASSIGN || m.h.type == K_RELAY) {	// watched: does it take a shard's farthest usable state away
 		std::vector<std::pair<uint32_t, int>> last_of;

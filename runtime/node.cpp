@@ -1,11 +1,12 @@
 // compute-node --plan <file> --id <n>: node n of a run (plan.h). Its protocol (protocol/) on
 // a real network (endpoint.h), the model (compute.h) and a storage that outlives the process
-// (store.h). It runs until it is killed.
+// (store.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM, SIGHUP: it then writes its counts,
+// ends its threads and what its storage still had to write, and exits 0). SIGUSR1: its counts, now.
 #include <algorithm>
-#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -15,7 +16,9 @@
 #include "runtime/compute.h"
 #include "runtime/fetch.h"
 #include "runtime/endpoint.h"
+#include "runtime/log.h"
 #include "runtime/mem.h"
+#include "runtime/process.h"
 #include "runtime/store.h"
 
 namespace {
@@ -49,10 +52,6 @@ struct Stalls {
 		}
 	}
 };
-
-// SIGUSR1: the counts now (experiments.run asks for them before it ends the run)
-std::atomic<bool> counts_asked{ false };
-void ask_counts(int) { counts_asked = true; }
 
 // what the protocol sent of values and pulled (NodeProtocol::Counts), and the most bytes of values it kept
 std::string protocol_counts(const NodeProtocol &k)
@@ -89,12 +88,13 @@ int main(int argc, char **argv)
 	}
 	if (plan_path.empty() || id < 0)
 		die("usage: compute-node --plan <file> --id <n>");
+	process_setup();
 	tight_malloc();
-	signal(SIGPIPE, SIG_IGN);
-	signal(SIGUSR1, ask_counts);
 	const Plan plan = read_plan(plan_path);
 	if (id >= plan.lay.N)
 		die("node %d: the plan has %d nodes", id, plan.lay.N);
+	if (plan.log_t0)
+		log_since(plan.log_t0);
 	Loop loop;
 	std::unique_ptr<NodeProtocol> protocol;
 	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop,
@@ -119,19 +119,36 @@ int main(int argc, char **argv)
 	shards.start();
 	protocol->start(now_ns(), disk.incarnation, disk.shards(), disk.held);
 	uint64_t last_counts = now_ns(), last_stalls = now_ns();
+	bool counts_asked = false;	// experiments.run asks for them before it ends the run
+	int ended_by = 0;
+	loop.on_signal([&](int sig) {
+		if (ends_process(sig)) {
+			ended_by = sig;
+			loop.stop();
+		} else if (sig == SIGUSR1)
+			counts_asked = true;
+	});
+	auto counts = [&] {
+		last_counts = now_ns();
+		net.log(me + net.counts_line());
+		net.log(me + protocol_counts(*protocol));
+		net.log(me + cmp.times_line());
+	};
 	Stalls stalls;
 	loop.run(protocol->tick_ns(), [&] {
 		protocol->tick(now_ns());
-		if (now_ns() - last_counts > 10000000000ULL || counts_asked.exchange(false)) {	// every 10 s, or asked
-			last_counts = now_ns();
-			net.log(me + net.counts_line());
-			net.log(me + protocol_counts(*protocol));
-			net.log(me + cmp.times_line());
+		if (now_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked
+			counts_asked = false;
+			counts();
 		}
 		if (now_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = now_ns();
 			stalls.check(*protocol, last_stalls, net);
 		}
 	});
-	return 0;
+	process_ending();
+	net.log(me + "asked to end (" + strsignal(ended_by) + ")");
+	counts();
+	return 0;	// its threads ended, its storage written, as what holds them goes (RealCompute, ShardServer,
+			// DiskStore)
 }

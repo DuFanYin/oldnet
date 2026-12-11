@@ -1,6 +1,7 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
 // (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
-// (plan.h), an all-reduce's sum and the CPU's turns (compute.h, shard.h).
+// (plan.h), an all-reduce's sum and the CPU's turns (compute.h, shard.h), the protocol's network
+// (endpoint.h, loop.h) on the loopback.
 //
 //   runtime-tests        every test; a line per test, and "N failed" at the end (exit 1 if any)
 #include <netinet/in.h>
@@ -22,6 +23,7 @@
 
 #include "model/util.h"
 #include "runtime/compute.h"
+#include "runtime/endpoint.h"
 #include "runtime/net.h"
 #include "runtime/fetch.h"
 #include "runtime/plan.h"
@@ -423,6 +425,210 @@ void test_turns()
 	CHECK((order == std::vector<int>{ 0, 1, 2, 3 }));
 }
 
+// a shard server destroyed while it serves a fetch: its threads end at once, the fetch fails
+void test_shard_server_ends()
+{
+	const int p = port_next++;
+	auto *srv = new ShardServer(LO, p, 1, [](int q) { return q == 3; });	// 1 MB/s: 5 MB take 5 s
+	srv->start();
+	std::atomic<bool> ok{ true };
+	std::thread t([&] { ok = fetch_shard(LO, p, 3, 5000000, 20, never); });
+	usleep(300000);
+	const uint64_t t0 = now_ns();
+	delete srv;
+	CHECK(since(t0) < 1);
+	t.join();
+	CHECK(!ok);
+}
+
+// ---- the protocol's network (endpoint.h), endpoints on one loop, on the loopback
+
+Plan plan_of(const std::vector<int> &ports)
+{
+	Plan p;
+	for (int pt : ports)
+		p.addr.push_back({ LO, pt });
+	return p;
+}
+
+// the loop run until done() or s seconds: whether done
+bool run_until(Loop &loop, double s, const std::function<bool()> &done)
+{
+	const uint64_t end = now_ns() + (uint64_t)(s * 1e9);
+	bool ok = false;
+	loop.run(1000000, [&] {
+		if (done()) {
+			ok = true;
+			loop.stop();
+		} else if (now_ns() > end)
+			loop.stop();
+	});
+	return ok;
+}
+
+Msg numbered(int k, size_t bytes)
+{
+	Msg m = make_msg(1, (uint32_t)k, 0, 0, 0);
+	m.data.resize(bytes);
+	for (size_t i = 0; i < bytes; i++)
+		m.data[i] = (char)(k * 31 + i * 7);
+	return m;
+}
+
+bool intact(const Msg &m, int k, size_t bytes)
+{
+	if (m.h.req_id != (uint32_t)k || m.data.size() != bytes || m.h.bytes != bytes)
+		return false;
+	for (size_t i = 0; i < bytes; i++)
+		if (m.data[i] != (char)(k * 31 + i * 7))
+			return false;
+	return true;
+}
+
+// messages of every size, some written in many pieces (3 MiB, the socket's buffer 1 MiB) and read across
+// turns: all come, whole and in order
+void test_messages_in_order()
+{
+	Loop loop;
+	const int pa = port_next++, pb = port_next++;
+	const Plan plan = plan_of({ pa, pb });
+	std::vector<Msg> got;
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
+	a.start();
+	b.start();
+	auto size = [](int k) { return k % 50 == 7 ? (size_t)(3u << 20) + k : (size_t)(k * 997) % 5000; };
+	for (int k = 0; k < 200; k++)
+		a.send(1, numbered(k, size(k)));
+	CHECK(run_until(loop, 10, [&] { return got.size() == 200; }));
+	for (int k = 0; k < 200; k++)
+		CHECK(intact(got[k], k, size(k)));
+	CHECK(a.counts.lost == 0 && a.queued_bytes() == 0 && a.connections_out() == 1 && b.connections_in() == 1);
+}
+
+// a message to itself comes in the loop's next pass, not inside the call that sends it
+void test_to_itself()
+{
+	Loop loop;
+	const int pa = port_next++;
+	const Plan plan = plan_of({ pa });
+	std::vector<Msg> got;
+	Endpoint a(plan, 0, LO, pa, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
+	a.start();
+	a.send(0, numbered(5, 10));
+	CHECK(got.empty());
+	CHECK(run_until(loop, 1, [&] { return got.size() == 1; }));
+	CHECK(intact(got[0], 5, 10) && a.connections_out() == 0);
+}
+
+// nobody listens: the connect given up after CONNECT_S, the message lost; for CONNECT_S after, the messages to
+// that peer lost at once; the one after that makes a new connection
+void test_port_closed()
+{
+	Loop loop;
+	const int pa = port_next++, pb = port_next++;
+	const Plan plan = plan_of({ pa, pb });
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	const uint64_t t0 = now_ns();
+	a.send(1, numbered(0, 10));
+	CHECK(a.connections_out() == 1);
+	CHECK(run_until(loop, 3, [&] { return a.counts.lost == 1; }));
+	CHECK(since(t0) >= CONNECT_S * 0.95 && since(t0) < CONNECT_S + 0.5);
+	CHECK(a.connections_out() == 0);
+	a.send(1, numbered(1, 10));
+	CHECK(a.counts.lost == 2 && a.connections_out() == 0);
+	run_until(loop, CONNECT_S + 0.1, never);
+	a.send(1, numbered(2, 10));
+	CHECK(a.counts.lost == 2 && a.connections_out() == 1);
+}
+
+// a peer that starts listening after the first message to it (within CONNECT_S): the connect tried again,
+// the message not lost
+void test_peer_starts_late()
+{
+	Loop loop;
+	const int pa = port_next++, pb = port_next++;
+	const Plan plan = plan_of({ pa, pb });
+	std::vector<Msg> got;
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	std::unique_ptr<Endpoint> b;
+	a.start();
+	const uint64_t t0 = now_ns();
+	a.send(1, numbered(0, 10));
+	CHECK(run_until(loop, 3, [&] {
+		if (!b && since(t0) > 0.3) {
+			b = std::make_unique<Endpoint>(plan, 1, LO, pb, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
+			b->start();
+		}
+		return got.size() == 1;
+	}));
+	CHECK(intact(got[0], 0, 10) && a.counts.lost == 0);
+}
+
+// the peer's process gone (its sockets closed): the connection reset, what it held lost, the next message lost,
+// and the messages for CONNECT_S after; then a new connection to the peer started again
+void test_reset()
+{
+	Loop loop;
+	const int pa = port_next++, pb = port_next++;
+	const Plan plan = plan_of({ pa, pb });
+	std::vector<Msg> got;
+	auto deliver = [&](Msg &&m) { got.push_back(std::move(m)); };
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	auto b = std::make_unique<Endpoint>(plan, 1, LO, pb, loop, deliver);
+	b->start();
+	a.send(1, numbered(0, 10));
+	CHECK(run_until(loop, 3, [&] { return got.size() == 1; }));
+	b.reset();
+	CHECK(run_until(loop, 1, [&] { return a.connections_out() == 0; }));	// its end seen
+	a.send(1, numbered(1, 10));
+	CHECK(a.counts.lost == 1);
+	a.send(1, numbered(2, 10));
+	CHECK(a.counts.lost == 2);
+	b = std::make_unique<Endpoint>(plan, 1, LO, pb, loop, deliver);
+	b->start();
+	run_until(loop, 0.5, never);
+	a.send(1, numbered(3, 10));		// less than CONNECT_S after the failure
+	CHECK(a.counts.lost == 3 && a.connections_out() == 0);
+	run_until(loop, CONNECT_S - 0.4, never);
+	a.send(1, numbered(4, 10));
+	CHECK(run_until(loop, 3, [&] { return got.size() == 2; }));
+	CHECK(intact(got[1], 4, 10) && a.counts.lost == 3);
+}
+
+// a peer that takes the connection and reads nothing: what waits for it is at most OUT_BUDGET beyond its first
+// message, the rest lost; the loop goes on
+void test_budget()
+{
+	Loop loop;
+	const int pa = port_next++, pb = port_next++;
+	const Plan plan = plan_of({ pa, pb });
+	const int lfd = listen_on(LO, pb);	// the kernel takes the connection; nobody reads
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	const size_t mib = 1u << 20, whole = mib + sizeof(MsgHeader);
+	for (int k = 0; k < 40; k++)
+		a.send(1, numbered(k, mib));
+	CHECK(a.counts.lost == 40 - Endpoint::OUT_BUDGET / whole);
+	CHECK(a.queued_bytes() == Endpoint::OUT_BUDGET / whole * whole);
+	std::atomic<bool> posted{ false };
+	std::thread t([&] {
+		usleep(200000);
+		loop.post([&] { posted = true; });
+	});
+	const bool came = run_until(loop, 2, [&] { return posted.load(); });
+	t.join();
+	CHECK(came);
+	CHECK(a.queued_bytes() < Endpoint::OUT_BUDGET && a.connections_out() == 1);	// some written
+	const uint64_t lost = a.counts.lost;
+	for (int k = 0; k < 40; k++)
+		a.send(1, numbered(k, mib));
+	CHECK(a.queued_bytes() <= Endpoint::OUT_BUDGET && a.counts.lost > lost);
+	close(lfd);
+}
+
 struct Test {
 	const char *name;
 	void (*f)();
@@ -449,6 +655,13 @@ int main()
 		{ "plan_pad", test_plan_pad },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },
+		{ "shard_server_ends", test_shard_server_ends },
+		{ "messages_in_order", test_messages_in_order },
+		{ "to_itself", test_to_itself },
+		{ "port_closed", test_port_closed },
+		{ "peer_starts_late", test_peer_starts_late },
+		{ "reset", test_reset },
+		{ "budget", test_budget },
 	};
 	for (const Test &t : tests) {
 		const int before = failed;

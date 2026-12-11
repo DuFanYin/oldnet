@@ -8,28 +8,41 @@
 //   asked:    "ONSH", u32 shard, u64 bytes
 //   answered: u32 1 (the bytes follow) or 0 (not stored here)
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <mutex>
 #include <string>
+#include <thread>
 
 constexpr int FETCH_PORT_OFFSET = 1000;
 
 // The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch.
 // holds(shard) is asked from those threads. pace_mbs > 0: no faster than that in all, however many
 // fetches it serves at once (the source's storage read; on one host with no emulated links, the link
-// too).
+// too). Destroyed, it takes no more and cuts the fetches it serves short; its threads end first.
 struct ShardServer {
 	ShardServer(const std::string &ip, int port, double pace_mbs, std::function<bool(int)> holds);
+	~ShardServer();
 	void start();
 
 private:
+	struct Serving {
+		std::thread t;
+		int fd = -1;
+		bool done = false;	// under mu: its socket closed
+	};
 	std::string ip;
 	int port;
 	double pace_mbs;
 	std::function<bool(int)> holds;
+	int lfd = -1;
+	std::atomic<bool> stopping{ false };
+	std::thread acceptor;
 	std::mutex mu;
-	uint64_t paced = 0;		// when the bytes reserved so far have been read, at pace_mbs
+	std::list<Serving> serving;	// under mu
+	uint64_t paced = 0;		// when the bytes reserved so far have been read, at pace_mbs (under mu)
 	uint64_t reserve(uint64_t bytes);	// when these bytes, read after those, are read
 	void serve(int fd);
 };

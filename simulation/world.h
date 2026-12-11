@@ -55,8 +55,8 @@ struct NetConfig {
 	double core_mbit = 1000;	// an access switch's link to the core switch, each way
 	double loss = 0;		// datagrams lost at random
 	double jitter = 0;		// a message takes up to this fraction longer, at random
-	double tcp_timeout_s = 20;	// a connection whose path is broken this long is reset
-	double connect_s = 1;		// a connect gives up after this long; sends this long after are lost
+	double tcp_timeout_s = TCP_TIMEOUT_S;	// a connection whose path is broken this long is reset
+	double connect_s = CONNECT_S;		// a connect gives up after this long; sends this long after are lost
 	bool queue = false;		// M47: messages queue on each endpoint's link up and its link down, first
 					// in first out (shards fetched still share the links apart from them)
 	double dup = 0;			// M47: datagrams delivered twice, at random
@@ -197,7 +197,7 @@ struct World {
 		std::set<int> a, b;
 		bool oneway = false;	// M47: only from a to b (b non-empty)
 	};
-	// a sender's connection to an endpoint (the runtime's Sender), for the sender's life
+	// a sender's connection to an endpoint (the runtime's Endpoint::Peer), for the sender's life
 	struct Conn {
 		enum State { CONNECTING, UP, RESET, DEAD } st = CONNECTING;
 		uint64_t since = 0;		// CONNECTING: begun; DEAD: failed
@@ -248,6 +248,14 @@ struct World {
 	uint64_t hash = 1469598103934665603ULL;	// of every event handled (FNV-1a)
 	uint64_t delivered = 0, dropped = 0, bytes = 0;
 	std::map<int, uint64_t> by_kind;	// messages delivered, by kind
+	// records (K_RECORD) delivered, by why they were told (flags): how many, bytes with the header
+	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;
+	// how stale the directories are, looked at every second: of the entries the nodes that are on have of
+	// the other nodes that are on, the share older than that node's record
+	double stale_sum = 0, stale_most = 0;
+	uint64_t stale_looks = 0, stale_next = 0;
+	void look_at_directories();
+	void tally(const Msg &m);	// a message delivered, counted
 	std::vector<std::string> wrong;		// lines logged as WRONG
 	std::map<std::string, int> counts;	// by what the protocols and clients logged (shown, not checked)
 	uint64_t last_fault = 0, last_work = 0;	// when the last fault began or ended; when a step or a shard load last ended

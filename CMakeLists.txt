@@ -64,8 +64,8 @@ add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 
 # runtime/: the protocol on real nodes and clients (processes, sockets, the model)
-add_library(runtime STATIC runtime/net.cpp runtime/plan.cpp runtime/endpoint.cpp runtime/fetch.cpp runtime/store.cpp
-            runtime/shard.cpp runtime/compute.cpp)
+add_library(runtime STATIC runtime/net.cpp runtime/log.cpp runtime/loop.cpp runtime/process.cpp runtime/plan.cpp
+            runtime/endpoint.cpp runtime/fetch.cpp runtime/store.cpp runtime/shard.cpp runtime/compute.cpp)
 target_link_libraries(runtime protocol model pthread)
 add_executable(runtime-tests tests/runtime_tests.cpp)
 target_link_libraries(runtime-tests runtime)

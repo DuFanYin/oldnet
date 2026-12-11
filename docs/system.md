@@ -56,9 +56,11 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `client.cpp` | program `client`: one request's client |
 | `compute` | the compute side on the model: a thread per request, the all-reduces and their sum, snapshots, restores |
 | `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU, taken in turn (`Turns`) |
-| `endpoint` | a process's network for the protocol: TCP, UDP, multicast to its stage |
-| `net` | TCP connections, each written by a sender thread of its own; UDP; multicast |
-| `loop.h` | the one thread that touches the protocol |
+| `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's; UDP; multicast to its stage; what waits to go out within a budget, what comes in handled as it is read |
+| `loop` | the one thread that runs the protocol and its network: an epoll of its sockets, timers, functions other threads post and signals; the sockets read and written by coroutines |
+| `net` | sockets: TCP, UDP, multicast |
+| `log` | the process's log, from any thread, written at once |
+| `process` | what a node's or a client's process does first (signals to its loop, file descriptors) and last |
 | `store` | a node's storage, which outlives its process: its incarnation, the shards it stores, checkpoints |
 | `fetch` | fetching a shard from a node whose storage holds it |
 | `plan` | the plan file every node and client of a run reads (`experiments/run/` writes it) |

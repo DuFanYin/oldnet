@@ -42,15 +42,43 @@ void NodeProtocol::tell(uint16_t why, const std::vector<int> &whom, uint32_t ech
 			to(n, Msg(m), false);
 }
 
-// Anti-entropy of the directory: every poll period a node tells one node picked at random the
-// versions of the records it has; the two send each other the records the other lacks.
+// Anti-entropy of the directory: every poll period a node tells one node picked at random a digest of the
+// versions of the records it has, a number by group of DIGEST_GROUP nodes (REC_DIGEST). For the groups whose
+// digests differ, the other answers with its versions of them (REC_VERSIONS); then the two send each other
+// the records the other lacks (REC_OF). Every answer is at most a datagram: what does not fit goes at a
+// later exchange (the digests still differ).
 
-// the versions of the records this node has, by node: its own and its directory's
-std::vector<char> NodeProtocol::versions() const
+namespace {
+
+uint64_t mix(uint64_t z)	// splitmix64's
+{
+	z += 0x9e3779b97f4a7c15ULL;
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
+} // namespace
+
+// A sum, not an exclusive or: versions have a structure (an incarnation and a count of changes), which an
+// exclusive or of them would cancel in patterns
+uint64_t NodeProtocol::digest(int g) const
+{
+	uint64_t d = 0;
+	for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++)
+		d += mix(mix((uint64_t)x) ^ version_of(x));
+	return d;
+}
+
+std::vector<char> NodeProtocol::versions(const std::vector<int> &gs) const
 {
 	Writer w;
-	for (int x = 0; x < lay.N; x++)
-		w.put<uint64_t>(version_of(x));
+	w.put<int32_t>((int32_t)gs.size());
+	for (int g : gs) {
+		w.put<int32_t>(g);
+		for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++)
+			w.put<uint64_t>(version_of(x));
+	}
 	return std::move(w.d);
 }
 
@@ -62,30 +90,77 @@ void NodeProtocol::versions_due()
 	int n = (int)((rng >> 33) % (uint64_t)(lay.N - 1));
 	n += n >= id;
 	Msg m = msg(K_RECORD);
-	m.h.flags = REC_VERSIONS;
-	m.data = versions();
+	m.h.flags = REC_DIGEST;
+	Writer w;
+	for (int g = 0; g < groups(); g++)
+		w.put<uint64_t>(digest(g));
+	m.data = std::move(w.d);
 	to(n, std::move(m), false);
 }
 
-// Told the versions another node has: the records this node has newer go back to it (REC_OF); when it has
-// some newer, this node's versions go back too (REC_VERSIONS2), unless they were themselves an answer.
+// the groups of gs that one datagram's REC_VERSIONS holds, from the k-th on (so that, when more differ than
+// fit, the next answer starts elsewhere)
+static std::vector<int> fitting(const std::vector<int> &gs, size_t k, int datagram_max)
+{
+	const size_t per = 4 + (size_t)DIGEST_GROUP * 8;
+	std::vector<int> out;
+	for (size_t i = 0; i < gs.size(); i++)
+		if (out.empty() || 4 + (out.size() + 1) * per <= (size_t)datagram_max)
+			out.push_back(gs[(k + i) % gs.size()]);
+	return out;
+}
+
+// Told another node's digest: this node's versions of the groups whose digests differ go back
+void NodeProtocol::digest_msg(const Msg &m)
+{
+	Reader r(m.data);
+	std::vector<int> differ;
+	for (int g = 0; g < groups(); g++) {
+		const uint64_t theirs = r.get<uint64_t>();
+		if (!r.ok)
+			return;
+		if (theirs != digest(g))
+			differ.push_back(g);
+	}
+	if (differ.empty())
+		return;
+	Msg a = msg(K_RECORD);
+	a.h.flags = REC_VERSIONS;
+	a.data = versions(fitting(differ, digest_turn++, set.datagram_max));
+	to(m.h.src, std::move(a), false);
+}
+
+// Told the versions another node has of some groups: the records of them this node has newer go back to it
+// (REC_OF, as many as a datagram holds); of the groups where it has some newer, this node's versions go back
+// too (REC_VERSIONS2), unless they were themselves an answer.
 void NodeProtocol::versions_msg(const Msg &m)
 {
 	Reader r(m.data);
 	Writer w;
 	int k = 0;
-	bool older = false;
+	std::vector<int> older;
 	w.put<int32_t>(0);
-	for (int x = 0; x < lay.N && r.left >= 8; x++) {
-		const uint64_t theirs = r.get<uint64_t>(), mine = version_of(x);
-		older = older || theirs > mine;
-		if (mine <= theirs)
-			continue;
-		w.put<int32_t>(x);
-		w.put<int32_t>(x == id ? shard : directory[x].shard);
-		w.put<uint32_t>(x == id ? ready : directory[x].ready);
-		w.put<uint64_t>(mine);
-		k++;
+	const int32_t n = r.get<int32_t>();
+	for (int i = 0; i < n && r.ok; i++) {
+		const int32_t g = r.get<int32_t>();
+		if (!r.ok || g < 0 || g >= groups())
+			return;
+		bool newer = false;
+		for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++) {
+			const uint64_t theirs = r.get<uint64_t>(), mine = version_of(x);
+			if (!r.ok)
+				return;
+			newer = newer || theirs > mine;
+			if (mine <= theirs || w.d.size() + 20 > (size_t)set.datagram_max)
+				continue;
+			w.put<int32_t>(x);
+			w.put<int32_t>(x == id ? shard : directory[x].shard);
+			w.put<uint32_t>(x == id ? ready : directory[x].ready);
+			w.put<uint64_t>(mine);
+			k++;
+		}
+		if (newer)
+			older.push_back(g);
 	}
 	if (k) {
 		memcpy(w.d.data(), &k, 4);
@@ -94,10 +169,10 @@ void NodeProtocol::versions_msg(const Msg &m)
 		a.data = std::move(w.d);
 		to(m.h.src, std::move(a), false);
 	}
-	if (older && m.h.flags == REC_VERSIONS) {
+	if (!older.empty() && m.h.flags == REC_VERSIONS) {
 		Msg a = msg(K_RECORD);
 		a.h.flags = REC_VERSIONS2;
-		a.data = versions();
+		a.data = versions(fitting(older, 0, set.datagram_max));
 		to(m.h.src, std::move(a), false);
 	}
 }
@@ -129,6 +204,10 @@ void NodeProtocol::record_msg(const Msg &m)
 	const int src = m.h.src;
 	if (src >= lay.N)
 		return;
+	if (m.h.flags == REC_DIGEST) {
+		digest_msg(m);
+		return;
+	}
 	if (m.h.flags == REC_VERSIONS || m.h.flags == REC_VERSIONS2) {
 		versions_msg(m);
 		return;

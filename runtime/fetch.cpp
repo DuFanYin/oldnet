@@ -25,9 +25,10 @@ struct Ask {
 };
 
 // A fetch fills whatever buffers its connection has, and the kernel charges them to the node's
-// memory (its cgroup's sock): the 8 MB every connection of the protocol gets (net.cpp, doubled by
-// the kernel) came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200. 1 MB still holds far
+// memory (its cgroup's sock): 8 MB (doubled by the kernel), what every connection of the protocol had
+// then, came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200. 1 MB still holds far
 // more than the link's bandwidth-delay product (100 Mbit x 1 ms is 12.5 KB; 1 Gbit x 8 ms, 1 MB).
+// (The protocol's connections have TCP_BUF, net.h, 1 MB too since.)
 constexpr int FETCH_BUF = 1 << 20;
 
 void small_buffers(int fd)
@@ -86,17 +87,55 @@ ShardServer::ShardServer(const std::string &ip_, int port_, double pace, std::fu
 
 void ShardServer::start()
 {
-	const int lfd = listen_on(ip, port);
-	std::thread([this, lfd] {
+	lfd = listen_on(ip, port);
+	acceptor = std::thread([this] {
 		for (;;) {
 			const int fd = accept_one(lfd);
-			if (fd >= 0) {
-				small_buffers(fd);
-				std::thread([this, fd] { serve(fd); }).detach();
-			} else
+			if (stopping) {
+				if (fd >= 0)
+					close(fd);
+				return;
+			}
+			if (fd < 0) {
 				usleep(10000);
+				continue;
+			}
+			small_buffers(fd);
+			std::lock_guard<std::mutex> g(mu);
+			for (auto it = serving.begin(); it != serving.end();)	// those over, joined
+				if (it->done) {
+					it->t.join();
+					it = serving.erase(it);
+				} else
+					++it;
+			Serving &s = serving.emplace_back();
+			s.fd = fd;
+			s.t = std::thread([this, &s] {
+				serve(s.fd);
+				std::lock_guard<std::mutex> l(mu);
+				close(s.fd);
+				s.done = true;
+			});
 		}
-	}).detach();
+	});
+}
+
+ShardServer::~ShardServer()
+{
+	if (lfd < 0)
+		return;
+	stopping = true;
+	shutdown(lfd, SHUT_RDWR);	// the acceptor's wait ends
+	acceptor.join();
+	close(lfd);
+	{
+		std::lock_guard<std::mutex> g(mu);
+		for (Serving &s : serving)
+			if (!s.done)
+				shutdown(s.fd, SHUT_RDWR);	// its reads and writes end
+	}
+	for (Serving &s : serving)
+		s.t.join();
 }
 
 uint64_t ShardServer::reserve(uint64_t bytes)
@@ -108,21 +147,18 @@ uint64_t ShardServer::reserve(uint64_t bytes)
 	return paced;
 }
 
+// one fetch; its socket closed by the caller
 void ShardServer::serve(int fd)
 {
 	Ask ask;
-	if (!read_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC) {
-		close(fd);
+	if (!read_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC)
 		return;
-	}
 	const uint32_t yes = holds((int)ask.shard) ? 1 : 0;
-	if (!write_all(fd, &yes, sizeof(yes)) || !yes) {
-		close(fd);
+	if (!write_all(fd, &yes, sizeof(yes)) || !yes)
 		return;
-	}
 	std::vector<char> buf(CHUNK, 0);
 	uint64_t sent = 0;
-	while (sent < ask.bytes) {
+	while (sent < ask.bytes && !stopping) {
 		const size_t n = (size_t)std::min<uint64_t>(CHUNK, ask.bytes - sent);
 		const uint64_t due = reserve(n);
 		if (!write_all(fd, buf.data(), n))
@@ -134,7 +170,6 @@ void ShardServer::serve(int fd)
 	shutdown(fd, SHUT_WR);
 	char c;
 	read_all(fd, &c, 1, 1000);	// the other side closes once it has them all
-	close(fd);
 }
 
 bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s,

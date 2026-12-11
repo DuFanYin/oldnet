@@ -88,8 +88,13 @@ constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it
 constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
 					// has them: int32 how many, then each: int32 the node, int32 its shard,
 					// uint32 ready, uint64 the version
-constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has, uint64
-constexpr uint16_t REC_VERSIONS2 = 6;	// by node (anti-entropy; 2: in answer, not answered again)
+constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the records the sender has, of some groups of
+					// DIGEST_GROUP nodes: int32 how many groups, then each: int32 the group, then
+					// uint64 a version by node of it (anti-entropy; an answer to a digest)
+constexpr uint16_t REC_VERSIONS2 = 6;	// the same, in answer to REC_VERSIONS: not answered again
+constexpr uint16_t REC_DIGEST = 7;	// not a record: a digest of the versions the sender has, uint64 by group of
+					// DIGEST_GROUP nodes
+constexpr int DIGEST_GROUP = 32;
 
 constexpr int32_t NO_STATE = INT32_MIN;
 

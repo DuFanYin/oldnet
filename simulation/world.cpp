@@ -116,10 +116,37 @@ void World::run_until(uint64_t t, const std::function<bool()> &stop)
 		queue.pop();
 		now = e.t;
 		e.fn();
+		if (now >= stale_next) {	// read only: the run is the same with or without it
+			look_at_directories();
+			stale_next = now + 1000000000ULL;
+		}
 		if (stop && stop())
 			return;
 	}
 	now = t;
+}
+
+void World::look_at_directories()
+{
+	uint64_t entries = 0, stale = 0;
+	for (int i = 0; i < lay.N; i++) {
+		const NodeProtocol *a = nodes[i].protocol.get();
+		if (!a || nodes[i].power == Power::off)
+			continue;
+		for (int x = 0; x < lay.N; x++) {
+			const NodeProtocol *b = nodes[x].protocol.get();
+			if (x == i || !b || nodes[x].power == Power::off)
+				continue;
+			entries++;
+			stale += a->directory[x].version < b->record_version;
+		}
+	}
+	if (!entries)
+		return;
+	const double s = (double)stale / (double)entries;
+	stale_sum += s;
+	stale_most = std::max(stale_most, s);
+	stale_looks++;
 }
 
 uint64_t World::moves() const
