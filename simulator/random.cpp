@@ -1,0 +1,287 @@
+// Runs with faults drawn from the seed (--random N; docs/simulation.md). Predicted before any run: every
+// request done; no recomputation that was not needed; no node left behind; no assignment that took a
+// shard's last usable state away.
+//
+// Each seed also draws the world's switches (links that queue, datagrams doubled and late, the
+// compute side's answers late and stale ones coming back, a memory bound, access switches) and the
+// three more kinds of fault (nodes stopped, a switch down, nodes killed at random), unless the
+// option is given: then it holds for every seed.
+#include <algorithm>
+#include <cstdio>
+
+#include "simulator/simulation.h"
+
+Options drawn(const Options &base, int seed)
+{
+	Options o = base;
+	auto given = [&](const char *k) { return base.given.count(k) > 0; };
+	if (!given("stages"))	// the small shape unless one is given
+		o.G = 3;
+	if (!given("P"))
+		o.P = 3;
+	if (!given("replicas"))
+		o.R = 2;
+	if (!given("spares"))
+		o.spares = 4;
+	o.seed = (uint64_t)seed;
+	if (!given("n-gen"))
+		o.n_gen = base.longer ? 160 : 40;
+	if (!given("seconds"))
+		o.seconds = 3000;
+	if (base.prefill && !given("prompt"))
+		o.prompt = 256;
+	const int S = o.G * o.P, N = S * o.R + o.spares;
+	Rng rng((uint64_t)seed + 7777);		// the faults: kills, restarts, cuts
+	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the three more kinds of fault
+	auto uni = [](Rng &r, double a, double b) { return a + (b - a) * r.uniform(); };
+	auto pick = [&](int n) { return (int)(rng.next() % (uint64_t)n); };
+	auto sample = [&](std::vector<int> from, int k) {
+		std::vector<int> out;
+		while (k-- > 0 && !from.empty()) {
+			const int i = pick((int)from.size());
+			out.push_back(from[i]);
+			from.erase(from.begin() + i);
+		}
+		return out;
+	};
+	auto list = [](const std::vector<int> &v) {
+		std::string s;
+		for (int x : v)
+			s += (s.empty() ? "" : ",") + std::to_string(x);
+		return s;
+	};
+	auto span = [](double a, double b) {
+		char buf[64];
+		snprintf(buf, sizeof(buf), "@%.3f-%.3f", a, b);
+		return std::string(buf);
+	};
+	std::vector<int> every(N);
+	for (int i = 0; i < N; i++)
+		every[i] = i;
+	if (base.hard) {
+		if (!given("loss"))
+			o.net.loss = 0.05;
+		if (!given("jitter"))
+			o.net.jitter = 0.5;
+		if (!given("slow"))
+			o.slow = sample(every, 2);
+	}
+	// the switches
+	if (!given("queue") && !given("no-queue"))
+		o.net.queue = sw.uniform() < 0.5;
+	const double p_dup = sw.uniform(), dup = uni(sw, 0.01, 0.1);
+	if (!given("dup"))
+		o.net.dup = p_dup < 0.3 ? dup : 0;
+	const double p_late = sw.uniform(), late = uni(sw, 0.005, 0.03);
+	if (!given("late"))
+		o.net.late = p_late < 0.3 ? late : 0;
+	const double p_lcb = sw.uniform(), lcb = uni(sw, 0.2, 1);
+	if (!given("late-cb"))
+		o.fc.late_cb = p_lcb < 0.5 ? lcb : 0;
+	const double cb = uni(sw, 0, 5);
+	if (!given("cb-ms"))
+		o.fc.cb_ms = cb;
+	const double p_mem = sw.uniform();	// the node's 200 MiB: not with prompts of whole
+						// chunks at once on a node unless only one is let in (n_pre)
+	if (!given("mem-mb"))
+		o.fc.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) ? 200 : 0;
+	// access switches with a core switch between them: of S nodes each (a replica of every shard; a stage's partial
+	// sums go to the nodes under the other switches one by one), or of a stage's nodes each (the emulator's)
+	const double p_leaf = sw.uniform();
+	if (!given("leaf") && !given("leaf-stages")) {
+		o.leaf = p_leaf < 0.15 ? S : 0;
+		o.leaf_stages = p_leaf >= 0.15 && p_leaf < 0.3 ? 1 : 0;
+	}
+	const int leaves = o.leaf > 0 ? (N + o.leaf - 1) / o.leaf : o.leaf_stages > 0 ? (o.G + o.leaf_stages - 1) / o.leaf_stages : 1;
+	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
+	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
+	Rng st(mix64((uint64_t)seed, 0x7374));
+	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
+	if (!given("storage-mbs") && p_st < 0.3)
+		o.fc.storage_mbs = mbs;
+
+	int n_clients = o.requests;
+	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
+		const double t1 = uni(rng, 2, 25);
+		char buf[96];
+		if (rng.uniform() < 0.5)
+			snprintf(buf, sizeof(buf), "cut:0-%d|c0@%.3f-%.3f", N - 1, t1, t1 + uni(rng, 1, 30));
+		else
+			snprintf(buf, sizeof(buf), "cut:0-%d|c0@%.3f", N - 1, t1);
+		o.faults.push_back(buf);
+		o.delegate = t1 + uni(rng, 0.1, 3);
+		n_clients++;
+	}
+	// every shard has a node, and every shard a node that stores it, whichever `unknown` more nodes go
+	const Layout lay = ring_layout(o.G, o.P, N, o.store, o.leaf);
+	std::set<int> dead;
+	int unknown = 0;		// nodes killed at random: which, not known here
+	auto viable = [&](const std::set<int> &d, int more) {
+		if (N - (int)d.size() - more < S)
+			return false;
+		for (int q = 0; q < S; q++) {
+			int stored = 0;
+			for (int n = 0; n < N; n++)
+				stored += !d.count(n) && lay.stores[n].count(q);
+			if (stored <= more)
+				return false;
+		}
+		return true;
+	};
+	double t = base.prefill ? 0.5 : 3.0;
+	const double t0 = t;
+	// nodes killed at random, as many as cannot leave a shard without a node, or without a node that stores it, whichever they
+	// are (drawn first: the kills drawn after are restarts)
+	const bool p_rand = sw.uniform() < 0.2;
+	int k_rand = 1 + (int)(sw.next() % 2);
+	while (k_rand > 0 && !viable(dead, k_rand))
+		k_rand--;
+	if (p_rand && k_rand > 0)
+		unknown = k_rand;
+	const int n_faults = base.longer ? 3 + pick(7) : 1 + pick(3);
+	for (int f = 0; f < n_faults; f++) {
+		t += uni(rng, 0, base.longer ? 15 : 8);
+		const int kind = pick(base.csever ? 6 : 4);	// 0, 1: kill; 2: partition; 3: severing; 4, 5: a client's
+		if (kind <= 1) {
+			const std::vector<int> ks = sample(every, 1 + pick(N / 3));
+			std::set<int> d = dead;
+			d.insert(ks.begin(), ks.end());
+			if (!viable(d, unknown))
+				continue;
+			const bool back = (base.hard && rng.uniform() < 0.5) || unknown > 0;
+			const double t2 = t + uni(rng, 3, 20);
+			for (int n : ks) {
+				if (dead.count(n))
+					continue;
+				char buf[64];
+				if (back)
+					snprintf(buf, sizeof(buf), "%s:%d@%.3f-%.3f", base.wipes ? "wipe" : "restart", n, t, t2);
+				else
+					snprintf(buf, sizeof(buf), "kill:%d@%.3f", n, t);
+				o.faults.push_back(buf);
+			}
+			if (!back)
+				dead = d;
+		} else if (kind == 2) {
+			std::string a = list(sample(every, 2 + pick(N / 2 - 1)));
+			if (n_clients > 1)	// several clients can fall on either side
+				for (int c = 0; c < n_clients; c++)
+					if (rng.uniform() < 0.5)
+						a += ",c" + std::to_string(c);
+			o.faults.push_back("cut:" + a + span(t, t + uni(rng, 0.5, 25)));
+		} else if (kind == 3) {
+			const std::vector<int> a = sample(every, 1 + pick(4));
+			std::vector<int> rest;
+			for (int n : every)
+				if (std::find(a.begin(), a.end(), n) == a.end())
+					rest.push_back(n);
+			const char *k = base.oneway && rng.uniform() < 0.5 ? "oneway:" : "cut:";
+			o.faults.push_back(k + list(a) + "|" + list(sample(rest, 1 + pick(6))) + span(t, t + uni(rng, 0.5, 25)));
+		} else {
+			const std::string nodes_ = list(sample(every, 1 + pick(6))), cl = "c" + std::to_string(pick(n_clients));
+			const int way = base.oneway ? pick(3) : 0;	// both ways; nodes to the client; the client to nodes
+			o.faults.push_back((way == 0 ? "cut:" + nodes_ + "|" + cl : way == 1 ? "oneway:" + nodes_ + "|" + cl : "oneway:" + cl + "|" + nodes_) +
+					   span(t, t + uni(rng, 0.5, 25)));
+		}
+	}
+	// the three more kinds of fault, in the same span of time
+	const double t_end = std::max(t, t0 + 5);
+	if (sw.uniform() < 0.4) {		// nodes stopped (a process that does not run: its kernel takes its messages)
+		const int k = 1 + (int)(sw.next() % 3);
+		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 20);
+		for (int i = 0; i < k; i++) {
+			char buf[64];
+			snprintf(buf, sizeof(buf), "stop:%d@%.3f-%.3f", (int)(sw.next() % (uint64_t)N), t1, t2);
+			o.faults.push_back(buf);
+		}
+	}
+	if (sw.uniform() < 0.25) {		// a switch down: an access switch's nodes, or the core (the clients apart)
+		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 10);
+		const bool core = leaves == 1 || sw.uniform() < 0.5;
+		const int l = (int)(sw.next() % (uint64_t)leaves);
+		o.faults.push_back((core ? std::string("core") : "leaf:" + std::to_string(l)) + span(t1, t2));
+	}
+	if (unknown > 0) {
+		char buf[64];
+		snprintf(buf, sizeof(buf), "killrand:%.6f@%.3f", (unknown - 0.25) / N, uni(sw, t0, t_end));
+		o.faults.push_back(buf);
+	}
+	return o;
+}
+
+int random_runs(const Options &base)
+{
+	if (base.given.count("fault") || (base.deleg && base.given.count("delegate"))) {
+		fprintf(stderr, "--random draws the faults (and --deleg the delegate) itself, seed by seed\n");
+		return 2;
+	}
+	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, pre = 0, pre0 = 0;
+	uint64_t refused = 0, delivered = 0, moves = 0;
+	std::map<std::string, int> why, on;
+	std::vector<double> pauses;
+	for (int seed = base.first; seed < base.first + base.random; seed++) {
+		const Options o = drawn(base, seed);
+		for (const std::string &f : o.faults)
+			on[f.substr(0, f.find_first_of(":@"))]++;
+		on["queue"] += o.net.queue;
+		on["dup"] += o.net.dup > 0;
+		on["late"] += o.net.late > 0;
+		on["late-cb"] += o.fc.late_cb > 0;
+		on["mem-mb"] += o.fc.mem_mb > 0;
+		on["leaf"] += o.leaf > 0;
+		on["storage-mbs"] += o.fc.storage_mbs != base.fc.storage_mbs;
+		if (o.leaf_stages > 0)
+			on["leaf-stages"]++;
+		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full
+		total++;
+		recomputations += r.recomputations;
+		ended_broken += r.ended_broken > 0;
+		moves = std::max(moves, r.moves);
+		pre = std::max(pre, r.pre);
+		pre0 = std::max(pre0, r.pre0);
+		refused += r.refused;
+		delivered += r.delivered;
+		for (const auto &[k, n] : r.why)
+			why[k] += n;
+		if (r.done)
+			pauses.push_back(r.pause);
+		if (base.each && (r.recomputations || r.pause >= 10)) {	// which seeds have which recomputations, long pauses
+			std::string w;
+			for (const auto &[k, n] : r.why)
+				w += " " + std::to_string(n) + " x \"" + k + "\"";
+			printf("  seed %d: pause %.1f s, recomputations %d, their shards:%s\n", seed, r.pause, r.recomputations, w.c_str());
+		}
+		if (!r.ok) {
+			bad++;
+			if (bad <= 12) {
+				std::string f;
+				for (const std::string &s : o.faults)
+					f += " --fault " + s;
+				for (int n : o.slow)
+					f += " --slow " + std::to_string(n);
+				printf("  seed %d: done %d, recomputations %d (%s)%s%s\n", seed, r.done, r.recomputations, describe(o).c_str(), f.c_str(),
+				       o.delegate >= 0 ? (" --delegate " + std::to_string(o.delegate)).c_str() : "");
+				for (size_t i = 0; i < r.problems.size() && i < 4; i++)
+					printf("      PROBLEM: %s\n", r.problems[i].c_str());
+			}
+		}
+	}
+	std::sort(pauses.begin(), pauses.end());
+	std::string w, sws;
+	for (const auto &[k, n] : why)
+		w += " " + std::to_string(n) + " x \"" + k + "\"";
+	for (const auto &[k, n] : on)
+		sws += " " + k + " " + std::to_string(n);
+	printf("random faults, seeds %d - %d: %d of %d with a problem (not done, a recomputation or an assignment that should not have "
+	       "been, a node left behind)\n", base.first, base.first + base.random - 1, bad, total);
+	printf("  recomputations %d, their shards:%s\n", recomputations, w.empty() ? " none" : w.c_str());
+	if (!pauses.empty())
+		printf("  longest pause: median %.1f s, nine in ten under %.1f s, the most %.1f s\n", pauses[pauses.size() / 2],
+		       pauses[pauses.size() * 9 / 10], pauses.back());
+	printf("  messages a run %.0f thousand; ended with a shard without a usable state (not computed again) %d; "
+	       "most moves in a run %llu; assignments not taken %llu\n", delivered / 1e3 / std::max(1, total), ended_broken,
+	       (unsigned long long)moves, (unsigned long long)refused);
+	printf("  the most requests a node had in their prompt at once %d, a node of stage 0 (by its home shard) %d\n", pre, pre0);
+	printf("  runs with each fault and switch:%s\n", sws.c_str());
+	return bad ? 1 : 0;
+}

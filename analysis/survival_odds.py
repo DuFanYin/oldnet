@@ -44,7 +44,7 @@ from emulator import git_version
 from emulator.stats import fmt_list
 from experiments import ROOT
 
-S_PHASE2 = 224                  # 14 stages of 16 (the design notes, 12-09)
+S_PHASE2 = 224                  # 14 stages of 16: the fewest nodes that hold the model (docs/results/fewest-nodes.md)
 STORES = (3, 5, 8)
 NODES = (256, 448, 512, 768, 1024, 2048, 4096)
 FRACTIONS = (0.10, 0.25, 0.50, 0.75)

@@ -1,6 +1,6 @@
 # Many nodes killed at once: the odds, the simulation, and 256 to 512 emulated nodes
 
-N nodes serve 224 shards (14 stages of 16). Node n's home shard is n mod 224 and its storage holds c shards, the home and the next c − 1. A fraction of the nodes, drawn at random, is killed at once. Can the requests still be completed, bit for bit, and how long do they stop? Three answers, 2026-12-11: the exact odds (`analysis/survival_odds.py`), the protocol in the simulation (260 runs), and the runtime's processes on 256, 448 and 512 emulated Milk-V Duo 256M (`experiments/run.py --emulate duo256m --stages 14 --P 16 --store 5 --storage-mbs 20`, [experiments.md](../experiments.md); the device as in [runtime-240-nodes.md](runtime-240-nodes.md)). Every token any run here gave, simulated or real, was the reference's, and no node logged a WRONG line.
+N nodes serve 224 shards (14 stages of 16). Node n's home shard is n mod 224 and its storage holds c shards, the home and the next c − 1. A fraction of the nodes, drawn at random, is killed at once. Can the requests still be completed, bit for bit, and how long do they stop? Three answers, 2026-12-11: the exact odds (`analysis/survival_odds.py`), the protocol in the simulation (260 runs), and the runtime's processes on 256, 448 and 512 emulated Milk-V Duo 256M (`experiments.run --emulate duo256m --stages 14 --P 16 --store 5 --storage-mbs 20`, [experiments.md](../experiments.md); the device as in [runtime-240-nodes.md](runtime-240-nodes.md)). Every token any run here gave, simulated or real, was the reference's, and no node logged a WRONG line.
 
 ## When it can be done
 
@@ -64,7 +64,7 @@ R9 gives each shard that has lost all its nodes a node, one shard at a time: a n
 
 ### The emulator at 448 and 512
 
-Before the kill a token took 3.99-4.27 s at 448 and 4.56-5.46 s at 512 (medians), against 3.17 s at 256 (step 4: 3.20 s at 240); without loss the simulation gives the same time at every N. The stages' first nodes, which make every token and are each alone on a core, computed a step 18% slower at 448 than at 256 (0.183 s against 0.155 s; stage 13, 0.276 against 0.225 s), while the all-reduces took no longer. At 448 every stage has 32 nodes computing each step, at 256 16 (32 in stages 0 and 1). Why the first nodes are slower is not known (the cores' clock with more of them busy, the caches and memory they share, the emulator's turns); the times at 448 and 512 are an upper bound of what the devices would take.
+Before the kill a token took 3.99-4.27 s at 448 and 4.56-5.46 s at 512 (medians), against 3.17 s at 256 (3.20 s at 240: [runtime-240-nodes.md](runtime-240-nodes.md)); without loss the simulation gives the same time at every N. The stages' first nodes, which make every token and are each alone on a core, computed a step 18% slower at 448 than at 256 (0.183 s against 0.155 s; stage 13, 0.276 against 0.225 s), while the all-reduces took no longer. At 448 every stage has 32 nodes computing each step, at 256 16 (32 in stages 0 and 1). Why the first nodes are slower is not known (the cores' clock with more of them busy, the caches and memory they share, the emulator's turns); the times at 448 and 512 are an upper bound of what the devices would take.
 
 ## Not fixed here
 

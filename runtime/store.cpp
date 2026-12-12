@@ -10,7 +10,8 @@
 #include <ctime>
 #include <fstream>
 
-#include "model/util.h"
+#include "base/clock.h"
+#include "base/util.h"
 #include "runtime/net.h"
 
 // Whole or not at all: written to path.tmp, synced, renamed into place (the rename does not outlive
@@ -218,7 +219,7 @@ void DiskStore::at_rate(uint64_t t0, size_t bytes) const
 		sleep_ns(want - took);
 }
 
-// P5: an incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
+// An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
 void DiskStore::incarnation_kept(uint32_t v)
 {
 	incarnation = v;

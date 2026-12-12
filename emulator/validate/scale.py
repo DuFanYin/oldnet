@@ -1,6 +1,5 @@
 """Idle nodes at scale: does the emulated network come up, hold its graph and keep multicast to its
-stage with hundreds of nodes? (the design notes, step 1; run as root in the
-container, nothing up before)
+stage with hundreds of nodes? (run as root in the container, nothing up before)
 
   docker exec -u root oldnet uv run -m emulator.validate.scale --nodes 128 256 512 \
       --topologies star tree leaf-spine ring

@@ -2,11 +2,11 @@
 // port. All of it on the loop's thread (loop.h): what reads and writes its sockets are coroutines.
 //
 // - send: reliable and in order per peer while the connection holds: one outgoing TCP connection a peer, which
-//   goes as the simulation's (World::Conn, the times in protocol/wire.h): made on the first message to the peer
-//   (a refusal tried again every CONNECT_RETRY_S, given up after CONNECT_S: what it was given is lost); written
-//   as fast as the socket takes it; reset when a write fails or the peer closes it (its process gone): what it
-//   held is lost, and the next message to the peer too; then for CONNECT_S every message to the peer is lost,
-//   and the one after makes a new connection. Whoever needs a message asks again (R3, R4).
+//   goes as the simulation's (World::Conn; the times and conn_send in protocol/wire.h): made on the first message
+//   to the peer (a refusal tried again every CONNECT_RETRY_S, given up after CONNECT_S: what it was given is
+//   lost); written as fast as the socket takes it; reset when a write fails or the peer closes it (its process
+//   gone): what it held is lost, and the next message to the peer too; then for CONNECT_S every message to the
+//   peer is lost, and the one after makes a new connection. Whoever needs a message asks again (R3, R4).
 // - What waits to be written, to all peers together, is at most OUT_BUDGET bytes, beyond one message a peer:
 //   a message that does not fit is lost (R1).
 // - What comes in is handled as it is read, a message at a time: there is no queue between the sockets and
@@ -25,7 +25,7 @@
 #include <map>
 #include <string>
 
-#include "protocol/node.h"
+#include "protocol/io.h"
 #include "runtime/loop.h"
 #include "runtime/plan.h"
 
@@ -57,7 +57,7 @@ struct Endpoint : Net {
 
 private:
 	struct Peer {
-		enum State { IDLE, CONNECTING, UP, RESET, DEAD } st = IDLE;
+		ConnState st = ConnState::IDLE;
 		uint64_t since = 0;	// DEAD: since when
 		std::deque<Msg> q;	// to be written, in order, the first maybe in part
 		size_t off = 0;		// bytes of the first written

@@ -1,0 +1,354 @@
+// The protocol's tests (main.cpp): a node's directory of the other nodes' records, the records' versions (a node
+// whose storage was wiped too), the directory's anti-entropy.
+#include "tests/protocol/harness.h"
+
+// Its lists, kept by shard, are what a scan of every entry gives, in the same order, whatever records
+// it takes (newer ones only), and it never lists itself.
+void test_directory()
+{
+	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const int self = 5;
+	Directory d(lay, self);
+	auto scan = [&](auto in) {
+		std::vector<int> out;
+		for (int n = 0; n < lay.N; n++)
+			if (n != self && in(n, d[n]))
+				out.push_back(n);
+		return out;
+	};
+	auto check = [&] {
+		for (int q = 0; q < lay.S; q++) {
+			const int g = lay.stage(q), k = lay.rank(q);
+			auto near = [&](int s) { return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k)); };
+			CHECK(d.holders(q) == scan([&](int, const DirectoryEntry &e) { return e.shard == q && e.ready; }));
+			CHECK(d.neighbours(q) == scan([&](int n, const DirectoryEntry &e) { return near(e.shard) || near(lay.home(n)); }));
+			CHECK(d.checkpoint_holders(q) ==
+			      scan([&](int n, const DirectoryEntry &e) { return e.shard == q || lay.stores[n].count(q); }));
+			CHECK(d.storers_off(q) == scan([&](int n, const DirectoryEntry &e) { return e.shard != q && lay.stores[n].count(q); }));
+		}
+		for (int g = 0; g < lay.G; g++)
+			CHECK(d.stage_holders(g) ==
+			      scan([&](int, const DirectoryEntry &e) { return e.shard >= 0 && lay.stage(e.shard) == g && e.ready; }));
+	};
+	check();
+	uint64_t rng = 7;
+	auto draw = [&](uint64_t m) {
+		rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+		return (int)((rng >> 33) % m);
+	};
+	for (int i = 0; i < 2000; i++) {
+		const int n = draw(lay.N);
+		const DirectoryEntry was = d[n];
+		const uint64_t v = was.version + (uint64_t)draw(3);	// a third of them not newer: not taken
+		const int32_t q = draw(lay.S + 1) - 1;		// -1 now and then: on no shard
+		const bool ready = draw(2);
+		d.learn(n, q, ready, v);
+		if (n != self && v > was.version)
+			CHECK(d[n].shard == q && d[n].ready == ready && d[n].version == v);
+		else
+			CHECK(d[n].shard == was.shard && d[n].ready == was.ready && d[n].version == was.version);
+		check();
+	}
+	CHECK(d.holders(-1).empty() && d.holders(lay.S).empty() && d.stage_holders(lay.G).empty());
+	// a telling of a record is taken once, at its version
+	d.learn(3, 2, true, 1u << 21);
+	CHECK(d[3].counter == 0 && !d.told(3, 1u << 20, 4) && d.told(3, 1u << 21, 4) && !d.told(3, 1u << 21, 4) && d.told(3, 1u << 21, 5));
+	CHECK(d[3].counter == 5);
+}
+
+// A record's version is the node's incarnation and a count of the record's changes: a later incarnation's
+// is newer, however many restarts there were; so it is in the directories and in their exchange
+void test_record_versions()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io, io0, io5;
+	NodeProtocol n(lay, 4, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	NodeProtocol before(lay, 0, io0);	// node 0 at its 4095th start, then at its 4096th
+	before.start(2 * S, 4095, lay.stores[0]);
+	before.loaded(2 * S + 1, before.load_epoch, true);
+	n.message(3 * S, record_msg(before.record(false), 0));
+	CHECK(n.directory[0].ready && n.version_of(0) == before.record_version);
+	NodeProtocol after(lay, 0, io0);
+	after.start(4 * S, 4096, lay.stores[0]);
+	CHECK(after.record_version > before.record_version);
+	n.message(5 * S, record_msg(after.record(false), 0));
+	CHECK(!n.directory[0].ready && n.version_of(0) == after.record_version);
+	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
+	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
+	NodeProtocol m(lay, 5, io5);
+	m.start(6 * S, 1, lay.stores[5]);
+	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	v.h.flags = REC_VERSIONS;
+	v.h.src = 4;
+	v.data = n.versions({ 0 });
+	m.message(7 * S, std::move(v));
+	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && why_of(io5.out[0].second) == REC_OF &&
+	      io5.out[1].first == 4 && why_of(io5.out[1].second) == REC_VERSIONS2);
+	io.out.clear();
+	n.message(8 * S, std::move(io5.out[0].second));
+	CHECK(n.version_of(5) == m.record_version && n.directory[5].shard == 1 && !n.directory[5].ready);
+	n.message(8 * S, std::move(io5.out[1].second));
+	CHECK(io.out.size() == 1 && io.out[0].first == 5 && why_of(io.out[0].second) == REC_OF);
+	m.message(9 * S, std::move(io.out[0].second));
+	CHECK(m.version_of(0) == after.record_version && m.directory[0].shard == 0 && !m.directory[0].ready);
+	CHECK(m.version_of(4) == n.record_version && m.directory[4].shard == 0 && m.directory[4].ready);
+}
+
+// A node's storage wiped, its incarnation starts again from 1. A node with a record of it newer than the one it
+// tells, or of its version but not the same, does not take it and tells it the one it has (REC_OF, with the
+// counter, once a poll period at most); the node, told so or seeing it in the exchange of versions, takes the
+// incarnation after that one, keeps it in its storage and tells its neighbours. A record told twice or late in
+// the same life is not taken for one of an earlier life.
+void test_storage_wiped()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io4;
+	NodeProtocol m(lay, 4, io4);
+	m.start(1 * S, 1, lay.stores[4]);
+	m.loaded(1 * S + 1, m.load_epoch, true);
+	auto rec = [&](int32_t shard, bool ready, uint64_t version, uint32_t counter) {
+		Record r;
+		r.shard = shard;
+		r.ready = ready;
+		r.version = version;
+		r.counter = counter;
+		return record_msg(r, 5);
+	};
+	auto told = [&](Record &r, uint64_t &attempt) {	// the REC_OF node 4 sent node 5, with node 5's record
+		int k = 0;
+		for (auto &[to, msg] : io4.out)
+			if (to == 5 && msg.h.type == K_RECORD && why_of(msg) == REC_OF) {
+				Reader rd(msg.data);
+				k += rd.get<int32_t>() == 1 && rd.get<int32_t>() == 5;
+				r.shard = rd.get<int32_t>();
+				r.ready = rd.get<uint32_t>() != 0;
+				r.version = rd.get<uint64_t>();
+				attempt = msg.h.attempt;
+			}
+		return k;
+	};
+	const uint64_t old = 3ull << 32 | 2;	// node 5's record in an earlier life: incarnation 3
+	m.message(2 * S, rec(1, true, old, 10));
+	CHECK(m.version_of(5) == old && m.directory[5].ready && m.directory[5].counter == 10);
+	Record r;
+	uint64_t a = 0;
+	io4.out.clear();
+	m.message(3 * S, rec(1, false, 1ull << 32, 1));	// the storage wiped: incarnation 1
+	CHECK(m.version_of(5) == old && m.directory[5].counter == 10 && told(r, a) == 1);
+	CHECK(r.shard == 1 && r.ready && r.version == old && a == 11 && m.counts.told_older == 1);
+	io4.out.clear();
+	m.message(3 * S + 1, rec(1, true, 1ull << 32 | 1, 2));	// once a poll period at most
+	CHECK(told(r, a) == 0 && m.directory[5].counter == 10);
+	m.message(5 * S, rec(2, true, old, 11));	// its version, not the same: not taken
+	CHECK(told(r, a) == 1 && m.directory[5].shard == 1 && m.directory[5].counter == 10);
+	io4.out.clear();
+	m.message(7 * S, rec(1, true, old, 12));	// the same: taken, nobody told
+	CHECK(told(r, a) == 0 && m.directory[5].counter == 12);
+	m.message(9 * S, rec(1, true, old, 12));	// told twice, nothing taken for a period: not taken, told
+	CHECK(told(r, a) == 1 && a == 13 && m.directory[5].counter == 12);
+	io4.out.clear();
+	const uint64_t n_told = m.counts.told_older;
+	m.message(11 * S, rec(1, true, old, 13));	// taken
+	m.message(11 * S + S / 2, rec(1, true, old, 12));	// late or told twice, among ones taken: not told
+	m.message(11 * S + S / 2 + 1, rec(1, true, old - 1, 9));	// one from before its last change, late: not told
+	CHECK(told(r, a) == 0 && m.counts.told_older == n_told && m.directory[5].counter == 13 && m.version_of(5) == old);
+	m.message(11 * S + S / 2 + 2, rec(2, true, old, 14));	// its version, not the same: told at once
+	CHECK(told(r, a) == 1 && m.directory[5].shard == 1);
+	// node 5's side
+	auto wiped = [&](FakeIo &io) {
+		auto n = std::make_unique<NodeProtocol>(lay, 5, io);
+		n->start(1 * S, 1, lay.stores[5]);
+		n->loaded(1 * S + 1, n->load_epoch, true);
+		n->tell(REC_PERIODIC, { 4 });
+		n->tell(REC_PERIODIC, { 4 });
+		io.out.clear();
+		return n;
+	};
+	auto of = [&](int32_t shard, bool ready, uint64_t version, uint64_t attempt) {	// node 4 tells node 5 its record
+		Writer w;
+		w.put<int32_t>(1);
+		w.put<int32_t>(5);
+		w.put<int32_t>(shard);
+		w.put<uint32_t>(ready);
+		w.put<uint64_t>(version);
+		Msg x = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		x.h.flags = REC_OF;
+		x.h.src = 4;
+		x.h.attempt = attempt;
+		x.data = std::move(w.d);
+		return x;
+	};
+	auto said = [&](FakeIo &io) {	// its record told its neighbours, after the change
+		int k = 0;
+		for (auto &[to, msg] : io.out)
+			k += msg.h.type == K_RECORD && why_of(msg) == REC_PERIODIC;
+		return k;
+	};
+	{	// a newer one (passed on, no counter)
+		FakeIo io;
+		auto n = wiped(io);
+		CHECK(n->record_version == (1ull << 32 | 1) && n->counter >= 2);
+		n->message(4 * S, of(1, true, old, 0));
+		CHECK(n->incarnation == 4 && n->record_version == 4ull << 32 && io.incarnation == 4 && said(io) > 0);
+		CHECK(io.logged("earlier life") && n->counts.incarnations_learnt == 1);
+		Record t = n->record(false);
+		CHECK(t.version > old);
+		io.out.clear();
+		n->message(5 * S, of(1, true, old, 0));	// learnt once
+		CHECK(n->incarnation == 4 && said(io) == 0);
+	}
+	{	// its own version, told as here: as often as it told it, or less (late, twice): nothing changes
+		FakeIo io;
+		auto n = wiped(io);
+		const uint64_t v = n->record_version;
+		const uint32_t c = n->counter;	// told as often as this life told it (attempt: counter + 1), or less
+		n->message(4 * S, of(1, true, v, c + 1));
+		n->message(4 * S, of(1, true, v, 1));
+		n->message(4 * S, of(1, true, v, 0));
+		CHECK(n->incarnation == 1 && n->record_version == v && io.incarnation == 0 && said(io) == 0);
+		n->message(4 * S, of(1, true, v - 1, 0));	// an older one: nothing either
+		CHECK(n->incarnation == 1 && n->record_version == v);
+		n->message(5 * S, of(1, true, v, c + 2));	// told more often than this life told it: an earlier life's
+		CHECK(n->incarnation == 2 && n->record_version == 2ull << 32 && io.incarnation == 2 && said(io) > 0);
+	}
+	{	// its version, not the same: an earlier life's
+		FakeIo io;
+		auto n = wiped(io);
+		n->message(4 * S, of(3, true, n->record_version, 0));
+		CHECK(n->incarnation == 2 && io.incarnation == 2);
+	}
+	{	// in the exchange of versions: another's version of it, newer
+		FakeIo io;
+		auto n = wiped(io);
+		NodeProtocol z(lay, 4, io4);
+		z.start(1 * S, 1, lay.stores[4]);
+		z.message(2 * S, rec(1, true, old, 10));
+		Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+		v.h.flags = REC_VERSIONS;
+		v.h.src = 4;
+		v.data = z.versions({ 0 });
+		n->message(4 * S, std::move(v));
+		CHECK(n->incarnation == 4 && io.incarnation == 4);
+		// its versions back carry the new one
+		bool back = false;
+		for (auto &[to, msg] : io.out)
+			if (to == 4 && why_of(msg) == REC_VERSIONS2) {
+				Reader rd(msg.data);
+				rd.get<int32_t>();
+				rd.get<int32_t>();
+				for (int x = 0; x < 5; x++)	// nodes 0 to 4, then node 5's
+					rd.get<uint64_t>();
+				back = rd.get<uint64_t>() == 4ull << 32;
+			}
+		CHECK(back);
+	}
+	CHECK(!io4.logged("WRONG"));
+}
+
+// the digest node n tells in the directory's anti-entropy
+static Msg digest_msg(const NodeProtocol &n)
+{
+	Writer w;
+	for (int g = 0; g < n.groups(); g++)
+		w.put<uint64_t>(n.digest(g));
+	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	m.h.flags = REC_DIGEST;
+	m.h.src = n.id;
+	m.data = std::move(w.d);
+	return m;
+}
+
+// the groups a REC_VERSIONS or REC_VERSIONS2 holds
+static std::vector<int> groups_in(const Msg &m)
+{
+	Reader r(m.data);
+	std::vector<int> gs;
+	const int32_t k = r.get<int32_t>();
+	for (int i = 0; i < k && r.ok; i++) {
+		const int32_t g = r.get<int32_t>();
+		gs.push_back(g);
+		for (int x = 0; x < DIGEST_GROUP && r.left >= 8; x++)
+			r.get<uint64_t>();
+	}
+	return gs;
+}
+
+// The directory's anti-entropy by digests: nodes whose directories agree exchange a digest only; one
+// newer entry costs its group's versions and its record; when more groups differ than a datagram holds,
+// an answer takes some and the next begins elsewhere; the records passed on are as many as a datagram
+// holds; two nodes that know nothing of each other's directories come to agree, every message a datagram.
+void test_directory_digest()
+{
+	Layout lay = layout_of(2, 2, 200, 2, 0);	// 7 groups of 32 nodes, the last of 8
+	CHECK(lay.N == 200);
+	FakeIo ia, ib, ic;
+	NodeProtocol a(lay, 0, ia), b(lay, 1, ib), c(lay, 2, ic);
+	a.start(1 * S, 1, lay.stores[0]);
+	b.start(1 * S, 1, lay.stores[1]);
+	c.start(1 * S, 1, lay.stores[2]);
+	CHECK(a.groups() == 7 && digest_msg(a).data.size() == 56);
+	// a and b know only themselves: their digests differ in group 0 alone
+	b.message(2 * S, digest_msg(a));
+	CHECK(ib.out.size() == 1 && ib.out[0].first == 0 && why_of(ib.out[0].second) == REC_VERSIONS &&
+	      groups_in(ib.out[0].second) == std::vector<int>{ 0 });
+	a.message(2 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(ia.out.size() == 2 && why_of(ia.out[0].second) == REC_OF && why_of(ia.out[1].second) == REC_VERSIONS2);
+	b.message(3 * S, std::move(ia.out[0].second));
+	b.message(3 * S, std::move(ia.out[1].second));
+	ia.out.clear();
+	CHECK(b.version_of(0) == a.record_version && ib.out.size() == 1 && why_of(ib.out[0].second) == REC_OF);
+	a.message(4 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(a.version_of(1) == b.record_version && ia.out.empty());
+	b.message(5 * S, digest_msg(a));	// they agree: nothing comes back
+	CHECK(ib.out.empty());
+	// c has the records of every node: all of b's groups differ from c's; an answer holds 4 (a datagram of
+	// 1200 bytes), each answer starting one group further on (b has answered once already, a's digest: from
+	// group 1, then from group 2)
+	std::vector<PassedOn> all;
+	for (int x = 3; x < lay.N; x++)
+		all.push_back({ x, lay.home(x), true, ((uint64_t)1 << 32) + 1 });
+	c.message(6 * S, passed_on_msg(all, 3));
+	c.message(6 * S, passed_on_msg({ { 0, lay.home(0), false, a.record_version }, { 1, lay.home(1), false, b.record_version } }, 3));
+	b.message(7 * S, digest_msg(c));
+	b.message(7 * S, digest_msg(c));
+	CHECK(ib.out.size() == 2 && groups_in(ib.out[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
+	      groups_in(ib.out[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
+	      ib.out[0].second.data.size() <= (size_t)lay.set.datagram_max);
+	c.message(8 * S, std::move(ib.out[0].second));
+	ib.out.clear();
+	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.set.datagram_max &&
+	      ic.out[0].second.data.size() + 20 > (size_t)lay.set.datagram_max);
+	ic.out.clear();
+	// b and c exchange until they agree: every message a datagram, a few exchanges
+	std::map<int, std::pair<NodeProtocol *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
+	int exchanges = 0;
+	bool small = true;
+	for (; exchanges < 40; exchanges++) {
+		bool agree = true;
+		for (int g = 0; g < b.groups(); g++)
+			agree = agree && b.digest(g) == c.digest(g);
+		if (agree)
+			break;
+		(exchanges % 2 ? b : c).message((9 + exchanges) * S, digest_msg(exchanges % 2 ? c : b));
+		for (bool moved = true; moved;) {
+			moved = false;
+			for (auto &[id, nio] : at) {
+				std::vector<std::pair<int, Msg>> out = std::move(nio.second->out);
+				nio.second->out.clear();
+				for (auto &[to, m] : out) {
+					small = small && m.data.size() <= (size_t)lay.set.datagram_max;
+					if (at.count(to)) {
+						at[to].first->message((9 + exchanges) * S, std::move(m));
+						moved = true;
+					}
+				}
+			}
+		}
+	}
+	CHECK(exchanges > 2 && exchanges < 20 && small);
+	CHECK(b.version_of(199) == ((uint64_t)1 << 32) + 1 && c.version_of(1) == b.record_version);
+}

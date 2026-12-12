@@ -41,6 +41,36 @@ constexpr double CONNECT_S = 1;
 constexpr double CONNECT_RETRY_S = 0.02;
 constexpr double TCP_TIMEOUT_S = 20;
 
+// A connection's state: IDLE none; CONNECTING being made; UP made; RESET broken, not written to since; DEAD given
+// up, or written to after a reset.
+enum class ConnState { IDLE, CONNECTING, UP, RESET, DEAD };
+
+// What sending one message to a peer does to its connection, in state st (since: when it became DEAD) at now, in
+// ns: one DEAD for connect_s (CONNECT_S) or more is none, and a new one is made (CONNECT); DEAD, the message is lost
+// (LOSE); RESET, its write fails: lost, and the connection DEAD from now; CONNECTING, it waits for the connection
+// (QUEUE); UP, it is written (WRITE).
+enum class ConnSend { CONNECT, LOSE, QUEUE, WRITE };
+inline ConnSend conn_send(ConnState &st, uint64_t &since, uint64_t now, double connect_s)
+{
+	if (st == ConnState::DEAD && now - since >= (uint64_t)(connect_s * 1e9))
+		st = ConnState::IDLE;
+	switch (st) {
+	case ConnState::IDLE:
+		return ConnSend::CONNECT;
+	case ConnState::CONNECTING:
+		return ConnSend::QUEUE;
+	case ConnState::UP:
+		return ConnSend::WRITE;
+	case ConnState::RESET:
+		st = ConnState::DEAD;
+		since = now;
+		return ConnSend::LOSE;
+	case ConnState::DEAD:
+		break;
+	}
+	return ConnSend::LOSE;
+}
+
 struct Msg {
 	MsgHeader h{};
 	std::vector<char> data;

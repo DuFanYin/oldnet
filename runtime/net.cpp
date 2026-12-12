@@ -13,12 +13,7 @@
 #include <cerrno>
 #include <cstring>
 
-#include "model/util.h"
-
-uint64_t now_ns()
-{
-	return mono_ns();
-}
+#include "base/util.h"
 
 static bool addr_of(const std::string &ip, int port, sockaddr_in &a)
 {

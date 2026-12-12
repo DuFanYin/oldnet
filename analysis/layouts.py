@@ -9,7 +9,7 @@ head's rows HEAD_SPEED times as fast as layers, so its bytes count that much les
 flight it sets the throughput. "layers" splits by layer count with the head on the last node,
 for comparison.
 
-Split layers (split_layout(), the design notes): G stages of P nodes, each stage a
+Split layers (split_layout(), docs/compute.md): G stages of P nodes, each stage a
 range of layers split over its nodes; a node reads the parts every node holds whole, its KV
 head's K and V projections and 1/P of the rest; the last stage's nodes hold the head's rows.
 """

@@ -152,7 +152,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 			const uint64_t theirs = r.get<uint64_t>(), mine = version_of(x);
 			if (!r.ok)
 				return;
-			if (x == id && theirs > mine)	// P5: a record of an earlier life of this node
+			if (x == id && theirs > mine)	// a record of an earlier life of this node
 				seen = std::max(seen, theirs);
 			newer = newer || theirs > mine;
 			if (mine <= theirs || w.d.size() + 20 > (size_t)set.datagram_max)
@@ -197,7 +197,7 @@ void NodeProtocol::records_of_msg(const Msg &m)
 			learn(x, s, rd, v);
 			continue;
 		}
-		// P5: this node's own record, as another node has it: of an earlier life of this node when newer
+		// this node's own record, as another node has it: of an earlier life of this node when newer
 		// than its own, or of its version but not the same (another shard or readiness, or told more times
 		// than this life has told it)
 		const uint64_t told = m.h.attempt;	// in answer to an older record: its counter + 1
@@ -208,7 +208,7 @@ void NodeProtocol::records_of_msg(const Msg &m)
 		learnt_self(seen);
 }
 
-// P5: a node whose record here is newer than the one it told, or of its version but not the same, is told the
+// A node whose record here is newer than the one it told, or of its version but not the same, is told the
 // one here (REC_OF, with its counter), once a poll period at most
 void NodeProtocol::older_record(int src)
 {
@@ -230,7 +230,7 @@ void NodeProtocol::older_record(int src)
 	to(src, std::move(a), false);
 }
 
-// P5: another node has a record of this node newer than its own, or of its version and not the same: of an
+// Another node has a record of this node newer than its own, or of its version and not the same: of an
 // earlier life of it (its incarnation is kept in its storage, which was wiped since). Its records would not
 // be taken; it takes the incarnation after that one, keeps it in its storage and tells its neighbours.
 void NodeProtocol::learnt_self(uint64_t seen)
@@ -277,7 +277,7 @@ void NodeProtocol::record_msg(const Msg &m)
 	if (!unpack_record(m.data, rec, names))
 		return;
 	learn(src, rec.shard, rec.ready, rec.version);
-	// P5: a record older than the one here, or of its version but not the same, is not taken. One of its
+	// a record older than the one here, or of its version but not the same, is not taken. One of its
 	// version but not the same is of an earlier life of the node, whose storage was wiped since and its
 	// incarnation with it; an older one or one told no more times may be too, or may be one told late or
 	// twice in this life, which comes among ones taken. The node is told what is here, so that it learns
@@ -324,10 +324,10 @@ void NodeProtocol::record_msg(const Msg &m)
 // and for each request the node that stays on the shard this node leaves, with how far that
 // node's record said its state is. Not taken: the record has changed since; or this node holds a
 // usable state of some request and the node named for it is not farther on than this node is
-// now (a later attempt; in the same attempt more steps done; as many and a lower number). A state
-// farther on along the same chain is all that this one could become, so nothing is lost by
-// leaving; and since every node that leaves names one that is farther on in this one order, the
-// farthest of a shard never leaves, whatever several clients believe at the same time.
+// now (farther, msg.h). A state farther on along the same chain is all that this one could become,
+// so nothing is lost by leaving; and since every node that leaves names one that is farther on in
+// this one order, the farthest of a shard never leaves, whatever several clients believe at the
+// same time.
 void NodeProtocol::assign_msg(const Msg &m)
 {
 	const int q = m.h.to;
@@ -341,15 +341,10 @@ void NodeProtocol::assign_msg(const Msg &m)
 			if (!usable(c))
 				continue;
 			bool stays = false;
-			for (const Keep &kp : keep) {
-				if (kp.req_id != k || kp.node < 0 || kp.node == id)
-					continue;
-				if (!set.keep_far)
-					stays = stays || kp.node < id;
-				else
-					stays = stays || kp.attempt > c.attempt ||
-						(kp.attempt == c.attempt && (kp.done > c.state.done || (kp.done == c.state.done && kp.node < id)));
-			}
+			const Keep here{ k, id, c.attempt, c.state.done };
+			for (const Keep &kp : keep)
+				if (kp.req_id == k && kp.node >= 0 && kp.node != id)
+					stays = stays || farther(kp, here, set.keep_far);
 			no = no || !stays;
 		}
 		if (no) {
@@ -369,7 +364,7 @@ void NodeProtocol::assign_msg(const Msg &m)
 }
 
 // to another shard: every state goes, and the checkpoints of the shard left unless the node stores it by the
-// layout (C4, P1: it is no longer a giver of it, no node pulls them from it); the new record is told to the old
+// layout (C4: it is no longer a giver of it, no node pulls them from it); the new record is told to the old
 // neighbours too
 void NodeProtocol::move_to(int q, int from)
 {

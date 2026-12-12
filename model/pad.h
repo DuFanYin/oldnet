@@ -1,11 +1,11 @@
-// Emulating a slower CPU (the design notes): wall time added per ns of this thread's
+// Emulating a slower CPU (docs/compute.md, Nodes as devices): wall time added per ns of this thread's
 // CPU, for graph ops other than the products reading weights (ops) and for the rest of its work,
 // building graphs and handling results (sw). With either set, graphs run op by op, the same ops in
 // the same order: the same numbers.
 //
 // Spun (the default): the padding is spun after each op and at each point, and the products reading
 // weights take what the node's bandwidth cap (resctrl) makes them take; the node's thread is busy
-// all the time. Slept (the design notes): the node computes at the host's speed and adds up
+// all the time. Slept: the node computes at the host's speed and adds up
 // when the work would be done on the device (the products reading weights: the bytes they read / bw);
 // settle() sleeps until then, before what it computed goes out. Its thread is free meanwhile.
 #pragma once

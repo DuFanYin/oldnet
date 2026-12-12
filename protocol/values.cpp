@@ -30,7 +30,7 @@ Msg NodeProtocol::value_msg(const RequestState &c, const Name &n, const Value &v
 	set_name(m.h, n, v.final, v.again);
 	m.h.aux2 = (uint32_t)(top(c) + 1);	// how far the last stage is in this attempt, as the sender knows
 	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing.on && c.computing.step == n.step)
-		m.h.aux = c.computing.allreduces_done;		// M51: how far this node is in that step
+		m.h.aux = c.computing.allreduces_done;		// how far this node is in that step
 	m.h.pos = v.pos;
 	m.h.T = v.T;
 	m.data = v.data;
@@ -141,7 +141,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 	}
 	// A value sent by a node still in an earlier attempt is not taken: that node drops its state
 	// when it hears of this attempt, so what it sends says nothing of where this attempt's chain is
-	// (F6: a token made in an attempt is to prove that each shard did the step before in that attempt).
+	// (a token made in an attempt is to prove that each shard did the step before in that attempt).
 	if (m.h.attempt < c.attempt)
 		return;
 	if (m.h.aux2)
@@ -165,7 +165,7 @@ void NodeProtocol::value_in(RequestState &c, const Msg &m)
 	default:
 		return;
 	}
-	// M51: how far the sender is in that step: those all-reduces' values are made
+	// how far the sender is in that step: those all-reduces' values are made
 	if (n.kind != V_HIDDEN && m.h.aux > 0 && n.step >= c.heard.told_step) {
 		c.heard.told_allreduces = n.step > c.heard.told_step ? m.h.aux : std::max(c.heard.told_allreduces, m.h.aux);
 		c.heard.told_step = n.step;
@@ -228,7 +228,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 	if (!unpack_names(m.data, names))
 		return;
 	const int src = m.h.src;
-	// a value pulled long after this node computed it and its push left (M47, L): its pushes are
+	// a value pulled long after this node computed it and its push left (rule L): its pushes are
 	// not arriving (push.cpp)
 	auto late = [&](bool mine, uint64_t born, size_t bytes) {
 		if (mine && now - born > lay.ns(set.trip_ms) + (uint64_t)(bytes * 8e3 / set.trip_mbit)) {
@@ -241,7 +241,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		counts.answered_bytes += a.data.size();
 		answer(src, std::move(a), reliable);
 	};
-	// D3, X13: a checkpoint it has that goes later (being read, or on its way): its record says it is there,
+	// D3: a checkpoint it has that goes later (being read, or on its way): its record says it is there,
 	// so that the node pulling it, which may not have heard of it (it does not store the node's shard: it
 	// is not near), does not take it for gone and that checkpoint for a dead end
 	bool coming = false;
@@ -266,7 +266,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		} else {
 			auto it = c.kept.vals.find(n);
 			if (it != c.kept.vals.end()) {
-				if (in_flight(it->second, src))	// M47, R: neither sent again nor said not to be here
+				if (in_flight(it->second, src))	// on its way: neither sent again nor said not to be here
 					continue;
 				late(it->second.mine, std::max(it->second.born, it->second.out), it->second.data.size());
 				give(value_msg(c, n, it->second), true);
@@ -305,7 +305,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 {
 	std::vector<Name> out;
-	if (pulls_checkpoint(c))	// C6: the checkpoint the attempt starts from, or the common checkpoint (M45)
+	if (pulls_checkpoint(c))	// C6: the checkpoint the attempt starts from, or the common checkpoint
 		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });
 	if (!ready || !c.state.held)
 		return out;
@@ -435,9 +435,9 @@ bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 	return passed;
 }
 
-// M50: a value that has been made in this attempt already, as this node knows: the last stage has
+// A value that has been made in this attempt already, as this node knows: the last stage has
 // done its step, or the record of a node of the stage that makes it, or of a later stage, says that
-// node has done the step (a token: the last stage makes it). Its pushes are behind it. M51: a partial sum
+// node has done the step (a token: the last stage makes it). Its pushes are behind it. A partial sum
 // of an all-reduce that a node of this stage, computing that step, said has its sum: its pushes are behind
 // it too (they missed a node that comes to the front of a step that stopped half done, or one its
 // pusher did not know of yet: each all-reduce before is waited for otherwise).
@@ -464,7 +464,7 @@ bool NodeProtocol::made(const RequestState &c, const Name &n) const
 }
 
 // What it waits for, looked at whenever that may have changed: the wait counts from when it began.
-// Values made long ago are pulled at once (M50): waiting for their pushes is waiting for nothing.
+// Values made long ago are pulled at once: waiting for their pushes is waiting for nothing.
 // The rest are pulled after the wait (tick_request); either is pulled again on the same terms.
 void NodeProtocol::wait_for(RequestState &c)
 {

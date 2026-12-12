@@ -1,7 +1,7 @@
 """The machines a node can stand for: their memory bandwidth, which resctrl caps (divided by the time
 dilation), how much slower than one of the host's threads their CPU is, which the runtime pads its
-CPU work to (the design notes), their network port and the memory a node gets on them.
-From public numbers, as none of them is at hand (the design notes).
+CPU work to (docs/compute.md), their network port and the memory a node gets on them.
+From public numbers, as none of them is at hand.
 
 The three devices of the study, from the strongest down (12-08), and the Pi 5 they are compared to:
 - pi4, a Raspberry Pi 4 (1 GB): 4 x Cortex-A72 at 1.8 GHz, LPDDR4. 2.2 and 2.4 times slower than a Pi 5

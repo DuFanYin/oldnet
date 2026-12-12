@@ -1,0 +1,39 @@
+#!/bin/bash
+# tests/sim_outputs.sh [-P N] <simulate> <out dir>: the simulation's 12 standard outputs, the runs whose output
+# must not change in a change that keeps the protocol's behaviour (byte for byte): the suite, six random sets,
+# three runs with every node's log, two of 512 nodes. N runs at once (6 unless given); about 10 minutes at 6.
+# <out dir>/jobs is the commands run (it names the binary, so it is not one of the outputs); <out dir>/done
+# is made when all have ended. Run from anywhere: it works from the repository's root.
+ulimit -c 0
+set -u
+P=6
+if [ "${1:-}" = -P ]; then
+	P=$2
+	shift 2
+fi
+if [ $# -ne 2 ]; then
+	echo "usage: tests/sim_outputs.sh [-P N] <simulate> <out dir>" >&2
+	exit 2
+fi
+B=$(realpath "$1")
+O=$(realpath -m "$2")
+cd "$(dirname "$0")/.." || exit 2
+[ -x "$B" ] || { echo "sim_outputs.sh: $B: not a program" >&2; exit 2; }
+rm -rf "${O:?}"
+mkdir -p "$O"
+cat > "$O/jobs" <<JOBS
+$B --suite > $O/suite.txt 2>&1
+$B --random 100 --first 1 --hard --oneway --each > $O/hard.txt 2>&1
+$B --random 50 --first 1000 --long --oneway --set checkpoint_every=8 --each > $O/long.txt 2>&1
+$B --random 50 --first 3000 --deleg --oneway --each > $O/deleg.txt 2>&1
+$B --random 50 --first 4000 --csever --oneway --each > $O/csever.txt 2>&1
+$B --random 50 --first 2000 --prefill --requests 3 --oneway --each > $O/prefill.txt 2>&1
+$B --random 50 --first 1 --hard --oneway --allreduces 6 --each > $O/ar6.txt 2>&1
+$B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose > $O/v1.txt 2>&1
+$B --stages 3 --P 3 --replicas 2 --spares 4 --prompt 64 --n-gen 24 --requests 2 --loss 0.02 --fault restart:5@3-8 --fault cut:0-2@4-6 --set checkpoint_every=8 --verbose > $O/v2.txt 2>&1
+$B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --delegate 5 --fault cut:c0@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1
+$B --replicas 2 --spares 64 --store 5 --n-gen 64 --prompt 7 --loss 0.01 --step-ms 225 --load-ms 6900 --fetch-ms 11600 --fault killrand:0.25@100 --seed 1 > $O/n512-25.txt 2>&1
+$B --replicas 2 --spares 64 --store 5 --n-gen 64 --prompt 7 --loss 0.01 --step-ms 225 --load-ms 6900 --fetch-ms 11600 --fault killrand:0.5@100 --seed 2 > $O/n512-50.txt 2>&1
+JOBS
+tr '\n' '\0' < "$O/jobs" | xargs -0 -P "$P" -I{} bash -c '{}'
+touch "$O/done"

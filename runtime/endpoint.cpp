@@ -105,7 +105,7 @@ size_t Endpoint::connections_out() const
 {
 	size_t n = 0;
 	for (const auto &[k, p] : peers)
-		n += p.st == Peer::CONNECTING || p.st == Peer::UP;
+		n += p.st == ConnState::CONNECTING || p.st == ConnState::UP;
 	return n;
 }
 
@@ -141,32 +141,24 @@ void Endpoint::send(int to, Msg &&m)
 		return;
 	}
 	Peer &p = peers[to];
-	const uint64_t t = now_ns();
-	if (p.st == Peer::DEAD && t - p.since >= ns_of(CONNECT_S))
-		p.st = Peer::IDLE;
-	switch (p.st) {
-	case Peer::DEAD:	// failed less than CONNECT_S ago
+	switch (conn_send(p.st, p.since, now_ns(), CONNECT_S)) {
+	case ConnSend::LOSE:
 		counts.lost++;
 		return;
-	case Peer::RESET:	// the write after a reset fails
-		counts.lost++;
-		p.st = Peer::DEAD;
-		p.since = t;
-		return;
-	case Peer::IDLE: {
+	case ConnSend::CONNECT: {
 		std::string a;
 		int pt;
 		if (!where(to, a, pt)) {
 			counts.lost++;
 			return;
 		}
-		p.st = Peer::CONNECTING;
+		p.st = ConnState::CONNECTING;
 		enqueue(p, std::move(m));
 		tasks.spawn(sender(to, a, pt));
 		return;
 	}
-	case Peer::CONNECTING:
-	case Peer::UP:
+	case ConnSend::QUEUE:
+	case ConnSend::WRITE:
 		if (!p.q.empty() && queued + sizeof(MsgHeader) + m.data.size() > OUT_BUDGET) {
 			counts.lost++;
 			return;
@@ -262,13 +254,13 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 		}
 		if (now_ns() >= give_up) {	// given up: what it was given is lost
 			lose(p);
-			p.st = Peer::DEAD;
+			p.st = ConnState::DEAD;
 			p.since = now_ns();
 			co_return;
 		}
 		co_await loop.wait({ .until = std::min(give_up, now_ns() + ns_of(CONNECT_RETRY_S)) });
 	}
-	p.st = Peer::UP;
+	p.st = ConnState::UP;
 	for (;;) {
 		if (!write_some(p, s.fd))
 			break;
@@ -278,7 +270,7 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 			break;
 	}
 	lose(p);
-	p.st = Peer::RESET;
+	p.st = ConnState::RESET;
 }
 
 // ---------------------------------------------------------------- receiving

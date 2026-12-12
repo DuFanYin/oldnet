@@ -1,0 +1,126 @@
+#include "model/graph_cache.h"
+
+#include <algorithm>
+#include <climits>
+
+#include "base/util.h"
+
+GraphCache::~GraphCache()
+{
+	for (auto &[id, o] : states)
+		o.st->watch = nullptr;
+}
+
+bool GraphCache::begin(State &st, const Shape &sh, bool may, bool again)
+{
+	if (st.watch && st.watch != this)
+		die("Runner::step: a state whose graphs another Runner keeps");
+	auto [it, fresh] = states.try_emplace(st.id);
+	Of &o = it->second;
+	if (fresh) {
+		o.st = &st;
+		st.watch = this;
+	}
+	if (o.stepping)
+		die("Runner::step: a state whose step is under way");
+	if (!(sh == o.shape)) {
+		drop(o, false);
+		o.shape = sh;
+	}
+	o.before = o.began;
+	o.began = ++clock;
+	o.stepping = true;
+	const size_t most = alone[sh.T > 1];
+	const size_t need = o.bytes ? o.bytes : most;	// what its graphs take, or would
+	// graphs of this shape kept by the step before: run, with any built beside them kept too
+	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
+	if (keeps)
+		room(o, need);
+	if (most > cap || others(o) + need > cap) {	// its graphs, if any, go
+		drop(o, true);
+		return false;
+	}
+	if (keeps)
+		o.want = need;
+	return keeps;
+}
+
+void GraphCache::end(uint64_t state)
+{
+	auto it = states.find(state);
+	if (it != states.end()) {
+		it->second.stepping = false;
+		it->second.want = 0;
+	}
+}
+
+Built *GraphCache::find(const GraphKey &k)
+{
+	auto it = graphs.find(k);
+	if (it == graphs.end())
+		return nullptr;
+	stats.again++;
+	return it->second.get();
+}
+
+Built &GraphCache::keep(const GraphKey &k, std::unique_ptr<Built> b)
+{
+	Of &o = states.at(k.state);
+	room(o, o.bytes + b->bytes);
+	o.bytes += b->bytes;
+	alone[o.shape.T > 1] = std::max(alone[o.shape.T > 1], o.bytes);
+	stats.bytes += b->bytes;
+	stats.most = std::max(stats.most, stats.bytes);
+	Built &kept = *(graphs[k] = std::move(b));
+	stats.kept = graphs.size();
+	return kept;
+}
+
+size_t GraphCache::others(const Of &o) const
+{
+	size_t n = 0;
+	for (const auto &[id, s] : states)
+		if (&s != &o)
+			n += std::max(s.bytes, s.want);
+	return n;
+}
+
+void GraphCache::room(const Of &o, size_t need)
+{
+	while (others(o) + need > cap) {
+		Of *old = nullptr;
+		for (auto &[id, s] : states)
+			if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
+				old = &s;
+		if (!old)
+			return;
+		drop(*old, true);
+	}
+}
+
+void GraphCache::drop(Of &o, bool evicted)
+{
+	const uint64_t id = o.st->id;
+	size_t n = 0;
+	for (auto k = graphs.lower_bound(GraphKey{ id, INT_MIN, 0, 0, 0, 0, 0, 0 });
+	     k != graphs.end() && k->first.state == id; n++) {
+		stats.bytes -= k->second->bytes;
+		k = graphs.erase(k);
+	}
+	o.bytes = 0;
+	stats.kept = graphs.size();
+	if (evicted)
+		stats.evicted += n;
+}
+
+void GraphCache::gone(State &st)
+{
+	auto it = states.find(st.id);
+	if (it == states.end())
+		return;
+	if (it->second.stepping)
+		die("a state goes away while its step is under way");
+	drop(it->second, false);
+	states.erase(it);
+	st.watch = nullptr;
+}

@@ -8,7 +8,7 @@ with the weights mapped, with the weights loaded as a node does, and every layer
 other prompts with the weights mapped. Exits 0 only if every saved tensor and every greedy token
 matches. experiments.run takes its prompts from these references.
 
---split: also split layers (the design notes) in one process: with 1 node per layer
+--split: also split layers (docs/compute.md) in one process: with 1 node per layer
 bit for bit; every layer alone split over 2, 4 and 8 nodes, rounding apart from llama.cpp (the
 median layer of each kind within 1e-6, every layer within 1e-2; a wrong share of a tensor moves
 every layer of its kind by 1e-2 and more); the first prompt split over 8 nodes, whose nodes must

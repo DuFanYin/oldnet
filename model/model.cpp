@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-#include "model/util.h"
+#include "base/util.h"
 
 static const char *A = "qwen4exp.";
 
@@ -101,7 +101,7 @@ bool Hparams::is_ple(int il) const
 	return false;
 }
 
-// The rank-th of P nodes' share of a layer tensor (the design notes, section 2): Gated
+// The rank-th of P nodes' share of a layer tensor (docs/compute.md, Split layers): Gated
 // DeltaNet by key heads (with the value heads that use them: value head h uses key head h mod Hk),
 // QSA by query heads (with the one KV head they share), routed experts by id, the shared expert by
 // its inner dimension. The rest (mixing, router, norms, indexer, PLE) every node holds whole.
@@ -452,4 +452,34 @@ Slice shard_slice(int G, int P, int g, int k, int n_layer, int64_t n_vocab)
 	} else
 		slice.head_lo = slice.head_hi = 0;
 	return slice;
+}
+
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, std::string &why)
+{
+	if (partials.empty())
+		return {};
+	const size_t size = head ? 8 : partials[0].size();
+	for (const auto &p : partials)
+		if (p.size() != size || size % sizeof(float)) {
+			why = "a partial sum of " + std::to_string(p.size()) + " bytes, not " + std::to_string(size);
+			return {};
+		}
+	if (head) {
+		size_t best = 0;
+		for (size_t r = 1; r < partials.size(); r++) {
+			float l, b;
+			memcpy(&l, partials[r].data() + 4, 4);
+			memcpy(&b, partials[best].data() + 4, 4);
+			if (l > b)
+				best = r;
+		}
+		return partials[best];
+	}
+	const size_t n = size / sizeof(float);
+	std::vector<const float *> in;
+	for (const auto &p : partials)
+		in.push_back((const float *)p.data());
+	std::vector<char> out(size);
+	add_partials((float *)out.data(), in, n);
+	return out;
 }

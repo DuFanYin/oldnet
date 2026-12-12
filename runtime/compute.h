@@ -8,7 +8,7 @@
 // gives its partial sum to the protocol, gives up the CPU and waits for the stage's partial sums (add) or
 // their sum (sum_in): meanwhile another request's step is computed. With the CPU again it adds them, as part
 // of its own work (Exchange::finish: padded), and gives the sum back (NodeProtocol::sum_made). That is all
-// that keeps several requests from waiting on each other in a circle (yielding, the design notes). A step
+// that keeps several requests from waiting on each other in a circle (yielding). A step
 // also lets the CPU go mid-graph, between two ops, when one to go first waits for it (model/runner.h's
 // Turn; with threads 1, on a CPU backend of the request's own).
 //
@@ -34,6 +34,7 @@
 #include "runtime/plan.h"
 #include "runtime/shard.h"
 #include "runtime/store.h"
+#include "runtime/turns.h"
 
 struct RealCompute : Compute {
 	RealCompute(const Plan &p, int id, Loop &loop, Endpoint &net, DiskStore &disk);
@@ -75,7 +76,7 @@ private:
 		std::vector<char> blob;
 	};
 	// a request's thread and what it shares with the loop's
-	struct RequestState {
+	struct RequestThread {
 		uint32_t id = 0;
 		std::mutex mu;
 		std::condition_variable cv;
@@ -100,8 +101,8 @@ private:
 	Endpoint &net;
 	DiskStore &disk;
 	// the loop's thread
-	std::map<uint32_t, std::shared_ptr<RequestState>> requests;
-	std::vector<std::shared_ptr<RequestState>> dying;
+	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;
+	std::vector<std::shared_ptr<RequestThread>> dying;
 	uint64_t op_no = 0;
 	struct Backend {
 		ggml_backend_t be;
@@ -110,20 +111,31 @@ private:
 	Turns cpu;
 	ShardSlot slot;				// held with the CPU
 
-	std::shared_ptr<RequestState> request_of(uint32_t c);
-	void push(RequestState &c, Op &&op, bool cut);
+	std::shared_ptr<RequestThread> request_of(uint32_t c);
+	void push(RequestThread &c, Op &&op, bool cut);
 	void reap();
-	void run(std::shared_ptr<RequestState> c);
-	void step(RequestState &c, Op &op);
+	void run(std::shared_ptr<RequestThread> c);
+	void step(RequestThread &c, Op &op);
+	// where one step's time went (times counts it)
+	struct Spent {
+		uint64_t start = 0;		// computing begun
+		uint64_t waited = 0;		// at the all-reduces, the CPU taken again after them included
+		uint64_t cpu_waited = 0;	// ... of it, for the CPU
+		uint64_t late = 0;		// padding slept: woken after the work was due
+		int gave = 0;			// the CPU let go mid-graph
+	};
+	bool take_input(const RequestThread &c, const Job &j, uint32_t load_epoch_, StepIn &in);
+	bool compute_step(RequestThread &c, uint64_t no, const Job &j, uint32_t load_epoch_, StepIn &in, Done &d, Spent &spent);
+	void hand_back(const RequestThread &c, const Job &j, uint32_t load_epoch_, Done &&d, const Spent &spent);
 	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add
 	struct Given {
 		bool partials = false;
 		std::vector<char> sum;
 		std::vector<std::vector<char>> parts;
 	};
-	bool wait_sum(RequestState &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
+	bool wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
 		      Given &given, uint64_t &cpu_ns);
-	std::vector<char> sum_of(const RequestState &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
+	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
 	// the step could not be done or the state not taken: the protocol is told the state is gone
@@ -134,10 +146,3 @@ private:
 	// a shard's all-reduces of its layers: two a layer; the head's is the next
 	static uint32_t head_allreduces(const Slice &p) { return 2 * (uint32_t)(p.last - p.first + 1); }
 };
-
-// An all-reduce's sum, the same on every node: partial sums added in rank order (add_partials, as the
-// reference adds them); of the head's partial sums (the best token of each shard's rows and its logit), the
-// one with the highest logit, the lower rank of equals. Partial sums of different sizes, or not of floats:
-// none, and why says so. break_sum (plan.h): 1 adds them in the reverse order (the same bits when there
-// are two), 2 puts every word of the sum one unit in the last place off.
-std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, int break_sum, std::string &why);

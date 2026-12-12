@@ -12,50 +12,63 @@ The system runs Qwen4-35B-A3B Q4_K_M (35B parameters, 20 GiB) over many small no
 
 ## Code
 
-The C++ is four parts. `model/` is the model on one node and knows nothing of networks. `protocol/` is every rule of the distributed system and knows nothing of the model: it does no I/O and reads no clock. `runtime/` puts the two together in real processes on a real network; `simulation/` runs the protocol of a whole run in one process with a made-up network and made-up compute. Includes are written from the repository's root (`"protocol/node.h"`); one `CMakeLists.txt` at the root builds everything into `build/`, and `ctest` in `build/` runs `protocol-tests`, `runtime-tests` and `simulation-suite`.
+The C++ is four parts. `model/` is the model on one node and knows nothing of networks. `protocol/` is every rule of the distributed system and knows nothing of the model: it does no I/O and reads no clock. `runtime/` puts the two together in real processes on a real network; `simulator/` runs the protocol of a whole run in one process with a made-up network and made-up compute. Under them, `base/` has the few helpers every part uses; above them, `tools/` has the programs that check and measure the model. Includes are written from the repository's root (`"protocol/node.h"`); one `CMakeLists.txt` at the root builds everything into `build/`, and `ctest` in `build/` runs `protocol-tests`, `runtime-tests`, `model-tests`, `simulation-suite` and `simulation-net`.
+
+### base/: helpers for every part (headers only)
+
+| file | what |
+|---|---|
+| `util.h` | fatal errors (`die`), formatted strings (`strf`) |
+| `clock.h` | the host's monotonic clock (`mono_ns`; the runtime calls it `now_ns`), a thread's CPU time, sleeping |
 
 ### model/: the model on one node
 
 | file | what |
 |---|---|
-| `util.h` | fatal errors, formatted strings, clocks |
 | `gguf_model` | GGUF files and their metadata |
 | `weights` | a node's tensors: mapped, in its own memory, repacked; its slice of each with split layers |
 | `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as floats, from a `RowSource` (the model's files: `FileRows`) |
-| `model` | hyper-parameters, loading a node's slice (`Slice`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
+| `model` | hyper-parameters, loading a node's slice (`Slice`), an all-reduce's sum (`reduce_partials`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
-| `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange`; the graphs of a step followed by one of as many tokens kept (decode steps, a prompt's chunks of one length), within a cap |
+| `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange` |
+| `built.h` | a step's graph with its inputs and outputs (`Built`), and what builds it (`Builder`) |
+| `graph_cache` | the graphs a `Runner` keeps (`GraphCache`): those of a step followed by one of as many tokens (decode steps, a prompt's chunks of one length), of each state's latest shape, within a cap; bookkeeping alone, on the graphs' sizes |
 | `pad` | emulating a slower CPU |
-| `info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
-| `check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; program `dump-ref`: llama.cpp's reference outputs |
 
 ### protocol/: the distributed system's rules
 
 | file | what |
 |---|---|
-| `node.h` | a node's protocol (`NodeProtocol`): its rules R1-R6, the features, what it asks of the network (`Net`), the compute side (`Compute`) and the storage (`Store`) |
+| `node.h` | a node's protocol (`NodeProtocol`): its rules R1-R6, the features |
+| `io.h` | what the protocol asks of its surroundings: the network (`Net`), the compute side (`Compute`) and the storage (`Store`); the order in which a node's steps take its CPU (`step_claim`) |
+| `request.h` | a request as a node has it (`RequestState`): its state, the values and tokens it keeps, what it waits for |
 | `node.cpp` | the events, the attempt (R6) |
 | `steps.cpp` | steps (R2): computing, the all-reduces, the steps in flight; the whole state given to a node of the same shard |
 | `values.cpp` | values kept (R3), pulled by name (R4), given to whoever pulls them |
 | `record.cpp` | a node's record (R1, R5), the anti-entropy of its directory, the node's side of an assignment |
 | `directory.h`, `directory.cpp` | a node's directory of the others' records (`Directory`): whom it asks and tells, the nodes ready on each shard kept by shard |
 | `push.cpp` | the push feature, rule L |
-| `relay.cpp` | the relay feature: asking through a third node |
+| `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Link`) |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
 | `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
 | `client.h`, `client.cpp` | a request's client (`ClientProtocol`): its rules R7-R10, the two decisions |
-| `layout.h`, `layout.cpp` | what the protocol knows of a run (`Layout`): shards, nodes, stored shards, access switches; the settings (`Settings`); a request's division into steps |
-| `msg.h`, `msg.cpp` | the messages and the values' names, packed |
-| `wire.h` | the wire format: a 64-byte header and data |
+| `layout.h`, `layout.cpp` | what the protocol knows of a run (`Layout`): shards, nodes, stored shards, access switches, the settings |
+| `settings.h`, `settings.cpp` | the settings (`Settings`), set by name |
+| `division.h`, `division.cpp` | a request's division into steps (`Division`) |
+| `msg.h`, `msg.cpp` | the messages and the values' names, packed; R9's order of how far nodes are (`farther`) |
+| `wire.h` | the wire format: a 64-byte header and data; a TCP connection, the runtime's and the simulation's: its times, and what sending a message does to it (`conn_send`) |
 
 ### runtime/: the protocol in real processes
+
+Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `process`, `plan`, `endpoint`); `node` is a node's own (`compute`, `shard`, `turns`, `store`, `fetch`) and alone links the model and ggml.
 
 | file | what |
 |---|---|
 | `node.cpp` | program `compute-node`: a node's protocol, its compute side, its storage, its network |
 | `client.cpp` | program `client`: one request's client |
 | `compute` | the compute side on the model: a thread per request, the all-reduces and their sum, snapshots, restores |
-| `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU, taken in turn (`Turns`) |
+| `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU |
+| `turns` | the node's CPU, one holder at a time, taken in turn (`Turns`): the steps of fewer tokens first, then the lower request number |
 | `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's; UDP; multicast to its stage; what waits to go out within a budget, what comes in handled as it is read |
 | `loop` | the one thread that runs the protocol and its network: an epoll of its sockets, timers, functions other threads post and signals; the sockets read and written by coroutines |
 | `net` | sockets: TCP, UDP, multicast |
@@ -66,7 +79,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `plan` | the plan file every node and client of a run reads (`experiments/run/` writes it) |
 | `mem.h` | glibc's malloc tuned for a node with little memory |
 
-### simulation/: the protocol of a whole run in one process
+### simulator/: the protocol of a whole run in one process
 
 | file | what |
 |---|---|
@@ -81,10 +94,27 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `judge.cpp` | the simulation's own judge of a shard's chain of states |
 | `suite.cpp` | the scenarios (`--suite`), each with its prediction |
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
+| `net_check.cpp` | `--check-net`: the made-up network's links that queue, on messages sent by hand |
+
+### tools/: programs that check and measure the model
+
+| file | what |
+|---|---|
+| `model_check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; with `--gen`, the tokens a run of nodes must give (a request cut into steps as the protocol cuts it) |
+| `dump_ref.cpp` | program `dump-ref`: llama.cpp's reference outputs |
+| `pad_bench.cpp` | program `pad-bench`: one shard's steps with the CPU padded spun or slept |
+| `model_info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
 
 ### tests/
 
-`protocol_tests.cpp` (program `protocol-tests`): the protocol's rules one by one on given messages and records. `runtime_tests.cpp` (program `runtime-tests`): fetching a shard and a node's storage of checkpoints.
+| file | what |
+|---|---|
+| `protocol/` | program `protocol-tests`: the protocol's rules one by one on given messages and records, a file by part (`main.cpp` runs them in order, `harness.h` is what they share) |
+| `runtime_tests.cpp` | program `runtime-tests`: the runtime's parts that need no model: fetching a shard, a node's storage of checkpoints, the plan file, an all-reduce's sum, the CPU's turns (`Turns`), the loop and the endpoint on the loopback |
+| `model_tests.cpp` | program `model-tests`: the model's parts that need no model file: which graphs a `Runner` keeps (`GraphCache`), the rows a step reads of the tables (`step_rows`, `ple_rows`) |
+| `test_*.py` | the Python's unit tests (`uv run -m unittest discover -s tests`): `experiments.run`'s readers, report, padding and placement, the emulator's statistics and topologies |
+| `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 12 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, three runs of the runtime on this host |
+| `sim_outputs.sh` | the simulation's 12 standard outputs, which a change that keeps the protocol's behaviour must leave byte for byte the same |
 
 ### Around it
 

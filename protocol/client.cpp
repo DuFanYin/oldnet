@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <tuple>
 
+#include "protocol/division.h"
+
 static const Said *said(const Record &r, uint32_t req_id)
 {
 	for (const Said &s : r.requests)
@@ -24,10 +26,7 @@ ClientProtocol::ClientProtocol(const Layout &l, Net &io_, int id_, uint32_t req_
 	for (size_t t = 0; t < out.size(); t++)
 		toks[(int)t] = out[t];
 	poll_answers.resize(lay.N);
-	heard.assign(lay.N, 0);
-	direct.assign(lay.N, 0);
-	unheard.assign(lay.N, 0);
-	relayed.assign(lay.N, 0);
+	links.resize(lay.N);
 	shard_of.resize(lay.N);
 	for (int n = 0; n < lay.N; n++)	// at first the client knows the layout: every node's home shard
 		shard_of[n] = lay.home(n);
@@ -42,45 +41,41 @@ Msg ClientProtocol::msg(Kind k) const
 	return m;
 }
 
-// a question to node n: directly, and through a few nodes heard lately when relay_due says so (the
-// relay feature, relay.cpp; M47 and P8 as for the nodes)
+// a question to node n: directly, and through a few nodes heard lately when Link::relay_due says so (the
+// relay feature, relay.cpp; as for the nodes)
 void ClientProtocol::ask_to(int n, Msg &&m)
 {
-	if (relay_due(lay, now, heard[n], direct[n], unheard[n], t0, !gone(n), relayed[n]))
+	if (links[n].relay_due(lay, now, t0, !gone(n)))
 		through_others(n, m, false);
 	send(n, std::move(m), false);
 }
 
-// m to node n through a few nodes heard lately
+// m to node n through a few nodes heard lately, chosen as a node chooses them (relays_to)
 void ClientProtocol::through_others(int n, const Msg &m, bool reliable)
 {
-	std::vector<int> near;
-	for (int x = 0; x < lay.N; x++)
-		if (x != n && heard[x] && !gone(x))
-			near.push_back(x);
-	for (int r : pick_relays(std::move(near), set.relays, rng))
+	for (int r : relays_to(lay, id, n, now, set.relays, rng, [this](int x) -> const Link & { return links[x]; }))
 		send(r, relay_wrap(msg(K_RELAY), n, m), reliable);
 }
 
-// the way the question came; one that came directly also through others when relay_due says so (P8, as a node's)
+// the way the question came; one that came directly also through others when Link::relay_due says so (as a
+// node's)
 void ClientProtocol::answer(int n, Msg &&m, bool reliable)
 {
 	if (via >= 0 && via != n && set.relay) {
 		m = relay_wrap(msg(K_RELAY), n, m);
 		n = via;
-	} else if (set.relay_heard && relay_due(lay, now, heard[n], direct[n], unheard[n], t0, !gone(n), relayed[n]))
+	} else if (set.relay_heard && links[n].relay_due(lay, now, t0, !gone(n)))
 		through_others(n, m, reliable);
 	send(n, std::move(m), reliable);
 }
 
-// any message to node n, directly (P8: until n says it heard this client, ask_to counts from the first). It
+// any message to node n, directly (until n says it heard this client, ask_to counts from the first). It
 // says whether this client hears n, as a node's does (NodeProtocol::to): n asks this client through others too
 // when it does not.
 void ClientProtocol::send(int n, Msg &&m, bool reliable)
 {
-	if (!unheard[n])
-		unheard[n] = now;
-	const bool hears = direct[n] && now - direct[n] <= 2 * lay.ns(set.poll_ms);
+	links[n].sent_to(now);
+	const bool hears = links[n].hears(lay, now);
 	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears ? HEARD : 0));
 	if (reliable)
 		io.send(n, std::move(m));
@@ -157,11 +152,7 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 		return;
 	const bool heard_you = (m.h.flags & HEARD) != 0;
 	m.h.flags &= (uint16_t)~HEARD;
-	heard[src] = now;
-	if (via < 0)
-		direct[src] = now;
-	if (via < 0 && heard_you)
-		unheard[src] = 0;
+	links[src].heard_from(now, via < 0, heard_you);
 	if (m.h.type == K_RELAY) {	// an answer passed on
 		Msg inner;
 		if (m.h.pos != id || !relay_unwrap(m, inner))
@@ -214,7 +205,7 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 			snprintf(buf, sizeof(buf), "client %d: request %u token %zu (from node %d)", id, req_id, out.size() - 1, src);
 			io.log(buf);
 		}
-		// P3: with every token it says so at once, not at the next period (unless held: the simulation's)
+		// with every token it says so at once (POLL_DONE), not at the next period (unless held: the simulation's)
 		if (done() && !done_poll && !simulation.hold_done)
 			poll();
 		// a later token came before an earlier one: that one's push was lost
@@ -273,7 +264,7 @@ void ClientProtocol::period()
 		// Every shard has a ready node: by each node's newest record while the node is there. Not by
 		// the latest poll's answers alone: this is the one judgement over all the shards at once,
 		// and with answers lost now and then the chance that every shard answers within the same
-		// period falls exponentially with their number (M40). Being ready changes
+		// period falls exponentially with their number. Being ready changes
 		// only when a node is assigned (this client's own assignments are left out), restarts
 		// or is gone, and the last two are what gone_ms judges.
 		if (all_ready(pic)) {
@@ -315,7 +306,7 @@ void ClientProtocol::follow(uint64_t top)
 	snprintf(buf, sizeof(buf), "client %d: request %u: follows attempt %llu", id, req_id, (unsigned long long)attempt_count(top));
 	io.log(buf);
 	attempt = top;
-	// C3, M48: the common checkpoint belongs to an attempt: the one told in this attempt's polls is its start
+	// C3: the common checkpoint belongs to an attempt: the one told in this attempt's polls is its start
 	// (one above it would have the nodes drop the checkpoint the attempt starts from); the greatest ever
 	// told rises with it
 	common = attempt_start(top);
@@ -385,8 +376,8 @@ ClientProtocol::Picture ClientProtocol::picture(const Answers &fresh) const
 	return pic;
 }
 
-// C3 (M45): the greatest step every shard has a checkpoint of on a node that answered the latest poll (-1: none).
-// P1: only on a giver of the shard (D2, Layout::gives_checkpoint): one on the shard, or storing it by the layout.
+// C3: the greatest step every shard has a checkpoint of on a node that answered the latest poll (-1: none).
+// Only on a giver of the shard (D2, Layout::gives_checkpoint): one on the shard, or storing it by the layout.
 // One that left the shard may still say it has one; counted, the recomputation from it would find it at a dead
 // end, and so would the next.
 int32_t ClientProtocol::common_checkpoint(const Answers &fresh) const
@@ -409,7 +400,7 @@ int32_t ClientProtocol::common_checkpoint(const Answers &fresh) const
 	return now_common;
 }
 
-// C3 (M48): the common checkpoint told from now on in this attempt, the answers making `made`: it only rises, and
+// C3: the common checkpoint told from now on in this attempt, the answers making `made`: it only rises, and
 // none older than the greatest ever told is told
 int32_t ClientProtocol::common_to_tell(int32_t made) const
 {
@@ -450,8 +441,8 @@ bool ClientProtocol::without_node(int q, const Picture &pic) const
 // R9: who can go to shard q, those that store it first, then those under the access switch that has most
 // of q's stage, then by number: on each shard, not the node that stays for any request (with no request
 // there: not the lowest-numbered node), nor one that just refused. The node that stays for a request is
-// the good one farthest on, the lowest-numbered of those as far: a state farther on along the same chain
-// is all that the others could become.
+// the good one farthest on, the lowest-numbered of those as far (farther, msg.h): a state farther on along the
+// same chain is all that the others could become.
 std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const Answers &fresh, const Picture &pic) const
 {
 	std::vector<Move> out;
@@ -460,17 +451,14 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const Answers &
 		std::vector<Keep> kp;
 		for (const auto &[k, g] : pic.goods)
 			if (!g[qq].empty()) {
-				int lo = -1;
-				int32_t far = NO_STATE;
+				Keep far;
 				for (int n : g[qq]) {
-					const int32_t d = said(fresh.at(n)->rec, k)->done;
-					if (lo < 0 || (set.keep_far && d > far) || ((!set.keep_far || d == far) && n < lo)) {
-						lo = n;
-						far = d;
-					}
+					const Keep kn{ k, n, pic.attempts.at(k), said(fresh.at(n)->rec, k)->done };
+					if (far.node < 0 || farther(kn, far, set.keep_far))
+						far = kn;
 				}
-				stay.insert(lo);
-				kp.push_back(Keep{ k, lo, pic.attempts.at(k), far });
+				stay.insert(far.node);
+				kp.push_back(far);
 			}
 		if (stay.empty()) {
 			int lo = -1;
@@ -513,8 +501,9 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const Answers &
 // The node shard q is fetched from by node x, one that stores it (-1: none answered): a ready one before
 // one that is moving itself (its record says it is loading a shard: it may be given up, and it is busy),
 // of those the one this client has the fewest fetches going from (a source's link and storage are shared
-// by its fetches: two from one took twice as long, M52), then one under x's access switch (the shard then
-// does not cross the links between the switches), then the lowest-numbered.
+// by its fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then
+// one under x's access switch (the shard then does not cross the links between the switches), then the
+// lowest-numbered.
 int ClientProtocol::fetch_from(int x, int q, const Answers &fresh) const
 {
 	std::map<int, int> going;
@@ -561,8 +550,9 @@ void ClientProtocol::assign(const Answers &fresh, Picture &pic)
 			line += ", fetched from node " + std::to_string(from);
 		for (int n = 0; n < lay.N; n++)		// the shard's nodes it last knew: last heard, directly
 			if (shard_of[n] == q) {
+				const Link &l = links[n];
 				snprintf(buf, sizeof(buf), "; node %d heard %.1f s ago, directly %.1f", n,
-					 heard[n] ? (now - heard[n]) / 1e9 : -1.0, direct[n] ? (now - direct[n]) / 1e9 : -1.0);
+					 l.heard ? (now - l.heard) / 1e9 : -1.0, l.direct ? (now - l.direct) / 1e9 : -1.0);
 				line += buf;
 			}
 		io.log(line);
@@ -624,7 +614,7 @@ std::vector<int> ClientProtocol::broken(const Answers &fresh, const Picture &pic
 void ClientProtocol::recompute(const std::vector<int> &shards, int32_t start)
 {
 	attempt = make_attempt(attempt_count(attempt) + 1, start);
-	common = start;		// C3, M48: the common checkpoint belongs to an attempt (start is never above told)
+	common = start;		// C3: the common checkpoint belongs to an attempt (start is never above told)
 	from_poll = poll_no + 1;
 	counts.recomputations.push_back(Recomputation{ now, shards, attempt });
 	std::string list;
@@ -637,9 +627,9 @@ void ClientProtocol::recompute(const std::vector<int> &shards, int32_t start)
 	hand_in();
 }
 
-// R7: the next poll, with the common checkpoint (C3). P3: once it has every token, it says so: the nodes keep
-// nothing of the request but its tokens (the evidence that the state is no longer needed comes from the
-// one who needed it, as for the checkpoints: C4)
+// R7: the next poll, with the common checkpoint (C3). Once it has every token, it says so (POLL_DONE): the
+// nodes keep nothing of the request but its tokens (the evidence that the state is no longer needed comes
+// from the one who needed it, as for the checkpoints: C4)
 void ClientProtocol::poll()
 {
 	poll_no++;

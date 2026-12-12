@@ -1,12 +1,12 @@
 # The runtime on 240 compute nodes: a prompt's chunks, requests at once, recomputing, fetching shards
 
-The runtime ([system.md](../system.md)) on 240 compute nodes, each equivalent to a Milk-V Duo 256M (200 MiB of memory, 0.4 GB/s of memory bandwidth, one core 22.4 times slower than a host thread, a 100 Mbit link, storage read at 20 MB/s; as in [fewest-nodes.md](fewest-nodes.md)): 224 shards (14 stages of 16) and 16 more nodes, the second nodes of shards 0-15, 240 processes on the 45 hardware threads of CCD 0-2, all on one switch. `experiments/run.py --emulate duo256m --stages 14 --P 16 --nodes 240 --store 5 --storage-mbs 20` ([experiments.md](../experiments.md)); 2026-12-10; raw output under `runs/rt/` (each section names its runs). Every run here gave the same tokens as the reference computed in one process, and no node logged a WRONG line.
+The runtime ([system.md](../system.md)) on 240 compute nodes, each equivalent to a Milk-V Duo 256M (200 MiB of memory, 0.4 GB/s of memory bandwidth, one core 22.4 times slower than a host thread, a 100 Mbit link, storage read at 20 MB/s; as in [fewest-nodes.md](fewest-nodes.md)): 224 shards (14 stages of 16) and 16 more nodes, the second nodes of shards 0-15, 240 processes on the 45 hardware threads of CCD 0-2, all on one switch. `experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --store 5 --storage-mbs 20` ([experiments.md](../experiments.md)); 2026-12-10; raw output under `runs/rt/` (each section names its runs). Every run here gave the same tokens as the reference computed in one process, and no node logged a WRONG line.
 
-These runs set the defaults of the settings that the nodes' memory and the links decide (`Settings`, `protocol/layout.h`): the length of a prompt's chunk, the chunks in flight, the requests in their prompt at once, the checkpoint interval, the waits before pulling, the pushers of a shard. They change no rule.
+These runs set the defaults of the settings that the nodes' memory and the links decide (`Settings`, `protocol/settings.h`): the length of a prompt's chunk, the chunks in flight, the requests in their prompt at once, the checkpoint interval, the waits before pulling, the pushers of a shard. They change no rule.
 
 ## How far the emulation can be trusted here
 
-240 processes share 45 threads, so each stage of 16 nodes is placed on threads of its own (`experiments/run.py`, `placement`) and nothing else computes on them while it steps. That is faithful whenever one stage computes at a time: one request decoding, or a prompt with one chunk in flight. When several stages compute at once (several requests, several chunks in flight, recomputing with steps in flight) their nodes share threads: the padding is counted in each thread's CPU time (`model/pad.cpp`), so a node that shares a thread computes slower, and its stage waits for it at every all-reduce.
+240 processes share 45 threads, so each stage of 16 nodes is placed on threads of its own (`experiments.run`, `placement`) and nothing else computes on them while it steps. That is faithful whenever one stage computes at a time: one request decoding, or a prompt with one chunk in flight. When several stages compute at once (several requests, several chunks in flight, recomputing with steps in flight) their nodes share threads: the padding is counted in each thread's CPU time (`model/pad.cpp`), so a node that shares a thread computes slower, and its stage waits for it at every all-reduce.
 
 How much that costs, measured on decoding requests (p0 and p1, 32 tokens each):
 
@@ -122,7 +122,7 @@ Fetches from different nodes go side by side at the link's speed. These runs cho
 
 ## Checkpoints
 
-M45: with `checkpoint_every` C, every shard's state is checkpointed at the prompt's last step and every C generated tokens after it; the node writes it to its storage and its pusher sends it to the 4 nodes that store the shard. A checkpoint holds the positions the request has used (commit 407957c): a shard's recurrent layers are 268 KiB whatever the length, its attention layer (10 of the 14 stages have one) 1344 B a position; a stage without one, 402 KiB. Before, a checkpoint held all 2048 positions: 2.95 MiB, 2.2 MB on average. p0, 64 generated, no fault:
+With `checkpoint_every` C ([protocol.md](../protocol.md#checkpoints)), every shard's state is checkpointed at the prompt's last step and every C generated tokens after it; the node writes it to its storage and its pusher sends it to the 4 nodes that store the shard. A checkpoint holds the positions the request has used (commit 407957c): a shard's recurrent layers are 268 KiB whatever the length, its attention layer (10 of the 14 stages have one) 1344 B a position; a stage without one, 402 KiB. Before, a checkpoint held all 2048 positions: 2.95 MiB, 2.2 MB on average. p0, 64 generated, no fault:
 
 | C | runs | s per token | first token | longest pause | memory at one look, most / median | checkpoints pushed |
 |---|---|---|---|---|---|---|
@@ -137,7 +137,7 @@ M45: with `checkpoint_every` C, every shard's state is checkpointed at the promp
 - A shard lost with checkpoints every 16 (node 117, as in the section above). `1210-160956-r-e4-n120-c16`: the new node went on from the checkpoint at token 112; 25.8 s from the kill to the next token (27.4 s with all positions, `1210-114221-e4-n120-c16`). Its longest pause, 25.2 s, is longer than that run's 21.1 s only because the kill fell just after a token: there a token still came 6.4 s after the kill, and the pause counts from it. `1210-161824-r-e4-long-c16`: from the prompt's checkpoint, a pause of 26.2 s. Without checkpoints both recompute: 224.7 and 198.0 s.
 - Before checkpoints were written by a thread of their own (commit 2f7c6d6), a node's loop wrote them and the kernel held it for up to 2.8 s for its cgroup's dirty pages: `1210-121758` (C 8) assigned 27 shards whose nodes were there, at 4.16 s a token.
 
-**`checkpoint_every` 16** (M53; it was 0, as checkpoints of all positions did not fit with several requests). Checkpoints of the positions used fit with three requests, with 24.8 MiB left on the tightest node, and cost about 0.37 s a checkpoint step. With them a lost shard costs the copy, the read and catching up, about 21-25 s on these nodes whatever the request's length; without them a recomputation, 33-53 s for a short request and 77 s for a 256-token prompt (above). 16 is `steps_kept`, the most that never recomputes.
+**`checkpoint_every` 16** (it was 0, as checkpoints of all positions did not fit with several requests). Checkpoints of the positions used fit with three requests, with 24.8 MiB left on the tightest node, and cost about 0.37 s a checkpoint step. With them a lost shard costs the copy, the read and catching up, about 21-25 s on these nodes whatever the request's length; without them a recomputation, 33-53 s for a short request and 77 s for a 256-token prompt (above). 16 is `steps_kept`, the most that never recomputes.
 
 ## Waits before pulling, pushers
 
@@ -167,13 +167,13 @@ Without loss, a prompt is where `partial_timeout_ms` 20 costs something. A 256-t
 
 ### The relay feature did not work in the runtime
 
-The first runs under loss assigned 27-39 shards a run though no node failed (four runs, `1210-130653` to `1210-141519`): each time the client had not heard the node for 4.0 s. Neither side's socket buffers dropped anything (`/proc/net/snmp` of every namespace, every second), nor the host's receive queues (`/proc/net/softnet_stat`, every 0.1 s). Captured at the client and at nodes 44 and 89 (`1210-141519-e7-loss-p20-t`): one direct poll of node 44 was lost, so the client, not having heard the node directly for two periods, also asked it through 4 other nodes (the relay feature, M47). Node 44 got the direct poll and the 4 passed on, and sent all 5 answers to node 144, the last node that passed one on; the next period, all 5 to node 7. The client heard none and took the node for gone.
+The first runs under loss assigned 27-39 shards a run though no node failed (four runs, `1210-130653` to `1210-141519`): each time the client had not heard the node for 4.0 s. Neither side's socket buffers dropped anything (`/proc/net/snmp` of every namespace, every second), nor the host's receive queues (`/proc/net/softnet_stat`, every 0.1 s). Captured at the client and at nodes 44 and 89 (`1210-141519-e7-loss-p20-t`): one direct poll of node 44 was lost, so the client, not having heard the node directly for two periods, also asked it through 4 other nodes (the relay feature, `relay_direct`). Node 44 got the direct poll and the 4 passed on, and sent all 5 answers to node 144, the last node that passed one on; the next period, all 5 to node 7. The client heard none and took the node for gone.
 
 A node passed a relayed message on as it came, its sender still the client's id, and a runtime learns a client's address from the datagrams that say they are from it: the receiver took the relay's address for the client's. And it took the message's sender for the node that passed it on, so it answered directly, not the way the question came, and counted the asker as heard directly. The simulation never saw it: its network wrote each hop's sender into the header. A node now sends everything, what it passes on too, as its own, and the simulation reports a message whose sender is not the one that sends it (commit 3ae1d7e). The same run with the fix assigned no shard and was 5-8% faster a token than the four before it. The nodes on the client's CPU had about half of the assignments: the client's burst of polls delays them, so they read the direct and the relayed copies before answering any (inferred from the captures' timing; not captured on other CPUs).
 
 ## Rule L
 
-M50 left rule L (a value pushed again to a node that seems behind) to be measured here before deciding whether it should look at the frontmost step only. What it sent, of all the values pushed:
+Whether rule L (a value pushed again to a node that seems behind) should look at the frontmost step only was left to be measured here. What it sent, of all the values pushed:
 
 | runs | what | values by rule L | of the bytes pushed |
 |---|---|---|---|
@@ -196,15 +196,15 @@ Rule L sends nothing when one stage computes at a time and nothing is lost. It g
 | `chunk_len` | 64 | 8 | the fastest prompt under the memory line with 14 chunks in flight |
 | `chunks_in_flight` | 1 | 14 | one chunk in flight for each stage: a prompt fills the pipeline |
 | `n_pre` | 0 (no limit) | 1 | with the pipeline full a second prompt at once gains nothing |
-| `checkpoint_every` | 0 | 16 | checkpoints of the positions used fit with three requests and cost 0.37 s a checkpoint step; a lost shard goes on from a checkpoint (M53) |
+| `checkpoint_every` | 0 | 16 | checkpoints of the positions used fit with three requests and cost 0.37 s a checkpoint step; a lost shard goes on from a checkpoint |
 | `partial_timeout_ms` | 50 | 20 | 26% faster under loss, a few pulls more without |
 | `wait_in_ms` | 500 | 500 | 100 gains 3% under loss at three times the pulls |
 | `pushers` | 1 | 1 | a second one is not needed without faults |
 | `gone_ms` | 4000 | 4000 | no node was taken for gone wrongly once the relay feature and the checkpoints' writes were fixed |
 
-These are now `Settings`' defaults; `experiments/run.py --chunk-len` and `model-check --chunk-len` follow `chunk_len`. With nothing set, the three requests of "Requests at once" (`1210-144209-e3d-defaults`): the same tokens, no shard assigned, 167.9 MiB at one look, the first tokens and the tokens' times within 0-5% of `1210-094827-e3b-pre1` (set by hand, `partial_timeout_ms` 50). There `partial_timeout_ms` 20 pulls partial sums 2.7 times as often (528559 pulls against 195276; a sum is often more than 20 ms late while several stages compute at once) and gains nothing.
+These are now `Settings`' defaults; `experiments.run --chunk-len` and `model-check --chunk-len` follow `chunk_len`. With nothing set, the three requests of "Requests at once" (`1210-144209-e3d-defaults`): the same tokens, no shard assigned, 167.9 MiB at one look, the first tokens and the tokens' times within 0-5% of `1210-094827-e3b-pre1` (set by hand, `partial_timeout_ms` 50). There `partial_timeout_ms` 20 pulls partial sums 2.7 times as often (528559 pulls against 195276; a sum is often more than 20 ms late while several stages compute at once) and gains nothing.
 
-The simulation runs with the defaults too, but its scenarios set `checkpoint_every` 0: they are written for a shard lost being computed again from the start. Three of them were written for the old defaults (`simulation/suite.cpp` says how): q's range is derived again (a prompt of three chunks in flight is computed again 3.6 s sooner), x2 sets `n_pre` 0 (it needs both prompts in stage 0 at once, which M46 now orders), and p is a prompt of 40 chunks, not five.
+The simulation runs with the defaults too, but its scenarios set `checkpoint_every` 0: they are written for a shard lost being computed again from the start. Three of them were written for the old defaults (`simulator/suite.cpp` says how): q's range is derived again (a prompt of three chunks in flight is computed again 3.6 s sooner), x2 sets `n_pre` 0 (it needs both prompts in stage 0 at once, which `n_pre` 1 orders), and p is a prompt of 40 chunks, not five.
 
 ## Not settled
 

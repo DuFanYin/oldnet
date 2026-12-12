@@ -47,7 +47,7 @@ void NodeProtocol::advance(RequestState &c)
 		const bool chunk = i < c.known.M;
 		if (i > top(c) + in_flight_at(c, i))	// the steps in flight
 			return;
-		if (i == 0 && set.n_pre > 0 && !admitted(c))	// M46: requests in their prompt at once
+		if (i == 0 && set.n_pre > 0 && !admitted(c))	// n_pre: requests in their prompt at once
 			return;
 		j.pos = c.known.div.pos(i);
 		j.T = c.known.div.T(i);
@@ -286,7 +286,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	wait_for(c);
 	if (c.wait.block.empty())
 		return;
-	const uint64_t wait = lay.ns(c.wait.block[0].kind == V_PARTIAL ? set.partial_timeout_ms : set.wait_in_ms) + on_the_way(c);	// M47, W
+	const uint64_t wait = lay.ns(c.wait.block[0].kind == V_PARTIAL ? set.partial_timeout_ms : set.wait_in_ms) + on_the_way(c);
 	// The nodes near by that make a value are pulled from first. When none of them gives hope (it is not
 	// there, or its record says the value will not come from it), everyone who can have it is pulled from.
 	if (!c.wait.wide && now - c.wait.t_block >= wait)

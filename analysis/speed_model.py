@@ -33,7 +33,7 @@ ALLREDUCES = 2                  # exchanges per layer when a whole layer is spli
 HIDDEN = 2048 * 4 * 4           # the hidden state a stage passes to the next ([n_embd, hc] f32)
 FABRIC_DELAY = 0.3e-3           # a fabric link's delay (s), as emulator/topologies/tree32.toml's
 FIXED_MIB, GRAPH_MIB = 31, 1.1  # a node's memory beyond what it stores: loaded and idle; kept graphs per
-                                # layer it holds (P = 8; the design notes, 0.3)
+                                # layer it holds (P = 8; measured)
 SPLIT_P = (2, 4, 8, 16)         # nodes per layer the engine can split over (QSA has 16 query heads)
 # QSA, for the reads that grow with the context (from the GGUF; costs()["cache"] marks the layers)
 Q_HEADS, KV_HEADS = 16, 2       # query heads, KV heads: 8 query heads share one KV head
@@ -135,7 +135,7 @@ class Model:
 
     def split_measured(self, c, ranges, P, delta=DELTA, rate=RATE, x=None):
         """One request over stages of P nodes, each a range of layers split over its nodes
-        (the design notes as built): a node reads what every node holds whole, its KV
+        (docs/compute.md): a node reads what every node holds whole, its KV
         head's K and V projections, 1/P of the rest of the dense part and the experts of the token on
         the busiest node; an all-reduce per layer after the mixer and after the experts, each one way to
         every other node (P - 1 hidden vectors on the link); a hop between stages."""
@@ -207,7 +207,7 @@ CACHE = 512 * 1024			# a core's cache on the devices (the engine's padding uses 
 
 
 class Calib:
-    """One request on nodes of a device (run.py --device pi5|pi4, the design notes).
+    """One request on nodes of a device (run.py --device pi5|pi4; docs/results/performance-model.md).
 
     A node's step: memory-bound bytes over one bandwidth b per device (its weights, and its share of
     each DeltaNet state, read and written, when it does not fit a core's cache), the head over b_H;
@@ -324,7 +324,7 @@ def pick(runs, prefix):
 
 class Current(Calib):
     """One request on the engine as it is now (multicast all-reduces, kept graphs, the engine's own
-    hyper-connection ops; the design notes, 0.2): Calib's terms fitted on the runs
+    hyper-connection ops): Calib's terms fitted on the runs
     given (the pipeline of 8 nodes, split layers 7 x 2, 3 x 4 and 1 x 8), and an all-reduce of multicast
     partial sums: 2 delta + kappa (P - 1) m / R + theta sqrt(2 ln P), the partial sum crossing its sender's link
     once and each downlink taking the others' partial sums, fewer at once the more the nodes are ready one

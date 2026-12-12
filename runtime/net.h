@@ -4,9 +4,10 @@
 #include <cstdint>
 #include <string>
 
+#include "base/clock.h"
 #include "protocol/wire.h"
 
-uint64_t now_ns();		// CLOCK_MONOTONIC, ns
+inline uint64_t now_ns() { return mono_ns(); }	// CLOCK_MONOTONIC, ns: the runtime's name for base/'s clock
 
 constexpr size_t MAX_DATAGRAM = 65000;		// header and data of one datagram, at most
 constexpr int TCP_TIMEOUT_MS = (int)(TCP_TIMEOUT_S * 1000);	// a connection whose data is not acknowledged

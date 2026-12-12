@@ -5,7 +5,7 @@ A 35B model on a crowd of small compute nodes, each too small to hold more than 
 1. The fewest nodes that can hold the model (224) are already the fastest for one stream: more nodes add no speed, measured against one machine holding the whole model.
 2. So the nodes beyond them go to surviving: with the model in its 224 shards, how large a fraction of 256 to 1024 nodes can be killed at once and it still answers.
 
-The repository is three things: the system (`model/`, `protocol/`, `runtime/`, `simulation/`, C++), the emulator it runs on (`emulator/`, Python), and the experiments on it (`experiments/`, `analysis/`, Python). The compute nodes are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, a node pads its CPU work to the device's, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
+The repository is three things: the system (`model/`, `protocol/`, `runtime/`, `simulator/`, C++), the emulator it runs on (`emulator/`, Python), and the experiments on it (`experiments/`, `analysis/`, Python). The compute nodes are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, a node pads its CPU work to the device's, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
 
 ![emulator architecture](docs/figures/arch.svg)
 
@@ -32,12 +32,15 @@ Results:
 
 ```
 CMakeLists.txt  builds all the C++ into build/
+base/           C++: fatal errors, formatted strings, clocks (headers only, for every part)
 model/          C++: the model on one node, on ggml (a node's shard, one step); knows nothing of networks
-  check/        model-check (the model against llama.cpp), dump-ref (llama.cpp's reference outputs)
 protocol/       C++: every rule of the distributed system, a node's and a request's client's; no I/O, no model
 runtime/        C++: compute-node and client: the protocol in real processes, on the model and a real network
-simulation/     C++: simulate: the protocol of a whole run in one process, a made-up network and compute
-tests/          C++: protocol-tests, runtime-tests
+simulator/      C++: simulate: the protocol of a whole run in one process, a made-up network and compute
+tools/          C++: model-check (the model against llama.cpp), dump-ref (llama.cpp's reference outputs),
+                pad-bench (one shard's steps, padded), model-info (the model's tensors and costs)
+tests/          protocol-tests, runtime-tests, model-tests (C++); the Python's unit tests; check.sh, the whole
+                check of a change, and sim_outputs.sh, the simulation's outputs it compares
 emulator/       the emulator: nodes, topologies (topologies/), devices, resctrl, netem, running programs in
                 nodes; validate/: how faithful it is, and the probes it runs
 experiments/    runs of the runtime, the model against llama.cpp, the llama.cpp baseline
@@ -96,6 +99,7 @@ docker exec oldnet uv run -m experiments.model_check --split # ... split layers 
 docker exec oldnet uv run -m experiments.model_check --long  # ... prompts of 1.9K-13K tokens too (slow)
 docker exec oldnet sh -c 'cd build && ctest'                 # the protocol's tests, the runtime's, the simulation's scenarios
 docker exec oldnet ./build/simulate --random 100 --hard      # 100 runs with faults drawn from the seed
+docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]  # all of a change's checks (runs/check/NAME/)
 ```
 
 Runs ([docs/experiments.md](docs/experiments.md)):

@@ -5,15 +5,25 @@
 #include <time.h>
 #include <vector>
 
+#include "base/clock.h"
+#include "base/util.h"
 #include "ggml-cpu.h"
-#include "model/util.h"
 
 // a core's cache on the emulated machine: ops on more data than this read it from memory. A Raspberry
-// Pi 5's L2; the Duo 256M's Cortex-A53 is not documented here (the design notes)
+// Pi 5's L2; the Duo 256M's Cortex-A53 is not documented here
 static constexpr size_t CACHE_BYTES = 512 * 1024;
 // a node alone on one of the host's threads reads about 40 GB/s (docs/emulator.md): slept, an op's host
 // CPU less this much memory time is its work
 static constexpr double HOST_BW = 40.0;		// bytes per ns
+
+// Emulating a slower CPU: keep this CPU busy for ns, as the slower one
+// would be with the same work
+static void spin_ns(uint64_t ns)
+{
+	const uint64_t end = mono_ns() + ns;
+	while (mono_ns() < end) {
+	}
+}
 
 CpuPad::CpuPad(const Weights &w)
 {

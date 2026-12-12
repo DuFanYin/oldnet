@@ -1,11 +1,11 @@
-// The plan of a run (experiments/run.py writes it): the layout and its settings, the model, where each node
+// The plan of a run (experiments/run/ writes it): the layout and its settings, the model, where each node
 // listens, and the device it emulates. Every node and client of the run reads the same file.
 //
 //   model <gguf>             the model; every shard is read from it
 //   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (store.h)
 //   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
 //   store <c>                shards a node's storage holds at first: its home shard and the next c - 1
-//   set <name> <value>       a setting of the protocol (protocol/layout.h, Settings)
+//   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
 //   ctx <n>                  the context a request's state holds (Settings::ctx)
 //   break_sum <n>            a broken compute side, to check the checks: 1 the partial sums added in the
 //                            reverse order (the same sum unless P > 2), 2 every number of the sum one

@@ -33,7 +33,7 @@ Msg NodeProtocol::msg(Kind k, uint32_t req_id_, uint64_t attempt) const
 // reliably. Whatever leaves this node says it is from this node, one passed on too: the receiver
 // answers a question through the node that passed it on (relay.cpp), and a runtime learns a
 // client's address from the datagrams that say they are from it (runtime/endpoint.cpp). It says too
-// whether this node hears the receiver (P8: the receiver's relay_due).
+// whether this node hears the receiver (the receiver's relay_due).
 void NodeProtocol::to(int n, Msg &&m, bool reliable)
 {
 	if (n == id || n < 0)
@@ -41,9 +41,9 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 	m.h.src = id;
 	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears(n) ? HEARD : 0));
 	if (n < lay.N)
-		directory.sent_to(n, now);
-	else if (auto it = client_links.find(n); it != client_links.end() && !it->second.unheard)
-		it->second.unheard = now;
+		directory.link(n).sent_to(now);
+	else if (auto it = client_links.find(n); it != client_links.end())
+		it->second.sent_to(now);
 	on_link(m.data.size());
 	if (reliable || m.data.size() > (size_t)set.datagram_max)
 		net.send(n, std::move(m));
@@ -51,15 +51,13 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 		net.datagram(n, std::move(m));
 }
 
-// P8: endpoint n heard from directly within the last two poll periods
+// endpoint n heard from directly within the last two poll periods
 bool NodeProtocol::hears(int n) const
 {
-	uint64_t t = 0;
 	if (n < lay.N)
-		t = directory[n].direct;
-	else if (auto it = client_links.find(n); it != client_links.end())
-		t = it->second.direct;
-	return t && now - t <= 2 * lay.ns(set.poll_ms);
+		return directory[n].link.hears(lay, now);
+	auto it = client_links.find(n);
+	return it != client_links.end() && it->second.hears(lay, now);
 }
 
 // R1: with its memory empty, a node loads its home shard; nobody assigns it
@@ -82,7 +80,7 @@ void NodeProtocol::start(uint64_t t, uint32_t incarnation_, const std::set<int> 
 
 // A request as this node has it; a greater attempt is taken (R6). A node that first hears of a
 // request while ready starts from the empty state (from a checkpoint, when the attempt starts from
-// one: M45); one that is loading its shard has none.
+// one); one that is loading its shard has none.
 RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 {
 	auto it = requests.find(id_);
@@ -136,8 +134,8 @@ void NodeProtocol::unblock(RequestState &c)
 }
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
-// the attempt's start step (M45). Tokens are kept: a token does not depend on the attempt it was made in.
-// P3: a client has every token of the request: its state, values and checkpoints go, its tokens stay (other
+// the attempt's start step. Tokens are kept: a token does not depend on the attempt it was made in.
+// A client has every token of the request (POLL_DONE): its state, values and checkpoints go, its tokens stay (other
 // clients of it may pull them) until it expires (Settings::expire_s), and nothing more is done for it
 void NodeProtocol::over(RequestState &c)
 {
@@ -153,7 +151,7 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 	drop_state(c);
 	c.attempt = attempt;
 	c.heard.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
-	c.checkpoints.common = attempt_start(attempt);	// C3, M48: the common checkpoint belongs to an attempt
+	c.checkpoints.common = attempt_start(attempt);	// C3: the common checkpoint belongs to an attempt
 	c.state.held = ready && c.heard.top < 0;
 	if (!c.state.held)
 		from_checkpoint(c);	// C6
@@ -168,15 +166,9 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	const bool heard_you = (m.h.flags & HEARD) != 0;
 	m.h.flags &= (uint16_t)~HEARD;
 	if (src < lay.N)
-		directory.heard_from(src, now, via < 0, heard_you);
-	else {
-		ClientLink &l = client_links[src];
-		l.heard = now;
-		if (via < 0)
-			l.direct = now;
-		if (via < 0 && heard_you)
-			l.unheard = 0;
-	}
+		directory.link(src).heard_from(now, via < 0, heard_you);
+	else
+		client_links[src].heard_from(now, via < 0, heard_you);
 	if (m.h.part) {		// a piece of a message (pieces.h)
 		std::optional<Msg> whole = pieces.add(now, std::move(m));
 		if (!whole)
@@ -207,7 +199,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	}
 	const bool known = requests.count(m.h.req_id) != 0;
 	RequestState &c = request_state(m.h.req_id, m.h.attempt);
-	if (c.over && m.h.type != K_POLL && m.h.type != K_PULL)	// P3: a pull is answered (its tokens), nothing else
+	if (c.over && m.h.type != K_POLL && m.h.type != K_PULL)	// over: a pull is answered (its tokens), nothing else
 		return;
 	c.clients.last = known ? std::max(c.clients.last, seen) : seen;
 	if (src >= lay.N)

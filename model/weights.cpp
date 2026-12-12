@@ -10,9 +10,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "base/util.h"
 #include "ggml-alloc.h"
 #include "ggml-cpu.h"
-#include "model/util.h"
 
 static ggml_backend_buffer_type_t cpu_repack_buft(ggml_backend_dev_t dev)
 {

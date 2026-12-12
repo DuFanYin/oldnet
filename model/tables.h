@@ -1,4 +1,4 @@
-// The tables a step reads a few rows of (the design notes, 4.1): the token embeddings (a row a
+// The tables a step reads a few rows of: the token embeddings (a row a
 // token, on the node with layer 0) and the PLE n-gram table (ple_heads rows a token, on the node with the
 // PLE layer; 11 GiB). They are not weights a node holds: the rows a step reads are known before it
 // computes (step_rows), and are read from a RowSource as the floats get_rows would make of them (the

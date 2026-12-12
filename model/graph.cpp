@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <cmath>
 
-#include "model/util.h"
+#include "base/util.h"
 
 // ggml's DSV4_HC_POST and DSV4_HC_PRE (gated) on the CPU, faster: every output element is the same
 // arithmetic in the same order as ggml's, but the loops go row by row, without the 64-bit division
-// and remainder per element that take most of ggml's time (the design notes).
+// and remainder per element that take most of ggml's time (docs/results/speed.md, Hyper-connection ops).
 
 // dst [n_embd, hc, T] = x [n_embd, T] * post [hc, T] + residual [n_embd, hc, T], stream by stream. The
 // product and the sum are rounded each (no fused multiply-add): ggml computes them in different
@@ -449,7 +449,7 @@ ggml_tensor *head_graph(G &g, const Model &m, ggml_tensor *res, bool all_logits)
 }
 
 
-// PLE n-gram rows of the T tokens just appended to st.tokens (see the design notes)
+// PLE n-gram rows of the T tokens just appended to st.tokens (graph.h)
 void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows)
 {
 	const int n = hp.ple_ngram, n0 = (int)toks.size() - T;

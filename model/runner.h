@@ -67,7 +67,7 @@ struct StepOut {
 	StepTimes times;
 };
 
-// A split layer's all-reduce (the design notes, section 3): every node of the layer gives its
+// A split layer's all-reduce (docs/compute.md, Split layers): every node of the layer gives its
 // partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
 // the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
 // sum returns false if the step is to be left (the state it was computed on is given up).
@@ -84,7 +84,7 @@ struct Exchange {
 	virtual bool finish(int, int, std::vector<float> &) { return true; }
 };
 
-// The graphs a Runner keeps (decode steps' and prompt chunks', runner.cpp), and what became of them
+// The graphs a Runner keeps (decode steps' and prompt chunks', graph_cache.h), and what became of them
 // since it was made. bytes: the kept graphs' metadata and buffers.
 struct GraphStats {
 	size_t kept = 0, bytes = 0;
@@ -94,7 +94,7 @@ struct GraphStats {
 	uint64_t evicted = 0;		// kept graphs dropped to stay within the cap
 };
 
-// What a Runner keeps of graphs at most, in bytes, as a step begins (runner.cpp); 0: none. Measured with
+// What a Runner keeps of graphs at most, in bytes, as a step begins (graph_cache.h); 0: none. Measured with
 // pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 2.1-2.5 MiB on a
 // shard with an attention layer (twice as many graphs: a step that completes a QSA block has its own), a
 // prompt's chunk graphs 6-8 MiB; ggml's allocator keeps about 20 KB a graph more of its own, not counted.
@@ -105,12 +105,11 @@ struct GraphStats {
 // and 53-57 MiB after 40, as more experts per token and QSA's blocks give graphs of their own).
 constexpr size_t GRAPH_CAP = 16ull << 20;
 
-struct Built;		// a graph and what it takes and gives (runner.cpp)
+struct Built;		// a graph and what it takes and gives (built.h)
 struct Builder;
-struct GraphKey;
+struct GraphKey;	// the graphs kept and which ones (graph_cache.h)
 struct GraphCache;
 struct Carry;
-struct Inputs;
 
 struct Runner {
 	Model &m;
@@ -143,7 +142,7 @@ struct Runner {
 
 	// A step followed by one of as many tokens (StepIn::again: decode steps, a prompt's chunks of one
 	// length) keeps its graphs: the next step's graph in the same place and of the same shape is run
-	// again with new inputs, not built and allocated again (runner.cpp). So does a step whose state keeps
+	// again with new inputs, not built and allocated again (graph_cache.h). So does a step whose state keeps
 	// graphs of its shape (the step before it was of its length), running those; other steps build
 	// theirs each time. What is kept between steps stays within graph_cap bytes (a node's: the plan's
 	// graph_cap line, runtime/plan.h).

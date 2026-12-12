@@ -77,7 +77,7 @@ A step of a prompt's chunk is the most a node holds for a request. A node of sta
 
 ## Settings
 
-The protocol's settings are `Settings` in `protocol/layout.h`, set by name: `set <name> <value>` in the plan file, `--set name=value` to `experiments.run` and to `simulate`. The defaults are those measured on 240 compute nodes, each equivalent to a Milk-V Duo 256M (224 shards of 200 MiB nodes on 100 Mbit links, [results/runtime-240-nodes.md](results/runtime-240-nodes.md#the-settings)).
+The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `set <name> <value>` in the plan file, `--set name=value` to `experiments.run` and to `simulate`. The defaults are those measured on 240 compute nodes, each equivalent to a Milk-V Duo 256M (224 shards of 200 MiB nodes on 100 Mbit links, [results/runtime-240-nodes.md](results/runtime-240-nodes.md#the-settings)).
 
 | setting | default | what |
 |---|---|---|

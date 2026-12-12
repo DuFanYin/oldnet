@@ -56,15 +56,6 @@ bool Directory::told(int n, uint64_t version, uint32_t counter)
 	return true;
 }
 
-void Directory::heard_from(int n, uint64_t now, bool direct, bool heard_you)
-{
-	entries[n].heard = now;
-	if (direct)
-		entries[n].direct = now;
-	if (direct && heard_you)
-		entries[n].unheard = 0;
-}
-
 const std::vector<int> &Directory::holders(int q) const
 {
 	static const std::vector<int> none;
@@ -126,14 +117,5 @@ std::vector<int> Directory::storers_off(int q) const
 	for (int n : stored[q])
 		if (n != self && entries[n].shard != q)
 			out.push_back(n);
-	return out;
-}
-
-std::vector<int> Directory::there_but(int n, uint64_t now) const
-{
-	std::vector<int> out;
-	for (int x = 0; x < lay.N; x++)
-		if (x != self && x != n && there(x, now))
-			out.push_back(x);
 	return out;
 }

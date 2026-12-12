@@ -1,7 +1,7 @@
-// M46: how many requests a node of stage 0 has in their prompt at once (Settings::n_pre).
+// How many requests a node of stage 0 has in their prompt at once (Settings::n_pre).
 //
 // Every node of a step's values keeps them for each request in its prompt; a step of a
-// prompt's chunk is the most a node holds for a request (the design notes 11.1).
+// prompt's chunk is the most a node holds for a request.
 // Stage 0 starts a request's step 0, so that is where the number is kept to. Not "while the
 // memory lasts": that waits on how other requests go, and two shards each full of a different
 // request would wait on each other. The order is one every node takes alike: the request's key
@@ -21,7 +21,7 @@
 // node has done step 0, or the last stage is beyond it) is taken up again whatever (a) and (b) say,
 // and is never given back. That can make a node hold more than n_pre: one more for each that it gave
 // back and came back so; while it holds more, giving one back would make no room, and it waits for
-// those (they are through step 0, so they go on). The checks: a local tool --flags local.
+// those (they are through step 0, so they go on). The tests: test_admit (tests/protocol/node.cpp).
 #include "protocol/node.h"
 
 static bool before(const RequestState &a, const RequestState &b)

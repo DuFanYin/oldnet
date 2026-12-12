@@ -211,7 +211,7 @@ def placement(cpu, core_of, N, S, P, clients):
 def placement_slept(cpu, N, S, P, clients):
     """Which of the emulator's nodes each node process runs in, with the padding slept (--pad-sleep; cpu[s]
     the thread of the emulator's node s): a node's thread is busy only a few percent of a step
-    (the design notes: about 2% of a decode step), so the nodes of a stage, which compute at once,
+    (about 2% of a decode step, as pad-bench measures it), so the nodes of a stage, which compute at once,
     need not have a thread or a core each; they are spread evenly over the threads, so that no thread has
     many more of them than another. In each stage, the largest first, each node goes on the thread with the
     fewest of the stage's nodes, of those the one with the most of the emulator's nodes left. The clients'

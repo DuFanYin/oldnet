@@ -11,7 +11,7 @@
 #include <memory>
 #include <string>
 
-#include "model/util.h"
+#include "base/util.h"
 #include "protocol/node.h"
 #include "runtime/compute.h"
 #include "runtime/fetch.h"

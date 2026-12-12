@@ -1,6 +1,6 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
 // (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
-// (plan.h), an all-reduce's sum and the CPU's turns (compute.h, shard.h), the protocol's network
+// (plan.h), an all-reduce's sum and the CPU's turns (model/model.h, turns.h), the protocol's network
 // (endpoint.h, loop.h) on the loopback.
 //
 //   runtime-tests        every test; a line per test, and "N failed" at the end (exit 1 if any)
@@ -11,7 +11,6 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -23,17 +22,19 @@
 #include <thread>
 #include <vector>
 
-#include "model/util.h"
-#include "runtime/compute.h"
+#include "base/clock.h"
+#include "base/util.h"
+#include "model/model.h"
 #include "runtime/endpoint.h"
 #include "runtime/net.h"
 #include "runtime/fetch.h"
 #include "runtime/plan.h"
 #include "runtime/store.h"
+#include "runtime/turns.h"
 
 namespace {
 
-int failed = 0, port_next = 18100;
+int failed = 0;
 
 #define CHECK(c)                                                              \
 	do {                                                                  \
@@ -47,12 +48,37 @@ int failed = 0, port_next = 18100;
 const std::string LO = "127.0.0.1";
 auto never = [] { return false; };
 
+// A port of the loopback that the system gives this program and no other while it runs, so that two
+// runtime-tests at once do not collide: a TCP socket bound to port 0, the port read back, the socket kept,
+// bound and not listening. It is bound with SO_REUSEADDR, as listen_on binds, so a socket of this program
+// can still listen on the port; until one does, a connect to it is refused. An endpoint binds UDP on its port
+// too: a port taken there is left.
+int free_port()
+{
+	for (;;) {
+		const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		const int one = 1;
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+		sockaddr_in a{};
+		a.sin_family = AF_INET;
+		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		socklen_t n = sizeof(a);
+		if (fd < 0 || bind(fd, (sockaddr *)&a, n) != 0 || getsockname(fd, (sockaddr *)&a, &n) != 0)
+			die("no port: %s", strerror(errno));
+		const int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		const bool udp_free = u >= 0 && bind(u, (sockaddr *)&a, n) == 0;
+		close(u);
+		if (udp_free)
+			return ntohs(a.sin_port);
+	}
+}
+
 double since(uint64_t t0) { return (now_ns() - t0) / 1e9; }
 
 // a server holding shard 3, at pace (0: as fast as it goes)
 int server(double pace)
 {
-	const int p = port_next++;
+	const int p = free_port();
 	auto *s = new ShardServer(LO, p, pace, [](int q) { return q == 3; });	// lives as long as the test program
 	s->start();
 	return p;
@@ -98,7 +124,7 @@ void test_paced_together()
 void test_nobody_there()
 {
 	const uint64_t t0 = now_ns();
-	CHECK(!fetch_shard(LO, port_next++, 3, 1u << 20, 20, never));
+	CHECK(!fetch_shard(LO, free_port(), 3, 1u << 20, 20, never));
 	CHECK(since(t0) < 5);		// nobody listens: refused (here at once; the connect's limit is 3 s), not
 					// the 20 s stall
 }
@@ -122,7 +148,7 @@ void test_given_up()
 // closes (dies) or holds the connection open without sending (stopped)
 int bad_source(uint64_t give, bool hold)
 {
-	const int p = port_next++;
+	const int p = free_port();
 	const int lfd = listen_on(LO, p);
 	std::thread([lfd, give, hold] {
 		const int fd = accept_one(lfd);
@@ -150,7 +176,7 @@ int bad_source(uint64_t give, bool hold)
 // stopped, a machine about to be gone): at once, not after the 20 s stall
 void test_given_up_before_the_answer()
 {
-	const int p = port_next++;
+	const int p = free_port();
 	const int lfd = listen_on(LO, p);	// the kernel takes the connection; nobody answers
 	std::atomic<bool> stop{ false };
 	std::thread t([&] {
@@ -221,7 +247,7 @@ bool gone(const std::string &p)
 	return stat(p.c_str(), &sb) != 0;
 }
 
-// X13: a store's reads (off the caller's thread, but for one not written yet), waited for
+// A store's reads (off the caller's thread, but for one not written yet), waited for
 struct Reads {
 	std::mutex m;
 	std::condition_variable cv;
@@ -279,7 +305,7 @@ void test_checkpoint_read_before_written()
 	s.flush();
 }
 
-// P5: an incarnation learnt is written at once, and the next start goes on from it
+// An incarnation learnt is written at once, and the next start goes on from it
 void test_incarnation_kept()
 {
 	const RunDir rd;
@@ -378,7 +404,7 @@ void test_checkpoint_written_before_the_end()
 	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
 }
 
-// With a storage rate (X13) a checkpoint takes its bytes at that rate to write, and to read back from the
+// With a storage rate a checkpoint takes its bytes at that rate to write, and to read back from the
 // storage; one not written yet is read from memory at once
 void test_checkpoint_at_rate()
 {
@@ -464,12 +490,10 @@ void test_reduce_partials()
 	// in rank order, each added to the sum so far: 1 + 1e8 rounds to 1e8, so the first word is 0; the
 	// other way round, 1
 	const std::vector<std::vector<char>> p = { floats({ 1, 2 }), floats({ 1e8f, 3 }), floats({ -1e8f, 4 }) };
-	std::vector<char> s = reduce_partials(p, false, 0, why);
+	std::vector<char> s = reduce_partials(p, false, why);
 	CHECK(why.empty() && s.size() == 8 && word(s, 0) == 0 && word(s, 1) == 9);
-	s = reduce_partials(p, false, 1, why);
+	s = reduce_partials({ p[2], p[1], p[0] }, false, why);
 	CHECK(word(s, 0) == 1 && word(s, 1) == 9);
-	s = reduce_partials(p, false, 2, why);
-	CHECK(word(s, 0) > 0 && word(s, 0) < 1e-40f && word(s, 1) == nextafterf(9, INFINITY));
 	// the head's: the highest logit, the lower rank of equals
 	auto best = [](int32_t token, float logit) {
 		std::vector<char> b(8);
@@ -477,14 +501,14 @@ void test_reduce_partials()
 		memcpy(b.data() + 4, &logit, 4);
 		return b;
 	};
-	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, true, 0, why);
+	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, true, why);
 	CHECK(s == best(8, 3));
 	// sizes that do not match: none, and why
-	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, false, 0, why).empty() && !why.empty());
+	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, false, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, true, 0, why).empty() && !why.empty());
+	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, true, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({}, false, 0, why).empty() && why.empty());
+	CHECK(reduce_partials({}, false, why).empty() && why.empty());
 }
 
 // the CPU's turns: by claim (fewer tokens, then the lower request), equal claims in the order they were
@@ -551,7 +575,7 @@ void test_turns()
 // a shard server destroyed while it serves a fetch: its threads end at once, the fetch fails
 void test_shard_server_ends()
 {
-	const int p = port_next++;
+	const int p = free_port();
 	auto *srv = new ShardServer(LO, p, 1, [](int q) { return q == 3; });	// 1 MB/s: 5 MB take 5 s
 	srv->start();
 	std::atomic<bool> ok{ true };
@@ -613,7 +637,7 @@ bool intact(const Msg &m, int k, size_t bytes)
 void test_messages_in_order()
 {
 	Loop loop;
-	const int pa = port_next++, pb = port_next++;
+	const int pa = free_port(), pb = free_port();
 	const Plan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
@@ -633,7 +657,7 @@ void test_messages_in_order()
 void test_to_itself()
 {
 	Loop loop;
-	const int pa = port_next++;
+	const int pa = free_port();
 	const Plan plan = plan_of({ pa });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
@@ -649,7 +673,7 @@ void test_to_itself()
 void test_port_closed()
 {
 	Loop loop;
-	const int pa = port_next++, pb = port_next++;
+	const int pa = free_port(), pb = free_port();
 	const Plan plan = plan_of({ pa, pb });
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	a.start();
@@ -671,7 +695,7 @@ void test_port_closed()
 void test_peer_starts_late()
 {
 	Loop loop;
-	const int pa = port_next++, pb = port_next++;
+	const int pa = free_port(), pb = free_port();
 	const Plan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
@@ -694,7 +718,7 @@ void test_peer_starts_late()
 void test_reset()
 {
 	Loop loop;
-	const int pa = port_next++, pb = port_next++;
+	const int pa = free_port(), pb = free_port();
 	const Plan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	auto deliver = [&](Msg &&m) { got.push_back(std::move(m)); };
@@ -726,7 +750,7 @@ void test_reset()
 void test_budget()
 {
 	Loop loop;
-	const int pa = port_next++, pb = port_next++;
+	const int pa = free_port(), pb = free_port();
 	const Plan plan = plan_of({ pa, pb });
 	const int lfd = listen_on(LO, pb);	// the kernel takes the connection; nobody reads
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});

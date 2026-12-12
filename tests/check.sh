@@ -1,0 +1,156 @@
+#!/bin/bash
+# tests/check.sh [--model] [--local] [-P N] <name> [<base dir>]: the whole check of a change, run inside the
+# container from anywhere (it works from the repository's root). Output under runs/check/<name>/; one line a
+# step on stdout; exit 0 only if every step passed.
+#   build     build/ made again from empty: it must build with no warning
+#   ctest     the unit tests and the simulation's scenarios
+#   sims      the simulation's 12 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
+#             runs/check/<name>/sim/: with <base dir> (another check's sim/, or sim_outputs.sh's out dir), each
+#             must be the same as the base's, byte for byte (jobs names the binary: not compared)
+#   ruff      the Python's lint
+#   pytests   the Python's unit tests
+#   emucheck  the emulator's check of a topology's config
+#   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
+#   --local:  three runs of the runtime's processes on this host (local-a, -b, -c), each giving the
+#             reference's tokens
+ulimit -c 0
+set -u
+model=0 local=0 P=6 args=()
+while [ $# -gt 0 ]; do
+	case $1 in
+	--model) model=1 ;;
+	--local) local=1 ;;
+	-P) P=$2; shift ;;
+	-*) echo "check.sh: unknown option $1" >&2; exit 2 ;;
+	*) args+=("$1") ;;
+	esac
+	shift
+done
+if [ ${#args[@]} -lt 1 ] || [ ${#args[@]} -gt 2 ]; then
+	echo "usage: tests/check.sh [--model] [--local] [-P N] <name> [<base dir>]" >&2
+	exit 2
+fi
+name=${args[0]}
+base=
+if [ ${#args[@]} -eq 2 ]; then
+	base=$(realpath "${args[1]}") || exit 2
+	[ -d "$base" ] || { echo "check.sh: $base: no such directory" >&2; exit 2; }
+fi
+cd "$(dirname "$0")/.." || exit 2
+O=runs/check/$name
+rm -rf "${O:?}"
+mkdir -p "$O"
+
+failed=0
+# step name, PASS or FAIL, what was seen
+say() {
+	printf '%-9s %s %s\n' "$1" "$2" "$3" | tee -a "$O/summary"
+	[ "$2" = PASS ] || failed=1
+}
+# step name, its exit code, its output
+by_rc() {
+	if [ "$2" -eq 0 ]; then
+		say "$1" PASS ""
+	else
+		say "$1" FAIL "exit $2 ($3)"
+	fi
+}
+
+# build: from an empty build/, no warning (the compiler's or CMake's)
+rm -rf build
+{ cmake -S . -B build && cmake --build build -j16; } > "$O/build.out" 2>&1
+rc=$?
+warnings=$(grep -ci warning "$O/build.out")
+built=0
+if [ $rc -ne 0 ]; then
+	say build FAIL "exit $rc ($O/build.out)"
+elif [ "$warnings" -ne 0 ]; then
+	built=1
+	say build FAIL "$warnings lines with a warning ($O/build.out)"
+else
+	built=1
+	say build PASS "0 warnings"
+fi
+
+if [ $built -eq 1 ]; then
+	(cd build && ctest --output-on-failure) > "$O/ctest.out" 2>&1
+	rc=$?
+	if [ $rc -eq 0 ]; then
+		say ctest PASS "$(grep -E 'tests passed' "$O/ctest.out")"
+	else
+		say ctest FAIL "exit $rc ($O/ctest.out)"
+	fi
+
+	tests/sim_outputs.sh -P "$P" build/simulate "$O/sim" > "$O/sim.out" 2>&1
+	outs=$(cd "$O/sim" && ls -- *.txt 2>/dev/null | tr '\n' ' ')
+	n=$(echo "$outs" | wc -w)
+	if [ ! -f "$O/sim/done" ] || [ "$n" -ne 12 ]; then
+		say sims FAIL "$n outputs, not 12 ($O/sim)"
+	elif [ -z "$base" ]; then
+		say sims PASS "12 outputs made, no base to compare with"
+	else
+		differ=
+		for f in $(cd "$base" && ls -- *.txt 2>/dev/null) $outs; do
+			cmp -s "$base/$f" "$O/sim/$f" || differ="$differ $f"
+		done
+		differ=$(echo "$differ" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+		if [ -z "${differ// /}" ]; then
+			say sims PASS "12 outputs the same as $base"
+		else
+			say sims FAIL "not the same as $base:$differ"
+		fi
+	fi
+else
+	say ctest FAIL "not built"
+	say sims FAIL "not built"
+fi
+
+uv run --group lint ruff check > "$O/ruff.out" 2>&1
+rc=$?
+by_rc ruff $rc "$O/ruff.out"
+
+uv run -m unittest discover -s tests > "$O/pytests.out" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+	say pytests PASS "$(grep -E '^Ran ' "$O/pytests.out")"
+else
+	say pytests FAIL "exit $rc ($O/pytests.out)"
+fi
+
+uv run -m emulator check emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
+rc=$?
+by_rc emucheck $rc "$O/emucheck.out"
+
+if [ $model -eq 1 ]; then
+	if [ $built -eq 1 ]; then
+		uv run -m experiments.model_check > "$O/model_check.out" 2>&1
+		rc=$?
+		by_rc model $rc "$O/model_check.out"
+	else
+		say model FAIL "not built"
+	fi
+fi
+
+# a run passes when it exits 0 and says PASS: every request got the reference's tokens
+local_run() {
+	local step=$1
+	shift
+	if [ $built -ne 1 ]; then
+		say "$step" FAIL "not built"
+		return
+	fi
+	python3 -m experiments.run --stages 2 --P 2 --prompt p0 --prompt long0:150 --n-gen 32 "$@" > "$O/$step.out" 2>&1
+	local rc=$?
+	if [ $rc -eq 0 ] && grep -q '^PASS' "$O/$step.out"; then
+		say "$step" PASS "$(grep -m1 '^PASS' "$O/$step.out")"
+	else
+		say "$step" FAIL "exit $rc ($O/$step.out)"
+	fi
+}
+if [ $local -eq 1 ]; then
+	local_run local-a --replicas 2
+	local_run local-b --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
+	local_run local-c --nodes 9 --fault kill:1@2 --storage-mbs 200
+fi
+
+exit $failed

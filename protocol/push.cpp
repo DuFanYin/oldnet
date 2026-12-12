@@ -26,7 +26,7 @@ bool NodeProtocol::pushes_by_record(const RequestState &c) const
 	return before < set.pushers;
 }
 
-// M47: what this node sends leaves its link up one message after another (a multicast once); it
+// What this node sends leaves its link up one message after another (a multicast once); it
 // reckons when the link is free, at its link's rate
 uint64_t NodeProtocol::link_ns(uint64_t bytes) const
 {
@@ -56,7 +56,7 @@ uint64_t NodeProtocol::value_bytes(const RequestState &c, const Name &n) const
 	return 4;
 }
 
-// How much longer than the wait the values waited for may take to come (M47, W): their bytes on
+// How much longer than the wait the values waited for may take to come: their bytes on
 // this node's link down, and the most a node that pushes one of them sends of it one after another
 // on its link up (a partial sum once, to the stage, and once to each node of the stage under another
 // switch; what the stage before hands on, to each node of this shard: its directory says how many
@@ -134,7 +134,7 @@ uint64_t NodeProtocol::partial_fan(int q) const
 	return most;
 }
 
-// M47, R: a value sent to a node is not sent to it again before it should be there: when it leaves
+// A value sent to a node is not sent to it again before it should be there: when it leaves
 // this node's link up, the wait, and the time it takes on the node's link down behind the same
 // all-reduce's other partial sums
 bool NodeProtocol::in_flight(const Value &v, int x) const
@@ -162,7 +162,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 	const int g = lay.stage(shard), k = lay.rank(shard);
 	const bool by_rule_l = !pushes_by_record(c);
 	auto sent = [&] { count_push(by_rule_l, m.data.size()); };
-	// M47: only to the nodes still there (a node not heard from pulls what it lacks)
+	// only to the nodes still there (push_there; a node not heard from pulls what it lacks)
 	auto skip = [&](int x) { return set.push_there && !there(x); };
 	if (n.kind == V_HIDDEN) {
 		for (int x : directory.holders(lay.shard(g + 1, k))) {

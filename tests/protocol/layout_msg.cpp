@@ -1,0 +1,203 @@
+// The protocol's tests (main.cpp): the layout, the division of a request into steps, the settings by name, the
+// messages packed.
+#include "tests/protocol/harness.h"
+
+void test_layout()
+{
+	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	CHECK(lay.S == 12 && lay.N == 29 && lay.G == 3 && lay.P == 4);
+	CHECK(lay.home(0) == 0 && lay.home(13) == 1 && lay.home(28) == 4);
+	CHECK(lay.stores[11] == (std::set<int>{ 11, 0 }));	// the shards wrap around
+	CHECK(lay.stores[13] == (std::set<int>{ 1, 2 }));
+	CHECK(lay.leaf[7] == 0 && lay.leaf[8] == 1 && lay.leaf[28] == 3);
+	CHECK(lay.stage(7) == 1 && lay.rank(7) == 3 && lay.shard(1, 3) == 7);
+	CHECK(lay.shard(3, 2) == 2 && lay.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
+	CHECK(lay.first_stage(3) && !lay.first_stage(4) && lay.last_stage(8) && !lay.last_stage(7));
+}
+
+static std::vector<int> lengths(const Division &d)
+{
+	std::vector<int> v;
+	for (int i = 0; i < d.M(); i++)
+		v.push_back(d.T(i));
+	return v;
+}
+
+void test_division()
+{
+	CHECK(lengths(Division(20, 64)) == (std::vector<int>{ 20 }));
+	CHECK(lengths(Division(64, 64)) == (std::vector<int>{ 64 }));
+	CHECK(lengths(Division(65, 64)) == (std::vector<int>{ 63, 2 }));	// never one token alone
+	CHECK(lengths(Division(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
+	CHECK(lengths(Division(1, 64)) == (std::vector<int>{ 1 }));		// unless the prompt is one
+	CHECK(lengths(Division(3, 2)) == (std::vector<int>{ 3 }));
+	// pieces of 512 first, as one node would cut it: the 513th token is a piece of its own
+	const Division d(513, 64);
+	CHECK(d.M() == 9 && d.T(7) == 64 && d.T(8) == 1 && d.pos(8) == 512);
+	// the generated tokens: one step each, after the prompt's
+	CHECK(d.T(9) == 1 && d.pos(9) == 513 && d.pos(12) == 516);
+	CHECK(!d.final(7) && d.final(8) && d.final(9));
+	// every prompt, every chunk length: the steps cover the prompt in order, none is longer than
+	// the chunk length (3 when it is 2), and a token is alone only where a piece of 512 leaves it
+	for (int L : { 2, 3, 8, 64 })
+		for (int m = 1; m <= 1100; m++) {
+			const Division v(m, L);
+			int at = 0;
+			for (int i = 0; i < v.M(); i++) {
+				CHECK(v.pos(i) == at && v.T(i) >= 1 && v.T(i) <= std::max(L, 3));
+				CHECK(v.T(i) > 1 || (at % 512 == 0 && m - at == 1));
+				CHECK(at / 512 == (at + v.T(i) - 1) / 512);	// within one piece
+				at += v.T(i);
+			}
+			CHECK(at == m);
+		}
+	// the division is a function of the prompt's length and the chunk length alone: a recomputation
+	// repeats it. Pinned, so that a change of it is seen: pieces of 512 tokens, as
+	// the reference computes them, each cut in chunks; a chunk of one token only where the
+	// pieces leave one (the state depends on which tokens are computed alone)
+	auto lengths = [](const Division &d) {
+		std::vector<int> v;
+		for (int i = 0; i < d.M(); i++)
+			v.push_back(d.T(i));
+		return v;
+	};
+	std::vector<int> want(10, 64);
+	want.push_back(60);
+	CHECK(lengths(Division(700, 64)) == want);
+	CHECK(lengths(Division(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
+	CHECK(lengths(Division(513, 600)) == (std::vector<int>{ 512, 1 }));
+	want.assign(8, 64);
+	want.push_back(1);
+	CHECK(lengths(Division(513, 64)) == want);
+}
+
+static bool same(const Record &a, const Record &b)
+{
+	if (a.shard != b.shard || a.ready != b.ready || a.version != b.version || a.counter != b.counter || a.stores != b.stores ||
+	    a.checkpoints != b.checkpoints || a.requests.size() != b.requests.size())
+		return false;
+	for (size_t i = 0; i < a.requests.size(); i++)
+		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
+		    a.requests[i].usable != b.requests[i].usable)
+			return false;
+	return true;
+}
+
+template <class F> static bool every_prefix_fails(const std::vector<char> &d, F unpack)
+{
+	for (size_t n = 0; n < d.size(); n++)
+		if (unpack(std::vector<char>(d.begin(), d.begin() + n)))
+			return false;
+	return true;
+}
+
+void test_packing()
+{
+	Record r;
+	r.shard = 7;
+	r.ready = true;
+	r.version = 3u << 20 | 5;
+	r.counter = 99;
+	r.stores = { 7, 8, 11 };
+	r.checkpoints = { CheckpointSaid{ 1, 7, 0 }, CheckpointSaid{ 1, 3, 32 } };
+	r.requests = { Said{ 1, 4, 17, true }, Said{ 2, 1ULL << 40, NO_STATE, false }, Said{ 9, 1, -1, true } };
+	const std::vector<Name> names = { Name{ V_PARTIAL, 3, 5, 12 }, Name{ V_HIDDEN, 0, 2, 12 }, Name{ V_TOKEN, 0, 0, 30 },
+					  Name{ V_REQ, 0, 0, 0 } };
+	Record r2;
+	std::vector<Name> names2;
+	const std::vector<char> d = pack_record(r, names);
+	CHECK(unpack_record(d, r2, names2) && same(r, r2) && names2 == names);
+	CHECK(every_prefix_fails(d, [](const std::vector<char> &x) {
+		Record a;
+		std::vector<Name> b;
+		return unpack_record(x, a, b);
+	}));
+	CHECK(unpack_record(pack_record(Record{}), r2, names2) && same(Record{}, r2) && names2.empty());
+
+	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
+	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
+		std::vector<Name> b;
+		return unpack_names(x, b);
+	}));
+
+	// a checkpoint: the tokens up to its step and the compute side's bytes (whatever is left is those)
+	Snapshot sv, sv2;
+	sv.M = 2;
+	sv.last = 40;
+	sv.n_past = 70;
+	sv.tokens = { { 1, 11 }, { 2, 12 } };
+	sv.blob = { 'a', 'b', 'c' };
+	const std::vector<char> sd = pack_snapshot(sv);
+	CHECK(unpack_snapshot(sd, sv2) && sv2.M == 2 && sv2.last == 40 && sv2.n_past == 70 && sv2.tokens == sv.tokens && sv2.blob == sv.blob);
+	for (size_t k = 0; k < 16 + 2 * 8; k++)
+		CHECK(!unpack_snapshot(std::vector<char>(sd.begin(), sd.begin() + k), sv2));
+	CHECK(attempt_count(make_attempt(3, 8)) == 3 && attempt_start(make_attempt(3, 8)) == 8 && attempt_start(make_attempt(1, -1)) == -1);
+	CHECK(make_attempt(2, -1) < make_attempt(2, 0) && make_attempt(2, 100) < make_attempt(3, -1));
+
+	Request q, q2;
+	q.n_gen = 16;
+	q.chunk_len = 32;
+	q.prompt = { 5, 6, 7, 8, 9 };
+	q.have = { 100, 101 };
+	CHECK(unpack_request(pack_request(q), q2) && q2.n_gen == 16 && q2.chunk_len == 32 && q2.prompt == q.prompt && q2.have == q.have);
+	CHECK(every_prefix_fails(pack_request(q), [](const std::vector<char> &x) {
+		Request b;
+		return unpack_request(x, b);
+	}));
+
+	const std::vector<Keep> keep = { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, NO_STATE } };
+	std::vector<Keep> keep2;
+	CHECK(unpack_keep(pack_keep(keep), keep2) && keep2 == keep);
+	CHECK(every_prefix_fails(pack_keep(keep), [](const std::vector<char> &x) {
+		std::vector<Keep> b;
+		return unpack_keep(x, b);
+	}));
+
+	// a count that the data cannot hold is refused, not allocated
+	Writer w;
+	w.put<int32_t>(INT32_MAX);
+	CHECK(!unpack_names(w.d, names2) && !unpack_keep(w.d, keep2));
+	w.d.clear();
+	w.put<int32_t>(-1);
+	CHECK(!unpack_names(w.d, names2) && !unpack_keep(w.d, keep2));
+
+	// a value's name in the header, with FINAL and AGAIN beside it (an all-reduce's number up to 255); the bits a
+	// value does not use (0x1000, 0x4000) stay clear
+	std::vector<Name> in_header = names;
+	in_header.push_back(Name{ V_SUM, 255, 3, 7 });
+	for (const Name &n : in_header)
+		for (bool final : { false, true })
+			for (bool again : { false, true }) {
+				MsgHeader h{};
+				set_name(h, n, final, again);
+				CHECK(value_name(h) == n && ((h.flags & FINAL) != 0) == final && ((h.flags & AGAIN) != 0) == again &&
+				      (h.flags & 0x5000) == 0);
+			}
+
+	// a message inside a relay
+	Msg m = make_msg((uint16_t)K_PULL, 3, 12, 5, 0);
+	m.h.attempt = 9;
+	m.h.src = 41;
+	m.data = pack_names(names);
+	Msg in;
+	CHECK(unpack_inner(pack_inner(m), in) && in.h.type == K_PULL && in.h.req_id == 3 && in.h.attempt == 9 && in.h.src == 41 &&
+	      in.data == m.data && in.h.bytes == m.data.size());
+	CHECK(!unpack_inner(std::vector<char>(63), in));
+}
+
+// The settings by name: a number for a number, a whole one for a count, a switch's words; nothing
+// else is taken (a value that is not one was 0 before)
+void test_settings()
+{
+	Settings s;
+	CHECK(s.checkpoint_every > 0 && s.checkpoint_every <= s.steps_kept);	// a shard that loses all its nodes goes on from a checkpoint
+	CHECK(set_setting(s, "partial_timeout_ms", "70") && s.partial_timeout_ms == 70);
+	CHECK(set_setting(s, "partial_timeout_ms", "1e9") && s.partial_timeout_ms == 1e9);
+	CHECK(set_setting(s, "steps_kept", "8") && s.steps_kept == 8);
+	CHECK(set_setting(s, "load_retry_ms", "2000") && s.load_retry_ms == 2000);
+	CHECK(!set_setting(s, "steps_kept", "8.5") && !set_setting(s, "steps_kept", "1e12") && s.steps_kept == 8);
+	CHECK(!set_setting(s, "poll_ms", "") && !set_setting(s, "poll_ms", "abc") && !set_setting(s, "poll_ms", "5x") && s.poll_ms == 1000);
+	CHECK(set_setting(s, "relay", "off") && !s.relay && set_setting(s, "relay", "1") && s.relay);
+	CHECK(!set_setting(s, "relay", "maybe") && s.relay);
+	CHECK(!set_setting(s, "no_such", "1"));
+}

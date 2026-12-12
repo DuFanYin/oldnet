@@ -1,0 +1,124 @@
+// Unit tests of the protocol's pure parts: the division of a request into steps, the packing of the
+// messages, and the client's two decisions (R9 assign, R10 recompute) on given records. What needs nodes
+// exchanging messages is the simulation's (simulate --suite, --random). Exits 1 on the first failure.
+//
+// The tests are by part, a file each; this is their table, run in order.
+#include <cstdio>
+
+#include "tests/protocol/harness.h"
+
+int checks = 0;
+
+// layout_msg.cpp
+void test_layout();
+void test_division();
+void test_packing();
+void test_settings();
+// directory.cpp
+void test_directory();
+void test_record_versions();
+void test_storage_wiped();
+void test_directory_digest();
+// client.cpp
+void test_client_polls();
+void test_start_over();
+void test_assign();
+void test_assign_switches();
+void test_ready_while_there();
+void test_client_done();
+// node.cpp
+void test_shape_learned_once();
+void test_leaves_for_farther();
+void test_farther_alike();
+void test_takes_farther_state();
+void test_sum_kept();
+void test_made_pulled_at_once();
+void test_request_over();
+void test_admit();
+void test_contract();
+void test_mid_step_pulled_at_once();
+void test_dead_end();
+void test_old_attempt_values();
+void test_expiry();
+void test_pusher();
+void test_peer_moved();
+void test_wrong_input_dropped();
+void test_steps_again();
+void test_start_at_zero();
+void test_load_failed();
+void test_home_load_failed();
+// checkpoints.cpp
+void test_checkpoints_client();
+void test_checkpoints_leave();
+void test_common_attempt();
+void test_checkpoints_node();
+void test_checkpoint_of_dropped_state();
+void test_start_with_checkpoints();
+// relay.cpp
+void test_link();
+void test_relay_direct();
+void test_relay_client();
+void test_relay_heard();
+void test_client_relay();
+void test_relay_heard_client();
+void test_client_relay_heard();
+void test_relay_middle();
+// pieces.cpp
+void test_pieces();
+void test_push_across_switches();
+
+int main()
+{
+	test_layout();
+	test_division();
+	test_packing();
+	test_directory();
+	test_link();
+	test_client_polls();
+	test_start_over();
+	test_assign();
+	test_assign_switches();
+	test_ready_while_there();
+	test_shape_learned_once();
+	test_leaves_for_farther();
+	test_farther_alike();
+	test_takes_farther_state();
+	test_sum_kept();
+	test_made_pulled_at_once();
+	test_mid_step_pulled_at_once();
+	test_checkpoints_client();
+	test_checkpoints_node();
+	test_request_over();
+	test_client_done();
+	test_checkpoints_leave();
+	test_pieces();
+	test_push_across_switches();
+	test_checkpoint_of_dropped_state();
+	test_common_attempt();
+	test_relay_direct();
+	test_relay_heard();
+	test_relay_client();
+	test_relay_heard_client();
+	test_client_relay();
+	test_client_relay_heard();
+	test_contract();
+	test_admit();
+	test_settings();
+	test_dead_end();
+	test_old_attempt_values();
+	test_expiry();
+	test_pusher();
+	test_peer_moved();
+	test_relay_middle();
+	test_start_with_checkpoints();
+	test_record_versions();
+	test_storage_wiped();
+	test_directory_digest();
+	test_start_at_zero();
+	test_wrong_input_dropped();
+	test_steps_again();
+	test_load_failed();
+	test_home_load_failed();
+	printf("protocol-tests: %d checks passed\n", checks);
+	return 0;
+}

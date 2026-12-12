@@ -7,7 +7,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "model/util.h"
+#include "base/util.h"
 #include "runtime/net.h"
 
 Plan read_plan(const std::string &path)

@@ -1,6 +1,6 @@
 // Qwen4-35B-A3B (llama.cpp arch qwen4exp) on ggml: hyper-parameters, the weights of a range of
 // layers (or a node's share of them) and the per-sequence state of those layers. graph.h builds
-// the ops, runner.h runs a step; the design notes has notes.
+// the ops, runner.h runs a step; docs/compute.md says how.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -51,7 +51,7 @@ struct LayerW {
 
 // What a node holds: a range of layers (layer 0 brings the embeddings) and a range of rows of the
 // output head (token ids). The defaults are the whole model. With P > 1 every layer of the range
-// is split over P nodes (the design notes) and this node is the rank-th of them: it
+// is split over P nodes (docs/compute.md, Split layers) and this node is the rank-th of them: it
 // holds its share of the heads, experts and shared expert, and all of the rest.
 struct Slice {
 	int first = 0, last = -1;		// layers; last -1: through the last layer; first -1: none
@@ -63,7 +63,7 @@ struct Slice {
 // What shard (g, k) of G stages of P shards holds of a model of n_layer layers and n_vocab rows of the
 // head: stage g's layers (n_layer / G each, the ones left over to the stages between the first and
 // the last first: model.cpp), split over the stage's P shards, rank k the k-th; the last stage's
-// rank k also rows [V k / P, V (k + 1) / P) of the head. The reference (model/check) is G = 1.
+// rank k also rows [V k / P, V (k + 1) / P) of the head. The reference (tools/model_check) is G = 1.
 Slice shard_slice(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
 
 // A split layer's all-reduce: the P partial sums added in rank order, the first, then each next one added to it.
@@ -76,6 +76,12 @@ inline void add_partials(float *out, const std::vector<const float *> &partials,
 		for (size_t i = 0; i < n; i++)
 			out[i] += partials[r][i];
 }
+
+// An all-reduce's sum, the same on every node: partial sums added in rank order (add_partials, as the
+// reference adds them); of the head's partial sums (the best token of each shard's rows and its logit), the
+// one with the highest logit, the lower rank of equals. Partial sums of different sizes, or not of floats:
+// none, and why says so.
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, std::string &why);
 
 struct Model {
 	GgufModel g;
@@ -104,7 +110,7 @@ struct Model {
 
 struct State;
 
-// What keeps something made on a state's tensors (a Runner's kept graphs, runner.h): told when the
+// What keeps something made on a state's tensors (a Runner's kept graphs, graph_cache.h): told when the
 // state goes away, so that nothing kept outlives it.
 struct StateWatch {
 	virtual void gone(State &st) = 0;

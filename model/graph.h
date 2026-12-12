@@ -11,7 +11,7 @@
 #include "model/model.h"
 
 // QSA's inputs for one step, shared by a graph's QSA layers. One sequence, cell i = position i,
-// blocks of kpool cells in order; see the design notes for what llama.cpp computes.
+// blocks of kpool cells in order; docs/compute.md (Long context) says what llama.cpp computes.
 struct QsaIn {
 	ggml_tensor *k_idxs = nullptr;		// I64 [T]: the cells of this step's tokens
 	ggml_tensor *new_cells = nullptr;	// I32 [kpool * n_new]: members of the blocks this step completes
@@ -127,7 +127,10 @@ struct G {
 // gives the same numbers).
 ggml_tensor *head_graph(G &g, const Model &m, ggml_tensor *res, bool all_logits);
 
-// PLE n-gram rows of the T tokens just appended to toks (see the design notes)
+// PLE n-gram rows of the T tokens just appended to toks, as llama.cpp computes them: a token's context is
+// itself and the ple_ngram - 1 tokens before it (cut at an EOS before it or at the start: EOS from there
+// on); for each n from 2 to ple_ngram, mixed = ctx[0] * mult[0] ^ ... ^ ctx[n - 1] * mult[n - 1], and each
+// of that n's ple_per_gram heads h reads row mixed % vocab[h] + off[h]
 void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows);
 
 // The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them

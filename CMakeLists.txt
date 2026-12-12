@@ -22,56 +22,71 @@ if(SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-# includes are written from the repository's root: "model/runner.h", "protocol/wire.h"
+# includes are written from the repository's root: "base/util.h", "model/runner.h", "protocol/wire.h"
 include_directories(${LLAMA}/ggml/include ${LLAMA}/include ${CMAKE_CURRENT_SOURCE_DIR})
 link_directories(${LLAMA_BIN})
 set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
 
+# base/: headers only (fatal errors, formatted strings, clocks), for every part; nothing to build
+
 # model/: the model on one node (a node's share, one step); it knows nothing of networks
 add_library(model STATIC model/gguf_model.cpp model/weights.cpp model/model.cpp model/tables.cpp model/graph.cpp
-            model/runner.cpp model/pad.cpp)
+            model/graph_cache.cpp model/runner.cpp model/pad.cpp)
 target_link_libraries(model ggml ggml-base ggml-cpu)
 
-add_executable(model-info model/info.cpp)
-target_link_libraries(model-info model)
+# protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock
+add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/division.cpp protocol/msg.cpp
+            protocol/node.cpp protocol/record.cpp protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/pieces.cpp
+            protocol/relay.cpp protocol/client.cpp protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp)
 
-# model/check/: the model against llama.cpp's reference outputs, and dump-ref, which makes them
-add_executable(model-check model/check/main.cpp model/check/check.cpp)
-target_link_libraries(model-check model protocol)
-
-add_executable(dump-ref model/check/dump_ref.cpp)
-target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
-
-# pad-bench: one shard's steps with the CPU padded spun or slept (the design notes)
-add_executable(pad-bench model/check/pad_bench.cpp)
-target_link_libraries(pad-bench model)
-
-# protocol/: the distributed system's rules, using the model only through Model, State, Runner and Exchange
-add_library(protocol STATIC protocol/layout.cpp protocol/msg.cpp protocol/node.cpp protocol/record.cpp
-            protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/pieces.cpp protocol/relay.cpp protocol/client.cpp
-            protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp)
-
-# simulation/: the protocol in one process, with a made-up network and compute and virtual time
-add_executable(simulate simulation/main.cpp simulation/options.cpp simulation/faults.cpp simulation/run.cpp
-               simulation/suite.cpp simulation/random.cpp simulation/world.cpp simulation/fake_net.cpp
-               simulation/fake_compute.cpp simulation/invariants.cpp simulation/judge.cpp simulation/net_check.cpp)
+# simulator/: the protocol in one process, with a made-up network and compute and virtual time
+add_executable(simulate simulator/main.cpp simulator/options.cpp simulator/faults.cpp simulator/run.cpp
+               simulator/suite.cpp simulator/random.cpp simulator/world.cpp simulator/fake_net.cpp
+               simulator/fake_compute.cpp simulator/invariants.cpp simulator/judge.cpp simulator/net_check.cpp)
 target_link_libraries(simulate protocol)
 
-add_executable(protocol-tests tests/protocol_tests.cpp)
+add_executable(protocol-tests tests/protocol/main.cpp tests/protocol/layout_msg.cpp tests/protocol/directory.cpp
+               tests/protocol/client.cpp tests/protocol/node.cpp tests/protocol/checkpoints.cpp tests/protocol/relay.cpp
+               tests/protocol/pieces.cpp)
 target_link_libraries(protocol-tests protocol)
 enable_testing()	# ctest: the unit tests, and the simulation's scenarios (a few minutes)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 add_test(NAME simulation-net COMMAND simulate --check-net)
+# model-tests: the model's parts that need no model file (which graphs a Runner keeps, the rows a step reads)
+add_executable(model-tests tests/model_tests.cpp)
+target_link_libraries(model-tests model)
+add_test(NAME model-tests COMMAND model-tests)
 
-# runtime/: the protocol on real nodes and clients (processes, sockets, the model)
+# runtime/: the protocol on real nodes and clients. Library runtime is what a client needs too (sockets, the
+# log, the loop, the process, the plan, the endpoint); library node is a node's own (the compute side on the
+# model, its shard, its CPU's turns, its storage, fetching shards). The client has no model and links no ggml.
 add_library(runtime STATIC runtime/net.cpp runtime/log.cpp runtime/loop.cpp runtime/process.cpp runtime/plan.cpp
-            runtime/endpoint.cpp runtime/fetch.cpp runtime/store.cpp runtime/shard.cpp runtime/compute.cpp)
-target_link_libraries(runtime protocol model pthread)
+            runtime/endpoint.cpp)
+target_link_libraries(runtime protocol pthread)
+add_library(node STATIC runtime/compute.cpp runtime/shard.cpp runtime/turns.cpp runtime/store.cpp runtime/fetch.cpp)
+target_link_libraries(node runtime protocol model pthread)
 add_executable(runtime-tests tests/runtime_tests.cpp)
-target_link_libraries(runtime-tests runtime)
+target_link_libraries(runtime-tests node)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 add_executable(compute-node runtime/node.cpp)
-target_link_libraries(compute-node runtime protocol model pthread)
+target_link_libraries(compute-node node runtime protocol model pthread)
 add_executable(client runtime/client.cpp)
-target_link_libraries(client runtime protocol model pthread)
+target_link_libraries(client runtime protocol pthread)
+
+# tools/: programs on top of the parts, not part of the system
+# model-info: what the model holds (analysis/layouts.py reads its --costs)
+add_executable(model-info tools/model_info.cpp)
+target_link_libraries(model-info model)
+
+# model-check: the model against llama.cpp's reference outputs, and dump-ref, which makes them; model-check
+# --gen cuts a request into steps as the protocol does
+add_executable(model-check tools/model_check/main.cpp tools/model_check/check.cpp)
+target_link_libraries(model-check model protocol)
+
+add_executable(dump-ref tools/dump_ref.cpp)
+target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
+
+# pad-bench: one shard's steps with the CPU padded spun or slept (model/pad.h)
+add_executable(pad-bench tools/pad_bench.cpp)
+target_link_libraries(pad-bench model)

@@ -2,9 +2,9 @@
 
 #include <cstring>
 
+#include "base/util.h"
 #include "ggml.h"
 #include "gguf.h"
-#include "model/util.h"
 
 GgufModel::~GgufModel()
 {

@@ -6,308 +6,20 @@
 //     the next graph are read by the graph and written back at its end (Built::stores, added
 //     after the outputs).
 // Split into graphs at the all-reduces, every graph holds whole layers' state reads and writes, so the
-// same holds for each. A graph kept (decode steps, a prompt's chunks: the design notes)
+// same holds for each. A graph kept (decode steps, a prompt's chunks: graph_cache.h)
 // is the same graph run again: what changes from step to step (positions, cells, tokens, experts)
 // comes in as inputs, never as a constant in the graph.
 #include "model/runner.h"
 
 #include <algorithm>
-#include <climits>
 #include <cstring>
-#include <map>
-#include <tuple>
 #include <unordered_set>
 
+#include "base/clock.h"
+#include "base/util.h"
+#include "model/built.h"
 #include "model/graph.h"
-#include "model/util.h"
-
-// The host data a graph's inputs take, by kind; a graph has the kinds it uses.
-// IN_EMBD, IN_PLE: the tables' rows the step reads (tables.h), as floats
-enum In { IN_EMBD, IN_HIDDEN, IN_CUR, IN_PLE, IN_POS, IN_MASK, IN_KV_IDX, IN_LID, IN_LW, IN_N };
-
-// What split layers carry from one graph to the next: the residual stream [n_embd, hc, T], the
-// mixer's weights [hc, T], the FFN's input [n_embd, T] and weights [hc, T].
-enum Carried { C_RES, C_INJ, C_X, C_FINJ, C_N };
-
-struct Inputs {
-	const void *data[IN_N] = {};
-	int T = 0, n_past = 0, n_kv = 0;	// for QSA's inputs
-};
-
-// A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
-// the scratch's memory, allocated by its allocator), or kept with metadata, allocator and buffer of its
-// own, so that its tensors stay where they are.
-struct Built {
-	std::vector<uint8_t> mem;	// a kept graph's metadata
-	ggml_context *ctx = nullptr;
-	ggml_cgraph *gf = nullptr;
-	ggml_gallocr_t ga = nullptr;	// a kept graph's allocator
-	size_t bytes = 0;		// a kept graph's metadata and buffer
-	bool ran = false;		// run before: its QSA inputs hold an earlier step's values
-	ggml_tensor *in[IN_N] = {};
-	ggml_tensor *carried[C_N] = {};	// a kept graph's values for the next graphs, in its buffer
-	std::vector<ggml_tensor *> outs, stores;
-	std::vector<std::pair<std::string, ggml_tensor *>> named;	// probes (G::probe)
-	QsaIn qi;
-	bool has_qi = false;
-
-	Built() = default;
-	Built(const Built &) = delete;
-	Built &operator=(const Built &) = delete;
-	~Built()
-	{
-		if (ga)
-			ggml_gallocr_free(ga);
-		if (ctx)
-			ggml_free(ctx);
-	}
-};
-
-// What a builder uses: the ops (g), and inputs, outputs and writes at the end, recorded in b.
-struct Builder {
-	Built &b;
-	G g;
-	const Hparams &hp;
-	int T;
-
-	// the graph's input of kind k: made at its first use, shared after (the positions, the cells
-	// and the mask by every attention layer of the graph)
-	ggml_tensor *in(In k, ggml_type t, int64_t n0, int64_t n1 = 1, int64_t n2 = 1)
-	{
-		if (!b.in[k]) {
-			b.in[k] = ggml_new_tensor_3d(b.ctx, t, n0, n1, n2);
-			ggml_set_input(b.in[k]);
-		}
-		return b.in[k];
-	}
-
-	// an output to read back; a view gets a copy (the allocator does not keep a view's source)
-	ggml_tensor *out(ggml_tensor *t)
-	{
-		if (t->view_src)
-			t = ggml_cont(b.ctx, t);
-		ggml_set_output(t);
-		b.outs.push_back(t);
-		return t;
-	}
-
-	// t into dst (a carried value) when the graph has computed everything else
-	void store(ggml_tensor *t, ggml_tensor *dst) { b.stores.push_back(ggml_cpy(b.ctx, t, dst)); }
-
-	const QsaIn &qsa(int n_past, int n_kv)
-	{
-		if (!b.has_qi)
-			b.qi.build(b.ctx, hp, n_past, T, n_kv);
-		b.has_qi = true;
-		return b.qi;
-	}
-};
-
-// A step's shape, as its graphs are: the layers it computes and whether the first takes the tokens (the
-// model's, which model-check narrows to one layer at a time), its tokens, and with an attention layer the
-// cells attention reads and QSA's pooled blocks (0, 0 on a node with none: every context's graphs are the
-// same).
-struct Shape {
-	int first = 0, last = -1;
-	bool embd = false;
-	int T = 0, n_kv = 0, n_pool = 0;
-	bool operator==(const Shape &o) const
-	{
-		return std::tie(first, last, embd, T, n_kv, n_pool) ==
-		       std::tie(o.first, o.last, o.embd, o.T, o.n_kv, o.n_pool);
-	}
-};
-
-// A graph's sequence, shape and place: a kept graph is run again only for the same key, and only while
-// its state's steps are of the shape it was built for (a state's graphs go when its shape changes, the
-// layers it computes included: GraphCache::begin). state: the State whose tensors it reads and writes
-// (State::id). place: -1 a whole step, 3 il + 0, 1, 2 a split layer's graphs, 3 n_layer the last one.
-// n_new: the blocks the step's QSA inputs pool (0 on a node with no attention layer); mx: this node's
-// experts per token (graph C); flags: the first graph's input, the head's logits.
-struct GraphKey {
-	uint64_t state;
-	int T, n_kv, n_pool, n_new, place, mx, flags;
-	bool operator<(const GraphKey &o) const
-	{
-		return std::tie(state, T, n_kv, n_pool, n_new, place, mx, flags) <
-		       std::tie(o.state, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
-	}
-};
-
-// The graphs kept for steps run again, by state, shape and place (the design notes):
-//   - Which steps keep theirs: a step followed by one of as many tokens (StepIn::again, from the
-//     request's division into steps, protocol/layout.h): a decode step but the last, a prompt's chunk
-//     followed by one of its length. A graph kept has an allocator and a buffer of its own, dearer to
-//     build and to run the first time than one built in the Runner's scratch: it is built so only to be
-//     run again. A step not followed by one of its length runs the graphs its state keeps of its shape
-//     (the step before it was of its length), and keeps any it builds beside them (a kept graph reads
-//     what the one before it carries); with none, it builds its graphs in the scratch.
-//   - A state's graphs are of the shape of its last step: when the shape changes (more cells or pooled
-//     blocks every few hundred positions, the prompt done, the state restored elsewhere, other layers) the
-//     older ones go, as they do not come back.
-//   - What is kept stays within the cap (bytes of metadata and buffers). As a step begins, its state keeps
-//     its graphs if they fit beside what the others keep, a state whose step is under way counted at
-//     what it began to keep if more (its graphs are being built: steps yield at the all-reduces), and a
-//     state with none counted at the most one state's graphs of that kind (decode steps, chunks) have
-//     taken. Room is made first from the states idle since its step before, the least recently stepped
-//     first, never from one stepped since (a node's requests step in turn, so the state least recently
-//     stepped is often the next to step) nor from one whose step is under way (a step's graphs read each
-//     other's outputs). A state that does not fit gives its graphs up and builds them each step until
-//     there is room: the states that fit keep theirs, rather than every state rebuilding every step.
-//     Once one state's graphs of a kind were over the cap alone, no state keeps that kind. So the cache
-//     is over the cap only while the first graphs of a kind are measured (several states' steps at
-//     once), or while a state's graphs grow within its step (a new count of experts a token, a new QSA
-//     block); a graph kept makes room as a step begins does.
-//   - A state's graphs go together (a kept graph reads what the one before it carries straight from that
-//     graph's buffer), and with the state (State::watch).
-struct GraphCache final : StateWatch {
-	size_t cap = GRAPH_CAP;
-	GraphStats stats;
-	std::map<GraphKey, std::unique_ptr<Built>> graphs;
-
-	struct Of {			// a state's
-		State *st = nullptr;
-		Shape shape;		// its last step's, which its graphs are of
-		size_t bytes = 0;	// its graphs'
-		size_t want = 0;	// while its step is under way and keeps: what it began to keep
-		uint64_t began = 0;	// when its last step began, on the cache's clock
-		uint64_t before = 0;	// when the step before it began: only states idle since make room for it
-		bool stepping = false;	// its step is under way
-	};
-	std::map<uint64_t, Of> states;
-	uint64_t clock = 0;
-	size_t alone[2] = {};		// the most one state's graphs have taken, of decode steps and of chunks
-
-	GraphCache() = default;
-	GraphCache(const GraphCache &) = delete;
-	GraphCache &operator=(const GraphCache &) = delete;
-	~GraphCache()
-	{
-		for (auto &[id, o] : states)
-			o.st->watch = nullptr;
-	}
-
-	// A step of st of shape sh begins (st's step is under way until end); again: st's next step is of as
-	// many tokens. True: it keeps its graphs, if the caller lets it (may).
-	bool begin(State &st, const Shape &sh, bool may, bool again)
-	{
-		if (st.watch && st.watch != this)
-			die("Runner::step: a state whose graphs another Runner keeps");
-		auto [it, fresh] = states.try_emplace(st.id);
-		Of &o = it->second;
-		if (fresh) {
-			o.st = &st;
-			st.watch = this;
-		}
-		if (o.stepping)
-			die("Runner::step: a state whose step is under way");
-		if (!(sh == o.shape)) {
-			drop(o, false);
-			o.shape = sh;
-		}
-		o.before = o.began;
-		o.began = ++clock;
-		o.stepping = true;
-		const size_t most = alone[sh.T > 1];
-		const size_t need = o.bytes ? o.bytes : most;	// what its graphs take, or would
-		// graphs of this shape kept by the step before: run, with any built beside them kept too
-		const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
-		if (keeps)
-			room(o, need);
-		if (most > cap || others(o) + need > cap) {	// its graphs, if any, go
-			drop(o, true);
-			return false;
-		}
-		if (keeps)
-			o.want = need;
-		return keeps;
-	}
-
-	void end(uint64_t state)
-	{
-		auto it = states.find(state);
-		if (it != states.end()) {
-			it->second.stepping = false;
-			it->second.want = 0;
-		}
-	}
-
-	Built *find(const GraphKey &k)
-	{
-		auto it = graphs.find(k);
-		if (it == graphs.end())
-			return nullptr;
-		stats.again++;
-		return it->second.get();
-	}
-
-	Built &keep(const GraphKey &k, std::unique_ptr<Built> b)
-	{
-		b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);
-		Of &o = states.at(k.state);
-		room(o, o.bytes + b->bytes);
-		o.bytes += b->bytes;
-		alone[o.shape.T > 1] = std::max(alone[o.shape.T > 1], o.bytes);
-		stats.bytes += b->bytes;
-		stats.most = std::max(stats.most, stats.bytes);
-		Built &kept = *(graphs[k] = std::move(b));
-		stats.kept = graphs.size();
-		return kept;
-	}
-
-	// What the states but o keep, a state whose step is under way at what it began to keep if more
-	size_t others(const Of &o) const
-	{
-		size_t n = 0;
-		for (const auto &[id, s] : states)
-			if (&s != &o)
-				n += std::max(s.bytes, s.want);
-		return n;
-	}
-
-	// Room for o to keep need bytes: the graphs of states idle since o's step before go, the least
-	// recently stepped first
-	void room(const Of &o, size_t need)
-	{
-		while (others(o) + need > cap) {
-			Of *old = nullptr;
-			for (auto &[id, s] : states)
-				if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
-					old = &s;
-			if (!old)
-				return;
-			drop(*old, true);
-		}
-	}
-
-	// o's graphs go; evicted: to stay within the cap
-	void drop(Of &o, bool evicted)
-	{
-		const uint64_t id = o.st->id;
-		size_t n = 0;
-		for (auto k = graphs.lower_bound(GraphKey{ id, INT_MIN, 0, 0, 0, 0, 0, 0 });
-		     k != graphs.end() && k->first.state == id; n++) {
-			stats.bytes -= k->second->bytes;
-			k = graphs.erase(k);
-		}
-		o.bytes = 0;
-		stats.kept = graphs.size();
-		if (evicted)
-			stats.evicted += n;
-	}
-
-	void gone(State &st) override
-	{
-		auto it = states.find(st.id);
-		if (it == states.end())
-			return;
-		if (it->second.stepping)
-			die("a state goes away while its step is under way");
-		drop(it->second, false);
-		states.erase(it);
-		st.watch = nullptr;
-	}
-};
+#include "model/graph_cache.h"
 
 // The carried values of split layers for steps of T tokens that are not kept, in a buffer of the
 // node's own (a kept graph's stay in its own buffer, where the next graphs read them).
@@ -499,6 +211,7 @@ Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hpar
 	b->ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
 	if (!ggml_gallocr_alloc_graph(b->ga, b->gf))
 		die("cannot allocate the compute graph");
+	b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);	// what the cache counts it at
 	return cache->keep(k, std::move(b));
 }
 
@@ -786,7 +499,7 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 }
 
 // With an exchange, a layer is three graphs cut where the partial results are summed
-// (the design notes, section 4): A, the mixer's mix and this node's heads of the mixer
+// (docs/compute.md, Split layers): A, the mixer's mix and this node's heads of the mixer
 // -> its partial sum, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
 // back; C, this node's experts and rows of the shared expert -> its partial sum, summed. The FFN's
 // combine opens the next layer's A (or the last graph, with the head). Between the graphs only the

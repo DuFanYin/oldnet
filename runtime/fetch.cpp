@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "model/util.h"
+#include "base/clock.h"
 #include "runtime/net.h"
 
 namespace {

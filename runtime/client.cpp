@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "model/util.h"
+#include "base/util.h"
 #include "protocol/client.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
@@ -97,7 +97,7 @@ int main(int argc, char **argv)
 	client.start(t0);
 	int code = 0;
 	size_t had = 0;
-	uint64_t t_done = 0;	// P3: with every token it says so, and goes once every node there has answered (at most 2.5 periods)
+	uint64_t t_done = 0;	// with every token it says so (POLL_DONE), and goes once every node there has answered (at most 2.5 periods)
 	loop.on_signal([&](int sig) {
 		if (ends_process(sig)) {
 			code = 3;

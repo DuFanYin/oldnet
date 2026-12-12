@@ -5,9 +5,9 @@
 
 #include <cstring>
 
+#include "base/util.h"
 #include "model/graph.h"
 #include "model/model.h"
-#include "model/util.h"
 
 const char *const TABLE_NAMES[TAB_N] = { "token_embd.weight", "per_layer_token_embd.weight" };
 
