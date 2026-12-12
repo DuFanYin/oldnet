@@ -132,8 +132,24 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		log(buf);
 		return;
 	}
+	// a message a node passes on from a client carries the client's address if the node knows it, as the
+	// runtime's (relayed_from): only that it does, the simulation having no addresses
+	if (m.h.type == K_RELAY) {
+		const int c = relayed_from(m);
+		m.h.aux = is_node(from) && !is_node(c) && nodes[from].clients_known.count(c) ? 1 : 0;
+		m.h.aux2 = 0;
+	}
 	if (to == from) {		// handed back (the runtime posts it to its own loop)
 		at(now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
+		return;
+	}
+	// a node knows a client's address only from the client's datagrams and what other nodes pass on from it
+	// (Node::clients_known): it cannot send one to a client it never had one from in its life, nor make a
+	// connection to it
+	const bool unknown = is_node(from) && !is_node(to) && !nodes[from].clients_known.count(to);
+	if (unknown && !reliable) {
+		to_unknown_client++;
+		dropped++;
 		return;
 	}
 	Rng &r = net_rng(from);
@@ -156,13 +172,13 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 			if (twice)
 				at(t + again, [this, from, to, m2 = Msg(m)]() mutable {
 					if (reachable(from, to))
-						hand(to, std::move(m2));
+						datagram_in(from, to, std::move(m2));
 					else
 						dropped++;
 				});
 			at(t + late, [this, from, to, m = std::move(m)]() mutable {
 				if (reachable(from, to))	// a datagram on its way when the path broke is lost
-					hand(to, std::move(m));
+					datagram_in(from, to, std::move(m));
 				else
 					dropped++;
 			});
@@ -178,6 +194,11 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 	const auto k = std::make_pair(from, to);
 	auto it = conns.find(k);
 	const ConnSend what = it == conns.end() ? ConnSend::CONNECT : conn_send(it->second.st, it->second.since, now, net.connect_s);
+	if (what == ConnSend::CONNECT && unknown) {
+		to_unknown_client++;
+		dropped++;
+		return;
+	}
 	if (what == ConnSend::CONNECT) {	// a new connection
 		Conn c;
 		c.since = now;
@@ -341,6 +362,15 @@ void World::tally(const Msg &m)
 	}
 }
 
+// A datagram that came: a node takes the address of the client it is from (a stopped node's kernel takes it, and
+// its process reads it before anything else when it runs again)
+void World::datagram_in(int from, int to, Msg &&m)
+{
+	if (is_node(to) && !is_node(from))
+		nodes[to].clients_known.insert(from);
+	hand(to, std::move(m));
+}
+
 // A message the receiver's process takes in (the one way in, whatever held it).
 void World::hand(int to, Msg &&m)
 {
@@ -368,6 +398,11 @@ void World::hand(int to, Msg &&m)
 	if (nd.power == Power::stopped) {	// its kernel takes it; the process reads it when it runs again
 		nd.held.push_back(std::move(m));
 		return;
+	}
+	if (m.h.type == K_RELAY && m.h.aux) {	// the address of the client whose message it passes on (World::send)
+		const int c = relayed_from(m);
+		if (is_endpoint(c) && !is_node(c))
+			nd.clients_known.insert(c);
 	}
 	tally(m);
 	mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ m.h.type);

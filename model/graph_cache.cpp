@@ -30,8 +30,10 @@ bool GraphCache::begin(State &st, const Shape &sh, bool may, bool again)
 	o.before = o.began;
 	o.began = ++clock;
 	o.stepping = true;
+	o.refused = false;
 	const size_t most = alone[sh.T > 1];
-	const size_t need = o.bytes ? o.bytes : most;	// what its graphs take, or would
+	const size_t has = std::max(o.bytes, o.would);
+	const size_t need = has ? has : most;	// what its graphs take, or would
 	// graphs of this shape kept by the step before: run, with any built beside them kept too
 	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
 	if (keeps)
@@ -63,15 +65,24 @@ Built *GraphCache::find(const GraphKey &k)
 	return it->second.get();
 }
 
-Built &GraphCache::keep(const GraphKey &k, std::unique_ptr<Built> b)
+Built *GraphCache::keep(const GraphKey &k, std::unique_ptr<Built> &b)
 {
 	Of &o = states.at(k.state);
-	room(o, o.bytes + b->bytes);
-	o.bytes += b->bytes;
-	alone[o.shape.T > 1] = std::max(alone[o.shape.T > 1], o.bytes);
+	if (o.refused)
+		return nullptr;
+	const size_t with = o.bytes + b->bytes;
+	size_t &most = alone[o.shape.T > 1];
+	most = std::max(most, with);
+	room(o, with);
+	if (others(o) + with > cap) {
+		o.refused = true;
+		o.would = std::max(o.would, with);
+		return nullptr;
+	}
+	o.bytes = with;
 	stats.bytes += b->bytes;
 	stats.most = std::max(stats.most, stats.bytes);
-	Built &kept = *(graphs[k] = std::move(b));
+	Built *kept = (graphs[k] = std::move(b)).get();
 	stats.kept = graphs.size();
 	return kept;
 }
@@ -107,7 +118,7 @@ void GraphCache::drop(Of &o, bool evicted)
 		stats.bytes -= k->second->bytes;
 		k = graphs.erase(k);
 	}
-	o.bytes = 0;
+	o.bytes = o.would = 0;
 	stats.kept = graphs.size();
 	if (evicted)
 		stats.evicted += n;

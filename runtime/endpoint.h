@@ -16,7 +16,9 @@
 // - multicast: to the stage this node is on (join_group), looped back to the host's other processes when the
 //   plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
 //   protocol multicasts a large message in pieces: protocol/pieces.h).
-// - A client (id >= N) is not in the plan: its address is learned from its datagrams.
+// - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
+//   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
+//   relayed_from). So a node the client cannot reach can still send it what it pushes.
 // - log: the process's log (log.h), from any thread.
 #pragma once
 #include <cstdint>
@@ -76,10 +78,12 @@ private:
 	size_t queued = 0;			// bytes in the peers' queues
 	size_t readers = 0;
 	uint64_t full_logged = 0;
-	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id
+	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id (learn)
 	Tasks tasks;				// last: its coroutines are destroyed before what they use
 
 	bool where(int to, std::string &ip_, int &port_) const;
+	void carry(Msg &m) const;
+	void learn(const Msg &m, const std::string *from_ip, int from_port);
 	void self(Msg &&m);
 	void enqueue(Peer &p, Msg &&m);
 	void lose(Peer &p);

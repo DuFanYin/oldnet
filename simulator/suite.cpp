@@ -109,6 +109,17 @@ int suite(const Options &base)
 		{ "r  one way: a node's own messages to the nodes it needs lost",
 		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 1, g0 - 0.03, 5.0, 0, "",
 		  "no recomputation; the node asks and answers through others two periods after they last said they hear it" },
+		// what the client sends the nodes that tell it the tokens (stages 0 and 2) is lost from the start, what
+		// they send it would arrive. They never had a datagram from it, but the client asks them through stage
+		// 1's nodes, which pass its polls on with its address (relayed_from): they learn it before the first
+		// token and push it the tokens, as with no fault (predicted before the run: 0.81 s and the first token
+		// at 5.09 s, as the simulation gave when every node reached every client). Were the address not passed
+		// on, what they push the client would be lost, and each token would come with the client's next poll's
+		// answers: 1.00 s apart at most, the first at 6.00 s
+		{ "s  one way: the client's messages to stages 0 and 2 lost from the start", { "--fault", "oneway:c|0-2,6-11,15-20@0-60" },
+		  1, g0 - 0.03, g0 + 0.05, 0, "",
+		  "no recomputation; stages 0 and 2 learn the client's address from its polls passed on through stage 1's nodes, "
+		  "and push it the tokens" },
 	};
 	// The real number of shards, answers lost, most shards down to one node. A hundred shards lose
 	// one node and shard 5 both, with one message in twenty lost. The client sees a node in a period

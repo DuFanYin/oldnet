@@ -15,8 +15,10 @@
 // delivers it when the path heals, unless the path stays broken for the connection timeout; one to a
 // process that has since restarted is reset; reset, what it held is lost, and the next message too
 // (its write fails). Datagrams (UDP) are dropped while there is no path, and lost at random, an IP
-// packet at `loss`. A message to oneself is handed back. A node's storage writes its checkpoints and
-// reads them back one at a time at FakeConfig::storage_mbs, off the node's loop.
+// packet at `loss`. A message to oneself is handed back. A node sends a client only once its process has had a
+// datagram from it, or a message of it another node passed on, with the client's address as that node knew it
+// (the runtime learns a client's address so); a connection made before goes on. A node's
+// storage writes its checkpoints and reads them back one at a time at FakeConfig::storage_mbs, off the node's loop.
 // Faults: a node's power off (its packets vanish), its restart (memory empty, storage as it was), a
 // node stopped (its kernel still takes its messages; it and its compute go on when it runs again), a
 // node cut off, a switch down, and cuts: two sets of endpoints that cannot reach each other while
@@ -204,6 +206,10 @@ struct World {
 		std::deque<std::pair<CheckpointKey, uint64_t>> writes;	// a write (its put's id)
 		std::deque<CheckpointKey> reads;
 		bool busy = false;
+		// the clients whose address its process knows: a datagram from one came to it directly, or a message
+		// from one that a node which knew it passed on (the address goes with it: relayed_from), the runtime's
+		// Endpoint learns a client's address so, and only so (runtime/endpoint.h); forgotten when it restarts
+		std::set<int> clients_known;
 		size_t lose_unwritten()	// the process goes: what its storage had not written, and what it was asked
 		{
 			const size_t n = unwritten.size();
@@ -293,6 +299,7 @@ struct World {
 	// their process before they were written, and refused (too much waiting); the storages' time reading back
 	uint64_t fetches_cut = 0, checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0;
 	uint64_t storages_wiped = 0, incarnations_learnt = 0;	// restarts with the storage wiped; incarnations learnt
+	uint64_t to_unknown_client = 0;		// messages a node could not send a client: it does not know its address
 	std::map<int, uint64_t> by_kind;	// messages delivered, by kind
 	// records (K_RECORD) delivered, by why they were told (flags): how many, bytes with the header
 	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;
@@ -341,6 +348,7 @@ struct World {
 	std::function<void(int, const Msg &)> on_hand;	// --check-net: takes every message delivered instead
 	void send(int from, int to, Msg &&m, bool reliable);
 	void hand(int to, Msg &&m);			// a message the receiver's process takes in
+	void datagram_in(int from, int to, Msg &&m);	// ... that came as a datagram
 	void connect(std::pair<int, int> k);		// a connection being made: made now, or given up
 	void retime(Conn &c, int from, int to, bool handshake);	// its messages sent again (a path healed, a connect made)
 	void pump(std::pair<int, int> k, uint64_t generation);	// a connection's next message arrives

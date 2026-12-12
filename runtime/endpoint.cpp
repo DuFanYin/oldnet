@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 
+#include "protocol/relay.h"
 #include "runtime/log.h"
 
 namespace {
@@ -124,6 +125,36 @@ bool Endpoint::where(int to, std::string &ip_, int &port_) const
 	return true;
 }
 
+// A message this process passes on from a client (K_RELAY) carries where the client is, if it learnt it (learn),
+// and nothing else does: the node it goes to learns it too
+void Endpoint::carry(Msg &m) const
+{
+	if (m.h.type != K_RELAY)
+		return;
+	m.h.aux = 0;
+	m.h.aux2 = 0;
+	auto it = learned.find(relayed_from(m));
+	if (it == learned.end())
+		return;
+	m.h.aux2 = ipv4_bits(it->second.first);
+	m.h.aux = it->second.second;
+}
+
+// A client's address, from a message that came: a datagram from the client (from_ip: where it came from; a node
+// passes a client's messages on as its own, so a datagram from a node says nothing of a client), or a message a
+// node passed on from the client that carries where that node learnt it is (carry), by datagram or connection
+void Endpoint::learn(const Msg &m, const std::string *from_ip, int from_port)
+{
+	const int nodes = (int)plan.addr.size();
+	if (from_ip && m.h.src >= nodes)
+		learned[m.h.src] = { *from_ip, from_port };
+	if (m.h.type == K_RELAY && m.h.aux > 0) {
+		const int c = relayed_from(m);
+		if (c >= nodes && c != id)
+			learned[c] = { ipv4_text(m.h.aux2), m.h.aux };
+	}
+}
+
 // to itself: handled in the loop's next pass, not inside the call that sent it; as it would come
 void Endpoint::self(Msg &&m)
 {
@@ -136,6 +167,7 @@ void Endpoint::self(Msg &&m)
 
 void Endpoint::send(int to, Msg &&m)
 {
+	carry(m);
 	if (to == id) {
 		self(std::move(m));
 		return;
@@ -338,6 +370,7 @@ Task Endpoint::reader(int fd)
 			body = false;
 			counts.in_tcp++;
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
+			learn(m, nullptr, 0);
 			deliver(std::move(m));
 			m = Msg();
 		}
@@ -397,9 +430,7 @@ Task Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 					continue;
 				counts.in_mc++;
 			} else {
-				if (m.h.src >= (int)plan.addr.size())	// a client: where it is (a node passes its
-									// messages on as its own)
-					learned[m.h.src] = { a, pt };
+				learn(m, &a, pt);
 				counts.in_udp++;
 			}
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
@@ -416,6 +447,7 @@ Task Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 
 void Endpoint::datagram(int to, Msg &&m)
 {
+	carry(m);
 	if (sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {
 		send(to, std::move(m));
 		return;

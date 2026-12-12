@@ -35,12 +35,14 @@ static GraphKey key(const State &st, const Shape &sh, int place)
 	return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, 0, place, 0, 0 };
 }
 
-// a graph of `bytes` kept for st at place, as Runner::graph keeps one it has built
-static void keep(GraphCache &c, const State &st, const Shape &sh, int place, size_t bytes)
+// a graph of `bytes` for st at place, given the cache to keep as Runner::graph gives one it has built: whether
+// it is kept
+static bool keep(GraphCache &c, const State &st, const Shape &sh, int place, size_t bytes)
 {
 	auto b = std::make_unique<Built>();
 	b->bytes = bytes;
-	c.keep(key(st, sh, place), std::move(b));
+	Built *kept = c.keep(key(st, sh, place), b);
+	return kept && !b && kept->bytes == bytes;
 }
 
 // the graphs kept for st
@@ -53,7 +55,8 @@ static size_t kept(const GraphCache &c, const State &st)
 }
 
 // A step of st of shape sh with n graphs of `bytes` each, as Runner::step goes: a graph kept for its place
-// is run again, any other is built, and kept if the step keeps its graphs. Returns whether it keeps them.
+// is run again, any other is built, and given the cache to keep if the step keeps its graphs. Returns whether
+// it keeps them (as it begins).
 static bool step(GraphCache &c, State &st, const Shape &sh, bool again, int n, size_t bytes)
 {
 	const bool keeps = c.begin(st, sh, true, again);
@@ -95,7 +98,7 @@ static void test_cache_room()
 	State p, q, r;
 	p.id = 1, q.id = 2, r.id = 3;
 	CHECK(u.begin(p, shape(1), true, true));	// p's step under way: it waits in an all-reduce
-	keep(u, p, shape(1), 0, 30);
+	CHECK(keep(u, p, shape(1), 0, 30));
 	CHECK(step(u, q, shape(1), true, 1, 30));
 	CHECK(!step(u, r, shape(1), true, 1, 30));
 	CHECK(step(u, r, shape(1), true, 1, 30));
@@ -111,7 +114,7 @@ static void test_cache_room()
 	CHECK(step(g, e, shape(1), true, 1, 50));
 	CHECK(step(g, f, shape(1), true, 1, 40));
 	CHECK(g.begin(f, shape(1), true, true));
-	keep(g, f, shape(1), 1, 30);
+	CHECK(keep(g, f, shape(1), 1, 30));
 	g.end(f.id);
 	CHECK(kept(g, e) == 0 && kept(g, f) == 2 && g.stats.evicted == 1 && g.stats.bytes == 70);
 }
@@ -138,7 +141,7 @@ static void test_cache_latest_shape()
 	for (const Shape &sh : changed) {
 		CHECK(c.begin(a, sh, true, true));
 		CHECK(kept(c, a) == 0 && c.stats.bytes == 0 && c.stats.kept == 0);
-		keep(c, a, sh, 0, 10);
+		CHECK(keep(c, a, sh, 0, 10));
 		c.end(a.id);
 		CHECK(kept(c, a) == 1);
 		CHECK(step(c, a, s0, true, 2, 10));	// back to s0: those go, s0's are built again
@@ -156,22 +159,68 @@ static void test_cache_over_alone()
 	State a, b, x;
 	a.id = 1, b.id = 2, x.id = 3;
 	CHECK(step(c, x, shape(8), true, 1, 10));	// a chunk's graphs
-	// a's decode graphs, measured within its step: over the cap alone
+	// a's decode graphs, measured within its step: over the cap alone, the second not kept
 	CHECK(c.begin(a, shape(1), true, true));
-	keep(c, a, shape(1), 0, 60);
-	keep(c, a, shape(1), 1, 60);
+	CHECK(keep(c, a, shape(1), 0, 60));
+	CHECK(!keep(c, a, shape(1), 1, 60));
 	c.end(a.id);
-	CHECK(kept(c, a) == 2 && c.alone[0] == 120 && c.stats.most == 130);
-	// a's next step: its graphs go (evicted, to stay within the cap) and it keeps none
+	CHECK(kept(c, a) == 1 && c.alone[0] == 120 && c.stats.most == 70);
+	// a's next step: its graph goes (evicted, as its graphs would not fit) and it keeps none
 	CHECK(!step(c, a, shape(1), true, 2, 60));
-	CHECK(kept(c, a) == 0 && c.stats.evicted == 2 && c.stats.bytes == 10);
+	CHECK(kept(c, a) == 0 && c.stats.evicted == 1 && c.stats.bytes == 10);
 	// nor does another state of that kind, which makes no room for them: x's chunk graphs stay
 	CHECK(!step(c, b, shape(1), true, 1, 60));
 	CHECK(!step(c, b, shape(1), true, 1, 60));
-	CHECK(kept(c, b) == 0 && kept(c, x) == 1 && c.stats.evicted == 2);
+	CHECK(kept(c, b) == 0 && kept(c, x) == 1 && c.stats.evicted == 1);
 	// a chunk's graphs are still kept
 	CHECK(step(c, b, shape(8), true, 1, 10));
 	CHECK(kept(c, b) == 1);
+}
+
+// The cap holds from a kind's first step on: a graph that does not fit beside what is kept is not kept, nor
+// is the rest of its step's (a kept graph reads what the one before it carries), and what is kept is never
+// over the cap. The state is counted at what its graphs would have taken with it: at its next step, and for
+// the kind's most.
+static void test_cache_cap_held()
+{
+	GraphCache c;
+	c.cap = 100;
+	State a, b;
+	a.id = 1, b.id = 2;
+	// a's first decode step, of graphs of 30, 40, 50 and 10: the third does not fit (120), and the fourth,
+	// which would (80), is not kept either
+	CHECK(c.begin(a, shape(1), true, true));
+	CHECK(keep(c, a, shape(1), 0, 30));
+	CHECK(keep(c, a, shape(1), 1, 40));
+	CHECK(!keep(c, a, shape(1), 2, 50));
+	CHECK(!keep(c, a, shape(1), 3, 10));
+	c.end(a.id);
+	CHECK(kept(c, a) == 2 && c.stats.bytes == 70 && c.stats.most == 70 && c.alone[0] == 120);
+	// its next step: its graphs would be over the cap alone, so they go and it keeps none; nor does another
+	// state of that kind
+	CHECK(!step(c, a, shape(1), true, 4, 30));
+	CHECK(kept(c, a) == 0 && c.stats.evicted == 2 && c.stats.bytes == 0);
+	CHECK(!step(c, b, shape(1), true, 1, 10));
+	CHECK(c.graphs.empty() && c.stats.most == 70);
+
+	// within the cap alone, not beside another state's graphs that cannot go
+	GraphCache u;
+	u.cap = 100;
+	State p, q;
+	p.id = 1, q.id = 2;
+	CHECK(u.begin(p, shape(8), true, true));	// p's chunk graphs, its step under way
+	CHECK(keep(u, p, shape(8), 0, 60));
+	CHECK(step(u, q, shape(1), true, 2, 30));	// q's decode graphs: the second does not fit beside p's
+	CHECK(kept(u, q) == 1 && u.stats.bytes == 90 && u.stats.most == 90 && u.alone[0] == 60);
+	u.end(p.id);
+	// p steps again; then q, counted at what its graphs would take (60), does not fit beside p, which
+	// stepped since q's step before: its graph goes, and it does not build one to keep that would not be
+	CHECK(step(u, p, shape(8), true, 1, 60));
+	CHECK(!step(u, q, shape(1), true, 2, 30));
+	CHECK(kept(u, q) == 0 && kept(u, p) == 1 && u.stats.evicted == 1);
+	// q's next step: p, idle since q's step before, makes room, and q keeps both its graphs
+	CHECK(step(u, q, shape(1), true, 2, 30));
+	CHECK(kept(u, q) == 2 && kept(u, p) == 0 && u.stats.evicted == 2 && u.stats.bytes == 60 && u.stats.most == 90);
 }
 
 // When a state goes, its graphs go; when the cache goes first, the state is no longer watched.
@@ -287,6 +336,7 @@ int main()
 	test_cache_room();
 	test_cache_latest_shape();
 	test_cache_over_alone();
+	test_cache_cap_held();
 	test_cache_state_goes();
 	test_cache_again();
 	test_ple_rows();

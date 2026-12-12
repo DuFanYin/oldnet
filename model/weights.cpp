@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "base/util.h"
 #include "ggml-alloc.h"
@@ -84,6 +85,34 @@ struct Part {
 	size_t offset;		// if contiguous
 	Cut cut;
 	size_t outer = 1, stride = 0;	// gather: blocks of the dimensions above the cut, their stride
+};
+
+// While it lives, a line ggml logs at its debug level the same as the one before is dropped: ggml tells of a
+// tensor it repacks each time it is given bytes of it, and a tensor set a window at a time (through views named
+// as it) is told of once, as one set at once is
+struct DebugOnce {
+	ggml_log_callback was = nullptr;
+	void *was_data = nullptr;
+	std::string last;
+
+	DebugOnce()
+	{
+		ggml_log_get(&was, &was_data);
+		ggml_log_set(pass, this);
+	}
+	~DebugOnce() { ggml_log_set(was, was_data); }
+	DebugOnce(const DebugOnce &) = delete;
+	DebugOnce &operator=(const DebugOnce &) = delete;
+	static void pass(ggml_log_level level, const char *text, void *self)
+	{
+		auto *d = (DebugOnce *)self;
+		if (level == GGML_LOG_LEVEL_DEBUG) {
+			if (d->last == text)
+				return;
+			d->last = text;
+		}
+		d->was(level, text, d->was_data);
+	}
 };
 
 } // namespace
@@ -267,8 +296,13 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 	// tensor's bytes go through a window of at most WINDOW: the load needs little memory besides the
 	// shard (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for one of 224
 	// shards' 1.6). The window holds as long as each piece of a cut is smaller than it; a larger
-	// piece (fewer shards a stage, larger pieces) is read whole. A repacked one is set at once (CPU_REPACK takes a whole
-	// tensor), from a contiguous slice of its size: a range of experts, 9 MiB on one of 224 shards.
+	// piece (fewer shards a stage, larger pieces) is read whole. A repacked one is a contiguous range of
+	// experts (9 MiB on one of 224 shards, 18 MiB on one of 192). CPU_REPACK takes a whole tensor, so it is set
+	// a window of whole experts at a time, each through a view of those experts (a tensor of its own to
+	// CPU_REPACK, named as the tensor: ggml tells of its repack once, DebugOnce). The repack interleaves the
+	// rows laid one expert after another in groups of 8; with an expert's rows a multiple of 8 a group never
+	// spans two experts, and the bytes are the same as set at once. The read buffer is then at most a window,
+	// not a whole range of experts. Any other repacked tensor is set at once.
 	constexpr size_t WINDOW = 4 << 20;
 	Scratch buf;
 	std::vector<char> part;
@@ -286,7 +320,23 @@ void Weights::load(const GgufModel &m, const WeightSpec &spec)
 		};
 		if (w == REPACKED && !sl.contiguous)
 			die("%s: a repacked tensor's slice must be one range of its bytes", name.c_str());
-		if (sl.contiguous && (w == REPACKED || from_map))
+		if (w == REPACKED && !from_map && t->ne[2] > 1 && t->ne[3] == 1 && t->ne[1] % 8 == 0) {
+			const size_t per = sl.nbytes / (size_t)t->ne[2];		// one expert's bytes
+			const int64_t k = std::max<int64_t>(1, (int64_t)(WINDOW / per));
+			const ggml_init_params vp = { ggml_tensor_overhead(), nullptr, true };
+			DebugOnce once;
+			for (int64_t e = 0; e < t->ne[2]; e += k) {
+				const int64_t n = std::min(k, t->ne[2] - e);
+				ggml_context *vc = ggml_init(vp);
+				ggml_tensor *v = ggml_view_3d(vc, t, t->ne[0], t->ne[1], n, t->nb[1], t->nb[2], (size_t)e * t->nb[2]);
+				ggml_set_name(v, name.c_str());
+				if (ggml_backend_view_init(v) != GGML_STATUS_SUCCESS || ggml_nbytes(v) != (size_t)n * per)
+					die("%s: cannot set experts %lld-%lld through a view", name.c_str(), (long long)e,
+					    (long long)(e + n));
+				ggml_backend_tensor_set(v, bytes_at(sl.offset + (size_t)e * per, (size_t)n * per), 0, (size_t)n * per);
+				ggml_free(vc);
+			}
+		} else if (sl.contiguous && (w == REPACKED || from_map))
 			ggml_backend_tensor_set(t, bytes_at(sl.offset, sl.nbytes), 0, sl.nbytes);
 		else if (sl.contiguous)
 			for (size_t o = 0; o < sl.nbytes; o += WINDOW) {

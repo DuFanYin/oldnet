@@ -159,7 +159,8 @@ std::unique_ptr<Carry> Runner::carry(int T)
 }
 
 // The graph for k: kept from an earlier step, or built now by build. A graph to keep is built twice,
-// once to count its tensors and once in metadata of that size. The step's graph before it is done with.
+// once to count its tensors and once in metadata of that size; one the cache does not keep (GraphCache::keep)
+// is in once, as a graph not kept is, and freed with it. The step's graph before it is done with.
 Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hparams &hp,
 		     const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once)
 {
@@ -212,7 +213,10 @@ Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hpar
 	if (!ggml_gallocr_alloc_graph(b->ga, b->gf))
 		die("cannot allocate the compute graph");
 	b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);	// what the cache counts it at
-	return cache->keep(k, std::move(b));
+	if (Built *kept = cache->keep(k, b))
+		return *kept;
+	once = std::move(b);
+	return *once;
 }
 
 // One step's inputs and shapes, and what its graphs are built from (Runner::step).
@@ -509,7 +513,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 {
 	const Hparams &hp = s.hp;
 	const int E = s.E, HC = s.HC, T = s.T;
-	const bool keep = s.keep;
+	bool keep = s.keep;
 	// the carried values the next graph reads: a kept graph's outputs, or else the Carry's tensors
 	// (written at the end of each graph)
 	ggml_tensor *src[C_N] = {};
@@ -553,6 +557,20 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		for (int c = 0; c < C_N; c++)
 			if (b.carried[c])
 				src[c] = b.carried[c];
+		if (keep && once) {	// built to be kept and not kept (GraphCache::keep): neither is the rest of
+					// the step, and what it carries goes on in a Carry, as a step's that keeps none
+			own = carry(T);
+			for (int c = 0; c < C_N; c++) {
+				ggml_tensor *to = own->v[c];
+				if (src[c] && (src[c]->type != to->type || ggml_nelements(src[c]) != ggml_nelements(to) ||
+					       !ggml_is_contiguous(src[c])))
+					die("carried value %d: not as a Carry holds it", c);
+				if (src[c])	// both in host memory, as carried() reads them
+					memcpy(to->data, src[c]->data, ggml_nbytes(to));
+				src[c] = to;
+			}
+			keep = false;
+		}
 		return b;
 	};
 	times.build += mono_ns() - t_start;	// the step's own setup

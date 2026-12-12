@@ -32,8 +32,9 @@ Msg NodeProtocol::msg(Kind k, uint32_t req_id_, uint64_t attempt) const
 // small messages go as datagrams (they may be lost: whoever needs something asks again), large ones
 // reliably. Whatever leaves this node says it is from this node, one passed on too: the receiver
 // answers a question through the node that passed it on (relay.cpp), and a runtime learns a
-// client's address from the datagrams that say they are from it (runtime/endpoint.cpp). It says too
-// whether this node hears the receiver (the receiver's relay_due).
+// client's address from the datagrams that say they are from it, and from what a node passes on from
+// it, which carries the address (relayed_from; runtime/endpoint.cpp). It says too whether this node
+// hears the receiver (the receiver's relay_due).
 void NodeProtocol::to(int n, Msg &&m, bool reliable)
 {
 	if (n == id || n < 0)

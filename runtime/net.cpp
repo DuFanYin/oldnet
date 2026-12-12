@@ -183,6 +183,20 @@ int udp_recv(int fd, Msg &m, std::string &ip, int &port)
 	return 1;
 }
 
+uint32_t ipv4_bits(const std::string &ip)
+{
+	in_addr a{};
+	return inet_pton(AF_INET, ip.c_str(), &a) == 1 ? a.s_addr : 0;
+}
+
+std::string ipv4_text(uint32_t bits)
+{
+	in_addr a{};
+	a.s_addr = bits;
+	char s[INET_ADDRSTRLEN];
+	return inet_ntop(AF_INET, &a, s, sizeof(s)) ? s : "";
+}
+
 int multicast_rx(const std::string &group, int port, const std::string &if_ip)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);

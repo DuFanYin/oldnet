@@ -1,5 +1,7 @@
 #include "model/model.h"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -216,6 +218,7 @@ void Model::load(const std::string &path, const Slice &slice, bool private_mem)
 	spec.n_used = hp.n_used;
 	spec.private_mem = private_mem;
 	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of it)
+	malloc_trim(0);		// and goes back to the system before the weights take their place (5 MiB of the heap)
 	w.load(g, spec);
 	bool ple = false;
 	for (int64_t l : hp.ple_layers)

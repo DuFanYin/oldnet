@@ -13,12 +13,16 @@
 // (the largest such set of nodes: those that lack a shard are taken out until none does). What a node
 // does it then holds. A node takes the state of a node of its own shard that it reaches and that is
 // farther on (state transfer), or a checkpoint of its shard, not before the attempt's start step:
-// its own, or, when it had no state, one that a node it reaches stores (a node whose state cannot go
-// on does not fetch one: its client recomputes from it). A node that has not the request, or
+// its own, or, when it had no state, one that a giver of the shard it reaches stores (a node on the
+// shard, or one whose storage holds it by the layout: D2; a node whose state cannot go on does not
+// fetch one: its client recomputes from it). A checkpoint carries the tokens its taker had (D1: on the
+// last stage the token of its step too, on the middle stages usually none), as its bytes say; the others
+// are got as any token is. A node that has not the request, or
 // has it in an older attempt, starts from the empty state when the attempt starts from the beginning.
 // Repeated until nothing changes.
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 #include "simulator/world.h"
@@ -28,6 +32,26 @@ namespace {
 // the token of step i, the request
 enum Kind { PART, HID, TOK, REQ };
 using Item = std::tuple<int, int, int32_t>;
+
+// the steps whose tokens a checkpoint carries, from its bytes as the protocol packs a snapshot
+// (protocol/msg.cpp: M, last, n_past and the number of tokens, int32 each, then a step and a token for each)
+std::vector<int32_t> carried_tokens(const std::vector<char> &d)
+{
+	std::vector<int32_t> steps;
+	int32_t head[4];
+	if (d.size() < sizeof(head))
+		return steps;
+	memcpy(head, d.data(), sizeof(head));
+	if (head[3] < 0 || (d.size() - sizeof(head)) / 8 < (size_t)head[3])
+		return steps;
+	for (int32_t j = 0; j < head[3]; j++) {
+		int32_t st[2];
+		memcpy(st, d.data() + sizeof(head) + 8 * (size_t)j, sizeof(st));
+		if (st[1] != NO_TOKEN)
+			steps.push_back(st[0]);
+	}
+	return steps;
+}
 }
 
 World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
@@ -125,7 +149,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 			done[x] = -1;	// it starts from the empty state when it hears of the attempt (R6); not
 					// one in a greater attempt: it keeps to that
 	}
-	// a node with a state takes only its own checkpoints; one without takes one that others store
+	// a node with a state takes only its own checkpoints; one without takes one that a giver stores
 	std::vector<char> stateless(N);
 	for (int x = 0; x < N; x++)
 		stateless[x] = done[x] == -2;
@@ -161,19 +185,19 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 					continue;
 				if (lay.set.state_transfer && on(y) == q)
 					best = std::max(best, done[y]);
-				if (running(y) && (y == x || stateless[x])) {
-					auto take = [&](const CheckpointKey &key) {
+				if (running(y) && (y == x || (stateless[x] && lay.gives_checkpoint(y, nodes[y].fake.shard, q)))) {
+					auto take = [&](const CheckpointKey &key, const std::vector<char> &data) {
 						if (std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start &&
 						    std::get<2>(key) > best) {
 							best = std::get<2>(key);
-							for (int32_t i = M - 1; i <= best; i++)	// a checkpoint carries the tokens
+							for (int32_t i : carried_tokens(data))
 								give(x, { TOK, 0, i });
 						}
 					};
 					for (const auto &[key, v] : flash[y])
-						take(key);
+						take(key, v.first);
 					for (const auto &[key, v] : nodes[y].unwritten)	// not written yet, read from memory
-						take(key);
+						take(key, v.data);
 				}
 			}
 			if (best > done[x]) {

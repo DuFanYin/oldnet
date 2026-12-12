@@ -49,3 +49,12 @@ std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int
 // its messages
 Msg relay_wrap(Msg &&w, int to, const Msg &m);
 bool relay_unwrap(const Msg &w, Msg &inner);
+
+// The endpoint whose message a K_RELAY carries (the message inside's sender), -1 if w carries none. An endpoint's
+// address goes with its messages: one a node passes on from a client carries where the client is, as the network
+// of the node that passes it on learnt it from the client's own messages, in the header's aux (a port; 0: not
+// carried) and aux2 (an IPv4 address). They are the network's (runtime/endpoint.cpp; World::send and World::hand in
+// the simulation): the protocol leaves them alone. So the node it goes to can send the client what it would
+// otherwise lose for want of the client's address, the tokens it pushes across a one-way fault from the client to
+// it, from before it first heard the client (or since it restarted).
+int relayed_from(const Msg &w);

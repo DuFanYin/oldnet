@@ -34,6 +34,11 @@ int udp_bind(const std::string &ip, int port);
 void udp_send(int fd, const std::string &ip, int port, const Msg &m);
 int udp_recv(int fd, Msg &m, std::string &ip, int &port);
 
+// an IPv4 address as the 32 bits of its in_addr, as a message carries one (protocol/relay.h, relayed_from), and
+// back; 0 for a text that is not one
+uint32_t ipv4_bits(const std::string &ip);
+std::string ipv4_text(uint32_t bits);
+
 // multicast on the interface with address if_ip: a socket receiving what is sent to group:port
 // (bound to the group, joined); sending to a group from a socket (udp_send), with the interface, the
 // TTL and whether it is looped back to this host's own sockets

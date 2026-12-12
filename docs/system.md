@@ -69,7 +69,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `compute` | the compute side on the model: a thread per request, the all-reduces and their sum, snapshots, restores |
 | `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU |
 | `turns` | the node's CPU, one holder at a time, taken in turn (`Turns`): the steps of fewer tokens first, then the lower request number |
-| `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's; UDP; multicast to its stage; what waits to go out within a budget, what comes in handled as it is read |
+| `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's; UDP; multicast to its stage; what waits to go out within a budget, what comes in handled as it is read; a client's address, learnt from its datagrams and carried by what a node passes on from it |
 | `loop` | the one thread that runs the protocol and its network: an epoll of its sockets, timers, functions other threads post and signals; the sockets read and written by coroutines |
 | `net` | sockets: TCP, UDP, multicast |
 | `log` | the process's log, from any thread, written at once |

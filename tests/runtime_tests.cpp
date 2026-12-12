@@ -25,6 +25,7 @@
 #include "base/clock.h"
 #include "base/util.h"
 #include "model/model.h"
+#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/net.h"
 #include "runtime/fetch.h"
@@ -776,6 +777,59 @@ void test_budget()
 	close(lfd);
 }
 
+// A client's address, learnt from its datagrams and carried by what a node passes on from it (K_RELAY): a node
+// the client never reached can then send it datagrams (the tokens it pushes); a node that passes on what it
+// did not have from the client directly carries nothing
+void test_client_address_carried()
+{
+	Loop loop;
+	const int p0 = free_port(), p1 = free_port(), pc = free_port(), pd = free_port();
+	const Plan plan = plan_of({ p0, p1 });		// nodes 0 and 1; clients 2, 3 and 4
+	std::vector<Msg> at0, at1, at2, at3;
+	auto into = [](std::vector<Msg> &v) { return [&v](Msg &&m) { v.push_back(std::move(m)); }; };
+	Endpoint n0(plan, 0, LO, p0, loop, into(at0)), n1(plan, 1, LO, p1, loop, into(at1));
+	Endpoint c2(plan, 2, LO, pc, loop, into(at2)), c3(plan, 3, LO, pd, loop, into(at3));
+	for (Endpoint *e : { &n0, &n1, &c2, &c3 })
+		e->start();
+	auto from = [](int src, Msg m) {
+		m.h.src = src;
+		return m;
+	};
+	auto passed = [&](int src, int to, const Msg &inner) {	// a K_RELAY of src's to node `to`
+		Msg w = from(src, make_msg(K_RELAY, 0, 0, to, 0));
+		w.data = pack_inner(inner);
+		return w;
+	};
+	n1.datagram(2, from(1, numbered(0, 10)));		// node 1 never heard client 2: lost
+	CHECK(n1.counts.lost == 1);
+	// client 2's question to node 1 through node 0, which it reaches: node 0 learns where client 2 is from its
+	// datagram, and passes it on (as its own, as the protocol does) with that address
+	c2.datagram(0, passed(2, 1, from(2, numbered(1, 10))));
+	CHECK(run_until(loop, 2, [&] { return at0.size() == 1; }));
+	CHECK(at0[0].h.aux == 0 && relayed_from(at0[0]) == 2);
+	n0.datagram(1, from(0, std::move(at0[0])));
+	CHECK(run_until(loop, 2, [&] { return at1.size() == 1; }));
+	CHECK(relayed_from(at1[0]) == 2 && at1[0].h.aux == pc && at1[0].h.aux2 == ipv4_bits(LO));
+	n1.datagram(2, from(1, numbered(2, 10)));
+	CHECK(run_until(loop, 2, [&] { return at2.size() == 1; }));
+	CHECK(intact(at2[0], 2, 10) && n1.counts.lost == 1);
+	// the same over a connection, for client 3
+	c3.datagram(0, from(3, numbered(3, 10)));
+	CHECK(run_until(loop, 2, [&] { return at0.size() == 2; }));
+	n0.send(1, from(0, passed(3, 1, from(3, numbered(4, 10)))));
+	CHECK(run_until(loop, 2, [&] { return at1.size() == 2; }));
+	CHECK(at1[1].h.aux == pd);
+	n1.datagram(3, from(1, numbered(5, 10)));
+	CHECK(run_until(loop, 2, [&] { return at3.size() == 1; }));
+	CHECK(intact(at3[0], 5, 10) && n1.counts.lost == 1);
+	// client 4's message, which node 0 never had from it: passed on without an address, node 1 cannot reach it
+	n0.datagram(1, from(0, passed(4, 1, from(4, numbered(6, 10)))));
+	CHECK(run_until(loop, 2, [&] { return at1.size() == 3; }));
+	CHECK(relayed_from(at1[2]) == 4 && at1[2].h.aux == 0);
+	n1.datagram(4, from(1, numbered(7, 10)));
+	CHECK(n1.counts.lost == 2);
+}
+
 struct Test {
 	const char *name;
 	void (*f)();
@@ -811,6 +865,7 @@ int main()
 		{ "peer_starts_late", test_peer_starts_late },
 		{ "reset", test_reset },
 		{ "budget", test_budget },
+		{ "client_address_carried", test_client_address_carried },
 	};
 	for (const Test &t : tests) {
 		const int before = failed;

@@ -33,7 +33,8 @@ enum Kind : uint16_t {		// MsgHeader::type
 	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state
 	K_STATE,		// the state: to = the shard, step = the last step done; data: a Snapshot
 				// (pack_snapshot) with every token the sender has
-	K_RELAY,		// pass the message inside on to node pos (the header and data of it)
+	K_RELAY,		// pass the message inside on to node pos (the header and data of it); aux, aux2: where
+				// the client is whose message it carries, the network's (relay.h, relayed_from)
 	K_CHECKPOINT,		// a checkpoint (D1): shard `to`'s state after step `step`, pushed to the nodes that
 				// store the shard by the layout and are not on it, or in answer to a pull of
 				// V_CHECKPOINT; data: a Snapshot (pack_snapshot) with the tokens the node that took

@@ -207,7 +207,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 				cs.pushed_away += k->counts.pushed_away;
 				cs.answered += k->counts.answered, cs.pulls += k->counts.pulls, cs.said_no += k->counts.said_no;
 			}
-		std::string storage;	// fetches cut, the storage's checkpoints: said only when there were any
+		std::string storage;	// fetches cut, the storage's checkpoints, what no client was sent: said only when there were any
 		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
 			char b[160];
 			snprintf(b, sizeof(b), " fetches_cut=%llu checkpoints_lost=%llu checkpoints_refused=%llu read_back_s=%.3f",
@@ -215,6 +215,8 @@ Result run(const Options &o, uint64_t seed, bool print)
 				 (unsigned long long)w.checkpoints_refused, w.read_back_ns / 1e9);
 			storage = b;
 		}
+		if (w.to_unknown_client)	// what nodes could not send a client whose address they had not learnt
+			storage += " to_unknown_client=" + std::to_string(w.to_unknown_client);
 		if (w.storages_wiped) {
 			uint64_t told = 0;
 			for (int n = 0; n < w.lay.N; n++)

@@ -11,6 +11,7 @@
 #include "protocol/relay.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "protocol/node.h"
 
@@ -72,6 +73,15 @@ Msg relay_wrap(Msg &&w, int to, const Msg &m)
 bool relay_unwrap(const Msg &w, Msg &inner)
 {
 	return unpack_inner(w.data, inner) && inner.h.type != K_RELAY;
+}
+
+int relayed_from(const Msg &w)
+{
+	if (w.h.type != K_RELAY || w.data.size() < sizeof(MsgHeader))
+		return -1;
+	MsgHeader h;
+	memcpy(&h, w.data.data(), sizeof(h));
+	return h.src;
 }
 
 // the nodes to ask through: up to `most` of those heard lately, at random

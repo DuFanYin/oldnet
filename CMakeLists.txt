@@ -53,6 +53,13 @@ enable_testing()	# ctest: the unit tests, and the simulation's scenarios (a few 
 add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 add_test(NAME simulation-net COMMAND simulate --check-net)
+# the judge takes a checkpoint from its shard's givers only (D2): node 3 fetched shard 2, made X(2, 0) there and
+# restarted on its home shard 0 with it in its storage; shard 2's storers lack it (the push cut), and once shard 2's
+# nodes are gone the client recomputes from the start, which the judge must find needed (a few seconds)
+add_test(NAME simulation-givers COMMAND simulate --stages 3 --P 1 --replicas 2 --spares 3 --store 2 --prompt 7 --n-gen 1000
+         --set checkpoint_every=1000 --set steps_kept=2000 --fault kill:5@0.5 --fault kill:8@0.5 --fault kill:4@0.5
+         --fault restart:2@0.5-60 --fault restart:7@0.5-90 --fault "cut:1|3@34-60" --fault restart:3@120-121
+         --fault kill:0@140 --fault kill:6@140 --fault kill:2@150)
 # model-tests: the model's parts that need no model file (which graphs a Runner keeps, the rows a step reads)
 add_executable(model-tests tests/model_tests.cpp)
 target_link_libraries(model-tests model)

@@ -54,19 +54,23 @@ struct GraphKey {
 //   - A state's graphs are of the shape of its last step: when the shape changes (more cells or pooled
 //     blocks every few hundred positions, the prompt done, the state restored elsewhere, other layers) the
 //     older ones go, as they do not come back.
-//   - What is kept stays within the cap (bytes of metadata and buffers). As a step begins, its state keeps
-//     its graphs if they fit beside what the others keep, a state whose step is under way counted at
-//     what it began to keep if more (its graphs are being built: steps yield at the all-reduces), and a
-//     state with none counted at the most one state's graphs of that kind (decode steps, chunks) have
-//     taken. Room is made first from the states idle since its step before, the least recently stepped
-//     first, never from one stepped since (a node's requests step in turn, so the state least recently
-//     stepped is often the next to step) nor from one whose step is under way (a step's graphs read each
-//     other's outputs). A state that does not fit gives its graphs up and builds them each step until
-//     there is room: the states that fit keep theirs, rather than every state rebuilding every step.
-//     Once one state's graphs of a kind were over the cap alone, no state keeps that kind. So the cache
-//     is over the cap only while the first graphs of a kind are measured (several states' steps at
-//     once), or while a state's graphs grow within its step (a new count of experts a token, a new QSA
-//     block); a graph kept makes room as a step begins does.
+//   - What is kept stays within the cap (bytes of metadata and buffers), from a kind's first step on. As a
+//     step begins, its state keeps its graphs if they fit beside what the others keep: the state counted at
+//     its graphs' bytes, or at what they would have taken with one not kept (below) if more, or with none
+//     at the most one state's graphs of that kind (decode steps, chunks) have taken; a state whose step is
+//     under way counted at what it began to keep if more (its graphs are being built: steps yield at the
+//     all-reduces). Room is made first from the states idle since its step before, the least recently
+//     stepped first, never from one stepped since (a node's requests step in turn, so the state least
+//     recently stepped is often the next to step) nor from one whose step is under way (a step's graphs
+//     read each other's outputs). A state that does not fit gives its graphs up and builds them each step
+//     until there is room: the states that fit keep theirs, rather than every state rebuilding every
+//     step. Once one state's graphs of a kind were over the cap alone, no state keeps that kind.
+//   - A graph built to be kept is kept only if it fits beside what is kept, room made for it as for a
+//     step. One that does not (a kind's first graphs, not measured before; a state's graphs grown within
+//     its step: a new count of experts a token, a new QSA block) is not kept: the Runner runs it once and
+//     frees it, and the rest of the step keeps none, as a kept graph reads what the one before it
+//     carries. What the state's graphs would have taken with it counts as they would have: for its
+//     next step, and for the kind's most.
 //   - A state's graphs go together (a kept graph reads what the one before it carries straight from that
 //     graph's buffer), and with the state (State::watch).
 struct GraphCache final : StateWatch {
@@ -79,9 +83,12 @@ struct GraphCache final : StateWatch {
 		Shape shape;		// its last step's, which its graphs are of
 		size_t bytes = 0;	// its graphs'
 		size_t want = 0;	// while its step is under way and keeps: what it began to keep
+		size_t would = 0;	// its graphs' with one not kept (keep), since they last went: counted so as
+					// its next step begins
 		uint64_t began = 0;	// when its last step began, on the cache's clock
 		uint64_t before = 0;	// when the step before it began: only states idle since make room for it
 		bool stepping = false;	// its step is under way
+		bool refused = false;	// a graph of its step under way was not kept: nor is the rest of the step's
 	};
 	std::map<uint64_t, Of> states;
 	uint64_t clock = 0;
@@ -99,8 +106,10 @@ struct GraphCache final : StateWatch {
 
 	// the graph kept for k, if one is (counted as run again)
 	Built *find(const GraphKey &k);
-	// b kept for k, its bytes (Built::bytes) set by the caller; room made for it first
-	Built &keep(const GraphKey &k, std::unique_ptr<Built> b);
+	// b kept for k, its bytes (Built::bytes) set by the caller, room made for it first; or, if it does not
+	// fit beside what is kept or a graph of the step was not kept before it, nullptr: b stays the caller's,
+	// to run once and free
+	Built *keep(const GraphKey &k, std::unique_ptr<Built> &b);
 
 	// What the states but o keep, a state whose step is under way at what it began to keep if more
 	size_t others(const Of &o) const;
