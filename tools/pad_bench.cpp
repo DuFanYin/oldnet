@@ -1,27 +1,29 @@
-// pad-bench: one shard's steps, computed as a node computes them, with its device's time charged, the padding
-// spun or slept (model/pad.h, docs/compute.md): what a step's time is made of, and whether nodes that
-// share a hardware thread keep their device's time. The all-reduces return at once (or after --ar-us),
-// so only computing is measured; the numbers are not a real run's, but the same in every mode.
+// pad-bench: one shard's steps, computed as a node computes them, with its device's time charged
+// (model/pad.h, docs/compute.md): what a step's time is made of, and how it changes with what else runs on
+// the host. The all-reduces return at once (or after --ar-us), so only computing is measured; the numbers
+// are not a real run's.
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
-//             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS] [--sleep]
+//             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS]
 //             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--ops FILE [--meter FILE]]
 //
 // --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
 // storage_ms lines (runtime/plan.h; experiments.run writes them from emulator/devices.py).
-// --settle-spin: slept, but waiting until the work is due by spinning (the thread never idle).
+// The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr.
+// --settle-spin: waiting until the work is due by spinning (the thread never idle).
 // --start-at: CLOCK_MONOTONIC ns to start the first step at (every node's clock is the host's), so
 // that several of them step at once. --graph-cap: the Runner's cap on the graphs it keeps (runner.h).
 // --ops: each op of each step to FILE, as it was charged (model/pad.h, OpTrace), tab separated: its bytes (a
-// product's weights read, another op's touched), host CPU, wall clock and overhead, the device's time charged,
+// product's weights read, another op's touched) and of them those not in the cache, host CPU, wall clock and
+// overhead, the device's compute and its time charged,
 // and with --meter the bytes the counter in that file (resctrl's mbm_total_bytes of the process's group) went
 // up by over the op.
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
 // gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
 // process's heap in use (malloc's: its arena and its mapped blocks), and the reads from the device's storage
-// (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), and,
-// slept, of the ops' memory time what is beyond their compute (the device waiting on its memory).
-// A slept node's thread must not idle meanwhile, or the core clocks down and its CPU work after a
+// (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), and
+// of the ops' memory time what is beyond their compute (the device waiting on its memory).
+// While a node sleeps, its CPU must not idle, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (emulator/cgroup.py, burners_on).
 #include <fcntl.h>
@@ -113,9 +115,7 @@ int main(int argc, char **argv)
 		else if (a == "--storage") {
 			dev.storage.mbs = atof(next());
 			dev.storage.ms = atof(next());
-		} else if (a == "--sleep")
-			dev.sleep = true;
-		else if (a == "--settle-spin")
+		} else if (a == "--settle-spin")
 			settle_spin = true;
 		else if (a == "--start-at")
 			start_at = strtoull(next(), nullptr, 10);
@@ -154,6 +154,11 @@ int main(int argc, char **argv)
 	Runner r(m, be);
 	r.pad.dev = dev;
 	r.pad.settle_spin = settle_spin;
+	if (dev.padded()) {
+		const uint64_t c0 = mono_ns();
+		r.pad.calibrate(be, 8);
+		fprintf(stderr, "products calibrated in %.2f s: %s\n", (mono_ns() - c0) / 1e9, r.pad.costs.str().c_str());
+	}
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
@@ -164,7 +169,7 @@ int main(int argc, char **argv)
 		ops = fopen(ops_path.c_str(), "w");
 		if (!ops)
 			die("cannot write %s", ops_path.c_str());
-		fprintf(ops, "step\ti\top\tname\tproduct\tbig\tbytes\tcpu_ns\twall_ns\tover_ns\tdevice_ns\tmoved\n");
+		fprintf(ops, "step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\n");
 		r.pad.trace = &trace;
 	}
 	if (!meter_path.empty()) {
@@ -204,7 +209,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "started %.3f s late\n", (now - start_at) / 1e9);
 	}
 	printf("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
-	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
+	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
 	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\n");
 	StepOut out;
 	int done = 0;
@@ -227,18 +232,18 @@ int main(int argc, char **argv)
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
 		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
-		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.big_ops,
-		       (unsigned long long)n.big_cpu_ns, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
+		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.cold_ops,
+		       (unsigned long long)n.cold_bytes, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
 		       gs.kept, gs.bytes, (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted,
 		       mi.uordblks + mi.hblkhd, (unsigned long long)n.storage_ops, (unsigned long long)n.storage_bytes,
 		       (unsigned long long)n.storage_ns, (unsigned long long)n.storage_cpu_ns, (unsigned long long)n.bound_ns);
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];
-			fprintf(ops, "%d\t%zu\t%s\t%s\t%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, i,
-				ggml_op_name((ggml_op)o.op), o.name.c_str(), o.product, o.big, (unsigned long long)o.bytes,
-				(unsigned long long)o.cpu, (unsigned long long)o.wall, (unsigned long long)o.over,
-				(unsigned long long)o.device, (unsigned long long)o.moved);
+			fprintf(ops, "%d\t%zu\t%s\t%s\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, i,
+				ggml_op_name((ggml_op)o.op), o.name.c_str(), o.product, (unsigned long long)o.bytes,
+				(unsigned long long)o.cold, (unsigned long long)o.cpu, (unsigned long long)o.wall, (unsigned long long)o.over,
+				(unsigned long long)o.compute, (unsigned long long)o.device, (unsigned long long)o.moved);
 		}
 		trace.clear();
 		done += T;

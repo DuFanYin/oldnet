@@ -55,7 +55,7 @@ struct RealCompute : Compute {
 	// request's step holds it; the time between steps is the rest
 	struct StepTimes {
 		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, allreduce_ns{ 0 }, cpu_ns{ 0 };
-		std::atomic<uint64_t> late_ns{ 0 };	// padding slept: woken after the work was due (of compute_ns)
+		std::atomic<uint64_t> late_ns{ 0 };	// woken from the padding after the work was due (of compute_ns)
 		std::atomic<uint64_t> gave{ 0 };	// the CPU let go mid-graph (its wait is in cpu_ns)
 	} times[2];
 	// and the graphs the shard's Runner keeps, since the shard was loaded (model/runner.h)
@@ -121,7 +121,7 @@ private:
 		uint64_t start = 0;		// computing begun
 		uint64_t waited = 0;		// at the all-reduces, the CPU taken again after them included
 		uint64_t cpu_waited = 0;	// ... of it, for the CPU
-		uint64_t late = 0;		// padding slept: woken after the work was due
+		uint64_t late = 0;		// woken from the padding after the work was due
 		int gave = 0;			// the CPU let go mid-graph
 	};
 	bool take_input(const RequestThread &c, const Job &j, uint32_t load_epoch_, StepIn &in);

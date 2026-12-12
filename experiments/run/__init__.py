@@ -27,14 +27,10 @@ network namespace and cgroup of its own with the device's memory (--node-mem), o
 --topology puts them: placement.leaves_of()) with the
 device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
 plan's pad, cache_kib, storage_mbs and storage_ms lines, from emulator/devices.py), the
-hardware threads of --cpus shared in turn (placement.py). The padding is slept by default: no bandwidth
-cap, a burner on each thread, a stage's nodes spread evenly over the threads (placement_slept()), no rows
+hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the padding charges the
+device's memory), a burner on each thread, a stage's nodes spread evenly over the threads (place()), no rows
 more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's
-CPUs), and never both threads of a core. With --pad-spin (to compare with) it is spun: the memory
-bandwidth capped by resctrl (one group a thread: the nodes on it take turns), a stage's first nodes each
-alone on a core and its other nodes on other cores' threads, one a thread or two where they must
-(placement()), the emulator brought up with two rows of the threads more than the processes; --cpus by
-default CCD 0-2's 45 threads. Both checked before the nodes start; network.json says which process runs
+CPUs), and never both threads of a core. Checked before the nodes start; network.json says which process runs
 in which of the emulator's nodes. Emulated, the run itself (its polling, MemWatch) is pinned to the container's CPUs
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
@@ -60,7 +56,7 @@ run, to check the check; the plan says so). --bin: the binaries to run (a batch 
 a build meanwhile does not change what it runs).
 
 The modules: cli (the options, prompts, faults, the reference, the plan; main), placement (where the
-processes run on the threads, the padding's mode), procs (the processes: starting, signalling, stopping;
+processes run on the threads), procs (the processes: starting, signalling, stopping;
 the run itself), measure (memory, the nodes' log lines), report (the summary).
 """
 from experiments import ROOT

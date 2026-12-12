@@ -45,11 +45,14 @@ void ShardSlot::load(int shard, int from, uint32_t epoch_, bool stored, std::fun
 
 void ShardSlot::logf(const char *fmt, ...)
 {
-	char buf[512];
-	va_list ap;
+	va_list ap, aq;
 	va_start(ap, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_copy(aq, ap);
+	const int n = vsnprintf(nullptr, 0, fmt, ap);
 	va_end(ap);
+	std::string buf(n > 0 ? n : 0, '\0');
+	vsnprintf(buf.data(), buf.size() + 1, fmt, aq);
+	va_end(aq);
 	hooks.log(buf);
 }
 
@@ -98,6 +101,10 @@ void ShardSlot::read(const Ask &a)
 	model->load(plan.model, slice, true);
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
+	const uint64_t c0 = now_ns();
+	runner->pad.calibrate(be, plan.lay.set.chunk_len);	// a product's compute (model/pad.h)
+	const std::string costs = runner->pad.on() ? runner->pad.costs.str() : "";
+	const uint64_t calibrated = now_ns() - c0;
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
 	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
@@ -125,6 +132,8 @@ void ShardSlot::read(const Ask &a)
 	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB of tables read by rows) "
 	     "in %.1f s", a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
 	     tables / 1073741824.0, (now_ns() - r0) / 1e9);
+	if (!costs.empty())
+		logf("products calibrated in %.2f s, the host's in its cache: %s", calibrated / 1e9, costs.c_str());
 	hooks.loaded(a.epoch, true);
 }
 

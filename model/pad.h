@@ -1,20 +1,20 @@
 // Emulating a slower device (docs/compute.md, Nodes as devices): each resource charged by its own model,
-// with the device's numbers (base/device.h, from the plan). Compute: this thread's CPU times the device's
-// factor, 1 + ops for graph ops and 1 + sw for the rest of its work (building graphs, handling results).
-// Memory: what an op reads from the device's memory at its bandwidth: a product's weights (never in a core's
-// cache from one step to the next), another op's data when it is more than a core's cache. Storage: a read
-// from the device's storage on this thread (a table's rows) waits the storage's latency and its bytes at its
-// rate; its CPU, the kernel's work standing in for the storage, is not compute. With the CPU emulated, graphs
-// run op by op, the same ops in the same order: the same numbers.
+// with the device's numbers (base/device.h, from the plan), and an op taking as long as its slowest resource
+// (roofline()). Compute: a product reading weights, the device's factor (1 + ops) times what it costs the host
+// with its weights in a core's cache, measured once when the node starts (calibrate()); any other op, the
+// factor times this thread's CPU for it; the rest of its work (building graphs, handling results), 1 + sw
+// times its CPU. Memory: the bytes an op reads and writes that are not in the device's cache (Cache) at its
+// bandwidth. Storage: a read from the device's storage on this thread (a table's rows) waits the storage's
+// latency and its bytes at its rate; its CPU, the kernel's work standing in for the storage, is not compute.
+// With the CPU emulated, graphs run op by op, the same ops in the same order: the same numbers.
 //
-// Slept (the default of emulated runs): the node computes at the host's speed and adds up when the work would
-// be done on the device, an op taking as long as its slowest resource (roofline()); settle() sleeps until
-// then, before what it computed goes out. Its thread is free meanwhile. Spun (kept to compare with): the
-// padding is spun after each op and at each point, the products reading weights not padded, taking what the
-// node's bandwidth cap (resctrl) makes them take; the node's thread is busy all the time.
+// The node computes at the host's speed and adds up when the work would be done on the device; settle()
+// sleeps until then, before what it computed goes out. Its thread is free meanwhile.
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <list>
+#include <map>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -25,14 +25,15 @@
 #include "model/weights.h"
 
 struct PadCounts {
-	uint64_t mem_ns = 0, pad_ns = 0;	// the ops' memory time (products reading weights, ops on data
-						// beyond the cache); padding added (the device's compute beyond
-						// the host's CPU)
-	uint64_t bound_ns = 0;			// slept: of mem_ns, what is beyond the ops' compute (the device
+	uint64_t mem_ns = 0, pad_ns = 0;	// the ops' memory time (their cold bytes at the device's
+						// bandwidth); padding added (the device's compute beyond the
+						// host's CPU)
+	uint64_t bound_ns = 0;			// of mem_ns, what is beyond the ops' compute (the device
 						// waiting on its memory)
-	uint64_t mm_bytes = 0;			// slept: bytes the products reading weights read
-	uint64_t slept_ns = 0, late_ns = 0;	// slept: ns slept; ns woken after the work was due
-	uint64_t big_ops = 0, big_cpu_ns = 0;	// ops on data beyond a core's cache, and their CPU
+	uint64_t mm_bytes = 0;			// bytes of weights the products read
+	uint64_t slept_ns = 0, late_ns = 0;	// ns slept; ns woken after the work was due
+	uint64_t cold_ops = 0, cold_bytes = 0;	// ops (and work outside graphs) with bytes not in the cache,
+						// and those bytes
 	uint64_t pad_ops_ns = 0;		// of pad_ns, the graph ops'
 	uint64_t storage_ops = 0, storage_bytes = 0;	// reads from the device's storage
 	uint64_t storage_ns = 0;		// the device's time for them
@@ -44,9 +45,10 @@ struct OpTrace {
 	int op = 0;				// ggml_op
 	std::string name;			// the tensor's
 	bool product = false;			// a product reading weights
-	bool big = false;			// its data counted as beyond a core's cache
-	uint64_t bytes = 0;			// what it reads: a product its weights, another op what it touches
+	uint64_t bytes = 0;			// a product: its weights read; another op: what it reads and writes
+	uint64_t cold = 0;			// of what it reads and writes, the bytes not in the cache
 	uint64_t cpu = 0, wall = 0, over = 0;	// on the host; over: of cpu, running an op alone
+	uint64_t compute = 0;			// the device's compute for it
 	uint64_t device = 0;			// the device's time charged for it
 	uint64_t moved = 0;			// the meter's bytes over the op (0 without a meter)
 };
@@ -58,14 +60,61 @@ struct Between {
 	virtual void give() = 0;
 };
 
+// The device's cache: the address ranges the ops touched, least recently used out first, holding at most cap
+// bytes. A range larger than the cache streams through it and leaves nothing (nor anything else) in it.
+struct Cache {
+	size_t cap = 0;
+	// of [lo, hi), the bytes not in the cache; then [lo, hi) is in it, the most recently used
+	uint64_t touch(uintptr_t lo, uintptr_t hi);
+	void fill(uint64_t bytes);	// bytes of something else go through it (work outside graphs)
+	void clear();
+	size_t held() const { return size; }
+
+private:
+	struct Range {
+		uintptr_t lo, hi;
+	};
+	std::list<Range> lru;					// the most recent first
+	std::map<uintptr_t, std::list<Range>::iterator> at;	// by lo; the ranges do not overlap
+	size_t size = 0;
+	void evict(size_t keep);	// least recent out until at most keep bytes are held
+};
+
+// The host's cost of a product reading weights with them in a core's cache: ns a byte of weights, and ns a
+// product beyond its weights' bytes (making its columns ready to multiply, its setup), by the weights' type,
+// buffer type (CPU_REPACK: interleaved, the layout ggml's repacked kernels read), row length and product
+// (experts, weights of more than one matrix, are multiplied by MUL_MAT_ID, which multiplies an expert's
+// columns one at a time), and the columns multiplied. Measured on slices of each kind of weights the node
+// holds (CpuPad::calibrate).
+struct ProductCosts {
+	struct Kind {
+		int type = 0;				// ggml_type
+		ggml_backend_buffer_type_t buft = nullptr;
+		int64_t k = 0;				// the weights' row length
+		bool experts = false;			// multiplied by MUL_MAT_ID (more than one matrix)
+		std::vector<double> by_cols;		// [n - 1]: ns a byte at n columns
+		std::vector<double> fixed;		// [n - 1]: ns a product beyond its bytes at n columns
+	};
+	std::vector<Kind> kinds;
+	uint64_t over = 0;		// CPU of running an op alone (the least of many empty ops)
+	const Kind *find(const ggml_tensor *w) const;	// the kind of weights w, or none
+	// at n columns, past the table its last step carried on: ns a byte of the kind's weights; ns a product
+	// beyond them; ns a product reading bytes of them
+	static double at(const Kind &k, int64_t n);
+	static double fixed_at(const Kind &k, int64_t n);
+	static double ns(const Kind &k, double bytes, int64_t n) { return bytes * at(k, n) + fixed_at(k, n); }
+	std::string str() const;	// for the node's log
+};
+
 struct CpuPad {
 	Device dev;			// the device: the plan's (none: the host's own speed, no storage time)
-	bool settle_spin = false;	// slept, but settle() spins until the work is due (to tell the
-					// thread being idle from the rest)
+	bool settle_spin = false;	// settle() spins until the work is due (pad-bench: to tell the thread
+					// being idle from the rest)
 	PadCounts n;			// since the caller last cleared them
 	std::vector<OpTrace> *trace = nullptr;	// each op computed with the CPU emulated appended, if set
 	std::function<uint64_t()> meter;	// a count of bytes moved to and from memory, read around each op
 						// for the trace, if set (resctrl's mbm_total_bytes)
+	ProductCosts costs;		// calibrate()'s
 
 	explicit CpuPad(const Weights &w);
 	~CpuPad();
@@ -73,47 +122,51 @@ struct CpuPad {
 	CpuPad &operator=(const CpuPad &) = delete;
 
 	bool on() const { return dev.padded(); }
-	// The device's time for an op (slept): as long as its slowest resource, its compute (the host's CPU less
-	// over, the cost of running an op alone, times 1 + factor) or reading cold bytes from its memory at gbs;
-	// and over
-	static uint64_t roofline(uint64_t cpu, uint64_t over, uint64_t cold, double factor, double gbs);
+	// The device's time for an op: as long as its slowest resource, its compute or reading cold bytes from its
+	// memory at gbs; and over (running an op alone, on the host)
+	static uint64_t roofline(uint64_t compute, uint64_t over, uint64_t cold, double gbs);
+	// Measures costs: for each kind of weights (type, buffer type, row length, experts or not) of a product,
+	// slices of 128 and 512 KiB (in a core's cache; of experts, of the first's) multiplied by 1 to cols
+	// columns by the kind's product, the least CPU of several runs each: a byte the difference between the
+	// two slices over their bytes, a product the smaller slice's less its bytes and running an op alone; and
+	// over. With the CPU emulated, once, before the first step: a product's compute is then the same every
+	// time it runs.
+	void calibrate(ggml_backend_t be, int cols);
 	// whole, or op by op with padding; between ops, between's (if any). Whole, between is asked from ggml's
 	// abort callback on be, which is set for the compute (a CPU backend of one thread: ggml calls it after
 	// each op and the other threads would wait in a barrier meanwhile), and never aborts. An op that reads a
 	// file mapping (weights mapped, model-check's mmap mode) would pad its page faults, the kernel reading the
 	// file, as compute: with the CPU emulated, none may (it dies)
 	void compute(ggml_backend_t be, ggml_cgraph *gf, Between *between = nullptr);
+	void begin();			// a step begins: the cache is empty (what ran between steps took it)
 	void point();			// pads this thread's CPU work since the last point or graph (sw)
 	// A read of ops pieces of the device's storage, bytes in all, done on this thread since the last point,
-	// in host_ns of wall clock: its CPU is not padded, and the device waits dev.storage for it: spun, what is
-	// left of that after host_ns is spun; slept, added to when the work is due; the CPU not emulated, slept
-	// now. Call point() before the read.
+	// in host_ns of wall clock: its CPU is not padded, and the device waits dev.storage for it (added to when
+	// the work is due; the CPU not emulated, slept now, less host_ns). Call point() before the read.
 	void storage(uint64_t ops, uint64_t bytes, uint64_t host_ns);
 	// The CPU since the last point was work on bytes of memory outside a graph (a state saved or loaded: what
-	// it reads and writes): padded as an op on them (sw), the bytes beyond a core's cache at the device's
-	// bandwidth
+	// it reads and writes): padded as an op on them (sw), all of them read from the device's memory
 	void work(uint64_t bytes);
 	void resume();			// another thread ran meanwhile (a step that waited at an all-reduce goes
 					// on; the Runner, and so this, is shared by its requests' threads):
-					// this thread's CPU counts from now, and slept, the work is due from now
-	uint64_t settle();		// slept: waits until the work so far is due (before its result goes
-					// out); the ns it waited
+					// this thread's CPU counts from now, and the work is due from now
+	uint64_t settle();		// waits until the work so far is due (before its result goes out); the
+					// ns it waited
 
 private:
-	std::unordered_set<const ggml_tensor *> weights;	// products reading them are memory bound
+	std::unordered_set<const ggml_tensor *> weights;	// products reading them are calibrated
 	bool mapped = false;			// some of them are in a file mapping
+	Cache cache;
 	uint64_t mark = 0;			// this thread's CPU time at the last point
-	uint64_t due = 0;			// slept: when the work so far would be done on the device
+	uint64_t due = 0;			// when the work so far would be done on the device
 	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op
 	ggml_cgraph *one = nullptr;
-	void add(uint64_t ns);			// padding: spun now, or added to when the work is due
-	// work of cpu ns (over of it the cost of running an op alone), cold of its bytes read from the device's
-	// memory, padded at factor (slept: the roofline added to when the work is due): returns the padding
-	uint64_t slept(uint64_t cpu, uint64_t over, uint64_t cold, double factor);
-	// spun: work of cpu ns (over as above; wall ns of wall clock) on bytes of memory, padded at factor
-	// less the time its data beyond the cache takes under the cap: returns the padding
-	uint64_t spun(uint64_t cpu, uint64_t wall, uint64_t over, uint64_t bytes, double factor);
-	static uint64_t weight_bytes(const ggml_tensor *t);	// what a product reading weights reads
-	static size_t touched(const ggml_tensor *t);		// what another op reads and writes
+	void add(uint64_t ns);			// padding, added to when the work is due
+	// work of host ns of CPU, compute ns on the device, over (running an op alone), cold bytes read from
+	// the device's memory: the roofline added to when the work is due; returns the padding
+	uint64_t charge(uint64_t host, uint64_t compute, uint64_t over, uint64_t cold);
+	uint64_t product_compute(const ggml_tensor *t, uint64_t *bytes) const;	// ns on the device
+	uint64_t cold_of(const ggml_tensor *t, uint64_t *bytes);	// what an op reads and writes
+	uint64_t run_one(ggml_backend_t be, ggml_tensor *t);	// CPU of computing t alone
 };

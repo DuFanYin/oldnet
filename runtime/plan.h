@@ -11,11 +11,10 @@
 //                            reverse order (the same sum unless P > 2), 2 every number of the sum one
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
-//   pad <ops> <sw> <GB/s> [sleep]   emulating a slower device (model/pad.h, base/device.h): its CPU (wall
-//                            ns added per ns of a host thread's CPU: graph ops, the rest) and its memory's
-//                            bandwidth; padding spun, or slept
-//   cache_kib <n>            with a pad line: a core's cache on the device; an op on more data reads it from
-//                            the device's memory
+//   pad <ops> <sw> <GB/s>    emulating a slower device (model/pad.h, base/device.h): its CPU (wall ns added
+//                            per ns of a host thread's CPU: graph ops, the rest) and its memory's bandwidth
+//   cache_kib <n>            with a pad line: a core's cache on the device; what an op reads and writes that
+//                            the step's ops before it did not leave there is read from the device's memory
 //   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/runner.h, graph_cap;
 //                            absent: GRAPH_CAP, 16 MiB; none: no cap; 0 keeps none)
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)

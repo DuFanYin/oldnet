@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from emulator.harness import noise_lines
 from experiments.run import MIB
 from experiments.run.measure import counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
 from experiments.run.report import step_times, summary_of
@@ -130,6 +131,29 @@ class StepTimes(unittest.TestCase):
         self.assertIn("computing 0.04 s, at all-reduces 0.05 s", lines[1])        # 0.277 / 7, 0.338 / 7
         self.assertIn("0.50 s of 21.4 s computing (2.33%)", lines[2])
         self.assertEqual(len(step_times({0: late}, 1, 2, slept=False)), 2)
+
+
+class Siblings(unittest.TestCase):
+    """the run's record of the other thread of each node thread's core (Noise's): flagged above 10% busy"""
+
+    @staticmethod
+    def thread(cpu, sibling_busy, sibling_nodes=False):
+        return {"cpu": cpu, "busy": 0.5, "nodes": 0.05, "burn": 0.45, "others": 0.0, "sibling": cpu + 32,
+                "sibling_nodes": sibling_nodes, "sibling_busy": sibling_busy}
+
+    def test_flagged(self):
+        noise = [{"tag": "requests", "other_cpu": 0.01,
+                  "threads": [self.thread(1, 0.02), self.thread(2, 0.23), self.thread(3, 0.11), self.thread(4, 0.10),
+                              self.thread(5, 0.9, sibling_nodes=True)]}]
+        lines = noise_lines(noise)
+        flagged = [x for x in lines if "over 10% on the core's other thread" in x]
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("of 2 of 5 node threads", flagged[0])          # 10% is not over; a node's sibling apart
+        self.assertIn("CPU 2 (34 23%), CPU 3 (35 11%)", flagged[0])
+
+    def test_idle(self):
+        noise = [{"tag": "requests", "other_cpu": 0.01, "threads": [self.thread(1, 0.0), self.thread(2, 0.05)]}]
+        self.assertFalse([x for x in noise_lines(noise) if "core's other thread of" in x])
 
 
 if __name__ == "__main__":

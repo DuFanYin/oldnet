@@ -34,7 +34,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange` |
 | `built.h` | a step's graph with its inputs and outputs (`Built`), and what builds it (`Builder`) |
 | `graph_cache` | the graphs a `Runner` keeps (`GraphCache`): those of a step followed by one of as many tokens (decode steps, a prompt's chunks of one length), of each state's latest shape, within a cap; bookkeeping alone, on the graphs' sizes |
-| `pad` | emulating a slower device: its CPU, memory and storage time, padded spun or slept (slept: each op as long as its slowest resource) |
+| `pad` | emulating a slower device: its CPU, memory and storage time charged, each op as long as its slowest resource (products by a table of the host's cost calibrated when the node starts, the cache by reuse), and slept until due |
 
 ### protocol/: the distributed system's rules
 
@@ -104,7 +104,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 |---|---|
 | `model_check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; with `--gen`, the tokens a run of nodes must give (a request cut into steps as the protocol cuts it) |
 | `dump_ref.cpp` | program `dump-ref`: llama.cpp's reference outputs |
-| `pad_bench.cpp` | program `pad-bench`: one shard's steps with the device's time charged, padded spun or slept; each op as it was charged (`--ops`), with the bytes it moved to and from memory (`--meter`, resctrl's counter) |
+| `pad_bench.cpp` | program `pad-bench`: one shard's steps with the device's time charged; each op as it was charged (`--ops`), with the bytes it moved to and from memory (`--meter`, resctrl's counter) |
 | `model_info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
 | `freq_lock.sh` | the host's cores of an experiment locked to one clock for a timed run, and put back (run on the host as root; [emulator.md](emulator.md#cpu)) |
 

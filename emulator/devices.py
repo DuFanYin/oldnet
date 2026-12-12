@@ -26,11 +26,11 @@ The three devices of the study, from the strongest down (12-08), and the Pi 5 th
 - laptop: 20 GB/s, an order of magnitude; its CPU is not emulated (a head node, emulator/topo.py).
 - host: a Pi 5's bandwidth with the host's CPU, not padded (the runs before 12-08).
 
-A core's cache is one number, cache_kib: the padding takes an op on more data to read it from the device's
-memory, and resctrl gives a node of the spun padding the whole ways of L3 (2 MiB each) that hold it, one at
-least, so more than the device's when it is less than a way. It is 512 KiB for every device, the value every
-measurement so far used: the devices' own caches are not known here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a
-core; the Duo 256M's Cortex-A53 is not documented); the device's own is a change of this number only.
+A core's cache is one number, cache_kib: the padding keeps what a step's ops touched last, up to that many
+bytes, and an op reads the rest of what it reads and writes from the device's memory (model/pad.h, Cache). It
+is 512 KiB for every device, the value every measurement so far used: the devices' own caches are not known
+here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core; the Duo 256M's Cortex-A53 is not documented); the
+device's own is a change of this number only.
 """
 from dataclasses import dataclass
 
@@ -43,7 +43,7 @@ class Device:
     memory_mib: int = 4096  # what a node may use on it (memory.max): the device's less its system's
     dilation: float = 4     # time dilation for nodes of it
     graph_cap: float | None = None  # MiB a node keeps of its steps' graphs (model/runner.h); None: no cap
-    cache_kib: int = 512    # a core's cache: the padding's; the spun padding's L3 the ways holding it (one)
+    cache_kib: int = 512    # a core's cache, the padding's (model/pad.h, Cache)
     storage_mbs: float = 0  # its storage's rate, MB/s (0: not emulated)
     storage_ms: float = 0   # its storage's latency: a read or write waits this long besides its bytes
 
@@ -62,8 +62,8 @@ def cpu_padding(device, dilation, cpu=None):
     """The numbers of the runtime's plan file's pad line for a node of device ("pad <ops> <sw> <GB/s>"): wall
     time to add per ns of CPU so that CPU work takes cpu (default the device's) times a host thread's
     time in emulated time (wall / dilation), cpu * dilation - 1, for graph ops and the rest; and the
-    bandwidth in wall-clock GB/s, for ops on data beyond a core's cache. None if the CPU is not
-    emulated."""
+    bandwidth in wall-clock GB/s, for the bytes an op reads and writes that are not in the cache. None if the
+    CPU is not emulated."""
     d = DEVICES[device]
     cpu = cpu or d.cpu
     if not cpu:
@@ -71,11 +71,10 @@ def cpu_padding(device, dilation, cpu=None):
     return (*(max(0.0, r * dilation - 1) for r in cpu), d.mem_bw / dilation)
 
 
-def padding_lines(device, dilation, slept):
-    """The plan's lines for a node of device's CPU and memory (runtime/plan.h): pad, slept or spun, with the
-    device's cache; none if its CPU is not emulated"""
+def padding_lines(device, dilation):
+    """The plan's lines for a node of device's CPU and memory (runtime/plan.h): pad, with the device's cache;
+    none if its CPU is not emulated"""
     pad = cpu_padding(device, dilation)
     if not pad:
         return []
-    return ["pad " + " ".join(f"{x:g}" for x in pad) + (" sleep" if slept else ""),
-            f"cache_kib {DEVICES[device].cache_kib}"]
+    return ["pad " + " ".join(f"{x:g}" for x in pad), f"cache_kib {DEVICES[device].cache_kib}"]

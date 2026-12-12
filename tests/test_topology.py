@@ -11,7 +11,7 @@ from emulator import network
 from emulator.cpus import order
 from emulator.stats import parse_list
 from experiments.run import cli
-from experiments.run.placement import DUO_CPUS, EXTRA_ROWS, emulated_nodes, interleaved, leaves_of, placement
+from experiments.run.placement import default_cpus, emulated_nodes, interleaved, leaves_of, place
 
 LINK = {"rate": "1gbit", "delay": "0.2ms", "jitter": "0ms", "loss": "0%"}
 
@@ -46,11 +46,11 @@ class Leaves(unittest.TestCase):
         self.check(list(range(17)), 19, 17, 8, 2, 2, 2)
 
     def test_placed_by_threads(self):
-        # the Duo's layout on 45 threads: the processes in the emulator's nodes as placement() puts them
-        cpus = parse_list(DUO_CPUS)
-        count, _ = emulated_nodes(241, len(cpus), EXTRA_ROWS)
+        # the Duo's layout on the default threads: the processes in the emulator's nodes as place() puts them
+        cpus = parse_list(default_cpus(host64())[0])
+        count, _ = emulated_nodes(241, len(cpus))
         cpu = interleaved(order(cpus, host64(), "spread"), count)
-        slot, _, _ = placement(cpu, host64(), 240, 224, 16, 1)
+        slot, _ = place(cpu, 240, 224, 16, 1)
         leaf = self.check(slot, count, 240, 224, 16, 1, 1)
         taken = set(slot) | {240}
         idle = [sum(1 for s in range(count) if s not in taken and leaf[s] == x) for x in range(14)]

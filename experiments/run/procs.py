@@ -15,7 +15,7 @@ from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, RUNS
 from experiments.run.measure import MemWatch, counts_time
-from experiments.run.placement import NoRoom, emulated_nodes, leaves_of, runner_cpus
+from experiments.run.placement import NoRoom, emulated_nodes, leaves_of, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -113,19 +113,17 @@ def place_of(a, d, rec):
         return
     from emulator import harness as h
     from emulator import lifecycle
-    from emulator.cpus import topology
     from emulator.devices import DEVICES, padding_lines
-    pad, dev = a.padding, DEVICES[a.emulate]
+    dev = DEVICES[a.emulate]
     n = a.N + len(a.prompt)
     S = a.stages * a.P
-    count, share = emulated_nodes(n, len(parse_list(a.cpus)), pad.extra_rows)
+    count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
     def config(**network):
         cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
                          placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
-                         loss=a.loss, rate=dev.link, rdt=pad.rdt(a.emulate), share=share, **network)
-        if pad.burn:
-            cfg["emulation"]["burn"] = True
+                         loss=a.loss, rate=dev.link, rdt=False, share=share, **network)
+        cfg["emulation"]["burn"] = True
         return cfg
 
     # the processes placed on the emulator's nodes by their threads, before it is up (the network does not
@@ -135,14 +133,17 @@ def place_of(a, d, rec):
     except lifecycle.Refused as e:
         raise SystemExit(f"experiments.run: the emulator: {e}") from e
     burners = len(pre.get("burn", []))
+    most = 1
     if share < 1:
         cpu = [parse_list(x["cpus"])[0] for x in pre["nodes"]]
         try:
-            slot, lines = pad.place(cpu, topology(sorted(set(cpu))), a.N, S, a.P, len(a.prompt), burners)
+            slot, most = place(cpu, a.N, S, a.P, len(a.prompt))
         except NoRoom as e:
             raise SystemExit(f"experiments.run: placement: {e}") from e
     else:
-        slot, lines = list(range(a.N)), pad.one_each(a.N, S, burners)
+        slot = list(range(a.N))
+    lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
+             f"{burners} threads"]
     cfg = config()
     if a.topology != "star":
         cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
@@ -160,7 +161,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield Emulated(st, padding_lines(a.emulate, 1, pad.slept), slot)
+        yield Emulated(st, padding_lines(a.emulate, 1), slot)
 
 
 def network_line(a, topo):

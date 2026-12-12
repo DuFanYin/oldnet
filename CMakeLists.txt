@@ -94,6 +94,6 @@ target_link_libraries(model-check model protocol)
 add_executable(dump-ref tools/dump_ref.cpp)
 target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
 
-# pad-bench: one shard's steps with the CPU padded spun or slept (model/pad.h)
+# pad-bench: one shard's steps with the device's time charged (model/pad.h)
 add_executable(pad-bench tools/pad_bench.cpp)
 target_link_libraries(pad-bench model)

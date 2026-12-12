@@ -140,7 +140,7 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
                      f"pulled by piece {tot['repaired']} ({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to "
                      f"every taker {tot['pushed_rule_l_all']}")
-    lines += step_times(counts, a.stages, a.P, a.padding.slept)
+    lines += step_times(counts, a.stages, a.P, a.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}
     for i in range(a.N):

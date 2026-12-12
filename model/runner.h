@@ -47,13 +47,13 @@ struct StepIn {
 };
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
-// their inputs, reading results back and the host's work between graphs; compute: computing them. With
-// the padding spun, each with its padding; slept, compute also has the sleeping until the step's work is
-// due, the padding of its building too. wait: in Exchange::sum, for table rows that come from elsewhere
-// (RowSource::waits), and for the CPU mid-graph (Turn::give).
+// their inputs, reading results back and the host's work between graphs; compute: computing them, and
+// sleeping until the step's work is due on the device (model/pad.h), that of its building too. wait: in
+// Exchange::sum, for table rows that come from elsewhere (RowSource::waits), and for the CPU mid-graph
+// (Turn::give).
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0;
-	uint64_t late = 0;		// padding slept: woken after the work was due
+	uint64_t late = 0;		// woken from the padding after the work was due
 	int graphs = 0;
 	int gave = 0;			// the CPU let go mid-graph
 };

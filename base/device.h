@@ -22,8 +22,7 @@ struct Device {
 	// its work (sw); both 0: not emulated
 	double ops = 0, sw = 0;
 	double gbs = 0;			// its memory's bandwidth, GB/s (bytes per ns)
-	size_t cache = 0;		// a core's cache, bytes: an op on more data reads it from memory
-	bool sleep = false;		// the padding slept rather than spun (model/pad.h)
+	size_t cache = 0;		// a core's cache, bytes (model/pad.h, Cache)
 	Storage storage;
 	bool padded() const { return ops > 0 || sw > 0; }
 };

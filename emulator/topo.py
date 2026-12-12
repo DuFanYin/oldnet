@@ -37,7 +37,6 @@ MAX_DILATION = 100
 RDT_GROUPS = 15
 RDT_SUPPLY_GBS = 50     # what all of a CCD's groups may draw at once, under its ~55 GB/s
 L3_WAYS = 16
-L3_WAY_KIB = 2048
 
 _RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
 _TIME = re.compile(r"^\d+(\.\d+)?(us|ms)$")
@@ -80,7 +79,7 @@ def _link(spec, where, default_rate):
 
 
 def _profile(name, prof):
-    """a profile with its device's memory bandwidth as mem_bw, and its core's cache as cache_kib"""
+    """a profile with its device's memory bandwidth as mem_bw"""
     prof = dict(prof)
     device = prof.pop("device", None)
     if device is not None:
@@ -89,16 +88,7 @@ def _profile(name, prof):
         if "mem_bw" in prof:
             raise ConfigError(f"profiles.{name}: device or mem_bw, not both")
         prof["mem_bw"] = DEVICES[device].mem_bw
-        prof["cache_kib"] = DEVICES[device].cache_kib
     return prof
-
-
-def l3_ways_of(cache_kib, where):
-    """the ways of L3 that hold a core's cache of cache_kib: resctrl gives whole ways, so the least that hold it
-    (a cache under one way gets one, more than the device's)"""
-    if not cache_kib > 0:
-        raise ConfigError(f"{where}: a cache of {cache_kib} KiB")
-    return -(-cache_kib // L3_WAY_KIB)
 
 
 def rate_bps(s):
@@ -291,12 +281,7 @@ def build(cfg, limits, cpu_info):
     if not isinstance(dilation, (int, float)) or not 1 <= dilation <= MAX_DILATION:
         raise ConfigError(f"emulation.dilation: a number from 1 to {MAX_DILATION}")
     use_rdt = emu.get("rdt", False)
-    # L3 a node: the config's, or else its device's core's cache (emulator/devices.py: the padding's too)
-    caches = [p["cache_kib"] for p in (prof, profiles[head] if head else None) if p and "cache_kib" in p]
-    if "l3_ways" in emu:
-        l3_ways = emu["l3_ways"]
-    else:
-        l3_ways = l3_ways_of(max(caches), "emulation.l3_ways") if use_rdt and caches else 1
+    l3_ways = emu.get("l3_ways", 1)
     if use_rdt and mode != "pin":
         raise ConfigError("emulation.rdt needs cpu.mode pin (groups follow the CPUs nodes are pinned to)")
     if not isinstance(l3_ways, int) or not 1 <= l3_ways <= L3_WAYS:

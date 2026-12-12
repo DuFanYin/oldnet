@@ -45,13 +45,15 @@ RealCompute::~RealCompute()
 
 void RealCompute::logf(const char *fmt, ...)
 {
-	char buf[512];
-	int k = snprintf(buf, sizeof(buf), "node %d: ", id);
-	va_list ap;
+	va_list ap, aq;
 	va_start(ap, fmt);
-	vsnprintf(buf + k, sizeof(buf) - k, fmt, ap);
+	va_copy(aq, ap);
+	const int n = vsnprintf(nullptr, 0, fmt, ap);
 	va_end(ap);
-	net.log(buf);
+	std::string buf(n > 0 ? n : 0, '\0');
+	vsnprintf(buf.data(), buf.size() + 1, fmt, aq);
+	va_end(aq);
+	net.log("node " + std::to_string(id) + ": " + buf);	// whole, however long (a shard's calibrated costs)
 }
 
 // ---------------------------------------------------------------- the loop's side

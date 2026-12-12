@@ -457,21 +457,22 @@ bool plan_refused(const std::string &path)
 	return !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
-// the device's lines: the padding's mode and numbers, its cache (needed with a pad line), its storage
+// the device's lines: the padding's numbers, its cache (needed with a pad line), its storage
 void test_plan_pad()
 {
 	const std::string dev = "cache_kib 512\n";
-	const std::string spun = plan_with("pad 21.4 21.4 0.4\n" + dev),
-			  slept = plan_with("pad 21.4 22.4 0.4 sleep\n" + dev + "storage_mbs 20\nstorage_ms 0.5\n");
-	const Plan a = read_plan(spun), b = read_plan(slept);
-	unlink(spun.c_str());
-	unlink(slept.c_str());
-	CHECK(a.dev.ops == 21.4 && a.dev.sw == 21.4 && a.dev.gbs == 0.4 && !a.dev.sleep && a.dev.cache == 512 * 1024 &&
+	const std::string pa = plan_with("pad 21.4 21.4 0.4\n" + dev),
+			  pb = plan_with("pad 21.4 22.4 0.4\n" + dev + "storage_mbs 20\nstorage_ms 0.5\n");
+	const Plan a = read_plan(pa), b = read_plan(pb);
+	unlink(pa.c_str());
+	unlink(pb.c_str());
+	CHECK(a.dev.ops == 21.4 && a.dev.sw == 21.4 && a.dev.gbs == 0.4 && a.dev.cache == 512 * 1024 &&
 	      !a.dev.storage.on());
-	CHECK(b.dev.ops == 21.4 && b.dev.sw == 22.4 && b.dev.gbs == 0.4 && b.dev.sleep && b.dev.storage.mbs == 20 &&
+	CHECK(b.dev.ops == 21.4 && b.dev.sw == 22.4 && b.dev.gbs == 0.4 && b.dev.storage.mbs == 20 &&
 	      b.dev.storage.ms == 0.5);
 	const uint64_t rows = b.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
 	CHECK(rows + 1 >= 8500000 + 166400 && rows <= 8500000 + 166400);
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 sleep\n" + dev)));	// the padding's mode, retired
 	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 spun\n" + dev)));
 	CHECK(plan_refused(plan_with("pad 21.4 21.4\n" + dev)));
 	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n" + dev)));

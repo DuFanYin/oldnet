@@ -45,17 +45,10 @@ Plan read_plan(const std::string &path)
 		else if (k == "threads")
 			in >> p.threads;
 		else if (k == "pad") {
-			in >> p.dev.ops >> p.dev.sw >> p.dev.gbs;
-			if (!in.fail()) {
-				std::string how;
-				if (in >> how) {
-					if (how != "sleep")
-						die("plan %s: pad <ops> <sw> <GB/s>, then sleep or nothing: %s", path.c_str(),
-						    line.c_str());
-					p.dev.sleep = true;
-				} else
-					in.clear();	// nothing after the bandwidth: spun
-			}
+			std::string more;
+			if (!(in >> p.dev.ops >> p.dev.sw >> p.dev.gbs) || in >> more)
+				die("plan %s: pad <ops> <sw> <GB/s>: %s", path.c_str(), line.c_str());
+			in.clear();	// nothing after the bandwidth, as it must be
 		} else if (k == "cache_kib") {
 			double kib = 0;
 			in >> kib;

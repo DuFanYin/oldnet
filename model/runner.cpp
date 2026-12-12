@@ -473,6 +473,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	times = {};
 	pad.n = {};
 	pad.resume();
+	pad.begin();
 	out_probes.clear();
 	cache->cap = graph_cap;
 	s.keep = cache->begin(st, s.shape(), !probes, in.again);
