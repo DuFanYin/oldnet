@@ -57,20 +57,24 @@ struct Stalls {
 std::string protocol_counts(const NodeProtocol &k)
 {
 	const NodeProtocol::Counts &c = k.counts;
-	char b[800];
+	char b[1000];
 	snprintf(b, sizeof(b),
 		 "values pushed %llu (%llu bytes), by rule L %llu (%llu bytes) in %llu times; answered %llu (%llu bytes); "
 		 "checkpoints pushed %llu (%llu bytes), answered %llu (%llu bytes); pulls %llu (at once %llu times; names: partial sums %llu, "
-		 "inputs %llu, tokens %llu); said no %llu; values kept at most %llu bytes; messages in pieces put together %llu, "
-		 "given up %llu, pieces that did not fit %llu; partial sums sent to nodes under another switch %llu (%llu bytes)",
+		 "inputs %llu, tokens %llu); said no %llu; values kept at most %llu bytes; values put together from pieces %llu, "
+		 "pieces again %llu, pieces that did not fit %llu; partial sums sent to nodes under another switch %llu (%llu bytes); "
+		 "names asked about %llu, pulled by piece %llu; pieces given when pulled by piece %llu (%llu bytes); "
+		 "rule L pushes to every taker %llu",
 		 (unsigned long long)c.pushed, (unsigned long long)c.pushed_bytes, (unsigned long long)c.pushed_rule_l,
 		 (unsigned long long)c.pushed_rule_l_bytes, (unsigned long long)c.rule_l_times, (unsigned long long)c.answered,
 		 (unsigned long long)c.answered_bytes, (unsigned long long)c.checkpoints_pushed, (unsigned long long)c.checkpoints_pushed_bytes,
 		 (unsigned long long)c.checkpoints_answered, (unsigned long long)c.checkpoints_answered_bytes, (unsigned long long)c.pulls,
 		 (unsigned long long)c.pulls_at_once, (unsigned long long)c.pulled_partials, (unsigned long long)c.pulled_inputs,
 		 (unsigned long long)c.pulled_tokens, (unsigned long long)c.said_no, (unsigned long long)c.held_most,
-		 (unsigned long long)k.pieces.whole, (unsigned long long)k.pieces.given_up, (unsigned long long)k.pieces.wrong,
-		 (unsigned long long)c.pushed_away, (unsigned long long)c.pushed_away_bytes);
+		 (unsigned long long)c.pieces_whole, (unsigned long long)c.pieces_again, (unsigned long long)c.pieces_wrong,
+		 (unsigned long long)c.pushed_away, (unsigned long long)c.pushed_away_bytes, (unsigned long long)c.asked,
+		 (unsigned long long)c.pulled_pieces, (unsigned long long)c.repaired, (unsigned long long)c.repaired_bytes,
+		 (unsigned long long)c.pushed_rule_l_all);
 	return b;
 }
 

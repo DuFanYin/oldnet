@@ -116,6 +116,7 @@ void NodeProtocol::drop_state(RequestState &c)
 	c.state.done = -1;
 	c.state.n_past = 0;
 	c.kept.vals.clear();
+	c.kept.coming.clear();
 	unblock(c);
 	c.wait.block.clear();
 	c.transfer.asked_by.clear();
@@ -128,10 +129,15 @@ void NodeProtocol::unblock(RequestState &c)
 	c.wait.t_block = now;
 	c.wait.t_pulled = 0;
 	c.wait.gap = 0;
+	c.wait.asked_made = false;
 	c.wait.no.clear();
 	c.wait.t_no = 0;
 	c.wait.stuck = c.wait.wide = false;
 	c.wait.t_wide = 0;
+	std::erase_if(c.wait.from, [&](const auto &f) { return !c.kept.coming.count(f.first); });	// pulled, still coming
+	c.wait.pulled_at.clear();
+	c.wait.answered_in.clear();
+	c.wait.coming_until.clear();
 }
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
@@ -143,7 +149,7 @@ void NodeProtocol::over(RequestState &c)
 	logf("request %u is over: its client has every token", c.id);
 	drop_state(c);
 	drop_checkpoints(c.id, INT32_MAX);	// C4: a request's, once its client has every token
-	c.kept.push_until = 0;
+	c.kept.push_to.clear();
 	c.over = true;
 }
 
@@ -170,12 +176,8 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 		directory.link(src).heard_from(now, via < 0, heard_you);
 	else
 		client_links[src].heard_from(now, via < 0, heard_you);
-	if (m.h.part) {		// a piece of a message (pieces.h)
-		std::optional<Msg> whole = pieces.add(now, std::move(m));
-		if (!whole)
-			return;
-		m = std::move(*whole);
-	}
+	if (m.h.type == K_VALUE)	// a value or a piece of one: this node's link is not quiet (R4)
+		t_link = now;
 	switch ((Kind)m.h.type) {
 	case K_RECORD:
 		record_msg(m);
@@ -210,7 +212,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 		request_in(c, m);
 		break;
 	case K_VALUE:
-		value_in(c, m);
+		value_in(c, std::move(m));
 		break;
 	case K_PULL:
 		pull_msg(c, m);

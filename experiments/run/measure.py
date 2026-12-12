@@ -182,9 +182,12 @@ COUNT_RES = {
                            r"\((\d+) bytes\); pulls (\d+) \(at once (\d+) times; names: partial sums (\d+), "
                            r"inputs (\d+), tokens (\d+)\); said no (\d+); "
                            r"values kept at most (\d+) bytes"
-                           r"(?:; messages in pieces put together (\d+), given up (\d+), "
+                           r"(?:; (?:messages in pieces put together (\d+), given up (\d+)|"
+                           r"values put together from pieces (\d+), pieces again (\d+)), "
                            r"pieces that did not fit (\d+))?"
-                           r"(?:; partial sums sent to nodes under another switch (\d+) \((\d+) bytes\))?"),
+                           r"(?:; partial sums sent to nodes under another switch (\d+) \((\d+) bytes\))?"
+                           r"(?:; names asked about (\d+), pulled by piece (\d+); pieces given when pulled by piece "
+                           r"(\d+) \((\d+) bytes\); rule L pushes to every taker (\d+))?"),
     "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
                         r"([\d.]+) s\); "
                         r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
@@ -198,7 +201,9 @@ COUNT_NAMES = {
                  "checkpoints_pushed", "checkpoints_pushed_bytes", "checkpoints_answered",
                  "checkpoints_answered_bytes", "pulls", "pulls_at_once",
                  "pulled_partials", "pulled_inputs", "pulled_tokens", "said_no", "values_kept_most",
-                 "pieces_whole", "pieces_given_up", "pieces_wrong", "pushed_away", "pushed_away_bytes"),
+                 "pieces_whole", "pieces_given_up", "values_whole", "pieces_again", "pieces_wrong",
+                 "pushed_away", "pushed_away_bytes",
+                 "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all"),
     "times": ("decode_steps", "decode_compute_s", "decode_allreduce_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
               "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s", "late_s", "gave"),
 }
@@ -207,9 +212,12 @@ COUNTS_AT = re.compile(r"^\s*([\d.]+) node \d+: steps: ", re.M)     # the last o
 
 def counts_of(log):
     """a node's last counts lines (every kind), {name: number}; a restarted node's are its last process's; late_s
-    0.0 where the steps: line has no late part; no pieces_* where the protocol's line has no pieces, no pushed_away*
-    where it does not say what went to nodes under another switch, no gave where the steps: line does not say how
-    often the CPU was let go mid-graph (before them)"""
+    0.0 where the steps: line has no late part; no pieces_* where the protocol's line has no pieces (pieces_whole
+    and pieces_given_up where it has multicast messages in pieces, before values went in pieces of a datagram;
+    values_whole and pieces_again after), no pushed_away* where it does not say what went to nodes under another
+    switch, no asked, pulled_pieces, repaired* or pushed_rule_l_all where it does not say how values were pulled by
+    piece (before), no gave where the steps: line does not say how often the CPU was let go mid-graph (before them)"""
+    optional = ("pieces_", "values_whole", "pushed_away", "asked", "pulled_pieces", "repaired", "pushed_rule_l_all")
     out = {}
     for kind, rx in COUNT_RES.items():
         last = None
@@ -218,7 +226,7 @@ def counts_of(log):
         if last:
             out.update((n, 0.0 if x is None else float(x) if "." in x else int(x))
                        for n, x in zip(COUNT_NAMES[kind], last.groups(), strict=True)
-                       if x is not None or not (n.startswith(("pieces_", "pushed_away")) or n == "gave"))
+                       if x is not None or not (n.startswith(optional) or n == "gave"))
     return out
 
 

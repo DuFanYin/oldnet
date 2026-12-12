@@ -52,6 +52,7 @@ void test_checkpoints_client();
 void test_checkpoints_leave();
 void test_common_attempt();
 void test_checkpoints_node();
+void test_checkpoint_asked();
 void test_checkpoint_of_dropped_state();
 void test_start_with_checkpoints();
 // relay.cpp
@@ -65,6 +66,13 @@ void test_client_relay_heard();
 void test_relay_middle();
 // pieces.cpp
 void test_pieces();
+void test_pulls_by_piece();
+void test_push_in_turn();
+void test_pull_grouped();
+void test_give_by_piece();
+void test_rule_l_reach();
+void test_push_by_kind();
+void test_ready_asks();
 void test_push_across_switches();
 
 int main()
@@ -92,7 +100,15 @@ int main()
 	test_client_done();
 	test_checkpoints_leave();
 	test_pieces();
+	test_pulls_by_piece();
+	test_push_in_turn();
+	test_pull_grouped();
+	test_give_by_piece();
+	test_rule_l_reach();
+	test_push_by_kind();
+	test_ready_asks();
 	test_push_across_switches();
+	test_checkpoint_asked();
 	test_checkpoint_of_dropped_state();
 	test_common_attempt();
 	test_relay_direct();

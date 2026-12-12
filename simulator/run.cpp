@@ -18,9 +18,7 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 		fc.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		fc.fetch_ms = o.fetch_ms;
-	lay.set.link_mbit = o.net.rate_mbit;	// the protocol knows its link and the model's sizes
-	lay.set.partial_bytes = (int)o.fc.partial_bytes;
-	lay.set.hidden_bytes = (int)o.fc.hidden_bytes;
+	lay.set.link_mbit = o.net.rate_mbit;	// the protocol knows its link
 	auto w = std::make_unique<World>(lay, o.net, fc, seed);
 	w->judge = o.judge;
 	w->never_recompute = o.no_recompute;
@@ -111,6 +109,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 	r.hash = w.hash;
 	r.t_end = w.now / 1e9;
 	r.delivered = w.delivered;
+	r.bytes = (double)w.bytes;
 	for (int n = 0; n < w.lay.N; n++)
 		if (w.nodes[n].protocol) {
 			r.pre = std::max(r.pre, w.nodes[n].protocol->counts.pre_most);
@@ -161,10 +160,10 @@ Result run(const Options &o, uint64_t seed, bool print)
 		for (const auto &[k, v] : w.by_kind)
 			kinds += std::string(" ") + (k >= 100 && k < 110 ? names[k - 100] : "?") + "=" + std::to_string(v);
 		printf("messages:%s\n", kinds.c_str());
-		static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest" };
+		static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest", "ready" };
 		std::string recs;
 		for (const auto &[k, v] : w.records)
-			recs += std::string(" ") + (k < 8 ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
+			recs += std::string(" ") + (k < 9 ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
 				std::to_string(v.second) + "B";
 		printf("records:%s\n", recs.c_str());
 		printf("directories: stale %.3f%% on average, %.3f%% at most (looked at %llu times)\n",
@@ -206,6 +205,10 @@ Result run(const Options &o, uint64_t seed, bool print)
 				cs.pushed += k->counts.pushed, cs.pushed_rule_l += k->counts.pushed_rule_l;
 				cs.pushed_away += k->counts.pushed_away;
 				cs.answered += k->counts.answered, cs.pulls += k->counts.pulls, cs.said_no += k->counts.said_no;
+				cs.asked += k->counts.asked, cs.pulled_pieces += k->counts.pulled_pieces, cs.repaired += k->counts.repaired;
+				cs.pieces_again += k->counts.pieces_again;
+				cs.rule_l_times += k->counts.rule_l_times, cs.answered_bytes += k->counts.answered_bytes;
+				cs.partials_whole_bytes += k->counts.partials_whole_bytes;
 			}
 		std::string storage;	// fetches cut, the storage's checkpoints, what no client was sent: said only when there were any
 		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
@@ -228,14 +231,17 @@ Result run(const Options &o, uint64_t seed, bool print)
 		printf("simulation-result: ok=%d seed=%llu nodes=%d shards=%d requests=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
 		       "recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f pre=%d pre0=%d "
-		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu%s%s%s\n",
+		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu asked=%llu "
+		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f%s%s%s\n",
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
 		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0, most, wrong, held / 1e6, held1 / 1e6,
 		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, (unsigned long long)cs.pushed,
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
-		       (unsigned long long)cs.said_no,
+		       (unsigned long long)cs.said_no, (unsigned long long)cs.asked, (unsigned long long)cs.pulled_pieces,
+		       (unsigned long long)cs.repaired, (unsigned long long)cs.pieces_again, (unsigned long long)cs.rule_l_times, cs.answered_bytes / 1e6,
+		       cs.partials_whole_bytes / 1e6,
 		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", storage.c_str(), why.c_str());
 	}
 	// the clients that have every token say so now, the nodes' states looked at (--done-at-once: they

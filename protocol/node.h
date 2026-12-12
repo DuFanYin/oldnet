@@ -25,6 +25,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -36,7 +37,6 @@
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
-#include "protocol/pieces.h"
 #include "protocol/relay.h"
 #include "protocol/request.h"
 
@@ -66,7 +66,8 @@ struct NodeProtocol {
 	// what this node heard from the clients heard from, and sent them, as the directory has it of the nodes
 	// (relay.h); one not heard of for Settings::expire_s goes
 	std::map<int, Link> client_links;
-	Pieces pieces;			// multicast messages in pieces being put together
+	uint64_t t_link = 0;		// when a value or a piece of one last came: until quiet_ms after it, this
+					// node's link down is not quiet (R4)
 	std::map<uint32_t, RequestState> requests;
 	// the checkpoints this node's storage holds (C1, C2, C4): by request, (shard, step) -> when put
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, uint64_t>> checkpoints;
@@ -93,16 +94,26 @@ struct NodeProtocol {
 							// because what it made was pulled late (rule L)
 		uint64_t pushed_away = 0, pushed_away_bytes = 0;	// ... partial sums sent to a node of the stage
 								// under another access switch (push.cpp)
-		uint64_t rule_l_times = 0;		// the times rule L began: a late pull, on a node
-							// that does not push by its records
-		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked
+		uint64_t rule_l_times = 0;		// the times rule L began for a node or client: a late
+							// pull, on a node that does not push by its records
+		uint64_t pushed_rule_l_all = 0;		// ... pushes by rule L to every node that takes the value
+							// (most of them pulled late)
+		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked (a value
+							// in pieces: once, its bytes those of the pieces given)
 		uint64_t checkpoints_pushed = 0, checkpoints_pushed_bytes = 0;	// checkpoints sent to the nodes that store
 		uint64_t checkpoints_answered = 0, checkpoints_answered_bytes = 0;	// ... and given when asked
 		uint64_t pulls = 0, pulls_at_once = 0;	// pulls of values by name (one a node sent); of
 							// the times it pulled, those at once (values.cpp)
 		uint64_t pulled_partials = 0, pulled_inputs = 0, pulled_tokens = 0;	// names pulled: an all-reduce's
 							// partial sum or sum, what a stage hands on, a token
-		uint64_t said_no = 0;			// answers that what was pulled is not here
+		uint64_t asked = 0;			// ... of them asked about, none of it in (WANT_ASK)
+		uint64_t pulled_pieces = 0;		// ... of them whose pieces were pulled from one node
+							// (WANT_ALL, WANT_THESE)
+		uint64_t repaired = 0, repaired_bytes = 0;	// pieces given when pulled by piece (WANT_THESE)
+		uint64_t partials_whole_bytes = 0;	// partial sums and sums given whole when pulled (not by piece)
+		uint64_t said_no = 0;			// answers that what was pulled is not here, or not given now
+		uint64_t pieces_whole = 0;		// values put together from pieces
+		uint64_t pieces_again = 0, pieces_wrong = 0;	// pieces that came again; that did not fit
 		uint64_t refused = 0, moves = 0;	// assignments not taken, taken
 		uint64_t held_most = 0, held_most_request = 0;	// bytes of values kept: all requests, one
 		uint64_t held_now = 0;			// ... at the last measure
@@ -174,6 +185,7 @@ struct NodeProtocol {
 	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
 	void records_of_msg(const Msg &m);
+	void ready_answer(int x, int32_t q);
 	void older_record(int src);
 	void learnt_self(uint64_t seen);
 	void assign_msg(const Msg &m);
@@ -183,7 +195,8 @@ struct NodeProtocol {
 	Msg value_msg(const RequestState &c, const Name &n, const Value &v) const;
 	Msg token_msg(const RequestState &c, int32_t step, const Token &t) const;
 	Msg request_msg(const RequestState &c) const;
-	void value_in(RequestState &c, const Msg &m);
+	void value_in(RequestState &c, Msg &&m);
+	bool takes(const RequestState &c, const Name &n, const Msg &m) const;
 	void request_in(RequestState &c, const Msg &m);
 	void shape_in(RequestState &c, int32_t M, int32_t last);
 	void set_token(RequestState &c, int32_t step, int32_t token, uint64_t made, bool mine);
@@ -200,8 +213,15 @@ struct NodeProtocol {
 	bool lags(const RequestState &c) const;
 	bool dead_end(const RequestState &c, const Name &n) const;
 	bool made(const RequestState &c, const Name &n) const;
+	bool all_made(const RequestState &c) const;
 	void wait_for(RequestState &c);
+	bool quiet() const { return now - t_link >= lay.ns(set.quiet_ms); }
+	uint64_t wait_of(const Name &n) const;
 	void pull(RequestState &c);
+	void pull_pieces(RequestState &c);
+	bool has_by_evidence(const RequestState &c, const Name &n, int x) const;
+	Name pulled_as(const RequestState &c, const Name &n) const;
+	std::vector<int> ask_order(std::vector<int> v, const std::function<int(int)> &has, const std::function<bool(int)> &busy) const;
 	void trim(RequestState &c);
 	void measure();
 
@@ -240,6 +260,7 @@ struct NodeProtocol {
 	bool checkpoint_step(const RequestState &c, int32_t i) const;
 	// D2 the givers: whom a checkpoint of shard q is pulled from; whether this node keeps one
 	std::vector<int> checkpoint_givers(int32_t q) const;
+	std::vector<int> checkpoint_asked(RequestState &c, const Name &n);
 	bool keeps_checkpoints_of(int32_t q) const;
 	// D3 on its way: a pull of a checkpoint this node has, answered later; its read off the loop
 	bool give_checkpoint(const RequestState &c, const Name &n, int src);
@@ -270,10 +291,16 @@ struct NodeProtocol {
 	bool checkpoint_dead_end(const RequestState &c, const Name &n) const;
 
 	// push.cpp
-	bool pusher(const RequestState &c) const;
-	bool pushes_by_record(const RequestState &c) const;
+	bool pushes_by_record(const RequestState &c) const { return pushes_by_record(c, id, false); }
+	bool pushes_by_record(const RequestState &c, int x, bool output) const;
+	std::vector<int> push_to(const RequestState &c, const std::vector<int> &takers, bool &all) const;
 	void push(RequestState &c, const Name &n, Value &v);
 	void count_push(bool by_rule_l, size_t bytes);
+	void late(RequestState &c, int src, uint64_t born, size_t bytes, int32_t waited_ms, bool sent_there);
+	size_t send_pieces(int x, const Msg &m, const Want *w, size_t *pieces = nullptr);
+	size_t send_these(int x, std::vector<Msg> &&ps);
+	void on_its_way(Coming &k, const Name &n, const Msg &m) const;
+	void send_in_turn(const std::vector<int> &xs, const Msg &m);
 	// the access switches (they do not route multicast): whether the layout has more than one, and by
 	// (switch, stage) how many nodes under it have their home shard on the stage
 	bool switches = false;
@@ -281,14 +308,12 @@ struct NodeProtocol {
 	void note_switches();
 	int switch_of(int x) const;
 	bool near_and_away(int x, int q, std::vector<int> &away) const;
-	uint64_t partial_fan(int q) const;
-	// this node's link up as it reckons it, and how long values take to come
+	// this node's link up as it reckons it: what it sends is on its way until it has left it
 	uint64_t up_free = 0;
 	void on_link(size_t bytes);
 	uint64_t link_ns(uint64_t bytes) const;
-	uint64_t value_bytes(const RequestState &c, const Name &n) const;
-	uint64_t on_the_way(const RequestState &c) const;
 	bool in_flight(const Value &v, int x) const;
+	bool sent_there(const Value &v, int x) const;
 	void gone_to(Value &v, int x);
 	void push_token(RequestState &c, int32_t step);
 };

@@ -191,7 +191,9 @@ void NodeProtocol::sum_made(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, 
 	summed(c, allreduce, c.kept.vals.emplace(Name{ V_SUM, (uint8_t)allreduce, lay.stage(shard), step }, std::move(v)).first->second);
 }
 
-// the all-reduce has its sum, kept: its partial sums go, the step goes on
+// The all-reduce has its sum, kept: the others' partial sums of it go, the step goes on. This node's own stays
+// until it has the sum of its next all-reduce: the nodes it went to pull the pieces of it they lost from this
+// node (the pieces came from it), and are given those pieces, not the sum whole (pull_msg).
 void NodeProtocol::summed(RequestState &c, uint32_t allreduce, Value &sum)
 {
 	if (!sum.mine) {	// this node's partial sum of it is computed now
@@ -199,8 +201,19 @@ void NodeProtocol::summed(RequestState &c, uint32_t allreduce, Value &sum)
 		sum.born = now;
 	}
 	const int g = lay.stage(shard);
-	for (int kk = 0; kk < lay.P; kk++)
-		c.kept.vals.erase(Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step });
+	auto own = c.kept.vals.find(Name{ V_PARTIAL, (uint8_t)allreduce, shard, c.computing.step });
+	if (own != c.kept.vals.end() && sum.pushed.empty()) {	// to whom it was pushed (rule L): the sum stands for it
+		sum.pushed = own->second.pushed;
+		sum.out = own->second.out;
+	}
+	const Name mine{ V_PARTIAL, (uint8_t)allreduce, shard, c.computing.step };
+	for (int kk = 0; kk < lay.P; kk++) {
+		const Name p{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step };
+		if (p != mine)
+			c.kept.vals.erase(p);
+		c.kept.coming.erase(p);
+	}
+	std::erase_if(c.kept.vals, [&](const auto &kv) { return kv.first.kind == V_PARTIAL && kv.first.at == shard && kv.first != mine; });
 	if (c.computing.allreduce == (int)allreduce)
 		c.computing.allreduce = -1;
 	c.computing.allreduces_done = std::max(c.computing.allreduces_done, (int)allreduce + 1);
@@ -284,11 +297,13 @@ void NodeProtocol::tick_request(RequestState &c)
 	if (c.state.held)
 		advance(c);
 	wait_for(c);
-	if (c.wait.block.empty())
+	if (c.wait.block.empty()) {
+		pull_pieces(c);		// what is lost of the values coming ahead
 		return;
-	const uint64_t wait = lay.ns(c.wait.block[0].kind == V_PARTIAL ? set.partial_timeout_ms : set.wait_in_ms) + on_the_way(c);
-	// The nodes near by that make a value are pulled from first. When none of them gives hope (it is not
-	// there, or its record says the value will not come from it), everyone who can have it is pulled from.
+	}
+	const uint64_t wait = wait_of(c.wait.block[0]);
+	// The nodes near by that make a value are asked first. When none of them gives hope (it is not
+	// there, or its record says the value will not come from it), everyone who can have it is asked.
 	if (!c.wait.wide && now - c.wait.t_block >= wait)
 		for (const Name &n : c.wait.block) {
 			if (n.kind == V_REQ)
@@ -301,18 +316,20 @@ void NodeProtocol::tick_request(RequestState &c)
 				bool gave_up = false;
 				if (no != c.wait.no.end()) {
 					auto a = no->second.find(x);
-					gave_up = a != no->second.end() && a->second != NOT_YET;
+					gave_up = a != no->second.end() && (a->second == PASSED || a->second == NO_HOPE);
 				}
 				hope = hope || !gave_up;
 			}
 			if (!hope) {
 				c.wait.wide = true;
 				c.wait.t_pulled = 0;
+				c.wait.gap = 0;
+				c.wait.asked_made = false;
 				break;
 			}
 		}
 	// a dead end is looked for once everyone who can have the value has had the time to answer: since
-	// it was pulled from everyone, and since the answers last changed (a node not heard for a while, as
+	// it was asked of everyone, and since the answers last changed (a node not heard for a while, as
 	// after a cut, counts as gone until it answers: the first answers back must not end the wait for it)
 	if (!c.wait.stuck && c.wait.t_wide && now - c.wait.t_wide >= wait && now - c.wait.t_no >= wait)
 		for (const Name &n : c.wait.block)
@@ -323,10 +340,16 @@ void NodeProtocol::tick_request(RequestState &c)
 				     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce, n.at, top(c));
 				break;
 			}
-	// pulled again and again: after the wait while only the nodes near by are pulled from; once
-	// everyone is, each time twice as long after the last, up to once a poll period
-	if (now - c.wait.t_block >= wait && now - c.wait.t_pulled >= (c.wait.wide && c.wait.t_pulled ? c.wait.gap : wait)) {
-		c.wait.gap = c.wait.wide ? std::min<uint64_t>(lay.ns(set.poll_ms), std::max<uint64_t>(wait, c.wait.gap * 2)) : 0;
+	// R4: what is missing of the values partly in, and of those a node said it has, pulled: the pieces known
+	// lost at once, the rest once the link is quiet (pull_pieces); the others asked about after the wait (at once
+	// when known to be made, once), busy link or not (a question is a datagram, its answer a record or a value
+	// that fits one), again and again each time twice as long after the last, up to once a poll period
+	pull_pieces(c);
+	const bool at_once = !c.wait.asked_made && all_made(c);
+	if (at_once || (now - c.wait.t_pulled >= c.wait.gap && now - c.wait.t_block >= wait)) {
+		counts.pulls_at_once += at_once;
+		c.wait.asked_made = c.wait.asked_made || all_made(c);
+		c.wait.gap = std::min<uint64_t>(lay.ns(set.poll_ms), std::max<uint64_t>(wait, c.wait.gap * 2));
 		pull(c);
 	}
 }

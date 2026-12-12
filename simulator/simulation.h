@@ -25,6 +25,7 @@ struct Options {
 	bool done_at_once = false;	// the clients say they have every token at once, not after the checks at the end
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
+	bool chunks = false;		// a prompt in chunks of 64 (values of many pieces), half the seeds with datagrams lost
 	bool oneway = false;		// half the cuts between two sets drawn are one way
 	bool wipes = false;		// the restarts drawn wipe the node's storage
 	std::set<std::string> given;	// the options given (a mode does not change them behind one's back)
@@ -40,6 +41,7 @@ struct Result {
 	int recomputations = 0, ended_broken = 0;
 	int pre = 0, pre0 = 0;		// n_pre: the most requests a node had in their prompt at once; of stage 0
 	uint64_t assigns = 0, moves = 0, refused = 0, delivered = 0, hash = 0;
+	double bytes = 0;		// delivered (a value's pieces are messages each)
 };
 
 inline uint64_t ns(double s)

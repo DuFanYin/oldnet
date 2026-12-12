@@ -15,7 +15,7 @@
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
 // - multicast: to the stage this node is on (join_group), looped back to the host's other processes when the
 //   plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
-//   protocol multicasts a large message in pieces: protocol/pieces.h).
+//   protocol sends a value larger than a datagram in pieces of one: protocol/pieces.h).
 // - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
 //   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
 //   relayed_from). So a node the client cannot reach can still send it what it pushes.

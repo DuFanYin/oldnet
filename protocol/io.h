@@ -41,6 +41,18 @@ struct Net {
 	virtual void send(int to, Msg &&m) = 0;
 	virtual void datagram(int to, Msg &&m) = 0;	// may be lost, doubled, late (UDP)
 	virtual void multicast(Msg &&m) = 0;		// to the nodes on the shards of this node's stage (UDP)
+	// several datagrams one after another (a value's pieces): each as datagram or multicast sends it, which is
+	// what these do unless the Net takes them together (the simulation does)
+	virtual void datagrams_to(int to, std::vector<Msg> &&ms)
+	{
+		for (Msg &m : ms)
+			datagram(to, std::move(m));
+	}
+	virtual void multicasts(std::vector<Msg> &&ms)
+	{
+		for (Msg &m : ms)
+			multicast(std::move(m));
+	}
 	virtual void log(const std::string &line) = 0;
 };
 

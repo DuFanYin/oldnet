@@ -42,9 +42,9 @@ int suite(const Options &base)
 	const std::string B = "4,9-17,19,21";
 	std::vector<Scenario> all = {
 		{ "a  no fault", {}, 1, g0 - 0.03, g0 + 0.05, 0, "", "done, no recomputation" },
-		{ "b1 the node of a shard that does not push killed", { "--fault", "kill:13@10" }, 1, g0 - 0.03, g0 + 0.05, 0, "",
-		  "nothing changes" },
-		{ "b2 the node of a shard that pushes killed", { "--fault", "kill:4@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
+		{ "b1 the node of a shard that pushes its output killed", { "--fault", "kill:13@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
+		  "no recomputation; a token late by one wait-then-pull (<= 0.6 s)" },
+		{ "b2 the node of a shard that pushes its partial sums killed", { "--fault", "kill:4@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
 		  "no recomputation; a token late by one wait-then-pull (<= 0.6 s)" },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "", "the same: shard 0 is not special" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, lost_lo, lost_hi, 1, "no holder",
@@ -159,7 +159,7 @@ int suite(const Options &base)
 		  -1, "", "shard 0 begins request 1 first, shard 1 request 2: each holds what the other waits for, no progress",
 		  "no progress" },
 		{ "x3 a node's states changed", { "--fault", "corrupt:4@10" }, 0, -1, -1, -1, "", "its states are not the reference's", "WRONG" },
-		{ "x4 a broken protocol: never pulls", { "--set", "partial_timeout_ms=1e9", "--set", "wait_in_ms=1e9", "--fault", "kill:4@10" }, 0, -1, -1,
+		{ "x4 a broken protocol: never pulls", { "--set", "quiet_ms=1e9", "--set", "wait_in_ms=1e9", "--fault", "kill:4@10" }, 0, -1, -1,
 		  -1, "", "the values the killed node pushed are never pulled: no progress", "no progress" },
 		{ "x5 broken clients: never recompute", { "--no-recompute", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 0, -1, -1, -1,
 		  "", "a shard lost and no recomputation: the judge says so", "no recomputation" },

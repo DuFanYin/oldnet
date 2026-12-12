@@ -7,8 +7,12 @@
 // (docs/results/runtime-240-nodes.md): 224 shards of 200 MiB nodes on 100 Mbit links.
 struct Settings {
 	double poll_ms = 1000;		// the poll period: a node tells its record, a client polls for records
-	double partial_timeout_ms = 20;	// an all-reduce's partial sum not in after this long is pulled by name
-	double wait_in_ms = 500;	// ... a stage's input, a token
+	double quiet_ms = 20;		// nothing of a value waited for came this long (the link is quiet): what is
+					// missing of the values partly in is lost, and pulled (R4); a partial sum
+					// that has not begun to come is asked about after this long
+	double wait_in_ms = 500;	// a stage's input, a token, not begun to come and not known to be made: asked
+					// about after this long; a value pulled whole from a node twice, none of it
+					// come: pulled from the next after this long
 	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
 	int steps_kept = 16;		// decode steps: a value made is kept until the last stage is this many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
@@ -17,7 +21,8 @@ struct Settings {
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int ahead_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
 	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes)
-	double trip_ms = 20;		// a value pulled this long after it was computed: its push was lost
+	double trip_ms = 20;		// rule L: a value a node had none of, pulled this long after it was computed
+					// (and after the node began to wait for it): the push did not reach that node
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
 	bool relay = true;
@@ -32,18 +37,16 @@ struct Settings {
 					// checkpoint instead of recomputing
 	int n_pre = 1;			// requests a node of stage 0 has in their prompt at once
 					// (admit.cpp; 0: no limit)
-	// its own link (each way) and the model's values a token, in bytes: how long a value takes
-	// to come, so it is not pulled again while it is on its way
-	double link_mbit = 100;
-	int partial_bytes = 8192, hidden_bytes = 32768;
+	double link_mbit = 100;		// its own link (each way): when what it sent has left it (a value asked about
+					// while its pieces wait to go: on its way, and for how long)
 	// a value is pushed only to nodes still there; a node reaches another directly only if it heard it
 	// directly (relay_heard: and the other said lately that it heard this node), and asks one that is gone
 	// through others only every few periods (false: each left out, to compare)
 	bool push_there = true, relay_direct = true, relay_heard = true;
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
 	// the network's sizes and the protocol's clock
-	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP)
-	int multicast_max = 60000;	// ... a multicast datagram has, at most (a larger partial sum goes in pieces)
+	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP); a
+					// value goes in pieces of this many (1200: each one IP packet of an MTU of 1500)
 	double tick_ms = 25;		// the protocol is ticked at least this often
 	double load_retry_ms = 5000;	// R1: a node whose home shard could not be loaded loads it again after this long
 	int ctx = 0;			// positions a node's state holds: a longer request is not taken

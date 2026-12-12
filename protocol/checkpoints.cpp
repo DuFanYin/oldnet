@@ -13,7 +13,8 @@
 //    only on them.
 // D3 On its way: a node that gives a checkpoint to a node (reads it, sends it) does not give it to that node
 //    again before it should be there, nor says it is not here: it answers with its record and no names.
-//    Not yet one way with values: a value on its way is not answered at all (Value::sent).
+//    Not yet one way with values: a value on its way is said to be coming (NAME_COMING, with for how long more,
+//    by the node's link up), a checkpoint answered with the record alone.
 //
 // C1 Take and keep: a node on q that has done a checkpoint step, its state usable, takes a snapshot and keeps
 //    it, unless the step is older than the common checkpoint it heard; the shard's pusher sends it to the
@@ -144,12 +145,13 @@ void NodeProtocol::take_checkpoint(RequestState &c, int32_t step)
 		c.checkpoints.taking = step;
 }
 
-// C1: the snapshot for a checkpoint is in: kept here, and sent by the shard's pusher to the nodes off the shard
+// C1: the snapshot for a checkpoint is in: kept here, and sent by the shard's pusher of its output (push.cpp) to the
+// nodes off the shard
 // that store it by the layout (each its own copy, the storage takes the checkpoint itself)
 void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 {
 	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
-	if (pusher(c)) {
+	if (set.pushers > 0 && pushes_by_record(c, id, true)) {
 		Msg m = msg(K_CHECKPOINT, c.id, c.attempt);
 		m.h.to = shard;
 		m.h.step = (uint32_t)c.state.done;
@@ -342,6 +344,44 @@ void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::
 	if (from >= 0)		// a node on the shard stores it: it keeps the checkpoint it fetched
 		keep_checkpoint(c.id, shard, step, data);
 	take_state(c, step, std::move(s));
+}
+
+// C6, and whom it is asked of (ask_order, as a value's pieces are pulled): of the givers there that have not said
+// they have not it, the best first (on the shard, where it was taken; near; not pushing the shard's output; by
+// number), and at each pull one more, those asked before again (a pull or its answer may be lost); a giver's "not
+// here" has the next one asked at once (record.cpp). One copy comes, not one from every giver, unless the first says
+// nothing for a pull's gap (its storage slow, its process stopped). None there that has not said: every giver.
+std::vector<int> NodeProtocol::checkpoint_asked(RequestState &c, const Name &n)
+{
+	const std::vector<int> givers = checkpoint_givers(n.at);
+	auto no = c.wait.no.find(n);
+	std::vector<int> can;
+	for (int x : givers) {
+		if (x == id || x >= lay.N || !there(x))
+			continue;
+		if (no != c.wait.no.end()) {
+			auto a = no->second.find(x);
+			if (a != no->second.end() && a->second != HAS && a->second != COMING)
+				continue;
+		}
+		can.push_back(x);
+	}
+	if (can.empty())
+		return givers;
+	RequestState::Wait::From &f = c.wait.from[n];
+	const std::vector<int> order = ask_order(std::move(can), [&](int x) { return directory[x].shard == n.at ? 1 : 0; },
+						 [&](int x) { return pushes_by_record(c, x, true); });
+	std::vector<int> out;
+	bool one_more = false;
+	for (int x : order)
+		if (f.tried.count(x))
+			out.push_back(x);
+		else if (!one_more) {
+			one_more = true;
+			f.tried.insert(x);
+			out.push_back(x);
+		}
+	return out;
 }
 
 // C6: the checkpoint pulled is at a dead end: every giver that is there has said it has not (one that has it and

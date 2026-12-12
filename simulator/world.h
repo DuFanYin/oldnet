@@ -156,6 +156,8 @@ struct World {
 		void send(int to, Msg &&m) override { w.send(id, to, std::move(m), true); }
 		void datagram(int to, Msg &&m) override { w.send(id, to, std::move(m), false); }
 		void multicast(Msg &&m) override;
+		void datagrams_to(int to, std::vector<Msg> &&ms) override { w.send_datagrams(id, to, std::move(ms)); }
+		void multicasts(std::vector<Msg> &&ms) override;
 		void log(const std::string &line) override { w.log(line); }
 		void compute(Job &&j) override;
 		void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
@@ -343,10 +345,21 @@ struct World {
 	void via_switch(uint64_t t, std::function<void(uint64_t)> fn);
 	uint64_t down(int b, size_t bytes, uint64_t t);
 	std::map<int, uint64_t> up_free, down_free;	// by endpoint: when its link is free (NetConfig::queue)
+	// by (sender, receiver): when its last datagram arrives (but those late or doubled on purpose): one path's
+	// queues keep the order its datagrams were sent in, jitter or not
+	std::map<std::pair<int, int>, uint64_t> path_last;
 	uint64_t mc_out = 0;		// a multicast being sent: when it left the sender's link up (once for all)
 	void reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t);
 	std::function<void(int, const Msg &)> on_hand;	// --check-net: takes every message delivered instead
 	void send(int from, int to, Msg &&m, bool reliable);
+	// Datagrams one after another from one endpoint to another (a value's pieces): each lost on its own, as one
+	// sent alone is; the others go in bundles of at most BUNDLE bytes of data, a bundle through the network as one
+	// datagram of their bytes and headers (store-and-forward), its pieces handed in order when it comes. A bundle is
+	// what a multicast datagram was before values went in pieces of one packet: the events stay as many.
+	static constexpr size_t BUNDLE = 60000;
+	void send_datagrams(int from, int to, std::vector<Msg> &&ms);
+	void datagrams_go(int from, int to, std::vector<Msg> &&ms);	// ... a bundle, or one alone
+	bool may_send(int from, int to, const Msg &m);		// the checks of anything sent
 	void hand(int to, Msg &&m);			// a message the receiver's process takes in
 	void datagram_in(int from, int to, Msg &&m);	// ... that came as a datagram
 	void connect(std::pair<int, int> k);		// a connection being made: made now, or given up

@@ -35,6 +35,19 @@ class Counts(unittest.TestCase):
                          (1204416, 52, 1, 0))
         self.assertNotIn("pieces_whole", counts_of(PROTOCOL))
 
+    def test_pieces_of_a_datagram(self):
+        c = counts_of(PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
+                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
+                      "pulled by piece 5; pieces given when pulled by piece 9 (10800 bytes); rule L pushes to every "
+                      "taker 2")
+        self.assertEqual((c["values_whole"], c["pieces_again"], c["pieces_wrong"], c["pushed_away"]), (40, 3, 1, 31))
+        self.assertEqual((c["asked"], c["pulled_pieces"], c["repaired"], c["repaired_bytes"], c["pushed_rule_l_all"]),
+                         (7, 5, 9, 10800, 2))
+        self.assertNotIn("pieces_given_up", c)
+        old = counts_of(PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0")
+        self.assertNotIn("values_whole", old)
+        self.assertNotIn("asked", old)
+
     def test_pushed_away(self):
         pieces = PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0"
         c = counts_of(pieces + "; partial sums sent to nodes under another switch 31 (253952 bytes)")

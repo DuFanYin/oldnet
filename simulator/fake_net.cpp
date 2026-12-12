@@ -115,10 +115,11 @@ void World::reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint6
 	}
 }
 
-void World::send(int from, int to, Msg &&m, bool reliable)
+// the checks of anything sent: false, it goes nowhere
+bool World::may_send(int from, int to, const Msg &m)
 {
 	if (is_node(from) && nodes[from].power != Power::up)
-		return;
+		return false;
 	if (m.h.src != from) {		// a runtime sends the header as it is: the receiver takes its word
 		char buf[160];
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d says it is from %d",
@@ -130,8 +131,15 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d, which there is not",
 			 is_node(from) ? "node" : "client", from, m.h.type, to);
 		log(buf);
-		return;
+		return false;
 	}
+	return true;
+}
+
+void World::send(int from, int to, Msg &&m, bool reliable)
+{
+	if (!may_send(from, to, m))
+		return;
 	// a message a node passes on from a client carries the client's address if the node knows it, as the
 	// runtime's (relayed_from): only that it does, the simulation having no addresses
 	if (m.h.type == K_RELAY) {
@@ -154,41 +162,9 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 	}
 	Rng &r = net_rng(from);
 	if (!reliable) {
-		// lost when one of its IP packets is (its UDP and our headers, in fragments of mtu - 20 bytes)
-		const double k = std::ceil((8.0 + sizeof(MsgHeader) + m.data.size()) / (net.mtu - 20));
-		const double p = k <= 1 ? net.loss : 1 - std::pow(1 - net.loss, k);
-		if (!reachable(from, to) || (net.loss > 0 && r.uniform() < p)) {
-			dropped++;
-			return;
-		}
-		// drawn now, in this order, whenever it gets to the receiver's switch
-		const uint64_t lat = latency(from, to, m.data.size());
-		const uint64_t jitter = net.jitter > 0 ? (uint64_t)(lat * net.jitter * r.uniform()) : 0;
-		const bool twice = net.dup > 0 && r.uniform() < net.dup;	// delivered twice
-		const uint64_t again = twice ? (uint64_t)(lat * r.uniform()) : 0;
-		const uint64_t late = net.late > 0 && r.uniform() < net.late ? (uint64_t)(net.late_s * 1e9 * r.uniform()) : 0;	// long late
-		auto go = [this, from, to, jitter, twice, again, late](uint64_t t, Msg &&m) {	// t: when it arrives
-			t += jitter;
-			if (twice)
-				at(t + again, [this, from, to, m2 = Msg(m)]() mutable {
-					if (reachable(from, to))
-						datagram_in(from, to, std::move(m2));
-					else
-						dropped++;
-				});
-			at(t + late, [this, from, to, m = std::move(m)]() mutable {
-				if (reachable(from, to))	// a datagram on its way when the path broke is lost
-					datagram_in(from, to, std::move(m));
-				else
-					dropped++;
-			});
-		};
-		if (!net.queue) {
-			go(now + lat, std::move(m));
-			return;
-		}
-		const size_t n = m.data.size();
-		via_switch(to_switch(from, to, n, now), [this, to, n, go, m = std::move(m)](uint64_t t) mutable { go(down(to, n, t), std::move(m)); });
+		std::vector<Msg> one;
+		one.push_back(std::move(m));
+		datagrams_go(from, to, std::move(one));
 		return;
 	}
 	const auto k = std::make_pair(from, to);
@@ -259,6 +235,73 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 		const uint64_t generation = c.generation;
 		at(c.q.front().t, [this, k, generation] { pump(k, generation); });
 	}
+}
+
+void World::send_datagrams(int from, int to, std::vector<Msg> &&ms)
+{
+	if (ms.empty() || !may_send(from, to, ms[0]) || to == from || !is_node(to))
+		return;
+	for (size_t i = 0; i < ms.size();) {
+		std::vector<Msg> b;
+		size_t bytes = 0;
+		while (i < ms.size() && (b.empty() || bytes + ms[i].data.size() <= BUNDLE)) {
+			bytes += ms[i].data.size();
+			b.push_back(std::move(ms[i++]));
+		}
+		datagrams_go(from, to, std::move(b));
+	}
+}
+
+// datagrams that go together (one alone, or a bundle of pieces): each lost when one of its IP packets is (its UDP
+// and our headers, in fragments of mtu - 20 bytes); the others through the network as one, handed in order, and
+// not before the datagrams sent before them from the one endpoint to the other (path_last)
+void World::datagrams_go(int from, int to, std::vector<Msg> &&ms)
+{
+	Rng &r = net_rng(from);
+	std::vector<Msg> kept;
+	size_t n = 0;
+	for (Msg &m : ms) {
+		const double k = std::ceil((8.0 + sizeof(MsgHeader) + m.data.size()) / (net.mtu - 20));
+		const double p = k <= 1 ? net.loss : 1 - std::pow(1 - net.loss, k);
+		if (!reachable(from, to) || (net.loss > 0 && r.uniform() < p)) {
+			dropped++;
+			continue;
+		}
+		n += (kept.empty() ? 0 : sizeof(MsgHeader)) + m.data.size();	// as one message of their bytes and headers
+		kept.push_back(std::move(m));
+	}
+	if (kept.empty())
+		return;
+	// drawn now, in this order, whenever it gets to the receiver's switch
+	const uint64_t lat = latency(from, to, n);
+	const uint64_t jitter = net.jitter > 0 ? (uint64_t)(lat * net.jitter * r.uniform()) : 0;
+	const bool twice = net.dup > 0 && r.uniform() < net.dup;	// delivered twice
+	const uint64_t again = twice ? (uint64_t)(lat * r.uniform()) : 0;
+	const uint64_t late = net.late > 0 && r.uniform() < net.late ? (uint64_t)(net.late_s * 1e9 * r.uniform()) : 0;	// long late
+	auto go = [this, from, to, jitter, twice, again, late](uint64_t t, std::vector<Msg> &&ms) {	// t: when it arrives
+		uint64_t &last = path_last[{ from, to }];
+		t = last = std::max(t + jitter, last);	// not before what was sent before it on the path
+		if (twice)
+			at(t + again, [this, from, to, m2 = std::vector<Msg>(ms)]() mutable {
+				for (Msg &m : m2)
+					if (reachable(from, to))
+						datagram_in(from, to, std::move(m));
+					else
+						dropped++;
+			});
+		at(t + late, [this, from, to, ms = std::move(ms)]() mutable {
+			for (Msg &m : ms)
+				if (reachable(from, to))	// a datagram on its way when the path broke is lost
+					datagram_in(from, to, std::move(m));
+				else
+					dropped++;
+		});
+	};
+	if (!net.queue) {
+		go(now + lat, std::move(kept));
+		return;
+	}
+	via_switch(to_switch(from, to, n, now), [this, to, n, go, ms = std::move(kept)](uint64_t t) mutable { go(down(to, n, t), std::move(ms)); });
 }
 
 // A connection being made: made if the two can reach each other and the receiver's process is there
@@ -583,6 +626,34 @@ void World::NodeIo::multicast(Msg &&m)
 			w.send(id, n, Msg(m), false);
 	}
 	w.mc_out = 0;
+}
+
+// a value's pieces: in bundles (send_datagrams), each leaving the sender's link up once
+void World::NodeIo::multicasts(std::vector<Msg> &&ms)
+{
+	const int g = w.lay.stage(w.nodes[id].protocol->shard);
+	if (ms.empty() || w.nodes[id].power != Power::up)
+		return;
+	for (size_t i = 0; i < ms.size();) {
+		std::vector<Msg> b;
+		size_t bytes = 0;
+		while (i < ms.size() && (b.empty() || bytes + ms[i].data.size() <= BUNDLE)) {
+			bytes += ms[i].data.size();
+			b.push_back(std::move(ms[i++]));
+		}
+		if (w.net.queue) {		// the switch copies it: it leaves the sender's link up once
+			uint64_t &up = w.up_free[id];
+			up = std::max(w.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (w.net.rate_mbit * 1e6) * 1e9);
+			w.mc_out = up;
+		}
+		for (int n = 0; n < w.lay.N; n++) {
+			const Node &nd = w.nodes[n];
+			if (n != id && w.alive(n) && nd.protocol->shard >= 0 && w.lay.stage(nd.protocol->shard) == g &&
+			    w.leaf_of(n) == w.leaf_of(id))
+				w.datagrams_go(id, n, std::vector<Msg>(b));
+		}
+		w.mc_out = 0;
+	}
 }
 
 void World::power_off(int n)

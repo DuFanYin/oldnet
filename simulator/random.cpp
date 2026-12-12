@@ -28,8 +28,10 @@ Options drawn(const Options &base, int seed)
 		o.n_gen = base.longer ? 160 : 40;
 	if (!given("seconds"))
 		o.seconds = 3000;
-	if (base.prefill && !given("prompt"))
+	if ((base.prefill || base.chunks) && !given("prompt"))
 		o.prompt = 256;
+	if (base.chunks && !given("set chunk_len"))	// a value of a chunk: tens of pieces (hidden of 64 tokens)
+		o.set.chunk_len = 64;
 	const int S = o.G * o.P, N = S * o.R + o.spares;
 	Rng rng((uint64_t)seed + 7777);		// the faults: kills, restarts, cuts
 	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the three more kinds of fault
@@ -82,9 +84,10 @@ Options drawn(const Options &base, int seed)
 	if (!given("cb-ms"))
 		o.fc.cb_ms = cb;
 	const double p_mem = sw.uniform();	// the node's 200 MiB: not with prompts of whole
-						// chunks at once on a node unless only one is let in (n_pre)
+						// chunks at once on a node unless only one is let in (n_pre),
+						// nor with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
-		o.fc.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) ? 200 : 0;
+		o.fc.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) && !base.chunks ? 200 : 0;
 	// access switches with a core switch between them: of S nodes each (a replica of every shard; a stage's partial
 	// sums go to the nodes under the other switches one by one), or of a stage's nodes each (the emulator's)
 	const double p_leaf = sw.uniform();
@@ -99,6 +102,11 @@ Options drawn(const Options &base, int seed)
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
 		o.fc.storage_mbs = mbs;
+	// --chunks: half the seeds with datagrams lost, 0.5 to 3% of IP packets (drawn apart, as the storage)
+	Rng ls(mix64((uint64_t)seed, 0x6c73));
+	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
+	if (base.chunks && !given("loss"))
+		o.net.loss = p_ls < 0.5 ? loss : 0;
 
 	int n_clients = o.requests;
 	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
@@ -128,7 +136,7 @@ Options drawn(const Options &base, int seed)
 		}
 		return true;
 	};
-	double t = base.prefill ? 0.5 : 3.0;
+	double t = base.prefill || base.chunks ? 0.5 : 3.0;
 	const double t0 = t;
 	// nodes killed at random, as many as cannot leave a shard without a node, or without a node that stores it, whichever they
 	// are (drawn first: the kills drawn after are restarts)
@@ -217,8 +225,9 @@ int random_runs(const Options &base)
 	}
 	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, pre = 0, pre0 = 0;
 	uint64_t refused = 0, delivered = 0, moves = 0;
+	double bytes = 0;
 	std::map<std::string, int> why, on;
-	std::vector<double> pauses;
+	std::vector<double> pauses, firsts;
 	for (int seed = base.first; seed < base.first + base.random; seed++) {
 		const Options o = drawn(base, seed);
 		for (const std::string &f : o.faults)
@@ -230,6 +239,7 @@ int random_runs(const Options &base)
 		on["mem-mb"] += o.fc.mem_mb > 0;
 		on["leaf"] += o.leaf > 0;
 		on["storage-mbs"] += o.fc.storage_mbs != base.fc.storage_mbs;
+		on["loss"] += o.net.loss > 0;
 		if (o.leaf_stages > 0)
 			on["leaf-stages"]++;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full
@@ -241,10 +251,13 @@ int random_runs(const Options &base)
 		pre0 = std::max(pre0, r.pre0);
 		refused += r.refused;
 		delivered += r.delivered;
+		bytes += r.bytes;
 		for (const auto &[k, n] : r.why)
 			why[k] += n;
-		if (r.done)
+		if (r.done) {
 			pauses.push_back(r.pause);
+			firsts.push_back(r.first);
+		}
 		if (base.each && (r.recomputations || r.pause >= 10)) {	// which seeds have which recomputations, long pauses
 			std::string w;
 			for (const auto &[k, n] : r.why)
@@ -267,6 +280,7 @@ int random_runs(const Options &base)
 		}
 	}
 	std::sort(pauses.begin(), pauses.end());
+	std::sort(firsts.begin(), firsts.end());
 	std::string w, sws;
 	for (const auto &[k, n] : why)
 		w += " " + std::to_string(n) + " x \"" + k + "\"";
@@ -275,12 +289,15 @@ int random_runs(const Options &base)
 	printf("random faults, seeds %d - %d: %d of %d with a problem (not done, a recomputation or an assignment that should not have "
 	       "been, a node left behind)\n", base.first, base.first + base.random - 1, bad, total);
 	printf("  recomputations %d, their shards:%s\n", recomputations, w.empty() ? " none" : w.c_str());
-	if (!pauses.empty())
+	if (!pauses.empty()) {
 		printf("  longest pause: median %.1f s, nine in ten under %.1f s, the most %.1f s\n", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());
-	printf("  messages a run %.0f thousand; ended with a shard without a usable state (not computed again) %d; "
-	       "most moves in a run %llu; assignments not taken %llu\n", delivered / 1e3 / std::max(1, total), ended_broken,
-	       (unsigned long long)moves, (unsigned long long)refused);
+		printf("  the first token: median %.1f s, nine in ten before %.1f s, the latest %.1f s\n", firsts[firsts.size() / 2],
+		       firsts[firsts.size() * 9 / 10], firsts.back());
+	}
+	printf("  messages a run %.0f thousand (a value's pieces each one), %.0f MB; ended with a shard without a usable state "
+	       "(not computed again) %d; most moves in a run %llu; assignments not taken %llu\n", delivered / 1e3 / std::max(1, total),
+	       bytes / 1e6 / std::max(1, total), ended_broken, (unsigned long long)moves, (unsigned long long)refused);
 	printf("  the most requests a node had in their prompt at once %d, a node of stage 0 (by its home shard) %d\n", pre, pre0);
 	printf("  runs with each fault and switch:%s\n", sws.c_str());
 	return bad ? 1 : 0;

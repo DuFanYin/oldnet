@@ -16,11 +16,13 @@ enum Kind : uint16_t {		// MsgHeader::type
 	K_REQUEST = 100,	// a client (or a node of stage 0, in answer) -> a node of stage 0: the
 				// request's prompt, how many tokens to generate, the chunk length, and
 				// the tokens the client has (pack_request)
-	K_VALUE,		// a value, pushed or in answer: its name in the header (value_name), its bytes.
+	K_VALUE,		// a value, pushed or in answer: its name in the header (value_name), its bytes; one
+				// larger than a datagram in pieces (part: pieces.h), each with the same header.
 				// A token's: aux2 = 1 when the last stage is known to have done the step in the
 				// message's attempt. A partial sum's or a sum's of the step the sender is computing: aux =
 				// that step's all-reduces that have their sum at the sender (0 otherwise)
-	K_PULL,			// names wanted (pack_names)
+	K_PULL,			// values wanted, by name, and of each what (pack_wants); aux = 1 + the
+				// milliseconds the sender has waited for them (0: not said)
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
 				// back by the answer (a record, REC_POLL); pos = its common checkpoint; flags:
@@ -74,8 +76,8 @@ constexpr uint16_t AGAIN = 0x2000;
 
 // Any message's flags, besides its own: the sender heard the receiver directly within the last two poll
 // periods (relay.h). Set where a message leaves for one endpoint (NodeProtocol::to, ClientProtocol::send) and taken
-// off where it arrives, before anything else looks at flags. A multicast and the pieces pushed to a node under
-// another switch do not have it.
+// off where it arrives, before anything else looks at flags; a value's pieces sent to one node have it too
+// (NodeProtocol::send_pieces). A multicast does not.
 constexpr uint16_t HEARD = 0x4000;
 static_assert(((FINAL | AGAIN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN) == 0 && ((FINAL | AGAIN) & HEARD) == 0,
 	      "a value's flags and HEARD: one bit each");
@@ -94,13 +96,31 @@ inline Name value_name(const MsgHeader &h)
 // state is beyond the point where it made this one. It says so itself: by the step alone the
 // node that pulls cannot tell (within a step a node is beyond the all-reduces that have their sum).
 constexpr uint8_t NAME_BEYOND = 0x80;
+// ... it has the value, asked about (WANT_ASK) and too large to go in answer to a question: the node that
+// asked pulls its pieces from one node that has it (WANT_ALL, WANT_THESE)
+constexpr uint8_t NAME_HAVE = 0x40;
+// ... it has the value and it is on its way to the node that pulled it: it has not left this node's link yet
+constexpr uint8_t NAME_COMING = 0x20;
+static_assert(((NAME_BEYOND | NAME_HAVE | NAME_COMING) & 0x1f) == 0, "a name's kind and an answer's bits apart");
+
+// A value pulled (K_PULL), and what of it. A question (WANT_ASK): the node that pulls has none of it; a value of
+// one datagram is given, a larger one said to be here (NAME_HAVE) or on its way (NAME_COMING), the record
+// otherwise. Its pieces (WANT_ALL, WANT_THESE: those whose bits are set in `pieces`, one bit a piece from the
+// lowest bit of the first byte), given by the node pulled from unless on their way from it (NAME_COMING).
+enum WantHow : uint16_t {
+	WANT_ASK = 0,
+	WANT_ALL,
+	WANT_THESE,
+};
 
 // why a record is told (K_RECORD's flags)
 constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
 constexpr uint16_t POLL_DONE = 1;	// in a poll: the client has every token of its request (docs/protocol.md)
 constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
-constexpr uint16_t REC_NO = 2;		// values pulled that it has not: the names follow the record (none: a
-					// checkpoint pulled that it has goes later: D3)
+constexpr uint16_t REC_NO = 2;		// values pulled that it does not give now: the names follow the record,
+					// those it has with NAME_HAVE or NAME_COMING (none: a checkpoint pulled that it
+					// has goes later: D3); aux = 1 + the milliseconds until what it sent has left
+					// its link up (as it reckons): how long the values NAME_COMING are on their way
 constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
 constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
 					// has them: int32 how many, then each: int32 the node, int32 its shard,
@@ -113,6 +133,9 @@ constexpr uint16_t REC_VERSIONS = 5;	// not a record: the versions of the record
 constexpr uint16_t REC_VERSIONS2 = 6;	// the same, in answer to REC_VERSIONS: not answered again
 constexpr uint16_t REC_DIGEST = 7;	// not a record: a digest of the versions the sender has, uint64 by group of
 					// DIGEST_GROUP nodes
+constexpr uint16_t REC_READY = 8;	// told when the node became ready on its shard: each node told answers
+					// with its record (REC_PERIODIC), and the records it has of the nodes on the
+					// sender's neighbouring shards (REC_OF)
 constexpr int DIGEST_GROUP = 32;
 
 constexpr int32_t NO_STATE = INT32_MIN;
@@ -192,6 +215,18 @@ std::vector<char> pack_record(const Record &r, const std::vector<Name> &names = 
 bool unpack_record(const std::vector<char> &d, Record &r, std::vector<Name> &names);
 std::vector<char> pack_names(const std::vector<Name> &names);
 bool unpack_names(const std::vector<char> &d, std::vector<Name> &names);
+// K_PULL's data: int32 how many, then each: uint8 the kind, uint8 the all-reduce, uint16 how (WantHow), int32
+// at, int32 step, and for WANT_THESE uint16 the value's pieces and its bitmap, a bit a piece. Names alone
+// (pack_names) are questions.
+struct Want {
+	Name name;
+	uint16_t how = WANT_ASK;
+	uint16_t count = 0;		// WANT_THESE: the value's pieces
+	std::vector<uint8_t> pieces;	// ... the bitmap of those wanted
+	bool wants(int i) const { return how != WANT_THESE || (i < count && (pieces[i / 8] >> (i % 8) & 1)); }
+};
+std::vector<char> pack_wants(const std::vector<Want> &wants);
+bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants);
 std::vector<char> pack_request(const Request &r);
 bool unpack_request(const std::vector<char> &d, Request &r);
 // In an assignment, by request: the node that stays on the shard the assigned node leaves, and

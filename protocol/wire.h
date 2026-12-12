@@ -15,8 +15,8 @@ struct MsgHeader {
 	uint32_t bytes;		// data after the header: set where the message goes out (Msg::data's size)
 	int32_t to = -1;
 	int32_t aux = 0;	// type-specific (protocol/msg.h)
-	uint32_t part = 0;	// a piece of a message sent in pieces: their count << 16 | this one's index (0: the
-				// whole message; protocol/pieces.h)
+	uint32_t part = 0;	// a piece of a value sent in pieces: their count << 16 | this one's index (0: the
+				// whole value; protocol/pieces.h)
 	uint64_t attempt = 0;	// the request's attempt (protocol/msg.h)
 	int32_t from = -1;
 	uint32_t aux2 = 0;	// type-specific (protocol/msg.h)
@@ -28,7 +28,8 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 9;	// 9: HEARD in flags (8: messages in pieces; 7: the directory's anti-entropy
+constexpr uint16_t MSG_VERSION = 10;	// 10: values in pieces of a datagram, pulled by piece (9: HEARD in flags; 8:
+					// multicast messages in pieces; 7: the directory's anti-entropy
 					// by digests; 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the
 					// first of protocol/)
 

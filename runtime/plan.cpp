@@ -131,9 +131,8 @@ Plan read_plan(const std::string &path)
 		if (!set_setting(p.lay.set, n, v))
 			die("plan %s: no setting %s, or %s is not a value of it", path.c_str(), n.c_str(), v.c_str());
 	const int most = (int)(MAX_DATAGRAM - sizeof(MsgHeader));	// a datagram's data, at most
-	if (p.lay.set.datagram_max < 0 || p.lay.set.datagram_max > most || p.lay.set.multicast_max < 1 ||
-	    p.lay.set.multicast_max > most)
-		die("plan %s: datagram_max 0 to %d, multicast_max 1 to %d", path.c_str(), most, most);
+	if (p.lay.set.datagram_max < 1 || p.lay.set.datagram_max > most)
+		die("plan %s: datagram_max 1 to %d", path.c_str(), most);
 	return p;
 }
 

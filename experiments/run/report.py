@@ -130,9 +130,16 @@ def report(a, d, prompts, want, seen):
     lines.append(f"  pulls {tot['pulls']} (at once {tot['pulls_at_once']} times; names: partial sums "
                  f"{tot['pulled_partials']}, inputs {tot['pulled_inputs']}, tokens {tot['pulled_tokens']}); said no "
                  f"{tot['said_no']}; values kept at most {kept / 1e6:.2f} MB a node")
-    if any("pieces_whole" in c for c in counts.values()):     # nodes that count them
+    if any("pieces_whole" in c for c in counts.values()):     # nodes that count them (multicast messages in pieces)
         lines.append(f"  multicast messages in pieces put together {tot['pieces_whole']}, given up "
                      f"{tot['pieces_given_up']}, pieces that did not fit {tot['pieces_wrong']}")
+    if any("values_whole" in c for c in counts.values()):     # (values in pieces of a datagram)
+        lines.append(f"  values put together from pieces {tot['values_whole']}, pieces again {tot['pieces_again']}, "
+                     f"pieces that did not fit {tot['pieces_wrong']}")
+    if any("asked" in c for c in counts.values()):
+        lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
+                     f"pulled by piece {tot['repaired']} ({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to "
+                     f"every taker {tot['pushed_rule_l_all']}")
     lines += step_times(counts, a.stages, a.P, a.padding.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}

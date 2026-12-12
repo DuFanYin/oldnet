@@ -5,10 +5,12 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "protocol/division.h"
 #include "protocol/msg.h"
+#include "protocol/pieces.h"
 
 struct Value {
 	std::vector<char> data;
@@ -18,8 +20,9 @@ struct Value {
 	bool mine = false;		// computed here (a sum: this node's partial sum of it was)
 	uint64_t born = 0;		// when this node had it
 	uint64_t out = 0;		// when its push left this node's link up (as this node reckons)
-	std::map<int, uint64_t> sent;	// to whom it went (-1: the stage, by multicast), and when it
-					// should be there: it is not sent to them again before
+	std::map<int, uint64_t> sent;	// to whom it went (-1: the stage, by multicast), and when it leaves
+					// this node's link up: on its way until then, it is not sent to them again
+	std::set<int> pushed;		// ... of them, to whom it was pushed (rule L)
 };
 
 struct Token {
@@ -36,12 +39,16 @@ struct Peer {
 	uint64_t attempt = 0;
 	int32_t done = NO_STATE;
 	bool usable = false;
+	uint64_t at = 0;		// when it was taken
+	int32_t mine = NO_STATE;	// this node's own step done then (NO_STATE: its state not usable)
 };
 
 enum Answer : uint8_t {		// of a node that did not give a value pulled from it, as it says itself
 	NOT_YET = 1,		// it can still make it, or was never to make it
 	PASSED,			// it makes such values, its state is usable and beyond that value: not kept
 	NO_HOPE,		// it makes such values and has no usable state
+	HAS,			// it has it (NAME_HAVE): its pieces are pulled from one node that has it
+	COMING,			// ... and it is on its way from it (NAME_COMING)
 };
 
 // one request on this node
@@ -77,9 +84,12 @@ struct RequestState {
 	// what it takes and has not used yet (the next step's input, the other shards' partial sums)
 	struct Kept {
 		std::map<Name, Value> vals;
+		std::map<Name, Coming> coming;	// values it takes, coming in pieces
 		std::map<int32_t, Token> ys;	// every token, by the step that gives it
 		int32_t trimmed = NO_STATE;	// how far the last stage was when the values were last gone through
-		uint64_t push_until = 0;	// a value computed long ago was pulled: its pushes are not arriving
+		std::map<int, uint64_t> push_to;	// rule L: the nodes and clients that waited for a value this
+						// node made long ago and had none of it (the pushes do not reach them),
+						// and until when this node pushes to them
 	} kept;
 	// where the other nodes are, as heard
 	struct Heard {
@@ -92,8 +102,25 @@ struct RequestState {
 	struct Wait {
 		std::vector<Name> block;	// the values it waits for
 		uint64_t t_block = 0, t_pulled = 0, gap = 0;	// gap: between two pulls from everyone
-		std::map<Name, std::map<int, Answer>> no;	// who said no to each, and how
+		bool asked_made = false;	// asked about since all of it was known to be made (all_made)
+		std::map<Name, std::map<int, Answer>> no;	// who answered without it, and how
 		uint64_t t_no = 0;		// when that last changed: a dead end waits for the answers to settle
+		// a value whose pieces are pulled: from one node at a time (the first of ask_order), the node, when,
+		// the pieces missing then, whether it was pulled from that node once more (nothing of it had come), and the
+		// nodes pulled from before that gave none
+		struct From {
+			int node = -1;
+			uint64_t t = 0;
+			int missing = 0;
+			bool again = false;
+			std::set<int> tried;
+		};
+		std::map<Name, From> from;
+		std::map<int, uint64_t> pulled_at;	// by node: when this node last pulled from it, not answered yet
+		std::map<int, uint64_t> answered_in;	// by node: how long its last answer (a record) to a pull took: a
+							// node pulled from is waited for that long more
+		std::map<Name, uint64_t> coming_until;	// said to be on its way from a node (COMING): until when, by
+							// that node's link up, and quiet_ms
 		bool wide = false;		// a node that makes a value it waits for said it will not: everyone
 		uint64_t t_wide = 0;		// pulled from everyone who can have it (since when)
 		bool stuck = false;		// a value it waits for is at a dead end

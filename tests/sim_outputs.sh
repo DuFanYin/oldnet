@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/sim_outputs.sh [-P N] <simulate> <out dir>: the simulation's 12 standard outputs, the runs whose output
-# must not change in a change that keeps the protocol's behaviour (byte for byte): the suite, six random sets,
+# tests/sim_outputs.sh [-P N] <simulate> <out dir>: the simulation's 13 standard outputs, the runs whose output
+# must not change in a change that keeps the protocol's behaviour (byte for byte): the suite, seven random sets,
 # three runs with every node's log, two of 512 nodes. N runs at once (6 unless given); about 10 minutes at 6.
 # <out dir>/jobs is the commands run (it names the binary, so it is not one of the outputs); <out dir>/done
 # is made when all have ended. Run from anywhere: it works from the repository's root.
@@ -29,6 +29,7 @@ $B --random 50 --first 3000 --deleg --oneway --each > $O/deleg.txt 2>&1
 $B --random 50 --first 4000 --csever --oneway --each > $O/csever.txt 2>&1
 $B --random 50 --first 2000 --prefill --requests 3 --oneway --each > $O/prefill.txt 2>&1
 $B --random 50 --first 1 --hard --oneway --allreduces 6 --each > $O/ar6.txt 2>&1
+$B --random 50 --first 5000 --chunks --oneway --allreduces 6 --each > $O/chunks.txt 2>&1
 $B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose > $O/v1.txt 2>&1
 $B --stages 3 --P 3 --replicas 2 --spares 4 --prompt 64 --n-gen 24 --requests 2 --loss 0.02 --fault restart:5@3-8 --fault cut:0-2@4-6 --set checkpoint_every=8 --verbose > $O/v2.txt 2>&1
 $B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --delegate 5 --fault cut:c0@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1

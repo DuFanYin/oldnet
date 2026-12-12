@@ -103,6 +103,50 @@ bool unpack_names(const std::vector<char> &d, std::vector<Name> &names)
 	return get_names(r, names);
 }
 
+std::vector<char> pack_wants(const std::vector<Want> &wants)
+{
+	Writer w;
+	w.put<int32_t>((int32_t)wants.size());
+	for (const Want &x : wants) {
+		w.put<uint8_t>(x.name.kind);
+		w.put<uint8_t>(x.name.allreduce);
+		w.put<uint16_t>(x.how);
+		w.put<int32_t>(x.name.at);
+		w.put<int32_t>(x.name.step);
+		if (x.how == WANT_THESE) {
+			w.put<uint16_t>(x.count);
+			for (int i = 0; i < (x.count + 7) / 8; i++)
+				w.put<uint8_t>(i < (int)x.pieces.size() ? x.pieces[i] : 0);
+		}
+	}
+	return std::move(w.d);
+}
+
+bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
+{
+	Reader r(d);
+	const int32_t k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 12 > r.left)
+		return false;
+	wants.resize(k);
+	for (Want &x : wants) {
+		x.name.kind = r.get<uint8_t>();
+		x.name.allreduce = r.get<uint8_t>();
+		x.how = r.get<uint16_t>();
+		x.name.at = r.get<int32_t>();
+		x.name.step = r.get<int32_t>();
+		if (x.how > WANT_THESE)
+			return false;
+		if (x.how == WANT_THESE) {
+			x.count = r.get<uint16_t>();
+			x.pieces.resize((x.count + 7) / 8);
+			for (uint8_t &b : x.pieces)
+				b = r.get<uint8_t>();
+		}
+	}
+	return r.ok;
+}
+
 std::vector<char> pack_request(const Request &q)
 {
 	Writer w;

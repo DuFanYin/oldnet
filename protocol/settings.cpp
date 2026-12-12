@@ -23,7 +23,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		const char *n;
 		bool *p;
 	};
-	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "partial_timeout_ms", &s.partial_timeout_ms }, D{ "wait_in_ms", &s.wait_in_ms },
+	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "quiet_ms", &s.quiet_ms }, D{ "wait_in_ms", &s.wait_in_ms },
 			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
 			    D{ "link_mbit", &s.link_mbit }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
 			    D{ "load_retry_ms", &s.load_retry_ms } })
@@ -37,8 +37,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "chunks_kept", &s.chunks_kept }, I{ "chunks_in_flight", &s.chunks_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "ahead_kb", &s.ahead_kb }, I{ "pushers", &s.pushers },
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "n_pre", &s.n_pre },
-			    I{ "partial_bytes", &s.partial_bytes }, I{ "hidden_bytes", &s.hidden_bytes },
-			    I{ "datagram_max", &s.datagram_max }, I{ "multicast_max", &s.multicast_max }, I{ "ctx", &s.ctx } })
+			    I{ "datagram_max", &s.datagram_max }, I{ "ctx", &s.ctx } })
 		if (name == d.n) {
 			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX)
 				return false;

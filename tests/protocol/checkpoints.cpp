@@ -359,7 +359,9 @@ void test_checkpoints_node()
 			if (m.h.type == K_PULL && unpack_names(m.data, names) && names == std::vector<Name>{ Name{ V_CHECKPOINT, 0, 0, 6 } })
 				pulled.insert(to);
 	}
-	CHECK(pulled == (std::set<int>{ 0, 3, 7 }));	// the nodes that store shard 0
+	// of the givers (0, 3, 7: the nodes that store shard 0) those there, 3 and 7 (0 not heard for 4 s): the first by
+	// ask_order alone (one pull in this second: the next is at 7 s)
+	CHECK(pulled == (std::set<int>{ 3 }));
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));
 	CHECK(c.state.held && c.state.done == 6 && io.restores == 2 && n.checkpoints.at(1).count({ 0, 6 }) && io.logged("starts from node 0's checkpoint at step 6"));
 	// an attempt from step 8: node 0, the only one heard from, has not got it: a dead end
@@ -453,6 +455,110 @@ void test_checkpoints_node()
 // A state dropped while the snapshot for a checkpoint was being taken (here: a new attempt): that
 // checkpoint is not taken when the node comes to the step again, in an attempt whose common
 // checkpoint is beyond it (C1)
+// C6 and whom it is asked of: a checkpoint pulled is asked of one giver at a time, by ask_order: the one on the
+// shard (it took it) first; one that says it has not it has the next asked at once; one that says nothing, one
+// more at the next pull; every giver that said it has not: a dead end, as when all were asked at once. With no
+// giver there, every giver is asked.
+void test_checkpoint_asked()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.checkpoint_every = 2;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// home shard 0; the givers of shard 0's: 0 on it, 3 and 7 that store it (on shard 3)
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	const uint64_t a = make_attempt(2, 6);	// an attempt from step 6, whose checkpoint node 4 has not
+	Msg p = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+	p.h.attempt = a;
+	p.h.src = 8;
+	p.h.step = 1;
+	p.h.pos = -1;
+	n.message(2 * S, std::move(p));
+	const RequestState &c = n.requests.at(1);
+	CHECK(n.fetching(c));
+	uint64_t counter = 0;
+	auto tell = [&](uint64_t t, int x, int32_t q, const std::vector<Name> &no = {}) {	// x's record (and its "no")
+		Record r;
+		r.shard = q;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { Said{ 1, a, 6, true } };
+		Msg m = make_msg((uint16_t)K_RECORD, no.empty() ? 0 : 1, 0, 0, 0);
+		m.h.flags = no.empty() ? REC_PERIODIC : REC_NO;
+		m.h.attempt = a;
+		m.h.src = x;
+		m.data = pack_record(r, no);
+		n.message(t, std::move(m));
+	};
+	tell(2 * S + 1, 0, 0);
+	tell(2 * S + 1, 3, 3);
+	tell(2 * S + 1, 7, 3);
+	const Name x6{ V_CHECKPOINT, 0, 0, 6 };
+	std::vector<Name> names;
+	auto asked = [&]() {		// whom it asked for the checkpoint since the last look
+		std::set<int> to;
+		for (const auto &[x, m] : io.out)
+			if (m.h.type == K_PULL && unpack_names(m.data, names) && names == std::vector<Name>{ x6 })
+				to.insert(x);
+		io.out.clear();
+		return to;
+	};
+	uint64_t t = 2 * S + 1;
+	std::set<int> first;
+	for (; t < 4 * S && first.empty(); t += n.tick_ns()) {
+		n.tick(t);
+		first = asked();
+	}
+	CHECK(first == (std::set<int>{ 0 }));	// the one on shard 0 alone
+	tell(t, 0, 0, { x6 });			// it has not: the next, 3 (7 pushes shard 3's output, by the records)
+	std::set<int> next;
+	for (uint64_t t2 = t; t2 <= t + 2 * n.tick_ns(); t2 += n.tick_ns()) {
+		n.tick(t2);
+		const std::set<int> s2 = asked();
+		next.insert(s2.begin(), s2.end());
+	}
+	CHECK(next == (std::set<int>{ 3 }));
+	t += 2 * n.tick_ns();
+	std::set<int> later;			// 3 says nothing: at the next pull, 3 again and 7
+	for (; t < 5 * S && later.size() < 2; t += n.tick_ns()) {
+		n.tick(t);
+		later = asked();
+	}
+	CHECK(later == (std::set<int>{ 3, 7 }));
+	tell(t, 3, 3, { x6 });
+	tell(t, 7, 3, { x6 });
+	bool stuck = false;
+	for (; t < 7 * S && !stuck; t += n.tick_ns()) {
+		n.tick(t);
+		if (t % S < n.tick_ns())	// their records go on, as each period
+			for (int x : { 0, 3, 7 })
+				tell(t, x, x == 0 ? 0 : 3);
+		stuck = c.wait.stuck;
+	}
+	CHECK(stuck && io.logged("a dead end"));
+	// no giver there (none heard): every giver asked, as before
+	FakeIo io2;
+	NodeProtocol n2(lay, 4, io2);
+	n2.start(1 * S, 1, lay.stores[4]);
+	n2.loaded(1 * S + 1, n2.load_epoch, true);
+	Msg p2 = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+	p2.h.attempt = a;
+	p2.h.src = 8;
+	p2.h.step = 1;
+	p2.h.pos = -1;
+	n2.message(2 * S, std::move(p2));
+	std::set<int> all;
+	for (t = 2 * S + 1; t < 4 * S && all.empty(); t += n2.tick_ns()) {
+		n2.tick(t);
+		for (const auto &[x, m] : io2.out)
+			if (m.h.type == K_PULL && unpack_names(m.data, names) && names == std::vector<Name>{ x6 })
+				all.insert(x);
+		io2.out.clear();
+	}
+	CHECK(all == (std::set<int>{ 0, 3, 7 }));
+}
+
 void test_checkpoint_of_dropped_state()
 {
 	Layout lay = layout_of(2, 2, 8, 2, 0);

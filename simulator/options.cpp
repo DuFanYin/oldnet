@@ -87,6 +87,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--wipes") o.wipes = true;
 		else if (a == "--deleg") o.deleg = true;
 		else if (a == "--prefill") o.prefill = true;
+		else if (a == "--chunks") o.chunks = true;
 		else if (a == "--oneway") o.oneway = true;
 		else {
 			fprintf(stderr, "unknown option %s\n", a.c_str());

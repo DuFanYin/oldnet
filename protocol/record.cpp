@@ -183,7 +183,41 @@ void NodeProtocol::versions_msg(const Msg &m)
 	}
 }
 
-// other nodes' records passed on, unchanged; the newer version counts
+// Node x became ready on shard q (REC_READY). It is told this node's record, and the records this node has of
+// the nodes on q's neighbouring shards, as many as a datagram holds (REC_OF, step 1): within a round trip, not
+// a poll period, it knows its neighbours (who pushes, how far each is), and tells its record to those it did
+// not know (records_of_msg), which then push to it
+void NodeProtocol::ready_answer(int x, int32_t q)
+{
+	tell(REC_PERIODIC, { x });
+	if (q < 0 || q >= lay.S)
+		return;
+	Writer w;
+	w.put<int32_t>(0);
+	int k = 0;
+	for (int y : directory.neighbours(q)) {
+		if (y == x || !directory[y].version || !directory[y].ready)
+			continue;
+		if (w.d.size() + 20 > (size_t)set.datagram_max)
+			break;
+		w.put<int32_t>(y);
+		w.put<int32_t>(directory[y].shard);
+		w.put<uint32_t>(directory[y].ready);
+		w.put<uint64_t>(directory[y].version);
+		k++;
+	}
+	if (!k)
+		return;
+	memcpy(w.d.data(), &k, 4);
+	Msg a = msg(K_RECORD);
+	a.h.flags = REC_OF;
+	a.h.step = 1;
+	a.data = std::move(w.d);
+	to(x, std::move(a), false);
+}
+
+// other nodes' records passed on, unchanged; the newer version counts. In answer to this node's REC_READY
+// (step 1): those it did not have on its neighbouring shards are told its record
 void NodeProtocol::records_of_msg(const Msg &m)
 {
 	Reader r(m.data);
@@ -194,7 +228,13 @@ void NodeProtocol::records_of_msg(const Msg &m)
 		const bool rd = r.get<uint32_t>() != 0;
 		const uint64_t v = r.get<uint64_t>();
 		if (x != id) {
+			const bool fresh = directory[x].version == 0;
 			learn(x, s, rd, v);
+			if (fresh && m.h.step == 1 && ready && rd && s >= 0 && s < lay.S) {
+				const std::vector<int> nb = directory.neighbours(shard);
+				if (std::find(nb.begin(), nb.end(), x) != nb.end())
+					tell(REC_PERIODIC, { x });
+			}
 			continue;
 		}
 		// this node's own record, as another node has it: of an earlier life of this node when newer
@@ -291,6 +331,8 @@ void NodeProtocol::record_msg(const Msg &m)
 		return;
 	}
 	taken_from[src] = now;
+	if (m.h.flags == REC_READY)
+		ready_answer(src, rec.shard);
 	for (const Said &s : rec.requests) {
 		auto it = requests.find(s.req_id);
 		if (it == requests.end())		// a record does not start a request here: its values and
@@ -298,23 +340,39 @@ void NodeProtocol::record_msg(const Msg &m)
 		RequestState &c = it->second;
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
-		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable };
+		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, now, usable(c) ? c.state.done : NO_STATE };
 		// R4: a node that had not the value answered with its record and what its "no" means: it
 		// makes such values and is beyond this one (it says so itself, name by name), or has no
 		// usable state, or neither (it has not got there, or it only takes the value as input too).
+		// A node that has it and does not give it now says so: it has it (the pieces are pulled from one
+		// node that has it), or it is on its way from it.
+		if (auto p = c.wait.pulled_at.find(src); m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt &&
+							   p != c.wait.pulled_at.end()) {
+			c.wait.answered_in[src] = now - std::min(now, p->second);
+			c.wait.pulled_at.erase(p);
+		}
 		if (m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
 			for (Name n : names) {
-				const bool is_beyond = n.kind & NAME_BEYOND;
-				n.kind &= (uint8_t)~NAME_BEYOND;
+				const uint8_t bits = n.kind;
+				n.kind &= (uint8_t)~(NAME_BEYOND | NAME_HAVE | NAME_COMING);
 				if (std::find(c.wait.block.begin(), c.wait.block.end(), n) == c.wait.block.end())
 					continue;
 				Answer a = NOT_YET;
-				if (makes(rec.shard, n))
-					a = !s.usable ? NO_HOPE : is_beyond ? PASSED : NOT_YET;
+				if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
+					a = COMING;
+					uint64_t &until = c.wait.coming_until[n];
+					until = std::max(until, now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms));
+				}
+				else if (bits & NAME_HAVE)
+					a = HAS;
+				else if (makes(rec.shard, n))
+					a = !s.usable ? NO_HOPE : (bits & NAME_BEYOND) ? PASSED : NOT_YET;
 				auto [w, fresh] = c.wait.no[n].try_emplace(src, a);
 				if (fresh || w->second != a) {
 					w->second = a;
 					c.wait.t_no = now;
+					if (n.kind == V_CHECKPOINT && a == NOT_YET)	// the next giver asked at once (checkpoint_asked)
+						c.wait.t_pulled = 0;
 				}
 			}
 	}
@@ -403,7 +461,7 @@ void NodeProtocol::loaded(uint64_t t, uint32_t load_epoch_, bool ok)
 	ready = true;
 	record_version++;
 	logf("ready on shard %d", shard);
-	tell(REC_PERIODIC, directory.neighbours(shard));
+	tell(REC_READY, directory.neighbours(shard));	// and their records back at once
 }
 
 void NodeProtocol::stored(uint64_t t, int shard_)

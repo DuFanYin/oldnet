@@ -45,10 +45,11 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `request.h` | a request as a node has it (`RequestState`): its state, the values and tokens it keeps, what it waits for |
 | `node.cpp` | the events, the attempt (R6) |
 | `steps.cpp` | steps (R2): computing, the all-reduces, the steps in flight; the whole state given to a node of the same shard |
-| `values.cpp` | values kept (R3), pulled by name (R4), given to whoever pulls them |
+| `values.cpp` | values kept (R3), pulled by name and by piece (R4), given to whoever pulls them; whom to pull from first (`ask_order`) |
+| `pieces.h`, `pieces.cpp` | a value in pieces of a datagram: cut, put together (`Coming`), the pieces missing |
 | `record.cpp` | a node's record (R1, R5), the anti-entropy of its directory, the node's side of an assignment |
 | `directory.h`, `directory.cpp` | a node's directory of the others' records (`Directory`): whom it asks and tells, the nodes ready on each shard kept by shard |
-| `push.cpp` | the push feature, rule L |
+| `push.cpp` | the push feature: which node of a shard pushes which kind, rule L by its evidence's reach |
 | `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Link`) |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
 | `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
@@ -115,8 +116,8 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `runtime_tests.cpp` | program `runtime-tests`: the runtime's parts that need no model: fetching a shard, a node's storage of checkpoints, the plan file, an all-reduce's sum, the CPU's turns (`Turns`), the loop and the endpoint on the loopback |
 | `model_tests.cpp` | program `model-tests`: the model's parts that need no model file: which graphs a `Runner` keeps (`GraphCache`), the rows a step reads of the tables (`step_rows`, `ple_rows`), how the device's time is charged (`CpuPad`: the roofline, a product reading weights, storage, work outside a graph, no weights in a file mapping) |
 | `test_*.py` | the Python's unit tests (`uv run -m unittest discover -s tests`): `experiments.run`'s readers, report, padding and placement, the device's numbers in the plan, the emulator's statistics and topologies |
-| `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 12 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, three runs of the runtime on this host |
-| `sim_outputs.sh` | the simulation's 12 standard outputs, which a change that keeps the protocol's behaviour must leave byte for byte the same |
+| `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 13 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, three runs of the runtime on this host |
+| `sim_outputs.sh` | the simulation's 13 standard outputs, which a change that keeps the protocol's behaviour must leave byte for byte the same |
 
 ### Around it
 
