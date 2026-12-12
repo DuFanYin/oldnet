@@ -6,7 +6,8 @@
 // one model file (compute.h), so a node that fetched it reads it from there.
 //
 //   asked:    "ONSH", u32 shard, u64 bytes
-//   answered: u32 1 (the bytes follow) or 0 (not stored here)
+//   answered: u32 1 (the bytes follow) or 0 (not stored here), after u32 2 (wait) every second while the
+//             source serves SERVE_MAX others
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -17,8 +18,16 @@
 #include <thread>
 
 constexpr int FETCH_PORT_OFFSET = 1000;
+// A fetch's socket buffers, each way (doubled by the kernel, charged to the node's memory: runtime/budget.h):
+// more than the link's bandwidth-delay product (100 Mbit x 2 ms is 25 KB). What every connection had, 8 MB,
+// came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200.
+constexpr int FETCH_BUF = 64 << 10;
+constexpr size_t FETCH_CHUNK = 64 << 10;	// what a fetch sends or receives at once
+constexpr int SERVE_MAX = 2;			// fetches a node serves at once; the others are told to wait
 
-// The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch.
+// The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch, SERVE_MAX
+// at once (a fetch asked meanwhile is told to wait until one of them is over, then served, in the order they
+// came).
 // holds(shard) is asked from those threads. pace_mbs > 0: no faster than that in all, however many
 // fetches it serves at once (the source's storage read; on one host with no emulated links, the link
 // too). Destroyed, it takes no more and cuts the fetches it serves short; its threads end first.

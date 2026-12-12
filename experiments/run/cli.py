@@ -17,6 +17,7 @@ from emulator.stats import parse_list
 from experiments import BUILD, MODEL, model_tag
 from experiments.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
+from experiments.run.measure import budget_of, in_flight_of
 from experiments.run.placement import default_cpus, refusal
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
 from experiments.run.report import load_seen, report, seen_from_files, write_counts
@@ -110,14 +111,16 @@ def parser():
                     "e.g. 1gbit/0.3ms (default emulator/topologies/tree32.toml's, 10gbit/0.3ms)")
     ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
-    ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
-                    "(default the device's)")
+    ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
+                    "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
+                    "chunks in flight fit the plan's heaviest node (the nodes must take K)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
     # past runs' command lines, for --report: --pad-sleep was the padding slept, now the only one; --pad-spin the
     # padding spun, retired (docs/compute.md, Nodes as devices)
     ap.add_argument("--pad-sleep", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--pad-spin", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--bin", type=Path, default=BUILD, help="the directory of compute-node, client, model-check")
+    ap.add_argument("--bin", type=Path, default=BUILD,
+                    help="the directory of compute-node, client, model-check, model-info")
     ap.add_argument("--name", default="")
     ap.add_argument("--model", type=Path, default=MODEL)
     ap.add_argument("--report", type=Path, metavar="RUN_DIR", help="run nothing: the summary's report again from "
@@ -159,6 +162,7 @@ def options(argv=None, checking=True):
     if a.N < S:
         sys.exit(f"{PROG}: {a.N} nodes for {S} shards")
     a.faults = faults(a.fault, a.N)
+    node_mem(a)
     if a.graph_cap is not None and a.graph_cap != "none":
         try:
             if float(a.graph_cap) < 0:
@@ -184,14 +188,31 @@ def options(argv=None, checking=True):
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
             cpus_of(a)
-    elif a.node_mem or a.loss or a.cpus or a.topology != "star":
-        sys.exit(f"{PROG}: --node-mem, --loss, --cpus and --topology are the emulator's (--emulate)")
+    elif a.loss or a.cpus or a.topology != "star":
+        sys.exit(f"{PROG}: --loss, --cpus and --topology are the emulator's (--emulate)")
     a.storage_mbs = a.storage_mbs or 0.0
     a.storage_ms = a.storage_ms or 0.0
     if a.storage_mbs < 0 or a.storage_ms < 0:
         sys.exit(f"{PROG}: --storage-mbs and --storage-ms: 0 or more")
     switches(a)
     return a
+
+
+def node_mem(a):
+    """--node-mem checked: a.node_mem MiB (0: not given, or fits:K until check_budget() finds it), a.node_fits K
+    (0: not fits:K)"""
+    v, a.node_fits = a.node_mem or "0", 0
+    try:
+        if v.startswith("fits:"):
+            a.node_fits, a.node_mem = int(v[5:]), 0.0
+            if a.node_fits < 1:
+                raise ValueError
+        else:
+            a.node_mem = float(v)
+            if a.node_mem < 0 or a.node_mem > 1e9:
+                raise ValueError
+    except ValueError:
+        sys.exit(f"{PROG}: --node-mem MIB, or fits:K (K at least 1)")
 
 
 def switches(a):
@@ -235,20 +256,94 @@ def cpus_of(a):
         sys.exit(f"{PROG}: {why}")
 
 
-def write_plan(a, d, place, log_t0):
-    """the plan file; log_t0 (CLOCK_MONOTONIC ns): every process's log times are since then"""
+def node_memory(a):
+    """a node's memory, MiB: --node-mem's, or the emulated device's; None on the host unless given (not said:
+    nothing refused)"""
+    if a.node_mem:
+        return a.node_mem
+    if not a.emulate:
+        return None
+    from emulator.devices import DEVICES
+    return DEVICES[a.emulate].memory_mib
+
+
+def plan_lines(a, d, place=None, log_t0=0, memory=True):
+    """the plan file's lines; place None: the nodes' addresses made up (a plan for its budget alone); memory False:
+    no node's memory said (what the budget takes with no memory, fitting_memory())"""
+    from emulator.devices import socket_max
+    multicast = place.multicast if place else "1 0"
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
-             f"threads {a.threads}", f"multicast {BASE_PORT - 1} {place.multicast}", f"storage_mbs {a.storage_mbs:g}",
+             f"threads {a.threads}", f"multicast {BASE_PORT - 1} {multicast}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
-             f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}"]
-    lines += place.pad          # the device's CPU and memory (emulator/devices.py, padding_lines)
+             f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
+             "socket_max {} {}".format(*socket_max(a.emulate))]     # the device's (emulator/devices.py)
+    if memory and node_memory(a):
+        lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
+    if place:
+        lines += place.pad      # the device's CPU and memory (emulator/devices.py, padding_lines)
     if a.break_sum:
         lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
-    lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + (f" {place.leaf(i)}" if place.leaf(i) is not None else "")
-              for i in range(a.N)]
-    (d / "plan.txt").write_text("\n".join(lines) + "\n")
+    if place:
+        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + (f" {place.leaf(i)}" if place.leaf(i) is not None else "")
+                  for i in range(a.N)]
+    else:
+        lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]
+    return lines
+
+
+def write_plan(a, d, place, log_t0):
+    """the plan file; log_t0 (CLOCK_MONOTONIC ns): every process's log times are since then"""
+    (d / "plan.txt").write_text("\n".join(plan_lines(a, d, place, log_t0)) + "\n")
     return d / "plan.txt"
+
+
+def model_budget(a, d, extra=(), memory=True):
+    """model-info --budget on the plan's lines (and extra lines after them; memory False: none said)"""
+    plan = d / "budget-plan.txt"
+    plan.write_text("\n".join([*plan_lines(a, d, memory=memory), *extra]) + "\n")
+    r = subprocess.run([str(a.bin / "model-info"), "--budget", str(plan)], capture_output=True, text=True,
+                       preexec_fn=child_setup)
+    plan.unlink()
+    return r
+
+
+def fitting_memory(a, d):
+    """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K chunks in
+    flight: its budget with K chunks and their tokens' decode steps in flight (what layout_budget takes for K,
+    runtime/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
+    two) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more takes at least
+    its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over the device's limits
+    (exit 1 with no memory said) are check_budget()'s to refuse"""
+    K = a.node_fits
+    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}"], memory=False)
+    peaks = [p for _, _, p in budget_of(r.stdout).values()]
+    if r.returncode not in (0, 1) or not peaks:
+        sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
+    return round(max(peaks) + 0.01, 2)
+
+
+def check_budget(a, d):
+    """a node's memory and sockets by the plan (model-info --budget: runtime/budget.h), to d/budget.txt: a layout
+    whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
+    (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
+    found first (fitting_memory()), and the budget must take K chunks in flight"""
+    if a.node_fits:
+        a.node_mem = fitting_memory(a, d)
+        print(f"{PROG}: --node-mem fits:{a.node_fits}: {a.node_mem:.2f} MiB", flush=True)
+    r = model_budget(a, d)
+    (d / "budget.txt").write_text(r.stdout + r.stderr)
+    give_back(d / "budget.txt")
+    if r.returncode == 1:
+        why = "; ".join(ln for ln in r.stdout.splitlines() if "DOES NOT FIT" in ln)
+        sys.exit(f"{PROG}: the plan does not fit the device by its budget ({why}); refused before anything started "
+                 f"({d / 'budget.txt'}):\n{r.stdout}")
+    if r.returncode:
+        sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
+    taken = in_flight_of(r.stdout)
+    if a.node_fits and (not taken or taken[0] != a.node_fits):
+        sys.exit(f"{PROG}: --node-mem fits:{a.node_fits}: with {a.node_mem:.2f} MiB the budget takes "
+                 f"{taken[0] if taken else '?'} chunks in flight ({d / 'budget.txt'})")
 
 
 def faults(specs, N):
@@ -282,9 +377,10 @@ def main(argv=None):
         return report_dir(a.report, a.report_to)
     from emulator.harness import Record, end_on
     end_on(PROG)
+    r = Run(a)
+    check_budget(a, r.dir)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
     want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin)
-    r = Run(a)
     rec = Record(r.dir, "run.log")
     ok = False
     try:

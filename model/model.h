@@ -3,7 +3,9 @@
 // the ops, runner.h runs a step; docs/compute.md says how.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ggml-backend.h"
@@ -36,6 +38,11 @@ struct Hparams {
 	bool is_qsa(int il) const { return !is_recurrent(il) && compress[il] > 0; }
 	bool is_ple(int il) const;
 	int qkv_dim() const { return 2 * ssm_state * ssm_kheads + ssm_state * ssm_vheads; }
+	// can layers be split over P nodes: whole heads, experts and slices of quantization blocks (Q8_0: 32)
+	// on every node, a node's query heads within one KV head's group
+	bool splits(int P) const;
+	// one of P nodes' share of the heads, when layers are split over P (Model::hl); dies unless splits(P)
+	Hparams share(int P) const;
 };
 
 struct LayerW {
@@ -60,11 +67,29 @@ struct Slice {
 	int P = 1, rank = 0;			// split layers: nodes per layer, this node's place among them
 };
 
-// What shard (g, k) of G stages of P shards holds of a model of n_layer layers and n_vocab rows of the
-// head: stage g's layers (n_layer / G each, the ones left over to the stages between the first and
-// the last first: model.cpp), split over the stage's P shards, rank k the k-th; the last stage's
-// rank k also rows [V k / P, V (k + 1) / P) of the head. The reference (tools/model_check) is G = 1.
-Slice shard_slice(int G, int P, int g, int k, int n_layer, int64_t n_vocab);
+// The layers of each of G stages: stage g holds [first[g], first[g + 1]). How they are divided is
+// model/budget.h's (divide_layers: by a node's memory); the reference (tools/model_check) is one stage.
+struct Stages {
+	std::vector<int> first;		// G + 1: each stage's first layer, then the number of layers
+	int G() const { return (int)first.size() - 1; }
+	int begin(int g) const { return first[g]; }
+	int end(int g) const { return first[g + 1]; }
+	static Stages whole(int n_layer) { return Stages{ { 0, n_layer } }; }
+};
+
+// What shard (g, k) of stages of P shards holds of a model of n_vocab rows of the head: stage g's
+// layers, split over the stage's P shards, rank k the k-th; the last stage's rank k also its rows of
+// the head (head_rows).
+Slice shard_slice(const Stages &st, int P, int g, int k, int64_t n_vocab);
+// rank k of P's rows of the head: [V k / P, V (k + 1) / P)
+std::pair<int64_t, int64_t> head_rows(int P, int k, int64_t n_vocab);
+// may weight `name` go to CPU_REPACK (Model::load's WeightSpec::repackable): the matrices of matrix
+// products, not the conv kernels (reshaped in the graph)
+bool weight_repackable(const std::string &name);
+
+// The part of tensor `name` that rank `rank` of P nodes holds, the head's rows [head_lo, head_hi) of
+// output.weight (Model::load's, and what model/budget.h counts)
+Cut node_cut(const Hparams &hp, const std::string &name, int P, int rank, int64_t head_lo, int64_t head_hi);
 
 // A split layer's all-reduce: the P partial sums added in rank order, the first, then each next one added to it.
 // Every node adds them so and gets the same bits; the reference does the same.
@@ -102,13 +127,26 @@ struct Model {
 
 	// A node holds layers, rows of the head, or both if it has the last layer (and the whole head
 	// unless it is split).
-	// private_mem: node mode (weights in the process's own memory), else everything mapped
-	void load(const std::string &path, const Slice &slice, bool private_mem);
+	// private_mem: node mode (weights in the process's own memory), else everything mapped. stop, if set, is
+	// asked before each piece of the weights is read: true, the load stops there and returns false (what was
+	// read is of no use: the Model is to go)
+	bool load(const std::string &path, const Slice &slice, bool private_mem, std::function<bool()> stop = {});
 	bool has_layers() const { return first <= last; }
 	uint64_t table_bytes() const { return tables[TAB_EMBD].bytes() + tables[TAB_PLE].bytes(); }
 };
 
 struct State;
+
+// A state's tensors of layer il on a node (hl: its share of the heads, Model::hl) of n_cells cells, made in
+// ctx (no data): State::init makes them so, and model/budget.h counts a state's bytes by them
+struct LayerState {
+	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr, *idx_pool = nullptr,
+		    *ple_hist = nullptr;
+	static constexpr int MOST = 7;	// tensors a layer's state has, at most
+};
+LayerState layer_state(ggml_context *ctx, const Hparams &hl, int il, int n_cells);
+// a state's cells for a context of n positions: llama.cpp pads the cells attention reads to 256
+inline int state_cells(int n) { return (n + 255) / 256 * 256; }
 
 // What keeps something made on a state's tensors (a Runner's kept graphs, graph_cache.h): told when the
 // state goes away, so that nothing kept outlives it.
@@ -155,3 +193,6 @@ struct State {
 
 // The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).
 Cut split_cut(const Hparams &hp, const std::string &name, int P, int rank);
+
+// The weights a node of slice holds and how, as Model::load reads them (Weights::placed: where each goes)
+WeightSpec shard_spec(const Hparams &hp, const Slice &slice, bool private_mem);

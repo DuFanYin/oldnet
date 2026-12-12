@@ -7,7 +7,16 @@ from pathlib import Path
 
 from emulator.stats import fmt_list
 from experiments.run import stage_of
-from experiments.run.measure import COUNT_NAMES, counts_of, memory_from_tsv, memory_lines, shard_events
+from experiments.run.measure import (
+    COUNT_NAMES,
+    budget_of,
+    counts_of,
+    in_flight_of,
+    memory_from_tsv,
+    memory_lines,
+    node_in_flight,
+    shard_events,
+)
 
 NAMES = [n for kind in ("net", "protocol", "times") for n in COUNT_NAMES[kind]]
 NOT_IN_FILES = ("how the nodes ended (by themselves, killed for memory)", "the cgroups' peaks and stalls",
@@ -68,6 +77,28 @@ def step_times(counts, stages, P, slept):
     return out
 
 
+def in_flight(d, logs, counts):
+    """what the nodes took in flight against the budget's (budget.txt, runtime/budget.h): every node's budget
+    lines must say the budget's chunks_in_flight and steps_in_flight, and stage 0 must not have begun a prompt's
+    chunk more than chunks_in_flight steps beyond the last stage's; (lines, ok), nothing for a run whose files do
+    not say"""
+    b = Path(d) / "budget.txt"
+    want = in_flight_of(b.read_text()) if b.exists() else None
+    if want is None:
+        return [], True
+    other = sorted(i for i, log in logs.items() if any(x != want for x in node_in_flight(log)))
+    line = (f"  in flight by the budget: chunks_in_flight {want[0]}, steps_in_flight {want[1]}; nodes that took "
+            f"otherwise: {fmt_list(other) if other else 'none'}")
+    ahead = {i: c["chunks_ahead_most"] for i, c in counts.items() if "chunks_ahead_most" in c}
+    ok = not other
+    if ahead:
+        most = max(ahead, key=ahead.get)
+        ok = ok and ahead[most] <= want[0]
+        line += (f"; a prompt's chunks begun ahead of the last stage at most {ahead[most]} (node {most})" +
+                 ("" if ahead[most] <= want[0] else ": MORE than chunks_in_flight"))
+    return [line], ok
+
+
 def write_counts(d, counts):
     """counts.tsv: every node's last counts"""
     with open(Path(d) / "counts.tsv", "w") as f:
@@ -78,7 +109,8 @@ def write_counts(d, counts):
 
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
-    WRONG, none ended by itself, every fault happened; then the memory, what the nodes sent and pulled,
+    WRONG, none ended by itself, every fault happened, every node in flight as the budget says (in_flight());
+    then the memory, what the nodes sent and pulled,
     a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen (what
     run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
     from emulator.harness import noise_lines
@@ -113,7 +145,8 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  nodes that did not write their counts when asked at the end (theirs below are older): "
                      f"{fmt_list(seen['unanswered'])}")
     if seen.get("memory"):
-        lines += memory_lines(seen["memory"], a.stages, a.P)
+        budget = budget_of((d / "budget.txt").read_text()) if (d / "budget.txt").exists() else None
+        lines += memory_lines(seen["memory"], a.stages, a.P, budget)
     # what the nodes sent and pulled (their last counts lines), and the shards fetched and loaded during the run
     counts = {i: counts_of(logs[i]) for i in range(a.N)}
     tot = {n: sum(c.get(n, 0) for c in counts.values()) for n in NAMES}
@@ -140,6 +173,9 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
                      f"pulled by piece {tot['repaired']} ({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to "
                      f"every taker {tot['pushed_rule_l_all']}")
+    flight, flight_ok = in_flight(d, logs, counts)
+    ok = ok and flight_ok
+    lines += flight
     lines += step_times(counts, a.stages, a.P, a.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}

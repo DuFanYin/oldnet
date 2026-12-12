@@ -131,9 +131,37 @@ def memory_from_tsv(text, cgroups):
             "reset": sorted(reset), "cg_peak": [], "cg_stall": [], "cgroups": cgroups}
 
 
-def memory_lines(state, stages, P):
+def budget_of(text):
+    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/budget.h)"""
+    out = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 18 and f[0] == "stage":
+            out[int(f[1])] = (float(f[13]), float(f[14]), float(f[17]))
+    return out
+
+
+IN_FLIGHT = re.compile(r"in flight: chunks_in_flight (\d+), steps_in_flight (\d+)")
+NODE_IN_FLIGHT = re.compile(r"node (\d+): budget of stage .*; chunks_in_flight (\d+), steps_in_flight (\d+)")
+
+
+def in_flight_of(text):
+    """(chunks_in_flight, steps_in_flight) that model-info --budget's lines say every node takes, None if they
+    do not say"""
+    m = IN_FLIGHT.search(text)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def node_in_flight(log):
+    """[(chunks_in_flight, steps_in_flight)] that a node's budget lines say it took, one a process it ran"""
+    return [(int(m.group(2)), int(m.group(3))) for m in NODE_IN_FLIGHT.finditer(log)]
+
+
+def memory_lines(state, stages, P, budget=None):
     """the summary's memory lines from a MemWatch's state: the most of every node reset when all were
-    ready, the stage it is in, and the processes started during the run"""
+    ready, the stage it is in, and the processes started during the run; with a budget (budget_of()), the
+    node nearest its stage's: what it held at one look against the budget's running, the cgroup's peak
+    against its peak"""
     out = []
     most = {(i, pid): v for i, pid, v in state["most"]}
     first = {(i, pid): v for i, pid, v in state["first"]}
@@ -166,6 +194,17 @@ def memory_lines(state, stages, P):
                    f"(the most {max(x[0] for x in stall.values())} times); stalled on memory "
                    f"(memory.pressure, full, since made): the most {v[1] / 1e6:.1f} s (node {i}, stage "
                    f"{stage_of(i, stages, P)}), {over} nodes 1 s or more")
+    if budget and ready and state["cgroups"]:
+        def least(items, k):
+            (i, have), b = min(((e, budget[stage_of(e[0], stages, P)][k]) for e in items),
+                               key=lambda x: x[1] - x[0][1] / MIB)
+            return (f"{b - have / MIB:.1f} MiB (node {i}, stage {stage_of(i, stages, P)}: {have / MIB:.1f} of "
+                    f"{b:.1f})")
+        line = (f"  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
+                f"look against running, {least([(i, v[5]) for (i, _), v in ready.items()], 0)}")
+        if peaks:
+            line += f"; the cgroup's peak against the peak, {least(list(peaks.items()), 2)}"
+        out.append(line)
     for (i, pid), v in sorted(most.items()):
         if pid not in reset:
             cg = f", anonymous {v[2] / MIB:.1f}, socket {v[3] / MIB:.1f}" if state["cgroups"] else ""
@@ -187,7 +226,8 @@ COUNT_RES = {
                            r"pieces that did not fit (\d+))?"
                            r"(?:; partial sums sent to nodes under another switch (\d+) \((\d+) bytes\))?"
                            r"(?:; names asked about (\d+), pulled by piece (\d+); pieces given when pulled by piece "
-                           r"(\d+) \((\d+) bytes\); rule L pushes to every taker (\d+))?"),
+                           r"(\d+) \((\d+) bytes\); rule L pushes to every taker (\d+))?"
+                           r"(?:; a prompt's chunks begun ahead of the last stage at most (\d+))?"),
     "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
                         r"([\d.]+) s\); "
                         r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
@@ -203,7 +243,7 @@ COUNT_NAMES = {
                  "pulled_partials", "pulled_inputs", "pulled_tokens", "said_no", "values_kept_most",
                  "pieces_whole", "pieces_given_up", "values_whole", "pieces_again", "pieces_wrong",
                  "pushed_away", "pushed_away_bytes",
-                 "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all"),
+                 "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all", "chunks_ahead_most"),
     "times": ("decode_steps", "decode_compute_s", "decode_allreduce_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
               "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s", "late_s", "gave"),
 }
@@ -216,8 +256,10 @@ def counts_of(log):
     and pieces_given_up where it has multicast messages in pieces, before values went in pieces of a datagram;
     values_whole and pieces_again after), no pushed_away* where it does not say what went to nodes under another
     switch, no asked, pulled_pieces, repaired* or pushed_rule_l_all where it does not say how values were pulled by
-    piece (before), no gave where the steps: line does not say how often the CPU was let go mid-graph (before them)"""
-    optional = ("pieces_", "values_whole", "pushed_away", "asked", "pulled_pieces", "repaired", "pushed_rule_l_all")
+    piece (before), no chunks_ahead_most where it does not say how far ahead stage 0 began a prompt's chunks
+    (before), no gave where the steps: line does not say how often the CPU was let go mid-graph (before them)"""
+    optional = ("pieces_", "values_whole", "pushed_away", "asked", "pulled_pieces", "repaired", "pushed_rule_l_all",
+                "chunks_ahead_most")
     out = {}
     for kind, rx in COUNT_RES.items():
         last = None

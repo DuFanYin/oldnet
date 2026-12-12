@@ -341,7 +341,7 @@ struct SplitStage {
 		Hparams hp;
 		hp.load(g);
 		for (int k = 0; k < P; k++) {
-			const Slice slice = shard_slice(1, P, 0, k, hp.n_layer, V);	// as a node of one stage holds it
+			const Slice slice = shard_slice(Stages::whole(hp.n_layer), P, 0, k, V);	// as a node of one stage holds it
 			m.push_back(std::make_unique<Model>());
 			m[k]->load(o.model, slice, o.private_mem);
 			be.push_back(cpu_backend(threads));

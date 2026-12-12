@@ -38,7 +38,8 @@ protocol/       C++: every rule of the distributed system, a node's and a reques
 runtime/        C++: compute-node and client: the protocol in real processes, on the model and a real network
 simulator/      C++: simulate: the protocol of a whole run in one process, a made-up network and compute
 tools/          C++: model-check (the model against llama.cpp), dump-ref (llama.cpp's reference outputs),
-                pad-bench (one shard's steps, padded), model-info (the model's tensors and costs)
+                pad-bench (one shard's steps, padded), model-info (the model's tensors and costs, a node's
+                memory by the budget)
 tests/          protocol-tests, runtime-tests, model-tests (C++); the Python's unit tests; check.sh, the whole
                 check of a change, and sim_outputs.sh, the simulation's outputs it compares
 emulator/       the emulator: nodes, topologies (topologies/), devices, resctrl, netem, running programs in

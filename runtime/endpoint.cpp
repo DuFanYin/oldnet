@@ -1,5 +1,6 @@
 #include "runtime/endpoint.h"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -15,7 +16,6 @@
 namespace {
 
 constexpr uint64_t MAX_MSG = 1u << 30;		// data of a message, at most: more is not a message
-constexpr size_t STAGE = 64u << 10;		// a reader's buffer: small messages, many a read
 constexpr uint64_t FULL_WAIT_NS = 100000000;	// no descriptors left: connections taken again after this
 
 uint64_t ns_of(double s) { return (uint64_t)(s * 1e9); }
@@ -40,25 +40,33 @@ struct Owned {
 	}
 };
 
-// an outgoing connection ended by the peer or broken: the peer never writes on it, so what comes is its end
-bool gone(int fd)
+// What came on an outgoing connection: the peer writes nothing on it but ASK_END (Endpoint::ask_end), so what
+// comes is that or its end. ASKED, even if its end came too: the peer is there, and asked (it ends one asked that
+// is not ended in time); GONE: ended or broken without asking, the peer's process taken as gone
+enum class Heard { NOTHING, ASKED, GONE };
+Heard heard(int fd)
 {
-	char b[256];
+	unsigned char b[256];
+	bool asked = false;
 	for (;;) {
 		const ssize_t r = recv(fd, b, sizeof(b), MSG_DONTWAIT);
-		if (r > 0)
+		if (r > 0) {
+			asked = asked || memchr(b, Endpoint::ASK_END, (size_t)r);
 			continue;
-		if (r == 0)
-			return true;
-		return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
+		}
+		if (r < 0 && errno == EINTR)
+			continue;
+		const bool ended = r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+		return asked ? Heard::ASKED : ended ? Heard::GONE : Heard::NOTHING;
 	}
 }
 
 } // namespace
 
 Endpoint::Endpoint(const Plan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
-	: plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
+	: bufs(udp_bufs(p.lay, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
+	bufs.max = p.sock;	// the device's limits, a client's too
 }
 
 Endpoint::~Endpoint()
@@ -76,7 +84,7 @@ void Endpoint::start()
 {
 	lfd = listen_on(ip, port);
 	loop.add(lfd);
-	udp = udp_bind(ip, port);
+	udp = udp_bind(ip, port, bufs);
 	loop.add(udp);
 	if (plan.multicast_port > 0)
 		multicast_setup(udp, ip, plan.multicast_ttl, plan.multicast_loop);
@@ -106,7 +114,7 @@ size_t Endpoint::connections_out() const
 {
 	size_t n = 0;
 	for (const auto &[k, p] : peers)
-		n += p.st == ConnState::CONNECTING || p.st == ConnState::UP;
+		n += (p.st == ConnState::CONNECTING || p.st == ConnState::UP) && !p.end;
 	return n;
 }
 
@@ -173,6 +181,9 @@ void Endpoint::send(int to, Msg &&m)
 		return;
 	}
 	Peer &p = peers[to];
+	const size_t b = sizeof(MsgHeader) + m.data.size();
+	// OUT_BUDGET: beyond it, a small message to a peer with nothing waiting, or any one when nothing waits
+	const bool fits = queued == 0 || queued + b <= OUT_BUDGET || (p.q.empty() && b <= OUT_SMALL);
 	switch (conn_send(p.st, p.since, now_ns(), CONNECT_S)) {
 	case ConnSend::LOSE:
 		counts.lost++;
@@ -180,7 +191,7 @@ void Endpoint::send(int to, Msg &&m)
 	case ConnSend::CONNECT: {
 		std::string a;
 		int pt;
-		if (!where(to, a, pt)) {
+		if (!fits || !where(to, a, pt) || (capped() && connections_out() >= conn_max(plan.lay) && !make_room(to))) {
 			counts.lost++;
 			return;
 		}
@@ -191,7 +202,7 @@ void Endpoint::send(int to, Msg &&m)
 	}
 	case ConnSend::QUEUE:
 	case ConnSend::WRITE:
-		if (!p.q.empty() && queued + sizeof(MsgHeader) + m.data.size() > OUT_BUDGET) {
+		if (!fits) {
 			counts.lost++;
 			return;
 		}
@@ -199,6 +210,20 @@ void Endpoint::send(int to, Msg &&m)
 		loop.notify(p.more);
 		return;
 	}
+}
+
+// conn_max: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
+bool Endpoint::make_room(int to)
+{
+	Peer *idle = nullptr;
+	for (auto &[k, p] : peers)
+		if (k != to && p.st == ConnState::UP && p.q.empty() && !p.end && (!idle || p.used < idle->used))
+			idle = &p;
+	if (!idle)
+		return false;
+	idle->end = true;
+	loop.notify(idle->more);
+	return true;
 }
 
 void Endpoint::enqueue(Peer &p, Msg &&m)
@@ -209,6 +234,8 @@ void Endpoint::enqueue(Peer &p, Msg &&m)
 	counts.out_bytes += b;
 	queued += b;
 	p.q.push_back(std::move(m));
+	p.used = now_ns();
+	p.end = false;
 }
 
 // what the peer's connection held: lost
@@ -264,45 +291,115 @@ bool Endpoint::write_some(Peer &p, int fd)
 	return true;
 }
 
+// the rest of the message begun (asked to end: the connection carries it whole, and nothing more): false if the
+// connection broke
+bool Endpoint::write_first(Peer &p, int fd)
+{
+	while (p.off > 0) {
+		const Msg &m = p.q.front();
+		iovec iov[2];
+		int n = 0;
+		if (p.off < sizeof(MsgHeader)) {
+			iov[n++] = { (char *)&m.h + p.off, sizeof(MsgHeader) - p.off };
+			if (!m.data.empty())
+				iov[n++] = { (char *)m.data.data(), m.data.size() };
+		} else
+			iov[n++] = { (char *)m.data.data() + (p.off - sizeof(MsgHeader)), m.data.size() - (p.off - sizeof(MsgHeader)) };
+		msghdr mh{};
+		mh.msg_iov = iov;
+		mh.msg_iovlen = (size_t)n;
+		const ssize_t w = sendmsg(fd, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno == EAGAIN || errno == EWOULDBLOCK;
+		}
+		const size_t whole = sizeof(MsgHeader) + m.data.size();
+		p.off += (size_t)w;
+		if (p.off == whole) {
+			queued -= whole;
+			p.q.pop_front();
+			p.off = 0;
+		}
+	}
+	return true;
+}
+
 // The connection to one peer, for its life: made (or given up), then written whenever there is something to
-// write, until it breaks or the peer ends it. The peer's state goes as World::Conn's.
+// write, until it breaks or the peer ends it. The peer's state goes as World::Conn's. Asked by the peer to end it
+// (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
 Task Endpoint::sender(int to, std::string ip_, int port_)
 {
 	Peer &p = peers.at(to);		// a map's: stays where it is
 	Owned s(loop);
-	const uint64_t give_up = now_ns() + ns_of(CONNECT_S);
 	for (;;) {
-		int err = 0;
-		const int fd = connect_begin(ip_, port_, err);
-		if (fd >= 0) {
-			s.reset(fd);
-			if (err == EINPROGRESS) {
-				const bool over = co_await loop.wait({ .writable = fd, .until = give_up });
-				err = over ? connect_error(fd) : ETIMEDOUT;
+		const uint64_t give_up = now_ns() + ns_of(CONNECT_S);
+		for (;;) {
+			int err = 0;
+			const int fd = connect_begin(ip_, port_, err);
+			if (fd >= 0) {
+				s.reset(fd);
+				if (err == EINPROGRESS) {
+					const bool over = co_await loop.wait({ .writable = fd, .until = give_up });
+					err = over ? connect_error(fd) : ETIMEDOUT;
+				}
+				if (!err)
+					break;
+				s.reset();
 			}
-			if (!err)
-				break;
-			s.reset();
+			if (now_ns() >= give_up) {	// given up: what it was given is lost
+				lose(p);
+				p.st = ConnState::DEAD;
+				p.since = now_ns();
+				co_return;
+			}
+			co_await loop.wait({ .until = std::min(give_up, now_ns() + ns_of(CONNECT_RETRY_S)) });
 		}
-		if (now_ns() >= give_up) {	// given up: what it was given is lost
+		p.st = ConnState::UP;
+		Heard h = Heard::NOTHING;
+		for (;;) {
+			if (!write_some(p, s.fd)) {
+				h = Heard::GONE;
+				break;
+			}
+			const bool idle = p.q.empty();
+			co_await loop.wait({ .readable = s.fd, .writable = idle ? -1 : s.fd, .event = idle ? &p.more : nullptr });
+			if (p.end && p.q.empty()) {	// ended to make room (make_room): nothing lost, made again when needed
+				p.end = false;
+				p.st = ConnState::IDLE;
+				co_return;
+			}
+			if ((h = heard(s.fd)) != Heard::NOTHING)
+				break;
+		}
+		if (h == Heard::GONE) {
 			lose(p);
-			p.st = ConnState::DEAD;
-			p.since = now_ns();
+			p.st = ConnState::RESET;
 			co_return;
 		}
-		co_await loop.wait({ .until = std::min(give_up, now_ns() + ns_of(CONNECT_RETRY_S)) });
+		// asked to end it: the message begun goes whole; if the peer ended it meanwhile, or it takes no more for
+		// CONNECT_S, that one is lost (the next connection begins with a message's start)
+		while (p.off > 0) {
+			bool ok = write_first(p, s.fd);
+			if (ok && p.off > 0)
+				ok = co_await loop.wait({ .writable = s.fd, .until = now_ns() + ns_of(CONNECT_S) });
+			if (!ok) {
+				const Msg &m = p.q.front();
+				queued -= sizeof(MsgHeader) + m.data.size();
+				p.q.pop_front();
+				p.off = 0;
+				counts.lost++;
+			}
+		}
+		shutdown(s.fd, SHUT_WR);
+		s.reset();
+		if (p.q.empty()) {
+			p.end = false;
+			p.st = ConnState::IDLE;
+			co_return;
+		}
+		p.st = ConnState::CONNECTING;	// what is left goes on a new one
 	}
-	p.st = ConnState::UP;
-	for (;;) {
-		if (!write_some(p, s.fd))
-			break;
-		const bool idle = p.q.empty();
-		co_await loop.wait({ .readable = s.fd, .writable = idle ? -1 : s.fd, .event = idle ? &p.more : nullptr });
-		if (gone(s.fd))
-			break;
-	}
-	lose(p);
-	p.st = ConnState::RESET;
 }
 
 // ---------------------------------------------------------------- receiving
@@ -310,6 +407,19 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 Task Endpoint::acceptor()
 {
 	for (;;) {
+		if (capped() && reading.size() >= conn_max(plan.lay)) {
+			// at the cap: one that comes waits in the backlog while one in that is idle is asked to end. The
+			// loop's readiness is edge-triggered, and one may have come while it waited for a reader to go:
+			// the backlog is looked at as it is
+			pollfd pf{ lfd, POLLIN, 0 };
+			if (poll(&pf, 1, 0) > 0) {
+				if (!asked_in)
+					ask_end();	// none idle (every one in the middle of a message): one will be
+				co_await loop.wait({ .event = &slot, .until = now_ns() + ns_of(CONNECT_S) });
+			} else
+				co_await loop.wait({ .readable = lfd, .event = &slot, .until = now_ns() + ns_of(CONNECT_S) });
+			continue;
+		}
 		const int fd = accept4(lfd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (fd >= 0) {
 			tune(fd);
@@ -338,11 +448,24 @@ Task Endpoint::acceptor()
 Task Endpoint::reader(int fd)
 {
 	Owned s(loop, fd);
-	struct Counted {
-		size_t &n;
-		explicit Counted(size_t &k) : n(k) { n++; }
-		~Counted() { n--; }
-	} counted(readers);
+	struct In {		// the reader's place among the connections in, and the bytes it holds of IN_BUDGET
+		Endpoint &e;
+		int fd;
+		size_t held = 0;
+		~In()
+		{
+			e.in_held -= held;
+			auto it = e.reading.find(fd);
+			if (it != e.reading.end()) {
+				e.asked_in -= it->second.asked;
+				e.reading.erase(it);
+			}
+			e.in_room();
+			e.loop.notify(e.slot);
+		}
+	} in{ *this, fd };
+	Reader &me = reading[fd];
+	me.last = now_ns();
 	std::vector<char> st(STAGE);
 	size_t lo = 0, hi = 0, got = 0, taken = 0;	// staged [lo, hi); of the message's data, got
 	bool body = false;				// its header read
@@ -356,6 +479,14 @@ Task Endpoint::reader(int fd)
 				lo += sizeof(MsgHeader);
 				if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes > MAX_MSG)
 					co_return;	// not a message of this version: the connection ends
+				me.mid = true;
+				while (in_held > 0 && in_held + m.h.bytes > IN_BUDGET) {	// TCP holds its sender back
+					me.waiting = true;
+					co_await loop.wait({ .event = &me.room });
+					me.waiting = false;
+				}
+				in_held += m.h.bytes;
+				in.held = m.h.bytes;
 				m.data.resize(m.h.bytes);
 				got = 0;
 				body = true;
@@ -368,6 +499,11 @@ Task Endpoint::reader(int fd)
 			if (got < m.h.bytes)
 				break;
 			body = false;
+			in_held -= in.held;
+			in.held = 0;
+			me.mid = false;
+			me.last = now_ns();
+			in_room();
 			counts.in_tcp++;
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 			learn(m, nullptr, 0);
@@ -406,8 +542,43 @@ Task Endpoint::reader(int fd)
 		if (errno != EAGAIN && errno != EWOULDBLOCK)
 			co_return;
 		taken = 0;
-		co_await loop.wait({ .readable = fd });
+		if (me.asked && now_ns() >= me.end_by)
+			co_return;	// asked to end, and its peer has not: it ends now (its peer stopped)
+		co_await loop.wait({ .readable = fd, .event = &me.room, .until = me.asked ? me.end_by : 0 });
 	}
+}
+
+// conn_max: the connection in idle longest between messages is asked to end (ASK_END, the other way: its peer
+// writes whole what it has begun, ends it, and goes on with a new one); false if every one is in the middle of a
+// message. One that cannot be asked (broken) is ended at once.
+bool Endpoint::ask_end()
+{
+	int fd = -1;
+	const Reader *idle = nullptr;
+	for (const auto &[f, r] : reading)
+		if (!r.mid && !r.asked && (!idle || r.last < idle->last)) {
+			idle = &r;
+			fd = f;
+		}
+	if (!idle)
+		return false;
+	Reader &r = reading[fd];
+	r.asked = true;
+	r.end_by = now_ns() + ns_of(CONNECT_S);
+	asked_in++;
+	const unsigned char a = ASK_END;
+	if (::send(fd, &a, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)
+		r.end_by = 0;	// its reader ends it at once
+	loop.notify(r.room);	// its reader waits until end_by from now on
+	return true;
+}
+
+// IN_BUDGET has room again: the readers waiting for it look
+void Endpoint::in_room()
+{
+	for (auto &[f, r] : reading)
+		if (r.waiting)
+			loop.notify(r.room);
 }
 
 // Datagrams from the process's UDP socket, or from its stage's multicast (mc: until join_group closes the
@@ -490,7 +661,7 @@ void Endpoint::join_group(int g)
 	}
 	stage = g;
 	if (g >= 0) {
-		mc_rx = multicast_rx(multicast_group(g), plan.multicast_port, ip);
+		mc_rx = multicast_rx(multicast_group(g), plan.multicast_port, ip, bufs);
 		loop.add(mc_rx);
 		tasks.spawn(datagrams(mc_rx, true, mc_gen));
 	}

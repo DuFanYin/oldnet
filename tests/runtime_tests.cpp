@@ -1,7 +1,8 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
 // (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
 // (plan.h), an all-reduce's sum and the CPU's turns (model/model.h, turns.h), the protocol's network
-// (endpoint.h, loop.h) on the loopback.
+// (endpoint.h, loop.h) on the loopback; and that what a node does as it loads a shard stops when it is asked
+// to end (a fetch, a checkpoint read back, the weights read: from a GGUF made here).
 //
 //   runtime-tests        every test; a line per test, and "N failed" at the end (exit 1 if any)
 #include <netinet/in.h>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,6 +26,7 @@
 
 #include "base/clock.h"
 #include "base/util.h"
+#include "gguf.h"
 #include "model/model.h"
 #include "protocol/relay.h"
 #include "runtime/endpoint.h"
@@ -122,12 +125,40 @@ void test_paced_together()
 	CHECK(since(t0) < 2);
 }
 
+// SERVE_MAX fetches served at once; one more is told to wait, waits for its turn longer than it waits for a
+// source that sends nothing (stall_s), and is served
+void test_served_in_turn()
+{
+	const int p = server(1);	// 1 MB/s in all: the first SERVE_MAX fetches of 1 MB end after 2 s
+	const uint64_t t0 = now_ns();
+	std::atomic<int> ok{ 0 };
+	std::vector<std::thread> ts;
+	for (int k = 0; k <= SERVE_MAX; k++)
+		ts.emplace_back([&] { ok += fetch_shard(LO, p, 3, 1000000, 1.5, never); });
+	for (std::thread &t : ts)
+		t.join();
+	CHECK(ok == SERVE_MAX + 1);
+	CHECK(since(t0) >= (SERVE_MAX + 1) * 0.99);
+}
+
 void test_nobody_there()
 {
 	const uint64_t t0 = now_ns();
 	CHECK(!fetch_shard(LO, free_port(), 3, 1u << 20, 20, never));
 	CHECK(since(t0) < 5);		// nobody listens: refused (here at once; the connect's limit is 3 s), not
 					// the 20 s stall
+}
+
+// a node asked to end while it connects to a source that refuses (the connect is tried again until its 3 s are
+// over) or does not answer: the fetch gives up within a fifth of a second of being told to
+void test_given_up_connecting()
+{
+	for (const std::string &to : { LO, std::string("10.255.255.1") }) {	// refused; nothing answers (or no route)
+		const uint64_t t0 = now_ns();
+		auto told = [&] { return since(t0) > 0.3; };
+		CHECK(!fetch_shard(to, free_port(), 3, 1u << 20, 20, told));
+		CHECK(since(t0) < 0.6);
+	}
 }
 
 void test_given_up()
@@ -352,7 +383,7 @@ void test_checkpoint_dropped_or_put_again()
 	CHECK(!reads.get(s, 1, 0, 1, got));
 }
 
-// What waits to be written is bounded: a checkpoint that would take it past MAX_UNWRITTEN is not taken (a
+// What waits to be written is bounded: a checkpoint that would take it past max_unwritten is not taken (a
 // copy less), one put again counts once, and one alone is taken whatever its size
 void test_checkpoint_bounded()
 {
@@ -361,7 +392,7 @@ void test_checkpoint_bounded()
 	CHECK(!d.empty());
 	DiskStore s(d, 0, { 1 });
 	Reads reads(s);
-	const size_t most = DiskStore::MAX_UNWRITTEN;
+	const size_t most = s.max_unwritten = 3u << 20;	// a node's own (runtime/budget.h)
 	s.hold_writer(true);
 	CHECK(s.checkpoint_put(1, 0, 1, bytes(most / 2, 'a')));
 	CHECK(!s.checkpoint_put(1, 0, 2, bytes(most / 2 + 1, 'b')));
@@ -388,6 +419,7 @@ void test_checkpoint_written_before_the_end()
 	const std::vector<char> want = bytes(3u << 20, 'e');
 	{
 		DiskStore s(d, 0, { 1 });
+		s.max_unwritten = 4u << 20;		// both may wait
 		s.hold_writer(true);
 		CHECK(s.checkpoint_put(1, 0, 1, bytes(1u << 20, 'a')));
 		CHECK(s.checkpoint_put(1, 4, 5, std::vector<char>(want)));
@@ -429,6 +461,90 @@ void test_checkpoint_at_rate()
 	t = now_ns();
 	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
 	CHECK(now_ns() - t >= 300000000);		// read back
+}
+
+// A store ended while it reads a checkpoint back at the storage's rate (2 MB at 1 MB/s: 2 s) stops the read at
+// once: nobody waits for it (its node is ending); the checkpoint stays as it was
+void test_checkpoint_read_stops_at_the_end()
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	const std::vector<char> want = bytes(2000000, 'e');
+	{
+		DiskStore s(d, 0, { 1 });
+		CHECK(s.checkpoint_put(1, 0, 1, std::vector<char>(want)));
+		s.flush();
+	}
+	auto *s = new DiskStore(d, 0, { 1 }, Storage{ 1, 0 });
+	CHECK(s->held.size() == 1);
+	std::atomic<int> told{ 0 };
+	s->read_done = [&](uint32_t, int, int32_t, bool, std::vector<char> &&) { told++; };
+	s->checkpoint_read(1, 0, 1);
+	usleep(200000);					// reading
+	const uint64_t t0 = now_ns();
+	delete s;
+	CHECK(since(t0) < 0.3);
+	CHECK(told == 0);
+	CHECK(file_is(d + "/n0/checkpoints/1_0_1", want));
+}
+
+// ---- the weights (model/weights.h), from a GGUF made here: a load stops where it is when told to
+
+// a GGUF of n f32 tensors t<i>, each 8 MiB (two of the load's 4 MiB windows): its path
+std::string weights_file(int n)
+{
+	const std::string path = "/tmp/runtime-tests-weights-" + std::to_string(getpid()) + ".gguf";
+	ggml_init_params ip = { (size_t)n * (8u << 20) + (size_t)n * ggml_tensor_overhead() + 4096, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	gguf_context *g = gguf_init_empty();
+	gguf_set_val_str(g, "general.architecture", "test");
+	for (int i = 0; i < n; i++) {
+		ggml_tensor *t = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 1024);
+		ggml_set_name(t, ("t" + std::to_string(i)).c_str());
+		for (int64_t j = 0; j < ggml_nelements(t); j++)
+			((float *)t->data)[j] = (float)(i * 7 + j % 13);
+		gguf_add_tensor(g, t);
+	}
+	if (!gguf_write_to_file(g, path.c_str(), false))
+		die("cannot write %s", path.c_str());
+	gguf_free(g);
+	ggml_free(ctx);
+	return path;
+}
+
+void test_load_stops()
+{
+	const int n = 6;
+	const std::string path = weights_file(n);
+	GgufModel m;
+	m.open(path);
+	WeightSpec spec;
+	spec.want = [](const std::string &) { return true; };
+	spec.repackable = [](const std::string &) { return false; };
+	spec.is_id = [](const std::string &) { return false; };
+	spec.private_mem = true;	// a node's: read into its own memory, a window at a time
+	int asked = 0;
+	spec.stop = [&] {
+		asked++;
+		return false;
+	};
+	{
+		Weights w;
+		CHECK(w.load(m, spec) && w.priv == (size_t)n * (8u << 20));
+		CHECK(asked == 2 * n);		// before each tensor and each window after its first
+		float v = 0;
+		ggml_backend_tensor_get(w.get("t5"), &v, 4 * 14, sizeof(v));
+		CHECK(v == 5 * 7 + 1);
+	}
+	for (int at : { 1, 2, 5 }) {		// told before the first tensor, mid-tensor, mid-load
+		asked = 0;
+		spec.stop = [&] { return ++asked >= at; };
+		Weights w;
+		CHECK(!w.load(m, spec));
+		CHECK(asked == at && w.priv == (size_t)((at - 1) / 2) * (8u << 20));	// the tensors read whole
+	}
+	unlink(path.c_str());
 }
 
 // a plan of one node with these lines after the layout
@@ -482,6 +598,14 @@ void test_plan_pad()
 	CHECK(plan_refused(plan_with("storage_ms -1\n")));
 	CHECK(!plan_refused(plan_with("threads 2\n")));
 	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
+	// the device's socket limits, bytes: both, above 0
+	const std::string ps = plan_with("socket_max 4194304 212992\n");
+	const Plan c = read_plan(ps);
+	unlink(ps.c_str());
+	CHECK(c.sock.rmem == 4194304 && c.sock.wmem == 212992 && c.sock.said() && !a.sock.said());
+	CHECK(plan_refused(plan_with("socket_max 4194304\n")));
+	CHECK(plan_refused(plan_with("socket_max 4194304 0\n")));
+	CHECK(plan_refused(plan_with("socket_max 4194304 4194304 4194304\n")));
 }
 
 std::vector<char> floats(std::initializer_list<float> v)
@@ -646,8 +770,8 @@ bool intact(const Msg &m, int k, size_t bytes)
 	return true;
 }
 
-// messages of every size, some written in many pieces (3 MiB, the socket's buffer 1 MiB) and read across
-// turns: all come, whole and in order
+// messages of every size, some written in many pieces (3 MiB, the socket's buffer 32 KiB) and read across
+// turns: all come, whole and in order (sent so that what waits keeps within OUT_BUDGET: test_budget)
 void test_messages_in_order()
 {
 	Loop loop;
@@ -659,8 +783,11 @@ void test_messages_in_order()
 	a.start();
 	b.start();
 	auto size = [](int k) { return k % 50 == 7 ? (size_t)(3u << 20) + k : (size_t)(k * 997) % 5000; };
-	for (int k = 0; k < 200; k++)
+	for (int k = 0; k < 200; k++) {
+		if (a.queued_bytes() + sizeof(MsgHeader) + size(k) > Endpoint::OUT_BUDGET)
+			CHECK(run_until(loop, 5, [&] { return a.queued_bytes() == 0; }));
 		a.send(1, numbered(k, size(k)));
+	}
 	CHECK(run_until(loop, 10, [&] { return got.size() == 200; }));
 	for (int k = 0; k < 200; k++)
 		CHECK(intact(got[k], k, size(k)));
@@ -790,6 +917,189 @@ void test_budget()
 	close(lfd);
 }
 
+// Beyond OUT_BUDGET, a message of at most OUT_SMALL still goes to a peer with nothing waiting (a question or an
+// answer, when values fill the budget); a larger one, or one more to that peer, is lost
+void test_out_small()
+{
+	Loop loop;
+	const int pa = free_port(), pb = free_port(), pc = free_port();
+	const Plan plan = plan_of({ pa, pb, pc });
+	const int lb = listen_on(LO, pb), lc = listen_on(LO, pc);	// the kernel takes the connections; nobody reads
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	const size_t hdr = sizeof(MsgHeader);
+	a.send(1, numbered(0, Endpoint::OUT_BUDGET - hdr - 100));	// alone: it goes
+	CHECK(a.counts.lost == 0);
+	a.send(2, numbered(1, Endpoint::OUT_SMALL - hdr + 1));
+	CHECK(a.counts.lost == 1);
+	a.send(2, numbered(2, Endpoint::OUT_SMALL - hdr));
+	CHECK(a.counts.lost == 1 && a.queued_bytes() == Endpoint::OUT_BUDGET - 100 + Endpoint::OUT_SMALL);
+	a.send(2, numbered(3, 10));
+	a.send(1, numbered(4, 10));
+	CHECK(a.counts.lost == 3);
+	close(lb);
+	close(lc);
+}
+
+// n endpoints on loop, each counting the messages it gets (got[k]); endpoint 0 alone is capped by conn_max
+// (a node of the plan's layout, which has one; the others are taken for clients)
+struct Many {
+	std::vector<int> ports;
+	Plan plan;
+	std::vector<int> got;
+	std::vector<std::unique_ptr<Endpoint>> e;
+	Many(Loop &loop, int n) : got(n, 0)
+	{
+		for (int k = 0; k < n; k++)
+			ports.push_back(free_port());
+		plan = plan_of(ports);
+		for (int k = 0; k < n; k++) {
+			e.push_back(std::make_unique<Endpoint>(plan, k, LO, ports[k], loop, [this, k](Msg &&) { got[k]++; }));
+			e.back()->start();
+		}
+	}
+};
+
+// A node's connections out are at most conn_max: one more ends the one idle longest, and nothing is lost (the
+// next message to its peer makes a new one)
+void test_conns_out_capped()
+{
+	Loop loop;
+	const size_t most = Endpoint::conn_max(Layout{});	// 17: a node a stage, and 16
+	Many m(loop, (int)most + 2);
+	Endpoint &a = *m.e[0];
+	for (int k = 1; k <= (int)most + 1; k++) {
+		a.send(k, numbered(k, 10));
+		CHECK(run_until(loop, 2, [&] { return m.got[k] == 1; }));
+		CHECK(a.connections_out() <= most);
+	}
+	CHECK(a.connections_out() == most && a.counts.lost == 0);
+	a.send(1, numbered(1, 10));	// its connection was the one ended
+	CHECK(run_until(loop, 2, [&] { return m.got[1] == 2; }));
+	CHECK(a.connections_out() == most && a.counts.lost == 0);
+}
+
+// A node's connections in are at most conn_max: one more waits while the one in idle longest is asked to end. Its
+// peer ends it, nothing lost, and takes it as a sign of nothing: its next message goes at once, on a new
+// connection (a connection its peer ended without asking would lose it, as a peer's process gone)
+void test_conns_in_capped()
+{
+	Loop loop;
+	const size_t most = Endpoint::conn_max(Layout{});
+	Many m(loop, (int)most + 2);
+	Endpoint &a = *m.e[0];
+	for (int k = 1; k <= (int)most + 1; k++) {
+		m.e[k]->send(0, numbered(k, 10));
+		CHECK(run_until(loop, 2, [&] { return m.got[0] == k; }));
+		CHECK(a.connections_in() <= most);
+	}
+	CHECK(a.connections_in() == most);
+	CHECK(run_until(loop, 1, [&] { return m.e[1]->connections_out() == 0; }));	// asked, it ended it
+	CHECK(m.e[2]->connections_out() == 1);
+	m.e[1]->send(0, numbered(1, 10));
+	CHECK(run_until(loop, 2, [&] { return m.got[0] == (int)most + 2; }));
+	CHECK(a.connections_in() <= most);
+	for (int k = 1; k <= (int)most + 1; k++)
+		CHECK(m.e[k]->counts.lost == 0);
+}
+
+// A UDP socket's buffers as the budget counts them (net.h, udp_bufs): a chunk's values in pieces of a datagram
+// and the small datagrams, each charged DATAGRAM_CHARGE; the kernel's count of a buffer is no more (twice what it
+// is asked: the same, when the size may be forced), and a socket bound with them keeps that many pieces
+void test_udp_bufs()
+{
+	const Layout lay = ring_layout(14, 16, 224, 3, 0);	// a node a shard
+	const UdpBufs b = udp_bufs(lay, 8192, 32768);		// a partial sum a token, what a stage hands on
+	CHECK(b.in == (219 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// a chunk's input: 8 x 32 KiB, pieces of 1200
+	CHECK(b.out == (219 + 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// that to the next stage, a partial sum
+	CHECK(b.multicast == (15 * 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// the stage's 15 others' sums
+	CHECK(udp_bufs(ring_layout(14, 1, 14, 3, 0), 8192, 32768).multicast == 0);
+	const int fd = udp_bind(LO, free_port(), b);
+	int in = 0, out = 0;
+	socklen_t n = sizeof(int);
+	CHECK(getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &in, &n) == 0 && getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &out, &n) == 0);
+	CHECK(in <= b.in && out <= b.out);
+	if (geteuid() == 0)
+		CHECK(in == b.in && out == b.out);
+	// the buffer keeps the datagrams it is counted for: that many pieces sent to it, none read, all come
+	sockaddr_in to{};
+	socklen_t tl = sizeof(to);
+	CHECK(getsockname(fd, (sockaddr *)&to, &tl) == 0);
+	const int tx = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	const std::vector<char> piece(sizeof(MsgHeader) + lay.set.datagram_max, 'p');
+	const int want = 219 + SMALL_DATAGRAMS;
+	for (int k = 0; k < want; k++)
+		CHECK(sendto(tx, piece.data(), piece.size(), 0, (sockaddr *)&to, sizeof(to)) == (ssize_t)piece.size());
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	std::vector<char> got(piece.size() + 1);
+	int kept = 0;
+	while (recv(fd, got.data(), got.size(), MSG_DONTWAIT) == (ssize_t)piece.size())
+		kept++;
+	CHECK(kept == want);
+	close(tx);
+	close(fd);
+	// a size the kernel does not give (over the host's limit, unless it may be forced) is named, never taken short:
+	// the node does not start (udp_bufs_short)
+	CHECK(udp_bufs_short(b).empty());
+	auto limit = [](const char *name) {
+		std::ifstream f(std::string("/proc/sys/net/core/") + name);
+		int64_t v = 0;
+		f >> v;
+		return v;
+	};
+	const int64_t rmem = limit("rmem_max"), wmem = limit("wmem_max");
+	CHECK(rmem > 0 && wmem > 0);
+	const int probe = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	const int half = (int)std::min<int64_t>(2 * rmem, INT32_MAX);
+	const bool forced = setsockopt(probe, SOL_SOCKET, SO_RCVBUFFORCE, &half, sizeof(half)) == 0;
+	close(probe);
+	for (int k = 0; k < 3; k++) {
+		UdpBufs big = b;
+		(k == 0 ? big.in : k == 1 ? big.out : big.multicast) = 4 * (k == 1 ? wmem : rmem);
+		const std::string why = udp_bufs_short(big);
+		CHECK(forced ? why.empty() : why.find(k == 1 ? "net.core.wmem_max" : "net.core.rmem_max") != std::string::npos);
+		// never beyond the device's limit (the plan's socket_max), even where it may be forced: named, not asked
+		big.max = { 2 * rmem - 1, 2 * wmem - 1 };
+		CHECK(udp_bufs_short(big).find(k == 1 ? "the device's net.core.wmem_max" : "the device's net.core.rmem_max") !=
+		      std::string::npos);
+		CHECK(bufs_over(big) == udp_bufs_short(big));
+	}
+	// the budget's check of the device's limits (bufs_over): the largest receive buffer, in or multicast, and the
+	// send buffer against them, and the TCP and fetch buffers; at the limits they fit
+	UdpBufs dev = b;
+	dev.max = { b.multicast / 2, b.out / 2 };
+	CHECK(bufs_over(dev).empty() && udp_bufs_short(dev).empty());
+	dev.max.rmem = b.multicast / 2 - 1;
+	CHECK(bufs_over(dev).find("receive buffer asks 1097856 bytes, more than the device's net.core.rmem_max, 1097855") !=
+	      std::string::npos);
+	dev.max = { b.multicast / 2, b.out / 2 - 1 };
+	CHECK(bufs_over(dev).find("send buffer") != std::string::npos);
+	dev.max = { 1 << 30, TCP_BUF - 1 };
+	dev.out = 0;
+	CHECK(bufs_over(dev).find("a TCP connection's send buffer") != std::string::npos);
+	dev.max = { FETCH_BUF - 1, 1 << 30 };
+	dev.in = dev.multicast = 0;
+	CHECK(bufs_over(dev).find("a fetch's receive buffer") != std::string::npos);
+}
+
+// Messages larger than IN_BUDGET from several peers at once: read one at a time (the other readers wait for
+// room, TCP holding their senders back), each whole
+void test_in_budget()
+{
+	Loop loop;
+	Many m(loop, 4);
+	std::vector<Msg> got;
+	m.e[0].reset();		// a in its place, keeping what comes
+	Endpoint a(m.plan, 0, LO, m.ports[0], loop, [&](Msg &&x) { got.push_back(std::move(x)); });
+	a.start();
+	const size_t big = Endpoint::IN_BUDGET + 12345;
+	for (int k = 1; k <= 3; k++)
+		m.e[k]->send(0, numbered(k, big));
+	CHECK(run_until(loop, 10, [&] { return got.size() == 3; }));
+	for (const Msg &x : got)
+		CHECK(intact(x, (int)x.h.req_id, big));
+}
+
 // A client's address, learnt from its datagrams and carried by what a node passes on from it (K_RELAY): a node
 // the client never reached can then send it datagrams (the tokens it pushes); a node that passes on what it
 // did not have from the client directly carries nothing
@@ -857,7 +1167,9 @@ int main()
 		{ "refuses_what_it_does_not_hold", test_refuses_what_it_does_not_hold },
 		{ "paced", test_paced },
 		{ "paced_together", test_paced_together },
+		{ "served_in_turn", test_served_in_turn },
 		{ "nobody_there", test_nobody_there },
+		{ "given_up_connecting", test_given_up_connecting },
 		{ "given_up", test_given_up },
 		{ "given_up_before_the_answer", test_given_up_before_the_answer },
 		{ "source_dies", test_source_dies },
@@ -868,6 +1180,8 @@ int main()
 		{ "checkpoint_bounded", test_checkpoint_bounded },
 		{ "checkpoint_written_before_the_end", test_checkpoint_written_before_the_end },
 		{ "checkpoint_at_rate", test_checkpoint_at_rate },
+		{ "checkpoint_read_stops_at_the_end", test_checkpoint_read_stops_at_the_end },
+		{ "load_stops", test_load_stops },
 		{ "plan_pad", test_plan_pad },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },
@@ -878,6 +1192,11 @@ int main()
 		{ "peer_starts_late", test_peer_starts_late },
 		{ "reset", test_reset },
 		{ "budget", test_budget },
+		{ "out_small", test_out_small },
+		{ "conns_out_capped", test_conns_out_capped },
+		{ "conns_in_capped", test_conns_in_capped },
+		{ "udp_bufs", test_udp_bufs },
+		{ "in_budget", test_in_budget },
 		{ "client_address_carried", test_client_address_carried },
 	};
 	for (const Test &t : tests) {

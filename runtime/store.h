@@ -13,12 +13,13 @@
 // each node and those of the shards it stores, and the kernel holds a writer to the rate
 // the storage takes it: written on the loop's thread, the writes held it for seconds and its client
 // took the node for gone (runs 1210-114221-e4-n120-c16, 1210-121758). A checkpoint not written yet is
-// read from memory; one that could not be written, or put while more than MAX_UNWRITTEN bytes wait
+// read from memory; one that could not be written, or put while more than max_unwritten bytes wait
 // (the storage slower than the checkpoints come), is a copy less (a matter of budget), and a line in the
 // log. A written checkpoint's pages leave the page cache once on the storage (they are charged to the
 // node's memory). A checkpoint is read back (to answer for it, or to start from it) by the same thread,
 // before the writes waiting: the loop's thread does not wait for the storage to read either; it is
-// told by read_done.
+// told by read_done. The store's end (its node's) writes what is still to be written, at the storage's rate
+// (the writes waiting are bounded: max_unwritten), and cuts a read short: no one waits for it then.
 #pragma once
 #include <condition_variable>
 #include <cstdint>
@@ -37,7 +38,7 @@
 
 struct DiskStore : Store {
 	DiskStore(const std::string &dir, int id, const std::set<int> &first_stores, Storage storage = {});
-	~DiskStore() override;		// writes what is still to be written first
+	~DiskStore() override;		// writes what is still to be written first; a read under way stops
 	uint32_t incarnation = 0;
 	std::vector<CheckpointHeld> held;	// the checkpoints found at the start
 	// told (from the writer's thread) of a checkpoint written in SLOW_WRITE_NS or more, or not written
@@ -46,7 +47,10 @@ struct DiskStore : Store {
 	// caller's for one not written yet (so it must not call the protocol at once: node.cpp posts it to the loop)
 	std::function<void(uint32_t req_id, int shard, int32_t step, bool ok, std::vector<char> &&data)> read_done;
 	static constexpr uint64_t SLOW_WRITE_NS = 100000000;
-	static constexpr size_t MAX_UNWRITTEN = CHECKPOINTS_UNWRITTEN_MAX;
+	// what may wait to be written (more than one checkpoint): a node sets it, checkpoints_unwritten_max
+	// (protocol/io.h) of its plan's store and the layout's largest checkpoint (runtime/budget.h); until then
+	// one at a time
+	size_t max_unwritten = 0;
 
 	std::set<int> shards() const;	// the shards it holds (from any thread)
 	bool holds(int shard) const;	// ...
@@ -92,5 +96,6 @@ private:
 	std::thread writer;
 	void write_loop();
 	Storage storage;	// (none: as fast as it goes)
-	void at_rate(uint64_t t0, size_t bytes) const;	// waits until a read or write of bytes would be done, from t0
+	void at_rate(uint64_t t0, size_t bytes) const;	// waits until a write of bytes would be done, from t0
+	bool read_at_rate(uint64_t t0, size_t bytes);	// a read's: false if the store ended meanwhile
 };

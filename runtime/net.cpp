@@ -10,10 +10,15 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "base/util.h"
+#include "protocol/pieces.h"
+#include "runtime/fetch.h"
 
 static bool addr_of(const std::string &ip, int port, sockaddr_in &a)
 {
@@ -92,12 +97,14 @@ int connect_error(int fd)
 	return err;
 }
 
-int connect_to(const std::string &ip, int port, int timeout_ms)
+int connect_to(const std::string &ip, int port, int timeout_ms, const std::function<bool()> &give_up)
 {
 	sockaddr_in a;
 	if (!addr_of(ip, port, a))
 		return -1;
 	const uint64_t end = now_ns() + (uint64_t)timeout_ms * 1000000;
+	constexpr int ASK_MS = 200;	// give_up() asked at least this often
+	auto given_up = [&] { return give_up && give_up(); };
 	for (;;) {
 		// non-blocking, waited for no longer than what is left: a peer whose packets are dropped
 		// would hold a blocking connect for the kernel's SYN timeout, minutes
@@ -107,13 +114,19 @@ int connect_to(const std::string &ip, int port, int timeout_ms)
 		tune(fd);
 		int r = connect(fd, (sockaddr *)&a, sizeof(a));
 		if (r != 0 && errno == EINPROGRESS) {
-			const uint64_t now = now_ns();
-			pollfd p = { fd, POLLOUT, 0 };
-			const int left = now < end ? (int)((end - now) / 1000000) + 1 : 1;
 			int err = ETIMEDOUT;
-			if (poll(&p, 1, left) == 1) {
-				socklen_t len = sizeof(err);
-				getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+			for (;;) {
+				const uint64_t now = now_ns();
+				const int left = now < end ? (int)((end - now) / 1000000) + 1 : 1;
+				pollfd p = { fd, POLLOUT, 0 };
+				const int n = poll(&p, 1, give_up ? std::min(left, ASK_MS) : left);
+				if (n == 1) {
+					socklen_t len = sizeof(err);
+					getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+					break;
+				}
+				if ((n < 0 && errno != EINTR) || now_ns() >= end || given_up())
+					break;
 			}
 			r = err ? -1 : 0;
 		}
@@ -122,7 +135,7 @@ int connect_to(const std::string &ip, int port, int timeout_ms)
 			return fd;
 		}
 		close(fd);
-		if (now_ns() > end)
+		if (now_ns() > end || given_up())
 			return -1;
 		usleep((useconds_t)(CONNECT_RETRY_S * 1e6));
 	}
@@ -130,17 +143,96 @@ int connect_to(const std::string &ip, int port, int timeout_ms)
 
 // ---------------------------------------------------------------- datagrams
 
-int udp_bind(const std::string &ip, int port)
+UdpBufs udp_bufs(const Layout &lay, uint64_t sum_token, uint64_t hand_token)
+{
+	const size_t C = (size_t)std::max(lay.set.chunk_len, 1), D = (size_t)std::max(lay.set.datagram_max, 1);
+	const int64_t hand = hand_token ? (int64_t)pieces_in(C * hand_token, D) : 0,
+		      sum = sum_token && lay.P > 1 ? (int64_t)pieces_in(C * sum_token, D) : 0,
+		      per_shard = (lay.N + lay.S - 1) / std::max(lay.S, 1);	// the nodes of a shard
+	UdpBufs b;
+	b.in = (hand + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
+	b.out = (per_shard * hand + sum + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
+	b.multicast = lay.P > 1 ? ((lay.P - 1) * sum + SMALL_DATAGRAMS) * DATAGRAM_CHARGE : 0;
+	return b;
+}
+
+// what one buffer asks of the device's limit (the kernel doubles it): "" if it fits, else why not
+static std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
+{
+	if (limit <= 0 || asked <= limit)
+		return "";
+	return strf("%s asks %lld bytes, more than the device's net.core.%s, %lld (the plan's socket_max)", what,
+		    (long long)asked, name, (long long)limit);
+}
+
+std::string bufs_over(const UdpBufs &b)
+{
+	const SocketMax &m = b.max;
+	for (const std::string &why : { buf_over("a UDP socket's receive buffer", std::max(b.in, b.multicast) / 2, m.rmem, "rmem_max"),
+					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max"),
+					 buf_over("a TCP connection's receive buffer", TCP_BUF, m.rmem, "rmem_max"),
+					 buf_over("a TCP connection's send buffer", TCP_BUF, m.wmem, "wmem_max"),
+					 buf_over("a fetch's receive buffer", FETCH_BUF, m.rmem, "rmem_max"),
+					 buf_over("a fetch's send buffer", FETCH_BUF, m.wmem, "wmem_max") })
+		if (!why.empty())
+			return why;
+	return "";
+}
+
+// a socket's buffer: half the bytes (the kernel doubles it), forced where the process may (CAP_NET_ADMIN), but
+// never beyond the device's limit (0: not said). "" if the kernel gives it, else why not: it caps the size at the
+// host's limit unless it may be forced
+static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t device_max)
+{
+	const int half = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
+	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
+	if (const std::string why = buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
+					     half, device_max, limit); !why.empty())
+		return why;	// the plan's budget is refused before this (runtime/budget.h)
+	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
+		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
+	int got = 0;
+	socklen_t n = sizeof(got);
+	if (getsockopt(fd, SOL_SOCKET, opt, &got, &n) != 0)
+		return strf("cannot read a UDP socket's buffer: %s", strerror(errno));
+	if ((int64_t)got >= 2 * (int64_t)half)
+		return "";
+	std::string max = "?";
+	if (FILE *f = fopen(strf("/proc/sys/net/core/%s", limit).c_str(), "r")) {
+		char line[32] = {};
+		if (fgets(line, sizeof(line), f))
+			max = strtok(line, "\n");
+		fclose(f);
+	}
+	// the host does not meet the device's spec (its limit is under the device's, which the budget fits)
+	return strf("a UDP socket's %s buffer: the budget needs %lld bytes, the host's kernel gives %d (net.core.%s is "
+		    "%s%s): raise it to at least %d (sysctl -w net.core.%s=%d), or run the node with CAP_NET_ADMIN",
+		    opt == SO_RCVBUF ? "receive" : "send", (long long)2 * half, got, limit, max.c_str(),
+		    device_max > 0 ? strf(", the device's %lld", (long long)device_max).c_str() : "", half, limit, half);
+}
+
+std::string udp_bufs_short(const UdpBufs &b)
+{
+	const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return strf("cannot make a UDP socket: %s", strerror(errno));
+	std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, std::max(b.in, b.multicast), b.max.rmem);
+	if (why.empty())
+		why = udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem);
+	close(fd);
+	return why;
+}
+
+int udp_bind(const std::string &ip, int port, const UdpBufs &b)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	int buf = 8 << 20;
-	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &buf, sizeof(buf)) != 0)
-		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
-	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &buf, sizeof(buf)) != 0)
-		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
 	sockaddr_in a = must_addr(ip, port);
 	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0)
 		die("cannot bind UDP %s:%d: %s", ip.c_str(), port, strerror(errno));
+	for (const std::string &why : { udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.in, b.max.rmem),
+					 udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem) })
+		if (!why.empty())
+			die("%s", why.c_str());
 	return fd;
 }
 
@@ -197,13 +289,11 @@ std::string ipv4_text(uint32_t bits)
 	return inet_ntop(AF_INET, &a, s, sizeof(s)) ? s : "";
 }
 
-int multicast_rx(const std::string &group, int port, const std::string &if_ip)
+int multicast_rx(const std::string &group, int port, const std::string &if_ip, const UdpBufs &b)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	int one = 1, buf = 8 << 20;
+	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &buf, sizeof(buf)) != 0)
-		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
 	sockaddr_in a = must_addr(group, port);
 	ip_mreq mr{};
 	mr.imr_multiaddr = a.sin_addr;
@@ -211,6 +301,8 @@ int multicast_rx(const std::string &group, int port, const std::string &if_ip)
 	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 ||
 	    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0)
 		die("cannot receive multicast %s:%d on %s: %s", group.c_str(), port, if_ip.c_str(), strerror(errno));
+	if (const std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.multicast, b.max.rmem); !why.empty())
+		die("%s", why.c_str());
 	return fd;
 }
 

@@ -1,10 +1,10 @@
 // Emulating a slower device (docs/compute.md, Nodes as devices): each resource charged by its own model,
 // with the device's numbers (base/device.h, from the plan), and an op taking as long as its slowest resource
 // (roofline()). Compute: a product reading weights, the device's factor (1 + ops) times what it costs the host
-// with its weights in a core's cache, measured once when the node starts (calibrate()); any other op, the
-// factor times this thread's CPU for it; the rest of its work (building graphs, handling results), 1 + sw
-// times its CPU. Memory: the bytes an op reads and writes that are not in the device's cache (Cache) at its
-// bandwidth. Storage: a read from the device's storage on this thread (a table's rows) waits the storage's
+// with its weights in a core's cache, measured once for a run (ProductCosts: use()) or by the node (calibrate());
+// any other op, the factor times this thread's CPU for it; the rest of its work (building graphs, handling
+// results), 1 + sw times its CPU. Memory: the bytes an op reads and writes that are not in the device's cache
+// (Cache) at its bandwidth. Storage: a read from the device's storage on this thread (a table's rows) waits the storage's
 // latency and its bytes at its rate; its CPU, the kernel's work standing in for the storage, is not compute.
 // With the CPU emulated, graphs run op by op, the same ops in the same order: the same numbers.
 //
@@ -84,26 +84,58 @@ private:
 // product beyond its weights' bytes (making its columns ready to multiply, its setup), by the weights' type,
 // buffer type (CPU_REPACK: interleaved, the layout ggml's repacked kernels read), row length and product
 // (experts, weights of more than one matrix, are multiplied by MUL_MAT_ID, which multiplies an expert's
-// columns one at a time), and the columns multiplied. Measured on slices of each kind of weights the node
-// holds (CpuPad::calibrate).
+// columns one at a time), and the columns multiplied. Measured (measure()) on slices of each kind of weights
+// for every product a step can have: 1 to cols columns, and of experts 1 to n_used of them chosen by each of 1
+// to cols tokens. Made once for a run, before its nodes start, for every node alike (the plan's products lines,
+// runtime/plan.h: experiments.run, pad-bench --calibrate); a node whose plan has none measures its own.
 struct ProductCosts {
 	struct Kind {
 		int type = 0;				// ggml_type
-		ggml_backend_buffer_type_t buft = nullptr;
+		std::string buft;			// the name of its buffer type ("plain": none)
 		int64_t k = 0;				// the weights' row length
 		bool experts = false;			// multiplied by MUL_MAT_ID (more than one matrix)
-		std::vector<double> by_cols;		// [n - 1]: ns a byte at n columns
-		std::vector<double> fixed;		// [n - 1]: ns a product beyond its bytes at n columns
+		std::vector<double> by_cols;		// [n - 1]: ns a byte at n columns (of experts, of an expert)
+		// ns a product beyond its bytes: dense, [n - 1] at n columns; experts, [(s n_used + m - 1) cols + T - 1]
+		// for T tokens choosing m experts each, with the input one row a token (s 0: up and gate) or one row a
+		// chosen expert (s 1: down)
+		std::vector<double> fixed;
 	};
+	int cols = 0, n_used = 0;	// the products measured: columns, experts a token
 	std::vector<Kind> kinds;
 	uint64_t over = 0;		// CPU of running an op alone (the least of many empty ops)
 	const Kind *find(const ggml_tensor *w) const;	// the kind of weights w, or none
-	// at n columns, past the table its last step carried on: ns a byte of the kind's weights; ns a product
-	// beyond them; ns a product reading bytes of them
-	static double at(const Kind &k, int64_t n);
-	static double fixed_at(const Kind &k, int64_t n);
-	static double ns(const Kind &k, double bytes, int64_t n) { return bytes * at(k, n) + fixed_at(k, n); }
-	std::string str() const;	// for the node's log
+	const Kind *find_kind(const Kind &k) const;	// the kind of k's type, buffer type, row length and product
+	// ns a byte of a kind's weights at n columns; ns a dense product beyond its bytes at n columns; ns a product
+	// of experts beyond its bytes, T tokens choosing m each, the input a row a chosen expert (each) or a token.
+	// Past the table: none was measured, it dies.
+	double at(const Kind &k, int64_t n) const;
+	double fixed_at(const Kind &k, int64_t n) const;
+	double fixed_id(const Kind &k, bool each, int64_t m, int64_t T) const;
+	double ns(const Kind &k, double bytes, int64_t n) const { return bytes * at(k, n) + fixed_at(k, n); }
+	std::string str() const;	// for a log
+	// The plan's lines (runtime/plan.h): "products <cols> <n_used> <over ns>", then a line a kind, "product
+	// <type> <buffer type> <row length> dense|experts" and its by_cols and fixed, in order
+	std::vector<std::string> lines() const;
+	// a table from such lines; false, and why, if they are not one
+	bool parse(const std::vector<std::string> &lines, std::string &why);
+	// Measures them for these weights (each kind's largest matrix, its first rows: of experts, of every expert)
+	// on be: slices of 128 and 512 KiB (in a core's cache; of experts, of the first's) multiplied by 1 to cols
+	// columns by the kind's product, the least CPU of several runs each: a byte the difference between the two
+	// slices over their bytes, a product the smaller slice's less its bytes and running an op alone; of
+	// experts the product beyond the bytes measured again at each shape the steps multiply them in, on 8 rows
+	// of each expert. stop, if set, is asked between kinds: true, it returns what it has.
+	static ProductCosts measure(ggml_backend_t be, const std::vector<const ggml_tensor *> &weights, int cols,
+				    int n_used, const std::function<bool()> &stop = {});
+};
+
+// How busy the other hardware thread of the core this thread runs on was between start() and line()
+// (/proc/stat, in the kernel's ticks of 10 ms)
+struct SiblingLoad {
+	int cpu = -1, sibling = -1;
+	uint64_t busy = 0, total = 0, t0 = 0;
+	void start();
+	std::string line() const;	// "CPU 8, its core's other thread CPU 40 0% busy (0 of 2 ticks) over 0.02 s"
+	static void ticks(int cpu, uint64_t &busy, uint64_t &total);	// so far (/proc/stat)
 };
 
 struct CpuPad {
@@ -114,7 +146,7 @@ struct CpuPad {
 	std::vector<OpTrace> *trace = nullptr;	// each op computed with the CPU emulated appended, if set
 	std::function<uint64_t()> meter;	// a count of bytes moved to and from memory, read around each op
 						// for the trace, if set (resctrl's mbm_total_bytes)
-	ProductCosts costs;		// calibrate()'s
+	ProductCosts costs;		// calibrate()'s, or use()'s
 
 	explicit CpuPad(const Weights &w);
 	~CpuPad();
@@ -125,13 +157,13 @@ struct CpuPad {
 	// The device's time for an op: as long as its slowest resource, its compute or reading cold bytes from its
 	// memory at gbs; and over (running an op alone, on the host)
 	static uint64_t roofline(uint64_t compute, uint64_t over, uint64_t cold, double gbs);
-	// Measures costs: for each kind of weights (type, buffer type, row length, experts or not) of a product,
-	// slices of 128 and 512 KiB (in a core's cache; of experts, of the first's) multiplied by 1 to cols
-	// columns by the kind's product, the least CPU of several runs each: a byte the difference between the
-	// two slices over their bytes, a product the smaller slice's less its bytes and running an op alone; and
-	// over. With the CPU emulated, once, before the first step: a product's compute is then the same every
-	// time it runs.
-	void calibrate(ggml_backend_t be, int cols);
+	// With the CPU emulated, once, before the first step: costs measured for these weights (ProductCosts::measure),
+	// for steps of up to cols tokens choosing n_used experts each; what the other thread of its core did
+	// meanwhile (SiblingLoad). Or use() a table made for every node (the plan's): what it has no kind of, of
+	// these weights, or of the steps (cols, n_used), "" if nothing. Either way a product's compute is then the
+	// same every time it runs.
+	std::string calibrate(ggml_backend_t be, int cols, int n_used, const std::function<bool()> &stop = {});
+	std::string use(const ProductCosts &table, int cols, int n_used);
 	// whole, or op by op with padding; between ops, between's (if any). Whole, between is asked from ggml's
 	// abort callback on be, which is set for the compute (a CPU backend of one thread: ggml calls it after
 	// each op and the other threads would wait in a barrier meanwhile), and never aborts. An op that reads a
@@ -162,11 +194,11 @@ private:
 	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op
 	ggml_cgraph *one = nullptr;
+	std::vector<const ggml_tensor *> products() const;	// of the weights, those a product may read
 	void add(uint64_t ns);			// padding, added to when the work is due
 	// work of host ns of CPU, compute ns on the device, over (running an op alone), cold bytes read from
 	// the device's memory: the roofline added to when the work is due; returns the padding
 	uint64_t charge(uint64_t host, uint64_t compute, uint64_t over, uint64_t cold);
 	uint64_t product_compute(const ggml_tensor *t, uint64_t *bytes) const;	// ns on the device
 	uint64_t cold_of(const ggml_tensor *t, uint64_t *bytes);	// what an op reads and writes
-	uint64_t run_one(ggml_backend_t be, ggml_tensor *t);	// CPU of computing t alone
 };

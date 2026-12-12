@@ -94,10 +94,18 @@ inline uint64_t step_claim(int T, uint32_t req_id)
 
 // What the protocol asks of the node's storage beyond the shards: the checkpoints of requests' states
 // (C1, docs/protocol.md). They outlive the process. The defaults keep nothing.
-// A storage that writes them later takes one while less than CHECKPOINTS_UNWRITTEN_MAX bytes wait to be
-// written (the runtime's DiskStore, the simulation's): a storage slower than the checkpoints come keeps
+// A storage that writes them later takes one while no more than checkpoints_unwritten_max bytes would wait to
+// be written (the runtime's DiskStore, the simulation's): a storage slower than the checkpoints come keeps
 // fewer copies, not more memory.
-constexpr size_t CHECKPOINTS_UNWRITTEN_MAX = 16u << 20;
+//
+// That is a checkpoint step's: one of each shard the node stores (C1: its own shard's, and the others' pushed to
+// it), store of the layout's largest checkpoint, checkpoint_most (one when it stores none). A node that has come
+// to store more shards (up to store_cap) keeps fewer copies while its storage is behind. The runtime takes
+// checkpoint_most from the model (runtime/budget.h), the simulation from its states' size.
+inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
+{
+	return (size_t)(store > 1 ? store : 1) * checkpoint_most;
+}
 struct Store {
 	virtual ~Store() = default;
 	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it

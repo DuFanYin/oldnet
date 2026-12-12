@@ -9,7 +9,7 @@ from fractions import Fraction
 
 from emulator.cpus import order
 from emulator.stats import parse_list
-from experiments.run.placement import NoRoom, emulated_nodes, interleaved, place, runner_cpus
+from experiments.run.placement import NoRoom, calibration_core, emulated_nodes, interleaved, place, runner_cpus
 
 
 def host64():
@@ -85,6 +85,14 @@ class Sizes(unittest.TestCase):
         container = parse_list("0-7,32-39")
         self.assertEqual(runner_cpus(container, parse_list("1-7"), core_of), [0, 32])
         self.assertEqual(runner_cpus(container, container, core_of), [])
+
+    def test_calibration_core(self):
+        sib = {8: 40, 9: 41, 10: 42}
+        # the quietest core by the busier of its threads; a busy other thread rules a core out
+        seen = {8: 0.01, 40: 0.5, 9: 0.04, 41: 0.03, 10: 0.0, 42: 0.05}
+        self.assertEqual(calibration_core([8, 9, 10], seen, sib, 0.1), 9)
+        self.assertIsNone(calibration_core([8, 9], {8: 0.0, 40: 0.2, 9: 0.3, 41: 0.0}, sib, 0.1))
+        self.assertEqual(calibration_core([8], {}, {8: None}, 0.1), 8)      # no other thread, nothing seen
 
 
 if __name__ == "__main__":

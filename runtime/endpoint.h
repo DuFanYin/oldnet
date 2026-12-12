@@ -7,11 +7,23 @@
 //   lost); written as fast as the socket takes it; reset when a write fails or the peer closes it (its process
 //   gone): what it held is lost, and the next message to the peer too; then for CONNECT_S every message to the
 //   peer is lost, and the one after makes a new connection. Whoever needs a message asks again (R3, R4).
-// - What waits to be written, to all peers together, is at most OUT_BUDGET bytes, beyond one message a peer:
-//   a message that does not fit is lost (R1).
+// - What waits to be written, to all peers together, is at most OUT_BUDGET bytes, beyond one message of at most
+//   OUT_SMALL bytes a peer with nothing waiting (a question or an answer still goes when values fill it), and
+//   any one message when nothing waits: a message that does not fit is lost (R1).
+// - A node has at most conn_max connections each way. One more to make ends the one out that has been idle longest
+//   (nothing waiting: nothing is lost; the next message to its peer makes a new one), or the message is lost
+//   if every one is busy. One more that comes in waits in the listening socket's backlog (TCP holds its sender
+//   back) while the one in that has been idle longest between messages is asked to end (ASK_END, written on
+//   it the other way): its peer writes whole the message it has begun, ends the connection, and sends what it
+//   has left on a new one. Nothing is lost, and the peer takes it as a sign of nothing: a connection its peer
+//   ends without asking is what says the peer's process is gone (RESET, then messages lost for CONNECT_S, as
+//   in the simulation's World::Conn). One asked that is not ended within CONNECT_S (its peer stopped) is ended.
 // - What comes in is handled as it is read, a message at a time: there is no queue between the sockets and
 //   the protocol, so a process that falls behind reads less and TCP holds its senders back (R1). A
 //   connection's reader takes at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.
+//   The messages being read hold at most IN_BUDGET bytes, or any one when no other is: a reader whose next
+//   message does not fit waits, and TCP holds its sender back.
+// What all of it holds at most is runtime/budget.h's network_bound.
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
 // - multicast: to the stage this node is on (join_group), looped back to the host's other processes when the
 //   plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
@@ -32,12 +44,21 @@
 #include "runtime/plan.h"
 
 struct Endpoint : Net {
-	static constexpr size_t OUT_BUDGET = 16u << 20;
+	static constexpr size_t OUT_BUDGET = 4u << 20, OUT_SMALL = 16u << 10;
+	static constexpr size_t IN_BUDGET = 2u << 20;
 	static constexpr size_t READ_BUDGET = 256u << 10;
+	static constexpr size_t STAGE = 16u << 10;	// a reader's buffer: small messages, many a read
 	static constexpr int DATAGRAM_BUDGET = 256;	// datagrams a socket gives a pass, at most
+	static constexpr unsigned char ASK_END = 0xe5;	// on a connection in, to its peer: end it (conn_max)
+	// a node's connections each way, at most: one for each node of a stage (spares too) and 16 more (clients,
+	// relays, pulls). A client's are not capped.
+	static size_t conn_max(const Layout &lay) { return (size_t)((lay.N + lay.G - 1) / lay.G) + 16; }
 
 	Endpoint(const Plan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(Msg &&)> deliver);
 	~Endpoint() override;
+	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/budget.h), set before start; until
+	// then those of datagrams alone (a client's)
+	UdpBufs bufs;
 	void start();			// listening, reading
 	void join_group(int g);		// the stage whose multicast this node takes part in (-1: none)
 
@@ -54,7 +75,7 @@ struct Endpoint : Net {
 	} counts;
 	std::string counts_line() const;
 	size_t connections_out() const;		// up or being made
-	size_t connections_in() const { return readers; }
+	size_t connections_in() const { return reading.size(); }	// those asked to end too
 	size_t queued_bytes() const { return queued; }
 
 private:
@@ -63,7 +84,17 @@ private:
 		uint64_t since = 0;	// DEAD: since when
 		std::deque<Msg> q;	// to be written, in order, the first maybe in part
 		size_t off = 0;		// bytes of the first written
-		Event more;		// a message queued
+		Event more;		// a message queued, or end (idle)
+		uint64_t used = 0;	// when a message was last queued
+		bool end = false;	// UP and idle: to end, to make room for another (conn_max)
+	};
+	struct Reader {
+		uint64_t last = 0;	// when its last message was read whole (or it began)
+		bool mid = false;	// a message read in part
+		bool waiting = false;	// for IN_BUDGET's room
+		bool asked = false;	// asked to end, to make room for another (conn_max)
+		uint64_t end_by = 0;	// then: ended by this time if its peer has not ended it
+		Event room;
 	};
 
 	const Plan &plan;
@@ -76,7 +107,10 @@ private:
 	uint32_t mc_gen = 0;			// the multicast socket's: its reader ends when it changes
 	std::map<int, Peer> peers;		// by peer
 	size_t queued = 0;			// bytes in the peers' queues
-	size_t readers = 0;
+	std::map<int, Reader> reading;		// the connections in, by socket
+	size_t in_held = 0;			// bytes of the messages being read
+	size_t asked_in = 0;			// readers asked to end, not gone yet
+	Event slot;				// a reader gone: room for one more (the acceptor)
 	uint64_t full_logged = 0;
 	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id (learn)
 	Tasks tasks;				// last: its coroutines are destroyed before what they use
@@ -88,6 +122,11 @@ private:
 	void enqueue(Peer &p, Msg &&m);
 	void lose(Peer &p);
 	bool write_some(Peer &p, int fd);
+	bool capped() const { return id < plan.lay.N; }	// conn_max holds: a node, not a client
+	bool make_room(int to);
+	bool ask_end();
+	bool write_first(Peer &p, int fd);
+	void in_room();
 	Task sender(int to, std::string ip_, int port_);
 	Task acceptor();
 	Task reader(int fd);

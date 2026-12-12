@@ -33,6 +33,7 @@ RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore
 // to the loop is not run.
 RealCompute::~RealCompute()
 {
+	slot.stop();		// a load under way lets the CPU go (the requests' threads may wait for it)
 	for (auto &[k, c] : requests) {
 		push(*c, Op(Op::FORGET), true);
 		dying.push_back(c);

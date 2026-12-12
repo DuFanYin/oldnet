@@ -7,6 +7,12 @@
 //   store <c>                shards a node's storage holds at first: its home shard and the next c - 1
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
 //   ctx <n>                  the context a request's state holds (Settings::ctx)
+//   memory <MiB>             a node's memory: a plan whose heaviest node's budget (runtime/budget.h) is
+//                            more is refused before anything starts (absent: not said, nothing refused)
+//   socket_max <rmem> <wmem> the device's limits on what one socket may ask for its buffers, bytes: its OS
+//                            image's net.core.rmem_max and wmem_max (runtime/net.h, SocketMax): a plan whose
+//                            budget's buffers ask more is refused before anything starts, and no node forces
+//                            a buffer beyond them (absent: not said, nothing refused)
 //   break_sum <n>            a broken compute side, to check the checks: 1 the partial sums added in the
 //                            reverse order (the same sum unless P > 2), 2 every number of the sum one
 //                            unit in the last place up
@@ -15,6 +21,11 @@
 //                            per ns of a host thread's CPU: graph ops, the rest) and its memory's bandwidth
 //   cache_kib <n>            with a pad line: a core's cache on the device; what an op reads and writes that
 //                            the step's ops before it did not leave there is read from the device's memory
+//   products <cols> <n_used> <ns>   with a pad line: the host's cost of the products reading weights, made once
+//   product <...>            for the run, for every node alike, before they started (model/pad.h, ProductCosts:
+//                            its lines); a node whose plan has none measures its own when it loads a shard
+//   calibrated <text>        where and how they were made: the CPU, its core's other thread, the clock (a node
+//                            logs it)
 //   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/runner.h, graph_cap;
 //                            absent: GRAPH_CAP, 16 MiB; none: no cap; 0 keeps none)
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
@@ -42,13 +53,19 @@
 
 #include "base/device.h"
 #include "protocol/layout.h"
+#include "runtime/net.h"
 
 struct Plan {
 	std::string model, dir;
 	Layout lay;
 	int threads = 1, break_sum = 0;
 	Device dev;			// pad, cache_kib, storage_mbs and storage_ms lines
+	std::vector<std::string> products;	// the products and product lines, as they are (a node reads them:
+						// model/pad.h, ProductCosts::parse)
+	std::string calibrated;		// the calibrated line's text
 	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none
+	uint64_t memory = 0;		// bytes (memory line); 0: not said
+	SocketMax sock;			// the socket_max line; 0: not said
 	int multicast_port = 0, multicast_ttl = 1;
 	bool multicast_loop = false;
 	double fetch_mbs = 0;

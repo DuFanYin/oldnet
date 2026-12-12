@@ -32,8 +32,6 @@ M_VEC = 2048 * 4                # one hidden vector (f32): what a split layer ex
 ALLREDUCES = 2                  # exchanges per layer when a whole layer is split (mixer, MoE)
 HIDDEN = 2048 * 4 * 4           # the hidden state a stage passes to the next ([n_embd, hc] f32)
 FABRIC_DELAY = 0.3e-3           # a fabric link's delay (s), as emulator/topologies/tree32.toml's
-FIXED_MIB, GRAPH_MIB = 31, 1.1  # a node's memory beyond what it stores: loaded and idle; kept graphs per
-                                # layer it holds (P = 8; measured)
 SPLIT_P = (2, 4, 8, 16)         # nodes per layer the engine can split over (QSA has 16 query heads)
 # QSA, for the reads that grow with the context (from the GGUF; costs()["cache"] marks the layers)
 Q_HEADS, KV_HEADS = 16, 2       # query heads, KV heads: 8 query heads share one KV head
@@ -333,7 +331,7 @@ class Current(Calib):
     topologies included (pass_paths)."""
 
     def __init__(self, m, c, runs, device="pi5"):
-        self.m, self.c, self.device = m, c, device
+        self.m, self.c, self.device, self.model = m, c, device, MODEL
         L = m.L
         self.pipe_run = pick(runs, f"emu8-bytes-h1-{device}-")
         b, s = run_data(self.pipe_run)
@@ -407,7 +405,7 @@ class Current(Calib):
         c = layoutmod.costs(path)
         a, here = c["arch"], self.c["arch"]
         new = copy.copy(self)
-        new.c = c
+        new.c, new.model = c, path
         new.E, new.NU = a["experts"], a["used"]
         new.M_VEC, new.HIDDEN = a["n_embd"] * 4, a["n_embd"] * a["hc"] * 4
         new.STATE = a["ssm_state"] ** 2 * a["ssm_vheads"] * 4
@@ -448,7 +446,7 @@ def pass_paths(topology, n, P, leaf_size, spines=4, fabric_delay=FABRIC_DELAY):
 
 def scale_main(fit_list, topo_list=None):
     """the current engine's model fitted on the runs of fit_list, checked on the topology runs of
-    topo_list, and its layouts from 8 to 1024 nodes on the four topologies (single request)"""
+    topo_list, and its layouts from 8 to 640 nodes on the four topologies (single request)"""
     dense, exp, head = layer_bytes()
     m = Model(dense, exp, head, fit(dense, exp, head))
     c = layoutmod.costs(MODEL)
@@ -470,7 +468,7 @@ def scale_main(fit_list, topo_list=None):
     print(f"  a pass between stages: {cur.beta:.2f} x its one-way delay beyond serialisation")
     if topo_list:
         topo_check(cur, read_runs(topo_list))
-    topo_layouts(cur, c, m)
+    topo_layouts(cur)
 
 
 def topo_check(cur, runs):
@@ -493,23 +491,22 @@ def topo_check(cur, runs):
                   f"model {extra:+5.1f} ms")
 
 
-def topo_layouts(cur, c, m, leaf_size=32):
-    """layouts from 8 to 1024 nodes on the four topologies; P = 32 stands for a split the engine does
-    not have (its attention splits 16 ways at most: QSA's query heads)"""
+def topo_layouts(cur, leaf_size=32):
+    """layouts from 8 to 640 nodes (stages of 8 or 16) on the four topologies, the layers divided as the
+    runtime divides them"""
     single = cur.single()
+    lay = layoutmod.budgets(cur.model, 640, memory_mib=cur.memory_mib)
     print(f"layouts (one request, 2048 tokens of context held), access switches of {leaf_size} nodes (a 48-port "
           f"switch), fabric links {FABRIC_DELAY * 1e3:g} ms; % of one node with all the weights ({single * 1e3:.0f} "
-          "ms); memory per node: stored (weights, cache) + fixed (process, kept graphs)")
+          "ms); memory per node: the runtime's budget of the heaviest (runtime/budget.h)")
     print(f"  {'nodes':>5} {'layout':>8} {'MiB/node':>9}   " + "   ".join(f"{t:>14}" for t in network.TOPOLOGIES))
-    for n in (8, 16, 32, 64, 128, 256, 512, 640, 1024):
-        for P in (8, 16, 32):
+    for n in (8, 16, 32, 64, 128, 256, 512, 640):
+        for P in (8, 16):
             G = n // P
-            if n % P or G > m.L or G < 1:
+            if n % P or (G, P) not in lay:
                 continue
-            ranges, rows = layoutmod.split_layout(c, n, P)
-            stored = max(layoutmod.split_nodes(c, ranges, rows, P, "stored", 2048)) / MIB
-            held = max(b - a + 1 for a, b in ranges)
-            mib = stored + FIXED_MIB + GRAPH_MIB * held
+            ranges = [(st["first"], st["last"]) for st in lay[G, P]]
+            mib = max(st["peak"] for st in lay[G, P]) / MIB
             cells = []
             for topo in network.TOPOLOGIES:
                 ls = n if topo == "star" else min(leaf_size, n)
@@ -518,38 +515,36 @@ def topo_layouts(cur, c, m, leaf_size=32):
                     continue
                 t = cur.split(ranges, P, fabric=pass_paths(topo, n, P, ls) if topo != "star" else ())
                 cells.append(f"{t * 1e3:5.0f} ms {100 * single / t:4.0f}%")
-            note = "  (P = 32: not in the engine)" if P > 16 else ""
-            print(f"  {n:5} {f'{G}x{P}':>8} {mib:9.0f}   " + "   ".join(cells) + note)
+            print(f"  {n:5} {f'{G}x{P}':>8} {mib:9.0f}   " + "   ".join(cells))
 
 
 CURVE_DEVICES = ("pi4", "zero2w", "duo256m", "pi5")     # the three of the study, the Pi 5 for reference
-CURVE_NODES = (8, 16, 32, 64, 128, 256, 384, 512, 640, 768, 1024)
+CURVE_NODES = (8, 16, 32, 64, 128, 256, 384, 512, 640)    # 640: 40 stages of 16, one layer each
 
 
 def device_layouts(cur, device, leaf_size=32):
-    """for each node count, every split layout's (P, ms per token, MiB per node, fits, real): one
-    access switch up to leaf_size nodes, a tree of switches of leaf_size above (P = 32 is not in the
-    engine: real False)"""
+    """for each node count, every split layout's (P, ms per token, MiB per node, fits): one access switch
+    up to leaf_size nodes, a tree of switches of leaf_size above; the layers divided as the runtime
+    divides them and a node's memory as the runtime budgets its heaviest (runtime/budget.h)"""
     x = cur.on(device)
-    c, m = x.c, x.m
+    lay = layoutmod.budgets(cur.model, max(CURVE_NODES), memory_mib=x.memory_mib)
     out = {}
     for n in CURVE_NODES:
         rows = []
-        for P in (2, 4, 8, 16, 32):
-            if n % P or n // P > m.L:
+        for P in SPLIT_P:
+            if n % P or (n // P, P) not in lay:
                 continue
-            ranges, hrows = layoutmod.split_layout(c, n, P)
-            stored = max(layoutmod.split_nodes(c, ranges, hrows, P, "stored", 2048)) / MIB
-            mib = stored + FIXED_MIB + GRAPH_MIB * max(b - a + 1 for a, b in ranges)
+            ranges = [(st["first"], st["last"]) for st in lay[n // P, P]]
+            mib = max(st["peak"] for st in lay[n // P, P]) / MIB
             fabric = pass_paths("tree", n, P, leaf_size) if n > leaf_size else ()
             t = x.split(ranges, P, fabric=fabric)
-            rows.append((P, t * 1e3, mib, mib <= x.memory_mib, P <= 16))
+            rows.append((P, t * 1e3, mib, mib <= x.memory_mib))
         out[n] = rows
     return x, out
 
 
 def device_curves(cur, name="device_curves", title=""):
-    """the three devices from 8 to 1024 nodes: the fastest layout that fits a node's memory at each
+    """the three devices from 8 to 640 nodes: the fastest layout that fits a node's memory at each
     node count, the fewest nodes that fit, the fastest node count; a figure runs/figures/<name>.svg"""
     res = {}
     for dev in CURVE_DEVICES:
@@ -564,14 +559,13 @@ def device_curves(cur, name="device_curves", title=""):
             fit = [r for r in rows if r[3]]
             b = min(fit, key=lambda r: r[1]) if fit else None
             best[n] = b
-            alls = "  ".join(f"P={P}{'' if real else '*'} {t:6.0f} ms {mib:5.0f} MiB{'' if ok else ' (no)'}"
-                             for P, t, mib, ok, real in rows)
-            print(f"  {n:5} nodes: " + (f"best {n // b[0]}x{b[0]}{'' if b[4] else '*'} {b[1]:6.0f} ms, "
+            alls = "  ".join(f"P={P} {t:6.0f} ms {mib:5.0f} MiB{'' if ok else ' (no)'}" for P, t, mib, ok in rows)
+            print(f"  {n:5} nodes: " + (f"best {n // b[0]}x{b[0]} {b[1]:6.0f} ms, "
                                         f"{1e3 / b[1]:.3f} tok/s, {100 * single / b[1]:4.0f}% of one node"
-                                        if b else "nothing fits") + f"   [{alls}]")
+                                        if b else "nothing fits" if rows else "no layout") + f"   [{alls}]")
         fits = [n for n, b in best.items() if b]
-        top = min((n for n in fits if best[n][4]), key=lambda n: best[n][1], default=None)
-        print(f"  fewest nodes that fit: {fits[0] if fits else '-'}; fastest (P <= 16): {top} nodes"
+        top = min(fits, key=lambda n: best[n][1], default=None)
+        print(f"  fewest nodes that fit: {fits[0] if fits else '-'}; fastest: {top} nodes"
               + (f", {1e3 / best[top][1]:.3f} tok/s" if top else ""))
         res[dev] = (single, best, fits[0] if fits else None, top)
     fig_device_curves(res, name, title)
@@ -587,13 +581,8 @@ def fig_device_curves(res, name, title):
         ns = [n for n, b in best.items() if b]
         style = dict(color=colors[dev], ls="--" if dev == "pi5" else "-", lw=1.5 if dev == "pi5" else 2)
         for ax, f in ((axes[0], lambda b: 1e3 / b[1]), (axes[1], lambda b, s=single: 100 * s / b[1])):
-            real = [n for n in ns if best[n][4]]
-            ax.plot(real, [f(best[n]) for n in real], label=names[dev], **style)
-            hyp = [n for n in ns if not best[n][4]]
-            if hyp:     # P = 32: a split the engine does not have
-                last = [real[-1]] if real else []
-                ax.plot(last + hyp, [f(best[n]) for n in last + hyp], color=colors[dev], ls=":", lw=1.5)
-            ax.plot(real, [f(best[n]) for n in real], ls="none", marker="o", markersize=5, color=colors[dev],
+            ax.plot(ns, [f(best[n]) for n in ns], label=names[dev], **style)
+            ax.plot(ns, [f(best[n]) for n in ns], ls="none", marker="o", markersize=5, color=colors[dev],
                     markeredgecolor=fg.SURF, markeredgewidth=1.5)
             if top:
                 ax.plot([top], [f(best[top])], ls="none", marker="*", markersize=13, color=colors[dev],
@@ -602,10 +591,10 @@ def fig_device_curves(res, name, title):
                 ax.axvline(first, color=colors[dev], lw=0.8, alpha=0.35)
     missing = [names[dev] for dev, (_, best, _, _) in res.items() if not any(best.values())]
     if missing:
-        axes[0].text(0.99, 0.98, "no layout up to 1024 nodes fits a node of: " + ", ".join(missing),
+        axes[0].text(0.99, 0.98, "no layout up to 640 nodes fits a node of: " + ", ".join(missing),
                      transform=axes[0].transAxes, ha="right", va="top", fontsize=8.5, color=fg.INK2)
     for ax in axes:
-        fg.log2_axis(ax, [n for n in CURVE_NODES if n not in (384, 640, 768)], lambda v: f"{v:g}")
+        fg.log2_axis(ax, [n for n in CURVE_NODES if n not in (384, 640)], lambda v: f"{v:g}")
         ax.set_xlabel("nodes")
     axes[0].set_yscale("log")
     axes[0].yaxis.set_major_locator(FixedLocator([0.25, 0.5, 1, 2, 4]))
@@ -617,8 +606,8 @@ def fig_device_curves(res, name, title):
     axes[1].set_title("Against one device of the same kind")
     axes[1].axhline(100, color=fg.AXIS, lw=1)
     axes[0].legend(loc="lower left", fontsize=8.5)
-    fig.text(0.01, -0.07, "Star: fastest node count. Faint vertical line: the fewest nodes whose shard fits a "
-                          "node's memory (none left of it). Dotted: P = 32, a split the engine does not have.",
+    fig.text(0.01, -0.07, "Star: fastest node count. Faint vertical line: the fewest nodes whose heaviest node "
+                          "fits a node's memory by the runtime's budget (none left of it).",
              ha="left", va="top", fontsize=8, color=fg.INK2)
     fg.footer(fig, "analysis/speed_model.py --devices: the math model fitted on pi5 runs, scaled by "
                    "emulator/devices.py; access switches of 32 nodes, 2048 tokens of context; 2026-12-08 (provisional)")
@@ -633,70 +622,68 @@ def fig_device_curves(res, name, title):
 
 STORAGE_MBS = (20, 100, 500)    # a node's storage read rate, MB/s: the compute node's (20) and two faster
 STORAGE_NODES = (1, 16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 208, 224, 240, 256)
-OVERHEAD_MIB = 28               # a node's memory but its weights and cache, loaded (docs/results/fewest-nodes.md)
 STORAGE_MEASURED = [(1, 12.82), (224, 3.68)]    # s a token, all in memory (docs/results/fewest-nodes.md)
 
 
-def storage_node(c, m, a, b, P, rows, memory_mib, ctx=2048):
-    """one node of split layers a..b over P nodes (with the head's rows `rows`, or None) whose weights beyond
-    its memory are read from its storage each token: (bytes stored, bytes read from storage a token of what a
-    token reads whole, of its routed experts on average, of its routed experts as the busiest node of the
-    stage). In memory first what a token reads whole (all but the routed experts, the head's rows), then
-    the routed experts, the same share of each layer's (routing taken as uniform: no expert is hotter); a
-    token's experts not in memory are read once its router has chosen them; while anything is read from
-    storage, room for one layer of it is kept in memory. The tables (token embeddings, PLE) are read by
-    rows from the model's files already (model/tables.h) and count for nothing here."""
+def storage_node(c, m, st, P, memory_mib):
+    """the heaviest node of a stage of split layers over P nodes (st: the stage's budget, layouts.budgets())
+    whose weights beyond what its memory holds are read from its storage each token: (bytes stored, bytes read
+    from storage a token of what a token reads whole, of its routed experts on average, of its routed experts
+    as the busiest node of the stage), or None if what the node holds besides its weights leaves no room for
+    one layer of them. The room for weights: the node's memory less the larger of what else its budget holds
+    running (state, values, graphs, network, checkpoints, fixed) or loading (the load's buffers, fixed). In it
+    first what a token reads whole (all but the routed experts, the head's rows), then the routed experts, the
+    same share of each layer's (routing taken as uniform: no expert is hotter); a token's experts not in memory
+    are read once its router has chosen them; while anything is read from storage, room for one layer of it is
+    kept in memory. The tables (token embeddings, PLE) are read by rows from the model's files (model/tables.h)
+    and count for nothing here."""
     per = layoutmod.split_layer(c, P, "read")
-    layers = range(a, b + 1)
+    layers = range(st["first"], st["last"] + 1)
     whole_l = [per[il] - NU / P * m.exp[il] for il in layers]
-    whole = sum(whole_l) + (layoutmod.shard_bytes(c, *rows) if rows else 0)
-    exp_stored = sum(E / P * m.exp[il] for il in layers)
-    exp_avg = sum(NU / P * m.exp[il] for il in layers)
-    exp_max = sum(max_experts(P) * m.exp[il] for il in layers)
-    budget = (memory_mib - OVERHEAD_MIB) * MIB - ctx * sum(c["cache"][a:b + 1])
+    exp_stored = st["experts"]
+    whole = st["held"] - exp_stored
+    exp_avg = exp_stored * NU / E
+    exp_max = exp_stored * max_experts(P) * P / E
+    budget = memory_mib * MIB - max(st["running"] - st["held"], st["load_buffers"] + st["fixed_loading"])
     if whole > budget:
         budget -= max(whole_l)
     if whole + exp_stored > budget:
         budget -= max(max_experts(P) * m.exp[il] for il in layers)
-    res_whole = min(whole, max(budget, 0))
-    f = min(exp_stored, max(budget - res_whole, 0)) / exp_stored
+    if budget < 0:
+        return None
+    res_whole = min(whole, budget)
+    f = min(exp_stored, budget - res_whole) / exp_stored
     return whole + exp_stored, whole - res_whole, (1 - f) * exp_avg, (1 - f) * exp_max
 
 
 def storage_layouts(cur, device="duo256m", nodes=STORAGE_NODES):
-    """for each node count, every layout (split layers in stages of P; one node alone), with what each
-    stage's slowest node reads from storage a token: [(n, G, P, MiB stored by the node storing most, ms with
-    everything in memory (this model), reads {rate: (on demand, all hidden)})]. On demand: a stage waits for
-    its slowest node's reads. All hidden: what a token reads whole is read meanwhile (behind the other stages'
-    turns and its own compute), only the routed experts are waited for; a bound (reading ahead takes memory
-    this does not count)."""
+    """for each node count, every layout (split layers in stages of P; one node alone) whose nodes have room
+    for one layer of weights, the layers divided as the runtime divides them, with what each stage's heaviest
+    node reads from storage a token: [(n, G, P, MiB stored by the node storing most, ms with everything in
+    memory (this model), reads {rate: (on demand, all hidden)})]. On demand: a stage waits for its heaviest
+    node's reads. All hidden: what a token reads whole is read meanwhile (behind the other stages' turns and its
+    own compute), only the routed experts are waited for; a bound (reading ahead takes memory this does not
+    count)."""
     x = cur.on(device)
     c, m = x.c, x.m
+    lay = layoutmod.budgets(cur.model, max(nodes), memory_mib=x.memory_mib)
     out = []
     for n in nodes:
-        for P in ((1,) if n == 1 else (2, 4, 8, 16)):
-            if n % P or n // P > m.L:
+        for P in ((1,) if n == 1 else SPLIT_P):
+            if n % P or (n // P, P) not in lay:
                 continue
-            if P == 1:
-                ranges, hrows = [(0, m.L - 1)], [(0, c["vocab"])]
-                t0 = x.single()
-            else:
-                ranges, hrows = layoutmod.split_layout(c, n, P)
-                t0 = x.split(ranges, P)
-            stages = []
-            for g, (a, b) in enumerate(ranges):
-                last = g == len(ranges) - 1
-                stages.append([storage_node(c, m, a, b, P, hrows[r] if last else None, x.memory_mib)
-                               for r in range(P)])
-            stored = max(s[0] for st in stages for s in st)
+            ranges = [(st["first"], st["last"]) for st in lay[n // P, P]]
+            t0 = x.single() if P == 1 else x.split(ranges, P)
+            stages = [storage_node(c, m, st, P, x.memory_mib) for st in lay[n // P, P]]
+            if None in stages:
+                continue
             reads = {}
             for mbs in STORAGE_MBS:
                 rate = mbs * 1e6
-                demand = t0 + sum(max(s[1] + s[3] for s in st) for st in stages) / rate
-                hidden = max(t0 + sum(max(s[3] for s in st) for st in stages) / rate,
-                             max(s[1] + s[2] for st in stages for s in st) / rate)
-                reads[mbs] = (demand, hidden, max(s[1] + s[3] for st in stages for s in st))
-            out.append((n, len(ranges), P, stored / MIB, t0, reads))
+                demand = t0 + sum(s[1] + s[3] for s in stages) / rate
+                hidden = max(t0 + sum(s[3] for s in stages) / rate, max(s[1] + s[2] for s in stages) / rate)
+                reads[mbs] = (demand, hidden, max(s[1] + s[3] for s in stages))
+            out.append((n, len(ranges), P, max(s[0] for s in stages) / MIB, t0, reads))
     return x, out
 
 
@@ -704,12 +691,14 @@ def storage_curve(cur, name="storage_curve"):
     """weights read from storage: the fastest layout at each node count with each storage rate; a figure
     runs/figures/<name>.svg"""
     x, rows = storage_layouts(cur)
-    print(f"duo256m, {x.memory_mib} MiB a node ({OVERHEAD_MIB} MiB of it not weights), the weights beyond it "
-          f"read from storage each token; one node with all the weights in memory {x.single():.2f} s (this model)")
+    print(f"duo256m, {x.memory_mib} MiB a node, what it holds besides its weights as the runtime budgets it "
+          f"(runtime/budget.h), the weights beyond the rest read from storage each token; one node with all the "
+          f"weights in memory {x.single():.2f} s (this model)")
     best = {}
     for mbs in STORAGE_MBS:
         print(f"storage {mbs} MB/s: nodes, layout, MiB stored a node (most), s a token with all in memory "
-              f"(this model), MiB read from storage a token (a stage's slowest node), s a token on demand, "
+              f"(this model), MiB read from storage a token (the most a stage's heaviest node reads), s a token "
+              f"on demand, "
               f"with what a token reads whole hidden")
         for n in sorted({r[0] for r in rows}):
             cand = [r for r in rows if r[0] == n]
@@ -719,11 +708,15 @@ def storage_curve(cur, name="storage_curve"):
             others = "  ".join(f"{r[1]}x{r[2]} {r[5][mbs][0]:.2f}" for r in cand if r is not b)
             print(f"  {n:4} {b[1]:3}x{b[2]:<3} {b[3]:7.0f} MiB  {b[4]:6.2f} s  {mib / MIB:7.1f} MiB  "
                   f"{d:7.2f} s  {h:7.2f} s   [{others}]")
-    fig_storage(best, sorted({r[0] for r in rows}), name)
+    held = [r for r in rows if r[5][STORAGE_MBS[0]][2] == 0]      # nothing read from storage
+    fewest = min(held, key=lambda r: (r[0], r[4]), default=None)
+    print("the fewest nodes that hold their weights by the budget: " +
+          (f"{fewest[0]} ({fewest[1]} x {fewest[2]})" if fewest else "none up to 256"))
+    fig_storage(best, sorted({r[0] for r in rows}), fewest, name)
     return best
 
 
-def fig_storage(best, ns, name):
+def fig_storage(best, ns, fewest, name):
     colors = {20: fg.S[0], 100: fg.S[1], 500: fg.S[2]}
     fig, ax = plt.subplots(figsize=(7.5, 4.4))
     for mbs in STORAGE_MBS:
@@ -733,18 +726,21 @@ def fig_storage(best, ns, name):
                 label=f"storage {mbs} MB/s, whole reads hidden")
     ax.plot(*zip(*STORAGE_MEASURED, strict=True), ls="none", marker="x", markersize=8, mew=2, color=fg.INK,
             label="measured, all in memory (one node: 20 GiB)")
-    ax.axvline(224, color=fg.AXIS, lw=0.8)
+    if fewest:
+        ax.axvline(fewest[0], color=fg.AXIS, lw=0.8)
     ax.set_yscale("log")
     ax.set_xticks([1, 32, 64, 96, 128, 160, 192, 224, 256])
     ax.set_xlabel("nodes")
     ax.set_ylabel("s per token (one request)")
     ax.set_title("Weights beyond a node's memory read from its storage each token")
     ax.legend(fontsize=8, loc="upper right")
-    fig.text(0.01, -0.04, "Vertical line: the fewest nodes that load in 200 MiB today (224). 192 as 24 x 8 holds "
-                          "its weights once loaded, but its loading needs more than 200 MiB.",
-             ha="left", va="top", fontsize=8, color=fg.INK2)
+    if fewest:
+        fig.text(0.01, -0.04, f"Vertical line: the fewest nodes whose heaviest node holds its weights in 200 MiB "
+                              f"with all else the runtime's budget counts, loading or running ({fewest[0]}, "
+                              f"{fewest[1]} x {fewest[2]}).", ha="left", va="top", fontsize=8, color=fg.INK2)
     fg.footer(fig, "analysis/speed_model.py --storage: duo256m nodes (200 MiB), the model fitted on pi5 runs; "
-                   "routing uniform; 2048 tokens of context")
+                   "memory by runtime/budget.h, the values in flight what fits; routing uniform; 2048 tokens of "
+                   "context")
     out = ROOT / "runs" / "figures" / f"{name}.svg"     # exploring, not docs/: not tracked
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, bbox_inches="tight", pad_inches=0.15, metadata={"Date": None})
@@ -1085,10 +1081,10 @@ def main():
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description="the performance model; --scale: the current engine's")
-    ap.add_argument("--scale", action="store_true", help="the current engine's fit and layouts to 1024 nodes")
+    ap.add_argument("--scale", action="store_true", help="the current engine's fit and layouts to 640 nodes")
     ap.add_argument("--fit", metavar="LIST", help="--scale: the runs to fit on (runs/old/scale/fit-*.txt)")
     ap.add_argument("--topo", metavar="LIST", help="--scale: topology runs to check (runs/old/scale/topo-*.txt)")
-    ap.add_argument("--devices", action="store_true", help="the three devices' curves from 8 to 1024 nodes")
+    ap.add_argument("--devices", action="store_true", help="the three devices' curves from 8 to 640 nodes")
     ap.add_argument("--model", metavar="GGUF", help="--devices: another model of the same architecture (its first "
                     "shard; the headers are enough)")
     ap.add_argument("--storage", action="store_true", help="duo256m nodes reading the weights beyond their memory "

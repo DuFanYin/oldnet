@@ -31,8 +31,26 @@ bytes, and an op reads the rest of what it reads and writes from the device's me
 is 512 KiB for every device, the value every measurement so far used: the devices' own caches are not known
 here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core; the Duo 256M's Cortex-A53 is not documented); the
 device's own is a change of this number only.
+
+A socket's buffers are bounded by the device's kernel, not its hardware: net.core.rmem_max and wmem_max, the
+most a process may ask for a socket's receive and send buffer (the kernel counts twice what is asked). They are
+the settings of the OS image the spec assumes, rmem_max and wmem_max here, in bytes. A stock Linux kernel's
+default is 212992 (208 KiB), far less than a node's UDP socket asks: at chunk 8, 400 KB to receive a chunk's
+hidden states, and 1.1 MB for a stage's partial sums by multicast with 16 nodes a layer (runtime/net.cpp,
+udp_bufs). The image this spec assumes, for every device, sets both to 4194304 (4 MiB) in its sysctl.d, the
+value of the container and the host (12-13). For the duo256m that is what costs nothing to allow: a socket's
+buffers count in the node's 200 MiB as its budget charges them (runtime/budget.h, network), so the limit bounds
+what one socket may ask, not what a node takes; 4 MiB holds every socket of the study's layouts at chunk 8 (the
+most one asks is 1.1 MB) with room for longer chunks; and a run on the host as a user without CAP_NET_ADMIN meets
+the same limit as the device. host: the machine's own (/proc/sys/net/core), read when the plan is made. A plan
+whose sockets ask more than its device's limits is refused before anything starts (the plan's socket_max line);
+a node with CAP_NET_ADMIN forces its buffers to what its budget asks, so never beyond the device's limits, and
+one without it gets the host's limit and does not start if that is less (the host does not meet the spec).
 """
 from dataclasses import dataclass
+from pathlib import Path
+
+SOCKET_MAX = 4194304    # bytes: net.core.rmem_max and wmem_max of the OS image the spec assumes
 
 
 @dataclass(frozen=True)
@@ -46,6 +64,8 @@ class Device:
     cache_kib: int = 512    # a core's cache, the padding's (model/pad.h, Cache)
     storage_mbs: float = 0  # its storage's rate, MB/s (0: not emulated)
     storage_ms: float = 0   # its storage's latency: a read or write waits this long besides its bytes
+    rmem_max: int | None = SOCKET_MAX   # its kernel's net.core.rmem_max, bytes; None: the machine's own
+    wmem_max: int | None = SOCKET_MAX   # its kernel's net.core.wmem_max, bytes; None: the machine's own
 
 
 DEVICES = {
@@ -54,8 +74,17 @@ DEVICES = {
     "duo256m": Device(0.4, (22.4, 22.4), "100mbit", 200, dilation=1, graph_cap=16, storage_mbs=20, storage_ms=0.5),
     "pi5": Device(10, (2.1, 4.35)),
     "laptop": Device(20, None),
-    "host": Device(10, None),
+    "host": Device(10, None, rmem_max=None, wmem_max=None),
 }
+
+
+def socket_max(device):
+    """the device's socket limits, bytes (net.core.rmem_max, wmem_max): its OS image's, or with device None or
+    host, the machine's own"""
+    d = DEVICES[device] if device else None
+    if d and d.rmem_max and d.wmem_max:
+        return d.rmem_max, d.wmem_max
+    return tuple(int(Path(f"/proc/sys/net/core/{k}").read_text()) for k in ("rmem_max", "wmem_max"))
 
 
 def cpu_padding(device, dilation, cpu=None):

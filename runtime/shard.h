@@ -4,8 +4,8 @@
 // read from storage take as long as it would. A shard the storage does not hold is first fetched over the network from the node the
 // protocol names (fetch.h): as many bytes as the shard's, as fast as the links and the source let them
 // go; a fetch that fails is a read that fails. A load begins once the requests' threads are done; the
-// old shard goes first. A newer load leaves an older one where it is (its fetch and its storage time
-// stop; the protocol drops what is not of its load epoch).
+// old shard goes first. A newer load leaves an older one where it is (its read, its fetch and its storage
+// time stop; the protocol drops what is not of its load epoch), as a node asked to end does.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "model/runner.h"
+#include "runtime/budget.h"
 #include "runtime/plan.h"
 #include "runtime/turns.h"
 
@@ -28,10 +29,15 @@ struct ShardSlot {
 		std::function<void(int shard)> fetched;			// now in this node's storage
 	};
 	ShardSlot(const Plan &p, ggml_backend_t be, Turns &cpu, Hooks hooks);
-	~ShardSlot();		// a load under way stops where it can and is waited for
+	~ShardSlot();		// a load under way stops (stop()) and is waited for
+	// A load under way stops where it is, within a piece of the weights read (model/weights.h), a product
+	// measured, or a wait of its fetch; and no more loads begin. Its CPU goes back as it stops: called before the
+	// requests' threads are waited for, which may wait for the CPU.
+	void stop();
 
-	// what shard is, of the plan's layout
+	// what shard is, of the plan's layout: its stage's layers as the budget divides them
 	Slice slice_of(int shard) const;
+	Budget budget;			// a node's memory in the plan's layout, by stage (runtime/budget.h)
 	// Read shard for the load of epoch, from node from's storage first if this one's does not hold it
 	// (stored false; from < 0: from nowhere, it fails), once ready() (asked now and then). The loop's
 	// thread; a newer load replaces it.
@@ -53,10 +59,10 @@ private:
 		uint64_t no = 0;
 	};
 	const Plan &plan;
+	ProductCosts costs;		// the plan's (none: a node measures its own)
 	ggml_backend_t be;
 	Turns &cpu;
 	Hooks hooks;
-	int n_layer = 0;
 	int64_t n_vocab = 0;
 	std::mutex mu;			// asked, stopping
 	std::condition_variable cv;

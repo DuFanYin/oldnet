@@ -112,7 +112,8 @@ class Device(unittest.TestCase):
     def test_plan(self):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
-        for want in ("pad 21.4 21.4 0.4", "cache_kib 512", "storage_mbs 20", "storage_ms 0.5"):
+        for want in ("pad 21.4 21.4 0.4", "cache_kib 512", "storage_mbs 20", "storage_ms 0.5",
+                     "socket_max 4194304 4194304"):
             self.assertIn(want, lines)
 
     def test_no_bandwidth_groups(self):

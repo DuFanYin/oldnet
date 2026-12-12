@@ -3,6 +3,19 @@
 //   model-info --info <model.gguf> [--layers a-b]   the model's metadata and tensors (of layers a-b)
 //   model-info --costs <model.gguf>                 bytes each layer reads per token and stores, and the
 //                                                   model's shape (analysis/layouts.py lays the model out with them)
+//   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
+//                                                   item (runtime/budget.h); exit 1 if the heaviest node does not fit
+//                                                   the plan's memory (experiments/run asks before a run)
+//   model-info --layout <model.gguf> G P [--stages F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none]
+//              [--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
+//                                                   the same for G stages of P nodes and the settings' defaults (or
+//                                                   these), the layers divided by the budget or as --stages says (each
+//                                                   stage's first layer but the first's)
+//   model-info --layouts <model.gguf> [--nodes N] [--ctx N] [--memory MIB]
+//                                                   every layout of G stages of P nodes, at most N nodes (256), as
+//                                                   --layout gives it: one line a stage, for analysis/layouts.py
+// With a memory, the chunks in flight are what fits it (runtime/budget.h, layout_budget); with the device's socket
+// limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not fit at all.
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -12,6 +25,9 @@
 #include "ggml.h"
 #include "model/gguf_model.h"
 #include "model/model.h"
+#include "model/runner.h"
+#include "runtime/budget.h"
+#include "runtime/plan.h"
 
 static void info(const std::string &path, int la, int lb)
 {
@@ -89,26 +105,133 @@ static void costs(const std::string &path)
 	printf("arch %d %d %d %d %d %d\n", E, U, hp.n_embd, hp.hc, hp.ssm_vheads, hp.ssm_state);
 }
 
+// one line a stage of a layout's budget, for analysis/layouts.py: G P g first last, then in bytes its weights,
+// the routed experts of them, state, values kept, in flight, graphs, network, checkpoints, scratch, fixed, page
+// tables, the load's buffers, fixed loading, the page tables loading, running, loading, peak, what a token
+// reads, the tables stored; and the chunks in flight the layout's budget is for (with --memory: what fits)
+static void stage_lines(const Budget &b, int G, int P)
+{
+	for (const NodeBudget &n : b.node) {
+		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.fixed_loading;
+		printf("stage %d %d %d %d %d", G, P, n.g, n.first, n.last);
+		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.state, n.values_kept, n.values_in_flight, n.graphs,
+				    n.network, n.checkpoints, n.stage.scratch, n.fixed, n.pages(), n.stage.load.bytes(),
+				    n.fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read,
+				    n.stage.tables, (uint64_t)b.chunks_in_flight })
+			printf(" %llu", (unsigned long long)x);
+		printf("\n");
+	}
+}
+
+[[noreturn]] static void usage()
+{
+	die("usage: model-info --info <model> [--layers a-b]\n       model-info --costs <model>\n"
+	    "       model-info --budget <plan>\n"
+	    "       model-info --layout <model> G P [--stages F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none] "
+	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
+	    "       model-info --layouts <model> [--nodes N] [--ctx N] [--memory MIB]");
+}
+
 int main(int argc, char **argv)
 {
-	int la = -1, lb = -1;
-	std::string what, path;
-	for (int i = 1; i + 1 < argc; i++) {
+	int la = -1, lb = -1, G = 0, P = 0, ctx = 2048, store = 1, nodes = 256;
+	int64_t graph_cap = -1;
+	uint64_t memory = 0;
+	SocketMax sock;
+	std::string what, path, stages;
+	std::vector<std::string> sets;
+	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
-		if (a == "--info" || a == "--costs") {
+		auto next = [&]() -> const char * {
+			if (i + 1 >= argc)
+				usage();
+			return argv[++i];
+		};
+		if (a == "--info" || a == "--costs" || a == "--budget" || a == "--layouts") {
 			what = a;
-			path = argv[++i];
+			path = next();
+		} else if (a == "--layout") {
+			what = a;
+			path = next();
+			G = atoi(next());
+			P = atoi(next());
 		} else if (a == "--layers") {
-			if (sscanf(argv[++i], "%d-%d", &la, &lb) != 2)
-				what.clear();
-		} else
-			what.clear();
+			if (sscanf(next(), "%d-%d", &la, &lb) != 2)
+				usage();
+		} else if (a == "--stages")
+			stages = next();
+		else if (a == "--ctx")
+			ctx = atoi(next());
+		else if (a == "--store")
+			store = atoi(next());
+		else if (a == "--nodes")
+			nodes = atoi(next());
+		else if (a == "--graph-cap") {
+			const std::string v = next();
+			graph_cap = v == "none" ? INT64_MAX : (int64_t)(atof(v.c_str()) * 1048576);
+		} else if (a == "--memory")
+			memory = (uint64_t)(atof(next()) * 1048576);
+		else if (a == "--socket-max") {
+			if (sscanf(next(), "%lld,%lld", (long long *)&sock.rmem, (long long *)&sock.wmem) != 2 || sock.rmem <= 0 ||
+			    sock.wmem <= 0)
+				usage();
+		} else if (a == "--set")
+			sets.push_back(next());
+		else
+			usage();
 	}
 	if (what.empty())
-		die("usage: model-info --info <model> [--layers a-b]\n       model-info --costs <model>");
+		usage();
 	if (what == "--info")
 		info(path, la, lb);
-	else
+	else if (what == "--costs")
 		costs(path);
+	else if (what == "--budget") {
+		const Plan p = read_plan(path);
+		const Budget b = plan_budget(p);
+		printf("layout %d x %d, ctx %d, chunk_len %d, chunks in flight %d, graph cap %s\n", p.lay.G, p.lay.P, p.lay.set.ctx,
+		       p.lay.set.chunk_len, p.lay.set.chunks_in_flight,
+		       p.graph_cap == INT64_MAX ? "none" : strf("%.1f MiB", (p.graph_cap < 0 ? GRAPH_CAP : (uint64_t)p.graph_cap) / 1048576.0).c_str());
+		b.print(stdout);
+		return b.fits() ? 0 : 1;
+	} else {
+		GgufModel g;
+		g.open(path);
+		Hparams hp;
+		hp.load(g);
+		auto layout = [&](int G_, int P_) {
+			Layout lay = ring_layout(G_, P_, G_ * P_, store, 0);
+			lay.set.ctx = ctx;
+			for (const std::string &kv : sets) {
+				const size_t eq = kv.find('=');
+				if (eq == std::string::npos || !set_setting(lay.set, kv.substr(0, eq), kv.substr(eq + 1)))
+					die("--set %s: no such setting, or not a value of it", kv.c_str());
+			}
+			return lay;
+		};
+		if (what == "--layout") {
+			if (G < 1 || G > hp.n_layer || !hp.splits(P))
+				die("%d stages of %d nodes: 1 to %d stages, and nodes a layer splits over", G, P, hp.n_layer);
+			Stages given;
+			if (!stages.empty()) {
+				given.first.push_back(0);
+				for (size_t at = 0; at < stages.size();) {
+					const size_t comma = stages.find(',', at);
+					given.first.push_back(atoi(stages.substr(at, comma - at).c_str()));
+					at = comma == std::string::npos ? stages.size() : comma + 1;
+				}
+				given.first.push_back(hp.n_layer);
+				for (int k = 1; k < (int)given.first.size(); k++)
+					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
+						die("--stages: %d first layers, rising, of 1 to %d", G - 1, hp.n_layer - 1);
+			}
+			const Budget b = layout_budget(g, layout(G, P), graph_cap, memory, sock, stages.empty() ? nullptr : &given);
+			b.print(stdout);
+			return b.fits() ? 0 : 1;
+		}
+		for (int P_ = 1; P_ <= nodes; P_++)	// --layouts
+			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++)
+				stage_lines(layout_budget(g, layout(G_, P_), graph_cap, memory), G_, P_);
+	}
 	return 0;
 }

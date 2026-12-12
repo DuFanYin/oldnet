@@ -404,6 +404,7 @@ struct World {
 	void late_callback(int n, const Fake::Run &r);	// FakeConfig::late_cb
 	std::vector<char> state_blob(int shard, const Fake::St &st) const;
 	size_t state_bytes(int32_t n_past) const;	// ... its size
+	size_t checkpoint_most() const;			// ... the largest (of state_pos positions)
 	void mem_tick();				// FakeConfig::mem_mb, every 100 ms
 	std::vector<std::string> mem_over;
 	double mem_most = 0;

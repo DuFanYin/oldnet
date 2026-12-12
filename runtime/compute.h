@@ -60,6 +60,7 @@ struct RealCompute : Compute {
 	} times[2];
 	// and the graphs the shard's Runner keeps, since the shard was loaded (model/runner.h)
 	std::string times_line() const;
+	const Budget &budget() const { return slot.budget; }	// a node's memory in the plan's layout
 
 private:
 	mutable std::mutex graphs_mu;

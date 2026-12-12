@@ -5,11 +5,22 @@
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
 //             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS]
-//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--ops FILE [--meter FILE]]
+//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--ctx N] [--layers A-B]
+//             [--ops FILE [--meter FILE]] [--graphs FILE]
+//   pad-bench --model M --layout G P --calibrate [--cols N]
 //
+// --calibrate: the products' costs (model/pad.h, ProductCosts) of every shard of the layout, for steps of up to
+// N tokens (8 unless given), measured once on the CPU it runs on, as the plan's lines (runtime/plan.h) on
+// stdout: experiments.run's, made before a run's nodes start, for every node alike. Of each kind of weights the
+// layout's shards hold (their union) only the largest matrix is read. What it measured, where (the CPU, how
+// busy its core's other thread was meanwhile) and in how long go to stderr.
 // --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
 // storage_ms lines (runtime/plan.h; experiments.run writes them from emulator/devices.py).
-// The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr.
+// The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr, with how busy
+// the other thread of the core it ran on was meanwhile.
+// The shard's layers are its stage's as the runtime divides them (runtime/budget.h), or A-B (--layers); its
+// state holds --ctx positions (default: the prompt's and the steps'). The model's metadata is dropped before
+// the shard loads, as a node drops it.
 // --settle-spin: waiting until the work is due by spinning (the thread never idle).
 // --start-at: CLOCK_MONOTONIC ns to start the first step at (every node's clock is the host's), so
 // that several of them step at once. --graph-cap: the Runner's cap on the graphs it keeps (runner.h).
@@ -18,11 +29,14 @@
 // overhead, the device's compute and its time charged,
 // and with --meter the bytes the counter in that file (resctrl's mbm_total_bytes of the process's group) went
 // up by over the op.
+// --graphs: after each step, each graph kept, tab separated: its key (model/graph_cache.h), its nodes, its
+// metadata's bytes and its buffer's.
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
 // gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
-// process's heap in use (malloc's: its arena and its mapped blocks), and the reads from the device's storage
-// (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), and
-// of the ops' memory time what is beyond their compute (the device waiting on its memory).
+// process's heap in use (malloc's: its arena and its mapped blocks), the reads from the device's storage
+// (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), of
+// the ops' memory time what is beyond their compute (the device waiting on its memory); and the most so far of
+// the Runner's scratch, of a graph built to be kept and not kept, and of ggml's work buffer (GraphStats).
 // While a node sleeps, its CPU must not idle, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (emulator/cgroup.py, burners_on).
@@ -35,15 +49,22 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/clock.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
+#include "model/built.h"
 #include "model/gguf_model.h"
+#include "model/graph_cache.h"
 #include "model/model.h"
 #include "model/runner.h"
+#include "runtime/budget.h"
 
 namespace {
 
@@ -76,6 +97,62 @@ uint64_t fnv(const std::vector<float> &v)
 	return h;
 }
 
+// --calibrate: every shard's kinds of weights, as their nodes would load them (Weights::placed), the largest
+// matrix of each kind read (into its node's buffer type), the kinds measured; the plan's lines out
+int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
+{
+	const int G = st.G();
+	const uint64_t t0 = mono_ns();
+	struct Rep {
+		int shard = -1;
+		std::string name;
+		size_t bytes = 0;	// a matrix's
+	};
+	std::map<std::tuple<int, std::string, int64_t, bool>, Rep> kinds;
+	auto slice_of = [&](int s) { return shard_slice(st, P, s / P, s % P, hp.n_vocab); };
+	for (int s = 0; s < G * P; s++)
+		for (const Placed &w : Weights::placed(g, shard_spec(hp, slice_of(s), true))) {
+			if (w.n_dims < 2)
+				continue;
+			Rep &r = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
+			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
+			if (r.shard < 0 || bytes > r.bytes || (bytes == r.bytes && w.name < r.name))
+				r = { s, w.name, bytes };
+		}
+	std::map<int, std::set<std::string>> by_shard;
+	for (const auto &[k, r] : kinds)
+		by_shard[r.shard].insert(r.name);
+	g.drop_metadata();
+	std::vector<std::unique_ptr<Weights>> held;
+	std::vector<const ggml_tensor *> reps;
+	size_t read = 0;
+	for (const auto &[s, names] : by_shard) {
+		WeightSpec spec = shard_spec(hp, slice_of(s), true);
+		spec.want = [&names](const std::string &n) { return names.count(n) > 0; };
+		held.push_back(std::make_unique<Weights>());
+		held.back()->load(g, spec);
+		for (const auto &[n, t] : held.back()->index)
+			reps.push_back(t);
+		read += held.back()->bytes;
+	}
+	const uint64_t t1 = mono_ns();
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	SiblingLoad sib;
+	sib.start();
+	const ProductCosts costs = ProductCosts::measure(be, reps, cols, hp.n_used);
+	const std::string where = sib.line();
+	if (costs.kinds.size() != kinds.size())
+		die("%zu kinds of weights in the layout's shards, %zu measured", kinds.size(), costs.kinds.size());
+	for (const std::string &l : costs.lines())
+		printf("%s\n", l.c_str());
+	fprintf(stderr, "products of the %d shards of %d x %d: %zu kinds, %.1f MiB of weights read in %.2f s, measured in "
+		"%.2f s on %s: %s\n", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (mono_ns() - t1) / 1e9,
+		where.c_str(), costs.str().c_str());
+	ggml_backend_free(be);
+	return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -87,7 +164,10 @@ int main(int argc, char **argv)
 	bool settle_spin = false;
 	uint64_t start_at = 0, ar_ns = 0;
 	double graph_cap_mib = -1;
-	std::string ops_path, meter_path;
+	std::string ops_path, meter_path, graphs_path;
+	int ctx = 0, la = -1, lb = -1;
+	bool calibrate = false;
+	int cols = 8;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> const char * {
@@ -127,6 +207,17 @@ int main(int argc, char **argv)
 			ops_path = next();
 		else if (a == "--meter")
 			meter_path = next();
+		else if (a == "--graphs")
+			graphs_path = next();
+		else if (a == "--ctx")
+			ctx = atoi(next());
+		else if (a == "--layers") {
+			if (sscanf(next(), "%d-%d", &la, &lb) != 2 || la < 0 || lb < la)
+				die("--layers A-B");
+		} else if (a == "--calibrate")
+			calibrate = true;
+		else if (a == "--cols")
+			cols = atoi(next());
 		else
 			die("unknown option %s", a.c_str());
 	}
@@ -136,12 +227,32 @@ int main(int argc, char **argv)
 	if (dev.padded() && !(dev.cache > 0 && dev.gbs > 0))
 		die("--pad needs the device's bandwidth and --cache-kib (each above 0)");
 
-	GgufModel g;
-	g.open(model);
+	if (ctx <= 0)
+		ctx = n_prompt + n_steps + 1;
+	Slice slice;
 	Hparams hp;
-	hp.load(g);
-	const int64_t n_vocab = g.get("output.weight").meta->ne[1];
-	const Slice slice = shard_slice(G, P, shard / P, shard % P, hp.n_layer, n_vocab);
+	{	// the model's metadata, gone before the shard loads
+		GgufModel g;
+		g.open(model);
+		hp.load(g);
+		Layout lay = ring_layout(G, P, G * P, 1, 0);
+		lay.set.ctx = ctx;
+		const Budget b = layout_budget(g, lay, graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
+		if (calibrate)
+			return products(g, hp, b.stages, P, cols);
+		slice = shard_slice(b.stages, P, shard / P, shard % P, hp.n_vocab);
+		if (la >= 0) {
+			if (lb >= hp.n_layer)
+				die("--layers %d-%d of %d", la, lb, hp.n_layer);
+			slice.first = la;
+			slice.last = lb;
+			if (lb == hp.n_layer - 1)
+				std::tie(slice.head_lo, slice.head_hi) = head_rows(P, shard % P, hp.n_vocab);
+			else
+				slice.head_lo = slice.head_hi = 0;
+		}
+	}
+	malloc_trim(0);
 
 	const uint64_t l0 = mono_ns();
 	Model m;
@@ -150,14 +261,15 @@ int main(int argc, char **argv)
 	ggml_backend_t be = ggml_backend_cpu_init();
 	ggml_backend_cpu_set_n_threads(be, 1);
 	State st;
-	st.init(m, be, n_prompt + n_steps + 1);
+	st.init(m, be, ctx);
 	Runner r(m, be);
 	r.pad.dev = dev;
 	r.pad.settle_spin = settle_spin;
 	if (dev.padded()) {
 		const uint64_t c0 = mono_ns();
-		r.pad.calibrate(be, 8);
-		fprintf(stderr, "products calibrated in %.2f s: %s\n", (mono_ns() - c0) / 1e9, r.pad.costs.str().c_str());
+		const std::string sib = r.pad.calibrate(be, 8, hp.n_used);
+		fprintf(stderr, "products calibrated in %.2f s on %s: %s\n", (mono_ns() - c0) / 1e9, sib.c_str(),
+			r.pad.costs.str().c_str());
 	}
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
@@ -171,6 +283,13 @@ int main(int argc, char **argv)
 			die("cannot write %s", ops_path.c_str());
 		fprintf(ops, "step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\n");
 		r.pad.trace = &trace;
+	}
+	FILE *graphs = nullptr;
+	if (!graphs_path.empty()) {
+		graphs = fopen(graphs_path.c_str(), "w");
+		if (!graphs)
+			die("cannot write %s", graphs_path.c_str());
+		fprintf(graphs, "step\tT\tn_kv\tn_pool\tn_new\tplace\tmx\tflags\tnodes\tmeta\tbuffer\n");
 	}
 	if (!meter_path.empty()) {
 		const int fd = open(meter_path.c_str(), O_RDONLY);
@@ -210,7 +329,7 @@ int main(int argc, char **argv)
 	}
 	printf("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
 	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
-	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\n");
+	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\n");
 	StepOut out;
 	int done = 0;
 	auto len = [&](int at) { return at < n_prompt ? std::min(8, n_prompt - at) : 1; };	// a step's tokens
@@ -228,7 +347,7 @@ int main(int argc, char **argv)
 		const GraphStats gs = r.graph_stats();
 		const struct mallinfo2 mi = mallinfo2();
 		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
-		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, T,
+		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\t%zu\t%zu\t%zu\n", s, T,
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
 		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
@@ -236,7 +355,8 @@ int main(int argc, char **argv)
 		       (unsigned long long)n.cold_bytes, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
 		       gs.kept, gs.bytes, (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted,
 		       mi.uordblks + mi.hblkhd, (unsigned long long)n.storage_ops, (unsigned long long)n.storage_bytes,
-		       (unsigned long long)n.storage_ns, (unsigned long long)n.storage_cpu_ns, (unsigned long long)n.bound_ns);
+		       (unsigned long long)n.storage_ns, (unsigned long long)n.storage_cpu_ns, (unsigned long long)n.bound_ns,
+		       gs.scratch_most, gs.refused_most, gs.work_most);
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];
@@ -246,6 +366,11 @@ int main(int argc, char **argv)
 				(unsigned long long)o.compute, (unsigned long long)o.device, (unsigned long long)o.moved);
 		}
 		trace.clear();
+		if (graphs)
+			r.each_kept([&](const GraphKey &k, const Built &b) {
+				fprintf(graphs, "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%zu\t%zu\n", s, k.T, k.n_kv, k.n_pool, k.n_new,
+					k.place, k.mx, k.flags, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size());
+			});
 		done += T;
 	}
 	return 0;

@@ -2,6 +2,7 @@
 and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner())."""
 import fcntl
 import json
+import math
 import os
 import signal
 import socket
@@ -9,13 +10,14 @@ import struct
 import subprocess
 import time
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 
 from emulator.signals import held
 from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, RUNS
 from experiments.run.measure import MemWatch, counts_time
-from experiments.run.placement import NoRoom, emulated_nodes, leaves_of, place, runner_cpus
+from experiments.run.placement import NoRoom, calibration_core, emulated_nodes, leaves_of, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -46,6 +48,73 @@ def pin_runner(node_cpus):
     _affinity = set(allowed)
     os.sched_setaffinity(0, mine)
     return f"  the run itself (polling, MemWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
+
+
+def products(a, rec, tries=30):
+    """The products' costs (model/pad.h, ProductCosts) for the plan: measured once for the run, for every node
+    alike, before any starts and before the emulator's burners do (pad-bench --calibrate: every kind of weights the
+    layout's shards hold), on one of the nodes' cores whose two threads were idle the second before
+    (calibration_core(): neither over harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and
+    looks again, and after tries it refuses the run. The plan's lines: products, product, and calibrated, which
+    says where and at what clock they were made."""
+    from emulator.cpus import sibling
+    from emulator.harness import SIBLING_BUSY
+    from emulator.stats import CPU_FIELDS, proc_stat
+    from emulator.stats import busy as busy_of
+
+    def busy(t0, t1):
+        out = {}
+        for c in t1:
+            total = sum(t1[c][k] - t0[c][k] for k in CPU_FIELDS)
+            out[c] = (busy_of(t1[c]) - busy_of(t0[c])) / total if total > 0 else 0.0
+        return out
+
+    def freq(c, name):
+        try:
+            return int((Path(f"/sys/devices/system/cpu/cpu{c}/cpufreq") / name).read_text())
+        except (OSError, ValueError):
+            return None
+
+    cpus = parse_list(a.cpus)
+    sib = {c: sibling(c) for c in cpus}
+    cmd = [str(a.bin / "pad-bench"), "--model", str(a.model), "--layout", str(a.stages), str(a.P), "--calibrate",
+           "--cols", str(a.chunk_len)]
+    seen = ""
+    for _ in range(tries):
+        t0 = proc_stat()
+        time.sleep(1)
+        t1 = proc_stat()
+        before = busy(t0, t1)
+        c = calibration_core(cpus, before, sib, SIBLING_BUSY)
+        if c is None:
+            seen = (f"no core of the nodes' {fmt_list(cpus)} with both threads under {SIBLING_BUSY:.0%} busy (the "
+                    f"quietest: " + ", ".join(f"{x} {before.get(x, 0):.0%} and {sib[x]} {before.get(sib[x], 0):.0%}"
+                                             for x in sorted(cpus, key=lambda x: max(before.get(x, 0),
+                                                                                     before.get(sib[x], 0)))[:3]) + ")")
+            continue
+
+        def on_c(c=c):
+            no_core()
+            os.sched_setaffinity(0, {c})
+
+        t0 = proc_stat()
+        p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=on_c)
+        t1 = proc_stat()
+        avg = freq(c, "cpuinfo_avg_freq") or freq(c, "scaling_cur_freq")
+        if p.returncode != 0:
+            raise SystemExit(f"experiments.run: the products' costs: {' '.join(cmd)}: exit {p.returncode}\n{p.stderr}")
+        during = busy(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
+        if during > SIBLING_BUSY:
+            seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
+            continue
+        lo, hi = freq(c, "scaling_min_freq"), freq(c, "scaling_max_freq")
+        clock = (f"{avg / 1000:.0f} MHz on average" if avg else "the clock not known") + (
+            ", locked" if lo is not None and lo == hi else ", not locked")
+        made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy the "
+                f"second before, {during:.0%} meanwhile), {clock}")
+        rec.log(f"  the products' costs, for every node: {made}; {p.stderr.strip().splitlines()[-1][:200]}...")
+        return [line for line in p.stdout.splitlines() if line.strip()] + [made]
+    raise SystemExit(f"experiments.run: the products' costs not measured in {tries} tries: {seen}")
 
 
 def host_ip(ifname="eth0"):
@@ -120,7 +189,7 @@ def place_of(a, d, rec):
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
     def config(**network):
-        cfg = h.pi_nodes(f"run{a.N}", count, f"{a.node_mem or dev.memory_mib}M", 1,
+        cfg = h.pi_nodes(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M", 1,
                          placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
                          loss=a.loss, rate=dev.link, rdt=False, share=share, **network)
         cfg["emulation"]["burn"] = True
@@ -148,6 +217,7 @@ def place_of(a, d, rec):
     if a.topology != "star":
         cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
                      leaves=leaves_of(slot, count, a.N, S, a.P, len(a.prompt), a.leaf_stages))
+    costs = products(a, rec)       # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         topo = st["topo"]
         if [x["cpus"] for x in topo["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
@@ -161,7 +231,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield Emulated(st, padding_lines(a.emulate, 1), slot)
+        yield Emulated(st, padding_lines(a.emulate, 1) + costs, slot)
 
 
 def network_line(a, topo):

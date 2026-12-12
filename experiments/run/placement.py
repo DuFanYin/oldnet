@@ -109,3 +109,12 @@ def runner_cpus(allowed, nodes, core_of):
     (core_of: {cpu: (ccd, core)} of both sets)"""
     taken = {core_of[c] for c in nodes}
     return sorted(c for c in allowed if core_of[c] not in taken)
+
+
+def calibration_core(cpus, busy, sibling_of, bar):
+    """Of cpus (one thread of each of the nodes' cores), the one to measure the products' costs on before the nodes
+    start (procs.products()): the one whose core was the least busy (the busier of its two threads; busy: {cpu:
+    share}), if neither of its threads was busier than bar; None if no core was so quiet"""
+    quiet = [(max(busy.get(c, 0), busy.get(sibling_of.get(c), 0)), c) for c in cpus]
+    quiet = [(b, c) for b, c in quiet if b <= bar]
+    return min(quiet)[1] if quiet else None

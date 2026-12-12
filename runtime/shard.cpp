@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <cstdarg>
+#include <cstdio>
 
+#include "base/util.h"
 #include "runtime/fetch.h"
 #include "runtime/mem.h"
 #include "runtime/net.h"
@@ -12,26 +14,32 @@ ShardSlot::ShardSlot(const Plan &p, ggml_backend_t be_, Turns &cpu_, Hooks hooks
 {
 	GgufModel g;
 	g.open(plan.model);
-	Hparams hp;
-	hp.load(g);
-	n_layer = hp.n_layer;
+	budget = layout_budget(g, plan.lay, plan.graph_cap, plan.memory, plan.sock);
 	n_vocab = g.get("output.weight").meta->ne[1];
+	std::string why;
+	if (!plan.products.empty() && !costs.parse(plan.products, why))
+		die("the plan's products' costs: %s", why.c_str());
 	th = std::thread([this] { run(); });
 }
 
-ShardSlot::~ShardSlot()
+void ShardSlot::stop()
 {
 	{
 		std::lock_guard<std::mutex> g(mu);
 		stopping = true;
 	}
 	cv.notify_all();
+}
+
+ShardSlot::~ShardSlot()
+{
+	stop();
 	th.join();
 }
 
 Slice ShardSlot::slice_of(int shard) const
 {
-	return shard_slice(plan.lay.G, plan.lay.P, plan.lay.stage(shard), plan.lay.rank(shard), n_layer, n_vocab);
+	return shard_slice(budget.stages, plan.lay.P, plan.lay.stage(shard), plan.lay.rank(shard), n_vocab);
 }
 
 void ShardSlot::load(int shard, int from, uint32_t epoch_, bool stored, std::function<bool()> ready)
@@ -97,14 +105,41 @@ void ShardSlot::read(const Ask &a)
 		return;
 	}
 	slice = slice_of(a.shard);
+	// asked between the pieces of the weights read, and between the products measured: a node asked to end, or
+	// a newer load, stops it there (the reading thread holds the CPU meanwhile, which no step wants then)
+	auto stop = [&] {
+		std::lock_guard<std::mutex> g(mu);
+		return stopping || stale(a.no);
+	};
 	model = std::make_unique<Model>();
-	model->load(plan.model, slice, true);
+	if (!model->load(plan.model, slice, true, stop)) {
+		model.reset();
+		cpu.unlock();
+		return;
+	}
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
+	// a product's compute (model/pad.h): the plan's table, made for every node of the run, or measured here
 	const uint64_t c0 = now_ns();
-	runner->pad.calibrate(be, plan.lay.set.chunk_len);	// a product's compute (model/pad.h)
-	const std::string costs = runner->pad.on() ? runner->pad.costs.str() : "";
-	const uint64_t calibrated = now_ns() - c0;
+	std::string told;	// for the log
+	if (runner->pad.on() && !costs.kinds.empty()) {
+		const std::string missing = runner->pad.use(costs, plan.lay.set.chunk_len, model->hp.n_used);
+		if (!missing.empty())
+			die("node: shard %d: the plan's products' costs have no kind of %s", a.shard, missing.c_str());
+		told = "the plan's, " + (plan.calibrated.empty() ? std::string("not said where made") : "calibrated " + plan.calibrated);
+	} else if (runner->pad.on()) {
+		const std::string sib = runner->pad.calibrate(be, plan.lay.set.chunk_len, model->hp.n_used, stop);
+		if (stop()) {
+			runner.reset();
+			model.reset();
+			cpu.unlock();
+			return;
+		}
+		char took[64];
+		snprintf(took, sizeof(took), " in %.2f s", (now_ns() - c0) / 1e9);
+		told = std::string("calibrated here, the plan having none,") + took + " on " + sib + ", the host's in its "
+			"cache: " + runner->pad.costs.str();
+	}
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
 	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
@@ -132,8 +167,8 @@ void ShardSlot::read(const Ask &a)
 	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB of tables read by rows) "
 	     "in %.1f s", a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
 	     tables / 1073741824.0, (now_ns() - r0) / 1e9);
-	if (!costs.empty())
-		logf("products calibrated in %.2f s, the host's in its cache: %s", calibrated / 1e9, costs.c_str());
+	if (!told.empty())
+		logf("products' costs: %s", told.c_str());
 	hooks.loaded(a.epoch, true);
 }
 

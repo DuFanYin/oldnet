@@ -103,6 +103,26 @@ bool Hparams::is_ple(int il) const
 	return false;
 }
 
+bool Hparams::splits(int P) const
+{
+	return P >= 1 && ssm_kheads % P == 0 && ssm_vheads % ssm_kheads == 0 && n_head % P == 0 && (P == 1 || P >= n_head_kv) &&
+	       n_expert % P == 0 && shexp_ff % P == 0 && (shexp_ff / P) % 32 == 0;
+}
+
+Hparams Hparams::share(int P) const
+{
+	if (!splits(P))
+		die("split over %d nodes: needs a divisor of %d key heads, %d query heads, %d experts and %d/32 inner rows of "
+		    "the shared expert, at least %d", P, ssm_kheads, n_head, n_expert, shexp_ff, n_head_kv);
+	Hparams h = *this;
+	h.ssm_kheads /= P;
+	h.ssm_vheads /= P;
+	h.n_head /= P;
+	if (P > 1)
+		h.n_head_kv = 1;
+	return h;
+}
+
 // The rank-th of P nodes' share of a layer tensor (docs/compute.md, Split layers): Gated
 // DeltaNet by key heads (with the value heads that use them: value head h uses key head h mod Hk),
 // QSA by query heads (with the one KV head they share), routed experts by id, the shared expert by
@@ -153,73 +173,110 @@ Cut split_cut(const Hparams &hp, const std::string &name, int P, int r)
 	return c;
 }
 
-void Model::load(const std::string &path, const Slice &slice, bool private_mem)
+bool weight_repackable(const std::string &n)
+{
+	return n.find("conv1d") == std::string::npos && n.size() > 7 && n.compare(n.size() - 7, 7, ".weight") == 0;
+}
+
+Cut node_cut(const Hparams &hp, const std::string &name, int P, int rank, int64_t head_lo, int64_t head_hi)
+{
+	return name == "output.weight" ? Cut{ 1, { { head_lo, head_hi } } } : split_cut(hp, name, P, rank);	// a row a token id
+}
+
+namespace {
+
+// What a node of slice holds of a model of hp (checked): its layers, its rows of the head, its share of split layers
+struct Holding {
+	int first = 0, last = -1;
+	int64_t head_lo = 0, head_hi = 0;
+	bool has_embd = false, has_head = false;
+	int P = 1, rank = 0;
+	bool has_layers() const { return first <= last; }
+};
+
+Holding holding(const Hparams &hp, const Slice &slice)
+{
+	Holding h;
+	if (slice.first < 0) {
+		h.first = 0;
+		h.last = -1;
+	} else {
+		h.first = slice.first;
+		h.last = slice.last < 0 ? hp.n_layer - 1 : slice.last;
+		if (h.last >= hp.n_layer || h.first > h.last)
+			die("layers %d-%d out of 0-%d", h.first, h.last, hp.n_layer - 1);
+	}
+	const bool has_last = h.has_layers() && h.last == hp.n_layer - 1;
+	h.head_lo = slice.head_lo;
+	h.head_hi = slice.head_hi < 0 ? (has_last ? hp.n_vocab : h.head_lo) : slice.head_hi;
+	if (h.head_lo < 0 || h.head_hi > hp.n_vocab || h.head_lo > h.head_hi)
+		die("head rows %lld-%lld out of 0-%d", (long long)h.head_lo, (long long)h.head_hi, hp.n_vocab);
+	h.has_embd = h.has_layers() && h.first == 0;
+	h.has_head = h.head_lo < h.head_hi;
+	h.P = slice.P;
+	h.rank = slice.rank;
+	const int P = h.P, rank = h.rank;
+	if (!h.has_layers() && !h.has_head)
+		die("a node needs layers or rows of the head");
+	if (h.has_layers() && h.has_head && !(has_last && (P > 1 || (h.head_lo == 0 && h.head_hi == hp.n_vocab))))
+		die("a node with layers holds the head only with the last layer and all of it (unless split)");
+	// split layers (Hparams::splits: share() dies unless the layers split so)
+	if (rank < 0 || rank >= P || (P > 1 && !h.has_layers()))
+		die("split over %d nodes: rank %d, %s", P, rank, h.has_layers() ? "layers" : "no layers");
+	(void)hp.share(P);
+	return h;
+}
+
+WeightSpec spec_of(const Hparams &hp, const Holding &h, bool private_mem)
+{
+	WeightSpec spec;
+	spec.want = [h](const std::string &name) {
+		int il;
+		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
+			return il >= h.first && il <= h.last;
+		if (name.rfind("output", 0) == 0)
+			return h.has_head;
+		return false;
+	};
+	spec.cut = [hp, h](const std::string &n) { return node_cut(hp, n, h.P, h.rank, h.head_lo, h.head_hi); };
+	spec.repackable = weight_repackable;
+	spec.is_id = [](const std::string &n) { return n.find("_exps.") != std::string::npos; };
+	spec.n_used = hp.n_used;
+	spec.private_mem = private_mem;
+	return spec;
+}
+
+} // namespace
+
+WeightSpec shard_spec(const Hparams &hp, const Slice &slice, bool private_mem)
+{
+	return spec_of(hp, holding(hp, slice), private_mem);
+}
+
+bool Model::load(const std::string &path, const Slice &slice, bool private_mem, std::function<bool()> stop)
 {
 	g.open(path);
 	if (g.arch != "qwen4exp")
 		die("%s: architecture %s, expected qwen4exp", path.c_str(), g.arch.c_str());
 	hp.load(g);
-	if (slice.first < 0) {
-		first = 0;
-		last = -1;
-	} else {
-		first = slice.first;
-		last = slice.last < 0 ? hp.n_layer - 1 : slice.last;
-		if (last >= hp.n_layer || first > last)
-			die("layers %d-%d out of 0-%d", first, last, hp.n_layer - 1);
-	}
-	const bool has_last = has_layers() && last == hp.n_layer - 1;
-	head_lo = slice.head_lo;
-	head_hi = slice.head_hi < 0 ? (has_last ? hp.n_vocab : head_lo) : slice.head_hi;
-	if (head_lo < 0 || head_hi > hp.n_vocab || head_lo > head_hi)
-		die("head rows %lld-%lld out of 0-%d", (long long)head_lo, (long long)head_hi, hp.n_vocab);
-	has_embd = has_layers() && first == 0;
-	has_head = head_lo < head_hi;
-	P = slice.P;
-	rank = slice.rank;
-	if (!has_layers() && !has_head)
-		die("a node needs layers or rows of the head");
-	if (has_layers() && has_head && !(has_last && (P > 1 || (head_lo == 0 && head_hi == hp.n_vocab))))
-		die("a node with layers holds the head only with the last layer and all of it (unless split)");
-	// split layers: whole heads, experts and slices of quantization blocks (Q8_0: 32) on every node,
-	// a node's query heads within one KV head's group
-	if (P < 1 || rank < 0 || rank >= P || hp.ssm_kheads % P || hp.ssm_vheads % hp.ssm_kheads || hp.n_head % P ||
-	    (P > 1 && P < hp.n_head_kv) || hp.n_expert % P || hp.shexp_ff % P || (hp.shexp_ff / P) % 32 ||
-	    (P > 1 && !has_layers()))
-		die("split over %d nodes (rank %d): needs a divisor of %d key heads, %d query heads, %d experts and "
-		    "%d/32 inner rows of the shared expert, at least %d, and layers", P, rank, hp.ssm_kheads, hp.n_head,
-		    hp.n_expert, hp.shexp_ff, hp.n_head_kv);
-	hl = hp;
-	hl.ssm_kheads /= P;
-	hl.ssm_vheads /= P;
-	hl.n_head /= P;
-	if (P > 1)
-		hl.n_head_kv = 1;
+	const Holding h = holding(hp, slice);
+	first = h.first;
+	last = h.last;
+	head_lo = h.head_lo;
+	head_hi = h.head_hi;
+	has_embd = h.has_embd;
+	has_head = h.has_head;
+	P = h.P;
+	rank = h.rank;
+	hl = hp.share(P);
 	n_exp = hp.n_expert / P;
 	e_lo = n_exp * rank;
-	auto want = [&](const std::string &name) {
-		int il;
-		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
-			return il >= first && il <= last;
-		if (name.rfind("output", 0) == 0)
-			return has_head;
-		return false;
-	};
-	WeightSpec spec;
-	spec.want = want;
-	spec.cut = [&](const std::string &n) {	// output.weight: one row per token id
-		return n == "output.weight" ? Cut{ 1, { { head_lo, head_hi } } } : split_cut(hp, n, P, rank);
-	};
-	// the matrices of matrix products may be repacked; not the conv kernels (reshaped in the graph)
-	spec.repackable = [](const std::string &n) {
-		return n.find("conv1d") == std::string::npos && n.size() > 7 && n.compare(n.size() - 7, 7, ".weight") == 0;
-	};
-	spec.is_id = [](const std::string &n) { return n.find("_exps.") != std::string::npos; };
-	spec.n_used = hp.n_used;
-	spec.private_mem = private_mem;
+	WeightSpec spec = spec_of(hp, h, private_mem);
+	spec.stop = std::move(stop);
 	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of it)
 	malloc_trim(0);		// and goes back to the system before the weights take their place (5 MiB of the heap)
-	w.load(g, spec);
+	if (!w.load(g, spec))
+		return false;
 	bool ple = false;
 	for (int64_t l : hp.ple_layers)
 		ple = ple || (l >= first && l <= last);
@@ -281,6 +338,26 @@ void Model::load(const std::string &path, const Slice &slice, bool private_mem)
 			l.ple_conv1d = r("ple_conv1d.weight");
 		}
 	}
+	return true;
+}
+
+LayerState layer_state(ggml_context *ctx, const Hparams &hl, int il, int n_cells)
+{
+	LayerState s;
+	if (hl.is_recurrent(il)) {
+		s.conv = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hl.conv_k - 1, hl.qkv_dim());
+		s.ssm = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hl.ssm_state, hl.ssm_state, hl.ssm_vheads);
+	} else {
+		s.k = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.head_dim * hl.n_head_kv, n_cells);
+		s.v = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.head_dim * hl.n_head_kv, n_cells);
+	}
+	if (hl.is_qsa(il)) {
+		s.idx_raw = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.idx_dim, n_cells);
+		s.idx_pool = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.idx_dim, n_cells / hl.kpool);
+	}
+	if (hl.is_ple(il))
+		s.ple_hist = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hl.ple_conv_k - 1) * hl.ple_ngram, hl.hc * hl.n_embd);
+	return s;
 }
 
 void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
@@ -288,16 +365,13 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	static std::atomic<uint64_t> next{ 1 };
 	id = next++;
 	const Hparams &hp = m.hl;	// this node's share of the heads
-	n_ctx = (n_ctx_ + 255) / 256 * 256;	// llama.cpp pads the cells attention reads to 256
+	n_ctx = state_cells(n_ctx_);
 	first = m.first;
 	last = m.last;
 	P = m.P;
 	rank = m.rank;
 	kpool = hp.kpool;
-	int n = 0;
-	for (int il = m.first; il <= m.last; il++)
-		n += 2 + hp.is_ple(il) + (hp.is_qsa(il) ? 2 : 0);
-	ggml_init_params ip = { ggml_tensor_overhead() * (n + 1), nullptr, true };
+	ggml_init_params ip = { ggml_tensor_overhead() * (LayerState::MOST * (m.last - m.first + 1) + 1), nullptr, true };
 	ctx = ggml_init(ip);
 	conv.assign(hp.n_layer, nullptr);
 	ssm.assign(hp.n_layer, nullptr);
@@ -306,20 +380,15 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	idx_raw.assign(hp.n_layer, nullptr);
 	idx_pool.assign(hp.n_layer, nullptr);
 	for (int il = m.first; il <= m.last; il++) {
-		if (hp.is_recurrent(il)) {
-			conv[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.conv_k - 1, hp.qkv_dim());
-			ssm[il] = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_vheads);
-		} else {
-			k[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.head_dim * hp.n_head_kv, n_ctx);
-			v[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.head_dim * hp.n_head_kv, n_ctx);
-		}
-		if (hp.is_qsa(il)) {
-			idx_raw[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.idx_dim, n_ctx);
-			idx_pool[il] = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hp.idx_dim, n_ctx / hp.kpool);
-		}
-		if (hp.is_ple(il))
-			ple_hist = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hp.ple_conv_k - 1) * hp.ple_ngram,
-						      hp.hc * hp.n_embd);
+		const LayerState ls = layer_state(ctx, hp, il, n_ctx);
+		conv[il] = ls.conv;
+		ssm[il] = ls.ssm;
+		k[il] = ls.k;
+		v[il] = ls.v;
+		idx_raw[il] = ls.idx_raw;
+		idx_pool[il] = ls.idx_pool;
+		if (ls.ple_hist)
+			ple_hist = ls.ple_hist;
 	}
 	buf = ggml_backend_alloc_ctx_tensors(ctx, be);
 	clear();
@@ -426,35 +495,26 @@ void State::clear()
 	n_past = 0;
 }
 
-// Stage g's layers: as many as the others, give or take one. The first stage holds the dense part
-// of the embeddings besides its layers and the last one the output head's rows, so the layers that
-// do not divide evenly go to the stages between them first, then to the first, then to the last
-// (40 layers in 14 stages: 2, 3 x 12, 2; on a node of 200 MiB a shard of three layers and the
-// head's rows did not fit).
-static int stage_layers(int G, int n_layer, int g)
+Slice shard_slice(const Stages &st, int P, int g, int k, int64_t n_vocab)
 {
-	const int extra = n_layer % G;
-	const int order = g == 0 ? std::max(G - 2, 0) : g == G - 1 ? G - 1 : g - 1;	// in taking one more
-	return n_layer / G + (order < extra ? 1 : 0);
-}
-
-Slice shard_slice(int G, int P, int g, int k, int n_layer, int64_t n_vocab)
-{
+	const int G = st.G();
+	if (g < 0 || g >= G || st.begin(g) >= st.end(g))
+		die("stage %d of %d: no layers", g, G);
 	Slice slice;
-	slice.first = 0;
-	for (int h = 0; h < g; h++)
-		slice.first += stage_layers(G, n_layer, h);
-	slice.last = slice.first + stage_layers(G, n_layer, g) - 1;
-	if (slice.first > slice.last)
-		die("%d stages for %d layers: stage %d has none", G, n_layer, g);
+	slice.first = st.begin(g);
+	slice.last = st.end(g) - 1;
 	slice.P = P;
 	slice.rank = k;
-	if (g == G - 1) {
-		slice.head_lo = n_vocab * k / P;
-		slice.head_hi = n_vocab * (k + 1) / P;
-	} else
+	if (g == G - 1)
+		std::tie(slice.head_lo, slice.head_hi) = head_rows(P, k, n_vocab);
+	else
 		slice.head_lo = slice.head_hi = 0;
 	return slice;
+}
+
+std::pair<int64_t, int64_t> head_rows(int P, int k, int64_t n_vocab)
+{
+	return { n_vocab * k / P, n_vocab * (k + 1) / P };
 }
 
 std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, std::string &why)

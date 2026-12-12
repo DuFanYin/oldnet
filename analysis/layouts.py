@@ -12,7 +12,12 @@ for comparison.
 Split layers (split_layout(), docs/compute.md): G stages of P nodes, each stage a
 range of layers split over its nodes; a node reads the parts every node holds whole, its KV
 head's K and V projections and 1/P of the rest; the last stage's nodes hold the head's rows.
+
+The runtime's layouts (budgets()): the layers divided among the stages as the runtime divides them, and
+a node's memory item by item, as `model-info --layouts` gives them (runtime/budget.h): the analysis
+takes them from there, not from a model of its own.
 """
+import functools
 import subprocess
 from itertools import pairwise
 
@@ -151,3 +156,31 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
             x = sum(per[a:b + 1]) + (ctx * sum(c["cache"][a:b + 1]) if key == "stored" else 0)
             out.append(x + (shard_bytes(c, *rows[r]) if g == len(ranges) - 1 else 0))
     return out
+
+
+BUDGET_KEYS = ("held", "experts", "state", "kept", "flight", "graphs", "network", "checkpoints", "scratch",
+               "fixed", "pages", "load_buffers", "fixed_loading", "load_pages", "running", "loading", "peak", "read",
+               "tables", "chunks")
+
+
+@functools.cache
+def budgets(model, nodes=256, ctx=2048, memory_mib=0):
+    """{(G, P): [a stage's {"first", "last", and BUDGET_KEYS in bytes}]}: every layout of G stages of P nodes,
+    at most `nodes`, with the layers divided among the stages as the runtime divides them and a node's memory
+    as the runtime budgets it (`model-info --layouts`; runtime/budget.h, model/budget.h). A stage's are its
+    heaviest node's: its weights (the routed experts of them), state, values kept and in flight, graphs,
+    network, checkpoints, a step's scratch, fixed, the page tables; the load's buffers, fixed and page tables
+    while loading; running (all of the first), loading (weights and the second), the peak (the larger), what a
+    token reads and the tables it stores (read by rows from storage, not memory); and the chunks in flight the
+    budget is for: the settings', or with a node's memory (MiB) the most that fit it (one when none fits)."""
+    out = subprocess.run([str(BUILD / "model-info"), "--layouts", str(model), "--nodes", str(nodes), "--ctx",
+                          str(ctx)] + (["--memory", str(memory_mib)] if memory_mib else []),
+                         capture_output=True, text=True, check=True).stdout
+    lay = {}
+    for line in out.splitlines():
+        f = line.split()
+        if f[0] == "stage":
+            G, P, _, first, last = map(int, f[1:6])
+            lay.setdefault((G, P), []).append(dict(first=first, last=last,
+                                                   **dict(zip(BUDGET_KEYS, map(int, f[6:]), strict=True))))
+    return lay

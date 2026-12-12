@@ -15,9 +15,13 @@ When the clients end, every node is asked for its counts (SIGUSR1; the run waits
 them, and names those that did not) and killed. A run passes when every request got the tokens of the
 same model split over P ranks of one process (model-check --gen: every layer split as the nodes split it,
 the prompt cut into the same steps, each rank with a node's threads, runs/ref/runtime/), no node logged
-WRONG and none ended by itself. A rank's thread count is part of the bits: ggml's attention for one
-token over 512 positions or more splits the work by threads, and adds the pieces in an order that
-depends on how many there are. With --stops the faults leave a shard no node can serve
+WRONG, none ended by itself, and every node kept to the budget's chunks in flight (budget.txt: its budget line
+says them, and stage 0 began no chunk of a prompt more steps ahead of the last stage than that). --node-mem MIB
+is a node's memory for its budget (on the host too); fits:K the least with which K chunks in flight fit the
+plan's heaviest node. A plan whose sockets ask more than the device's limits (net.core.rmem_max, wmem_max:
+emulator/devices.py; the host's own on the host) is refused too. A rank's thread count is part of the bits:
+ggml's attention for one token over 512 positions or more splits the work by threads, and adds the pieces in
+an order that depends on how many there are. With --stops the faults leave a shard no node can serve
 (analysis.survival_odds --draw ... --want infeasible): the run passes when every request ends at the
 clients' --timeout with fewer tokens than asked for, each of them the reference's.
 
@@ -26,7 +30,7 @@ Where the processes run: on this host as they are (every node at this host's add
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch (or as
 --topology puts them: placement.leaves_of()) with the
 device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
-plan's pad, cache_kib, storage_mbs and storage_ms lines, from emulator/devices.py), the
+plan's pad, cache_kib, storage_mbs, storage_ms and socket_max lines, from emulator/devices.py), the
 hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the padding charges the
 device's memory), a burner on each thread, a stage's nodes spread evenly over the threads (place()), no rows
 more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's

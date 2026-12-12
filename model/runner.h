@@ -84,6 +84,10 @@ struct Exchange {
 	virtual bool finish(int, int, std::vector<float> &) { return true; }
 };
 
+// The metadata of a graph as the Runner builds it (its scratch's): of a split layer's (P > 1), or of a whole
+// step's
+size_t graph_meta_bytes(int P);
+
 // The graphs a Runner keeps (decode steps' and prompt chunks', graph_cache.h), and what became of them
 // since it was made. bytes: the kept graphs' metadata and buffers.
 struct GraphStats {
@@ -92,6 +96,11 @@ struct GraphStats {
 	uint64_t built = 0;		// graphs built, kept or not
 	uint64_t again = 0;		// kept graphs run again
 	uint64_t evicted = 0;		// kept graphs dropped to stay within the cap
+	// besides the kept graphs, the most at once of: the Runner's scratch (the metadata of graphs as they are
+	// built, and the allocator's buffer of those not kept, which grows to the largest of them); a graph built
+	// to be kept and not kept (run once beside the kept ones); ggml's work buffer (the CPU's, as large as the
+	// largest op's work: its inputs converted for a matrix product)
+	size_t scratch_most = 0, refused_most = 0, work_most = 0;
 };
 
 // What a Runner keeps of graphs at most, in bytes, as a step begins (graph_cache.h); 0: none. Measured with
@@ -153,6 +162,8 @@ struct Runner {
 	// graph_cap line, runtime/plan.h).
 	size_t graph_cap = GRAPH_CAP;
 	GraphStats graph_stats() const;
+	// each graph kept: its key and itself (pad-bench's --graphs)
+	void each_kept(const std::function<void(const GraphKey &, const Built &)> &f) const;
 
 private:
 	// the metadata of graphs as they are built and the allocator of those not kept, reused from step to

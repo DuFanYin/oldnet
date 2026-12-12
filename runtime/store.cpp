@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -180,7 +181,7 @@ bool DiskStore::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::ve
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
 		const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.second->size() : 0);
-		if (others > 0 && others + d->size() > MAX_UNWRITTEN)
+		if (others > 0 && others + d->size() > max_unwritten)
 			return false;
 		const uint64_t id = ++next_id;
 		unwritten[p] = { id, d };
@@ -218,6 +219,16 @@ void DiskStore::at_rate(uint64_t t0, size_t bytes) const
 	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
 	if (want > took)
 		sleep_ns(want - took);
+}
+
+// at_rate for a read, which the store's end cuts short (false then: the node that asked is ending)
+bool DiskStore::read_at_rate(uint64_t t0, size_t bytes)
+{
+	if (!storage.on())
+		return true;
+	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
+	std::unique_lock<std::mutex> l(wmu);
+	return !wcv.wait_for(l, std::chrono::nanoseconds(want > took ? want - took : 0), [&] { return stop; });
 }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
@@ -286,8 +297,8 @@ void DiskStore::write_loop()
 				std::vector<char> data;
 				const uint64_t t = now_ns();
 				const bool ok = read_whole(checkpoint_path(r.req_id, r.shard, r.step), data);
-				if (ok)
-					at_rate(t, data.size());
+				if (ok && !read_at_rate(t, data.size()))
+					continue;	// ended meanwhile: of no use now
 				if (read_done)
 					read_done(r.req_id, r.shard, r.step, ok, std::move(data));
 				continue;

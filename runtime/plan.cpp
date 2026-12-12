@@ -40,7 +40,19 @@ Plan read_plan(const std::string &path)
 			sets.push_back({ n, v });
 		} else if (k == "ctx")
 			in >> ctx;
-		else if (k == "break_sum")
+		else if (k == "memory") {
+			double mib = -1;
+			in >> mib;
+			if (!(mib > 0) || mib > 1e9)
+				die("plan %s: memory <MiB>: %s", path.c_str(), line.c_str());
+			p.memory = (uint64_t)(mib * 1048576);
+		}
+		else if (k == "socket_max") {
+			std::string more;
+			if (!(in >> p.sock.rmem >> p.sock.wmem) || p.sock.rmem <= 0 || p.sock.wmem <= 0 || in >> more)
+				die("plan %s: socket_max <rmem_max> <wmem_max>, bytes, each above 0: %s", path.c_str(), line.c_str());
+			in.clear();	// nothing after the limits, as it must be
+		} else if (k == "break_sum")
 			in >> p.break_sum;
 		else if (k == "threads")
 			in >> p.threads;
@@ -78,6 +90,12 @@ Plan read_plan(const std::string &path)
 			in >> p.fetch_mbs;
 		else if (k == "log_t0")
 			in >> p.log_t0;
+		else if (k == "products" || k == "product")
+			p.products.push_back(line);
+		else if (k == "calibrated") {
+			std::getline(in >> std::ws, p.calibrated);
+			in.clear();
+		}
 		else if (k == "node") {
 			int id, port;
 			std::string ip;

@@ -53,9 +53,10 @@ void NodeProtocol::advance(RequestState &c)
 		j.T = c.known.div.T(i);
 		j.final = c.known.div.final(i);
 		j.again = i < c.known.last && c.known.div.T(i + 1) == j.T;
-		if (chunk)
+		if (chunk) {
 			j.tokens.assign(c.known.req.prompt.begin() + j.pos, c.known.req.prompt.begin() + j.pos + j.T);
-		else {
+			counts.chunks_ahead_most = std::max(counts.chunks_ahead_most, i - top(c));
+		} else {
 			auto it = c.kept.ys.find(i - 1);
 			if (it == c.kept.ys.end() || it->second.token == NO_TOKEN) {
 				wait_for(c);

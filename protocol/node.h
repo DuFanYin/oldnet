@@ -121,6 +121,8 @@ struct NodeProtocol {
 							// step of a chunk, or keeping a value of one
 		uint64_t told_older = 0;		// nodes told that their record here is newer than theirs
 		uint64_t incarnations_learnt = 0;	// ... and the times this node learnt so of its own
+		int chunks_ahead_most = 0;		// on stage 0: the most steps a prompt's chunk it began was beyond
+							// the last stage's, as it knew of it (at most chunks_in_flight)
 	} counts;
 
 	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)

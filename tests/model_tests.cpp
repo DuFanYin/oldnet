@@ -1,8 +1,9 @@
 // Unit tests of the model's parts that need no model file: which graphs a Runner keeps (GraphCache,
 // graph_cache.h: its bookkeeping, with graphs of given sizes and no ggml graph in them), the rows a
-// step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters), and how the device's time
-// is charged (CpuPad, pad.h: storage, the roofline, work outside a graph, the cache, a product's calibrated
-// compute, weights in a file mapping). What needs the model's weights is model-check's. Exits 1 on the first failure.
+// step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters), how the device's time is
+// charged (CpuPad, pad.h: storage, the roofline, work outside a graph, the cache, a product's calibrated
+// compute, the products' table as a plan carries it, weights in a file mapping), and the division of the layers among stages (divide_layers, budget.h,
+// on made-up costs). What needs the model's weights is model-check's. Exits 1 on the first failure.
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -10,11 +11,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/clock.h"
 #include "ggml-cpu.h"
+#include "model/budget.h"
 #include "model/graph.h"
 #include "model/graph_cache.h"
 #include "model/pad.h"
@@ -483,7 +488,7 @@ static void test_pad_cache_reuse()
 	w.index["w"] = wt;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.calibrate(be, 4);
+	pad.calibrate(be, 4, 1);
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	for (int step = 0; step < 2; step++) {
@@ -528,17 +533,17 @@ static void test_pad_product()
 	CpuPad pad(w);
 	pad.dev = duo();
 	pad.dev.gbs = 400;				// a memory fast enough that the product is compute-bound
-	pad.calibrate(be, 8);
+	pad.calibrate(be, 8, 1);
 	CHECK(pad.costs.kinds.size() == 1 && pad.costs.kinds[0].by_cols.size() == 8 && pad.costs.over > 0);
 	const ProductCosts::Kind &k = pad.costs.kinds[0];
 	CHECK(k.type == GGML_TYPE_F32 && k.k == 2048 && k.fixed.size() == 8);
 	for (double c : k.by_cols)
 		CHECK(c > 0 && c < 1);			// ns a byte: in a core's cache, far under 1
-	CHECK(ProductCosts::at(k, 9) >= k.by_cols[7]);	// past the table, carried on
-	CHECK(k.fixed[7] > 0);				// 8 columns of 2048 made ready to multiply
+	// k.fixed is not checked here: an F32 input to F32 weights is multiplied as it is (nothing made ready),
+	// so its fixed cost is about nothing and its fit comes out zero or above by noise alone
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
-	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ProductCosts::ns(k, (double)ggml_nbytes(wt), 8));
+	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * pad.costs.ns(k, (double)ggml_nbytes(wt), 8));
 	std::vector<uint64_t> device;
 	std::vector<char> junk(64 << 20);
 	for (int i = 0; i < 6; i++) {
@@ -562,7 +567,8 @@ static void test_pad_product()
 }
 
 // Experts (MUL_MAT_ID) are a kind of their own, measured as MUL_MAT_ID multiplies them: a chosen expert's bytes
-// at the tokens chosen for it, and the product beyond them once, at its input's rows
+// at the tokens chosen for it, and the product beyond them at its shape (tokens, experts a token, the input a
+// row a token)
 static void test_pad_product_experts()
 {
 	ggml_init_params ip = { 16 << 20, nullptr, false };
@@ -583,18 +589,19 @@ static void test_pad_product_experts()
 	w.index["e"] = we;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.calibrate(be, 4);
+	pad.calibrate(be, 4, 2);
 	CHECK(pad.costs.kinds.size() == 1);
 	const ProductCosts::Kind &k = pad.costs.kinds[0];
-	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 4 && pad.costs.find(we) == &k);
+	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 2 * 2 * 4 && pad.costs.find(we) == &k);
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	pad.resume();
 	pad.begin();
 	pad.compute(be, gf);
 	const double per = (double)(ggml_nbytes(we) / 4);
-	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * (per * (ProductCosts::at(k, 3) + ProductCosts::at(k, 2) +
-									  ProductCosts::at(k, 1)) + ProductCosts::fixed_at(k, 3)));
+	const ProductCosts &c = pad.costs;
+	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * (per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) +
+							      c.fixed_id(k, false, 2, 3)));	// a row a token
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].bytes == 3 * per && trace[0].compute == want);
 	CHECK(ggml_get_f32_1d(y, 0) == 256.0f);
 	pad.settle();
@@ -618,10 +625,119 @@ static void test_pad_costs_by_row_length()
 	w.index["b"] = b;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.calibrate(be, 2);
+	pad.calibrate(be, 2, 1);
 	CHECK(pad.costs.kinds.size() == 2);
 	const ProductCosts::Kind *ka = pad.costs.find(a), *kb = pad.costs.find(b);
 	CHECK(ka && kb && ka != kb && ka->k == 2048 && kb->k == 512);
+	ggml_backend_free(be);
+	ggml_free(ctx);
+}
+
+// whether f() ends the program (die), in a child
+static bool dies(const std::function<void()> &f)
+{
+	fflush(stdout);
+	const pid_t pid = fork();
+	if (pid == 0) {
+		if (!freopen("/dev/null", "w", stderr))
+			_exit(2);
+		f();
+		_exit(0);
+	}
+	int st = 0;
+	waitpid(pid, &st, 0);
+	return !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+// The table made once for a run goes to every node as the plan's lines and comes back the same, number for
+// number; lines that are not a table are refused
+static void test_pad_costs_lines()
+{
+	ggml_init_params ip = { 8 << 20, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 256), *e = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 64, 4);
+	ggml_set_name(a, "a");
+	ggml_set_name(e, "e");
+	ggml_set_f32(a, 0.5f);
+	ggml_set_f32(e, 0.5f);
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	const ProductCosts m = ProductCosts::measure(be, { a, e }, 3, 2);
+	CHECK(m.kinds.size() == 2 && m.cols == 3 && m.n_used == 2);
+	const std::vector<std::string> ls = m.lines();
+	CHECK(ls.size() == 3 && ls[0].rfind("products 3 2 ", 0) == 0);
+	ProductCosts back;
+	std::string why;
+	CHECK(back.parse(ls, why) && back.lines() == ls && back.over == m.over && back.kinds.size() == 2);
+	for (size_t i = 0; i < 2; i++)
+		CHECK(back.kinds[i].by_cols == m.kinds[i].by_cols && back.kinds[i].fixed == m.kinds[i].fixed &&
+		      back.kinds[i].buft == "plain" && back.kinds[i].type == GGML_TYPE_F32);
+	CHECK(back.find(a) == &back.kinds[0] && back.find(e) == &back.kinds[1]);
+	auto refused = [&](std::vector<std::string> v) {
+		ProductCosts c;
+		std::string w;
+		return !c.parse(v, w) && !w.empty();
+	};
+	CHECK(refused({ ls[1], ls[0] }));				// a kind before the extent
+	CHECK(refused({ ls[0], ls[1] + " 1" }));			// a number too many
+	CHECK(refused({ ls[0], ls[1].substr(0, ls[1].rfind(' ')) }));	// one too few
+	CHECK(refused({ ls[0], ls[1], ls[1] }));			// a kind twice
+	CHECK(refused({ ls[0], "product q9_X CPU 512 dense 1 1 1 1 1 1" }));	// no such type
+	CHECK(refused({ "products 0 2 100" }));
+	CHECK(refused({}));
+	ggml_backend_free(be);
+	ggml_free(ctx);
+}
+
+// A node given a table (the plan's) charges by it and measures nothing: a made-up table's numbers come out in
+// the device's time. It refuses a table without the kind of one of its weights, or for smaller steps than its
+// own; and a product past the table (more columns than it was made for) is not guessed at: it dies.
+static void test_pad_uses_table()
+{
+	ggml_init_params ip = { 8 << 20, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 64);	// 128 KiB
+	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 3);
+	ggml_set_name(wt, "w");
+	ggml_set_f32(wt, 0.5f);
+	ggml_set_f32(x, 2);
+	ggml_tensor *y = ggml_mul_mat(ctx, wt, x);
+	ggml_cgraph *gf = ggml_new_graph(ctx);
+	ggml_build_forward_expand(gf, y);
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	Weights w;
+	w.index["w"] = wt;
+	CpuPad pad(w);
+	pad.dev = duo();
+	pad.dev.gbs = 400;				// compute-bound
+	ProductCosts t;
+	std::string why;
+	CHECK(t.parse({ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" }, why));
+	CHECK(pad.use(t, 4, 8).empty() && pad.costs.over == 300);
+	std::vector<OpTrace> trace;
+	pad.trace = &trace;
+	pad.resume();
+	pad.begin();
+	pad.compute(be, gf);
+	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));	// 3 columns
+	CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want && trace[0].device == 300 + want);
+	ProductCosts other;
+	CHECK(other.parse({ "products 4 8 300", "product f32 plain 256 dense 0.5 0.25 0.125 0.0625 1 2 3 4" }, why));
+	const std::string missing = pad.use(other, 4, 8);	// rows of 256 only
+	CHECK(missing.find("w, f32 plain (rows of 512)") == 0);
+	CHECK(!pad.use(t, 8, 8).empty());			// steps of 8 tokens, a table of 4
+	CHECK(!pad.use(t, 4, 9).empty());
+	ProductCosts small;
+	CHECK(small.parse({ "products 2 8 300", "product f32 plain 512 dense 0.5 0.25 1000 2000" }, why));
+	CHECK(dies([&] {
+		CpuPad p(w);
+		p.dev = duo();
+		p.use(small, 2, 8);				// the caller's steps of 2: a step of 3 is past it
+		p.resume();
+		p.compute(be, gf);
+	}));
+	pad.settle();
 	ggml_backend_free(be);
 	ggml_free(ctx);
 }
@@ -659,6 +775,154 @@ static void test_pad_mapped()
 	}
 }
 
+// ---- the division of the layers among stages
+
+// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1, the head
+// heavy to hold and light to read
+static ModelCosts made_up(int L, unsigned seed)
+{
+	ModelCosts c;
+	c.layer.resize(L);
+	for (int il = 0; il < L; il++) {
+		seed = seed * 1103515245u + 12345u;
+		ModelCosts::Part &p = c.layer[il];
+		p.held = 10 + (seed >> 16) % 4 * 5;
+		p.read = p.held / 2 + (seed >> 20) % 3;
+		p.state = (seed >> 24) % 2;
+		p.load.read = (seed >> 26) % 3;
+		p.recurrent = (seed >> 28) % 3;
+	}
+	c.tokens = 2;
+	c.act_token = 5;
+	c.graph_meta = 11;
+	c.head = {};
+	c.head.held = 22;
+	c.head.read = 6;
+	c.ple_layers = { 1 };
+	c.embd_table = 100;
+	c.ple_table = 1000;
+	return c;
+}
+
+// Against every division of L layers into G stages: the heaviest node as light as any, then the stage reading
+// most as light as any of those, then the least sum of the reads' squares of those, and of the divisions that
+// do all three, the one whose last stage begins earliest (then the stage before it, ...)
+static void test_divide_layers()
+{
+	const Besides b = { 3, 7, 9 };
+	for (unsigned seed = 1; seed <= 6; seed++)
+		for (int L = 1; L <= 9; L++) {
+			const ModelCosts c = made_up(L, seed);
+			for (int G = 1; G <= L; G++) {
+				// every division's (peak, most read, sum of squares, the stages' first layers from the
+				// last back): the least of these is the one wanted
+				std::tuple<uint64_t, uint64_t, uint64_t, std::vector<int>> best{ ~0ull, 0, 0, {} };
+				std::vector<int> first = { 0 };
+				std::function<void(int)> go = [&](int a) {
+					if ((int)first.size() == G) {
+						first.push_back(L);
+						uint64_t peak = 0, most = 0, sq = 0;
+						for (int k = 0; k < G; k++) {
+							const StageCost s = stage_cost(c, first[k], first[k + 1]);
+							peak = std::max(peak, node_peak(s, b));
+							most = std::max(most, s.read);
+							sq += s.read * s.read;
+						}
+						std::vector<int> back(first.rbegin() + 1, first.rend());
+						best = std::min(best, std::make_tuple(peak, most, sq, back));
+						first.pop_back();
+						return;
+					}
+					for (int x = a + 1; x <= L - (G - (int)first.size()); x++) {
+						first.push_back(x);
+						go(x);
+						first.pop_back();
+					}
+				};
+				go(0);
+				const Stages st = divide_layers(c, G, b);
+				std::vector<int> back(st.first.rbegin() + 1, st.first.rend());
+				CHECK(st.G() == G && st.begin(0) == 0 && st.end(G - 1) == L);
+				CHECK(back == std::get<3>(best));
+			}
+		}
+	// a stage holds the tables of its layers (in its storage), which it reads no more of a token
+	const ModelCosts c = made_up(4, 7);
+	const StageCost s0 = stage_cost(c, 0, 1), s1 = stage_cost(c, 1, 3), s2 = stage_cost(c, 3, 4);
+	CHECK(s0.tables == 100 && s1.tables == 1000 && s2.tables == 0);
+	CHECK(s1.read == c.layer[1].read + c.layer[2].read && s1.held == c.layer[1].held + c.layer[2].held);
+	CHECK(s2.held == c.layer[3].held + 22 && s2.read == c.layer[3].read + 6 && s2.layers == 1);
+	// a step's scratch at P 1 (one graph a step): the graphs' metadata and two of the largest graph's buffer, a
+	// layer's (its recurrent state and per token the activations, the PLE rows on the PLE layer) with the
+	// residual stream beside, per token
+	CHECK(s0.scratch == 11 + 2 * (c.layer[0].recurrent + 2 * 5 + 2 * 5));
+	CHECK(s1.scratch == 11 + 2 * (c.layer[1].recurrent + 2 * (5 + PLE_TOKEN) + 2 * 5));
+	CHECK(s2.scratch == 11 + 2 * (c.layer[3].recurrent + 2 * 5 + 2 * 5));
+	// a node's peak: the larger of running (weights, state, per layer, scratch, graphs kept, besides) and loading
+	// (weights, the loader's buffers, besides), each with the page tables of what it maps
+	const uint64_t loading = s1.held + s1.load.bytes() + (4u << 20);
+	const uint64_t running = s1.held + s1.state + 2 * 3 + s1.scratch + s1.graphs + 7;
+	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need);
+	CHECK(node_peak(s1, { 3, 7, 4u << 20 }) == loading + page_tables(loading));
+	CHECK(node_peak(s1, { 3, 7, 0 }) == running + page_tables(running));
+	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
+}
+
+// The graphs a node keeps (graphs_kept), on made-up costs at P 2: the more of a prompt's chunk's and a decode
+// step's, each every graph of every layer, graph C once for each count of the node's experts a token, all twice
+// where the steps of a kind may complete a QSA block or not, the last graph with and without the head on the
+// last stage; a stage is charged at most the cap. A step's scratch takes the table rows of its stage's tables.
+static void test_graphs_kept()
+{
+	ModelCosts c = made_up(4, 7);
+	c.P = 2;
+	c.tokens = 8;
+	c.kpool = 4;
+	c.mx_most = 2;
+	c.shared = true;
+	c.expert_token = 100;
+	c.shared_token = 10;
+	c.hand_token = 6;
+	c.sum_token = 4;
+	c.mask_token = 1;
+	for (ModelCosts::Part &p : c.layer)
+		p.recurrent = 0;
+	c.layer[2].mixer_token = 3;
+	const uint64_t A = KEPT_META_A, M = KEPT_META;
+	// layer 2: a chunk (8 tokens, a whole QSA block) the last graph 80, A 8 x (5 + 3 + 1), B 40, C 80, 880,
+	// 1680; a decode step (one token: a block completed or not, twice) 10, 9, 5, 10 + 110 + 210
+	const uint64_t chunk = 80 + 72 + 40 + 2640 + A + 5 * M, decode = 2 * (10 + 9 + 5 + 330 + A + 5 * M);
+	CHECK(decode > chunk && graphs_kept(c, 2, 3) == decode);
+	c.mx_most = 3;		// a count more of the node's experts a token: graph C once more, 1 x 310 a decode step
+	CHECK(graphs_kept(c, 2, 3) == decode + 2 * (310 + M));
+	c.kpool = 1;		// no QSA blocks: a decode step's graphs once, and a chunk's are the more
+	CHECK(graphs_kept(c, 2, 3) == chunk + 8 * 310 + M && chunk + 8 * 310 > decode / 2 + 310);
+	c.kpool = 4;
+	c.shared = false;	// no shared expert: no graph C of none of the routed ones
+	CHECK(graphs_kept(c, 2, 3) == decode + 2 * 310 - 2 * 10);
+	c.shared = true;
+	// the last stage: the head's logits in a decode step's last graph (twice: a QSA block completed or not)
+	const uint64_t last = graphs_kept(c, 3, 4);
+	c.head_token = 1000;
+	CHECK(graphs_kept(c, 3, 4) == last + 2 * 1000);
+	// the cap: a stage is charged its need, at most the cap
+	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
+	c.graph_cap = 1000000;
+	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
+	c.graph_cap = 100000;
+	CHECK(stage_cost(c, 2, 3).graphs_need == decode + 2 * (310 + M) && stage_cost(c, 2, 3).graphs == 100000);
+	// the scratch takes the table rows of a chunk's tokens, of layer 0's tables and the PLE layer's: their
+	// floats, and the largest of their raw rows
+	const uint64_t s0 = scratch_bytes(c, 0, 1), s1 = scratch_bytes(c, 1, 2), s01 = scratch_bytes(c, 0, 2),
+		       s2 = scratch_bytes(c, 2, 3);
+	c.rows_embd = 3;
+	c.rows_raw_embd = 4;
+	c.rows_ple = 7;
+	c.rows_raw_ple = 2;
+	CHECK(scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) && scratch_bytes(c, 1, 2) == s1 + 8 * (7 + 2));
+	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4) && scratch_bytes(c, 2, 3) == s2);
+}
+
 int main()
 {
 	test_cache_room();
@@ -677,7 +941,11 @@ int main()
 	test_pad_product();
 	test_pad_product_experts();
 	test_pad_costs_by_row_length();
+	test_pad_costs_lines();
+	test_pad_uses_table();
 	test_pad_mapped();
+	test_divide_layers();
+	test_graphs_kept();
 	printf("model-tests: %d checks passed\n", checks);
 	return 0;
 }

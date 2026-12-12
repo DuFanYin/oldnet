@@ -38,7 +38,8 @@ void World::answer(int n, std::function<void(NodeProtocol &)> fn)
 }
 
 // A node's checkpoints, as the runtime's storage keeps them (runtime/store.h): put, one is read from
-// memory until the storage has written it; refused while CHECKPOINTS_UNWRITTEN_MAX bytes of others wait;
+// memory until the storage has written it; refused while others wait and it would take them past
+// checkpoints_unwritten_max (of the layout's store and the largest state: checkpoint_most);
 // what is not written is lost with the process; dropped, it goes at once. The storage does one thing at a
 // time, each FakeConfig::storage's latency and its bytes at its rate (Storage::ns): a read (those asked go first),
 // or else the next write; the protocol is told of a read when it is done, off its loop (checkpoint_read_done),
@@ -54,7 +55,7 @@ bool World::NodeIo::checkpoint_put(uint32_t req_id, int shard, int32_t step, std
 	Node &nd = w.nodes[id];
 	auto it = nd.unwritten.find(k);
 	const size_t others = nd.unwritten_bytes - (it != nd.unwritten.end() ? it->second.data.size() : 0);
-	if (others > 0 && others + d.size() > CHECKPOINTS_UNWRITTEN_MAX) {
+	if (others > 0 && others + d.size() > checkpoints_unwritten_max(w.lay.store, w.checkpoint_most())) {
 		w.checkpoints_refused++;
 		return false;
 	}
@@ -166,6 +167,11 @@ double World::piece_ns(int T) const
 size_t World::state_bytes(int32_t n_past) const
 {
 	return 16 + (fc.tiny ? 0 : (size_t)((fc.state_mb + fc.state_attn_mb * std::min(1.0, n_past / fc.state_pos)) * 1e6));
+}
+
+size_t World::checkpoint_most() const
+{
+	return state_bytes((int32_t)fc.state_pos);
 }
 
 void World::NodeIo::compute(Job &&j)

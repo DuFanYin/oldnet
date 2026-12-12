@@ -166,7 +166,7 @@ void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 	keep_checkpoint(c.id, shard, c.state.done, std::move(data));
 }
 
-// C1: into the storage, which may refuse it (CHECKPOINTS_UNWRITTEN_MAX): then it is not kept, nor said (C2)
+// C1: into the storage, which may refuse it (checkpoints_unwritten_max): then it is not kept, nor said (C2)
 void NodeProtocol::keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, std::vector<char> data)
 {
 	auto &m = checkpoints[req_id_];

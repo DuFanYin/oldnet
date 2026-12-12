@@ -30,8 +30,8 @@ set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
 # base/: headers only (fatal errors, formatted strings, clocks), for every part; nothing to build
 
 # model/: the model on one node (a node's share, one step); it knows nothing of networks
-add_library(model STATIC model/gguf_model.cpp model/weights.cpp model/model.cpp model/tables.cpp model/graph.cpp
-            model/graph_cache.cpp model/runner.cpp model/pad.cpp)
+add_library(model STATIC model/gguf_model.cpp model/weights.cpp model/model.cpp model/budget.cpp model/tables.cpp
+            model/graph.cpp model/graph_cache.cpp model/runner.cpp model/pad.cpp)
 target_link_libraries(model ggml ggml-base ggml-cpu)
 
 # protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock
@@ -73,7 +73,8 @@ add_test(NAME model-tests COMMAND model-tests)
 add_library(runtime STATIC runtime/net.cpp runtime/log.cpp runtime/loop.cpp runtime/process.cpp runtime/plan.cpp
             runtime/endpoint.cpp)
 target_link_libraries(runtime protocol pthread)
-add_library(node STATIC runtime/compute.cpp runtime/shard.cpp runtime/turns.cpp runtime/store.cpp runtime/fetch.cpp)
+add_library(node STATIC runtime/budget.cpp runtime/compute.cpp runtime/shard.cpp runtime/turns.cpp runtime/store.cpp
+            runtime/fetch.cpp)
 target_link_libraries(node runtime protocol model pthread)
 add_executable(runtime-tests tests/runtime_tests.cpp)
 target_link_libraries(runtime-tests node)
@@ -84,9 +85,10 @@ add_executable(client runtime/client.cpp)
 target_link_libraries(client runtime protocol pthread)
 
 # tools/: programs on top of the parts, not part of the system
-# model-info: what the model holds (analysis/layouts.py reads its --costs)
+# model-info: what the model holds, and a node's memory by the budget (analysis/layouts.py reads its --costs and
+# --layouts)
 add_executable(model-info tools/model_info.cpp)
-target_link_libraries(model-info model)
+target_link_libraries(model-info node runtime protocol model pthread)
 
 # model-check: the model against llama.cpp's reference outputs, and dump-ref, which makes them; model-check
 # --gen cuts a request into steps as the protocol does
@@ -98,4 +100,4 @@ target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
 
 # pad-bench: one shard's steps with the device's time charged (model/pad.h)
 add_executable(pad-bench tools/pad_bench.cpp)
-target_link_libraries(pad-bench model)
+target_link_libraries(pad-bench node runtime protocol model pthread)

@@ -11,6 +11,8 @@
 //             tensors that are not one contiguous range (a split layer's slice, see Cut)
 // The tables a step reads a few rows of are not weights (tables.h).
 #pragma once
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -36,7 +38,44 @@ struct WeightSpec {
 	std::function<Cut(const std::string &)> cut;		// the part of a tensor to load; unset: all
 	int n_used = 8;						// experts per token, for the support probe
 	bool private_mem = false;				// node mode: read the rest into private memory
+	std::function<bool()> stop;	// if set, asked before each piece is read: true, the load stops there
 };
+
+// A tensor as Weights::load places it, none of it read: its buffer type's name (CPU_REPACK, CPU, or
+// CPU_Mapped for one in a file mapping) and its shape there
+struct Placed {
+	std::string name, buft;
+	ggml_type type = GGML_TYPE_F32;
+	int n_dims = 0;
+	int64_t ne[4] = { 1, 1, 1, 1 };
+};
+
+// A private or repacked tensor's bytes are read and set through a window of at most this many bytes (load()).
+constexpr size_t LOAD_WINDOW = 4u << 20;
+
+// The bytes a node's buffer takes for the part c of tensor `name` (aligned as ggml places a tensor in a CPU
+// buffer): what Weights::load allocates for it, private or repacked
+uint64_t held_bytes(const std::string &name, const TensorInfo &ti, const Cut &c);
+
+// can CPU_REPACK take the part c of a tensor: all of it, or a range of stacked experts (repacking interleaves
+// rows in groups: a cut through the rows stays in the plain layout)
+bool may_repack(const std::string &name, const TensorInfo &ti, const Cut &c);
+
+// What Weights::load reads a tensor's part through in node mode: its read buffer (whole aligned blocks of the
+// file) and the buffer it gathers a cut's pieces in. A load makes each once, as large as the largest of its
+// tensors needs, and holds them until it returns: besides the weights, that is what a load takes.
+struct LoadBuffers {
+	uint64_t read = 0, gather = 0;
+	void most(const LoadBuffers &o)
+	{
+		read = std::max(read, o.read);
+		gather = std::max(gather, o.gather);
+	}
+	uint64_t bytes() const { return read + gather; }
+};
+// repacked: whether it goes to CPU_REPACK (true takes at least as much as false: what a plan counts, whatever
+// the CPU repacks)
+LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked);
 
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;
@@ -46,7 +85,10 @@ struct Weights {
 	Weights(const Weights &) = delete;
 	Weights &operator=(const Weights &) = delete;
 	~Weights();		// the buffers freed, the files unmapped (a node loading another shard)
-	void load(const GgufModel &m, const WeightSpec &spec);
+	// false if spec.stop said to stop: what was read is of no use (freed with these Weights)
+	bool load(const GgufModel &m, const WeightSpec &spec);
+	LoadBuffers buffers;	// what the last load read through (none for tensors it maps)
+	static std::vector<Placed> placed(const GgufModel &m, const WeightSpec &spec);	// load()'s placing alone
 	ggml_tensor *find(const std::string &name) const;
 	ggml_tensor *get(const std::string &name) const;	// dies if absent
 

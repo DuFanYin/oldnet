@@ -12,7 +12,8 @@
 #   emucheck  the emulator's check of a topology's config
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  three runs of the runtime's processes on this host (local-a, -b, -c), each giving the
-#             reference's tokens
+#             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
+#             fits:1), each taking that from the plan and stage 0 keeping to it
 ulimit -c 0
 set -u
 model=0 local=0 P=6 args=()
@@ -148,7 +149,7 @@ local_run() {
 	fi
 }
 if [ $local -eq 1 ]; then
-	local_run local-a --replicas 2
+	local_run local-a --replicas 2 --node-mem fits:1
 	local_run local-b --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
 	local_run local-c --nodes 9 --fault kill:1@2 --storage-mbs 200
 fi

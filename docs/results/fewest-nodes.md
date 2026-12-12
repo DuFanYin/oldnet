@@ -15,16 +15,18 @@ The runs are the first phase's, under `runs/engine/emu*-duo256m-*` (2026-12-08, 
 
 ## The fewest nodes
 
-A node's anonymous memory, once loaded, is its share of its layers plus about 28 MiB (the runtime, graphs, buffers): 76 MiB for one layer, 141 for two, 164-167 for three, all under 200 MiB. Four layers would be about 211 MiB:
+In these runs a node's anonymous memory, once loaded, was its share of its layers plus about 28 MiB (the runtime of the time, its graphs and buffers): 76 MiB for one layer, 141 for two, 164-167 for three, all under 200 MiB. Four layers would have been about 211 MiB:
 
 | nodes | stages | most layers a stage | most memory a node | |
 |---|---|---|---|---|
-| 208 | 13 x 16 | 4 | - | a node of 4 layers is killed loading its fourth |
+| 208 | 13 x 16 | 4 | - | a node of 4 layers was killed loading its fourth |
 | **224** | **14 x 16** | **3** | **167 MiB** | **the fewest that fit** |
 | 256 | 16 x 16 | 3 | 167 MiB | |
-| 256 | 32 x 8 | 2 | 181 MiB (300 MiB a node) | with 200 MiB a node is killed loading: about 170 MiB once loaded, and loading (the read buffer, ggml's copy of the experts it repacks) goes past 200 |
+| 256 | 32 x 8 | 2 | 181 MiB (300 MiB a node) | with 200 MiB a node was killed loading: about 170 MiB once loaded, and the loader's read buffer (an eighth of a layer's routed experts, 18 MiB, held until the load ended) took it past 200 |
 
-Narrower stages need more nodes, not fewer: in stages of 8 a node of two layers does not load in 200 MiB, so a layer a stage, 320 nodes at least; in stages of 4 or 2 one layer is already 275 or 519 MiB a node.
+Narrower stages needed more nodes, not fewer: in stages of 8 a node of two layers did not load in 200 MiB, so a layer a stage, 320 nodes at least; in stages of 4 or 2 a node of one layer holds up to 270 or 514 MiB of weights alone (the last stage's, with its rows of the head).
+
+What loading takes has changed since. The loader now sets the routed experts a window of at most 4 MiB at a time, and a node's memory while it loads is its weights and about 4.5 MiB, whatever the stage's width; besides its weights, a node of today's runtime holds about 2 MiB once loaded. A node of 24 x 8 (192 nodes) of two layers loads in 200 MiB. With the layers divided by bytes rather than by count (the PLE layer, 19 MiB a node more than the others at 8 a stage, in a stage of its own), its heaviest node holds 149 MiB of weights. What it holds while it runs is bounded by the plan ([compute.md](../compute.md#memory)), and the chunks of a prompt in flight are what fits that bound: 224 nodes (14 x 16) fit with 11 of the settings' 14 chunks in flight (199.7 MiB; the runs above had 14, whose bound, counted today, is 202.4 MiB, while their nodes held 164-167 MiB at most); 24 x 8 does not fit even with one (200.8 MiB), and with a graph cap of 8 MiB fits with 8. Whether 192 nodes run in 200 MiB, and how fast, is for a run of 192 nodes, not made yet; until it is, 224 stays the fewest measured.
 
 ## Results
 

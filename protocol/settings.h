@@ -17,7 +17,8 @@ struct Settings {
 	int steps_kept = 16;		// decode steps: a value made is kept until the last stage is this many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
 	int chunks_kept = 1;		// the same for a prompt's chunks
-	int chunks_in_flight = 14;	// ... (one in flight for each of 224 shards' 14 stages)
+	int chunks_in_flight = 14;	// ... (one in flight for each of 224 shards' 14 stages; a compute node takes
+					// the most up to this that fit its memory: runtime/budget.h)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int ahead_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
 	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes)

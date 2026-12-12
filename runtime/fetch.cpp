@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <deque>
 #include <thread>
 #include <vector>
 
@@ -16,21 +17,19 @@
 namespace {
 
 constexpr uint32_t MAGIC = 0x48534e4f;	// "ONSH"
-constexpr size_t CHUNK = 64 << 10;
 constexpr int GIVE_UP_MS = 200;		// a fetch asks give_up() at least this often
+// the answer to a fetch its source cannot serve yet (SERVE_MAX others under way), told every WAIT_MS until it
+// can: the fetch, which gives up when nothing has come from its source for stall_s, waits for its turn
+constexpr uint32_t WAIT = 2;
+constexpr uint64_t WAIT_MS = 1000;
 
 struct Ask {
 	uint32_t magic, shard;
 	uint64_t bytes;
 };
 
-// A fetch fills whatever buffers its connection has, and the kernel charges them to the node's
-// memory (its cgroup's sock): 8 MB (doubled by the kernel), what every connection of the protocol had
-// then, came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200. 1 MB still holds far
-// more than the link's bandwidth-delay product (100 Mbit x 1 ms is 12.5 KB; 1 Gbit x 8 ms, 1 MB).
-// (The protocol's connections have TCP_BUF, net.h, 1 MB too since.)
-constexpr int FETCH_BUF = 1 << 20;
-
+// A fetch fills whatever buffers its connection has, and the kernel charges them to the node's memory (its
+// cgroup's sock): FETCH_BUF
 void small_buffers(int fd)
 {
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &FETCH_BUF, sizeof(FETCH_BUF));
@@ -89,18 +88,24 @@ void ShardServer::start()
 {
 	lfd = listen_on(ip, port);
 	acceptor = std::thread([this] {
+		std::deque<int> waiting;	// fetches taken, not served yet, in the order they came
+		uint64_t told = 0;
 		for (;;) {
-			const int fd = accept_one(lfd);
+			pollfd q = { lfd, POLLIN, 0 };
+			const bool ready = poll(&q, 1, GIVE_UP_MS) == 1;	// the destructor's shutdown too
 			if (stopping) {
-				if (fd >= 0)
+				for (const int fd : waiting)
 					close(fd);
 				return;
 			}
-			if (fd < 0) {
-				usleep(10000);
-				continue;
+			if (ready) {
+				const int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
+				if (fd >= 0) {
+					tune(fd);
+					small_buffers(fd);
+					waiting.push_back(fd);
+				}
 			}
-			small_buffers(fd);
 			std::lock_guard<std::mutex> g(mu);
 			for (auto it = serving.begin(); it != serving.end();)	// those over, joined
 				if (it->done) {
@@ -108,14 +113,26 @@ void ShardServer::start()
 					it = serving.erase(it);
 				} else
 					++it;
-			Serving &s = serving.emplace_back();
-			s.fd = fd;
-			s.t = std::thread([this, &s] {
-				serve(s.fd);
-				std::lock_guard<std::mutex> l(mu);
-				close(s.fd);
-				s.done = true;
-			});
+			for (; !waiting.empty() && serving.size() < (size_t)SERVE_MAX; waiting.pop_front()) {
+				Serving &s = serving.emplace_back();
+				s.fd = waiting.front();
+				s.t = std::thread([this, &s] {
+					serve(s.fd);
+					std::lock_guard<std::mutex> l(mu);
+					close(s.fd);
+					s.done = true;
+				});
+			}
+			if (!waiting.empty() && now_ns() - told >= WAIT_MS * 1000000) {
+				told = now_ns();
+				for (auto it = waiting.begin(); it != waiting.end();)
+					if (send(*it, &WAIT, sizeof(WAIT), MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(WAIT))
+						++it;
+					else {	// gone, or not reading: given up
+						close(*it);
+						it = waiting.erase(it);
+					}
+			}
 		}
 	});
 }
@@ -156,10 +173,10 @@ void ShardServer::serve(int fd)
 	const uint32_t yes = holds((int)ask.shard) ? 1 : 0;
 	if (!write_all(fd, &yes, sizeof(yes)) || !yes)
 		return;
-	std::vector<char> buf(CHUNK, 0);
+	std::vector<char> buf(FETCH_CHUNK, 0);
 	uint64_t sent = 0;
 	while (sent < ask.bytes && !stopping) {
-		const size_t n = (size_t)std::min<uint64_t>(CHUNK, ask.bytes - sent);
+		const size_t n = (size_t)std::min<uint64_t>(FETCH_CHUNK, ask.bytes - sent);
 		const uint64_t due = reserve(n);
 		if (!write_all(fd, buf.data(), n))
 			break;
@@ -176,16 +193,19 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 		const std::function<bool()> &give_up)
 {
 	const int ms = (int)(stall_s * 1000);
-	// a source whose process is gone refuses at once; one whose machine is gone, after 3 s (give_up is
-	// not asked meanwhile)
-	const int fd = connect_to(ip, port, 3000);
+	// a source whose process is gone refuses (asked again until 3 s are over); one whose machine is gone does not
+	// answer for 3 s; give_up is asked meanwhile
+	const int fd = connect_to(ip, port, 3000, give_up);
 	if (fd < 0)
 		return false;
 	small_buffers(fd);
 	const Ask ask = { MAGIC, (uint32_t)shard, bytes };
 	uint32_t yes = 0;
-	bool ok = write_all(fd, &ask, sizeof(ask)) && read_all(fd, &yes, sizeof(yes), ms, give_up) && yes == 1;
-	std::vector<char> buf(CHUNK);
+	bool ok = write_all(fd, &ask, sizeof(ask));
+	while (ok && (ok = read_all(fd, &yes, sizeof(yes), ms, give_up)) && yes == WAIT)
+		;	// its turn has not come
+	ok = ok && yes == 1;
+	std::vector<char> buf(FETCH_CHUNK);
 	uint64_t got = 0, last = now_ns();
 	while (ok && got < bytes) {
 		if (give_up()) {

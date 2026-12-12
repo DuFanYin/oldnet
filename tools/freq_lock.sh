@@ -1,8 +1,8 @@
 #!/bin/bash
 # tools/freq_lock.sh: lock the experiment's cores of the host to one clock for a timed run, and put them back.
 # The padding charges a node's ops other than its products as a multiple of its host thread's CPU time, and
-# calibrates its products' when it starts (docs/compute.md, Nodes as devices), so the emulated device is as fast
-# as the host core's clock, which moves with the host's load; locked, it does not. Run on the host itself (not in the container), as root: the container's /sys is read only.
+# its products by a table of the host's costs made as the run starts (docs/compute.md, Nodes as devices), so the
+# emulated device is as fast as the host core's clock, which moves with the host's load; locked, it does not. Run on the host itself (not in the container), as root: the container's /sys is read only.
 #
 #   sudo tools/freq_lock.sh lock CPUS KHZ [-- COMMAND...]
 #        each CPU of CPUS (e.g. 1-23,33) and its other hardware thread (a core has one clock) locked at KHZ

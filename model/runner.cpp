@@ -17,6 +17,7 @@
 
 #include "base/clock.h"
 #include "base/util.h"
+#include "ggml-cpu.h"
 #include "model/built.h"
 #include "model/graph.h"
 #include "model/graph_cache.h"
@@ -130,6 +131,12 @@ GraphStats Runner::graph_stats() const
 	return cache->stats;
 }
 
+void Runner::each_kept(const std::function<void(const GraphKey &, const Built &)> &f) const
+{
+	for (const auto &[k, b] : cache->graphs)
+		f(k, *b);
+}
+
 RowSource &Runner::row_source()
 {
 	if (rows)
@@ -189,9 +196,12 @@ Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hpar
 		mem.resize(graph_bytes(cap));
 	auto b = std::make_unique<Built>();
 	make(*b, mem.data(), graph_bytes(cap), cap);
+	GraphStats &gs = cache->stats;
+	gs.work_most = std::max(gs.work_most, ggml_graph_plan(b->gf, 1, nullptr).work_size);
 	if (!keep) {
 		if (!ggml_gallocr_alloc_graph(scratch->ga, b->gf))
 			die("cannot allocate the compute graph");
+		gs.scratch_most = std::max(gs.scratch_most, scratch->bytes());
 		once = std::move(b);
 		return *once;
 	}
@@ -215,8 +225,14 @@ Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hpar
 	b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);	// what the cache counts it at
 	if (Built *kept = cache->keep(k, b))
 		return *kept;
+	gs.refused_most = std::max(gs.refused_most, b->bytes);
 	once = std::move(b);
 	return *once;
+}
+
+size_t graph_meta_bytes(int P)
+{
+	return graph_bytes(P > 1 ? SPLIT_NODES : STEP_NODES);
 }
 
 // One step's inputs and shapes, and what its graphs are built from (Runner::step).

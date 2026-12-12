@@ -9,8 +9,8 @@ from pathlib import Path
 
 from emulator.harness import noise_lines
 from experiments.run import MIB
-from experiments.run.measure import counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
-from experiments.run.report import step_times, summary_of
+from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
+from experiments.run.report import in_flight, step_times, summary_of
 
 NET = ("   227.991 node 0: messages in: 18 tcp, 9578 udp, 3865 multicast, 46398024 bytes; out: 82 tcp, 9831 udp, "
        "256 multicast, 15074956 bytes; dropped going out 0")
@@ -61,6 +61,36 @@ class Counts(unittest.TestCase):
         self.assertEqual((c["late_s"], c["gave"]), (0.012, 17))
         self.assertNotIn("gave", counts_of(STEPS + "; late 0.012 s; graphs kept 3 (1.20 MiB, at most 2.00 MiB)"))
 
+    def test_chunks_ahead(self):
+        later = (PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1; partial "
+                 "sums sent to nodes under another switch 0 (0 bytes); names asked about 7, pulled by piece 5; pieces "
+                 "given when pulled by piece 9 (10800 bytes); rule L pushes to every taker 2")
+        self.assertEqual(counts_of(later + "; a prompt's chunks begun ahead of the last stage at most 3")
+                         ["chunks_ahead_most"], 3)
+        self.assertNotIn("chunks_ahead_most", counts_of(later))
+
+    def test_in_flight(self):
+        budget = "in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 14, 16)\n"
+        line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, state 1.00, values kept 1.00, in "
+                "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, scratch 1.00, fixed 1.00, page tables "
+                "0.10: running 9.10; loading 9.10 (load buffers 1.00); peak 9.10 MiB; chunks_in_flight {}, "
+                "steps_in_flight {} of 9.20")
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "budget.txt").write_text(budget)
+            logs = {0: line.format(0, 1, 8), 1: line.format(1, 1, 8)}
+            lines, ok = in_flight(d, logs, {0: {"chunks_ahead_most": 1}, 1: {}})
+            self.assertTrue(ok)
+            self.assertEqual(lines, ["  in flight by the budget: chunks_in_flight 1, steps_in_flight 8; nodes that "
+                                     "took otherwise: none; a prompt's chunks begun ahead of the last stage at most "
+                                     "1 (node 0)"])
+            self.assertFalse(in_flight(d, logs, {0: {"chunks_ahead_most": 2}})[1])
+            logs[1] += "\n" + line.format(1, 14, 16)        # its process again, the settings' taken
+            lines, ok = in_flight(d, logs, {})
+            self.assertFalse(ok)
+            self.assertIn("nodes that took otherwise: 1", lines[0])
+        with tempfile.TemporaryDirectory() as d:     # a run before the budget said
+            self.assertEqual(in_flight(d, logs, {}), ([], True))
+
     def test_without_late(self):
         c = counts_of(STEPS)
         self.assertEqual(c["late_s"], 0.0)
@@ -100,6 +130,20 @@ class Memory(unittest.TestCase):
         self.assertIn("  memory once loaded (resident at the first look): 117.0-118.0 MiB", lines)
         self.assertIn("  memory of node 1 started during the run (pid 200, its shard's read included): peak "
                       "130.0 MiB, anonymous 120.0, socket 1.0", lines)
+
+    def test_budget(self):
+        b = budget_of("# stage layers ...\n"
+                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 2.00 2.50 0.30  150.00  "
+                      "140.00 (10.00 3.00)  150.00  read 50.00  tables 1.00\n"
+                      "heaviest stage 0: 150.00 MiB of 200.00: fits by 50.00 MiB\n")
+        self.assertEqual(b, {0: (150.0, 140.0, 150.0)})
+        lines = memory_lines(memory_from_tsv(self.TSV, cgroups=True), 1, 2, b)
+        self.assertIn("  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
+                      "look against running, 7.0 MiB (node 0, stage 0: 143.0 of 150.0)", lines)
+        st = {"most": [[0, 100, [MIB] * 8]], "first": [[0, 100, MIB]], "reset": [100],
+              "cg_peak": [[0, 151 * MIB]], "cg_stall": [], "cgroups": True}
+        self.assertTrue(memory_lines(st, 1, 1, b)[-1].endswith(
+            "; the cgroup's peak against the peak, -1.0 MiB (node 0, stage 0: 151.0 of 150.0)"))
 
     def test_cgroups(self):
         st = {"most": [[0, 100, [MIB] * 8]], "first": [[0, 100, MIB]], "reset": [100],
