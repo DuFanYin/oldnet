@@ -140,7 +140,10 @@ std::vector<std::string> World::verify() const
 	// Every node ready for a while has every request's state where its shard's best is, in the
 	// request's last attempt: at the end, bit for bit the reference's. (A request that ended
 	// with a shard without a usable state is not computed again: there each node is with its shard's
-	// best.) With the judge, the shard's best and whether the chain is broken are the judge's.
+	// best.) With the judge, the shard's best and whether the chain is broken are the judge's. A while:
+	// the judge's time for a chain that can go on (a node just ready hears of the request, gets its
+	// state and computes the steps since)
+	const uint64_t ready_for = times().go_on;
 	size_t behind = 0;
 	for (const auto &[k, ref] : refs) {
 		const int32_t last = ref.last();
@@ -163,7 +166,7 @@ std::vector<std::string> World::verify() const
 		}
 		for (int n = 0; n < lay.N; n++) {
 			const Node &nd = nodes[n];
-			if (!alive(n) || !nd.protocol->ready || now - nd.t_ready < 3 * lay.ns(lay.set.poll_ms) ||
+			if (!alive(n) || !nd.protocol->ready || now - nd.t_ready < ready_for ||
 			    !best.count(nd.protocol->shard))
 				continue;
 			auto it = nd.protocol->requests.find(k);
@@ -314,56 +317,53 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 	const int endpoint = lay.N + i;
 	const uint32_t req_id = c.req_id;
 	const int32_t last = refs.at(req_id).last();
-	// a holder: a node on the shard with a state of this attempt (stopped or not)
-	auto state_of = [&](const World &w, int x, int q) -> const RequestState * {
-		if (!w.alive(x) || w.nodes[x].protocol->shard != q || !w.nodes[x].protocol->ready)
-			return nullptr;
-		auto it = w.nodes[x].protocol->requests.find(req_id);
-		return it != w.nodes[x].protocol->requests.end() && it->second.attempt == c.attempt && it->second.state.held ? &it->second : nullptr;
-	};
-	// Two endpoints that could not talk came to within the time the picture takes to follow: the
-	// node's own (it hears the record of a node it can reach again within a period, then asks again
+	// who holds a usable state of the request in this attempt (World::held, as the judge has it); the
+	// client's side: a node on the shard that it reaches, holding the state or reaching the checkpoint's giver
+	const std::vector<Held> hs = held(req_id, c.attempt);
+	auto near_ = [&](const Held &h) { return reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || reach(h.node, h.from)); };
+	// Two endpoints that could not talk came to within the time the picture takes to follow (Times::heal):
+	// the node's own (it hears the record of a node it can reach again within a period, then asks again
 	// after a wait), then the client's. Any such heal: whether a shard's holders can go on depends on
 	// every stage of the chain.
-	const uint64_t window = 2 * lay.ns(lay.set.poll_ms) + lay.ns(lay.set.wait_in_ms) + lay.ns(100);
+	const uint64_t window = times().heal;
 	bool reconnected = false;
 	for (uint64_t t : heals)
 		reconnected = reconnected || now - t < window;
 	std::unique_ptr<World> cf;
+	std::vector<Held> went;	// what is held there (World::held)
 	Reach fp;
 	if (judge)
 		fp = fixed_point(req_id, c.attempt);
 	for (int q : shards) {
-		std::vector<int> have, near, ids;
-		for (int x = 0; x < lay.N; x++) {
-			if (alive(x) && nodes[x].protocol->shard == q && reach(endpoint, x))
-				ids.push_back(x);
-			if (state_of(*this, x, q)) {
-				have.push_back(x);
-				if (reach(endpoint, x))
-					near.push_back(x);
+		// the farthest usable state on the client's side (-1 at least)
+		bool have = false, near = false;
+		int32_t d0 = -1;
+		for (const Held &h : hs)
+			if (h.shard == q) {
+				have = true;
+				if (near_(h)) {
+					near = true;
+					d0 = std::max(d0, h.step);
+				}
 			}
-		}
 		std::string why;
-		if (have.empty())
+		if (!have)
 			why = "no holder";
-		else if (near.empty())
+		else if (!near)
 			why = "holders on the other side";
 		else {
-			int32_t d0 = -1;
-			for (int x : near)
-				d0 = std::max(d0, state_of(*this, x, q)->state.done);
-			if (!cf) {	// this run again, to this moment and span_s on
+			if (!cf) {	// this run again, to this moment and the judge's time for a chain that can go on
 				cf = rebuild();
 				cf->stop_at = k;
 				cf->expect_hash = hash;
-				cf->run_until(now + (uint64_t)(span_s * 1e9));
+				cf->run_until(now + times().go_on);
 				if (!cf->replayed) {
 					char buf[160];
 					snprintf(buf, sizeof(buf), "at %.3f the counterfactual of recomputation %d is not this run again (%s)", now / 1e9, k,
 						 cf->frozen ? "other events before it" : "it never came to it");
 					problems.push_back(buf);
 				}
+				went = cf->held(req_id, c.attempt);
 			}
 			// n_pre: a request still waiting its turn at stage 0 does not move however its holders
 			// stand; a holder whose state can go on goes on when its turn comes
@@ -375,23 +375,29 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 				auto it = k.requests.find(req_id);
 				queued = it != k.requests.end() && it->second.attempt == c.attempt && k.waits(it->second) && !k.admitted(it->second);
 			}
+			// a node on the shard that the client reaches got beyond that state (or holds the last), or can when
+			// its turn comes
 			bool went_on = false;
-			for (int x : ids) {
-				const RequestState *s = state_of(*cf, x, q);
-				went_on = went_on || (s && (s->state.done > d0 || s->state.done == last || (queued && !s->wait.stuck)));
+			for (const Held &h : went) {
+				if (h.shard != q || (h.kind != Held::MEMORY && h.kind != Held::EMPTY) || !reach(endpoint, h.node))
+					continue;
+				const NodeProtocol &k = *cf->nodes[h.node].protocol;
+				auto it = k.requests.find(req_id);
+				const bool stuck = it != k.requests.end() && it->second.attempt == c.attempt && it->second.wait.stuck;
+				went_on = went_on || h.step > d0 || h.step == last || (queued && !stuck);
 			}
 			why = !went_on ? "holders cannot go on" : reconnected ? "just reconnected" : "should not";
 		}
 		verdicts.push_back(Verdict{ now, endpoint, req_id, attempt_count(c.attempt) + 1, q, why });
-		// the simulation's own judge, where the counterfactual judged whether the holders could go on
-		// (and where no node has a state: a checkpoint or a farther state may still be had)
+		// the simulation's own judge, where the counterfactual judged whether the holders could go on, and
+		// where nobody holds a usable state: whether a node on the shard gets beyond the farthest state held
 		if (judge && why != "holders on the other side") {
-			const bool can = fp.to[q] > fp.from[q] || fp.to[q] == last;
+			const bool can = fp.to[q] > fp.best[q] || fp.to[q] == last;
 			const bool cf_can = why == "should not" || why == "just reconnected";
 			if (can != cf_can) {
 				char buf[200];
-				snprintf(buf, sizeof(buf), "at %.3f request %u shard %d: the judge says %s (from step %d to %d), the counterfactual \"%s\"",
-					 now / 1e9, req_id, q, can ? "it can go on" : "it cannot", fp.from[q], fp.to[q], why.c_str());
+				snprintf(buf, sizeof(buf), "at %.3f request %u shard %d: the judge says %s (step %d held, to %d), the counterfactual \"%s\"",
+					 now / 1e9, req_id, q, can ? "it can go on" : "it cannot", fp.best[q], fp.to[q], why.c_str());
 				disagree.push_back(buf);
 				note(buf);
 			}
@@ -434,13 +440,13 @@ void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t
 }
 
 // It took the assignment. "Just": the assigner's picture of another node of the shard (by the
-// shard it was on, a dead one by the shard it died on) was only just out of date: that node lost its
-// usable state within a poll period, or it and the assigner stopped talking within the time a node
-// is taken for gone and a poll period (it went off, was stopped or cut from it), or started again
-// within a poll period. Faults elsewhere are no excuse.
+// shard it was on, a dead one by the shard it died on) was only just out of date (Times::picture: a
+// poll period and the trips): that node lost its usable state within it, or it and the assigner
+// stopped talking within it and the time a node is taken for gone (it went off, was stopped or cut
+// from it), or started again within it. Faults elsewhere are no excuse.
 void World::after_assign(int node, int was_on, int by, const std::vector<std::pair<uint32_t, int>> &last_of)
 {
-	const uint64_t w = lay.ns(lay.set.poll_ms) + lay.ns(100), gone = w + lay.ns(lay.set.gone_ms);
+	const uint64_t w = times().picture, gone = w + lay.ns(lay.set.gone_ms);
 	const size_t E = lay.N + clients.size();
 	for (const auto &[k, gap] : last_of) {
 		bool just = false;

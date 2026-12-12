@@ -13,7 +13,10 @@ struct Options {
 	int G = 14, P = 16, R = 2, spares = 0, store = 3, leaf = 0;
 	int leaf_stages = 0;		// each node under its home stage's switch, this many stages a switch (not with leaf)
 	int requests = 1, n_gen = 16, prompt = 20;
-	double stagger = 2, seconds = 600, settle = 15, delegate = -1, second = -1;
+	double stagger = 2, delegate = -1, second = -1;
+	// the longest a run may take, and how long nothing happens before it is judged (0: from the run's facts,
+	// run.cpp)
+	double seconds = 0, settle = 0;
 	double load_ms = 0, fetch_ms = 0;	// a shard loaded, fetched alone (0: FakeConfig's, world.h)
 	Settings set;
 	NetConfig net;
@@ -22,6 +25,7 @@ struct Options {
 	std::vector<std::string> faults;
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false, check_net = false;
+	bool check_judge = false;
 	bool done_at_once = false;	// the clients say they have every token at once, not after the checks at the end
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
@@ -56,5 +60,6 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 Result run(const Options &o, uint64_t seed, bool print);
 int suite(const Options &base);							// suite.cpp
 int check_net();								// net_check.cpp
+int check_judge();							// judge_check.cpp
 Options drawn(const Options &base, int seed);					// random.cpp
 int random_runs(const Options &base);

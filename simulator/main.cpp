@@ -2,13 +2,16 @@
 // compute, a made-up network, virtual time, faults (docs/simulation.md). The same seed gives the same run.
 //
 // usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--leaf 0 | --leaf-stages K]
-//                     [--requests 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seconds 600] [--settle 15]
-//                     [--seed 1] [--set name=value]...  (the protocol's settings, protocol/settings.h)
-//                     the network: [--loss 0] [--jitter 0] [--queue] [--dup P] [--late P] [--late-s 5]
+//                     [--requests 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seed 1]
+//                     [--seconds S] [--settle S]  (the longest a run goes on, how long nothing happens before
+//                                                  the checks; not given: from the run's facts, run.cpp)
+//                     [--set name=value]...  (the protocol's settings, protocol/settings.h)
+//                     the network: [--loss 0] [--jitter 0] [--queue] [--dup P] [--late P] [--late-s 5] [--rate-mbit 100]
 //                     the compute side: [--step-ms 260] [--allreduces 2] [--cb-ms 1] [--late-cb P] [--mem-mb M]
-//                                       [--load-ms 15000] [--fetch-ms 12000] [--storage-mbs 20] [--tiny-states]
+//                                       [--load-ms 15000] [--fetch-ms 12000] [--storage-mbs 20] [--storage-ms 0]
+//                                       [--tiny-states]
 //                                       [--cold] [--slow N]...
-//                     broken on purpose, to check the checks: [--hold] [--blind] [--no-recompute]
+//                     broken on purpose, to check the checks: [--hold] [--blind] [--no-recompute] [--no-pulls]
 //                     [--delegate T]  (a second client takes request 1 over at T seconds, with
 //                                      the tokens the user has)
 //                     [--second T]    (a second client of request 1 from T seconds on)
@@ -17,6 +20,7 @@
 //        simulate --suite                     the scenarios, each with its prediction, and
 //                                                the checks broken on purpose, each with what it must report
 //        simulate --check-net                 the links that queue, on messages sent by hand
+//        simulate --check-judge               the judge's times, each against what it is made of
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (half the cuts drawn between two sets, two thirds of those
 //                                  between nodes and a client, are one way)
@@ -30,8 +34,9 @@
 // ready node; every ready node ends with every request's state at its end, bit for bit the
 // reference's; no recomputation that was not needed (World::on_recompute); no assignment that took a
 // shard's last usable state away; the simulation's judge (judge.cpp, on unless --no-judge) agrees, and saw
-// no chain broken without a recomputation, nor whole without progress; a few poll periods after the clients
-// with every token say so, every node they reach has let the request go (World::let_go). One line of key=value pairs
+// no chain broken without a recomputation, nor whole without progress; a few poll periods after the clients'
+// word that they have every token can have come, every node they reach has let the request go (World::let_go). One
+// line of key=value pairs
 // ("simulation-result: ...") a run.
 #include <cstdio>
 
@@ -46,6 +51,8 @@ int main(int argc, char **argv)
 		return suite(o);
 	if (o.check_net)
 		return check_net();
+	if (o.check_judge)
+		return check_judge();
 	if (o.random)
 		return random_runs(o);
 	Result r = run(o, o.seed, true);

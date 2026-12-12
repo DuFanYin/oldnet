@@ -26,8 +26,6 @@ Options drawn(const Options &base, int seed)
 	o.seed = (uint64_t)seed;
 	if (!given("n-gen"))
 		o.n_gen = base.longer ? 160 : 40;
-	if (!given("seconds"))
-		o.seconds = 3000;
 	if ((base.prefill || base.chunks) && !given("prompt"))
 		o.prompt = 256;
 	if (base.chunks && !given("set chunk_len"))	// a value of a chunk: tens of pieces (hidden of 64 tokens)
@@ -101,7 +99,7 @@ Options drawn(const Options &base, int seed)
 	Rng st(mix64((uint64_t)seed, 0x7374));
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
-		o.fc.storage_mbs = mbs;
+		o.fc.storage.mbs = mbs;
 	// --chunks: half the seeds with datagrams lost, 0.5 to 3% of IP packets (drawn apart, as the storage)
 	Rng ls(mix64((uint64_t)seed, 0x6c73));
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
@@ -238,7 +236,7 @@ int random_runs(const Options &base)
 		on["late-cb"] += o.fc.late_cb > 0;
 		on["mem-mb"] += o.fc.mem_mb > 0;
 		on["leaf"] += o.leaf > 0;
-		on["storage-mbs"] += o.fc.storage_mbs != base.fc.storage_mbs;
+		on["storage-mbs"] += o.fc.storage.mbs != base.fc.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		if (o.leaf_stages > 0)
 			on["leaf-stages"]++;

@@ -42,7 +42,8 @@ add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/d
 # simulator/: the protocol in one process, with a made-up network and compute and virtual time
 add_executable(simulate simulator/main.cpp simulator/options.cpp simulator/faults.cpp simulator/run.cpp
                simulator/suite.cpp simulator/random.cpp simulator/world.cpp simulator/fake_net.cpp
-               simulator/fake_compute.cpp simulator/invariants.cpp simulator/judge.cpp simulator/net_check.cpp)
+               simulator/fake_compute.cpp simulator/invariants.cpp simulator/judge.cpp simulator/net_check.cpp
+               simulator/judge_check.cpp)
 target_link_libraries(simulate protocol)
 
 add_executable(protocol-tests tests/protocol/main.cpp tests/protocol/layout_msg.cpp tests/protocol/directory.cpp
@@ -53,6 +54,7 @@ enable_testing()	# ctest: the unit tests, and the simulation's scenarios (a few 
 add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 add_test(NAME simulation-net COMMAND simulate --check-net)
+add_test(NAME simulation-judge COMMAND simulate --check-judge)
 # the judge takes a checkpoint from its shard's givers only (D2): node 3 fetched shard 2, made X(2, 0) there and
 # restarted on its home shard 0 with it in its storage; shard 2's storers lack it (the push cut), and once shard 2's
 # nodes are gone the client recomputes from the start, which the judge must find needed (a few seconds)

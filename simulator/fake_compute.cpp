@@ -40,18 +40,14 @@ void World::answer(int n, std::function<void(NodeProtocol &)> fn)
 // A node's checkpoints, as the runtime's storage keeps them (runtime/store.h): put, one is read from
 // memory until the storage has written it; refused while CHECKPOINTS_UNWRITTEN_MAX bytes of others wait;
 // what is not written is lost with the process; dropped, it goes at once. The storage does one thing at a
-// time, at FakeConfig::storage_mbs: a read (those asked go first), or else the next write; the protocol is
-// told of a read when it is done, off its loop (checkpoint_read_done), one from memory at once after.
-// storage_mbs 0: written and read at once, none lost.
-static uint64_t storage_ns(const FakeConfig &fc, size_t bytes)
-{
-	return (uint64_t)(bytes / (fc.storage_mbs * 1e6) * 1e9);
-}
+// time, each FakeConfig::storage's latency and its bytes at its rate (Storage::ns): a read (those asked go first),
+// or else the next write; the protocol is told of a read when it is done, off its loop (checkpoint_read_done),
+// one from memory at once after. No storage (neither): written and read at once, none lost.
 
 bool World::NodeIo::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d)
 {
 	const CheckpointKey k{ req_id, shard, step };
-	if (w.fc.storage_mbs <= 0) {
+	if (!w.fc.storage.on()) {
 		w.flash[id][k] = { std::move(d), w.now };
 		return true;
 	}
@@ -75,7 +71,7 @@ void World::NodeIo::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 	const CheckpointKey k{ req_id, shard, step };
 	Node &nd = w.nodes[id];
 	auto u = nd.unwritten.find(k);
-	if (u == nd.unwritten.end() && w.fc.storage_mbs > 0) {
+	if (u == nd.unwritten.end() && w.fc.storage.on()) {
 		nd.reads.push_back(k);
 		w.storage_next(id);
 		return;
@@ -109,7 +105,7 @@ void World::storage_next(int n)
 		const CheckpointKey k = nd.reads.front();
 		nd.reads.pop_front();
 		auto f = flash[n].find(k);
-		const uint64_t dt = storage_ns(fc, f != flash[n].end() ? f->second.first.size() : 0);
+		const uint64_t dt = fc.storage.ns(1, f != flash[n].end() ? f->second.first.size() : 0);
 		nd.busy = true;
 		read_back_ns += dt;
 		later_for(n, dt, [this, n, k] {
@@ -129,7 +125,7 @@ void World::storage_next(int n)
 		if (u == nd.unwritten.end() || u->second.id != no)	// dropped, or put again
 			continue;
 		nd.busy = true;
-		later_for(n, storage_ns(fc, u->second.data.size()), [this, n, k = k, no = no] {
+		later_for(n, fc.storage.ns(1, u->second.data.size()), [this, n, k = k, no = no] {
 			Node &d = nodes[n];
 			d.busy = false;
 			auto v = d.unwritten.find(k);
@@ -153,13 +149,23 @@ int World::n_allreduces(int shard, bool final) const
 // real size (FakeConfig::state_mb); 16 bytes with tiny
 std::vector<char> World::state_blob(int shard, const Fake::St &st) const
 {
-	const size_t n_bytes = 16 + (fc.tiny ? 0 : (size_t)((fc.state_mb + fc.state_attn_mb * std::min(1.0, st.n_past / fc.state_pos)) * 1e6));
-	std::vector<char> blob(n_bytes, 0);
+	std::vector<char> blob(state_bytes(st.n_past), 0);
 	const int32_t q = shard, n = st.n_past;
 	memcpy(blob.data(), &st.hash, 8);
 	memcpy(blob.data() + 8, &q, 4);
 	memcpy(blob.data() + 12, &n, 4);
 	return blob;
+}
+
+// a step is its all-reduces and one more pieces, step_ms in all for a token, longer by 5% a token for more
+double World::piece_ns(int T) const
+{
+	return fc.step_ms * 1e6 / (fc.allreduces + 1) * (T == 1 ? 1 : 1 + 0.05 * T);
+}
+
+size_t World::state_bytes(int32_t n_past) const
+{
+	return 16 + (fc.tiny ? 0 : (size_t)((fc.state_mb + fc.state_attn_mb * std::min(1.0, n_past / fc.state_pos)) * 1e6));
 }
 
 void World::NodeIo::compute(Job &&j)
@@ -238,8 +244,7 @@ void World::schedule(int n)
 	f.running_no = r.no;
 	const uint64_t piece_no = f.piece = ++serial, run_no = r.no;
 	const uint64_t dt = r.cut ? r.left
-				  : (uint64_t)(fc.step_ms * 1e6 / (fc.allreduces + 1) * (r.job.T == 1 ? 1 : 1 + 0.05 * r.job.T) *
-					       (slow.empty() ? 1.0 : slow[n]));
+				  : (uint64_t)(piece_ns(r.job.T) * (slow.empty() ? 1.0 : slow[n]));
 	r.cut = false;
 	f.piece_end = now + dt;
 	later_for(n, dt, [this, n, req_id, run_no, piece_no] { piece(n, req_id, run_no, piece_no); });
@@ -505,7 +510,8 @@ void World::NodeIo::restore(uint32_t req_id, uint32_t, int32_t n_past, std::vect
 // A read from storage that a later one replaced still ends, and says so with its load epoch; a fetch
 // that ends is in the storage. A fetch stops, failed, as the runtime's (runtime/shard.cpp), when a
 // later load replaces it, when the node is gone, or when its source is up again after a restart (the new
-// process does not serve it).
+// process does not serve it). In a counterfactual (World::frozen) none ends: the judge's world is frozen with
+// the nodes on the shards they are on, and one whose load ended would be one it does not have.
 void World::NodeIo::load(int shard, int from, uint32_t load_epoch)
 {
 	World &W = w;
@@ -528,6 +534,8 @@ void World::NodeIo::load(int shard, int from, uint32_t load_epoch)
 	const bool warm = W.fc.warm && W.nodes[n].incarnation == 1 && from < 0 && W.now < 1000000000ULL;
 	auto read = [&W, n, no, shard, load_epoch, warm](bool in_storage) {
 		W.later_for(n, in_storage && !warm ? (uint64_t)(W.fc.load_ms * 1e6) : 0, [&W, n, no, shard, load_epoch, in_storage] {
+			if (W.frozen)
+				return;
 			Node &nd = W.nodes[n];
 			const bool ok = in_storage && W.stored[n].count(shard);
 			W.last_work = W.now;

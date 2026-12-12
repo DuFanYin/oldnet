@@ -159,7 +159,9 @@ int suite(const Options &base)
 		  -1, "", "shard 0 begins request 1 first, shard 1 request 2: each holds what the other waits for, no progress",
 		  "no progress" },
 		{ "x3 a node's states changed", { "--fault", "corrupt:4@10" }, 0, -1, -1, -1, "", "its states are not the reference's", "WRONG" },
-		{ "x4 a broken protocol: never pulls", { "--set", "quiet_ms=1e9", "--set", "wait_in_ms=1e9", "--fault", "kill:4@10" }, 0, -1, -1,
+		// (x4 first written with the protocol set never to pull, quiet_ms and wait_in_ms 1e9: the
+		// judge takes the protocol's waits as they are set, and allows a step that long)
+		{ "x4 a broken network: no pull arrives", { "--no-pulls", "--fault", "kill:4@10" }, 0, -1, -1,
 		  -1, "", "the values the killed node pushed are never pulled: no progress", "no progress" },
 		{ "x5 broken clients: never recompute", { "--no-recompute", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 0, -1, -1, -1,
 		  "", "a shard lost and no recomputation: the judge says so", "no recomputation" },
@@ -168,7 +170,7 @@ int suite(const Options &base)
 	int missed = 0;
 	for (const Scenario &s : all) {
 		Options o = base;
-		o.G = 3, o.P = 3, o.R = 2, o.spares = 4, o.store = 3, o.n_gen = 40, o.seconds = 600;
+		o.G = 3, o.P = 3, o.R = 2, o.spares = 4, o.store = 3, o.n_gen = 40;
 		o.set.checkpoint_every = 0;
 		if (!parse(o, s.args))
 			return 2;

@@ -18,7 +18,8 @@
 // packet at `loss`. A message to oneself is handed back. A node sends a client only once its process has had a
 // datagram from it, or a message of it another node passed on, with the client's address as that node knew it
 // (the runtime learns a client's address so); a connection made before goes on. A node's
-// storage writes its checkpoints and reads them back one at a time at FakeConfig::storage_mbs, off the node's loop.
+// storage writes its checkpoints and reads them back one at a time, each its latency and its bytes at its rate
+// (FakeConfig::storage, base/device.h's Storage, as the runtime charges a device's), off the node's loop.
 // Faults: a node's power off (its packets vanish), its restart (memory empty, storage as it was), a
 // node stopped (its kernel still takes its messages; it and its compute go on when it runs again), a
 // node cut off, a switch down, and cuts: two sets of endpoints that cannot reach each other while
@@ -37,6 +38,7 @@
 #include <tuple>
 #include <vector>
 
+#include "base/device.h"
 #include "protocol/client.h"
 #include "protocol/division.h"
 #include "protocol/node.h"
@@ -73,6 +75,7 @@ struct NetConfig {
 	double dup = 0;			// datagrams delivered twice, at random
 	double late = 0;		// datagrams that come up to late_s later, at random
 	double late_s = 5;
+	bool no_pulls = false;		// a broken network, to check the checks: no pull from a node reaches a node
 };
 
 struct FakeConfig {
@@ -100,8 +103,9 @@ struct FakeConfig {
 	double late_cb = 0;		// a step forgotten (or its state replaced, or the shard loaded again)
 					// still calls back, at random, a little later, with what it had: its data
 					// changed, so that a protocol that took it would go wrong
-	double storage_mbs = 20;	// a node's storage writes and reads checkpoints at this rate (the
-					// device's 20 MB/s); 0: at once, and none lost with the process
+	Storage storage = { 20, 0 };	// a node's storage: each write or read of a checkpoint its latency, then
+					// its bytes at its rate (the device's 20 MB/s); neither: at once, and none
+					// lost with the process
 	double load_ms = 15000;		// a shard loaded from storage
 	double fetch_ms = 12000;	// a shard fetched alone over a node's link
 };
@@ -333,9 +337,19 @@ struct World {
 	bool reachable(int a, int b) const;	// a's packets reach b: both on, and a path from a to b
 	bool path(int a, int b) const;		// the network from a to b works (power aside)
 	bool conn(int a, int b) const { return reachable(a, b) && reachable(b, a); }	// a connection works both ways
-	// a question and its answer go between them over the network: a connection, or (the relay feature)
-	// two through a running node (whether a and b run aside)
+	// the shard a node is on, as the judge counts it: it runs, its compute side has read the shard (-1: none)
+	int on_shard(int x) const { return running(x) && !nodes[x].fake.loading && nodes[x].fake.ok ? nodes[x].fake.shard : -1; }
+	// a's datagrams get to b: both on, a path from a to b, and from a node to a client once the node has
+	// (or is sure to have) the client's address
+	bool datagram(int a, int b) const;
+	bool relaying() const { return lay.set.relay && lay.set.relays > 0; }
+	// c, a running node x hears, passes on x's datagrams to y
+	bool via(int x, int c, int y) const;
+	// a question from a and its answer get between them, as the network and the relay settings allow
+	// (fake_net.cpp; whether a and b run aside). reach_sets: the same for every two nodes at once, as bit
+	// sets (out[a] has b's bit when a reaches b)
 	bool reach(int a, int b) const;
+	std::vector<std::vector<uint64_t>> reach_sets() const;
 	int leaf_of(int a) const { return a < lay.N ? lay.leaf[a] : -1; }
 	uint64_t latency(int a, int b, size_t bytes) const;
 	// NetConfig::queue: when a message sent at t0 reaches the receiver's access switch, out of the sender's
@@ -382,12 +396,14 @@ struct World {
 	int n_allreduces(int shard, bool final) const;	// a step's all-reduces on that shard, the head's included
 	void schedule(int n);
 	void piece(int n, uint32_t req_id, uint64_t run_no, uint64_t piece_no);
+	double piece_ns(int T) const;			// a piece of a step of T tokens (on a node not made slower)
 	void finish(int n, uint32_t req_id);
 	void later_for(int n, uint64_t dt, std::function<void()> fn);	// waits while the node is stopped
 	void storage_next(int n);				// the storage's next read, or write
 	void answer(int n, std::function<void(NodeProtocol &)> fn);		// a compute side's answer, a little later
 	void late_callback(int n, const Fake::Run &r);	// FakeConfig::late_cb
 	std::vector<char> state_blob(int shard, const Fake::St &st) const;
+	size_t state_bytes(int32_t n_past) const;	// ... its size
 	void mem_tick();				// FakeConfig::mem_mb, every 100 ms
 	std::vector<std::string> mem_over;
 	double mem_most = 0;
@@ -424,12 +440,14 @@ struct World {
 	std::vector<std::string> verify() const;
 	std::vector<std::string> let_go() const;
 	std::vector<int> ended_broken() const;	// shards left without a usable state of a request at the end
-	// A client is about to recompute a request because of those shards. Each shard is judged:
-	// "no holder" (no node on it has a state of this attempt), "holders on the other side" (none the
-	// client can reach), "holders cannot go on" (in this run again from its start, with the faults
-	// frozen at this moment and nobody recomputing, none of them got further in span_s), "just
-	// reconnected" (they could, but a fault ended within the time the client's picture takes to
-	// follow), or "should not" (none of these: the recomputation was not needed).
+	// A client is about to recompute a request because of those shards. Each shard is judged by who holds
+	// a usable state of it (World::held): "no holder" (nobody), "holders on the other side" (none that the
+	// client reaches, or a checkpoint that the node to take it does not reach), "holders cannot go on" (in
+	// this run again from its start, with the faults frozen at this moment, nobody recomputing and no shard
+	// load ending, none of the nodes on it the client reaches got beyond the farthest of those states in the
+	// judge's time for a chain that can go on, Times::go_on), "just reconnected" (they could, but a fault
+	// ended within the time the client's picture takes to follow), or "should not" (none of these: the
+	// recomputation was not needed).
 	bool on_recompute(int client, const std::vector<int> &shards);
 	struct Verdict {		// of a recomputation, for each shard its client found without a usable state
 		uint64_t t;
@@ -441,11 +459,11 @@ struct World {
 	};
 	std::vector<Verdict> verdicts;
 	std::function<std::unique_ptr<World>()> rebuild;	// this run again from its start (the same seed)
-	bool frozen = false;		// a counterfactual: no more faults, no more recomputations
+	bool frozen = false;		// a counterfactual: no more faults, no more recomputations, no shard load
+					// ends (the nodes stay on their shards as the judge's frozen world has them)
 	int recompute_no = 0, stop_at = -1;
 	uint64_t expect_hash = 0;	// a counterfactual: the hash the run had at the recomputation it stops at
 	bool replayed = false;		// ... and it had it (the counterfactual is this run again)
-	static constexpr double span_s = 10;	// how long a counterfactual is given
 	// a node is about to get an assignment: does it take away its shard's last usable state
 	struct Moved {			// an assignment that took away a shard's farthest usable state of a request
 		uint64_t t;
@@ -461,13 +479,46 @@ struct World {
 	std::vector<std::string> waiting(size_t most = 16) const;
 	std::vector<std::string> problems;	// found while running (a counterfactual that was not this run)
 
-	// judge.cpp: the simulation's own judge of whether a shard's chain is broken, sharing no code with
-	// the protocol. By shard, the farthest step a node on it gets to (-2: none) in the frozen world, with
-	// the steps of nodes on it to begin with
+	// judge.cpp: who holds a usable state of a request in an attempt (the judge's fixed point and a
+	// recomputation's verdict alike): by the protocol's rules as they stand, from facts only, a node on a
+	// shard (World::on_shard) holds a state in its compute side's memory, or the empty state when the attempt
+	// starts from the beginning (it holds it, or would take it on hearing of the attempt: R6); it can take its
+	// own checkpoint of the shard from the attempt's start on, written or not (C6), and, holding no state, one
+	// of the shard's givers' (D2), with the tokens it carries (D1). Who reaches whom is asked apart.
+	struct Held {
+		enum Kind { MEMORY, EMPTY, OWN, GIVEN } kind;
+		int node;			// the node on the shard that holds it, or would take it
+		int from;			// whose storage the checkpoint is in (OWN: the node's own), -1: none
+		int shard;
+		int32_t step;			// the state after this step (-1: the empty state)
+		const std::vector<char> *data;	// the checkpoint's bytes
+	};
+	std::vector<Held> held(uint32_t req_id, uint64_t attempt) const;
+	// The simulation's own judge of whether a shard's chain is broken, sharing no code with the protocol.
+	// By shard, the farthest step a node on it gets to (-2: none) in the frozen world, with the steps of
+	// nodes on it to begin with (their states, the empty state), and the farthest state held (World::held)
 	struct Reach {
-		std::vector<int32_t> from, to;
+		std::vector<int32_t> from, to, best;
 	};
 	Reach fixed_point(uint32_t req_id, uint64_t attempt) const;
+	// The judge's times, from the run's facts (judge.cpp): within `go_on` a chain that can go on goes a step
+	// further (a counterfactual runs this long; a node ready this long is where its shard's best is; a run
+	// with nothing done this long has settled), within `broken` a broken one is recomputed. Their parts:
+	// `find`, the protocol's periods to find a node gone, ask around it and ask again; `get`, a state had by
+	// a node without one, from a checkpoint (`read`: its storage's work before it is read, and its read) or
+	// from a node of its shard, and its bytes over the links; `pulls`, a step's values pulled; `step`, a step
+	// of a whole chunk of the prompt at its slowest, `decode` of a token. And the times of the other
+	// checks: `trip`, a datagram from an endpoint to another; `heal`, a client's picture of the nodes
+	// following a fault's end; `picture`, how out of date a client's picture of a node may be when its
+	// assignment comes; `pass`, the longest request computed once from its start; `tick`, the protocol's
+	struct Times {
+		uint64_t find = 0, read = 0, get = 0, pulls = 0, step = 0, decode = 0, go_on = 0, broken = 0;
+		uint64_t tick = 0, trip = 0, heal = 0, picture = 0, pass = 0;
+		int tries = 1;		// how often a question is asked before it is answered, but for a chance in a million
+		int ops = 0;		// the storage operations a read waits for, its own included
+		size_t checkpoint = 0;	// the largest checkpoint of the run's requests, bytes
+	};
+	Times times() const;
 	bool judge = true;			// judge every recomputation with it too, and every second
 	std::vector<std::string> disagree;	// where the judge and the counterfactual differ
 	// every second: a chain broken and no recomputation for long; a chain whole and no progress

@@ -1,0 +1,240 @@
+// simulate --check-judge: the judge's times (World::times, judge.cpp) on worlds built and not run, each
+// against what it is made of: a storage that is not there, or no checkpoints, costs nothing, a slower one
+// costs in proportion, its time an operation once for each operation a read waits for, more requests more
+// reads before it; a question lost more often is asked more times, and a step's values are pulled; slower
+// links take a checkpoint's bytes longer. The other checks' times: a datagram's trip, its four links, and on
+// links that queue the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
+// protocol's periods, ticks and trips; a request computed once. Then three runs: the largest checkpoint a
+// run's storage holds is within the judge's, a counterfactual's world (World::frozen) ends no shard load,
+// and across one-way faults a question and its answer get where the relay settings let them (World::reach).
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include "simulator/simulation.h"
+
+namespace {
+
+// the random sets' shape (random.cpp), one request of the long set's length, its checkpoints every 8 tokens
+Options base()
+{
+	Options o;
+	o.G = 3;
+	o.P = 3;
+	o.R = 2;
+	o.spares = 4;
+	o.n_gen = 160;
+	o.set.checkpoint_every = 8;
+	o.fc.storage.mbs = 0.02;
+	return o;
+}
+
+World::Times times(const Options &o)
+{
+	return build(o, 1)->times();
+}
+
+}	// namespace
+
+int check_judge()
+{
+	int bad = 0;
+	auto check = [&](bool ok, const std::string &what) {
+		printf("%s %s\n", ok ? "  as predicted:" : "  NOT AS PREDICTED:", what.c_str());
+		bad += !ok;
+	};
+	char buf[400];
+	const Options o = base();
+	const World::Times t = times(o);
+	const double ms = 1e6;
+	snprintf(buf, sizeof(buf), "at 0.02 MB/s: a checkpoint of %zu bytes, %d storage operations a read, read %.1f s, got %.1f s, find %.1f s, "
+		 "pulls %.2f s, a chunk's step %.2f s, a token's %.2f s, go on %.1f s, broken %.1f s", t.checkpoint, t.ops, t.read / 1e9, t.get / 1e9,
+		 t.find / 1e9, t.pulls / 1e9, t.step / 1e9, t.decode / 1e9, t.go_on / 1e9, t.broken / 1e9);
+	check(t.read > 0 && t.decode < t.step &&
+		      t.go_on == t.find + t.get + t.pulls + (uint64_t)(o.set.chunks_kept + o.G) * t.step + (uint64_t)o.set.steps_kept * t.decode &&
+		      t.broken == t.find + (uint64_t)((o.fc.fetch_ms + o.fc.load_ms) * ms) + t.get, buf);
+	// a question answered the first time: found within gone_ms, two poll periods and one more, a wait
+	// and a value's trip
+	check(t.tries == 1 && t.find == (uint64_t)((o.set.gone_ms + 3 * o.set.poll_ms + o.set.wait_in_ms + o.set.trip_ms) * ms),
+	      "no loss: a question asked once; found within gone_ms, three poll periods, wait_in_ms and trip_ms");
+	{	// no storage, or no checkpoints: no read, and a state got as from a node (a snapshot)
+		Options a = o, b = o;
+		a.fc.storage.mbs = 0;
+		b.set.checkpoint_every = 0;
+		const World::Times u = times(a), v = times(b);
+		snprintf(buf, sizeof(buf), "no storage: no read, and got %.3f s sooner, the read less a snapshot; no checkpoints: the same", (t.get - u.get) / 1e9);
+		check(u.read == 0 && t.get - u.get == t.read - (uint64_t)(o.fc.snapshot_ms * ms) && v.read == 0 && v.get == u.get, buf);
+	}
+	{	// half the rate: twice the read; the default, 20 MB/s, a thousandth of it
+		Options a = o, b = o;
+		a.fc.storage.mbs = 0.01;
+		b.fc.storage.mbs = FakeConfig{}.storage.mbs;
+		const World::Times u = times(a), v = times(b);
+		snprintf(buf, sizeof(buf), "0.01 MB/s: read %.1f s, twice 0.02's; 20 MB/s: read %.3f s, a thousandth (go on %.1f s, broken %.1f s)", u.read / 1e9,
+			 v.read / 1e9, v.go_on / 1e9, v.broken / 1e9);
+		check(std::llabs((long long)u.read - 2 * (long long)t.read) <= t.ops && std::llabs(1000 * (long long)v.read - (long long)t.read) <= 1000 * t.ops,
+		      buf);
+	}
+	{	// a storage's time an operation: once for each operation
+		Options a = o;
+		a.fc.storage.ms = 5;
+		const World::Times u = times(a);
+		snprintf(buf, sizeof(buf), "5 ms an operation: read %.3f s longer, %d operations", (u.read - t.read) / 1e9, t.ops);
+		check(std::llabs((long long)(u.read - t.read) - (long long)t.ops * (long long)(5 * ms)) <= t.ops, buf);
+	}
+	{	// the reads before: a request's for each shard a storage gives (those stored and the one it is on);
+		// three requests, three times as many
+		Options a = o;
+		a.requests = 3;
+		const World::Times u = times(a);
+		snprintf(buf, sizeof(buf), "a write and the reads before: %d with one request (store %d), %d with three", t.ops, o.store, u.ops);
+		check(t.ops == 1 + (o.store + 1) && u.ops - 1 == 3 * (t.ops - 1), buf);
+	}
+	// a question asked until it and its answer come but for a chance in a million: datagrams lost at 5%,
+	// and as many late as well
+	for (const double late : { 0.0, 0.05 }) {
+		Options a = o;
+		a.net.loss = 0.05;
+		a.net.late = late;
+		const World::Times u = times(a);
+		const double fail = 1 - std::pow(0.95, late > 0 ? 4 : 2);
+		snprintf(buf, sizeof(buf), "loss 0.05 late %g: asked %d times (%.2g of a question lost, %.2g of %d lost)", late, u.tries, fail,
+			 std::pow(fail, u.tries), u.tries);
+		check(u.tries == (late > 0 ? 9 : 6) && std::pow(fail, u.tries) <= 1e-6 && std::pow(fail, u.tries - 1) > 1e-6 &&
+			      u.find == t.find + (uint64_t)(u.tries - 1) * (uint64_t)((o.set.poll_ms + o.set.wait_in_ms + o.set.trip_ms) * ms) &&
+			      u.step == t.step + t.pulls,
+		      buf);
+	}
+	{	// links of 10 Mbit: a checkpoint's bytes over four links at least 9 times longer; links that queue,
+		// longer still (behind the copies other nodes want)
+		Options a = o, b = o;
+		a.net.rate_mbit = 10;
+		b.net.queue = true;
+		const World::Times u = times(a), v = times(b);
+		const double more = 4 * t.checkpoint * 8 * (1 / 10e6 - 1 / 100e6);
+		snprintf(buf, sizeof(buf), "10 Mbit links: got %.2f s later (its bytes: %.2f s more at least); links that queue: %.2f s later",
+			 (u.get - t.get) / 1e9, more, (v.get - t.get) / 1e9);
+		check(u.get - t.get >= (uint64_t)(more * 1e9) && u.step > t.step && u.decode > t.decode && v.get > t.get && v.step > t.step, buf);
+	}
+	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
+		// path (60000 bytes, fifty pieces' headers); on links that queue, behind two bursts too (a checkpoint for
+		// each node of the shards a giver gives, each request's step's values for each node of a stage), the one
+		// on the sender's link up, the other on the receiver's link down
+		const double bits = (World::BUNDLE + 50.0 * sizeof(MsgHeader)) * 8;
+		auto four_links = [&](double mbit) { return (uint64_t)(4 * (o.net.delay_ms / 1e3 + bits / (std::min(mbit, o.net.core_mbit) * 1e6)) * 1e9); };
+		const uint64_t four = four_links(o.net.rate_mbit);
+		Options a = o, b = o;
+		a.net.queue = true;
+		b.net.rate_mbit = 2;
+		const World::Times u = times(a), v = times(b);
+		std::unique_ptr<World> w = build(o, 1);
+		const int per_shard = (w->lay.N + w->lay.S - 1) / w->lay.S, per_stage = (w->lay.N + w->lay.G - 1) / w->lay.G;
+		// a chunk of 8 tokens: its input, and the partial sums of its all-reduces, the head's included
+		const double values = ((double)o.fc.hidden_bytes + (o.fc.allreduces + 1.0) * (o.P - 1) * o.fc.partial_bytes) * 8;
+		const double burst = ((o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) + per_stage * (values + sizeof(MsgHeader))) * 8;
+		snprintf(buf, sizeof(buf), "a datagram's trip: %.2f ms, four links behind a bundle of pieces; with links that queue %.3f s, behind "
+			 "%.1f MB on each of two links; at 2 Mbit %.1f ms", t.trip / ms, u.trip / 1e9, burst / 8e6, v.trip / ms);
+		check(t.trip == four && u.trip == four + (uint64_t)(2 * burst / (o.net.rate_mbit * 1e6) * 1e9) && v.trip == four_links(2),
+		      buf);
+		// a heal, followed: a record within a period, a question again after wait_in_ms, a client's poll a
+		// period before its decision, each up to a tick late, and three trips; a client's picture of a node:
+		// a period, a tick and four trips (the old fixed windows: 2.6 s and 1.1 s)
+		snprintf(buf, sizeof(buf), "a heal followed within %.4f s (%.4f s with links that queue), a picture out of date by %.4f s at most "
+			 "(%.4f s)", t.heal / 1e9, u.heal / 1e9, t.picture / 1e9, u.picture / 1e9);
+		check(t.heal == (uint64_t)((2 * o.set.poll_ms + o.set.wait_in_ms + 3 * o.set.tick_ms) * ms) + 3 * t.trip &&
+			      t.picture == (uint64_t)((o.set.poll_ms + o.set.tick_ms) * ms) + 4 * t.trip && u.heal - t.heal == 3 * (u.trip - t.trip) &&
+			      u.picture - t.picture == 4 * (u.trip - t.trip),
+		      buf);
+		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
+		// through every stage; on links that queue, behind its 21 checkpoints' copies on two links too
+		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
+		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
+		const uint64_t ckpts = 1 + o.n_gen / o.set.checkpoint_every;
+		snprintf(buf, sizeof(buf), "a request computed once: %.1f s (%d chunks, %d tokens, %d stages); with links that queue %.1f s, "
+			 "%llu checkpoints' copies %.2f s each", t.pass / 1e9, M, o.n_gen, o.G, u.pass / 1e9, (unsigned long long)ckpts,
+			 2 * copies / (o.net.rate_mbit * 1e6));
+		check(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode &&
+			      u.pass == (uint64_t)(M + o.G) * u.step + (uint64_t)o.n_gen * o.G * u.decode +
+						ckpts * (uint64_t)(2 * copies / (o.net.rate_mbit * 1e6) * 1e9),
+		      buf);
+	}
+	{	// one-way faults: node 0's datagrams get only to node 1, node 1's get to every node but 0, and the
+		// client's to node 2 only, node 2's not to the client. Node 0's question comes to node 1 directly and
+		// the answer through a node 1 hears; node 1's comes to node 0 only through a node, and the answer back
+		// that way is lost. The client's poll comes to node 2 and the answer through others; what node 2 asks
+		// the client comes through a node, and the answer back that way is lost, as are the client's polls of
+		// the other nodes. Without relay_heard, or without the relay feature, none of them; a connection both
+		// ways, or both ways through a node (the judge's before), none of them either
+		int bad_reach = 0;
+		std::string got;
+		for (int k = 0; k < 3; k++) {
+			Options a = o;
+			a.set.relay_heard = k != 1;
+			a.set.relay = k != 2;
+			std::unique_ptr<World> w = build(a, 1);
+			w->run_until(ns(2));	// every node up, the client's address had by every node
+			const int N = w->lay.N, c = N;
+			std::set<int> rest, others;
+			for (int x = 0; x < N; x++) {
+				if (x > 1)
+					rest.insert(x);
+				if (x != 2)
+					others.insert(x);
+			}
+			w->add_cut({ 0 }, rest, true);
+			w->add_cut({ 1 }, { 0 }, true);
+			w->add_cut({ c }, others, true);
+			w->add_cut({ 2 }, { c }, true);
+			const bool heard = k == 0;
+			bad_reach += w->reach(0, 1) != heard || w->reach(1, 0) || w->reach(c, 2) != heard || w->reach(2, c) || w->reach(c, 3);
+			const std::vector<std::vector<uint64_t>> sets = w->reach_sets();
+			for (int x = 0; x < N; x++)
+				for (int y = 0; y < N; y++)
+					bad_reach += w->reach(x, y) != ((sets[x][y / 64] >> (y % 64) & 1) != 0);
+			bool old = w->conn(0, 1) || w->conn(c, 2);
+			for (int x = 0; x < N; x++)
+				old = old || (w->running(x) && ((w->conn(0, x) && w->conn(x, 1)) || (w->conn(c, x) && w->conn(x, 2))));
+			bad_reach += old;
+			got += std::string(k ? ", " : "") + (k == 0 ? "relayed" : k == 1 ? "no relay_heard" : "no relay") + ": node 0 to 1 " +
+			       (w->reach(0, 1) ? "yes" : "no") + ", 1 to 0 " + (w->reach(1, 0) ? "yes" : "no") + ", the client to node 2 " +
+			       (w->reach(c, 2) ? "yes" : "no") + ", node 2 to the client " + (w->reach(2, c) ? "yes" : "no");
+		}
+		snprintf(buf, sizeof(buf), "across one-way faults: %s; every two nodes as reach_sets", got.c_str());
+		check(bad_reach == 0, buf);
+	}
+	{	// the checkpoints a run's storage holds, written or not: none larger than the judge's, the
+		// largest close to it
+		std::unique_ptr<World> w = build(o, 1);
+		size_t largest = 0;
+		w->run_until(ns(600), [&] {	// its 160 tokens are done long before
+			for (int n = 0; n < w->lay.N; n++) {
+				for (const auto &[k, f] : w->flash[n])
+					largest = std::max(largest, f.first.size());
+				for (const auto &[k, u] : w->nodes[n].unwritten)
+					largest = std::max(largest, u.data.size());
+			}
+			return false;
+		});
+		snprintf(buf, sizeof(buf), "a run's largest checkpoint, %zu bytes, within the judge's %zu and over 90%% of it", largest, t.checkpoint);
+		check(largest <= t.checkpoint && largest > t.checkpoint * 0.9, buf);
+	}
+	{	// a counterfactual's world: the loads begun end in none (every node's home shard, read at once
+		// at the start), in the run itself in all
+		int loading[2] = { 0, 0 }, loads = 0;
+		for (int frozen = 0; frozen < 2; frozen++) {
+			std::unique_ptr<World> w = build(o, 1);
+			w->frozen = frozen;
+			w->run_until(30000000000ULL);
+			loads = 0;
+			for (int n = 0; n < w->lay.N; n++) {
+				loads += w->nodes[n].fake.shard >= 0;
+				loading[frozen] += w->nodes[n].fake.shard >= 0 && w->nodes[n].fake.loading;
+			}
+		}
+		snprintf(buf, sizeof(buf), "a frozen world ends no load: %d of %d still loading after 30 s (the run: %d)", loading[1], loads, loading[0]);
+		check(loads > 0 && loading[1] == loads && loading[0] == 0, buf);
+	}
+	printf("the judge's times: %s\n", bad ? "NOT as predicted" : "as predicted");
+	return bad ? 1 : 0;
+}

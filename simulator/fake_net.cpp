@@ -37,16 +37,92 @@ bool World::path(int a, int b) const
 	return true;
 }
 
-bool World::reach(int a, int b) const
+// A node sends a datagram to a client only once it has the client's address (World::send): from what of the
+// client's came to it, directly or passed on by a node that had it. The client asks every node every period,
+// directly and, when it does not hear it, through nodes it hears: a node that has not had the address has it
+// once one of these comes
+bool World::datagram(int a, int b) const
 {
-	if (a == b || conn(a, b))
-		return true;
-	if (!lay.set.relay)
+	if (!reachable(a, b))
 		return false;
-	for (int c = 0; c < lay.N; c++)
-		if (c != a && c != b && running(c) && conn(a, c) && conn(c, b))
+	if (!is_node(a) || is_node(b) || nodes[a].clients_known.count(b) || reachable(b, a))
+		return true;
+	for (int c = 0; c < lay.N && relaying(); c++)
+		if (c != a && running(c) && reachable(b, c) && reachable(c, b) && reachable(c, a))
 			return true;
 	return false;
+}
+
+// A sender asks through nodes it hears (Settings::relays of them, at random, anew each time: any may be)
+bool World::via(int x, int c, int y) const
+{
+	return c != x && c != y && is_node(c) && running(c) && datagram(c, x) && datagram(x, c) && datagram(c, y);
+}
+
+// The relay feature as the network allows it, each way a datagram's: a question goes directly, or (relay)
+// through a running node the asker hears; its answer goes the way the question came, or, to one that came
+// directly, also through a running node the one answering hears (relay_heard). A question that comes and an
+// answer that does not go back directly is a one-way fault's: only through others
+bool World::reach(int a, int b) const
+{
+	if (a == b)
+		return true;
+	auto through = [&](int x, int y) {
+		for (int c = 0; c < lay.N; c++)
+			if (via(x, c, y))
+				return true;
+		return false;
+	};
+	if (datagram(a, b) && (datagram(b, a) || (relaying() && lay.set.relay_heard && through(b, a))))
+		return true;
+	for (int c = 0; c < lay.N && relaying(); c++)
+		if (via(a, c, b) && datagram(b, c))
+			return true;
+	return false;
+}
+
+// World::reach for every two nodes (a node's datagrams to a node need no address): directly both ways; or
+// through a node a hears and b hears both ways; or (relay_heard) a's question directly and the answer through
+// a node b hears
+std::vector<std::vector<uint64_t>> World::reach_sets() const
+{
+	const int N = lay.N, words = (N + 63) / 64;
+	using Set = std::vector<uint64_t>;
+	auto has = [](const Set &s, int i) { return (s[i / 64] >> (i % 64) & 1) != 0; };
+	auto put = [](Set &s, int i) { s[i / 64] |= 1ULL << (i % 64); };
+	std::vector<Set> to(N, Set(words, 0)), from(N, Set(words, 0)), both(N, Set(words, 0)), out(N, Set(words, 0));
+	Set run(words, 0);
+	for (int a = 0; a < N; a++) {
+		if (running(a))
+			put(run, a);
+		for (int b = 0; b < N; b++)
+			if (a != b && reachable(a, b)) {
+				put(to[a], b);
+				put(from[b], a);
+			}
+	}
+	for (int a = 0; a < N; a++)
+		for (int i = 0; i < words; i++)
+			both[a][i] = to[a][i] & from[a][i];
+	const bool heard = relaying() && lay.set.relay_heard;
+	for (int a = 0; a < N; a++) {
+		out[a] = both[a];
+		put(out[a], a);
+		for (int c = 0; c < N && relaying(); c++)
+			if (has(both[a], c) && has(run, c))
+				for (int i = 0; i < words; i++)
+					out[a][i] |= both[c][i];
+		for (int b = 0; b < N && heard; b++) {
+			if (!has(to[a], b) || has(out[a], b))
+				continue;
+			for (int i = 0; i < words; i++)
+				if (both[b][i] & run[i] & from[a][i]) {
+					put(out[a], b);
+					break;
+				}
+		}
+	}
+	return out;
 }
 
 uint64_t World::latency(int a, int b, size_t n) const
@@ -131,6 +207,10 @@ bool World::may_send(int from, int to, const Msg &m)
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d, which there is not",
 			 is_node(from) ? "node" : "client", from, m.h.type, to);
 		log(buf);
+		return false;
+	}
+	if (net.no_pulls && m.h.type == K_PULL && is_node(from) && is_node(to)) {	// a broken network
+		dropped++;
 		return false;
 	}
 	return true;

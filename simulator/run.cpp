@@ -49,6 +49,18 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 	return w;
 }
 
+// The longest a run may take when --seconds is not given, from its facts: after its last fault or its last
+// client's start, a chain broken recomputed (Times::broken), one whole moving again (Times::go_on), the requests
+// computed once from their start (Times::pass), and the settling
+static uint64_t longest(const World &w, double last, uint64_t settle)
+{
+	const World::Times tm = w.times();
+	uint64_t t = ns(last);
+	for (const auto &cl : w.clients)
+		t = std::max(t, cl.t_start);
+	return t + tm.broken + tm.go_on + tm.pass + settle;
+}
+
 Result run(const Options &o, uint64_t seed, bool print)
 {
 	Result r;
@@ -67,21 +79,23 @@ Result run(const Options &o, uint64_t seed, bool print)
 				return true;
 		return false;
 	};
+	const World::Times tm = w.times();
+	const uint64_t settle = o.settle > 0 ? ns(o.settle) : tm.go_on;
 	uint64_t t_done = 0;
-	w.run_until(ns(o.seconds), [&] {
+	w.run_until(o.seconds > 0 ? ns(o.seconds) : longest(w, last, settle), [&] {
 		if (!t_done) {
 			for (const auto &[k, ref] : w.refs)
 				if (!request_done(k))
 					return false;
 			t_done = w.now;
 		}
-		// the checks come when nothing has happened for a while: no fault, no step or shard load ended on
-		// any node, none being read (a shard assigned after the requests ended: its node is not ready
-		// for gone_ms + a shard's read, longer than the settling)
+		// the checks come when nothing has happened for the judge's time for a chain that can go on
+		// (--settle: as given): no fault, no step or shard load ended on any node, none being read (a
+		// shard assigned after the requests ended: its node is not ready for a shard's read)
 		for (int n = 0; n < w.lay.N; n++)
 			if (w.alive(n) && w.nodes[n].fake.loading)
 				return false;
-		return w.now >= std::max({ t_done, w.last_fault, ns(last), w.last_work }) + ns(o.settle);
+		return w.now >= std::max({ t_done, w.last_fault, ns(last), w.last_work }) + settle;
 	});
 	r.problems = w.verify();
 	// no node has a record of another of an earlier life of it (its storage wiped since: its records would
@@ -245,10 +259,12 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", storage.c_str(), why.c_str());
 	}
 	// the clients that have every token say so now, the nodes' states looked at (--done-at-once: they
-	// said so at once); a few poll periods later every node a client gets to has let the request go
+	// said so at once); within three and a half poll periods (the client's next poll, and lost ones) of
+	// when its word can have come (two trips, through a node), every node a client gets to has let the
+	// request go
 	if (t_done) {
 		w.hold_done = false;
-		w.run_until(w.now + 3 * w.lay.ns(w.lay.set.poll_ms) + w.lay.ns(w.lay.set.poll_ms) / 2);
+		w.run_until(w.now + 3 * w.lay.ns(w.lay.set.poll_ms) + w.lay.ns(w.lay.set.poll_ms) / 2 + 2 * tm.trip);
 		for (const std::string &s : w.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;
