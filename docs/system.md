@@ -20,6 +20,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 |---|---|
 | `util.h` | fatal errors (`die`), formatted strings (`strf`) |
 | `clock.h` | the host's monotonic clock (`mono_ns`; the runtime calls it `now_ns`), a thread's CPU time, sleeping |
+| `device.h` | the device a node stands for, as its time is charged (`Device`: its CPU, memory and cache; `Storage`: its storage's rate and latency), from the plan |
 
 ### model/: the model on one node
 
@@ -27,13 +28,13 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 |---|---|
 | `gguf_model` | GGUF files and their metadata |
 | `weights` | a node's tensors: mapped, in its own memory, repacked; its slice of each with split layers |
-| `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as floats, from a `RowSource` (the model's files: `FileRows`) |
+| `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as stored, from a `RowSource` (the model's files: `FileRows`), and as floats |
 | `model` | hyper-parameters, loading a node's slice (`Slice`), an all-reduce's sum (`reduce_partials`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
 | `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange` |
 | `built.h` | a step's graph with its inputs and outputs (`Built`), and what builds it (`Builder`) |
 | `graph_cache` | the graphs a `Runner` keeps (`GraphCache`): those of a step followed by one of as many tokens (decode steps, a prompt's chunks of one length), of each state's latest shape, within a cap; bookkeeping alone, on the graphs' sizes |
-| `pad` | emulating a slower CPU |
+| `pad` | emulating a slower device: its CPU, memory and storage time, padded spun or slept (slept: each op as long as its slowest resource) |
 
 ### protocol/: the distributed system's rules
 
@@ -96,14 +97,15 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
 | `net_check.cpp` | `--check-net`: the made-up network's links that queue, on messages sent by hand |
 
-### tools/: programs that check and measure the model
+### tools/: programs that check and measure the model, and the host's clock
 
 | file | what |
 |---|---|
 | `model_check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; with `--gen`, the tokens a run of nodes must give (a request cut into steps as the protocol cuts it) |
 | `dump_ref.cpp` | program `dump-ref`: llama.cpp's reference outputs |
-| `pad_bench.cpp` | program `pad-bench`: one shard's steps with the CPU padded spun or slept |
+| `pad_bench.cpp` | program `pad-bench`: one shard's steps with the device's time charged, padded spun or slept; each op as it was charged (`--ops`), with the bytes it moved to and from memory (`--meter`, resctrl's counter) |
 | `model_info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`) |
+| `freq_lock.sh` | the host's cores of an experiment locked to one clock for a timed run, and put back (run on the host as root; [emulator.md](emulator.md#cpu)) |
 
 ### tests/
 
@@ -111,8 +113,8 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 |---|---|
 | `protocol/` | program `protocol-tests`: the protocol's rules one by one on given messages and records, a file by part (`main.cpp` runs them in order, `harness.h` is what they share) |
 | `runtime_tests.cpp` | program `runtime-tests`: the runtime's parts that need no model: fetching a shard, a node's storage of checkpoints, the plan file, an all-reduce's sum, the CPU's turns (`Turns`), the loop and the endpoint on the loopback |
-| `model_tests.cpp` | program `model-tests`: the model's parts that need no model file: which graphs a `Runner` keeps (`GraphCache`), the rows a step reads of the tables (`step_rows`, `ple_rows`) |
-| `test_*.py` | the Python's unit tests (`uv run -m unittest discover -s tests`): `experiments.run`'s readers, report, padding and placement, the emulator's statistics and topologies |
+| `model_tests.cpp` | program `model-tests`: the model's parts that need no model file: which graphs a `Runner` keeps (`GraphCache`), the rows a step reads of the tables (`step_rows`, `ple_rows`), how the device's time is charged (`CpuPad`: the roofline, a product reading weights, storage, work outside a graph, no weights in a file mapping) |
+| `test_*.py` | the Python's unit tests (`uv run -m unittest discover -s tests`): `experiments.run`'s readers, report, padding and placement, the device's numbers in the plan, the emulator's statistics and topologies |
 | `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 12 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, three runs of the runtime on this host |
 | `sim_outputs.sh` | the simulation's 12 standard outputs, which a change that keeps the protocol's behaviour must leave byte for byte the same |
 

@@ -11,15 +11,21 @@
 //                            reverse order (the same sum unless P > 2), 2 every number of the sum one
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
-//   pad <ops> <sw> <GB/s> [sleep]   emulating a slower CPU (model/pad.h): padding spun, or slept
+//   pad <ops> <sw> <GB/s> [sleep]   emulating a slower device (model/pad.h, base/device.h): its CPU (wall
+//                            ns added per ns of a host thread's CPU: graph ops, the rest) and its memory's
+//                            bandwidth; padding spun, or slept
+//   cache_kib <n>            with a pad line: a core's cache on the device; an op on more data reads it from
+//                            the device's memory
 //   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/runner.h, graph_cap;
 //                            absent: GRAPH_CAP, 16 MiB; none: no cap; 0 keeps none)
 //   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
-//   storage_mbs <x>          loading a shard from storage takes at least the bytes read at load (all
-//                            but the tables, read a few rows a step) at this rate; a node sending
-//                            shards it stores, all of each, reads them no faster either, all its
-//                            fetches together; and a checkpoint is written, or read back, no faster
-//                            (runtime/store.h)
+//   storage_mbs <x>          the device's storage: loading a shard from storage takes at least the bytes
+//                            read at load (all but the tables) at this rate; a node sending shards it
+//                            stores, all of each, reads them no faster either, all its fetches together;
+//                            a checkpoint is written, or read back, no faster (runtime/store.h); and a
+//                            step's table rows (model/tables.h) are read from it no faster
+//   storage_ms <x>           the storage's latency: each of those reads and writes waits this long
+//                            besides its bytes (a shard's load a read a tensor, a row a read)
 //   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one
 //                            host with no emulated links; 0: as fast as the links let it)
 //   node <id> <ip> <port> [<leaf>]  one line per node, in order; TCP and UDP on the same port, its
@@ -35,18 +41,18 @@
 #include <utility>
 #include <vector>
 
+#include "base/device.h"
 #include "protocol/layout.h"
 
 struct Plan {
 	std::string model, dir;
 	Layout lay;
 	int threads = 1, break_sum = 0;
-	double pad_ops = 0, pad_sw = 0, pad_bw = 0;
-	bool pad_sleep = false;
+	Device dev;			// pad, cache_kib, storage_mbs and storage_ms lines
 	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none
 	int multicast_port = 0, multicast_ttl = 1;
 	bool multicast_loop = false;
-	double storage_mbs = 0, fetch_mbs = 0;
+	double fetch_mbs = 0;
 	uint64_t log_t0 = 0;
 	std::vector<std::pair<std::string, int>> addr;	// by node: ip, port
 };

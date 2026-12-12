@@ -405,14 +405,14 @@ void test_checkpoint_written_before_the_end()
 	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
 }
 
-// With a storage rate a checkpoint takes its bytes at that rate to write, and to read back from the
-// storage; one not written yet is read from memory at once
+// With a storage of a rate and a latency a checkpoint takes the latency and its bytes at that rate to write,
+// and to read back from the storage; one not written yet is read from memory at once
 void test_checkpoint_at_rate()
 {
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	DiskStore s(d, 0, { 1 }, 10);			// 10 MB/s: 2 MB in 0.2 s
+	DiskStore s(d, 0, { 1 }, Storage{ 10, 100 });	// 10 MB/s and 100 ms: 2 MB in 0.3 s
 	Reads reads(s);
 	const std::vector<char> want = bytes(2000000, 'r');
 	s.hold_writer(true);
@@ -424,11 +424,11 @@ void test_checkpoint_at_rate()
 	t = now_ns();
 	s.hold_writer(false);
 	s.flush();
-	CHECK(now_ns() - t >= 200000000);		// written
+	CHECK(now_ns() - t >= 300000000);		// written
 	got.clear();
 	t = now_ns();
 	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
-	CHECK(now_ns() - t >= 200000000);		// read back
+	CHECK(now_ns() - t >= 300000000);		// read back
 }
 
 // a plan of one node with these lines after the layout
@@ -457,18 +457,30 @@ bool plan_refused(const std::string &path)
 	return !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+// the device's lines: the padding's mode and numbers, its cache (needed with a pad line), its storage
 void test_plan_pad()
 {
-	const std::string spun = plan_with("pad 21.4 21.4 0.4\n"), slept = plan_with("pad 21.4 21.4 0.4 sleep\n");
+	const std::string dev = "cache_kib 512\n";
+	const std::string spun = plan_with("pad 21.4 21.4 0.4\n" + dev),
+			  slept = plan_with("pad 21.4 22.4 0.4 sleep\n" + dev + "storage_mbs 20\nstorage_ms 0.5\n");
 	const Plan a = read_plan(spun), b = read_plan(slept);
 	unlink(spun.c_str());
 	unlink(slept.c_str());
-	CHECK(a.pad_ops == 21.4 && a.pad_sw == 21.4 && a.pad_bw == 0.4 && !a.pad_sleep);
-	CHECK(b.pad_ops == 21.4 && b.pad_bw == 0.4 && b.pad_sleep);
-	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 spun\n")));
-	CHECK(plan_refused(plan_with("pad 21.4 21.4\n")));
-	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n")));
+	CHECK(a.dev.ops == 21.4 && a.dev.sw == 21.4 && a.dev.gbs == 0.4 && !a.dev.sleep && a.dev.cache == 512 * 1024 &&
+	      !a.dev.storage.on());
+	CHECK(b.dev.ops == 21.4 && b.dev.sw == 22.4 && b.dev.gbs == 0.4 && b.dev.sleep && b.dev.storage.mbs == 20 &&
+	      b.dev.storage.ms == 0.5);
+	const uint64_t rows = b.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
+	CHECK(rows + 1 >= 8500000 + 166400 && rows <= 8500000 + 166400);
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 spun\n" + dev)));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4\n" + dev)));
+	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n" + dev)));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n")));		// no cache
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0\n" + dev)));		// no bandwidth
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "host_gbs 40\n")));	// not a line
+	CHECK(plan_refused(plan_with("storage_ms -1\n")));
 	CHECK(!plan_refused(plan_with("threads 2\n")));
+	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
 }
 
 std::vector<char> floats(std::initializer_list<float> v)

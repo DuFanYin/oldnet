@@ -234,7 +234,8 @@ struct Runner::StepRun {
 	bool keep = false;			// its graphs are kept (GraphCache::begin)
 	bool attends = false;			// a layer of this node has attention: graphs differ by the context
 	std::vector<int32_t> pos;		// rope positions
-	std::vector<float> rows[TAB_N];		// the tables' rows the step reads
+	std::vector<char> raw;			// a table's rows as stored
+	std::vector<float> rows[TAB_N];		// the tables' rows the step reads, as floats
 	std::vector<int64_t> cells;		// where this step's keys and values go
 	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer
 	Inputs d;
@@ -272,16 +273,33 @@ struct Runner::StepRun {
 			st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
 		if (m.tables[TAB_PLE].there && (int)st.tokens.size() < n_end)
 			die("the PLE layer needs the token ids");
+		// the rows' bytes from where they are, then made floats (the CPU's work, padded as the rest). From
+		// this node's storage: its CPU is not padded (the kernel's work stands for the storage), the device's
+		// storage is waited for, a read a row
 		StepRows ids;
 		step_rows(hp, m.tables, st.tokens, T, ids);
 		RowSource &src = r.row_source();
 		for (int t = 0; t < TAB_N; t++) {
-			if (!m.tables[t].there)
+			const TableInfo &ti = m.tables[t];
+			if (!ti.there)
 				continue;
-			rows[t].resize(ids.ids[t].size() * m.tables[t].row_len);
-			auto read = [&] { return src.read((TableId)t, ids.ids[t].data(), ids.ids[t].size(), rows[t].data()); };
-			if (!(src.waits() ? r.away(read) : read()))
-				return false;
+			const size_t n = ids.ids[t].size();
+			raw.resize(n * ti.row_bytes);
+			auto read = [&] { return src.read((TableId)t, ids.ids[t].data(), n, raw.data()); };
+			if (src.waits()) {
+				if (!r.away(read))
+					return false;
+			} else {
+				r.pad.point();
+				const uint64_t w0 = mono_ns();
+				const bool got = read();
+				r.pad.storage(n, raw.size(), mono_ns() - w0);
+				if (!got)
+					return false;
+			}
+			rows[t].resize(n * ti.row_len);
+			for (size_t i = 0; i < n; i++)
+				row_to_float(ti, raw.data() + i * ti.row_bytes, rows[t].data() + i * ti.row_len);
 		}
 		d.T = T;
 		d.n_past = n_past;
@@ -420,6 +438,13 @@ bool Runner::away(const std::function<bool()> &wait)
 	pad.resume();
 	times.wait += mono_ns() - t2;
 	return on;
+}
+
+void Runner::outside(const std::function<uint64_t()> &f)
+{
+	pad.resume();
+	pad.work(f());
+	pad.settle();
 }
 
 void Runner::settle_step()

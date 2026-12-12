@@ -1,7 +1,7 @@
 // A node's shard (compute.h): read on a thread of its own, held under the node's CPU.
 //
-// Every shard is read from the plan's one model file; storage_mbs makes a read from storage take as long
-// as it would. A shard the storage does not hold is first fetched over the network from the node the
+// Every shard is read from the plan's one model file; the plan's storage (storage_mbs, storage_ms) makes a
+// read from storage take as long as it would. A shard the storage does not hold is first fetched over the network from the node the
 // protocol names (fetch.h): as many bytes as the shard's, as fast as the links and the source let them
 // go; a fetch that fails is a read that fails. A load begins once the requests' threads are done; the
 // old shard goes first. A newer load leaves an older one where it is (its fetch and its storage time

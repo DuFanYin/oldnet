@@ -236,9 +236,12 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 			step(c, op);
 			note_graphs();
 			cpu.unlock();
-		} else if (op.kind == Op::SNAPSHOT) {
+		} else if (op.kind == Op::SNAPSHOT) {	// the device's CPU and memory: the state read, the bytes written
 			std::vector<char> blob;
-			c.st->save(blob);
+			slot.runner->outside([&] {
+				c.st->save(blob);
+				return 2 * (uint64_t)blob.size();
+			});
 			const int32_t n_past = c.st->n_past;
 			cpu.unlock();
 			later([load_epoch_, req_id = c.id, state_version = op.state_version, n_past, blob = std::move(blob)](NodeProtocol &k) mutable {
@@ -252,7 +255,10 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 				c.st.reset();
 				lost(load_epoch_, c.id, op.state_version);
 			} else
-				c.st->load(op.blob.data(), op.blob.size());
+				slot.runner->outside([&] {
+					c.st->load(op.blob.data(), op.blob.size());
+					return 2 * (uint64_t)op.blob.size();
+				});
 			cpu.unlock();
 		}
 	}
@@ -442,7 +448,11 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 			lost(load_epoch_, c.id, j.state_version);
 			return false;
 		}
-		const int i = greedy(out.logits.data(), rows);
+		int i = 0;
+		slot.runner->outside([&] {	// the step's own work, after its end
+			i = greedy(out.logits.data(), rows);
+			return (uint64_t)rows * sizeof(float);
+		});
 		int32_t token = (int32_t)(slice.head_lo + i);
 		if (plan.lay.P > 1) {	// the stage's best: one more all-reduce
 			std::vector<char> p(8);

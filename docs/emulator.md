@@ -47,7 +47,18 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `quota` mode: every node may run on all the experiment's CPUs, and `cpu.max` caps it. The period is at least 1 ms / share, since cgroup v2 quotas are at least 1 ms. It is less accurate than `share` and lets nodes migrate.
 - Placement: `ccd` and `pack` put both threads of a core next to each other, core after core; `spread` uses the first thread of every core before any second thread. A node on a busy SMT sibling has about 57% of a free core's compute.
 - Slice: 0.3 ms by default. The host kernel has HZ=1000 and HRTICK off, so busy nodes on one CPU take turns of whole ticks: a 0.3 ms slice gives 1 ms turns, the kernel default (2.8 ms) gives 3 ms. `slice = "default"` keeps the kernel's.
-- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime pads its own CPU work to the device's speed instead (the plan's `pad` line, [compute.md](compute.md#nodes-as-devices)): it measures each piece of CPU work with the thread's CPU clock and spins for the difference; memory-bound work is left to the bandwidth cap. Spinning instead of throttling the cgroup keeps sub-millisecond timing intact: a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much. Or the node sleeps through its padding (`pad ... sleep`): then it needs its thread only a few percent of a step, and `[emulation] burn` keeps the thread busy meanwhile, so that the core does not clock down (one shard's step, padding 14.2 ms on a core left idle while the node slept, 8.0 ms spinning until the same moments, 7.6 ms slept beside a burner): a burner (`emulator/burn.c`, a PAUSE loop at `SCHED_IDLE`) on each of the nodes' CPUs, in `nodes/burn<cpu>` with `cpu.idle` 1, so that a node takes the thread from it at once. A burner starts in its cgroup (through `launch`) and sets `SCHED_IDLE` and its CPU itself before it spins. The burners' CPU is not counted as others' use. Even a PAUSE loop slows the core's other thread (7.8 to 11.4 ms of CPU for a node's step there): with burners, put nodes on one thread of each core.
+- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime charges its own work at the device's speed instead (the plan's `pad` line and the device's other numbers, [compute.md](compute.md#nodes-as-devices)): it measures each piece of CPU work with the thread's CPU clock and pads the difference, rather than throttling the cgroup, which keeps sub-millisecond timing intact (a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much). By default (`experiments.run`) the node sleeps through its padding (`pad ... sleep`), and charges memory-bound work at the device's bandwidth itself: then it needs its thread only a few percent of a step, and `[emulation] burn` keeps the thread busy meanwhile, so that the core does not clock down (one shard's step, padding 14.2 ms on a core left idle while the node slept, 8.0 ms spinning until the same moments, 7.6 ms slept beside a burner): a burner (`emulator/burn.c`, a PAUSE loop at `SCHED_IDLE`) on each of the nodes' CPUs, in `nodes/burn<cpu>` with `cpu.idle` 1, so that a node takes the thread from it at once. A burner starts in its cgroup (through `launch`) and sets `SCHED_IDLE` and its CPU itself before it spins. The burners' CPU is not counted as others' use. Even a PAUSE loop slows the core's other thread (7.8 to 11.4 ms of CPU for a node's step there): with burners, put nodes on one thread of each core. Or the node spins for its padding (`experiments.run --pad-spin`, to compare with) and memory-bound work is left to the bandwidth cap; a spinning node keeps its thread busy, so it cannot share it with nodes that compute at the same moment.
+- The clock: whichever way, the padding is a multiple of the host thread's CPU time, so a node is as fast as its core's clock, which follows the host's load (the governor is `powersave` with boost up to 5.49 GHz). For a timed run the experiment's cores are locked to one clock with `tools/freq_lock.sh`, on the host as root (the container's `/sys` is read only); it does not touch the boost, keeps what it changed under `/run` and puts it back however it ends:
+
+  ```bash
+  tools/freq_lock.sh check                              # locks left from before (exit 1 if any)
+  sudo tools/freq_lock.sh --dry-run lock 1-23 KHZ       # what it would write, nothing written
+  sudo tools/freq_lock.sh lock 1-23 KHZ -- docker exec -u root oldnet uv run -m experiments.run ...
+  sudo tools/freq_lock.sh lock 1-23 KHZ                 # or held until Ctrl-C, the run in another shell
+  sudo tools/freq_lock.sh restore                       # a lock whose script was killed outright
+  ```
+
+  Each CPU given and its core's other thread take `scaling_min_freq` = `scaling_max_freq` = the clock in kHz. Which clock is to be chosen from what the cores hold with all of them busy.
 
 ## Memory
 
@@ -60,7 +71,7 @@ LLM decode is bound by memory bandwidth, and the nodes share the host's: one CCD
 
 - A resctrl group has a memory bandwidth limit and an L3 way mask per CCD. The limit applies to all the threads of the group on that CCD together: 1, 4 and 16 nodes in a group capped at 2 GB/s got 1.93, 0.50 and 0.18 GB/s each.
 - Nodes pinned to the same logical CPU never run at the same moment, so one group per CPU set caps whichever node runs on it. Group k holds the k-th CPU set of every CCD, with a limit on each of them.
-- The limit is the profile's `mem_bw` ÷ the dilation, and each group gets `l3_ways` ways of L3 (2 MB each; a Pi 5 has 2 MB).
+- The limit is the profile's `mem_bw` ÷ the dilation, and each group gets `l3_ways` ways of L3 (2 MB each): by default the ways that hold its device's core's cache (`emulator/devices.py`, `cache_kib`, 512 KiB for every device: one way, one at least, so more of L3 than the device has), the cache the padding takes ([compute.md](compute.md#nodes-as-devices)).
 - There are 16 classes of service and the root group keeps one, so at most 15 CPU sets per CCD carry nodes. The caps of a CCD's groups together must stay under 50 GB/s, so that they never compete: `check` refuses a config otherwise.
 - The emulator only creates its own groups (`oldnet-g<k>`) and puts only node processes in them. The root group, where every other process on the host lives, keeps unlimited bandwidth and all of L3. resctrl is the whole host's, and another OldNet on it names its groups the same way: `up` refuses to start if one of its groups is there already, and `down` removes the groups its state names (with no state, every `oldnet-g<k>`, and it says so).
 
@@ -112,7 +123,7 @@ period = "10ms"            # quota mode only
 [emulation]
 dilation = 4               # default 1
 rdt = true                 # cap memory bandwidth and L3 per node with resctrl; default false
-l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
+l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default those holding the device's cache (1)
 burn = false               # a burner on each of the nodes' CPUs, for padding slept (needs pin); default false
 ```
 
@@ -146,7 +157,7 @@ Run as root in the container from the repository's root: `docker exec -u root ol
 
 ## What it cannot emulate
 
-- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program pads it (the runtime does, to a Pi 5's speed from published benchmarks; the kernel's network work on other CPUs and thread wake-ups stay at the host's speed).
+- Compute speed per node: a node computes at the speed of its host thread (57% of it when the SMT sibling is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program pads it (the runtime does, to the device's speed from published benchmarks, and charges its storage too; the kernel's network work on other CPUs and thread wake-ups stay at the host's speed).
 - Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([speed.md](results/speed.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - With `rdt`, the bandwidth of a node that reads in bursts of a few milliseconds: up to 1.7 times the cap (above). Work of that shape needs its compute times scaled with the measured bandwidth.

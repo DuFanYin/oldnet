@@ -97,15 +97,13 @@ void ShardSlot::read(const Ask &a)
 	model = std::make_unique<Model>();
 	model->load(plan.model, slice, true);
 	runner = std::make_unique<Runner>(*model, be);
-	runner->pad.ops = plan.pad_ops;
-	runner->pad.sw = plan.pad_sw;
-	runner->pad.bw = plan.pad_bw;
-	runner->pad.sleep = plan.pad_sleep;
+	runner->pad.dev = plan.dev;
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
 	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
-	// the n-gram table) are read a few rows a token, so they are fetched but not read now
+	// the n-gram table) are read a few rows a token, so they are fetched but not read now; a read a tensor
 	const double tables = (double)model->table_bytes(), read = (double)model->w.bytes, bytes = read + tables;
+	const uint64_t tensors = model->w.index.size();
 	const Slice s = slice;
 	cpu.unlock();
 	trim_memory();		// what the load used and freed goes back to the system
@@ -121,7 +119,7 @@ void ShardSlot::read(const Ask &a)
 		r0 = now_ns() - read_took;
 		hooks.fetched(a.shard);
 	}
-	const uint64_t want = plan.storage_mbs > 0 ? (uint64_t)(read / (plan.storage_mbs * 1e6) * 1e9) : 0;
+	const uint64_t want = plan.dev.storage.ns(tensors, (uint64_t)read);
 	if (want > read_took && !wait_ns(want - read_took, a.no))
 		return;			// a newer load
 	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB of tables read by rows) "

@@ -16,20 +16,21 @@ class NoRoom(Exception):
 
 
 class Padding:
-    """The padding's mode and what follows from it. Spun (the default): a node keeps its thread busy through its
-    padding, so a stage's nodes, which compute at once, each want a thread, the first ones a core (placement());
-    the bandwidth capped by resctrl (not for host); --cpus by default DUO_CPUS; the emulator EXTRA_ROWS rows of the
-    threads larger. Slept (--pad-sleep): a node needs its thread a few percent of a step, so a stage's nodes are
-    spread evenly over the threads (placement_slept()); no bandwidth cap; a burner on each thread, which slows the
-    core's other thread, so never both threads of a core in --cpus, by default one thread of each core of
-    SLEPT_CCDS but the container's first (left to the run itself and the host); no rows more than needed."""
+    """The padding's mode and what follows from it. Slept (the default): a node needs its thread a few percent of
+    a step, so a stage's nodes are spread evenly over the threads (placement_slept()); no bandwidth cap (the
+    padding charges the device's memory time); a burner on each thread, which slows the core's other thread, so
+    never both threads of a core in --cpus, by default one thread of each core of SLEPT_CCDS but the container's
+    first (left to the run itself and the host); no rows more than needed. Spun (--pad-spin, to compare with): a
+    node keeps its thread busy through its padding, so a stage's nodes, which compute at once, each want a
+    thread, the first ones a core (placement()); the bandwidth capped by resctrl (not for host); --cpus by
+    default DUO_CPUS; the emulator EXTRA_ROWS rows of the threads larger. The spun padding is sensitive to what
+    runs on its core's other thread, and its speed follows the host core's clock all the time."""
 
     def __init__(self, slept):
         self.slept = slept
         self.name = "slept" if slept else "spun"
         self.burn = slept
         self.extra_rows = 0 if slept else EXTRA_ROWS
-        self.plan_word = " sleep" if slept else ""      # on the plan's pad line
 
     def rdt(self, device):
         """whether resctrl caps the nodes' memory bandwidth"""
@@ -56,7 +57,7 @@ class Padding:
             by_core.setdefault(core_of[c], []).append(c)
         both = [fmt_list(v) for v in by_core.values() if len(v) > 1]
         if both:
-            return (f"--pad-sleep: --cpus holds both threads of {len(both)} core(s) ({'; '.join(both[:6])}): a "
+            return (f"padding slept: --cpus holds both threads of {len(both)} core(s) ({'; '.join(both[:6])}): a "
                     f"burner or a node on a core's other thread slows a node's CPU work; give one thread of each core")
         return None
 
@@ -209,7 +210,7 @@ def placement(cpu, core_of, N, S, P, clients):
 
 
 def placement_slept(cpu, N, S, P, clients):
-    """Which of the emulator's nodes each node process runs in, with the padding slept (--pad-sleep; cpu[s]
+    """Which of the emulator's nodes each node process runs in, with the padding slept (the default; cpu[s]
     the thread of the emulator's node s): a node's thread is busy only a few percent of a step
     (about 2% of a decode step, as pad-bench measures it), so the nodes of a stage, which compute at once,
     need not have a thread or a core each; they are spread evenly over the threads, so that no thread has

@@ -87,7 +87,10 @@ def parser():
                     "request must end at --timeout with the reference's first tokens")
     ap.add_argument("--start", action="append", default=[], metavar="K@T",
                     help="request K (from 1) starts at T s, the others at 0 (repeat)")
-    ap.add_argument("--storage-mbs", type=float, default=0)
+    ap.add_argument("--storage-mbs", type=float, default=None, help="a node's storage, MB/s (default: the emulated "
+                    "device's, duo256m 20; else 0, none)")
+    ap.add_argument("--storage-ms", type=float, default=None, help="a node's storage's latency: each read or write "
+                    "waits this long besides its bytes (default: the emulated device's, duo256m 0.5; else 0)")
     ap.add_argument("--fetch-mbs", type=float, default=0)
     ap.add_argument("--timeout", type=float, default=600, help="seconds the clients have")
     ap.add_argument("--break-sum", type=int, default=0,
@@ -95,8 +98,8 @@ def parser():
     ap.add_argument("--emulate", default="", metavar="DEVICE",
                     help="every process on the emulator as DEVICE (emulator/devices.py: duo256m; "
                          "host: the network only)")
-    ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: CCD "
-                    "0-2's 45 threads; with --pad-sleep one thread of each core of CCD 0-2 but the first)")
+    ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: one "
+                    "thread of each core of CCD 0-2 but the first; with --pad-spin CCD 0-2's 45 threads)")
     ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
                     help="emulated: the switches (emulator/network.py): star, one access switch; tree, leaf-spine, "
                     "ring, access switches of --leaf-stages stages each, every node under its home stage's (the "
@@ -110,9 +113,12 @@ def parser():
     ap.add_argument("--node-mem", type=int, default=0, metavar="MIB", help="emulated: a node's memory "
                     "(default the device's)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
-    ap.add_argument("--pad-sleep", action="store_true", help="emulated: the CPU's padding slept rather than spun "
-                    "(model/pad.h): no bandwidth cap, a burner on each thread, a stage's nodes spread evenly "
-                    "over the threads, never both threads of a core")
+    ap.add_argument("--pad-spin", action="store_true", help="emulated: the CPU's padding spun rather than slept "
+                    "(model/pad.h), to compare with: the memory bandwidth capped by resctrl, each stage's first "
+                    "nodes alone on a core")
+    ap.add_argument("--pad-sleep", action="store_true", help=argparse.SUPPRESS)  # the default: past command lines'
+    #   (slept: no bandwidth cap, a burner on each thread, a stage's nodes spread evenly over the threads, never
+    #   both threads of a core)
     ap.add_argument("--bin", type=Path, default=BUILD, help="the directory of compute-node, client, model-check")
     ap.add_argument("--name", default="")
     ap.add_argument("--model", type=Path, default=MODEL)
@@ -138,7 +144,7 @@ def options(argv=None, checking=True):
         sys.exit(f"{PROG}: --start: no such request")
     S = a.stages * a.P
     a.N = a.nodes or a.replicas * S
-    a.padding = Padding(a.pad_sleep)
+    a.padding = Padding(a.emulate != "host" and not a.pad_spin)
     a.cpus_why = "given"
     if any(s.split("=")[0] == "chunk_len" for s in a.set):
         sys.exit(f"{PROG}: the chunks' length is --chunk-len (the reference is cut by it too)")
@@ -161,12 +167,18 @@ def options(argv=None, checking=True):
                 raise ValueError
         except ValueError:
             sys.exit(f"{PROG}: --graph-cap MIB or none")
+    if a.pad_sleep and a.pad_spin:
+        sys.exit(f"{PROG}: --pad-sleep (the default) or --pad-spin")
     if a.emulate:
         from emulator.devices import DEVICES
         if a.emulate not in DEVICES:
             sys.exit(f"{PROG}: --emulate {a.emulate}: one of {', '.join(DEVICES)}")
         if a.graph_cap is None and DEVICES[a.emulate].graph_cap is not None:
             a.graph_cap = f"{DEVICES[a.emulate].graph_cap:g}"
+        if a.storage_mbs is None:
+            a.storage_mbs = DEVICES[a.emulate].storage_mbs
+        if a.storage_ms is None:
+            a.storage_ms = DEVICES[a.emulate].storage_ms
         if DEVICES[a.emulate].dilation != 1 and a.emulate != "host":
             sys.exit(f"{PROG}: --emulate {a.emulate}: its nodes are emulated in dilated time; "
                      f"{PROG} runs in real time (duo256m, or host: the network only)")
@@ -174,11 +186,15 @@ def options(argv=None, checking=True):
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
             cpus_of(a)
-    elif a.node_mem or a.loss or a.cpus or a.pad_sleep or a.topology != "star":
-        sys.exit(f"{PROG}: --node-mem, --loss, --cpus, --pad-sleep and --topology are the emulator's (--emulate)")
+    elif a.node_mem or a.loss or a.cpus or a.pad_sleep or a.pad_spin or a.topology != "star":
+        sys.exit(f"{PROG}: --node-mem, --loss, --cpus, --pad-spin and --topology are the emulator's (--emulate)")
+    a.storage_mbs = a.storage_mbs or 0.0
+    a.storage_ms = a.storage_ms or 0.0
+    if a.storage_mbs < 0 or a.storage_ms < 0:
+        sys.exit(f"{PROG}: --storage-mbs and --storage-ms: 0 or more")
     switches(a)
-    if a.pad_sleep and a.emulate == "host":
-        sys.exit(f"{PROG}: --pad-sleep: the host's CPU is not padded (--emulate duo256m)")
+    if (a.pad_sleep or a.pad_spin) and a.emulate == "host":
+        sys.exit(f"{PROG}: --pad-spin: the host's CPU is not padded (--emulate duo256m)")
     return a
 
 
@@ -226,11 +242,10 @@ def cpus_of(a):
 def write_plan(a, d, place, log_t0):
     """the plan file; log_t0 (CLOCK_MONOTONIC ns): every process's log times are since then"""
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
-             f"threads {a.threads}", f"multicast {BASE_PORT - 1} {place.multicast}", f"storage_mbs {a.storage_mbs}",
-             f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}", f"log_t0 {log_t0}",
-             f"graph_cap {a.graph_cap or 'none'}"]
-    if place.pad:
-        lines.append("pad " + " ".join(f"{x:g}" for x in place.pad) + a.padding.plan_word)
+             f"threads {a.threads}", f"multicast {BASE_PORT - 1} {place.multicast}", f"storage_mbs {a.storage_mbs:g}",
+             f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
+             f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}"]
+    lines += place.pad          # the device's CPU and memory (emulator/devices.py, padding_lines)
     if a.break_sum:
         lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
@@ -278,7 +293,8 @@ def main(argv=None):
     ok = False
     try:
         if a.emulate:
-            rec.log(f"  the nodes' CPUs: {a.cpus} ({a.cpus_why}); padding {a.padding.name}")
+            rec.log(f"  the nodes' CPUs: {a.cpus} ({a.cpus_why}); padding {a.padding.name}; storage "
+                    f"{a.storage_mbs:g} MB/s and {a.storage_ms:g} ms a read or write")
             rec.log(pin_runner(parse_list(a.cpus)))
         with place_of(a, r.dir, rec) as place:
             r.place = place
@@ -288,7 +304,7 @@ def main(argv=None):
             # the report, from the files and what the run saw (seen.json), before the emulator goes down
             command = " ".join(sys.argv)
             seen |= {"argv": sys.argv[1:] if argv is None else list(argv), "command": command,
-                     "events": list(rec.lines), "noise": rec.noise}
+                     "events": list(rec.lines), "noise": rec.noise, "padding": a.padding.name}
             (r.dir / "seen.json").write_text(json.dumps(seen, indent=1))
             ok, lines, counts = report(a, r.dir, prompts, want, load_seen(r.dir))
             write_counts(r.dir, counts)
@@ -318,6 +334,8 @@ def report_dir(d, out=None):
             sys.exit(f"{PROG}: --report {d}: no seen.json, and no summary.txt to take the command line from")
         argv = command.split()[1:]
     a = options(argv, checking=False)
+    # the run's padding as it recorded it; a run before it did: slept only with --pad-sleep (spun the default)
+    a.padding = Padding((seen or {}).get("padding", "slept" if a.pad_sleep else "spun") == "slept")
     if seen is None:
         seen = seen_from_files(d, a)
     prompts = []

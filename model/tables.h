@@ -1,8 +1,8 @@
 // The tables a step reads a few rows of: the token embeddings (a row a
 // token, on the node with layer 0) and the PLE n-gram table (ple_heads rows a token, on the node with the
 // PLE layer; 11 GiB). They are not weights a node holds: the rows a step reads are known before it
-// computes (step_rows), and are read from a RowSource as the floats get_rows would make of them (the
-// type's to_float, the function ggml's get_rows uses: the same bits).
+// computes (step_rows), are read from a RowSource as they are stored, and made the floats get_rows would
+// make of them (row_to_float: the type's to_float, the function ggml's get_rows uses: the same bits).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -43,21 +43,21 @@ void step_rows(const Hparams &hp, const TableInfo tables[TAB_N], const std::vect
 
 struct RowSource {
 	virtual ~RowSource() = default;
-	// n rows of table t at ids as floats (row_len each) into dst; false: they could not be had
-	virtual bool read(TableId t, const int32_t *ids, size_t n, float *dst) = 0;
+	// n rows of table t at ids as stored (row_bytes each) into dst; false: they could not be had
+	virtual bool read(TableId t, const int32_t *ids, size_t n, char *dst) = 0;
 	// read may wait on others: the step lets the CPU go meanwhile (Runner::away)
 	virtual bool waits() const { return false; }
 };
 
-// Rows read from the model's files (pread): model-check, and a node whose storage holds the tables
+// Rows read from the model's files (pread, a read a row): model-check, and a node whose storage holds the
+// tables (the model's files stand for it)
 struct FileRows : RowSource {
 	FileRows(const std::vector<std::string> &paths, const TableInfo tables[TAB_N]);
 	~FileRows() override;
-	bool read(TableId t, const int32_t *ids, size_t n, float *dst) override;
+	bool read(TableId t, const int32_t *ids, size_t n, char *dst) override;
 
 private:
 	std::vector<std::string> paths;
 	std::vector<int> fds;
 	TableInfo tab[TAB_N];
-	std::vector<char> buf;
 };

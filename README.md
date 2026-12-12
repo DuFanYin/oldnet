@@ -107,5 +107,5 @@ Runs ([docs/experiments.md](docs/experiments.md)):
 ```bash
 docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
 docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --fault kill:1@2
-docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --storage-mbs 20 --n-gen 32
+docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
 ```

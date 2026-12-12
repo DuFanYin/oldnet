@@ -131,6 +131,11 @@ struct Runner {
 	Runner(const Runner &) = delete;
 	Runner &operator=(const Runner &) = delete;
 
+	// Work of the node's CPU outside a step (a state saved or loaded, the best of the head's rows), on the
+	// thread holding it: f's CPU padded as a step's work, with the bytes of memory it reads and writes (f's
+	// return) beyond a core's cache at the device's bandwidth, and settled before what it made goes out
+	void outside(const std::function<uint64_t()> &f);
+
 	// One step. Without an exchange (a node holding whole layers) the step is one graph. With one
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
 	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this

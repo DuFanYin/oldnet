@@ -17,6 +17,7 @@ Plan read_plan(const std::string &path)
 		die("cannot read the plan %s", path.c_str());
 	Plan p;
 	int G = 0, P = 0, N = 0, store = 1, ctx = 2048;
+	double cache_kib = -1;
 	std::vector<int> leaf;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
@@ -44,17 +45,22 @@ Plan read_plan(const std::string &path)
 		else if (k == "threads")
 			in >> p.threads;
 		else if (k == "pad") {
-			in >> p.pad_ops >> p.pad_sw >> p.pad_bw;
+			in >> p.dev.ops >> p.dev.sw >> p.dev.gbs;
 			if (!in.fail()) {
 				std::string how;
 				if (in >> how) {
 					if (how != "sleep")
 						die("plan %s: pad <ops> <sw> <GB/s>, then sleep or nothing: %s", path.c_str(),
 						    line.c_str());
-					p.pad_sleep = true;
+					p.dev.sleep = true;
 				} else
 					in.clear();	// nothing after the bandwidth: spun
 			}
+		} else if (k == "cache_kib") {
+			double kib = 0;
+			in >> kib;
+			cache_kib = kib;
+			p.dev.cache = (size_t)(kib * 1024);
 		} else if (k == "graph_cap") {
 			std::string v;
 			in >> v;
@@ -72,7 +78,9 @@ Plan read_plan(const std::string &path)
 			in >> p.multicast_port >> p.multicast_ttl >> loop;
 			p.multicast_loop = loop != 0;
 		} else if (k == "storage_mbs")
-			in >> p.storage_mbs;
+			in >> p.dev.storage.mbs;
+		else if (k == "storage_ms")
+			in >> p.dev.storage.ms;
 		else if (k == "fetch_mbs")
 			in >> p.fetch_mbs;
 		else if (k == "log_t0")
@@ -106,8 +114,13 @@ Plan read_plan(const std::string &path)
 		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
 	if (P > 1 && p.multicast_port <= 0)
 		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
-	if (p.threads > 1 && (p.pad_ops > 0 || p.pad_sw > 0))
+	if (p.threads > 1 && p.dev.padded())
 		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
+	// the device's numbers are the plan's (emulator/devices.py), none taken for granted here
+	if (p.dev.padded() && !(cache_kib > 0 && p.dev.gbs > 0))
+		die("plan %s: a pad line needs the device's bandwidth and cache_kib (each above 0)", path.c_str());
+	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
+		die("plan %s: storage_mbs and storage_ms 0 or more", path.c_str());
 	p.lay = ring_layout(G, P, N, store, 0);
 	if (std::count(leaf.begin(), leaf.end(), -1) != 0 && std::count(leaf.begin(), leaf.end(), -1) != N)
 		die("plan %s: an access switch on every node line or on none", path.c_str());

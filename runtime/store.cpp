@@ -73,7 +73,8 @@ static bool is_tmp(const std::string &name)
 	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
-DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores, double storage_mbs) : mbs(storage_mbs)
+DiskStore::DiskStore(const std::string &run_dir, int id, const std::set<int> &first_stores, Storage storage_)
+	: storage(storage_)
 {
 	dir = run_dir + "/n" + std::to_string(id);
 	mkdir(run_dir.c_str(), 0755);
@@ -212,9 +213,9 @@ void DiskStore::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 
 void DiskStore::at_rate(uint64_t t0, size_t bytes) const
 {
-	if (mbs <= 0)
+	if (!storage.on())
 		return;
-	const uint64_t want = (uint64_t)(bytes / (mbs * 1e6) * 1e9), took = now_ns() - t0;
+	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
 	if (want > took)
 		sleep_ns(want - took);
 }

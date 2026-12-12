@@ -57,7 +57,7 @@ def host_ip(ifname="eth0"):
 class Local:
     """this host: every process at its address, one port each; multicast looped back to the others"""
     multicast = "0 1"
-    pad = None
+    pad = []
 
     def __init__(self):
         self.host = host_ip()
@@ -114,7 +114,7 @@ def place_of(a, d, rec):
     from emulator import harness as h
     from emulator import lifecycle
     from emulator.cpus import topology
-    from emulator.devices import DEVICES, cpu_padding
+    from emulator.devices import DEVICES, padding_lines
     pad, dev = a.padding, DEVICES[a.emulate]
     n = a.N + len(a.prompt)
     S = a.stages * a.P
@@ -160,7 +160,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield Emulated(st, cpu_padding(a.emulate, 1), slot)
+        yield Emulated(st, padding_lines(a.emulate, 1, pad.slept), slot)
 
 
 def network_line(a, topo):

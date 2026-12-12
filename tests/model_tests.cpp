@@ -1,14 +1,21 @@
 // Unit tests of the model's parts that need no model file: which graphs a Runner keeps (GraphCache,
-// graph_cache.h: its bookkeeping, with graphs of given sizes and no ggml graph in them) and the rows a
-// step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters). What needs the model's
-// weights is model-check's. Exits 1 on the first failure.
+// graph_cache.h: its bookkeeping, with graphs of given sizes and no ggml graph in them), the rows a
+// step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters), and how the device's time
+// is charged (CpuPad, pad.h: storage, work outside a graph, weights in a file mapping). What needs the
+// model's weights is model-check's. Exits 1 on the first failure.
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <vector>
 
+#include "base/clock.h"
+#include "ggml-cpu.h"
 #include "model/graph.h"
 #include "model/graph_cache.h"
+#include "model/pad.h"
 #include "model/tables.h"
 
 static int checks = 0;
@@ -331,6 +338,176 @@ static void test_step_rows()
 	CHECK(r.ids[TAB_EMBD].empty() && r.ids[TAB_PLE] == ple);
 }
 
+// ---- how the device's time is charged
+
+// a Milk-V Duo 256M's numbers, as emulator/devices.py gives them, padding slept
+static Device duo(bool sleep)
+{
+	Device d;
+	d.ops = d.sw = 21.4;
+	d.gbs = 0.4;
+	d.cache = 512 * 1024;
+	d.sleep = sleep;
+	d.storage = Storage{ 20, 0.5 };
+	return d;
+}
+
+// this thread's CPU busy for ns
+static void busy(uint64_t ns)
+{
+	const uint64_t end = thread_cpu_ns() + ns;
+	while (thread_cpu_ns() < end) {
+	}
+}
+
+// A read from the device's storage: its CPU (the kernel standing for the storage) is not padded, and the
+// device waits the storage's time for it: slept, until the step's work is due; spun, spinning what the host
+// did not take of it; the CPU not emulated, sleeping
+static void test_pad_storage()
+{
+	Weights w;
+	CpuPad pad(w);
+	pad.dev = duo(true);
+	const uint64_t want = pad.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
+	const uint64_t t0 = mono_ns();
+	pad.resume();
+	busy(1000000);
+	pad.point();
+	const uint64_t padded = pad.n.pad_ns;
+	CHECK(padded >= 21400000 && padded < 30000000);		// 1 ms of work and more, at 21.4
+	busy(1000000);						// the read's CPU
+	pad.storage(17, 3328, 1000000);
+	pad.point();
+	CHECK(pad.n.pad_ns - padded < 2140000);			// not the read's 21.4 ms
+	CHECK(pad.n.storage_ops == 17 && pad.n.storage_bytes == 3328 && pad.n.storage_ns == want);
+	CHECK(pad.n.storage_cpu_ns >= 1000000);
+	pad.settle();
+	const uint64_t took = mono_ns() - t0;
+	CHECK(took >= padded + 1000000 + want);			// the work, its padding and the storage
+	CHECK(took < padded + 1000000 + want + 15000000);	// and not the read's CPU padded too
+
+	pad.dev = duo(false);					// spun: the storage's time less the host's
+	pad.n = {};
+	pad.resume();
+	uint64_t t = mono_ns();
+	pad.point();
+	pad.storage(17, 3328, 0);
+	CHECK(mono_ns() - t >= want && pad.n.pad_ns < 1000000);
+	t = mono_ns();
+	pad.point();
+	pad.storage(17, 3328, want);
+	CHECK(mono_ns() - t < want / 2);
+
+	pad.dev = Device{};					// not emulated, the storage still waited for
+	pad.dev.storage = Storage{ 20, 0.5 };
+	pad.resume();
+	t = mono_ns();
+	pad.point();
+	pad.storage(17, 3328, 0);
+	CHECK(mono_ns() - t >= want);
+}
+
+// One rule for every op (slept): on the device it takes as long as its slowest resource, its compute (its
+// CPU less the overhead of an op alone, times 1 + the factor) or its memory (the bytes it reads from it at the
+// device's bandwidth), and the overhead; never their sum, and nothing of the host's own memory time taken off
+static void test_pad_roofline()
+{
+	CHECK(CpuPad::roofline(1000000, 0, 8000000, 21.4, 0.4) == 22400000);		// compute: 22.4 > 20 ms
+	CHECK(CpuPad::roofline(1000000, 0, 16000000, 21.4, 0.4) == 40000000);		// memory: 40 > 22.4 ms
+	CHECK(CpuPad::roofline(1000000, 100000, 0, 21.4, 0.4) == 100000 + 20160000);	// the overhead not padded
+	CHECK(CpuPad::roofline(1000000, 100000, 4000000, 21.4, 0.4) == 100000 + 20160000);
+	CHECK(CpuPad::roofline(1000000, 100000, 9000000, 21.4, 0.4) == 100000 + 22500000);
+	CHECK(CpuPad::roofline(50, 100, 0, 21.4, 0.4) == 100);			// an op of no work
+	CHECK(CpuPad::roofline(1000000, 0, 8000000, 21.4, 0) == 22400000);		// no memory modelled
+}
+
+// Work outside a graph on bytes of memory (a state saved or loaded) is charged by the same rule: its CPU
+// padded, and the bytes beyond a core's cache at the device's bandwidth if they take longer
+static void test_pad_work()
+{
+	Weights w;
+	CpuPad pad(w);
+	pad.dev = duo(true);
+	pad.resume();
+	busy(1000000);
+	pad.work(8000000);					// 8 MB at 0.4 GB/s: 20 ms, under 22.4 x 1 ms
+	CHECK(pad.n.big_ops == 1 && pad.n.mem_ns == 20000000);
+	CHECK(pad.n.pad_ns >= 21400000 && pad.n.bound_ns == 0);	// 1 ms of CPU and more, padded
+	pad.n = {};
+	busy(1000000);
+	pad.work(80000000);					// 80 MB: 200 ms, the memory the longer
+	CHECK(pad.n.big_ops == 1 && pad.n.mem_ns == 200000000);
+	CHECK(pad.n.bound_ns + pad.n.pad_ns > 190000000 && pad.n.bound_ns + pad.n.pad_ns < 200000000);
+	pad.n = {};
+	busy(1000000);
+	pad.work(100000);					// within the cache: its CPU, padded
+	CHECK(pad.n.big_ops == 0 && pad.n.mem_ns == 0 && pad.n.pad_ns >= 21400000);
+}
+
+// A product reading weights is an op as any other, slept: its CPU padded, its weights read from the device's
+// memory every step (whatever their size: a node's weights are far more than its cache), the longer of the two
+static void test_pad_product()
+{
+	ggml_init_params ip = { 16 << 20, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 256);	// 512 KiB: no more than the cache
+	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 8);
+	ggml_set_f32(wt, 0.5f);
+	ggml_set_f32(x, 2);
+	ggml_tensor *y = ggml_mul_mat(ctx, wt, x);
+	ggml_cgraph *gf = ggml_new_graph(ctx);
+	ggml_build_forward_expand(gf, y);
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	Weights w;
+	w.index["w"] = wt;
+	CpuPad pad(w);
+	pad.dev = duo(true);
+	const uint64_t t0 = mono_ns();
+	pad.resume();
+	pad.compute(be, gf);
+	CHECK(ggml_get_f32_1d(y, 0) == 512.0f);
+	CHECK(pad.n.mm_bytes == ggml_nbytes(wt) && pad.n.mem_ns == (uint64_t)(ggml_nbytes(wt) / 0.4));
+	CHECK(pad.n.pad_ops_ns > 0 && pad.n.pad_ops_ns == pad.n.pad_ns);	// its CPU padded
+	pad.settle();
+	CHECK(mono_ns() - t0 >= pad.n.mem_ns);				// at least its weights' time
+	ggml_backend_free(be);
+	ggml_free(ctx);
+}
+
+// With the CPU emulated no graph may read weights in a file mapping (its page faults would be padded as
+// compute): a node computing on such weights dies; the same graph on weights of its own is computed
+static void test_pad_mapped()
+{
+	for (int mapped = 0; mapped < 2; mapped++) {
+		fflush(stdout);
+		const pid_t pid = fork();
+		if (pid == 0) {
+			if (!freopen("/dev/null", "w", stderr))
+				_exit(2);
+			ggml_init_params ip = { 1 << 20, nullptr, false };
+			ggml_context *ctx = ggml_init(ip);
+			ggml_tensor *a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4), *b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4);
+			ggml_set_f32(a, 1);
+			ggml_set_f32(b, 2);
+			ggml_tensor *c = ggml_add(ctx, a, b);
+			ggml_cgraph *gf = ggml_new_graph(ctx);
+			ggml_build_forward_expand(gf, c);
+			ggml_backend_t be = ggml_backend_cpu_init();
+			Weights w;
+			w.mapped = mapped;
+			CpuPad pad(w);
+			pad.dev = duo(true);
+			pad.resume();
+			pad.compute(be, gf);
+			_exit(ggml_get_f32_1d(c, 3) == 3 ? 0 : 3);
+		}
+		int st = 0;
+		waitpid(pid, &st, 0);
+		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == (mapped ? 1 : 0));
+	}
+}
+
 int main()
 {
 	test_cache_room();
@@ -341,6 +518,11 @@ int main()
 	test_cache_again();
 	test_ple_rows();
 	test_step_rows();
+	test_pad_storage();
+	test_pad_roofline();
+	test_pad_work();
+	test_pad_product();
+	test_pad_mapped();
 	printf("model-tests: %d checks passed\n", checks);
 	return 0;
 }

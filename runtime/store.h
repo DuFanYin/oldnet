@@ -4,8 +4,9 @@
 //                   themselves are all read from the plan's one model file
 //   checkpoints/<req_id>_<shard>_<step>   the checkpoints (C1); written whole or not at all (written to a .tmp
 //                   file, synced, renamed into place; a .tmp left by a process killed while writing
-//                   is deleted at the next start). With a storage rate (the plan's storage_mbs), a
-//                   checkpoint takes at least its bytes at that rate to write, and to read back.
+//                   is deleted at the next start). With the plan's storage (storage_mbs, storage_ms), a
+//                   checkpoint takes at least the storage's latency and its bytes at its rate to write, and
+//                   to read back.
 //
 // The checkpoints are written and deleted by a thread of their own, in the order they were put and
 // dropped: the loop's thread does not wait on the storage to write. A checkpoint step writes a checkpoint on
@@ -31,10 +32,11 @@
 #include <thread>
 #include <vector>
 
+#include "base/device.h"
 #include "protocol/io.h"
 
 struct DiskStore : Store {
-	DiskStore(const std::string &dir, int id, const std::set<int> &first_stores, double storage_mbs = 0);
+	DiskStore(const std::string &dir, int id, const std::set<int> &first_stores, Storage storage = {});
 	~DiskStore() override;		// writes what is still to be written first
 	uint32_t incarnation = 0;
 	std::vector<CheckpointHeld> held;	// the checkpoints found at the start
@@ -89,6 +91,6 @@ private:
 	bool stop = false, held_ = false;
 	std::thread writer;
 	void write_loop();
-	double mbs = 0;		// the storage's rate (0: as fast as it goes)
-	void at_rate(uint64_t t0, size_t bytes) const;	// waits until bytes at mbs from t0
+	Storage storage;	// (none: as fast as it goes)
+	void at_rate(uint64_t t0, size_t bytes) const;	// waits until a read or write of bytes would be done, from t0
 };

@@ -1,21 +1,32 @@
-// pad-bench: one shard's steps, computed as a node computes them, with its CPU padded spun or slept
-// (model/pad.h, docs/compute.md): what a step's time is made of, and whether nodes that
+// pad-bench: one shard's steps, computed as a node computes them, with its device's time charged, the padding
+// spun or slept (model/pad.h, docs/compute.md): what a step's time is made of, and whether nodes that
 // share a hardware thread keep their device's time. The all-reduces return at once (or after --ar-us),
 // so only computing is measured; the numbers are not a real run's, but the same in every mode.
 //
-//   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N] [--pad OPS SW GBS] [--sleep]
-//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB]
+//   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
+//             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS] [--sleep]
+//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--ops FILE [--meter FILE]]
 //
+// --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
+// storage_ms lines (runtime/plan.h; experiments.run writes them from emulator/devices.py).
 // --settle-spin: slept, but waiting until the work is due by spinning (the thread never idle).
 // --start-at: CLOCK_MONOTONIC ns to start the first step at (every node's clock is the host's), so
 // that several of them step at once. --graph-cap: the Runner's cap on the graphs it keeps (runner.h).
+// --ops: each op of each step to FILE, as it was charged (model/pad.h, OpTrace), tab separated: its bytes (a
+// product's weights read, another op's touched), host CPU, wall clock and overhead, the device's time charged,
+// and with --meter the bytes the counter in that file (resctrl's mbm_total_bytes of the process's group) went
+// up by over the op.
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
-// gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, and
-// the process's heap in use (malloc's: its arena and its mapped blocks).
+// gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
+// process's heap in use (malloc's: its arena and its mapped blocks), and the reads from the device's storage
+// (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), and,
+// slept, of the ops' memory time what is beyond their compute (the device waiting on its memory).
 // A slept node's thread must not idle meanwhile, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (emulator/cgroup.py, burners_on).
+#include <fcntl.h>
 #include <malloc.h>
+#include <unistd.h>
 #include <sys/resource.h>
 #include <time.h>
 
@@ -69,10 +80,12 @@ int main(int argc, char **argv)
 {
 	std::string model;
 	int G = 14, P = 16, shard = 0, n_prompt = 16, n_steps = 32;
-	double ops = 0, sw = 0, gbs = 0;
-	bool sleep = false, settle_spin = false;
+	Device dev;
+	double cache_kib = 0;
+	bool settle_spin = false;
 	uint64_t start_at = 0, ar_ns = 0;
 	double graph_cap_mib = -1;
+	std::string ops_path, meter_path;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> const char * {
@@ -92,11 +105,16 @@ int main(int argc, char **argv)
 		else if (a == "--steps")
 			n_steps = atoi(next());
 		else if (a == "--pad") {
-			ops = atof(next());
-			sw = atof(next());
-			gbs = atof(next());
+			dev.ops = atof(next());
+			dev.sw = atof(next());
+			dev.gbs = atof(next());
+		} else if (a == "--cache-kib")
+			cache_kib = atof(next());
+		else if (a == "--storage") {
+			dev.storage.mbs = atof(next());
+			dev.storage.ms = atof(next());
 		} else if (a == "--sleep")
-			sleep = true;
+			dev.sleep = true;
 		else if (a == "--settle-spin")
 			settle_spin = true;
 		else if (a == "--start-at")
@@ -105,11 +123,18 @@ int main(int argc, char **argv)
 			ar_ns = strtoull(next(), nullptr, 10) * 1000;
 		else if (a == "--graph-cap")
 			graph_cap_mib = atof(next());
+		else if (a == "--ops")
+			ops_path = next();
+		else if (a == "--meter")
+			meter_path = next();
 		else
 			die("unknown option %s", a.c_str());
 	}
 	if (model.empty())
 		die("--model is needed");
+	dev.cache = (size_t)(cache_kib * 1024);
+	if (dev.padded() && !(dev.cache > 0 && dev.gbs > 0))
+		die("--pad needs the device's bandwidth and --cache-kib (each above 0)");
 
 	GgufModel g;
 	g.open(model);
@@ -127,15 +152,32 @@ int main(int argc, char **argv)
 	State st;
 	st.init(m, be, n_prompt + n_steps + 1);
 	Runner r(m, be);
-	r.pad.ops = ops;
-	r.pad.sw = sw;
-	r.pad.bw = gbs;			// GB/s = bytes per ns
-	r.pad.sleep = sleep;
+	r.pad.dev = dev;
 	r.pad.settle_spin = settle_spin;
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
 	ex.ar_ns = ar_ns;
+	FILE *ops = nullptr;
+	std::vector<OpTrace> trace;
+	if (!ops_path.empty()) {
+		ops = fopen(ops_path.c_str(), "w");
+		if (!ops)
+			die("cannot write %s", ops_path.c_str());
+		fprintf(ops, "step\ti\top\tname\tproduct\tbig\tbytes\tcpu_ns\twall_ns\tover_ns\tdevice_ns\tmoved\n");
+		r.pad.trace = &trace;
+	}
+	if (!meter_path.empty()) {
+		const int fd = open(meter_path.c_str(), O_RDONLY);
+		if (fd < 0)
+			die("cannot read %s", meter_path.c_str());
+		r.pad.meter = [fd] {
+			char b[32] = {};
+			if (pread(fd, b, sizeof(b) - 1, 0) <= 0)
+				die("cannot read the meter");
+			return (uint64_t)strtoull(b, nullptr, 10);
+		};
+	}
 	fprintf(stderr,
 		"shard %d (layers %d-%d, rank %d of %d, head rows %lld-%lld): %.3f GiB, and %.3f GiB of tables read by rows, "
 		"loaded in %.1f s\n",
@@ -162,7 +204,8 @@ int main(int argc, char **argv)
 			fprintf(stderr, "started %.3f s late\n", (now - start_at) / 1e9);
 	}
 	printf("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
-	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\n");
+	       "slept_ns\tlate_ns\tbig_ops\tbig_cpu_ns\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
+	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\n");
 	StepOut out;
 	int done = 0;
 	auto len = [&](int at) { return at < n_prompt ? std::min(8, n_prompt - at) : 1; };	// a step's tokens
@@ -180,15 +223,24 @@ int main(int argc, char **argv)
 		const GraphStats gs = r.graph_stats();
 		const struct mallinfo2 mi = mallinfo2();
 		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
-		       "%llu\t%zu\n", s, T,
+		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, T,
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
 		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
 		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.big_ops,
 		       (unsigned long long)n.big_cpu_ns, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
 		       gs.kept, gs.bytes, (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted,
-		       mi.uordblks + mi.hblkhd);
+		       mi.uordblks + mi.hblkhd, (unsigned long long)n.storage_ops, (unsigned long long)n.storage_bytes,
+		       (unsigned long long)n.storage_ns, (unsigned long long)n.storage_cpu_ns, (unsigned long long)n.bound_ns);
 		fflush(stdout);
+		for (size_t i = 0; ops && i < trace.size(); i++) {
+			const OpTrace &o = trace[i];
+			fprintf(ops, "%d\t%zu\t%s\t%s\t%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, i,
+				ggml_op_name((ggml_op)o.op), o.name.c_str(), o.product, o.big, (unsigned long long)o.bytes,
+				(unsigned long long)o.cpu, (unsigned long long)o.wall, (unsigned long long)o.over,
+				(unsigned long long)o.device, (unsigned long long)o.moved);
+		}
+		trace.clear();
 		done += T;
 	}
 	return 0;

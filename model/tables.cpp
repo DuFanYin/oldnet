@@ -67,7 +67,7 @@ FileRows::~FileRows()
 			close(fd);
 }
 
-bool FileRows::read(TableId t, const int32_t *ids, size_t n, float *dst)
+bool FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 {
 	const TableInfo &ti = tab[t];
 	if (!ti.there)
@@ -75,18 +75,17 @@ bool FileRows::read(TableId t, const int32_t *ids, size_t n, float *dst)
 	int &fd = fds[ti.file];
 	if (fd < 0 && (fd = open(paths[ti.file].c_str(), O_RDONLY)) < 0)
 		die("cannot open %s", paths[ti.file].c_str());
-	buf.resize(ti.row_bytes);
 	for (size_t i = 0; i < n; i++) {
 		if (ids[i] < 0 || ids[i] >= ti.n_rows)
 			die("%s: row %d of %lld", TABLE_NAMES[t], ids[i], (long long)ti.n_rows);
 		const uint64_t at = ti.offset + (uint64_t)ids[i] * ti.row_bytes;
+		char *row = dst + i * ti.row_bytes;
 		for (size_t done = 0; done < ti.row_bytes;) {
-			const ssize_t r = pread(fd, buf.data() + done, ti.row_bytes - done, (off_t)(at + done));
+			const ssize_t r = pread(fd, row + done, ti.row_bytes - done, (off_t)(at + done));
 			if (r <= 0)
 				die("cannot read %s", paths[ti.file].c_str());
 			done += (size_t)r;
 		}
-		row_to_float(ti, buf.data(), dst + i * ti.row_len);
 	}
 	return true;
 }

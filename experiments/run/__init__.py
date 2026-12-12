@@ -1,7 +1,7 @@
 """A run of real node processes (runtime/), checked against one process.
 
   docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
-  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --storage-mbs 20
+  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
 Writes the plan (runtime/plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
@@ -25,16 +25,17 @@ Where the processes run: on this host as they are (every node at this host's add
 --emulate DEVICE on the emulator (emulator/, docs/emulator.md; needs root): every node and client in a
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch (or as
 --topology puts them: placement.leaves_of()) with the
-device's link (100 Mbit for duo256m; --loss), its CPU padded to the device's (the plan's pad line), the
-hardware threads of --cpus shared in turn (placement.py). The padding is spun by default: the memory
+device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
+plan's pad, cache_kib, storage_mbs and storage_ms lines, from emulator/devices.py), the
+hardware threads of --cpus shared in turn (placement.py). The padding is slept by default: no bandwidth
+cap, a burner on each thread, a stage's nodes spread evenly over the threads (placement_slept()), no rows
+more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's
+CPUs), and never both threads of a core. With --pad-spin (to compare with) it is spun: the memory
 bandwidth capped by resctrl (one group a thread: the nodes on it take turns), a stage's first nodes each
 alone on a core and its other nodes on other cores' threads, one a thread or two where they must
 (placement()), the emulator brought up with two rows of the threads more than the processes; --cpus by
-default CCD 0-2's 45 threads. With --pad-sleep it is slept: no bandwidth cap, a burner on each thread, a
-stage's nodes spread evenly over the threads (placement_slept()), no rows more than needed; --cpus by
-default one thread of each core of CCD 0-2 but core 0 (of the container's CPUs), and never both threads
-of a core. Both checked before the nodes start; network.json says which process runs in which of the
-emulator's nodes. Emulated, the run itself (its polling, MemWatch) is pinned to the container's CPUs
+default CCD 0-2's 45 threads. Both checked before the nodes start; network.json says which process runs
+in which of the emulator's nodes. Emulated, the run itself (its polling, MemWatch) is pinned to the container's CPUs
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
 nodes and clients (the owner approved 512 nodes on 2026-12-11, and up to 4 clients).
