@@ -1,7 +1,7 @@
 // A value larger than a datagram goes in pieces (MsgHeader::part), each a datagram of one IP packet with the
 // value's header, pushed and pulled alike; the receiver puts them together. A piece lost loses that piece
 // alone: whoever needs the value pulls the pieces it lacks (R4). Pieces of a value other than the last are of
-// one size, Layout::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
+// one size, Link::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
 // of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces are put together of
 // one node's copy (checkpoints.cpp).
 #pragma once

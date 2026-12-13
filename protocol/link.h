@@ -1,4 +1,6 @@
-// D3, a node's two ends as it reckons them (docs/protocol.md, D3 On its way): what it sends leaves its link up one
+// A node's link: what it is (Link: a fact of the network, not a setting) and its two ends as the node reckons them.
+//
+// D3, the two ends (docs/protocol.md, D3 On its way): what it sends leaves its link up one
 // message after another at the link's rate (a multicast once), and a checkpoint's or a whole state's pieces wait
 // behind everything else it sends (Uplink); what it takes of those in pieces it asks a window at a time, at its link
 // down's pace (Downlink). The protocol paces both ends, not the network (a second queue, a socket's priority), so that
@@ -16,13 +18,24 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/settings.h"
 
-// a message of `bytes` bytes of data on a node's link, its header too (Layout::link_mbit, each way alike)
-uint64_t link_ns(const Layout &lay, uint64_t bytes);
-// the pieces a giver sends unasked: as many as a millisecond of its link takes (every node's alike)
-int burst_pieces(const Layout &lay);
+// A node's link, every node's alike: the network's facts, not settings. The run's plan says them (the device's port,
+// the network's packets), the simulation its links.
+struct Link {
+	// each way, Mbit/s: when what a node sent has left it (a value asked about while its pieces wait to go is on its
+	// way, for that long), the first pieces of a checkpoint or a state it sends unasked (a millisecond of it), what a
+	// taker lets be asked and not come (a trip and a millisecond of its link down, D3), and where an all-reduce goes
+	// in slices
+	double mbit = 100;
+	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
+	// (1200: each one IP packet of an MTU of 1500)
+	int datagram_max = 1200;
+
+	uint64_t ns(uint64_t bytes) const;	// a message of `bytes` bytes of data on it, its header too, each way alike
+	int burst_pieces() const;		// the pieces a giver sends unasked: as many as a millisecond of it takes
+};
 
 // a checkpoint X(q, i) or a whole state Z(q, i) a node gives, to a node: (request, its name, to whom); a message
 // passed on in the same lane (relay.cpp), its name none
@@ -31,7 +44,7 @@ using Giving = std::tuple<uint32_t, Name, int>;
 // The link up: what the node sends is on its way until it has left it, and a checkpoint's or a whole state's
 // pieces wait in `queue` to leave it behind everything else, then are on their way until they have left it
 struct Uplink {
-	explicit Uplink(const Layout &l) : lay(l) {}
+	explicit Uplink(const Link &l) : link(l) {}
 	struct Going {
 		int waiting = 0;	// its datagrams in `queue`
 		uint64_t until = 0;	// when the last of them has left the link up
@@ -50,10 +63,9 @@ struct Uplink {
 	};
 
 	// what the node sends, as it sends it: off the link once all sent before it and it have left
-	void sent(uint64_t now, size_t bytes) { free = std::max(free, now) + link_ns(lay, bytes); }
+	void sent(uint64_t now, size_t bytes) { free = std::max(free, now) + link.ns(bytes); }
 	uint64_t free_at() const { return free; }
 	void set_free_at(uint64_t t) { free = t; }	// the tests: the link busy until then
-	uint64_t ns(uint64_t bytes) const { return link_ns(lay, bytes); }
 
 	// g given (again), of `count` pieces; asked by piece now (w), those of w's pieces that wait here still for g's
 	// node are not queued again: w without them (in `left`), and waiting set
@@ -91,7 +103,7 @@ struct Uplink {
 	void expire(uint64_t now, uint64_t after);
 
 private:
-	const Layout &lay;
+	const Link &link;
 	uint64_t free = 0;		// when all it sent has left the link
 	std::deque<Queued> queue;	// in the order they go: by rank, then as queued
 	std::map<Giving, Going> going;
@@ -108,11 +120,11 @@ private:
 // The link down: what came lately, and of the checkpoints and whole states that come to the node in pieces, the
 // pieces it lets be asked and not come (its window), by the trips its givers' answers take
 struct Downlink {
-	explicit Downlink(const Layout &l) : lay(l) {}
+	Downlink(const Link &l, const Settings &s) : link(l), set(s) {}
 	// a value, a checkpoint or a whole state, or a piece of one, came: the link down is not quiet until quiet_ms
 	// after it (R4)
 	void came(uint64_t now) { last = now; }
-	bool quiet(uint64_t now) const { return now - last >= lay.ns(lay.set.quiet_ms); }
+	bool quiet(uint64_t now) const { return now - last >= ms_ns(set.quiet_ms); }
 	// what the node's link down takes in a trip and a millisecond more. Fewer, it would idle while the asks cross the
 	// network; more, they wait on it, or in the givers' queues, and the values to the node behind them.
 	int window(uint64_t trip) const;
@@ -125,7 +137,8 @@ struct Downlink {
 	size_t turn = 0;	// whose batch is asked next, of those of one kind (NodeProtocol::bulk_asks)
 
 private:
-	const Layout &lay;
+	const Link &link;
+	const Settings &set;
 	uint64_t last = 0;
 	std::map<int, uint64_t> trips, lasts;
 };

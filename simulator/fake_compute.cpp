@@ -401,12 +401,9 @@ void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t st
 		sim.log(buf);
 		return;
 	}
-	FakeCompute &f = sim.nodes[id].compute;
-	auto it = f.steps.find(req_id);
-	if (it == f.steps.end() || !it->second.waiting || it->second.job.state_version != state_version || it->second.job.step != step ||
-	    (int)allreduce != it->second.allreduces_done - 1)
+	if (!waiting_at(req_id, state_version, step, allreduce))
 		return;
-	const uint32_t load_epoch = f.load_epoch;
+	const uint32_t load_epoch = sim.nodes[id].compute.load_epoch;
 	sim.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, s = out]() mutable {
 		sim.nodes[id].protocol->sum_made(sim.now, load_epoch, req_id, state_version, step, allreduce, std::move(s));
 	});
@@ -428,10 +425,7 @@ void Simulation::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int3
 		sim.log(buf);
 		return;
 	}
-	FakeCompute &f = sim.nodes[id].compute;
-	auto it = f.steps.find(req_id);
-	if (it == f.steps.end() || !it->second.waiting || it->second.job.state_version != state_version || it->second.job.step != step ||
-	    (int)allreduce != it->second.allreduces_done - 1)
+	if (!waiting_at(req_id, state_version, step, allreduce))
 		return;
 	const size_t n = slices[0].size();
 	std::vector<const char *> ps;
@@ -439,21 +433,30 @@ void Simulation::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int3
 		ps.push_back(p.data());
 	std::vector<char> out(n, 0);
 	model::put(out, 0, n, model::slice_sum(ps, n));
-	const uint32_t load_epoch = f.load_epoch;
+	const uint32_t load_epoch = sim.nodes[id].compute.load_epoch;
 	sim.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, slice, s = std::move(out)]() mutable {
 		sim.nodes[id].protocol->slice_made(sim.now, load_epoch, req_id, state_version, step, allreduce, slice, std::move(s));
 	});
 }
 
-void Simulation::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)
+FakeCompute::Step *Simulation::NodeIo::waiting_at(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce)
 {
 	FakeCompute &f = sim.nodes[id].compute;
 	auto it = f.steps.find(req_id);
 	if (it == f.steps.end())
-		return;
+		return nullptr;
 	FakeCompute::Step &r = it->second;
-	if (!r.waiting || r.job.state_version != state_version || r.job.step != step || (int)allreduce != r.allreduces_done - 1 || sum.size() < 8)
+	if (!r.waiting || r.job.state_version != state_version || r.job.step != step || (int)allreduce != r.allreduces_done - 1)
+		return nullptr;
+	return &r;
+}
+
+void Simulation::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)
+{
+	FakeCompute::Step *rp = waiting_at(req_id, state_version, step, allreduce);
+	if (!rp || sum.size() < 8)
 		return;
+	FakeCompute::Step &r = *rp;
 	r.waiting = false;
 	if ((int)allreduce < sim.regular()) {
 		r.acc = mix64(r.acc, model::sum_said(sum, sim.lay.P));

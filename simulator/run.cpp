@@ -9,15 +9,15 @@
 // same run up to the moment it stops at.
 std::unique_ptr<Simulation> build(const Options &o, uint64_t seed, double *last_fault, bool *bad)
 {
-	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.domain_size);
-	lay.set = o.set;
+	const Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.domain_size);
 	HostConfig host = o.host;
 	if (o.load_ms > 0)
 		host.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		host.fetch_ms = o.fetch_ms;
-	lay.link_mbit = o.net.rate_mbit;	// the protocol knows its link
-	auto sim = std::make_unique<Simulation>(lay, o.net, host, seed);
+	Link link;
+	link.mbit = o.net.rate_mbit;	// the protocol knows its link
+	auto sim = std::make_unique<Simulation>(lay, link, o.set, o.net, host, seed);
 	sim->judge = o.judge;
 	sim->never_recompute = o.no_recompute;
 	sim->hold_done = !o.done_at_once;
@@ -53,7 +53,7 @@ std::unique_ptr<Simulation> build(const Options &o, uint64_t seed, double *last_
 static uint64_t longest(const Simulation &sim, double last, uint64_t settle)
 {
 	const Simulation::Times tm = sim.times();
-	uint64_t t = ns(last);
+	uint64_t t = s_ns(last);
 	for (const auto &cl : sim.clients)
 		t = std::max(t, cl.t_start);
 	return t + tm.broken + tm.go_on + tm.pass + settle;
@@ -78,9 +78,9 @@ Result run(const Options &o, uint64_t seed, bool print)
 		return false;
 	};
 	const Simulation::Times tm = sim.times();
-	const uint64_t settle = o.settle > 0 ? ns(o.settle) : tm.go_on;
+	const uint64_t settle = o.settle > 0 ? s_ns(o.settle) : tm.go_on;
 	uint64_t t_done = 0;
-	sim.run_until(o.seconds > 0 ? ns(o.seconds) : longest(sim, last, settle), [&] {
+	sim.run_until(o.seconds > 0 ? s_ns(o.seconds) : longest(sim, last, settle), [&] {
 		if (!t_done) {
 			for (const auto &[k, ref] : sim.refs)
 				if (!request_done(k))
@@ -93,7 +93,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		for (int n = 0; n < sim.lay.N; n++)
 			if (sim.alive(n) && sim.nodes[n].compute.loading)
 				return false;
-		return sim.now >= std::max({ t_done, sim.last_fault, ns(last), sim.last_work }) + settle;
+		return sim.now >= std::max({ t_done, sim.last_fault, s_ns(last), sim.last_work }) + settle;
 	});
 	r.problems = sim.verify();
 	// no node has a record of another of an earlier life of it (its storage wiped since: its records would
@@ -193,16 +193,17 @@ Result run(const Options &o, uint64_t seed, bool print)
 		std::string why;
 		for (const auto &[k, v] : r.why)
 			why += " \"" + k + "\"=" + std::to_string(v);
-		// What is left at the end, as the simulation sees it: the nodes that are on, the shards
-		// no node that is on stores, the most shards one of them stores. The requests can be
-		// completed if and only if there is a node for every shard, every shard is still stored, and a node
-		// that is on holds the tables (Layout::holds_tables: stage 0 reads their rows).
+		// What is left at the end, as the simulation sees it: the nodes that take part (on, and not cut off from
+		// every other endpoint: a domain down for good is not left; takes_part, as the end checks), the shards
+		// none of them stores, the most shards one of them stores. The requests can be completed if and only if
+		// there is a node for every shard, every shard is still stored, and a node that takes part holds the
+		// tables (Layout::holds_tables: stage 0 reads their rows).
 		int alive = 0, unstored = 0;
 		bool tables = false;
 		size_t most = 0;
 		std::vector<char> has(sim.lay.S, 0);
 		for (int n = 0; n < sim.lay.N; n++)
-			if (sim.nodes[n].power != Power::off) {
+			if (sim.takes_part(n)) {
 				alive++;
 				tables = tables || sim.lay.holds_tables(n);
 				most = std::max(most, sim.nodes[n].store.shards.size());
@@ -307,7 +308,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 	// request go
 	if (t_done) {
 		sim.hold_done = false;
-		sim.run_until(sim.now + 3 * sim.lay.ns(sim.lay.set.poll_ms) + sim.lay.ns(sim.lay.set.poll_ms) / 2 + 2 * tm.trip);
+		sim.run_until(sim.now + 3 * ms_ns(sim.set.poll_ms) + ms_ns(sim.set.poll_ms) / 2 + 2 * tm.trip);
 		for (const std::string &s : sim.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;

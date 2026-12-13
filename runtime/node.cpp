@@ -34,7 +34,7 @@ struct Stalls {
 	{
 		std::erase_if(seen, [&](const auto &e) { return !protocol.requests.count(e.first); });
 		for (const auto &[k, c] : protocol.requests) {
-			if (t - c.clients.last > protocol.lay.ns(protocol.set.gone_ms))	// no client asks about it now
+			if (t - c.clients.last > ms_ns(protocol.set.gone_ms))	// no client asks about it now
 				continue;
 			const int64_t at = ((int64_t)attempt_count(c.attempt) << 32) + (c.state.held ? c.state.done : NO_STATE);
 			auto it = seen.find(k);
@@ -132,13 +132,13 @@ int main(int argc, char **argv)
 	if (const std::string why = budget.refusal(); !why.empty())
 		die("node %d: %s (model-info --budget)", id, why.c_str());
 	// what fits in flight (layout_budget): the protocol keeps to it, and the sockets' buffers are the budget's
-	Layout lay = plan.lay;
-	lay.set.chunks_in_flight = budget.chunks_in_flight;
-	lay.set.steps_in_flight = budget.steps_in_flight;
+	Settings set = plan.set;
+	set.chunks_in_flight = budget.chunks_in_flight;
+	set.steps_in_flight = budget.steps_in_flight;
 	net.bufs = budget.udp;
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());
-	protocol = std::make_unique<NodeProtocol>(lay, id, net, cmp, disk);
+	protocol = std::make_unique<NodeProtocol>(plan.lay, plan.link, set, id, net, cmp, disk);
 	net.on_wake = [&protocol] { protocol->link_free(now_ns()); };
 	cmp.protocol = protocol.get();
 	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");

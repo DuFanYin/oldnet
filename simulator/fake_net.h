@@ -28,6 +28,7 @@
 
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/settings.h"
 #include "simulator/rng.h"
 #include "simulator/scheduler.h"
 
@@ -76,7 +77,7 @@ protected:
 };
 
 struct FakeNet {
-	FakeNet(const Layout &lay, const NetConfig &cfg, Scheduler &scheduler, Hosts &hosts, uint64_t seed);
+	FakeNet(const Layout &lay, const Settings &set, const NetConfig &cfg, Scheduler &scheduler, Hosts &hosts, uint64_t seed);
 	const NetConfig cfg;
 
 	// the endpoints: the nodes, then the clients (client i is endpoint lay.N + i)
@@ -138,6 +139,7 @@ struct FakeNet {
 
 private:
 	const Layout &lay;
+	const Settings &set;	// the protocol's relays (relaying)
 	Scheduler &scheduler;
 	Hosts &hosts;
 	const uint64_t seed;
@@ -205,7 +207,7 @@ private:
 	// a's datagrams get to b: both on, a path from a to b, and from a node to a client once the node has
 	// (or is sure to have) the client's address
 	bool datagram(int a, int b) const;
-	bool relaying() const { return lay.set.relay && lay.set.relays > 0; }
+	bool relaying() const { return set.relay && set.relays > 0; }
 	// c, a running node x hears, passes on x's datagrams to y
 	bool via(int x, int c, int y) const;
 	// a connection's message of `bytes` sent (again) now from a to b: how much later it comes for its

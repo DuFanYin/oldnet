@@ -206,7 +206,7 @@ size_t NodeProtocol::send_given(const Giving &g, int through, const MsgHeader &h
 {
 	const int x = std::get<2>(g);
 	Want left;
-	w = up.begin(now, g, (int)pieces_in(data.size(), (size_t)lay.datagram_max), w, left, waiting);
+	w = up.begin(now, g, (int)pieces_in(data.size(), (size_t)link.datagram_max), w, left, waiting);
 	size_t bytes = 0;
 	auto add = [&](int dst, Msg &&a, size_t data, bool reliable, int piece) {
 		bytes += data;
@@ -217,8 +217,8 @@ size_t NodeProtocol::send_given(const Giving &g, int through, const MsgHeader &h
 	if (!w) {
 		first.name = std::get<1>(g);
 		first.how = WANT_THESE;
-		first.count = (uint16_t)std::min<size_t>(pieces_in(data.size(), (size_t)lay.datagram_max), 0xffff);
-		const int b = std::min<int>(burst_pieces(lay), first.count);
+		first.count = (uint16_t)std::min<size_t>(pieces_in(data.size(), (size_t)link.datagram_max), 0xffff);
+		const int b = std::min<int>(link.burst_pieces(), first.count);
 		first.pieces.assign((size_t)(b + 7) / 8, 0);
 		for (int i = 0; i < b; i++)
 			first.pieces[(size_t)i / 8] |= (uint8_t)(1u << (i % 8));
@@ -230,11 +230,11 @@ size_t NodeProtocol::send_given(const Giving &g, int through, const MsgHeader &h
 		return a;
 	};
 	std::vector<Msg> ps;
-	if (data.size() <= (size_t)lay.datagram_max) {		// one datagram, as it is
+	if (data.size() <= (size_t)link.datagram_max) {		// one datagram, as it is
 		ps.push_back(whole());
 		ps.back().h.part = 0;
 	} else
-		ps = pieces_of(h, data, (size_t)lay.datagram_max, w ? w : &first);
+		ps = pieces_of(h, data, (size_t)link.datagram_max, w ? w : &first);
 	if (ps.empty() && !w)	// more pieces than a value can have: whole
 		add(x, whole(), data.size(), true, -1);
 	auto wrapped = [&](int r) {
@@ -370,7 +370,7 @@ void NodeProtocol::push_next(RequestState &c)
 		const bool waits = (o && o->waiting > 0) || (rd != reading.end() && rd->second.push.count(p.to));
 		if (o)
 			p.t = std::max({ p.t, o->asked, o->until });
-		if (p.step >= line && !left && (waits || now < p.t + lay.ns(set.gone_ms))) {
+		if (p.step >= line && !left && (waits || now < p.t + ms_ns(set.gone_ms))) {
 			room = room && !waits;
 			return false;
 		}
@@ -593,8 +593,8 @@ void NodeProtocol::drop_shard_checkpoints(int32_t q)
 // link up; their bytes stay wait_in_ms more, for the pieces pulled again.
 void NodeProtocol::expire_checkpoints()
 {
-	up.expire(now, lay.ns(set.wait_in_ms));
-	const uint64_t life = (uint64_t)(set.expire_s * 1e9);
+	up.expire(now, ms_ns(set.wait_in_ms));
+	const uint64_t life = s_ns(set.expire_s);
 	for (auto it = checkpoints.begin(); it != checkpoints.end();) {
 		if (requests.count(it->first)) {
 			++it;
@@ -821,7 +821,7 @@ void NodeProtocol::bulk_asks()
 	uint64_t trip = 0;
 	for (const T &t : ts)
 		trip = std::max(trip, down.trip_of(t.src));
-	const int window = down.window(trip), batch = std::max(burst_pieces(lay), window / 4);
+	const int window = down.window(trip), batch = std::max(link.burst_pieces(), window / 4);
 	int room = window - waiting;
 	for (size_t j = 0; j < ts.size(); j++) {
 		const T &t = ts[(down.turn + j) % ts.size()];
@@ -835,7 +835,7 @@ void NodeProtocol::bulk_asks()
 			continue;
 		room -= t.k->asked.waiting - before;
 		counts.repaired += (uint64_t)lost;
-		counts.repaired_bytes += (uint64_t)lost * (uint64_t)lay.datagram_max;
+		counts.repaired_bytes += (uint64_t)lost * (uint64_t)link.datagram_max;
 		counts.bulk_asks++;
 		Msg m = msg(K_PULL, t.c->id, t.c->attempt);
 		m.h.aux = 1;
@@ -873,7 +873,7 @@ void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n)
 			said = a->second;
 	Coming::Asked &a = k->second.asked;
 	if (bulk_class(c, n) < 0 || !there(src) || (said && said != HAS && said != COMING) ||
-	    (a.waiting > 0 && now >= std::max(a.since, a.told) + lay.ns(set.gone_ms))) {
+	    (a.waiting > 0 && now >= std::max(a.since, a.told) + ms_ns(set.gone_ms))) {
 		c.kept.coming.erase(k);
 		c.wait.from.erase(n);
 		return;
@@ -881,7 +881,7 @@ void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n)
 	if (a.waiting <= 0)
 		return;
 	const uint64_t answer = std::max(down.trip_of(src), down.last_trip(src));
-	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + lay.ns(set.quiet_ms) + answer : a.t + lay.ns(set.wait_in_ms), a.told);
+	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(set.quiet_ms) + answer : a.t + ms_ns(set.wait_in_ms), a.told);
 	if (now < due)
 		return;
 	counts.pulled_pieces++;

@@ -121,7 +121,7 @@ int check_judge()
 		const double more = (4 + 2 * (k - 1)) * t.checkpoint * 8 * (1 / 10e6 - 1 / 100e6);
 		snprintf(buf, sizeof(buf), "10 Mbit links: got %.2f s later (its bytes and %.0f copies ahead of it: %.2f s more at least)",
 			 (u.get - t.get) / 1e9, k - 1, more);
-		check(u.get - t.get >= (uint64_t)(more * 1e9) && u.step > t.step && u.decode > t.decode, buf);
+		check(u.get - t.get >= s_ns(more) && u.step > t.step && u.decode > t.decode, buf);
 	}
 	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
 		// path (60000 bytes, fifty pieces' headers), and behind two bursts (a checkpoint for each node of the
@@ -189,7 +189,7 @@ int check_judge()
 			a.set.relay_heard = k != 1;
 			a.set.relay = k != 2;
 			std::unique_ptr<Simulation> sim = build(a, 1);
-			sim->run_until(ns(2));	// every node up, the client's address had by every node
+			sim->run_until(s_ns(2));	// every node up, the client's address had by every node
 			const int N = sim->lay.N, c = N;
 			std::set<int> rest, others;
 			for (int x = 0; x < N; x++) {
@@ -223,7 +223,7 @@ int check_judge()
 		// largest close to it
 		std::unique_ptr<Simulation> sim = build(o, 1);
 		size_t largest = 0;
-		sim->run_until(ns(600), [&] {	// its 160 tokens are done long before
+		sim->run_until(s_ns(600), [&] {	// its 160 tokens are done long before
 			for (int n = 0; n < sim->lay.N; n++) {
 				for (const auto &[k, f] : sim->nodes[n].store.flash)
 					largest = std::max(largest, f.first.size());
@@ -244,7 +244,7 @@ int check_judge()
 			Options a = o;
 			a.set.holders_give = give;
 			std::unique_ptr<Simulation> sim = build(a, 1);
-			sim->run_until(ns(120));	// checkpoints taken, the request not done
+			sim->run_until(s_ns(120));	// checkpoints taken, the request not done
 			const int N = sim->lay.N;
 			int x = -1, y = -1;
 			const CheckpointKey *key = nullptr;

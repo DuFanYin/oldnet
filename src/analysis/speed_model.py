@@ -892,26 +892,6 @@ def fig_throughput(m, p):
     fg.save(fig, "model_throughput")
 
 
-# what a message costs beyond the links (delay, serialization): Linux's defaults, one more round
-# trip for TCP's small congestion window (1.44 ms per hop measured, 1.46 so modelled); tuned, the
-# initial window at 64 segments (0.92 ms per hop measured); nothing, the links alone
-EXTRA = {"default": lambda delta: 4 * delta, "tuned": lambda delta: 0.26e-3, "floor": lambda delta: 0.0}
-
-
-def unit_time(m, n, delta=DELTA, rate=RATE, max_p=None, extra="default"):
-    """One request on n nodes, each storing 1/n of the weights: every layer split over P of them
-    (P = 1: not split) and n / P stages of layers in a pipeline. (best P, time per token)"""
-    x = EXTRA[extra](delta)
-    hop = 2 * delta + 32768 / rate + x + m.p["eps"]
-    best = None
-    for P in range(1, (max_p or n) + 1):
-        allreduce = 0 if P == 1 else m.L * ALLREDUCES * (4 * delta + 2 * P * M_VEC / rate + x + m.p["eps"])
-        t = m.tc / P + allreduce + (n / P) * hop
-        if best is None or t < best[1]:
-            best = (P, t)
-    return best
-
-
 def frontier(layouts):
     """for each node size, the fastest layout whose largest node is no larger: [(weights, time, nodes, P)]
     from the largest node to the smallest"""

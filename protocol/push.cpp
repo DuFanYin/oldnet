@@ -62,10 +62,10 @@ bool NodeProtocol::pushes_by_record(const RequestState &c, int x, bool output, i
 	std::vector<int> on;	// the others usable on q (in the domain)
 	if (q == shard && x != id && usable(c) && in(id))
 		on.push_back(id);
-	const bool young = now - c.t_attempt < 2 * lay.ns(set.poll_ms);
+	const bool young = now - c.t_attempt < 2 * ms_ns(set.poll_ms);
 	auto candidate = [&](int y) {	// its record usable and renewed, or none yet at the start
 		const Peer *p = record(y);
-		return p ? p->usable && now - p->at <= 5 * lay.ns(set.poll_ms) / 2 : young && there(y);
+		return p ? p->usable && now - p->at <= 5 * ms_ns(set.poll_ms) / 2 : young && there(y);
 	};
 	if (x != id && !candidate(x))	// not a candidate itself
 		return false;
@@ -208,14 +208,14 @@ std::vector<int> NodeProtocol::push_to(const RequestState &c, const std::vector<
 // pushed, or did not take it then) shows nothing of the pushes.
 void NodeProtocol::late(RequestState &c, int src, uint64_t born, size_t bytes, int32_t waited_ms, bool sent_there)
 {
-	const uint64_t due = born + lay.ns(set.trip_ms) + (uint64_t)((double)bytes * 8e3 / set.trip_mbit);
+	const uint64_t due = born + ms_ns(set.trip_ms) + (uint64_t)((double)bytes * 8e3 / set.trip_mbit);
 	if (now <= due || sent_there)
 		return;
 	if (waited_ms >= 0 && now - std::min<uint64_t>(now, (uint64_t)waited_ms * 1000000) > due)
 		return;
 	uint64_t &until = c.kept.push_to[src];
 	counts.rule_l_times += now >= until;
-	until = now + 2 * lay.ns(set.poll_ms);
+	until = now + 2 * ms_ns(set.poll_ms);
 }
 
 // A multicast reaches one domain (Layout: the access switches do not route it, docs/emulator.md): a partial sum
@@ -250,14 +250,14 @@ bool NodeProtocol::in_flight(const Value &v, int x) const
 	auto a = v.sent.find(x);
 	if (a != v.sent.end() && now < a->second)
 		return true;
-	a = v.sent.find(-1);	// the multicast: only to the nodes in this node's domain
-	return a != v.sent.end() && now < a->second && (!lay.several_domains() || lay.same_domain(id, x));
+	a = v.sent.find(-1);	// the multicast
+	return a != v.sent.end() && now < a->second && lay.multicast_reaches(id, x);
 }
 
-// this node's push of the value went to x (a multicast: x in this node's domain), not an answer to it
+// this node's push of the value went to x (by itself, or the multicast), not an answer to it
 bool NodeProtocol::sent_there(const Value &v, int x) const
 {
-	return v.pushed.count(x) || (v.pushed.count(-1) && (!lay.several_domains() || lay.same_domain(id, x)));
+	return v.pushed.count(x) || (v.pushed.count(-1) && lay.multicast_reaches(id, x));
 }
 
 void NodeProtocol::gone_to(Value &v, int x)
@@ -269,7 +269,7 @@ void NodeProtocol::gone_to(Value &v, int x)
 // sends a datagram; the bytes of data sent
 size_t NodeProtocol::send_pieces(int x, const Msg &m, const Want *w, size_t *pieces)
 {
-	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)lay.datagram_max, w);
+	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max, w);
 	if (pieces)
 		*pieces = ps.size();
 	return send_these(x, std::move(ps));
@@ -324,7 +324,7 @@ void NodeProtocol::send_in_turn(const std::vector<std::pair<int, const Msg *>> &
 {
 	std::vector<std::vector<Msg>> ps;
 	for (const auto &[x, m] : to)
-		ps.push_back(pieces_of(Msg(*m), (size_t)lay.datagram_max));
+		ps.push_back(pieces_of(Msg(*m), (size_t)link.datagram_max));
 	if (to.size() < 2) {
 		for (size_t i = 0; i < to.size(); i++)
 			send_these(to[i].first, std::move(ps[i]));
@@ -332,10 +332,10 @@ void NodeProtocol::send_in_turn(const std::vector<std::pair<int, const Msg *>> &
 	}
 	uint64_t t = std::max(up.free_at(), now);
 	for (const std::vector<Msg> &p : ps)
-		t += up.ns(p[0].data.size());
+		t += link.ns(p[0].data.size());
 	for (size_t i = 0; i < to.size(); i++) {
 		for (size_t k = 1; k < ps[i].size(); k++)
-			t += up.ns(ps[i][k].data.size());
+			t += link.ns(ps[i][k].data.size());
 		std::vector<Msg> first(1, ps[i][0]);
 		if (ps[i].size() > 1) {
 			first[0].h.flags |= IN_TURN;
@@ -409,7 +409,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 		const bool near = !lay.several_domains() || near_and_away(id, shard, away);
 		if (near && (here || by_rule_l)) {
 			count_push(by_rule_l, m.data.size());
-			std::vector<Msg> ps = pieces_of(Msg(m), (size_t)lay.datagram_max);
+			std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max);
 			for (const Msg &p : ps)
 				up.sent(now, p.data.size());
 			net.multicasts(std::move(ps));
@@ -431,7 +431,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 void NodeProtocol::made_value(RequestState &c, const Name &n, Value &v)
 {
 	push(c, n, v);
-	keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)lay.datagram_max,
+	keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)link.datagram_max,
 		      [&](int x) { return sent_there(v, x); });
 }
 
@@ -551,7 +551,7 @@ void NodeProtocol::push_token(RequestState &c, int32_t step)
 		takers = directory.holders(lay.shard(0, lay.rank(shard)));
 	if ((lay.last_stage(shard) || lay.first_stage(shard)) && it->second.token != NO_TOKEN)
 		for (const auto &[cl, t] : c.clients.heard)
-			if (now - t <= lay.ns(set.gone_ms))
+			if (now - t <= ms_ns(set.gone_ms))
 				takers.push_back(cl);
 	const Name t{ V_TOKEN, 0, 0, step };
 	const bool here = set.pushers > 0 && pushes_to(c, id, t, id);

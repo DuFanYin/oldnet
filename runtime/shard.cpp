@@ -17,7 +17,7 @@ ShardSlot::ShardSlot(const Plan &p, int id_, ggml_backend_t be_, Turns &cpu_, Ho
 	for (int t = 0; t < TAB_N; t++)
 		tables[t] = table_info(g, (TableId)t, true);
 	paths = g.paths;
-	budget = layout_budget(g, plan.lay, plan.graph_cap, plan.memory, plan.sock);
+	budget = layout_budget(g, plan.lay, plan.link, plan.set, plan.graph_cap, plan.memory, plan.sock);
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
 	if (!plan.products.empty() && !costs.parse(plan.products, why))
@@ -56,15 +56,10 @@ void ShardSlot::load(int shard, int from, uint32_t epoch_, bool stored, std::fun
 
 void ShardSlot::logf(const char *fmt, ...)
 {
-	va_list ap, aq;
+	va_list ap;
 	va_start(ap, fmt);
-	va_copy(aq, ap);
-	const int n = vsnprintf(nullptr, 0, fmt, ap);
+	hooks.log(vstrf(fmt, ap));
 	va_end(ap);
-	std::string buf(n > 0 ? n : 0, '\0');
-	vsnprintf(buf.data(), buf.size() + 1, fmt, aq);
-	va_end(aq);
-	hooks.log(buf);
 }
 
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t no)
@@ -137,12 +132,12 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t c0 = now_ns();
 	std::string told;	// for the log
 	if (runner->pad.on() && !costs.kinds.empty()) {
-		const std::string missing = runner->pad.use(costs, plan.lay.set.chunk_len, model->hp.n_used);
+		const std::string missing = runner->pad.use(costs, plan.set.chunk_len, model->hp.n_used);
 		if (!missing.empty())
 			die("node: shard %d: the plan's products' costs have no kind of %s", a.shard, missing.c_str());
 		told = "the plan's, " + (plan.calibrated.empty() ? std::string("not said where made") : "calibrated " + plan.calibrated);
 	} else if (runner->pad.on()) {
-		const std::string sib = runner->pad.calibrate(be, plan.lay.set.chunk_len, model->hp.n_used, stop);
+		const std::string sib = runner->pad.calibrate(be, plan.set.chunk_len, model->hp.n_used, stop);
 		if (stop()) {
 			runner.reset();
 			remote.reset();

@@ -8,7 +8,7 @@
 #include <set>
 #include <vector>
 
-#include "protocol/division.h"
+#include "protocol/request_steps.h"
 #include "protocol/msg.h"
 #include "protocol/pieces.h"
 
@@ -90,7 +90,7 @@ struct RequestState {
 		bool has_req = false;
 		bool too_long = false;		// its request does not fit in Settings::ctx: not taken
 		Request req;
-		Division div;
+		RequestSteps steps;
 		int32_t M = -1, last = -1;	// the prompt's steps, the last step (-1: not known)
 	} known;
 	// R3: what this node made in the last steps_kept steps (each all-reduce's sum, what the stage hands on);

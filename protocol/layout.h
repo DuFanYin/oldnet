@@ -1,5 +1,5 @@
-// What the protocol knows of a run: the shards, the nodes, each one's domain and what it stores, the network's
-// facts, and the settings. No model, no addresses.
+// The layout of a run: the shards, the nodes, each one's domain and what it stores. No model, no addresses; a
+// node's link is Link's (link.h), the settings Settings' (settings.h).
 //
 // A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. Every node is always on
 // a shard; with its memory empty it loads its home shard, n mod S.
@@ -15,22 +15,10 @@
 #include <set>
 #include <vector>
 
-#include "protocol/settings.h"
-
 struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
 	std::vector<std::set<int>> stores;	// by node: the shards its storage holds at the start
 	int store = 1, store_cap = 1;		// shards stored at the start, at most
-	// The network's facts, not settings: the run's plan says them (the device's port, the network's packets),
-	// the simulation its links. A node's link, each way, Mbit/s: when what it sent has left it (a value asked
-	// about while its pieces wait to go is on its way, for that long), the first pieces of a checkpoint or a
-	// state it sends unasked (a millisecond of it), what a taker lets be asked and not come (a trip and a
-	// millisecond of its link down, D3), and where an all-reduce goes in slices
-	double link_mbit = 100;
-	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
-	// (1200: each one IP packet of an MTU of 1500)
-	int datagram_max = 1200;
-	Settings set;
 
 	int home(int n) const { return n % S; }
 	// Each node's domain (by node), set once the shards, the nodes and `store` are, and with them what each node
@@ -42,6 +30,8 @@ struct Layout {
 	int domain_of(int n) const { return n >= 0 && n < N && n < (int)domains.size() ? domains[n] : -1; }
 	bool same_domain(int a, int b) const { return domain_of(a) >= 0 && domain_of(a) == domain_of(b); }
 	bool several_domains() const { return several; }	// more than one: a multicast does not reach every node
+	// a multicast from node a reaches x: x is in a's domain (with one domain: always)
+	bool multicast_reaches(int a, int x) const { return !several || same_domain(a, x); }
 	int homes_in(int d, int g) const;	// the nodes in domain d whose home shard is on stage g
 	// whether node n, on shard `on`, is a giver of shard q's checkpoints (D2, docs/protocol.md): on it, or
 	// storing it by the layout. A node pulls a checkpoint from the givers its directory has, and those its
@@ -70,12 +60,11 @@ struct Layout {
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }
 	bool first_stage(int q) const { return q / P == 0; }
 	bool last_stage(int q) const { return q / P == G - 1; }
-	// the shards shard q exchanges values with, q too: its stage's and the same rank's of the stages before and
-	// after (the last stage and stage 0 are adjacent); none for a q that is no shard. The nodes on them are q's
-	// nodes' neighbours (Directory::neighbours)
-	std::vector<int> near_shards(int q) const;
-	bool near(int a, int b) const;		// b is one of near_shards(a) (and a of b's)
-	uint64_t ns(double ms) const { return (uint64_t)(ms * 1e6); }
+	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the same rank's of the stages
+	// before and after (the last stage and stage 0 are adjacent); none for a q that is no shard. The nodes on them
+	// are q's nodes' neighbours (Directory::neighbours). (Near is of nodes: in one domain, same_domain.)
+	std::vector<int> neighbour_shards(int q) const;
+	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
 
 private:
 	std::vector<int> domains;		// by node (set_domains)

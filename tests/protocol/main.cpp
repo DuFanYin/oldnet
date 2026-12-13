@@ -1,4 +1,4 @@
-// Unit tests of the protocol's pure parts: the division of a request into steps, the packing of the
+// Unit tests of the protocol's pure parts: a request's steps, the packing of the
 // messages, and the client's two decisions (R9 assign, R10 recompute) on given records. What needs nodes
 // exchanging messages is the simulation's (simulate --suite, --random). Exits 1 on the first failure.
 //
@@ -11,7 +11,7 @@ int checks = 0;
 
 // layout_msg.cpp
 void test_layout();
-void test_division();
+void test_request_steps();
 void test_packing();
 void test_settings();
 // directory.cpp
@@ -113,7 +113,7 @@ void test_answer_one_relay();
 int main()
 {
 	test_layout();
-	test_division();
+	test_request_steps();
 	test_packing();
 	test_directory();
 	test_link();

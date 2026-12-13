@@ -23,10 +23,9 @@ struct Values {
 	uint64_t kept_layer = 0, kept = 0, flight_layer = 0, flight = 0;
 };
 
-Values values_of(const Layout &lay, const ModelCosts &c)
+Values values_of(const Layout &lay, const Link &link, const Settings &s, const ModelCosts &c)
 {
-	const Settings &s = lay.set;
-	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(lay.datagram_max, 1);
+	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.datagram_max, 1);
 	const uint64_t sum = lay.P > 1 ? c.sum_token : 0, sums = ALLREDUCES * sum, hand = c.hand_token;
 	auto in_pieces = [D](uint64_t bytes) { return bytes ? bytes + pieces_in(bytes, D) * PIECE_HELD : 0; };
 	// tokens of the steps kept and in flight: chunks of C tokens, generated steps of one
@@ -47,13 +46,13 @@ Values values_of(const Layout &lay, const ModelCosts &c)
 	return v;
 }
 
-// lay with n chunks in flight, and decode steps in flight no more than those chunks' tokens
-Layout with_in_flight(const Layout &lay, int n)
+// set with n chunks in flight, and decode steps in flight no more than those chunks' tokens
+Settings with_in_flight(const Settings &set, int n)
 {
-	Layout l = lay;
-	l.set.chunks_in_flight = n;
-	l.set.steps_in_flight = std::min(lay.set.steps_in_flight, n * std::max(lay.set.chunk_len, 1));
-	return l;
+	Settings s = set;
+	s.chunks_in_flight = n;
+	s.steps_in_flight = std::min(set.steps_in_flight, n * std::max(set.chunk_len, 1));
+	return s;
 }
 
 // a checkpoint's bytes of a node of stage cost s: State::save's (its head, the tokens, the state)
@@ -90,18 +89,18 @@ uint64_t rows_bound(const Layout &lay, int g)
 	return b;
 }
 
-// the budget of lay on costs c, as it is set
-static Budget budget_as_set(const ModelCosts &c, const Layout &lay, int ctx, uint64_t memory, const SocketMax &sock,
-			    const Stages *given)
+// the budget of lay, link and set on costs c, as they are set
+static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &link, const Settings &set, int ctx,
+			    uint64_t memory, const SocketMax &sock, const Stages *given)
 {
-	const Values v = values_of(lay, c);
+	const Values v = values_of(lay, link, set, c);
 	// what goes whole by TCP, at most: a checkpoint, or a chunk's input passed on through others
-	const uint64_t hand = (uint64_t)std::max(lay.set.chunk_len, 1) * c.hand_token;
+	const uint64_t hand = (uint64_t)std::max(set.chunk_len, 1) * c.hand_token;
 	Budget b;
 	b.memory = memory;
-	b.chunks_in_flight = lay.set.chunks_in_flight;
-	b.steps_in_flight = lay.set.steps_in_flight;
-	b.udp = udp_bufs(lay, c.sum_token, c.hand_token);
+	b.chunks_in_flight = set.chunks_in_flight;
+	b.steps_in_flight = set.steps_in_flight;
+	b.udp = udp_bufs(lay, link, set, c.sum_token, c.hand_token);
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
 	// before, from one with none, until the division is the same as the one before (twice, as a rule)
@@ -143,23 +142,23 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, int ctx, uin
 	return b;
 }
 
-Budget layout_budget(const GgufModel &g, const Layout &lay, int64_t graph_cap, uint64_t memory, const SocketMax &sock,
-		     const Stages *given)
+Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &set, int64_t graph_cap,
+		     uint64_t memory, const SocketMax &sock, const Stages *given)
 {
-	const int ctx = lay.set.ctx > 0 ? lay.set.ctx : 2048;
-	ModelCosts c = model_costs(g, lay.P, ctx, lay.set.chunk_len);
+	const int ctx = set.ctx > 0 ? set.ctx : 2048;
+	ModelCosts c = model_costs(g, lay.P, ctx, set.chunk_len);
 	c.graph_cap = graph_cap < 0 ? GRAPH_CAP : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
-	const int wanted = std::max(lay.set.chunks_in_flight, 1);
+	const int wanted = std::max(set.chunks_in_flight, 1);
 	// the values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest
 	// node fits the memory and the sockets the device's limits. A socket's buffers hold a chunk's datagrams, whatever
 	// is in flight (net.cpp, udp_bufs): they fit the limits with every count or with none, so only the memory lowers
 	// the count, and a plan whose sockets ask more than the limits does not fit with any (refusal says which)
-	Budget b = budget_as_set(c, lay, ctx, memory, sock, given);
+	Budget b = budget_as_set(c, lay, link, set, ctx, memory, sock, given);
 	for (int n = wanted - 1; memory && n >= 1 && b.heaviest().peak() > memory; n--)
-		b = budget_as_set(c, with_in_flight(lay, n), ctx, memory, sock, given);
+		b = budget_as_set(c, lay, link, with_in_flight(set, n), ctx, memory, sock, given);
 	b.graph_cap = c.graph_cap;
-	b.chunks_wanted = lay.set.chunks_in_flight;
-	b.steps_wanted = lay.set.steps_in_flight;
+	b.chunks_wanted = set.chunks_in_flight;
+	b.steps_wanted = set.steps_in_flight;
 	return b;
 }
 
@@ -167,7 +166,7 @@ Budget plan_budget(const Plan &p)
 {
 	GgufModel g;
 	g.open(p.model);
-	return layout_budget(g, p.lay, p.graph_cap, p.memory, p.sock);
+	return layout_budget(g, p.lay, p.link, p.set, p.graph_cap, p.memory, p.sock);
 }
 
 const NodeBudget &Budget::heaviest() const

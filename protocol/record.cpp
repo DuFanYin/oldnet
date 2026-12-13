@@ -35,7 +35,7 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector
 		const DirectoryEntry &e = directory[x];
 		HeardOf h;
 		h.node = x;
-		const bool knows = e.contact.heard && now >= e.contact.heard && !(stalled && now - stalled <= lay.ns(set.gone_ms));
+		const bool knows = e.contact.heard && now >= e.contact.heard && !(stalled && now - stalled <= ms_ns(set.gone_ms));
 		h.ago_ms = knows ? (int32_t)std::min<uint64_t>((now - e.contact.heard) / 1000000, INT32_MAX) : -1;
 		h.shard = e.shard;
 		h.ready = e.ready;
@@ -152,7 +152,7 @@ void NodeProtocol::digest_msg(const Msg &m)
 		return;
 	Msg a = msg(K_RECORD);
 	a.h.flags = REC_VERSIONS;
-	a.data = versions(fitting(differ, digest_turn++, lay.datagram_max));
+	a.data = versions(fitting(differ, digest_turn++, link.datagram_max));
 	to(m.h.src, std::move(a), false);
 }
 
@@ -180,7 +180,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 			if (x == id && theirs > mine)	// a record of an earlier life of this node
 				seen = std::max(seen, theirs);
 			newer = newer || theirs > mine;
-			if (mine <= theirs || w.d.size() + 20 > (size_t)lay.datagram_max)
+			if (mine <= theirs || w.d.size() + 20 > (size_t)link.datagram_max)
 				continue;
 			w.put<int32_t>(x);
 			w.put<int32_t>(x == id ? shard : directory[x].shard);
@@ -203,7 +203,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 	if (!older.empty() && m.h.flags == REC_VERSIONS) {
 		Msg a = msg(K_RECORD);
 		a.h.flags = REC_VERSIONS2;
-		a.data = versions(fitting(older, 0, lay.datagram_max));
+		a.data = versions(fitting(older, 0, link.datagram_max));
 		to(m.h.src, std::move(a), false);
 	}
 }
@@ -223,7 +223,7 @@ void NodeProtocol::ready_answer(int x, int32_t q)
 	for (int y : directory.neighbours(q)) {
 		if (y == x || !directory[y].version || !directory[y].ready)
 			continue;
-		if (w.d.size() + 20 > (size_t)lay.datagram_max)
+		if (w.d.size() + 20 > (size_t)link.datagram_max)
 			break;
 		w.put<int32_t>(y);
 		w.put<int32_t>(directory[y].shard);
@@ -278,7 +278,7 @@ void NodeProtocol::records_of_msg(const Msg &m)
 void NodeProtocol::older_record(int src)
 {
 	const DirectoryEntry &e = directory[src];
-	if (!e.version || (told_older[src] && now - told_older[src] < lay.ns(set.poll_ms)))
+	if (!e.version || (told_older[src] && now - told_older[src] < ms_ns(set.poll_ms)))
 		return;
 	told_older[src] = now;
 	counts.told_older++;
@@ -351,7 +351,7 @@ void NodeProtocol::record_msg(const Msg &m)
 	const DirectoryEntry &e = directory[src];
 	const bool other = rec.version == e.version && (rec.shard != e.shard || rec.ready != e.ready);
 	if (other || !directory.told(src, rec.version, rec.counter)) {	// an older telling of it
-		if (other || !taken_from[src] || now - taken_from[src] >= lay.ns(set.poll_ms))
+		if (other || !taken_from[src] || now - taken_from[src] >= ms_ns(set.poll_ms))
 			older_record(src);
 		return;
 	}
@@ -391,7 +391,7 @@ void NodeProtocol::record_msg(const Msg &m)
 			Answer a = NOT_YET;
 			if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
 				a = COMING;
-				const uint64_t t = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms);
+				const uint64_t t = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + ms_ns(set.quiet_ms);
 				uint64_t &until = c.wait.coming_until[n];
 				until = std::max(until, t);
 				// D3: of what comes in pieces from that node, the pieces asked wait on its link up (checkpoints.cpp)
@@ -496,7 +496,7 @@ void NodeProtocol::loaded(uint64_t t, uint32_t load_epoch_, bool ok)
 		if (shard != lay.home(id) && stores.count(lay.home(id)))
 			move_to(lay.home(id), -1);
 		else if (shard == lay.home(id) && !ready)
-			load_again = now + lay.ns(set.load_retry_ms);
+			load_again = now + ms_ns(set.load_retry_ms);
 		return;
 	}
 	ready = true;

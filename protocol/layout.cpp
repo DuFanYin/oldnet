@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-std::vector<int> Layout::near_shards(int q) const
+std::vector<int> Layout::neighbour_shards(int q) const
 {
 	std::vector<int> out;
 	if (q < 0 || q >= S)
@@ -48,7 +48,7 @@ int Layout::homes_in(int d, int g) const
 	return h != homes.end() ? h->second : 0;
 }
 
-bool Layout::near(int a, int b) const
+bool Layout::neighbours(int a, int b) const
 {
 	if (a < 0 || a >= S || b < 0 || b >= S)
 		return false;

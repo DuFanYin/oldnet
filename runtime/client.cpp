@@ -86,12 +86,12 @@ int main(int argc, char **argv)
 	Loop loop;
 	ClientProtocol *cl = nullptr;
 	Endpoint net(plan, id, ip, port, loop, [&cl](Msg &&m) { cl->message(now_ns(), std::move(m)); });
-	ClientProtocol client(plan.lay, net, id, req_id, prompt, n_gen);
+	ClientProtocol client(plan.lay, plan.set, net, id, req_id, prompt, n_gen);
 	cl = &client;
 	loop.log_slow("client " + std::to_string(id) + ": ", [&net](const std::string &s) { net.log(s); });
 	if (!client.fits())
 		die("client %d: %zu prompt tokens and %d to generate do not fit in the nodes' %d positions", id, prompt.size(), n_gen,
-		    plan.lay.set.ctx);
+		    plan.set.ctx);
 	net.start();
 	const uint64_t t0 = now_ns();
 	client.start(t0);
@@ -115,9 +115,9 @@ int main(int argc, char **argv)
 		if (client.done()) {
 			if (!t_done)
 				t_done = t;
-			if (client.told_done() || t - t_done > 2 * plan.lay.ns(plan.lay.set.poll_ms) + plan.lay.ns(plan.lay.set.poll_ms) / 2)
+			if (client.told_done() || t - t_done > 2 * ms_ns(plan.set.poll_ms) + ms_ns(plan.set.poll_ms) / 2)
 				loop.stop();
-		} else if (t - t0 > (uint64_t)(timeout_s * 1e9)) {
+		} else if (t - t0 > s_ns(timeout_s)) {
 			code = 2;
 			loop.stop();
 		}

@@ -1,6 +1,7 @@
 // The protocol's settings (Settings): the times, sizes and switches every node and client of a run goes by,
 // each set by its name (the plan file's "set" lines, simulate's --set).
 #pragma once
+#include <cstdint>
 #include <string>
 
 // The defaults are those measured on 240 compute nodes, each equivalent to a Milk-V Duo 256M
@@ -28,7 +29,7 @@ struct Settings {
 					// sum to each shard of the stage, which adds its slice of all and gives the stage
 					// that (V_PARTIAL; false: each partial sum whole to the whole stage, to compare)
 	double scatter_ms = 1;		// ... where they take a node's busiest link this much less time than the partial
-					// sums whole, at its link (Layout::link_mbit): the trip the slices' sums take after
+					// sums whole, at its link (Link::mbit): the trip the slices' sums take after
 					// the slices, and their adding (allreduce_in_slices; negative: also where they take
 					// longer, to test)
 	double trip_ms = 20;		// rule L: a value a node had none of, pulled this long after it was computed
@@ -97,6 +98,10 @@ struct Settings {
 	int ctx = 0;			// positions a node's state holds: a longer request is not taken
 					// (0: no limit)
 };
+
+// a time of the settings (milliseconds, seconds) on the protocol's clock (nanoseconds)
+inline uint64_t ms_ns(double ms) { return (uint64_t)(ms * 1e6); }
+inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 
 // a setting by its name in Settings (the plan file's "set <name> <value>"); false: no such setting,
 // or a value that is not one: a number for a number (whole for a count), 1, true, on, 0, false or off

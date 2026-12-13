@@ -23,8 +23,8 @@ inline uint64_t order_start(int asker, uint64_t thing)
 // The candidates v (nodes, below N), the best first, by (!there, -evidence, !near, busy, rotation):
 //   there:    the asker heard x directly within two poll periods (Contact::hears): a node it cannot reach loses
 //             what goes to it, and only a message straight from x says anything of the link between them;
-//   evidence: of the thing, the larger the stronger (a relay: 2 known to hear the endpoint, 1 on a shard near
-//             its; a value or a checkpoint: 2 said it has it, 1 by its record or its shard);
+//   evidence: of the thing, the larger the stronger (a relay: 2 known to hear the endpoint, 1 on a shard next
+//             to its; a value or a checkpoint: 2 said it has it, 1 by its record or its shard);
 //   near:     x is in the asker's domain (Layout::same_domain);
 //   busy:     x's link up carries something else (what its shard makes, pushed);
 //   then from the start order_start gives, by number, round to the start again.

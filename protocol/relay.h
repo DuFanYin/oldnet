@@ -7,6 +7,7 @@
 
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/settings.h"
 
 // What an endpoint heard from another, and sent it: a node's of every node (DirectoryEntry) and of the clients
 // heard from (NodeProtocol::client_contacts), a client's of every node (ClientProtocol::contacts)
@@ -39,21 +40,21 @@ struct Contact {
 			unheard = now;
 	}
 	// heard from within the time to find a node gone
-	bool there(const Layout &lay, uint64_t now) const { return heard && now - heard <= lay.ns(lay.set.gone_ms); }
+	bool there(const Settings &set, uint64_t now) const { return heard && now - heard <= ms_ns(set.gone_ms); }
 	// heard from directly within the last two poll periods (what is sent to it says so: HEARD)
-	bool hears(const Layout &lay, uint64_t now) const { return direct && now - direct <= 2 * lay.ns(lay.set.poll_ms); }
+	bool hears(const Settings &set, uint64_t now) const { return direct && now - direct <= 2 * ms_ns(set.poll_ms); }
 	// does a question to it also go through others (relay.cpp); since: when the asker started; is_there: whether
 	// the asker takes it to be there. When it does, relayed is now
-	bool relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there);
+	bool relay_due(const Settings &set, uint64_t now, uint64_t since, bool is_there);
 };
 
 // The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a client's: the
 // first `most`, in the one order (protocol/order.h), of the nodes other than the two that are there by what self
 // heard of them (contact(x), x a node). Evidence that x hears n: 2, it passed on to self a message from n within
 // gone_ms (contact(n).through), or hears(x) (a client: x said it heard from n within gone_ms); 1, it is on a shard
-// next to n's (shard(x): the shard self has endpoint x on, -1 for a client; Layout::near). Near: under self's
-// access switch (a client is under none). Busy: not known of a relay.
-std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most,
+// next to n's (shard(x): the shard self has endpoint x on, -1 for a client; Layout::neighbours). Near: in self's domain
+// (a client is in none). Busy: not known of a relay.
+std::vector<int> relays_to(const Layout &lay, const Settings &set, int self, int n, uint64_t now, int most,
 			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears = {});
 

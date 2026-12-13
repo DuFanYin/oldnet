@@ -19,10 +19,11 @@ static Msg state_from(int src, int q, uint64_t attempt, int32_t step, const Snap
 // tokens a client handed in from the wrong step.
 void test_shape_learned_once()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	CHECK(n.ready && n.shard == 0);
@@ -60,9 +61,10 @@ void test_shape_learned_once()
 // than it is now: a later attempt; in the same attempt more steps done; as many and a lower number.
 void test_leaves_for_farther()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -91,7 +93,7 @@ void test_leaves_for_farther()
 	// as far and a lower number; a later attempt
 	for (const Keep &k : { Keep{ 1, 0, make_attempt(2, -1), -1 }, Keep{ 1, 7, make_attempt(3, -1), NO_STATE + 1 } }) {
 		FakeIo io2;
-		NodeProtocol m(lay, 4, io2);
+		NodeProtocol m(lay, default_link, set, 4, io2);
 		m.start(1 * S, 1, lay.stores[4]);
 		m.loaded(1 * S + 1, m.load_epoch, true);
 		Msg r2 = request_msg(q, make_attempt(2, -1), 8);
@@ -109,8 +111,9 @@ void test_leaves_for_farther()
 void test_farther_alike()
 {
 	for (bool keep_far : { true, false }) {
-		Layout lay = layout_of(2, 2, 16, 2, 0);
-		lay.set.keep_far = keep_far;
+		Layout lay = ring_layout(2, 2, 16, 2, 0);
+		Settings set = settings_for_tests();
+		set.keep_far = keep_far;
 		const std::vector<int> on = { 0, 4, 8, 12 };	// shard 0's nodes
 		const uint64_t attempt = make_attempt(2, -1);
 		Request q;
@@ -122,7 +125,7 @@ void test_farther_alike()
 				done[on[i]] = k % 3 - 1;
 			// the client: its view, and the picture it makes
 			Cap net;
-			ClientProtocol cl(lay, net, lay.N, 1, q.prompt, q.n_gen);
+			ClientProtocol cl(lay, set, net, lay.N, 1, q.prompt, q.n_gen);
 			std::map<int, ClientProtocol::Seen> answers;
 			ClientProtocol::View fresh;
 			ClientProtocol::Picture pic;
@@ -153,13 +156,13 @@ void test_farther_alike()
 			};
 			for (const ClientProtocol::Move &mv : moves) {
 				FakeIo io;
-				NodeProtocol x(lay, mv.node, io);
+				NodeProtocol x(lay, default_link, set, mv.node, io);
 				as_said(x);
 				x.message(3 * S, assign_msg(1, x.record_version, lay.N, mv.keep));
 				CHECK(x.shard == 1);
 			}
 			FakeIo io;
-			NodeProtocol x(lay, stays, io);
+			NodeProtocol x(lay, default_link, set, stays, io);
 			as_said(x);
 			for (int n : on)
 				if (n != stays) {
@@ -174,9 +177,10 @@ void test_farther_alike()
 // farther on asks for that node's state and takes it; its own state stays usable all along.
 void test_takes_farther_state()
 {
-	Layout lay = layout_of(3, 2, 12, 2, 0);
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 8, io);	// shard 2 (stage 1 of three), with node 2
+	NodeProtocol n(lay, default_link, set, 8, io);	// shard 2 (stage 1 of three), with node 2
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -224,10 +228,11 @@ void test_takes_farther_state()
 // period; taking one, it starts over. Node 8 on shard 0, with nodes 0 and 4.
 void test_state_asked_one_at_a_time()
 {
-	Layout lay = layout_of(2, 2, 12, 2, 0);
-	lay.set.empty_checkpoint = false;
+	Layout lay = ring_layout(2, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.empty_checkpoint = false;
 	FakeIo io;
-	NodeProtocol n(lay, 8, io);
+	NodeProtocol n(lay, default_link, set, 8, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	CHECK(n.shard == 0);
@@ -287,10 +292,11 @@ void test_state_asked_one_at_a_time()
 // as their maker would. Node 8 on shard 0, with nodes 0 and 4.
 void test_state_in_pieces()
 {
-	Layout lay = layout_of(2, 2, 12, 2, 0);
-	lay.set.empty_checkpoint = false;
+	Layout lay = ring_layout(2, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.empty_checkpoint = false;
 	FakeIo io;
-	NodeProtocol n(lay, 8, io);
+	NodeProtocol n(lay, default_link, set, 8, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -336,8 +342,8 @@ void test_state_in_pieces()
 	// its pieces, three of a datagram: the second lost, known so once the third came (the giver sends in order),
 	// and pulled at once by piece from node 4 alone
 	Snapshot st{ 1, 7, 4, { { 0, 70 } }, { SnapValue{ Name{ V_PARTIAL, 0, 0, 3 }, 3, 1, true, false, { 1, 2, 3 } } },
-		     std::vector<char>(2 * lay.datagram_max + 10, 7) };
-	std::vector<Msg> ps = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st), (size_t)lay.datagram_max);
+		     std::vector<char>(2 * default_link.datagram_max + 10, 7) };
+	std::vector<Msg> ps = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st), (size_t)default_link.datagram_max);
 	CHECK(ps.size() == 3);
 	t += 2600 * MS;
 	n.message(t, Msg(ps[0]));
@@ -386,7 +392,7 @@ void test_state_in_pieces()
 		gave += x == 5 && m.h.type == K_VALUE && value_name(m.h) == a3 && m.data == (std::vector<char>{ 1, 2, 3 });
 	CHECK(gave == 1);
 	// a state of a step not farther on than its own goes, what came of it too
-	ps = pieces_of(state_from(0, 0, make_attempt(1, -1), 2, st), (size_t)lay.datagram_max);
+	ps = pieces_of(state_from(0, 0, make_attempt(1, -1), 2, st), (size_t)default_link.datagram_max);
 	n.message(t + 70 * MS, Msg(ps[0]));
 	CHECK(!c.kept.coming.count(Name{ V_STATE, 0, 0, 2 }) && c.state.done == 3 && io.restores == 1);
 	CHECK(!io.logged("WRONG"));
@@ -398,10 +404,11 @@ void test_state_in_pieces()
 // here. Node 4 on shard 0.
 void test_state_paced()
 {
-	Layout lay = layout_of(2, 2, 12, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -425,11 +432,11 @@ void test_state_paced()
 	ask(t, 8, NO_STATE);
 	CHECK(io.snapshots == 1);
 	io.out.clear();
-	const std::vector<char> blob(30 * lay.datagram_max, 5);
+	const std::vector<char> blob(30 * default_link.datagram_max, 5);
 	n.snapshot_ready(t + MS, n.load_epoch, 1, c.state.version, c.state.n_past, std::vector<char>(blob));
 	const Name z{ V_STATE, 0, 0, 2 };
 	const Giving g{ 1, z, 8 };
-	const int b = burst_pieces(n.lay), total = (int)pieces_in(n.up.bytes(1, z)->size(), lay.datagram_max);
+	const int b = n.link.burst_pieces(), total = (int)pieces_in(n.up.bytes(1, z)->size(), default_link.datagram_max);
 	// nothing of it yet: word to node 8 that it is on its way, until its first pieces have left the link (as many as
 	// a millisecond of it takes: node 8 asks the rest at its own pace)
 	int pieces = 0, word = 0;
@@ -494,7 +501,7 @@ void test_state_paced()
 		n.link_free(io.wakes.back());
 	CHECK(sent() == window && n.up.queued().empty());
 	// its bytes go wait_in_ms after it has left: pulled then, it is not here
-	const uint64_t gone = n.up.going_of(g)->until + lay.ns(lay.set.wait_in_ms) + 1;
+	const uint64_t gone = n.up.going_of(g)->until + ms_ns(set.wait_in_ms) + 1;
 	n.tick(gone);
 	io.out.clear();
 	pull(gone, { 1 });
@@ -507,13 +514,14 @@ void test_state_paced()
 // when it is used. Partial sums that come before their all-reduce are kept only while there is room.
 void test_sum_kept()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
-	lay.set.steps_kept = 2;
-	lay.set.ahead_kb = 1;
-	lay.set.allreduce_scatter = false;	// partial sums whole, whatever their size (test_slices: in slices)
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
+	set.steps_kept = 2;
+	set.ahead_kb = 1;
+	set.allreduce_scatter = false;	// partial sums whole, whatever their size (test_slices: in slices)
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0: stage 0, with shard 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;		// a prompt of one token (step 0); the client has the tokens of steps 0 .. 4
@@ -667,10 +675,11 @@ void test_sum_kept()
 // partial sum of each all-reduce.
 void test_made_pulled_at_once()
 {
-	Layout lay = layout_of(3, 2, 12, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 8, io);
+	NodeProtocol n(lay, default_link, set, 8, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	uint64_t t = 2 * S;
@@ -758,17 +767,18 @@ void test_made_pulled_at_once()
 	n.tick(t += 10 * MS);
 	CHECK(pulled(Name{ V_HIDDEN, 0, 0, 3 }).empty());
 	const NodeProtocol::Counts was = n.counts;
-	n.tick(t += lay.ns(lay.set.wait_in_ms) + 30 * MS);
+	n.tick(t += ms_ns(set.wait_in_ms) + 30 * MS);
 	CHECK(pulled(Name{ V_HIDDEN, 0, 0, 3 }) == std::set<int>{ 0 });
 	CHECK(n.counts.pulls == was.pulls + 1 && n.counts.pulled_inputs == was.pulled_inputs + 1 &&
 	      n.counts.pulls_at_once == was.pulls_at_once);	// after the wait, not at once
 	CHECK(!io.logged("WRONG"));
 
 	// A token too: node 4 on shard 0 (stage 0 of two), node 2 on shard 2 makes the tokens.
-	Layout lay2 = layout_of(2, 2, 8, 2, 0);
-	lay2.set.guard = false;
+	Layout lay2 = ring_layout(2, 2, 8, 2, 0);
+	Settings set2 = settings_for_tests();
+	set2.guard = false;
 	FakeIo io2;
-	NodeProtocol n2(lay2, 4, io2);
+	NodeProtocol n2(lay2, default_link, set2, 4, io2);
 	n2.start(1 * S, 1, lay2.stores[4]);
 	n2.loaded(1 * S + 1, n2.load_epoch, true);
 	t = 2 * S;
@@ -852,7 +862,7 @@ void test_made_pulled_at_once()
 	partial(3);		// a node of this stage at step 3: it had token 2, not 3
 	n2.tick(t += 10 * MS);
 	CHECK(c2.state.done == 3 && pulled2(Name{ V_TOKEN, 0, 0, 3 }).empty());
-	n2.tick(t += lay2.ns(lay2.set.wait_in_ms));
+	n2.tick(t += ms_ns(set2.wait_in_ms));
 	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }) == (std::set<int>{ 2, 8 }));	// after the wait
 	io2.out.clear();
 	const uint64_t at_once = n2.counts.pulls_at_once;
@@ -892,10 +902,11 @@ void test_made_pulled_at_once()
 // nothing more for it (a later attempt, its ticks)
 void test_request_over()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0, of stage 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0, of stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -995,10 +1006,11 @@ void test_request_over()
 // one heard to be through step 0 is taken up again whatever the limit.
 void test_admit()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.n_pre = 1;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.n_pre = 1;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0, stage 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0, stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	CHECK(n.ready && n.shard == 0 && lay.stage(0) == 0 && lay.last_stage(2));
@@ -1073,11 +1085,12 @@ void test_admit()
 // request too long for the nodes' memory.
 void test_contract()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
-	lay.set.ctx = 40;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
+	set.ctx = 40;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	uint64_t t = 2 * S;
@@ -1198,7 +1211,7 @@ void test_contract()
 		n.link_free(io.wakes.back());
 	CHECK(!c.transfer.snapping && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
 	// without transfer_values, the state alone
-	lay.set.transfer_values = false;
+	set.transfer_values = false;
 	t = n.up.going_of(g0)->until;
 	ask0(t);
 	io.out.clear();
@@ -1209,7 +1222,7 @@ void test_contract()
 	for (const auto &[x, m] : io.out)
 		if (!m.data.empty())
 			CHECK(unpack_snapshot(m.data, got) && got.vals.empty());
-	lay.set.transfer_values = true;
+	set.transfer_values = true;
 	// transfer_values: a value another node there holds by its record is carried all the same (node 5, of the stage, did step 0
 	// in this attempt and keeps the sum): the node taking the state is to hold what computing the step would have
 	// left on it
@@ -1242,7 +1255,7 @@ void test_contract()
 	CHECK(!c.state.held && c.state.version == g + 1 && io.logged("lost its state"));
 	n.tick(++t);
 	CHECK(c.state.held && c.state.done == -1 && io.logged("starts from the empty state"));
-	lay.set.empty_checkpoint = false;
+	set.empty_checkpoint = false;
 	n.lost(++t, n.load_epoch, 1, c.state.version);
 	CHECK(!c.state.held && !c.computing.on);
 	Record r0;		// node 0 is ready on shard 0
@@ -1266,10 +1279,10 @@ void test_contract()
 	CHECK(n.checkpoints.count(1) && n.checkpoints.at(1).count({ 0, 3 }));
 	// the client does not start a request that does not fit
 	FakeIo cio;
-	ClientProtocol big(lay, cio, 8, 2, std::vector<int32_t>(40, 5), 2);
+	ClientProtocol big(lay, set, cio, 8, 2, std::vector<int32_t>(40, 5), 2);
 	big.start(1 * S);
 	CHECK(!big.on && cio.logged("does not fit"));
-	ClientProtocol fits(lay, cio, 8, 3, std::vector<int32_t>(39, 5), 2);
+	ClientProtocol fits(lay, set, cio, 8, 3, std::vector<int32_t>(39, 5), 2);
 	fits.start(1 * S);
 	CHECK(fits.on);
 }
@@ -1279,10 +1292,11 @@ void test_contract()
 // that are pulled at once. Node 8 on shard 2 (stage 1 of three, with shard 3); node 3 on shard 3.
 void test_mid_step_pulled_at_once()
 {
-	Layout lay = layout_of(3, 2, 12, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 8, io);
+	NodeProtocol n(lay, default_link, set, 8, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	uint64_t t = 2 * S;
@@ -1334,7 +1348,7 @@ void test_mid_step_pulled_at_once()
 	n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
 	n.tick(t += 10 * MS);
 	CHECK(pulled(partial(0)).empty());
-	n.tick(t += lay.ns(lay.set.quiet_ms) + 30 * MS);
+	n.tick(t += ms_ns(set.quiet_ms) + 30 * MS);
 	CHECK(pulled(partial(0)) == std::set<int>{ 3 });
 	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
 	CHECK(io.sums.size() == 1 && c.computing.allreduces_done == 1 && c.heard.told_step == 0 && c.heard.told_allreduces == 3);
@@ -1353,7 +1367,7 @@ void test_mid_step_pulled_at_once()
 	CHECK(pulled(partial(3)).empty());
 	// what it sends says how far it is: a partial sum of the step it computes, its all-reduces with their sum
 	bool says = false;
-	n.tick(t += lay.ns(lay.set.quiet_ms) + 30 * MS);
+	n.tick(t += ms_ns(set.quiet_ms) + 30 * MS);
 	Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
 	q.h.attempt = make_attempt(1, -1);
 	q.h.src = 3;
@@ -1376,10 +1390,11 @@ void test_dead_end()
 {
 	for (int mode = 0; mode < 3; mode++) {
 		const bool beyond = mode == 1, silent = mode == 2;
-		Layout lay = layout_of(2, 2, 8, 2, 0);
-		lay.set.guard = false;
+		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Settings set = settings_for_tests();
+		set.guard = false;
 		FakeIo io;
-		NodeProtocol n(lay, 4, io);
+		NodeProtocol n(lay, default_link, set, 4, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.load_epoch, true);
 		uint64_t t = 2 * S;
@@ -1460,10 +1475,11 @@ void test_dead_end()
 // of this attempt); one of this attempt is, and a greater attempt is taken
 void test_old_attempt_values()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0: stage 0, with shard 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	uint64_t t = 2 * S;
@@ -1497,10 +1513,11 @@ void test_old_attempt_values()
 // (whose messages say how long ago that was: they cannot make it newer), within expire_s
 void test_expiry()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -1537,10 +1554,11 @@ void test_expiry()
 // whose records say a usable state in this attempt; any node while its pushes are not arriving
 void test_pusher()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0; node 0 is on shard 0 too
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0; node 0 is on shard 0 too
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -1572,9 +1590,9 @@ void test_pusher()
 	CHECK(n.pushes_by_record(c));		// silent for gone_ms: not there
 	told(12 * S, make_attempt(2, -1), true);
 	CHECK(!n.pushes_by_record(c));
-	lay.set.pushers = 2;
+	set.pushers = 2;
 	CHECK(n.pushes_by_record(c));
-	lay.set.pushers = 0;
+	set.pushers = 0;
 	CHECK(!n.pushes_by_record(c));
 }
 
@@ -1583,9 +1601,10 @@ void test_pusher()
 // shard or its new one; its record at the new version tells how far it is there.
 void test_peer_moved()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -1624,10 +1643,11 @@ void test_peer_moved()
 // to be pulled again; not logged on every tick
 void test_wrong_input_dropped()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 6, io);	// shard 2: stage 1
+	NodeProtocol n(lay, default_link, set, 6, io);	// shard 2: stage 1
 	n.start(1 * S, 1, lay.stores[6]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Writer w;	// stage 0's output of step 0: M, last, the token, the bytes
@@ -1657,9 +1677,10 @@ void test_wrong_input_dropped()
 // hold. Then step 0's: it computes step 0, and so holds that input (taken by the step)
 void test_has_input()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 6, io);	// shard 2: stage 1
+	NodeProtocol n(lay, default_link, set, 6, io);	// shard 2: stage 1
 	n.start(1 * S, 1, lay.stores[6]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	auto give = [&](uint64_t t, int32_t step) {
@@ -1692,17 +1713,18 @@ void test_has_input()
 
 // The compute side is told whether the request's next step is of as many tokens (Job::again), so that it
 // builds a step's graphs to be kept only when they are to be run again. Stage 0 has it from the request's
-// division, the next stage from its input's header (AGAIN), as the stage before was told. A prompt of 25
+// steps, the next stage from its input's header (AGAIN), as the stage before was told. A prompt of 25
 // tokens in chunks of 8 is cut 8, 8, 7, 2; then two generated tokens' steps, the last followed by none.
 void test_steps_again()
 {
 	const std::vector<bool> want = { true, false, false, false, true, false };
-	CHECK(Division(25, 8).M() == 4 && Division(25, 8).T(2) == 7);
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	CHECK(RequestSteps(25, 8).M() == 4 && RequestSteps(25, 8).T(2) == 7);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io, io1;
-	NodeProtocol n(lay, 4, io);	// shard 0: stage 0
-	NodeProtocol n1(lay, 6, io1);	// shard 2: stage 1, of the same rank
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0: stage 0
+	NodeProtocol n1(lay, default_link, set, 6, io1);	// shard 2: stage 1, of the same rank
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	n1.start(1 * S, 1, lay.stores[6]);
@@ -1757,9 +1779,10 @@ void test_steps_again()
 // A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
 void test_start_at_zero()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	n.start(0, 1, lay.stores[4]);
 	n.loaded(1, n.load_epoch, true);
 	Record r;
@@ -1770,7 +1793,7 @@ void test_start_at_zero()
 	n.message(2, record_msg(r, 1));
 	CHECK(n.directory[1].ready && n.directory[1].shard == 1);
 	io.out.clear();
-	n.tick(lay.ns(lay.set.poll_ms));
+	n.tick(ms_ns(set.poll_ms));
 	CHECK(!io.out.empty());		// its record, told to its neighbours
 }
 
@@ -1778,10 +1801,11 @@ void test_start_at_zero()
 // answer of a read since replaced does nothing
 void test_load_failed()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Msg a = assign_msg(2, n.record_version, 8, {});
@@ -1804,10 +1828,11 @@ void test_load_failed()
 // load failed; the client, seeing the shard without it, assigns another
 void test_cannot_compute()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	n.message(2 * S, assign_msg(1, n.record_version, 8, {}));
@@ -1826,9 +1851,10 @@ void test_cannot_compute()
 // after a while; then again, while it cannot
 void test_home_load_failed()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	CHECK(io.loads == 1);
 	n.loaded(2 * S, n.load_epoch, false);
@@ -1836,7 +1862,7 @@ void test_home_load_failed()
 	uint64_t t = 2 * S;
 	for (; t < 12 * S && io.loads == 1; t += n.tick_ns())
 		n.tick(t);
-	const uint64_t retry = lay.ns(lay.set.load_retry_ms);	// the tick after load_retry_ms, then one more
+	const uint64_t retry = ms_ns(set.load_retry_ms);	// the tick after load_retry_ms, then one more
 	CHECK(io.loads == 2 && t > 2 * S + retry && t <= 2 * S + retry + 2 * n.tick_ns() && io.logged("loads shard 0 again"));
 	CHECK(n.shard == 0 && !n.ready);
 	n.loaded(t, n.load_epoch, false);
@@ -1850,7 +1876,7 @@ void test_home_load_failed()
 	CHECK(io.loads == 3);
 	// assigned to another shard meanwhile: it loads that one, not its home shard again
 	FakeIo io2;
-	NodeProtocol m(lay, 4, io2);
+	NodeProtocol m(lay, default_link, set, 4, io2);
 	m.start(1 * S, 1, lay.stores[4]);
 	m.loaded(2 * S, m.load_epoch, false);
 	m.message(3 * S, assign_msg(1, m.record_version, 8, {}));
@@ -1865,9 +1891,10 @@ void test_home_load_failed()
 // request; of one never heard from, -1 and no part; not of the node itself, nor of one that is no node
 void test_heard_of()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
-	NodeProtocol n(lay, 2, io);
+	NodeProtocol n(lay, default_link, set, 2, io);
 	n.start(1 * S, 1, lay.stores[2]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	auto poll = [&](uint64_t t, const std::vector<int> &about) {

@@ -135,7 +135,7 @@ int suite(const Options &base)
 		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 1, 8.0 - g0, 10.5, 1, "",
 		  "no recomputation: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the node assigned meanwhile takes the state whole" },
 		// (first written as 1.5 - 3.8 s, asked through a third node after two periods: before a node waiting for a value
-		// asked its own stage once the makers near by were silent)
+		// asked its own stage once the makers asked first were silent)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
 		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
 		  "no recomputation, no assignment: stage 0's output asked of stage 0 after wait_in_ms, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },

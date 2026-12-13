@@ -6,9 +6,10 @@
 // it takes (newer ones only), and it never lists itself.
 void test_directory()
 {
-	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const Layout lay = ring_layout(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const Settings set = settings_for_tests();
 	const int self = 5;
-	Directory d(lay, self);
+	Directory d(lay, set, self);
 	auto scan = [&](auto in) {
 		std::vector<int> out;
 		for (int n = 0; n < lay.N; n++)
@@ -19,9 +20,9 @@ void test_directory()
 	auto check = [&] {
 		for (int q = 0; q < lay.S; q++) {
 			const int g = lay.stage(q), k = lay.rank(q);
-			auto near = [&](int s) { return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k)); };
+			auto neighbour = [&](int s) { return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k)); };
 			CHECK(d.holders(q) == scan([&](int, const DirectoryEntry &e) { return e.shard == q && e.ready; }));
-			CHECK(d.neighbours(q) == scan([&](int n, const DirectoryEntry &e) { return near(e.shard) || near(lay.home(n)); }));
+			CHECK(d.neighbours(q) == scan([&](int n, const DirectoryEntry &e) { return neighbour(e.shard) || neighbour(lay.home(n)); }));
 			CHECK(d.checkpoint_holders(q) ==
 			      scan([&](int n, const DirectoryEntry &e) { return e.shard == q || lay.stores[n].count(q); }));
 			CHECK(d.storers_off(q) == scan([&](int n, const DirectoryEntry &e) { return e.shard != q && lay.stores[n].count(q); }));
@@ -61,24 +62,25 @@ void test_directory()
 // is newer, however many restarts there were; so it is in the directories and in their exchange
 void test_record_versions()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io, io0, io5;
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
-	NodeProtocol before(lay, 0, io0);	// node 0 at its 4095th start, then at its 4096th
+	NodeProtocol before(lay, default_link, set, 0, io0);	// node 0 at its 4095th start, then at its 4096th
 	before.start(2 * S, 4095, lay.stores[0]);
 	before.loaded(2 * S + 1, before.load_epoch, true);
 	n.message(3 * S, record_msg(before.record(false), 0));
 	CHECK(n.directory[0].ready && n.version_of(0) == before.record_version);
-	NodeProtocol after(lay, 0, io0);
+	NodeProtocol after(lay, default_link, set, 0, io0);
 	after.start(4 * S, 4096, lay.stores[0]);
 	CHECK(after.record_version > before.record_version);
 	n.message(5 * S, record_msg(after.record(false), 0));
 	CHECK(!n.directory[0].ready && n.version_of(0) == after.record_version);
 	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
 	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
-	NodeProtocol m(lay, 5, io5);
+	NodeProtocol m(lay, default_link, set, 5, io5);
 	m.start(6 * S, 1, lay.stores[5]);
 	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
 	v.h.flags = REC_VERSIONS;
@@ -104,9 +106,10 @@ void test_record_versions()
 // the same life is not taken for one of an earlier life.
 void test_storage_wiped()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io4;
-	NodeProtocol m(lay, 4, io4);
+	NodeProtocol m(lay, default_link, set, 4, io4);
 	m.start(1 * S, 1, lay.stores[4]);
 	m.loaded(1 * S + 1, m.load_epoch, true);
 	auto rec = [&](int32_t shard, bool ready, uint64_t version, uint32_t counter) {
@@ -159,7 +162,7 @@ void test_storage_wiped()
 	CHECK(told(r, a) == 1 && m.directory[5].shard == 1);
 	// node 5's side
 	auto wiped = [&](FakeIo &io) {
-		auto n = std::make_unique<NodeProtocol>(lay, 5, io);
+		auto n = std::make_unique<NodeProtocol>(lay, default_link, set, 5, io);
 		n->start(1 * S, 1, lay.stores[5]);
 		n->loaded(1 * S + 1, n->load_epoch, true);
 		n->tell(REC_PERIODIC, { 4 });
@@ -223,7 +226,7 @@ void test_storage_wiped()
 	{	// in the exchange of versions: another's version of it, newer
 		FakeIo io;
 		auto n = wiped(io);
-		NodeProtocol z(lay, 4, io4);
+		NodeProtocol z(lay, default_link, set, 4, io4);
 		z.start(1 * S, 1, lay.stores[4]);
 		z.message(2 * S, rec(1, true, old, 10));
 		Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
@@ -282,10 +285,11 @@ static std::vector<int> groups_in(const Msg &m)
 // holds; two nodes that know nothing of each other's directories come to agree, every message a datagram.
 void test_directory_digest()
 {
-	Layout lay = layout_of(2, 2, 200, 2, 0);	// 7 groups of 32 nodes, the last of 8
+	Layout lay = ring_layout(2, 2, 200, 2, 0);
+	Settings set = settings_for_tests();	// 7 groups of 32 nodes, the last of 8
 	CHECK(lay.N == 200);
 	FakeIo ia, ib, ic;
-	NodeProtocol a(lay, 0, ia), b(lay, 1, ib), c(lay, 2, ic);
+	NodeProtocol a(lay, default_link, set, 0, ia), b(lay, default_link, set, 1, ib), c(lay, default_link, set, 2, ic);
 	a.start(1 * S, 1, lay.stores[0]);
 	b.start(1 * S, 1, lay.stores[1]);
 	c.start(1 * S, 1, lay.stores[2]);
@@ -318,11 +322,11 @@ void test_directory_digest()
 	b.message(7 * S, digest_msg(c));
 	CHECK(ib.out.size() == 2 && groups_in(ib.out[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
 	      groups_in(ib.out[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
-	      ib.out[0].second.data.size() <= (size_t)lay.datagram_max);
+	      ib.out[0].second.data.size() <= (size_t)default_link.datagram_max);
 	c.message(8 * S, std::move(ib.out[0].second));
 	ib.out.clear();
-	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.datagram_max &&
-	      ic.out[0].second.data.size() + 20 > (size_t)lay.datagram_max);
+	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)default_link.datagram_max &&
+	      ic.out[0].second.data.size() + 20 > (size_t)default_link.datagram_max);
 	ic.out.clear();
 	// b and c exchange until they agree: every message a datagram, a few exchanges
 	std::map<int, std::pair<NodeProtocol *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
@@ -341,7 +345,7 @@ void test_directory_digest()
 				std::vector<std::pair<int, Msg>> out = std::move(nio.second->out);
 				nio.second->out.clear();
 				for (auto &[to, m] : out) {
-					small = small && m.data.size() <= (size_t)lay.datagram_max;
+					small = small && m.data.size() <= (size_t)default_link.datagram_max;
 					if (at.count(to)) {
 						at[to].first->message((9 + exchanges) * S, std::move(m));
 						moved = true;

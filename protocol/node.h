@@ -44,13 +44,14 @@
 #include "protocol/relay.h"
 #include "protocol/request.h"
 
-// An all-reduce of partial sums of `bytes` bytes on this layout: whether it goes in slices, and the bytes it puts on a
-// node's busiest link, whole or in slices (steps.cpp)
-bool allreduce_in_slices(const Layout &lay, size_t bytes);
-double allreduce_link_bytes(const Layout &lay, size_t bytes, bool slices);
+// An all-reduce of partial sums of `bytes` bytes on this layout, link and settings: whether it goes in slices, and the
+// bytes it puts on a node's busiest link, whole or in slices (steps.cpp)
+bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes);
+double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices);
 
 struct NodeProtocol {
 	const Layout &lay;
+	const Link &link;
 	const Settings &set;
 	const int id;
 	Net &net;
@@ -101,8 +102,8 @@ struct NodeProtocol {
 	int via = -1;			// the node that passed on the message being handled (-1: none)
 	// D3: its two ends as it reckons them (link.h): what it sends, and what of it waits to go behind the rest; what
 	// comes to it in pieces, asked a window at a time
-	Uplink up{ lay };
-	Downlink down{ lay };
+	Uplink up{ link };
+	Downlink down{ link, set };
 	// What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 	// by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
 	// pushers, rule L; a multicast counts once; bytes are the messages' data); the assignments it took;
@@ -170,11 +171,11 @@ struct NodeProtocol {
 		}
 	} counts;
 
-	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)
-		: lay(l), set(l.set), id(id_), net(n), cmp(c), store(s), directory(l, id_)
+	NodeProtocol(const Layout &l, const Link &k, const Settings &s, int id_, Net &n, Compute &c, Store &st)
+		: lay(l), link(k), set(s), id(id_), net(n), cmp(c), store(st), directory(l, s, id_)
 	{
 	}
-	NodeProtocol(const Layout &l, int id_, Io &io) : NodeProtocol(l, id_, io, io, io) {}
+	NodeProtocol(const Layout &l, const Link &k, const Settings &s, int id_, Io &io) : NodeProtocol(l, k, s, id_, io, io, io) {}
 
 	// events (from the compute side: with the load epoch it was in)
 	// its memory empty: incarnation counts its restarts from 1, stored: the shards its storage holds
@@ -197,7 +198,7 @@ struct NodeProtocol {
 	void checkpoint_written(uint64_t t, uint32_t req_id, int32_t q, int32_t step);	// the storage wrote it
 	void lost(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version);	// the compute side lost the state
 	void link_free(uint64_t t);		// asked for (Net::wake_at): its link up is free, as it reckons
-	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
+	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 
 	// the definitions (all of them functions of records)
 	bool usable(const RequestState &c) const { return ready && c.state.held && !c.wait.stuck; }
@@ -292,6 +293,8 @@ struct NodeProtocol {
 	void measure();
 
 	// steps.cpp
+	RequestState *of_state(uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version);
+	RequestState *computing_step(uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step);
 	void advance(RequestState &c);
 	void try_sum(RequestState &c);
 	void try_slices(RequestState &c);

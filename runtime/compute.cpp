@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstring>
 
+#include "base/util.h"
 #include "ggml-cpu.h"
 #include "runtime/log.h"
 
@@ -47,15 +48,11 @@ RealCompute::~RealCompute()
 
 void RealCompute::logf(const char *fmt, ...)
 {
-	va_list ap, aq;
+	va_list ap;
 	va_start(ap, fmt);
-	va_copy(aq, ap);
-	const int n = vsnprintf(nullptr, 0, fmt, ap);
+	const std::string s = vstrf(fmt, ap);
 	va_end(ap);
-	std::string buf(n > 0 ? n : 0, '\0');
-	vsnprintf(buf.data(), buf.size() + 1, fmt, aq);
-	va_end(aq);
-	net.log("node " + std::to_string(id) + ": " + buf);	// whole, however long (a shard's calibrated costs)
+	net.log("node " + std::to_string(id) + ": " + s);	// whole, however long (a shard's calibrated costs)
 }
 
 // ---------------------------------------------------------------- the loop's side
@@ -132,7 +129,11 @@ void RealCompute::restore(uint32_t req_id, uint32_t state_version, int32_t n_pas
 	push(*request_of(req_id), std::move(op), true);
 }
 
-void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&s)
+// What the protocol gives the step waiting at an all-reduce (req_id's, of that state, step and all-reduce, given
+// neither its sum nor partial sums to add yet): put in by put under the request's lock (false: not taken), and the
+// step woken
+template <class F>
+void RealCompute::give_to_waiting(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, F &&put)
 {
 	auto it = requests.find(req_id);
 	if (it == requests.end())
@@ -141,48 +142,41 @@ void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, 
 	{
 		std::lock_guard<std::mutex> g(c.mu);
 		if (!c.waiting || c.has_sum || c.has_partials || c.w_state_version != state_version || c.w_step != step ||
-		    c.w_allreduce != allreduce)
+		    c.w_allreduce != allreduce || !put(c))
 			return;
-		c.sum = std::move(s);
-		c.has_sum = true;
 	}
 	c.cv.notify_all();
+}
+
+void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&s)
+{
+	give_to_waiting(req_id, state_version, step, allreduce, [&](RequestThread &c) {
+		c.sum = std::move(s);
+		c.has_sum = true;
+		return true;
+	});
 }
 
 void RealCompute::add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
 			    std::vector<std::vector<char>> &&slices)
 {
-	auto it = requests.find(req_id);
-	if (it == requests.end())
-		return;
-	RequestThread &c = *it->second;
-	{
-		std::lock_guard<std::mutex> g(c.mu);
-		if (!c.waiting || c.has_sum || c.has_partials || c.has_slices || c.w_state_version != state_version || c.w_step != step ||
-		    c.w_allreduce != allreduce)
-			return;
+	give_to_waiting(req_id, state_version, step, allreduce, [&](RequestThread &c) {
+		if (c.has_slices)	// once
+			return false;
 		c.slices = std::move(slices);
 		c.slice = slice;
 		c.has_slices = true;
-	}
-	c.cv.notify_all();
+		return true;
+	});
 }
 
 void RealCompute::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
-	auto it = requests.find(req_id);
-	if (it == requests.end())
-		return;
-	RequestThread &c = *it->second;
-	{
-		std::lock_guard<std::mutex> g(c.mu);
-		if (!c.waiting || c.has_sum || c.has_partials || c.w_state_version != state_version || c.w_step != step ||
-		    c.w_allreduce != allreduce)
-			return;
+	give_to_waiting(req_id, state_version, step, allreduce, [&](RequestThread &c) {
 		c.partials = std::move(partials);
 		c.has_partials = true;
-	}
-	c.cv.notify_all();
+		return true;
+	});
 }
 
 void RealCompute::load(int shard, int from, uint32_t load_epoch_)
@@ -253,7 +247,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 		const uint32_t load_epoch_ = slot.epoch;
 		if (!c.st) {
 			c.st = std::make_unique<State>();
-			c.st->init(*slot.model, backend.be, plan.lay.set.ctx);
+			c.st->init(*slot.model, backend.be, plan.set.ctx);
 		}
 		if (op.kind == Op::STEP) {
 			step(c, op);

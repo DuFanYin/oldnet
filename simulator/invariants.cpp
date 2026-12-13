@@ -11,13 +11,13 @@ Reference Simulation::reference(uint32_t req_id, const std::vector<int32_t> &pro
 	Reference r;
 	r.prompt = prompt;
 	r.n_gen = n_gen;
-	r.div = Division((int)prompt.size(), lay.set.chunk_len);
-	const int M = r.div.M(), last = r.last();
+	r.steps = RequestSteps((int)prompt.size(), set.chunk_len);
+	const int M = r.steps.M(), last = r.last();
 	std::vector<uint64_t> st(lay.S);
 	for (int q = 0; q < lay.S; q++)
 		st[q] = model::state0(q, req_id);
 	for (int i = 0; i <= last; i++) {
-		const int pos = r.div.pos(i), T = r.div.T(i);
+		const int pos = r.steps.pos(i), T = r.steps.T(i);
 		std::vector<int32_t> toks;
 		if (i < M)
 			toks.assign(prompt.begin() + pos, prompt.begin() + pos + T);
@@ -39,7 +39,7 @@ Reference Simulation::reference(uint32_t req_id, const std::vector<int32_t> &pro
 				}
 				acc = mix64(acc, said);
 			}
-			if (g == lay.G - 1 && r.div.final(i)) {
+			if (g == lay.G - 1 && r.steps.final(i)) {
 				model::Best best{ NO_TOKEN, -1 };
 				for (int k = 0; k < lay.P; k++) {
 					const model::Best b = model::head(acc, k, lay.P, host.vocab);
@@ -177,7 +177,7 @@ std::vector<std::string> Simulation::verify() const
 			auto it = nd.protocol->requests.find(k);
 			const RequestState *c = it == nd.protocol->requests.end() ? nullptr : &it->second;
 			// without that feature, one without a state, or whose state cannot go on, waits for the next attempt
-			if (!lay.set.state_transfer && (!c || !c->state.held || c->wait.stuck))
+			if (!set.state_transfer && (!c || !c->state.held || c->wait.stuck))
 				continue;
 			if (c && c->over)	// let go, a client having every token (--done-at-once)
 				continue;
@@ -326,7 +326,7 @@ bool Simulation::on_recompute(int i, const std::vector<int> &shards)
 	// who holds a usable state of the request in this attempt (Simulation::held, as the judge has it); the
 	// client's side: a node on the shard that it reaches, holding the state or reaching the checkpoint's holder
 	const std::vector<Held> hs = held(req_id, c.attempt);
-	auto near_ = [&](const Held &h) { return net.reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || net.reach(h.node, h.from)); };
+	auto reached = [&](const Held &h) { return net.reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || net.reach(h.node, h.from)); };
 	// Two endpoints that could not talk came to within the time the picture takes to follow (Times::heal):
 	// the node's own (it hears the record of a node it can reach again within a period, then asks again
 	// after a wait), then the client's. Any such heal: whether a shard's holders can go on depends on
@@ -351,20 +351,20 @@ bool Simulation::on_recompute(int i, const std::vector<int> &shards)
 	}
 	for (int q : shards) {
 		// the farthest usable state on the client's side (-1 at least)
-		bool have = false, near = false;
+		bool have = false, reach = false;
 		int32_t d0 = -1;
 		for (const Held &h : hs)
 			if (h.shard == q) {
 				have = true;
-				if (near_(h)) {
-					near = true;
+				if (reached(h)) {
+					reach = true;
 					d0 = std::max(d0, h.step);
 				}
 			}
 		std::string why;
 		if (!have)
 			why = "no holder";
-		else if (!near)
+		else if (!reach)
 			why = "holders on the other side";
 		else {
 			if (!cf) {	// this run again, to this moment and the judge's time for a chain that can go on
@@ -461,7 +461,7 @@ void Simulation::before_assign(int node, const Msg &m, std::vector<std::pair<uin
 // from it), or started again within it. Faults elsewhere are no excuse.
 void Simulation::after_assign(int node, int was_on, int by, const std::vector<std::pair<uint32_t, int>> &last_of)
 {
-	const uint64_t w = times().picture, gone = w + lay.ns(lay.set.gone_ms);
+	const uint64_t w = times().picture, gone = w + ms_ns(set.gone_ms);
 	for (const auto &[k, gap] : last_of) {
 		bool just = false;
 		for (int x = 0; x < lay.N && !just; x++) {

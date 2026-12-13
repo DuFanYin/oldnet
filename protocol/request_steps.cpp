@@ -1,8 +1,8 @@
-#include "protocol/division.h"
+#include "protocol/request_steps.h"
 
 #include <algorithm>
 
-Division::Division(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2, chunk_len_))
+RequestSteps::RequestSteps(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2, chunk_len_))
 {
 	const int piece = 512;
 	for (int p = 0; p < m; p += piece) {

@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <tuple>
 
-#include "protocol/division.h"
+#include "protocol/request_steps.h"
 
 static const Said *said(const Record &r, uint32_t req_id)
 {
@@ -14,21 +14,21 @@ static const Said *said(const Record &r, uint32_t req_id)
 	return nullptr;
 }
 
-ClientProtocol::ClientProtocol(const Layout &l, Net &io_, int id_, uint32_t req_id_, std::vector<int32_t> prompt, int n_gen,
-	       std::vector<int32_t> have)
-	: lay(l), set(l.set), io(io_), id(id_), req_id(req_id_)
+ClientProtocol::ClientProtocol(const Layout &l, const Settings &s, Net &io_, int id_, uint32_t req_id_, std::vector<int32_t> prompt,
+	       int n_gen, std::vector<int32_t> have)
+	: lay(l), set(s), io(io_), id(id_), req_id(req_id_)
 {
 	req.prompt = std::move(prompt);
 	req.n_gen = n_gen;
 	req.chunk_len = set.chunk_len;
-	M = Division((int)req.prompt.size(), req.chunk_len).M();
+	M = RequestSteps((int)req.prompt.size(), req.chunk_len).M();
 	out = std::move(have);
 	for (size_t t = 0; t < out.size(); t++)
 		toks[(int)t] = out[t];
 	seen.resize(lay.N);
 	contacts.resize(lay.N);
 	hearers.resize(lay.N);
-	heard_near.assign(lay.N, 0);
+	heard_by_neighbours.assign(lay.N, 0);
 	poll_gap.assign(lay.N, 1);
 	poll_due.assign(lay.N, 0);
 	last_probe.assign(lay.N, 0);
@@ -51,7 +51,7 @@ Msg ClientProtocol::msg(Kind k) const
 // relay feature, relay.cpp; as for the nodes)
 void ClientProtocol::ask_to(int n, Msg &&m)
 {
-	if (contacts[n].relay_due(lay, now, t0, !gone(n)))
+	if (contacts[n].relay_due(set, now, t0, !gone(n)))
 		through_others(n, m, false);
 	send(n, std::move(m), false);
 }
@@ -60,9 +60,9 @@ void ClientProtocol::ask_to(int n, Msg &&m)
 // first, the nodes that said they heard from it within gone_ms among them (ask_neighbours)
 void ClientProtocol::through_others(int n, const Msg &m, bool reliable)
 {
-	const uint64_t G = lay.ns(set.gone_ms);
+	const uint64_t G = ms_ns(set.gone_ms);
 	for (int r : relays_to(
-		     lay, id, n, now, set.relays, [this](int x) -> const Contact & { return contacts[x]; },
+		     lay, set, id, n, now, set.relays, [this](int x) -> const Contact & { return contacts[x]; },
 		     [this](int x) { return shard_of[x]; },
 		     [&](int x) {
 			     auto h = hearers[n].find(x);
@@ -78,7 +78,7 @@ void ClientProtocol::answer(int n, Msg &&m, bool reliable)
 	if (via >= 0 && via != n && set.relay) {
 		m = relay_wrap(msg(K_RELAY), n, m);
 		n = via;
-	} else if (set.relay_heard && contacts[n].relay_due(lay, now, t0, !gone(n)))
+	} else if (set.relay_heard && contacts[n].relay_due(set, now, t0, !gone(n)))
 		through_others(n, m, reliable);
 	send(n, std::move(m), reliable);
 }
@@ -89,7 +89,7 @@ void ClientProtocol::answer(int n, Msg &&m, bool reliable)
 void ClientProtocol::send(int n, Msg &&m, bool reliable)
 {
 	contacts[n].sent_to(now);
-	const bool hears = contacts[n].hears(lay, now);
+	const bool hears = contacts[n].hears(set, now);
 	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears ? HEARD : 0));
 	if (reliable)
 		io.send(n, std::move(m));
@@ -111,7 +111,7 @@ void ClientProtocol::start(uint64_t t)
 	tok_t.assign(out.size(), t);
 	on = true;
 	hand_in();
-	t_poll = now - lay.ns(set.poll_ms);	// the first poll at once
+	t_poll = now - ms_ns(set.poll_ms);	// the first poll at once
 }
 
 // R8: the request to the nodes of stage 0, with the tokens the client has. Only a hint: a node of
@@ -131,7 +131,7 @@ void ClientProtocol::hand_in()
 void ClientProtocol::tick(uint64_t t)
 {
 	now = t;
-	if (on && now - t_poll >= lay.ns(set.poll_ms)) {
+	if (on && now - t_poll >= ms_ns(set.poll_ms)) {
 		t_poll = now;
 		period();
 	}
@@ -238,7 +238,7 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 		if (done() && !done_poll && !simulation.hold_done)
 			poll();
 		// a later token came before an earlier one: that one's push was lost
-		if (!done() && now - t_want > lay.ns(set.trip_ms) && toks.rbegin()->first > (int)out.size())
+		if (!done() && now - t_want > ms_ns(set.trip_ms) && toks.rbegin()->first > (int)out.size())
 			want();
 		return;
 	}
@@ -326,7 +326,7 @@ void ClientProtocol::period()
 			// may be back with the shard's state)
 			const bool waits = !on_poll || recompute_from(common_checkpoint(v, true)) != recompute_from(common_checkpoint(v, false));
 			if (!shards.empty() && !waits && !simulation.no_recompute && !done() &&
-			    (simulation.blind || now - tok_last >= lay.ns(set.poll_ms)) &&
+			    (simulation.blind || now - tok_last >= ms_ns(set.poll_ms)) &&
 			    (!simulation.on_recompute || simulation.on_recompute(shards))) {
 				dead_start(shards, v);
 				recompute(shards, recompute_from(common_checkpoint(v, true)));
@@ -347,11 +347,11 @@ void ClientProtocol::heard_of(int r, const HeardOf &h)
 	const int x = h.node;
 	if (!set.ask_neighbours || x < 0 || x >= lay.N || x == r)
 		return;
-	if (h.ago_ms >= 0 && lay.ns(h.ago_ms) <= now) {
-		const uint64_t t = now - lay.ns(h.ago_ms);
+	if (h.ago_ms >= 0 && ms_ns(h.ago_ms) <= now) {
+		const uint64_t t = now - ms_ns(h.ago_ms);
 		uint64_t &w = hearers[x][r];
 		w = std::max(w, t);
-		heard_near[x] = std::max(heard_near[x], t);
+		heard_by_neighbours[x] = std::max(heard_by_neighbours[x], t);
 	}
 	Seen &s = seen[x];
 	if (!h.version || (s.t && (h.version < s.rec.version || (h.version == s.rec.version && h.counter <= s.rec.counter))))
@@ -420,7 +420,7 @@ void ClientProtocol::follow(uint64_t top)
 // node is ready, on another shard, or gone.
 void ClientProtocol::refresh(View &v)
 {
-	const uint64_t P = lay.ns(set.poll_ms);
+	const uint64_t P = ms_ns(set.poll_ms);
 	for (auto it = sent.begin(); it != sent.end();) {
 		auto f = v.find(it->first);
 		const bool moved = f != v.end() && f->second->rec.version != it->second.version;
@@ -655,7 +655,7 @@ bool ClientProtocol::without_node(int q, const Picture &pic) const
 		if (shard_of[n] == q)
 			probe_now[n] = 1;
 	auto pd = pend.find(q);
-	return on_poll && !(pd != pend.end() && now - pd->second < 3 * lay.ns(set.poll_ms));
+	return on_poll && !(pd != pend.end() && now - pd->second < 3 * ms_ns(set.poll_ms));
 }
 
 // R9: who can go to shard q, those that store it first, then those in a domain where q has no node (the copies of
@@ -779,7 +779,7 @@ void ClientProtocol::assign(const View &v, Picture &pic)
 		counts.assigns++;
 		char buf[160];
 		snprintf(buf, sizeof(buf), "client %d: shard %d has no node: assigns node %d (on shard %d, heard %.1f s ago, by its neighbours %.1f)", id, q, x, rec.shard,
-			 contacts[x].heard ? (now - contacts[x].heard) / 1e9 : -1.0, heard_near[x] ? (now - heard_near[x]) / 1e9 : -1.0);
+			 contacts[x].heard ? (now - contacts[x].heard) / 1e9 : -1.0, heard_by_neighbours[x] ? (now - heard_by_neighbours[x]) / 1e9 : -1.0);
 		std::string line = buf;
 		if (from >= 0)
 			line += ", fetched from node " + std::to_string(from);
@@ -788,7 +788,7 @@ void ClientProtocol::assign(const View &v, Picture &pic)
 				const Contact &l = contacts[n];
 				snprintf(buf, sizeof(buf), "; node %d heard %.1f s ago, directly %.1f, by its neighbours %.1f", n,
 					 l.heard ? (now - l.heard) / 1e9 : -1.0, l.direct ? (now - l.direct) / 1e9 : -1.0,
-					 heard_near[n] ? (now - heard_near[n]) / 1e9 : -1.0);
+					 heard_by_neighbours[n] ? (now - heard_by_neighbours[n]) / 1e9 : -1.0);
 				line += buf;
 			}
 		io.log(line);
@@ -1029,8 +1029,8 @@ void ClientProtocol::poll()
 	}
 	std::vector<int> asked;
 	if (set.ask_neighbours && !say_done) {
-		const uint64_t P2 = 2 * lay.ns(set.poll_ms);
-		auto last = [&](int n) { return std::max(contacts[n].heard, heard_near[n]); };
+		const uint64_t P2 = 2 * ms_ns(set.poll_ms);
+		auto last = [&](int n) { return std::max(contacts[n].heard, heard_by_neighbours[n]); };
 		for (int n = 0; n < lay.N; n++)
 			if (due[n] && now - std::max(contacts[n].heard, t0) > P2)
 				asked.push_back(n);
@@ -1056,7 +1056,7 @@ void ClientProtocol::poll()
 			m.h.flags = POLL_DONE;
 		PollData p;
 		for (int x : asked)
-			if (x != n && p.about.size() < 64 && lay.near(shard_of[n], shard_of[x]))
+			if (x != n && p.about.size() < 64 && lay.neighbours(shard_of[n], shard_of[x]))
 				p.about.push_back(x);
 		auto f = v.find(n);
 		if (set.holders_give && f != v.end() && f->second->rec.shard >= 0 && f->second->rec.shard < lay.S) {

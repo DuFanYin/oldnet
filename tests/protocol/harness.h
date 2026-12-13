@@ -22,17 +22,20 @@ extern int checks;	// CHECKs passed (main.cpp)
 		}                                                                    \
 	} while (0)
 
-// The tests are written for no checkpoints: their layouts take none (checkpoint_every 0), and the tests of
-// checkpoints set checkpoint_every themselves
-// relay_heard off: the messages the tests make up do not say whether their senders hear the node (HEARD), and
-// a node would ask and answer them through others too (tested on its own: test_relay_heard and the like)
-inline Layout layout_of(int G, int P, int N, int c, int domain_size)
+// The tests' settings. The tests are written for no checkpoints (checkpoint_every 0): the tests of checkpoints set
+// checkpoint_every themselves. relay_heard off: the messages the tests make up do not say whether their senders hear
+// the node (HEARD), and a node would ask and answer them through others too (tested on its own: test_relay_heard and
+// the like)
+inline Settings settings_for_tests()
 {
-	Layout lay = ring_layout(G, P, N, c, domain_size);
-	lay.set.checkpoint_every = 0;
-	lay.set.relay_heard = false;
-	return lay;
+	Settings set;
+	set.checkpoint_every = 0;
+	set.relay_heard = false;
+	return set;
 }
+
+// the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1200 bytes of data)
+inline const Link default_link;
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; gone_ms is four of them
 constexpr uint64_t MS = 1000000;
@@ -67,19 +70,21 @@ struct Cap : Net {
 // 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
 // next. One client (endpoint 8), request 1: a prompt of one step, 4 tokens to generate. (G stages of 2 shards:
 // 4 G nodes, node n and n + 2 G on shard n, the client endpoint 4 G.)
-inline Layout scene_layout(int G = 2)
+inline Settings scene_settings()
 {
-	Layout lay = layout_of(G, 2, 4 * G, 2, 0);
-	lay.set.chunk_len = 64;	// the prompt of 20 tokens is one step
-	return lay;
+	Settings set = settings_for_tests();
+	set.chunk_len = 64;	// the prompt of 20 tokens is one step
+	return set;
 }
 
 struct Scene {
 	Layout lay;
+	Settings set;
 	Cap net;
 	ClientProtocol c;
 
-	explicit Scene(int G = 2) : lay(scene_layout(G)), c(lay, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
+	explicit Scene(int G = 2)
+		: lay(ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()), c(lay, set, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
 	{
 		c.start(1 * S);
 		c.tick(1 * S);	// the first poll

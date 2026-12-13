@@ -10,8 +10,8 @@
 #include "protocol/relay.h"
 #include "simulator/fake_model.h"
 
-FakeNet::FakeNet(const Layout &l, const NetConfig &c, Scheduler &sch, Hosts &h, uint64_t seed_)
-	: cfg(c), lay(l), scheduler(sch), hosts(h), seed(seed_)
+FakeNet::FakeNet(const Layout &l, const Settings &s, const NetConfig &c, Scheduler &sch, Hosts &h, uint64_t seed_)
+	: cfg(c), lay(l), set(s), scheduler(sch), hosts(h), seed(seed_)
 {
 }
 
@@ -134,7 +134,7 @@ bool FakeNet::reach(int a, int b) const
 				return true;
 		return false;
 	};
-	if (datagram(a, b) && (datagram(b, a) || (relaying() && lay.set.relay_heard && through(b, a))))
+	if (datagram(a, b) && (datagram(b, a) || (relaying() && set.relay_heard && through(b, a))))
 		return true;
 	for (int c = 0; c < lay.N && relaying(); c++)
 		if (via(a, c, b) && datagram(b, c))
@@ -165,7 +165,7 @@ std::vector<std::vector<uint64_t>> FakeNet::reach_sets() const
 	for (int a = 0; a < N; a++)
 		for (int i = 0; i < words; i++)
 			both[a][i] = to[a][i] & from[a][i];
-	const bool heard = relaying() && lay.set.relay_heard;
+	const bool heard = relaying() && set.relay_heard;
 	for (int a = 0; a < N; a++) {
 		out[a] = both[a];
 		put(out[a], a);
@@ -327,7 +327,7 @@ void FakeNet::send(int from, int to, Msg &&m, bool reliable)
 		connect(k);
 		if (cn.st == ConnState::CONNECTING) {
 			const uint64_t generation = cn.generation;
-			scheduler.at(scheduler.now + (uint64_t)(cfg.connect_s * 1e9), [this, k, generation] {
+			scheduler.at(scheduler.now + s_ns(cfg.connect_s), [this, k, generation] {
 				auto i = conns.find(k);
 				if (i != conns.end() && i->second.generation == generation && i->second.st == ConnState::CONNECTING)
 					connect(k);
@@ -361,19 +361,26 @@ void FakeNet::send(int from, int to, Msg &&m, bool reliable)
 	}
 }
 
+// a value's pieces from ms[i] on, moved out, as many as go in a bundle (BUNDLE bytes of data, one at least); i past
+// them, bytes their data's
+static std::vector<Msg> next_bundle(std::vector<Msg> &ms, size_t &i, size_t &bytes)
+{
+	std::vector<Msg> b;
+	bytes = 0;
+	while (i < ms.size() && (b.empty() || bytes + ms[i].data.size() <= FakeNet::BUNDLE)) {
+		bytes += ms[i].data.size();
+		b.push_back(std::move(ms[i++]));
+	}
+	return b;
+}
+
 void FakeNet::send_datagrams(int from, int to, std::vector<Msg> &&ms)
 {
 	if (ms.empty() || !may_send(from, to, ms[0]) || to == from || !is_node(to))
 		return;
-	for (size_t i = 0; i < ms.size();) {
-		std::vector<Msg> b;
-		size_t bytes = 0;
-		while (i < ms.size() && (b.empty() || bytes + ms[i].data.size() <= BUNDLE)) {
-			bytes += ms[i].data.size();
-			b.push_back(std::move(ms[i++]));
-		}
-		datagrams_go(from, to, std::move(b));
-	}
+	size_t bytes;
+	for (size_t i = 0; i < ms.size();)
+		datagrams_go(from, to, next_bundle(ms, i, bytes));
 }
 
 // datagrams that go together (one alone, or a bundle of pieces): each lost when one of its IP packets is (its UDP
@@ -438,7 +445,7 @@ void FakeNet::connect(std::pair<int, int> k)
 		retime(c, from, to, true);
 		return;
 	}
-	if (scheduler.now - c.since >= (uint64_t)(cfg.connect_s * 1e9)) {
+	if (scheduler.now - c.since >= s_ns(cfg.connect_s)) {
 		dropped += c.q.size();
 		c.q.clear();
 		c.st = ConnState::DEAD;
@@ -590,7 +597,7 @@ bool FakeNet::paths_changed(bool heal)
 // a connection whose path stayed broken for the connection timeout is reset
 void FakeNet::sweep()
 {
-	const uint64_t lim = (uint64_t)(cfg.tcp_timeout_s * 1e9);
+	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
 	for (auto &[k, c] : conns)
 		if (c.st == ConnState::UP && c.broken && scheduler.now - c.broken >= lim)
 			reset(c);
@@ -608,7 +615,7 @@ void FakeNet::reflow()
 {
 	const double dt = (scheduler.now - flowed_at) / 1e9;
 	flowed_at = scheduler.now;
-	const uint64_t lim = (uint64_t)(cfg.tcp_timeout_s * 1e9);
+	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
 	std::vector<std::pair<std::function<void(bool)>, bool>> over;
 	for (auto it = transfers.begin(); it != transfers.end();) {
 		Transfer &t = it->second;
@@ -685,16 +692,12 @@ void FakeNet::multicast(int from, const std::vector<int> &group, Msg &&m)
 	mc_out = 0;
 }
 
-// a value's pieces: in bundles (send_datagrams), each leaving the sender's link up once
+// a value's pieces: in bundles (next_bundle, as send_datagrams), each leaving the sender's link up once
 void FakeNet::multicasts(int from, const std::vector<int> &group, std::vector<Msg> &&ms)
 {
 	for (size_t i = 0; i < ms.size();) {
-		std::vector<Msg> b;
-		size_t bytes = 0;
-		while (i < ms.size() && (b.empty() || bytes + ms[i].data.size() <= BUNDLE)) {
-			bytes += ms[i].data.size();
-			b.push_back(std::move(ms[i++]));
-		}
+		size_t bytes;
+		const std::vector<Msg> b = next_bundle(ms, i, bytes);
 		uint64_t &up = up_free[from];		// the switch copies it: it leaves the sender's link up once
 		up = std::max(scheduler.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
 		mc_out = up;

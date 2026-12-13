@@ -795,7 +795,7 @@ void test_plan_network()
 	const Plan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
-	CHECK(a.lay.link_mbit == 2.5 && a.lay.datagram_max == 1400 && b.lay.link_mbit == 100 && b.lay.datagram_max == 1200);
+	CHECK(a.link.mbit == 2.5 && a.link.datagram_max == 1400 && b.link.mbit == 100 && b.link.datagram_max == 1200);
 	CHECK(plan_refused(plan_with("link_mbit 0\n")));
 	CHECK(plan_refused(plan_with("datagram_max 0\n")));
 	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
@@ -1226,11 +1226,13 @@ void test_conns_in_capped()
 void test_udp_bufs()
 {
 	const Layout lay = ring_layout(14, 16, 224, 3, 0);	// a node a shard
-	const UdpBufs b = udp_bufs(lay, 8192, 32768);		// a partial sum a token, what a stage hands on
+	const Link link;
+	const Settings set;
+	const UdpBufs b = udp_bufs(lay, link, set, 8192, 32768);	// a partial sum a token, what a stage hands on
 	CHECK(b.in == (219 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// a chunk's input: 8 x 32 KiB, pieces of 1200
 	CHECK(b.out == (219 + 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// that to the next stage, a partial sum
 	CHECK(b.multicast == (15 * 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// the stage's 15 others' sums
-	CHECK(udp_bufs(ring_layout(14, 1, 14, 3, 0), 8192, 32768).multicast == 0);
+	CHECK(udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768).multicast == 0);
 	const int fd = udp_bind(LO, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -1243,7 +1245,7 @@ void test_udp_bufs()
 	socklen_t tl = sizeof(to);
 	CHECK(getsockname(fd, (sockaddr *)&to, &tl) == 0);
 	const int tx = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	const std::vector<char> piece(sizeof(MsgHeader) + lay.datagram_max, 'p');
+	const std::vector<char> piece(sizeof(MsgHeader) + link.datagram_max, 'p');
 	const int want = 219 + SMALL_DATAGRAMS;
 	for (int k = 0; k < want; k++)
 		CHECK(sendto(tx, piece.data(), piece.size(), 0, (sockaddr *)&to, sizeof(to)) == (ssize_t)piece.size());

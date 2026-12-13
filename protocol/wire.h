@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "protocol/settings.h"
+
 struct MsgHeader {
 	uint32_t magic;
 	uint16_t version;
@@ -66,7 +68,7 @@ enum class ConnState { IDLE, CONNECTING, UP, RESET, DEAD };
 enum class ConnSend { CONNECT, LOSE, QUEUE, WRITE };
 inline ConnSend conn_send(ConnState &st, uint64_t &since, uint64_t now, double connect_s)
 {
-	if (st == ConnState::DEAD && now - since >= (uint64_t)(connect_s * 1e9))
+	if (st == ConnState::DEAD && now - since >= s_ns(connect_s))
 		st = ConnState::IDLE;
 	switch (st) {
 	case ConnState::IDLE:

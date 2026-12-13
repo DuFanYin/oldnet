@@ -175,7 +175,7 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 		if (r < 0 && errno == EINTR)
 			continue;
 		if (r == 0) {
-			ok = now_ns() - last < (uint64_t)(stall_s * 1e9);
+			ok = now_ns() - last < s_ns(stall_s);
 			continue;
 		}
 		const ssize_t n = recv(fd, buf.data(), (size_t)std::min<uint64_t>(buf.size(), bytes - got), 0);

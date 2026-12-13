@@ -47,7 +47,7 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 		it->second.sent_to(now);
 	up.sent(now, m.data.size());
 	// a K_RELAY of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
-	const size_t most = (size_t)lay.datagram_max + (m.h.type == K_RELAY ? sizeof(MsgHeader) : 0);
+	const size_t most = (size_t)link.datagram_max + (m.h.type == K_RELAY ? sizeof(MsgHeader) : 0);
 	if (reliable || m.data.size() > most)
 		net.send(n, std::move(m));
 	else
@@ -67,9 +67,9 @@ int NodeProtocol::relay_for(int n)
 bool NodeProtocol::hears(int n) const
 {
 	if (n < lay.N)
-		return directory[n].contact.hears(lay, now);
+		return directory[n].contact.hears(set, now);
 	auto it = client_contacts.find(n);
-	return it != client_contacts.end() && it->second.hears(lay, now);
+	return it != client_contacts.end() && it->second.hears(set, now);
 }
 
 // R1: with its memory empty, a node loads its home shard; nobody assigns it
@@ -153,7 +153,7 @@ void NodeProtocol::unblock(RequestState &c)
 	c.wait.pulled_at.clear();
 	c.wait.coming_until.clear();
 	c.wait.value_from.clear();
-	std::erase_if(c.wait.last_in, [&](const auto &e) { return now - e.second >= lay.ns(set.quiet_ms); });
+	std::erase_if(c.wait.last_in, [&](const auto &e) { return now - e.second >= ms_ns(set.quiet_ms); });
 }
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
@@ -196,7 +196,7 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 // how long ago it did, it cannot tell
 void NodeProtocol::ran(uint64_t t)
 {
-	if (last_ran && t - last_ran > 2 * lay.ns(set.poll_ms))
+	if (last_ran && t - last_ran > 2 * ms_ns(set.poll_ms))
 		stalled = t;
 	last_ran = t;
 }
@@ -234,7 +234,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	uint64_t seen = now;
 	if (src < lay.N) {
 		const uint64_t age = (uint64_t)m.h.age * 1000000000ULL;
-		if (age >= (uint64_t)(set.expire_s * 1e9))
+		if (age >= s_ns(set.expire_s))
 			return;
 		seen = age > now ? 0 : now - age;
 	}
@@ -295,7 +295,7 @@ void NodeProtocol::tick(uint64_t t)
 	if (!started)
 		return;
 	ran(t);
-	if (now - last_said >= lay.ns(set.poll_ms)) {	// R5, every poll period
+	if (now - last_said >= ms_ns(set.poll_ms)) {	// R5, every poll period
 		last_said = now;
 		tell(REC_PERIODIC, directory.neighbours(shard));
 		for (auto &[k, c] : requests)	// a node caught up: its record has said so now
@@ -304,7 +304,7 @@ void NodeProtocol::tick(uint64_t t)
 		versions_due();
 		// a request no client asked about for a long time goes, its checkpoints with it (C4)
 		for (auto it = requests.begin(); it != requests.end();) {
-			if (now - it->second.clients.last > (uint64_t)(set.expire_s * 1e9)) {
+			if (now - it->second.clients.last > s_ns(set.expire_s)) {
 				drop_state(it->second);
 				drop_checkpoints(it->first, INT32_MAX);
 				it = requests.erase(it);
@@ -312,7 +312,7 @@ void NodeProtocol::tick(uint64_t t)
 				++it;
 		}
 		expire_checkpoints();	// C4: of requests not known here
-		std::erase_if(client_contacts, [&](const auto &e) { return now - e.second.heard > (uint64_t)(set.expire_s * 1e9); });
+		std::erase_if(client_contacts, [&](const auto &e) { return now - e.second.heard > s_ns(set.expire_s); });
 	}
 	if (load_again && now >= *load_again) {	// R1: its home shard, which could not be loaded
 		load_again.reset();

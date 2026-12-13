@@ -16,7 +16,7 @@
 #include "base/util.h"
 #include "ggml-cpu.h"
 #include "model/runner.h"
-#include "protocol/division.h"
+#include "protocol/request_steps.h"
 
 namespace {
 
@@ -600,7 +600,7 @@ static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be
 }
 
 // What the nodes of a run must give (runtime/): every layer split over P nodes as P threads of
-// this process, each request's prompt cut into steps as the protocol cuts it (Division:
+// this process, each request's prompt cut into steps as the protocol cuts it (RequestSteps:
 // pieces of 512, chunks of at most C tokens), then n generated greedily. With several
 // requests they are computed at once: each node is one Runner, which one request's
 // step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
@@ -705,10 +705,10 @@ bool gen_split(const CheckOpts &o)
 						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);
 			};
 			// the steps, and whether each is followed by one of as many tokens, as a node is told (Job::again)
-			const Division div((int)prompt.size(), o.chunk_len);
-			const int last = div.M() + o.n_gen - 2;
-			for (int i = 0; i < div.M(); i++)
-				step(prompt.data() + div.pos(i), div.T(i), div.final(i), i < last && div.T(i + 1) == div.T(i));
+			const RequestSteps steps((int)prompt.size(), o.chunk_len);
+			const int last = steps.M() + o.n_gen - 2;
+			for (int i = 0; i < steps.M(); i++)
+				step(prompt.data() + steps.pos(i), steps.T(i), steps.final(i), i < last && steps.T(i + 1) == steps.T(i));
 			for (int g = 0; g < o.n_gen; g++) {
 				const int32_t t = greedy(logits.data(), V);
 				gen[c].push_back(t);
@@ -749,7 +749,7 @@ bool gen_split(const CheckOpts &o)
 			fprintf(f, "%d\n", t);
 		fclose(f);
 		printf("%s: %zu prompt tokens in %d steps (chunks of at most %d), %d generated\n", path.c_str(),
-		       o.prompts[c].size(), Division((int)o.prompts[c].size(), o.chunk_len).M(), o.chunk_len, o.n_gen);
+		       o.prompts[c].size(), RequestSteps((int)o.prompts[c].size(), o.chunk_len).M(), o.chunk_len, o.n_gen);
 	}
 	return true;
 }

@@ -18,7 +18,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 
 | file | what |
 |---|---|
-| `util.h` | fatal errors (`die`), formatted strings (`strf`) |
+| `util.h` | fatal errors (`die`), formatted strings, whole however long (`strf`, `vstrf`) |
 | `clock.h` | the host's monotonic clock (`mono_ns`; the runtime calls it `now_ns`), a thread's CPU time, sleeping |
 | `device.h` | the device a node stands for, as its time is charged (`Device`: its CPU, memory and cache; `Storage`: its storage's rate and latency), from the plan |
 
@@ -54,12 +54,12 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `push.cpp` | the push feature: which nodes of a shard push which kind (a slice two), rule L by its evidence's reach |
 | `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Contact`) |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
-| `link.h`, `link.cpp` | a node's two ends as it reckons them (D3): its link up (`Uplink`: what it sent is on its way until it has left it; a checkpoint's or a whole state's pieces wait behind everything else it sends) and its link down (`Downlink`: what it takes of those in pieces it asks a window at a time) |
+| `link.h`, `link.cpp` | a node's link: what it is (`Link`: its rate each way and the most bytes of data a datagram carries, the network's facts, not settings) and its two ends as it reckons them (D3): its link up (`Uplink`: what it sent is on its way until it has left it; a checkpoint's or a whole state's pieces wait behind everything else it sends) and its link down (`Downlink`: what it takes of those in pieces it asks a window at a time) |
 | `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
 | `client.h`, `client.cpp` | a request's client (`ClientProtocol`): its rules R7-R10, the two decisions |
-| `layout.h`, `layout.cpp` | what the protocol knows of a run (`Layout`): shards, nodes, each node's domain and what it stores, the settings |
-| `settings.h`, `settings.cpp` | the settings (`Settings`), set by name |
-| `division.h`, `division.cpp` | a request's division into steps (`Division`) |
+| `layout.h`, `layout.cpp` | the layout of a run (`Layout`): shards, nodes, each node's domain and what it stores |
+| `settings.h`, `settings.cpp` | the settings (`Settings`), set by name; a setting's time on the protocol's clock (`ms_ns`) |
+| `request_steps.h`, `request_steps.cpp` | a request's steps: how its tokens are cut into steps (`RequestSteps`) |
 | `msg.h`, `msg.cpp` | the messages and the values' names, packed; R9's order of how far nodes are (`farther`) |
 | `wire.h` | the wire format: a 64-byte header and data; a TCP connection, the runtime's and the simulation's: its times, and what sending a message does to it (`conn_send`) |
 
@@ -104,6 +104,8 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `suite.cpp` | the scenarios (`--suite`), each with its prediction |
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
 | `net_check.cpp` | `--check-net`: the fake network's links and its connections' repair of lost segments, on messages sent by hand |
+| `judge_check.cpp` | `--check-judge`: the judge's times on simulations built and not run, each against what it is made of |
+| `odds.cpp` | `--odds`: the static odds that a run's layout survives losing some of its domains at once, drawn at random (its storage only; the protocol is not run) |
 
 ### tools/: programs that check and measure the model, and the host's clock
 

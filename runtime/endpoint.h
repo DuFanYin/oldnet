@@ -132,11 +132,10 @@ private:
 	void self(Msg &&m);
 	void enqueue(Conn &p, Msg &&m);
 	void lose(Conn &p);
-	bool write_some(Conn &p, int fd);
+	bool write_some(Conn &p, int fd, bool begun_only = false);
 	bool capped() const { return id < plan.lay.N; }	// conn_max holds: a node, not a client
 	bool make_room(int to);
 	bool ask_end();
-	bool write_first(Conn &p, int fd);
 	void in_room();
 	Task sender(int to, std::string ip_, int port_);
 	Task acceptor();

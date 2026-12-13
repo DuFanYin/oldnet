@@ -82,14 +82,14 @@ struct Budget {
 	void print(FILE *f) const;
 };
 
-// The budget of layout lay (its settings, ctx and store) on model g, with the graph cache's cap graph_cap
+// The budget of layout lay (its store), link and settings set (ctx among them) on model g, with the graph cache's cap graph_cap
 // (bytes; below 0: GRAPH_CAP; INT64_MAX: none, what the graphs need bounds them), nodes of memory bytes and the
 // device's socket limits sock; the layers divided by it (divide_layers), or as given (another division, to
 // compare). The chunks in flight are the most up to the settings' with which both fit (Budget::chunks_in_flight):
 // the memory lowers the count; a socket's buffers hold one chunk's datagrams whatever the count, so they fit the
 // limits with every count or with none. A plan that does not fit even with one chunk in flight is refused
-Budget layout_budget(const GgufModel &g, const Layout &lay, int64_t graph_cap, uint64_t memory,
-		     const SocketMax &sock = {}, const Stages *given = nullptr);
+Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &set, int64_t graph_cap,
+		     uint64_t memory, const SocketMax &sock = {}, const Stages *given = nullptr);
 Budget plan_budget(const Plan &p);		// the plan's (its model opened, metadata only)
 
 // What the network takes at most on a node of a stage of P shards (the plan's settings) whose largest message by

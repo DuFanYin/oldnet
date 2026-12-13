@@ -4,8 +4,8 @@
 
 // Everything a run has is set up here, in the same order whatever the run is for (the run itself or
 // a counterfactual of it): the same seed gives the same events.
-Simulation::Simulation(const Layout &l, const NetConfig &n, const HostConfig &h, uint64_t seed_)
-	: lay(l), host(h), seed(seed_), net(lay, n, *this, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
+Simulation::Simulation(const Layout &l, const Link &k, const Settings &s, const NetConfig &n, const HostConfig &h, uint64_t seed_)
+	: lay(l), link(k), set(s), host(h), seed(seed_), net(lay, set, n, *this, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
 {
 	nodes.resize(lay.N);
 	deaths_at.assign(lay.N, 0);
@@ -41,7 +41,7 @@ void Simulation::start_node(int n)
 		nd.moves += nd.protocol->counts.moves;
 		nd.refused += nd.protocol->counts.refused;
 	}
-	nd.protocol = std::make_unique<NodeProtocol>(lay, n, *nd.io);
+	nd.protocol = std::make_unique<NodeProtocol>(lay, link, set, n, *nd.io);
 	std::vector<CheckpointHeld> checkpointed;
 	for (const auto &[k, v] : nd.store.flash)
 		checkpointed.push_back(CheckpointHeld{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
@@ -71,7 +71,7 @@ int Simulation::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_g
 	clients.emplace_back();
 	net.add_client();
 	clients[i].io = std::make_unique<ClientIo>(*this, lay.N + i);
-	clients[i].t_start = (uint64_t)(t_start_s * 1e9);
+	clients[i].t_start = s_ns(t_start_s);
 	at(clients[i].t_start, [this, i, req_id, prompt = std::move(prompt), n_gen, inherit] {
 		if (frozen)
 			return;
@@ -83,7 +83,7 @@ int Simulation::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_g
 					have = o.c->out;
 					when = o.c->tok_t;
 				}
-		clients[i].c = std::make_unique<ClientProtocol>(lay, *clients[i].io, lay.N + i, req_id, prompt, n_gen, have);
+		clients[i].c = std::make_unique<ClientProtocol>(lay, set, *clients[i].io, lay.N + i, req_id, prompt, n_gen, have);
 		log("simulation: client " + std::to_string(lay.N + i) + " starts request " + std::to_string(req_id) +
 		    (inherit ? " (with " + std::to_string(have.size()) + " tokens)" : ""));
 		ClientProtocol::Simulation &d = clients[i].c->simulation;
@@ -259,7 +259,7 @@ std::vector<int> Simulation::group(int n) const
 	for (int x = 0; x < lay.N; x++) {
 		const Node &nd = nodes[x];
 		if (x != n && alive(x) && nd.protocol->shard >= 0 && lay.stage(nd.protocol->shard) == g &&
-		    lay.same_domain(x, n))
+		    lay.multicast_reaches(n, x))
 			to.push_back(x);
 	}
 	return to;

@@ -88,7 +88,7 @@ struct ClientProtocol {
 	std::vector<Contact> contacts;	// by node: what the client heard from it, and sent it (relay.h)
 	std::vector<std::map<int, uint64_t>> hearers;	// by node: the nodes that said they heard from it, and
 							// when they last did (ask_neighbours)
-	std::vector<uint64_t> heard_near;	// by node: the latest of those times (0: none)
+	std::vector<uint64_t> heard_by_neighbours;	// by node: the latest of those times (0: none)
 	uint32_t poll_no = 0;
 	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it is gone, the
 							// poll it is next polled in (backoff_max)
@@ -140,15 +140,15 @@ struct ClientProtocol {
 	uint64_t rng = 0;
 
 	// have: the generated tokens the user already has (a delegate's taking over)
-	ClientProtocol(const Layout &l, Net &io_, int id_, uint32_t req_id_, std::vector<int32_t> prompt, int n_gen,
-	       std::vector<int32_t> have = {});
+	ClientProtocol(const Layout &l, const Settings &s, Net &io_, int id_, uint32_t req_id_, std::vector<int32_t> prompt,
+		       int n_gen, std::vector<int32_t> have = {});
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);
 	void tick(uint64_t t);
 	bool done() const { return (int)out.size() >= req.n_gen; }
 	// it has said it has every token (POLL_DONE), and every node not gone has answered since
 	bool told_done() const;
-	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
+	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 	// its prompt and the tokens to generate fit in a node's state (Settings::ctx)
 	bool fits() const { return set.ctx <= 0 || (int64_t)req.prompt.size() + req.n_gen - 1 <= set.ctx; }
 
@@ -216,9 +216,9 @@ struct ClientProtocol {
 	// (ask_neighbours); one never heard of is there for gone_ms from the client's start
 	bool gone(int n) const
 	{
-		if (set.ask_neighbours && heard_near[n] && now - heard_near[n] <= lay.ns(set.gone_ms))
+		if (set.ask_neighbours && heard_by_neighbours[n] && now - heard_by_neighbours[n] <= ms_ns(set.gone_ms))
 			return false;
-		return contacts[n].heard ? !contacts[n].there(lay, now) : now - t0 > lay.ns(set.gone_ms);
+		return contacts[n].heard ? !contacts[n].there(set, now) : now - t0 > ms_ns(set.gone_ms);
 	}
 	// not there on evidence of a known age: gone, and polled (and asked of) in the latest poll, the one the client
 	// decides on (R7), without being heard of since. A node gone that the backoff did not poll in it may be back (a
@@ -229,8 +229,8 @@ struct ClientProtocol {
 	// neighbours: what its record says is of an age the client cannot bound; neither relied on nor taken as gone
 	bool quiet(int n) const
 	{
-		const uint64_t last = std::max({ contacts[n].heard, set.ask_neighbours ? heard_near[n] : 0, t0 });
-		return set.quiet_waits && !gone(n) && now - last > 2 * lay.ns(set.poll_ms);
+		const uint64_t last = std::max({ contacts[n].heard, set.ask_neighbours ? heard_by_neighbours[n] : 0, t0 });
+		return set.quiet_waits && !gone(n) && now - last > 2 * ms_ns(set.poll_ms);
 	}
 	int keep(int32_t step) const { return step < M ? set.chunks_kept : set.steps_kept; }
 };

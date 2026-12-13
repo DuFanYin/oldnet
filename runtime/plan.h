@@ -1,14 +1,14 @@
-// The plan of a run (src/experiments/run/ writes it): the layout and its settings, the model, where each node
-// listens, and the device it emulates. Every node and client of the run reads the same file.
+// The plan of a run (src/experiments/run/ writes it): the layout, a node's link and the settings, the model, where
+// each node listens, and the device it emulates. Every node and client of the run reads the same file.
 //
 //   model <gguf>             the model; every shard is read from it
 //   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (store.h)
 //   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
-//   store <c>                shards a node's storage holds at first: its home shard and the next c - 1
+//   store <c>                shards a node's storage holds at first: its home shard and c - 1 more (Layout::
+//                            set_domains)
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
-//   link_mbit <x>            a node's link, each way, Mbit/s: the device's network port (Layout::link_mbit;
-//                            absent: 100)
-//   datagram_max <n>         the most bytes of data a message goes as a datagram with: the network's (Layout::
+//   link_mbit <x>            a node's link, each way, Mbit/s: the device's network port (Link::mbit; absent: 100)
+//   datagram_max <n>         the most bytes of data a message goes as a datagram with: the network's (Link::
 //                            datagram_max; absent: 1200, one IP packet each of an MTU of 1500)
 //   ctx <n>                  the context a request's state holds (Settings::ctx)
 //   memory <MiB>             a node's memory: a plan whose heaviest node's budget (runtime/budget.h) is
@@ -58,11 +58,15 @@
 
 #include "base/device.h"
 #include "protocol/layout.h"
+#include "protocol/link.h"
+#include "protocol/settings.h"
 #include "runtime/net.h"
 
 struct Plan {
 	std::string model, dir;
 	Layout lay;
+	Link link;
+	Settings set;
 	int threads = 1, break_sum = 0;
 	Device dev;			// pad, cache_kib, storage_mbs and storage_ms lines
 	std::vector<std::string> products;	// the products and product lines, as they are (a node reads them:

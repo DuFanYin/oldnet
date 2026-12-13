@@ -18,8 +18,6 @@ namespace {
 constexpr uint64_t MAX_MSG = 1u << 30;		// data of a message, at most: more is not a message
 constexpr uint64_t FULL_WAIT_NS = 100000000;	// no descriptors left: connections taken again after this
 
-uint64_t ns_of(double s) { return (uint64_t)(s * 1e9); }
-
 // a socket a coroutine owns: in the loop while it has it, closed when it ends or is destroyed
 struct Owned {
 	Loop &loop;
@@ -64,7 +62,7 @@ Heard heard(int fd)
 } // namespace
 
 Endpoint::Endpoint(const Plan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
-	: bufs(udp_bufs(p.lay, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
+	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
 	bufs.max = p.sock;	// the device's limits, a client's too
 }
@@ -244,15 +242,16 @@ void Endpoint::lose(Conn &p)
 	p.off = 0;
 }
 
-// as much of the queue as the socket takes now: false if the connection broke
-bool Endpoint::write_some(Conn &p, int fd)
+// as much of the queue as the socket takes now, or with begun_only of the message begun alone, to its end (asked to
+// end: the connection carries it whole, and nothing more): false if the connection broke
+bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 {
 	constexpr int IOV = 64;
-	while (!p.q.empty()) {
+	while (!p.q.empty() && (!begun_only || p.off > 0)) {
 		iovec iov[IOV];
 		int n = 0;
 		size_t skip = p.off;	// in the first message
-		for (auto it = p.q.begin(); it != p.q.end() && n + 2 <= IOV; ++it) {
+		for (auto it = p.q.begin(); it != p.q.end() && n + 2 <= IOV && (!begun_only || it == p.q.begin()); ++it) {
 			if (skip < sizeof(MsgHeader)) {
 				iov[n++] = { (char *)&it->h + skip, sizeof(MsgHeader) - skip };
 				skip = 0;
@@ -287,40 +286,6 @@ bool Endpoint::write_some(Conn &p, int fd)
 	return true;
 }
 
-// the rest of the message begun (asked to end: the connection carries it whole, and nothing more): false if the
-// connection broke
-bool Endpoint::write_first(Conn &p, int fd)
-{
-	while (p.off > 0) {
-		const Msg &m = p.q.front();
-		iovec iov[2];
-		int n = 0;
-		if (p.off < sizeof(MsgHeader)) {
-			iov[n++] = { (char *)&m.h + p.off, sizeof(MsgHeader) - p.off };
-			if (!m.data.empty())
-				iov[n++] = { (char *)m.data.data(), m.data.size() };
-		} else
-			iov[n++] = { (char *)m.data.data() + (p.off - sizeof(MsgHeader)), m.data.size() - (p.off - sizeof(MsgHeader)) };
-		msghdr mh{};
-		mh.msg_iov = iov;
-		mh.msg_iovlen = (size_t)n;
-		const ssize_t w = sendmsg(fd, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			return errno == EAGAIN || errno == EWOULDBLOCK;
-		}
-		const size_t whole = sizeof(MsgHeader) + m.data.size();
-		p.off += (size_t)w;
-		if (p.off == whole) {
-			queued -= whole;
-			p.q.pop_front();
-			p.off = 0;
-		}
-	}
-	return true;
-}
-
 // The connection to one peer, for its life: made (or given up), then written whenever there is something to
 // write, until it breaks or the peer ends it. The peer's state goes as FakeNet::Conn's. Asked by the peer to end it
 // (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
@@ -329,7 +294,7 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 	Conn &p = conns.at(to);		// a map's: stays where it is
 	Owned s(loop);
 	for (;;) {
-		const uint64_t give_up = now_ns() + ns_of(CONNECT_S);
+		const uint64_t give_up = now_ns() + s_ns(CONNECT_S);
 		for (;;) {
 			int err = 0;
 			const int fd = connect_begin(ip_, port_, err);
@@ -349,7 +314,7 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 				p.since = now_ns();
 				co_return;
 			}
-			co_await loop.wait({ .until = std::min(give_up, now_ns() + ns_of(CONNECT_RETRY_S)) });
+			co_await loop.wait({ .until = std::min(give_up, now_ns() + s_ns(CONNECT_RETRY_S)) });
 		}
 		p.st = ConnState::UP;
 		Heard h = Heard::NOTHING;
@@ -376,9 +341,9 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 		// asked to end it: the message begun goes whole; if the peer ended it meanwhile, or it takes no more for
 		// CONNECT_S, that one is lost (the next connection begins with a message's start)
 		while (p.off > 0) {
-			bool ok = write_first(p, s.fd);
+			bool ok = write_some(p, s.fd, true);
 			if (ok && p.off > 0)
-				ok = co_await loop.wait({ .writable = s.fd, .until = now_ns() + ns_of(CONNECT_S) });
+				ok = co_await loop.wait({ .writable = s.fd, .until = now_ns() + s_ns(CONNECT_S) });
 			if (!ok) {
 				const Msg &m = p.q.front();
 				queued -= sizeof(MsgHeader) + m.data.size();
@@ -411,9 +376,9 @@ Task Endpoint::acceptor()
 			if (poll(&pf, 1, 0) > 0) {
 				if (!asked_in)
 					ask_end();	// none idle (every one in the middle of a message): one will be
-				co_await loop.wait({ .event = &slot, .until = now_ns() + ns_of(CONNECT_S) });
+				co_await loop.wait({ .event = &slot, .until = now_ns() + s_ns(CONNECT_S) });
 			} else
-				co_await loop.wait({ .readable = lfd, .event = &slot, .until = now_ns() + ns_of(CONNECT_S) });
+				co_await loop.wait({ .readable = lfd, .event = &slot, .until = now_ns() + s_ns(CONNECT_S) });
 			continue;
 		}
 		const int fd = accept4(lfd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -560,7 +525,7 @@ bool Endpoint::ask_end()
 		return false;
 	Reader &r = reading[fd];
 	r.asked = true;
-	r.end_by = now_ns() + ns_of(CONNECT_S);
+	r.end_by = now_ns() + s_ns(CONNECT_S);
 	asked_in++;
 	const unsigned char a = ASK_END;
 	if (::send(fd, &a, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)

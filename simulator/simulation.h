@@ -23,7 +23,7 @@
 
 #include "base/device.h"
 #include "protocol/client.h"
-#include "protocol/division.h"
+#include "protocol/request_steps.h"
 #include "protocol/node.h"
 #include "simulator/fake_model.h"
 #include "simulator/fake_net.h"
@@ -130,10 +130,10 @@ struct FakeStore {
 struct Reference {			// a request computed in one place
 	std::vector<int32_t> prompt;
 	int n_gen = 0;
-	Division div;
+	RequestSteps steps;
 	std::vector<int32_t> tokens;
 	std::vector<std::vector<uint64_t>> state;	// by step, by shard: the state's hash after it
-	int32_t last() const { return div.M() + n_gen - 2; }
+	int32_t last() const { return steps.M() + n_gen - 2; }
 };
 
 struct Simulation final : Scheduler, Hosts {
@@ -165,6 +165,8 @@ struct Simulation final : Scheduler, Hosts {
 			sim.nodes[id].incarnation = v;
 			sim.incarnations_learnt++;
 		}
+		// the step of req_id waiting at this all-reduce, of that state and step (nullptr: none)
+		FakeCompute::Step *waiting_at(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce);
 	};
 	struct ClientIo : Net {
 		Simulation &sim;
@@ -199,6 +201,8 @@ struct Simulation final : Scheduler, Hosts {
 	};
 
 	Layout lay;
+	Link link;		// a node's (the network's rate)
+	Settings set;
 	HostConfig host;
 	uint64_t seed;
 	FakeNet net;
@@ -233,7 +237,7 @@ struct Simulation final : Scheduler, Hosts {
 	uint64_t last_fault = 0, last_work = 0;	// when the last fault began or ended; when a step or a shard load last ended
 	std::vector<double> slow;		// by node: its compute this many times slower (empty: none)
 
-	Simulation(const Layout &l, const NetConfig &n, const HostConfig &h, uint64_t seed);
+	Simulation(const Layout &l, const Link &k, const Settings &s, const NetConfig &n, const HostConfig &h, uint64_t seed);
 	// a request's client, started at t_start; inherit: a delegate, with the tokens the user has
 	int add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit = false);
 	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);

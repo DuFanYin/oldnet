@@ -1,17 +1,17 @@
-// The protocol's tests (main.cpp): the layout, the division of a request into steps, the settings by name, the
+// The protocol's tests (main.cpp): the layout, a request's steps, the settings by name, the
 // messages packed.
 #include "tests/protocol/harness.h"
 
 void test_layout()
 {
-	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes, in domains of 8
+	const Layout lay = ring_layout(3, 4, 29, 2, 8);	// 12 shards, 29 nodes, in domains of 8
 	CHECK(lay.S == 12 && lay.N == 29 && lay.G == 3 && lay.P == 4);
 	CHECK(lay.home(0) == 0 && lay.home(13) == 1 && lay.home(28) == 4);
 	CHECK(lay.domain_of(7) == 0 && lay.domain_of(8) == 1 && lay.domain_of(28) == 3 && lay.domain_of(29) == -1);
 	CHECK(lay.several_domains() && lay.same_domain(8, 15) && !lay.same_domain(7, 8) && !lay.same_domain(29, 29));
 	CHECK(lay.homes_in(1, 0) == 4 && lay.homes_in(1, 2) == 4 && lay.homes_in(1, 1) == 0);
 	// what a node stores: with one domain its home shard and the next (the shards wrap around)
-	const Layout one = layout_of(3, 4, 29, 2, 0);
+	const Layout one = ring_layout(3, 4, 29, 2, 0);
 	CHECK(!one.several_domains() && one.domain_of(28) == 0);
 	CHECK(one.stores[11] == (std::set<int>{ 11, 0 }) && one.stores[13] == (std::set<int>{ 1, 2 }));
 	// in domains, along its rank the shards of the stages after its home's of which no home node is in its
@@ -19,10 +19,10 @@ void test_layout()
 	// domains 0, 2); node 13 (domain 1, home 1) shard 5 (nodes 5, 17)
 	CHECK(lay.stores[11] == (std::set<int>{ 11, 7 }) && lay.stores[13] == (std::set<int>{ 1, 5 }));
 	// a domain a replica (12 nodes): every shard has a home node in each, as with one domain
-	CHECK(layout_of(3, 4, 24, 2, 12).stores[11] == (std::set<int>{ 11, 0 }));
+	CHECK(ring_layout(3, 4, 24, 2, 12).stores[11] == (std::set<int>{ 11, 0 }));
 	// a domain a stage of a replica (4 nodes), 3 stored: the same rank's of the next two stages, each in
 	// other domains; every shard stored by as many nodes
-	const Layout st = layout_of(3, 4, 24, 3, 4);
+	const Layout st = ring_layout(3, 4, 24, 3, 4);
 	CHECK(st.stores[5] == (std::set<int>{ 5, 9, 1 }) && st.stores[17] == (std::set<int>{ 5, 9, 1 }));
 	std::vector<int> storers(st.S);
 	for (int n = 0; n < st.N; n++)
@@ -30,24 +30,24 @@ void test_layout()
 			storers[q]++;
 	CHECK(std::count(storers.begin(), storers.end(), 6) == st.S);
 	// more than the stages after it give: the rest in order after its home
-	CHECK(layout_of(3, 4, 24, 4, 4).stores[5] == (std::set<int>{ 5, 9, 1, 6 }));
+	CHECK(ring_layout(3, 4, 24, 4, 4).stores[5] == (std::set<int>{ 5, 9, 1, 6 }));
 	CHECK(lay.stage(7) == 1 && lay.rank(7) == 3 && lay.shard(1, 3) == 7);
 	CHECK(lay.shard(3, 2) == 2 && lay.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
 	CHECK(lay.first_stage(3) && !lay.first_stage(4) && lay.last_stage(8) && !lay.last_stage(7));
 	// the shards a shard exchanges values with: its stage's, the same rank's of the stages before and after
-	CHECK(lay.near_shards(5) == (std::vector<int>{ 1, 4, 5, 6, 7, 9 }));
-	CHECK(lay.near_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));	// stage 2's: stage 0 is next to it
+	CHECK(lay.neighbour_shards(5) == (std::vector<int>{ 1, 4, 5, 6, 7, 9 }));
+	CHECK(lay.neighbour_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));	// stage 2's: stage 0 is next to it
 	for (int a = 0; a < lay.S; a++)
 		for (int b = 0; b < lay.S; b++) {
-			const std::vector<int> na = lay.near_shards(a);
-			CHECK(lay.near(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && lay.near(a, b) == lay.near(b, a));
+			const std::vector<int> na = lay.neighbour_shards(a);
+			CHECK(lay.neighbours(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && lay.neighbours(a, b) == lay.neighbours(b, a));
 		}
-	CHECK(!lay.near(-1, 0) && !lay.near(0, 12));
-	const Layout two = layout_of(2, 2, 8, 2, 0);	// two stages: before and after are one
-	CHECK(two.near_shards(3) == (std::vector<int>{ 1, 2, 3 }) && two.near(0, 2) && !two.near(0, 3));
+	CHECK(!lay.neighbours(-1, 0) && !lay.neighbours(0, 12));
+	const Layout two = ring_layout(2, 2, 8, 2, 0);	// two stages: before and after are one
+	CHECK(two.neighbour_shards(3) == (std::vector<int>{ 1, 2, 3 }) && two.neighbours(0, 2) && !two.neighbours(0, 3));
 }
 
-static std::vector<int> lengths(const Division &d)
+static std::vector<int> lengths(const RequestSteps &d)
 {
 	std::vector<int> v;
 	for (int i = 0; i < d.M(); i++)
@@ -55,16 +55,16 @@ static std::vector<int> lengths(const Division &d)
 	return v;
 }
 
-void test_division()
+void test_request_steps()
 {
-	CHECK(lengths(Division(20, 64)) == (std::vector<int>{ 20 }));
-	CHECK(lengths(Division(64, 64)) == (std::vector<int>{ 64 }));
-	CHECK(lengths(Division(65, 64)) == (std::vector<int>{ 63, 2 }));	// never one token alone
-	CHECK(lengths(Division(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
-	CHECK(lengths(Division(1, 64)) == (std::vector<int>{ 1 }));		// unless the prompt is one
-	CHECK(lengths(Division(3, 2)) == (std::vector<int>{ 3 }));
+	CHECK(lengths(RequestSteps(20, 64)) == (std::vector<int>{ 20 }));
+	CHECK(lengths(RequestSteps(64, 64)) == (std::vector<int>{ 64 }));
+	CHECK(lengths(RequestSteps(65, 64)) == (std::vector<int>{ 63, 2 }));	// never one token alone
+	CHECK(lengths(RequestSteps(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
+	CHECK(lengths(RequestSteps(1, 64)) == (std::vector<int>{ 1 }));		// unless the prompt is one
+	CHECK(lengths(RequestSteps(3, 2)) == (std::vector<int>{ 3 }));
 	// pieces of 512 first, as one node would cut it: the 513th token is a piece of its own
-	const Division d(513, 64);
+	const RequestSteps d(513, 64);
 	CHECK(d.M() == 9 && d.T(7) == 64 && d.T(8) == 1 && d.pos(8) == 512);
 	// the generated tokens: one step each, after the prompt's
 	CHECK(d.T(9) == 1 && d.pos(9) == 513 && d.pos(12) == 516);
@@ -73,7 +73,7 @@ void test_division()
 	// the chunk length (3 when it is 2), and a token is alone only where a piece of 512 leaves it
 	for (int L : { 2, 3, 8, 64 })
 		for (int m = 1; m <= 1100; m++) {
-			const Division v(m, L);
+			const RequestSteps v(m, L);
 			int at = 0;
 			for (int i = 0; i < v.M(); i++) {
 				CHECK(v.pos(i) == at && v.T(i) >= 1 && v.T(i) <= std::max(L, 3));
@@ -83,11 +83,11 @@ void test_division()
 			}
 			CHECK(at == m);
 		}
-	// the division is a function of the prompt's length and the chunk length alone: a recomputation
-	// repeats it. Pinned, so that a change of it is seen: pieces of 512 tokens, as
+	// the steps are a function of the prompt's length and the chunk length alone: a recomputation
+	// repeats them. Pinned, so that a change of them is seen: pieces of 512 tokens, as
 	// the reference computes them, each cut in chunks; a chunk of one token only where the
 	// pieces leave one (the state depends on which tokens are computed alone)
-	auto lengths = [](const Division &d) {
+	auto lengths = [](const RequestSteps &d) {
 		std::vector<int> v;
 		for (int i = 0; i < d.M(); i++)
 			v.push_back(d.T(i));
@@ -95,12 +95,12 @@ void test_division()
 	};
 	std::vector<int> want(10, 64);
 	want.push_back(60);
-	CHECK(lengths(Division(700, 64)) == want);
-	CHECK(lengths(Division(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
-	CHECK(lengths(Division(513, 600)) == (std::vector<int>{ 512, 1 }));
+	CHECK(lengths(RequestSteps(700, 64)) == want);
+	CHECK(lengths(RequestSteps(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
+	CHECK(lengths(RequestSteps(513, 600)) == (std::vector<int>{ 512, 1 }));
 	want.assign(8, 64);
 	want.push_back(1);
-	CHECK(lengths(Division(513, 64)) == want);
+	CHECK(lengths(RequestSteps(513, 64)) == want);
 }
 
 static bool same(const Record &a, const Record &b)
@@ -245,7 +245,7 @@ void test_settings()
 	CHECK(set_setting(s, "quiet_ms", "70") && s.quiet_ms == 70);
 	CHECK(set_setting(s, "quiet_ms", "1e9") && s.quiet_ms == 1e9);
 	CHECK(!set_setting(s, "partial_timeout_ms", "20") && !set_setting(s, "multicast_max", "60000"));
-	CHECK(!set_setting(s, "link_mbit", "10") && !set_setting(s, "datagram_max", "2100"));	// the network's: Layout
+	CHECK(!set_setting(s, "link_mbit", "10") && !set_setting(s, "datagram_max", "2100"));	// the network's: Link
 	CHECK(set_setting(s, "steps_kept", "8") && s.steps_kept == 8);
 	CHECK(set_setting(s, "load_retry_ms", "2000") && s.load_retry_ms == 2000);
 	CHECK(!set_setting(s, "steps_kept", "8.5") && !set_setting(s, "steps_kept", "1e12") && s.steps_kept == 8);

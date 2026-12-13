@@ -17,19 +17,19 @@
 #include "protocol/order.h"
 
 // the same for a node's question and a client's: what each has of the others decides
-std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most,
+std::vector<int> relays_to(const Layout &lay, const Settings &set, int self, int n, uint64_t now, int most,
 			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears)
 {
 	const Contact &to = contact(n);
-	const bool fresh = to.through >= 0 && now - to.through_t <= lay.ns(lay.set.gone_ms);
+	const bool fresh = to.through >= 0 && now - to.through_t <= ms_ns(set.gone_ms);
 	std::vector<int> can;
 	for (int x = 0; x < lay.N; x++)
-		if (x != self && x != n && contact(x).there(lay, now))
+		if (x != self && x != n && contact(x).there(set, now))
 			can.push_back(x);
 	std::vector<int> out = ask_order(
-		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).hears(lay, now); },
-		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : lay.near(shard(n), shard(x)) ? 1 : 0; },
+		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).hears(set, now); },
+		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : lay.neighbours(shard(n), shard(x)) ? 1 : 0; },
 		[&](int x) { return lay.same_domain(self, x); }, [](int) { return false; });
 	if ((int)out.size() > most)
 		out.resize(std::max(most, 0));
@@ -42,16 +42,15 @@ std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int
 // from says nothing of the other way); and, when it is not there (not heard from at all for the time to find
 // a node gone), only every four periods. Without relay_direct, heard from at all is enough, every period. One
 // never heard from counts as heard when the asker started (since). When it does, relayed is now.
-bool Contact::relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there)
+bool Contact::relay_due(const Settings &set, uint64_t now, uint64_t since, bool is_there)
 {
-	const Settings &set = lay.set;
-	const uint64_t wait = 2 * lay.ns(set.poll_ms);
+	const uint64_t wait = 2 * ms_ns(set.poll_ms);
 	uint64_t last = set.relay_direct ? direct : heard;
 	if (!last)
 		last = since;
 	if (!set.relay || (now - last <= wait && !(set.relay_heard && unheard && now - unheard > wait)))
 		return false;
-	if (set.relay_direct && !is_there && relayed && now - relayed < 4 * lay.ns(set.poll_ms))
+	if (set.relay_direct && !is_there && relayed && now - relayed < 4 * ms_ns(set.poll_ms))
 		return false;
 	relayed = now;
 	return true;
@@ -100,7 +99,7 @@ std::vector<int> NodeProtocol::relays(int n, int most)
 		auto it = client_contacts.find(x);
 		return it != client_contacts.end() ? it->second : none;
 	};
-	return relays_to(lay, id, n, now, most, contact, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
+	return relays_to(lay, set, id, n, now, most, contact, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
 }
 
 // does a question to endpoint n also go through others: Contact::relay_due, with what the directory has of a node,
@@ -109,9 +108,9 @@ std::vector<int> NodeProtocol::relays(int n, int most)
 bool NodeProtocol::relay_due_to(int n)
 {
 	if (n < lay.N)
-		return directory.contact(n).relay_due(lay, now, started.value_or(now), there(n));
+		return directory.contact(n).relay_due(set, now, started.value_or(now), there(n));
 	Contact &l = client_contacts[n];
-	return l.relay_due(lay, now, started.value_or(now), l.there(lay, now));
+	return l.relay_due(set, now, started.value_or(now), l.there(set, now));
 }
 
 // a question to endpoint n, a node or a client; through others too when relay_due_to says so

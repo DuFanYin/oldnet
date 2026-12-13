@@ -190,8 +190,7 @@ int main(int argc, char **argv)
 		const Plan p = read_plan(path);
 		const Budget b = plan_budget(p);
 		// the chunks in flight are the budget's line "in flight" alone: what fits, and the settings' most
-		printf("layout %d x %d, ctx %d, chunk_len %d, graph cap %s\n", p.lay.G, p.lay.P, p.lay.set.ctx,
-		       p.lay.set.chunk_len,
+		printf("layout %d x %d, ctx %d, chunk_len %d, graph cap %s\n", p.lay.G, p.lay.P, p.set.ctx, p.set.chunk_len,
 		       p.graph_cap == INT64_MAX ? "none" : strf("%.1f MiB", (p.graph_cap < 0 ? GRAPH_CAP : (uint64_t)p.graph_cap) / 1048576.0).c_str());
 		b.print(stdout);
 		return b.fits() ? 0 : 1;
@@ -200,16 +199,14 @@ int main(int argc, char **argv)
 		g.open(path);
 		Hparams hp;
 		hp.load(g);
-		auto layout = [&](int G_, int P_) {
-			Layout lay = ring_layout(G_, P_, G_ * P_, store, 0);
-			lay.set.ctx = ctx;
-			for (const std::string &kv : sets) {
-				const size_t eq = kv.find('=');
-				if (eq == std::string::npos || !set_setting(lay.set, kv.substr(0, eq), kv.substr(eq + 1)))
-					die("--set %s: no such setting, or not a value of it", kv.c_str());
-			}
-			return lay;
-		};
+		Settings set;
+		set.ctx = ctx;
+		for (const std::string &kv : sets) {
+			const size_t eq = kv.find('=');
+			if (eq == std::string::npos || !set_setting(set, kv.substr(0, eq), kv.substr(eq + 1)))
+				die("--set %s: no such setting, or not a value of it", kv.c_str());
+		}
+		auto layout = [&](int G_, int P_) { return ring_layout(G_, P_, G_ * P_, store, 0); };
 		if (what == "--layout") {
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				die("%d stages of %d nodes: 1 to %d stages, and nodes a layer splits over", G, P, hp.n_layer);
@@ -226,13 +223,13 @@ int main(int argc, char **argv)
 					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
 						die("--stages: %d first layers, rising, of 1 to %d", G - 1, hp.n_layer - 1);
 			}
-			const Budget b = layout_budget(g, layout(G, P), graph_cap, memory, sock, stages.empty() ? nullptr : &given);
+			const Budget b = layout_budget(g, layout(G, P), Link{}, set, graph_cap, memory, sock, stages.empty() ? nullptr : &given);
 			b.print(stdout);
 			return b.fits() ? 0 : 1;
 		}
 		for (int P_ = 1; P_ <= nodes; P_++)	// --layouts
 			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++)
-				stage_lines(layout_budget(g, layout(G_, P_), graph_cap, memory), G_, P_);
+				stage_lines(layout_budget(g, layout(G_, P_), Link{}, set, graph_cap, memory), G_, P_);
 	}
 	return 0;
 }

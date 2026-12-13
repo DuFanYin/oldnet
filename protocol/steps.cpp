@@ -74,10 +74,10 @@ void NodeProtocol::advance(RequestState &c)
 			return;
 		if (i == 0 && set.n_pre > 0 && !admitted(c))	// n_pre: requests in their prompt at once
 			return;
-		j.pos = c.known.div.pos(i);
-		j.T = c.known.div.T(i);
-		j.final = c.known.div.final(i);
-		j.again = i < c.known.last && c.known.div.T(i + 1) == j.T;
+		j.pos = c.known.steps.pos(i);
+		j.T = c.known.steps.T(i);
+		j.final = c.known.steps.final(i);
+		j.again = i < c.known.last && c.known.steps.T(i + 1) == j.T;
 		if (chunk) {
 			j.tokens.assign(c.known.req.prompt.begin() + j.pos, c.known.req.prompt.begin() + j.pos + j.T);
 			counts.chunks_ahead_most = std::max(counts.chunks_ahead_most, i - top(c));
@@ -132,19 +132,35 @@ void NodeProtocol::advance(RequestState &c)
 	cmp.compute(std::move(j));
 }
 
+// The request the compute side gives back something of, when its state is still the one it was of: of this load,
+// and this state of the request (nullptr: a shard left since, a state replaced)
+RequestState *NodeProtocol::of_state(uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version)
+{
+	auto it = requests.find(req_id_);
+	if (load_epoch_ != load_epoch || it == requests.end() || state_version != it->second.state.version)
+		return nullptr;
+	return &it->second;
+}
+
+// The request whose step the compute side gives back, when that step is the one this node computes now (nullptr:
+// one given up besides)
+RequestState *NodeProtocol::computing_step(uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step)
+{
+	RequestState *c = of_state(load_epoch_, req_id_, state_version);
+	return c && c->computing.on && step == c->computing.step ? c : nullptr;
+}
+
 void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, uint32_t allreduce,
 		    std::vector<char> &&partial, bool sum)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end())
+	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
+	if (!cp)
 		return;
-	RequestState &c = it->second;
-	if (state_version != c.state.version || !c.computing.on || step != c.computing.step)
-		return;
+	RequestState &c = *cp;
 	c.computing.allreduce = (int)allreduce;
 	c.computing.bytes = partial.size();
-	c.computing.sliced = sum && allreduce_in_slices(lay, partial.size());
+	c.computing.sliced = sum && allreduce_in_slices(lay, link, set, partial.size());
 	auto value = [&](std::vector<char> &&d) {
 		Value v;
 		v.data = std::move(d);
@@ -167,7 +183,7 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 		for (int s = 0; s < lay.P; s++) {	// the nodes promised a slice (promise)
 			const Name n{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(s + 1) };
 			Value &v = c.kept.vals[n];
-			keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)lay.datagram_max,
+			keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)link.datagram_max,
 				      [&](int x) { return sent_there(v, x); });
 		}
 	}
@@ -179,13 +195,13 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 // slices: a pusher's link up takes a slice of its partial sum for each node of each other shard (ceil(N / S) a shard
 // at most) and its slice of the sum once (a multicast); each node's link down a slice of each other shard's partial
 // sum and each other slice of the sum, from each of the shard's nodes that push a slice (two: NodeProtocol::pushers_of).
-double allreduce_link_bytes(const Layout &lay, size_t bytes, bool slices)
+double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
-	auto sent = [&](size_t b) { return (double)b + std::ceil((double)b / lay.datagram_max) * sizeof(MsgHeader); };
+	auto sent = [&](size_t b) { return (double)b + std::ceil((double)b / link.datagram_max) * sizeof(MsgHeader); };
 	if (!slices)
 		return (P - 1) * sent(bytes);
-	const int copies = std::max(1, std::min(per_shard, std::max(lay.set.pushers, 2)));
+	const int copies = std::max(1, std::min(per_shard, std::max(set.pushers, 2)));
 	return std::max(per_shard * (P - 1) + 1, copies * 2 * (P - 1)) * sent(slice_of(bytes, P - 1, P).size);	// the largest slice
 }
 
@@ -196,13 +212,12 @@ double allreduce_link_bytes(const Layout &lay, size_t bytes, bool slices)
 // step's 8 KB with P = 3 saves 0.5 ms at 100 Mbit at most); with 16 shards a stage, every one of a partial sum. Only a
 // sum, added word by word (partial_out's sum): the head's, whose best is taken, goes whole. Every node of the stage
 // has a partial sum of the same size at an all-reduce, and the same layout: they all choose alike.
-bool allreduce_in_slices(const Layout &lay, size_t bytes)
+bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes)
 {
-	const Settings &s = lay.set;
-	if (!s.allreduce_scatter || lay.P < 2 || bytes % 4 || bytes / 4 < (size_t)lay.P)
+	if (!set.allreduce_scatter || lay.P < 2 || bytes % 4 || bytes / 4 < (size_t)lay.P)
 		return false;
-	const double saved = allreduce_link_bytes(lay, bytes, false) - allreduce_link_bytes(lay, bytes, true);
-	return saved * 8 / (lay.link_mbit * 1e3) > s.scatter_ms;
+	const double saved = allreduce_link_bytes(lay, link, set, bytes, false) - allreduce_link_bytes(lay, link, set, bytes, true);
+	return saved * 8 / (link.mbit * 1e3) > set.scatter_ms;
 }
 
 // The all-reduce's sum is here (from a node that has it): the compute side goes on with it. Or every shard's
@@ -334,12 +349,11 @@ void NodeProtocol::slice_made(uint64_t t, uint32_t load_epoch_, uint32_t req_id_
 			      uint32_t slice, std::vector<char> &&s)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end() || s.empty())
+	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
+	if (!cp || s.empty())
 		return;
-	RequestState &c = it->second;
-	if (state_version != c.state.version || !c.computing.on || step != c.computing.step || (int)allreduce != c.computing.allreduce ||
-	    !c.computing.sliced || (int)slice != lay.rank(shard))
+	RequestState &c = *cp;
+	if ((int)allreduce != c.computing.allreduce || !c.computing.sliced || (int)slice != lay.rank(shard))
 		return;
 	if (c.computing.adding == (int)allreduce)
 		c.computing.adding = -1;
@@ -362,12 +376,10 @@ void NodeProtocol::sum_made(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, 
 			    std::vector<char> &&s)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end() || s.empty())
+	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
+	if (!cp || s.empty() || (int)allreduce < cp->computing.allreduces_done)
 		return;
-	RequestState &c = it->second;
-	if (state_version != c.state.version || !c.computing.on || step != c.computing.step || (int)allreduce < c.computing.allreduces_done)
-		return;
+	RequestState &c = *cp;
 	if (c.computing.adding == (int)allreduce)
 		c.computing.adding = -1;
 	Value v;
@@ -434,12 +446,10 @@ void NodeProtocol::summed_slices(RequestState &c, uint32_t allreduce)
 void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, Done &&d)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end())
+	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
+	if (!cp)
 		return;
-	RequestState &c = it->second;
-	if (state_version != c.state.version || !c.computing.on || step != c.computing.step)
-		return;
+	RequestState &c = *cp;
 	c.computing.on = false;
 	c.computing.allreduce = -1;
 	c.computing.allreduces_done = 0;
@@ -498,7 +508,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	if (!c.state.held || c.wait.stuck || behind(c) || lags(c)) {
 		if (set.state_transfer && now - c.transfer.t_asked >= c.transfer.gap && !state_coming(c)) {
 			c.transfer.t_asked = now;
-			c.transfer.gap = std::min<uint64_t>(lay.ns(set.poll_ms), std::max<uint64_t>(lay.ns(set.wait_in_ms), c.transfer.gap * 2));
+			c.transfer.gap = std::min<uint64_t>(ms_ns(set.poll_ms), std::max<uint64_t>(ms_ns(set.wait_in_ms), c.transfer.gap * 2));
 			Msg q = msg(K_STATE_REQ, c.id, c.attempt);
 			q.h.step = (uint32_t)(c.state.held ? c.state.done : NO_STATE);	// only a state farther on is of use
 			for (int x : state_asked(c))
@@ -518,7 +528,7 @@ void NodeProtocol::tick_request(RequestState &c)
 		return;
 	}
 	const uint64_t wait = wait_of(c.wait.block[0]);
-	// The nodes near by that make a value are asked first. When none of them gives hope (it is not
+	// The nodes that make a value on the shard it comes from are asked first. When none of them gives hope (it is not
 	// there, its record says the value will not come from it, or it is silent: asked again and overdue still,
 	// it is not relied on, though not taken as gone), everyone who can have it is asked. A maker cut off or
 	// gone in the middle of its push holds the value back no longer than two of its answers' times: the nodes
@@ -579,7 +589,7 @@ void NodeProtocol::tick_request(RequestState &c)
 
 bool NodeProtocol::lags(const RequestState &c) const
 {
-	if (!c.state.held || c.wait.block.empty() || now - c.wait.t_block < lay.ns(set.poll_ms))
+	if (!c.state.held || c.wait.block.empty() || now - c.wait.t_block < ms_ns(set.poll_ms))
 		return false;
 	for (const auto &[x, p] : c.heard.peers)
 		if (x != id && directory[x].shard == shard && directory[x].ready && there(x) && p.attempt == c.attempt &&
@@ -697,10 +707,10 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 			  std::vector<char> &&blob)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end() || state_version != it->second.state.version)
+	RequestState *cp = of_state(load_epoch_, req_id_, state_version);
+	if (!cp)
 		return;
-	RequestState &c = it->second;
+	RequestState &c = *cp;
 	c.transfer.snapping = false;
 	const bool now_ = usable(c) && n_past == c.state.n_past && !c.computing.on, transfer = now_ && !c.transfer.asked_by.empty();
 	if (c.checkpoints.taking == c.state.done && now_)	// C1: the checkpoint (a copy only if a snapshot is asked too)
@@ -744,7 +754,7 @@ void NodeProtocol::state_msg(RequestState &c, Msg &m)
 	if (m.data.empty() && !m.h.part) {	// D3: on its way from m.h.src, until then (and quiet_ms after)
 		c.transfer.from = m.h.src;
 		c.transfer.step = d;
-		c.transfer.until = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms);
+		c.transfer.until = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + ms_ns(set.quiet_ms);
 		return;
 	}
 	if (!piece_in(c, n, m))
@@ -829,11 +839,11 @@ void NodeProtocol::take_state(RequestState &c, int32_t step, Snapshot &&s)
 void NodeProtocol::lost(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version)
 {
 	now = t;
-	auto it = requests.find(req_id_);
-	if (load_epoch_ != load_epoch || it == requests.end() || state_version != it->second.state.version)
+	RequestState *c = of_state(load_epoch_, req_id_, state_version);
+	if (!c)
 		return;
-	logf("request %u: the compute side lost its state at step %d", req_id_, it->second.state.done);
-	drop_state(it->second);
+	logf("request %u: the compute side lost its state at step %d", req_id_, c->state.done);
+	drop_state(*c);
 }
 
 std::string NodeProtocol::describe_wait(const RequestState &c) const

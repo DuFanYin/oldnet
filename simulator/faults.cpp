@@ -59,7 +59,7 @@ bool schedule(Simulation *sim, const std::string &f, double &last)
 	const int n = atoi(arg.c_str());
 	const bool span = nt == 2 && t2 > t1;
 	auto on = [sim](double t, std::function<void()> fn) {
-		sim->at(ns(t), [sim, fn = std::move(fn)] {
+		sim->at(s_ns(t), [sim, fn = std::move(fn)] {
 			if (!sim->frozen)
 				fn();
 		});

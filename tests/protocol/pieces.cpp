@@ -67,18 +67,21 @@ Want want(const Name &n, uint16_t how)
 // and 5 told ready, with request 1 usable at step -1
 struct Bed {
 	Layout lay;
+	Link link;
+	Settings set;
 	FakeIo io;
 	std::unique_ptr<NodeProtocol> n;
 	uint64_t t = 2 * S;
 	uint32_t counter = 0;
 	explicit Bed(int self = 4, std::vector<int> domains = {}, int P = 2)
 	{
-		lay = layout_of(2, P, 4 * P, 2, 0);
-		lay.set.guard = false;
-		lay.datagram_max = 2;
+		lay = ring_layout(2, P, 4 * P, 2, 0);
+		set = settings_for_tests();
+		set.guard = false;
+		link.datagram_max = 2;
 		if (!domains.empty())
 			lay.set_domains(domains);
-		n = std::make_unique<NodeProtocol>(lay, self, io);
+		n = std::make_unique<NodeProtocol>(lay, link, set, self, io);
 		n->start(1 * S, 1, lay.stores[self]);
 		n->loaded(1 * S + 1, n->load_epoch, true);
 		Request q;
@@ -267,8 +270,8 @@ void test_pieces()
 		const Name a1{ V_PARTIAL, 0, 1, 0 };
 		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1 }, 5), 2);
 		b.n->message(++b.t, Msg(vs[1]));
-		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->down.quiet(b.t + b.lay.ns(b.lay.set.quiet_ms)) &&
-		      !b.n->down.quiet(b.t + b.lay.ns(b.lay.set.quiet_ms) - 1));
+		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->down.quiet(b.t + ms_ns(b.set.quiet_ms)) &&
+		      !b.n->down.quiet(b.t + ms_ns(b.set.quiet_ms) - 1));
 		b.n->message(++b.t, Msg(vs[1]));
 		CHECK(b.n->counts.pieces_again == 1);
 		b.n->message(++b.t, Msg(vs[0]));
@@ -352,7 +355,7 @@ void test_pulls_by_piece()
 		b.n->tick(t0 + q - 1);
 		CHECK(pulls_of(b.io).empty());
 		b.n->tick(t0 + q);
-		auto p = pulls_of(b.io);	// a question, to the nodes near by that can have it: shard 1's (and 0's, its own)
+		auto p = pulls_of(b.io);	// a question, to the nodes asked first that can have it: shard 1's (and 0's, its own)
 		CHECK(p.size() >= 2 && b.n->counts.asked == p.size() && b.n->counts.asked_say == p.size() - 1);
 		for (const auto &[x, w] : p)	// one asked for it (the first of ask_order), the others only to say
 			CHECK(w.size() == 1 && w[0].how == (x == c.wait.value_from.at(b.n->in_group(a1)) ? WANT_ASK : WANT_SAY) && w[0].name == a1);
@@ -447,7 +450,7 @@ void test_push_in_turn()
 	const uint64_t q = 20 * MS;
 	{
 		Bed b;	// node 4 pushes what shard 0 hands on (the highest-numbered of nodes 0 and 4)
-		b.lay.link_mbit = 1;	// a piece's time on the link: about half a millisecond
+		b.link.mbit = 1;	// a piece's time on the link: about half a millisecond
 		b.told(2, 2, true);
 		b.told(6, 2, true);
 		RequestState &c = b.c();
@@ -572,7 +575,7 @@ void test_rule_l_reach()
 	b.n->partial_out(++b.t, b.n->load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
 	const uint64_t born = b.t;
 	CHECK(b.io.mc.empty() && !b.n->pushes_by_record(c));
-	const uint64_t due = born + b.lay.ns(b.lay.set.trip_ms) + 1 * MS;
+	const uint64_t due = born + ms_ns(b.set.trip_ms) + 1 * MS;
 	b.n->message(due, pull_from({ want(a0, WANT_ALL) }, 1, 0));		// began to wait later
 	b.n->message(due + 1, pull_from({ want(a0, WANT_ASK) }, 1, 100));	// a question: answered, no evidence
 	Want these = want(a0, WANT_THESE);
@@ -593,7 +596,7 @@ void test_rule_l_reach()
 	CHECK(b.io.out.size() == 2 && b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[0].second.h.type == K_VALUE);
 	// node 5 too: most of those that take it (nodes 1 and 5): multicast, as the pusher's
 	const Name a01{ V_PARTIAL, 1, 0, 0 };
-	b.n->message(due + 8 + 2 * b.lay.ns(b.lay.set.trip_ms), pull_from({ want(a01, WANT_ALL) }, 5, 1000));
+	b.n->message(due + 8 + 2 * ms_ns(b.set.trip_ms), pull_from({ want(a01, WANT_ALL) }, 5, 1000));
 	CHECK(b.n->counts.rule_l_times == 2);
 	b.io.give_sums(*b.n, due + 9 * S / 1000);
 	b.n->message(due + 10 * S / 1000, value_from(Name{ V_PARTIAL, 1, 1, 0 }, { 6, 1 }, 1));
@@ -645,7 +648,7 @@ void test_push_by_kind()
 void test_ready_asks()
 {
 	Bed b(1);	// node 1, shard 1: told nodes 0 and 5
-	b.lay.datagram_max = 1200;
+	b.link.datagram_max = 1200;
 	b.io.out.clear();
 	Record r;
 	r.shard = 3;
@@ -685,7 +688,7 @@ void test_ready_asks()
 	CHECK(b.io.out.empty());
 	// loaded: REC_READY to its neighbours
 	FakeIo io;
-	NodeProtocol n(b.lay, 2, io);
+	NodeProtocol n(b.lay, b.link, b.set, 2, io);
 	n.start(1 * S, 1, b.lay.stores[2]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	CHECK(!io.out.empty() && why_of(io.out[0].second) == REC_READY);
@@ -763,16 +766,17 @@ void test_push_by_domain()
 void test_questions_by_progress()
 {
 	{
-		Layout lay = layout_of(2, 2, 8, 2, 0);
+		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Settings set = settings_for_tests();
 		FakeIo io;
-		NodeProtocol n(lay, 4, io);
+		NodeProtocol n(lay, default_link, set, 4, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.load_epoch, true);
 		n.message(2 * S, value_from(Name{ V_PARTIAL, 0, 1, 0 }, { 4, 1, 1 }, 5));
 		RequestState &c = n.requests.at(1);
 		const Name req{ V_REQ, 0, 0, 0 };
 		uint64_t t = 2 * S;
-		for (; t < 2 * S + lay.ns(lay.set.wait_in_ms) + S + 100 * MS; t += n.tick_ns())
+		for (; t < 2 * S + ms_ns(set.wait_in_ms) + S + 100 * MS; t += n.tick_ns())
 			n.tick(t);
 		CHECK(c.wait.block == std::vector<Name>{ req } && c.wait.asked.empty() && n.counts.asked == 0);
 		io.out.clear();
@@ -789,7 +793,7 @@ void test_questions_by_progress()
 		RequestState &c = b.c();
 		const Name a1{ V_PARTIAL, 0, 1, 0 }, a2{ V_PARTIAL, 0, 2, 0 };
 		b.io.out.clear();
-		const uint64_t t0 = b.t + 1, q = b.lay.ns(b.lay.set.quiet_ms);
+		const uint64_t t0 = b.t + 1, q = ms_ns(b.set.quiet_ms);
 		b.n->partial_out(t0, b.n->load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
 		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1, 1, 1, 1, 1, 1, 1 }, 1), 2);
 		CHECK(vs.size() == 5);
@@ -819,7 +823,7 @@ void test_slow_pusher()
 	for (bool pusher_first : { true, false }) {
 		Bed b;
 		RequestState &c = b.c();
-		const uint64_t q = b.lay.ns(b.lay.set.quiet_ms);
+		const uint64_t q = ms_ns(b.set.quiet_ms);
 		const uint64_t t0 = b.t + 1;
 		b.n->partial_out(t0, b.n->load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
 		b.io.out.clear();
@@ -911,7 +915,7 @@ void test_pusher_by_evidence()
 		RequestState &c = b.c();
 		NodeProtocol &n = *b.n;
 		b.told(0, 0, true);
-		const uint64_t t0 = b.t, p = b.lay.ns(b.lay.set.poll_ms);
+		const uint64_t t0 = b.t, p = ms_ns(b.set.poll_ms);
 		n.tick(t0 + 5 * p / 2);
 		CHECK(!n.pushes_by_record(c) && n.pushes_by_record(c, 0, false) && n.there(0));
 		n.tick(t0 + 5 * p / 2 + 1);
@@ -965,7 +969,7 @@ void test_pusher_by_evidence()
 		CHECK(!c.computing.on && std::count(c.wait.block.begin(), c.wait.block.end(), h1) == 1);
 		b.said(2, { h1 }, NAME_HAVE, 1);
 		b.io.out.clear();
-		b.t += b.lay.ns(b.lay.set.quiet_ms);	// the link quiet since step 0's input came
+		b.t += ms_ns(b.set.quiet_ms);	// the link quiet since step 0's input came
 		n.tick(b.t);
 		const auto p1 = pulls_of(b.io);
 		CHECK(p1.size() == 1 && p1[0].first == 2 && p1[0].second[0].how == WANT_ALL && c.lag.pulled == 1);
@@ -986,10 +990,11 @@ void test_pusher_by_evidence()
 		CHECK(told_catching(b.io, 2) == std::vector<bool>{ false } && !c.lag.on && n.pushes_by_record(c, 6, true) && !n.pushes_by_record(c, 2, true));
 	}
 	{	// an attempt's start: node 0 ready on shard 0 (the load's record), none of its records of the attempt yet
-		Layout lay = layout_of(2, 2, 8, 2, 0);
-		lay.set.guard = false;
+		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Settings set = settings_for_tests();
+		set.guard = false;
 		FakeIo io;
-		NodeProtocol n(lay, 4, io);
+		NodeProtocol n(lay, default_link, set, 4, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.load_epoch, true);
 		Record r;
@@ -1121,7 +1126,7 @@ void test_answer_one_relay()
 	}
 	for (bool passed : { true, false }) {
 		Bed b(5);
-		b.lay.set.relay_heard = true;	// off in the tests' layouts (harness.h)
+		b.set.relay_heard = true;	// off in the tests' layouts (harness.h)
 		RequestState &c = b.c();
 		b.n->partial_out(++b.t, b.n->load_epoch, 1, c.state.version, 0, 0, { 4, 1, 1 });
 		const Name a1{ V_PARTIAL, 0, 1, 0 };
@@ -1192,8 +1197,8 @@ void test_answer_one_relay()
 void test_slices()
 {
 	Bed b(1, {}, 4);
-	b.lay.datagram_max = 8;
-	b.lay.set.scatter_ms = -1000;
+	b.link.datagram_max = 8;
+	b.set.scatter_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
 		b.told(x, x % 8, true);
 	NodeProtocol &n = *b.n;
@@ -1292,9 +1297,9 @@ void test_slices()
 	// node's link longer, even with scatter_ms 0), and one larger in slices whatever they save, with allreduce_scatter off
 	for (const bool off : { false, true }) {
 		Bed w(1, {}, 4);
-		w.lay.datagram_max = 16;
-		w.lay.set.allreduce_scatter = !off;
-		w.lay.set.scatter_ms = off ? -1000 : 0;
+		w.link.datagram_max = 16;
+		w.set.allreduce_scatter = !off;
+		w.set.scatter_ms = off ? -1000 : 0;
 		RequestState &cw = w.c();
 		w.n->partial_out(++w.t, w.n->load_epoch, 1, cw.state.version, 0, 0, std::vector<char>(off ? 32 : 16, 1));
 		CHECK(!cw.computing.sliced && w.io.mc.size() == (off ? 2u : 1u));	// in pieces of 16 bytes
@@ -1303,7 +1308,7 @@ void test_slices()
 	}
 	// the head's (not a sum: the best of them is taken) goes whole, whatever its slices would save
 	Bed h(1, {}, 4);
-	h.lay.set.scatter_ms = -1000;
+	h.set.scatter_ms = -1000;
 	RequestState &ch = h.c();
 	h.n->partial_out(++h.t, h.n->load_epoch, 1, ch.state.version, 0, 0, std::vector<char>(32, 1), false);
 	CHECK(!ch.computing.sliced && h.io.mc.size() == 16);	// in pieces of 2 bytes
@@ -1318,8 +1323,8 @@ void test_slices()
 void test_slice_maker_gone()
 {
 	Bed b(1, {}, 4);
-	b.lay.datagram_max = 2;
-	b.lay.set.scatter_ms = -1000;
+	b.link.datagram_max = 2;
+	b.set.scatter_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
 		b.told(x, x % 8, true);
 	NodeProtocol &n = *b.n;
@@ -1372,7 +1377,7 @@ void test_slice_maker_gone()
 }
 
 // Where an all-reduce goes in slices (allreduce_in_slices): where they take a node's busiest link scatter_ms (1 ms) less
-// than the partial sums whole, at link_mbit (100 Mbit), each piece with its header, each slice from two nodes of its
+// than the partial sums whole, at the link's rate (Link::mbit, 100), each piece with its header, each slice from two nodes of its
 // shard (as many as it has). A decode step's partial sum is 8 KB,
 // a chunk's of 64 tokens 512 KB, the head's best token 8 bytes.
 void test_slices_when()
@@ -1386,35 +1391,43 @@ void test_slices_when()
 		return l;
 	};
 	const size_t token = 8192, chunk = 64 * 8192;
+	const Link link;
+	const Settings set;
+	auto bytes = [&](const Layout &l, size_t b, bool slices) { return allreduce_link_bytes(l, link, set, b, slices); };
+	auto sliced = [&](const Layout &l, size_t b) { return allreduce_in_slices(l, link, set, b); };
 	// 14 x 16 shards, two nodes each and 64 spares (three on some shards): on a node's link down two copies of a slice
 	// of each of 15 partial sums and of each of 15 slices of the sum (a slice comes from two nodes of its shard), more
 	// than a pusher's link up (a slice for each of 15 x 3 nodes and its slice of the sum), far less than 15 partial
 	// sums: every partial sum in slices, not the head's
 	Layout a = layout(14, 16, 512);
-	CHECK(allreduce_link_bytes(a, token, false) == 15 * (8192 + 7 * 64.0) && allreduce_link_bytes(a, token, true) == 60 * (512 + 64.0));
-	CHECK(allreduce_in_slices(a, token) && allreduce_in_slices(a, chunk) && !allreduce_in_slices(a, 8));
+	CHECK(bytes(a, token, false) == 15 * (8192 + 7 * 64.0) && bytes(a, token, true) == 60 * (512 + 64.0));
+	CHECK(sliced(a, token) && sliced(a, chunk) && !sliced(a, 8));
 	// 2 x 8, two nodes each: 28 slices of an eighth against 7 partial sums, a token's 2.4 ms saved
 	Layout b = layout(2, 8, 16);
-	CHECK(allreduce_in_slices(b, token) && allreduce_in_slices(b, chunk));
+	CHECK(sliced(b, token) && sliced(b, chunk));
 	// 2 x 4 and 3 x 3, two nodes a shard or three: none, the two copies of each slice carry as much as the partial sums
 	// whole (12 slices of a quarter against 3, 8 of a third against 2), and a trip more; one node a shard, one copy: 2 x
 	// 4's 6 slices of a quarter, a token's 1.03 ms saved
 	Layout c = layout(2, 4, 12), d = layout(3, 3, 18), d3 = layout(3, 3, 22), c1 = layout(2, 4, 8);
-	CHECK(!allreduce_in_slices(c, token) && !allreduce_in_slices(c, chunk) && !allreduce_in_slices(d, token) && !allreduce_in_slices(d, chunk));
-	CHECK(!allreduce_in_slices(d3, token) && !allreduce_in_slices(d3, chunk));
-	CHECK(allreduce_link_bytes(c1, token, true) == 6 * (2048 + 2 * 64.0) && allreduce_in_slices(c1, token));
+	CHECK(!sliced(c, token) && !sliced(c, chunk) && !sliced(d, token) && !sliced(d, chunk));
+	CHECK(!sliced(d3, token) && !sliced(d3, chunk));
+	CHECK(bytes(c1, token, true) == 6 * (2048 + 2 * 64.0) && sliced(c1, token));
 	// 2 x 2: none, a node's links would carry as much and a trip more; with scatter_ms negative, every one that can
 	Layout e = layout(2, 2, 4);
-	CHECK(!allreduce_in_slices(e, token) && !allreduce_in_slices(e, chunk));
-	e.set.scatter_ms = -1000;
-	CHECK(allreduce_in_slices(e, token) && allreduce_in_slices(e, chunk) && !allreduce_in_slices(e, 4));
+	CHECK(!sliced(e, token) && !sliced(e, chunk));
+	Settings any;
+	any.scatter_ms = -1000;
+	CHECK(allreduce_in_slices(e, link, any, token) && allreduce_in_slices(e, link, any, chunk) && !allreduce_in_slices(e, link, any, 4));
 	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.5 ms saved at 100 Mbit, 5 ms at 10; with
 	// allreduce_scatter off, none
 	Layout f = layout(2, 5, 20);
-	CHECK(!allreduce_in_slices(f, token));
-	f.link_mbit = 10;
-	a.set.allreduce_scatter = false;
-	CHECK(allreduce_in_slices(f, token) && !allreduce_in_slices(a, token) && !allreduce_in_slices(a, chunk));
+	CHECK(!sliced(f, token));
+	Link slow;
+	slow.mbit = 10;
+	Settings whole;
+	whole.allreduce_scatter = false;
+	CHECK(allreduce_in_slices(f, slow, set, token));
+	CHECK(!allreduce_in_slices(a, link, whole, token) && !allreduce_in_slices(a, link, whole, chunk));
 }
 
 // A node asked about a value it makes and has not made yet, on its way to it (its state usable, at the step before),
@@ -1462,8 +1475,8 @@ void test_slices_two_pushers()
 		p[i] = (char)(i + 1);
 	{
 		Bed b(9, {}, 4);
-		b.lay.datagram_max = 8;
-		b.lay.set.scatter_ms = -1000;
+		b.link.datagram_max = 8;
+		b.set.scatter_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
 		NodeProtocol &n = *b.n;
@@ -1484,7 +1497,7 @@ void test_slices_two_pushers()
 	}
 	{	// its partial sum whole: node 1 pushes it, node 9 does not
 		Bed b(9, {}, 4);
-		b.lay.datagram_max = 8;
+		b.link.datagram_max = 8;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
 		RequestState &c = b.c();
@@ -1494,8 +1507,8 @@ void test_slices_two_pushers()
 	}
 	for (bool nine : { true, false }) {
 		Bed b(0, {}, 4);
-		b.lay.datagram_max = 8;
-		b.lay.set.scatter_ms = -1000;
+		b.link.datagram_max = 8;
+		b.set.scatter_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
 		b.told(9, 1, nine);
@@ -1520,7 +1533,7 @@ void test_slices_two_pushers()
 		if (!nine)
 			continue;
 		n.message(t += MS, value_from(Sl(1), std::vector<char>(8, 1), 9));
-		CHECK(t - b.t < (uint64_t)b.lay.ns(b.lay.set.quiet_ms) && asked() && n.counts.lost_by_order == 1);
+		CHECK(t - b.t < (uint64_t)ms_ns(b.set.quiet_ms) && asked() && n.counts.lost_by_order == 1);
 	}
 }
 
@@ -1576,7 +1589,7 @@ void test_lost_by_order()
 			n.message(t += MS, std::move(w));
 		} else
 			n.message(t += MS, value_from(later, { 5, 1 }, 1));
-		CHECK(t - b.t < (uint64_t)b.lay.ns(b.lay.set.quiet_ms) && !n.down.quiet(t));
+		CHECK(t - b.t < (uint64_t)ms_ns(b.set.quiet_ms) && !n.down.quiet(t));
 		if (how == 2) {
 			CHECK(!asked() && n.counts.lost_by_order == 0);
 			continue;

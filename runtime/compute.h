@@ -157,6 +157,7 @@ private:
 		      bool sum, Given &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
 	std::vector<char> slice_sum(const RequestThread &c, const Job &j, uint32_t allreduce, std::vector<std::vector<char>> &&slices);
+	template <class F> void give_to_waiting(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, F &&put);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
 	// the step could not be done or the state not taken: the protocol is told the state is gone

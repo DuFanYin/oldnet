@@ -110,8 +110,8 @@ void test_start_over()
 	// waits for every shard to have a ready node; nothing is assigned (shard 3 is being read)
 	for (int k = 0; k < 3; k++) {
 		Scene s;
-		s.lay.set.recompute_loading = k != 1;
-		s.lay.set.empty_checkpoint = k != 2;
+		s.set.recompute_loading = k != 1;
+		s.set.empty_checkpoint = k != 2;
 		auto who = s.all();
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
@@ -357,10 +357,11 @@ void test_assign_switches()
 	// 2 stages of 2 shards, 12 nodes: n, n + 4 and n + 8 on shard n mod 4, node n storing shards n mod 4
 	// and the next. Shard 3's nodes (3, 7, 11) are gone. Who can go: 4 and 8 (shard 0), 5 and 9 (shard 1),
 	// 6 and 10 (shard 2); 6 and 10 store shard 3.
-	Layout lay = layout_of(2, 2, 12, 2, 0);
-	lay.set.chunk_len = 64;
+	Layout lay = ring_layout(2, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	set.chunk_len = 64;
 	Cap net;
-	ClientProtocol c(lay, net, 12, 1, std::vector<int32_t>(20, 5), 4);
+	ClientProtocol c(lay, set, net, 12, 1, std::vector<int32_t>(20, 5), 4);
 	c.start(1 * S);
 	std::vector<ClientProtocol::Seen> ans(lay.N);
 	ClientProtocol::View fresh;
@@ -459,7 +460,7 @@ void test_ready_while_there()
 	// 3 would take the empty state, and so would its new node, of the new attempt). Off, it waits for the new node
 	for (bool on : { true, false }) {
 		Scene s;
-		s.lay.set.recompute_loading = on;
+		s.set.recompute_loading = on;
 		auto who = s.all();
 		who.erase(7);
 		s.period(2 * S, who);
@@ -515,7 +516,7 @@ void test_ask_neighbours()
 {
 	for (int k = 0; k < 4; k++) {
 		Scene s;
-		s.lay.set.ask_neighbours = k != 1;
+		s.set.ask_neighbours = k != 1;
 		const uint64_t a1 = make_attempt(1, -1);
 		auto who = s.all();
 		who.erase(7);
@@ -572,7 +573,7 @@ void test_cut_off()
 {
 	for (int k = 0; k < 3; k++) {
 		Scene s;
-		s.lay.set.quiet_waits = k != 1;
+		s.set.quiet_waits = k != 1;
 		auto who = s.all();
 		s.period(2 * S, who);
 		s.period(3 * S, { { 3, who[3] }, { 7, who[7] } });
@@ -605,7 +606,7 @@ void test_quiet()
 	for (int k = 0; k < 4; k++) {
 		const bool on = k < 2, farther = k % 2 == 1;
 		Scene s;
-		s.lay.set.quiet_waits = on;
+		s.set.quiet_waits = on;
 		auto who = s.all();
 		if (farther)
 			who[2] = s.rec(2, true, a1, 3);
@@ -624,7 +625,7 @@ void test_quiet()
 	}
 	for (bool on : { true, false }) {
 		Scene s;
-		s.lay.set.quiet_waits = on;
+		s.set.quiet_waits = on;
 		auto who = s.all();
 		who[5].shard = 2;
 		s.period(2 * S, who);
@@ -644,7 +645,7 @@ void test_quiet()
 	// 5 s. The shard is without a usable state once node 7 is gone (6 s), not while it is quiet. Off: at 5 s.
 	for (bool on : { true, false }) {
 		Scene s;
-		s.lay.set.quiet_waits = on;
+		s.set.quiet_waits = on;
 		auto who = s.all();
 		who[7] = s.rec(7, false);
 		s.period(2 * S, who);
@@ -663,8 +664,8 @@ void test_quiet()
 	// the recomputation)
 	for (bool on : { true, false }) {
 		Scene s;
-		s.lay.set.quiet_waits = on;
-		s.lay.set.recompute_loading = false;
+		s.set.quiet_waits = on;
+		s.set.recompute_loading = false;
 		auto who = s.all();
 		who[5].ready = false;
 		s.period(2 * S, who);
@@ -685,7 +686,7 @@ void test_backoff()
 {
 	for (int most : { 16, 0 }) {
 		Scene s;
-		s.lay.set.backoff_max = most;
+		s.set.backoff_max = most;
 		auto who = s.all();
 		s.period(2 * S, who);
 		who.erase(3);
@@ -737,7 +738,7 @@ void test_probe()
 	for (int heals : { 21, 13 })
 		for (int most : { 16, 0 }) {
 			Scene s;
-			s.lay.set.backoff_max = most;
+			s.set.backoff_max = most;
 			const auto all = s.all();
 			s.period(2 * S, all);
 			std::set<int> polled, at_heal;
@@ -767,7 +768,7 @@ void test_probe()
 	for (int k = 0; k < 4; k++) {
 		const bool back = k % 2 == 0;
 		Scene s;
-		s.lay.set.backoff_max = k < 2 ? 16 : 0;
+		s.set.backoff_max = k < 2 ? 16 : 0;
 		auto all = s.all();
 		s.period(2 * S, all);
 		std::set<int> polled;
@@ -881,7 +882,7 @@ void test_needed()
 {
 	for (int k = 0; k < 5; k++) {
 		Scene s;
-		s.lay.set.needed_only = k != 4;
+		s.set.needed_only = k != 4;
 		const uint64_t a1 = make_attempt(1, -1);
 		auto who = s.all();
 		who[2] = s.rec(2, false);
@@ -945,7 +946,8 @@ void test_needed()
 // simulation's, until it has checked the run)
 void test_client_done()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
 	FakeIo io;
 	auto flags = [&](ClientProtocol &c) {
 		io.out.clear();
@@ -957,10 +959,10 @@ void test_client_done()
 				f.insert(m.h.flags);
 		return f;
 	};
-	ClientProtocol a(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+	ClientProtocol a(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
 	a.start(1 * S);
 	CHECK(!a.done() && flags(a) == (std::set<uint16_t>{ 0 }));
-	ClientProtocol b(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71, 72, 73 });
+	ClientProtocol b(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71, 72, 73 });
 	b.start(1 * S);
 	CHECK(b.done() && flags(b) == (std::set<uint16_t>{ POLL_DONE }));
 	b.simulation.hold_done = true;
@@ -969,7 +971,7 @@ void test_client_done()
 	CHECK(flags(b) == (std::set<uint16_t>{ POLL_DONE }));
 	// with its last token it says so at once (not held), and has told it once every node not gone answered since
 	for (bool held : { false, true }) {
-		ClientProtocol c(lay, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+		ClientProtocol c(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
 		c.start(1 * S);
 		c.simulation.hold_done = held;
 		auto token = [&](uint64_t t, int k) {

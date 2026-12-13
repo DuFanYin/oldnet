@@ -3,8 +3,8 @@
 
 #include <algorithm>
 
-Directory::Directory(const Layout &lay_, int self_)
-	: lay(lay_), self(self_), entries(lay_.N), ready_on(lay_.S), on(lay_.S), homes(lay_.S), stored(lay_.S)
+Directory::Directory(const Layout &lay_, const Settings &set_, int self_)
+	: lay(lay_), set(set_), self(self_), entries(lay_.N), ready_on(lay_.S), on(lay_.S), homes(lay_.S), stored(lay_.S)
 {
 	for (int n = 0; n < lay.N; n++)
 		homes[lay.home(n)].push_back(n);
@@ -85,7 +85,7 @@ std::vector<int> Directory::stage_holders(int g) const
 std::vector<int> Directory::neighbours(int q) const
 {
 	std::vector<int> out;
-	for (int s : lay.near_shards(q)) {
+	for (int s : lay.neighbour_shards(q)) {
 		out.insert(out.end(), on[s].begin(), on[s].end());
 		out.insert(out.end(), homes[s].begin(), homes[s].end());
 	}

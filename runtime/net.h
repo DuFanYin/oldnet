@@ -7,6 +7,8 @@
 
 #include "base/clock.h"
 #include "protocol/layout.h"
+#include "protocol/link.h"
+#include "protocol/settings.h"
 #include "protocol/wire.h"
 
 inline uint64_t now_ns() { return mono_ns(); }	// CLOCK_MONOTONIC, ns: the runtime's name for base/'s clock
@@ -41,7 +43,7 @@ struct UdpBufs {
 // stage, and a partial sum; multicast (P > 1): the other P - 1 shards' partial sums of one all-reduce. sum_token,
 // hand_token: an all-reduce's partial sum a token, what a stage hands on a token (model/budget.h, ModelCosts);
 // 0: the values' sizes not known (a client: what it takes is datagrams alone)
-UdpBufs udp_bufs(const Layout &lay, uint64_t sum_token, uint64_t hand_token);
+UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token);
 // Whether b's buffers fit the device's limits (b.max): a UDP socket's in and multicast what may be asked to
 // receive, out to send, a TCP connection's TCP_BUF and a fetch's FETCH_BUF each way (the kernel counts twice what
 // is asked: a buffer of x bytes asks x / 2 of the limit). "" if they do (or the limits are not said), else which

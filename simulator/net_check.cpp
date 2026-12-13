@@ -18,10 +18,11 @@ struct Got {
 // only what is sent here goes
 struct Bench : Hosts {
 	Layout lay = ring_layout(1, 4, 8, 1, 4);
+	Settings set;
 	Scheduler scheduler;
 	FakeNet net;
 	std::vector<Got> got;
-	Bench(double jitter, double loss = 0) : net(lay, config(jitter, loss), scheduler, *this, 1) {}
+	Bench(double jitter, double loss = 0) : net(lay, set, config(jitter, loss), scheduler, *this, 1) {}
 	// every node's process there and running, in its first life, knowing no client; what comes is taken
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }

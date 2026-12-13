@@ -35,7 +35,7 @@ add_library(model STATIC model/gguf_model.cpp model/weights.cpp model/model.cpp 
 target_link_libraries(model ggml ggml-base ggml-cpu)
 
 # protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock
-add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/division.cpp protocol/msg.cpp
+add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/request_steps.cpp protocol/msg.cpp
             protocol/node.cpp protocol/record.cpp protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/pieces.cpp
             protocol/relay.cpp protocol/client.cpp protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp
             protocol/link.cpp)

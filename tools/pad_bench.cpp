@@ -235,9 +235,10 @@ int main(int argc, char **argv)
 		GgufModel g;
 		g.open(model);
 		hp.load(g);
-		Layout lay = ring_layout(G, P, G * P, 1, 0);
-		lay.set.ctx = ctx;
-		const Budget b = layout_budget(g, lay, graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
+		Settings set;
+		set.ctx = ctx;
+		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1, 0), Link{}, set,
+					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
 		if (calibrate)
 			return products(g, hp, b.stages, P, cols);
 		slice = shard_slice(b.stages, P, shard / P, shard % P, hp.n_vocab);

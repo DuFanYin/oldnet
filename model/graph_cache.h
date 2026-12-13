@@ -45,7 +45,7 @@ struct GraphKey {
 
 // The graphs kept for steps run again, by state, shape and place:
 //   - Which steps keep theirs: a step followed by one of as many tokens (StepIn::again, from the
-//     request's division into steps, protocol/division.h): a decode step but the last, a prompt's chunk
+//     request's steps, protocol/request_steps.h): a decode step but the last, a prompt's chunk
 //     followed by one of its length. A graph kept has an allocator and a buffer of its own, dearer to
 //     build and to run the first time than one built in the Runner's scratch: it is built so only to be
 //     run again. A step not followed by one of its length runs the graphs its state keeps of its shape

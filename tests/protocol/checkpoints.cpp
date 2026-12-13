@@ -7,7 +7,7 @@ void test_checkpoints_client()
 {
 	{
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
+		s.set.checkpoint_every = 8;
 		auto who = s.all();
 		for (int n = 0; n < 4; n++) {	// every shard's checkpoint at step 0; at step 8 shards 0, 1, 2 only
 			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 } };
@@ -40,8 +40,8 @@ void test_checkpoints_client()
 	// state
 	for (int k = 0; k < 3; k++) {
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.two_levels = k < 2;
+		s.set.checkpoint_every = 8;
+		s.set.two_levels = k < 2;
 		auto who = s.all();
 		for (int st : { 0, 8, 16 }) {
 			for (int n = 0; n < 4; n++)
@@ -70,8 +70,8 @@ void test_checkpoints_client()
 	// said_written: a checkpoint its storage has not written yet does not make the common checkpoint
 	for (int w = 0; w < 2; w++) {
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.said_written = w;
+		s.set.checkpoint_every = 8;
+		s.set.said_written = w;
 		auto who = s.all();
 		for (int n = 0; n < 4; n++)
 			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8, n != 1 } };
@@ -82,7 +82,7 @@ void test_checkpoints_client()
 		// told in the polls (C3); one told above it would have the nodes drop the checkpoint the attempt
 		// starts from
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
+		s.set.checkpoint_every = 8;
 		auto who = s.all();
 		for (int n = 0; n < 4; n++)
 			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
@@ -105,8 +105,8 @@ void test_checkpoints_client()
 	// counted; on shard 3 it is; so is node 6's, which stores shard 3 from shard 2
 	for (int k = 0; k < 6; k++) {
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.holders_give = k >= 3;
+		s.set.checkpoint_every = 8;
+		s.set.holders_give = k >= 3;
 		auto who = s.all();
 		for (int n = 0; n < 4; n++) {
 			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 } };
@@ -142,9 +142,9 @@ void test_dead_start()
 	for (int k = 0; k < 3; k++) {
 		const bool on = k != 1, give = k == 2;
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.dead_starts = on;
-		s.lay.set.holders_give = false;
+		s.set.checkpoint_every = 8;
+		s.set.dead_starts = on;
+		s.set.holders_give = false;
 		auto with_checkpoints = [&](std::map<int, Record> who) {
 			for (int n = 0; n < 4; n++)
 				who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
@@ -158,7 +158,7 @@ void test_dead_start()
 		s.period(2 * S, with_checkpoints(who));
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.c.common == 8);
 		// attempt 2: shard 2's nodes have no state and could not get X(2, 8)
-		s.lay.set.holders_give = give;
+		s.set.holders_give = give;
 		const uint64_t a2 = make_attempt(2, 8);
 		who = s.all(a2);
 		who[2] = s.rec(2, false, a2, NO_STATE);
@@ -189,8 +189,8 @@ void test_dead_start()
 	// a state in an attempt from -1 takes it, and the shard is not broken
 	for (int k = 0; k < 2; k++) {
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.holders_give = s.lay.set.empty_checkpoint = false;
+		s.set.checkpoint_every = 8;
+		s.set.holders_give = s.set.empty_checkpoint = false;
 		const uint64_t a = k == 0 ? make_attempt(1, -1) : make_attempt(2, 0);
 		auto who = s.all(a);
 		for (int n = 0; n < 4; n++)
@@ -213,7 +213,7 @@ void test_holders_told()
 {
 	{
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
+		s.set.checkpoint_every = 8;
 		auto who = s.all();
 		for (int n : { 3, 7 })	// the last stage's shard 3 is at step 2 (the request's steps: 0 to 3)
 			who[n] = s.rec(n, true, make_attempt(1, -1), 2);
@@ -262,8 +262,8 @@ void test_holders_told()
 		// without the list (holders_give off) does not count them
 		for (bool on : { true, false }) {
 			Scene s(3);	// 6 shards, 12 nodes: shard 2 has nodes 2 and 8; the last stage, shards 4 and 5
-			s.lay.set.checkpoint_every = 8;
-			s.lay.set.holders_give = on;
+			s.set.checkpoint_every = 8;
+			s.set.holders_give = on;
 			auto who = s.all();
 			for (int n : { 4, 5, 10, 11 })
 				who[n] = s.rec(n, true, make_attempt(1, -1), 2);
@@ -306,10 +306,11 @@ void test_holders_told()
 // record says whether it pulls one (Said::getting) and which checkpoints its storage has written (said_written).
 void test_checkpoint_sources()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	uint64_t t = 2 * S;
@@ -331,18 +332,18 @@ void test_checkpoint_sources()
 	// the empty state, in an attempt from -1: its own; without empty_checkpoint, nothing
 	n.lost(++t, n.load_epoch, 1, c.state.version);
 	CHECK(n.best_source(c).step == -1 && n.best_source(c).own && said().usable && !said().getting);
-	lay.set.empty_checkpoint = false;
+	set.empty_checkpoint = false;
 	CHECK(n.best_source(c).step == NO_STATE && !said().usable);
-	lay.set.empty_checkpoint = true;
+	set.empty_checkpoint = true;
 	// an attempt from 4: the client tells holders of X(0, 8) (nodes 5, 6) and X(0, 6) (node 1), the last stage at 9
 	poll(make_attempt(2, 4), 4, 9, { { 8, 5 }, { 8, 6 }, { 6, 1 } });
 	CHECK(c.heard.top == 9 && c.checkpoints.told.at(8) == (std::vector<int>{ 5, 6 }));
 	CHECK(n.best_source(c).step == 8 && !n.best_source(c).own && n.fetching(c) && said().usable && said().getting);
 	const std::vector<int> h8 = n.checkpoint_holders(c, Name{ V_CHECKPOINT, 0, 0, 8 });	// pulled from them too
 	CHECK(std::count(h8.begin(), h8.end(), 5) == 1 && std::count(h8.begin(), h8.end(), 6) == 1);
-	lay.set.holders_give = false;	// without the list: the attempt's start, by the directory's holders
+	set.holders_give = false;	// without the list: the attempt's start, by the directory's holders
 	CHECK(n.best_source(c).step == 4);
-	lay.set.holders_give = true;
+	set.holders_give = true;
 	// a step found at a dead end gives way to the next farthest: X(0, 6), then the start, then nothing
 	c.checkpoints.dead[8] = { 5, 6 };
 	CHECK(n.best_source(c).step == 6);
@@ -355,10 +356,10 @@ void test_checkpoint_sources()
 	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6, false } }));
 	n.checkpoint_written(++t, 1, 0, 6);
 	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6, true } }));
-	lay.set.said_written = false;
+	set.said_written = false;
 	n.keep_checkpoint(1, 0, 8, { 1, 2 });
 	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6 }, { 1, 0, 8 } }));
-	lay.set.said_written = true;
+	set.said_written = true;
 	CHECK(n.best_source(c).step == 8 && n.best_source(c).own && said().usable && !said().getting);
 	// a state at 6 that cannot go on, in the middle of a step: its own X(0, 8) (stuck_takes), said usable as one it
 	// reads itself; its own at 6 is not farther; without stuck_takes nothing while it computes
@@ -367,9 +368,9 @@ void test_checkpoint_sources()
 	c.wait.stuck = true;
 	c.computing.on = true;
 	CHECK(n.best_source(c).step == 8 && n.best_source(c).own && said().usable && !said().getting);
-	lay.set.stuck_takes = false;
+	set.stuck_takes = false;
 	CHECK(n.best_source(c).step == NO_STATE);
-	lay.set.stuck_takes = true;
+	set.stuck_takes = true;
 	c.state.done = 8;	// past every checkpoint it can get: nothing
 	CHECK(n.best_source(c).step == NO_STATE && !said().getting);
 	n.keep_checkpoint(1, 0, 10, { 1, 2 });	// its own past the bound (the last stage at 9): not taken
@@ -390,13 +391,14 @@ void test_checkpoint_sources()
 void test_checkpoints_leave()
 {
 	for (bool give : { false, true }) {
-		Layout lay = layout_of(2, 2, 8, 2, 0);
-		lay.set.checkpoint_every = 2;
-		lay.set.guard = false;
-		lay.set.holders_give = give;
-		lay.set.said_written = false;
+		Layout lay = ring_layout(2, 2, 8, 2, 0);
+		Settings set = settings_for_tests();
+		set.checkpoint_every = 2;
+		set.guard = false;
+		set.holders_give = give;
+		set.said_written = false;
 		FakeIo io;
-		NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+		NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.load_epoch, true);
 		auto checkpoint = [&](uint64_t t, int from, int q, int32_t step) {
@@ -457,10 +459,11 @@ void test_checkpoints_leave()
 // attempt neither raises it nor drops a checkpoint
 void test_common_attempt()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	auto checkpoint = [&](uint64_t t, int q, int32_t step, uint64_t attempt) {
@@ -508,12 +511,13 @@ void test_common_attempt()
 // it has not
 void test_checkpoints_node()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 2;
-	lay.set.holders_give = lay.set.said_written = false;
-	lay.set.pushers = 0;	// none of its checkpoints pushed (C1): what it sends here is what it is asked
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
+	set.holders_give = set.said_written = false;
+	set.pushers = 0;	// none of its checkpoints pushed (C1): what it sends here is what it is asked
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	auto checkpoint = [&](uint64_t t, int from, int q, int32_t step, uint64_t attempt, uint32_t req_id = 1) {
@@ -630,11 +634,11 @@ void test_checkpoints_node()
 	for (int i = 0; i < 3 && !n.up.queued().empty(); i++)	// the records said meanwhile go ahead of it: woken again
 		n.link_free(io.wakes.back());
 	CHECK(sent(7) == 1 && n.up.queued().empty());
-	n.tick(4 * S + 3 * MS + lay.ns(lay.set.wait_in_ms));	// their bytes go once wait_in_ms has gone by: read again
+	n.tick(4 * S + 3 * MS + ms_ns(set.wait_in_ms));	// their bytes go once wait_in_ms has gone by: read again
 	io.out.clear();
-	pull_checkpoint(4 * S + 3 * MS + lay.ns(lay.set.wait_in_ms), 6);
+	pull_checkpoint(4 * S + 3 * MS + ms_ns(set.wait_in_ms), 6);
 	CHECK(io.reads.size() == 1 && coming(6) == 1 && sent(6) == 0);
-	io.give_reads(n, 4 * S + 4 * MS + lay.ns(lay.set.wait_in_ms));
+	io.give_reads(n, 4 * S + 4 * MS + ms_ns(set.wait_in_ms));
 	CHECK(sent(6) == 1 && n.counts.checkpoints_answered == given + 6);
 	// an attempt from step 4: its own checkpoint, read off the loop; usable meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
@@ -665,7 +669,7 @@ void test_checkpoints_node()
 	// of the givers (0, 3, 7: the nodes that store shard 0) those there, 3 and 7 (0 not heard for 4 s): the first by
 	// ask_order alone after the wait (wait_in_ms), once more when its answer is overdue (quiet_ms: none came from it
 	// before), and the next only when that one is overdue too (twice as long)
-	const uint64_t q = lay.ns(lay.set.quiet_ms), w0 = 6 * S + lay.ns(lay.set.wait_in_ms);
+	const uint64_t q = ms_ns(set.quiet_ms), w0 = 6 * S + ms_ns(set.wait_in_ms);
 	CHECK(pulled.size() == 2 && pulled[3].size() >= 2 && pulled[3][0] == w0 && pulled[3][1] >= w0 + q && pulled[3][1] < w0 + q + n.tick_ns() &&
 	      pulled[7][0] >= pulled[3][1] + 2 * q && pulled[7][0] < pulled[3][1] + 2 * q + n.tick_ns());
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));
@@ -719,10 +723,10 @@ void test_checkpoints_node()
 	// the dead end comes.
 	poll(13 * S, make_attempt(5, 10), 4);
 	CHECK(!c.state.held && n.fetching(c) && n.said_usable(c) && !n.there(3));
-	const uint64_t t0 = 15 * S, half = lay.ns(lay.set.wait_in_ms) / 2;
+	const uint64_t t0 = 15 * S, half = ms_ns(set.wait_in_ms) / 2;
 	for (uint64_t t = 13 * S; t < t0; t += n.tick_ns())
 		n.tick(t);
-	CHECK(!c.wait.stuck && c.wait.t_wide && c.wait.t_wide + lay.ns(lay.set.wait_in_ms) < t0 && !n.there(0));
+	CHECK(!c.wait.stuck && c.wait.t_wide && c.wait.t_wide + ms_ns(set.wait_in_ms) < t0 && !n.there(0));
 	r0.requests = { Said{ 1, make_attempt(5, 10), NO_STATE, false } };
 	auto no0 = [&](uint64_t t) {
 		r0.counter++;
@@ -751,7 +755,7 @@ void test_checkpoints_node()
 	}
 	CHECK(!early && n.there(3) && n.said_usable(c));
 	dead = false;
-	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + lay.ns(lay.set.gone_ms) + 2 * S && !dead; t += n.tick_ns()) {
+	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + ms_ns(set.gone_ms) + 2 * S && !dead; t += n.tick_ns()) {
 		no0(t);
 		n.tick(t);
 		dead = c.checkpoints.dead.count(10) != 0;
@@ -768,10 +772,11 @@ void test_checkpoints_node()
 // giver there, every giver is asked.
 void test_checkpoint_asked()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; the givers of shard 0's: 0 on it, 3 and 7 that store it (on shard 3)
+	NodeProtocol n(lay, default_link, set, 4, io);	// home shard 0; the givers of shard 0's: 0 on it, 3 and 7 that store it (on shard 3)
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	const uint64_t a = make_attempt(2, 6);	// an attempt from step 6, whose checkpoint node 4 has not
@@ -846,7 +851,7 @@ void test_checkpoint_asked()
 	CHECK(dead && c.checkpoints.dead.at(6) == (std::set<int>{ 0, 3, 7 }) && !n.fetching(c) && io.logged("a dead end"));
 	// no giver there (none heard): every giver asked, as before
 	FakeIo io2;
-	NodeProtocol n2(lay, 4, io2);
+	NodeProtocol n2(lay, default_link, set, 4, io2);
 	n2.start(1 * S, 1, lay.stores[4]);
 	n2.loaded(1 * S + 1, n2.load_epoch, true);
 	Msg p2 = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
@@ -868,11 +873,12 @@ void test_checkpoint_asked()
 
 void test_checkpoint_of_dropped_state()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0: stage 0
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0: stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;		// a prompt of one token (step 0); the client has the tokens of steps 0 .. 4
@@ -918,8 +924,9 @@ void test_checkpoint_of_dropped_state()
 // and the node tells its clients it has it
 void test_start_with_checkpoints()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
 	FakeIo io;
 	Snapshot sv;
 	sv.M = 1;
@@ -929,7 +936,7 @@ void test_start_with_checkpoints()
 		sv.tokens.push_back({ i, 100 + i });
 	sv.blob = std::vector<char>(8, 6);
 	io.flash[{ 1, 0, 6 }] = pack_snapshot(sv);
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	n.start(1 * S, 2, lay.stores[4], { CheckpointHeld{ 1, 0, 6, 1 * S } });
 	CHECK(n.checkpoints.count(1) && n.checkpoints.at(1).count({ 0, 6 }) && n.incarnation == 2 && n.record_version == (uint64_t)2 << 32);
 	n.loaded(1 * S + 1, n.load_epoch, true);
@@ -987,9 +994,9 @@ void test_quiet_giver()
 {
 	for (bool on : { true, false }) {
 		Scene s;
-		s.lay.set.checkpoint_every = 8;
-		s.lay.set.quiet_waits = on;
-		s.lay.set.two_levels = false;
+		s.set.checkpoint_every = 8;
+		s.set.quiet_waits = on;
+		s.set.two_levels = false;
 		auto with_checkpoints = [&](std::map<int, Record> who) {
 			for (int n = 0; n < 4; n++)
 				if (who.count(n))
@@ -1025,11 +1032,12 @@ void test_quiet_giver()
 // once nothing came for quiet_ms and a trip. The giver sends the pieces asked from its bytes, reading nothing.
 void test_checkpoint_pieces()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.guard = false;
-	lay.set.checkpoint_every = 2;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.guard = false;
+	set.checkpoint_every = 2;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// shard 0 (stage 0); the storers of shard 0 off it: 3 and 7
+	NodeProtocol n(lay, default_link, set, 4, io);	// shard 0 (stage 0); the storers of shard 0 off it: 3 and 7
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
 	Request q;
@@ -1057,8 +1065,8 @@ void test_checkpoint_pieces()
 				v.push_back((int)(m.h.part & 0xffff));
 		return v;
 	};
-	const int b = burst_pieces(n.lay);
-	const int count = io.flash.count({ 1, 0, 0 }) ? (int)pieces_in(io.flash.at({ 1, 0, 0 }).size(), lay.datagram_max) : 0;
+	const int b = n.link.burst_pieces();
+	const int count = io.flash.count({ 1, 0, 0 }) ? (int)pieces_in(io.flash.at({ 1, 0, 0 }).size(), default_link.datagram_max) : 0;
 	CHECK(b > 6 && count > 4 * b && n.up.queued().size() == (size_t)b && pieces(3).empty() && pieces(7).empty() &&
 	      io.wakes == std::vector<uint64_t>{ t + 5 * MS } && n.counts.checkpoints_pushed == 1);	// to node 3 first (C1)
 	// pulled meanwhile (by node 3, to which they go): on its way, until its last piece to 3 has left: 5 ms, and its
@@ -1073,7 +1081,7 @@ void test_checkpoint_pieces()
 	}
 	Record r;
 	std::vector<Name> names;
-	const uint64_t until = t + 5 * MS + (uint64_t)b * n.up.ns(lay.datagram_max);
+	const uint64_t until = t + 5 * MS + (uint64_t)b * n.link.ns(default_link.datagram_max);
 	CHECK(io.reads.empty() && io.out.size() == 1 && io.out[0].first == 3 && why_of(io.out[0].second) == REC_NO &&
 	      unpack_record(io.out[0].second.data, r, names) && names == (std::vector<Name>{ Name{ (uint8_t)(V_CHECKPOINT | NAME_COMING), 0, 0, 0 } }) &&
 	      io.out[0].second.h.aux == (int32_t)((until - t - 1) / MS + 1));
@@ -1082,7 +1090,7 @@ void test_checkpoint_pieces()
 	const uint64_t free1 = n.up.free_at();
 	n.link_free(free1);		// the link free: a millisecond of the pieces, to 3 first
 	const std::vector<int> first = pieces(3);
-	CHECK(!first.empty() && (int)first.size() <= b && first[0] == 0 && n.up.free_at() - free1 <= MS + n.up.ns(lay.datagram_max) &&
+	CHECK(!first.empty() && (int)first.size() <= b && first[0] == 0 && n.up.free_at() - free1 <= MS + n.link.ns(default_link.datagram_max) &&
 	      (n.up.queued().empty() || io.wakes.back() == n.up.free_at()));	// more waiting: woken once the link is free again
 	for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
 		n.link_free(n.up.free_at());
@@ -1096,7 +1104,7 @@ void test_checkpoint_pieces()
 		if (x == 3 && m.h.type == K_CHECKPOINT)
 			to3.push_back(m);
 	auto storer = [&](FakeIo &o) {
-		auto s = std::make_unique<NodeProtocol>(lay, 3, o);
+		auto s = std::make_unique<NodeProtocol>(lay, default_link, set, 3, o);
 		s->start(1 * S, 1, lay.stores[3]);
 		s->loaded(1 * S + 1, s->load_epoch, true);
 		return s;
@@ -1191,7 +1199,7 @@ void test_checkpoint_pieces()
 		for (size_t i = 0; i + 2 < ps.size(); i++)
 			in(*s2, ps[i]);
 		std::vector<Msg> more = asks(io3b);	// asked on as they came: not the two lost
-		const uint64_t last = t3, due = last + lay.ns(lay.set.quiet_ms) + s2->down.trip_of(4);
+		const uint64_t last = t3, due = last + ms_ns(set.quiet_ms) + s2->down.trip_of(4);
 		for (uint64_t u = last + s2->tick_ns(); u < due; u += s2->tick_ns())
 			s2->tick(u);
 		CHECK(asks(io3b).empty());
@@ -1212,7 +1220,7 @@ void test_checkpoint_pieces()
 		const uint64_t last = u;
 		auto pulls = [&] { return (int)asks(io3c).size(); };
 		CHECK(pulls() >= 1);
-		const uint64_t quiet = lay.ns(lay.set.quiet_ms) + s3->down.trip_of(4), wait = lay.ns(lay.set.wait_in_ms), gone = lay.ns(lay.set.gone_ms);
+		const uint64_t quiet = ms_ns(set.quiet_ms) + s3->down.trip_of(4), wait = ms_ns(set.wait_in_ms), gone = ms_ns(set.gone_ms);
 		uint64_t t1 = 0;
 		int lost = 0;
 		for (u = last + s3->tick_ns(); u < last + quiet + 2 * s3->tick_ns() && !lost; u += s3->tick_ns()) {
@@ -1253,7 +1261,7 @@ void test_checkpoint_pieces()
 		CHECK(s4->requests.at(1).kept.coming.count(x0) && s4->keeps_checkpoint(s4->requests.at(1), 0, 0));
 		s4->keep_checkpoint(1, 0, 0, io.flash.at({ 1, 0, 0 }));
 		io3d.out.clear();
-		s4->tick(u += lay.ns(lay.set.quiet_ms) + MS);
+		s4->tick(u += ms_ns(set.quiet_ms) + MS);
 		int pulls = 0;
 		for (const auto &[x, m] : io3d.out)
 			pulls += m.h.type == K_PULL;
@@ -1310,7 +1318,7 @@ void test_checkpoint_pieces()
 	// Asked straight by node 3, which says it does not hear node 4 (relay_heard): node 4 answers straight and through
 	// one other node too, as it does a value, not through every node a question to node 3 would go through
 	{
-		lay.set.relay_heard = true;
+		set.relay_heard = true;
 		FakeIo io3f;
 		auto s6 = storer(io3f);
 		uint64_t u = 9 * S;
@@ -1323,7 +1331,7 @@ void test_checkpoint_pieces()
 			rx.shard = lay.home(x);
 			n.message(u += 1000, record_msg(rx, x));
 		}
-		CHECK(n.relays(3, lay.set.relays).size() == 4);
+		CHECK(n.relays(3, set.relays).size() == 4);
 		Msg m = k[0];
 		m.h.flags = (uint16_t)(m.h.flags & ~HEARD);	// node 3 does not hear node 4
 		io.out.clear();
@@ -1334,7 +1342,7 @@ void test_checkpoint_pieces()
 		int through[2] = { 0, -1 }, straight = 0;
 		answers(through, &straight);
 		CHECK(straight == (int)wanted(k[0]).size() && through[0] == straight && through[1] >= 0);
-		lay.set.relay_heard = false;
+		set.relay_heard = false;
 	}
 	// Node 4's link up busy for long (what it sends first, its values, goes first): what node 3 asks waits there.
 	// Asked again, it is not queued again, and node 3 is told it is coming and for how long (NAME_COMING); node 3
@@ -1365,7 +1373,7 @@ void test_checkpoint_pieces()
 		const uint64_t told = u + (uint64_t)(io.out[0].second.h.aux - 1) * MS;
 		s7->message(u += 1000, Msg(io.out[0].second));
 		CHECK(s7->requests.at(1).kept.coming.at(x0).asked.told >= told);
-		const uint64_t gone = lay.ns(lay.set.gone_ms);
+		const uint64_t gone = ms_ns(set.gone_ms);
 		uint64_t heard_t = u;
 		int early = 0;
 		for (u += s7->tick_ns(); u < told + gone - MS; u += s7->tick_ns()) {
@@ -1380,7 +1388,7 @@ void test_checkpoint_pieces()
 				break;
 		}
 		CHECK(early == 0 && s7->requests.at(1).kept.coming.count(x0) && s7->there(4));
-		for (; u < told + gone + 2 * lay.ns(lay.set.quiet_ms) + S && s7->requests.at(1).kept.coming.count(x0); u += s7->tick_ns()) {
+		for (; u < told + gone + 2 * ms_ns(set.quiet_ms) + S && s7->requests.at(1).kept.coming.count(x0); u += s7->tick_ns()) {
 			if (u - heard_t >= 100 * MS) {
 				s7->message(u, Msg(to3[0]));
 				heard_t = u;
@@ -1397,6 +1405,7 @@ void test_checkpoint_pieces()
 namespace {
 struct Pusher {
 	Layout lay;
+	Settings set;
 	FakeIo io;
 	std::unique_ptr<NodeProtocol> n;
 	std::vector<int> st;
@@ -1404,10 +1413,11 @@ struct Pusher {
 	Record r0;	// node 0's
 	explicit Pusher(int every)
 	{
-		lay = layout_of(2, 2, 8, 3, 0);
-		lay.set.guard = false;
-		lay.set.checkpoint_every = every;
-		n = std::make_unique<NodeProtocol>(lay, 4, io);
+		lay = ring_layout(2, 2, 8, 3, 0);
+		set = settings_for_tests();
+		set.guard = false;
+		set.checkpoint_every = every;
+		n = std::make_unique<NodeProtocol>(lay, default_link, set, 4, io);
 		n->start(1 * S, 1, lay.stores[4]);
 		n->loaded(1 * S + 1, n->load_epoch, true);
 		Request q;
@@ -1465,7 +1475,7 @@ struct Pusher {
 		Want w;
 		w.name = Name{ V_CHECKPOINT, 0, 0, step };
 		w.how = WANT_THESE;
-		w.count = (uint16_t)pieces_in(io.flash.at({ 1, 0, step }).size(), lay.datagram_max);
+		w.count = (uint16_t)pieces_in(io.flash.at({ 1, 0, step }).size(), default_link.datagram_max);
 		w.first = (uint16_t)first;
 		w.pieces.assign((size_t)(count + 7) / 8, 0);
 		for (int k = 0; k < count; k++)
@@ -1492,7 +1502,7 @@ void test_push_copies_in_turn()
 	NodeProtocol &n = *p.n;
 	const std::vector<int> &st = p.st;
 	CHECK(st.size() >= 3);
-	const int b = burst_pieces(n.lay);
+	const int b = n.link.burst_pieces();
 	n.up.set_free_at(p.t + 5 * S);	// the link busy with values for 5 s
 	p.take(0);
 	CHECK(p.c().checkpoints.copies.size() == 1 && p.c().checkpoints.copies[0].to == st[0] && n.up.queued().size() == (size_t)b);
@@ -1527,7 +1537,7 @@ void test_push_copies_in_turn()
 	CHECK(to.size() > 8 && to == want);
 	// step 1 taken while the link is busy and a copy's pieces wait: its bytes not kept; once there is room, its copy
 	// to st[0] begins, read again, and goes straight; node 0 is heard, st[0] never directly (relay_heard)
-	p.lay.set.relay_heard = true;
+	p.set.relay_heard = true;
 	p.sent.clear();
 	n.up.set_free_at(p.t + S);
 	n.message(p.t, p.ask(st[2], 0, b, 4));
@@ -1548,7 +1558,7 @@ void test_push_copies_in_turn()
 	}
 	CHECK(std::find(p.begun().begin(), p.begun().end(), std::make_pair(1, st[0])) != p.begun().end() && relayed == 0 &&
 	      n.counts.checkpoints_answered == answered && n.counts.checkpoints_pushed_bytes > pushed);
-	p.lay.set.relay_heard = false;
+	p.set.relay_heard = false;
 	CHECK(!p.io.logged("WRONG"));
 }
 
@@ -1595,7 +1605,7 @@ void test_push_copy_clock()
 	};
 	CHECK(on());
 	uint64_t u = p.t, left = 0;
-	for (; u <= begun + busy + 2 * n.lay.ns(n.lay.set.gone_ms) && on(); u += 25 * MS) {
+	for (; u <= begun + busy + 2 * ms_ns(n.set.gone_ms) && on(); u += 25 * MS) {
 		n.tick(u);
 		if (n.up.free_at() <= u)
 			n.link_free(u);
@@ -1603,7 +1613,7 @@ void test_push_copy_clock()
 		if (!left && std::any_of(p.sent.begin(), p.sent.end(), [&](const auto &e) { return std::get<1>(e) == x; }))
 			left = u;
 	}
-	CHECK(left >= begun + busy && !on() && u >= left + n.lay.ns(n.lay.set.gone_ms) && u <= left + n.lay.ns(n.lay.set.gone_ms) + S);
+	CHECK(left >= begun + busy && !on() && u >= left + ms_ns(n.set.gone_ms) && u <= left + ms_ns(n.set.gone_ms) + S);
 	CHECK(!n.up.pushed({ 1, Name{ V_CHECKPOINT, 0, 0, 0 }, x }));
 	CHECK(!p.io.logged("WRONG"));
 }
@@ -1625,7 +1635,7 @@ void test_push_new_pusher()
 	p.drain();
 	CHECK(!n.pushes_by_record(c, n.id, true) && p.sent.empty() && c.checkpoints.copies.empty());
 	c.heard.top = 2;	// the last stage has done step 2
-	const uint64_t until = p.t + 4 * n.lay.ns(n.lay.set.poll_ms);
+	const uint64_t until = p.t + 4 * ms_ns(n.set.poll_ms);
 	for (uint64_t u = p.t; u <= until; u += 25 * MS) {	// node 0 heard of no more
 		n.tick(u);
 		p.io.give_reads(n, u);
@@ -1645,10 +1655,11 @@ void test_push_new_pusher()
 // last step and every checkpoint_every tokens after, never at the request's last step; none without checkpoints
 void test_checkpoint_steps()
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
-	lay.set.checkpoint_every = 8;
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 8;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);
+	NodeProtocol n(lay, default_link, set, 4, io);
 	RequestState c;
 	c.known.M = 7;		// steps 0-6 the prompt's chunks
 	c.known.last = 30;
@@ -1660,11 +1671,11 @@ void test_checkpoint_steps()
 		return v;
 	};
 	CHECK(steps() == (std::vector<int32_t>{ 0, 1, 2, 3, 4, 5, 6, 14, 22 }));	// chunks_kept 1: every chunk
-	lay.set.chunks_kept = 3;
+	set.chunks_kept = 3;
 	CHECK(steps() == (std::vector<int32_t>{ 2, 5, 6, 14, 22 }));
-	lay.set.prompt_checkpoints = false;
+	set.prompt_checkpoints = false;
 	CHECK(steps() == (std::vector<int32_t>{ 6, 14, 22 }));
-	lay.set.prompt_checkpoints = true;
-	lay.set.checkpoint_every = 0;
+	set.prompt_checkpoints = true;
+	set.checkpoint_every = 0;
 	CHECK(steps().empty());
 }

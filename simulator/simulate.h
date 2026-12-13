@@ -49,11 +49,6 @@ struct Result {
 	double bytes = 0;		// delivered (a value's pieces are messages each)
 };
 
-inline uint64_t ns(double s)
-{
-	return (uint64_t)(s * 1e9);
-}
-
 bool parse(Options &o, const std::vector<std::string> &args);			// options.cpp
 std::string describe(const Options &o);						// ... the switches a run had
 bool schedule(Simulation *sim, const std::string &fault, double &last);		// faults.cpp
