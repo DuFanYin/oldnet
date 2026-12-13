@@ -1799,6 +1799,29 @@ void test_load_failed()
 	CHECK(n.shard == 0 && io.loads == 3);
 }
 
+// A node on another shard, ready, told that the shard cannot be computed there after all (a shard of stage 0 whose
+// rows of the tables none of the nodes that hold them gave: runtime/rows.h): back to its home shard, as when its
+// load failed; the client, seeing the shard without it, assigns another
+void test_cannot_compute()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	lay.set.guard = false;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	n.message(2 * S, assign_msg(1, n.record_version, 8, {}));
+	n.loaded(3 * S, n.load_epoch, true);
+	CHECK(n.shard == 1 && n.ready && io.loads == 2);
+	const uint64_t v = n.record_version;
+	const uint32_t e = n.load_epoch;
+	n.loaded(4 * S, e, false);
+	CHECK(n.shard == 0 && !n.ready && io.loads == 3 && n.record_version > v && n.load_epoch != e);
+	CHECK(io.logged("could not load shard 1 (it cannot be computed here)"));
+	n.loaded(5 * S, e, false);	// another request's step said so too: of the load before, dropped
+	CHECK(n.shard == 0 && io.loads == 3);
+}
+
 // R1: a node whose home shard could not be loaded (its memory empty) stays on it, and loads it again
 // after a while; then again, while it cannot
 void test_home_load_failed()

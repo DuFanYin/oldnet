@@ -54,6 +54,7 @@ void test_steps_again();
 void test_start_at_zero();
 void test_load_failed();
 void test_home_load_failed();
+void test_cannot_compute();
 void test_heard_of();
 // checkpoints.cpp
 void test_checkpoints_client();
@@ -200,6 +201,7 @@ int main()
 	test_steps_again();
 	test_load_failed();
 	test_home_load_failed();
+	test_cannot_compute();
 	test_heard_of();
 	printf("protocol-tests: %d checks passed\n", checks);
 	return 0;

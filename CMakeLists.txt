@@ -2,7 +2,7 @@
 # Built inside the container against the ggml that third_party/llama.cpp builds:
 #   cmake -S . -B build && cmake --build build -j
 cmake_minimum_required(VERSION 3.20)
-project(OldNet CXX)
+project(OldNet C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ set(LLAMA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp)
 set(LLAMA_BIN ${LLAMA}/build/bin)
 
 # A restrained subset of C++: no exceptions, errors end the process.
-add_compile_options(-march=native -Wall -Wextra -fno-exceptions)
+add_compile_options(-march=native -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
 # -DSANITIZE=ON: AddressSanitizer and UndefinedBehaviorSanitizer (a build directory of its own)
 option(SANITIZE "build with ASan and UBSan" OFF)
 if(SANITIZE)
@@ -79,12 +79,13 @@ add_test(NAME model-tests COMMAND model-tests)
 
 # runtime/: the protocol on real nodes and clients. Library runtime is what a client needs too (sockets, the
 # log, the loop, the process, the plan, the endpoint); library node is a node's own (the compute side on the
-# model, its shard, its CPU's turns, its storage, fetching shards). The client has no model and links no ggml.
+# model, its shard, its CPU's turns, its storage, fetching shards, the tables' rows across the network). The client
+# has no model and links no ggml.
 add_library(runtime STATIC runtime/net.cpp runtime/log.cpp runtime/loop.cpp runtime/process.cpp runtime/plan.cpp
             runtime/endpoint.cpp)
 target_link_libraries(runtime protocol pthread)
 add_library(node STATIC runtime/budget.cpp runtime/compute.cpp runtime/shard.cpp runtime/turns.cpp runtime/store.cpp
-            runtime/fetch.cpp)
+            runtime/fetch.cpp runtime/rows.cpp)
 target_link_libraries(node runtime protocol model pthread)
 add_executable(runtime-tests tests/runtime_tests.cpp)
 target_link_libraries(runtime-tests node)
@@ -95,7 +96,7 @@ add_executable(client runtime/client.cpp)
 target_link_libraries(client runtime protocol pthread)
 
 # tools/: programs on top of the parts, not part of the system
-# model-info: what the model holds, and a node's memory by the budget (analysis/layouts.py reads its --costs and
+# model-info: what the model holds, and a node's memory by the budget (src/analysis/layouts.py reads its --costs and
 # --layouts)
 add_executable(model-info tools/model_info.cpp)
 target_link_libraries(model-info node runtime protocol model pthread)
@@ -111,3 +112,15 @@ target_link_libraries(dump-ref llama ggml ggml-base ggml-cpu)
 # pad-bench: one shard's steps with the device's time charged (model/pad.h)
 add_executable(pad-bench tools/pad_bench.cpp)
 target_link_libraries(pad-bench node runtime protocol model pthread)
+
+# src/emulator/: the emulator's programs in C (the rest of it is Python). launch enters an emulated node's network
+# namespace and groups and execs a program there; burn keeps a hardware thread busy beside the nodes
+# (src/emulator/cgroup.py); the probes are what the emulator's checks run in the nodes (src/emulator/validate/), in
+# build/probes/
+add_executable(launch src/emulator/launch.c)
+add_executable(burn src/emulator/burn.c)
+foreach(probe matvec stream latency scheduling)
+  add_executable(probe-${probe} src/emulator/validate/probes/${probe}.c)
+  target_link_libraries(probe-${probe} m)
+  set_target_properties(probe-${probe} PROPERTIES OUTPUT_NAME ${probe} RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/probes)
+endforeach()

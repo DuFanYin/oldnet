@@ -197,8 +197,45 @@ void World::NodeIo::compute(Job &&j)
 	r.job = std::move(j);
 	r.no = ++w.serial;
 	r.ready = true;
+	// a node of stage 0 that does not hold the tables has the step's rows from one that does first, its CPU free
+	// meanwhile; from none: the shard cannot be computed here, as one whose load failed (the runtime's: the state
+	// lost, the load failed)
+	std::optional<uint64_t> rows;
+	if (!bad && w.lay.first_stage(f.shard) && !w.lay.holds_tables(id)) {
+		if (!(rows = w.rows_ns(id, r.job.T))) {
+			w.rows_none++;
+			w.answer(id, [&W = w, e = f.load_epoch, req_id, v = r.job.state_version](NodeProtocol &k) {
+				k.lost(W.now, e, req_id, v);
+				k.loaded(W.now, e, false);
+			});
+			return;
+		}
+		r.ready = false;
+		w.rows_remote++;
+	}
+	const uint64_t no = r.no;
 	f.runs[req_id] = std::move(r);
+	if (rows)
+		w.later_for(id, *rows, [&W = w, n = id, req_id, no] {
+			Fake &g = W.nodes[n].fake;
+			auto it = g.runs.find(req_id);
+			if (it != g.runs.end() && it->second.no == no) {
+				it->second.ready = true;
+				W.schedule(n);
+			}
+		});
 	w.schedule(id);
+}
+
+std::optional<uint64_t> World::rows_ns(int n, int T) const
+{
+	for (const int h : rows_order(lay, n))
+		if (running(h) && conn(n, h))
+			return latency(n, h, 12 + (size_t)T * fc.rows_embd * 4) +
+			       latency(h, n, 8 + (size_t)((double)T * fc.rows_embd * fc.row_embd_bytes)) +
+			       latency(n, h, 12 + (size_t)T * fc.rows_ple * 4) +
+			       latency(h, n, 8 + (size_t)((double)T * fc.rows_ple * fc.row_ple_bytes));
+	return std::nullopt;
 }
 
 // the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it

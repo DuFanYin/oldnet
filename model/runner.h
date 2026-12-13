@@ -89,18 +89,29 @@ struct Exchange {
 size_t graph_meta_bytes(int P);
 
 // The graphs a Runner keeps (decode steps' and prompt chunks', graph_cache.h), and what became of them
-// since it was made. bytes: the kept graphs' metadata and buffers.
+// since it was made. bytes: the kept graphs' metadata and buffers. Each is named once, in GRAPH_STATS (X(type,
+// name)); each() gives every one with its name.
+#define GRAPH_STATS(X) \
+	X(size_t, kept) X(size_t, bytes) \
+	X(size_t, most)		/* the most bytes kept at once */ \
+	X(uint64_t, built)	/* graphs built, kept or not */ \
+	X(uint64_t, again)	/* kept graphs run again */ \
+	X(uint64_t, evicted)	/* kept graphs dropped to stay within the cap */ \
+	/* besides the kept graphs, the most at once of: the Runner's scratch (the metadata of graphs as they are \
+	   built, and the allocator's buffer of those not kept, which grows to the largest of them); a graph built \
+	   to be kept and not kept (run once beside the kept ones); ggml's work buffer (the CPU's, as large as the \
+	   largest op's work: its inputs converted for a matrix product) */ \
+	X(size_t, scratch_most) X(size_t, refused_most) X(size_t, work_most)
 struct GraphStats {
-	size_t kept = 0, bytes = 0;
-	size_t most = 0;		// the most bytes kept at once
-	uint64_t built = 0;		// graphs built, kept or not
-	uint64_t again = 0;		// kept graphs run again
-	uint64_t evicted = 0;		// kept graphs dropped to stay within the cap
-	// besides the kept graphs, the most at once of: the Runner's scratch (the metadata of graphs as they are
-	// built, and the allocator's buffer of those not kept, which grows to the largest of them); a graph built
-	// to be kept and not kept (run once beside the kept ones); ggml's work buffer (the CPU's, as large as the
-	// largest op's work: its inputs converted for a matrix product)
-	size_t scratch_most = 0, refused_most = 0, work_most = 0;
+#define X(t, n) t n = 0;
+	GRAPH_STATS(X)
+#undef X
+	template <class F> void each(F &&f) const
+	{
+#define X(t, n) f(#n, n);
+		GRAPH_STATS(X)
+#undef X
+	}
 };
 
 // What a Runner keeps of graphs at most, in bytes, as a step begins (graph_cache.h); 0: none. Measured with

@@ -9,11 +9,14 @@
 #include "runtime/mem.h"
 #include "runtime/net.h"
 
-ShardSlot::ShardSlot(const Plan &p, ggml_backend_t be_, Turns &cpu_, Hooks hooks_)
-	: plan(p), be(be_), cpu(cpu_), hooks(std::move(hooks_))
+ShardSlot::ShardSlot(const Plan &p, int id_, ggml_backend_t be_, Turns &cpu_, Hooks hooks_)
+	: plan(p), id(id_), be(be_), cpu(cpu_), hooks(std::move(hooks_))
 {
 	GgufModel g;
 	g.open(plan.model);
+	for (int t = 0; t < TAB_N; t++)
+		tables[t] = table_info(g, (TableId)t, true);
+	paths = g.paths;
 	budget = layout_budget(g, plan.lay, plan.graph_cap, plan.memory, plan.sock);
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
@@ -97,6 +100,7 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t t0 = now_ns();
 	cpu.lock();
 	runner.reset();
+	remote.reset();
 	model.reset();
 	epoch = a.epoch;
 	if (!a.stored && a.from < 0) {	// nothing to read it from
@@ -119,6 +123,16 @@ void ShardSlot::read(const Ask &a)
 	}
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
+	if (plan.lay.first_stage(a.shard) && !plan.lay.holds_tables(id)) {	// its rows from those that hold them
+		std::vector<std::pair<std::string, int>> holders;
+		for (const int h : rows_order(plan.lay, id))
+			holders.emplace_back(plan.addr[h].first, plan.addr[h].second + ROWS_PORT_OFFSET);
+		remote = std::make_unique<RemoteRows>(std::move(holders), model->tables, [this, no = a.no] {
+			std::lock_guard<std::mutex> g(mu);
+			return stopping || stale(no);
+		});
+		runner->rows = remote.get();
+	}
 	// a product's compute (model/pad.h): the plan's table, made for every node of the run, or measured here
 	const uint64_t c0 = now_ns();
 	std::string told;	// for the log
@@ -131,6 +145,7 @@ void ShardSlot::read(const Ask &a)
 		const std::string sib = runner->pad.calibrate(be, plan.lay.set.chunk_len, model->hp.n_used, stop);
 		if (stop()) {
 			runner.reset();
+			remote.reset();
 			model.reset();
 			cpu.unlock();
 			return;
@@ -142,9 +157,9 @@ void ShardSlot::read(const Ask &a)
 	}
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
-	// the shard in storage, and what of it is read at load: its tables (tables.h: the token embeddings,
-	// the n-gram table) are read a few rows a token, so they are fetched but not read now; a read a tensor
-	const double tables = (double)model->table_bytes(), read = (double)model->w.bytes, bytes = read + tables;
+	// the shard's weights, read from storage a read a tensor (fetched first if not stored); its tables (tables.h:
+	// the token embeddings, the n-gram table) are read a few rows a step, from this node's storage or another's
+	const double read = (double)model->w.bytes;
 	const uint64_t tensors = model->w.index.size();
 	const Slice s = slice;
 	cpu.unlock();
@@ -154,7 +169,7 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t read_took = now_ns() - t0;
 	uint64_t r0 = t0;		// when the shard was there to read
 	if (!a.stored) {		// fetched from another node's storage first (fetch.h)
-		if (!fetch(a, bytes, tables)) {
+		if (!fetch(a, read)) {
 			failed(a.epoch);
 			return;
 		}
@@ -164,17 +179,18 @@ void ShardSlot::read(const Ask &a)
 	const uint64_t want = plan.dev.storage.ns(tensors, (uint64_t)read);
 	if (want > read_took && !wait_ns(want - read_took, a.no))
 		return;			// a newer load
-	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB, and %.2f GiB of tables read by rows) "
-	     "in %.1f s", a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
-	     tables / 1073741824.0, (now_ns() - r0) / 1e9);
+	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB; the tables' rows read %s) in %.1f s",
+	     a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
+	     !plan.lay.first_stage(a.shard) ? "nowhere" : plan.lay.holds_tables(id) ? "here" : "from the nodes that hold them",
+	     (now_ns() - r0) / 1e9);
 	if (!told.empty())
 		logf("products' costs: %s", told.c_str());
 	hooks.loaded(a.epoch, true);
 }
 
-// the shard fetched from node from's storage (as many bytes as the shard's); false if it could not be,
+// the shard fetched from node from's storage (as many bytes as the shard's weights); false if it could not be,
 // or a newer load was asked meanwhile
-bool ShardSlot::fetch(const Ask &a, double bytes, double tables)
+bool ShardSlot::fetch(const Ask &a, double bytes)
 {
 	const uint64_t c0 = now_ns();
 	const auto &[fip, fport] = plan.addr[a.from];
@@ -185,8 +201,8 @@ bool ShardSlot::fetch(const Ask &a, double bytes, double tables)
 		logf("could not fetch shard %d from node %d (%.1f s)", a.shard, a.from, (now_ns() - c0) / 1e9);
 		return false;
 	}
-	logf("fetched shard %d from node %d (%.2f GiB, %.2f GiB of it tables) in %.1f s", a.shard, a.from,
-	     bytes / 1073741824.0, tables / 1073741824.0, (now_ns() - c0) / 1e9);
+	logf("fetched shard %d from node %d (%.2f GiB) in %.1f s", a.shard, a.from, bytes / 1073741824.0,
+	     (now_ns() - c0) / 1e9);
 	return true;
 }
 
@@ -195,6 +211,7 @@ void ShardSlot::failed(uint32_t epoch_)
 {
 	cpu.lock();
 	runner.reset();
+	remote.reset();
 	model.reset();
 	cpu.unlock();
 	hooks.loaded(epoch_, false);

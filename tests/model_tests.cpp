@@ -347,7 +347,7 @@ static void test_step_rows()
 
 // ---- how the device's time is charged
 
-// a Milk-V Duo 256M's numbers, as emulator/devices.py gives them
+// a Milk-V Duo 256M's numbers, as src/emulator/devices.py gives them
 static Device duo()
 {
 	Device d;

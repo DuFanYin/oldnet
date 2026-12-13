@@ -7,7 +7,8 @@
 // both reach, as the relay feature does).
 //
 // A fixed point over steps. A node can do step i of its stage when it holds the state after step
-// i - 1 and can get the step's input (stage 0: the prompt, or the token of step i - 1; the others:
+// i - 1 and can get the step's input (stage 0: the prompt, or the token of step i - 1, and the step's rows of the
+// tables: it holds them, or talks both ways with a node that holds them and runs; the others:
 // what the stage before hands on), and, for every other shard of its stage, that shard's partial sums of step
 // i: some node it reaches holds them, or some node on that shard that it reaches does the step too
 // (the largest such set of nodes: those that lack a shard are taken out until none does). What a node
@@ -185,6 +186,15 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 				near_client[x] = near_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && reach(x, lay.N + (int)i));
 		}
 	auto client_near = [&](int x) { return near_client[x] != 0; };
+	// the tables' rows: held, or from a node that holds them (runtime/rows.h: a connection, no relay)
+	auto rows_near = [&](int x) {
+		if (lay.holds_tables(x))
+			return true;
+		for (int h = 0; h < N; h++)
+			if (lay.holds_tables(h) && running(h) && conn(x, h))
+				return true;
+		return false;
+	};
 	auto allreduces = [&](int q, int32_t i) { return n_allreduces(q, div.final(i)); };
 
 	// the states held (World::held): each node's own to begin with, and the checkpoints it can take, by holder;
@@ -297,7 +307,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 						in = has(x, { REQ, 0, 0 }) || client_near(x);
 					else
 						in = has(x, { TOK, 0, i - 1 }) || (client_near(x) && client_tokens > (size_t)(i - (M - 1) - 1));
-					if (in)
+					if (in && (g > 0 || rows_near(x)))
 						can.push_back(x);
 				}
 				for (bool out_ = true; out_ && !can.empty();) {	// those that lack a shard's partial sums go
@@ -425,16 +435,22 @@ World::Times World::times() const
 		return ar * a + pull(lay.ns(s.wait_in_ms), input(T));
 	};
 	// step: its pieces (World::piece_ns), the head's all-reduce's included, on the slowest node, after a step
-	// of each other request (one CPU; theirs taken as chunks) and a snapshot; its values over the links, a
-	// compute side's answer for each piece; its all-reduces in slices, each a trip more and an answer more (the
-	// slices' sums, added, go after the slices); with datagrams lost or late, every one of its values pulled (far
-	// more than are lost)
+	// of each other request (one CPU; theirs taken as chunks), a snapshot and its rows of the tables; its values
+	// over the links, a compute side's answer for each piece; its all-reduces in slices, each a trip more and an
+	// answer more (the slices' sums, added, go after the slices); with datagrams lost or late, every one of its
+	// values pulled (far more than are lost)
 	double slowest = 1;
 	for (double x : slow)
 		slowest = std::max(slowest, x);
 	auto compute = [&](int T) { return piece_ns(T) / 1e9 * (ar + 1) * slowest; };
+	// a node of stage 0 that does not hold the tables has a step's rows first: a question and its answer a table
+	// (World::rows_ns)
+	auto rows = [&](int T) {
+		return link(12 + 4.0 * T * fc.rows_embd, 1) + link(8 + (double)T * fc.rows_embd * fc.row_embd_bytes, 1) +
+		       link(12 + 4.0 * T * fc.rows_ple, 1) + link(8 + (double)T * fc.rows_ple * fc.row_ple_bytes, 1);
+	};
 	auto step = [&](int T) {
-		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot +
+		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot + rows(T) +
 			     link(values(T), per_stage) + (ar + 1) * lay.ns(fc.cb_ms) + (sliced(T) ? ar * (link(0, 1) + lay.ns(fc.cb_ms)) : 0);
 		return x + (net.loss > 0 || net.late > 0 ? pulls(T) : 0);
 	};

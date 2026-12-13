@@ -131,7 +131,7 @@ Plan read_plan(const std::string &path)
 		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
 	if (p.threads > 1 && p.dev.padded())
 		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
-	// the device's numbers are the plan's (emulator/devices.py), none taken for granted here
+	// the device's numbers are the plan's (src/emulator/devices.py), none taken for granted here
 	if (p.dev.padded() && !(cache_kib > 0 && p.dev.gbs > 0))
 		die("plan %s: a pad line needs the device's bandwidth and cache_kib (each above 0)", path.c_str());
 	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)

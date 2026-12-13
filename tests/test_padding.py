@@ -1,5 +1,5 @@
 """experiments.run's emulated CPUs (placement.default_cpus, placement.refusal): the CPUs a run takes, what it
-refuses; the options; and the device's numbers the plan gives a node (emulator/devices.py).
+refuses; the options; and the device's numbers the plan gives a node (src/emulator/devices.py).
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
 """
@@ -93,7 +93,7 @@ class Options(unittest.TestCase):
 
 
 class Device(unittest.TestCase):
-    """the device's numbers a node is charged by come from emulator/devices.py through the plan's lines"""
+    """the device's numbers a node is charged by come from src/emulator/devices.py through the plan's lines"""
 
     def test_lines(self):
         self.assertEqual(padding_lines("duo256m", 1), ["pad 21.4 21.4 0.4", "cache_kib 512"])

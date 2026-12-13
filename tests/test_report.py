@@ -1,13 +1,11 @@
 """experiments.run's report from a run directory's files: on made-up files with a seen.json, and --report on
-runs of runs/runtime/ against the summary.txt they wrote (those runs have no seen.json: what their files do not
-hold is left out, and the memory comes from mem.tsv's rows, rounded to 0.01 MiB).
+runs of runs/runtime/ against the summary.txt they wrote, word for word.
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
 """
 import contextlib
 import io
 import json
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +13,24 @@ from pathlib import Path
 from experiments.run import RUNS, cli
 from experiments.run.report import report
 
-RUNS_TRIED = ("1211-072215-sp-r1", "1211-072637-sp-r2", "1211-032746-s5-512-k25")
-STEPS = ("   {t} node {i}: steps: decode 3 (computing 0.300 s, at all-reduces 0.150 s, for the CPU 0.000 s); prompt 1 "
-         "of 4 tokens (computing 0.400 s, at all-reduces 0.100 s, for the CPU 0.000 s); late 0.010 s")
+RUNS_TRIED = ("1213-135340-c30",)
+# a node's counts lines: two as a node wrote them, the steps' made up
+NET = ("   {t} node {i}: counts net in_tcp=2 in_udp=28825 in_mc=41119 in_bytes=82097080 out_tcp=0 "
+       "out_udp=50609 out_mc=60520 out_bytes=138457881 lost=0 connections_out=0 connections_in=0")
+PROTOCOL = ("   {t} node {i}: counts protocol pushed=3418 pushed_bytes=75466008 pushed_rule_l=9 "
+            "pushed_rule_l_bytes=753828 pushed_away=0 pushed_away_bytes=0 rule_l_times=2 pushed_rule_l_all=0 "
+            "answered=805 answered_bytes=16277748 checkpoints_pushed=0 checkpoints_pushed_bytes=0 "
+            "checkpoints_answered=0 checkpoints_answered_bytes=0 states_given=2 states_given_bytes=39569132 "
+            "pulls=374 pulls_at_once=9 pulled_partials=354 pulled_inputs=0 pulled_tokens=20 asked=93 "
+            "asked_say=43 pulled_pieces=281 repaired=0 repaired_bytes=0 bulk_asks=0 "
+            "partials_whole_bytes=14737408 allreduce_in_bytes=77504512 allreduce_sums=3280 said_no=80 "
+            "pieces_whole=3296 pieces_again=0 pieces_wrong=0 pieces_taken=60632 pieces_not_taken=4732 "
+            "caught_behind=0 promises_kept=14 lost_by_order=268 refused=0 moves=0 held_most=18514272 "
+            "held_most_request=12714144 held_now=6136012 pre_most=1 told_older=0 incarnations_learnt=0 "
+            "chunks_ahead_most=4")
+STEPS = ("   {t} node {i}: counts steps decode_steps=3 decode_compute_ns=300000000 decode_allreduce_ns=150000000 "
+         "decode_cpu_ns=0 decode_late_ns=10000000 prompt_steps=1 prompt_tokens=4 prompt_compute_ns=400000000 "
+         "prompt_allreduce_ns=100000000 prompt_cpu_ns=0 prompt_late_ns=0")
 
 
 class MadeUp(unittest.TestCase):
@@ -26,9 +39,12 @@ class MadeUp(unittest.TestCase):
                          "--fault", "kill:1@5"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "node0.log").write_text(STEPS.format(t=9.0, i=0) + "\n   1.0 node 0: loaded shard 0 (layers 0-1, "
-                                                                    "0.10 GiB read) in 2.0 s\n")
-            (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + STEPS.format(t=4.0, i=1) + "\n")
+            def counts(t, i):
+                return "\n".join(x.format(t=t, i=i) for x in (NET, PROTOCOL, STEPS)) + "\n"
+
+            (d / "node0.log").write_text(counts(9.0, 0) + "   1.0 node 0: loaded shard 0 (layers 0-1, 0.10 GiB read) "
+                                                          "in 2.0 s\n")
+            (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1))
             (d / "client0.out").write_text("tokens 1 2 3\nms 1000.0 1500.0 2000.0\nrecomputations 0 assigns 1\n")
             seen = {"took": 3.0, "pending": [[5.0, "kill", 1]], "crashed": [1], "oom": [], "unanswered": [1],
                     "started": [[0, 1], [1, 2]], "memory": None, "noise": [{"tag": "requests", "other_cpu": 0.01,
@@ -44,17 +60,16 @@ class MadeUp(unittest.TestCase):
         self.assertIn("node 1: \n", text + "\n")        # restarted, no shard lines: its line all the same
         self.assertIn("faults that never happened (the requests ended first): kill:1@5", text)
         self.assertIn("padding slept, woken after the work was due: 0.02 s of 1.4 s computing", text)
+        self.assertIn("sent, all nodes: 276.9 MB (0 tcp, 101218 udp, 121040 multicast), dropped going out 0", text)
         self.assertIn("  == CPU busy outside the node cgroups", text)
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)
 
 
-def number(line):
-    return [float(x) for x in re.findall(r"\d+\.\d+", line)]
-
-
 class Regenerated(unittest.TestCase):
-    """--report on runs without seen.json, against their summary.txt"""
+    """--report on runs of this host, against their summary.txt: the same report, word for word, from the same
+    files and seen.json. Runs whose nodes wrote their counts as they do now (runtime/log.h); one not here is
+    skipped."""
 
     def check(self, name):
         d = RUNS / name
@@ -64,26 +79,10 @@ class Regenerated(unittest.TestCase):
             out = Path(tmp) / "summary-report.txt"
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = cli.report_dir(d, out)
-            new = out.read_text().splitlines()
-        old = (d / "summary.txt").read_text().splitlines()
-        self.assertEqual(rc, 0 if old[-1].startswith("PASS") else 1)
-        # what the files do not hold: left out of the new, said so in one line
-        gone = ("the cgroup's peak since it was made", "cgroups that reached memory.max", "== CPU busy outside",
-                "others on a node's own CPU")
-        old_kept = [x for x in old if not any(g in x for g in gone)]
-        self.assertTrue(new[-2].startswith("  not in the run's files"))
-        new_kept = new[:-2] + new[-1:]
-        self.assertEqual(len(old_kept), len(new_kept))
-        for o, n in zip(old_kept, new_kept, strict=True):
-            if o.startswith("  memory"):        # from mem.tsv's rows: 0.01 MiB, and moves of a quarter MiB
-                self.assertEqual(re.sub(r"\d+\.\d+", "#", o), re.sub(r"\d+\.\d+", "#", n))
-                for x, y in zip(number(o), number(n), strict=True):
-                    self.assertLessEqual(abs(x - y), 0.15, f"{o} / {n}")
-            elif o.startswith(("PASS", "FAIL")):   # the requests' time from the clients' logs
-                self.assertEqual(o.split(" (")[0], n.split(" (")[0])
-                self.assertLessEqual(abs(number(o)[0] - number(n)[0]), 0.5)
-            else:
-                self.assertEqual(o, n)
+            new = out.read_text()
+        old = (d / "summary.txt").read_text()
+        self.assertEqual(rc, 0 if old.splitlines()[-1].startswith("PASS") else 1)
+        self.assertEqual(old, new)
 
     def test_runs(self):
         for name in RUNS_TRIED:

@@ -49,3 +49,17 @@ void stage_switches(Layout &lay, int k)
 	for (int n = 0; n < lay.N; n++)
 		lay.leaf[n] = lay.stage(lay.home(n)) / std::max(k, 1);
 }
+
+std::vector<int> rows_order(const Layout &lay, int n)
+{
+	std::vector<int> near, far;
+	for (int k = 1; k <= lay.N; k++) {
+		const int h = (n + k) % lay.N;
+		if (h == n || !lay.holds_tables(h))
+			continue;
+		const bool same = n < (int)lay.leaf.size() && h < (int)lay.leaf.size() && lay.leaf[h] == lay.leaf[n];
+		(same ? near : far).push_back(h);
+	}
+	near.insert(near.end(), far.begin(), far.end());
+	return near;
+}

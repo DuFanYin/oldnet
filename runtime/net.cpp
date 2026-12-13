@@ -97,6 +97,69 @@ int connect_error(int fd)
 	return err;
 }
 
+int connect_once(const std::string &ip, int port, int ms, const std::function<bool()> &give_up)
+{
+	int err = 0;
+	const int fd = connect_begin(ip, port, err);
+	if (fd < 0)
+		return -1;
+	for (int waited = 0; err == EINPROGRESS;) {
+		pollfd q = { fd, POLLOUT, 0 };
+		const int r = poll(&q, 1, GIVE_UP_MS);
+		if (r > 0)
+			err = connect_error(fd);
+		else if (r < 0 && errno != EINTR)
+			err = errno;
+		else if ((waited += r == 0 ? GIVE_UP_MS : 0) >= ms || give_up())
+			err = ETIMEDOUT;
+	}
+	if (err) {
+		close(fd);
+		return -1;
+	}
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+	return fd;
+}
+
+bool send_all(int fd, const void *p, size_t n)
+{
+	const char *c = (const char *)p;
+	while (n) {
+		const ssize_t w = send(fd, c, n, MSG_NOSIGNAL);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0)
+			return false;
+		c += w;
+		n -= (size_t)w;
+	}
+	return true;
+}
+
+bool recv_all(int fd, void *p, size_t n, int ms, const std::function<bool()> &give_up)
+{
+	char *c = (char *)p;
+	while (n) {
+		pollfd q = { fd, POLLIN, 0 };
+		int waited = 0, r0;
+		while ((r0 = poll(&q, 1, std::min(GIVE_UP_MS, ms - waited))) == 0 || (r0 < 0 && errno == EINTR)) {
+			waited += r0 == 0 ? std::min(GIVE_UP_MS, ms - waited) : 0;
+			if (waited >= ms || give_up())
+				return false;
+		}
+		if (r0 < 0)
+			return false;
+		const ssize_t r = recv(fd, c, n, 0);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			return false;
+		c += r;
+		n -= (size_t)r;
+	}
+	return true;
+}
+
 int connect_to(const std::string &ip, int port, int timeout_ms, const std::function<bool()> &give_up)
 {
 	sockaddr_in a;

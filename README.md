@@ -5,7 +5,7 @@ A 35B model on a crowd of small compute nodes, each too small to hold more than 
 1. The fewest nodes that can hold the model (224) are already the fastest for one stream: more nodes add no speed, measured against one machine holding the whole model.
 2. So the nodes beyond them go to surviving: with the model in its 224 shards, how large a fraction of 256 to 1024 nodes can be killed at once and it still answers.
 
-The repository is three things: the system (`model/`, `protocol/`, `runtime/`, `simulator/`, C++), the emulator it runs on (`emulator/`, Python), and the experiments on it (`experiments/`, `analysis/`, Python). The compute nodes are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, a node pads its CPU work to the device's, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
+The repository is three things: the system (`model/`, `protocol/`, `runtime/`, `simulator/`, C++), the emulator it runs on (`src/emulator/`, Python), and the experiments on it (`src/experiments/`, `src/analysis/`, Python). The compute nodes are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, a node pads its CPU work to the device's, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
 
 ![emulator architecture](docs/figures/arch.svg)
 
@@ -42,10 +42,11 @@ tools/          C++: model-check (the model against llama.cpp), dump-ref (llama.
                 memory by the budget)
 tests/          protocol-tests, runtime-tests, model-tests (C++); the Python's unit tests; check.sh, the whole
                 check of a change, and sim_outputs.sh, the simulation's outputs it compares
-emulator/       the emulator: nodes, topologies (topologies/), devices, resctrl, netem, running programs in
-                nodes; validate/: how faithful it is, and the probes it runs
-experiments/    runs of the runtime, the model against llama.cpp, the llama.cpp baseline
-analysis/       layouts, the performance model, the odds of surviving, the first phase's analysis, figures
+src/            the Python, three packages (uv run -m <package>):
+  emulator/     the emulator: nodes, topologies (topologies/), devices, resctrl, netem, running programs in
+                nodes (launch.c, burn.c); validate/: how faithful it is, and the probes it runs
+  experiments/  runs of the runtime, the model against llama.cpp, the llama.cpp baseline
+  analysis/     layouts, the performance model, the odds of surviving, the first phase's analysis, figures
 docs/           documentation; results/; figures/
 Dockerfile      the container's image
 runs/           not tracked: runtime/ (experiments.run's runs), emulator-up/ (what the emulator has up),
@@ -68,6 +69,7 @@ docker run -d --name oldnet --init --cpuset-cpus 0-7,32-39 --memory 128g --memor
   -v $S:$S -v oldnet-ccache:/ccache -w $S oldnet:26.04 sleep infinity
 docker exec -u root oldnet chown ubuntu /ccache
 docker exec oldnet uv sync
+docker exec oldnet sh -c 'cmake -S . -B build && cmake --build build -j16'   # the C++, and the emulator's C programs
 # after every start of the container: the model's files on a RAM disk (32 GiB), which runs read from
 docker exec -u root oldnet sh -c 'mkdir -p /models-ram && mount -t tmpfs -o size=33g tmpfs /models-ram && chown ubuntu /models-ram'
 docker exec oldnet sh -c 'cp -L models/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf /models-ram/'
@@ -78,14 +80,14 @@ docker exec oldnet sh -c 'cp -L models/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf 
 - Node setup (namespaces, cgroups, qdiscs) runs as root in the container (`docker exec -u root oldnet ...`); builds and everything else run as the default `ubuntu` user (uid 1000, like the host user).
 - Inside the container, kill only processes you started; never signal PID 1 (`docker-init`), or the container exits.
 - The repository is mounted at the same path as on the host.
-- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages, run from the repository's root as `uv run -m <package>[.<module>]`. Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/; `uv run --group lint ruff check` must pass. The image sets `PYTHONDONTWRITEBYTECODE`, so what runs as root leaves no root-owned bytecode in the tree.
+- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages under `src/`, which `uv sync` installs editable into `.venv/`; run them from the repository's root as `uv run -m <package>[.<module>]`. The emulator's programs in C (`launch.c`, `burn.c` and the probes) are built by CMake with the rest, into `build/`. Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/; `uv run --group lint ruff check` must pass. The image sets `PYTHONDONTWRITEBYTECODE`, so what runs as root leaves no root-owned bytecode in the tree.
 
 ## Use
 
 ```bash
 docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
-docker exec -u root oldnet uv run -m emulator check emulator/topologies/tree32.toml
-docker exec -u root oldnet uv run -m emulator up emulator/topologies/tree32.toml
+docker exec -u root oldnet uv run -m emulator check src/emulator/topologies/tree32.toml
+docker exec -u root oldnet uv run -m emulator up src/emulator/topologies/tree32.toml
 docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
 docker exec -u root oldnet uv run -m emulator exec all --print -- hostname -I
 docker exec -u root oldnet uv run -m emulator down
@@ -106,7 +108,7 @@ docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]  # all of a ch
 Runs ([docs/experiments.md](docs/experiments.md)):
 
 ```bash
-docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
-docker exec oldnet python3 -m experiments.run --stages 2 --P 2 --replicas 2 --fault kill:1@2
+docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
+docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --fault kill:1@2
 docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
 ```

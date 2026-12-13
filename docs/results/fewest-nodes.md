@@ -6,9 +6,9 @@ The first part of the project ([README](../../README.md)): on compute nodes each
 
 ## Setup
 
-- **Nodes**: each equivalent to a Milk-V Duo 256M on its Arm core ([emulator.md](../emulator.md), `emulator/devices.py`): memory bandwidth capped at 0.4 GB/s by resctrl, the CPU padded to 22.4 times slower than a host thread, 200 MiB of memory (`memory.max`: a node that needs more is killed), a 100 Mbit port with 0.2 ms of delay, all on one switch; time dilation 1 (the cap's steps of 1/8 GB/s do not fit 0.4 GB/s divided by 4).
+- **Nodes**: each equivalent to a Milk-V Duo 256M on its Arm core ([emulator.md](../emulator.md), `src/emulator/devices.py`): memory bandwidth capped at 0.4 GB/s by resctrl, the CPU padded to 22.4 times slower than a host thread, 200 MiB of memory (`memory.max`: a node that needs more is killed), a 100 Mbit port with 0.2 ms of delay, all on one switch; time dilation 1 (the cap's steps of 1/8 GB/s do not fit 0.4 GB/s divided by 4).
 - **Host**: CCD 0-2, 15 threads of each (45 threads, one resctrl group each: a group's cap holds for whichever of its nodes runs). Nodes take turns on threads (`--placement interleave`: node i on thread i mod 45, cores first), so that the 16 nodes of a stage, which compute at once, are on 16 different cores, and the stages, which compute one after another, share them. With CCD 0-1 alone (16 cores) a stage would land on both threads of a core; the runs checked this before they started the nodes.
-- **Layouts** (`analysis/layouts.py`): split layers in stages of 16, the most a layer splits over (QSA has 16 query heads, Gated DeltaNet 16 key heads), each stage a range of whole layers. 640 nodes = 40 stages of one layer each is the most nodes a layout without copies can use; beyond it, nodes can only be replicas or spare nodes (the second part), which compute nothing for one stream.
+- **Layouts** (`src/analysis/layouts.py`): split layers in stages of 16, the most a layer splits over (QSA has 16 query heads, Gated DeltaNet 16 key heads), each stage a range of whole layers. 640 nodes = 40 stages of one layer each is the most nodes a layout without copies can use; beyond it, nodes can only be replicas or spare nodes (the second part), which compute nothing for one stream.
 - **Runs**: one request, the first reference prompt, 32 tokens, every token checked against the same split in one process, bit for bit; the single machine against llama.cpp's tokens. Per-token times are the decode's mean, emulated time (equal to wall clock at dilation 1). Each layout was run two or three times.
 
 The runs are the first phase's, under `runs/engine/emu*-duo256m-*` (2026-12-08, 19:16 to 20:14).
@@ -74,5 +74,5 @@ The model fitted on Pi 5 runs ([performance-model.md](performance-model.md)), mo
 ## What the emulation leaves out
 
 - The nodes' kernels: the network of all nodes runs in the host's kernel, on the experiment's CPUs (other users and the kernel took up to 24-35% of a node's thread at times); see waiting on all-reduces above.
-- The Duo's numbers are from public benchmarks, not a device at hand (`emulator/devices.py`); the conclusions rest on the structure (bytes fixed, a cost per stage, at most 16 nodes a layer, a slice of at most three layers a node), which holds for any device, while the seconds would move with them.
+- The Duo's numbers are from public benchmarks, not a device at hand (`src/emulator/devices.py`); the conclusions rest on the structure (bytes fixed, a cost per stage, at most 16 nodes a layer, a slice of at most three layers a node), which holds for any device, while the seconds would move with them.
 - One stream only: with several requests in flight more stages would work on different requests at once, and throughput would grow with the nodes.

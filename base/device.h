@@ -1,6 +1,6 @@
 // The device a node stands for, as its time is charged (docs/compute.md, Nodes as devices): what its CPU, its
 // memory and its storage cost. The numbers come from the run's plan (runtime/plan.h), which takes them from
-// emulator/devices.py; none is fixed here.
+// src/emulator/devices.py; none is fixed here.
 #pragma once
 #include <cstddef>
 #include <cstdint>

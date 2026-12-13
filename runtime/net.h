@@ -27,7 +27,7 @@ constexpr int TCP_BUF = 32 << 10;
 // questions, answers); a datagram that does not fit is lost there, and its piece pulled as any lost.
 constexpr int64_t DATAGRAM_CHARGE = 2304, SMALL_DATAGRAMS = 128;
 // The device's limits on what one socket may ask for its buffers, receiving and sending: its OS image's
-// net.core.rmem_max and wmem_max (the plan's socket_max line, from emulator/devices.py). A fact of the device, as
+// net.core.rmem_max and wmem_max (the plan's socket_max line, from src/emulator/devices.py). A fact of the device, as
 // its memory is: the budget's buffers must fit them, or the plan is refused (runtime/budget.h). 0: not said.
 struct SocketMax {
 	int64_t rmem = 0, wmem = 0;
@@ -61,6 +61,15 @@ int accept_one(int lfd);				// blocking; -1 if none could be taken
 // given: asked at least every 200 ms) says so
 int connect_to(const std::string &ip, int port, int timeout_ms, const std::function<bool()> &give_up = {});
 void tune(int fd);		// a TCP socket's options: no Nagle, TCP_BUF, TCP_TIMEOUT_MS, keepalives
+
+// A blocking socket's n bytes sent, or received waiting no longer than ms for each piece (give_up() asked every
+// GIVE_UP_MS meanwhile): false on an error, the end, a wait too long or give_up()
+constexpr int GIVE_UP_MS = 200;
+bool send_all(int fd, const void *p, size_t n);
+bool recv_all(int fd, void *p, size_t n, int ms, const std::function<bool()> &give_up = [] { return false; });
+// a TCP socket connected to ip:port, tuned and blocking, once: -1 when it is refused, or not made within ms, or
+// give_up() says so (asked every GIVE_UP_MS)
+int connect_once(const std::string &ip, int port, int ms, const std::function<bool()> &give_up);
 
 // a non-blocking TCP socket connecting to ip:port, tuned: -1 if it could not even begin (a bad address, no
 // sockets left), else the socket, with err 0 (connected), EINPROGRESS (being made: writable once it is over,

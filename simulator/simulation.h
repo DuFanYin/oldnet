@@ -45,6 +45,7 @@ struct Result {
 	int recomputations = 0, ended_broken = 0;
 	int pre = 0, pre0 = 0;		// n_pre: the most requests a node had in their prompt at once; of stage 0
 	uint64_t assigns = 0, moves = 0, refused = 0, delivered = 0, hash = 0;
+	uint64_t rows_remote = 0;	// steps whose rows of the tables came from another node (World::rows_ns)
 	double bytes = 0;		// delivered (a value's pieces are messages each)
 };
 

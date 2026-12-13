@@ -5,7 +5,7 @@ The system runs Qwen4-35B-A3B Q4_K_M (35B parameters, 20 GiB) over many small no
 ## Roles
 
 - **Shards.** The model is laid out as G stages of P shards: stage g holds a range of layers, and shard (g, k) holds rank k's slice of every layer of that range (with P = 1, the whole layers: a pipeline); the last stage's shards also hold rows of the output head. A run has S = G × P shards, numbered q = g × P + k.
-- **Nodes.** Every node is always on one shard: at the start its home shard (node n's is n mod S), later another only when a client assigns it. The nodes on a shard are its replicas, and every one of them computes every step: none is first among them. A node's storage holds a few shards (at the start its home shard and the next c − 1) and checkpoints of requests' states; a node loads a shard from its storage, or fetches it first from a node that stores it.
+- **Nodes.** Every node is always on one shard: at the start its home shard (node n's is n mod S), later another only when a client assigns it. The nodes on a shard are its replicas, and every one of them computes every step: none is first among them. A node's storage holds a few shards (at the start its home shard and the next c − 1) and checkpoints of requests' states; a node loads a shard from its storage, or fetches its weights first from a node that stores it. The tables a step of stage 0 reads a few rows of stay where the layout put them: a node whose storage holds a shard of stage 0 holds them, and a node on stage 0 that does not reads each step's rows from one that does.
 - **Clients.** A request has a client. It hands the request to stage 0, pulls the tokens, polls every node for its record every poll period (a node gone for it less often), and makes the protocol's two decisions: it assigns a node to a shard no node is on, and recomputes the request when a shard has no usable state of it.
 - **A token's way.** Stage 0's nodes take a step's tokens (a chunk of the prompt, or the token before). Each layer has two all-reduces: every shard of the stage gives its partial sum, and every node adds the stage's partial sums in rank order, so every node of the stage ends the step with the same hidden state, bit for bit. The stage hands the hidden state on to the next stage's nodes. In the last stage each shard's best token of its rows of the head is its partial sum at one more all-reduce, and the best of them is the step's token, which stage 0 takes for the next step and the client pulls.
 - **Values by name.** Everything the nodes exchange is a value with a name: what it is, the stage or shard it is made on, the step. The same name is the same bits whoever computed it, so a value is taken from anyone who has it. One node of a shard pushes what it computes to the nodes that need it; a node that lacks a value pulls it by name.
@@ -28,7 +28,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 |---|---|
 | `gguf_model` | GGUF files and their metadata |
 | `weights` | a node's tensors: mapped, in its own memory, repacked; its slice of each with split layers; where each goes without reading it (`placed`: the kinds of a layout's weights); a read that stops when told |
-| `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as stored, from a `RowSource` (the model's files: `FileRows`), and as floats |
+| `tables` | the tables a step reads a few rows of (the token embeddings, the PLE n-gram table): not weights; the rows a step reads, as stored, from a `RowSource` (the model's files: `FileRows`; another node's, asked: `runtime/rows.h`), and as floats |
 | `model` | hyper-parameters, loading a node's slice (`Slice`), an all-reduce's sum (`reduce_partials`), a request's state on the node's layers (`State`: saved and loaded whole, for a snapshot or a checkpoint) |
 | `graph` | the model's ops on ggml (llama.cpp's graph for this model) |
 | `runner` | one step (`Runner`): one graph, or three per layer cut at the all-reduces, whose partial sums go through an `Exchange` |
@@ -65,7 +65,7 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 
 ### runtime/: the protocol in real processes
 
-Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `process`, `plan`, `endpoint`); `node` is a node's own (`budget`, `compute`, `shard`, `turns`, `store`, `fetch`) and alone links the model and ggml.
+Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `process`, `plan`, `endpoint`); `node` is a node's own (`budget`, `compute`, `shard`, `turns`, `store`, `fetch`, `rows`) and alone links the model and ggml.
 
 | file | what |
 |---|---|
@@ -73,16 +73,17 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `client.cpp` | program `client`: one request's client |
 | `budget` | a node's memory from the plan, item by item (`Budget`): the layers divided by `model/budget.h`, the most each item holds, the chunks of a prompt in flight what fits the plan's memory (the node's protocol keeps to them) and the UDP sockets' buffers, which must fit the device's socket limits (the plan's `socket_max`: `bufs_over` in `net.h`; a node the host's kernel does not give them does not start: `udp_bufs_short`); a node whose budget does not fit the plan's memory or the device's socket limits does not start ([compute.md](compute.md#memory)) |
 | `compute` | the compute side on the model: a thread per request, the all-reduces and their sum, snapshots, restores |
-| `shard` | the node's shard: read (fetched first if its storage does not hold it) on a thread of its own, held under the CPU; a load stops where it is when the node ends or a newer load comes, and leaves nothing a restart would take for read |
+| `shard` | the node's shard: read (its weights fetched first if its storage does not hold it; on stage 0 its rows asked of the nodes that hold the tables if this one does not) on a thread of its own, held under the CPU; a load stops where it is when the node ends or a newer load comes, and leaves nothing a restart would take for read |
 | `turns` | the node's CPU, one holder at a time, taken in turn (`Turns`): the steps of fewer tokens first, then the lower request number |
 | `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's, at most `conn_max` each way; UDP; multicast to its stage; what waits to go out and what is being read, each within a budget, what comes in handled as it is read; at `conn_max` the connection in idle longest asked to end (a close alone is a process gone); a client's address, learnt from its datagrams and carried by what a node passes on from it |
 | `loop` | the one thread that runs the protocol and its network: an epoll of its sockets, timers, functions other threads post and signals; the sockets read and written by coroutines |
 | `net` | sockets: TCP, UDP, multicast; the UDP sockets' buffers as the kernel gives them (`udp_bufs_short`), forced no further than the device's limits |
-| `log` | the process's log, from any thread, written at once, to stderr: a pipe or a socket to the system's logger (a file there waits for its file system; `experiments.run`'s `LogWriter`) |
+| `log` | the process's log, from any thread, written at once, to stderr: a pipe or a socket to the system's logger (a file there waits for its file system; `experiments.run`'s `LogWriter`); a counts line (`CountsLine`): `counts`, its kind, then name=value, each count named once, where its struct is |
 | `process` | what a node's or a client's process does first (signals to its loop, file descriptors) and last |
 | `store` | a node's storage, which outlives its process: its incarnation, the shards it stores, checkpoints (each written whole or not at all; at the end what waits is written, a read back stops) |
-| `fetch` | fetching a shard from a node whose storage holds it (`SERVE_MAX` at once from a node, the others told to wait) |
-| `plan` | the plan file every node and client of a run reads (`experiments/run/` writes it) |
+| `fetch` | fetching a shard's weights from a node whose storage holds it (`SERVE_MAX` at once from a node, the others told to wait) |
+| `rows` | the tables' rows a step of stage 0 reads, for a node that does not hold the tables: a node that holds them answers `ROWS_SERVED` nodes at once at its storage's pace (`RowServer`); the asking node asks one at a time, those under its own access switch first (`RemoteRows`); when none answers, the node cannot compute the shard and goes back to its home shard |
+| `plan` | the plan file every node and client of a run reads (`src/experiments/run/` writes it) |
 | `mem.h` | glibc's malloc tuned for a node with little memory |
 
 ### simulator/: the protocol of a whole run in one process
@@ -109,7 +110,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `model_check/` | program `model-check`: the model against llama.cpp's tensors and tokens, layer by layer, split in one process; with `--gen`, the tokens a run of nodes must give (a request cut into steps as the protocol cuts it) |
 | `dump_ref.cpp` | program `dump-ref`: llama.cpp's reference outputs |
 | `pad_bench.cpp` | program `pad-bench`: one shard's steps with the device's time charged; each op as it was charged (`--ops`), with the bytes it moved to and from memory (`--meter`, resctrl's counter); each graph kept after each step, its key, metadata and buffer (`--graphs`) |
-| `model_info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `analysis/layouts.py`), a node's memory by the budget (`--budget` of a plan, `--layout` of G x P, `--layouts` of every layout, for `analysis/layouts.py`) |
+| `model_info.cpp` | program `model-info`: the model's tensors (`--info`), the bytes each layer reads and stores (`--costs`, for `src/analysis/layouts.py`), a node's memory by the budget (`--budget` of a plan, `--layout` of G x P, `--layouts` of every layout, for `src/analysis/layouts.py`) |
 | `freq_lock.sh` | the host's cores of an experiment locked to one clock for a timed run, and put back (run on the host as root; [emulator.md](emulator.md#cpu)) |
 
 ### tests/
@@ -117,14 +118,14 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | file | what |
 |---|---|
 | `protocol/` | program `protocol-tests`: the protocol's rules one by one on given messages and records, a file by part (`main.cpp` runs them in order, `harness.h` is what they share) |
-| `runtime_tests.cpp` | program `runtime-tests`: the runtime's parts that need no model: fetching a shard, a node's storage of checkpoints, the plan file, an all-reduce's sum, the CPU's turns (`Turns`), the loop and the endpoint on the loopback (what they hold within their budgets, the connections within `conn_max`, nothing lost when one is asked to end, the UDP sockets' buffers, and a size over the host's limit named) |
+| `runtime_tests.cpp` | program `runtime-tests`: the runtime's parts that need no model: fetching a shard, the tables' rows asked of another node, a node's storage of checkpoints, the plan file, an all-reduce's sum, the CPU's turns (`Turns`), the loop and the endpoint on the loopback (what they hold within their budgets, the connections within `conn_max`, nothing lost when one is asked to end, the UDP sockets' buffers, and a size over the host's limit named) |
 | `model_tests.cpp` | program `model-tests`: the model's parts that need no model file: which graphs a `Runner` keeps (`GraphCache`), the rows a step reads of the tables (`step_rows`, `ple_rows`), how the device's time is charged (`CpuPad`: the roofline, a product reading weights, storage, work outside a graph, no weights in a file mapping), the division of the layers among stages (`divide_layers`, against every division of a few layers), the graphs a node keeps (`graphs_kept`: every count of graph C, the QSA blocks, the head, the cap), a step's scratch and the page tables |
 | `test_*.py` | the Python's unit tests (`uv run -m unittest discover -s tests`): `experiments.run`'s readers, report, padding and placement, the device's numbers in the plan, a node's memory by the budget, the emulator's statistics and topologies |
-| `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 13 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, three runs of the runtime on this host |
+| `check.sh` | the whole check of a change: a build with no warning, `ctest`, the simulation's 13 standard outputs against a base's, ruff, the Python's tests, the emulator's config check; with `--model`, `model_check`; with `--local`, four runs of the runtime on this host |
 | `sim_outputs.sh` | the simulation's 13 standard outputs, which a change that keeps the protocol's behaviour must leave byte for byte the same |
 
 ### Around it
 
-- `emulator/`: the emulator the nodes run on ([emulator.md](emulator.md)); `emulator/validate/`: how faithful it is.
-- `experiments/`: runs of the runtime on this host or on the emulator, the model against llama.cpp, the llama.cpp baseline ([experiments.md](experiments.md)).
-- `analysis/`: layouts, the performance model, the odds of surviving, the first phase's analysis and the figures.
+- `src/emulator/`: the emulator the nodes run on ([emulator.md](emulator.md)); `src/emulator/validate/`: how faithful it is.
+- `src/experiments/`: runs of the runtime on this host or on the emulator, the model against llama.cpp, the llama.cpp baseline ([experiments.md](experiments.md)).
+- `src/analysis/`: layouts, the performance model, the odds of surviving, the first phase's analysis and the figures.

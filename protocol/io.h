@@ -89,7 +89,9 @@ struct Compute {
 	virtual void snapshot(uint32_t req_id, uint32_t state_version) = 0;	// asked between steps; then NodeProtocol::snapshot_ready
 	virtual void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) = 0;
 	// load shard (from >= 0: fetched from that node's storage into this one's first, then
-	// NodeProtocol::stored) as load epoch `load_epoch`: every state goes; then NodeProtocol::loaded
+	// NodeProtocol::stored) as load epoch `load_epoch`: every state goes; then NodeProtocol::loaded. A failed
+	// loaded may also come after one that said it was done: the shard cannot be computed here (a shard of stage 0
+	// whose table rows none of the nodes that hold the tables gives: Layout::holds_tables), as if it had not loaded
 	virtual void load(int shard, int from, uint32_t load_epoch) = 0;
 };
 

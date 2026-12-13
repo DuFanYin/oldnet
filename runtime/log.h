@@ -10,3 +10,17 @@
 
 void log_since(uint64_t t0);		// the origin, a CLOCK_MONOTONIC time in ns
 void log_line(const std::string &line);
+
+// A counts line: "counts", its kind, then name=value for each count, in the order given, each a whole number.
+// A struct's counts are named once, where it is defined: its each() gives every one with its name (its X macro:
+// NODE_COUNTS, ENDPOINT_COUNTS, STEP_TIMES, GRAPH_STATS); a prefix tells apart two of one kind. experiments.run
+// reads the last line of each kind a node wrote, whatever its names.
+struct CountsLine {
+	std::string s;
+	explicit CountsLine(const char *kind) : s(std::string("counts ") + kind) {}
+	void put(const std::string &name, uint64_t v) { s += ' ' + name + '=' + std::to_string(v); }
+	template <class C> void add(const C &c, const char *prefix = "")
+	{
+		c.each([&](const char *name, uint64_t v) { put(prefix + std::string(name), v); });
+	}
+};

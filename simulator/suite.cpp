@@ -19,6 +19,8 @@ struct Scenario {
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	std::vector<uint64_t> each = {};	// the attempt of each request at the end, when they differ
+	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the
+					// tables: Layout::holds_tables), else none does
 };
 
 int suite(const Options &base)
@@ -144,6 +146,18 @@ int suite(const Options &base)
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
 		    "--fault", "kill:19@10", "--fault", "kill:20@10", "--fault", "kill:21@10" },
 		  2, lost_lo + 12, lost_hi + 13, 1, "holders cannot go on", "shard 0's other node goes to shard 7, its shard fetched first (+ 12 s)" },
+		// The tables are held by the nodes that store a shard of stage 0 (homes 7, 8, 0, 1, 2: they store 3 shards
+		// from their home). Shard 0's nodes killed, and with them the others of the shards of its storers 7 and 8 and
+		// of stage 0's other shards: every node that holds the tables and is left is alone on its shard and stays,
+		// and the node assigned (the lowest-numbered that can go, of shards 3 - 6) holds none: it fetches shard 0's
+		// weights from node 7 or 8 and has each step's rows from a node that holds the tables (runtime/rows.h).
+		// (Written before its first run.)
+		{ "j  shard 0 lost, the node assigned without the tables",
+		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:16@10", "--fault",
+		    "kill:17@10", "--fault", "kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10", "--fault", "kill:20@10" },
+		  2, lost_lo + 12, lost_hi + 13, 1, "holders cannot go on",
+		  "as h: its weights fetched first (+ 12 s); then every step of shard 0 with its rows from another node", nullptr, {},
+		  true },
 		{ "i  the client cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, 1, g0 - 0.03, g0 + 0.1, 0, "",
 		  "nothing changes: it asks them through other nodes" },
 		// The client cannot reach shard 4's nodes, the nodes can, and nobody passes questions on (relay off): the
@@ -295,14 +309,17 @@ int suite(const Options &base)
 		for (const auto &[why, n] : r.why)
 			if (why != "information there" && ("|" + std::string(s.why) + "|").find("|" + why + "|") == std::string::npos)
 				miss += " a recomputation for \"" + why + "\"";
+		if ((r.rows_remote > 0) != s.rows_remote)
+			miss += " rows from another node in " + std::to_string(r.rows_remote) + " steps";
 		if (!r.ok)
 			miss += " problems";
 		std::string why;
 		for (const auto &[k, n] : r.why)
 			why += " " + std::to_string(n) + " x \"" + k + "\"";
 		printf("%-55s %s\n", s.name, miss.empty() ? "as predicted" : ("MISSED:" + miss).c_str());
-		printf("      measured: done %d, pause %.2f s, first %.2f s, total %.2f s, recomputations %d%s, moves %llu\n", r.done, r.pause,
-		       r.first, r.total, r.recomputations, why.c_str(), (unsigned long long)r.moves);
+		printf("      measured: done %d, pause %.2f s, first %.2f s, total %.2f s, recomputations %d%s, moves %llu%s\n", r.done, r.pause,
+		       r.first, r.total, r.recomputations, why.c_str(), (unsigned long long)r.moves,
+		       r.rows_remote ? (", rows from another node in " + std::to_string(r.rows_remote) + " steps").c_str() : "");
 		if (s.pause_lo >= 0)
 			printf("      predicted: %s; pause %.2f - %.2f s\n", s.says, s.pause_lo, s.pause_hi);
 		else

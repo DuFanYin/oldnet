@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "ggml-cpu.h"
+#include "runtime/log.h"
 
 static ggml_backend_t cpu_backend(int threads)
 {
@@ -16,7 +17,7 @@ static ggml_backend_t cpu_backend(int threads)
 
 RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore &d)
 	: plan(p), id(id_), loop(l), net(n), disk(d), backend{ cpu_backend(p.threads) },
-	  slot(p, backend.be, cpu,
+	  slot(p, id_, backend.be, cpu,
 	       { [this](const std::string &s) { logf("%s", s.c_str()); },
 		 [this](uint32_t epoch, bool ok) { later([epoch, ok](NodeProtocol &k) { k.loaded(now_ns(), epoch, ok); }); },
 		 [this](int shard) {
@@ -496,10 +497,18 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 	StepOut out;
 	spent.start = now_ns();
 	slot.runner->step(*c.st, in, out, plan.lay.P > 1 ? &ex : nullptr);
-	if (out.left) {		// left at an all-reduce: the state is half written
+	if (out.left) {		// left at an all-reduce, or its rows not had: the state is half written
 		c.st.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
 			lost(load_epoch_, c.id, j.state_version);
+		if (slot.rows_lost()) {	// none of the nodes that hold the tables gave them (rows.h): the shard
+					// cannot be computed here, as one whose load failed (the protocol goes back
+					// to its home shard, and the client puts another node on this one)
+			logf("request %u step %d: the tables' rows could not be had: the shard cannot be computed here",
+			     c.id, j.step);
+			lost(load_epoch_, c.id, j.state_version);
+			later([load_epoch_](NodeProtocol &k) { k.loaded(now_ns(), load_epoch_, false); });
+		}
 		return false;
 	}
 	spent.late = out.times.late;
@@ -570,22 +579,16 @@ void RealCompute::note_graphs()
 	graphs = g;
 }
 
-std::string RealCompute::times_line() const
+std::string RealCompute::counts_line() const
 {
-	const StepTimes &d = times[0], &p = times[1];
 	GraphStats g;
 	{
 		std::lock_guard<std::mutex> l(graphs_mu);
 		g = graphs;
 	}
-	char b[512];
-	snprintf(b, sizeof(b),
-		 "steps: decode %llu (computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); prompt %llu of %llu tokens "
-		 "(computing %.3f s, at all-reduces %.3f s, for the CPU %.3f s); late %.3f s; graphs kept %zu (%.2f MiB, at most "
-		 "%.2f MiB), built %llu, run again %llu, evicted %llu; the CPU let go mid-graph %llu times",
-		 (unsigned long long)d.steps, d.compute_ns / 1e9, d.allreduce_ns / 1e9, d.cpu_ns / 1e9, (unsigned long long)p.steps,
-		 (unsigned long long)p.tokens, p.compute_ns / 1e9, p.allreduce_ns / 1e9, p.cpu_ns / 1e9,
-		 (d.late_ns + p.late_ns) / 1e9, g.kept, g.bytes / 1048576.0, g.most / 1048576.0, (unsigned long long)g.built,
-		 (unsigned long long)g.again, (unsigned long long)g.evicted, (unsigned long long)(d.gave + p.gave));
-	return b;
+	CountsLine l("steps");
+	l.add(times[0], "decode_");
+	l.add(times[1], "prompt_");
+	l.add(g, "graphs_");
+	return l.s;
 }

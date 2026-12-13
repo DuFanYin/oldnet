@@ -17,7 +17,7 @@ A node is a set of processes that share:
 - with `[emulation] rdt`, a resctrl group that caps its memory bandwidth and its share of L3 (see below);
 - an EEVDF scheduler slice, set with `sched_setattr` before the program starts.
 
-`emulator/launch.c` enters all of them and execs the program, so its children inherit them; `emulator exec`, the emulator's checks and the experiments run everything through it.
+`src/emulator/launch.c` enters all of them and execs the program, so its children inherit them; `emulator exec`, the emulator's checks and the experiments run everything through it.
 
 All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different nodes compare directly, so timing across nodes needs no clock sync.
 
@@ -25,7 +25,7 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 
 ![The four topologies, 32 nodes, 4 per access switch](figures/topologies.svg)
 
-`emulator/network.py` turns the config into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph <config>` prints it. Four topologies, all made of the same parts:
+`src/emulator/network.py` turns the config into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph <config>` prints it. Four topologies, all made of the same parts:
 
 | topology | switches | links between switches |
 |---|---|---|
@@ -47,8 +47,8 @@ All nodes share the host's clock: `CLOCK_MONOTONIC` readings from different node
 - `quota` mode: every node may run on all the experiment's CPUs, and `cpu.max` caps it. The period is at least 1 ms / share, since cgroup v2 quotas are at least 1 ms. It is less accurate than `share` and lets nodes migrate.
 - Placement: `ccd` and `pack` put both threads of a core next to each other, core after core; `spread` uses the first thread of every core before any second thread. A node on a busy SMT sibling has about 57% of a free core's compute.
 - Slice: 0.3 ms by default. The host kernel has HZ=1000 and HRTICK off, so busy nodes on one CPU take turns of whole ticks: a 0.3 ms slice gives 1 ms turns, the kernel default (2.8 ms) gives 3 ms. `slice = "default"` keeps the kernel's.
-- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime charges its own work at the device's speed instead (the plan's `pad` line and the device's other numbers, [compute.md](compute.md#nodes-as-devices)): it charges each piece of work the device's time for it and sleeps until then, rather than throttling the cgroup, which keeps sub-millisecond timing intact (a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much), and charges memory-bound work at the device's bandwidth itself: it needs its thread only a few percent of a step, and `[emulation] burn` keeps the thread busy meanwhile, so that the core does not clock down (one shard's step, padding 14.2 ms on a core left idle while the node slept, 8.0 ms spinning until the same moments, 7.6 ms slept beside a burner): a burner (`emulator/burn.c`, a PAUSE loop at `SCHED_IDLE`) on each of the nodes' CPUs, in `nodes/burn<cpu>` with `cpu.idle` 1, so that a node takes the thread from it at once. A burner starts in its cgroup (through `launch`) and sets `SCHED_IDLE` and its CPU itself before it spins. The burners' CPU is not counted as others' use. Even a PAUSE loop slows the core's other thread (7.8 to 11.4 ms of CPU for a node's step there): with burners, put nodes on one thread of each core.
-- The clock and the other thread: a node's ops other than its products are charged a multiple of the host thread's CPU time, and its products a multiple of the host's cost in a table made once for the run, on an idle core before the nodes start (`experiments.run`), so a node is as fast as its core's clock and its core's other thread let it be: anything on the other thread slows its CPU work (a prompt step of a 14 x 16 node took 23-25% more charged time with every other thread busy, nothing with them idle), and so did a busy other thread while each node calibrated its own table. A run records, for each node thread, how busy its core's other thread was, and flags any over 10% (`emulator/harness.py`, `noise_lines`). The clock follows the host's load (the governor is `powersave` with boost up to 5.49 GHz). For a timed run the experiment's cores are locked to one clock with `tools/freq_lock.sh`, on the host as root (the container's `/sys` is read only); it does not touch the boost, keeps what it changed under `/run` and puts it back however it ends:
+- Compute speed: the emulator does not slow the CPU, and dilation divides wall-clock times, so in emulated time a node computes at several times a small machine's speed. The runtime charges its own work at the device's speed instead (the plan's `pad` line and the device's other numbers, [compute.md](compute.md#nodes-as-devices)): it charges each piece of work the device's time for it and sleeps until then, rather than throttling the cgroup, which keeps sub-millisecond timing intact (a CPU quota runs in slices of at least 1 ms, and would slow memory-bound work as much), and charges memory-bound work at the device's bandwidth itself: it needs its thread only a few percent of a step, and `[emulation] burn` keeps the thread busy meanwhile, so that the core does not clock down (one shard's step, padding 14.2 ms on a core left idle while the node slept, 8.0 ms spinning until the same moments, 7.6 ms slept beside a burner): a burner (`src/emulator/burn.c`, a PAUSE loop at `SCHED_IDLE`) on each of the nodes' CPUs, in `nodes/burn<cpu>` with `cpu.idle` 1, so that a node takes the thread from it at once. A burner starts in its cgroup (through `launch`) and sets `SCHED_IDLE` and its CPU itself before it spins. The burners' CPU is not counted as others' use. Even a PAUSE loop slows the core's other thread (7.8 to 11.4 ms of CPU for a node's step there): with burners, put nodes on one thread of each core.
+- The clock and the other thread: a node's ops other than its products are charged a multiple of the host thread's CPU time, and its products a multiple of the host's cost in a table made once for the run, on an idle core before the nodes start (`experiments.run`), so a node is as fast as its core's clock and its core's other thread let it be: anything on the other thread slows its CPU work (a prompt step of a 14 x 16 node took 23-25% more charged time with every other thread busy, nothing with them idle), and so did a busy other thread while each node calibrated its own table. A run records, for each node thread, how busy its core's other thread was, and flags any over 10% (`src/emulator/harness.py`, `noise_lines`). The clock follows the host's load (the governor is `powersave` with boost up to 5.49 GHz). For a timed run the experiment's cores are locked to one clock with `tools/freq_lock.sh`, on the host as root (the container's `/sys` is read only); it does not touch the boost, keeps what it changed under `/run` and puts it back however it ends:
 
   ```bash
   tools/freq_lock.sh check                              # locks left from before (exit 1 if any)
@@ -77,7 +77,7 @@ LLM decode is bound by memory bandwidth, and the nodes share the host's: one CCD
 
 With one node per logical CPU and a 2.5 GB/s cap, a node streamed 2.49 GB/s alone and 2.42 GB/s with 14 others running; a Q4 matvec over 64 MB ran at 2.48 and 2.40 GB/s. Two nodes per logical CPU that are both busy take turns on it, so each gets half (1.21 GB/s): give each node its own thread when all of them may run at once.
 
-The cap holds for a node that reads for a long while, not for one that reads in short bursts: reading 2.4 ms and sleeping 3.1 ms, a node capped at 2.5 GB/s read at 4.24 GB/s while reading, 1 ms on and off at 3.58, 10 ms at 2.94; 180 ms on and 1.3 s off (a pipeline node's pattern) at 2.58, continuously at 2.55 ([emulator.md](results/emulator-checks.md#bursts-burst)). A node of split layers computes in short pieces between all-reduces, so it reads faster than the profile; the first phase's runs measured each node's bandwidth with resctrl's monitoring counters, and `analysis/analyze.py` reports split layers' times also scaled to the cap.
+The cap holds for a node that reads for a long while, not for one that reads in short bursts: reading 2.4 ms and sleeping 3.1 ms, a node capped at 2.5 GB/s read at 4.24 GB/s while reading, 1 ms on and off at 3.58, 10 ms at 2.94; 180 ms on and 1.3 s off (a pipeline node's pattern) at 2.58, continuously at 2.55 ([emulator.md](results/emulator-checks.md#bursts-burst)). A node of split layers computes in short pieces between all-reduces, so it reads faster than the profile; the first phase's runs measured each node's bandwidth with resctrl's monitoring counters, and `src/analysis/analyze.py` reports split layers' times also scaled to the cap.
 
 ## Time dilation
 
@@ -103,7 +103,7 @@ head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
 [profiles]                 # optional extra profiles
-mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in emulator/devices.py
+mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in src/emulator/devices.py
 
 [network]
 impl = "netem"
@@ -127,7 +127,7 @@ l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
 burn = false               # a burner on each of the nodes' CPUs, for padded nodes (needs pin); default false
 ```
 
-Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine it stands for, from `emulator/devices.py`, whose memory bandwidth resctrl caps):
+Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine it stands for, from `src/emulator/devices.py`, whose memory bandwidth resctrl caps):
 
 - `pi4`: cpu 0.25, memory 900M, device `pi4` (a Raspberry Pi 4 with 1 GB: 4 GB/s)
 - `zero2w`: cpu 0.25, memory 350M, device `zero2w` (a Raspberry Pi Zero 2 W: 1.5 GB/s)
@@ -135,7 +135,7 @@ Built-in profiles (`cpu` is the share of one logical CPU, `device` the machine i
 - `pi5`: cpu 0.5, memory 1G, device `pi5` (10 GB/s)
 - `laptop`: cpu 1, memory 2G, device `laptop` (20 GB/s)
 
-`emulator/devices.py` also has each device's CPU speed against one of the host's threads, which the runtime pads its CPU work to ([compute.md](compute.md#nodes-as-devices)), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W, through a USB adapter, and the Duo 256M), the memory a node gets on it, its kernel's socket limits (`net.core.rmem_max` and `wmem_max` of the OS image the spec assumes: 4 MiB for every device, where a stock Linux kernel has 208 KiB; on the host, the host's own), and the time dilation its nodes use (1 for the Duo 256M: resctrl caps in steps of 1/8 GB/s, too coarse for 0.4 / 4). The numbers come from public benchmarks; the emulator itself does not slow the CPU.
+`src/emulator/devices.py` also has each device's CPU speed against one of the host's threads, which the runtime pads its CPU work to ([compute.md](compute.md#nodes-as-devices)), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W, through a USB adapter, and the Duo 256M), the memory a node gets on it, its kernel's socket limits (`net.core.rmem_max` and `wmem_max` of the OS image the spec assumes: 4 MiB for every device, where a stock Linux kernel has 208 KiB; on the host, the host's own), and the time dilation its nodes use (1 for the Duo 256M: resctrl caps in steps of 1/8 GB/s, too coarse for 0.4 / 4). The numbers come from public benchmarks; the emulator itself does not slow the CPU.
 
 With `rdt`, give nodes a whole CPU (`cpu = 1`) when they may all run at once; two nodes on one CPU take turns.
 
@@ -145,7 +145,7 @@ The access switches' bridges snoop IGMP, as managed switches do: multicast goes 
 
 ## Commands
 
-Run as root in the container from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring configs up and down in their own process through `emulator/harness.py` (bring a config up, start programs in nodes, record noise and results); `emulator/lifecycle.py` does the work of `up` and `down` for both. Neither is cut short by Ctrl-C, SIGTERM or SIGHUP: the signal waits until it is over (and the `ip` and `tc` processes are out of the terminal's reach). The experiments and checks all end the same way on those signals (`harness.end_on`): through their cleanup, the emulator brought down.
+Run as root in the container from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring configs up and down in their own process through `src/emulator/harness.py` (bring a config up, start programs in nodes, record noise and results); `src/emulator/lifecycle.py` does the work of `up` and `down` for both. Neither is cut short by Ctrl-C, SIGTERM or SIGHUP: the signal waits until it is over (and the `ip` and `tc` processes are out of the terminal's reach). The experiments and checks all end the same way on those signals (`harness.end_on`): through their cleanup, the emulator brought down.
 
 - `cginit --test 30`: once per container. Remounts the container's cgroupfs read-write, moves its processes into `/init` and delegates cpu, cpuset, memory and pids to `/nodes`. With `--test`, the change is undone unless a new `docker exec` still works within 30 s.
 - `check [--graph] <config>`: validates a config, changes nothing; says what it would make, the resctrl groups and the burners among it; `--graph` prints the switches, fabric links, routes and nodes.
@@ -161,5 +161,5 @@ Run as root in the container from the repository's root: `docker exec -u root ol
 - Nodes sharing a core: placement `ccd` (and `pack`) puts nodes on both threads of a core. Two such nodes decoding at once computed 1-4% slower than alone; with `spread` (one thread of every core first) not at all ([speed.md](results/speed.md)). When there are no more nodes than cores, prefer `spread` for work where nodes run at the same time.
 - Without `rdt`, memory bandwidth and L3 per node: they are shared, and a node's speed depends on what the other nodes do.
 - With `rdt`, the bandwidth of a node that reads in bursts of a few milliseconds: up to 1.7 times the cap (above). Work of that shape needs its compute times scaled with the measured bandwidth.
-- Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. The harness (`emulator/harness.py`) records this for every run, and per thread that nodes are pinned to (how busy it was, by our nodes, by its burner and by others, and how busy the other thread of its core was), and flags runs above 10%.
+- Isolation from the rest of the host: other users' processes are not pinned and run on the experiment's CPUs too, 4-15% of the time on average in the runs so far. The harness (`src/emulator/harness.py`) records this for every run, and per thread that nodes are pinned to (how busy it was, by our nodes, by its burner and by others, and how busy the other thread of its core was), and flags runs above 10%.
 - Network processing cost: most softirq time is not charged to the node cgroups, so a node's packet processing partly comes free, unlike on a real machine.

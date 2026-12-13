@@ -1,4 +1,4 @@
-// The plan of a run (experiments/run/ writes it): the layout and its settings, the model, where each node
+// The plan of a run (src/experiments/run/ writes it): the layout and its settings, the model, where each node
 // listens, and the device it emulates. Every node and client of the run reads the same file.
 //
 //   model <gguf>             the model; every shard is read from it

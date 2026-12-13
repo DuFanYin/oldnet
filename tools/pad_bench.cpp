@@ -15,7 +15,7 @@
 // layout's shards hold (their union) only the largest matrix is read. What it measured, where (the CPU, how
 // busy its core's other thread was meanwhile) and in how long go to stderr.
 // --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
-// storage_ms lines (runtime/plan.h; experiments.run writes them from emulator/devices.py).
+// storage_ms lines (runtime/plan.h; experiments.run writes them from src/emulator/devices.py).
 // The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr, with how busy
 // the other thread of the core it ran on was meanwhile.
 // The shard's layers are its stage's as the runtime divides them (runtime/budget.h), or A-B (--layers); its
@@ -39,7 +39,7 @@
 // the Runner's scratch, of a graph built to be kept and not kept, and of ggml's work buffer (GraphStats).
 // While a node sleeps, its CPU must not idle, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
-// beside the nodes' (emulator/cgroup.py, burners_on).
+// beside the nodes' (src/emulator/cgroup.py, burners_on).
 #include <fcntl.h>
 #include <malloc.h>
 #include <unistd.h>

@@ -106,55 +106,68 @@ struct NodeProtocol {
 	// What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 	// by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
 	// pushers, rule L; a multicast counts once; bytes are the messages' data); the assignments it took;
-	// the most it kept (the nodes' memory decides steps_kept and chunk_len).
+	// the most it kept (the nodes' memory decides steps_kept and chunk_len). Each is named once, in
+	// NODE_COUNTS (its type, its name: X(type, name)); each() gives every one with its name.
+#define NODE_COUNTS(X) \
+	X(uint64_t, pushed) X(uint64_t, pushed_bytes)	/* values and tokens pushed */ \
+	/* ... of them by a node that pushes only because what it made was pulled late (rule L) */ \
+	X(uint64_t, pushed_rule_l) X(uint64_t, pushed_rule_l_bytes) \
+	/* ... partial sums sent to a node of the stage under another access switch (push.cpp) */ \
+	X(uint64_t, pushed_away) X(uint64_t, pushed_away_bytes) \
+	/* the times rule L began for a node or client: a late pull, on a node that does not push by its records */ \
+	X(uint64_t, rule_l_times) \
+	/* ... pushes by rule L to every node that takes the value (most of them pulled late) */ \
+	X(uint64_t, pushed_rule_l_all) \
+	/* values, tokens, requests given when asked (a value in pieces: once, its bytes those of the pieces given) */ \
+	X(uint64_t, answered) X(uint64_t, answered_bytes) \
+	X(uint64_t, checkpoints_pushed) X(uint64_t, checkpoints_pushed_bytes)	/* checkpoints sent to the nodes that store */ \
+	X(uint64_t, checkpoints_answered) X(uint64_t, checkpoints_answered_bytes)	/* ... and given when asked */ \
+	X(uint64_t, states_given) X(uint64_t, states_given_bytes)	/* whole states given to a node of the shard */ \
+	/* pulls of values by name (one a node sent); of the times it pulled, those at once (values.cpp) */ \
+	X(uint64_t, pulls) X(uint64_t, pulls_at_once) \
+	/* names pulled: an all-reduce's partial sum or sum, what a stage hands on, a token */ \
+	X(uint64_t, pulled_partials) X(uint64_t, pulled_inputs) X(uint64_t, pulled_tokens) \
+	X(uint64_t, asked)		/* ... of them asked about, none of it in (WANT_ASK, WANT_SAY) */ \
+	X(uint64_t, asked_say)		/* ... of those, asked only to say (WANT_SAY) */ \
+	X(uint64_t, pulled_pieces)	/* ... of them whose pieces were pulled from one node (WANT_ALL, WANT_THESE) */ \
+	/* pieces of a value given when pulled by piece (WANT_THESE); of a checkpoint or whole state, asked again by \
+	   the taker (lost) */ \
+	X(uint64_t, repaired) X(uint64_t, repaired_bytes) \
+	X(uint64_t, bulk_asks)		/* asks of a checkpoint's or whole state's pieces, a window each */ \
+	X(uint64_t, partials_whole_bytes)	/* partial sums and sums given whole when pulled (not by piece) */ \
+	X(uint64_t, allreduce_in_bytes)	/* bytes of partial sums and sums (or their slices) that came to it */ \
+	X(uint64_t, allreduce_sums)	/* all-reduces that came to their sum here */ \
+	X(uint64_t, said_no)		/* answers that what was pulled is not here, or not given now */ \
+	X(uint64_t, pieces_whole)	/* values put together from pieces */ \
+	X(uint64_t, pieces_again) X(uint64_t, pieces_wrong)	/* pieces that came again; that did not fit */ \
+	/* pieces that came and were taken (new); that came for a value this node no longer takes (it has it whole, \
+	   or its step went) */ \
+	X(uint64_t, pieces_taken) X(uint64_t, pieces_not_taken) \
+	X(uint64_t, caught_behind)	/* times this node began catching up (catching_up) */ \
+	X(uint64_t, promises_kept)	/* nodes told of a value made that they asked about before (promise) */ \
+	/* values whose missing pieces were pulled as lost by what came after them from the nodes that send them \
+	   (sender_passed), the link not quiet */ \
+	X(uint64_t, lost_by_order) \
+	X(uint64_t, refused) X(uint64_t, moves)	/* assignments not taken, taken */ \
+	X(uint64_t, held_most) X(uint64_t, held_most_request)	/* bytes of values kept: all requests, one */ \
+	X(uint64_t, held_now)		/* ... at the last measure */ \
+	/* requests whose prompt's values it had at once: computing a step of a chunk, or keeping a value of one */ \
+	X(int, pre_most) \
+	X(uint64_t, told_older)		/* nodes told that their record here is newer than theirs */ \
+	X(uint64_t, incarnations_learnt)	/* ... and the times this node learnt so of its own */ \
+	/* on stage 0: the most steps a prompt's chunk it began was beyond the last stage's, as it knew of it (at \
+	   most chunks_in_flight) */ \
+	X(int, chunks_ahead_most)
 	struct Counts {
-		uint64_t pushed = 0, pushed_bytes = 0;	// values and tokens pushed
-		uint64_t pushed_rule_l = 0, pushed_rule_l_bytes = 0;	// ... of them by a node that pushes only
-							// because what it made was pulled late (rule L)
-		uint64_t pushed_away = 0, pushed_away_bytes = 0;	// ... partial sums sent to a node of the stage
-								// under another access switch (push.cpp)
-		uint64_t rule_l_times = 0;		// the times rule L began for a node or client: a late
-							// pull, on a node that does not push by its records
-		uint64_t pushed_rule_l_all = 0;		// ... pushes by rule L to every node that takes the value
-							// (most of them pulled late)
-		uint64_t answered = 0, answered_bytes = 0;	// values, tokens, requests given when asked (a value
-							// in pieces: once, its bytes those of the pieces given)
-		uint64_t checkpoints_pushed = 0, checkpoints_pushed_bytes = 0;	// checkpoints sent to the nodes that store
-		uint64_t checkpoints_answered = 0, checkpoints_answered_bytes = 0;	// ... and given when asked
-		uint64_t states_given = 0, states_given_bytes = 0;	// whole states given to a node of the shard
-		uint64_t pulls = 0, pulls_at_once = 0;	// pulls of values by name (one a node sent); of
-							// the times it pulled, those at once (values.cpp)
-		uint64_t pulled_partials = 0, pulled_inputs = 0, pulled_tokens = 0;	// names pulled: an all-reduce's
-							// partial sum or sum, what a stage hands on, a token
-		uint64_t asked = 0;			// ... of them asked about, none of it in (WANT_ASK, WANT_SAY)
-		uint64_t asked_say = 0;			// ... of those, asked only to say (WANT_SAY)
-		uint64_t pulled_pieces = 0;		// ... of them whose pieces were pulled from one node
-							// (WANT_ALL, WANT_THESE)
-		uint64_t repaired = 0, repaired_bytes = 0;	// pieces of a value given when pulled by piece
-							// (WANT_THESE); of a checkpoint or whole state, asked
-							// again by the taker (lost)
-		uint64_t bulk_asks = 0;			// asks of a checkpoint's or whole state's pieces, a window each
-		uint64_t partials_whole_bytes = 0;	// partial sums and sums given whole when pulled (not by piece)
-		uint64_t allreduce_in_bytes = 0;	// bytes of partial sums and sums (or their slices) that came to it
-		uint64_t allreduce_sums = 0;		// all-reduces that came to their sum here
-		uint64_t said_no = 0;			// answers that what was pulled is not here, or not given now
-		uint64_t pieces_whole = 0;		// values put together from pieces
-		uint64_t pieces_again = 0, pieces_wrong = 0;	// pieces that came again; that did not fit
-		uint64_t pieces_taken = 0, pieces_not_taken = 0;	// pieces that came and were taken (new); that came
-							// for a value this node no longer takes (it has it whole, or its step went)
-		uint64_t caught_behind = 0;		// times this node began catching up (catching_up)
-		uint64_t promises_kept = 0;		// nodes told of a value made that they asked about before (promise)
-		uint64_t lost_by_order = 0;		// values whose missing pieces were pulled as lost by what came after
-							// them from the nodes that send them (sender_passed), the link not quiet
-		uint64_t refused = 0, moves = 0;	// assignments not taken, taken
-		uint64_t held_most = 0, held_most_request = 0;	// bytes of values kept: all requests, one
-		uint64_t held_now = 0;			// ... at the last measure
-		int pre_most = 0;			// requests whose prompt's values it had at once: computing a
-							// step of a chunk, or keeping a value of one
-		uint64_t told_older = 0;		// nodes told that their record here is newer than theirs
-		uint64_t incarnations_learnt = 0;	// ... and the times this node learnt so of its own
-		int chunks_ahead_most = 0;		// on stage 0: the most steps a prompt's chunk it began was beyond
-							// the last stage's, as it knew of it (at most chunks_in_flight)
+#define X(t, n) t n = 0;
+		NODE_COUNTS(X)
+#undef X
+		template <class F> void each(F &&f) const
+		{
+#define X(t, n) f(#n, n);
+			NODE_COUNTS(X)
+#undef X
+		}
 	} counts;
 
 	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)

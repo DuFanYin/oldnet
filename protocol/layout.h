@@ -38,6 +38,19 @@ struct Layout {
 	{
 		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));
 	}
+	// whether node n's storage holds the model's tables (model/tables.h: the token embeddings and the PLE n-gram
+	// table, which stage 0 reads a few rows of a token): it holds a shard of stage 0 by the layout, and the tables
+	// once with it, however many it holds. A fetch moves a shard's weights alone: a node on a shard of stage 0 that
+	// does not hold the tables reads each step's rows from one that does (runtime/rows.h)
+	bool holds_tables(int n) const
+	{
+		if (n < 0 || n >= (int)stores.size())
+			return false;
+		for (int q : stores[n])
+			if (first_stage(q))
+				return true;
+		return false;
+	}
 	int stage(int q) const { return q / P; }
 	int rank(int q) const { return q % P; }
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }
@@ -56,5 +69,9 @@ struct Layout {
 Layout ring_layout(int G, int P, int N, int c, int leaf_size);
 
 // each node under its home stage's access switch, k stages a switch in order (the emulator's placement:
-// experiments/run/placement.py, leaves_of), so that a stage's multicast reaches all its nodes at the start
+// src/experiments/run/placement.py, leaves_of), so that a stage's multicast reaches all its nodes at the start
 void stage_switches(Layout &lay, int k);
+
+// The nodes that hold the tables (Layout::holds_tables) in the order node n asks them for rows (runtime/rows.h):
+// those under n's access switch first, then the rest, each part round from n's place
+std::vector<int> rows_order(const Layout &lay, int n);

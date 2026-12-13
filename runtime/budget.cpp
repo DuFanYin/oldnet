@@ -9,6 +9,7 @@
 #include "runtime/endpoint.h"
 #include "runtime/fetch.h"
 #include "runtime/net.h"
+#include "runtime/rows.h"
 
 namespace {
 
@@ -77,6 +78,18 @@ uint64_t network_bound(const Layout &lay, uint64_t msg_most, const UdpBufs &udp)
 	return b;
 }
 
+uint64_t rows_bound(const Layout &lay, int g)
+{
+	const uint64_t conn = 2 * 2 * (uint64_t)ROWS_BUF;
+	uint64_t b = g == 0 ? conn : 0;			// asking
+	bool holds = false;
+	for (int n = 0; n < lay.N && !holds; n++)
+		holds = lay.stage(lay.home(n)) == g && lay.holds_tables(n);
+	if (holds)
+		b += ROWS_SERVED * conn + RowServer::buffer_most();	// giving
+	return b;
+}
+
 // the budget of lay on costs c, as it is set
 static Budget budget_as_set(const ModelCosts &c, const Layout &lay, int ctx, uint64_t memory, const SocketMax &sock,
 			    const Stages *given)
@@ -92,9 +105,11 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, int ctx, uin
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
 	// before, from one with none, until the division is the same as the one before (twice, as a rule)
-	uint64_t most = 0;
+	uint64_t most = 0, rows = 0;
+	for (int gi = 0; gi < lay.G; gi++)
+		rows = std::max(rows, rows_bound(lay, gi));
 	for (int round = 0; round < 8; round++) {
-		const uint64_t net = network_bound(lay, std::max(most, hand), b.udp);
+		const uint64_t net = network_bound(lay, std::max(most, hand), b.udp) + rows;
 		const uint64_t ckpt = checkpoints_unwritten_max(lay.store, most) + 2 * most;
 		Besides bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
@@ -121,7 +136,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, int ctx, uin
 		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + v.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + v.flight;
 		n.graphs = n.stage.graphs;
-		n.network = network_bound(lay, std::max(b.checkpoint_most, hand), b.udp);
+		n.network = network_bound(lay, std::max(b.checkpoint_most, hand), b.udp) + rows_bound(lay, gi);
 		n.checkpoints = checkpoints_unwritten_max(lay.store, b.checkpoint_most) + 2 * b.checkpoint_most;
 		b.node.push_back(n);
 	}

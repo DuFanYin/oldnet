@@ -99,15 +99,11 @@ void Endpoint::log(const std::string &line)
 
 std::string Endpoint::counts_line() const
 {
-	char b[400];
-	snprintf(b, sizeof(b),
-		 "messages in: %llu tcp, %llu udp, %llu multicast, %llu bytes; out: %llu tcp, %llu udp, %llu multicast, "
-		 "%llu bytes; dropped going out %llu; connections %zu out, %zu in",
-		 (unsigned long long)counts.in_tcp, (unsigned long long)counts.in_udp, (unsigned long long)counts.in_mc,
-		 (unsigned long long)counts.in_bytes, (unsigned long long)counts.out_tcp, (unsigned long long)counts.out_udp,
-		 (unsigned long long)counts.out_mc, (unsigned long long)counts.out_bytes, (unsigned long long)counts.lost,
-		 connections_out(), connections_in());
-	return b;
+	CountsLine l("net");
+	l.add(counts);
+	l.put("connections_out", connections_out());
+	l.put("connections_in", connections_in());
+	return l.s;
 }
 
 size_t Endpoint::connections_out() const

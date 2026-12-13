@@ -70,12 +70,21 @@ struct Endpoint : Net {
 	std::function<void()> on_wake;
 
 	// messages by way: TCP, datagrams, multicast; in, out, and lost going out; bytes in and out (header and
-	// data: what a multicast sends once)
+	// data: what a multicast sends once). Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
+#define ENDPOINT_COUNTS(X) \
+	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost)
 	struct Counts {
-		uint64_t in_tcp = 0, in_udp = 0, in_mc = 0, out_tcp = 0, out_udp = 0, out_mc = 0, lost = 0, in_bytes = 0,
-			 out_bytes = 0;
+#define X(n) uint64_t n = 0;
+		ENDPOINT_COUNTS(X)
+#undef X
+		template <class F> void each(F &&f) const
+		{
+#define X(n) f(#n, n);
+			ENDPOINT_COUNTS(X)
+#undef X
+		}
 	} counts;
-	std::string counts_line() const;
+	std::string counts_line() const;	// its counts line (log.h): the counts, the connections now
 	size_t connections_out() const;		// up or being made
 	size_t connections_in() const { return reading.size(); }	// those asked to end too
 	size_t queued_bytes() const { return queued; }

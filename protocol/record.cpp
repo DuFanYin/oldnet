@@ -489,10 +489,10 @@ void NodeProtocol::loaded(uint64_t t, uint32_t load_epoch_, bool ok)
 	now = t;
 	if (load_epoch_ != load_epoch)
 		return;
-	if (!ok) {		// the shard could not be fetched: back to the home shard (R1); the client,
-				// seeing the shard still empty, assigns again. The home shard itself: loaded
-				// again after a while (no client assigns a node to the shard it is on)
-		logf("could not load shard %d", shard);
+	if (!ok) {		// the shard could not be fetched, or (loaded) cannot be computed here: back to the home
+				// shard (R1); the client, seeing the shard empty, assigns again. The home shard itself:
+				// loaded again after a while (no client assigns a node to the shard it is on)
+		logf("could not load shard %d%s", shard, ready ? " (it cannot be computed here)" : "");
 		if (shard != lay.home(id) && stores.count(lay.home(id)))
 			move_to(lay.home(id), -1);
 		else if (shard == lay.home(id) && !ready)

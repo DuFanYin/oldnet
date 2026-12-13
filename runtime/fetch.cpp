@@ -17,7 +17,6 @@
 namespace {
 
 constexpr uint32_t MAGIC = 0x48534e4f;	// "ONSH"
-constexpr int GIVE_UP_MS = 200;		// a fetch asks give_up() at least this often
 // the answer to a fetch its source cannot serve yet (SERVE_MAX others under way), told every WAIT_MS until it
 // can: the fetch, which gives up when nothing has come from its source for stall_s, waits for its turn
 constexpr uint32_t WAIT = 2;
@@ -34,47 +33,6 @@ void small_buffers(int fd)
 {
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &FETCH_BUF, sizeof(FETCH_BUF));
 	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &FETCH_BUF, sizeof(FETCH_BUF));
-}
-
-bool write_all(int fd, const void *p, size_t n)
-{
-	const char *c = (const char *)p;
-	while (n) {
-		const ssize_t w = send(fd, c, n, MSG_NOSIGNAL);
-		if (w < 0 && errno == EINTR)
-			continue;
-		if (w <= 0)
-			return false;
-		c += w;
-		n -= (size_t)w;
-	}
-	return true;
-}
-
-// n bytes, waiting no longer than ms for each piece; false on an error, the end, a wait too long,
-// or give_up() (asked every GIVE_UP_MS while waiting)
-bool read_all(int fd, void *p, size_t n, int ms, const std::function<bool()> &give_up = [] { return false; })
-{
-	char *c = (char *)p;
-	while (n) {
-		pollfd q = { fd, POLLIN, 0 };
-		int waited = 0, r0;
-		while ((r0 = poll(&q, 1, std::min(GIVE_UP_MS, ms - waited))) == 0 || (r0 < 0 && errno == EINTR)) {
-			waited += r0 == 0 ? std::min(GIVE_UP_MS, ms - waited) : 0;
-			if (waited >= ms || give_up())
-				return false;
-		}
-		if (r0 < 0)
-			return false;
-		const ssize_t r = recv(fd, c, n, 0);
-		if (r < 0 && errno == EINTR)
-			continue;
-		if (r <= 0)
-			return false;
-		c += r;
-		n -= (size_t)r;
-	}
-	return true;
 }
 
 } // namespace
@@ -168,17 +126,17 @@ uint64_t ShardServer::reserve(uint64_t bytes)
 void ShardServer::serve(int fd)
 {
 	Ask ask;
-	if (!read_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC)
+	if (!recv_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC)
 		return;
 	const uint32_t yes = holds((int)ask.shard) ? 1 : 0;
-	if (!write_all(fd, &yes, sizeof(yes)) || !yes)
+	if (!send_all(fd, &yes, sizeof(yes)) || !yes)
 		return;
 	std::vector<char> buf(FETCH_CHUNK, 0);
 	uint64_t sent = 0;
 	while (sent < ask.bytes && !stopping) {
 		const size_t n = (size_t)std::min<uint64_t>(FETCH_CHUNK, ask.bytes - sent);
 		const uint64_t due = reserve(n);
-		if (!write_all(fd, buf.data(), n))
+		if (!send_all(fd, buf.data(), n))
 			break;
 		sent += n;
 		if (const uint64_t now = now_ns(); due > now)
@@ -186,7 +144,7 @@ void ShardServer::serve(int fd)
 	}
 	shutdown(fd, SHUT_WR);
 	char c;
-	read_all(fd, &c, 1, 1000);	// the other side closes once it has them all
+	recv_all(fd, &c, 1, 1000);	// the other side closes once it has them all
 }
 
 bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s,
@@ -201,8 +159,8 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 	small_buffers(fd);
 	const Ask ask = { MAGIC, (uint32_t)shard, bytes };
 	uint32_t yes = 0;
-	bool ok = write_all(fd, &ask, sizeof(ask));
-	while (ok && (ok = read_all(fd, &yes, sizeof(yes), ms, give_up)) && yes == WAIT)
+	bool ok = send_all(fd, &ask, sizeof(ask));
+	while (ok && (ok = recv_all(fd, &yes, sizeof(yes), ms, give_up)) && yes == WAIT)
 		;	// its turn has not come
 	ok = ok && yes == 1;
 	std::vector<char> buf(FETCH_CHUNK);

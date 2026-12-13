@@ -95,7 +95,7 @@ struct FakeConfig {
 	int vocab = 248320;
 	double mem_gbs = 0.4;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
 					// state takes twice its bytes at it, as the runtime charges one (Runner::outside;
-					// the compute nodes' spec, as emulator/devices.py has it). A restore is not charged
+					// the compute nodes' spec, as src/emulator/devices.py has it). A restore is not charged
 	double cb_ms = 1;		// a compute side's answer reaches the protocol up to this long after it is
 					// made, at random (the runtime posts it to the node's loop)
 	bool warm = true;		// the run starts with every node's home shard already read
@@ -118,7 +118,12 @@ struct FakeConfig {
 					// its bytes at its rate (the device's 20 MB/s); neither: at once, and none
 					// lost with the process
 	double load_ms = 15000;		// a shard loaded from storage
-	double fetch_ms = 12000;	// a shard fetched alone over a node's link
+	double fetch_ms = 12000;	// a shard fetched alone over a node's link (its weights: the tables are not
+					// fetched, runtime/rows.h)
+	// a step's rows of the tables a token (model/tables.h): of the token embeddings and of the PLE table, how many
+	// and the bytes of each (the model's), which a node of stage 0 that does not hold the tables asks for
+	int rows_embd = 1, rows_ple = 16;
+	double row_embd_bytes = 2176, row_ple_bytes = 72;
 };
 
 enum class Power { up, stopped, off };
@@ -322,6 +327,8 @@ struct World {
 	// fetches stopped (their load replaced, their source a new process), checkpoints lost with
 	// their process before they were written, and refused (too much waiting); the storages' time reading back
 	uint64_t fetches_cut = 0, checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0;
+	// steps whose rows of the tables came from another node, and those whose rows none gave (rows_ns)
+	uint64_t rows_remote = 0, rows_none = 0;
 	uint64_t storages_wiped = 0, incarnations_learnt = 0;	// restarts with the storage wiped; incarnations learnt
 	uint64_t to_unknown_client = 0;		// messages a node could not send a client: it does not know its address
 	std::map<int, uint64_t> by_kind;	// messages delivered, by kind
@@ -426,6 +433,10 @@ struct World {
 	void storage_next(int n);				// the storage's next read, or write
 	void answer(int n, std::function<void(NodeProtocol &)> fn);		// a compute side's answer, a little later
 	void late_callback(int n, const Fake::Run &r);	// FakeConfig::late_cb
+	// a step's rows of T tokens to node n, from the first node in its order (rows_order) that holds the tables, runs
+	// and talks with it both ways: a question and its answer a table, over the links with nothing else on them
+	// (Layout::holds_tables, runtime/rows.h); none such: nothing
+	std::optional<uint64_t> rows_ns(int n, int T) const;
 	std::vector<char> state_blob(int shard, const Fake::St &st) const;
 	size_t state_bytes(int32_t n_past) const;	// ... its size
 	size_t checkpoint_most() const;			// ... the largest (of state_pos positions)

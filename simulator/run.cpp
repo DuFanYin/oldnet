@@ -132,6 +132,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		}
 	r.ended_broken = (int)w.ended_broken().size();
 	r.moves = w.moves();
+	r.rows_remote = w.rows_remote;
 	r.refused = w.refused();
 	for (const auto &v : w.verdicts)
 		r.why[v.why]++;
@@ -196,13 +197,16 @@ Result run(const Options &o, uint64_t seed, bool print)
 			why += " \"" + k + "\"=" + std::to_string(v);
 		// What is left at the end, as the simulation sees it: the nodes that are on, the shards
 		// no node that is on stores, the most shards one of them stores. The requests can be
-		// completed if and only if there is a node for every shard and every shard is still stored.
+		// completed if and only if there is a node for every shard, every shard is still stored, and a node
+		// that is on holds the tables (Layout::holds_tables: stage 0 reads their rows).
 		int alive = 0, unstored = 0;
+		bool tables = false;
 		size_t most = 0;
 		std::vector<char> has(w.lay.S, 0);
 		for (int n = 0; n < w.lay.N; n++)
 			if (w.nodes[n].power != Power::off) {
 				alive++;
+				tables = tables || w.lay.holds_tables(n);
 				most = std::max(most, w.stored[n].size());
 				for (int q : w.stored[n])
 					has[q] = 1;
@@ -271,6 +275,8 @@ Result run(const Options &o, uint64_t seed, bool print)
 				 (unsigned long long)w.checkpoints_refused, w.read_back_ns / 1e9);
 			storage = b;
 		}
+		if (w.rows_remote || w.rows_none)	// steps of stage 0 whose rows came from another node, or from none
+			storage += " rows_remote=" + std::to_string(w.rows_remote) + " rows_none=" + std::to_string(w.rows_none);
 		if (w.to_unknown_client)	// what nodes could not send a client whose address they had not learnt
 			storage += " to_unknown_client=" + std::to_string(w.to_unknown_client);
 		if (w.storages_wiped) {
@@ -289,7 +295,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
-		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0, most, wrong, held / 1e6, held1 / 1e6,
+		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
 		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, (unsigned long long)cs.pushed,
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
 		       (unsigned long long)cs.said_no, (unsigned long long)cs.asked, (unsigned long long)cs.pulled_pieces,

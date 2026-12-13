@@ -20,6 +20,7 @@
 #include "runtime/log.h"
 #include "runtime/mem.h"
 #include "runtime/process.h"
+#include "runtime/rows.h"
 #include "runtime/store.h"
 
 namespace {
@@ -53,40 +54,6 @@ struct Stalls {
 		}
 	}
 };
-
-// what the protocol sent of values and pulled (NodeProtocol::Counts), the most bytes of values it kept, and how
-// far ahead of the last stage stage 0 began a prompt's chunks
-std::string protocol_counts(const NodeProtocol &k)
-{
-	const NodeProtocol::Counts &c = k.counts;
-	char b[2048];
-	snprintf(b, sizeof(b),
-		 "values pushed %llu (%llu bytes), by rule L %llu (%llu bytes) in %llu times; answered %llu (%llu bytes); "
-		 "checkpoints pushed %llu (%llu bytes), answered %llu (%llu bytes); states given %llu (%llu bytes); pulls %llu (at once %llu times; names: partial sums %llu, "
-		 "inputs %llu, tokens %llu); said no %llu; values kept at most %llu bytes; values put together from pieces %llu, "
-		 "pieces again %llu, pieces that did not fit %llu; partial sums sent to nodes under another switch %llu (%llu bytes); "
-		 "names asked about %llu, pulled by piece %llu; pieces given when pulled by piece or asked again of a checkpoint "
-		 "or state %llu (%llu bytes); "
-		 "rule L pushes to every taker %llu; a prompt's chunks begun ahead of the last stage at most %d; "
-		 "asked only to say %llu; pieces taken %llu, for a value no "
-		 "longer taken %llu; caught up %llu times; told of a value made %llu; pulled as lost by what came after them %llu; "
-		 "a checkpoint's or state's pieces asked %llu times",
-		 (unsigned long long)c.pushed, (unsigned long long)c.pushed_bytes, (unsigned long long)c.pushed_rule_l,
-		 (unsigned long long)c.pushed_rule_l_bytes, (unsigned long long)c.rule_l_times, (unsigned long long)c.answered,
-		 (unsigned long long)c.answered_bytes, (unsigned long long)c.checkpoints_pushed, (unsigned long long)c.checkpoints_pushed_bytes,
-		 (unsigned long long)c.checkpoints_answered, (unsigned long long)c.checkpoints_answered_bytes,
-		 (unsigned long long)c.states_given, (unsigned long long)c.states_given_bytes, (unsigned long long)c.pulls,
-		 (unsigned long long)c.pulls_at_once, (unsigned long long)c.pulled_partials, (unsigned long long)c.pulled_inputs,
-		 (unsigned long long)c.pulled_tokens, (unsigned long long)c.said_no, (unsigned long long)c.held_most,
-		 (unsigned long long)c.pieces_whole, (unsigned long long)c.pieces_again, (unsigned long long)c.pieces_wrong,
-		 (unsigned long long)c.pushed_away, (unsigned long long)c.pushed_away_bytes, (unsigned long long)c.asked,
-		 (unsigned long long)c.pulled_pieces, (unsigned long long)c.repaired, (unsigned long long)c.repaired_bytes,
-		 (unsigned long long)c.pushed_rule_l_all, c.chunks_ahead_most, (unsigned long long)c.asked_say,
-		 (unsigned long long)c.pieces_taken,
-		 (unsigned long long)c.pieces_not_taken, (unsigned long long)c.caught_behind, (unsigned long long)c.promises_kept,
-		 (unsigned long long)c.lost_by_order, (unsigned long long)c.bulk_asks);
-	return b;
-}
 
 // its stage's budget, item by item (MiB), for the log
 std::string budget_line(const NodeBudget &n, const Budget &b)
@@ -152,6 +119,11 @@ int main(int argc, char **argv)
 	ShardServer shards(plan.addr[id].first, plan.addr[id].second + FETCH_PORT_OFFSET, pace,
 			   [&disk](int q) { return disk.holds(q); });
 	RealCompute cmp(plan, id, loop, net, disk);
+	// the tables' rows, given to the nodes on a shard of stage 0 that do not hold them, when this one does (rows.h)
+	std::unique_ptr<RowServer> rows;
+	if (plan.lay.holds_tables(id))
+		rows = std::make_unique<RowServer>(plan.addr[id].first, plan.addr[id].second + ROWS_PORT_OFFSET, cmp.paths(),
+						   cmp.tables(), plan.dev.storage);
 	// its memory by the plan (runtime/budget.h): a plan it does not fit is refused, here too
 	const Budget &budget = cmp.budget();
 	const NodeBudget &nb = budget.node.at(plan.lay.stage(plan.lay.home(id)));
@@ -174,6 +146,8 @@ int main(int argc, char **argv)
 		net.log(me + "broken on purpose: break_sum " + std::to_string(plan.break_sum));
 	net.start();
 	shards.start();
+	if (rows)
+		rows->start();
 	protocol->start(now_ns(), disk.incarnation, disk.shards(), disk.held);
 	uint64_t last_counts = now_ns(), last_stalls = now_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
@@ -185,11 +159,13 @@ int main(int argc, char **argv)
 		} else if (sig == SIGUSR1)
 			counts_asked = true;
 	});
-	auto counts = [&] {
+	auto counts = [&] {	// its counts lines (log.h): the network's, the protocol's, the steps'
 		last_counts = now_ns();
 		net.log(me + net.counts_line());
-		net.log(me + protocol_counts(*protocol));
-		net.log(me + cmp.times_line());
+		CountsLine p("protocol");
+		p.add(protocol->counts);
+		net.log(me + p.s);
+		net.log(me + cmp.counts_line());
 	};
 	Stalls stalls;
 	loop.run(protocol->tick_ns(), [&] {
@@ -206,6 +182,6 @@ int main(int argc, char **argv)
 	process_ending();
 	net.log(me + "asked to end (" + strsignal(ended_by) + ")");
 	counts();
-	return 0;	// its threads ended, its storage written, as what holds them goes (RealCompute, ShardServer,
+	return 0;	// its threads ended, its storage written, as what holds them goes (RowServer, RealCompute, ShardServer,
 			// DiskStore)
 }

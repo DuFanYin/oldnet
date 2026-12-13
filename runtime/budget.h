@@ -1,6 +1,6 @@
 // A compute node's memory from the plan, item by item: the most it holds of each, and the bound is held while it
 // runs. A plan whose heaviest node does not fit its memory is refused before anything starts (model-info
-// --budget, experiments/run). The items, for one request at a time (one stream):
+// --budget, src/experiments/run). The items, for one request at a time (one stream):
 //   weights      its share of its stage's layers, and its rows of the head on the last stage (model/budget.h)
 //   state        the request's state of the plan's ctx positions
 //   values kept  what it made of the last chunks_kept chunks and steps_kept steps (protocol/values.cpp): a step
@@ -96,3 +96,6 @@ Budget plan_budget(const Plan &p);		// the plan's (its model opened, metadata on
 // TCP is msg_most bytes: the sockets' buffers as the kernel counts them (twice what is asked of it; the UDP
 // sockets' udp, net.h) and the messages held, as the runtime caps them
 uint64_t network_bound(const Layout &lay, uint64_t msg_most, const UdpBufs &udp);
+// ... and the tables' rows across the network (runtime/rows.h) on a node of stage g: on stage 0 a connection to a
+// node that holds them; on a stage whose nodes hold them, the connections such a node serves and one answer
+uint64_t rows_bound(const Layout &lay, int g);

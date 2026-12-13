@@ -1,11 +1,11 @@
-// model-info: what the model holds, for people and for analysis/layouts.py.
+// model-info: what the model holds, for people and for src/analysis/layouts.py.
 //
 //   model-info --info <model.gguf> [--layers a-b]   the model's metadata and tensors (of layers a-b)
 //   model-info --costs <model.gguf>                 bytes each layer reads per token and stores, and the
-//                                                   model's shape (analysis/layouts.py lays the model out with them)
+//                                                   model's shape (src/analysis/layouts.py lays the model out with them)
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
 //                                                   item (runtime/budget.h); exit 1 if the heaviest node does not fit
-//                                                   the plan's memory (experiments/run asks before a run)
+//                                                   the plan's memory (src/experiments/run asks before a run)
 //   model-info --layout <model.gguf> G P [--stages F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none]
 //              [--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
 //                                                   the same for G stages of P nodes and the settings' defaults (or
@@ -13,7 +13,7 @@
 //                                                   stage's first layer but the first's)
 //   model-info --layouts <model.gguf> [--nodes N] [--ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
-//                                                   --layout gives it: one line a stage, for analysis/layouts.py
+//                                                   --layout gives it: one line a stage, for src/analysis/layouts.py
 // With a memory, the chunks in flight are what fits it (runtime/budget.h, layout_budget); with the device's socket
 // limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not fit at all.
 #include <cstdio>
@@ -58,7 +58,7 @@ static void info(const std::string &path, int la, int lb)
 // every node of a split layer reads and stores whole and those of the K and V projections (split
 // by KV head, not by node);
 // for the output head: bytes, the vocabulary (rows of output.weight) and output.weight's bytes
-// (a shard of the head reads the rest whole and its share of the rows). analysis/layouts.py splits with these
+// (a shard of the head reads the rest whole and its share of the rows). src/analysis/layouts.py splits with these
 static void costs(const std::string &path)
 {
 	GgufModel m;
@@ -105,7 +105,7 @@ static void costs(const std::string &path)
 	printf("arch %d %d %d %d %d %d\n", E, U, hp.n_embd, hp.hc, hp.ssm_vheads, hp.ssm_state);
 }
 
-// one line a stage of a layout's budget, for analysis/layouts.py: G P g first last, then in bytes its weights,
+// one line a stage of a layout's budget, for src/analysis/layouts.py: G P g first last, then in bytes its weights,
 // the routed experts of them, state, values kept, in flight, graphs, network, checkpoints, scratch, fixed, page
 // tables, the load's buffers, fixed loading, the page tables loading, running, loading, peak, what a token
 // reads, the tables stored; and the chunks in flight the layout's budget is for (with --memory: what fits)

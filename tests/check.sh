@@ -11,9 +11,11 @@
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of a topology's config
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
-#   --local:  three runs of the runtime's processes on this host (local-a, -b, -c), each giving the
+#   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
 #             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
-#             fits:1), each taking that from the plan and stage 0 keeping to it
+#             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
+#             die and so do those that would go to it holding the tables, so a node without them goes, and a
+#             node's log must say it read the tables' rows from the nodes that hold them
 ulimit -c 0
 set -u
 model=0 local=0 P=6 args=()
@@ -118,7 +120,7 @@ else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
 
-uv run -m emulator check emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
+uv run -m emulator check src/emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
 rc=$?
 by_rc emucheck $rc "$O/emucheck.out"
 
@@ -132,26 +134,33 @@ if [ $model -eq 1 ]; then
 	fi
 fi
 
-# a run passes when it exits 0 and says PASS: every request got the reference's tokens
+# a run passes when it exits 0 and says PASS: every request got the reference's tokens; and when the second
+# argument is not empty, a node's log says it (what the run is there to show)
 local_run() {
-	local step=$1
-	shift
+	local step=$1 says=$2
+	shift 2
 	if [ $built -ne 1 ]; then
 		say "$step" FAIL "not built"
 		return
 	fi
-	python3 -m experiments.run --stages 2 --P 2 --prompt p0 --prompt long0:150 --n-gen 32 "$@" > "$O/$step.out" 2>&1
+	uv run -m experiments.run --stages 2 --P 2 --prompt p0 --prompt long0:150 --n-gen 32 "$@" > "$O/$step.out" 2>&1
 	local rc=$?
-	if [ $rc -eq 0 ] && grep -q '^PASS' "$O/$step.out"; then
-		say "$step" PASS "$(grep -m1 '^PASS' "$O/$step.out")"
-	else
+	local dir
+	dir=$(sed -n 's/^PASS: \([^ ]*\).*/\1/p' "$O/$step.out" | head -1)
+	if [ $rc -ne 0 ] || [ -z "$dir" ]; then
 		say "$step" FAIL "exit $rc ($O/$step.out)"
+	elif [ -n "$says" ] && ! grep -q -F "$says" "$dir"/node*.log; then
+		say "$step" FAIL "no node's log says: $says ($dir)"
+	else
+		say "$step" PASS "$(grep -m1 '^PASS' "$O/$step.out")"
 	fi
 }
 if [ $local -eq 1 ]; then
-	local_run local-a --replicas 2 --node-mem fits:1
-	local_run local-b --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
-	local_run local-c --nodes 9 --fault kill:1@2 --storage-mbs 200
+	local_run local-a "" --replicas 2 --node-mem fits:1
+	local_run local-b "" --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
+	local_run local-c "" --nodes 9 --fault kill:1@2 --storage-mbs 200
+	local_run local-d "the tables' rows read from the nodes that hold them" --nodes 8 --store 2 \
+		--fault kill:0@2 --fault kill:4@2 --fault kill:5@2 --fault kill:7@2
 fi
 
 exit $failed

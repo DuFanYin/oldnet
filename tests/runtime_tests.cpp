@@ -1,5 +1,5 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
-// (fetch.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
+// (fetch.h) and the tables' rows from a node that holds them (rows.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
 // (plan.h), an all-reduce's sum and the CPU's turns (model/model.h, turns.h), the protocol's network
 // (endpoint.h, loop.h) on the loopback; and that what a node does as it loads a shard stops when it is asked
 // to end (a fetch, a checkpoint read back, the weights read: from a GGUF made here).
@@ -32,7 +32,9 @@
 #include "runtime/endpoint.h"
 #include "runtime/net.h"
 #include "runtime/fetch.h"
+#include "runtime/log.h"
 #include "runtime/plan.h"
+#include "runtime/rows.h"
 #include "runtime/store.h"
 #include "runtime/turns.h"
 
@@ -308,6 +310,124 @@ struct Reads {
 		return ok;
 	}
 };
+
+// The tables' rows across the network (rows.h), on the loopback: two made-up tables of floats in a file, the
+// token embeddings' 10 rows of 4 and the PLE table's 6000 rows of 2, every float its own index in the file
+struct Tables {
+	RunDir dir;
+	std::vector<std::string> paths;
+	TableInfo tab[TAB_N];
+	Tables()
+	{
+		const int64_t rows[TAB_N] = { 10, 6000 }, len[TAB_N] = { 4, 2 };
+		uint64_t at = 0;
+		for (int t = 0; t < TAB_N; t++) {
+			tab[t].there = true;
+			tab[t].type = GGML_TYPE_F32;
+			tab[t].row_len = len[t];
+			tab[t].n_rows = rows[t];
+			tab[t].row_bytes = (size_t)len[t] * sizeof(float);
+			tab[t].offset = at;
+			at += tab[t].bytes();
+		}
+		std::vector<float> f(at / sizeof(float));
+		for (size_t i = 0; i < f.size(); i++)
+			f[i] = (float)i;
+		paths = { dir.d + "/tables" };
+		std::ofstream(paths[0], std::ios::binary).write((const char *)f.data(), (std::streamsize)at);
+	}
+	// rows of table t as stored in the file
+	std::vector<char> want(TableId t, const std::vector<int32_t> &ids)
+	{
+		std::vector<char> v(ids.size() * tab[t].row_bytes);
+		FileRows(paths, tab).read(t, ids.data(), ids.size(), v.data());
+		return v;
+	}
+	// a node holding them, at storage's pace, on a port of its own (lives as long as the test program)
+	int server(Storage storage = {})
+	{
+		const int p = free_port();
+		(new RowServer(LO, p, paths, tab, storage))->start();
+		return p;
+	}
+};
+
+std::vector<char> remote(RemoteRows &r, const TableInfo *tab, TableId t, const std::vector<int32_t> &ids, bool &ok)
+{
+	std::vector<char> v(ids.size() * tab[t].row_bytes);
+	ok = r.read(t, ids.data(), ids.size(), v.data());
+	return v;
+}
+
+// a step's rows from a node that holds them: as its own storage would read them; the PLE's 5000 in two questions
+// (ROWS_IDS_MOST), then on the connection kept
+void test_rows_served()
+{
+	Tables T;
+	RemoteRows r({ { LO, T.server() } }, T.tab, never);
+	bool ok = false;
+	const std::vector<int32_t> e = { 3, 0, 9, 3 };
+	CHECK(remote(r, T.tab, TAB_EMBD, e, ok) == T.want(TAB_EMBD, e) && ok);
+	std::vector<int32_t> p(5000);
+	for (size_t i = 0; i < p.size(); i++)
+		p[i] = (int32_t)((i * 7919) % 6000);
+	CHECK(remote(r, T.tab, TAB_PLE, p, ok) == T.want(TAB_PLE, p) && ok);
+	CHECK(remote(r, T.tab, TAB_EMBD, { 1 }, ok) == T.want(TAB_EMBD, { 1 }) && ok && !r.failed());
+}
+
+// a node that holds them gone (its port refused) or refusing (a row not in the table): the next is asked; when none
+// gives them, they are not had, and from then on (failed)
+void test_rows_next()
+{
+	Tables T;
+	const int gone = free_port(), p = T.server();
+	RemoteRows r({ { LO, gone }, { LO, p } }, T.tab, never);
+	bool ok = false;
+	CHECK(remote(r, T.tab, TAB_PLE, { 5, 6 }, ok) == T.want(TAB_PLE, { 5, 6 }) && ok);
+	RemoteRows none({ { LO, gone }, { LO, p } }, T.tab, never);
+	const uint64_t t0 = now_ns();
+	remote(none, T.tab, TAB_EMBD, { 10 }, ok);	// one past the table's rows: refused by p
+	CHECK(!ok && none.failed() && since(t0) < 2);
+	remote(none, T.tab, TAB_EMBD, { 1 }, ok);
+	CHECK(!ok);
+}
+
+// a node that holds them and does not answer (its port listens, nothing reads it: a node stopped): the next is
+// asked after ROWS_WAIT_MS; give_up ends the wait
+void test_rows_silent()
+{
+	Tables T;
+	const int silent = free_port();
+	const int lfd = listen_on(LO, silent);
+	RemoteRows r({ { LO, silent }, { LO, T.server() } }, T.tab, never);
+	bool ok = false;
+	uint64_t t0 = now_ns();
+	CHECK(remote(r, T.tab, TAB_EMBD, { 2 }, ok) == T.want(TAB_EMBD, { 2 }) && ok);
+	CHECK(since(t0) >= ROWS_WAIT_MS / 1e3 - 0.05 && since(t0) < ROWS_WAIT_MS / 1e3 + 2);
+	std::atomic<bool> stop{ false };
+	RemoteRows s({ { LO, silent } }, T.tab, [&] { return stop.load(); });
+	std::thread th([&] {
+		sleep_ns(300000000);
+		stop = true;
+	});
+	t0 = now_ns();
+	remote(s, T.tab, TAB_EMBD, { 2 }, ok);
+	th.join();
+	CHECK(!ok && since(t0) >= 0.29 && since(t0) < 1);
+	close(lfd);
+}
+
+// the answer waits for the storage of the node that gives it: a read a row, its latency and its bytes at its rate
+void test_rows_storage()
+{
+	Tables T;
+	RemoteRows r({ { LO, T.server(Storage{ 0, 20 }) } }, T.tab, never);
+	bool ok = false;
+	const uint64_t t0 = now_ns();
+	CHECK(remote(r, T.tab, TAB_PLE, { 1, 2, 3, 4, 5 }, ok) == T.want(TAB_PLE, { 1, 2, 3, 4, 5 }) && ok);
+	CHECK(since(t0) >= 0.099 && since(t0) < 1);
+}
+
 
 void test_checkpoint_read_before_written()
 {
@@ -655,6 +775,20 @@ void test_plan_pad()
 
 // the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
 // 1200 bytes), not settings
+// a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names
+// it, in its order, a prefix before each; what experiments.run reads
+void test_counts_line()
+{
+	Endpoint::Counts c;
+	c.in_tcp = 1;
+	c.lost = 9;
+	CountsLine l("net");
+	l.add(c, "x_");
+	l.put("y", 3);
+	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_mc=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 x_out_mc=0 "
+		     "x_out_bytes=0 x_lost=9 y=3");
+}
+
 void test_plan_network()
 {
 	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\n"), pb = plan_with("");
@@ -1257,6 +1391,10 @@ int main()
 		{ "given_up_before_the_answer", test_given_up_before_the_answer },
 		{ "source_dies", test_source_dies },
 		{ "source_stops", test_source_stops },
+		{ "rows_served", test_rows_served },
+		{ "rows_next", test_rows_next },
+		{ "rows_silent", test_rows_silent },
+		{ "rows_storage", test_rows_storage },
 		{ "checkpoint_read_before_written", test_checkpoint_read_before_written },
 		{ "checkpoint_dropped_or_put_again", test_checkpoint_dropped_or_put_again },
 		{ "incarnation_kept", test_incarnation_kept },
@@ -1268,6 +1406,7 @@ int main()
 		{ "load_gathers_mapped", test_load_gathers_mapped },
 		{ "plan_pad", test_plan_pad },
 		{ "plan_network", test_plan_network },
+		{ "counts_line", test_counts_line },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },
 		{ "shard_server_ends", test_shard_server_ends },

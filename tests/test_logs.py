@@ -12,91 +12,30 @@ from experiments.run import MIB
 from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
 from experiments.run.report import in_flight, step_times, summary_of
 
-NET = ("   227.991 node 0: messages in: 18 tcp, 9578 udp, 3865 multicast, 46398024 bytes; out: 82 tcp, 9831 udp, "
-       "256 multicast, 15074956 bytes; dropped going out 0")
-PROTOCOL = ("   227.991 node 0: values pushed 384 (4588568 bytes), by rule L 0 (0 bytes) in 0 times; answered 2 (8196 "
-            "bytes); checkpoints pushed 16 (9115328 bytes), answered 0 (0 bytes); pulls 1083 (at once 0 times; names: "
-            "partial sums 0, inputs 0, tokens 1083); said no 681; values kept at most 1204416 bytes")
-STEPS = ("   227.991 node 0: steps: decode 63 (computing 10.448 s, at all-reduces 3.157 s, for the CPU 0.000 s); "
-         "prompt 1 of 7 tokens (computing 0.277 s, at all-reduces 0.338 s, for the CPU 0.000 s)")
+NET = ("   227.991 node 0: counts net in_tcp=18 in_udp=9578 in_mc=3865 in_bytes=46398024 out_tcp=82 out_udp=9831 "
+       "out_mc=256 out_bytes=15074956 lost=0 connections_out=3 connections_in=2")
+PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
+            "held_most=1204416 chunks_ahead_most=3")
+STEPS = ("   227.991 node 0: counts steps decode_steps=63 decode_compute_ns=10448000000 decode_allreduce_ns=3157000000 "
+         "decode_cpu_ns=0 decode_late_ns=0 prompt_steps=1 prompt_tokens=7 prompt_compute_ns=277000000 "
+         "prompt_allreduce_ns=338000000 prompt_cpu_ns=0 prompt_late_ns=0 graphs_kept=3")
 
 
 class Counts(unittest.TestCase):
-    def test_with_late(self):
-        c = counts_of("\n".join([NET, PROTOCOL, STEPS + "; late 0.012 s"]))
+    def test_as_named(self):
+        c = counts_of("\n".join([NET, PROTOCOL, STEPS]))
         self.assertEqual(c["out_bytes"], 15074956)
         self.assertEqual(c["pulled_tokens"], 1083)
-        self.assertEqual(c["values_kept_most"], 1204416)
-        self.assertEqual((c["decode_steps"], c["decode_compute_s"], c["prompt_tokens"]), (63, 10.448, 7))
-        self.assertEqual(c["late_s"], 0.012)
+        self.assertEqual(c["held_most"], 1204416)
+        self.assertEqual((c["decode_steps"], c["decode_compute_ns"], c["prompt_tokens"]), (63, 10448000000, 7))
+        self.assertEqual(list(c)[:2], ["in_tcp", "in_udp"])     # in the order written
+        self.assertNotIn("pushed", counts_of(STEPS))
 
-    def test_pieces(self):
-        c = counts_of(PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0")
-        self.assertEqual((c["values_kept_most"], c["pieces_whole"], c["pieces_given_up"], c["pieces_wrong"]),
-                         (1204416, 52, 1, 0))
-        self.assertNotIn("pieces_whole", counts_of(PROTOCOL))
-
-    def test_pieces_of_a_datagram(self):
-        c = counts_of(PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
-                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
-                      "pulled by piece 5; pieces given when pulled by piece 9 (10800 bytes); rule L pushes to every "
-                      "taker 2")
-        self.assertEqual((c["values_whole"], c["pieces_again"], c["pieces_wrong"], c["pushed_away"]), (40, 3, 1, 31))
-        self.assertEqual((c["asked"], c["pulled_pieces"], c["repaired"], c["repaired_bytes"], c["pushed_rule_l_all"]),
-                         (7, 5, 9, 10800, 2))
-        self.assertNotIn("pieces_given_up", c)
-        old = counts_of(PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0")
-        self.assertNotIn("values_whole", old)
-        self.assertNotIn("asked", old)
-        self.assertNotIn("asked_say", c)
-        self.assertNotIn("lost_by_order", c)
-
-    def test_asked_and_waited_for(self):
-        c = counts_of(PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
-                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
-                      "pulled by piece 5; pieces given when pulled by piece 9 (10800 bytes); rule L pushes to every "
-                      "taker 2; asked only to say 4; pieces taken 70, for a value no longer taken 8; caught up 2 "
-                      "times; told of a value made 3; pulled as lost by what came after them 11")
-        self.assertEqual((c["asked"], c["asked_say"], c["pieces_taken"], c["pieces_not_taken"], c["caught_behind"],
-                          c["promises_kept"], c["lost_by_order"]),
-                         (7, 4, 70, 8, 2, 3, 11))
-
-    def test_states_and_bulk_asks(self):
-        line = PROTOCOL.replace("answered 0 (0 bytes); pulls",
-                                "answered 0 (0 bytes); states given 2 (1600000 bytes); pulls")
-        c = counts_of(line + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
-                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
-                      "pulled by piece 5; pieces given when pulled by piece or asked again of a checkpoint or state 9 "
-                      "(10800 bytes); rule L pushes to every taker 2; a prompt's chunks begun ahead of the last stage "
-                      "at most 3; asked only to say 4; pieces taken 70, for a value no longer taken 8; caught up 2 "
-                      "times; told of a value made 3; pulled as lost by what came after them 11; a checkpoint's or "
-                      "state's pieces asked 120 times")
-        self.assertEqual((c["states_given"], c["states_given_bytes"], c["pulls"]), (2, 1600000, 1083))
-        self.assertEqual((c["repaired"], c["repaired_bytes"], c["lost_by_order"], c["bulk_asks"]), (9, 10800, 11, 120))
-        old = counts_of(PROTOCOL)
-        self.assertEqual(old["pulls"], 1083)
-        self.assertNotIn("states_given", old)
-        self.assertNotIn("bulk_asks", old)
-
-    def test_pushed_away(self):
-        pieces = PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0"
-        c = counts_of(pieces + "; partial sums sent to nodes under another switch 31 (253952 bytes)")
-        self.assertEqual((c["pieces_whole"], c["pushed_away"], c["pushed_away_bytes"]), (52, 31, 253952))
-        self.assertNotIn("pushed_away", counts_of(pieces))
-
-    def test_gave(self):
-        c = counts_of(STEPS + "; late 0.012 s; graphs kept 3 (1.20 MiB, at most 2.00 MiB), built 9, run again 4, "
-                      "evicted 0; the CPU let go mid-graph 17 times")
-        self.assertEqual((c["late_s"], c["gave"]), (0.012, 17))
-        self.assertNotIn("gave", counts_of(STEPS + "; late 0.012 s; graphs kept 3 (1.20 MiB, at most 2.00 MiB)"))
-
-    def test_chunks_ahead(self):
-        later = (PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1; partial "
-                 "sums sent to nodes under another switch 0 (0 bytes); names asked about 7, pulled by piece 5; pieces "
-                 "given when pulled by piece 9 (10800 bytes); rule L pushes to every taker 2")
-        self.assertEqual(counts_of(later + "; a prompt's chunks begun ahead of the last stage at most 3")
-                         ["chunks_ahead_most"], 3)
-        self.assertNotIn("chunks_ahead_most", counts_of(later))
+    def test_not_counts(self):
+        client = NET.replace("node 0", "client 8")      # a client's: not a node's
+        broken = PROTOCOL.replace("pushed=384", "pushed=x")     # cut or garbled: not a counts line
+        self.assertEqual(counts_of("\n".join([client, broken])), {})
+        self.assertIsNone(counts_time(client))
 
     def test_in_flight(self):
         budget = "in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 14, 16)\n"
@@ -120,19 +59,15 @@ class Counts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:     # a run before the budget said
             self.assertEqual(in_flight(d, logs, {}), ([], True))
 
-    def test_without_late(self):
-        c = counts_of(STEPS)
-        self.assertEqual(c["late_s"], 0.0)
-        self.assertEqual(c["prompt_allreduce_s"], 0.338)
-        self.assertNotIn("out_bytes", c)
-
     def test_the_last_lines(self):
-        older = STEPS.replace("decode 63", "decode 10").replace("227.991", "100.000")
-        log = "\n".join([older, "   150.000 node 0: something else", STEPS])
+        older = STEPS.replace("decode_steps=63", "decode_steps=10").replace("227.991", "100.000")
+        log = "\n".join([older, "   150.000 node 0: something else", NET.replace("227.991", "160.000"), STEPS])
         self.assertEqual(counts_of(log)["decode_steps"], 63)
         self.assertEqual(counts_time(log), 227.991)
         self.assertEqual(counts_time(older), 100.0)
-        self.assertIsNone(counts_time(NET))
+        self.assertIsNone(counts_time(NET))     # the steps line is the last of the three
+        restarted = "\n".join([STEPS, older])    # its last process's
+        self.assertEqual(counts_of(restarted)["decode_steps"], 10)
 
     def test_shards(self):
         log = ("   1.0 node 226: loaded shard 2 (layers 0-1, 0.11 GiB read) in 36.2 s\n"
@@ -198,7 +133,7 @@ class Clients(unittest.TestCase):
 
 class StepTimes(unittest.TestCase):
     def test_per_token(self):
-        late = counts_of(STEPS + "; late 0.5 s")
+        late = counts_of(STEPS.replace("decode_late_ns=0", "decode_late_ns=500000000"))
         lines = step_times({0: late, 1: counts_of(STEPS)}, 1, 2, slept=True)
         self.assertIn("computing 0.17 s, at all-reduces 0.05 s", lines[0])        # 10.448 / 63, 3.157 / 63
         self.assertIn("computing 0.04 s, at all-reduces 0.05 s", lines[1])        # 0.277 / 7, 0.338 / 7

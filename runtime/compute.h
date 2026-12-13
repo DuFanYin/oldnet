@@ -55,14 +55,28 @@ struct RealCompute : Compute {
 	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for
 	// the stage's partial sums (its own sent too), and, the sum in, waiting for the CPU while another
 	// request's step holds it; the time between steps is the rest
-	struct StepTimes {
-		std::atomic<uint64_t> steps{ 0 }, tokens{ 0 }, compute_ns{ 0 }, allreduce_ns{ 0 }, cpu_ns{ 0 };
-		std::atomic<uint64_t> late_ns{ 0 };	// woken from the padding after the work was due (of compute_ns)
-		std::atomic<uint64_t> gave{ 0 };	// the CPU let go mid-graph (its wait is in cpu_ns)
+#define STEP_TIMES(X) \
+	X(steps) X(tokens) X(compute_ns) X(allreduce_ns) X(cpu_ns) \
+	X(late_ns)	/* woken from the padding after the work was due (of compute_ns) */ \
+	X(gave)		/* the CPU let go mid-graph (its wait is in cpu_ns) */
+	struct StepTimes {	// each named once, in STEP_TIMES; each() gives every one with its name
+#define X(n) std::atomic<uint64_t> n{ 0 };
+		STEP_TIMES(X)
+#undef X
+		template <class F> void each(F &&f) const
+		{
+#define X(n) f(#n, n.load());
+			STEP_TIMES(X)
+#undef X
+		}
 	} times[2];
-	// and the graphs the shard's Runner keeps, since the shard was loaded (model/runner.h)
-	std::string times_line() const;
+	// their counts line (runtime/log.h): the decode steps' (decode_), the prompt's (prompt_), and the graphs the
+	// shard's Runner keeps, since the shard was loaded (graphs_, model/runner.h)
+	std::string counts_line() const;
 	const Budget &budget() const { return slot.budget; }	// a node's memory in the plan's layout
+	// the model's tables and its files: what this node serves when it holds the tables (rows.h)
+	const TableInfo *tables() const { return slot.tables; }
+	const std::vector<std::string> &paths() const { return slot.paths; }
 
 private:
 	mutable std::mutex graphs_mu;

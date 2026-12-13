@@ -11,7 +11,7 @@
 // least, and the reads as even as they can be (a prompt goes through the stages as a pipeline: its slowest
 // stage sets the pace; in decode the stages go one after another and a token's time is their sum, the same
 // however the layers are divided). The runtime (runtime/budget.h), model-info and the analysis
-// (analysis/layouts.py) all take it from here.
+// (src/analysis/layouts.py) all take it from here.
 #pragma once
 #include <cstdint>
 #include <vector>
