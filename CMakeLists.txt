@@ -44,7 +44,7 @@ add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/d
 add_executable(simulate simulator/main.cpp simulator/options.cpp simulator/faults.cpp simulator/run.cpp
                simulator/suite.cpp simulator/random.cpp simulator/simulation.cpp simulator/fake_net.cpp
                simulator/fake_compute.cpp simulator/invariants.cpp simulator/judge.cpp simulator/net_check.cpp
-               simulator/judge_check.cpp)
+               simulator/judge_check.cpp simulator/odds.cpp)
 target_link_libraries(simulate protocol)
 
 add_executable(protocol-tests tests/protocol/main.cpp tests/protocol/layout_msg.cpp tests/protocol/directory.cpp

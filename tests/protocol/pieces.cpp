@@ -71,13 +71,13 @@ struct Bed {
 	std::unique_ptr<NodeProtocol> n;
 	uint64_t t = 2 * S;
 	uint32_t counter = 0;
-	explicit Bed(int self = 4, std::vector<int> leaf = {}, int P = 2)
+	explicit Bed(int self = 4, std::vector<int> domains = {}, int P = 2)
 	{
 		lay = layout_of(2, P, 4 * P, 2, 0);
 		lay.set.guard = false;
 		lay.datagram_max = 2;
-		if (!leaf.empty())
-			lay.leaf = leaf;
+		if (!domains.empty())
+			lay.set_domains(domains);
 		n = std::make_unique<NodeProtocol>(lay, self, io);
 		n->start(1 * S, 1, lay.stores[self]);
 		n->loaded(1 * S + 1, n->load_epoch, true);
@@ -691,17 +691,17 @@ void test_ready_asks()
 	CHECK(!io.out.empty() && why_of(io.out[0].second) == REC_READY);
 }
 
-// The access switches do not route multicast (push.cpp): a partial sum is multicast only when a node of the
-// stage is under the sender's switch, and the same pieces go to each node of the stage under another; a
-// multicast still on its way is said to be coming only to the nodes under the sender's switch. 2 stages of 2
-// shards, 8 nodes: node 4 (shard 0, stage 0) under switch 1 with stage 1's nodes, stage 0's others under
-// switch 0; node 0 told not usable, so that node 4 pushes shard 0's partial sums.
-void test_push_across_switches()
+// A multicast reaches one domain (push.cpp): a partial sum is multicast only when a node of the stage is in the
+// sender's domain, and the same pieces go to each node of the stage in another that the shard has no pusher in; a
+// multicast still on its way is said to be coming only to the nodes in the sender's domain. 2 stages of 2
+// shards, 8 nodes: node 4 (shard 0, stage 0) in domain 1 with stage 1's nodes, stage 0's others in domain 0;
+// node 0 told not usable, so that node 4 pushes shard 0's partial sums.
+void test_push_across_domains()
 {
-	for (const bool three : { false, true }) {	// node 3 (switch 1) on shard 1 too
+	for (const bool three : { false, true }) {	// node 3 (domain 1) on shard 1 too
 		Bed b(4, { 0, 0, 1, 1, 1, 0, 1, 1 });
 		NodeProtocol &n = *b.n;
-		CHECK(n.switches);
+		CHECK(b.lay.several_domains());
 		b.told(0, 0, false);
 		if (three)
 			b.told(3, 1, true);
@@ -709,7 +709,7 @@ void test_push_across_switches()
 		CHECK(c.computing.on && c.computing.step == 0);
 		b.io.out.clear();
 		n.partial_out(++b.t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
-		// without node 3 no node of the stage is under this node's switch: not multicast
+		// without node 3 no node of the stage is in this node's domain: not multicast
 		CHECK(b.io.mc.size() == (three ? 2u : 0u));
 		CHECK(b.io.out.size() == 4 && b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[2].first == 5 && b.io.out[3].first == 5);
 		CHECK(b.io.out[0].second.data == (std::vector<char>{ 3, 1 }) && b.io.out[1].second.data == std::vector<char>{ 1 });
@@ -724,9 +724,36 @@ void test_push_across_switches()
 			return s.size() == 1 && s[0].kind == (V_PARTIAL | NAME_COMING);
 		};
 		CHECK(coming(5));		// its copy is on its way
-		CHECK(!coming(0));		// switch 0: neither a copy nor the multicast: given
+		CHECK(!coming(0));		// domain 0: neither a copy nor the multicast: given
 		CHECK(b.io.out.size() == 2 && b.io.out[0].first == 0 && b.io.out[0].second.h.type == K_VALUE);
-		CHECK(coming(7) == three);	// switch 1: the multicast (when there was one) on its way
+		CHECK(coming(7) == three);	// domain 1: the multicast (when there was one) on its way
+	}
+}
+
+// Each domain its pusher (push.cpp, pushes_to): 2 stages of 2 shards, 8 nodes, a domain a replica (nodes 0-3,
+// 4-7). Node 4 on shard 0, the lowest of its shard in domain 1 though not of the shard (node 0 is): it multicasts
+// shard 0's partial sums in domain 1 and sends node 1 none (domain 0: node 0 pushes there). Node 0 told not
+// usable: node 4 is the shard's pusher too, and node 1 gets a copy. The takers wait by the same rule: node 5
+// (domain 1) for node 4's push while node 4 is usable, else for node 0's.
+void test_push_by_domain()
+{
+	for (const bool zero : { true, false }) {	// node 0 usable
+		Bed b(4, { 0, 0, 0, 0, 1, 1, 1, 1 });
+		NodeProtocol &n = *b.n;
+		if (!zero)
+			b.told(0, 0, false);
+		RequestState &c = b.c();
+		b.io.out.clear();
+		n.partial_out(++b.t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
+		CHECK(b.io.mc.size() == 2);	// to node 5, in its domain (two pieces)
+		CHECK(b.io.out.size() == (zero ? 0u : 2u) && (zero || (b.io.out[0].first == 1 && b.io.out[1].first == 1)));
+		CHECK(n.counts.pushed_away == (zero ? 0u : 1u));
+	}
+	const Name a0{ V_PARTIAL, 0, 0, 0 };
+	for (const bool four : { true, false }) {	// node 4 usable
+		Bed b(5, { 0, 0, 0, 0, 1, 1, 1, 1 });
+		b.told(4, 0, four);
+		CHECK(b.n->pusher_of(b.c(), 4, a0) == four && b.n->pusher_of(b.c(), 0, a0) == !four);
 	}
 }
 

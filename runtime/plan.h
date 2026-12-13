@@ -42,9 +42,10 @@
 //                            besides its bytes (a shard's load a read a tensor, a row a read)
 //   fetch_mbs <x>            a shard fetched by another node goes no faster than this (for runs on one
 //                            host with no emulated links; 0: as fast as the links let it)
-//   node <id> <ip> <port> [<leaf>]  one line per node, in order; TCP and UDP on the same port, its
-//                            shard server (fetch.h) on port + 1000; leaf: the access switch it is under
-//                            (Layout::leaf; on every line or none: none, one switch)
+//   node <id> <ip> <port> [<domain>]  one line per node, in order; TCP and UDP on the same port, its
+//                            shard server (fetch.h) on port + 1000; domain: the access switch it is under
+//                            (Layout::set_domains, which gives what each node stores; on every line or
+//                            none: none, one domain)
 //   log_t0 <ns>              the logs' times are since this CLOCK_MONOTONIC time: one origin for
 //                            every process of a run on one host (absent: since each one started)
 //

@@ -17,6 +17,37 @@ std::vector<int> Layout::near_shards(int q) const
 	return out;
 }
 
+void Layout::set_domains(std::vector<int> by_node)
+{
+	domains = std::move(by_node);
+	several = false;
+	homes.clear();
+	std::vector<std::set<int>> home_domains(S);	// by shard: the domains of its home nodes
+	for (int n = 0; n < N; n++) {
+		several = several || domain_of(n) != domain_of(0);
+		homes[{ domain_of(n), stage(home(n)) }]++;
+		home_domains[home(n)].insert(domain_of(n));
+	}
+	stores.assign(N, {});
+	for (int n = 0; n < N; n++) {
+		const int h = home(n), c = std::min(store, S);
+		stores[n].insert(h);
+		for (int j = 1; j < G && (int)stores[n].size() < c; j++) {
+			const int q = shard(stage(h) + j, rank(h));
+			if (!home_domains[q].count(domain_of(n)))
+				stores[n].insert(q);
+		}
+		for (int j = 1; (int)stores[n].size() < c; j++)
+			stores[n].insert((h + j) % S);
+	}
+}
+
+int Layout::homes_in(int d, int g) const
+{
+	auto h = homes.find({ d, g });
+	return h != homes.end() ? h->second : 0;
+}
+
 bool Layout::near(int a, int b) const
 {
 	if (a < 0 || a >= S || b < 0 || b >= S)
@@ -25,7 +56,7 @@ bool Layout::near(int a, int b) const
 	return d == 0 || ((d == 1 || d == G - 1) && rank(a) == rank(b));
 }
 
-Layout ring_layout(int G, int P, int N, int c, int leaf_size)
+Layout ring_layout(int G, int P, int N, int c, int domain_size)
 {
 	Layout lay;
 	lay.G = G;
@@ -34,20 +65,11 @@ Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 	lay.N = N;
 	lay.store = c;
 	lay.store_cap = c + 2;
-	lay.stores.resize(N);
-	lay.leaf.resize(N);
-	for (int n = 0; n < N; n++) {
-		for (int j = 0; j < c; j++)
-			lay.stores[n].insert((n % lay.S + j) % lay.S);
-		lay.leaf[n] = leaf_size > 0 ? n / leaf_size : 0;
-	}
+	std::vector<int> domains(N);
+	for (int n = 0; n < N; n++)
+		domains[n] = domain_size > 0 ? n / domain_size : 0;
+	lay.set_domains(std::move(domains));
 	return lay;
-}
-
-void stage_switches(Layout &lay, int k)
-{
-	for (int n = 0; n < lay.N; n++)
-		lay.leaf[n] = lay.stage(lay.home(n)) / std::max(k, 1);
 }
 
 std::vector<int> rows_order(const Layout &lay, int n)
@@ -57,8 +79,7 @@ std::vector<int> rows_order(const Layout &lay, int n)
 		const int h = (n + k) % lay.N;
 		if (h == n || !lay.holds_tables(h))
 			continue;
-		const bool same = n < (int)lay.leaf.size() && h < (int)lay.leaf.size() && lay.leaf[h] == lay.leaf[n];
-		(same ? near : far).push_back(h);
+		(lay.same_domain(n, h) ? near : far).push_back(h);
 	}
 	near.insert(near.end(), far.begin(), far.end());
 	return near;

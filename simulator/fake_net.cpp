@@ -75,10 +75,18 @@ bool FakeNet::reachable(int a, int b) const
 	return hosts.alive(a) && hosts.alive(b) && path(a, b);
 }
 
+bool FakeNet::cut_off(int e) const
+{
+	for (int x = 0; x < lay.N + clients; x++)
+		if (x != e && (path(e, x) || path(x, e)))
+			return false;
+	return true;
+}
+
 bool FakeNet::path(int a, int b) const
 {
-	const int la = lay.switch_of(a), lb = lay.switch_of(b);
-	if (leaves_down.count(la) || leaves_down.count(lb))
+	const int la = lay.domain_of(a), lb = lay.domain_of(b);
+	if (domains_down.count(la) || domains_down.count(lb))
 		return false;
 	if (la != lb && core_down)
 		return false;
@@ -180,7 +188,7 @@ std::vector<std::vector<uint64_t>> FakeNet::reach_sets() const
 
 uint64_t FakeNet::latency(int a, int b, size_t n) const
 {
-	const int hops = lay.switch_of(a) == lay.switch_of(b) ? 2 : 4;
+	const int hops = lay.domain_of(a) == lay.domain_of(b) ? 2 : 4;
 	const double per = cfg.delay_ms * 1e6 + (sizeof(MsgHeader) + n) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9;
 	return (uint64_t)(hops * per);
 }
@@ -195,7 +203,7 @@ uint64_t FakeNet::latency(int a, int b, size_t n) const
 // copies, which made a stage's all-reduces late and rule L push.
 uint64_t FakeNet::to_switch(int a, int b, size_t n, uint64_t t0)
 {
-	const int hops = lay.switch_of(a) == lay.switch_of(b) ? 2 : 4;
+	const int hops = lay.domain_of(a) == lay.domain_of(b) ? 2 : 4;
 	const double bits = (sizeof(MsgHeader) + n) * 8.0;
 	const uint64_t ser = (uint64_t)(bits / (cfg.rate_mbit * 1e6) * 1e9), core = (uint64_t)(bits / (cfg.core_mbit * 1e6) * 1e9);
 	const uint64_t delay = (uint64_t)(cfg.delay_ms * 1e6);
@@ -623,7 +631,7 @@ void FakeNet::reflow()
 	// the links each fetch crosses: the sender's up, the receiver's down, the switches' to the core
 	auto links = [&](const Transfer &t) {
 		std::vector<std::pair<int, double>> l = { { 4 * t.from, cfg.rate_mbit }, { 4 * t.to + 1, cfg.rate_mbit } };
-		const int la = lay.leaf[t.from], lb = lay.leaf[t.to];
+		const int la = lay.domain_of(t.from), lb = lay.domain_of(t.to);
 		if (la != lb) {
 			l.push_back({ 4 * (lay.N + la) + 2, cfg.core_mbit });
 			l.push_back({ 4 * (lay.N + lb) + 3, cfg.core_mbit });
@@ -706,13 +714,13 @@ void FakeNet::gone(int n)
 			++it;
 }
 
-void FakeNet::set_leaf(int l, bool down)
+void FakeNet::set_domain_down(int d, bool down)
 {
 	if (down)
-		leaves_down.insert(l);
+		domains_down.insert(d);
 	else
-		leaves_down.erase(l);
-	hosts.log("simulation: access switch " + std::to_string(l) + (down ? " down" : " up"));
+		domains_down.erase(d);
+	hosts.log("simulation: domain " + std::to_string(d) + "'s access switch " + (down ? "down" : "up"));
 }
 
 void FakeNet::set_core(bool down)

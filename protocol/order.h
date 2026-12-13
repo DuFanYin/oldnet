@@ -25,7 +25,7 @@ inline uint64_t order_start(int asker, uint64_t thing)
 //             what goes to it, and only a message straight from x says anything of the link between them;
 //   evidence: of the thing, the larger the stronger (a relay: 2 known to hear the endpoint, 1 on a shard near
 //             its; a value or a checkpoint: 2 said it has it, 1 by its record or its shard);
-//   near:     x is under the asker's access switch;
+//   near:     x is in the asker's domain (Layout::same_domain);
 //   busy:     x's link up carries something else (what its shard makes, pushed);
 //   then from the start order_start gives, by number, round to the start again.
 inline std::vector<int> ask_order(std::vector<int> v, int N, uint64_t start, const std::function<bool(int)> &there,

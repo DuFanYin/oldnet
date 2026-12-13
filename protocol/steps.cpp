@@ -610,7 +610,7 @@ std::vector<int> NodeProtocol::state_asked(RequestState &c)
 	std::vector<int> out;
 	bool one_more = false;
 	for (int x : ask_order(std::move(can), c.id, [&](int x) { return farther(x) ? 1 : 0; },
-			       [&](int x) { return pushes_by_record(c, x, true); }))
+			       [&](int x) { return pushes_here(c, x, true); }))
 		if (c.transfer.tried.count(x))
 			out.push_back(x);
 		else if (!one_more) {

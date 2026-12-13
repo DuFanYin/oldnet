@@ -243,6 +243,9 @@ struct Simulation final : Scheduler, Hosts {
 	// the hosts, as the network asks of them (Hosts)
 	bool alive(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power != Power::off); }
 	bool running(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power == Power::up); }
+	// at the end of a run, a node that takes part: on, and not cut off from everything (a domain down for good, a
+	// cut of it alone for good: as gone as a node off)
+	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }
 	uint64_t life_of(int x) const override { return net.is_node(x) ? nodes[x].life : 1; }
 	bool there(int x) const override { return net.is_node(x) ? nodes[x].incarnation > 0 : clients[x - lay.N].c != nullptr; }
 	bool knows(int node, int client) const override { return nodes[node].clients_known.count(client) > 0; }
@@ -254,7 +257,7 @@ struct Simulation final : Scheduler, Hosts {
 	// the shard a node is on, as the judge counts it: it runs, its compute side has read the shard (-1: none)
 	int on_shard(int x) const { return running(x) && !nodes[x].compute.loading && nodes[x].compute.ok ? nodes[x].compute.shard : -1; }
 	// the nodes a multicast of node n reaches: those on a shard of its stage now (they joined the stage's group)
-	// under its access switch, the switches not routing multicast (docs/emulator.md), and that are on
+	// in its domain, the access switches not routing multicast (docs/emulator.md), and that are on
 	std::vector<int> group(int n) const;
 	// after any fault or heal: the network follows (FakeNet::paths_changed); a heal is when a fault ends
 	void net_changed(bool heal = true);
@@ -288,7 +291,7 @@ struct Simulation final : Scheduler, Hosts {
 	void restart(int n, bool wiped = false);	// wiped: its storage lost its incarnation and checkpoints
 	void stop(int n);
 	void resume(int n);
-	void set_leaf(int leaf, bool down);
+	void set_domain_down(int d, bool down);	// domain d's access switch
 	void set_core(bool down);
 	int add_cut(std::set<int> a, std::set<int> b, bool oneway = false);	// b empty: a from everything else
 	void remove_cut(int id);

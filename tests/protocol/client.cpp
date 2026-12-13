@@ -383,12 +383,12 @@ void test_assign_switches()
 	};
 	// one switch, or none given: those that store the shard, then by number
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
-	lay.leaf = std::vector<int>();
+	lay.set_domains({});
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
 	// Three switches; on stage 1, nodes 2 and 10 under switch 1, node 6 under switch 2. Of those that
 	// store shard 3, node 10 (one of the stage under another switch) before node 6 (two); then node 8
 	// (switch 1: one), node 5 (switch 2: two), nodes 4 and 9 (switch 0: three)
-	lay.leaf = { 0, 0, 1, 1, 0, 2, 2, 2, 1, 0, 1, 2 };
+	lay.set_domains({ 0, 0, 1, 1, 0, 2, 2, 2, 1, 0, 1, 2 });
 	CHECK(order() == (std::vector<int>{ 10, 6, 8, 5, 4, 9 }));
 	// a node loading a shard of the stage is on it: node 5 (switch 2) loads shard 2, and switches 1 and 2
 	// have two of the stage each
@@ -399,7 +399,7 @@ void test_assign_switches()
 	ans[5].rec.ready = true;
 
 	// node 4 (switch 0) fetches shard 3, which nodes 2, 6 and 10 store: from node 6, under switch 0
-	lay.leaf = { 0, 0, 1, 1, 0, 2, 0, 2, 1, 0, 1, 2 };
+	lay.set_domains({ 0, 0, 1, 1, 0, 2, 0, 2, 1, 0, 1, 2 });
 	CHECK(c.fetch_from(4, 3, fresh) == 6);
 	CHECK(c.fetch_from(8, 3, fresh) == 2);		// node 8, under switch 1: node 2 (10 is too)
 	// one that is ready, or has fewer fetches going from it, comes first all the same
@@ -410,7 +410,7 @@ void test_assign_switches()
 	CHECK(c.fetch_from(4, 3, fresh) == 2);
 	c.fetching.clear();
 	// one switch: the lowest-numbered
-	lay.leaf.assign(lay.N, 0);
+	lay.set_domains(std::vector<int>(lay.N, 0));
 	CHECK(c.fetch_from(4, 3, fresh) == 2);
 
 	// The two together, by the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on
@@ -419,11 +419,12 @@ void test_assign_switches()
 	for (bool switches : { false, true }) {
 		Scene s;
 		if (switches)	// stage 1's nodes 2 and 6 under switch 1, with node 5; node 1 under switch 0
-			s.lay.leaf = { 0, 0, 1, 1, 0, 1, 1, 1 };
+			s.lay.set_domains({ 0, 0, 1, 1, 0, 1, 1, 1 });
 		auto who = s.all();
 		who.erase(3);
 		who.erase(7);
 		who[1].stores = { 1, 3 };
+		who[2].stores = { 2, 3 };	// as one domain has it (in domains shard 3 has a home node in node 2's)
 		who[6].stores = { 2 };
 		for (int t = 2; t <= 6; t++)
 			s.period(t * S, who);

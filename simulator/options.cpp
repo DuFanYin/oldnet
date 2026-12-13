@@ -24,8 +24,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--replicas") o.R = (int)num();
 		else if (a == "--spares") o.spares = (int)num();
 		else if (a == "--store") o.store = (int)num();
-		else if (a == "--leaf") o.leaf = (int)num();
-		else if (a == "--leaf-stages") o.leaf_stages = (int)num();
+		else if (a == "--domain-size") o.domain_size = (int)num();
 		else if (a == "--requests") o.requests = (int)num();
 		else if (a == "--stagger") o.stagger = num();
 		else if (a == "--n-gen") o.n_gen = (int)num();
@@ -81,6 +80,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--suite") o.suite = true;
 		else if (a == "--check-net") o.check_net = true;
 		else if (a == "--check-judge") o.check_judge = true;
+		else if (a == "--odds") o.odds = true;
 		else if (a == "--random") o.random = (int)num();
 		else if (a == "--first") o.first = (int)num();
 		else if (a == "--each") o.each = true;
@@ -101,10 +101,6 @@ bool parse(Options &o, const std::vector<std::string> &args)
 			return false;
 		}
 	}
-	if (o.leaf > 0 && o.leaf_stages > 0) {
-		fprintf(stderr, "--leaf and --leaf-stages: one or the other\n");
-		return false;
-	}
 	if (const char *why = settings_conflict(o.set)) {
 		fprintf(stderr, "--set: %s\n", why);
 		return false;
@@ -115,9 +111,8 @@ bool parse(Options &o, const std::vector<std::string> &args)
 std::string describe(const Options &o)
 {
 	char buf[500];
-	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d%s, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s",
-		 o.G, o.P, o.R, o.spares, o.store, o.leaf,
-		 o.leaf_stages > 0 ? (" leaf-stages " + std::to_string(o.leaf_stages)).c_str() : "", o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
+	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d domain-size %d, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s",
+		 o.G, o.P, o.R, o.spares, o.store, o.domain_size, o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
 		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.host.cb_ms, o.host.late_cb, o.host.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.host.mem_mb)).c_str() : "",
 		 o.host.storage.mbs != HostConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.host.storage.mbs)).c_str() : "",
 		 o.host.storage.ms != HostConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.host.storage.ms)).c_str() : "",

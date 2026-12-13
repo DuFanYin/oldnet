@@ -48,23 +48,22 @@ def emulated_nodes(n, threads):
     return rows * threads, Fraction(1, rows)
 
 
-def leaves_of(slot, count, N, S, P, clients, stages_per_leaf):
-    """Each of the emulator's count nodes' access switch, for a topology of several (--topology): the access
-    switches do not route multicast, so a stage's partial sums reach only its nodes on the sender's switch
-    (docs/emulator.md), and every node of a stage goes under one switch: node process n (in the emulator's node
-    slot[n]) under its home stage's, (n mod S) // P, stages_per_leaf stages a switch in order; the clients (in the
-    emulator's nodes N, N + 1, ...) under the first; the emulator's nodes no process has over the switches in
-    turn. A node that takes over a shard of a stage under another switch gets that stage's partial sums, and
-    they its, in datagrams of their own (protocol/push.cpp)."""
-    switches = -(-(S // P) // stages_per_leaf)
+def domains_of(slot, count, N, domain_size, clients):
+    """Each of the emulator's count nodes' access switch, for a topology of several (--topology): node process n
+    (in the emulator's node slot[n]) in domain n // domain_size, a switch a domain (the protocol's domains, the
+    plan's node lines: protocol/layout.h; a replica's nodes are S in order, so domains of S or fewer put a
+    shard's nodes under as many switches, and of a multiple of P a replica's stage under one); the clients (in
+    the emulator's nodes N, N + 1, ...) under a switch of their own, in no domain; the emulator's nodes no
+    process has over the nodes' switches in turn."""
+    domains = -(-N // domain_size)
     out = [None] * count
     for n in range(N):
-        out[slot[n]] = ((n % S) // P) // stages_per_leaf
+        out[slot[n]] = n // domain_size
     for c in range(N, N + clients):
-        out[c] = 0
+        out[c] = domains
     rest = [s for s in range(count) if out[s] is None]
     for i, s in enumerate(rest):
-        out[s] = i % switches
+        out[s] = i % domains
     return out
 
 

@@ -103,7 +103,7 @@ class Device(unittest.TestCase):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
         a = cli.options(self.ARGS + args, checking=False)
         place = mock.Mock(multicast="1 0", pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1",
-                          leaf=lambda i: None)
+                          domain=lambda i: None)
         with tempfile.TemporaryDirectory() as d:
             return (Path(d) / cli.write_plan(a, Path(d), place, 0).name).read_text().splitlines()
 

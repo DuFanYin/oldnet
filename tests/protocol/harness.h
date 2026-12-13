@@ -26,9 +26,9 @@ extern int checks;	// CHECKs passed (main.cpp)
 // checkpoints set checkpoint_every themselves
 // relay_heard off: the messages the tests make up do not say whether their senders hear the node (HEARD), and
 // a node would ask and answer them through others too (tested on its own: test_relay_heard and the like)
-inline Layout layout_of(int G, int P, int N, int c, int leaf_size)
+inline Layout layout_of(int G, int P, int N, int c, int domain_size)
 {
-	Layout lay = ring_layout(G, P, N, c, leaf_size);
+	Layout lay = ring_layout(G, P, N, c, domain_size);
 	lay.set.checkpoint_every = 0;
 	lay.set.relay_heard = false;
 	return lay;

@@ -3,8 +3,8 @@
 //   kill:N@T, restart:N@T1-T2 (off at T1, its process starts again at T2), stop:N@T1-T2,
 //   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
-//   lost; a connection between them does not work, its acknowledgements lost), leaf:L@T1-T2,
-//   core@T1-T2, killrand:F@T (a fraction F of the nodes, drawn then from those not off),
+//   lost; a connection between them does not work, its acknowledgements lost), domain:D@T1-T2 (domain D's
+//   access switch down: its nodes reach none, nor one another; no T2: for good), core@T1-T2, killrand:F@T (a fraction F of the nodes, drawn then from those not off),
 //   corrupt:N@T (node N's states changed: the checks must say so), wipe:N@T1-T2 (as restart, its storage
 //   wiped: its incarnation and checkpoints gone, its shards there again)
 //   SET: nodes and ranges of nodes, "c" for every client, "cI" for client I: 0-15,40,c
@@ -77,9 +77,10 @@ bool schedule(Simulation *sim, const std::string &f, double &last)
 	} else if (kind == "stop" && span) {
 		on(t1, [sim, n] { sim->stop(n); });
 		on(t2, [sim, n] { sim->resume(n); });
-	} else if (kind == "leaf" && span) {
-		on(t1, [sim, n] { sim->set_leaf(n, true); });
-		on(t2, [sim, n] { sim->set_leaf(n, false); });
+	} else if (kind == "domain" && (nt == 1 || span)) {
+		on(t1, [sim, n] { sim->set_domain_down(n, true); });
+		if (span)
+			on(t2, [sim, n] { sim->set_domain_down(n, false); });
 	} else if (kind == "core" && span) {
 		on(t1, [sim] { sim->set_core(true); });
 		on(t2, [sim] { sim->set_core(false); });
@@ -186,9 +187,9 @@ void Simulation::resume(int n)
 	net_changed();
 }
 
-void Simulation::set_leaf(int l, bool down)
+void Simulation::set_domain_down(int d, bool down)
 {
-	net.set_leaf(l, down);
+	net.set_domain_down(d, down);
 	fault();
 	net_changed();
 }

@@ -1,5 +1,5 @@
 """Runs on a topology of several switches: experiments.run's options for it, which access switch each of the
-emulator's nodes goes under (placement.leaves_of()), and the emulator's network built from them (network.build()
+emulator's nodes goes under (placement.domains_of()), and the emulator's network built from them (network.build()
 with leaves).
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
@@ -11,7 +11,7 @@ from emulator import network
 from emulator.cpus import order
 from emulator.stats import parse_list
 from experiments.run import cli
-from experiments.run.placement import default_cpus, emulated_nodes, interleaved, leaves_of, place
+from experiments.run.placement import default_cpus, domains_of, emulated_nodes, interleaved, place
 
 LINK = {"rate": "1gbit", "delay": "0.2ms", "jitter": "0ms", "loss": "0%"}
 
@@ -25,25 +25,26 @@ def nodes(count):
     return [{"id": i, "ns": f"n{i}"} for i in range(count)]
 
 
-class Leaves(unittest.TestCase):
-    def check(self, slot, count, N, S, P, clients, k):
-        leaf = leaves_of(slot, count, N, S, P, clients, k)
-        self.assertEqual(len(leaf), count)
-        self.assertNotIn(None, leaf)
-        switches = -(-(S // P) // k)
-        self.assertEqual(sorted(set(leaf)), list(range(switches)), "every switch has a node, no other")
+class Domains(unittest.TestCase):
+    def check(self, slot, count, N, D, clients):
+        sw = domains_of(slot, count, N, D, clients)
+        self.assertEqual(len(sw), count)
+        self.assertNotIn(None, sw)
+        domains = -(-N // D)
+        switches = domains + (1 if clients else 0)
+        self.assertEqual(sorted(set(sw)), list(range(switches)), "every switch has a node, no other")
         for n in range(N):
-            self.assertEqual(leaf[slot[n]], ((n % S) // P) // k, f"node {n} not under its home stage's switch")
+            self.assertEqual(sw[slot[n]], n // D, f"node {n} not under its domain's switch")
         for c in range(N, N + clients):
-            self.assertEqual(leaf[c], 0)
-        return leaf
+            self.assertEqual(sw[c], domains, "a client not under the clients' switch")
+        return sw
 
-    def test_one_each(self):
+    def test_a_stage_of_a_replica(self):
         # 4 stages of 2, 2 replicas and a spare, 2 clients: one of the emulator's nodes a process
-        self.check(list(range(17)), 19, 17, 8, 2, 2, 1)
+        self.check(list(range(17)), 19, 17, 2, 2)
 
-    def test_two_stages_a_switch(self):
-        self.check(list(range(17)), 19, 17, 8, 2, 2, 2)
+    def test_a_replica(self):
+        self.check(list(range(17)), 19, 17, 8, 2)
 
     def test_placed_by_threads(self):
         # the Duo's layout on the default threads: the processes in the emulator's nodes as place() puts them
@@ -51,19 +52,19 @@ class Leaves(unittest.TestCase):
         count, _ = emulated_nodes(241, len(cpus))
         cpu = interleaved(order(cpus, host64(), "spread"), count)
         slot, _ = place(cpu, 240, 224, 16, 1)
-        leaf = self.check(slot, count, 240, 224, 16, 1, 1)
+        sw = self.check(slot, count, 240, 16, 1)
         taken = set(slot) | {240}
-        idle = [sum(1 for s in range(count) if s not in taken and leaf[s] == x) for x in range(14)]
+        idle = [sum(1 for s in range(count) if s not in taken and sw[s] == x) for x in range(15)]
         self.assertLessEqual(max(idle) - min(idle), 1, "the idle nodes not spread evenly")
 
     def test_network_of_them(self):
-        leaf = leaves_of(list(range(17)), 19, 17, 8, 2, 2, 1)
+        sw = domains_of(list(range(17)), 19, 17, 4, 2)     # 5 domains and the clients' switch
         for topology in ("tree", "leaf-spine", "ring"):
             ns = nodes(19)
-            net = network.build(topology, ns, None, 2, LINK, LINK, lambda x: x, leaf)
-            self.assertEqual(net["leaves"], 4)
-            self.assertEqual([n["leaf"] for n in ns], leaf)
-            for x in range(4):
+            net = network.build(topology, ns, None, 2, LINK, LINK, lambda x: x, sw)
+            self.assertEqual(net["leaves"], 6)
+            self.assertEqual([n["leaf"] for n in ns], sw)
+            for x in range(6):
                 subnet = net["switches"][x]["subnet"]
                 for n in ns:
                     if n["leaf"] == x:
@@ -95,6 +96,11 @@ class Options(unittest.TestCase):
         a = cli.options(self.ARGS, checking=False)
         self.assertEqual(a.topology, "star")
 
+    def test_domains(self):
+        self.assertEqual(cli.options(self.ARGS + ["--topology", "tree"], checking=False).domain_size, 2)   # P
+        a = cli.options(self.ARGS + ["--topology", "ring", "--domain-size", "8"], checking=False)    # 2, the clients'
+        self.assertEqual(a.domain_size, 8)
+
     def test_fabric(self):
         a = cli.options(self.ARGS + ["--topology", "tree", "--fabric", "1gbit/0.3ms"], checking=False)
         self.assertEqual(a.fabric, {"rate": "1gbit", "delay": "0.3ms"})
@@ -104,9 +110,9 @@ class Options(unittest.TestCase):
             cli.options(args, checking=False)
 
     def test_refused(self):
-        self.refused(self.ARGS + ["--topology", "ring", "--leaf-stages", "2"])     # 2 switches
-        self.refused(self.ARGS + ["--topology", "tree", "--leaf-stages", "4"])     # 1 switch
-        self.refused(self.ARGS + ["--leaf-stages", "2"])                           # a star
+        self.refused(self.ARGS + ["--topology", "tree", "--domain-size", "16"])    # 16 nodes: one domain
+        self.refused(self.ARGS + ["--topology", "tree", "--domain-size", "0"])
+        self.refused(self.ARGS + ["--domain-size", "2"])                           # a star
         self.refused(self.ARGS + ["--topology", "tree", "--spines", "3"])          # not leaf-spine
         self.refused(self.ARGS + ["--topology", "tree", "--fabric", "1gbit"])
         self.refused(["--stages", "4", "--P", "2", "--topology", "tree"])          # not emulated

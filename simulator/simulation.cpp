@@ -259,7 +259,7 @@ std::vector<int> Simulation::group(int n) const
 	for (int x = 0; x < lay.N; x++) {
 		const Node &nd = nodes[x];
 		if (x != n && alive(x) && nd.protocol->shard >= 0 && lay.stage(nd.protocol->shard) == g &&
-		    lay.switch_of(x) == lay.switch_of(n))
+		    lay.same_domain(x, n))
 			to.push_back(x);
 	}
 	return to;

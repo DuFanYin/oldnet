@@ -28,7 +28,7 @@ clients' --timeout with fewer tokens than asked for, each of them the reference'
 Where the processes run: on this host as they are (every node at this host's address), or with
 --emulate DEVICE on the emulator (src/emulator/, docs/emulator.md; needs root): every node and client in a
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch (or as
---topology puts them: placement.leaves_of()) with the
+--topology puts them: placement.domains_of()) with the
 device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
 plan's pad, cache_kib, storage_mbs, storage_ms, socket_max and link_mbit lines, from src/emulator/devices.py), the
 hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the padding charges the

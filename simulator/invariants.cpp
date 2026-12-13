@@ -117,7 +117,7 @@ std::vector<std::string> Simulation::verify() const
 	// every shard has a ready node
 	std::vector<int> on(lay.S, 0);
 	for (int n = 0; n < lay.N; n++)
-		if (alive(n) && nodes[n].protocol->ready)
+		if (takes_part(n) && nodes[n].protocol->ready)
 			on[nodes[n].protocol->shard]++;
 	for (int q = 0; q < lay.S; q++)
 		if (!on[q])
@@ -154,7 +154,7 @@ std::vector<std::string> Simulation::verify() const
 		const int32_t last = ref.last();
 		std::map<int, int32_t> best;
 		for (int n = 0; n < lay.N; n++)
-			if (const RequestState *c = usable_state(n, k, attempt[k])) {
+			if (const RequestState *c = takes_part(n) ? usable_state(n, k, attempt[k]) : nullptr) {
 				auto [b, fresh] = best.try_emplace(nodes[n].protocol->shard, c->state.done);
 				b->second = std::max(b->second, c->state.done);
 			}
@@ -171,7 +171,7 @@ std::vector<std::string> Simulation::verify() const
 		}
 		for (int n = 0; n < lay.N; n++) {
 			const Node &nd = nodes[n];
-			if (!alive(n) || !nd.protocol->ready || now - nd.t_ready < ready_for ||
+			if (!takes_part(n) || !nd.protocol->ready || now - nd.t_ready < ready_for ||
 			    !best.count(nd.protocol->shard))
 				continue;
 			auto it = nd.protocol->requests.find(k);

@@ -18,7 +18,7 @@ Plan read_plan(const std::string &path)
 	Plan p;
 	int G = 0, P = 0, N = 0, store = 1, ctx = 2048, datagram_max = Layout{}.datagram_max;
 	double cache_kib = -1, link_mbit = Layout{}.link_mbit;
-	std::vector<int> leaf;
+	std::vector<int> domains;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -103,7 +103,7 @@ Plan read_plan(const std::string &path)
 		else if (k == "node") {
 			int id, port;
 			std::string ip;
-			int l = -1;	// no access switch given
+			int d = -1;	// no domain given
 			in >> id >> ip >> port;
 			if (!in.fail()) {
 				std::string sw;
@@ -111,15 +111,15 @@ Plan read_plan(const std::string &path)
 					char *end = nullptr;
 					const long v = strtol(sw.c_str(), &end, 10);
 					if (*end || v < 0 || v > 65535)
-						die("plan %s: a node's access switch, 0 or more: %s", path.c_str(), line.c_str());
-					l = (int)v;
+						die("plan %s: a node's domain, 0 or more: %s", path.c_str(), line.c_str());
+					d = (int)v;
 				} else
 					in.clear();
 			}
 			if (id != (int)p.addr.size())
 				die("plan %s: node %d out of order", path.c_str(), id);
 			p.addr.push_back({ ip, port });
-			leaf.push_back(l);
+			domains.push_back(d);
 		} else
 			die("plan %s: unknown line: %s", path.c_str(), line.c_str());
 		if (in.fail())
@@ -137,10 +137,10 @@ Plan read_plan(const std::string &path)
 	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
 		die("plan %s: storage_mbs and storage_ms 0 or more", path.c_str());
 	p.lay = ring_layout(G, P, N, store, 0);
-	if (std::count(leaf.begin(), leaf.end(), -1) != 0 && std::count(leaf.begin(), leaf.end(), -1) != N)
-		die("plan %s: an access switch on every node line or on none", path.c_str());
-	if (N > 0 && leaf[0] >= 0)
-		p.lay.leaf = leaf;
+	if (std::count(domains.begin(), domains.end(), -1) != 0 && std::count(domains.begin(), domains.end(), -1) != N)
+		die("plan %s: a domain on every node line or on none", path.c_str());
+	if (N > 0 && domains[0] >= 0)
+		p.lay.set_domains(domains);
 	if (!(link_mbit > 0))
 		die("plan %s: link_mbit above 0", path.c_str());
 	p.lay.link_mbit = link_mbit;

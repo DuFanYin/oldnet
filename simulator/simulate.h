@@ -10,8 +10,8 @@
 #include "simulator/simulation.h"
 
 struct Options {
-	int G = 14, P = 16, R = 2, spares = 0, store = 3, leaf = 0;
-	int leaf_stages = 0;		// each node under its home stage's switch, this many stages a switch (not with leaf)
+	int G = 14, P = 16, R = 2, spares = 0, store = 3;
+	int domain_size = 0;		// the nodes in domains (access switches) of this many in order (0: one)
 	int requests = 1, n_gen = 16, prompt = 20;
 	double stagger = 2, delegate = -1, second = -1;
 	// the longest a run may take, and how long nothing happens before it is judged (0: from the run's facts,
@@ -25,7 +25,7 @@ struct Options {
 	std::vector<std::string> faults;
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false, check_net = false;
-	bool check_judge = false;
+	bool check_judge = false, odds = false;
 	bool done_at_once = false;	// the clients say they have every token at once, not after the checks at the end
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
@@ -64,3 +64,4 @@ int check_net();								// net_check.cpp
 int check_judge();							// judge_check.cpp
 Options drawn(const Options &base, int seed);					// random.cpp
 int random_runs(const Options &base);
+int odds(const Options &o);							// odds.cpp

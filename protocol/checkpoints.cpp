@@ -332,7 +332,7 @@ void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 {
 	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
 	const int32_t step = c.state.done;
-	const bool pushes = set.pushers > 0 && pushes_by_record(c, id, true);
+	const bool pushes = set.pushers > 0 && pushes_here(c, id, true);
 	const std::pair<uint32_t, Name> b{ c.id, Name{ V_CHECKPOINT, 0, shard, step } };
 	if (pushes)	// its bytes for a copy begun now and the pieces its taker asks
 		up.keep(b.first, b.second, std::make_shared<const std::vector<char>>(data));
@@ -379,7 +379,7 @@ void NodeProtocol::push_next(RequestState &c)
 		up.push_ended(g);
 		return true;
 	});
-	if (!room || !(set.pushers > 0 && pushes_by_record(c, id, true)))
+	if (!room || !(set.pushers > 0 && pushes_here(c, id, true)))
 		return;
 	push_choose(c, line);
 	if (k.push_left.empty())
@@ -436,7 +436,7 @@ void NodeProtocol::push_choose(RequestState &c, int32_t line)
 	if (t != NO_STATE && t != k.push) {
 		k.push = t;
 		k.push_left.clear();
-		std::vector<int> to = directory.storers_off(shard);
+		std::vector<int> to = pushed_by(c, id, Name{ V_CHECKPOINT, 0, shard, t }, directory.storers_off(shard));
 		std::sort(to.begin(), to.end());
 		auto first = std::upper_bound(to.begin(), to.end(), k.push_turn);
 		k.push_left.insert(k.push_left.end(), first, to.end());
@@ -738,7 +738,7 @@ std::vector<int> NodeProtocol::checkpoint_asked(RequestState &c, const Name &n)
 	auto t = c.checkpoints.told.find(n.step);
 	auto told = [&](int x) { return set.holders_give && t != c.checkpoints.told.end() && std::find(t->second.begin(), t->second.end(), x) != t->second.end(); };
 	const std::vector<int> order = ask_order(std::move(can), name_key(n), [&](int x) { return said(x) == 2 || told(x) ? 2 : directory[x].shard == n.at ? 1 : 0; },
-						 [&](int x) { return pushes_by_record(c, x, true); });
+						 [&](int x) { return pushes_here(c, x, true); });
 	std::vector<int> out;
 	auto waited_for = [&](int x) {	// asked, and not yet late twice in a row (a pull or its answer lost: once more first)
 		auto a = c.wait.asked.find(x);

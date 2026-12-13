@@ -4,12 +4,33 @@
 
 void test_layout()
 {
-	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const Layout lay = layout_of(3, 4, 29, 2, 8);	// 12 shards, 29 nodes, in domains of 8
 	CHECK(lay.S == 12 && lay.N == 29 && lay.G == 3 && lay.P == 4);
 	CHECK(lay.home(0) == 0 && lay.home(13) == 1 && lay.home(28) == 4);
-	CHECK(lay.stores[11] == (std::set<int>{ 11, 0 }));	// the shards wrap around
-	CHECK(lay.stores[13] == (std::set<int>{ 1, 2 }));
-	CHECK(lay.leaf[7] == 0 && lay.leaf[8] == 1 && lay.leaf[28] == 3);
+	CHECK(lay.domain_of(7) == 0 && lay.domain_of(8) == 1 && lay.domain_of(28) == 3 && lay.domain_of(29) == -1);
+	CHECK(lay.several_domains() && lay.same_domain(8, 15) && !lay.same_domain(7, 8) && !lay.same_domain(29, 29));
+	CHECK(lay.homes_in(1, 0) == 4 && lay.homes_in(1, 2) == 4 && lay.homes_in(1, 1) == 0);
+	// what a node stores: with one domain its home shard and the next (the shards wrap around)
+	const Layout one = layout_of(3, 4, 29, 2, 0);
+	CHECK(!one.several_domains() && one.domain_of(28) == 0);
+	CHECK(one.stores[11] == (std::set<int>{ 11, 0 }) && one.stores[13] == (std::set<int>{ 1, 2 }));
+	// in domains, along its rank the shards of the stages after its home's of which no home node is in its
+	// domain: node 11 (domain 1, home 11, stage 2) not shard 3 (home node 15 in domain 1), shard 7 (nodes 7, 19:
+	// domains 0, 2); node 13 (domain 1, home 1) shard 5 (nodes 5, 17)
+	CHECK(lay.stores[11] == (std::set<int>{ 11, 7 }) && lay.stores[13] == (std::set<int>{ 1, 5 }));
+	// a domain a replica (12 nodes): every shard has a home node in each, as with one domain
+	CHECK(layout_of(3, 4, 24, 2, 12).stores[11] == (std::set<int>{ 11, 0 }));
+	// a domain a stage of a replica (4 nodes), 3 stored: the same rank's of the next two stages, each in
+	// other domains; every shard stored by as many nodes
+	const Layout st = layout_of(3, 4, 24, 3, 4);
+	CHECK(st.stores[5] == (std::set<int>{ 5, 9, 1 }) && st.stores[17] == (std::set<int>{ 5, 9, 1 }));
+	std::vector<int> storers(st.S);
+	for (int n = 0; n < st.N; n++)
+		for (int q : st.stores[n])
+			storers[q]++;
+	CHECK(std::count(storers.begin(), storers.end(), 6) == st.S);
+	// more than the stages after it give: the rest in order after its home
+	CHECK(layout_of(3, 4, 24, 4, 4).stores[5] == (std::set<int>{ 5, 9, 1, 6 }));
 	CHECK(lay.stage(7) == 1 && lay.rank(7) == 3 && lay.shard(1, 3) == 7);
 	CHECK(lay.shard(3, 2) == 2 && lay.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
 	CHECK(lay.first_stage(3) && !lay.first_stage(4) && lay.last_stage(8) && !lay.last_stage(7));

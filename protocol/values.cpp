@@ -421,7 +421,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 			auto it = c.kept.ys.find(n.step);
 			if (it != c.kept.ys.end()) {
 				if (it->second.mine)
-					late(c, src, it->second.born, 4, waited, pushes_by_record(c));
+					late(c, src, it->second.born, 4, waited, pushes_to(c, id, n, src));
 				give(token_msg(c, n.step, it->second), false);
 				continue;
 			}
@@ -898,11 +898,10 @@ bool NodeProtocol::silent(const RequestState &c, int x) const
 	return a != c.wait.asked.end() && a->second.unanswered >= 1 && overdue(c, x);
 }
 
-// node x pushes value n, by the records (it is on the shard that makes it, and one of that shard's to push it)
+// node x pushes value n to this node, by the records (it is on the shard that makes it, and pushes it here: pushes_to)
 bool NodeProtocol::pusher_of(const RequestState &c, int x, const Name &n) const
 {
-	return x >= 0 && x < lay.N && directory[x].shard >= 0 && makes(directory[x].shard, n) &&
-	       pushes_by_record(c, x, n.kind == V_HIDDEN, pushers_of(n));
+	return x >= 0 && x < lay.N && directory[x].shard >= 0 && makes(directory[x].shard, n) && pushes_to(c, x, n, id);
 }
 
 // Node x is asked now, by its answers: one never asked in this wait, at once; one asked, once its answer is
@@ -1003,7 +1002,7 @@ void NodeProtocol::pull(RequestState &c)
 				if (!c.wait.pulled_at.count(x))
 					answering.push_back(x);
 			one = ask_order(answering.empty() ? std::move(xs) : std::move(answering), name_key(grp), has,
-					[&](int x) { return pushes_by_record(c, x, grp.kind == V_HIDDEN); }).front();
+					[&](int x) { return pushes_here(c, x, grp.kind == V_HIDDEN); }).front();
 			c.wait.value_from[grp] = one;
 		}
 		for (auto &[x, wants] : by)
@@ -1138,7 +1137,7 @@ void NodeProtocol::pull_pieces(RequestState &c)
 			f.round = true;
 			continue;
 		}
-		const std::vector<int> order = ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes_by_record(c, x, n.kind == V_HIDDEN); });
+		const std::vector<int> order = ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes_here(c, x, n.kind == V_HIDDEN); });
 		Want w;
 		if (k != c.kept.coming.end())
 			w = k->second.want(t, !rest);
@@ -1217,15 +1216,14 @@ bool NodeProtocol::has_by_evidence(const RequestState &c, const Name &n, int x) 
 
 // The one order in which nodes are asked for a thing, one at a time (protocol/order.h): those heard directly
 // lately first, then those that have it by evidence (has: 2, it said so or sent pieces of it; 1, by its record or
-// its shard), then those near (under this node's access switch), then those not busy (a node that pushes what its
+// its shard), then those near (in this node's domain), then those not busy (a node that pushes what its
 // shard makes: its link up carries that), then from where this node starts for the thing (thing: name_key of the
 // value or the checkpoint)
 std::vector<int> NodeProtocol::ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has,
 					 const std::function<bool(int)> &busy) const
 {
-	const int sw = lay.switch_of(id);
 	return ::ask_order(std::move(v), lay.N, order_start(id, thing), [this](int x) { return hears(x); }, has,
-			   [&](int x) { return sw >= 0 && lay.switch_of(x) == sw; }, busy);
+			   [&](int x) { return lay.same_domain(id, x); }, busy);
 }
 
 // R3: what this node made stays for steps_kept steps (a prompt's chunks: chunks_kept): each all-reduce's

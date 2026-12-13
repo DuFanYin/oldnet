@@ -84,14 +84,13 @@ Options drawn(const Options &base, int seed)
 						// nor with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
 		o.host.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) && !base.chunks ? 200 : 0;
-	// access switches with a core switch between them: of S nodes each (a replica of every shard; a stage's partial
-	// sums go to the nodes under the other switches one by one), or of a stage's nodes each (the emulator's)
-	const double p_leaf = sw.uniform();
-	if (!given("leaf") && !given("leaf-stages")) {
-		o.leaf = p_leaf < 0.15 ? S : 0;
-		o.leaf_stages = p_leaf >= 0.15 && p_leaf < 0.3 ? 1 : 0;
-	}
-	const int leaves = o.leaf > 0 ? (N + o.leaf - 1) / o.leaf : o.leaf_stages > 0 ? (o.G + o.leaf_stages - 1) / o.leaf_stages : 1;
+	// domains (access switches with a core switch between them): of S nodes each (a replica of every shard), or of
+	// P (a stage of a replica: its partial sums reach the stage's nodes of the other replicas one by one when the
+	// shard has no pusher there)
+	const double p_domain = sw.uniform();
+	if (!given("domain-size"))
+		o.domain_size = p_domain < 0.15 ? S : p_domain < 0.3 ? o.P : 0;
+	const int domains = o.domain_size > 0 ? (N + o.domain_size - 1) / o.domain_size : 1;
 	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
 	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
 	Rng st(mix64((uint64_t)seed, 0x7374));
@@ -123,7 +122,7 @@ Options drawn(const Options &base, int seed)
 		n_clients++;
 	}
 	// every shard has a node, and every shard a node that stores it, whichever `unknown` more nodes go
-	const Layout lay = ring_layout(o.G, o.P, N, o.store, o.leaf);
+	const Layout lay = ring_layout(o.G, o.P, N, o.store, o.domain_size);
 	std::set<int> dead;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {
@@ -205,11 +204,23 @@ Options drawn(const Options &base, int seed)
 			o.faults.push_back(buf);
 		}
 	}
-	if (sw.uniform() < 0.25) {		// a switch down: an access switch's nodes, or the core (the clients apart)
+	if (sw.uniform() < 0.25) {		// a switch down: a domain's (its nodes), or the core (the clients apart)
 		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 10);
-		const bool core = leaves == 1 || sw.uniform() < 0.5;
-		const int l = (int)(sw.next() % (uint64_t)leaves);
-		o.faults.push_back((core ? std::string("core") : "leaf:" + std::to_string(l)) + span(t1, t2));
+		const bool core = domains == 1 || sw.uniform() < 0.5;
+		const int d = (int)(sw.next() % (uint64_t)domains);
+		std::string f = core ? std::string("core") + span(t1, t2) : "domain:" + std::to_string(d) + span(t1, t2);
+		if (!core && sw.uniform() < 0.5) {	// for good, when the nodes left have every shard and its storage
+			std::set<int> lost = dead;
+			for (int n = 0; n < N; n++)
+				if (lay.domain_of(n) == d)
+					lost.insert(n);
+			if (viable(lost, unknown)) {
+				char buf[64];
+				snprintf(buf, sizeof(buf), "domain:%d@%.3f", d, t1);
+				f = buf;
+			}
+		}
+		o.faults.push_back(f);
 	}
 	if (unknown > 0) {
 		char buf[64];
@@ -238,12 +249,10 @@ int random_runs(const Options &base)
 		on["late"] += o.net.late > 0;
 		on["late-cb"] += o.host.late_cb > 0;
 		on["mem-mb"] += o.host.mem_mb > 0;
-		on["leaf"] += o.leaf > 0;
+		on["domains"] += o.domain_size > 0;
 		on["storage-mbs"] += o.host.storage.mbs != base.host.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["slices"] += o.set.scatter_ms < 0;
-		if (o.leaf_stages > 0)
-			on["leaf-stages"]++;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;

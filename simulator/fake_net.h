@@ -103,7 +103,7 @@ struct FakeNet {
 	void wanted_changed();
 
 	// its faults (the hosts' power apart), each logged; after any change in who reaches whom, paths_changed
-	void set_leaf(int leaf, bool down);
+	void set_domain_down(int d, bool down);	// domain d's access switch
 	void set_core(bool down);
 	int add_cut(std::set<int> a, std::set<int> b, bool oneway = false);	// b empty: a from everything else
 	void remove_cut(int id);
@@ -117,6 +117,7 @@ struct FakeNet {
 
 	// what reaches what
 	bool reachable(int a, int b) const;	// a's packets reach b: both on, and a path from a to b
+	bool cut_off(int e) const;		// no path from endpoint e to any other, nor from any to it
 	bool conn(int a, int b) const { return reachable(a, b) && reachable(b, a); }	// a connection works both ways
 	// a question from a and its answer get between them, as the network and the relay settings allow
 	// (whether a and b run aside). reach_sets: the same for every two nodes at once, as bit sets (out[a] has
@@ -188,7 +189,7 @@ private:
 	std::map<std::pair<int, int>, Conn> conns;	// by (sender, receiver)
 	std::map<uint64_t, Transfer> transfers;
 	uint64_t transfer_no = 0, flowed_at = 0, flow_gen = 0;
-	std::set<int> leaves_down;
+	std::set<int> domains_down;
 	bool core_down = false;
 	std::map<int, Cut> cuts;
 	int cut_no = 0;

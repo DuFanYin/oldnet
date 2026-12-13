@@ -462,12 +462,10 @@ Simulation::Times Simulation::times() const
 	// compute side takes it. A checkpoint's pieces leave the giver's link up only once what else it sends has
 	// left it (D3): they wait behind the values the giver pushes meanwhile, a step's at most once a step's
 	// compute, the most a node pushes being as the one node of its shard (its partial sums to the stage, with a
-	// copy to each node of it under another switch, or in slices a slice to each node of the other shards and its
+	// copy to each node of it in another domain, or in slices a slice to each node of the other shards and its
 	// slice of the sum to the stage; what the stage hands on to each node of the next stage's shard), and behind
 	// one step's of them when they begin
-	bool switches = false;
-	for (int x : lay.leaf)
-		switches = switches || x != lay.leaf[0];
+	const bool switches = lay.several_domains();
 	auto pushed = [&](int T) {	// on the link up, seconds
 		const double to_stage = 1 + (switches ? per_stage - 1 : 0);
 		const double b = ar * partial(T) * (sliced(T) ? (per_shard * (lay.P - 1) + to_stage) / lay.P : to_stage) + input(T) * per_shard;

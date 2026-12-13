@@ -9,9 +9,7 @@
 // same run up to the moment it stops at.
 std::unique_ptr<Simulation> build(const Options &o, uint64_t seed, double *last_fault, bool *bad)
 {
-	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.leaf);
-	if (o.leaf_stages > 0)
-		stage_switches(lay, o.leaf_stages);
+	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.domain_size);
 	lay.set = o.set;
 	HostConfig host = o.host;
 	if (o.load_ms > 0)

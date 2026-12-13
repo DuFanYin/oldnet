@@ -105,9 +105,10 @@ def parser():
                     "thread of each core of CCD 0-2 but the first)")
     ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
                     help="emulated: the switches (src/emulator/network.py): star, one access switch; tree, leaf-spine, "
-                    "ring, access switches of --leaf-stages stages each, every node under its home stage's (the "
-                    "switches do not route multicast) and the clients under the first")
-    ap.add_argument("--leaf-stages", type=int, default=1, metavar="K", help="not a star: stages an access switch")
+                    "ring, an access switch each domain of --domain-size nodes (the switches do not route "
+                    "multicast) and one for the clients")
+    ap.add_argument("--domain-size", type=int, default=None, metavar="D", help="not a star: the nodes in domains of "
+                    "D in order, an access switch each (default P: a stage of a replica)")
     ap.add_argument("--spines", type=int, default=2, help="leaf-spine: the spine switches")
     ap.add_argument("--fabric", default=None, metavar="RATE/DELAY", help="not a star: the links between switches, "
                     "e.g. 1gbit/0.3ms (default src/emulator/topologies/tree32.toml's, 10gbit/0.3ms)")
@@ -220,15 +221,17 @@ def node_mem(a):
 def switches(a):
     """--topology's options checked, and --fabric made the emulator's {"rate", "delay"}"""
     if a.topology == "star":
-        if a.leaf_stages != 1 or a.spines != 2 or a.fabric:
-            sys.exit(f"{PROG}: --leaf-stages, --spines and --fabric are for a topology of several switches")
+        if a.domain_size is not None or a.spines != 2 or a.fabric:
+            sys.exit(f"{PROG}: --domain-size, --spines and --fabric are for a topology of several switches")
         return
-    if a.leaf_stages < 1:
-        sys.exit(f"{PROG}: --leaf-stages: at least 1")
-    leaves = -(-a.stages // a.leaf_stages)
-    if leaves < (3 if a.topology == "ring" else 2):
-        sys.exit(f"{PROG}: --topology {a.topology}: {leaves} access switch(es) of {a.leaf_stages} stage(s) "
-                 f"({a.stages} stages); a ring needs 3, the others 2 (one switch: star)")
+    if a.domain_size is None:
+        a.domain_size = a.P
+    if a.domain_size < 1:
+        sys.exit(f"{PROG}: --domain-size: at least 1")
+    domains = -(-a.N // a.domain_size)        # a switch each, and one for the clients
+    if domains < 2:
+        sys.exit(f"{PROG}: --topology {a.topology}: {domains} domain of {a.domain_size} nodes ({a.N} nodes): two at "
+                 f"least (one: star)")
     if a.topology != "leaf-spine" and a.spines != 2:
         sys.exit(f"{PROG}: --spines: only for leaf-spine")
     if a.spines < 1:
@@ -288,7 +291,7 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     if place:
-        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + (f" {place.leaf(i)}" if place.leaf(i) is not None else "")
+        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + ("" if place.domain(i) is None else f" {place.domain(i)}")
                   for i in range(a.N)]
     else:
         lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]

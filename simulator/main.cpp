@@ -1,7 +1,7 @@
 // simulate: the nodes' protocols of a run in one process, the requests' clients, made-up
 // compute, a made-up network, virtual time, faults (docs/simulation.md). The same seed gives the same run.
 //
-// usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--leaf 0 | --leaf-stages K]
+// usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--domain-size 0]
 //                     [--requests 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seed 1]
 //                     [--seconds S] [--settle S]  (the longest a run goes on, how long nothing happens before
 //                                                  the checks; not given: from the run's facts, run.cpp)
@@ -21,6 +21,8 @@
 //                                                the checks broken on purpose, each with what it must report
 //        simulate --check-net                 the links, on messages sent by hand
 //        simulate --check-judge               the judge's times, each against what it is made of
+//        simulate --odds [the layout's options] the odds the layout survives some of its domains (one
+//                                                domain: nodes) lost for good at once, drawn at random (odds.cpp)
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (half the cuts drawn between two sets, two thirds of those
 //                                  between nodes and a client, are one way)
@@ -53,6 +55,8 @@ int main(int argc, char **argv)
 		return check_net();
 	if (o.check_judge)
 		return check_judge();
+	if (o.odds)
+		return odds(o);
 	if (o.random)
 		return random_runs(o);
 	Result r = run(o, o.seed, true);

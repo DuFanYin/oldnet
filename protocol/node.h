@@ -173,7 +173,6 @@ struct NodeProtocol {
 	NodeProtocol(const Layout &l, int id_, Net &n, Compute &c, Store &s)
 		: lay(l), set(l.set), id(id_), net(n), cmp(c), store(s), directory(l, id_)
 	{
-		note_switches();
 	}
 	NodeProtocol(const Layout &l, int id_, Io &io) : NodeProtocol(l, id_, io, io, io) {}
 
@@ -393,7 +392,11 @@ struct NodeProtocol {
 
 	// push.cpp
 	bool pushes_by_record(const RequestState &c) const { return pushes_by_record(c, id, false); }
-	bool pushes_by_record(const RequestState &c, int x, bool output, int most = -1) const;
+	bool pushes_by_record(const RequestState &c, int x, bool output, int most = -1, int domain = -1) const;
+	static bool output_of(const Name &n);	// what pushes_by_record's output is for n
+	bool pushes_to(const RequestState &c, int x, const Name &n, int y) const;
+	std::vector<int> pushed_by(const RequestState &c, int x, const Name &n, const std::vector<int> &takers) const;
+	bool pushes_here(const RequestState &c, int x, bool output) const;
 	int pushers_of(const Name &n) const;
 	bool catching_up(const RequestState &c, int x) const;
 	void lag_begins(RequestState &c);
@@ -411,11 +414,6 @@ struct NodeProtocol {
 	void on_its_way(Coming &k, const Name &n, const Msg &m) const;
 	void send_in_turn(const std::vector<int> &xs, const Msg &m);
 	void send_in_turn(const std::vector<std::pair<int, const Msg *>> &to);
-	// the access switches (they do not route multicast): whether the layout has more than one, and by
-	// (switch, stage) how many nodes under it have their home shard on the stage
-	bool switches = false;
-	std::map<std::pair<int, int>, int> homes_under;
-	void note_switches();
 	bool near_and_away(int x, int q, std::vector<int> &away) const;
 	bool in_flight(const Value &v, int x) const;
 	bool sent_there(const Value &v, int x) const;

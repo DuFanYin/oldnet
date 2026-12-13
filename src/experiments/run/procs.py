@@ -19,7 +19,7 @@ from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, RUNS
 from experiments.run.measure import MemWatch, counts_time
-from experiments.run.placement import NoRoom, calibration_core, emulated_nodes, leaves_of, place, runner_cpus
+from experiments.run.placement import NoRoom, calibration_core, domains_of, emulated_nodes, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -203,7 +203,7 @@ class Local:
     def ip(self, i):
         return self.host
 
-    def leaf(self, i):
+    def domain(self, i):
         return None
 
     def popen(self, logs, i, cmd, path, mode):
@@ -230,7 +230,8 @@ class Emulated:
     def ip(self, i):
         return self.at(i)["ip"]
 
-    def leaf(self, i):
+    def domain(self, i):
+        """process i's domain: the access switch it is under"""
         return self.at(i)["leaf"]
 
     def popen(self, logs, i, cmd, path, mode):
@@ -264,7 +265,7 @@ def place_of(a, d, rec):
         return cfg
 
     # the processes placed on the emulator's nodes by their threads, before it is up (the network does not
-    # change where its nodes run): a topology of several switches puts each stage's under one (leaves_of())
+    # change where its nodes run): a topology of several switches puts each stage's under one (domains_of())
     try:
         pre = lifecycle.topo_of(config())
     except lifecycle.Refused as e:
@@ -284,7 +285,7 @@ def place_of(a, d, rec):
     cfg = config()
     if a.topology != "star":
         cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
-                     leaves=leaves_of(slot, count, a.N, S, a.P, len(a.prompt), a.leaf_stages))
+                     leaves=domains_of(slot, count, a.N, a.domain_size, len(a.prompt)))
     costs = products(a, rec)       # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         topo = st["topo"]
@@ -304,14 +305,12 @@ def place_of(a, d, rec):
 
 def network_line(a, topo):
     """what the run's switches are"""
-    G, k = a.stages, a.leaf_stages
-    spans = [f"{x * k}" + (f"-{min(G, x * k + k) - 1}" if min(G, x * k + k) - 1 > x * k else "")
-             for x in range(topo["leaves"])]
     fab = topo["fabric"]
     spines = f", {len(topo['switches']) - topo['leaves']} spines" if a.topology == "leaf-spine" else ""
-    return (f"  network: {a.topology}, {topo['leaves']} access switches{spines} (stages {', '.join(spans)}; the "
-            f"clients under the first), links between switches {fab['rate']} {fab['delay']}: a node that takes over "
-            f"a shard of a stage under another switch gets that stage's partial sums in datagrams of its own")
+    return (f"  network: {a.topology}, {topo['leaves']} access switches{spines}: the nodes in domains of "
+            f"{a.domain_size} in order, a switch each, the clients under one of their own; links between switches "
+            f"{fab['rate']} {fab['delay']}: a partial sum reaches by multicast the nodes of its stage in its "
+            f"sender's domain, the others in datagrams of their own")
 
 
 class Run:

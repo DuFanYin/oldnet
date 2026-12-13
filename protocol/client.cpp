@@ -658,8 +658,9 @@ bool ClientProtocol::without_node(int q, const Picture &pic) const
 	return on_poll && !(pd != pend.end() && now - pd->second < 3 * lay.ns(set.poll_ms));
 }
 
-// R9: who can go to shard q, those that store it first, then those under the access switch that has most
-// of q's stage, then by number: on each shard, not the node that stays for any request (with no request
+// R9: who can go to shard q, those that store it first, then those in a domain where q has no node (the copies of
+// a shard in as many domains as they can: Layout), then those in the domain that has most of q's stage, then by
+// number: on each shard, not the node that stays for any request (with no request
 // there: not the lowest-numbered node), nor a quiet one; none of a shard where a node
 // that stays is quiet (quiet_waits: it would be relied on as the one that stays on a record of unknown age). The
 // node that stays for a request is the good one farthest on, the lowest-numbered of those as far (farther,
@@ -704,22 +705,29 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const View &v, 
 			}
 	}
 	// The nodes of q's stage are those the picture has on its shards, ready or loading (a node assigned
-	// in this period is left out of the picture), by switch. A node of the stage under another switch
-	// than the node that takes q over gets each partial sum from it, and it gets theirs, as a copy of its
-	// own: the switches do not route multicast. With one switch, or none given, no node is under another.
-	std::map<int, int> under;
+	// in this period is left out of the picture), by domain. A node of the stage in another domain than the
+	// node that takes q over gets each partial sum from it, and it gets theirs, as a copy of its own: a
+	// multicast reaches one domain. With one domain, or none given, no node is in another.
+	std::map<int, int> in;
 	int on_stage = 0;
 	for (int r = 0; r < lay.P; r++) {
 		const int qq = lay.shard(lay.stage(q), r);
 		for (const auto *v : { &pic.ready[qq], &pic.loading[qq] })
 			for (int n : *v) {
-				under[lay.switch_of(n)]++;
+				in[lay.domain_of(n)]++;
 				on_stage++;
 			}
 	}
+	auto copy_there = [&](int x) {	// q has a node in x's domain
+		for (const auto *v : { &pic.ready[q], &pic.loading[q] })
+			for (int n : *v)
+				if (lay.same_domain(n, x))
+					return true;
+		return false;
+	};
 	auto key = [&](int x) {
-		auto u = under.find(lay.switch_of(x));
-		return std::make_tuple(!stores(v.at(x)->rec, q), on_stage - (u == under.end() ? 0 : u->second), x);
+		auto u = in.find(lay.domain_of(x));
+		return std::make_tuple(!stores(v.at(x)->rec, q), copy_there(x), on_stage - (u == in.end() ? 0 : u->second), x);
 	};
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
 	return out;
@@ -729,8 +737,7 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const View &v, 
 // one that is moving itself (its record says it is loading a shard: it may be given up, and it is busy),
 // of those the one this client has the fewest fetches going from (a source's link and storage are shared
 // by its fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then
-// one under x's access switch (the shard then does not cross the links between the switches), then the
-// lowest-numbered.
+// one in x's domain (the shard then does not cross the links between the domains), then the lowest-numbered.
 int ClientProtocol::fetch_from(int x, int q, const View &v) const
 {
 	std::map<int, int> going;
@@ -739,7 +746,7 @@ int ClientProtocol::fetch_from(int x, int q, const View &v) const
 	int from = -1;
 	std::tuple<bool, int, bool> best;
 	for (const auto &[n, s] : v) {
-		const std::tuple<bool, int, bool> k = { !s->rec.ready, going[n], lay.switch_of(n) != lay.switch_of(x) };
+		const std::tuple<bool, int, bool> k = { !s->rec.ready, going[n], !lay.same_domain(n, x) };
 		if (n != x && stores(s->rec, q) && !quiet(n) && (from < 0 || k < best)) {
 			from = n;
 			best = k;

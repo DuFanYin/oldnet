@@ -14,7 +14,7 @@ struct Got {
 	uint64_t t;
 };
 
-// 8 nodes, two access switches (nodes 0 - 3, 4 - 7), the default links (100 Mbit, 0.2 ms), none started:
+// 8 nodes, two domains (access switches: nodes 0 - 3, 4 - 7), the default links (100 Mbit, 0.2 ms), none started:
 // only what is sent here goes
 struct Bench : Hosts {
 	Layout lay = ring_layout(1, 4, 8, 1, 4);
