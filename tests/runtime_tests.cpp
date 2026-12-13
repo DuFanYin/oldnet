@@ -547,6 +547,51 @@ void test_load_stops()
 	unlink(path.c_str());
 }
 
+// A cut that is not one range of the file (a range of every row's inputs) is gathered through the same buffer
+// whether its bytes are read or taken from the file's mapping (mmap mode, the file mapped for a tensor placed
+// there): the load counts that buffer either way, and sets the same values
+void test_load_gathers_mapped()
+{
+	const std::string path = weights_file(2);
+	GgufModel m;
+	m.open(path);
+	for (int priv = 0; priv < 2; priv++) {
+		WeightSpec spec;
+		spec.want = [](const std::string &) { return true; };
+		spec.repackable = [](const std::string &) { return false; };
+		spec.is_id = [](const std::string &) { return false; };
+		spec.cut = [](const std::string &name) {
+			return name == "t1" ? Cut{ 0, { { 512, 1024 } } } : Cut{};	// t0 whole: in mmap mode, mapped
+		};
+		spec.private_mem = priv;
+		fflush(stdout);
+		const pid_t pid = fork();
+		if (pid == 0) {
+			if (!freopen("/dev/null", "w", stderr))
+				_exit(2);
+			Weights w;
+			if (!w.load(m, spec))
+				_exit(3);
+			// 1024 rows of 2048 inputs (8 KiB): the window gathers 512 rows' 512 inputs at a time
+			if (w.buffers.gather != 512 * 512 * sizeof(float) || (w.buffers.read == 0) != !priv ||
+			    w.mapped != (priv ? 0 : 8u << 20) || w.priv != (priv ? 8u << 20 : 0) + (2u << 20))
+				_exit(4);
+			for (int64_t r : { 0, 511, 512, 1023 })
+				for (int64_t c : { 0, 511 }) {
+					float v = 0;
+					ggml_backend_tensor_get(w.get("t1"), &v, (size_t)(r * 512 + c) * sizeof(v), sizeof(v));
+					if (v != (float)(7 + (r * 2048 + 512 + c) % 13))
+						_exit(5);
+				}
+			_exit(0);
+		}
+		int st = 0;
+		waitpid(pid, &st, 0);
+		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	}
+	unlink(path.c_str());
+}
+
 // a plan of one node with these lines after the layout
 std::string plan_with(const std::string &lines)
 {
@@ -1182,6 +1227,7 @@ int main()
 		{ "checkpoint_at_rate", test_checkpoint_at_rate },
 		{ "checkpoint_read_stops_at_the_end", test_checkpoint_read_stops_at_the_end },
 		{ "load_stops", test_load_stops },
+		{ "load_gathers_mapped", test_load_gathers_mapped },
 		{ "plan_pad", test_plan_pad },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },

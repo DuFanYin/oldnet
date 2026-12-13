@@ -37,7 +37,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "chunks_kept", &s.chunks_kept }, I{ "chunks_in_flight", &s.chunks_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "ahead_kb", &s.ahead_kb }, I{ "pushers", &s.pushers },
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "n_pre", &s.n_pre },
-			    I{ "datagram_max", &s.datagram_max }, I{ "ctx", &s.ctx } })
+			    I{ "datagram_max", &s.datagram_max }, I{ "ctx", &s.ctx }, I{ "backoff_max", &s.backoff_max } })
 		if (name == d.n) {
 			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX)
 				return false;
@@ -46,7 +46,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		}
 	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "guard", &s.guard },
 			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct },
-			    B{ "relay_heard", &s.relay_heard } })
+			    B{ "relay_heard", &s.relay_heard }, B{ "ask_neighbours", &s.ask_neighbours },
+			    B{ "relay_known", &s.relay_known }, B{ "dead_starts", &s.dead_starts }, B{ "needed_only", &s.needed_only },
+			    B{ "quiet_waits", &s.quiet_waits } })
 		if (name == d.n) {
 			if (!sw)
 				return false;

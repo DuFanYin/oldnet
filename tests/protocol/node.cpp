@@ -120,11 +120,11 @@ void test_farther_alike()
 			std::map<int, int32_t> done;		// by node: its last step done
 			for (int i = 0, k = code; i < 4; i++, k /= 3)
 				done[on[i]] = k % 3 - 1;
-			// the client: its latest poll's answers, and the picture they make
+			// the client: its view, and the picture it makes
 			Cap net;
 			ClientProtocol cl(lay, net, lay.N, 1, q.prompt, q.n_gen);
-			std::map<int, ClientProtocol::PollAnswer> answers;
-			ClientProtocol::Answers fresh;
+			std::map<int, ClientProtocol::Seen> answers;
+			ClientProtocol::View fresh;
 			ClientProtocol::Picture pic;
 			pic.ready.resize(lay.S);
 			pic.loading.resize(lay.S);
@@ -1251,6 +1251,44 @@ void test_wrong_input_dropped()
 	CHECK(wrong == 1 && !c.kept.vals.count(Name{ V_HIDDEN, 0, 0, 0 }) && !c.computing.on && io.jobs.empty());
 }
 
+// R10's needed_only: a node's record says whether it holds its next step's input (Said::has_input), as advance()
+// takes it. Node 6 (stage 1) is given stage 0's output of step 1: at -1, its next step is 0, whose input it does not
+// hold. Then step 0's: it computes step 0, and so holds that input (taken by the step)
+void test_has_input()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	NodeProtocol n(lay, 6, io);	// shard 2: stage 1
+	n.start(1 * S, 1, lay.stores[6]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	auto give = [&](uint64_t t, int32_t step) {
+		Writer w;	// stage 0's output of a step: M, last, the token, the bytes
+		w.put<int32_t>(1);
+		w.put<int32_t>(7);
+		w.put<int32_t>(5);
+		w.put<int32_t>(0);
+		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+		set_name(m.h, Name{ V_HIDDEN, 0, 0, step });
+		m.h.attempt = make_attempt(1, -1);
+		m.h.src = 0;
+		m.h.pos = step;
+		m.h.T = 1;
+		m.data = w.d;
+		n.message(t, std::move(m));
+	};
+	auto said = [&]() -> Said {
+		const Record r = n.record(false, 1);
+		return r.requests.size() == 1 ? r.requests[0] : Said{};
+	};
+	give(2 * S, 1);
+	n.tick(2 * S + 1);
+	CHECK(said().done == -1 && said().usable && !said().has_input && !n.requests.at(1).computing.on);
+	give(3 * S, 0);
+	n.tick(3 * S + 1);
+	CHECK(n.requests.at(1).computing.on && n.requests.at(1).computing.step == 0);
+	CHECK(said().done == -1 && said().has_input);
+}
+
 // The compute side is told whether the request's next step is of as many tokens (Job::again), so that it
 // builds a step's graphs to be kept only when they are to be run again. Stage 0 has it from the request's
 // division, the next stage from its input's header (AGAIN), as the stage before was told. A prompt of 25
@@ -1396,4 +1434,60 @@ void test_home_load_failed()
 	for (t = 3 * S; t < 20 * S; t += m.tick_ns())
 		m.tick(t);
 	CHECK(m.shard == 1 && io2.loads == 2);
+}
+
+// ask_neighbours, a node's side: a client's poll that asks of nodes has the answer tell of each when this node last
+// heard from it (directly or through others) and its record as the directory has it, with its part of the polled
+// request; of one never heard from, -1 and no part; not of the node itself, nor of one that is no node
+void test_heard_of()
+{
+	Layout lay = layout_of(2, 2, 8, 2, 0);
+	FakeIo io;
+	NodeProtocol n(lay, 2, io);
+	n.start(1 * S, 1, lay.stores[2]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	auto poll = [&](uint64_t t, const std::vector<int> &about) {
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, -1, 0);
+		m.h.src = 8;
+		m.h.step = 5;
+		m.h.attempt = make_attempt(1, -1);
+		if (!about.empty())
+			m.data = pack_nodes(about);
+		io.out.clear();
+		n.message(t, std::move(m));
+		Record r;
+		std::vector<Name> names;
+		int answers = 0;
+		for (const auto &[to, a] : io.out)
+			if (to == 8 && a.h.type == K_RECORD && (a.h.flags & ~HEARD) == REC_POLL && a.h.step == 5) {
+				CHECK(unpack_record(a.data, r, names));
+				answers++;
+			}
+		CHECK(answers == 1);
+		return r;
+	};
+	CHECK(poll(2 * S, {}).heard.empty());	// the request is known from now on
+	Record r3;
+	r3.shard = 3;
+	r3.ready = true;
+	r3.version = (uint64_t)3 << 32 | 2;
+	r3.counter = 7;
+	r3.requests = { Said{ 1, make_attempt(1, -1), 4, true } };
+	n.message(2 * S + 100 * MS, record_msg(r3, 3));
+	const Record r = poll(2 * S + 400 * MS, { 3, 5, 2, 99, -1 });
+	CHECK(r.heard.size() == 2);
+	const HeardOf &h = r.heard[0];
+	CHECK(h.node == 3 && h.ago_ms == 300 && h.shard == 3 && h.ready && h.version == r3.version && h.counter == 7);
+	CHECK(h.has_said && h.said.attempt == make_attempt(1, -1) && h.said.done == 4 && h.said.usable);
+	CHECK(r.heard[1].node == 5 && r.heard[1].ago_ms == -1 && r.heard[1].version == 0 && !r.heard[1].has_said);
+	// a node that has not run for two poll periods (its last tick at 3 s, then nothing until 10 s) handles what waited
+	// for it as if it had just come: for gone_ms it says it heard from nobody, then again how long ago it did
+	n.tick(3 * S);
+	n.message(10 * S, record_msg(r3, 3));
+	CHECK(poll(10 * S + 400 * MS, { 3 }).heard.at(0).ago_ms == -1);
+	for (int t = 11; t <= 14; t++)
+		n.tick(t * S);
+	CHECK(poll(14 * S, { 3 }).heard.at(0).ago_ms == -1);	// 4 s after: not yet
+	n.message(14 * S + 100 * MS, record_msg(r3, 3));
+	CHECK(poll(14 * S + 400 * MS, { 3 }).heard.at(0).ago_ms == 300);
 }

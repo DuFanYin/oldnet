@@ -25,6 +25,9 @@ void test_start_over();
 void test_assign();
 void test_assign_switches();
 void test_ready_while_there();
+void test_ask_neighbours();
+void test_needed();
+void test_cut_off();
 void test_client_done();
 // node.cpp
 void test_shape_learned_once();
@@ -43,12 +46,19 @@ void test_expiry();
 void test_pusher();
 void test_peer_moved();
 void test_wrong_input_dropped();
+void test_has_input();
 void test_steps_again();
 void test_start_at_zero();
 void test_load_failed();
 void test_home_load_failed();
+void test_heard_of();
 // checkpoints.cpp
 void test_checkpoints_client();
+void test_dead_start();
+void test_quiet_giver();
+void test_quiet();
+void test_backoff();
+void test_probe();
 void test_checkpoints_leave();
 void test_common_attempt();
 void test_checkpoints_node();
@@ -87,6 +97,9 @@ int main()
 	test_assign();
 	test_assign_switches();
 	test_ready_while_there();
+	test_ask_neighbours();
+	test_needed();
+	test_cut_off();
 	test_shape_learned_once();
 	test_leaves_for_farther();
 	test_farther_alike();
@@ -95,6 +108,11 @@ int main()
 	test_made_pulled_at_once();
 	test_mid_step_pulled_at_once();
 	test_checkpoints_client();
+	test_dead_start();
+	test_quiet_giver();
+	test_quiet();
+	test_backoff();
+	test_probe();
 	test_checkpoints_node();
 	test_request_over();
 	test_client_done();
@@ -132,9 +150,11 @@ int main()
 	test_directory_digest();
 	test_start_at_zero();
 	test_wrong_input_dropped();
+	test_has_input();
 	test_steps_again();
 	test_load_failed();
 	test_home_load_failed();
+	test_heard_of();
 	printf("protocol-tests: %d checks passed\n", checks);
 	return 0;
 }

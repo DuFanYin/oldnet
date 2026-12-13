@@ -255,23 +255,53 @@ static size_t blocks_a_window(const Part &sl)
 	return std::min(sl.outer, LOAD_WINDOW / sl.stride);
 }
 
-LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked)
+// How Weights::load sets a tensor's part from the file's bytes: one way each, decided here alone, and what each
+// takes (load_buffers)
+enum class Setting {
+	EXPERTS,	// a repacked stack of experts, a window of whole experts at a time, each through a view
+	AT_ONCE,	// one range set at once: repacked (CPU_REPACK takes a whole tensor) or from the file's mapping
+	WINDOWED,	// one range, a window at a time
+	PIECES,		// a cut whose blocks above it are each larger than the window: its pieces one by one
+	GATHERED,	// a cut's pieces of as many blocks above it as the window holds, gathered into one buffer
+};
+
+static Setting setting_of(const Part &sl, bool repacked, bool from_map)
+{
+	if (repacked && !from_map && by_experts(sl))
+		return Setting::EXPERTS;
+	if (sl.contiguous)
+		return repacked || from_map ? Setting::AT_ONCE : Setting::WINDOWED;
+	return sl.stride > LOAD_WINDOW ? Setting::PIECES : Setting::GATHERED;
+}
+
+LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked, bool mapped)
 {
 	const Part sl = part_of(name, ti, c);
+	uint64_t at_once = 0;	// the most of the file it reads at once
 	LoadBuffers b;
-	if (repacked && by_experts(sl)) {
+	switch (setting_of(sl, repacked, mapped)) {
+	case Setting::EXPERTS: {
 		const size_t per = sl.nbytes / (size_t)sl.ne[2];
-		b.read = Scratch::span((size_t)std::min(experts_a_window(per), sl.ne[2]) * per);
-	} else if (sl.contiguous)
-		b.read = Scratch::span(repacked ? sl.nbytes : std::min(LOAD_WINDOW, sl.nbytes));
-	else if (sl.stride > LOAD_WINDOW) {	// its pieces one by one
-		for (auto [lo, hi] : sl.cut.segs)
-			b.read = std::max<uint64_t>(b.read, Scratch::span(span(ti.meta, sl.cut.dim, hi - lo)));
-	} else {
-		const size_t k = blocks_a_window(sl);
-		b.read = Scratch::span(k * sl.stride);
-		b.gather = k * (sl.nbytes / sl.outer);
+		at_once = (size_t)std::min(experts_a_window(per), sl.ne[2]) * per;
+		break;
 	}
+	case Setting::AT_ONCE:
+		at_once = sl.nbytes;
+		break;
+	case Setting::WINDOWED:
+		at_once = std::min(LOAD_WINDOW, sl.nbytes);
+		break;
+	case Setting::PIECES:
+		for (auto [lo, hi] : sl.cut.segs)
+			at_once = std::max<uint64_t>(at_once, span(ti.meta, sl.cut.dim, hi - lo));
+		break;
+	case Setting::GATHERED:
+		at_once = blocks_a_window(sl) * sl.stride;
+		b.gather = blocks_a_window(sl) * (sl.nbytes / sl.outer);
+		break;
+	}
+	if (!mapped)		// read through the buffer, whole aligned blocks around it
+		b.read = Scratch::span(at_once);
 	return b;
 }
 
@@ -352,11 +382,14 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 			file_mapped[m.tensors.at(name).file] = true;
 	}
 
-	buffers = {};
+	// in mmap mode a file mapped for the tensors placed in it gives the rest their bytes too
+	auto from_map = [&](int file) { return file_mapped[file] && !spec.private_mem; };
+	buffers = {};	// every tensor set from the file's bytes (one placed in a mapping takes none)
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
-		if (w != MAPPED && (spec.private_mem || !file_mapped[ti.file]))	// read, not taken from a mapping
-			buffers.most(load_buffers(name, ti, part_of(name, ti, spec).cut, w == REPACKED));
+		if (w != MAPPED)
+			buffers.most(load_buffers(name, ti, part_of(name, ti, spec).cut, w == REPACKED,
+						  from_map(ti.file)));
 	}
 
 	maps.assign(m.paths.size(), nullptr);
@@ -433,13 +466,14 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 		const TensorInfo &ti = m.tensors.at(name);
 		const Part sl = part_of(name, ti, spec);
 		ggml_tensor *t = index[name];
-		const bool from_map = maps[ti.file] && !spec.private_mem;	// mmap mode: straight from the mapping
+		const bool mapped_bytes = from_map(ti.file);
 		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the file's [off, off + n)
-			return from_map ? (char *)maps[ti.file] + off : read_bytes(m, ti.file, off, n, buf, fds, direct);
+			return mapped_bytes ? (char *)maps[ti.file] + off : read_bytes(m, ti.file, off, n, buf, fds, direct);
 		};
 		if (w == REPACKED && !sl.contiguous)
 			die("%s: a repacked tensor's slice must be one range of its bytes", name.c_str());
-		if (w == REPACKED && !from_map && by_experts(sl)) {
+		const Setting how = setting_of(sl, w == REPACKED, mapped_bytes);
+		if (how == Setting::EXPERTS) {
 			const size_t per = sl.nbytes / (size_t)t->ne[2];		// one expert's bytes
 			const int64_t k = experts_a_window(per);
 			const ggml_init_params vp = { ggml_tensor_overhead(), nullptr, true };
@@ -459,9 +493,9 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 				ggml_backend_tensor_set(v, bytes_at(sl.offset + (size_t)e * per, (size_t)n * per), 0, (size_t)n * per);
 				ggml_free(vc);
 			}
-		} else if (sl.contiguous && (w == REPACKED || from_map))
+		} else if (how == Setting::AT_ONCE)
 			ggml_backend_tensor_set(t, bytes_at(sl.offset, sl.nbytes), 0, sl.nbytes);
-		else if (sl.contiguous)
+		else if (how == Setting::WINDOWED)
 			for (size_t o = 0; o < sl.nbytes; o += LOAD_WINDOW) {
 				if (o > 0 && stopped()) {
 					close_all();
@@ -470,7 +504,7 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 				const size_t n = std::min(LOAD_WINDOW, sl.nbytes - o);
 				ggml_backend_tensor_set(t, bytes_at(sl.offset + o, n), o, n);
 			}
-		else {	// the blocks of the dimensions above the cut, as many as the window holds
+		else {	// the blocks of the dimensions above the cut: PIECES or GATHERED
 			const size_t per = sl.nbytes / sl.outer;	// a block's bytes of the slice
 			size_t to = 0;
 			for (size_t o = 0; o < sl.outer;) {
@@ -478,7 +512,7 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 					close_all();
 					return false;
 				}
-				if (sl.stride > LOAD_WINDOW) {	// a block larger than the window: its pieces one by one
+				if (how == Setting::PIECES) {
 					for (auto [lo, hi] : sl.cut.segs) {
 						const size_t n = span(ti.meta, sl.cut.dim, hi - lo);
 						ggml_backend_tensor_set(

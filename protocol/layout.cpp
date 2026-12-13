@@ -2,6 +2,29 @@
 
 #include <algorithm>
 
+std::vector<int> Layout::near_shards(int q) const
+{
+	std::vector<int> out;
+	if (q < 0 || q >= S)
+		return out;
+	const int g = stage(q), k = rank(q);
+	for (int kk = 0; kk < P; kk++)
+		out.push_back(shard(g, kk));
+	out.push_back(shard(g + 1, k));
+	out.push_back(shard(g - 1, k));
+	std::sort(out.begin(), out.end());
+	out.erase(std::unique(out.begin(), out.end()), out.end());
+	return out;
+}
+
+bool Layout::near(int a, int b) const
+{
+	if (a < 0 || a >= S || b < 0 || b >= S)
+		return false;
+	const int d = ((stage(b) - stage(a)) % G + G) % G;
+	return d == 0 || ((d == 1 || d == G - 1) && rank(a) == rank(b));
+}
+
 Layout ring_layout(int G, int P, int N, int c, int leaf_size)
 {
 	Layout lay;

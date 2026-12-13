@@ -13,6 +13,17 @@ void test_layout()
 	CHECK(lay.stage(7) == 1 && lay.rank(7) == 3 && lay.shard(1, 3) == 7);
 	CHECK(lay.shard(3, 2) == 2 && lay.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
 	CHECK(lay.first_stage(3) && !lay.first_stage(4) && lay.last_stage(8) && !lay.last_stage(7));
+	// the shards a shard exchanges values with: its stage's, the same rank's of the stages before and after
+	CHECK(lay.near_shards(5) == (std::vector<int>{ 1, 4, 5, 6, 7, 9 }));
+	CHECK(lay.near_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));	// stage 2's: stage 0 is next to it
+	for (int a = 0; a < lay.S; a++)
+		for (int b = 0; b < lay.S; b++) {
+			const std::vector<int> na = lay.near_shards(a);
+			CHECK(lay.near(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && lay.near(a, b) == lay.near(b, a));
+		}
+	CHECK(!lay.near(-1, 0) && !lay.near(0, 12));
+	const Layout two = layout_of(2, 2, 8, 2, 0);	// two stages: before and after are one
+	CHECK(two.near_shards(3) == (std::vector<int>{ 1, 2, 3 }) && two.near(0, 2) && !two.near(0, 3));
 }
 
 static std::vector<int> lengths(const Division &d)
@@ -74,12 +85,19 @@ void test_division()
 static bool same(const Record &a, const Record &b)
 {
 	if (a.shard != b.shard || a.ready != b.ready || a.version != b.version || a.counter != b.counter || a.stores != b.stores ||
-	    a.checkpoints != b.checkpoints || a.requests.size() != b.requests.size())
+	    a.checkpoints != b.checkpoints || a.requests.size() != b.requests.size() || a.heard.size() != b.heard.size())
 		return false;
 	for (size_t i = 0; i < a.requests.size(); i++)
 		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
 		    a.requests[i].usable != b.requests[i].usable)
 			return false;
+	for (size_t i = 0; i < a.heard.size(); i++) {
+		const HeardOf &x = a.heard[i], &y = b.heard[i];
+		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
+		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
+		    x.said.usable != y.said.usable)
+			return false;
+	}
 	return true;
 }
 
@@ -101,6 +119,7 @@ void test_packing()
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointSaid{ 1, 7, 0 }, CheckpointSaid{ 1, 3, 32 } };
 	r.requests = { Said{ 1, 4, 17, true }, Said{ 2, 1ULL << 40, NO_STATE, false }, Said{ 9, 1, -1, true } };
+	r.heard = { HeardOf{ 4, 120, 3, true, 2u << 20 | 1, 41, true, Said{ 1, 4, 16, true } }, HeardOf{ 6, -1, -1, false, 0, 0, false, Said{} } };
 	const std::vector<Name> names = { Name{ V_PARTIAL, 3, 5, 12 }, Name{ V_HIDDEN, 0, 2, 12 }, Name{ V_TOKEN, 0, 0, 30 },
 					  Name{ V_REQ, 0, 0, 0 } };
 	Record r2;
@@ -115,6 +134,13 @@ void test_packing()
 	CHECK(unpack_record(pack_record(Record{}), r2, names2) && same(Record{}, r2) && names2.empty());
 
 	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
+	// the nodes a client's poll asks of
+	std::vector<int> nodes;
+	CHECK(unpack_nodes(pack_nodes({ 3, 0, 447 }), nodes) && nodes == (std::vector<int>{ 3, 0, 447 }));
+	CHECK(every_prefix_fails(pack_nodes({ 3, 0, 447 }), [](const std::vector<char> &x) {
+		std::vector<int> b;
+		return unpack_nodes(x, b);
+	}));
 	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
 		std::vector<Name> b;
 		return unpack_names(x, b);

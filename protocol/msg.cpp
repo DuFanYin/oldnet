@@ -28,6 +28,18 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 	return r.ok;
 }
 
+// a Said's two flags in one word: 1 its state usable, 2 it holds its next step's input
+static uint32_t said_bits(const Said &s)
+{
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u);
+}
+
+static void said_from_bits(Said &s, uint32_t b)
+{
+	s.usable = b & 1;
+	s.has_input = b & 2;
+}
+
 std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 {
 	Writer w;
@@ -49,7 +61,20 @@ std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 		w.put<uint32_t>(s.req_id);
 		w.put<uint64_t>(s.attempt);
 		w.put<int32_t>(s.done);
-		w.put<uint32_t>(s.usable);
+		w.put<uint32_t>(said_bits(s));
+	}
+	w.put<int32_t>((int32_t)rec.heard.size());
+	for (const HeardOf &h : rec.heard) {
+		w.put<int32_t>(h.node);
+		w.put<int32_t>(h.ago_ms);
+		w.put<int32_t>(h.shard);
+		w.put<uint32_t>(h.ready);
+		w.put<uint64_t>(h.version);
+		w.put<uint32_t>(h.counter);
+		w.put<uint32_t>(h.has_said);
+		w.put<uint64_t>(h.said.attempt);
+		w.put<int32_t>(h.said.done);
+		w.put<uint32_t>(said_bits(h.said));
 	}
 	put_names(w, names);
 	return std::move(w.d);
@@ -85,9 +110,46 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 		s.req_id = r.get<uint32_t>();
 		s.attempt = r.get<uint64_t>();
 		s.done = r.get<int32_t>();
-		s.usable = r.get<uint32_t>() != 0;
+		said_from_bits(s, r.get<uint32_t>());
+	}
+	k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 48 > r.left)
+		return false;
+	rec.heard.resize(k);
+	for (HeardOf &h : rec.heard) {
+		h.node = r.get<int32_t>();
+		h.ago_ms = r.get<int32_t>();
+		h.shard = r.get<int32_t>();
+		h.ready = r.get<uint32_t>() != 0;
+		h.version = r.get<uint64_t>();
+		h.counter = r.get<uint32_t>();
+		h.has_said = r.get<uint32_t>() != 0;
+		h.said.attempt = r.get<uint64_t>();
+		h.said.done = r.get<int32_t>();
+		said_from_bits(h.said, r.get<uint32_t>());
 	}
 	return get_names(r, names);
+}
+
+std::vector<char> pack_nodes(const std::vector<int> &nodes)
+{
+	Writer w;
+	w.put<int32_t>((int32_t)nodes.size());
+	for (int n : nodes)
+		w.put<int32_t>(n);
+	return std::move(w.d);
+}
+
+bool unpack_nodes(const std::vector<char> &d, std::vector<int> &nodes)
+{
+	Reader r(d);
+	const int32_t k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
+		return false;
+	nodes.resize(k);
+	for (int &n : nodes)
+		n = r.get<int32_t>();
+	return r.ok;
 }
 
 std::vector<char> pack_names(const std::vector<Name> &names)

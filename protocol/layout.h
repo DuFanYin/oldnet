@@ -31,6 +31,11 @@ struct Layout {
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }
 	bool first_stage(int q) const { return q / P == 0; }
 	bool last_stage(int q) const { return q / P == G - 1; }
+	// the shards shard q exchanges values with, q too: its stage's and the same rank's of the stages before and
+	// after (the last stage and stage 0 are adjacent); none for a q that is no shard. The nodes on them are q's
+	// nodes' neighbours (Directory::neighbours)
+	std::vector<int> near_shards(int q) const;
+	bool near(int a, int b) const;		// b is one of near_shards(a) (and a of b's)
 	uint64_t ns(double ms) const { return (uint64_t)(ms * 1e6); }
 };
 

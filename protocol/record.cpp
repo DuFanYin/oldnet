@@ -11,8 +11,9 @@
 
 #include "protocol/node.h"
 
-// with_stores (a client's poll answered): the shards its storage holds, and its checkpoints of the poll's request (C2)
-Record NodeProtocol::record(bool with_stores, uint32_t req_id) const
+// with_stores (a client's poll answered): the shards its storage holds, and its checkpoints of the poll's request (C2);
+// about: the nodes the poll asked of, what this node has of each (HeardOf; at most 64)
+Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector<int> &about) const
 {
 	Record r;
 	r.shard = shard;
@@ -25,17 +26,40 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id) const
 	}
 	for (const auto &[k, c] : requests)
 		if (!c.over)
-			r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c) });
+			r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c),
+						   c.state.held && has_input(c, c.state.done + 1) });
+	auto rq = requests.find(req_id);
+	for (int x : about) {
+		if (x < 0 || x >= lay.N || x == id || r.heard.size() >= 64)
+			continue;
+		const DirectoryEntry &e = directory[x];
+		HeardOf h;
+		h.node = x;
+		const bool knows = e.link.heard && now >= e.link.heard && !(stalled && now - stalled <= lay.ns(set.gone_ms));
+		h.ago_ms = knows ? (int32_t)std::min<uint64_t>((now - e.link.heard) / 1000000, INT32_MAX) : -1;
+		h.shard = e.shard;
+		h.ready = e.ready;
+		h.version = e.version;
+		h.counter = e.counter;
+		if (rq != requests.end()) {
+			auto p = rq->second.heard.peers.find(x);
+			if (p != rq->second.heard.peers.end()) {
+				h.has_said = true;
+				h.said = Said{ req_id, p->second.attempt, p->second.done, p->second.usable, p->second.has_input };
+			}
+		}
+		r.heard.push_back(h);
+	}
 	return r;
 }
 
-void NodeProtocol::tell(uint16_t why, const std::vector<int> &whom, uint32_t echo, uint32_t req_id)
+void NodeProtocol::tell(uint16_t why, const std::vector<int> &whom, uint32_t echo, uint32_t req_id, const std::vector<int> &about)
 {
 	counter++;
 	Msg m = msg(K_RECORD);
 	m.h.flags = why;
 	m.h.step = echo;
-	m.data = pack_record(record(why == REC_POLL, req_id));
+	m.data = pack_record(record(why == REC_POLL, req_id, about));
 	for (int n : whom)
 		if (why == REC_POLL)
 			answer(n, Msg(m), false);
@@ -340,7 +364,7 @@ void NodeProtocol::record_msg(const Msg &m)
 		RequestState &c = it->second;
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
-		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, now, usable(c) ? c.state.done : NO_STATE };
+		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, s.has_input, now, usable(c) ? c.state.done : NO_STATE };
 		// R4: a node that had not the value answered with its record and what its "no" means: it
 		// makes such values and is beyond this one (it says so itself, name by name), or has no
 		// usable state, or neither (it has not got there, or it only takes the value as input too).

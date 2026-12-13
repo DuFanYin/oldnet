@@ -174,22 +174,30 @@ void test_assign()
 		// by request, the node that stays on the shard it leaves and how far that one is
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 2, make_attempt(1, -1), -1 } }));
 		CHECK(s.c.counts.recomputations.empty());	// a shard without a ready node: no recomputation yet
-		// one assignment at a time for a shard, while the node has not been seen to move
-		s.period(7 * S, who);
+		// one assignment at a time for a shard, while the node has not been seen to move: node 6 does not answer the
+		// poll sent after it
+		auto but6 = who;
+		but6.erase(6);
+		s.period(7 * S, but6);
 		CHECK(s.c.counts.assigns == 1 && s.net.of(K_ASSIGN).empty());
+		// it answers the next one with the record the assignment was sent for: the assignment did not get there
+		// before that poll did; shard 3 is decided again at once, node 6 again
+		s.period(8 * S, who);
+		m = assign(s.net, &to);
+		CHECK(m && s.c.counts.assigns == 2 && to == 6 && m->h.to == 3);
 		// it moved and loads the shard: the shard is no longer without a node
 		who[6].shard = 3;
 		who[6].ready = false;
 		who[6].version++;
-		for (int t = 8; t <= 12; t++)
+		for (int t = 9; t <= 13; t++)
 			s.period(t * S, who);
-		CHECK(s.c.counts.assigns == 1 && s.c.counts.recomputations.empty());
+		CHECK(s.c.counts.assigns == 2 && s.c.counts.recomputations.empty());
 		// ready, with no state of the request's attempt: now the chain of shard 3 is broken
 		who[6].ready = true;
 		who[6].version++;
 		who[6].requests = { Said{ 1, make_attempt(1, -1), NO_STATE, false } };
-		s.period(13 * S, who);
-		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }) && s.c.counts.assigns == 1);
+		s.period(14 * S, who);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }) && s.c.counts.assigns == 2);
 	}
 	// every other shard has one node left: nobody can go, and the shard stays empty
 	{
@@ -330,8 +338,8 @@ void test_assign_switches()
 	Cap net;
 	ClientProtocol c(lay, net, 12, 1, std::vector<int32_t>(20, 5), 4);
 	c.start(1 * S);
-	std::vector<ClientProtocol::PollAnswer> ans(lay.N);
-	ClientProtocol::Answers fresh;
+	std::vector<ClientProtocol::Seen> ans(lay.N);
+	ClientProtocol::View fresh;
 	for (int n = 0; n < lay.N; n++)
 		if (lay.home(n) != 3) {
 			Record &r = ans[n].rec;
@@ -401,10 +409,11 @@ void test_assign_switches()
 	}
 }
 
-// R10's premise when an answer is lost: shard 3 has one node (node 7 never answers), and in the
-// period in which both nodes of shard 2 say they have no usable state, node 3's answer to the latest
-// poll is missing. Node 3's newest record stands while node 3 is there, so the client decides. A
-// shard's lack of a usable state is another matter: that needs the latest poll's answers.
+// R10 on the view (R7): each node's newest record stands while the node is there. Shard 3 has one node (node 7
+// never answers), and in the period in which both nodes of shard 2 say they have no usable state, node 3's answer
+// to the latest poll is missing: node 3's record stands, so the client decides. So do the records of shard 2's
+// nodes when their answers to the latest poll are missing; a telling older than the record the client has, that
+// comes late, does not replace it.
 void test_ready_while_there()
 {
 	{
@@ -435,8 +444,8 @@ void test_ready_while_there()
 		s.period(6 * S, who);
 		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 1);
 	}
-	// the nodes of shard 2 said a period ago that they have no usable state, and their answers to
-	// the latest poll are missing: not enough to recompute
+	// the nodes of shard 2 said a period ago that they have no usable state, and their answers to the
+	// latest poll are missing: their records stand
 	{
 		Scene s;
 		auto who = s.all();
@@ -448,13 +457,457 @@ void test_ready_while_there()
 		who.erase(2);
 		who.erase(6);
 		s.period(3 * S, who);
-		CHECK(s.c.counts.recomputations.empty());
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }));
+	}
+	// node 6 said at its fifth telling that it has no usable state; then comes its fourth (late), or its sixth,
+	// saying it has one: only the sixth is taken
+	for (uint32_t later : { 4u, 6u }) {
+		Scene s;
+		auto who = s.all();
+		s.token(1 * S + S / 2, 0, 0, 70);
 		who[2] = s.rec(2, false);
-		s.period(4 * S, who);			// one of the two answers again: the other is not gone
-		CHECK(s.c.counts.recomputations.empty());
 		who[6] = s.rec(6, false);
+		who[6].counter = 5;
+		s.period(2 * S, who);
+		who[6] = s.rec(6, true);
+		who[6].counter = later;
+		s.period(3 * S, who);
+		CHECK(s.c.counts.recomputations.size() == (later < 5 ? 1u : 0u));
+		CHECK(s.c.seen[6].rec.counter == std::max(5u, later));
+	}
+}
+
+// ask_neighbours, a client's side. Node 3 answers until 1.5 s, then never; node 7, the other node of shard 3, never.
+// Once it has not heard from node 3 for two periods the client asks of it in its polls to the nodes on shards next to
+// shard 3 (1, 2 and 3: nodes 1, 2, 5, 6 and 7), not to those on shard 0. Node 2 says from 4.5 s on that it heard
+// from node 3 0.1 s before: node 3 is there, and shard 3 has a node all along. Node 3 is gone at 6 s, and shard 3 is
+// assigned a node, when the client does not ask (ask_neighbours off), when node 2 last heard from it more than
+// gone_ms before, or never did. A record of node 3 that node 2 has, told later than the client's, is taken; one
+// told earlier is not.
+void test_ask_neighbours()
+{
+	for (int k = 0; k < 4; k++) {
+		Scene s;
+		s.lay.set.ask_neighbours = k != 1;
+		const uint64_t a1 = make_attempt(1, -1);
+		auto who = s.all();
+		who.erase(7);
+		s.period(2 * S, who);
+		who.erase(3);
+		for (int t = 3; t <= 8; t++) {
+			if (t >= 5)
+				who[2].heard = { HeardOf{ 3, k == 2 ? 4100 : k == 3 ? -1 : 100, 3, true, 1u << 20, 0, true, Said{ 1, a1, -1, true } } };
+			s.period(t * S, who);
+			int to = -1;
+			if (const Msg *m = assign(s.net, &to)) {	// the node takes it
+				who[to].shard = m->h.to;
+				who[to].ready = false;
+				who[to].version++;
+			}
+			if (t == 4 && k != 1) {		// the polls out at 4 s
+				for (const auto *p : s.net.of(K_POLL)) {
+					std::vector<int> about;
+					if (!p->second.data.empty())
+						CHECK(unpack_nodes(p->second.data, about));
+					const bool near = p->first != 0 && p->first != 4;
+					CHECK(near == (std::find(about.begin(), about.end(), 3) != about.end()) || p->first == 3);
+				}
+			}
+		}
+		CHECK(s.c.counts.assigns == (k == 0 ? 0u : 1u) && s.c.counts.recomputations.empty());
+		CHECK(s.c.gone(3) == (k != 0));
+		if (k != 0)
+			continue;
+		// node 2's record of node 3 says, at its third telling, that its state is not usable: taken, and shard 3
+		// (node 7 gone) has no usable state
+		who[2].heard[0].counter = 3;
+		who[2].heard[0].said.usable = false;
+		s.period(9 * S, who);
+		CHECK(s.c.seen[3].rec.counter == 3 && !s.c.seen[3].rec.requests.at(0).usable);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }));
+		// its second telling, late: not taken
+		who[2].heard[0].counter = 2;
+		who[2].heard[0].said = Said{ 1, s.c.attempt, -1, true };
+		s.period(10 * S, who);
+		CHECK(s.c.seen[3].rec.counter == 3 && !s.c.seen[3].rec.requests.at(0).usable);
+	}
+}
+
+// R7: a client that hears no node decides nothing. Every node answers until 1.5 s, shard 3's two nodes until
+// 2.5 s, then none: at 6 s the nodes of shards 0, 1 and 2 are gone and those of shard 3 are there by their
+// records, but nobody answered the latest poll: no assignment. Shard 3's nodes answering again at 7.5 s, the
+// client decides again, on the poll of 7 s: the other nodes, gone, were last polled at 6 s, while it heard no node,
+// and are not taken as not there; polled at 8 s and silent, at 9 s shards 0, 1 and 2 have no node, and node 7, the
+// one of shard 3 that can go, is assigned one of them. With quiet_waits shard 3's nodes are quiet at 6 s, which alone
+// stops the assignment: so also with it off, and with shard 3's nodes (the last stage) sending the client tokens
+// from 3.5 s without answering a poll (its polls reach no node: they are heard of, not quiet).
+void test_cut_off()
+{
+	for (int k = 0; k < 3; k++) {
+		Scene s;
+		s.lay.set.quiet_waits = k != 1;
+		auto who = s.all();
+		s.period(2 * S, who);
+		s.period(3 * S, { { 3, who[3] }, { 7, who[7] } });
+		for (int t = 4; t <= 6; t++) {
+			if (k == 2)
+				for (int n : { 3, 7 })
+					s.token(t * S - S / 2, n, t - 4, 5);
+			s.period(t * S, {});
+		}
+		CHECK(s.c.counts.assigns == 0 && s.c.gone(0) && !s.c.gone(3) && !s.c.gone(7));
+		CHECK(s.c.quiet(3) == (k == 0));
+		s.period(7 * S, {});
+		s.period(8 * S, { { 3, who[3] }, { 7, who[7] } });
+		CHECK(s.c.counts.assigns == 0);
+		s.period(9 * S, { { 3, who[3] }, { 7, who[7] } });
+		CHECK(s.c.counts.assigns == 1 && s.net.logged("assigns node 7"));
+	}
+}
+
+// quiet_waits: a node not heard of for two poll periods is neither relied on nor taken as gone. Shard 3's nodes (3, 7)
+// answer until 2 s (heard at 1.5 s): gone at 6 s, and the shard is given a node. (a) Node 6, the node that would go
+// (it stores shard 3), answers until 3 s: quiet at 6 s, and shard 2 lends none: node 4 goes, fetching shard 3 from
+// node 2. (b) Node 2, farther on than node 6, answers until 3 s: which of shard 2's nodes stays is not known, and node 6
+// does not go: node 4 does, fetching from node 6. Off: node 6 goes in both. (c) Node 5, on shard 2 by its record,
+// answers until 3 s: quiet at 6 s, but not the node that stays there (node 2, as far on and lower-numbered): node 6
+// goes, as with quiet_waits off.
+void test_quiet()
+{
+	const uint64_t a1 = make_attempt(1, -1);
+	for (int k = 0; k < 4; k++) {
+		const bool on = k < 2, farther = k % 2 == 1;
+		Scene s;
+		s.lay.set.quiet_waits = on;
+		auto who = s.all();
+		if (farther)
+			who[2] = s.rec(2, true, a1, 3);
+		s.period(2 * S, who);
+		who.erase(3);
+		who.erase(7);
+		s.period(3 * S, who);
+		who.erase(farther ? 2 : 6);
+		for (int t = 4; t <= 5; t++)
+			s.period(t * S, who);
+		CHECK(s.c.counts.assigns == 0 && s.c.quiet(farther ? 2 : 6) == on && !s.c.gone(3));
+		s.period(6 * S, who);
+		int to = -1;
+		const Msg *m = assign(s.net, &to);
+		CHECK(m && to == (on ? 4 : 6) && m->h.pos == (on ? (farther ? 6 : 2) : -1));
+	}
+	for (bool on : { true, false }) {
+		Scene s;
+		s.lay.set.quiet_waits = on;
+		auto who = s.all();
+		who[5].shard = 2;
+		s.period(2 * S, who);
+		who.erase(3);
+		who.erase(7);
+		s.period(3 * S, who);
+		who.erase(5);
+		for (int t = 4; t <= 5; t++)
+			s.period(t * S, who);
+		CHECK(s.c.counts.assigns == 0 && s.c.quiet(5) == on && !s.c.gone(3));
+		s.period(6 * S, who);
+		int to = -1;
+		const Msg *m = assign(s.net, &to);
+		CHECK(m && to == 6 && m->h.pos == -1);
+	}
+	// R10: shard 3's node 7 said at 1.5 s that it has no state of the attempt, then is silent; node 3 says so from
+	// 5 s. The shard is without a usable state once node 7 is gone (6 s), not while it is quiet. Off: at 5 s.
+	for (bool on : { true, false }) {
+		Scene s;
+		s.lay.set.quiet_waits = on;
+		auto who = s.all();
+		who[7] = s.rec(7, false);
+		s.period(2 * S, who);
+		who.erase(7);
+		for (int t = 3; t <= 4; t++)
+			s.period(t * S, who);
+		who[3] = s.rec(3, false);
 		s.period(5 * S, who);
-		CHECK(s.c.counts.recomputations.size() == 1);
+		CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u));
+		s.period(6 * S, who);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }));
+	}
+	// R10: shard 1's one ready node (node 1, the other loading) answers until 2 s: from 4 s not every shard has a
+	// ready node that is not quiet, and shard 3, without a usable state from 5 s, waits. Off: recomputed at 5 s.
+	for (bool on : { true, false }) {
+		Scene s;
+		s.lay.set.quiet_waits = on;
+		auto who = s.all();
+		who[5].ready = false;
+		s.period(2 * S, who);
+		who.erase(1);
+		for (int t = 3; t <= 4; t++)
+			s.period(t * S, who);
+		who[3] = s.rec(3, false);
+		who[7] = s.rec(7, false);
+		s.period(5 * S, who);
+		CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u));
+	}
+}
+
+// backoff_max: a node gone is polled every 2, 4, 8, 16, 16 ... periods, and asked of only in those periods' polls;
+// every period again once a neighbour says it heard from it. Node 3 answers until 2 s: gone at 6 s. With
+// backoff_max 0, every period.
+void test_backoff()
+{
+	for (int most : { 16, 0 }) {
+		Scene s;
+		s.lay.set.backoff_max = most;
+		auto who = s.all();
+		s.period(2 * S, who);
+		who.erase(3);
+		std::vector<int> polled, asked;
+		for (int t = 3; t <= 62; t++) {
+			if (t == 53)
+				who[2].heard = { HeardOf{ 3, 100, 3, true, 1u << 20, 0, false, Said{} } };
+			if (t == 55)
+				who[2].heard.clear();
+			s.period(t * S, who);
+			bool to3 = false, of3 = false;
+			for (const auto *p : s.net.of(K_POLL)) {
+				std::vector<int> about;
+				if (!p->second.data.empty())
+					CHECK(unpack_nodes(p->second.data, about));
+				to3 = to3 || p->first == 3;
+				of3 = of3 || std::find(about.begin(), about.end(), 3) != about.end();
+			}
+			if (to3)
+				polled.push_back(t);
+			if (of3)
+				asked.push_back(t);
+		}
+		if (most == 0) {
+			CHECK(polled.size() == 60 && asked.size() == 59);	// asked of from 4 s (not heard for two periods)
+			continue;
+		}
+		// heard of at 53.4 s last: gone again at 58 s, and polled every 2 periods again
+		CHECK(polled == (std::vector<int>{ 3, 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 58, 60 }));
+		CHECK(asked == (std::vector<int>{ 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 58, 60 }));
+	}
+}
+
+// backoff_max: a node gone is taken as not there only on the latest poll, the one the client decides on. (a) R9: every
+// node answers until 1.5 s, then the client is cut off; shard 3's nodes (3, 7: the last stage) send it tokens until
+// 4.5 s. The others are gone at 6 s (gone_ms 4 s; polled at 6, 8, 12, 20), nodes 3 and 7 at 9 s (polled at 9, 11, 15,
+// 23). The cut heals at 20.5 s, or at 12.5 s: a node answers the polls it is sent. At 21 s (13 s) the others have
+// answered the poll of 20 s (12 s), nodes 3 and 7 were last polled at 15 s (11 s, the poll before the latest): shard 3
+// is not taken to be without a node; they are polled at 21 s (13 s), out of their turn, answer, and are there. With
+// backoff_max 0 every node answers the poll of 20 s (12 s): no assignment either.
+void test_probe()
+{
+	auto polls = [](const Scene &s) {
+		std::set<int> to;
+		for (const auto *p : s.net.of(K_POLL))
+			to.insert(p->first);
+		return to;
+	};
+	for (int heals : { 21, 13 })
+		for (int most : { 16, 0 }) {
+			Scene s;
+			s.lay.set.backoff_max = most;
+			const auto all = s.all();
+			s.period(2 * S, all);
+			std::set<int> polled, at_heal;
+			for (int t = 3; t <= 24; t++) {
+				std::map<int, Record> who;
+				if (t >= heals)
+					for (int n : polled)
+						who[n] = all.at(n);
+				if (t <= 5)
+					for (int n : { 3, 7 })
+						s.token(t * S - S / 2, n, t - 3, 5);
+				s.period(t * S, who);
+				polled = polls(s);
+				if (t == 10)
+					CHECK(s.c.gone(0) && s.c.gone(3) && s.c.counts.assigns == 0);
+				if (t == heals)
+					at_heal = polled;
+			}
+			CHECK(s.c.counts.assigns == 0 && !s.c.gone(3) && !s.c.gone(7));
+			CHECK(at_heal.count(3) && at_heal.count(7));
+		}
+	// (b) R10: shard 3's node 3, the one with its state, is cut off from 2 s (gone at 6 s, polled at 6, 8, 12, 20);
+	// node 7 says from 17 s that its state is not usable. Node 3's poll of 12 s is too old to take the shard to be
+	// without a usable state: the recomputation waits and node 3 is polled at 17 s. Back from 16.5 s, it answers and
+	// nothing is recomputed; still cut off, the shard is recomputed at 18 s, on the poll of 17 s. With backoff_max 0,
+	// node 3 back answers the poll of 16 s; cut off, the shard is recomputed at 17 s.
+	for (int k = 0; k < 4; k++) {
+		const bool back = k % 2 == 0;
+		Scene s;
+		s.lay.set.backoff_max = k < 2 ? 16 : 0;
+		auto all = s.all();
+		s.period(2 * S, all);
+		std::set<int> polled;
+		size_t at17 = 0;
+		for (int t = 3; t <= 19; t++) {
+			if (t == 17)
+				all[7] = s.rec(7, false);
+			std::map<int, Record> who = all;
+			who.erase(3);
+			if (back && t >= 17 && polled.count(3))
+				who[3] = all.at(3);
+			s.period(t * S, who);
+			polled = polls(s);
+			if (t == 17)
+				at17 = s.c.counts.recomputations.size();
+		}
+		CHECK(at17 == (!back && k >= 2 ? 1u : 0u));
+		CHECK(s.c.counts.recomputations.size() == (back ? 0u : 1u));
+	}
+	// (c) R9, a shard's gone nodes on one poll: the client is cut off from 1.5 s as in (a); node 3 sends it tokens until
+	// 4.5 s, node 7 until 5.5 s, and neither answers again: node 3 is polled at 9, 11, 15 ..., node 7 at 10, 12, 16 ....
+	// The cut heals at 12.5 s for the others. At 13 s node 7 is on the latest poll (12 s) and node 3 is not: both are
+	// polled at 13 s, and at 14 s shard 3 has no node and is given one. Polling node 3 alone would leave node 7 out of
+	// the poll of 13 s (its turn is 16 s), and the two would take turns, never on one poll. So also with node 2 (stage
+	// 1) at the last step, shard 3 not needed (R10 asks for no node of it: R9 alone).
+	for (bool needed : { true, false }) {
+		Scene s;
+		auto all = s.all();
+		if (!needed)
+			all[2] = s.rec(2, true, make_attempt(1, -1), 3);
+		s.period(2 * S, all);
+		std::set<int> polled;
+		int at = -1;
+		for (int t = 3; t <= 24 && at < 0; t++) {
+			std::map<int, Record> who;
+			if (t >= 13)
+				for (int n : polled)
+					if (n != 3 && n != 7)
+						who[n] = all.at(n);
+			for (int n : { 3, 7 })
+				if (t <= (n == 3 ? 5 : 6))
+					s.token(t * S - S / 2, n, t - 3, 5);
+			s.period(t * S, who);
+			polled = polls(s);
+			if (s.c.counts.assigns > 0)
+				at = t;
+		}
+		CHECK(at == 14);
+	}
+	// (d) R10, the broken shards' gone nodes on one poll: node 3 (shard 3) is cut off from 2 s (polled at 6, 8, 12, 20),
+	// node 2 (shard 2) from 3 s (polled at 7, 9, 13, 21); nodes 6 and 7 say from 13 s that their states are not usable.
+	// At 13 s node 3 is on the latest poll (12 s) and node 2 is not: both are polled at 13 s, and at 14 s shards 2 and 3
+	// are recomputed. Polling node 2 alone would leave node 3 out of the poll of 13 s, and the two would take turns.
+	{
+		Scene s;
+		auto all = s.all();
+		s.period(2 * S, all);
+		int at = -1;
+		for (int t = 3; t <= 24 && at < 0; t++) {
+			if (t == 13) {
+				all[6] = s.rec(6, false);
+				all[7] = s.rec(7, false);
+			}
+			std::map<int, Record> who = all;
+			who.erase(3);
+			if (t >= 4)
+				who.erase(2);
+			s.period(t * S, who);
+			if (!s.c.counts.recomputations.empty())
+				at = t;
+		}
+		CHECK(at == 14 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2, 3 }));
+	}
+	// (e) R10 held by its other conditions every other period: node 3 (shard 3) is cut off from 3 s (polled at 7, 9, 13,
+	// 21), node 7 says from 13 s that its state is not usable, and node 6 sends tokens at 13.5, 15.5 and 17.5 s (no
+	// recomputation within a period of a token). The gone node a pending recomputation rests on is polled in every
+	// poll, held or not: polled at 13 and 14 s, the shard is recomputed at 15 s. Polled only when the recomputation
+	// waits on it, its poll would be old at 15, 17 and 19 s, and the recomputation would be at 20 s. (f) The same
+	// without tokens, the others answering only every other poll from 13 s (the client decides at 13, 15 ...): node 3,
+	// asked for at 13 s, is polled at 14 s too, and the shard is recomputed at 15 s; asked for only in the periods
+	// that decide, it would never be on the latest poll when the client decides.
+	for (bool tokens : { true, false }) {
+		Scene s;
+		auto all = s.all();
+		s.period(2 * S, all);
+		int at = -1;
+		for (int t = 3; t <= 24 && at < 0; t++) {
+			if (t == 13)
+				all[7] = s.rec(7, false);
+			std::map<int, Record> who = all;
+			if (t >= 4)
+				who.erase(3);
+			if (!tokens && t >= 14 && t % 2 == 0)
+				who.clear();
+			if (tokens && t >= 14 && t <= 18 && t % 2 == 0)
+				s.token(t * S - S / 2, 6, t / 2 - 7, 5);
+			s.period(t * S, who);
+			if (!s.c.counts.recomputations.empty())
+				at = t;
+		}
+		CHECK(at == 15);
+	}
+}
+
+// R10 (needed_only): a shard without a usable state has the client recompute only when a step still to be made needs
+// it. The request's last step is step 3 (the prompt's one step gives the first token, three steps the others). Shard
+// 2 (stage 1) has no usable state; node 3 (shard 3, stage 1) has done step 3, usable, in this attempt: its stage's
+// sums and what it hands on stand for shard 2's, nothing is recomputed. It is, when node 3 has done step 2 only, when
+// its state is not usable, when the node that has done step 3 is of stage 0 (node 1), or with needed_only off.
+void test_needed()
+{
+	for (int k = 0; k < 5; k++) {
+		Scene s;
+		s.lay.set.needed_only = k != 4;
+		const uint64_t a1 = make_attempt(1, -1);
+		auto who = s.all();
+		who[2] = s.rec(2, false);
+		who[6] = s.rec(6, false);
+		if (k == 3)
+			who[1] = s.rec(1, true, a1, 3);
+		else
+			who[3] = s.rec(3, k != 2, a1, k == 1 ? 2 : 3);
+		s.period(2 * S, who);
+		CHECK(s.c.counts.recomputations.size() == (k == 0 ? 0u : 1u));
+	}
+	// shard 0 (stage 0) without a usable state, node 1 of stage 0 has done the last step: not needed; of the last
+	// stage, shard 3, with node 2 at the last step: not needed either (node 2 has the last token)
+	for (int q : { 0, 3 }) {
+		Scene s;
+		auto who = s.all();
+		who[q] = s.rec(q, false);
+		who[q + 4] = s.rec(q + 4, false);
+		const int other = q == 0 ? 1 : 2;
+		who[other] = s.rec(other, true, make_attempt(1, -1), 3);
+		s.period(2 * S, who);
+		CHECK(s.c.counts.recomputations.empty());
+	}
+	// shard 0 (stage 0) without a usable state; every shard of stage 1 has a node at step 2 holding the last step's
+	// input (nodes 2 and 3): nothing stage 0 makes is asked for again, not needed. It is when node 3 does not hold
+	// it, or its state is not usable (node 7, at -1 without it, holds nothing either)
+	for (int k = 0; k < 3; k++) {
+		Scene s;
+		const uint64_t a1 = make_attempt(1, -1);
+		auto who = s.all();
+		who[0] = s.rec(0, false);
+		who[4] = s.rec(4, false);
+		who[2] = s.rec(2, true, a1, 2, true);
+		who[3] = s.rec(3, k != 2, a1, 2, k != 1);
+		s.period(2 * S, who);
+		CHECK(s.c.counts.recomputations.size() == (k == 0 ? 0u : 1u));
+	}
+	// three stages: shard 0 (stage 0) without a usable state; every shard of stage 2 holds the last step's input
+	// (nodes 4 and 5), stage 1 nothing: stage 1 is not needed, so neither is stage 0. It is when node 5 does not
+	// hold it (stage 1, needed then, does not hold it either). Not when stage 2 holds nothing but every shard of
+	// stage 1 holds it (nodes 2 and 3): stage 2 is needed, stage 1 is, and stage 0 is not
+	for (int k = 0; k < 3; k++) {
+		Scene s(3);
+		const uint64_t a1 = make_attempt(1, -1);
+		auto who = s.all();
+		who[0] = s.rec(0, false);
+		who[6] = s.rec(6, false);
+		if (k == 2) {
+			who[2] = s.rec(2, true, a1, 2, true);
+			who[3] = s.rec(3, true, a1, 2, true);
+		} else {
+			who[4] = s.rec(4, true, a1, 2, true);
+			who[5] = s.rec(5, true, a1, 2, k == 0);
+		}
+		s.period(2 * S, who);
+		CHECK(s.c.counts.recomputations.size() == (k == 1 ? 1u : 0u));
 	}
 }
 

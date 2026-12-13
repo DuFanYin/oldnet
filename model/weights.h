@@ -61,9 +61,9 @@ uint64_t held_bytes(const std::string &name, const TensorInfo &ti, const Cut &c)
 // rows in groups: a cut through the rows stays in the plain layout)
 bool may_repack(const std::string &name, const TensorInfo &ti, const Cut &c);
 
-// What Weights::load reads a tensor's part through in node mode: its read buffer (whole aligned blocks of the
-// file) and the buffer it gathers a cut's pieces in. A load makes each once, as large as the largest of its
-// tensors needs, and holds them until it returns: besides the weights, that is what a load takes.
+// What Weights::load reads a tensor's part through: its read buffer (whole aligned blocks of the file) and the
+// buffer it gathers a cut's pieces in. A load makes each once, as large as the largest of its tensors needs, and
+// holds them until it returns: besides the weights, that is what a load takes.
 struct LoadBuffers {
 	uint64_t read = 0, gather = 0;
 	void most(const LoadBuffers &o)
@@ -74,8 +74,10 @@ struct LoadBuffers {
 	uint64_t bytes() const { return read + gather; }
 };
 // repacked: whether it goes to CPU_REPACK (true takes at least as much as false: what a plan counts, whatever
-// the CPU repacks)
-LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked);
+// the CPU repacks); mapped: its bytes come from a mapping of the file (no read buffer, but a cut's pieces are
+// still gathered). A node reads its shard privately (mapped false): what a plan counts.
+LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked,
+			 bool mapped = false);
 
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;

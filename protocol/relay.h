@@ -16,15 +16,21 @@ struct Link {
 	uint64_t unheard = 0;		// when this endpoint first sent it a message directly since it last said
 					// it heard this endpoint directly (0: none since)
 	uint64_t relayed = 0;		// when a question to it was last also sent through others
+	int through = -1;		// the node that last passed on a message from it: one that hears it
+	uint64_t through_t = 0;		// ... when
 
-	// a message from it: directly, or passed on by a third node; heard_you: it said it heard this endpoint (HEARD)
-	void heard_from(uint64_t now, bool directly, bool heard_you)
+	// a message from it: directly, or passed on by node `via`; heard_you: it said it heard this endpoint (HEARD)
+	void heard_from(uint64_t now, bool directly, bool heard_you, int via = -1)
 	{
 		heard = now;
 		if (directly)
 			direct = now;
 		if (directly && heard_you)
 			unheard = 0;
+		if (!directly && via >= 0) {
+			through = via;
+			through_t = now;
+		}
 	}
 	// a message to it, directly
 	void sent_to(uint64_t now)
@@ -41,10 +47,14 @@ struct Link {
 	bool relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there);
 };
 
-// The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a client's: up to
-// `most` of the nodes other than the two that are there by what self heard of them (link(x), x a node), at random
+// The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a client's: up
+// to `most` of the nodes other than the two that are there by what self heard of them (link(x), x a node), at
+// random among those known to hear n first (relay_known: hears(x), and the node that last passed on a message from
+// n, link(n)), then among those on a shard next to n's (shard(x): the shard self has endpoint x on, -1 for a
+// client; Layout::near), then the others
 std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most, uint64_t &rng,
-			   const std::function<const Link &(int)> &link);
+			   const std::function<const Link &(int)> &link, const std::function<int(int)> &shard,
+			   const std::function<bool(int)> &hears = {});
 
 // its messages
 Msg relay_wrap(Msg &&w, int to, const Msg &m);

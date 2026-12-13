@@ -103,6 +103,65 @@ void test_checkpoints_client()
 	}
 }
 
+// C5 (dead_starts): an attempt that started from a checkpoint and found it at a dead end on a shard (a ready node of
+// the shard of this attempt without a state, and not saying its state usable: it could not get the checkpoint, C6)
+// does not start from it again until a giver not counted then says it has the shard's checkpoint. Without
+// dead_starts the next attempt starts from it again.
+void test_dead_start()
+{
+	for (bool on : { true, false }) {
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		s.lay.set.dead_starts = on;
+		auto with_checkpoints = [&](std::map<int, Record> who) {
+			for (int n = 0; n < 4; n++)
+				who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
+			return who;
+		};
+		auto who = s.all();
+		who[2] = s.rec(2, false);
+		who[6] = s.rec(6, false);
+		s.period(2 * S, with_checkpoints(who));
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.c.common == 8);
+		// attempt 2: shard 2's nodes have no state and could not get X(2, 8)
+		const uint64_t a2 = make_attempt(2, 8);
+		who = s.all(a2);
+		who[2] = s.rec(2, false, a2, NO_STATE);
+		who[6] = s.rec(6, false, a2, NO_STATE);
+		s.period(3 * S, with_checkpoints(who));
+		CHECK(s.c.counts.recomputations.size() == 2 && s.net.logged("is at a dead end on shard 2") == on);
+		CHECK(s.c.attempt == (on ? make_attempt(3, -1) : make_attempt(3, 8)));	// not from step 0: told 8 (C5)
+		if (!on)
+			continue;
+		CHECK(s.c.dead_starts.size() == 1 && s.c.dead_starts.at(8).at(2) == std::set<int>{ 2 });
+		// the same givers: step 8 is not the common checkpoint of attempt 3
+		const uint64_t a3 = make_attempt(3, -1);
+		s.period(4 * S, with_checkpoints(s.all(a3)));
+		CHECK(s.c.common == -1);
+		// node 6 (on shard 2) says it has X(2, 8): a giver not counted then
+		who = with_checkpoints(s.all(a3));
+		who[6].checkpoints = { CheckpointSaid{ 1, 2, 8 } };
+		s.period(5 * S, who);
+		CHECK(s.c.common == 8 && s.c.counts.recomputations.size() == 2);
+	}
+	// an attempt that started from the empty state, or whose common checkpoint has risen above its start (its nodes
+	// may be taking either): nothing is remembered
+	for (int k = 0; k < 2; k++) {
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		const uint64_t a = k == 0 ? make_attempt(1, -1) : make_attempt(2, 0);
+		auto who = s.all(a);
+		for (int n = 0; n < 4; n++)
+			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
+		s.period(2 * S, who);	// following attempt 2 (k 1): its common checkpoint is its start, 0
+		who[2] = s.rec(2, false, a, NO_STATE);
+		who[2].checkpoints = { CheckpointSaid{ 1, 2, 0 }, CheckpointSaid{ 1, 2, 8 } };
+		who[6] = s.rec(6, false, a, NO_STATE);
+		s.period(3 * S, who);	// k 1: the common checkpoint rises to 8 first
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.dead_starts.empty() && !s.net.logged("dead end"));
+	}
+}
+
 // D2, C4: a node keeps a checkpoint only while the shard's nodes would pull it from it: on the shard or storing
 // it. Moved off a shard it does not store, it drops that shard's checkpoints; off one it stores, it keeps them.
 void test_checkpoints_leave()
@@ -669,4 +728,39 @@ void test_start_with_checkpoints()
 	CHECK(io.reads.size() == 1 && n.said_usable(w));
 	io.give_reads(n, 4 * S + 2);
 	CHECK(w.state.held && w.state.done == 6 && io.restores == 2);
+}
+
+// quiet_waits, C3 and C5: shard 3's checkpoints are on node 3 alone, which answers until 2 s (heard at 1.5 s), when the
+// common checkpoint is 8. Shard 2's nodes have no usable state from 5 s: the start would be step 8 with node 3 there and
+// the empty state without it (told 8), so the recomputation waits for node 3, gone at 6 s, and starts from the empty
+// state. Off: from step 8 at 5 s, which nobody but node 3 holds.
+void test_quiet_giver()
+{
+	for (bool on : { true, false }) {
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		s.lay.set.quiet_waits = on;
+		auto with_checkpoints = [&](std::map<int, Record> who) {
+			for (int n = 0; n < 4; n++)
+				if (who.count(n))
+					who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
+			return who;
+		};
+		auto who = s.all();
+		s.period(2 * S, with_checkpoints(who));
+		CHECK(s.c.common == 8);
+		who.erase(3);
+		for (int t = 3; t <= 4; t++)
+			s.period(t * S, with_checkpoints(who));
+		who[2] = s.rec(2, false);
+		who[6] = s.rec(6, false);
+		s.period(5 * S, with_checkpoints(who));
+		CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u) && s.c.common == 8);
+		if (!on) {
+			CHECK(s.c.attempt == make_attempt(2, 8));
+			continue;
+		}
+		s.period(6 * S, with_checkpoints(who));
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, -1));
+	}
 }

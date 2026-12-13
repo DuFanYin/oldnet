@@ -44,6 +44,18 @@ struct Settings {
 	// directly (relay_heard: and the other said lately that it heard this node), and asks one that is gone
 	// through others only every few periods (false: each left out, to compare)
 	bool push_there = true, relay_direct = true, relay_heard = true;
+	// the client (docs/protocol.md): it asks a node's neighbours of it before it takes the node to be gone
+	// (ask_neighbours); a question goes through the nodes known to hear the one asked before others
+	// (relay_known: a node's too); a recomputation does not start from a checkpoint found at a dead end until
+	// a new giver says it has it (dead_starts); a shard without a usable state has it recompute only when a
+	// step still to be made needs the shard (needed_only). False: each left out, to compare
+	bool ask_neighbours = true, relay_known = true, dead_starts = true, needed_only = true;
+	// a decision that depends on a quiet node (not heard of for two poll periods) waits until it is heard of
+	// again or gone (quiet_waits); a node gone is polled every 2, 4, 8 ... periods up to backoff_max (0: every
+	// period), and every period while a pending decision rests on it: 16 at most finds a node that comes back
+	// within 16 periods, about as long as it takes to load its home shard before it can do anything (R1)
+	bool quiet_waits = true;
+	int backoff_max = 16;
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
 	// the network's sizes and the protocol's clock
 	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP); a

@@ -189,8 +189,9 @@ int main(int argc, char **argv)
 	else if (what == "--budget") {
 		const Plan p = read_plan(path);
 		const Budget b = plan_budget(p);
-		printf("layout %d x %d, ctx %d, chunk_len %d, chunks in flight %d, graph cap %s\n", p.lay.G, p.lay.P, p.lay.set.ctx,
-		       p.lay.set.chunk_len, p.lay.set.chunks_in_flight,
+		// the chunks in flight are the budget's line "in flight" alone: what fits, and the settings' most
+		printf("layout %d x %d, ctx %d, chunk_len %d, graph cap %s\n", p.lay.G, p.lay.P, p.lay.set.ctx,
+		       p.lay.set.chunk_len,
 		       p.graph_cap == INT64_MAX ? "none" : strf("%.1f MiB", (p.graph_cap < 0 ? GRAPH_CAP : (uint64_t)p.graph_cap) / 1048576.0).c_str());
 		b.print(stdout);
 		return b.fits() ? 0 : 1;

@@ -5,12 +5,14 @@
 // gone_ms 4 s): the other is there while heard from within gone_ms, and heard while heard from directly within two
 // periods; a question to it also goes through others once it has not been heard from directly for two periods, or
 // has not said for two periods that it hears this endpoint (relay_heard), and to one not there only every four
-// periods. The nodes a question goes through are those there but the two, at random: a node's and a client's
-// alike, with the same links and draws.
+// periods. The nodes a question goes through are those there but the two, at random (with relay_known those known
+// to hear the one asked first, then those on a shard next to its shard): a node's and a client's alike, with the
+// same links and draws.
 void test_link()
 {
 	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.relay_heard = true;
+	lay.set.relay_known = false;
 	const uint64_t gone = lay.ns(lay.set.gone_ms), period = lay.ns(lay.set.poll_ms);
 	CHECK(gone == 4 * S && period == S);
 	Link l;
@@ -48,7 +50,7 @@ void test_link()
 
 	// A question to node 3 at 10 s, through others: of those heard at 9 s (node 1), 7 s (4), 6 s (6: gone_ms ago)
 	// and 10 s (7); not node 2 (heard at 5 s), node 5 (never) nor the asker (node 0 itself; the client heard
-	// nothing of it)
+	// nothing of it). Without relay_known, at random among them all
 	FakeIo io;
 	NodeProtocol n(lay, 0, io);
 	n.start(1 * S, 1, lay.stores[0]);
@@ -71,6 +73,54 @@ void test_link()
 		CHECK(by_node == by_client && n.rng == c.rng);
 		CHECK((int)by_node.size() == std::min(most, 4) && std::set<int>(by_node.begin(), by_node.end()).size() == by_node.size());
 		CHECK(std::all_of(by_node.begin(), by_node.end(), [](int x) { return x == 1 || x == 4 || x == 6 || x == 7; }));
+	}
+	// relay_known: first the node known to hear node 3 (node 4 passed on a message from it at 10 s), then
+	// those on a shard next to shard 3 (1, 6 and 7, on shards 1, 2 and 3), at random among each; a node and a
+	// client that have the nodes on the same shards choose alike
+	lay.set.relay_known = true;
+	for (int x = 1; x < lay.N; x++)
+		n.directory.learn(x, lay.home(x), true, 1);
+	n.directory.link(3).heard_from(10 * S, false, false, 4);
+	c.links[3].heard_from(10 * S, false, false, 4);
+	for (int most : { 1, 2, 3, 4, 6 }) {
+		lay.set.relays = most;
+		n.rng = c.rng = 777 + (uint64_t)most;
+		const std::vector<int> by_node = n.relays(3, most);
+		net.out.clear();
+		c.through_others(3, c.msg(K_PULL), false);
+		std::vector<int> by_client;
+		for (const auto &[to, m] : net.out)
+			by_client.push_back(to);
+		CHECK(by_node == by_client && n.rng == c.rng);
+		CHECK((int)by_node.size() == std::min(most, 4) && by_node[0] == 4);
+		CHECK(std::all_of(by_node.begin() + 1, by_node.end(), [](int x) { return x == 1 || x == 6 || x == 7; }));
+	}
+	// the one that passed it on longer ago than gone_ms is not known to hear it
+	n.now = 10 * S + 4 * S + 1;
+	n.directory.link(3).heard = n.now;
+	n.directory.link(4).heard = n.directory.link(1).heard = n.now;
+	for (int k = 0; k < 8; k++) {
+		n.rng = 99 + (uint64_t)k;
+		CHECK(n.relays(3, 1) == std::vector<int>{ 1 });	// node 4 (shard 0) is not next to shard 3
+	}
+	// a node's question to a client (endpoint 8): the node that passed on a message from it within gone_ms first
+	// (node 4); a client is on no shard, so then the others there (nodes 1 and 3) at random
+	n.client_links[8].heard_from(n.now, false, false, 4);
+	for (int k = 0; k < 8; k++) {
+		n.rng = 7 + (uint64_t)k;
+		const std::vector<int> r = n.relays(8, 3);
+		CHECK(r.size() == 3 && r[0] == 4 && std::set<int>(r.begin(), r.end()) == (std::set<int>{ 1, 3, 4 }));
+	}
+	// a client also takes the nodes that said they heard from node 3 within gone_ms (ask_neighbours)
+	lay.set.relays = 1;
+	c.links[3].through = -1;
+	c.hearers[3][6] = 9 * S;
+	c.hearers[3][1] = 5 * S;	// gone_ms before 10 s: not
+	for (int k = 0; k < 8; k++) {
+		c.rng = 99 + (uint64_t)k;
+		net.out.clear();
+		c.through_others(3, c.msg(K_PULL), false);
+		CHECK(net.out.size() == 1 && net.out[0].first == 6);
 	}
 }
 
@@ -546,7 +596,7 @@ void test_client_relay_heard()
 		a.h.step = 7;
 		a.h.flags |= HEARD;
 		c.message(6 * S, std::move(a));
-		CHECK(c.poll_answers[2].t == 6 * S && c.shard_of[2] == 3);
+		CHECK(c.seen[2].t == 6 * S && c.shard_of[2] == 3);
 	}
 }
 

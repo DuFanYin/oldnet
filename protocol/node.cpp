@@ -66,6 +66,8 @@ void NodeProtocol::start(uint64_t t, uint32_t incarnation_, const std::set<int> 
 {
 	now = t;
 	started = t;
+	last_ran = t;
+	stalled = 0;
 	incarnation = incarnation_;
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(id + 1) + incarnation;
 	stores = stored_;
@@ -164,18 +166,29 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 		from_checkpoint(c);	// C6
 }
 
+// A node that has not run for two poll periods (stopped, or its machine busy elsewhere) handles then what
+// waited for it, as if it had just come. For gone_ms it tells no client that it heard from a node (HeardOf):
+// how long ago it did, it cannot tell
+void NodeProtocol::ran(uint64_t t)
+{
+	if (last_ran && t - last_ran > 2 * lay.ns(set.poll_ms))
+		stalled = t;
+	last_ran = t;
+}
+
 void NodeProtocol::message(uint64_t t, Msg &&m)
 {
 	now = t;
 	const int src = m.h.src;
 	if (!started || src < 0 || src == id)
 		return;
+	ran(t);
 	const bool heard_you = (m.h.flags & HEARD) != 0;
 	m.h.flags &= (uint16_t)~HEARD;
 	if (src < lay.N)
-		directory.link(src).heard_from(now, via < 0, heard_you);
+		directory.link(src).heard_from(now, via < 0, heard_you, via);
 	else
-		client_links[src].heard_from(now, via < 0, heard_you);
+		client_links[src].heard_from(now, via < 0, heard_you, via);
 	if (m.h.type == K_VALUE)	// a value or a piece of one: this node's link is not quiet (R4)
 		t_link = now;
 	switch ((Kind)m.h.type) {
@@ -217,13 +230,17 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	case K_PULL:
 		pull_msg(c, m);
 		break;
-	case K_POLL:
+	case K_POLL: {
 		if ((m.h.flags & POLL_DONE) && !c.over)
 			over(c);
 		if (!c.over)
 			common_heard(c, m.h.attempt, (int32_t)m.h.pos);	// C3: the client's common checkpoint
-		tell(REC_POLL, { src }, m.h.step, c.id);
+		std::vector<int> about;		// the nodes the client asks of (Settings::ask_neighbours)
+		if (!m.data.empty() && !unpack_nodes(m.data, about))
+			about.clear();
+		tell(REC_POLL, { src }, m.h.step, c.id, about);
 		break;
+	}
 	case K_CHECKPOINT:
 		checkpoint_msg(c, m);
 		break;
@@ -243,6 +260,7 @@ void NodeProtocol::tick(uint64_t t)
 	now = t;
 	if (!started)
 		return;
+	ran(t);
 	if (now - last_said >= lay.ns(set.poll_ms)) {	// R5, every poll period
 		last_said = now;
 		tell(REC_PERIODIC, directory.neighbours(shard));

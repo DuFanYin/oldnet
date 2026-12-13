@@ -26,7 +26,8 @@ enum Kind : uint16_t {		// MsgHeader::type
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
 				// back by the answer (a record, REC_POLL); pos = its common checkpoint; flags:
-				// POLL_DONE once it has every token
+				// POLL_DONE once it has every token; data: the nodes it asks of (pack_nodes),
+				// told in the answer's HeardOf
 	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
 				// the client saw (an assignment is of no request: the field holds the 64-bit
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
@@ -155,6 +156,7 @@ struct Said {
 	uint64_t attempt = 0;
 	int32_t done = NO_STATE;	// the last step done (-1: the empty state)
 	bool usable = false;		// its state can go on (the model's definition)
+	bool has_input = false;		// it holds the input of its next step, done + 1 (R10's needed_only)
 };
 
 // a checkpoint a node holds (C2)
@@ -162,6 +164,20 @@ struct CheckpointSaid {
 	uint32_t req_id = 0;
 	int32_t shard = -1, step = -1;
 	bool operator==(const CheckpointSaid &) const = default;
+};
+
+// What a node has of another node, told to a client whose poll asked of it (Settings::ask_neighbours): when it
+// last heard from it, directly or through others, and the other's record as far as its directory has it, with
+// its part of the polled request as last told
+struct HeardOf {
+	int32_t node = -1;
+	int32_t ago_ms = -1;		// how long ago it last heard from it (-1: never)
+	int32_t shard = -1;
+	bool ready = false;
+	uint64_t version = 0;
+	uint32_t counter = 0;
+	bool has_said = false;		// it was told the polled request's part of the record
+	Said said;
 };
 
 struct Record {
@@ -172,6 +188,7 @@ struct Record {
 	std::vector<int32_t> stores;	// told to clients only
 	std::vector<CheckpointSaid> checkpoints;	// told to clients only
 	std::vector<Said> requests;
+	std::vector<HeardOf> heard;	// told to clients only: of the nodes its poll asked of
 };
 
 struct Request {
@@ -227,6 +244,8 @@ struct Want {
 };
 std::vector<char> pack_wants(const std::vector<Want> &wants);
 bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants);
+std::vector<char> pack_nodes(const std::vector<int> &nodes);	// int32 how many, then int32 each
+bool unpack_nodes(const std::vector<char> &d, std::vector<int> &nodes);
 std::vector<char> pack_request(const Request &r);
 bool unpack_request(const std::vector<char> &d, Request &r);
 // In an assignment, by request: the node that stays on the shard the assigned node leaves, and

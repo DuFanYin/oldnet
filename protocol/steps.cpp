@@ -30,6 +30,26 @@ int32_t NodeProtocol::top(const RequestState &c) const
 	return t;
 }
 
+// step i's input is here, as advance() takes it: on stage 0 a chunk of the prompt (the request known) or the
+// token of step i - 1 kept; on the others what the stage before hands on of step i, kept until the step takes it
+// (being computed, the step has it)
+bool NodeProtocol::has_input(const RequestState &c, int32_t i) const
+{
+	if (shard < 0 || shard >= lay.S)
+		return false;
+	if (c.computing.on && c.computing.step == i)
+		return true;
+	const int g = lay.stage(shard);
+	if (g > 0)
+		return c.kept.vals.count(Name{ V_HIDDEN, 0, g - 1, i }) > 0;
+	if (!c.known.has_req || i > c.known.last)
+		return false;
+	if (i < c.known.M)
+		return true;
+	auto it = c.kept.ys.find(i - 1);
+	return it != c.kept.ys.end() && it->second.token != NO_TOKEN;
+}
+
 void NodeProtocol::advance(RequestState &c)
 {
 	if (!ready || !c.state.held || c.transfer.snapping)
@@ -57,19 +77,18 @@ void NodeProtocol::advance(RequestState &c)
 			j.tokens.assign(c.known.req.prompt.begin() + j.pos, c.known.req.prompt.begin() + j.pos + j.T);
 			counts.chunks_ahead_most = std::max(counts.chunks_ahead_most, i - top(c));
 		} else {
-			auto it = c.kept.ys.find(i - 1);
-			if (it == c.kept.ys.end() || it->second.token == NO_TOKEN) {
+			if (!has_input(c, i)) {
 				wait_for(c);
 				return;
 			}
-			j.tokens = { it->second.token };
+			j.tokens = { c.kept.ys.at(i - 1).token };
 		}
 	} else {
-		auto it = c.kept.vals.find(Name{ V_HIDDEN, 0, g - 1, i });
-		if (it == c.kept.vals.end()) {
+		if (!has_input(c, i)) {
 			wait_for(c);
 			return;
 		}
+		auto it = c.kept.vals.find(Name{ V_HIDDEN, 0, g - 1, i });
 		const Value &v = it->second;
 		const size_t head = 8 + (size_t)v.T * 4;
 		if (v.data.size() < head || v.pos != c.state.n_past) {	// logged once: it goes, to be pulled again

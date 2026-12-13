@@ -48,6 +48,10 @@ struct NodeProtocol {
 	Compute &cmp;
 	Store &store;
 	uint64_t now = 0;
+	// when it last ran (a message or a tick), and when it last found that it had not run for two poll periods (0:
+	// never): what it handles then may have waited for it, of an age it cannot tell (ran)
+	uint64_t last_ran = 0, stalled = 0;
+	void ran(uint64_t t);
 	std::optional<uint64_t> started;	// when it started (none: not yet)
 	uint32_t incarnation = 1;	// a restart: + 1
 	// this node's record
@@ -175,8 +179,9 @@ struct NodeProtocol {
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 	// record.cpp
-	Record record(bool with_stores, uint32_t req_id = 0) const;
-	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t req_id = 0);
+	Record record(bool with_stores, uint32_t req_id = 0, const std::vector<int> &about = {}) const;
+	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t req_id = 0,
+		  const std::vector<int> &about = {});
 	void record_msg(const Msg &m);
 	void learn(int x, int32_t shard_, bool ready_, uint64_t version);
 	uint64_t version_of(int x) const { return x == id ? record_version : directory[x].version; }	// of node x's record, as here
@@ -232,6 +237,7 @@ struct NodeProtocol {
 	void try_sum(RequestState &c);
 	void summed(RequestState &c, uint32_t allreduce, Value &sum);
 	int32_t top(const RequestState &c) const;
+	bool has_input(const RequestState &c, int32_t i) const;
 	void tick_request(RequestState &c);
 	void state_req_msg(RequestState &c, const Msg &m);
 	void state_msg(RequestState &c, const Msg &m);

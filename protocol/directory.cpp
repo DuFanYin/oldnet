@@ -84,18 +84,11 @@ std::vector<int> Directory::stage_holders(int g) const
 
 std::vector<int> Directory::neighbours(int q) const
 {
-	const int g = lay.stage(q), k = lay.rank(q);
-	std::vector<int> near;
-	for (int kk = 0; kk < lay.P && g >= 0 && g < lay.G; kk++)
-		near.push_back(lay.shard(g, kk));
-	near.push_back(lay.shard(g + 1, k));
-	near.push_back(lay.shard(g - 1, k));
 	std::vector<int> out;
-	for (int s : near)
-		if (s >= 0 && s < lay.S) {
-			out.insert(out.end(), on[s].begin(), on[s].end());
-			out.insert(out.end(), homes[s].begin(), homes[s].end());
-		}
+	for (int s : lay.near_shards(q)) {
+		out.insert(out.end(), on[s].begin(), on[s].end());
+		out.insert(out.end(), homes[s].begin(), homes[s].end());
+	}
 	return by_number(std::move(out));
 }
 

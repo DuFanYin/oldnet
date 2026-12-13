@@ -26,6 +26,7 @@ void test_directory()
 			      scan([&](int n, const DirectoryEntry &e) { return e.shard == q || lay.stores[n].count(q); }));
 			CHECK(d.storers_off(q) == scan([&](int n, const DirectoryEntry &e) { return e.shard != q && lay.stores[n].count(q); }));
 		}
+		CHECK(d.neighbours(-1).empty() && d.neighbours(lay.S).empty());	// no shard, no neighbours
 		for (int g = 0; g < lay.G; g++)
 			CHECK(d.stage_holders(g) ==
 			      scan([&](int, const DirectoryEntry &e) { return e.shard >= 0 && lay.stage(e.shard) == g && e.ready; }));

@@ -39,6 +39,7 @@ struct Peer {
 	uint64_t attempt = 0;
 	int32_t done = NO_STATE;
 	bool usable = false;
+	bool has_input = false;		// it holds its next step's input (Said::has_input)
 	uint64_t at = 0;		// when it was taken
 	int32_t mine = NO_STATE;	// this node's own step done then (NO_STATE: its state not usable)
 };

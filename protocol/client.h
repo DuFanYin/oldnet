@@ -1,28 +1,38 @@
 // A request's client (R7 - R10): the one place where the two decisions are made. Like a node's protocol it
 // does no I/O and reads no clock.
 //
-//   R7  every poll period it polls every node for its record; a node is not there once the client
-//       itself has waited gone_ms for it in vain. What makes it act (a shard without a node to assign,
-//       a shard without a usable state, the node it moves and the one that stays) is taken from the
-//       answers to its latest poll only. That a shard has a ready node is taken from the node's
-//       newest record while the node is there, not from the latest poll's answers alone: answers
-//       are lost now and then, and a shard may be down to one node (client.cpp, period)
+//   R7  every poll period it polls every node for its record. What it has of each node is one view: the node's
+//       newest record (one told later in the node's life or in a later life replaces it, never an older one)
+//       and when it last heard of the node: directly, through others, or from the node's neighbours. A node is
+//       there while heard of within gone_ms. Of a node it has not heard from for two poll periods it asks the
+//       node's neighbours in its polls (ask_neighbours): one that heard from it within gone_ms keeps it there,
+//       its questions go through those first (relay_known), and the record they have of it is taken when newer.
+//       Every decision (R9, R10, C3, C5) is made on the newest records of the nodes that are there, and only in
+//       a period in which some node answered its latest poll (one that hears no node is the one cut off). A node
+//       not heard of for two poll periods is quiet: a decision that depends on it waits until it is heard of
+//       again or gone (quiet_waits). A node gone is polled, and asked of, every 2, 4, 8 ... periods up to
+//       backoff_max, every period again once anyone hears it
 //   R8  it hands the request to the nodes of stage 0 and pulls the tokens it lacks by name
 //   R9  assign: a shard with no node on it (none ready, none loading it, every node last seen on
 //       it not there) is given a node that is not the one that stays on its shard for any request:
 //       of the shard's good nodes the one farthest on, the lowest-numbered of those as far (keep_far;
 //       without it the lowest-numbered good one); with no request there, the lowest-numbered node
 //   R10 recompute: every shard has a ready node, and on some shard no node has a usable state of the
-//       request in this attempt, by the nodes' own records or their silence: the request's
-//       attempt goes up by one, and every node that hears of it computes from the attempt's start again:
-//       the common checkpoint (C3: the greatest step every shard has a checkpoint of on a node heard from in the
-//       latest poll), or the empty state when that is older than the greatest common checkpoint it has told (C5)
+//       request in this attempt, by the nodes' own records or their silence, while a step still to be made
+//       needs that shard (needed_only: its stage has not done the last step, and it is the last stage or the
+//       next stage, needed itself, does not hold the last step's input on every shard): the request's attempt
+//       goes up by one, and every node that hears of it computes from the attempt's start again: the common
+//       checkpoint (C3: the greatest step every shard has a checkpoint of on a giver that is there, none found
+//       at a dead end since: dead_starts), or the empty state when that is older than the greatest common
+//       checkpoint it has told (C5)
 // A client that sees a greater attempt of its request than its own (another client's doing: a
 // delegate) follows it.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "protocol/io.h"
@@ -31,10 +41,10 @@
 #include "protocol/relay.h"
 
 struct ClientProtocol {
-	struct PollAnswer {
-		Record rec;
-		uint64_t t = 0;		// when it was heard
-		uint32_t poll = 0;	// the poll it answers
+	struct Seen {			// what the client has of a node
+		Record rec;		// its newest record
+		uint64_t t = 0;		// when that was taken (0: none yet)
+		uint32_t poll = 0;	// the latest poll the node answered
 	};
 	struct Recomputation {
 		uint64_t t;
@@ -62,14 +72,29 @@ struct ClientProtocol {
 	std::vector<uint64_t> tok_t;	// when each came
 	uint64_t tok_last = 0, t_want = 0;
 	// what the nodes said
-	std::vector<PollAnswer> poll_answers;	// by node: its latest answer to a poll
+	std::vector<Seen> seen;		// by node
 	std::vector<int32_t> shard_of;	// the shard each node was last known on (at first: its home)
 	std::vector<Link> links;	// by node: what the client heard from it, and sent it (relay.h)
-	uint32_t poll_no = 0, from_poll = 0;	// answers to polls before from_poll do not count
+	std::vector<std::map<int, uint64_t>> hearers;	// by node: the nodes that said they heard from it, and
+							// when they last did (ask_neighbours)
+	std::vector<uint64_t> heard_near;	// by node: the latest of those times (0: none)
+	uint32_t poll_no = 0;
+	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it is gone, the
+							// poll it is next polled in (backoff_max)
+	std::vector<uint32_t> last_probe;	// by node: the latest poll it was polled (and asked of) in
+	mutable std::vector<char> probe_now;	// by node: a pending decision rests on whether it is there: polled in every poll
 	uint32_t done_poll = 0;			// the first poll that said it has every token (0: none yet)
+	// C5 (dead_starts): the steps a recomputation started from and found at a dead end; by step, by shard
+	// at a dead end there, the givers counted as having its checkpoint then
+	std::map<int32_t, std::map<int, std::set<int>>> dead_starts;
 	uint64_t t_poll = 0;
 	std::map<int, uint64_t> pend;				// by shard: an assignment sent for it, when
-	std::map<int, std::pair<uint64_t, uint64_t>> sent;	// by node: assigned at this version, when
+	struct Sent {
+		uint64_t version, t;	// the node's record's version it was sent for, when
+		uint32_t poll;		// the latest poll sent before it
+		int shard;		// the shard it gave the node
+	};
+	std::map<int, Sent> sent;				// by node: the assignment it was sent last
 	std::map<int, uint64_t> refused;			// by node: when it did not take one
 	std::map<int, std::pair<int, int>> fetching;		// by node assigned a shard it fetches:
 								// the shard, the node it fetches from; until it is
@@ -114,9 +139,10 @@ struct ClientProtocol {
 	void hand_in();
 	void period();
 	void want();
+	void heard_of(int r, const HeardOf &h);	// what node r said it has of another (ask_neighbours)
 
-	// What period() goes by: the answers to the latest poll, by node, and the picture they make
-	using Answers = std::map<int, const PollAnswer *>;
+	// What period() goes by: the newest records of the nodes that are there, by node, and the picture they make
+	using View = std::map<int, const Seen *>;
 	struct Picture {
 		std::vector<std::vector<int>> ready, loading;	// by shard: the nodes ready on it, loading it
 		std::map<uint32_t, uint64_t> attempts;		// by request: the greatest attempt heard (this one's: the
@@ -129,27 +155,48 @@ struct ClientProtocol {
 		int node = -1;
 		std::vector<Keep> keep;	// by request: the node that stays on the shard it leaves
 	};
-	// what the answers say (functions of them and of what the client has done)
-	Answers latest() const;
-	uint64_t greatest_attempt(const Answers &fresh) const;
-	Picture picture(const Answers &fresh) const;
-	// the checkpoints (docs/protocol.md; the node's side is checkpoints.cpp): the common checkpoint the answers
-	// make (C3), the one it tells from now on (C3), the step a recomputation starts from (C5)
-	int32_t common_checkpoint(const Answers &fresh) const;
+	// what the view says (functions of it and of what the client has done)
+	View view() const;
+	uint64_t greatest_attempt(const View &v) const;
+	Picture picture(const View &v) const;
+	// the checkpoints (docs/protocol.md; the node's side is checkpoints.cpp): the common checkpoint the view
+	// makes (C3), the one it tells from now on (C3), the step a recomputation starts from (C5)
+	int32_t common_checkpoint(const View &v, bool fresh_only) const;
 	int32_t common_to_tell(int32_t made) const;
 	int32_t recompute_from(int32_t made) const;
 	bool without_node(int q, const Picture &pic) const;
-	std::vector<Move> movable(int q, const Answers &fresh, const Picture &pic) const;
-	int fetch_from(int x, int q, const Answers &fresh) const;
+	std::vector<Move> movable(int q, const View &v, const Picture &pic) const;
+	int fetch_from(int x, int q, const View &v) const;
 	bool all_ready(const Picture &pic) const;
-	std::vector<int> broken(const Answers &fresh, const Picture &pic) const;
+	bool without_state(int q, const View &v, const Picture &pic) const;
+	bool needed(int q, const View &v) const;
+	std::vector<int> broken(const View &v, const Picture &pic) const;
+	void dead_start(const std::vector<int> &shards, const View &v);
 	// what the client does on them
 	void follow(uint64_t top);
-	void refresh(Answers &fresh);
-	void assign(const Answers &fresh, Picture &pic);
+	void refresh(View &v);
+	void assign(const View &v, Picture &pic);
 	void recompute(const std::vector<int> &shards, int32_t start);
 	void poll();
-	// not there (Link::there); one never heard from is there for gone_ms from the client's start
-	bool gone(int n) const { return links[n].heard ? !links[n].there(lay, now) : now - t0 > lay.ns(set.gone_ms); }
+	// not there: not heard of within gone_ms (Link::there), by the client or by the node's neighbours
+	// (ask_neighbours); one never heard of is there for gone_ms from the client's start
+	bool gone(int n) const
+	{
+		if (set.ask_neighbours && heard_near[n] && now - heard_near[n] <= lay.ns(set.gone_ms))
+			return false;
+		return links[n].heard ? !links[n].there(lay, now) : now - t0 > lay.ns(set.gone_ms);
+	}
+	// not there on evidence of a known age: gone, and polled (and asked of) in the latest poll, the one the client
+	// decides on (R7), without being heard of since. A node gone that the backoff did not poll in it may be back (a
+	// cut or a switch down that ended after its last turn, while the others answered): a decision that would take it
+	// as not there waits; a gone node a pending decision rests on is polled in every poll (probe_now)
+	bool absent(int n) const { return gone(n) && last_probe[n] == poll_no; }
+	// quiet (quiet_waits): there, and not heard of for two poll periods, by the client or by the node's
+	// neighbours: what its record says is of an age the client cannot bound; neither relied on nor taken as gone
+	bool quiet(int n) const
+	{
+		const uint64_t last = std::max({ links[n].heard, set.ask_neighbours ? heard_near[n] : 0, t0 });
+		return set.quiet_waits && !gone(n) && now - last > 2 * lay.ns(set.poll_ms);
+	}
 	int keep(int32_t step) const { return step < M ? set.chunks_kept : set.steps_kept; }
 };

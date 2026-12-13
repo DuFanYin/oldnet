@@ -65,33 +65,36 @@ struct Cap : Net {
 };
 
 // 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
-// next. One client (endpoint 8), request 1: a prompt of one step, 4 tokens to generate.
-inline Layout scene_layout()
+// next. One client (endpoint 8), request 1: a prompt of one step, 4 tokens to generate. (G stages of 2 shards:
+// 4 G nodes, node n and n + 2 G on shard n, the client endpoint 4 G.)
+inline Layout scene_layout(int G = 2)
 {
-	Layout lay = layout_of(2, 2, 8, 2, 0);
+	Layout lay = layout_of(G, 2, 4 * G, 2, 0);
 	lay.set.chunk_len = 64;	// the prompt of 20 tokens is one step
 	return lay;
 }
 
 struct Scene {
-	Layout lay = scene_layout();
+	Layout lay;
 	Cap net;
 	ClientProtocol c;
 
-	Scene() : c(lay, net, 8, 1, std::vector<int32_t>(20, 5), 4)
+	explicit Scene(int G = 2) : lay(scene_layout(G)), c(lay, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
 	{
 		c.start(1 * S);
 		c.tick(1 * S);	// the first poll
 	}
-	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`
-	Record rec(int n, bool usable = true, uint64_t attempt = make_attempt(1, -1), int32_t done = -1) const
+	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
+	// step's input or not
+	Record rec(int n, bool usable = true, uint64_t attempt = make_attempt(1, -1), int32_t done = -1,
+		   bool has_input = false) const
 	{
 		Record r;
 		r.shard = lay.home(n);
 		r.ready = true;
 		r.version = 1u << 20;
 		r.stores.assign(lay.stores[n].begin(), lay.stores[n].end());
-		r.requests = { Said{ 1, attempt, done, usable } };
+		r.requests = { Said{ 1, attempt, done, usable, has_input } };
 		return r;
 	}
 	std::map<int, Record> all(uint64_t attempt = make_attempt(1, -1)) const

@@ -28,10 +28,12 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 10;	// 10: values in pieces of a datagram, pulled by piece (9: HEARD in flags; 8:
-					// multicast messages in pieces; 7: the directory's anti-entropy
-					// by digests; 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the
-					// first of protocol/)
+constexpr uint16_t MSG_VERSION = 12;	// 12: a record says whether a node holds its next step's input
+					// (Said::has_input) (11: a client's poll asks of nodes, a record answering it tells of
+					// them, Record::heard; 10: values in pieces of a datagram, pulled by piece; 9: HEARD in
+					// flags; 8: multicast messages in pieces; 7: the directory's anti-entropy by digests;
+					// 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the first of
+					// protocol/)
 
 // A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (World::Conn): one from a
 // sender to a peer, made on the first message to it; a connect refused is tried again every CONNECT_RETRY_S and

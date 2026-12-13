@@ -29,15 +29,35 @@ static std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &r
 	return out;
 }
 
-// the candidates by number, then pick_relays' draws: the same for a node's question and a client's
+// the candidates by number in their three groups, then pick_relays' draws, group by group: the same for a node's
+// question and a client's. Without relay_known, one group (as many draws as before it was there)
 std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most, uint64_t &rng,
-			   const std::function<const Link &(int)> &link)
+			   const std::function<const Link &(int)> &link, const std::function<int(int)> &shard,
+			   const std::function<bool(int)> &hears)
 {
-	std::vector<int> near;
-	for (int x = 0; x < lay.N; x++)
-		if (x != self && x != n && link(x).there(lay, now))
-			near.push_back(x);
-	return pick_relays(std::move(near), most, rng);
+	const Link &to = link(n);
+	const bool fresh = to.through >= 0 && now - to.through_t <= lay.ns(lay.set.gone_ms);
+	std::vector<int> group[3];
+	for (int x = 0; x < lay.N; x++) {
+		if (x == self || x == n || !link(x).there(lay, now))
+			continue;
+		int g = 2;
+		if (lay.set.relay_known) {
+			if ((fresh && x == to.through) || (hears && hears(x)))
+				g = 0;
+			else if (lay.near(shard(n), shard(x)))
+				g = 1;
+		}
+		group[g].push_back(x);
+	}
+	std::vector<int> out;
+	for (auto &g : group) {
+		for (int x : pick_relays(std::move(g), most - (int)out.size(), rng))
+			out.push_back(x);
+		if ((int)out.size() >= most)
+			break;
+	}
+	return out;
 }
 
 // Does a question to an endpoint also go through others: it has not been heard from directly for two
@@ -84,10 +104,18 @@ int relayed_from(const Msg &w)
 	return h.src;
 }
 
-// the nodes to ask through: up to `most` of those heard lately, at random
+// the nodes to ask through: up to `most` of those heard lately, those known to hear n first (relays_to). n is a
+// node or a client: what this node has of a client is in client_links, and a client is on no shard
 std::vector<int> NodeProtocol::relays(int n, int most)
 {
-	return relays_to(lay, id, n, now, most, rng, [this](int x) -> const Link & { return directory[x].link; });
+	static const Link none;
+	auto link = [this](int x) -> const Link & {
+		if (x < lay.N)
+			return directory[x].link;
+		auto it = client_links.find(x);
+		return it != client_links.end() ? it->second : none;
+	};
+	return relays_to(lay, id, n, now, most, rng, link, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
 }
 
 // does a question to endpoint n also go through others: Link::relay_due, with what the directory has of a node,

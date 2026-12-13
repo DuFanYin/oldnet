@@ -73,6 +73,22 @@ int suite(const Options &base)
 		  2, lost_lo + 12, lost_hi + 13, 1, "no holder", "shard 0's other node goes to shard 7, its shard fetched first (+ 12 s)" },
 		{ "i  the client cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, 1, g0 - 0.03, g0 + 0.1, 0, "",
 		  "nothing changes: it asks them through other nodes" },
+		// The client cannot reach shard 4's nodes, the nodes can, and nobody passes questions on (relay off): the
+		// client hears of the two from their neighbours (ask_neighbours), and takes them to be there. Not asking
+		// them, it takes the two to be gone: while the pipeline goes on, every node it assigns refuses (R9's guard:
+		// its state is farther on than the client last saw of the node named to stay), so a stall is added: stage
+		// 0 cut from the rest for less than gone_ms. Then a node goes, is ready at once (loads of 0.2 s) and has no
+		// state (no state transfer), and no token comes: a recomputation. (First written without the stall, in a
+		// long prompt: 45 assignments, 44 refused, no recomputation; then with relays 0 for relay off, which the
+		// judge does not read: it took nodes 4 and 13 to be reachable through a third node, "just reconnected".)
+		{ "i2 the client cannot reach shard 4's nodes, their neighbours can; a stall",
+		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--fault", "cut:4,13|c@2-60", "--fault",
+		    "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
+		  1, 4.0, 7.0, 0, "", "nothing changes but the stall: the client hears of them from their neighbours" },
+		{ "i3 the same, not asking the neighbours",
+		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--set", "ask_neighbours=0", "--fault", "cut:4,13|c@2-60",
+		    "--fault", "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
+		  2, -1, -1, 1, "holders on the other side", "taken to be gone: in the stall one assignment, one recomputation" },
 		{ "k  two requests, no fault", { "--requests", "2", "--stagger", "0.4" }, 1, g0 - 0.03, 2 * g0 + 0.1, 0, "",
 		  "both done; they share the nodes' compute: between g0 and 2 g0 a token" },
 		{ "l  two requests, both nodes of a shard killed",
