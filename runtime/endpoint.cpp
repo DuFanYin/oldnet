@@ -322,7 +322,7 @@ bool Endpoint::write_first(Conn &p, int fd)
 }
 
 // The connection to one peer, for its life: made (or given up), then written whenever there is something to
-// write, until it breaks or the peer ends it. The peer's state goes as World::Conn's. Asked by the peer to end it
+// write, until it breaks or the peer ends it. The peer's state goes as FakeNet::Conn's. Asked by the peer to end it
 // (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
 Task Endpoint::sender(int to, std::string ip_, int port_)
 {

@@ -42,7 +42,7 @@ add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/d
 
 # simulator/: the protocol in one process, with a made-up network and compute and virtual time
 add_executable(simulate simulator/main.cpp simulator/options.cpp simulator/faults.cpp simulator/run.cpp
-               simulator/suite.cpp simulator/random.cpp simulator/world.cpp simulator/fake_net.cpp
+               simulator/suite.cpp simulator/random.cpp simulator/simulation.cpp simulator/fake_net.cpp
                simulator/fake_compute.cpp simulator/invariants.cpp simulator/judge.cpp simulator/net_check.cpp
                simulator/judge_check.cpp)
 target_link_libraries(simulate protocol)

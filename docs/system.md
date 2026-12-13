@@ -91,17 +91,19 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | file | what |
 |---|---|
 | `main.cpp` | program `simulate`; its usage |
-| `options.cpp` | its options |
-| `world.h`, `world.cpp` | the world: every node's protocol, the clients, virtual time, one queue of events |
-| `fake_net.cpp` | the made-up network: links, switches, connections, datagrams, faults on them |
-| `fake_compute.cpp`, `fake_model.h` | the made-up compute side and model: a step gives a hash of what went in |
+| `simulate.h`, `options.cpp` | its parts; its options |
+| `simulation.h`, `simulation.cpp` | a run's simulation: the hosts (every node's process, protocol, compute side, storage and power; the clients) on the fake network, in virtual time |
+| `scheduler.h` | virtual time: one queue of events, in order |
+| `rng.h` | the random draws, a stream for each use, each from the seed |
+| `fake_net.h`, `fake_net.cpp` | the fake network: links, switches, connections, datagrams, faults on them; what it asks of the hosts (`Hosts`) |
+| `fake_compute.cpp`, `fake_model.h` | the fake compute side and storage, and the fake model: a step gives a hash of what went in |
 | `faults.cpp` | the faults a run is given |
 | `run.cpp` | a run built, run until it settles, judged, its line of results |
 | `invariants.cpp` | the reference request computed in one place, the checks at a run's end |
 | `judge.cpp` | the simulation's own judge of a shard's chain of states |
 | `suite.cpp` | the scenarios (`--suite`), each with its prediction |
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
-| `net_check.cpp` | `--check-net`: the made-up network's links and its connections' repair of lost segments, on messages sent by hand |
+| `net_check.cpp` | `--check-net`: the fake network's links and its connections' repair of lost segments, on messages sent by hand |
 
 ### tools/: programs that check and measure the model, and the host's clock
 

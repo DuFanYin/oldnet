@@ -1,5 +1,5 @@
 // The simulation's own judge of a shard's chain: does any node on the shard get beyond where the shard is,
-// in the world frozen as it is now? It shares no code with the protocol and takes none of its judgments: it
+// in the run frozen as it is now? It shares no code with the protocol and takes none of its judgments: it
 // reads facts only. Which nodes are on (the simulation's power), on which shard and whether it is loaded
 // (the compute side's own load), how far each one's state is (the compute side's own position), which values
 // and tokens each protocol holds (what is in its memory, not what it says of it), which checkpoints each
@@ -22,14 +22,14 @@
 // middle stages usually none), as its bytes say; the others are got as any token is. A node that has not the
 // request, or has it in an older attempt, or has it in the attempt without a state (empty_checkpoint), starts
 // from the empty state when the attempt starts from the beginning. Repeated until nothing changes. By when the
-// protocol must have done what it can: World::times, from the run's facts.
+// protocol must have done what it can: Simulation::times, from the run's facts.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <set>
 
-#include "simulator/world.h"
+#include "simulator/simulation.h"
 
 namespace {
 // what a node holds of a request: shard q's partial sums of step i, what stage g hands on after step i,
@@ -59,7 +59,7 @@ std::vector<int32_t> carried_tokens(const std::vector<char> &d)
 }
 
 // the step after which a compute side's state of the request is, by its position (-1: the empty state; -2: none)
-int32_t World::step_of(uint32_t req_id, int32_t n_past) const
+int32_t Simulation::step_of(uint32_t req_id, int32_t n_past) const
 {
 	const Reference &ref = refs.at(req_id);
 	if (n_past == 0)
@@ -73,7 +73,7 @@ int32_t World::step_of(uint32_t req_id, int32_t n_past) const
 // C6's bound in an attempt, from facts: the farther of its start, the common checkpoint its clients told in it,
 // and the last stage's step in it (a node of the last stage whose compute side holds a state of the attempt; a
 // token made in the attempt that a node holds)
-int32_t World::bound(uint32_t req_id, uint64_t attempt) const
+int32_t Simulation::bound(uint32_t req_id, uint64_t attempt) const
 {
 	int32_t b = attempt_start(attempt);
 	for (const auto &cl : clients)
@@ -90,8 +90,8 @@ int32_t World::bound(uint32_t req_id, uint64_t attempt) const
 			if (y.token != NO_TOKEN && y.made == attempt)
 				b = std::max(b, i);
 		const int q = on_shard(x);
-		auto st = nodes[x].fake.states.find(req_id);
-		if (q >= 0 && lay.last_stage(q) && st != nodes[x].fake.states.end())
+		auto st = nodes[x].compute.states.find(req_id);
+		if (q >= 0 && lay.last_stage(q) && st != nodes[x].compute.states.end())
 			b = std::max(b, step_of(req_id, st->second.n_past));
 	}
 	return b;
@@ -104,10 +104,10 @@ int32_t World::bound(uint32_t req_id, uint64_t attempt) const
 // request, or has it in an older attempt). It can take its own checkpoint of the shard from the attempt's start
 // on, written or not (C6); and one that another node stores (any: holders_give; else a giver of the shard, on it or
 // storing it by the layout: D2), holding no state or any (stuck_takes), with the tokens it carries (D1): of the
-// last stage only whole, with the token of every generated step up to its own. Bounded (C6): none past World::bound;
+// last stage only whole, with the token of every generated step up to its own. Bounded (C6): none past Simulation::bound;
 // unbounded for the fixed point, whose bound rises with the last stage. Each checkpoint by its holder in order, as
 // the storage has them (written, then not yet written). Who reaches whom is not asked here.
-std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt, bool bounded) const
+std::vector<Simulation::Held> Simulation::held(uint32_t req_id, uint64_t attempt, bool bounded) const
 {
 	std::vector<Held> out;
 	const Reference &ref = refs.at(req_id);
@@ -128,10 +128,10 @@ std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt, bool bou
 			return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start && std::get<2>(key) <= hi &&
 			       whole(q, std::get<2>(key), d);
 		};
-		for (const auto &[key, v] : flash[y])
+		for (const auto &[key, v] : nodes[y].store.flash)
 			if (fits(key, v.first))
 				out.push_back(Held{ kind, x, y, q, std::get<2>(key), &v.first });
-		for (const auto &[key, v] : nodes[y].unwritten)
+		for (const auto &[key, v] : nodes[y].store.unwritten)
 			if (fits(key, v.data))
 				out.push_back(Held{ kind, x, y, q, std::get<2>(key), &v.data });
 	};
@@ -141,30 +141,30 @@ std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt, bool bou
 			continue;
 		const NodeProtocol &k = *nodes[x].protocol;
 		auto it = k.requests.find(req_id);
-		auto st = nodes[x].fake.states.find(req_id);
+		auto st = nodes[x].compute.states.find(req_id);
 		int32_t mine = -2;
 		if (it != k.requests.end() && it->second.attempt == attempt) {
-			if (st != nodes[x].fake.states.end())
+			if (st != nodes[x].compute.states.end())
 				mine = step_of(req_id, st->second.n_past);
 			else if (start < 0 && (it->second.state.held || lay.set.empty_checkpoint))
 				mine = -1;
 		} else if (start < 0 && (it == k.requests.end() || it->second.attempt < attempt))
 			mine = -1;
 		if (mine >= -1)
-			out.push_back(Held{ st != nodes[x].fake.states.end() && it != k.requests.end() && it->second.attempt == attempt ? Held::MEMORY : Held::EMPTY,
+			out.push_back(Held{ st != nodes[x].compute.states.end() && it != k.requests.end() && it->second.attempt == attempt ? Held::MEMORY : Held::EMPTY,
 					    x, -1, q, mine, nullptr });
 		for (int y = 0; y < lay.N; y++) {
 			if (y == x)
 				checkpoints(x, x, q, Held::OWN);
 			else if ((mine < -1 || lay.set.stuck_takes) && running(y) &&
-				 (lay.set.holders_give || lay.gives_checkpoint(y, nodes[y].fake.shard, q)))
+				 (lay.set.holders_give || lay.gives_checkpoint(y, nodes[y].compute.shard, q)))
 				checkpoints(x, y, q, Held::GIVEN);
 		}
 	}
 	return out;
 }
 
-World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
+Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) const
 {
 	const Reference &ref = refs.at(req_id);
 	const Division &div = ref.div;
@@ -172,8 +172,8 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 	const int32_t last = ref.last();
 	const int N = lay.N, S = lay.S;
 	auto on = [&](int x) { return on_shard(x); };
-	// who reaches whom, both running (World::reach_sets)
-	const std::vector<std::vector<uint64_t>> reach_bits = reach_sets();
+	// who reaches whom, both running (FakeNet::reach_sets)
+	const std::vector<std::vector<uint64_t>> reach_bits = net.reach_sets();
 	auto reach_ = [&](int a, int b) { return running(a) && running(b) && (reach_bits[a][b / 64] >> (b % 64) & 1); };
 	// the clients of the request: what they have, and the nodes that reach one of them (a node of stage 0
 	// asks its client for the request and its tokens)
@@ -183,7 +183,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 		if (clients[i].c && clients[i].c->req_id == req_id) {
 			client_tokens = std::max(client_tokens, clients[i].c->out.size());
 			for (int x = 0; x < N; x++)
-				near_client[x] = near_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && reach(x, lay.N + (int)i));
+				near_client[x] = near_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && net.reach(x, lay.N + (int)i));
 		}
 	auto client_near = [&](int x) { return near_client[x] != 0; };
 	// the tables' rows: held, or from a node that holds them (runtime/rows.h: a connection, no relay)
@@ -191,13 +191,13 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 		if (lay.holds_tables(x))
 			return true;
 		for (int h = 0; h < N; h++)
-			if (lay.holds_tables(h) && running(h) && conn(x, h))
+			if (lay.holds_tables(h) && running(h) && net.conn(x, h))
 				return true;
 		return false;
 	};
 	auto allreduces = [&](int q, int32_t i) { return n_allreduces(q, div.final(i)); };
 
-	// the states held (World::held): each node's own to begin with, and the checkpoints it can take, by holder;
+	// the states held (Simulation::held): each node's own to begin with, and the checkpoints it can take, by holder;
 	// C6's bound as the facts have it now (the farthest held counts within it), rising with the last stage's steps
 	const std::vector<Held> hs = held(req_id, attempt, false);
 	const int32_t bound0 = bound(req_id, attempt);
@@ -348,14 +348,14 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 	return out;
 }
 
-// The judge's times. The fixed point says what the frozen world can do, not when: these say by when, each
+// The judge's times. The fixed point says what the frozen run can do, not when: these say by when, each
 // the longest a legitimate way to it takes, from the run's facts: the protocol's periods as they are set, the
 // links' delay and rate, the compute side's times, the storage's rate and time an operation, the sizes of
 // what a node gets. A checkpoint is charged its storage's work and its read, and its bytes on the links; a
 // state, its snapshot and its bytes. None is fixed, so they hold at any speed of the storage, the links and
 // the compute side; with datagrams lost, a question is asked again as often as it takes but for a chance in
 // a million (no time holds for every draw of a loss).
-World::Times World::times() const
+Simulation::Times Simulation::times() const
 {
 	const Settings &s = lay.set;
 	auto secs = [](double x) { return (uint64_t)(x * 1e9); };
@@ -375,15 +375,15 @@ World::Times World::times() const
 	// the bytes at the slower rate, longer by the jitter; also behind a copy on the sender's link up and one
 	// on the receiver's link down for each of the other k - 1 nodes that may want the same of the sender at
 	// the same time
-	const double rate = std::min(net.rate_mbit, net.core_mbit) * 1e6;
+	const double rate = std::min(net.cfg.rate_mbit, net.cfg.core_mbit) * 1e6;
 	auto link = [&](double b, int k) {
 		const double bits = (b + sizeof(MsgHeader)) * 8;
-		return secs((4 * (net.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.rate_mbit * 1e6)) * (1 + net.jitter));
+		return secs((4 * (net.cfg.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.cfg.rate_mbit * 1e6)) * (1 + net.cfg.jitter));
 	};
 	const int per_shard = (lay.N + lay.S - 1) / lay.S, per_stage = (lay.N + lay.G - 1) / lay.G;
 	// a question and its answer, each a datagram of a packet, lost at random or late (as good as lost while
 	// it is late): asked again until both come, as often as it takes but for a chance in a million
-	const double fail = 1 - (1 - net.loss) * (1 - net.loss) * (1 - net.late) * (1 - net.late);
+	const double fail = 1 - (1 - net.cfg.loss) * (1 - net.cfg.loss) * (1 - net.cfg.late) * (1 - net.cfg.late);
 	for (double p = fail; fail < 1 && p > 1e-6; p *= fail)
 		t.tries++;
 	// find: a node silent for gone_ms is gone; one not heard from for two poll periods is asked through
@@ -399,24 +399,24 @@ World::Times World::times() const
 	for (int n = 0; n < lay.N; n++) {
 		std::set<int> qs(lay.stores[n].begin(), lay.stores[n].end());
 		if (s.holders_give) {
-			for (const auto &[key, v] : flash[n])
+			for (const auto &[key, v] : nodes[n].store.flash)
 				qs.insert(std::get<1>(key));
-			for (const auto &[key, v] : nodes[n].unwritten)
+			for (const auto &[key, v] : nodes[n].store.unwritten)
 				qs.insert(std::get<1>(key));
 		}
 		gives = std::max(gives, qs.size() + 1);
 	}
 	t.ops = 1 + requests * (int)gives;
-	t.snapshot = (uint64_t)(2.0 * (double)t.checkpoint / fc.mem_gbs);	// the device's memory, as the runtime charges it
-	if (fc.storage.on() && s.checkpoint_every > 0)
-		t.read = fc.storage.ns(t.ops, t.ops * t.checkpoint);
+	t.snapshot = (uint64_t)(2.0 * (double)t.checkpoint / host.mem_gbs);	// the device's memory, as the runtime charges it
+	if (host.storage.on() && s.checkpoint_every > 0)
+		t.read = host.storage.ns(t.ops, t.ops * t.checkpoint);
 	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
 	// slices (allreduce_in_slices): then a node's link down takes 2 (P - 1) / P of a partial sum from each of a shard's
 	// nodes that push a slice (two, as many as the shard has), a pusher's link up a slice for each node of the other
 	// shards and its slice of the sum
 	const int ar = n_allreduces(lay.shard(lay.G - 1, 0), true);
-	auto partial = [&](int T) { return (double)fc.partial_bytes * T; };
-	auto input = [&](int T) { return (double)fc.hidden_bytes * T; };
+	auto partial = [&](int T) { return (double)host.partial_bytes * T; };
+	auto input = [&](int T) { return (double)host.hidden_bytes * T; };
 	auto sliced = [&](int T) { return allreduce_in_slices(lay, (size_t)partial(T)); };
 	auto values = [&](int T) {
 		const int P = lay.P;
@@ -434,7 +434,7 @@ World::Times World::times() const
 		const uint64_t a = sliced(T) ? 2 * pull(lay.ns(s.quiet_ms), partial(T) / lay.P) : pull(lay.ns(s.quiet_ms), partial(T));
 		return ar * a + pull(lay.ns(s.wait_in_ms), input(T));
 	};
-	// step: its pieces (World::piece_ns), the head's all-reduce's included, on the slowest node, after a step
+	// step: its pieces (Simulation::piece_ns), the head's all-reduce's included, on the slowest node, after a step
 	// of each other request (one CPU; theirs taken as chunks), a snapshot and its rows of the tables; its values
 	// over the links, a compute side's answer for each piece; its all-reduces in slices, each a trip more and an
 	// answer more (the slices' sums, added, go after the slices); with datagrams lost or late, every one of its
@@ -444,15 +444,15 @@ World::Times World::times() const
 		slowest = std::max(slowest, x);
 	auto compute = [&](int T) { return piece_ns(T) / 1e9 * (ar + 1) * slowest; };
 	// a node of stage 0 that does not hold the tables has a step's rows first: a question and its answer a table
-	// (World::rows_ns)
+	// (Simulation::rows_ns)
 	auto rows = [&](int T) {
-		return link(12 + 4.0 * T * fc.rows_embd, 1) + link(8 + (double)T * fc.rows_embd * fc.row_embd_bytes, 1) +
-		       link(12 + 4.0 * T * fc.rows_ple, 1) + link(8 + (double)T * fc.rows_ple * fc.row_ple_bytes, 1);
+		return link(12 + 4.0 * T * host.rows_embd, 1) + link(8 + (double)T * host.rows_embd * host.row_embd_bytes, 1) +
+		       link(12 + 4.0 * T * host.rows_ple, 1) + link(8 + (double)T * host.rows_ple * host.row_ple_bytes, 1);
 	};
 	auto step = [&](int T) {
 		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot + rows(T) +
-			     link(values(T), per_stage) + (ar + 1) * lay.ns(fc.cb_ms) + (sliced(T) ? ar * (link(0, 1) + lay.ns(fc.cb_ms)) : 0);
-		return x + (net.loss > 0 || net.late > 0 ? pulls(T) : 0);
+			     link(values(T), per_stage) + (ar + 1) * lay.ns(host.cb_ms) + (sliced(T) ? ar * (link(0, 1) + lay.ns(host.cb_ms)) : 0);
+		return x + (net.cfg.loss > 0 || net.cfg.late > 0 ? pulls(T) : 0);
 	};
 	t.pulls = pulls(Tm);
 	t.step = step(Tm);
@@ -471,7 +471,7 @@ World::Times World::times() const
 	auto pushed = [&](int T) {	// on the link up, seconds
 		const double to_stage = 1 + (switches ? per_stage - 1 : 0);
 		const double b = ar * partial(T) * (sliced(T) ? (per_shard * (lay.P - 1) + to_stage) / lay.P : to_stage) + input(T) * per_shard;
-		return (b + std::ceil(b / lay.datagram_max) * sizeof(MsgHeader)) * 8 / (net.rate_mbit * 1e6);
+		return (b + std::ceil(b / lay.datagram_max) * sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6);
 	};
 	double behind_values = 0, most = 0;	// the share of the time the values take, a step's
 	for (int T : { 1, Tm }) {
@@ -487,7 +487,7 @@ World::Times World::times() const
 		       node_in = link((double)t.checkpoint + kept, (int)gives * per_shard);
 	t.get_read = t.read + read_in + (uint64_t)((double)read_in * behind_values);
 	t.get_node = t.snapshot + node_in + (uint64_t)((double)node_in * behind_values);
-	t.get = std::max(t.get_read, t.get_node) + secs(most) + lay.ns(fc.cb_ms);
+	t.get = std::max(t.get_read, t.get_node) + secs(most) + lay.ns(host.cb_ms);
 	// go_on: found, got, a step's values pulled (those sent while a fault lasted; asked again as a question
 	// is), and the steps computed again before the last stage is further on: those since the state got (at
 	// most chunks_kept of the prompt and steps_kept decoding: beyond, the values they need are gone, and the
@@ -496,19 +496,19 @@ World::Times World::times() const
 	// broken: found (a shard gone), a node assigned to it (its shard fetched and read), seen to hold nothing,
 	// and the checkpoint the nodes that wait on it wait for got (one being read says its state usable
 	// meanwhile, C6, and a node that needs its values does not find its dead end before it has it)
-	t.broken = t.find + lay.ns(fc.fetch_ms + fc.load_ms) + t.get;
+	t.broken = t.find + lay.ns(host.fetch_ms + host.load_ms) + t.get;
 	// The other checks' times. tick: what is due is done at the protocol's next tick. trip: a datagram (a
 	// record, a question, an answer, a poll) from an endpoint to another: four links, behind what was sent
 	// before it on its path, and behind what its sender may have queued on its link up and its receiver on
 	// its link down at once: a checkpoint for each node of the shards a node gives checkpoints of (as get),
 	// and each request's step's values for each node of a stage (as step)
 	t.tick = lay.ns(s.tick_ms);
-	auto behind = [&](double bytes) { return secs(2 * bytes * 8 / (net.rate_mbit * 1e6) * (1 + net.jitter)); };
+	auto behind = [&](double bytes) { return secs(2 * bytes * 8 / (net.cfg.rate_mbit * 1e6) * (1 + net.cfg.jitter)); };
 	const double copies = (double)gives * per_shard * (t.checkpoint + sizeof(MsgHeader));
 	// a path's datagrams keep their order: one comes no sooner than what was sent before it on its path, which
-	// the network carries as one message of a datagram or a bundle of a value's pieces (World::BUNDLE bytes, a
+	// the network carries as one message of a datagram or a bundle of a value's pieces (FakeNet::BUNDLE bytes, a
 	// header each piece but the first) at most
-	const double bundle = std::max<double>(lay.datagram_max, World::BUNDLE + (std::ceil((double)World::BUNDLE / lay.datagram_max) - 1) * sizeof(MsgHeader));
+	const double bundle = std::max<double>(lay.datagram_max, FakeNet::BUNDLE + (std::ceil((double)FakeNet::BUNDLE / lay.datagram_max) - 1) * sizeof(MsgHeader));
 	t.trip = link(bundle, 1) + behind(copies + (double)requests * per_stage * (values(Tm) + sizeof(MsgHeader)));
 	// heal: two endpoints that could not talk can again. A node that waited on the other hears its record
 	// within a poll period and a tick, and the record's trip; asks again after wait_in_ms and a tick, the
@@ -538,7 +538,7 @@ World::Times World::times() const
 // One whose chain is whole must go on: its progress (the farthest step of the last stage's shards)
 // must move within Times::go_on of when it moved or the chain became whole, unless a fault began or ended
 // in that time, or it is at the request's last step (nothing is left to do).
-void World::judge_tick()
+void Simulation::judge_tick()
 {
 	at(now + 1000000000ULL, [this] { judge_tick(); });
 	if (!judge || frozen || stop_at >= 0)
@@ -578,7 +578,7 @@ void World::judge_tick()
 		}
 		bool reaches = false;
 		for (int x = 0; x < lay.N && !reaches; x++)
-			reaches = reachable(lay.N + (int)i, x);
+			reaches = net.reachable(lay.N + (int)i, x);
 		char buf[200];
 		if (whole && (w.broken_since || !w.whole_since))
 			w.whole_since = now;
@@ -587,9 +587,9 @@ void World::judge_tick()
 		else if (!w.broken_since)
 			w.broken_since = now;
 		for (int x = 0; x < lay.N && !whole; x++)	// a shard it is short of being assigned: the time runs
-			if (running(x) && nodes[x].fake.loading && fp.to[nodes[x].fake.shard] != last)
+			if (running(x) && nodes[x].compute.loading && fp.to[nodes[x].compute.shard] != last)
 				w.assigning = now;		// from when the last read ends (a failed fetch is tried again)
-		const uint64_t since = std::max({ w.broken_since, last_fault, w.assigning });	// broken, and the world as it is
+		const uint64_t since = std::max({ w.broken_since, last_fault, w.assigning });	// broken, and the run as it is
 		if (!whole && reaches && now - since >= tm.broken && !w.told) {
 			std::string short_of;
 			for (int q = 0; q < lay.S; q++)

@@ -2,7 +2,7 @@
 // port. All of it on the loop's thread (loop.h): what reads and writes its sockets are coroutines.
 //
 // - send: reliable and in order per peer while the connection holds: one outgoing TCP connection a peer, which
-//   goes as the simulation's (World::Conn; the times and conn_send in protocol/wire.h): made on the first message
+//   goes as the simulation's (FakeNet::Conn; the times and conn_send in protocol/wire.h): made on the first message
 //   to the peer (a refusal tried again every CONNECT_RETRY_S, given up after CONNECT_S: what it was given is
 //   lost); written as fast as the socket takes it; reset when a write fails or the peer closes it (its process
 //   gone): what it held is lost, and the next message to the peer too; then for CONNECT_S every message to the
@@ -17,7 +17,7 @@
 //   it the other way): its peer writes whole the message it has begun, ends the connection, and sends what it
 //   has left on a new one. Nothing is lost, and the peer takes it as a sign of nothing: a connection its peer
 //   ends without asking is what says the peer's process is gone (RESET, then messages lost for CONNECT_S, as
-//   in the simulation's World::Conn). One asked that is not ended within CONNECT_S (its peer stopped) is ended.
+//   in the simulation's FakeNet::Conn). One asked that is not ended within CONNECT_S (its peer stopped) is ended.
 // - What comes in is handled as it is read, a message at a time: there is no queue between the sockets and
 //   the protocol, so a process that falls behind reads less and TCP holds its senders back (R1). A
 //   connection's reader takes at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.

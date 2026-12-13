@@ -46,7 +46,7 @@ constexpr uint16_t MSG_VERSION = 16;	// 16: a checkpoint or whole state at its t
 					// digests; 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the
 					// first of protocol/)
 
-// A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (World::Conn): one from a
+// A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (FakeNet::Conn): one from a
 // sender to a peer, made on the first message to it; a connect refused is tried again every CONNECT_RETRY_S and
 // given up after CONNECT_S, what it was given lost; for CONNECT_S after a connection failed, the messages to that
 // peer are lost, and the one after makes a new connection; one whose data is not acknowledged for TCP_TIMEOUT_S is

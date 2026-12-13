@@ -1,7 +1,7 @@
 // simulate's scenarios (--suite).
 #include <cstdio>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
 // The scenarios, each with what must happen, written down before the run; and the simulation's checks broken
 // on purpose, each with the problem it must report (so that a check that stops seeing what it is for is found
@@ -15,7 +15,7 @@ struct Scenario {
 	double pause_lo, pause_hi;	// the longest time between two tokens (-1: not predicted)
 	int moves;			// nodes that changed shard (-1: not predicted)
 	const char *why;		// the verdict every recomputation's shards must have ("": none; a|b: a or b). Not of
-					// a shard, "information there" (World::on_recompute) is shown, not predicted
+					// a shard, "information there" (Simulation::on_recompute) is shown, not predicted
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	std::vector<uint64_t> each = {};	// the attempt of each request at the end, when they differ

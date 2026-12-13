@@ -29,18 +29,18 @@
 //                                                 (--each: a line for every seed that has a recomputation)
 //   --twice: run again with the same seed: every event must be the same
 //   --other-seed S: run again with seed S (other timing): the tokens must be the same
-// Checks (World::verify): every request gets its tokens, the reference's; nothing logged WRONG
+// Checks (Simulation::verify): every request gets its tokens, the reference's; nothing logged WRONG
 // (by the compute side, which holds the protocol to its contract, or the protocols); every shard ends with a
 // ready node; every ready node ends with every request's state at its end, bit for bit the
-// reference's; no recomputation that was not needed (World::on_recompute); no assignment that took a
+// reference's; no recomputation that was not needed (Simulation::on_recompute); no assignment that took a
 // shard's last usable state away; the simulation's judge (judge.cpp, on unless --no-judge) agrees, and saw
 // no chain broken without a recomputation, nor whole without progress; a few poll periods after the clients'
-// word that they have every token can have come, every node they reach has let the request go (World::let_go). One
+// word that they have every token can have come, every node they reach has let the request go (Simulation::let_go). One
 // line of key=value pairs
 // ("simulation-result: ...") a run.
 #include <cstdio>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
 int main(int argc, char **argv)
 {

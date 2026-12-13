@@ -1,62 +1,62 @@
-// A run: its world built, run until it has settled, judged (World::verify), its line of results.
+// A run: its simulation built, run until it has settled, judged (Simulation::verify), its line of results.
 #include <algorithm>
 #include <cstdio>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
-// The world of a run: its nodes, its clients, its faults on the queue, and everything that judges it.
+// The simulation of a run: its nodes, its clients, its faults on the queue, and everything that judges it.
 // All of it here: a counterfactual is this function again with the same seed, and must be the
 // same run up to the moment it stops at.
-std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault, bool *bad)
+std::unique_ptr<Simulation> build(const Options &o, uint64_t seed, double *last_fault, bool *bad)
 {
 	Layout lay = ring_layout(o.G, o.P, o.G * o.P * o.R + o.spares, o.store, o.leaf);
 	if (o.leaf_stages > 0)
 		stage_switches(lay, o.leaf_stages);
 	lay.set = o.set;
-	FakeConfig fc = o.fc;
+	HostConfig host = o.host;
 	if (o.load_ms > 0)
-		fc.load_ms = o.load_ms;
+		host.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
-		fc.fetch_ms = o.fetch_ms;
+		host.fetch_ms = o.fetch_ms;
 	lay.link_mbit = o.net.rate_mbit;	// the protocol knows its link
-	auto w = std::make_unique<World>(lay, o.net, fc, seed);
-	w->judge = o.judge;
-	w->never_recompute = o.no_recompute;
-	w->hold_done = !o.done_at_once;
-	w->rebuild = [o, seed] { return build(o, seed); };
+	auto sim = std::make_unique<Simulation>(lay, o.net, host, seed);
+	sim->judge = o.judge;
+	sim->never_recompute = o.no_recompute;
+	sim->hold_done = !o.done_at_once;
+	sim->rebuild = [o, seed] { return build(o, seed); };
 	if (!o.slow.empty()) {
-		w->slow.assign(lay.N, 1.0);
+		sim->slow.assign(lay.N, 1.0);
 		for (int n : o.slow)
 			if (n >= 0 && n < lay.N)
-				w->slow[n] = 3.0;
+				sim->slow[n] = 3.0;
 	}
 	for (int k = 0; k < o.requests; k++) {
 		std::vector<int32_t> prompt(o.prompt);
 		for (int i = 0; i < o.prompt; i++)
-			prompt[i] = (int32_t)(mix64(1000 + k, i) % (uint64_t)o.fc.vocab);
-		w->add_client(k + 1, prompt, o.n_gen, 1.0 + k * o.stagger);
+			prompt[i] = (int32_t)(mix64(1000 + k, i) % (uint64_t)o.host.vocab);
+		sim->add_client(k + 1, prompt, o.n_gen, 1.0 + k * o.stagger);
 		if (k == 0 && o.delegate >= 0)
-			w->add_client(1, prompt, o.n_gen, o.delegate, true);
+			sim->add_client(1, prompt, o.n_gen, o.delegate, true);
 		if (k == 0 && o.second >= 0)
-			w->add_client(1, prompt, o.n_gen, o.second, false);
+			sim->add_client(1, prompt, o.n_gen, o.second, false);
 	}
 	double last = 0;
 	for (const std::string &f : o.faults)
-		if (!schedule(*w, f, last) && bad)
+		if (!schedule(sim.get(), f, last) && bad)
 			*bad = true;
 	if (last_fault)
 		*last_fault = last;
-	return w;
+	return sim;
 }
 
 // The longest a run may take when --seconds is not given, from its facts: after its last fault or its last
 // client's start, a chain broken recomputed (Times::broken), one whole moving again (Times::go_on), the requests
 // computed once from their start (Times::pass), and the settling
-static uint64_t longest(const World &w, double last, uint64_t settle)
+static uint64_t longest(const Simulation &sim, double last, uint64_t settle)
 {
-	const World::Times tm = w.times();
+	const Simulation::Times tm = sim.times();
 	uint64_t t = ns(last);
-	for (const auto &cl : w.clients)
+	for (const auto &cl : sim.clients)
 		t = std::max(t, cl.t_start);
 	return t + tm.broken + tm.go_on + tm.pass + settle;
 }
@@ -66,47 +66,47 @@ Result run(const Options &o, uint64_t seed, bool print)
 	Result r;
 	double last = 0;
 	bool bad = false;
-	std::unique_ptr<World> wp = build(o, seed, &last, &bad);
-	World &w = *wp;
+	std::unique_ptr<Simulation> built = build(o, seed, &last, &bad);
+	Simulation &sim = *built;
 	if (bad) {
 		r.problems.push_back("bad fault spec");
 		return r;
 	}
-	w.verbose = o.verbose && print;
+	sim.verbose = o.verbose && print;
 	auto request_done = [&](uint32_t k) {
-		for (const auto &cl : w.clients)
+		for (const auto &cl : sim.clients)
 			if (cl.c && cl.c->req_id == k && cl.c->done())
 				return true;
 		return false;
 	};
-	const World::Times tm = w.times();
+	const Simulation::Times tm = sim.times();
 	const uint64_t settle = o.settle > 0 ? ns(o.settle) : tm.go_on;
 	uint64_t t_done = 0;
-	w.run_until(o.seconds > 0 ? ns(o.seconds) : longest(w, last, settle), [&] {
+	sim.run_until(o.seconds > 0 ? ns(o.seconds) : longest(sim, last, settle), [&] {
 		if (!t_done) {
-			for (const auto &[k, ref] : w.refs)
+			for (const auto &[k, ref] : sim.refs)
 				if (!request_done(k))
 					return false;
-			t_done = w.now;
+			t_done = sim.now;
 		}
 		// the checks come when nothing has happened for the judge's time for a chain that can go on
 		// (--settle: as given): no fault, no step or shard load ended on any node, none being read (a
 		// shard assigned after the requests ended: its node is not ready for a shard's read)
-		for (int n = 0; n < w.lay.N; n++)
-			if (w.alive(n) && w.nodes[n].fake.loading)
+		for (int n = 0; n < sim.lay.N; n++)
+			if (sim.alive(n) && sim.nodes[n].compute.loading)
 				return false;
-		return w.now >= std::max({ t_done, w.last_fault, ns(last), w.last_work }) + settle;
+		return sim.now >= std::max({ t_done, sim.last_fault, ns(last), sim.last_work }) + settle;
 	});
-	r.problems = w.verify();
+	r.problems = sim.verify();
 	// no node has a record of another of an earlier life of it (its storage wiped since: its records would
 	// not be taken): newer than its own, or of its version and not the same (another shard or readiness, or told
 	// more times than it has told it); and a node learns its incarnation from others only after a wipe
-	for (int y = 0, k = 0; y < w.lay.N && k < 8; y++)
-		for (int x = 0; x < w.lay.N && k < 8; x++) {
-			if (x == y || !w.running(x) || !w.running(y) || !w.nodes[x].protocol || !w.nodes[y].protocol)
+	for (int y = 0, k = 0; y < sim.lay.N && k < 8; y++)
+		for (int x = 0; x < sim.lay.N && k < 8; x++) {
+			if (x == y || !sim.running(x) || !sim.running(y) || !sim.nodes[x].protocol || !sim.nodes[y].protocol)
 				continue;
-			const DirectoryEntry &e = w.nodes[y].protocol->directory[x];
-			const NodeProtocol &p = *w.nodes[x].protocol;
+			const DirectoryEntry &e = sim.nodes[y].protocol->directory[x];
+			const NodeProtocol &p = *sim.nodes[x].protocol;
 			if (e.version > p.record_version ||
 			    (e.version == p.record_version && (e.shard != p.shard || e.ready != p.ready || e.counter > p.counter))) {
 				char b[200];
@@ -116,34 +116,34 @@ Result run(const Options &o, uint64_t seed, bool print)
 				k++;
 			}
 		}
-	if (w.incarnations_learnt && !w.storages_wiped)
+	if (sim.incarnations_learnt && !sim.storages_wiped)
 		r.problems.push_back("a node learnt its incarnation from others, no storage having been wiped");
 	r.ok = r.problems.empty();
 	r.done = t_done != 0;
-	r.hash = w.hash;
-	r.t_end = w.now / 1e9;
-	r.delivered = w.delivered;
-	r.bytes = (double)w.bytes;
-	for (int n = 0; n < w.lay.N; n++)
-		if (w.nodes[n].protocol) {
-			r.pre = std::max(r.pre, w.nodes[n].protocol->counts.pre_most);
-			if (w.lay.stage(w.lay.home(n)) == 0)	// by its home shard
-				r.pre0 = std::max(r.pre0, w.nodes[n].protocol->counts.pre_most);
+	r.hash = sim.hash;
+	r.t_end = sim.now / 1e9;
+	r.delivered = sim.delivered;
+	r.bytes = (double)sim.bytes;
+	for (int n = 0; n < sim.lay.N; n++)
+		if (sim.nodes[n].protocol) {
+			r.pre = std::max(r.pre, sim.nodes[n].protocol->counts.pre_most);
+			if (sim.lay.stage(sim.lay.home(n)) == 0)	// by its home shard
+				r.pre0 = std::max(r.pre0, sim.nodes[n].protocol->counts.pre_most);
 		}
-	r.ended_broken = (int)w.ended_broken().size();
-	r.moves = w.moves();
-	r.rows_remote = w.rows_remote;
-	r.refused = w.refused();
-	for (const auto &v : w.verdicts)
+	r.ended_broken = (int)sim.ended_broken().size();
+	r.moves = sim.moves();
+	r.rows_remote = sim.rows_remote;
+	r.refused = sim.refused();
+	for (const auto &v : sim.verdicts)
 		r.why[v.why]++;
 	// what the user saw of each request: each token when the first of its clients had it (a delegate that takes
 	// over, or a second client, is the user's as much as the first: which of two had the last token first, by a
 	// millisecond, does not say whose pauses the user saw); its tokens, those of the client that had them all first
-	for (const auto &[k, ref] : w.refs) {
+	for (const auto &[k, ref] : sim.refs) {
 		const ClientProtocol *best = nullptr;
 		uint64_t t0 = UINT64_MAX;
 		std::vector<uint64_t> seen;
-		for (const auto &cl : w.clients)
+		for (const auto &cl : sim.clients)
 			if (cl.c && cl.c->req_id == k) {
 				for (size_t t = 0; t < cl.c->tok_t.size(); t++)
 					if (t < seen.size())
@@ -170,28 +170,28 @@ Result run(const Options &o, uint64_t seed, bool print)
 	}
 	if (print) {
 		if (!r.done)
-			for (const std::string &s : w.waiting())
+			for (const std::string &s : sim.waiting())
 				printf("  waiting: %s\n", s.c_str());
 		for (const std::string &s : r.problems)
 			printf("  PROBLEM: %s\n", s.c_str());
 		std::string cnt;
-		for (const auto &[k, v] : w.counts)
+		for (const auto &[k, v] : sim.counts)
 			cnt += " \"" + k + "\"=" + std::to_string(v);
 		printf("counts:%s\n", cnt.c_str());
 		static const char *names[] = { "request", "value", "pull", "record", "poll", "assign", "state_req", "state", "relay", "checkpoint" };
 		std::string kinds;
-		for (const auto &[k, v] : w.by_kind)
+		for (const auto &[k, v] : sim.by_kind)
 			kinds += std::string(" ") + (k >= 100 && k < 110 ? names[k - 100] : "?") + "=" + std::to_string(v);
 		printf("messages:%s\n", kinds.c_str());
 		static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest", "ready" };
 		std::string recs;
-		for (const auto &[k, v] : w.records)
+		for (const auto &[k, v] : sim.records)
 			recs += std::string(" ") + (k < 9 ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
 				std::to_string(v.second) + "B";
 		printf("records:%s\n", recs.c_str());
 		printf("directories: stale %.3f%% on average, %.3f%% at most (looked at %llu times)\n",
-		       w.stale_looks ? 100 * w.stale_sum / (double)w.stale_looks : 0.0, 100 * w.stale_most,
-		       (unsigned long long)w.stale_looks);
+		       sim.stale_looks ? 100 * sim.stale_sum / (double)sim.stale_looks : 0.0, 100 * sim.stale_most,
+		       (unsigned long long)sim.stale_looks);
 		std::string why;
 		for (const auto &[k, v] : r.why)
 			why += " \"" + k + "\"=" + std::to_string(v);
@@ -202,31 +202,31 @@ Result run(const Options &o, uint64_t seed, bool print)
 		int alive = 0, unstored = 0;
 		bool tables = false;
 		size_t most = 0;
-		std::vector<char> has(w.lay.S, 0);
-		for (int n = 0; n < w.lay.N; n++)
-			if (w.nodes[n].power != Power::off) {
+		std::vector<char> has(sim.lay.S, 0);
+		for (int n = 0; n < sim.lay.N; n++)
+			if (sim.nodes[n].power != Power::off) {
 				alive++;
-				tables = tables || w.lay.holds_tables(n);
-				most = std::max(most, w.stored[n].size());
-				for (int q : w.stored[n])
+				tables = tables || sim.lay.holds_tables(n);
+				most = std::max(most, sim.nodes[n].store.shards.size());
+				for (int q : sim.nodes[n].store.shards)
 					has[q] = 1;
 			}
-		for (int q = 0; q < w.lay.S; q++)
+		for (int q = 0; q < sim.lay.S; q++)
 			unstored += !has[q];
 		// anything wrong, whether or not the run completed: a line logged WRONG, a token a client
 		// has that is not the reference's
-		int wrong = (int)w.wrong.size();
-		for (const auto &cl : w.clients)
+		int wrong = (int)sim.wrong.size();
+		for (const auto &cl : sim.clients)
 			if (cl.c) {
-				const auto &ref = w.refs.at(cl.c->req_id).tokens;
+				const auto &ref = sim.refs.at(cl.c->req_id).tokens;
 				for (size_t i = 0; i < cl.c->out.size(); i++)
 					wrong += i >= ref.size() || cl.c->out[i] != ref[i];
 			}
 		// the most bytes of values a node's protocol kept at one time: of all its requests, of one
 		uint64_t held = 0, held1 = 0;
 		NodeProtocol::Counts cs;	// what the protocols at the end sent of values and pulled (node.h)
-		for (int n = 0; n < w.lay.N; n++)
-			if (const NodeProtocol *k = w.nodes[n].protocol.get()) {
+		for (int n = 0; n < sim.lay.N; n++)
+			if (const NodeProtocol *k = sim.nodes[n].protocol.get()) {
 				held = std::max(held, k->counts.held_most), held1 = std::max(held1, k->counts.held_most_request);
 				cs.pushed += k->counts.pushed, cs.pushed_rule_l += k->counts.pushed_rule_l;
 				cs.pushed_away += k->counts.pushed_away;
@@ -268,23 +268,23 @@ Result run(const Options &o, uint64_t seed, bool print)
 			waits += b;
 		}
 		std::string storage;	// fetches cut, the storage's checkpoints, what no client was sent: said only when there were any
-		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
+		if (sim.net.fetches_cut || sim.checkpoints_lost || sim.checkpoints_refused || sim.read_back_ns) {
 			char b[160];
 			snprintf(b, sizeof(b), " fetches_cut=%llu checkpoints_lost=%llu checkpoints_refused=%llu read_back_s=%.3f",
-				 (unsigned long long)w.fetches_cut, (unsigned long long)w.checkpoints_lost,
-				 (unsigned long long)w.checkpoints_refused, w.read_back_ns / 1e9);
+				 (unsigned long long)sim.net.fetches_cut, (unsigned long long)sim.checkpoints_lost,
+				 (unsigned long long)sim.checkpoints_refused, sim.read_back_ns / 1e9);
 			storage = b;
 		}
-		if (w.rows_remote || w.rows_none)	// steps of stage 0 whose rows came from another node, or from none
-			storage += " rows_remote=" + std::to_string(w.rows_remote) + " rows_none=" + std::to_string(w.rows_none);
-		if (w.to_unknown_client)	// what nodes could not send a client whose address they had not learnt
-			storage += " to_unknown_client=" + std::to_string(w.to_unknown_client);
-		if (w.storages_wiped) {
+		if (sim.rows_remote || sim.rows_none)	// steps of stage 0 whose rows came from another node, or from none
+			storage += " rows_remote=" + std::to_string(sim.rows_remote) + " rows_none=" + std::to_string(sim.rows_none);
+		if (sim.net.to_unknown_client)	// what nodes could not send a client whose address they had not learnt
+			storage += " to_unknown_client=" + std::to_string(sim.net.to_unknown_client);
+		if (sim.storages_wiped) {
 			uint64_t told = 0;
-			for (int n = 0; n < w.lay.N; n++)
-				if (const NodeProtocol *k = w.nodes[n].protocol.get())
+			for (int n = 0; n < sim.lay.N; n++)
+				if (const NodeProtocol *k = sim.nodes[n].protocol.get())
 					told += k->counts.told_older;
-			storage += " wiped=" + std::to_string(w.storages_wiped) + " learnt=" + std::to_string(w.incarnations_learnt) +
+			storage += " wiped=" + std::to_string(sim.storages_wiped) + " learnt=" + std::to_string(sim.incarnations_learnt) +
 				   " told_older=" + std::to_string(told);
 		}
 		printf("simulation-result: ok=%d seed=%llu nodes=%d shards=%d requests=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
@@ -292,11 +292,11 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f pre=%d pre0=%d "
 		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu asked=%llu "
 		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f allreduce_in_kb=%.2f%s%s%s%s\n",
-		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
+		       r.ok, (unsigned long long)seed, sim.lay.N, sim.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
-		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
-		       (unsigned long long)w.hash, alive, unstored, alive >= w.lay.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
-		       r.pre, r.pre0, (unsigned long long)w.late_cbs, w.mem_most, (unsigned long long)cs.pushed,
+		       (unsigned long long)sim.delivered, (unsigned long long)sim.net.dropped, sim.bytes / 1e6, (unsigned long long)sim.events(),
+		       (unsigned long long)sim.hash, alive, unstored, alive >= sim.lay.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
+		       r.pre, r.pre0, (unsigned long long)sim.late_cbs, sim.mem_most, (unsigned long long)cs.pushed,
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
 		       (unsigned long long)cs.said_no, (unsigned long long)cs.asked, (unsigned long long)cs.pulled_pieces,
 		       (unsigned long long)cs.repaired, (unsigned long long)cs.pieces_again, (unsigned long long)cs.rule_l_times, cs.answered_bytes / 1e6,
@@ -308,9 +308,9 @@ Result run(const Options &o, uint64_t seed, bool print)
 	// when its word can have come (two trips, through a node), every node a client gets to has let the
 	// request go
 	if (t_done) {
-		w.hold_done = false;
-		w.run_until(w.now + 3 * w.lay.ns(w.lay.set.poll_ms) + w.lay.ns(w.lay.set.poll_ms) / 2 + 2 * tm.trip);
-		for (const std::string &s : w.let_go()) {
+		sim.hold_done = false;
+		sim.run_until(sim.now + 3 * sim.lay.ns(sim.lay.set.poll_ms) + sim.lay.ns(sim.lay.set.poll_ms) / 2 + 2 * tm.trip);
+		for (const std::string &s : sim.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;
 			if (print)

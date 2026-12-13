@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
 bool parse(Options &o, const std::vector<std::string> &args)
 {
@@ -51,22 +51,22 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--late-s") o.net.late_s = num();
 		else if (a == "--rate-mbit") o.net.rate_mbit = num();
 		// the compute side
-		else if (a == "--step-ms") o.fc.step_ms = num();
+		else if (a == "--step-ms") o.host.step_ms = num();
 		else if (a == "--load-ms") o.load_ms = num();
 		else if (a == "--fetch-ms") o.fetch_ms = num();
-		else if (a == "--allreduces") o.fc.allreduces = (int)num();
-		else if (a == "--cb-ms") o.fc.cb_ms = num();
-		else if (a == "--storage-mbs") o.fc.storage.mbs = num();
-		else if (a == "--storage-ms") o.fc.storage.ms = num();
-		else if (a == "--late-cb") o.fc.late_cb = num();
-		else if (a == "--mem-mb") o.fc.mem_mb = num();
-		else if (a == "--mem-gbs") o.fc.mem_gbs = num();
-		else if (a == "--tiny-states") o.fc.tiny = true;
-		else if (a == "--cold") o.fc.warm = false;
+		else if (a == "--allreduces") o.host.allreduces = (int)num();
+		else if (a == "--cb-ms") o.host.cb_ms = num();
+		else if (a == "--storage-mbs") o.host.storage.mbs = num();
+		else if (a == "--storage-ms") o.host.storage.ms = num();
+		else if (a == "--late-cb") o.host.late_cb = num();
+		else if (a == "--mem-mb") o.host.mem_mb = num();
+		else if (a == "--mem-gbs") o.host.mem_gbs = num();
+		else if (a == "--tiny-states") o.host.tiny = true;
+		else if (a == "--cold") o.host.warm = false;
 		else if (a == "--slow") o.slow.push_back((int)num());
 		// broken on purpose, to check the checks
-		else if (a == "--hold") o.fc.hold = true;
-		else if (a == "--blind") o.fc.blind = true;
+		else if (a == "--hold") o.host.hold = true;
+		else if (a == "--blind") o.host.blind = true;
 		else if (a == "--no-recompute") o.no_recompute = true;
 		else if (a == "--no-pulls") o.net.no_pulls = true;
 		else if (a == "--done-at-once") o.done_at_once = true;
@@ -118,10 +118,10 @@ std::string describe(const Options &o)
 	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d%s, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s",
 		 o.G, o.P, o.R, o.spares, o.store, o.leaf,
 		 o.leaf_stages > 0 ? (" leaf-stages " + std::to_string(o.leaf_stages)).c_str() : "", o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
-		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.fc.cb_ms, o.fc.late_cb, o.fc.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.fc.mem_mb)).c_str() : "",
-		 o.fc.storage.mbs != FakeConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.fc.storage.mbs)).c_str() : "",
-		 o.fc.storage.ms != FakeConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.fc.storage.ms)).c_str() : "",
-		 o.fc.mem_gbs != FakeConfig{}.mem_gbs ? (" mem-gbs " + std::to_string(o.fc.mem_gbs)).c_str() : "",
+		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.host.cb_ms, o.host.late_cb, o.host.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.host.mem_mb)).c_str() : "",
+		 o.host.storage.mbs != HostConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.host.storage.mbs)).c_str() : "",
+		 o.host.storage.ms != HostConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.host.storage.ms)).c_str() : "",
+		 o.host.mem_gbs != HostConfig{}.mem_gbs ? (" mem-gbs " + std::to_string(o.host.mem_gbs)).c_str() : "",
 		 o.set.scatter_ms < 0 ? " slices whatever they save" : "");
 	return buf;
 }

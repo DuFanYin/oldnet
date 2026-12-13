@@ -3,10 +3,10 @@
 #include <algorithm>
 #include <cstdio>
 
-#include "simulator/world.h"
+#include "simulator/simulation.h"
 
 // the request as one machine holding every shard would compute it (model.h)
-Reference World::reference(uint32_t req_id, const std::vector<int32_t> &prompt, int n_gen) const
+Reference Simulation::reference(uint32_t req_id, const std::vector<int32_t> &prompt, int n_gen) const
 {
 	Reference r;
 	r.prompt = prompt;
@@ -29,7 +29,7 @@ Reference World::reference(uint32_t req_id, const std::vector<int32_t> &prompt, 
 			if (lay.P < 2)
 				acc = mix64(acc, st[lay.shard(g, 0)]);
 			for (int j = 0; j < regular(); j++) {
-				const size_t n = fc.partial_bytes * T;
+				const size_t n = host.partial_bytes * T;
 				uint64_t said = 0;
 				for (int sl = 0; sl < lay.P; sl++) {
 					uint64_t s = 0;
@@ -42,7 +42,7 @@ Reference World::reference(uint32_t req_id, const std::vector<int32_t> &prompt, 
 			if (g == lay.G - 1 && r.div.final(i)) {
 				model::Best best{ NO_TOKEN, -1 };
 				for (int k = 0; k < lay.P; k++) {
-					const model::Best b = model::head(acc, k, lay.P, fc.vocab);
+					const model::Best b = model::head(acc, k, lay.P, host.vocab);
 					if (b.logit > best.logit)
 						best = b;
 				}
@@ -50,14 +50,14 @@ Reference World::reference(uint32_t req_id, const std::vector<int32_t> &prompt, 
 			}
 			for (int k = 0; k < lay.P; k++)
 				st[lay.shard(g, k)] = model::next_state(st[lay.shard(g, k)], acc);
-			hd = model::digest_of_bytes(model::hidden(acc), fc.hidden_bytes * T);
+			hd = model::digest_of_bytes(model::hidden(acc), host.hidden_bytes * T);
 		}
 		r.state.push_back(st);
 	}
 	return r;
 }
 
-const RequestState *World::usable_state(int x, uint32_t req_id, uint64_t attempt) const
+const RequestState *Simulation::usable_state(int x, uint32_t req_id, uint64_t attempt) const
 {
 	if (!alive(x))
 		return nullptr;
@@ -65,16 +65,16 @@ const RequestState *World::usable_state(int x, uint32_t req_id, uint64_t attempt
 	return it != nodes[x].protocol->requests.end() && it->second.attempt == attempt && nodes[x].protocol->usable(it->second) ? &it->second : nullptr;
 }
 
-uint64_t World::top_attempt(uint32_t req_id) const
+uint64_t Simulation::top_attempt(uint32_t req_id) const
 {
 	uint64_t top = 0;
-	for (const Cl &cl : clients)
+	for (const Client &cl : clients)
 		if (cl.c && cl.c->req_id == req_id)
 			top = std::max(top, cl.c->attempt);
 	return top;
 }
 
-std::vector<std::string> World::verify() const
+std::vector<std::string> Simulation::verify() const
 {
 	std::vector<std::string> bad;
 	char buf[900];
@@ -89,7 +89,7 @@ std::vector<std::string> World::verify() const
 	for (const auto &[k, ref] : refs) {
 		const ClientProtocol *best = nullptr;
 		attempt[k] = top_attempt(k);
-		for (const Cl &cl : clients)
+		for (const Client &cl : clients)
 			if (cl.c && cl.c->req_id == k && (!best || cl.c->out.size() > best->out.size()))
 				best = cl.c.get();
 		if (!best) {
@@ -197,8 +197,8 @@ std::vector<std::string> World::verify() const
 			}
 			if (want < 0)
 				continue;
-			auto st = nd.fake.states.find(k);
-			if (st == nd.fake.states.end() || st->second.hash != ref.state[want][nd.protocol->shard]) {
+			auto st = nd.compute.states.find(k);
+			if (st == nd.compute.states.end() || st->second.hash != ref.state[want][nd.protocol->shard]) {
 				snprintf(buf, sizeof(buf), "node %d (shard %d): request %u: its state at step %d is not the reference's", n,
 					 nd.protocol->shard, k, want);
 				bad.push_back(buf);
@@ -212,7 +212,7 @@ std::vector<std::string> World::verify() const
 
 // Every node that runs and that a client with every token of a request reaches (its polls say so) has let
 // the request go: nothing of it kept but its tokens, on the protocol's side or the compute's
-std::vector<std::string> World::let_go() const
+std::vector<std::string> Simulation::let_go() const
 {
 	std::vector<std::string> bad;
 	char buf[200];
@@ -224,7 +224,7 @@ std::vector<std::string> World::let_go() const
 			const char *what = nullptr;
 			bool told = false;
 			for (size_t i = 0; i < clients.size() && !told; i++)
-				told = clients[i].c && clients[i].c->req_id == k && clients[i].c->done() && reach(lay.N + (int)i, n);
+				told = clients[i].c && clients[i].c->req_id == k && clients[i].c->done() && net.reach(lay.N + (int)i, n);
 			if (!c.over) {
 				if (told)
 					what = "not let go";
@@ -234,7 +234,7 @@ std::vector<std::string> World::let_go() const
 				what = "let go, values still kept";
 			else if (nd.protocol->checkpoints.count(k))
 				what = "let go, checkpoints still kept";
-			else if (nd.fake.states.count(k) || nd.fake.runs.count(k))
+			else if (nd.compute.states.count(k) || nd.compute.steps.count(k))
 				what = "let go, the compute side still has it";
 			if (what && bad.size() < 8) {
 				snprintf(buf, sizeof(buf), "node %d: request %u %s after a client had every token", n, k, what);
@@ -258,7 +258,7 @@ static const char *kind_name(uint8_t k)
 }
 
 // by request and stage: how far its nodes are and what they wait for
-std::vector<std::string> World::waiting(size_t most) const
+std::vector<std::string> Simulation::waiting(size_t most) const
 {
 	std::vector<std::string> out;
 	char buf[300];
@@ -302,7 +302,7 @@ std::vector<std::string> World::waiting(size_t most) const
 
 // ---- the omniscient judging of the two decisions
 
-bool World::on_recompute(int i, const std::vector<int> &shards)
+bool Simulation::on_recompute(int i, const std::vector<int> &shards)
 {
 	const int k = recompute_no++;
 	if (k == stop_at) {	// the counterfactual: from here the faults stay as they are, nobody recomputes
@@ -310,7 +310,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 		frozen = true;
 		// nor says it has every token (--done-at-once): the judge looks at the holders' states
 		hold_done = true;
-		for (Cl &cl : clients)
+		for (Client &cl : clients)
 			if (cl.c) {
 				cl.c->simulation.no_recompute = true;
 				cl.c->simulation.hold_done = true;
@@ -323,20 +323,20 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 	const int endpoint = lay.N + i;
 	const uint32_t req_id = c.req_id;
 	const int32_t last = refs.at(req_id).last();
-	// who holds a usable state of the request in this attempt (World::held, as the judge has it); the
+	// who holds a usable state of the request in this attempt (Simulation::held, as the judge has it); the
 	// client's side: a node on the shard that it reaches, holding the state or reaching the checkpoint's holder
 	const std::vector<Held> hs = held(req_id, c.attempt);
-	auto near_ = [&](const Held &h) { return reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || reach(h.node, h.from)); };
+	auto near_ = [&](const Held &h) { return net.reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || net.reach(h.node, h.from)); };
 	// Two endpoints that could not talk came to within the time the picture takes to follow (Times::heal):
 	// the node's own (it hears the record of a node it can reach again within a period, then asks again
 	// after a wait), then the client's. Any such heal: whether a shard's holders can go on depends on
 	// every stage of the chain.
 	const uint64_t window = times().heal;
 	bool reconnected = false;
-	for (uint64_t t : heals)
+	for (uint64_t t : net.heals)
 		reconnected = reconnected || now - t < window;
-	std::unique_ptr<World> cf;
-	std::vector<Held> went;	// what is held there (World::held)
+	std::unique_ptr<Simulation> cf;
+	std::vector<Held> went;	// what is held there (Simulation::held)
 	Reach fp;
 	if (judge) {
 		fp = fixed_point(req_id, c.attempt);
@@ -394,7 +394,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 			// its turn comes
 			bool went_on = false;
 			for (const Held &h : went) {
-				if (h.shard != q || (h.kind != Held::MEMORY && h.kind != Held::EMPTY) || !reach(endpoint, h.node))
+				if (h.shard != q || (h.kind != Held::MEMORY && h.kind != Held::EMPTY) || !net.reach(endpoint, h.node))
 					continue;
 				const NodeProtocol &k = *cf->nodes[h.node].protocol;
 				auto it = k.requests.find(req_id);
@@ -426,7 +426,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 // top attempt), each with how many steps behind it the best usable state left on the shard is (-1: none
 // is left). A state farther on is all that one less far could become; a state less far may be one
 // that cannot go on and has not found it out yet.
-void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t, int>> &last_of) const
+void Simulation::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t, int>> &last_of) const
 {
 	const NodeProtocol &me = *nodes[node].protocol;
 	if (m.h.to == me.shard)
@@ -459,18 +459,17 @@ void World::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t
 // poll period and the trips): that node lost its usable state within it, or it and the assigner
 // stopped talking within it and the time a node is taken for gone (it went off, was stopped or cut
 // from it), or started again within it. Faults elsewhere are no excuse.
-void World::after_assign(int node, int was_on, int by, const std::vector<std::pair<uint32_t, int>> &last_of)
+void Simulation::after_assign(int node, int was_on, int by, const std::vector<std::pair<uint32_t, int>> &last_of)
 {
 	const uint64_t w = times().picture, gone = w + lay.ns(lay.set.gone_ms);
-	const size_t E = lay.N + clients.size();
 	for (const auto &[k, gap] : last_of) {
 		bool just = false;
 		for (int x = 0; x < lay.N && !just; x++) {
 			if (x == node || !nodes[x].incarnation || (alive(x) ? nodes[x].protocol->shard : shard_at_death[x]) != was_on)
 				continue;
-			const uint64_t t = changed(by, x);
-			if (t && talk.size() == E * E)
-				just = now - t <= (talk[by * E + x] ? w : gone);
+			const uint64_t t = net.changed(by, x);
+			if (t)
+				just = now - t <= (net.talks(by, x) ? w : gone);
 			if (alive(x)) {
 				auto it = nodes[x].protocol->requests.find(k);
 				just = just || (it != nodes[x].protocol->requests.end() && it->second.wait.t_unusable && now - it->second.wait.t_unusable <= w);
@@ -484,7 +483,7 @@ void World::after_assign(int node, int was_on, int by, const std::vector<std::pa
 }
 
 // at the end: the shards on which no node has a usable state of a request in its last attempt
-std::vector<int> World::ended_broken() const
+std::vector<int> Simulation::ended_broken() const
 {
 	std::vector<int> out;
 	for (const auto &[k, ref] : refs) {

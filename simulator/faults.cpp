@@ -1,4 +1,5 @@
-// The faults a run is given (--fault SPEC), put on the world's queue.
+// The faults: on the hosts (a node's power off, its restart, a node stopped and going on), on the network
+// (FakeNet's: a switch down, cuts), and those a run is given (--fault SPEC), put on the scheduler's queue.
 //   kill:N@T, restart:N@T1-T2 (off at T1, its process starts again at T2), stop:N@T1-T2,
 //   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
@@ -10,9 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
-static bool parse_set(const World &w, const std::string &s, std::set<int> &out)
+static bool parse_set(const Simulation &sim, const std::string &s, std::set<int> &out)
 {
 	size_t i = 0;
 	while (i < s.size()) {
@@ -22,10 +23,10 @@ static bool parse_set(const World &w, const std::string &s, std::set<int> &out)
 		const std::string item = s.substr(i, j - i);
 		int a, b;
 		if (item == "c")
-			for (size_t c = 0; c < w.clients.size(); c++)
-				out.insert(w.lay.N + (int)c);
+			for (size_t c = 0; c < sim.clients.size(); c++)
+				out.insert(sim.lay.N + (int)c);
 		else if (item[0] == 'c' && sscanf(item.c_str() + 1, "%d", &a) == 1)
-			out.insert(w.lay.N + a);
+			out.insert(sim.lay.N + a);
 		else if (sscanf(item.c_str(), "%d-%d", &a, &b) == 2)
 			for (int x = a; x <= b; x++)
 				out.insert(x);
@@ -36,14 +37,14 @@ static bool parse_set(const World &w, const std::string &s, std::set<int> &out)
 		i = j + 1;
 	}
 	for (int x : out)
-		if (!w.is_endpoint(x))
+		if (!sim.net.is_endpoint(x))
 			return false;
 	return !out.empty();
 }
 
-// `last`: the latest time anything of it happens. In a counterfactual (World::frozen) nothing more
+// `last`: the latest time anything of it happens. In a counterfactual (Simulation::frozen) nothing more
 // happens.
-bool schedule(World &w, const std::string &f, double &last)
+bool schedule(Simulation *sim, const std::string &f, double &last)
 {
 	const size_t at = f.rfind('@');
 	const size_t colon = f.find(':');
@@ -57,68 +58,159 @@ bool schedule(World &w, const std::string &f, double &last)
 		return false;
 	const int n = atoi(arg.c_str());
 	const bool span = nt == 2 && t2 > t1;
-	World *W = &w;
-	auto on = [W](double t, std::function<void()> fn) {
-		W->at(ns(t), [W, fn = std::move(fn)] {
-			if (!W->frozen)
+	auto on = [sim](double t, std::function<void()> fn) {
+		sim->at(ns(t), [sim, fn = std::move(fn)] {
+			if (!sim->frozen)
 				fn();
 		});
 	};
 	const bool node = kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "corrupt";
-	if (node && (n < 0 || n >= w.lay.N))
+	if (node && (n < 0 || n >= sim->lay.N))
 		return false;
 	last = std::max(last, span ? t2 : t1);
 	if (kind == "kill")
-		on(t1, [W, n] { W->power_off(n); });
+		on(t1, [sim, n] { sim->power_off(n); });
 	else if ((kind == "restart" || kind == "wipe") && span) {
 		const bool wiped = kind == "wipe";
-		on(t1, [W, n] { W->power_off(n); });
-		on(t2, [W, n, wiped] { W->restart(n, wiped); });
+		on(t1, [sim, n] { sim->power_off(n); });
+		on(t2, [sim, n, wiped] { sim->restart(n, wiped); });
 	} else if (kind == "stop" && span) {
-		on(t1, [W, n] { W->stop(n); });
-		on(t2, [W, n] { W->resume(n); });
+		on(t1, [sim, n] { sim->stop(n); });
+		on(t2, [sim, n] { sim->resume(n); });
 	} else if (kind == "leaf" && span) {
-		on(t1, [W, n] { W->set_leaf(n, true); });
-		on(t2, [W, n] { W->set_leaf(n, false); });
+		on(t1, [sim, n] { sim->set_leaf(n, true); });
+		on(t2, [sim, n] { sim->set_leaf(n, false); });
 	} else if (kind == "core" && span) {
-		on(t1, [W] { W->set_core(true); });
-		on(t2, [W] { W->set_core(false); });
+		on(t1, [sim] { sim->set_core(true); });
+		on(t2, [sim] { sim->set_core(false); });
 	} else if (kind == "cut" || kind == "oneway") {
 		std::set<int> a, b;
 		const size_t bar = arg.find('|');
-		if (!parse_set(w, arg.substr(0, bar), a) || (bar != std::string::npos && !parse_set(w, arg.substr(bar + 1), b)))
+		if (!parse_set(*sim, arg.substr(0, bar), a) || (bar != std::string::npos && !parse_set(*sim, arg.substr(bar + 1), b)))
 			return false;
 		const bool one = kind == "oneway";
 		if (one && b.empty())
 			return false;
 		auto id = std::make_shared<int>(-1);
-		on(t1, [W, a, b, id, one] { *id = W->add_cut(a, b, one); });
+		on(t1, [sim, a, b, id, one] { *id = sim->add_cut(a, b, one); });
 		if (span)
-			on(t2, [W, id] {
+			on(t2, [sim, id] {
 				if (*id >= 0)
-					W->remove_cut(*id);
+					sim->remove_cut(*id);
 			});
 	} else if (kind == "corrupt")	// a broken node, to check the checks: its states are no longer what they were
-		on(t1, [W, n] {
-			for (auto &[k, st] : W->nodes[n].fake.states)
+		on(t1, [sim, n] {
+			for (auto &[k, st] : sim->nodes[n].compute.states)
 				st.hash ^= 1;
-			W->log("simulation: node " + std::to_string(n) + "'s states corrupted");
+			sim->log("simulation: node " + std::to_string(n) + "'s states corrupted");
 		});
 	else if (kind == "killrand") {
 		const double frac = atof(arg.c_str());
-		on(t1, [W, frac] {
+		on(t1, [sim, frac] {
 			std::vector<int> up;
-			for (int i = 0; i < W->lay.N; i++)
-				if (W->nodes[i].power != Power::off)
+			for (int i = 0; i < sim->lay.N; i++)
+				if (sim->nodes[i].power != Power::off)
 					up.push_back(i);
-			const int k = (int)(frac * W->lay.N + 0.5);
+			const int k = (int)(frac * sim->lay.N + 0.5);
 			for (int i = 0; i < k && !up.empty(); i++) {
-				const size_t j = W->rng_fault.next() % up.size();
-				W->power_off(up[j]);
+				const size_t j = sim->rng_fault.next() % up.size();
+				sim->power_off(up[j]);
 				up.erase(up.begin() + (long)j);
 			}
 		});
 	} else
 		return false;
 	return true;
+}
+
+void Simulation::power_off(int n)
+{
+	Node &nd = nodes[n];
+	if (nd.power == Power::off)
+		return;
+	nd.power = Power::off;
+	deaths_at[n] = now;
+	shard_at_death[n] = nd.protocol ? nd.protocol->shard : -1;
+	nd.life++;
+	nd.held.clear();
+	nd.on_resume.clear();
+	nd.compute = FakeCompute{};
+	checkpoints_lost += nd.store.lose_unwritten();	// what its storage had not written is lost
+	net.gone(n);	// its connections go with it, and what they held
+	fault();
+	log("simulation: node " + std::to_string(n) + " off (was on shard " + std::to_string(shard_at_death[n]) + ")");
+	net_changed();
+}
+
+void Simulation::restart(int n, bool wiped)
+{
+	if (nodes[n].power != Power::off)
+		return;
+	fault();
+	log("simulation: node " + std::to_string(n) + " restarts" + (wiped ? ", its storage wiped" : ""));
+	if (wiped) {	// what the protocol keeps there: its incarnation, its checkpoints (its shards are there again)
+		storages_wiped++;
+		nodes[n].incarnation = 0;
+		nodes[n].store.flash.clear();
+	}
+	start_node(n);
+}
+
+void Simulation::stop(int n)
+{
+	if (nodes[n].power != Power::up)
+		return;
+	nodes[n].power = Power::stopped;
+	stopped_at[n] = now;
+	fault();
+	log("simulation: node " + std::to_string(n) + " stopped");
+	net_changed();
+}
+
+void Simulation::resume(int n)
+{
+	Node &nd = nodes[n];
+	if (nd.power != Power::stopped)
+		return;
+	nd.power = Power::up;
+	fault();
+	log("simulation: node " + std::to_string(n) + " runs again");
+	std::deque<Msg> h = std::move(nd.held);
+	nd.held.clear();
+	for (Msg &m : h)
+		take(n, std::move(m));
+	std::vector<std::function<void()>> r = std::move(nd.on_resume);
+	nd.on_resume.clear();
+	for (auto &fn : r)
+		fn();
+	net_changed();
+}
+
+void Simulation::set_leaf(int l, bool down)
+{
+	net.set_leaf(l, down);
+	fault();
+	net_changed();
+}
+
+void Simulation::set_core(bool down)
+{
+	net.set_core(down);
+	fault();
+	net_changed();
+}
+
+int Simulation::add_cut(std::set<int> a, std::set<int> b, bool oneway)
+{
+	const int id = net.add_cut(std::move(a), std::move(b), oneway);
+	fault();
+	net_changed();
+	return id;
+}
+
+void Simulation::remove_cut(int id)
+{
+	net.remove_cut(id);
+	fault();
+	net_changed();
 }

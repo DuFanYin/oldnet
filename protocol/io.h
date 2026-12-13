@@ -99,7 +99,7 @@ struct Compute {
 // first (a decode step before a prompt's chunk, whose stretches between all-reduces are as many times as long),
 // then the lower request number. Every node of a stage holds the same requests' steps and orders them alike, so
 // its nodes compute the same request's stretch at once and its all-reduces are not kept waiting by a node busy
-// with another request. The runtime's CPU (Turns) and the simulation's (World::schedule) both go by it.
+// with another request. The runtime's CPU (Turns) and the simulation's (Simulation::schedule) both go by it.
 inline uint64_t step_claim(int T, uint32_t req_id)
 {
 	return (uint64_t)(uint32_t)T << 32 | req_id;

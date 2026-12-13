@@ -4,7 +4,7 @@
 // repairs them; a value's pieces go in bundles, each piece lost on its own.
 #include <cstdio>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
 namespace {
 
@@ -16,17 +16,28 @@ struct Got {
 
 // 8 nodes, two access switches (nodes 0 - 3, 4 - 7), the default links (100 Mbit, 0.2 ms), none started:
 // only what is sent here goes
-struct Bench {
-	World w;
+struct Bench : Hosts {
+	Layout lay = ring_layout(1, 4, 8, 1, 4);
+	Scheduler scheduler;
+	FakeNet net;
 	std::vector<Got> got;
-	Bench(double jitter, double loss = 0) : w(ring_layout(1, 4, 8, 1, 4), net(jitter, loss), FakeConfig{}, 1)
+	Bench(double jitter, double loss = 0) : net(lay, config(jitter, loss), scheduler, *this, 1) {}
+	// every node's process there and running, in its first life, knowing no client; what comes is taken
+	bool alive(int) const override { return true; }
+	bool running(int) const override { return true; }
+	uint64_t life_of(int) const override { return 0; }
+	bool there(int) const override { return true; }
+	bool knows(int, int) const override { return false; }
+	void learn(int, int) override {}
+	void take(int to, Msg &&m) override { got.push_back({ to, m.h.step, scheduler.now }); }
+	void log(const std::string &) override {}
+	void run_until(uint64_t t)
 	{
-		w.queue = decltype(w.queue)();
-		for (auto &nd : w.nodes)
-			nd.incarnation = 1;
-		w.on_hand = [this](int to, const Msg &m) { got.push_back({ to, m.h.step, w.now }); };
+		while (scheduler.step(t)) {
+		}
+		scheduler.now = t;
 	}
-	static NetConfig net(double jitter, double loss)
+	static NetConfig config(double jitter, double loss)
 	{
 		NetConfig n;
 		n.jitter = jitter;
@@ -35,17 +46,17 @@ struct Bench {
 	}
 	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes, bool reliable)
 	{
-		w.at(t, [this, from, to, tag, bytes, reliable] {
+		scheduler.at(t, [this, from, to, tag, bytes, reliable] {
 			Msg m = make_msg(0, 1, tag, 0, 0);
 			m.h.src = from;
 			m.data.resize(bytes);
-			w.send(from, to, std::move(m), reliable);
+			net.send(from, to, std::move(m), reliable);
 		});
 	}
 	// a value's pieces, tagged first, first + 1, ...: as the protocol sends them (Net::datagrams_to)
 	void pieces(uint64_t t, int from, int to, uint32_t first, int count, size_t bytes)
 	{
-		w.at(t, [this, from, to, first, count, bytes] {
+		scheduler.at(t, [this, from, to, first, count, bytes] {
 			std::vector<Msg> ms;
 			for (int i = 0; i < count; i++) {
 				Msg m = make_msg(0, 1, first + i, 0, 0);
@@ -53,7 +64,7 @@ struct Bench {
 				m.data.resize(bytes);
 				ms.push_back(std::move(m));
 			}
-			w.send_datagrams(from, to, std::move(ms));
+			net.send_datagrams(from, to, std::move(ms));
 		});
 	}
 	// delivered in the order sent; and at how many times
@@ -94,7 +105,7 @@ int check_net()
 		n.send(0, 0, 1, 1, 1000000, reliable);
 		n.send(0, 0, 2, 2, 100, reliable);
 		n.send(1000000, 3, 2, 3, 100, reliable);
-		n.w.run_until(2000000000ULL);
+		n.run_until(2000000000ULL);
 		const Got *x = n.of(2), *y = n.of(3);
 		const bool ok = x && y && y->t < x->t && y->t < 5000000ULL && x->t > 80000000ULL;
 		snprintf(buf, sizeof(buf), "%s: a message sent later that gets to the receiver's switch first goes first "
@@ -111,7 +122,7 @@ int check_net()
 		n.send(0, 0, 4, 2, 100, true);
 		n.send(0, 0, 4, 3, 100000, true);
 		n.send(0, 0, 4, 4, 10, true);
-		n.w.run_until(2000000000ULL);
+		n.run_until(2000000000ULL);
 		bool in_order = n.got.size() == 4;
 		for (size_t i = 0; in_order && i < 4; i++)
 			in_order = n.got[i].tag == i + 1 && (i == 0 || n.got[i].t >= n.got[i - 1].t);
@@ -123,7 +134,7 @@ int check_net()
 	{
 		Bench n(0);
 		n.pieces(0, 0, 1, 1, 100, 1200);
-		n.w.run_until(2000000000ULL);
+		n.run_until(2000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
 		const double first = n.got.empty() ? -1 : n.got.front().t / 1e6, last = n.got.empty() ? -1 : n.got.back().t / 1e6;
@@ -136,7 +147,7 @@ int check_net()
 	{
 		Bench n(0, 0.05);
 		n.pieces(0, 0, 1, 1, 2000, 1200);
-		n.w.run_until(5000000000ULL);
+		n.run_until(5000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
 		snprintf(buf, sizeof(buf), "2000 pieces, 5%% of packets lost: 1860 - 1940 delivered, in order, at 40 times "
@@ -171,7 +182,7 @@ int check_net()
 		for (Bench *b : { &n0, &n }) {
 			for (uint32_t i = 0; i < 200; i++)
 				b->send(i * apart, 0, 1, i + 1, bytes, true);
-			b->w.run_until(200 * apart + 5000000000ULL);
+			b->run_until(200 * apart + 5000000000ULL);
 		}
 		size_t times = 0, slow = 0, mid = 0, held = 0;
 		const bool order = n.in_order(&times) && n0.got.size() == 200;

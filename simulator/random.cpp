@@ -2,14 +2,14 @@
 // request done; no recomputation that was not needed; no node left behind; no assignment that took a
 // shard's last usable state away.
 //
-// Each seed also draws the world's switches (datagrams doubled and late, the compute side's answers
+// Each seed also draws the run's switches (datagrams doubled and late, the compute side's answers
 // late and stale ones coming back, a memory bound, access switches) and the three more kinds of fault
 // (nodes stopped, a switch down, nodes killed at random), unless the option is given: then it holds for
 // every seed.
 #include <algorithm>
 #include <cstdio>
 
-#include "simulator/simulation.h"
+#include "simulator/simulate.h"
 
 Options drawn(const Options &base, int seed)
 {
@@ -75,15 +75,15 @@ Options drawn(const Options &base, int seed)
 		o.net.late = p_late < 0.3 ? late : 0;
 	const double p_lcb = sw.uniform(), lcb = uni(sw, 0.2, 1);
 	if (!given("late-cb"))
-		o.fc.late_cb = p_lcb < 0.5 ? lcb : 0;
+		o.host.late_cb = p_lcb < 0.5 ? lcb : 0;
 	const double cb = uni(sw, 0, 5);
 	if (!given("cb-ms"))
-		o.fc.cb_ms = cb;
+		o.host.cb_ms = cb;
 	const double p_mem = sw.uniform();	// the node's 200 MiB: not with prompts of whole
 						// chunks at once on a node unless only one is let in (n_pre),
 						// nor with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
-		o.fc.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) && !base.chunks ? 200 : 0;
+		o.host.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.n_pre == 0) && !base.chunks ? 200 : 0;
 	// access switches with a core switch between them: of S nodes each (a replica of every shard; a stage's partial
 	// sums go to the nodes under the other switches one by one), or of a stage's nodes each (the emulator's)
 	const double p_leaf = sw.uniform();
@@ -97,7 +97,7 @@ Options drawn(const Options &base, int seed)
 	Rng st(mix64((uint64_t)seed, 0x7374));
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
-		o.fc.storage.mbs = mbs;
+		o.host.storage.mbs = mbs;
 	// --chunks: half the seeds with datagrams lost, 0.5 to 3% of IP packets (drawn apart, as the storage)
 	Rng ls(mix64((uint64_t)seed, 0x6c73));
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
@@ -236,10 +236,10 @@ int random_runs(const Options &base)
 			on[f.substr(0, f.find_first_of(":@"))]++;
 		on["dup"] += o.net.dup > 0;
 		on["late"] += o.net.late > 0;
-		on["late-cb"] += o.fc.late_cb > 0;
-		on["mem-mb"] += o.fc.mem_mb > 0;
+		on["late-cb"] += o.host.late_cb > 0;
+		on["mem-mb"] += o.host.mem_mb > 0;
 		on["leaf"] += o.leaf > 0;
-		on["storage-mbs"] += o.fc.storage.mbs != base.fc.storage.mbs;
+		on["storage-mbs"] += o.host.storage.mbs != base.host.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["slices"] += o.set.scatter_ms < 0;
 		if (o.leaf_stages > 0)
