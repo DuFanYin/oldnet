@@ -25,7 +25,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	};
 	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "quiet_ms", &s.quiet_ms }, D{ "wait_in_ms", &s.wait_in_ms },
 			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
-			    D{ "link_mbit", &s.link_mbit }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
+			    D{ "link_mbit", &s.link_mbit }, D{ "scatter_ms", &s.scatter_ms }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
 			    D{ "load_retry_ms", &s.load_retry_ms } })
 		if (name == d.n) {
 			if (!num)
@@ -47,10 +47,12 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "guard", &s.guard },
 			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct },
 			    B{ "relay_heard", &s.relay_heard }, B{ "ask_neighbours", &s.ask_neighbours },
-			    B{ "relay_known", &s.relay_known }, B{ "dead_starts", &s.dead_starts }, B{ "needed_only", &s.needed_only },
+			    B{ "dead_starts", &s.dead_starts }, B{ "needed_only", &s.needed_only },
+			    B{ "recompute_loading", &s.recompute_loading },
 			    B{ "quiet_waits", &s.quiet_waits }, B{ "empty_checkpoint", &s.empty_checkpoint },
 			    B{ "holders_give", &s.holders_give }, B{ "said_written", &s.said_written },
-			    B{ "two_levels", &s.two_levels }, B{ "stuck_takes", &s.stuck_takes }, B{ "dead_ends", &s.dead_ends } })
+			    B{ "two_levels", &s.two_levels }, B{ "stuck_takes", &s.stuck_takes }, B{ "dead_ends", &s.dead_ends },
+			    B{ "allreduce_scatter", &s.allreduce_scatter } })
 		if (name == d.n) {
 			if (!sw)
 				return false;

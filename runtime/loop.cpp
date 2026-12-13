@@ -174,6 +174,13 @@ void Loop::pass(uint64_t until)
 	}
 	for (const uint64_t t = now_ns(); !timers.empty() && timers.top().t <= t; timers.pop())
 		wake(timers.top().w, true);
+	for (const uint64_t t = now_ns(); !calls.empty() && calls.begin()->first <= t;) {
+		std::function<void()> f = std::move(calls.begin()->second);
+		calls.erase(calls.begin());
+		const uint64_t t0 = now_ns();
+		f();
+		held(now_ns() - t0, false);
+	}
 	std::vector<std::function<void()>> fs;
 	{
 		std::lock_guard<std::mutex> g(mu);
@@ -208,6 +215,8 @@ void Loop::run(uint64_t every, const std::function<void()> &tick)
 		uint64_t until = next;
 		if (!timers.empty())
 			until = std::min(until, timers.top().t);
+		if (!calls.empty())
+			until = std::min(until, calls.begin()->first);
 		{
 			std::lock_guard<std::mutex> g(mu);
 			if (!ready.empty() || !posted.empty())

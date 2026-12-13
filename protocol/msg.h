@@ -42,8 +42,9 @@ enum Kind : uint16_t {		// MsgHeader::type
 				// the client is whose message it carries, the network's (relay.h, relayed_from)
 	K_CHECKPOINT,		// a checkpoint (D1): shard `to`'s state after step `step`, pushed to the nodes that
 				// store the shard by the layout and are not on it, or in answer to a pull of
-				// V_CHECKPOINT; data: a Snapshot (pack_snapshot) with the tokens the node that took
-				// it has of the steps up to it
+				// V_CHECKPOINT; its name in the header as a value's (set_name), and like a value in
+				// pieces when larger than a datagram (part: pieces.h). Data: a Snapshot
+				// (pack_snapshot) with the tokens the node that took it has of the steps up to it
 };
 
 enum ValueKind : uint8_t {
@@ -55,44 +56,74 @@ enum ValueKind : uint8_t {
 			// FINAL and AGAIN in flags
 	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum; at the
 			// last stage's last all-reduce of a step whose head runs, the best token of the
-			// shard's rows and its logit (the "sum" is the best of them)
+			// shard's rows and its logit (the "sum" is the best of them). A partial sum in
+			// slices (allreduce_in_slices) goes in P (slice_of): A(q, j, i, s), slice s of it, goes to
+			// the nodes of the stage's shard of rank s, which add slice s of every shard's
+			// partial sum and give the stage that slice of the sum (V_SUM)
 	V_REQ,		// the request itself (pulled by a node of stage 0 that lacks it)
 	V_SUM,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i, added in rank order;
 			// at = g. It stands for each of the partial sums: a node that has the sum gives it when
-			// a partial sum is pulled
-	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (D1); at = q. Only pulled: the answer
-			// is a K_CHECKPOINT
+			// a partial sum is pulled. Of partial sums in slices, S(g, j, i, s): slice s of the
+			// sum, which the nodes of the stage's shard of rank s make and the whole stage takes
+			// (the sum is its P slices one after another); it stands for slice s of each partial sum
+	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (D1); at = q. It comes as a K_CHECKPOINT,
+			// pushed or pulled, its pieces of one node's copy (the tokens it carries are that node's)
 };
 
+// slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind)
 struct Name {
 	uint8_t kind = 0, allreduce = 0;
 	int32_t at = 0, step = 0;
+	uint8_t slice = 0;
 	auto operator<=>(const Name &) const = default;
 };
 
-// header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | AGAIN | FINAL; to = at; step. FINAL:
-// the step's head runs (Job::final); AGAIN: the request's next step is of as many tokens (Job::again). Stage 0
-// knows both from the request, the other stages from their input. A value does not use 0x1000; 0x4000 is HEARD
+// a number for a name: where the one order of nodes to ask for it starts (protocol/order.h's order_start)
+inline uint64_t name_key(const Name &n)
+{
+	return ((((uint64_t)n.kind * 257 + n.allreduce) * 257 + n.slice) << 40) ^ ((uint64_t)(uint32_t)n.at << 20) ^ (uint64_t)(uint32_t)n.step;
+}
+
+// Slice s of P of a value of `bytes` bytes, a partial sum or a sum (whole 4-byte words, as the sum is of floats):
+// its first byte and its size. Slice s of a sum is the sum of slice s of the partial sums, added word by word in
+// rank order: the same bits as the sum's slice s (model.h's add_partials).
+struct ByteRange {
+	size_t at, size;
+};
+inline ByteRange slice_of(size_t bytes, int s, int P)
+{
+	const size_t words = bytes / 4, a = words * (size_t)s / (size_t)P, b = words * (size_t)(s + 1) / (size_t)P;
+	return ByteRange{ 4 * a, 4 * (b - a) };
+}
+
+// header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | AGAIN | FINAL | IN_TURN; to = at, the
+// name's slice in its top byte (at < 2^24); step. FINAL: the step's head runs (Job::final); AGAIN: the request's
+// next step is of as many tokens (Job::again). Stage 0 knows both from the request, the other stages from their
+// input. IN_TURN: the first piece of a value sent to several nodes in turn (NodeProtocol::send_in_turn); aux =
+// 1 + the milliseconds until the rest of it to this node will have left the sender's link up. 0x4000 is HEARD
 // in every message sent to one endpoint (below), a value too.
 constexpr uint16_t FINAL = 0x8000;
 constexpr uint16_t AGAIN = 0x2000;
+constexpr uint16_t IN_TURN = 0x1000;
 
 // Any message's flags, besides its own: the sender heard the receiver directly within the last two poll
 // periods (relay.h). Set where a message leaves for one endpoint (NodeProtocol::to, ClientProtocol::send) and taken
 // off where it arrives, before anything else looks at flags; a value's pieces sent to one node have it too
 // (NodeProtocol::send_pieces). A multicast does not.
 constexpr uint16_t HEARD = 0x4000;
-static_assert(((FINAL | AGAIN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN) == 0 && ((FINAL | AGAIN) & HEARD) == 0,
+static_assert(((FINAL | AGAIN | IN_TURN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN) == 0 && ((FINAL | AGAIN) & IN_TURN) == 0 &&
+		      ((FINAL | AGAIN | IN_TURN) & HEARD) == 0,
 	      "a value's flags and HEARD: one bit each");
 inline void set_name(MsgHeader &h, const Name &n, bool final = false, bool again = false)
 {
 	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
-	h.to = n.at;
+	h.to = n.at < 0 ? n.at : (int32_t)((uint32_t)(n.at & 0xffffff) | (uint32_t)n.slice << 24);
 	h.step = (uint32_t)n.step;
 }
 inline Name value_name(const MsgHeader &h)
 {
-	return Name{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to, (int32_t)h.step };
+	return Name{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step,
+		     (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
 }
 
 // In a "no" (REC_NO), a name's kind with this bit: the node that answers makes such values and its
@@ -109,11 +140,14 @@ static_assert(((NAME_BEYOND | NAME_HAVE | NAME_COMING) & 0x1f) == 0, "a name's k
 // A value pulled (K_PULL), and what of it. A question (WANT_ASK): the node that pulls has none of it; a value of
 // one datagram is given, a larger one said to be here (NAME_HAVE) or on its way (NAME_COMING), the record
 // otherwise. Its pieces (WANT_ALL, WANT_THESE: those whose bits are set in `pieces`, one bit a piece from the
-// lowest bit of the first byte), given by the node pulled from unless on their way from it (NAME_COMING).
+// lowest bit of the first byte), given by the node pulled from unless on their way from it (NAME_COMING). Asked only
+// to say (WANT_SAY): never the value, the record with the name's bits (NAME_HAVE when it has it, whatever its size):
+// a value is asked for from one node at a time, the others asked only whether they have it.
 enum WantHow : uint16_t {
 	WANT_ASK = 0,
 	WANT_ALL,
 	WANT_THESE,
+	WANT_SAY,
 };
 
 // why a record is told (K_RECORD's flags)
@@ -121,9 +155,10 @@ constexpr uint16_t REC_PERIODIC = 0;	// every poll period, to the neighbours
 constexpr uint16_t POLL_DONE = 1;	// in a poll: the client has every token of its request (docs/protocol.md)
 constexpr uint16_t REC_POLL = 1;	// a client's poll answered: step = the poll's number
 constexpr uint16_t REC_NO = 2;		// values pulled that it does not give now: the names follow the record,
-					// those it has with NAME_HAVE or NAME_COMING (none: a checkpoint pulled that it
-					// has goes later: D3); aux = 1 + the milliseconds until what it sent has left
-					// its link up (as it reckons): how long the values NAME_COMING are on their way
+					// those it has with NAME_HAVE or NAME_COMING (a checkpoint pulled that it has
+					// goes later: D3); aux = 1 + the milliseconds until what it sent, and the
+					// checkpoints said NAME_COMING, have left its link up (as it reckons): how long
+					// the values NAME_COMING are on their way
 constexpr uint16_t REC_REFUSE = 3;	// an assignment not taken: to = the shard it named
 constexpr uint16_t REC_OF = 4;		// not a record: other nodes' records passed on, as far as the directory
 					// has them: int32 how many, then each: int32 the node, int32 its shard,
@@ -160,6 +195,7 @@ struct Said {
 	bool usable = false;		// its state can go on (the model's definition)
 	bool has_input = false;		// it holds the input of its next step, done + 1 (R10's needed_only)
 	bool getting = false;		// it pulls a checkpoint to take (C6): a dead end is said by its absence (C5)
+	bool catching = false;		// it is catching up: not the one of its shard to push (NodeProtocol::catching_up)
 };
 
 // a checkpoint a node holds (C2)

@@ -43,6 +43,7 @@ struct Peer {
 	bool getting = false;		// it pulls a checkpoint to take (Said::getting)
 	uint64_t at = 0;		// when it was taken
 	int32_t mine = NO_STATE;	// this node's own step done then (NO_STATE: its state not usable)
+	bool catching = false;		// it said it is catching up (Said::catching)
 };
 
 enum Answer : uint8_t {		// of a node that did not give a value pulled from it, as it says itself
@@ -57,6 +58,14 @@ enum Answer : uint8_t {		// of a node that did not give a value pulled from it, 
 struct RequestState {
 	uint32_t id = 0;
 	uint64_t attempt = 0;
+	uint64_t t_attempt = 0;		// when this node took up the attempt
+	// catching up (NodeProtocol::catching_up): it took a state, and has not begun a step since whose input it did
+	// not pull whole (pulled: the last step whose input it pulled whole) (on); or has, and its record has not said so
+	// yet (caught: the next record it tells its neighbours does)
+	struct Lag {
+		bool on = false, caught = false;
+		int32_t pulled = NO_STATE;
+	} lag;
 	// its state on the compute side
 	struct State {
 		bool held = false;
@@ -71,7 +80,9 @@ struct RequestState {
 		bool final = false, again = false;
 		std::vector<int32_t> tokens;
 		int allreduce = -1;		// the all-reduce whose partial sums are waited for (-1: none)
-		int adding = -1;		// ... whose partial sums the compute side is adding
+		int adding = -1;		// ... whose partial sums (or their slice) the compute side is adding
+		size_t bytes = 0;		// ... this node's partial sum of it, its bytes
+		bool sliced = false;		// ... in slices (allreduce_in_slices)
 		int allreduces_done = 0;	// the step's all-reduces that have their sum: the next all-reduce's number
 	} computing;
 	// what it knows of the request
@@ -86,12 +97,15 @@ struct RequestState {
 	// what it takes and has not used yet (the next step's input, the other shards' partial sums)
 	struct Kept {
 		std::map<Name, Value> vals;
-		std::map<Name, Coming> coming;	// values it takes, coming in pieces
+		std::map<Name, Coming> coming;	// values it takes, and checkpoints, coming in pieces
 		std::map<int32_t, Token> ys;	// every token, by the step that gives it
 		int32_t trimmed = NO_STATE;	// how far the last stage was when the values were last gone through
 		std::map<int, uint64_t> push_to;	// rule L: the nodes and clients that waited for a value this
 						// node made long ago and had none of it (the pushes do not reach them),
 						// and until when this node pushes to them
+		std::map<Name, std::map<int, bool>> promised;	// the nodes that asked about a value this node makes,
+								// before it made it, while on its way to it, and whether
+								// they asked for it (WANT_ASK): told when it is made
 	} kept;
 	// where the other nodes are, as heard
 	struct Heard {
@@ -99,12 +113,29 @@ struct RequestState {
 		std::map<int, Peer> peers;	// their records, at the versions the directory has
 		int32_t told_step = -1;		// the latest step a partial sum or a sum of this stage's told of, and
 		int told_allreduces = 0;	// how many of its all-reduces have their sum at the node that sent it
+		std::map<int, uint64_t> state_asked;	// the nodes of this shard that asked it for a state, and when:
+							// catching up until a record of theirs taken later says otherwise
+		std::map<int, int64_t> made_by;		// by node: what came from it straight that it made showed it has
+							// made every value before this point of the making order
+							// (NodeProtocol::making_order) in this attempt
 	} heard;
 	// waiting for values, and pulling them (R4)
 	struct Wait {
 		std::vector<Name> block;	// the values it waits for
-		uint64_t t_block = 0, t_pulled = 0, gap = 0;	// gap: between two pulls from everyone
+		uint64_t t_block = 0;
 		bool asked_made = false;	// asked about since all of it was known to be made (all_made)
+		// questions (pull), by node asked: when its last answer came (0: none to this wait's questions yet), how
+		// many questions in a row it has not answered, and whether it was asked before what it waits for came to be
+		// known made (asked again once it has answered)
+		struct Asked {
+			uint64_t answered = 0;
+			int unanswered = 0;
+			bool again = false;
+		};
+		std::map<int, Asked> asked;
+		// kept from one wait to the next (of what came, not of what is waited for): when a value of each kind last
+		// came (a partial sum or sum by its all-reduce, any other by its name)
+		std::map<Name, uint64_t> last_in;
 		std::map<Name, std::map<int, Answer>> no;	// who answered without it, and how
 		uint64_t t_no = 0;		// when that last changed: a dead end waits for the answers to settle
 		// a value whose pieces are pulled: from one node at a time (the first of ask_order), the node, when,
@@ -115,14 +146,20 @@ struct RequestState {
 			uint64_t t = 0;
 			int missing = 0;
 			bool again = false;
+			bool round = false;	// pulled by piece from every node that can have it, none of it coming since: asked
+						// about as a value of which nothing came (pull), its dead end judged alike
+			uint64_t heard = 0;	// a checkpoint's pieces: when that node last answered a pull or sent some (checkpoints.cpp)
 			std::set<int> tried;
 		};
 		std::map<Name, From> from;
 		std::map<int, uint64_t> pulled_at;	// by node: when this node last pulled from it, not answered yet
-		std::map<int, uint64_t> answered_in;	// by node: how long its last answer (a record) to a pull took: a
-							// node pulled from is waited for that long more
+		std::map<int, uint64_t> answered_in;	// by node: how long its last answer to a pull took (a record, or
+							// the first piece of a value pulled from it), kept from one wait to
+							// the next: a node pulled from is waited for that long more
 		std::map<Name, uint64_t> coming_until;	// said to be on its way from a node (COMING): until when, by
 							// that node's link up, and quiet_ms
+		std::map<Name, int> value_from;	// by value (an all-reduce's partial sums as one: in_group), the node last
+						// asked for it (WANT_ASK); the others are asked only to say (WANT_SAY)
 		bool wide = false;		// a node that makes a value it waits for said it will not: everyone
 		uint64_t t_wide = 0;		// pulled from everyone who can have it (since when)
 		bool stuck = false;		// a value it waits for is at a dead end

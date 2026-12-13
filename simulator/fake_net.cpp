@@ -1,6 +1,6 @@
 // The simulation's network and faults (world.h): who can reach whom, a message's latency, connections
-// as the runtime has them, datagrams dropped, shard fetches sharing the links they cross; nodes powered
-// off and restarted, stopped, cut off, switches down, cuts.
+// as the runtime has them, their segments lost and resent, datagrams dropped, shard fetches sharing the
+// links they cross; nodes powered off and restarted, stopped, cut off, switches down, cuts.
 #include "simulator/world.h"
 
 #include <algorithm>
@@ -12,6 +12,54 @@ Rng &World::net_rng(int endpoint)
 	while ((int)rng_net.size() <= endpoint)
 		rng_net.emplace_back(mix64(seed, 0x6e65740000ULL + rng_net.size()));
 	return rng_net[endpoint];
+}
+
+Rng &World::tcp_rng(int endpoint)
+{
+	while ((int)rng_tcp.size() <= endpoint)
+		rng_tcp.emplace_back(mix64(seed, 0x7463700000ULL + rng_tcp.size()));
+	return rng_tcp[endpoint];
+}
+
+uint64_t tcp_late(const std::vector<int> &lost, uint64_t seg, uint64_t rtt, uint64_t rto)
+{
+	const size_t n = lost.size();
+	if (!n)
+		return 0;
+	uint64_t end = (n - 1) * seg;	// when the last comes, none lost
+	for (size_t s = 0; s < n; s++) {
+		if (!lost[s])
+			continue;
+		size_t later = 0, j = s;	// the third later segment to come the first time
+		while (later < 3 && ++j < n)
+			later += !lost[j];
+		int timeouts = 0;
+		uint64_t t = later == 3 ? j * seg + rtt : s * seg + rto * (1ULL << timeouts++);
+		for (int i = 1; i < lost[s]; i++)
+			t += rto * (1ULL << timeouts++);
+		end = std::max(end, t);
+	}
+	return end - (n - 1) * seg;
+}
+
+uint64_t World::tcp_repair(int a, int b, size_t n)
+{
+	if (net.loss <= 0)
+		return 0;
+	const size_t mss = net.mtu - 52;	// less the IP and TCP headers, with TCP's timestamps
+	std::vector<int> lost((sizeof(MsgHeader) + n + mss - 1) / mss);
+	Rng &r = tcp_rng(a);
+	bool any = false;
+	for (int &l : lost) {
+		while (l < 10 && r.uniform() < net.loss)	// the 10th time it would have been reset
+			l++;
+		any |= l > 0;
+	}
+	if (!any)
+		return 0;
+	const uint64_t seg = (uint64_t)(net.mtu * 8.0 / (net.rate_mbit * 1e6) * 1e9);
+	const uint64_t rtt = 2 * latency(a, b, 0);
+	return tcp_late(lost, seg, rtt, std::max<uint64_t>(200000000ULL, 3 * rtt));
 }
 
 bool World::reachable(int a, int b) const
@@ -181,7 +229,7 @@ void World::reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint6
 			continue;
 		if (o.t != Conn::ON_WAY)	// its path broke on the way: it waits for the heal
 			return;
-		o.t = std::max(down(k.second, o.m.data.size(), t), c.last) + o.jitter;
+		o.t = std::max(down(k.second, o.m.data.size(), t) + o.repair, c.last) + o.jitter;
 		c.last = o.t;
 		if (&o == &c.q.front() && !c.pumping) {
 			c.pumping = true;
@@ -296,6 +344,7 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 			o.t = Conn::ON_WAY;
 			if (net.jitter > 0)
 				o.jitter = (uint64_t)(latency(from, to, o.m.data.size()) * net.jitter * r.uniform());
+			o.repair = tcp_repair(from, to, o.m.data.size());
 			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), now), c.at_switch);
 			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
 		}
@@ -303,7 +352,7 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 	}
 	uint64_t t = 0;
 	if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
-		t = std::max(now + latency(from, to, m.data.size()), c.last);
+		t = std::max(now + latency(from, to, m.data.size()) + tcp_repair(from, to, m.data.size()), c.last);
 		if (net.jitter > 0)
 			t += (uint64_t)(latency(from, to, m.data.size()) * net.jitter * r.uniform());
 		c.last = t;
@@ -422,13 +471,14 @@ void World::retime(Conn &c, int from, int to, bool handshake)
 		for (Conn::Out &o : c.q) {
 			o.t = Conn::ON_WAY;
 			o.jitter = 0;
+			o.repair = tcp_repair(from, to, o.m.data.size());
 			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), t0), c.at_switch);
 			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
 		}
 		return;
 	}
 	for (Conn::Out &o : c.q) {
-		o.t = std::max(t0 + latency(from, to, o.m.data.size()), c.last);
+		o.t = std::max(t0 + latency(from, to, o.m.data.size()) + tcp_repair(from, to, o.m.data.size()), c.last);
 		c.last = o.t;
 	}
 	if (!c.q.empty()) {
@@ -706,6 +756,13 @@ void World::NodeIo::multicast(Msg &&m)
 			w.send(id, n, Msg(m), false);
 	}
 	w.mc_out = 0;
+}
+
+// a checkpoint's pieces wait for the node's link up to be free, as its protocol reckons: it is woken then (while
+// stopped, once it goes on)
+void World::NodeIo::wake_at(uint64_t t)
+{
+	w.later_for(id, t > w.now ? t - w.now : 0, [this] { w.nodes[id].protocol->link_free(w.now); });
 }
 
 // a value's pieces: in bundles (send_datagrams), each leaving the sender's link up once

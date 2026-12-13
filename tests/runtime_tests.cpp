@@ -854,6 +854,28 @@ void test_to_itself()
 	CHECK(intact(got[0], 5, 10) && a.connections_out() == 0);
 }
 
+// a node's datagrams that wait for its link up (Net::wake_at): the call comes at the time asked or a little after,
+// in a pass of the loop, which wakes for it between its ticks; each time asked, a call
+void test_wake_at()
+{
+	Loop loop;
+	const int pa = free_port();
+	const Plan plan = plan_of({ pa });
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	std::vector<uint64_t> woken;
+	a.on_wake = [&] {
+		woken.push_back(now_ns());
+		if (woken.size() == 2)
+			loop.stop();
+	};
+	const uint64_t t0 = now_ns();
+	a.wake_at(t0 + 60000000);
+	a.wake_at(t0 + 20000000);
+	loop.run(10000000000ULL, [] {});	// a tick each 10 s: not what wakes it
+	CHECK(woken.size() == 2 && woken[0] >= t0 + 20000000 && woken[1] >= t0 + 60000000 && since(t0) < 2);
+}
+
 // nobody listens: the connect given up after CONNECT_S, the message lost; for CONNECT_S after, the messages to
 // that peer lost at once; the one after that makes a new connection
 void test_port_closed()
@@ -1234,6 +1256,7 @@ int main()
 		{ "shard_server_ends", test_shard_server_ends },
 		{ "messages_in_order", test_messages_in_order },
 		{ "to_itself", test_to_itself },
+		{ "wake_at", test_wake_at },
 		{ "port_closed", test_port_closed },
 		{ "peer_starts_late", test_peer_starts_late },
 		{ "reset", test_reset },

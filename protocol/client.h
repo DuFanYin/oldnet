@@ -6,7 +6,7 @@
 //       and when it last heard of the node: directly, through others, or from the node's neighbours. A node is
 //       there while heard of within gone_ms. Of a node it has not heard from for two poll periods it asks the
 //       node's neighbours in its polls (ask_neighbours): one that heard from it within gone_ms keeps it there,
-//       its questions go through those first (relay_known), and the record they have of it is taken when newer.
+//       its questions go through those first, and the record they have of it is taken when newer.
 //       Every decision (R9, R10, C3, C5) is made on the newest records of the nodes that are there, and only in
 //       a period in which some node answered its latest poll (one that hears no node is the one cut off). A node
 //       not heard of for two poll periods is quiet: a decision that rests on what it says waits until it is heard
@@ -17,17 +17,18 @@
 //       it not there) is given a node that is not the one that stays on its shard for any request:
 //       of the shard's good nodes the one farthest on, the lowest-numbered of those as far (keep_far;
 //       without it the lowest-numbered good one); with no request there, the lowest-numbered node
-//   R10 recompute: every shard has a ready node, and on some shard no node has a usable state of the
-//       request in this attempt, by the nodes' own records or their silence, and the view has no state of it
-//       a node of it would take (holders_give: a checkpoint within C6's bounds, farther than every state of the
-//       shard a node is stuck at, held by a node there, not a dead end it remembers; in an attempt from -1 the
-//       empty state, while no node of the shard is stuck), while a step still to be made needs that shard
-//       (needed_only: its stage has not done the last step, and it is the last stage or the next stage, needed
-//       itself, does not hold the last step's input on every shard): the request's attempt goes up by one, and
-//       every node that hears of it computes from the attempt's start again: the common checkpoint (C3: the
-//       greatest step every shard has a checkpoint of on a holder that is there, written by its storage, none
-//       found at a dead end since: dead_starts, dead_ends), or the empty state when that is older than the
-//       greatest level below it has told (C5)
+//   R10 recompute: on some shard no node has a usable state of the request in this attempt, by the nodes' own
+//       records or their silence, and the view has no state of it a node of it would take (holders_give: a
+//       checkpoint within C6's bounds, farther than every state of the shard a node is stuck at, held by a node
+//       there, not a dead end it remembers; in an attempt from -1 the empty state, while no node of the shard is
+//       stuck), while a step still to be made needs that shard (needed_only: its stage has not done the last step,
+//       and it is the last stage or the next stage, needed itself, does not hold the last step's input on every
+//       shard), whether or not every shard has a ready node (recompute_loading; without it, or without
+//       empty_checkpoint or holders_give, only once every shard has one): the request's attempt goes up by one, and
+//       every node that hears of it computes from the attempt's start again: the common checkpoint (C3: the greatest
+//       step every shard has a checkpoint of on a holder that is there, written by its storage, none found at a dead
+//       end since: dead_starts, dead_ends), or the empty state when that is older than the greatest level below it
+//       has told (C5)
 //   C2  in its poll to a node whose record has no usable state of the request in this attempt, it tells the
 //       holders it counts of the node's shard's checkpoints (holders_give), and the last stage's step in this
 //       attempt it knows (C6's bound)
@@ -200,6 +201,7 @@ struct ClientProtocol {
 	bool without_node(int q, const Picture &pic) const;
 	std::vector<Move> movable(int q, const View &v, const Picture &pic) const;
 	int fetch_from(int x, int q, const View &v) const;
+	bool loading_decides() const;
 	bool all_ready(const Picture &pic) const;
 	bool without_state(int q, const View &v, const Picture &pic) const;
 	bool needed(int q, const View &v) const;

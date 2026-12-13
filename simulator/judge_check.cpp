@@ -4,11 +4,11 @@
 // reads before it; a question lost more often is asked more times, and a step's values are pulled; slower
 // links take a checkpoint's bytes longer. The other checks' times: a datagram's trip, its four links, and on
 // links that queue the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
-// protocol's periods, ticks and trips; a request computed once. Then runs: the largest checkpoint a run's
-// storage holds is within the judge's; a checkpoint a node not a giver of its shard stores counts for the
-// shard's nodes as holders_give says, and one past C6's bound only for the fixed point (World::held); a
-// counterfactual's world (World::frozen) ends no shard load; and across one-way faults a question and its
-// answer get where the relay settings let them (World::reach).
+// protocol's periods, ticks and trips; a request computed once; all-reduces in slices where they save time. Then
+// runs: the largest checkpoint a run's storage holds is within the judge's; a checkpoint a node not a giver of its
+// shard stores counts for the shard's nodes as holders_give says, and one past C6's bound only for the fixed point
+// (World::held); a counterfactual's world (World::frozen) ends no shard load; and across one-way faults a question
+// and its answer get where the relay settings let them (World::reach).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -160,6 +160,19 @@ int check_judge()
 			      u.pass == (uint64_t)(M + o.G) * u.step + (uint64_t)o.n_gen * o.G * u.decode +
 						ckpts * (uint64_t)(2 * copies / (o.net.rate_mbit * 1e6) * 1e9),
 		      buf);
+	}
+	{	// all-reduces in slices where they save time (allreduce_in_slices): with three shards a stage and three nodes
+		// on some, none (a pusher's link up would take more than a node's link down saves), so the times are those of
+		// the partial sums whole; with sixteen, a token's step and a chunk's are shorter in slices (a partial sum's
+		// 46/16 on a pusher's link up, not 15 on a node's link down), though each all-reduce takes a trip more
+		Options a = o, c = o, d = o;
+		a.set.allreduce_scatter = d.set.allreduce_scatter = false;
+		c.P = d.P = 16;
+		const World::Times ta = times(a), tc = times(c), td = times(d);
+		snprintf(buf, sizeof(buf), "all-reduces in slices: with 3 shards a stage none (a token's step %.3f s, whole %.3f s); with 16, a token's "
+			 "step %.3f s (whole %.3f s), a chunk's %.3f s (%.3f s)", t.decode / 1e9, ta.decode / 1e9, tc.decode / 1e9, td.decode / 1e9,
+			 tc.step / 1e9, td.step / 1e9);
+		check(t.decode == ta.decode && t.step == ta.step && t.pulls == ta.pulls && tc.decode < td.decode && tc.step < td.step, buf);
 	}
 	{	// one-way faults: node 0's datagrams get only to node 1, node 1's get to every node but 0, and the
 		// client's to node 2 only, node 2's not to the client. Node 0's question comes to node 1 directly and

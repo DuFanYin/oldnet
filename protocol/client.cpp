@@ -62,7 +62,7 @@ void ClientProtocol::through_others(int n, const Msg &m, bool reliable)
 {
 	const uint64_t G = lay.ns(set.gone_ms);
 	for (int r : relays_to(
-		     lay, id, n, now, set.relays, rng, [this](int x) -> const Link & { return links[x]; },
+		     lay, id, n, now, set.relays, [this](int x) -> const Link & { return links[x]; },
 		     [this](int x) { return shard_of[x]; },
 		     [&](int x) {
 			     auto h = hearers[n].find(x);
@@ -319,7 +319,7 @@ void ClientProtocol::period()
 				if (std::find(shards.begin(), shards.end(), shard_of[n]) != shards.end())
 					on_poll = on_poll && absent(n);
 			}
-		if (all_ready(pic)) {
+		if (loading_decides() || all_ready(pic)) {
 			// the start would be another if a quiet holder were not there: the recomputation waits for it; so it
 			// does while a node last known on one of the shards that is gone was not polled in the latest poll (it
 			// may be back with the shard's state)
@@ -800,10 +800,22 @@ void ClientProtocol::assign(const View &v, Picture &pic)
 	}
 }
 
-// R10: every shard has a ready node, by the view (a node assigned by this client left out). A quiet node counts:
-// that it is there through the recomputation is no more known of a node heard a moment ago, and one that goes
-// is a shard to fill (R9), whose new node takes the attempt's start, as after any node lost then. Waiting for it
-// to be heard of again holds R10 back in most periods once the shards are many and answers are lost
+// R10 decides while a shard's new node loads (recompute_loading). With the empty state a checkpoint every node holds
+// (empty_checkpoint) and the holders counted (holders_give), reachable says of a shard without a ready node, as of
+// any other, whether a node of it would take a state: in an attempt from -1 the empty state, in one from a
+// checkpoint one a holder in the view has. Waiting for every shard's new node to load decides nothing more, and the
+// stages that are there would wait with it instead of computing again
+bool ClientProtocol::loading_decides() const
+{
+	return set.recompute_loading && set.empty_checkpoint && set.holders_give;
+}
+
+// R10, without loading_decides: every shard has a ready node, by the view (a node assigned by this client left out).
+// A shard without a node then counts as one without a state, and would be recomputed in every period until its
+// node is ready. A quiet node counts: that it is there through the recomputation is no more known of a node heard a
+// moment ago, and one that goes is a shard to fill (R9), whose new node takes the attempt's start, as after any node
+// lost then. Waiting for it to be heard of again holds R10 back in most periods once the shards are many and answers
+// are lost
 bool ClientProtocol::all_ready(const Picture &pic) const
 {
 	for (int q = 0; q < lay.S; q++)

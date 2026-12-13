@@ -46,10 +46,21 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 	else if (auto it = client_links.find(n); it != client_links.end())
 		it->second.sent_to(now);
 	on_link(m.data.size());
-	if (reliable || m.data.size() > (size_t)set.datagram_max)
+	// a K_RELAY of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
+	const size_t most = (size_t)set.datagram_max + (m.h.type == K_RELAY ? sizeof(MsgHeader) : 0);
+	if (reliable || m.data.size() > most)
 		net.send(n, std::move(m));
 	else
 		net.datagram(n, std::move(m));
+}
+
+// The one node through which a large answer to endpoint n also goes, in pieces, across a one-way fault (relay_due_to):
+// the first a question to n goes through (relays), in the order every asker asks in (protocol/order.h). -1: none
+// there.
+int NodeProtocol::relay_for(int n)
+{
+	const std::vector<int> v = relays(n, 1);
+	return v.empty() ? -1 : v[0];
 }
 
 // endpoint n heard from directly within the last two poll periods
@@ -91,6 +102,7 @@ RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 		RequestState &c = requests[id_];
 		c.id = id_;
 		c.attempt = attempt;
+		c.t_attempt = now;
 		c.heard.top = attempt_start(attempt);
 		c.state.held = ready && c.heard.top < 0;
 		c.clients.last = now;
@@ -115,10 +127,12 @@ void NodeProtocol::drop_state(RequestState &c)
 	c.computing.allreduces_done = 0;
 	c.heard.told_step = -1;
 	c.heard.told_allreduces = 0;
+	c.heard.made_by.clear();
 	c.state.done = -1;
 	c.state.n_past = 0;
 	c.kept.vals.clear();
-	c.kept.coming.clear();
+	c.kept.promised.clear();
+	std::erase_if(c.kept.coming, [](const auto &k) { return k.first.kind != V_CHECKPOINT; });	// a checkpoint is of no attempt (D1)
 	unblock(c);
 	c.wait.block.clear();
 	c.transfer.asked_by.clear();
@@ -129,17 +143,17 @@ void NodeProtocol::drop_state(RequestState &c)
 void NodeProtocol::unblock(RequestState &c)
 {
 	c.wait.t_block = now;
-	c.wait.t_pulled = 0;
-	c.wait.gap = 0;
 	c.wait.asked_made = false;
+	c.wait.asked.clear();
 	c.wait.no.clear();
 	c.wait.t_no = 0;
 	c.wait.stuck = c.wait.wide = false;
 	c.wait.t_wide = 0;
 	std::erase_if(c.wait.from, [&](const auto &f) { return !c.kept.coming.count(f.first); });	// pulled, still coming
 	c.wait.pulled_at.clear();
-	c.wait.answered_in.clear();
 	c.wait.coming_until.clear();
+	c.wait.value_from.clear();
+	std::erase_if(c.wait.last_in, [&](const auto &e) { return now - e.second >= lay.ns(set.quiet_ms); });
 }
 
 // R6: the request is computed again from the attempt's start: the empty state, or the checkpoint of
@@ -159,6 +173,8 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 {
 	drop_state(c);
 	c.attempt = attempt;
+	c.t_attempt = now;
+	c.lag = RequestState::Lag{};
 	c.heard.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
 	c.checkpoints.common = c.checkpoints.below = attempt_start(attempt);	// C3: the common checkpoint belongs to an attempt
 	c.checkpoints.told.clear();
@@ -194,7 +210,7 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 		directory.link(src).heard_from(now, via < 0, heard_you, via);
 	else
 		client_links[src].heard_from(now, via < 0, heard_you, via);
-	if (m.h.type == K_VALUE)	// a value or a piece of one: this node's link is not quiet (R4)
+	if (m.h.type == K_VALUE || m.h.type == K_CHECKPOINT)	// a value or a checkpoint, or a piece of one: this node's link is not quiet (R4)
 		t_link = now;
 	switch ((Kind)m.h.type) {
 	case K_RECORD:
@@ -278,6 +294,9 @@ void NodeProtocol::tick(uint64_t t)
 	if (now - last_said >= lay.ns(set.poll_ms)) {	// R5, every poll period
 		last_said = now;
 		tell(REC_PERIODIC, directory.neighbours(shard));
+		for (auto &[k, c] : requests)	// a node caught up: its record has said so now
+			if (c.lag.caught)
+				c.lag = RequestState::Lag{};
 		versions_due();
 		// a request no client asked about for a long time goes, its checkpoints with it (C4)
 		for (auto it = requests.begin(); it != requests.end();) {
@@ -297,6 +316,7 @@ void NodeProtocol::tick(uint64_t t)
 		load_epoch++;
 		cmp.load(shard, -1, load_epoch);
 	}
+	pace();	// D3: what waits for its link up (checkpoints.cpp), when nothing wakes it for that
 	if (!ready)
 		return;
 	if (set.n_pre > 0 && lay.stage(shard) == 0)

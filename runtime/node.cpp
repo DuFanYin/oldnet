@@ -59,14 +59,16 @@ struct Stalls {
 std::string protocol_counts(const NodeProtocol &k)
 {
 	const NodeProtocol::Counts &c = k.counts;
-	char b[1200];
+	char b[1600];
 	snprintf(b, sizeof(b),
 		 "values pushed %llu (%llu bytes), by rule L %llu (%llu bytes) in %llu times; answered %llu (%llu bytes); "
 		 "checkpoints pushed %llu (%llu bytes), answered %llu (%llu bytes); pulls %llu (at once %llu times; names: partial sums %llu, "
 		 "inputs %llu, tokens %llu); said no %llu; values kept at most %llu bytes; values put together from pieces %llu, "
 		 "pieces again %llu, pieces that did not fit %llu; partial sums sent to nodes under another switch %llu (%llu bytes); "
 		 "names asked about %llu, pulled by piece %llu; pieces given when pulled by piece %llu (%llu bytes); "
-		 "rule L pushes to every taker %llu; a prompt's chunks begun ahead of the last stage at most %d",
+		 "rule L pushes to every taker %llu; a prompt's chunks begun ahead of the last stage at most %d; "
+		 "asked only to say %llu; pieces taken %llu, for a value no "
+		 "longer taken %llu; caught up %llu times; told of a value made %llu; pulled as lost by what came after them %llu",
 		 (unsigned long long)c.pushed, (unsigned long long)c.pushed_bytes, (unsigned long long)c.pushed_rule_l,
 		 (unsigned long long)c.pushed_rule_l_bytes, (unsigned long long)c.rule_l_times, (unsigned long long)c.answered,
 		 (unsigned long long)c.answered_bytes, (unsigned long long)c.checkpoints_pushed, (unsigned long long)c.checkpoints_pushed_bytes,
@@ -76,7 +78,10 @@ std::string protocol_counts(const NodeProtocol &k)
 		 (unsigned long long)c.pieces_whole, (unsigned long long)c.pieces_again, (unsigned long long)c.pieces_wrong,
 		 (unsigned long long)c.pushed_away, (unsigned long long)c.pushed_away_bytes, (unsigned long long)c.asked,
 		 (unsigned long long)c.pulled_pieces, (unsigned long long)c.repaired, (unsigned long long)c.repaired_bytes,
-		 (unsigned long long)c.pushed_rule_l_all, c.chunks_ahead_most);
+		 (unsigned long long)c.pushed_rule_l_all, c.chunks_ahead_most, (unsigned long long)c.asked_say,
+		 (unsigned long long)c.pieces_taken,
+		 (unsigned long long)c.pieces_not_taken, (unsigned long long)c.caught_behind, (unsigned long long)c.promises_kept,
+		 (unsigned long long)c.lost_by_order);
 	return b;
 }
 
@@ -159,6 +164,7 @@ int main(int argc, char **argv)
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());
 	protocol = std::make_unique<NodeProtocol>(lay, id, net, cmp, disk);
+	net.on_wake = [&protocol] { protocol->link_free(now_ns()); };
 	cmp.protocol = protocol.get();
 	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	if (plan.break_sum)

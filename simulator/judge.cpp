@@ -400,25 +400,34 @@ World::Times World::times() const
 	t.ops = 1 + requests * (int)gives;
 	if (fc.storage.on() && s.checkpoint_every > 0)
 		t.read = fc.storage.ns(t.ops, t.ops * t.checkpoint);
-	// get: a node without a state has one from a checkpoint (read), or from a node of its shard (a snapshot);
-	// then its bytes come over the links (wanted at once by the nodes of every shard its holder gives checkpoints of), and the
-	// compute side takes it
-	t.get = std::max(t.read, lay.ns(fc.snapshot_ms)) + link((double)t.checkpoint, (int)gives * per_shard) + lay.ns(fc.cb_ms);
-	// a step of T tokens: its input and its all-reduces' partial sums (pushed to every node of a stage)
+	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
+	// slices (allreduce_in_slices): then a node's link down takes 2 (P - 1) / P of a partial sum from each of a shard's
+	// nodes that push a slice (two, as many as the shard has), a pusher's link up a slice for each node of the other
+	// shards and its slice of the sum
 	const int ar = n_allreduces(lay.shard(lay.G - 1, 0), true);
 	auto partial = [&](int T) { return (double)fc.partial_bytes * T; };
 	auto input = [&](int T) { return (double)fc.hidden_bytes * T; };
-	auto values = [&](int T) { return input(T) + ar * (lay.P - 1) * partial(T); };
+	auto sliced = [&](int T) { return allreduce_in_slices(lay, (size_t)partial(T)); };
+	auto values = [&](int T) {
+		const int P = lay.P;
+		const int copies = std::max(1, std::min(per_shard, std::max(s.pushers, 2)));
+		return input(T) + ar * (sliced(T) ? std::max(per_shard * (P - 1) + 1, copies * 2 * (P - 1)) * partial(T) / P : (P - 1) * partial(T));
+	};
 	// pulls: a step's values that did not come (their push lost, or sent while a node was gone or cut off). Of
 	// each, after its push's time, nothing come: it is asked about after its wait (quiet_ms for an all-reduce's
 	// partial sum, wait_in_ms for the input), a datagram, and the answer, a datagram (larger than one, the value
 	// is not in it: the record of a node that has it); once the link has been quiet for quiet_ms its pieces are
-	// pulled from that node, a datagram, and come. (Pieces of it lost, others come, are pulled by piece: sooner.)
+	// pulled from that node, a datagram, and come. (Pieces of it lost, others come, are pulled by piece: sooner.) In
+	// slices, an all-reduce's two in turn: a slice of a partial sum, then a slice of the sum
 	auto pull = [&](uint64_t wait, double b) { return 2 * link(b, 1) + wait + lay.ns(s.quiet_ms) + 3 * link(s.datagram_max, 1); };
-	auto pulls = [&](int T) { return ar * pull(lay.ns(s.quiet_ms), partial(T)) + pull(lay.ns(s.wait_in_ms), input(T)); };
+	auto pulls = [&](int T) {
+		const uint64_t a = sliced(T) ? 2 * pull(lay.ns(s.quiet_ms), partial(T) / lay.P) : pull(lay.ns(s.quiet_ms), partial(T));
+		return ar * a + pull(lay.ns(s.wait_in_ms), input(T));
+	};
 	// step: its pieces (World::piece_ns), the head's all-reduce's included, on the slowest node, after a step
 	// of each other request (one CPU; theirs taken as chunks) and a snapshot; its values over the links, a
-	// compute side's answer for each piece; with datagrams lost or late, every one of its values pulled (far
+	// compute side's answer for each piece; its all-reduces in slices, each a trip more and an answer more (the
+	// slices' sums, added, go after the slices); with datagrams lost or late, every one of its values pulled (far
 	// more than are lost)
 	double slowest = 1;
 	for (double x : slow)
@@ -426,12 +435,37 @@ World::Times World::times() const
 	auto compute = [&](int T) { return piece_ns(T) / 1e9 * (ar + 1) * slowest; };
 	auto step = [&](int T) {
 		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + lay.ns(fc.snapshot_ms) +
-			     link(values(T), per_stage) + (ar + 1) * lay.ns(fc.cb_ms);
+			     link(values(T), per_stage) + (ar + 1) * lay.ns(fc.cb_ms) + (sliced(T) ? ar * (link(0, 1) + lay.ns(fc.cb_ms)) : 0);
 		return x + (net.loss > 0 || net.late > 0 ? pulls(T) : 0);
 	};
 	t.pulls = pulls(Tm);
 	t.step = step(Tm);
 	t.decode = step(1);
+	// get: a node without a state has one from a checkpoint (read), or from a node of its shard (a snapshot);
+	// then its bytes come over the links (wanted at once by the nodes of every shard its holder gives checkpoints of), and the
+	// compute side takes it. A checkpoint's pieces leave the giver's link up only once what else it sends has
+	// left it (D3): they wait behind the values the giver pushes meanwhile, a step's at most once a step's
+	// compute, the most a node pushes being as the one node of its shard (its partial sums to the stage, with a
+	// copy to each node of it under another switch, or in slices a slice to each node of the other shards and its
+	// slice of the sum to the stage; what the stage hands on to each node of the next stage's shard), and behind
+	// one step's of them when they begin
+	bool switches = false;
+	for (int x : lay.leaf)
+		switches = switches || x != lay.leaf[0];
+	auto pushed = [&](int T) {	// on the link up, seconds
+		const double to_stage = 1 + (switches ? per_stage - 1 : 0);
+		const double b = ar * partial(T) * (sliced(T) ? (per_shard * (lay.P - 1) + to_stage) / lay.P : to_stage) + input(T) * per_shard;
+		return (b + std::ceil(b / s.datagram_max) * sizeof(MsgHeader)) * 8 / (net.rate_mbit * 1e6);
+	};
+	double behind_values = 0, most = 0;	// the share of the time the values take, a step's
+	for (int T : { 1, Tm }) {
+		if (compute(T) > 0)
+			behind_values = std::max(behind_values, pushed(T) / compute(T));
+		most = std::max(most, pushed(T));
+	}
+	const uint64_t bytes_in = link((double)t.checkpoint, (int)gives * per_shard);
+	t.get = std::max(t.read, lay.ns(fc.snapshot_ms)) + bytes_in + (uint64_t)((double)bytes_in * behind_values) + secs(most) +
+		lay.ns(fc.cb_ms);
 	// go_on: found, got, a step's values pulled (those sent while a fault lasted; asked again as a question
 	// is), and the steps computed again before the last stage is further on: those since the state got (at
 	// most chunks_kept of the prompt and steps_kept decoding: beyond, the values they need are gone, and the

@@ -279,7 +279,7 @@ void World::piece(int n, uint32_t req_id, uint64_t run_no, uint64_t piece_no)
 	}
 	std::vector<char> partial;
 	if (r.allreduces_done < regular())	// this shard's partial sum: what any node of the shard would give
-		partial = model::bytes(model::partial(f.states[req_id].hash, r.acc, r.allreduces_done), fc.partial_bytes * r.job.T);
+		partial = model::partial_value(model::partial(f.states[req_id].hash, r.acc, r.allreduces_done), fc.partial_bytes * r.job.T, lay.P);
 	else {			// the head: the best token of this shard's rows
 		const model::Best b = model::head(r.acc, lay.rank(f.shard), lay.P, fc.vocab);
 		partial.resize(8);
@@ -289,15 +289,17 @@ void World::piece(int n, uint32_t req_id, uint64_t run_no, uint64_t piece_no)
 	const uint32_t allreduce = (uint32_t)r.allreduces_done++, state_version = r.job.state_version, load_epoch = f.load_epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
-	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, partial = std::move(partial)](NodeProtocol &k) mutable {
-		k.partial_out(now, load_epoch, req_id, state_version, step, allreduce, std::move(partial));
+	const bool sum = (int)allreduce < regular();	// not the head's: its best is taken
+	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, sum, partial = std::move(partial)](NodeProtocol &k) mutable {
+		k.partial_out(now, load_epoch, req_id, state_version, step, allreduce, std::move(partial), sum);
 	});
 	schedule(n);
 }
 
-// An all-reduce's sum: of partial sums, a value of a partial sum's size that says the hash of the partial sums in rank
-// order; of the head's partial sums, the best of them. A function of the partial sums alone. The step goes on with
-// it, and it is given back to the protocol at once (as the runtime's comes before the step's next partial sum).
+// An all-reduce's sum: of partial sums, a value of a partial sum's size whose every slice says the hash of that slice
+// of the partial sums in rank order (fake_model.h); of the head's partial sums, the best of them. A function of the
+// partial sums alone. The step goes on with it, and it is given back to the protocol at once (as the runtime's comes
+// before the step's next partial sum).
 void World::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
 	std::vector<char> out;
@@ -305,10 +307,15 @@ void World::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, u
 	for (const auto &p : partials)
 		ok = ok && p.size() == partials[0].size();
 	if (ok && (int)allreduce < w.regular()) {
-		uint64_t s = 0;
-		for (const auto &p : partials)
-			s = mix64(s, model::digest(p));
-		out = model::bytes(s, partials[0].size());
+		const size_t n = partials[0].size();
+		out.assign(n < 8 ? 8 : n, 0);
+		for (int s = 0; s < w.lay.P; s++) {
+			const ByteRange sl = slice_of(n, s, w.lay.P);
+			std::vector<const char *> ps;
+			for (const auto &p : partials)
+				ps.push_back(p.data() + sl.at);
+			model::put(out, sl.at, sl.size, model::slice_sum(ps, sl.size));
+		}
 	} else if (ok) {
 		out.assign(8, 0);
 		float best = -1;		// the head: the highest logit, the lower rank of equals
@@ -341,6 +348,38 @@ void World::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, u
 	sum_in(req_id, state_version, step, allreduce, std::move(out));
 }
 
+// A slice of an all-reduce's partial sums: that slice of the sum (as add makes it), given back to the protocol at once;
+// the step waits on for the sum
+void World::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
+			      std::vector<std::vector<char>> &&slices)
+{
+	bool ok = !slices.empty() && (int)allreduce < w.regular();
+	for (const auto &p : slices)
+		ok = ok && p.size() == slices[0].size();
+	if (!ok) {
+		char buf[200];
+		snprintf(buf, sizeof(buf), "node %d: WRONG: request %u step %d all-reduce %u: slices given that do not add up", id,
+			 req_id, step, allreduce);
+		w.log(buf);
+		return;
+	}
+	Fake &f = w.nodes[id].fake;
+	auto it = f.runs.find(req_id);
+	if (it == f.runs.end() || !it->second.waiting || it->second.job.state_version != state_version || it->second.job.step != step ||
+	    (int)allreduce != it->second.allreduces_done - 1)
+		return;
+	const size_t n = slices[0].size();
+	std::vector<const char *> ps;
+	for (const auto &p : slices)
+		ps.push_back(p.data());
+	std::vector<char> out(n, 0);
+	model::put(out, 0, n, model::slice_sum(ps, n));
+	const uint32_t load_epoch = f.load_epoch;
+	w.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, slice, s = std::move(out)]() mutable {
+		w.nodes[id].protocol->slice_made(w.now, load_epoch, req_id, state_version, step, allreduce, slice, std::move(s));
+	});
+}
+
 void World::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 {
 	Fake &f = w.nodes[id].fake;
@@ -352,9 +391,7 @@ void World::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t step
 		return;
 	r.waiting = false;
 	if ((int)allreduce < w.regular()) {
-		uint64_t s;
-		memcpy(&s, sum.data(), 8);
-		r.acc = mix64(r.acc, s);
+		r.acc = mix64(r.acc, model::sum_said(sum, w.lay.P));
 		r.ready = true;
 		w.schedule(id);
 		return;

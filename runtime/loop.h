@@ -15,6 +15,7 @@
 #include <coroutine>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -74,6 +75,8 @@ struct Loop {
 
 	// from any thread: f runs on the loop's thread, in the next pass
 	void post(std::function<void()> f);
+	// the loop's thread only: f runs at time t (now_ns) or a little after, in a pass
+	void at(uint64_t t, std::function<void()> f) { calls.emplace(t, std::move(f)); }
 
 	// the loop's thread only
 	void run(uint64_t every, const std::function<void()> &tick);	// until stop(): tick at least every `every` ns
@@ -110,6 +113,7 @@ private:
 	uint32_t gens = 0;
 	uint64_t seq = 0;
 	std::priority_queue<Timer, std::vector<Timer>, std::greater<Timer>> timers;
+	std::multimap<uint64_t, std::function<void()>> calls;	// at(): by when
 	std::vector<std::shared_ptr<Wait>> ready;
 	std::mutex mu;
 	std::vector<std::function<void()>> posted;	// under mu

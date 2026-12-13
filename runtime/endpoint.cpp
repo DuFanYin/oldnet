@@ -638,6 +638,12 @@ void Endpoint::datagram(int to, Msg &&m)
 	udp_send(udp, a, pt, m);
 }
 
+void Endpoint::wake_at(uint64_t t)
+{
+	if (on_wake)
+		loop.at(t, on_wake);
+}
+
 void Endpoint::multicast(Msg &&m)
 {
 	if (stage < 0 || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {	// not on a stage yet; too large

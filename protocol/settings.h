@@ -8,11 +8,12 @@
 struct Settings {
 	double poll_ms = 1000;		// the poll period: a node tells its record, a client polls for records
 	double quiet_ms = 20;		// nothing of a value waited for came this long (the link is quiet): what is
-					// missing of the values partly in is lost, and pulled (R4); a partial sum
-					// that has not begun to come is asked about after this long
+					// missing of the values partly in is lost, and pulled (R4); a value that has
+					// not begun to come is asked about only then (a partial sum not known to be
+					// made: after this long), and a node pulled from is waited for this long and
+					// as long as its last answer took
 	double wait_in_ms = 500;	// a stage's input, a token, not begun to come and not known to be made: asked
-					// about after this long; a value pulled whole from a node twice, none of it
-					// come: pulled from the next after this long
+					// about after this long
 	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
 	int steps_kept = 16;		// decode steps: a value made is kept until the last stage is this many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
@@ -21,13 +22,21 @@ struct Settings {
 					// the most up to this that fit its memory: runtime/budget.h)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int ahead_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
-	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes)
+	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes; a slice of an
+					// all-reduce two at least: NodeProtocol::pushers_of)
+	bool allreduce_scatter = true;	// an all-reduce goes in slices where they save time: a slice of each partial
+					// sum to each shard of the stage, which adds its slice of all and gives the stage
+					// that (V_PARTIAL; false: each partial sum whole to the whole stage, to compare)
+	double scatter_ms = 1;		// ... where they take a node's busiest link this much less time than the partial
+					// sums whole, at link_mbit: the trip the slices' sums take after the slices, and
+					// their adding (allreduce_in_slices; negative: also where they take longer, to test)
 	double trip_ms = 20;		// rule L: a value a node had none of, pulled this long after it was computed
 					// (and after the node began to wait for it): the push did not reach that node
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
 	bool relay = true;
-	int relays = 4;			// nodes a question is also sent through, to a node not heard from
+	int relays = 4;			// nodes a question is also sent through, to a node not heard from (a
+					// large answer: one, NodeProtocol::relay_for)
 	bool guard = true;		// R9's node side: a node checks an assignment before it leaves its shard
 					// (false, an experiment: it takes any)
 	bool keep_far = true;		// the node that stays on a shard: the one farthest on (false, an
@@ -45,11 +54,14 @@ struct Settings {
 	// through others only every few periods (false: each left out, to compare)
 	bool push_there = true, relay_direct = true, relay_heard = true;
 	// the client (docs/protocol.md): it asks a node's neighbours of it before it takes the node to be gone
-	// (ask_neighbours); a question goes through the nodes known to hear the one asked before others
-	// (relay_known: a node's too); a recomputation does not start from a checkpoint found at a dead end until
+	// (ask_neighbours: its questions go through those first, as a node's go through those known to hear the one
+	// asked); a recomputation does not start from a checkpoint found at a dead end until
 	// a new holder says it has it (dead_starts); a shard without a usable state has it recompute only when a
-	// step still to be made needs the shard (needed_only). False: each left out, to compare
-	bool ask_neighbours = true, relay_known = true, dead_starts = true, needed_only = true;
+	// step still to be made needs the shard (needed_only); it recomputes while a shard's new node loads
+	// (recompute_loading: with empty_checkpoint and holders_give, which say of a shard without a ready node whether
+	// a node of it would take a state; without them it waits for every shard to have a ready node). False: each
+	// left out, to compare
+	bool ask_neighbours = true, dead_starts = true, needed_only = true, recompute_loading = true;
 	// a decision that depends on a quiet node (not heard of for two poll periods) waits until it is heard of
 	// again or gone (quiet_waits); a node gone is polled every 2, 4, 8 ... periods up to backoff_max (0: every
 	// period), and every period while a pending decision rests on it: 16 at most finds a node that comes back

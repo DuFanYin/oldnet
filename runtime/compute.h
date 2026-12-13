@@ -44,6 +44,8 @@ struct RealCompute : Compute {
 	void compute(Job &&j) override;
 	void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 	void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
+	void add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
+		       std::vector<std::vector<char>> &&slices) override;
 	void forget(uint32_t req_id) override;
 	void snapshot(uint32_t req_id, uint32_t state_version) override;
 	void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) override;
@@ -89,6 +91,9 @@ private:
 		bool has_sum = false, has_partials = false;
 		std::vector<char> sum;
 		std::vector<std::vector<char>> partials;
+		bool has_slices = false;	// a slice of the partial sums to add meanwhile (the step waits on)
+		uint32_t slice = 0;
+		std::vector<std::vector<char>> slices;
 		std::atomic<bool> finished{ false };
 		std::thread th;
 		std::unique_ptr<State> st;	// its thread's
@@ -135,8 +140,9 @@ private:
 		std::vector<std::vector<char>> parts;
 	};
 	bool wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
-		      Given &given, uint64_t &cpu_ns);
+		      bool sum, Given &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
+	std::vector<char> slice_sum(const RequestThread &c, const Job &j, uint32_t allreduce, std::vector<std::vector<char>> &&slices);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
 	// the step could not be done or the state not taken: the protocol is told the state is gone

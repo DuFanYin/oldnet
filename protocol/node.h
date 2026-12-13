@@ -25,8 +25,10 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -37,8 +39,14 @@
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/order.h"
 #include "protocol/relay.h"
 #include "protocol/request.h"
+
+// An all-reduce of partial sums of `bytes` bytes on this layout: whether it goes in slices, and the bytes it puts on a
+// node's busiest link, whole or in slices (steps.cpp)
+bool allreduce_in_slices(const Layout &lay, size_t bytes);
+double allreduce_link_bytes(const Layout &lay, size_t bytes, bool slices);
 
 struct NodeProtocol {
 	const Layout &lay;
@@ -70,7 +78,7 @@ struct NodeProtocol {
 	// what this node heard from the clients heard from, and sent them, as the directory has it of the nodes
 	// (relay.h); one not heard of for Settings::expire_s goes
 	std::map<int, Link> client_links;
-	uint64_t t_link = 0;		// when a value or a piece of one last came: until quiet_ms after it, this
+	uint64_t t_link = 0;		// when a value or a checkpoint, or a piece of one, last came: until quiet_ms after it, this
 					// node's link down is not quiet (R4)
 	std::map<uint32_t, RequestState> requests;
 	// the checkpoints this node's storage holds (C1, C2, C4): by request, (shard, step) -> when put, and whether
@@ -80,13 +88,31 @@ struct NodeProtocol {
 		bool written = false;
 	};
 	std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, HeldCheckpoint>> checkpoints;
-	// D3, on its way: given when asked: (request, shard, step, to whom) -> until when it is on its way
-	std::map<std::tuple<uint32_t, int32_t, int32_t, int>, uint64_t> checkpoints_given;
+	// D3, on its way: a checkpoint this node gives, to a node: (request, shard, step, to whom). Its pieces wait to
+	// leave this node's link up behind everything else it sends (later), then are on their way until they
+	// have left it, as it reckons
+	using Giving = std::tuple<uint32_t, int32_t, int32_t, int>;
+	struct Going {
+		int waiting = 0;	// its datagrams in `later`
+		uint64_t until = 0;	// when the last of them has left the link up
+	};
+	std::map<Giving, Going> going;
+	struct Later {
+		Giving g;
+		int dst;		// the node it goes to (a whole one passed on: the node that passes it on)
+		Msg m;			// a piece, or the whole checkpoint
+		bool reliable = false;	// ... the whole, passed on by another node (or of more pieces than a value has)
+	};
+	std::deque<Later> later;	// in the order they go
+	// ... the bytes of those given lately (read, or pushed): kept while their pieces wait, and wait_in_ms after the
+	// last has left (until the next poll period), for the pieces pulled again
+	std::map<std::tuple<uint32_t, int32_t, int32_t>, std::shared_ptr<const std::vector<char>>> given;
+	uint64_t wake = 0;		// when it asked to be woken for them (Net::wake_at; 0: not asked)
 	// ... being read from the storage, (request, shard, step): the nodes that pulled it meanwhile, each
-	// with the node its pull came through (-1: directly), sent it once it is read the way each pull came;
-	// whether this node would start from it (C6)
+	// with the node its pull came through (-1: directly) and the pieces it wants (WANT_ALL: all), sent
+	// them once it is read the way each pull came; whether this node would start from it (C6)
 	struct Reading {
-		std::set<std::pair<int, int>> to;
+		std::map<std::pair<int, int>, Want> to;
 		bool start = false;
 	};
 	std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> reading;
@@ -115,14 +141,23 @@ struct NodeProtocol {
 							// the times it pulled, those at once (values.cpp)
 		uint64_t pulled_partials = 0, pulled_inputs = 0, pulled_tokens = 0;	// names pulled: an all-reduce's
 							// partial sum or sum, what a stage hands on, a token
-		uint64_t asked = 0;			// ... of them asked about, none of it in (WANT_ASK)
+		uint64_t asked = 0;			// ... of them asked about, none of it in (WANT_ASK, WANT_SAY)
+		uint64_t asked_say = 0;			// ... of those, asked only to say (WANT_SAY)
 		uint64_t pulled_pieces = 0;		// ... of them whose pieces were pulled from one node
 							// (WANT_ALL, WANT_THESE)
 		uint64_t repaired = 0, repaired_bytes = 0;	// pieces given when pulled by piece (WANT_THESE)
 		uint64_t partials_whole_bytes = 0;	// partial sums and sums given whole when pulled (not by piece)
+		uint64_t allreduce_in_bytes = 0;	// bytes of partial sums and sums (or their slices) that came to it
+		uint64_t allreduce_sums = 0;		// all-reduces that came to their sum here
 		uint64_t said_no = 0;			// answers that what was pulled is not here, or not given now
 		uint64_t pieces_whole = 0;		// values put together from pieces
 		uint64_t pieces_again = 0, pieces_wrong = 0;	// pieces that came again; that did not fit
+		uint64_t pieces_taken = 0, pieces_not_taken = 0;	// pieces that came and were taken (new); that came
+							// for a value this node no longer takes (it has it whole, or its step went)
+		uint64_t caught_behind = 0;		// times this node began catching up (catching_up)
+		uint64_t promises_kept = 0;		// nodes told of a value made that they asked about before (promise)
+		uint64_t lost_by_order = 0;		// values whose missing pieces were pulled as lost by what came after
+							// them from the nodes that send them (sender_passed), the link not quiet
 		uint64_t refused = 0, moves = 0;	// assignments not taken, taken
 		uint64_t held_most = 0, held_most_request = 0;	// bytes of values kept: all requests, one
 		uint64_t held_now = 0;			// ... at the last measure
@@ -146,10 +181,13 @@ struct NodeProtocol {
 	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<CheckpointHeld> &checkpointed = {});
 	void message(uint64_t t, Msg &&m);	// m.h.src: the sender (>= lay.N: a client)
 	void tick(uint64_t t);			// at least every tick_ns()
+	// sum: the stage's partial sums are added (false: the head's, whose best is taken); only a sum goes in slices
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
-		      std::vector<char> &&partial);
+		      std::vector<char> &&partial, bool sum = true);
 	void sum_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
 		      std::vector<char> &&sum);
+	void slice_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
+			uint32_t slice, std::vector<char> &&sum);
 	void done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, Done &&d);
 	void snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t n_past,
 			    std::vector<char> &&blob);
@@ -158,6 +196,7 @@ struct NodeProtocol {
 	void checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data);
 	void checkpoint_written(uint64_t t, uint32_t req_id, int32_t q, int32_t step);	// the storage wrote it
 	void lost(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version);	// the compute side lost the state
+	void link_free(uint64_t t);		// asked for (Net::wake_at): its link up is free, as it reckons
 	uint64_t tick_ns() const { return lay.ns(set.tick_ms); }
 
 	// the definitions (all of them functions of records)
@@ -210,6 +249,7 @@ struct NodeProtocol {
 	Msg token_msg(const RequestState &c, int32_t step, const Token &t) const;
 	Msg request_msg(const RequestState &c) const;
 	void value_in(RequestState &c, Msg &&m);
+	bool piece_in(RequestState &c, const Name &n, Msg &m);
 	bool takes(const RequestState &c, const Name &n, const Msg &m) const;
 	void request_in(RequestState &c, const Msg &m);
 	void shape_in(RequestState &c, int32_t M, int32_t last);
@@ -227,22 +267,37 @@ struct NodeProtocol {
 	bool lags(const RequestState &c) const;
 	bool dead_end(const RequestState &c, const Name &n) const;
 	bool made(const RequestState &c, const Name &n) const;
+	int64_t making_order(const Name &n) const;
+	void made_by_in(RequestState &c, int x, const Name &n, const Msg &m);
+	bool passed(const RequestState &c, const Name &n, int x) const;
+	int sender_passed(const RequestState &c, const Name &t) const;
+	int32_t sent_from(const Name &n) const;
 	bool all_made(const RequestState &c) const;
 	void wait_for(RequestState &c);
 	bool quiet() const { return now - t_link >= lay.ns(set.quiet_ms); }
 	uint64_t wait_of(const Name &n) const;
+	Name in_group(const Name &n) const;
+	bool still_coming(const RequestState &c) const;
+	uint64_t answer_time(const RequestState &c, int x) const;
+	bool overdue(const RequestState &c, int x) const;
+	bool pusher_of(const RequestState &c, int x, const Name &n) const;
+	bool ask_due(const RequestState &c, int x) const;
+	bool asked_for(const RequestState &c, const Name &grp) const;
 	void pull(RequestState &c);
 	void pull_pieces(RequestState &c);
 	bool has_by_evidence(const RequestState &c, const Name &n, int x) const;
 	Name pulled_as(const RequestState &c, const Name &n) const;
-	std::vector<int> ask_order(std::vector<int> v, const std::function<int(int)> &has, const std::function<bool(int)> &busy) const;
+	std::vector<int> ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has, const std::function<bool(int)> &busy) const;
 	void trim(RequestState &c);
 	void measure();
 
 	// steps.cpp
 	void advance(RequestState &c);
 	void try_sum(RequestState &c);
+	void try_slices(RequestState &c);
 	void summed(RequestState &c, uint32_t allreduce, Value &sum);
+	void summed_slices(RequestState &c, uint32_t allreduce);
+	void gone_partials(RequestState &c, uint32_t allreduce);
 	int32_t top(const RequestState &c) const;
 	bool has_input(const RequestState &c, int32_t i) const;
 	void tick_request(RequestState &c);
@@ -257,6 +312,7 @@ struct NodeProtocol {
 
 	// relay.cpp
 	std::vector<int> relays(int n, int most);
+	int relay_for(int n);	// node.cpp
 	bool relay_due_to(int n);
 	void ask_to(int n, Msg &&m);
 	void answer(int n, Msg &&m, bool reliable);
@@ -278,15 +334,24 @@ struct NodeProtocol {
 	std::vector<int> checkpoint_holders(const RequestState &c, const Name &n) const;
 	std::vector<int> checkpoint_asked(RequestState &c, const Name &n);
 	bool keeps_checkpoints_of(int32_t q) const;
-	// D3 on its way: a pull of a checkpoint this node has, answered later; its read off the loop
-	bool give_checkpoint(const RequestState &c, const Name &n, int src);
+	// D3 on its way: a pull of a checkpoint this node has, answered later; its read off the loop; its pieces, sent
+	// when nothing else waits for this node's link up; whether one is on its way to a node, and for how long
+	bool give_checkpoint(const RequestState &c, const Want &w, int src);
+	void answer_checkpoint(const RequestState &c, int32_t q, int32_t step, int src, int through, const std::vector<char> &data,
+			       const Want &w);
 	Reading &read_checkpoint(uint32_t req_id_, int32_t q, int32_t step);
+	size_t send_checkpoint(const Giving &g, int through, const Msg &m, const Want *w, bool push);
+	void pace();
+	bool checkpoint_coming(const Giving &g) const;
+	uint64_t checkpoint_until(const Giving &g) const;
+	void unsend(uint32_t req_id_, int32_t below);
 	// C1 take and keep
 	void held_checkpoints(const std::vector<CheckpointHeld> &held);
 	void take_checkpoint(RequestState &c, int32_t step);
 	void checkpoint_ready(RequestState &c, std::vector<char> &&blob);
 	void keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, std::vector<char> data);
 	void checkpoint_msg(RequestState &c, Msg &m);
+	bool keeps_checkpoint(const RequestState &c, int32_t q, int32_t step) const;
 	// C2 tell
 	std::vector<CheckpointSaid> checkpoints_said(uint32_t req_id_) const;
 	// C3 the common checkpoint, as a poll tells it
@@ -310,18 +375,28 @@ struct NodeProtocol {
 	void take_empty(RequestState &c);
 	void restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from);
 	bool checkpoint_dead_end(const RequestState &c, const Name &n) const;
+	void checkpoint_pieces(RequestState &c, const Name &n, bool quiet_link, std::map<int, std::vector<Want>> &by);
 
 	// push.cpp
 	bool pushes_by_record(const RequestState &c) const { return pushes_by_record(c, id, false); }
-	bool pushes_by_record(const RequestState &c, int x, bool output) const;
+	bool pushes_by_record(const RequestState &c, int x, bool output, int most = -1) const;
+	int pushers_of(const Name &n) const;
+	bool catching_up(const RequestState &c, int x) const;
+	void lag_begins(RequestState &c);
 	std::vector<int> push_to(const RequestState &c, const std::vector<int> &takers, bool &all) const;
 	void push(RequestState &c, const Name &n, Value &v);
+	void push_slices(RequestState &c, uint32_t allreduce, int32_t step);
+	void promise(RequestState &c, const Name &n, int src, bool ask);
+	void keep_promises(RequestState &c, const Name &n, const std::function<Msg()> &msg_of, bool fits, const std::function<bool(int)> &pushed);
+	void made_value(RequestState &c, const Name &n, Value &v);
 	void count_push(bool by_rule_l, size_t bytes);
 	void late(RequestState &c, int src, uint64_t born, size_t bytes, int32_t waited_ms, bool sent_there);
 	size_t send_pieces(int x, const Msg &m, const Want *w, size_t *pieces = nullptr);
 	size_t send_these(int x, std::vector<Msg> &&ps);
+	size_t relay_pieces(int r, int x, const std::vector<Msg> &ps);
 	void on_its_way(Coming &k, const Name &n, const Msg &m) const;
 	void send_in_turn(const std::vector<int> &xs, const Msg &m);
+	void send_in_turn(const std::vector<std::pair<int, const Msg *>> &to);
 	// the access switches (they do not route multicast): whether the layout has more than one, and by
 	// (switch, stage) how many nodes under it have their home shard on the stage
 	bool switches = false;

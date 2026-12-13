@@ -148,6 +148,25 @@ void RealCompute::sum_in(uint32_t req_id, uint32_t state_version, int32_t step, 
 	c.cv.notify_all();
 }
 
+void RealCompute::add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
+			    std::vector<std::vector<char>> &&slices)
+{
+	auto it = requests.find(req_id);
+	if (it == requests.end())
+		return;
+	RequestThread &c = *it->second;
+	{
+		std::lock_guard<std::mutex> g(c.mu);
+		if (!c.waiting || c.has_sum || c.has_partials || c.has_slices || c.w_state_version != state_version || c.w_step != step ||
+		    c.w_allreduce != allreduce)
+			return;
+		c.slices = std::move(slices);
+		c.slice = slice;
+		c.has_slices = true;
+	}
+	c.cv.notify_all();
+}
+
 void RealCompute::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
 	auto it = requests.find(req_id);
@@ -267,10 +286,10 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 	}
 }
 
-// Wait at an all-reduce, the CPU held: the partial sum to the protocol, the CPU given up, the sum or the partial sums
-// taken (or the step left: false), the CPU taken again.
+// Wait at an all-reduce, the CPU held: the partial sum to the protocol (sum: one added, not the head's best), the CPU
+// given up, the sum or the partial sums taken (or the step left: false), the CPU taken again.
 bool RealCompute::wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
-			   Given &out, uint64_t &cpu_ns)
+			   bool sum, Given &out, uint64_t &cpu_ns)
 {
 	{
 		std::lock_guard<std::mutex> g(c.mu);
@@ -282,25 +301,68 @@ bool RealCompute::wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, 
 		c.w_step = j.step;
 		c.w_allreduce = allreduce;
 	}
-	later([load_epoch_, req_id = c.id, state_version = j.state_version, step = j.step, allreduce, p = std::move(partial_)](NodeProtocol &k) mutable {
-		k.partial_out(now_ns(), load_epoch_, req_id, state_version, step, allreduce, std::move(p));
+	later([load_epoch_, req_id = c.id, state_version = j.state_version, step = j.step, allreduce, sum, p = std::move(partial_)](NodeProtocol &k) mutable {
+		k.partial_out(now_ns(), load_epoch_, req_id, state_version, step, allreduce, std::move(p), sum);
 	});
 	cpu.unlock();
 	bool got;
-	{
-		std::unique_lock<std::mutex> g(c.mu);
-		c.cv.wait(g, [&] { return c.has_sum || c.has_partials || no < c.cut; });
-		got = c.has_sum || c.has_partials;
-		out.partials = c.has_partials;
-		out.sum = std::move(c.sum);
-		out.parts = std::move(c.partials);
-		c.waiting = false;
-		c.has_sum = c.has_partials = false;
+	for (;;) {
+		std::vector<std::vector<char>> slices;
+		uint32_t slice;
+		{
+			std::unique_lock<std::mutex> g(c.mu);
+			c.cv.wait(g, [&] { return c.has_sum || c.has_partials || c.has_slices || no < c.cut; });
+			if (c.has_sum || c.has_partials || no < c.cut) {
+				got = c.has_sum || c.has_partials;
+				out.partials = c.has_partials;
+				out.sum = std::move(c.sum);
+				out.parts = std::move(c.partials);
+				c.waiting = false;
+				c.has_sum = c.has_partials = c.has_slices = false;
+				c.slices.clear();
+				break;
+			}
+			slices = std::move(c.slices);
+			slice = c.slice;
+			c.has_slices = false;
+		}
+		// a slice of the partial sums: added with the CPU held, as the node's work, and given back; the step waits on
+		const uint64_t c0 = now_ns();
+		cpu.lock(c.claim);
+		cpu_ns += now_ns() - c0;
+		std::vector<char> s;
+		slot.runner->outside([&] {
+			s = slice_sum(c, j, allreduce, std::move(slices));
+			return (uint64_t)(plan.lay.P + 1) * s.size();	// the slices read, the sum written
+		});
+		cpu.unlock();
+		if (!s.empty())
+			later([load_epoch_, req_id = c.id, state_version = j.state_version, step = j.step, allreduce, slice, s = std::move(s)](NodeProtocol &k) mutable {
+				k.slice_made(now_ns(), load_epoch_, req_id, state_version, step, allreduce, slice, std::move(s));
+			});
 	}
 	const uint64_t c0 = now_ns();
 	cpu.lock(c.claim);
 	cpu_ns += now_ns() - c0;
 	return got;
+}
+
+// A slice of the partial sums added as sum_of adds them (break_sum too): that slice of the sum (empty: they cannot be
+// added, logged)
+std::vector<char> RealCompute::slice_sum(const RequestThread &c, const Job &j, uint32_t allreduce, std::vector<std::vector<char>> &&slices)
+{
+	if (plan.break_sum == 1)
+		std::reverse(slices.begin(), slices.end());
+	std::string why;
+	std::vector<char> s = reduce_partials(slices, false, why);
+	if (plan.break_sum == 2) {
+		float *v = (float *)s.data();
+		for (size_t i = 0; i < s.size() / sizeof(float); i++)
+			v[i] = nextafterf(v[i], INFINITY);
+	}
+	if (s.empty())
+		logf("WRONG: request %u step %d all-reduce %u: a slice: %s", c.id, j.step, allreduce, why.c_str());
+	return s;
 }
 
 // The all-reduce's sum: as given, or the partial sums given added (reduce_partials), and then given back to the
@@ -395,7 +457,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 		{
 			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size()));
 			const uint64_t w0 = now_ns();
-			const bool ok = rc.wait_sum(c, no, load_epoch, j, (uint32_t)(2 * (il - first) + k), std::move(p), given, spent.cpu_waited);
+			const bool ok = rc.wait_sum(c, no, load_epoch, j, (uint32_t)(2 * (il - first) + k), std::move(p), true, given, spent.cpu_waited);
 			spent.waited += now_ns() - w0;
 			return ok;
 		}
@@ -463,7 +525,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 			memcpy(p.data() + 4, &out.logits[i], 4);
 			const uint64_t w0 = now_ns();
 			Given given;
-			const bool ok = wait_sum(c, no, load_epoch_, j, head_allreduces(slice), std::move(p), given, spent.cpu_waited);
+			const bool ok = wait_sum(c, no, load_epoch_, j, head_allreduces(slice), std::move(p), false, given, spent.cpu_waited);
 			spent.waited += now_ns() - w0;
 			if (!ok)
 				return false;

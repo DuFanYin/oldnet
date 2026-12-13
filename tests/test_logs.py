@@ -48,6 +48,18 @@ class Counts(unittest.TestCase):
         old = counts_of(PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0")
         self.assertNotIn("values_whole", old)
         self.assertNotIn("asked", old)
+        self.assertNotIn("asked_say", c)
+        self.assertNotIn("lost_by_order", c)
+
+    def test_asked_and_waited_for(self):
+        c = counts_of(PROTOCOL + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
+                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
+                      "pulled by piece 5; pieces given when pulled by piece 9 (10800 bytes); rule L pushes to every "
+                      "taker 2; asked only to say 4; pieces taken 70, for a value no longer taken 8; caught up 2 "
+                      "times; told of a value made 3; pulled as lost by what came after them 11")
+        self.assertEqual((c["asked"], c["asked_say"], c["pieces_taken"], c["pieces_not_taken"], c["caught_behind"],
+                          c["promises_kept"], c["lost_by_order"]),
+                         (7, 4, 70, 8, 2, 3, 11))
 
     def test_pushed_away(self):
         pieces = PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0"

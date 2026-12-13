@@ -5,14 +5,19 @@
 //
 // A shard's state of a request is a hash, at first of the shard. A step's input (its position,
 // its tokens, what the stage before handed on) is the same on every shard of a stage. At each all-reduce a
-// shard's partial sum is a hash of its state and of the step so far; the sum is a hash of the partial sums in rank
-// order (a value of a partial sum's size that says it). What the stage hands on is a hash of the step at its end, the same on every shard; a shard's
+// shard's partial sum is a hash of its state and of the step so far, said in each of its P slices (as the protocol
+// cuts it: protocol/msg.h, slice_of); slice s of the sum is a hash of slice s of the partial sums in rank order (a
+// value of a slice's size that says it): as a sum added word by word, the sum's slice is the sum of the slices, so
+// the sum is the same bits whether added whole or slice by slice. The step takes in what each slice of the sum says.
+// What the stage hands on is a hash of the step at its end, the same on every shard; a shard's
 // state takes the step in. In the last stage a step whose head runs has one more all-reduce: a shard's partial sum
 // is the best token of its rows and its logit, and the best of the partial sums is the step's token.
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <vector>
+
+#include "protocol/msg.h"
 
 inline uint64_t mix64(uint64_t a, uint64_t b)
 {
@@ -71,6 +76,51 @@ inline uint64_t input(int32_t pos, const std::vector<int32_t> &tokens, uint64_t 
 	return mix64(d, hidden_digest);
 }
 inline uint64_t partial(uint64_t state, uint64_t acc, int allreduce) { return mix64(mix64(state, acc), (uint64_t)allreduce); }
+
+// what n bytes that say h say: h, as much of it as they hold
+inline uint64_t head_of(uint64_t h, size_t n)
+{
+	uint64_t x = 0;
+	memcpy(&x, &h, n < 8 ? n : 8);
+	return x;
+}
+inline void put(std::vector<char> &d, size_t at, size_t n, uint64_t h) { memcpy(d.data() + at, &h, n < 8 ? n : 8); }
+// a partial sum of n bytes that says h: in each of its P slices, h mixed with the slice's number, then zeros
+inline std::vector<char> partial_value(uint64_t h, size_t n, int P)
+{
+	std::vector<char> d(n < 8 ? 8 : n, 0);
+	for (int s = 0; s < P; s++) {
+		const ByteRange sl = slice_of(n, s, P);
+		put(d, sl.at, sl.size, mix64(h, (uint64_t)s));
+	}
+	return d;
+}
+// the digest of slice s of n bytes of partial_value(h, n, P), without making them
+inline uint64_t digest_of_slice(uint64_t h, size_t n, int s, int P)
+{
+	const ByteRange sl = slice_of(n, s, P);
+	return digest_words(sl.size, [h, s](size_t i) { return i == 0 ? mix64(h, (uint64_t)s) : 0; });
+}
+// what slice s of the sum says, of that slice (n bytes) of each partial sum in rank order
+inline uint64_t slice_sum(const std::vector<const char *> &slices, size_t n)
+{
+	uint64_t h = 0;
+	for (const char *p : slices)
+		h = mix64(h, digest(p, n));
+	return h;
+}
+// what a sum says: what each of its P slices says
+inline uint64_t sum_said(const std::vector<char> &sum, int P)
+{
+	uint64_t h = 0;
+	for (int s = 0; s < P; s++) {
+		const ByteRange sl = slice_of(sum.size(), s, P);
+		uint64_t x = 0;
+		memcpy(&x, sum.data() + sl.at, sl.size < 8 ? sl.size : 8);
+		h = mix64(h, x);
+	}
+	return h;
+}
 inline uint64_t hidden(uint64_t acc) { return mix64(acc, 0x41dd); }
 inline uint64_t next_state(uint64_t state, uint64_t acc) { return mix64(state, acc); }
 

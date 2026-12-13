@@ -6,7 +6,8 @@ static void put_names(Writer &w, const std::vector<Name> &names)
 	for (const Name &n : names) {
 		w.put<uint8_t>(n.kind);
 		w.put<uint8_t>(n.allreduce);
-		w.put<uint16_t>(0);
+		w.put<uint8_t>(n.slice);
+		w.put<uint8_t>(0);
 		w.put<int32_t>(n.at);
 		w.put<int32_t>(n.step);
 	}
@@ -21,7 +22,8 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 	for (Name &n : names) {
 		n.kind = r.get<uint8_t>();
 		n.allreduce = r.get<uint8_t>();
-		r.get<uint16_t>();
+		n.slice = r.get<uint8_t>();
+		r.get<uint8_t>();
 		n.at = r.get<int32_t>();
 		n.step = r.get<int32_t>();
 	}
@@ -31,7 +33,7 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 // a Said's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint
 static uint32_t said_bits(const Said &s)
 {
-	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u);
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u);
 }
 
 static void said_from_bits(Said &s, uint32_t b)
@@ -39,6 +41,7 @@ static void said_from_bits(Said &s, uint32_t b)
 	s.usable = b & 1;
 	s.has_input = b & 2;
 	s.getting = b & 4;
+	s.catching = b & 8;
 }
 
 std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
@@ -195,7 +198,8 @@ std::vector<char> pack_wants(const std::vector<Want> &wants)
 	for (const Want &x : wants) {
 		w.put<uint8_t>(x.name.kind);
 		w.put<uint8_t>(x.name.allreduce);
-		w.put<uint16_t>(x.how);
+		w.put<uint8_t>((uint8_t)x.how);
+		w.put<uint8_t>(x.name.slice);
 		w.put<int32_t>(x.name.at);
 		w.put<int32_t>(x.name.step);
 		if (x.how == WANT_THESE) {
@@ -217,10 +221,11 @@ bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
 	for (Want &x : wants) {
 		x.name.kind = r.get<uint8_t>();
 		x.name.allreduce = r.get<uint8_t>();
-		x.how = r.get<uint16_t>();
+		x.how = r.get<uint8_t>();
+		x.name.slice = r.get<uint8_t>();
 		x.name.at = r.get<int32_t>();
 		x.name.step = r.get<int32_t>();
-		if (x.how > WANT_THESE)
+		if (x.how > WANT_SAY)
 			return false;
 		if (x.how == WANT_THESE) {
 			x.count = r.get<uint16_t>();

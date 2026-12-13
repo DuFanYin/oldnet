@@ -223,7 +223,25 @@ Result run(const Options &o, uint64_t seed, bool print)
 				cs.pieces_again += k->counts.pieces_again;
 				cs.rule_l_times += k->counts.rule_l_times, cs.answered_bytes += k->counts.answered_bytes;
 				cs.partials_whole_bytes += k->counts.partials_whole_bytes;
+				cs.allreduce_in_bytes += k->counts.allreduce_in_bytes, cs.allreduce_sums += k->counts.allreduce_sums;
+				cs.pieces_taken += k->counts.pieces_taken, cs.pieces_not_taken += k->counts.pieces_not_taken;
+				cs.asked_say += k->counts.asked_say, cs.caught_behind += k->counts.caught_behind;
+				cs.promises_kept += k->counts.promises_kept, cs.lost_by_order += k->counts.lost_by_order;
 			}
+		// said only when there were any: the pieces the nodes took and those that came for a value no longer taken;
+		// the names asked only to say; the times a node began catching up; the nodes told of a value made that they
+		// asked about before; the values pulled as lost by what came after them from their senders, the link not quiet
+		std::string waits;
+		if (cs.pieces_not_taken)
+			waits += " taken=" + std::to_string(cs.pieces_taken) + " not_taken=" + std::to_string(cs.pieces_not_taken);
+		if (cs.asked_say)
+			waits += " asked_say=" + std::to_string(cs.asked_say);
+		if (cs.caught_behind)
+			waits += " caught_behind=" + std::to_string(cs.caught_behind);
+		if (cs.promises_kept)
+			waits += " promised=" + std::to_string(cs.promises_kept);
+		if (cs.lost_by_order)
+			waits += " by_order=" + std::to_string(cs.lost_by_order);
 		std::string storage;	// fetches cut, the storage's checkpoints, what no client was sent: said only when there were any
 		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
 			char b[160];
@@ -246,7 +264,7 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       "recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f pre=%d pre0=%d "
 		       "late_cbs=%llu mem_mb=%.1f pushed=%llu pushed_rule_l=%llu answered=%llu pulls=%llu said_no=%llu asked=%llu "
-		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f%s%s%s\n",
+		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f allreduce_in_kb=%.2f%s%s%s%s\n",
 		       r.ok, (unsigned long long)seed, w.lay.N, w.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)w.delivered, (unsigned long long)w.dropped, w.bytes / 1e6, (unsigned long long)w.no,
@@ -255,8 +273,8 @@ Result run(const Options &o, uint64_t seed, bool print)
 		       (unsigned long long)cs.pushed_rule_l, (unsigned long long)cs.answered, (unsigned long long)cs.pulls,
 		       (unsigned long long)cs.said_no, (unsigned long long)cs.asked, (unsigned long long)cs.pulled_pieces,
 		       (unsigned long long)cs.repaired, (unsigned long long)cs.pieces_again, (unsigned long long)cs.rule_l_times, cs.answered_bytes / 1e6,
-		       cs.partials_whole_bytes / 1e6,
-		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", storage.c_str(), why.c_str());
+		       cs.partials_whole_bytes / 1e6, cs.allreduce_sums ? cs.allreduce_in_bytes / 1e3 / cs.allreduce_sums : 0.0,
+		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", waits.c_str(), storage.c_str(), why.c_str());
 	}
 	// the clients that have every token say so now, the nodes' states looked at (--done-at-once: they
 	// said so at once); within three and a half poll periods (the client's next poll, and lost ones) of

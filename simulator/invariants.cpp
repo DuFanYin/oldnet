@@ -29,10 +29,15 @@ Reference World::reference(uint32_t req_id, const std::vector<int32_t> &prompt, 
 			if (lay.P < 2)
 				acc = mix64(acc, st[lay.shard(g, 0)]);
 			for (int j = 0; j < regular(); j++) {
-				uint64_t s = 0;
-				for (int k = 0; k < lay.P; k++)
-					s = mix64(s, model::digest_of_bytes(model::partial(st[lay.shard(g, k)], acc, j), fc.partial_bytes * T));
-				acc = mix64(acc, s);
+				const size_t n = fc.partial_bytes * T;
+				uint64_t said = 0;
+				for (int sl = 0; sl < lay.P; sl++) {
+					uint64_t s = 0;
+					for (int k = 0; k < lay.P; k++)
+						s = mix64(s, model::digest_of_slice(model::partial(st[lay.shard(g, k)], acc, j), n, sl, lay.P));
+					said = mix64(said, model::head_of(s, slice_of(n, sl, lay.P).size));
+				}
+				acc = mix64(acc, said);
 			}
 			if (g == lay.G - 1 && r.div.final(i)) {
 				model::Best best{ NO_TOKEN, -1 };

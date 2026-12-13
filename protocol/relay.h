@@ -47,12 +47,13 @@ struct Link {
 	bool relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there);
 };
 
-// The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a client's: up
-// to `most` of the nodes other than the two that are there by what self heard of them (link(x), x a node), at
-// random among those known to hear n first (relay_known: hears(x), and the node that last passed on a message from
-// n, link(n)), then among those on a shard next to n's (shard(x): the shard self has endpoint x on, -1 for a
-// client; Layout::near), then the others
-std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most, uint64_t &rng,
+// The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a client's: the
+// first `most`, in the one order (protocol/order.h), of the nodes other than the two that are there by what self
+// heard of them (link(x), x a node). Evidence that x hears n: 2, it passed on to self a message from n within
+// gone_ms (link(n).through), or hears(x) (a client: x said it heard from n within gone_ms); 1, it is on a shard
+// next to n's (shard(x): the shard self has endpoint x on, -1 for a client; Layout::near). Near: under self's
+// access switch (a client is under none). Busy: not known of a relay.
+std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most,
 			   const std::function<const Link &(int)> &link, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears = {});
 

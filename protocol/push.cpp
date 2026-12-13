@@ -3,9 +3,9 @@
 // none pushes, the value is pulled by name. Left out altogether, every request still
 // completes, slower. A value larger than a datagram goes in pieces (pieces.h).
 //
-// One node of a shard pushes each value (Settings::pushers): its partial sums the lowest-numbered of those
-// whose record says its state is usable and not more than a step short of the others' (as of one time), what its
-// stage hands on the highest-numbered (pushes_by_record).
+// One node of a shard pushes each value (Settings::pushers; a slice two: pushers_of): of those the evidence shows
+// furthest along, its partial sums (their slices, its slices of the sums) the lowest-numbered, what its stage hands
+// on the highest-numbered (pushes_by_record).
 // Pushing is what costs when every node of a shard computes: each more pusher is as many more partial sums
 // on every link of the stage. The others compute all the same and push
 // only where shown that the pushes are not arriving (rule L): a node that pulls a value this node computed
@@ -16,19 +16,27 @@
 
 #include "protocol/node.h"
 
-// Node x pushes what its shard makes, by the records this node has (of itself: its own state): an all-reduce's
+// Node x pushes what its shard makes, by the evidence this node has (of itself: its own state): an all-reduce's
 // partial sums and the tokens, when it is one of the lowest-numbered Settings::pushers nodes of its shard whose
-// records say usable; what the stage hands on and the checkpoints (output), when it is one of the
-// highest-numbered as many. A shard with one such node: it pushes everything, as before; with two, the
+// records say usable and that are not behind; what the stage hands on and the checkpoints (output), when it is
+// one of the highest-numbered as many. A shard with one such node: it pushes everything, as before; with two, the
 // stage's all-reduces do not wait on a link up that carries the stage's output to the next stage's nodes, nor
-// a checkpoint, and the other node's link up is used. A node more than a step short of another of them (one that
-// ran again after being stopped, catching up) does not count: it would push late, and the nodes that take what it
-// pushes would wait for nothing. Steps are compared as of one time, as a node's steps done only grow: a record
-// with this node's own step done when it was taken, or with a record taken no later; this node's own step now
-// with any record. A record is told once a poll period, and while the nodes go together it is as many steps short
-// of what they have done since as the steps done in between, several when steps are short: compared with what is
-// newer, every node would take the others for ones catching up, and each would push.
-bool NodeProtocol::pushes_by_record(const RequestState &c, int x, bool output) const
+// a checkpoint, and the other node's link up is used. At an attempt's start, before a node's record of it came, a
+// node the load's records say is ready on the shard counts as usable for two poll periods (each node taking part
+// tells its record within one): else each would take itself for the only one, and push.
+// Behind, a node that would push late, so that the nodes that take what it pushes would wait for nothing:
+// - more than a step short of another (one that ran again after being stopped). Steps are compared as of one
+//   time, as a node's steps done only grow: a record with this node's own step done when it was taken, or with a
+//   record taken no later; this node's own step now with any record. A record is told once a poll period, and
+//   while the nodes go together it is as many steps short of what they have done since as the steps done in
+//   between, several when steps are short: compared with what is newer, every node would take the others for
+//   ones catching up, and each would push;
+// - catching up (catching_up), while another is not: it took a state, so it starts from a step its shard has
+//   passed. An input pulled whole is no such evidence: it shows that the input's push did not come (a cut from its
+//   pusher makes a node pull every input whole, level with the others or ahead; a pusher gone makes every taker
+//   pull it). Behind by less than a step is not judged otherwise.
+// No message more when nothing fails: what tells of a node catching up goes only after a fault.
+bool NodeProtocol::pushes_by_record(const RequestState &c, int x, bool output, int most) const
 {
 	const int32_t q = x == id ? shard : directory[x].shard;
 	if (q < 0)
@@ -50,10 +58,20 @@ bool NodeProtocol::pushes_by_record(const RequestState &c, int x, bool output) c
 	std::vector<int> on;	// the others usable on q
 	if (q == shard && x != id && usable(c))
 		on.push_back(id);
+	const bool young = now - c.t_attempt < 2 * lay.ns(set.poll_ms);
+	auto candidate = [&](int y) {	// its record usable and renewed, or none yet at the start
+		const Peer *p = record(y);
+		return p ? p->usable && now - p->at <= 5 * lay.ns(set.poll_ms) / 2 : young && there(y);
+	};
+	if (x != id && !candidate(x))	// not a candidate itself
+		return false;
 	for (int y : directory.holders(q))
-		if (const Peer *p = record(y); y != x && there(y) && p && p->usable)
+		if (y != x && y != id && candidate(y))
 			on.push_back(y);
+	const bool some_level = !catching_up(c, x) || std::any_of(on.begin(), on.end(), [&](int y) { return !catching_up(c, y); });
 	auto behind = [&](int a) {
+		if (some_level && catching_up(c, a))
+			return true;
 		if (a != x && short_of(a, x))
 			return true;
 		for (int b : on)
@@ -69,7 +87,46 @@ bool NodeProtocol::pushes_by_record(const RequestState &c, int x, bool output) c
 			before += y < x;
 			after += y > x;
 		}
-	return (output ? after : before) < set.pushers;
+	return (output ? after : before) < (most < 0 ? set.pushers : most);
+}
+
+// How many nodes of a shard push value n: Settings::pushers, and a slice (of a partial sum or of the sum) from two
+// at least. A slice is the last thing its sender sends in its round (in a decode step its one datagram): nothing
+// after it from that sender shows it lost in time (the sender's next datagram is its slice of the sum, which waits
+// for every slice of its own rank, or the next all-reduce's, a compute segment later), so a slice lost is found
+// only once the link is quiet, and a round waits on the slowest of its senders. From two nodes a slice is lost only
+// when both copies are; a node's link down takes twice the slices, still a fraction of the partial sums whole
+// (allreduce_link_bytes counts them).
+int NodeProtocol::pushers_of(const Name &n) const
+{
+	return n.slice && set.pushers > 0 ? std::max(set.pushers, 2) : set.pushers;
+}
+
+// Node x is catching up: it took a state, and has not begun a step since whose input came other than pulled whole,
+// or has and its record has not said so yet. This node knows it of itself at once; of another node by its latest
+// record, and by its asking this node for a state, until a record of it taken later says otherwise.
+bool NodeProtocol::catching_up(const RequestState &c, int x) const
+{
+	if (x == id)
+		return c.lag.on;
+	auto p = c.heard.peers.find(x);
+	const bool rec = p != c.heard.peers.end() && p->second.attempt == c.attempt;
+	if (rec && p->second.catching)
+		return true;
+	auto s = c.heard.state_asked.find(x);
+	return s != c.heard.state_asked.end() && (!rec || p->second.at <= s->second);
+}
+
+// This node begins to catch up (it took a state): its neighbours are told its record at once, so that another node
+// of its shard pushes in its place. Only after a fault: a node that keeps its state never begins to.
+void NodeProtocol::lag_begins(RequestState &c)
+{
+	c.lag.caught = false;
+	if (c.lag.on)
+		return;
+	c.lag.on = true;
+	counts.caught_behind++;
+	tell(REC_PERIODIC, directory.neighbours(shard));
 }
 
 // Rule L: of the nodes that take a value (takers), those this node pushes it to now; all: most of them are
@@ -202,36 +259,67 @@ size_t NodeProtocol::send_these(int x, std::vector<Msg> &&ps)
 	return bytes;
 }
 
-// What a stage hands on, in pieces, to several nodes one after another: the first piece to each of them first,
-// saying (aux: 1 + milliseconds) when the rest to it will have left this node's link up, then the rest to each in
-// turn. A node that waits for it knows it is on its way, behind what goes before it on this node's link, and does
-// not take it for lost meanwhile: nothing else of this node's could tell it in time, as it would wait on the same
-// link (R4).
-void NodeProtocol::send_in_turn(const std::vector<int> &xs, const Msg &m)
+// Pieces to node x through node r, which passes each on as it came, a datagram (NodeProtocol::to): each in a K_RELAY
+// of its own, the piece and its header within an IP packet. A piece lost on the way is pulled by piece, as one sent
+// straight is (R4). The bytes of data sent.
+size_t NodeProtocol::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 {
-	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)set.datagram_max);
-	if (ps.size() < 2 || xs.size() < 2) {
-		for (int x : xs)
-			send_these(x, std::vector<Msg>(ps));
-		return;
+	const uint16_t heard = hears(x) ? HEARD : 0;
+	size_t bytes = 0;
+	for (Msg p : ps) {
+		p.h.src = id;
+		p.h.flags = (uint16_t)((p.h.flags & ~HEARD) | heard);
+		bytes += p.data.size();
+		to(r, relay_wrap(msg(K_RELAY), x, p), false);
 	}
-	uint64_t rest = 0;	// the rest's time on the link, to one node
-	for (size_t i = 1; i < ps.size(); i++)
-		rest += link_ns(ps[i].data.size());
-	uint64_t t = std::max(up_free, now) + xs.size() * link_ns(ps[0].data.size());
-	for (int x : xs) {
-		t += rest;
-		std::vector<Msg> first(1, ps[0]);
-		first[0].h.aux = (int32_t)std::min<uint64_t>((t - now + 999999) / 1000000, INT32_MAX - 1) + 1;
-		send_these(x, std::move(first));
-	}
-	for (int x : xs)
-		send_these(x, std::vector<Msg>(ps.begin() + 1, ps.end()));
+	return bytes;
 }
 
-// an all-reduce's partial sum: to the stage (multicast), and the same pieces to each node of the stage under
-// another switch; what the stage hands on: to the nodes of this rank in the next stage. A node that pushes only
-// by rule L sends it to the nodes it pushes to, or, most of those that take it being among them, as the pusher.
+// Values in pieces to several nodes one after another (what a stage hands on, the slices of a partial sum): the
+// first piece to each of them first, saying (IN_TURN, aux: 1 + milliseconds) when the rest to it will have left this
+// node's link up, then the rest to each in turn. A node that waits for it knows it is on its way, behind what goes
+// before it on this node's link, and does not take it for lost meanwhile: nothing else of this node's could tell it
+// in time, as it would wait on the same link (R4).
+void NodeProtocol::send_in_turn(const std::vector<int> &xs, const Msg &m)
+{
+	std::vector<std::pair<int, const Msg *>> to;
+	for (int x : xs)
+		to.emplace_back(x, &m);
+	send_in_turn(to);
+}
+
+void NodeProtocol::send_in_turn(const std::vector<std::pair<int, const Msg *>> &to)
+{
+	std::vector<std::vector<Msg>> ps;
+	for (const auto &[x, m] : to)
+		ps.push_back(pieces_of(Msg(*m), (size_t)set.datagram_max));
+	if (to.size() < 2) {
+		for (size_t i = 0; i < to.size(); i++)
+			send_these(to[i].first, std::move(ps[i]));
+		return;
+	}
+	uint64_t t = std::max(up_free, now);
+	for (const std::vector<Msg> &p : ps)
+		t += link_ns(p[0].data.size());
+	for (size_t i = 0; i < to.size(); i++) {
+		for (size_t k = 1; k < ps[i].size(); k++)
+			t += link_ns(ps[i][k].data.size());
+		std::vector<Msg> first(1, ps[i][0]);
+		if (ps[i].size() > 1) {
+			first[0].h.flags |= IN_TURN;
+			first[0].h.aux = (int32_t)std::min<uint64_t>((t - now + 999999) / 1000000, INT32_MAX - 1) + 1;
+		}
+		send_these(to[i].first, std::move(first));
+	}
+	for (size_t i = 0; i < to.size(); i++)
+		if (ps[i].size() > 1)
+			send_these(to[i].first, std::vector<Msg>(ps[i].begin() + 1, ps[i].end()));
+}
+
+// an all-reduce's partial sum whole, or this node's slice of its sum: to the stage (multicast), and the same pieces to
+// each node of the stage under another switch; what the stage hands on: to the nodes of this rank in the next stage.
+// A node that pushes only by rule L sends it to the nodes it pushes to, or, most of those that take it being among
+// them, as the pusher.
 void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 {
 	if (set.pushers <= 0)
@@ -245,7 +333,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 			if (r != k)
 				for (int x : directory.holders(lay.shard(g, r)))
 					takers.push_back(x);
-	bool all = pushes_by_record(c, id, n.kind == V_HIDDEN);
+	bool all = pushes_by_record(c, id, n.kind == V_HIDDEN, pushers_of(n));
 	const bool by_rule_l = !all;
 	const std::vector<int> only = push_to(c, takers, all);
 	if (!all && only.empty())
@@ -299,6 +387,102 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 	v.out = up_free;
 }
 
+// A value this node made (kept as v): pushed, and the nodes promised told (keep_promises)
+void NodeProtocol::made_value(RequestState &c, const Name &n, Value &v)
+{
+	push(c, n, v);
+	keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)set.datagram_max,
+		      [&](int x) { return sent_there(v, x); });
+}
+
+// A node asked about a value this node makes, before this node made it, while it is on its way to it (its state
+// usable, at the step before the one that makes it: computing that step or waiting for its input): told when it is
+// made (keep_promises). So the node that asked learns of it when it is made, without asking again and again. A
+// promise lapses when the state goes (drop_state) or passes the step without it.
+void NodeProtocol::promise(RequestState &c, const Name &n, int src, bool ask)
+{
+	if (src >= lay.N || !usable(c) || !makes(shard, n) || c.state.done != n.step - 1 || beyond(c, n))
+		return;
+	std::erase_if(c.kept.promised, [&](const auto &p) { return p.first.step <= c.state.done; });
+	bool &a = c.kept.promised[n][src];
+	a = a || ask;
+}
+
+// The value n is made (msg_of: its message, fits: in a datagram): the nodes promised are told, unless this node's
+// push went to them: given it when they asked for it (WANT_ASK) and it fits a datagram, else told that this node has
+// it (NAME_HAVE; they pull its pieces from one node). Only a node that waited and asked is told: no message more when
+// nothing fails.
+void NodeProtocol::keep_promises(RequestState &c, const Name &n, const std::function<Msg()> &msg_of, bool fits,
+				 const std::function<bool(int)> &pushed)
+{
+	auto p = c.kept.promised.find(n);
+	if (p == c.kept.promised.end())
+		return;
+	const std::map<int, bool> askers = std::move(p->second);
+	c.kept.promised.erase(p);
+	for (const auto &[x, ask] : askers) {
+		if (pushed(x))
+			continue;
+		counts.promises_kept++;
+		if (ask && fits) {
+			if (n.kind == V_TOKEN)
+				answer_via(x, -1, msg_of(), false);
+			else
+				send_pieces(x, msg_of(), nullptr);
+			continue;
+		}
+		Msg a = msg(K_RECORD, c.id, c.attempt);
+		a.h.flags = REC_NO;
+		a.h.aux = 1;	// none on its way (NAME_COMING)
+		Name said = n;
+		said.kind |= NAME_HAVE;
+		counter++;
+		a.data = pack_record(record(false), { said });
+		answer_via(x, -1, std::move(a), false);
+	}
+}
+
+// An all-reduce's partial sum in slices: each slice to the nodes of the shard of its rank (this node's own rank's it
+// adds itself), in turn. By the pusher of partial sums, or by rule L to the nodes it pushes to (to all of a slice's,
+// most of them being among those)
+void NodeProtocol::push_slices(RequestState &c, uint32_t allreduce, int32_t step)
+{
+	if (set.pushers <= 0)
+		return;
+	const int g = lay.stage(shard), k = lay.rank(shard);
+	const bool pusher = pushes_by_record(c, id, false, pushers_of(Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, 1 }));
+	auto skip = [&](int x) { return set.push_there && !there(x); };
+	std::vector<Msg> ms(lay.P);
+	std::vector<std::pair<int, const Msg *>> to;
+	std::vector<int> of;	// each one's slice
+	for (int s = 0; s < lay.P; s++) {
+		if (s == k)
+			continue;
+		const Name n{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(s + 1) };
+		const std::vector<int> takers = directory.holders(lay.shard(g, s));
+		bool all = pusher;
+		const std::vector<int> only = push_to(c, takers, all);
+		if (!all && only.empty())
+			continue;
+		if (!pusher && all)
+			counts.pushed_rule_l_all++;
+		ms[s] = value_msg(c, n, c.kept.vals.at(n));
+		for (int x : all ? takers : only)
+			if (!skip(x)) {
+				to.emplace_back(x, &ms[s]);
+				of.push_back(s);
+				count_push(!pusher, ms[s].data.size());
+			}
+	}
+	send_in_turn(to);
+	for (size_t i = 0; i < to.size(); i++) {
+		Value &v = c.kept.vals.at(Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(of[i] + 1) });
+		gone_to(v, to[i].first);
+		v.pushed.insert(to[i].first);
+		v.out = up_free;
+	}
+}
+
 void NodeProtocol::count_push(bool by_rule_l, size_t bytes)
 {
 	counts.pushed++;
@@ -314,7 +498,7 @@ void NodeProtocol::count_push(bool by_rule_l, size_t bytes)
 void NodeProtocol::push_token(RequestState &c, int32_t step)
 {
 	auto it = c.kept.ys.find(step);
-	if (it == c.kept.ys.end() || set.pushers <= 0)
+	if (it == c.kept.ys.end())
 		return;
 	std::vector<int> takers;
 	if (lay.last_stage(shard) && lay.G > 1)
@@ -323,12 +507,15 @@ void NodeProtocol::push_token(RequestState &c, int32_t step)
 		for (const auto &[cl, t] : c.clients.heard)
 			if (now - t <= lay.ns(set.gone_ms))
 				takers.push_back(cl);
-	bool all = pushes_by_record(c);
+	bool all = set.pushers > 0 && pushes_by_record(c);
 	const bool by_rule_l = !all;
-	const std::vector<int> only = push_to(c, takers, all);
+	const std::vector<int> only = set.pushers > 0 ? push_to(c, takers, all) : std::vector<int>{};
 	const Msg m = token_msg(c, step, it->second);
-	for (int x : all ? takers : only) {
+	const std::vector<int> &to_these = all ? takers : only;
+	for (int x : to_these) {
 		count_push(by_rule_l, m.data.size());
 		to(x, Msg(m), false);
 	}
+	keep_promises(c, Name{ V_TOKEN, 0, 0, step }, [&] { return m; }, true,
+		      [&](int x) { return std::find(to_these.begin(), to_these.end(), x) != to_these.end(); });
 }

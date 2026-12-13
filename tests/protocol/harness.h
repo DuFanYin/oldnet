@@ -138,10 +138,17 @@ struct FakeIo : Io {
 	std::vector<std::string> lines;
 	int loads = 0, restores = 0;
 	std::vector<std::pair<int, Msg>> out;	// what the node sent, to whom
-	void send(int to, Msg &&m) override { out.emplace_back(to, std::move(m)); }
+	int reliably = 0;			// ... of it, over a connection
+	void send(int to, Msg &&m) override
+	{
+		reliably++;
+		out.emplace_back(to, std::move(m));
+	}
 	void datagram(int to, Msg &&m) override { out.emplace_back(to, std::move(m)); }
 	std::vector<Msg> mc;			// what it multicast
 	void multicast(Msg &&m) override { mc.push_back(std::move(m)); }
+	std::vector<uint64_t> wakes;		// when the node asked to be woken (link_free)
+	void wake_at(uint64_t t) override { wakes.push_back(t); }
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step
 	std::vector<bool> again;			// ... and whether the next step is of as many tokens
@@ -178,6 +185,32 @@ struct FakeIo : Io {
 	}
 	std::vector<std::vector<char>> sums;	// what the compute side was given to go on
 	void sum_in(uint32_t, uint32_t, int32_t, uint32_t, std::vector<char> &&s) override { sums.push_back(std::move(s)); }
+	// a slice of the partial sums given to add: that slice of the sum (of their size, their first bytes added), given
+	// back when the test says (give_slices)
+	struct AddSlice {
+		uint32_t req_id, state_version;
+		int32_t step;
+		uint32_t allreduce, slice;
+		std::vector<std::vector<char>> slices;
+		std::vector<char> sum;
+	};
+	std::vector<AddSlice> slice_adds, slices_to_give;
+	void add_slice(uint32_t r, uint32_t v, int32_t st, uint32_t a, uint32_t sl, std::vector<std::vector<char>> &&slices) override
+	{
+		std::vector<char> s(slices.empty() ? 0 : slices[0].size(), 0);
+		for (const auto &p : slices)
+			if (!p.empty() && !s.empty())
+				s[0] = (char)(s[0] + p[0]);
+		slice_adds.push_back(AddSlice{ r, v, st, a, sl, std::move(slices), s });
+		slices_to_give.push_back(slice_adds.back());
+	}
+	void give_slices(NodeProtocol &n, uint64_t t)
+	{
+		const auto give = std::move(slices_to_give);
+		slices_to_give.clear();
+		for (const AddSlice &a : give)
+			n.slice_made(t, n.load_epoch, a.req_id, a.state_version, a.step, a.allreduce, a.slice, std::vector<char>(a.sum));
+	}
 	void forget(uint32_t) override {}
 	int snapshots = 0;
 	void snapshot(uint32_t, uint32_t) override { snapshots++; }

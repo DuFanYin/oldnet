@@ -67,6 +67,7 @@ void test_common_attempt();
 void test_checkpoints_node();
 void test_checkpoint_asked();
 void test_checkpoint_of_dropped_state();
+void test_checkpoint_pieces();
 void test_start_with_checkpoints();
 // relay.cpp
 void test_link();
@@ -80,6 +81,7 @@ void test_relay_middle();
 // pieces.cpp
 void test_pieces();
 void test_pulls_by_piece();
+void test_dead_end_partly_in();
 void test_push_in_turn();
 void test_pull_grouped();
 void test_give_by_piece();
@@ -87,6 +89,17 @@ void test_rule_l_reach();
 void test_push_by_kind();
 void test_ready_asks();
 void test_push_across_switches();
+void test_slices();
+void test_slices_when();
+void test_promise();
+void test_slices_two_pushers();
+void test_slice_maker_gone();
+void test_lost_by_order();
+void test_questions_by_progress();
+void test_slow_pusher();
+void test_pusher_by_evidence();
+void test_one_asked_for_it();
+void test_answer_one_relay();
 
 int main()
 {
@@ -125,6 +138,7 @@ int main()
 	test_checkpoints_leave();
 	test_pieces();
 	test_pulls_by_piece();
+	test_dead_end_partly_in();
 	test_push_in_turn();
 	test_pull_grouped();
 	test_give_by_piece();
@@ -132,8 +146,20 @@ int main()
 	test_push_by_kind();
 	test_ready_asks();
 	test_push_across_switches();
+	test_slices();
+	test_slices_when();
+	test_promise();
+	test_slices_two_pushers();
+	test_slice_maker_gone();
+	test_lost_by_order();
+	test_questions_by_progress();
+	test_slow_pusher();
+	test_pusher_by_evidence();
+	test_one_asked_for_it();
+	test_answer_one_relay();
 	test_checkpoint_asked();
 	test_checkpoint_of_dropped_state();
+	test_checkpoint_pieces();
 	test_common_attempt();
 	test_relay_direct();
 	test_relay_heard();

@@ -227,7 +227,10 @@ COUNT_RES = {
                            r"(?:; partial sums sent to nodes under another switch (\d+) \((\d+) bytes\))?"
                            r"(?:; names asked about (\d+), pulled by piece (\d+); pieces given when pulled by piece "
                            r"(\d+) \((\d+) bytes\); rule L pushes to every taker (\d+))?"
-                           r"(?:; a prompt's chunks begun ahead of the last stage at most (\d+))?"),
+                           r"(?:; a prompt's chunks begun ahead of the last stage at most (\d+))?"
+                           r"(?:; asked only to say (\d+); "
+                           r"pieces taken (\d+), for a value no longer taken (\d+); caught up (\d+) times; "
+                           r"told of a value made (\d+); pulled as lost by what came after them (\d+))?"),
     "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
                         r"([\d.]+) s\); "
                         r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
@@ -243,7 +246,9 @@ COUNT_NAMES = {
                  "pulled_partials", "pulled_inputs", "pulled_tokens", "said_no", "values_kept_most",
                  "pieces_whole", "pieces_given_up", "values_whole", "pieces_again", "pieces_wrong",
                  "pushed_away", "pushed_away_bytes",
-                 "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all", "chunks_ahead_most"),
+                 "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all", "chunks_ahead_most",
+                 "asked_say", "pieces_taken", "pieces_not_taken", "caught_behind",
+                 "promises_kept", "lost_by_order"),
     "times": ("decode_steps", "decode_compute_s", "decode_allreduce_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
               "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s", "late_s", "gave"),
 }
@@ -257,9 +262,11 @@ def counts_of(log):
     values_whole and pieces_again after), no pushed_away* where it does not say what went to nodes under another
     switch, no asked, pulled_pieces, repaired* or pushed_rule_l_all where it does not say how values were pulled by
     piece (before), no chunks_ahead_most where it does not say how far ahead stage 0 began a prompt's chunks
-    (before), no gave where the steps: line does not say how often the CPU was let go mid-graph (before them)"""
+    (before), no asked_say, pieces_taken, pieces_not_taken, caught_behind, promises_kept or lost_by_order
+    where it does not say how a value is asked about and waited for (before), no gave where the steps: line does not
+    say how often the CPU was let go mid-graph (before them)"""
     optional = ("pieces_", "values_whole", "pushed_away", "asked", "pulled_pieces", "repaired", "pushed_rule_l_all",
-                "chunks_ahead_most")
+                "chunks_ahead_most", "caught_behind", "promises_kept", "lost_by_order")
     out = {}
     for kind, rx in COUNT_RES.items():
         last = None

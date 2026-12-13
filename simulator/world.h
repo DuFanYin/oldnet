@@ -59,12 +59,23 @@ struct Rng {			// splitmix64
 	double uniform() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
 };
 
+// A connection's message under loss, as TCP repairs it: how much later than without loss it comes whole.
+// lost[s]: how many times its segment s was lost (0: it came the first time), the segments one seg ns apart.
+// A lost segment is resent when the third later segment of the message to come has come (fast retransmit:
+// it comes a round trip after that one), or, with fewer than three after it, at the retransmission timeout
+// rto; each resend lost again waits the timeout, doubled each time. The message comes when its last segment
+// does. Not counted: a later message's segments, which would make the duplicate acks a lost tail waits for
+// (pessimistic), Linux's tail loss probe and RACK (which find a lost tail sooner when more than one segment
+// is out), the window halved after a loss, the resent segments' own time on the links.
+uint64_t tcp_late(const std::vector<int> &lost, uint64_t seg, uint64_t rtt, uint64_t rto);
+
 struct NetConfig {
 	double delay_ms = 0.2;		// one-way, per link
 	double rate_mbit = 100;		// a node's link to its access switch, each way
 	double core_mbit = 1000;	// an access switch's link to the core switch, each way
 	double loss = 0;		// IP packets lost at random: a datagram larger than one goes in fragments of
-					// mtu - 20 bytes, and is lost when one of them is
+					// mtu - 20 bytes, and is lost when one of them is; a connection's message goes in
+					// segments of mtu - 52 bytes, each resent as TCP does (tcp_late), the message late
 	int mtu = 1500;
 	double jitter = 0;		// a message takes up to this fraction longer, at random
 	double tcp_timeout_s = TCP_TIMEOUT_S;	// a connection whose path is broken this long is reset
@@ -162,10 +173,13 @@ struct World {
 		void multicast(Msg &&m) override;
 		void datagrams_to(int to, std::vector<Msg> &&ms) override { w.send_datagrams(id, to, std::move(ms)); }
 		void multicasts(std::vector<Msg> &&ms) override;
+		void wake_at(uint64_t t) override;
 		void log(const std::string &line) override { w.log(line); }
 		void compute(Job &&j) override;
 		void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 		void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
+		void add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
+			       std::vector<std::vector<char>> &&slices) override;
 		void forget(uint32_t req_id) override;
 		void snapshot(uint32_t req_id, uint32_t state_version) override;
 		void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) override;
@@ -260,6 +274,7 @@ struct World {
 			uint64_t t = 0;		// when it arrives (0: not on its way: the path is broken; ON_WAY: on its
 						// way, not yet at the receiver's switch, NetConfig::queue)
 			uint64_t jitter = 0;	// NetConfig::queue: added to when it arrives, drawn when it was sent
+			uint64_t repair = 0;	// NetConfig::queue: so is TCP's repair of its lost segments (tcp_repair)
 			uint64_t seq = 0;
 		};
 		std::deque<Out> q;		// given, not delivered yet, in order
@@ -281,8 +296,11 @@ struct World {
 	// a stream of draws for each use, each from the seed: one more draw of one kind does not move
 	// the others. The network's by sending endpoint, the compute side's by node.
 	Rng rng_start, rng_fault;
-	std::vector<Rng> rng_net, rng_cb;
+	// Connections' losses (tcp_repair) draw from a stream of their own, and only with loss: a run without
+	// loss is as before, and one with loss draws its datagrams' fates as before.
+	std::vector<Rng> rng_net, rng_cb, rng_tcp;
 	Rng &net_rng(int endpoint);
+	Rng &tcp_rng(int endpoint);
 	std::vector<Node> nodes;
 	std::vector<std::set<int>> stored;	// by node: the shards its storage really holds
 	// by node: the checkpoints its storage holds, written, (request, shard, step) -> (bytes, when put)
@@ -352,6 +370,10 @@ struct World {
 	std::vector<std::vector<uint64_t>> reach_sets() const;
 	int leaf_of(int a) const { return a < lay.N ? lay.leaf[a] : -1; }
 	uint64_t latency(int a, int b, size_t bytes) const;
+	// a connection's message of `bytes` sent (again) now from a to b: how much later it comes for its
+	// segments lost (NetConfig::loss), drawn (tcp_late; the timeout the kernel's least, 200 ms, or 3
+	// round trips if longer, srtt + 4 rttvar with rttvar srtt / 2)
+	uint64_t tcp_repair(int a, int b, size_t bytes);
 	// NetConfig::queue: when a message sent at t0 reaches the receiver's access switch, out of the sender's
 	// link up (taken now, in the order of sending); then, at that time, via_switch hands it on, and down
 	// takes the receiver's link down for it from then: when it arrives

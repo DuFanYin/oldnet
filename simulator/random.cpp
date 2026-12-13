@@ -105,6 +105,12 @@ Options drawn(const Options &base, int seed)
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
 	if (base.chunks && !given("loss"))
 		o.net.loss = p_ls < 0.5 ? loss : 0;
+	// half the seeds with every all-reduce that can go in slices in slices, whatever they save (the small shape's
+	// would not: NodeProtocol's allreduce_in_slices), so that their pushes, pulls and questions meet the faults too
+	// (drawn apart, as the storage)
+	Rng sc(mix64((uint64_t)seed, 0x7363));
+	if (!given("set scatter_ms") && sc.uniform() < 0.5)
+		o.set.scatter_ms = -1000;
 
 	int n_clients = o.requests;
 	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
@@ -238,6 +244,7 @@ int random_runs(const Options &base)
 		on["leaf"] += o.leaf > 0;
 		on["storage-mbs"] += o.fc.storage.mbs != base.fc.storage.mbs;
 		on["loss"] += o.net.loss > 0;
+		on["slices"] += o.set.scatter_ms < 0;
 		if (o.leaf_stages > 0)
 			on["leaf-stages"]++;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full

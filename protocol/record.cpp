@@ -27,7 +27,7 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector
 	for (const auto &[k, c] : requests)
 		if (!c.over)
 			r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c),
-						   c.state.held && has_input(c, c.state.done + 1), fetching(c) });
+						   c.state.held && has_input(c, c.state.done + 1), fetching(c), c.lag.on && !c.lag.caught });
 	auto rq = requests.find(req_id);
 	for (int x : about) {
 		if (x < 0 || x >= lay.N || x == id || r.heard.size() >= 64)
@@ -365,41 +365,44 @@ void NodeProtocol::record_msg(const Msg &m)
 		RequestState &c = it->second;
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
-		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, s.has_input, s.getting, now, usable(c) ? c.state.done : NO_STATE };
+		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, s.has_input, s.getting, now, usable(c) ? c.state.done : NO_STATE, s.catching };
 		// R4: a node that had not the value answered with its record and what its "no" means: it
 		// makes such values and is beyond this one (it says so itself, name by name), or has no
 		// usable state, or neither (it has not got there, or it only takes the value as input too).
 		// A node that has it and does not give it now says so: it has it (the pieces are pulled from one
 		// node that has it), or it is on its way from it.
-		if (auto p = c.wait.pulled_at.find(src); m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt &&
-							   p != c.wait.pulled_at.end()) {
+		if (m.h.flags != REC_NO || m.h.req_id != s.req_id || s.attempt != c.attempt)
+			continue;
+		if (auto p = c.wait.pulled_at.find(src); p != c.wait.pulled_at.end()) {
 			c.wait.answered_in[src] = now - std::min(now, p->second);
 			c.wait.pulled_at.erase(p);
 		}
-		if (m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
-			for (Name n : names) {
-				const uint8_t bits = n.kind;
-				n.kind &= (uint8_t)~(NAME_BEYOND | NAME_HAVE | NAME_COMING);
-				if (std::find(c.wait.block.begin(), c.wait.block.end(), n) == c.wait.block.end())
-					continue;
-				Answer a = NOT_YET;
-				if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
-					a = COMING;
-					uint64_t &until = c.wait.coming_until[n];
-					until = std::max(until, now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms));
-				}
-				else if (bits & NAME_HAVE)
-					a = HAS;
-				else if (makes(rec.shard, n))
-					a = !s.usable ? NO_HOPE : (bits & NAME_BEYOND) ? PASSED : NOT_YET;
-				auto [w, fresh] = c.wait.no[n].try_emplace(src, a);
-				if (fresh || w->second != a) {
-					w->second = a;
-					c.wait.t_no = now;
-					if (n.kind == V_CHECKPOINT && a == NOT_YET)	// the next holder asked at once (checkpoint_asked)
-						c.wait.t_pulled = 0;
-				}
+		RequestState::Wait::Asked &asked = c.wait.asked[src];
+		asked.answered = now;
+		asked.unanswered = 0;
+		for (Name n : names) {
+			const uint8_t bits = n.kind;
+			n.kind &= (uint8_t)~(NAME_BEYOND | NAME_HAVE | NAME_COMING);
+			// a checkpoint coming in pieces is pulled by piece when not waited for too (checkpoints.cpp)
+			if (std::find(c.wait.block.begin(), c.wait.block.end(), n) == c.wait.block.end() &&
+			    !(n.kind == V_CHECKPOINT && c.kept.coming.count(n)))
+				continue;
+			Answer a = NOT_YET;
+			if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
+				a = COMING;
+				uint64_t &until = c.wait.coming_until[n];
+				until = std::max(until, now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms));
 			}
+			else if (bits & NAME_HAVE)
+				a = HAS;
+			else if (makes(rec.shard, n))
+				a = !s.usable ? NO_HOPE : (bits & NAME_BEYOND) ? PASSED : NOT_YET;
+			auto [w, fresh] = c.wait.no[n].try_emplace(src, a);
+			if (fresh || w->second != a) {	// a checkpoint's holder that has not: the next asked at once (checkpoint_asked)
+				w->second = a;
+				c.wait.t_no = now;
+			}
+		}
 	}
 }
 

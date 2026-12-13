@@ -46,11 +46,12 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `request.h` | a request as a node has it (`RequestState`): its state, the values and tokens it keeps, what it waits for |
 | `node.cpp` | the events, the attempt (R6) |
 | `steps.cpp` | steps (R2): computing, the all-reduces, the steps in flight; the whole state given to a node of the same shard |
-| `values.cpp` | values kept (R3), pulled by name and by piece (R4), given to whoever pulls them; whom to pull from first (`ask_order`) |
+| `values.cpp` | values kept (R3), pulled by name and by piece (R4), given to whoever pulls them |
+| `order.h` | the one order in which an endpoint takes others for a thing (`ask_order`): whom to pull a value or a checkpoint from, whom to ask a state of, through whom a question goes |
 | `pieces.h`, `pieces.cpp` | a value in pieces of a datagram: cut, put together (`Coming`), the pieces missing |
 | `record.cpp` | a node's record (R1, R5), the anti-entropy of its directory, the node's side of an assignment |
 | `directory.h`, `directory.cpp` | a node's directory of the others' records (`Directory`): whom it asks and tells, the nodes ready on each shard kept by shard |
-| `push.cpp` | the push feature: which node of a shard pushes which kind, rule L by its evidence's reach |
+| `push.cpp` | the push feature: which nodes of a shard push which kind (a slice two), rule L by its evidence's reach |
 | `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Link`) |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
 | `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
@@ -98,7 +99,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `judge.cpp` | the simulation's own judge of a shard's chain of states |
 | `suite.cpp` | the scenarios (`--suite`), each with its prediction |
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
-| `net_check.cpp` | `--check-net`: the made-up network's links that queue, on messages sent by hand |
+| `net_check.cpp` | `--check-net`: the made-up network's links that queue and its connections' repair of lost segments, on messages sent by hand |
 
 ### tools/: programs that check and measure the model, and the host's clock
 

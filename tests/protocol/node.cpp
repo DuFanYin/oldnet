@@ -290,6 +290,7 @@ void test_sum_kept()
 	lay.set.guard = false;
 	lay.set.steps_kept = 2;
 	lay.set.ahead_kb = 1;
+	lay.set.allreduce_scatter = false;	// partial sums whole, whatever their size (test_slices: in slices)
 	FakeIo io;
 	NodeProtocol n(lay, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
@@ -634,11 +635,33 @@ void test_made_pulled_at_once()
 	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }) == (std::set<int>{ 2, 8 }));	// after the wait
 	io2.out.clear();
 	const uint64_t at_once = n2.counts.pulls_at_once;
-	partial(4);		// a node of this stage at step 4: it had token 3, made: asked about again at once
-	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }) == (std::set<int>{ 2, 8 }) && n2.counts.pulls_at_once == at_once + 1);
-	io2.out.clear();
+	// a node of this stage at step 4: it had token 3, made. The nodes asked, before that was known, have not
+	// answered yet: each is asked again once it has answered, or once its answer is overdue (quiet_ms: none came
+	// from it before)
 	partial(4);
-	n2.tick(t += 10 * MS);	// once: then after the gap
+	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }).empty() && n2.counts.pulls_at_once == at_once + 1);
+	auto no2 = [&](int x, int shard, int32_t done_, Name nm) {
+		Record r;
+		r.shard = shard;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { Said{ 1, make_attempt(1, -1), done_, true } };
+		Msg m = record_msg(r, x, REC_NO);
+		m.h.req_id = 1;
+		m.data = pack_record(r, { nm });
+		n2.message(++t, std::move(m));
+	};
+	no2(2, 2, 2, Name{ V_TOKEN, 0, 0, 3 });
+	n2.tick(t += 10 * MS);
+	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }) == (std::set<int>{ 2 }));
+	io2.out.clear();
+	n2.tick(t += 11 * MS);
+	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }) == (std::set<int>{ 8 }));
+	io2.out.clear();
+	no2(2, 2, 2, Name{ V_TOKEN, 0, 0, 3 });	// it has not, asked since: a poll period before the next question
+	partial(4);
+	n2.tick(t += 10 * MS);
 	CHECK(pulled2(Name{ V_TOKEN, 0, 0, 3 }).empty());
 	CHECK(!io2.logged("WRONG"));
 }

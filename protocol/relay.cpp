@@ -14,49 +14,26 @@
 #include <cstring>
 
 #include "protocol/node.h"
+#include "protocol/order.h"
 
-// Up to `most` of the endpoints in `near`, at random
-static std::vector<int> pick_relays(std::vector<int> near, int most, uint64_t &rng)
-{
-	std::vector<int> out;
-	while (!near.empty() && (int)out.size() < most) {
-		rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
-		const size_t i = (size_t)((rng >> 33) % near.size());
-		out.push_back(near[i]);
-		near[i] = near.back();
-		near.pop_back();
-	}
-	return out;
-}
-
-// the candidates by number in their three groups, then pick_relays' draws, group by group: the same for a node's
-// question and a client's. Without relay_known, one group (as many draws as before it was there)
-std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most, uint64_t &rng,
+// the same for a node's question and a client's: what each has of the others decides
+std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most,
 			   const std::function<const Link &(int)> &link, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears)
 {
 	const Link &to = link(n);
 	const bool fresh = to.through >= 0 && now - to.through_t <= lay.ns(lay.set.gone_ms);
-	std::vector<int> group[3];
-	for (int x = 0; x < lay.N; x++) {
-		if (x == self || x == n || !link(x).there(lay, now))
-			continue;
-		int g = 2;
-		if (lay.set.relay_known) {
-			if ((fresh && x == to.through) || (hears && hears(x)))
-				g = 0;
-			else if (lay.near(shard(n), shard(x)))
-				g = 1;
-		}
-		group[g].push_back(x);
-	}
-	std::vector<int> out;
-	for (auto &g : group) {
-		for (int x : pick_relays(std::move(g), most - (int)out.size(), rng))
-			out.push_back(x);
-		if ((int)out.size() >= most)
-			break;
-	}
+	std::vector<int> can;
+	for (int x = 0; x < lay.N; x++)
+		if (x != self && x != n && link(x).there(lay, now))
+			can.push_back(x);
+	auto sw = [&](int x) { return x >= 0 && x < lay.N && x < (int)lay.leaf.size() ? lay.leaf[x] : -1; };
+	std::vector<int> out = ask_order(
+		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return link(x).hears(lay, now); },
+		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : lay.near(shard(n), shard(x)) ? 1 : 0; },
+		[&](int x) { return sw(self) >= 0 && sw(x) == sw(self); }, [](int) { return false; });
+	if ((int)out.size() > most)
+		out.resize(std::max(most, 0));
 	return out;
 }
 
@@ -115,7 +92,7 @@ std::vector<int> NodeProtocol::relays(int n, int most)
 		auto it = client_links.find(x);
 		return it != client_links.end() ? it->second : none;
 	};
-	return relays_to(lay, id, n, now, most, rng, link, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
+	return relays_to(lay, id, n, now, most, link, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
 }
 
 // does a question to endpoint n also go through others: Link::relay_due, with what the directory has of a node,

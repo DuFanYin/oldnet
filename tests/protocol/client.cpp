@@ -41,7 +41,7 @@ void test_client_polls()
 
 void test_start_over()
 {
-	// R10: every shard has a ready node, both nodes of shard 2 say their state is not usable, and no
+	// R10: both nodes of shard 2 say their state is not usable, and no
 	// token came in the last poll period
 	{
 		Scene s;
@@ -104,16 +104,26 @@ void test_start_over()
 		s.period(3 * S, who);
 		CHECK(s.c.counts.recomputations.size() == 1);
 	}
-	// a shard without a ready node: recomputing would not help. Assign first (it is being read: wait).
-	{
+	// shard 3 without a ready node (both its nodes load it) while shard 2 cannot go on: recomputed at once
+	// (recompute_loading), shard 2 alone, as a node of shard 3 would take the empty state; the stages that are
+	// there compute again meanwhile. Off, or without the empty state a checkpoint (empty_checkpoint), the client
+	// waits for every shard to have a ready node; nothing is assigned (shard 3 is being read)
+	for (int k = 0; k < 3; k++) {
 		Scene s;
+		s.lay.set.recompute_loading = k != 1;
+		s.lay.set.empty_checkpoint = k != 2;
 		auto who = s.all();
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		who[3].ready = who[7].ready = false;
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
-		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 0);
+		CHECK(s.c.counts.assigns == 0);
+		if (k == 0)
+			CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].t == 2 * S &&
+			      s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }));
+		else
+			CHECK(s.c.counts.recomputations.empty());
 	}
 	// the client has all its tokens: it does not recompute
 	{
@@ -173,7 +183,7 @@ void test_assign()
 		CHECK(m->h.to == 3 && m->h.pos == -1 && m->h.attempt == (1u << 20));
 		// by request, the node that stays on the shard it leaves and how far that one is
 		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 2, make_attempt(1, -1), -1 } }));
-		CHECK(s.c.counts.recomputations.empty());	// a shard without a ready node: no recomputation yet
+		CHECK(s.c.counts.recomputations.empty());	// a node of shard 3 would take the empty state: not broken
 		// one assignment at a time for a shard, while the node has not been seen to move: node 6 does not answer the
 		// poll sent after it
 		auto but6 = who;
@@ -435,10 +445,12 @@ void test_ready_while_there()
 		s.period(7 * S, who);
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 2 }) && s.c.counts.assigns == 0);
 	}
-	// node 3 has been silent for gone_ms (heard last at 1.5 s): its record no longer stands, shard 3
-	// has no node, and the client assigns it a node before it recomputes anything
-	{
+	// node 3 has been silent for gone_ms (heard last at 1.5 s): its record no longer stands, shard 3 has no node,
+	// and the client assigns it a node; in the same period it recomputes shard 2 (recompute_loading: a node of shard
+	// 3 would take the empty state, and so would its new node, of the new attempt). Off, it waits for the new node
+	for (bool on : { true, false }) {
 		Scene s;
+		s.lay.set.recompute_loading = on;
 		auto who = s.all();
 		who.erase(7);
 		s.period(2 * S, who);
@@ -448,7 +460,7 @@ void test_ready_while_there()
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		s.period(6 * S, who);
-		CHECK(s.c.counts.recomputations.empty() && s.c.counts.assigns == 1);
+		CHECK(s.c.counts.recomputations.size() == (on ? 1u : 0u) && s.c.counts.assigns == 1);
 	}
 	// the nodes of shard 2 said a period ago that they have no usable state, and their answers to the
 	// latest poll are missing: their records stand
@@ -637,11 +649,13 @@ void test_quiet()
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }));
 	}
 	// R10: shard 1's one ready node (node 1, the other loading) answers until 2 s: quiet from 4 s, it still counts
-	// as the shard's ready node (all_ready), and shard 3, without a usable state from 5 s, is recomputed at 5 s, on
-	// or off (it is not known of a node heard a moment ago either that it is there through the recomputation)
+	// as the shard's ready node (all_ready, recompute_loading off), and shard 3, without a usable state from 5 s, is
+	// recomputed at 5 s, on or off (it is not known of a node heard a moment ago either that it is there through
+	// the recomputation)
 	for (bool on : { true, false }) {
 		Scene s;
 		s.lay.set.quiet_waits = on;
+		s.lay.set.recompute_loading = false;
 		auto who = s.all();
 		who[5].ready = false;
 		s.period(2 * S, who);

@@ -173,6 +173,10 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
                      f"pulled by piece {tot['repaired']} ({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to "
                      f"every taker {tot['pushed_rule_l_all']}")
+    if any("lost_by_order" in c for c in counts.values()):
+        lines.append(f"  asked only to say {tot['asked_say']}; pieces taken {tot['pieces_taken']}, for a value no "
+                     f"longer taken {tot['pieces_not_taken']}; caught up {tot['caught_behind']} times; told of a value "
+                     f"made {tot['promises_kept']}; pulled as lost by what came after them {tot['lost_by_order']}")
     flight, flight_ok = in_flight(d, logs, counts)
     ok = ok and flight_ok
     lines += flight
