@@ -4,11 +4,12 @@
 //
 // The network: nodes on access switches (one switch: a star; more: a tree through a core switch);
 // the clients hang off the core switch. A message takes the links' delays and its bytes'
-// serialisation on every link it crosses (2 on one switch, 4 across the core); with
-// NetConfig::queue it also waits on its sender's link up behind the messages sent before it, and on its
-// receiver's link down behind those that reached the receiver's access switch before it (a switch serves
-// a port in the order packets come: the link down is taken when the message gets to the switch, an event
-// then, not when it is sent); the links to and from the core do not queue. Reliable messages go as the runtime sends them
+// serialisation on every link it crosses (2 on one switch, 4 across the core), and it waits on its sender's
+// link up behind the messages sent before it, and on its receiver's link down behind those that reached the
+// receiver's access switch before it (a switch serves a port in the order packets come: the link down is
+// taken when the message gets to the switch, an event then, not when it is sent); the links to and from the
+// core do not queue. Shards fetched share the links among themselves, apart from the messages. Reliable
+// messages go as the runtime sends them
 // (runtime/net.cpp, runtime/endpoint.cpp): a connection a sender opens to each endpoint, in order;
 // a connect that does not succeed within a second fails, and what was sent meanwhile is lost, and so
 // is what is sent in the second after; a connection whose path is broken holds what it was given and
@@ -80,9 +81,6 @@ struct NetConfig {
 	double jitter = 0;		// a message takes up to this fraction longer, at random
 	double tcp_timeout_s = TCP_TIMEOUT_S;	// a connection whose path is broken this long is reset
 	double connect_s = CONNECT_S;		// a connect gives up after this long; sends this long after are lost
-	bool queue = false;		// messages queue on each endpoint's link up, in the order they are sent,
-					// and its link down, in the order they reach its switch (shards fetched still
-					// share the links apart from them)
 	double dup = 0;			// datagrams delivered twice, at random
 	double late = 0;		// datagrams that come up to late_s later, at random
 	double late_s = 5;
@@ -263,18 +261,18 @@ struct World {
 		uint64_t broken = 0;		// UP: since when its path does not work (0: it works)
 		uint64_t generation = 0;	// its deliveries: those of one replaced do nothing
 		uint64_t last = 0;		// the latest arrival it has given
-		// NetConfig::queue: when the last of its messages on its way reaches the receiver's switch (a
+		// when the last of its messages on its way reaches the receiver's switch (a
 		// connection's segments stay in order on the way, as one flow's packets do: a message does not
 		// pass the larger one before it, which the core's store-and-forward of whole messages would let it)
 		uint64_t at_switch = 0;
-		uint64_t seq = 0;		// its messages numbered (NetConfig::queue: which one reached the switch)
+		uint64_t seq = 0;		// its messages numbered (which one reached the switch)
 		static constexpr uint64_t ON_WAY = UINT64_MAX;
 		struct Out {
 			Msg m;
 			uint64_t t = 0;		// when it arrives (0: not on its way: the path is broken; ON_WAY: on its
-						// way, not yet at the receiver's switch, NetConfig::queue)
-			uint64_t jitter = 0;	// NetConfig::queue: added to when it arrives, drawn when it was sent
-			uint64_t repair = 0;	// NetConfig::queue: so is TCP's repair of its lost segments (tcp_repair)
+						// way, not yet at the receiver's switch)
+			uint64_t jitter = 0;	// added to when it arrives, drawn when it was sent
+			uint64_t repair = 0;	// so is TCP's repair of its lost segments (tcp_repair)
 			uint64_t seq = 0;
 		};
 		std::deque<Out> q;		// given, not delivered yet, in order
@@ -369,18 +367,20 @@ struct World {
 	bool reach(int a, int b) const;
 	std::vector<std::vector<uint64_t>> reach_sets() const;
 	int leaf_of(int a) const { return a < lay.N ? lay.leaf[a] : -1; }
+	// a message's trip from a to b with nothing else on the links (what a round trip, a handshake and the jitter
+	// are reckoned from)
 	uint64_t latency(int a, int b, size_t bytes) const;
 	// a connection's message of `bytes` sent (again) now from a to b: how much later it comes for its
 	// segments lost (NetConfig::loss), drawn (tcp_late; the timeout the kernel's least, 200 ms, or 3
 	// round trips if longer, srtt + 4 rttvar with rttvar srtt / 2)
 	uint64_t tcp_repair(int a, int b, size_t bytes);
-	// NetConfig::queue: when a message sent at t0 reaches the receiver's access switch, out of the sender's
+	// when a message sent at t0 reaches the receiver's access switch, out of the sender's
 	// link up (taken now, in the order of sending); then, at that time, via_switch hands it on, and down
 	// takes the receiver's link down for it from then: when it arrives
 	uint64_t to_switch(int a, int b, size_t bytes, uint64_t t0);
 	void via_switch(uint64_t t, std::function<void(uint64_t)> fn);
 	uint64_t down(int b, size_t bytes, uint64_t t);
-	std::map<int, uint64_t> up_free, down_free;	// by endpoint: when its link is free (NetConfig::queue)
+	std::map<int, uint64_t> up_free, down_free;	// by endpoint: when its link is free
 	// by (sender, receiver): when its last datagram arrives (but those late or doubled on purpose): one path's
 	// queues keep the order its datagrams were sent in, jitter or not
 	std::map<std::pair<int, int>, uint64_t> path_last;

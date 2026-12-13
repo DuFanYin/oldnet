@@ -180,10 +180,9 @@ uint64_t World::latency(int a, int b, size_t n) const
 	return (uint64_t)(hops * per);
 }
 
-// Links that queue (NetConfig::queue), a message whole (store-and-forward, as without them). The
-// sender's link up serves its messages in the order they are sent, so it is taken when one is sent; a
-// multicast leaves it once (mc_out). Then the link's delay to the access switch, and across the core
-// its two links (at the core's rate, not queued). The receiver's link down is taken when the message
+// The links queue, a message whole (store-and-forward). The sender's link up serves its messages in the
+// order they are sent, so it is taken when one is sent; a multicast leaves it once (mc_out). Then the
+// link's delay to the access switch, and across the core its two links (at the core's rate, not queued). The receiver's link down is taken when the message
 // gets to the receiver's switch (via_switch: an event at that time), so that it serves messages in the
 // order they come there, as a switch serves a port. Taken when a message is sent, a small message behind a
 // long queue on its sender's link up would hold the receiver's link, idle, for every message that came to
@@ -336,33 +335,16 @@ void World::send(int from, int to, Msg &&m, bool reliable)
 	case ConnSend::WRITE:
 		break;
 	}
-	if (net.queue) {
-		c.q.push_back({ std::move(m), 0 });
-		Conn::Out &o = c.q.back();
-		o.seq = ++c.seq;
-		if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
-			o.t = Conn::ON_WAY;
-			if (net.jitter > 0)
-				o.jitter = (uint64_t)(latency(from, to, o.m.data.size()) * net.jitter * r.uniform());
-			o.repair = tcp_repair(from, to, o.m.data.size());
-			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), now), c.at_switch);
-			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
-		}
-		return;
-	}
-	uint64_t t = 0;
+	c.q.push_back({ std::move(m), 0 });
+	Conn::Out &o = c.q.back();
+	o.seq = ++c.seq;
 	if (!c.broken && conn(from, to) && life_of(to) == c.peer) {
-		t = std::max(now + latency(from, to, m.data.size()) + tcp_repair(from, to, m.data.size()), c.last);
+		o.t = Conn::ON_WAY;
 		if (net.jitter > 0)
-			t += (uint64_t)(latency(from, to, m.data.size()) * net.jitter * r.uniform());
-		c.last = t;
-	}
-	c.q.push_back({ std::move(m), t });
-	c.q.back().seq = ++c.seq;
-	if (t && !c.pumping) {
-		c.pumping = true;
-		const uint64_t generation = c.generation;
-		at(c.q.front().t, [this, k, generation] { pump(k, generation); });
+			o.jitter = (uint64_t)(latency(from, to, o.m.data.size()) * net.jitter * r.uniform());
+		o.repair = tcp_repair(from, to, o.m.data.size());
+		c.at_switch = std::max(to_switch(from, to, o.m.data.size(), now), c.at_switch);
+		via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
 	}
 }
 
@@ -426,10 +408,6 @@ void World::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 					dropped++;
 		});
 	};
-	if (!net.queue) {
-		go(now + lat, std::move(kept));
-		return;
-	}
 	via_switch(to_switch(from, to, n, now), [this, to, n, go, ms = std::move(kept)](uint64_t t) mutable { go(down(to, n, t), std::move(ms)); });
 }
 
@@ -465,26 +443,14 @@ void World::retime(Conn &c, int from, int to, bool handshake)
 	c.pumping = false;
 	const uint64_t t0 = now + (handshake ? 2 * latency(from, to, 0) : 0);
 	c.last = 0;
-	if (net.queue) {	// each taken by the receiver's link down when it gets to the switch (the first then pumped)
-		c.at_switch = 0;
-		const auto k = std::make_pair(from, to);
-		for (Conn::Out &o : c.q) {
-			o.t = Conn::ON_WAY;
-			o.jitter = 0;
-			o.repair = tcp_repair(from, to, o.m.data.size());
-			c.at_switch = std::max(to_switch(from, to, o.m.data.size(), t0), c.at_switch);
-			via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
-		}
-		return;
-	}
+	c.at_switch = 0;	// each taken by the receiver's link down when it gets to the switch (the first then pumped)
+	const auto k = std::make_pair(from, to);
 	for (Conn::Out &o : c.q) {
-		o.t = std::max(t0 + latency(from, to, o.m.data.size()) + tcp_repair(from, to, o.m.data.size()), c.last);
-		c.last = o.t;
-	}
-	if (!c.q.empty()) {
-		c.pumping = true;
-		const uint64_t generation = c.generation;
-		at(c.q.front().t, [this, k = std::make_pair(from, to), generation] { pump(k, generation); });
+		o.t = Conn::ON_WAY;
+		o.jitter = 0;
+		o.repair = tcp_repair(from, to, o.m.data.size());
+		c.at_switch = std::max(to_switch(from, to, o.m.data.size(), t0), c.at_switch);
+		via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
 	}
 }
 
@@ -744,11 +710,9 @@ void World::reflow()
 void World::NodeIo::multicast(Msg &&m)
 {
 	const int g = w.lay.stage(w.nodes[id].protocol->shard);
-	if (w.net.queue) {		// the switch copies it: it leaves the sender's link up once
-		uint64_t &up = w.up_free[id];
-		up = std::max(w.now, up) + (uint64_t)((sizeof(MsgHeader) + m.data.size()) * 8.0 / (w.net.rate_mbit * 1e6) * 1e9);
-		w.mc_out = up;
-	}
+	uint64_t &up = w.up_free[id];		// the switch copies it: it leaves the sender's link up once
+	up = std::max(w.now, up) + (uint64_t)((sizeof(MsgHeader) + m.data.size()) * 8.0 / (w.net.rate_mbit * 1e6) * 1e9);
+	w.mc_out = up;
 	for (int n = 0; n < w.lay.N; n++) {
 		const Node &nd = w.nodes[n];
 		if (n != id && w.alive(n) && nd.protocol->shard >= 0 && w.lay.stage(nd.protocol->shard) == g &&
@@ -778,11 +742,9 @@ void World::NodeIo::multicasts(std::vector<Msg> &&ms)
 			bytes += ms[i].data.size();
 			b.push_back(std::move(ms[i++]));
 		}
-		if (w.net.queue) {		// the switch copies it: it leaves the sender's link up once
-			uint64_t &up = w.up_free[id];
-			up = std::max(w.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (w.net.rate_mbit * 1e6) * 1e9);
-			w.mc_out = up;
-		}
+		uint64_t &up = w.up_free[id];		// the switch copies it: it leaves the sender's link up once
+		up = std::max(w.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (w.net.rate_mbit * 1e6) * 1e9);
+		w.mc_out = up;
 		for (int n = 0; n < w.lay.N; n++) {
 			const Node &nd = w.nodes[n];
 			if (n != id && w.alive(n) && nd.protocol->shard >= 0 && w.lay.stage(nd.protocol->shard) == g &&

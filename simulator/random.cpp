@@ -2,10 +2,10 @@
 // request done; no recomputation that was not needed; no node left behind; no assignment that took a
 // shard's last usable state away.
 //
-// Each seed also draws the world's switches (links that queue, datagrams doubled and late, the
-// compute side's answers late and stale ones coming back, a memory bound, access switches) and the
-// three more kinds of fault (nodes stopped, a switch down, nodes killed at random), unless the
-// option is given: then it holds for every seed.
+// Each seed also draws the world's switches (datagrams doubled and late, the compute side's answers
+// late and stale ones coming back, a memory bound, access switches) and the three more kinds of fault
+// (nodes stopped, a switch down, nodes killed at random), unless the option is given: then it holds for
+// every seed.
 #include <algorithm>
 #include <cstdio>
 
@@ -67,8 +67,6 @@ Options drawn(const Options &base, int seed)
 			o.slow = sample(every, 2);
 	}
 	// the switches
-	if (!given("queue") && !given("no-queue"))
-		o.net.queue = sw.uniform() < 0.5;
 	const double p_dup = sw.uniform(), dup = uni(sw, 0.01, 0.1);
 	if (!given("dup"))
 		o.net.dup = p_dup < 0.3 ? dup : 0;
@@ -236,7 +234,6 @@ int random_runs(const Options &base)
 		const Options o = drawn(base, seed);
 		for (const std::string &f : o.faults)
 			on[f.substr(0, f.find_first_of(":@"))]++;
-		on["queue"] += o.net.queue;
 		on["dup"] += o.net.dup > 0;
 		on["late"] += o.net.late > 0;
 		on["late-cb"] += o.fc.late_cb > 0;

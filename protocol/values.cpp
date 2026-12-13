@@ -857,6 +857,14 @@ bool NodeProtocol::overdue(const RequestState &c, int x) const
 	return now - p->second >= std::min<uint64_t>(lay.ns(set.poll_ms), (lay.ns(set.quiet_ms) + answer_time(c, x)) << k);
 }
 
+// Node x is silent: asked again and overdue still. One answer missing is as likely a datagram lost as a node gone or
+// cut off; two in a row, a node that does not answer
+bool NodeProtocol::silent(const RequestState &c, int x) const
+{
+	auto a = c.wait.asked.find(x);
+	return a != c.wait.asked.end() && a->second.unanswered >= 1 && overdue(c, x);
+}
+
 // node x pushes value n, by the records (it is on the shard that makes it, and one of that shard's to push it)
 bool NodeProtocol::pusher_of(const RequestState &c, int x, const Name &n) const
 {

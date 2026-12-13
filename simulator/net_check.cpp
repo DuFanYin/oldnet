@@ -1,4 +1,4 @@
-// simulate --check-net: the links that queue (NetConfig::queue) on messages sent by hand, no protocol
+// simulate --check-net: the links, which queue, on messages sent by hand, no protocol
 // running: a receiver's link down serves messages in the order they reach its switch, not in the order
 // they were sent; a connection still delivers in order, its messages late for their lost segments as TCP
 // repairs them; a value's pieces go in bundles, each piece lost on its own.
@@ -29,7 +29,6 @@ struct Bench {
 	static NetConfig net(double jitter, double loss)
 	{
 		NetConfig n;
-		n.queue = true;
 		n.jitter = jitter;
 		n.loss = loss;
 		return n;
@@ -194,6 +193,6 @@ int check_net()
 			check(n.got.size() == 200 && order && held > 0, buf);
 		}
 	}
-	printf("the links that queue: %s\n", bad ? "NOT as predicted" : "as predicted");
+	printf("the links: %s\n", bad ? "NOT as predicted" : "as predicted");
 	return bad ? 1 : 0;
 }

@@ -69,15 +69,18 @@ int suite(const Options &base)
 		  { "--set", "checkpoint_every=8", "--set", "empty_checkpoint=0", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" },
 		  2, g0 - 0.03, g0 + 0.05, 1, "no holder", "one recomputation from the start" },
 		// node 13's messages to the storers lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
-		// common checkpoint the client tells once they say it is written; then both are killed
+		// common checkpoint the client tells once they say it is written; then both are killed. (Their pauses written
+		// again after a run on links that queue: nothing of the token in flight at the kill is left to come after it.
+		// On links that did not, it came 4 s late, from a node asked once its pusher was judged gone, and the pause was
+		// counted from it)
 		{ "c3 the newest checkpoint on the shard only, shard lost",
 		  { "--set", "checkpoint_every=8", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
 		    "kill:13@28.5" },
-		  1, 22.0, 25.0, 1, "", "no recomputation: X(4, 26) at a dead end, the node assigned goes on from its own X(4, 18), the level below" },
+		  1, 25.0, 27.5, 1, "", "no recomputation: X(4, 26) at a dead end, the node assigned goes on from its own X(4, 18), the level below" },
 		{ "c3o the same with one level",
 		  { "--set", "checkpoint_every=8", "--set", "two_levels=0", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault",
 		    "kill:4@28.5", "--fault", "kill:13@28.5" },
-		  2, 30.0, 35.0, 1, "holders cannot go on",
+		  2, 34.0, 37.0, 1, "holders cannot go on",
 		  "the storers dropped X(4, 18) when told 26: the empty state at a dead end, one recomputation from the start" },
 		// node 13 stopped in a step at 10 s (six all-reduces a step); node 4 goes on past two checkpoints and more
 		// than steps_kept steps, and is killed at 29 s: node 13 comes back in a step whose values are gone
@@ -102,9 +105,11 @@ int suite(const Options &base)
 		// (first written as 8.0 - 10.5 s: wrong, a token in flight when the cut begins still arrives)
 		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 1, 8.0 - g0, 10.5, 1, "",
 		  "no recomputation: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the node assigned meanwhile takes the state whole" },
+		// (first written as 1.5 - 3.8 s, asked through a third node after two periods: before a node waiting for a value
+		// asked its own stage once the makers near by were silent)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
-		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, 1.5, 3.8, 0, "",
-		  "no recomputation, no assignment: asked through a third node after two periods" },
+		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
+		  "no recomputation, no assignment: stage 0's output asked of stage 0 after wait_in_ms, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
 		{ "g  a node of shard 0 killed, then a shard lost", { "--fault", "kill:0@10", "--fault", "kill:5@10.2", "--fault", "kill:14@10.2" },
 		  2, lost_lo, lost_hi + 0.5, 1, "holders cannot go on", "as c" },
 		{ "h  9 nodes left, two of them on shard 0",

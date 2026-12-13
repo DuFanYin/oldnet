@@ -519,7 +519,10 @@ void NodeProtocol::tick_request(RequestState &c)
 	}
 	const uint64_t wait = wait_of(c.wait.block[0]);
 	// The nodes near by that make a value are asked first. When none of them gives hope (it is not
-	// there, or its record says the value will not come from it), everyone who can have it is asked.
+	// there, its record says the value will not come from it, or it is silent: asked again and overdue still,
+	// it is not relied on, though not taken as gone), everyone who can have it is asked. A maker cut off or
+	// gone in the middle of its push holds the value back no longer than two of its answers' times: the nodes
+	// that took the value from it before give it.
 	if (!c.wait.wide && now - c.wait.t_block >= wait)
 		for (const Name &n : c.wait.block) {
 			if (n.kind == V_REQ)
@@ -527,7 +530,7 @@ void NodeProtocol::tick_request(RequestState &c)
 			bool hope = false;
 			auto no = c.wait.no.find(n);
 			for (int x : targets(c, n, false)) {
-				if (x >= lay.N || !there(x) || !makes(directory[x].shard, n))
+				if (x >= lay.N || !there(x) || !makes(directory[x].shard, n) || silent(c, x))
 					continue;
 				bool gave_up = false;
 				if (no != c.wait.no.end()) {

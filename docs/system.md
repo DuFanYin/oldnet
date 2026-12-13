@@ -99,7 +99,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `judge.cpp` | the simulation's own judge of a shard's chain of states |
 | `suite.cpp` | the scenarios (`--suite`), each with its prediction |
 | `random.cpp` | runs with faults drawn from the seed (`--random`) |
-| `net_check.cpp` | `--check-net`: the made-up network's links that queue and its connections' repair of lost segments, on messages sent by hand |
+| `net_check.cpp` | `--check-net`: the made-up network's links and its connections' repair of lost segments, on messages sent by hand |
 
 ### tools/: programs that check and measure the model, and the host's clock
 

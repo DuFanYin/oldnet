@@ -1088,10 +1088,12 @@ void test_mid_step_pulled_at_once()
 // The value is at a dead end when every node there that can have it has answered, each that makes
 // such values has no usable state or is beyond it, and one is beyond it; with none beyond, it is
 // not (a shard without a usable state: the client's to recompute). Node 4 on shard 0 waits at all-reduce 0
-// of step 0 for shard 1's partial sum; node 0 is on shard 0 too, nodes 1 and 5 on shard 1.
+// of step 0 for shard 1's partial sum; node 0 is on shard 0 too, nodes 1 and 5 on shard 1. A maker near by that
+// answers no pull (silent) is not relied on: everyone is pulled from, but its silence makes no dead end.
 void test_dead_end()
 {
-	for (int beyond = 0; beyond < 2; beyond++) {
+	for (int mode = 0; mode < 3; mode++) {
+		const bool beyond = mode == 1, silent = mode == 2;
 		Layout lay = layout_of(2, 2, 8, 2, 0);
 		lay.set.guard = false;
 		FakeIo io;
@@ -1131,14 +1133,21 @@ void test_dead_end()
 		CHECK(c.computing.on && c.computing.step == 0);
 		n.partial_out(++t, n.load_epoch, 1, c.state.version, 0, 0, { 3 });
 		CHECK(c.computing.allreduce == 0);
-		// every node the partial sum is pulled from says no at once; every node tells its record every second
+		// every node the partial sum (or a slice of it) is pulled from says no at once (but node 5 when silent), a pull
+		// sent as it takes an answer too; every node tells its record every second
 		auto run = [&](uint64_t until) {
 			for (; t < until; t += n.tick_ns()) {
 				io.out.clear();
 				n.tick(t);
-				for (const auto &[x, m] : io.out) {
+				for (size_t i = 0; i < io.out.size(); i++) {
+					const int x = io.out[i].first;
+					const Msg m = io.out[i].second;
 					std::vector<Name> names;
-					if (m.h.type == K_PULL && says.count(x) && unpack_names(m.data, names) && std::count(names.begin(), names.end(), want))
+					auto of_want = [&](const Name &w) {
+						return w.kind == want.kind && w.allreduce == want.allreduce && w.at == want.at && w.step == want.step;
+					};
+					if (m.h.type == K_PULL && says.count(x) && !(silent && x == 5) && unpack_names(m.data, names) &&
+					    std::any_of(names.begin(), names.end(), of_want))
 						told(x, true);
 				}
 				if (t % S < n.tick_ns())
@@ -1147,6 +1156,11 @@ void test_dead_end()
 			}
 		};
 		run(6 * S);
+		if (silent) {	// node 5 is there (its records come) and has said nothing of the value: no dead end
+			CHECK(c.wait.no.count(want) && c.wait.no.at(want).at(1) == NO_HOPE && !c.wait.no.at(want).count(5));
+			CHECK(c.wait.wide && !c.wait.stuck && n.usable(c) && !io.logged("a dead end"));
+			continue;
+		}
 		CHECK(c.wait.no.count(want) && c.wait.no.at(want).at(1) == NO_HOPE && c.wait.no.at(want).at(5) == NOT_YET && c.wait.no.at(want).at(0) == NOT_YET);
 		CHECK(!c.wait.wide && !c.wait.stuck && n.usable(c));	// node 5 can still make it
 		says[5] = beyond ? 2 : 1;

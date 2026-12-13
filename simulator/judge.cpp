@@ -362,14 +362,13 @@ World::Times World::times() const
 		requests++;
 	}
 	// b bytes from a node to another cross four links at most (up, the core's two, down), each its delay and
-	// the bytes at the slower rate, longer by the jitter; on links that queue, also behind a copy on the
-	// sender's link up and one on the receiver's link down for each of the other k - 1 nodes that may want
-	// the same of the sender at the same time
+	// the bytes at the slower rate, longer by the jitter; also behind a copy on the sender's link up and one
+	// on the receiver's link down for each of the other k - 1 nodes that may want the same of the sender at
+	// the same time
 	const double rate = std::min(net.rate_mbit, net.core_mbit) * 1e6;
 	auto link = [&](double b, int k) {
 		const double bits = (b + sizeof(MsgHeader)) * 8;
-		const int copies = net.queue ? k - 1 : 0;
-		return secs((4 * (net.delay_ms / 1e3 + bits / rate) + 2 * copies * bits / (net.rate_mbit * 1e6)) * (1 + net.jitter));
+		return secs((4 * (net.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.rate_mbit * 1e6)) * (1 + net.jitter));
 	};
 	const int per_shard = (lay.N + lay.S - 1) / lay.S, per_stage = (lay.N + lay.G - 1) / lay.G;
 	// a question and its answer, each a datagram of a packet, lost at random or late (as good as lost while
@@ -477,11 +476,11 @@ World::Times World::times() const
 	t.broken = t.find + lay.ns(fc.fetch_ms + fc.load_ms) + t.get;
 	// The other checks' times. tick: what is due is done at the protocol's next tick. trip: a datagram (a
 	// record, a question, an answer, a poll) from an endpoint to another: four links, behind what was sent
-	// before it on its path, and, on links that queue, behind what its sender may have queued on its link up
-	// and its receiver on its link down at once: a checkpoint for each node of the shards a node gives
-	// checkpoints of (as get), and each request's step's values for each node of a stage (as step)
+	// before it on its path, and behind what its sender may have queued on its link up and its receiver on
+	// its link down at once: a checkpoint for each node of the shards a node gives checkpoints of (as get),
+	// and each request's step's values for each node of a stage (as step)
 	t.tick = lay.ns(s.tick_ms);
-	auto behind = [&](double bytes) { return net.queue ? secs(2 * bytes * 8 / (net.rate_mbit * 1e6) * (1 + net.jitter)) : 0; };
+	auto behind = [&](double bytes) { return secs(2 * bytes * 8 / (net.rate_mbit * 1e6) * (1 + net.jitter)); };
 	const double copies = (double)gives * per_shard * (t.checkpoint + sizeof(MsgHeader));
 	// a path's datagrams keep their order: one comes no sooner than what was sent before it on its path, which
 	// the network carries as one message of a datagram or a bundle of a value's pieces (World::BUNDLE bytes, a
@@ -498,8 +497,8 @@ World::Times World::times() const
 	// once the answer to its next poll has come, two trips after it was sent
 	t.picture = lay.ns(s.poll_ms) + t.tick + 4 * t.trip;
 	// pass: a request computed once from its start: its prompt's chunks through every stage, each a step
-	// behind the one before, then each token through every stage; on links that queue, behind each of its
-	// checkpoints' copies too (at the prompt's last step and every checkpoint_every tokens after)
+	// behind the one before, then each token through every stage, and behind each of its checkpoints' copies
+	// (at the prompt's last step and every checkpoint_every tokens after)
 	for (const auto &[k, r] : refs) {
 		const uint64_t checkpoints = s.checkpoint_every > 0 ? 1 + (uint64_t)(r.n_gen / s.checkpoint_every) : 0;
 		t.pass = std::max(t.pass, (uint64_t)(r.div.M() + lay.G) * t.step + (uint64_t)r.n_gen * (uint64_t)lay.G * t.decode +

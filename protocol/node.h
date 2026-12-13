@@ -280,6 +280,7 @@ struct NodeProtocol {
 	bool still_coming(const RequestState &c) const;
 	uint64_t answer_time(const RequestState &c, int x) const;
 	bool overdue(const RequestState &c, int x) const;
+	bool silent(const RequestState &c, int x) const;
 	bool pusher_of(const RequestState &c, int x, const Name &n) const;
 	bool ask_due(const RequestState &c, int x) const;
 	bool asked_for(const RequestState &c, const Name &grp) const;

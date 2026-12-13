@@ -135,12 +135,20 @@ Result run(const Options &o, uint64_t seed, bool print)
 	r.refused = w.refused();
 	for (const auto &v : w.verdicts)
 		r.why[v.why]++;
-	// what the user saw of each request: the client that had all its tokens first
+	// what the user saw of each request: each token when the first of its clients had it (a delegate that takes
+	// over, or a second client, is the user's as much as the first: which of two had the last token first, by a
+	// millisecond, does not say whose pauses the user saw); its tokens, those of the client that had them all first
 	for (const auto &[k, ref] : w.refs) {
 		const ClientProtocol *best = nullptr;
 		uint64_t t0 = UINT64_MAX;
+		std::vector<uint64_t> seen;
 		for (const auto &cl : w.clients)
 			if (cl.c && cl.c->req_id == k) {
+				for (size_t t = 0; t < cl.c->tok_t.size(); t++)
+					if (t < seen.size())
+						seen[t] = std::min(seen[t], cl.c->tok_t[t]);
+					else
+						seen.push_back(cl.c->tok_t[t]);
 				t0 = std::min(t0, cl.t_start);
 				r.recomputations += (int)cl.c->counts.recomputations.size();
 				r.assigns += cl.c->counts.assigns;
@@ -152,12 +160,12 @@ Result run(const Options &o, uint64_t seed, bool print)
 		if (!best)
 			continue;
 		r.tokens[k] = best->out;
-		if (!best->tok_t.empty()) {
-			r.first = std::max(r.first, (best->tok_t[0] - t0) / 1e9);
-			r.total = std::max(r.total, (best->tok_t.back() - t0) / 1e9);
+		if (!seen.empty()) {
+			r.first = std::max(r.first, (seen[0] - t0) / 1e9);
+			r.total = std::max(r.total, (seen.back() - t0) / 1e9);
 		}
-		for (size_t t = 1; t < best->tok_t.size(); t++)
-			r.pause = std::max(r.pause, (best->tok_t[t] - best->tok_t[t - 1]) / 1e9);
+		for (size_t t = 1; t < seen.size(); t++)
+			r.pause = std::max(r.pause, (seen[t] - seen[t - 1]) / 1e9);
 	}
 	if (print) {
 		if (!r.done)

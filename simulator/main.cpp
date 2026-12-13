@@ -6,7 +6,7 @@
 //                     [--seconds S] [--settle S]  (the longest a run goes on, how long nothing happens before
 //                                                  the checks; not given: from the run's facts, run.cpp)
 //                     [--set name=value]...  (the protocol's settings, protocol/settings.h)
-//                     the network: [--loss 0] [--jitter 0] [--queue] [--dup P] [--late P] [--late-s 5] [--rate-mbit 100]
+//                     the network: [--loss 0] [--jitter 0] [--dup P] [--late P] [--late-s 5] [--rate-mbit 100]
 //                     the compute side: [--step-ms 260] [--allreduces 2] [--cb-ms 1] [--late-cb P] [--mem-mb M]
 //                                       [--load-ms 15000] [--fetch-ms 12000] [--storage-mbs 20] [--storage-ms 0]
 //                                       [--tiny-states]
@@ -19,7 +19,7 @@
 //                     [--done-at-once]  (the clients say they have every token at once, not after the checks)
 //        simulate --suite                     the scenarios, each with its prediction, and
 //                                                the checks broken on purpose, each with what it must report
-//        simulate --check-net                 the links that queue, on messages sent by hand
+//        simulate --check-net                 the links, on messages sent by hand
 //        simulate --check-judge               the judge's times, each against what it is made of
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (half the cuts drawn between two sets, two thirds of those

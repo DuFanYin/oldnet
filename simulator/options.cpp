@@ -46,8 +46,6 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		// the network
 		else if (a == "--loss") o.net.loss = num();
 		else if (a == "--jitter") o.net.jitter = num();
-		else if (a == "--queue") o.net.queue = true;
-		else if (a == "--no-queue") o.net.queue = false;
 		else if (a == "--dup") o.net.dup = num();
 		else if (a == "--late") o.net.late = num();
 		else if (a == "--late-s") o.net.late_s = num();
@@ -116,9 +114,9 @@ bool parse(Options &o, const std::vector<std::string> &args)
 std::string describe(const Options &o)
 {
 	char buf[500];
-	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d%s, n-gen %d, loss %g jitter %g%s dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s",
+	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d leaf %d%s, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s",
 		 o.G, o.P, o.R, o.spares, o.store, o.leaf,
-		 o.leaf_stages > 0 ? (" leaf-stages " + std::to_string(o.leaf_stages)).c_str() : "", o.n_gen, o.net.loss, o.net.jitter, o.net.queue ? " queue" : "", o.net.dup,
+		 o.leaf_stages > 0 ? (" leaf-stages " + std::to_string(o.leaf_stages)).c_str() : "", o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
 		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.fc.cb_ms, o.fc.late_cb, o.fc.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.fc.mem_mb)).c_str() : "",
 		 o.fc.storage.mbs != FakeConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.fc.storage.mbs)).c_str() : "",
 		 o.fc.storage.ms != FakeConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.fc.storage.ms)).c_str() : "",

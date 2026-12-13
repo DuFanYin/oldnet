@@ -2,8 +2,8 @@
 // against what it is made of: a storage that is not there, or no checkpoints, costs nothing, a slower one
 // costs in proportion, its time an operation once for each operation a read waits for, more requests more
 // reads before it; a question lost more often is asked more times, and a step's values are pulled; slower
-// links take a checkpoint's bytes longer. The other checks' times: a datagram's trip, its four links, and on
-// links that queue the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
+// links take a checkpoint's bytes and the copies ahead of it longer. The other checks' times: a datagram's trip,
+// its four links and the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
 // protocol's periods, ticks and trips; a request computed once; all-reduces in slices where they save time. Then
 // runs: the largest checkpoint a run's storage holds is within the judge's; a checkpoint a node not a giver of its
 // shard stores counts for the shard's nodes as holders_give says, and one past C6's bound only for the fixed point
@@ -108,57 +108,55 @@ int check_judge()
 			      u.step == t.step + t.pulls,
 		      buf);
 	}
-	{	// links of 10 Mbit: a checkpoint's bytes over four links at least 9 times longer; links that queue,
-		// longer still (behind the copies other nodes want)
-		Options a = o, b = o;
+	{	// links of 10 Mbit: a checkpoint's bytes over four links, and the copies the other nodes want of its giver
+		// ahead of it on the giver's link up and on the receiver's link down (one for each node of the shards a
+		// node gives checkpoints of), at least 9 times longer
+		Options a = o;
 		a.net.rate_mbit = 10;
-		b.net.queue = true;
-		const World::Times u = times(a), v = times(b);
-		const double more = 4 * t.checkpoint * 8 * (1 / 10e6 - 1 / 100e6);
-		snprintf(buf, sizeof(buf), "10 Mbit links: got %.2f s later (its bytes: %.2f s more at least); links that queue: %.2f s later",
-			 (u.get - t.get) / 1e9, more, (v.get - t.get) / 1e9);
-		check(u.get - t.get >= (uint64_t)(more * 1e9) && u.step > t.step && u.decode > t.decode && v.get > t.get && v.step > t.step, buf);
+		const World::Times u = times(a);
+		std::unique_ptr<World> w = build(o, 1);
+		const double k = (o.store + 1.0) * ((w->lay.N + w->lay.S - 1) / w->lay.S);
+		const double more = (4 + 2 * (k - 1)) * t.checkpoint * 8 * (1 / 10e6 - 1 / 100e6);
+		snprintf(buf, sizeof(buf), "10 Mbit links: got %.2f s later (its bytes and %.0f copies ahead of it: %.2f s more at least)",
+			 (u.get - t.get) / 1e9, k - 1, more);
+		check(u.get - t.get >= (uint64_t)(more * 1e9) && u.step > t.step && u.decode > t.decode, buf);
 	}
 	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
-		// path (60000 bytes, fifty pieces' headers); on links that queue, behind two bursts too (a checkpoint for
-		// each node of the shards a node gives checkpoints of, each request's step's values for each node of a
-		// stage), the one on the sender's link up, the other on the receiver's link down
+		// path (60000 bytes, fifty pieces' headers), and behind two bursts (a checkpoint for each node of the
+		// shards a node gives checkpoints of, each request's step's values for each node of a stage), the one on
+		// the sender's link up, the other on the receiver's link down
 		const double bits = (World::BUNDLE + 50.0 * sizeof(MsgHeader)) * 8;
 		auto four_links = [&](double mbit) { return (uint64_t)(4 * (o.net.delay_ms / 1e3 + bits / (std::min(mbit, o.net.core_mbit) * 1e6)) * 1e9); };
-		const uint64_t four = four_links(o.net.rate_mbit);
-		Options a = o, b = o;
-		a.net.queue = true;
+		Options b = o;
 		b.net.rate_mbit = 2;
-		const World::Times u = times(a), v = times(b);
+		const World::Times v = times(b);
 		std::unique_ptr<World> w = build(o, 1);
 		const int per_shard = (w->lay.N + w->lay.S - 1) / w->lay.S, per_stage = (w->lay.N + w->lay.G - 1) / w->lay.G;
 		// a chunk of 8 tokens: its input, and the partial sums of its all-reduces, the head's included
 		const double values = ((double)o.fc.hidden_bytes + (o.fc.allreduces + 1.0) * (o.P - 1) * o.fc.partial_bytes) * 8;
 		const double burst = ((o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) + per_stage * (values + sizeof(MsgHeader))) * 8;
-		snprintf(buf, sizeof(buf), "a datagram's trip: %.2f ms, four links behind a bundle of pieces; with links that queue %.3f s, behind "
-			 "%.1f MB on each of two links; at 2 Mbit %.1f ms", t.trip / ms, u.trip / 1e9, burst / 8e6, v.trip / ms);
-		check(t.trip == four && u.trip == four + (uint64_t)(2 * burst / (o.net.rate_mbit * 1e6) * 1e9) && v.trip == four_links(2),
-		      buf);
+		auto trip = [&](double mbit) { return four_links(mbit) + (uint64_t)(2 * burst / (mbit * 1e6) * 1e9); };
+		snprintf(buf, sizeof(buf), "a datagram's trip: %.3f s, four links behind a bundle of pieces and %.1f MB on each of two links; "
+			 "at 2 Mbit %.2f s", t.trip / 1e9, burst / 8e6, v.trip / 1e9);
+		check(t.trip == trip(o.net.rate_mbit) && v.trip == trip(2), buf);
 		// a heal, followed: a record within a period, a question again after wait_in_ms, a client's poll a
 		// period before its decision, each up to a tick late, and three trips; a client's picture of a node:
 		// a period, a tick and four trips (the old fixed windows: 2.6 s and 1.1 s)
-		snprintf(buf, sizeof(buf), "a heal followed within %.4f s (%.4f s with links that queue), a picture out of date by %.4f s at most "
-			 "(%.4f s)", t.heal / 1e9, u.heal / 1e9, t.picture / 1e9, u.picture / 1e9);
+		snprintf(buf, sizeof(buf), "a heal followed within %.4f s (%.4f s at 2 Mbit), a picture out of date by %.4f s at most "
+			 "(%.4f s)", t.heal / 1e9, v.heal / 1e9, t.picture / 1e9, v.picture / 1e9);
 		check(t.heal == (uint64_t)((2 * o.set.poll_ms + o.set.wait_in_ms + 3 * o.set.tick_ms) * ms) + 3 * t.trip &&
-			      t.picture == (uint64_t)((o.set.poll_ms + o.set.tick_ms) * ms) + 4 * t.trip && u.heal - t.heal == 3 * (u.trip - t.trip) &&
-			      u.picture - t.picture == 4 * (u.trip - t.trip),
+			      t.picture == (uint64_t)((o.set.poll_ms + o.set.tick_ms) * ms) + 4 * t.trip && v.heal - t.heal == 3 * (v.trip - t.trip) &&
+			      v.picture - t.picture == 4 * (v.trip - t.trip),
 		      buf);
 		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
-		// through every stage; on links that queue, behind its 21 checkpoints' copies on two links too
+		// through every stage; behind its 21 checkpoints' copies on two links
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
 		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
 		const uint64_t ckpts = 1 + o.n_gen / o.set.checkpoint_every;
-		snprintf(buf, sizeof(buf), "a request computed once: %.1f s (%d chunks, %d tokens, %d stages); with links that queue %.1f s, "
-			 "%llu checkpoints' copies %.2f s each", t.pass / 1e9, M, o.n_gen, o.G, u.pass / 1e9, (unsigned long long)ckpts,
-			 2 * copies / (o.net.rate_mbit * 1e6));
-		check(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode &&
-			      u.pass == (uint64_t)(M + o.G) * u.step + (uint64_t)o.n_gen * o.G * u.decode +
-						ckpts * (uint64_t)(2 * copies / (o.net.rate_mbit * 1e6) * 1e9),
+		snprintf(buf, sizeof(buf), "a request computed once: %.1f s (%d chunks, %d tokens, %d stages), %llu checkpoints' copies %.2f s each",
+			 t.pass / 1e9, M, o.n_gen, o.G, (unsigned long long)ckpts, 2 * copies / (o.net.rate_mbit * 1e6));
+		check(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +
+					ckpts * (uint64_t)(2 * copies / (o.net.rate_mbit * 1e6) * 1e9),
 		      buf);
 	}
 	{	// all-reduces in slices where they save time (allreduce_in_slices): with three shards a stage and three nodes
