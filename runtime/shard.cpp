@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <future>
 
 #include "base/util.h"
 #include "runtime/fetch.h"
@@ -104,6 +105,18 @@ void ShardSlot::read(const Ask &a)
 		return;
 	}
 	slice = slice_of(a.shard);
+	// A shard this node's storage does not hold is fetched from node from's (fetch.h) and read as it comes: its
+	// weights taken from the network as they come (and kept in the storage), not read back from the storage once
+	// all of them are there. The fetch goes on a thread of its own while the model file is read here (what the
+	// reading does with what comes), as many bytes as a node of the stage holds of weights (its budget's); the shard
+	// is read once both are done. The future waits for the fetch on every way out of here: one that stops this read
+	// (a newer load, the node ending) stops the fetch too
+	const bool fetching = !a.stored;
+	std::future<bool> fetched;
+	if (fetching) {
+		const uint64_t bytes = budget.node.at(plan.lay.stage(a.shard)).stage.held;
+		fetched = std::async(std::launch::async, [this, &a, bytes] { return fetch(a, (double)bytes); });
+	}
 	// asked between the pieces of the weights read, and between the products measured: a node asked to end, or
 	// a newer load, stops it there (the reading thread holds the CPU meanwhile, which no step wants then)
 	auto stop = [&] {
@@ -152,39 +165,35 @@ void ShardSlot::read(const Ask &a)
 	}
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
-	// the shard's weights, read from storage a read a tensor (fetched first if not stored); its tables (tables.h:
-	// the token embeddings, the n-gram table) are read a few rows a step, from this node's storage or another's
+	// the shard's weights, read from storage a read a tensor, or as they are fetched; its tables (tables.h: the
+	// token embeddings, the n-gram table) are read a few rows a step, from this node's storage or another's
 	const double read = (double)model->w.bytes;
 	const uint64_t tensors = model->w.index.size();
 	const Slice s = slice;
 	cpu.unlock();
 	trim_memory();		// what the load used and freed goes back to the system
-	// the model file stands for the storage: its read is part of the storage's time, counted from
-	// when the shard is there to read (after a fetch)
-	const uint64_t read_took = now_ns() - t0;
-	uint64_t r0 = t0;		// when the shard was there to read
-	if (!a.stored) {		// fetched from another node's storage first (fetch.h)
-		if (!fetch(a, read)) {
+	if (fetching) {		// all of it come: no read from storage
+		if (!fetched.get()) {
 			failed(a.epoch);
 			return;
 		}
-		r0 = now_ns() - read_took;
 		hooks.fetched(a.shard);
+	} else {		// the model file stands for the storage: its read is part of the storage's time
+		const uint64_t want = plan.dev.storage.ns(tensors, (uint64_t)read), took = now_ns() - t0;
+		if (want > took && !wait_ns(want - took, a.no))
+			return;			// a newer load
 	}
-	const uint64_t want = plan.dev.storage.ns(tensors, (uint64_t)read);
-	if (want > read_took && !wait_ns(want - read_took, a.no))
-		return;			// a newer load
-	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB; the tables' rows read %s) in %.1f s",
+	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB; the tables' rows read %s%s) in %.1f s",
 	     a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
 	     !plan.lay.first_stage(a.shard) ? "nowhere" : plan.lay.holds_tables(id) ? "here" : "from the nodes that hold them",
-	     (now_ns() - r0) / 1e9);
+	     fetching ? "; read as it was fetched" : "", (now_ns() - t0) / 1e9);
 	if (!told.empty())
 		logf("products' costs: %s", told.c_str());
 	hooks.loaded(a.epoch, true);
 }
 
-// the shard fetched from node from's storage (as many bytes as the shard's weights); false if it could not be,
-// or a newer load was asked meanwhile
+// the shard fetched from node from's storage, bytes of it (on a thread of its own, while the shard is read); false if
+// it could not be, or a newer load was asked meanwhile, or the node is ending
 bool ShardSlot::fetch(const Ask &a, double bytes)
 {
 	const uint64_t c0 = now_ns();

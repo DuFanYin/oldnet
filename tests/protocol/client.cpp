@@ -347,12 +347,11 @@ void test_assign()
 	}
 }
 
-// R9 with access switches. The switches do not route multicast: a node of a stage under another switch
-// than the node that takes a shard of it over costs a copy of every partial sum. Of the nodes that can
-// go, those that store the shard first, then those under the switch with most of the stage, then by
-// number; the shard is fetched from a node under the same switch of those as ready and as busy. With
-// one switch, or none given, the order is the old one.
-void test_assign_switches()
+// R9 with domains. A multicast reaches one domain: a node of a stage in another domain than the node that
+// takes a shard of it over costs a copy of every partial sum. Of the nodes that can go, those that store the
+// shard first, then those in the domain with most of the stage, then by number; the shard is fetched from a node
+// in the same domain of those as ready and as busy. With one domain, or none given, the order is the old one.
+void test_assign_domains()
 {
 	// 2 stages of 2 shards, 12 nodes: n, n + 4 and n + 8 on shard n mod 4, node n storing shards n mod 4
 	// and the next. Shard 3's nodes (3, 7, 11) are gone. Who can go: 4 and 8 (shard 0), 5 and 9 (shard 1),
@@ -382,16 +381,16 @@ void test_assign_switches()
 			v.push_back(m.node);
 		return v;
 	};
-	// one switch, or none given: those that store the shard, then by number
+	// one domain, or none given: those that store the shard, then by number
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
 	lay.set_domains({});
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
-	// Three switches; on stage 1, nodes 2 and 10 under switch 1, node 6 under switch 2. Of those that
-	// store shard 3, node 10 (one of the stage under another switch) before node 6 (two); then node 8
-	// (switch 1: one), node 5 (switch 2: two), nodes 4 and 9 (switch 0: three)
+	// Three domains; on stage 1, nodes 2 and 10 in domain 1, node 6 in domain 2. Of those that store shard 3,
+	// node 10 (one of the stage in another domain) before node 6 (two); then node 8 (domain 1: one), node 5
+	// (domain 2: two), nodes 4 and 9 (domain 0: three)
 	lay.set_domains({ 0, 0, 1, 1, 0, 2, 2, 2, 1, 0, 1, 2 });
 	CHECK(order() == (std::vector<int>{ 10, 6, 8, 5, 4, 9 }));
-	// a node loading a shard of the stage is on it: node 5 (switch 2) loads shard 2, and switches 1 and 2
+	// a node loading a shard of the stage is on it: node 5 (domain 2) loads shard 2, and domains 1 and 2
 	// have two of the stage each
 	ans[5].rec.shard = 2;
 	ans[5].rec.ready = false;
@@ -399,10 +398,10 @@ void test_assign_switches()
 	ans[5].rec.shard = 1;
 	ans[5].rec.ready = true;
 
-	// node 4 (switch 0) fetches shard 3, which nodes 2, 6 and 10 store: from node 6, under switch 0
+	// node 4 (domain 0) fetches shard 3, which nodes 2, 6 and 10 store: from node 6, in domain 0
 	lay.set_domains({ 0, 0, 1, 1, 0, 2, 0, 2, 1, 0, 1, 2 });
 	CHECK(c.fetch_from(4, 3, fresh) == 6);
-	CHECK(c.fetch_from(8, 3, fresh) == 2);		// node 8, under switch 1: node 2 (10 is too)
+	CHECK(c.fetch_from(8, 3, fresh) == 2);		// node 8, in domain 1: node 2 (10 is too)
 	// one that is ready, or has fewer fetches going from it, comes first all the same
 	ans[6].rec.ready = false;
 	CHECK(c.fetch_from(4, 3, fresh) == 2);
@@ -410,16 +409,23 @@ void test_assign_switches()
 	c.fetching[9] = { 3, 6 };
 	CHECK(c.fetch_from(4, 3, fresh) == 2);
 	c.fetching.clear();
-	// one switch: the lowest-numbered
+	// node 5 (domain 2) fetches shard 3, which no node of its domain stores: from node 2 (domain 1), the
+	// lowest-numbered; with node 9 (domain 0) fetching from node 10 (domain 1), from node 6 (domain 0: no fetch goes
+	// out of it), not node 2, whose domain's link out carries node 9's fetch already
+	CHECK(c.fetch_from(5, 3, fresh) == 2);
+	c.fetching[9] = { 3, 10 };
+	CHECK(c.fetch_from(5, 3, fresh) == 6);
+	c.fetching.clear();
+	// one domain: the lowest-numbered
 	lay.set_domains(std::vector<int>(lay.N, 0));
 	CHECK(c.fetch_from(4, 3, fresh) == 2);
 
 	// The two together, by the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on
 	// shard n). Shard 3's nodes never answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and
-	// 2 do. With one switch node 4 goes and fetches the shard from node 1.
-	for (bool switches : { false, true }) {
+	// 2 do. With one domain node 4 goes and fetches the shard from node 1.
+	for (bool domains : { false, true }) {
 		Scene s;
-		if (switches)	// stage 1's nodes 2 and 6 under switch 1, with node 5; node 1 under switch 0
+		if (domains)	// stage 1's nodes 2 and 6 in domain 1, with node 5; node 1 in domain 0
 			s.lay.set_domains({ 0, 0, 1, 1, 0, 1, 1, 1 });
 		auto who = s.all();
 		who.erase(3);
@@ -431,7 +437,7 @@ void test_assign_switches()
 			s.period(t * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && m->h.to == 3 && to == (switches ? 5 : 4) && m->h.pos == (switches ? 2 : 1));
+		CHECK(m && m->h.to == 3 && to == (domains ? 5 : 4) && m->h.pos == (domains ? 2 : 1));
 	}
 }
 
@@ -510,11 +516,12 @@ void test_ready_while_there()
 // shard 3 (1, 2 and 3: nodes 1, 2, 5, 6 and 7), not to those on shard 0. Node 2 says from 4.5 s on that it heard
 // from node 3 0.1 s before: node 3 is there, and shard 3 has a node all along. Node 3 is gone at 6 s, and shard 3 is
 // assigned a node, when the client does not ask (ask_neighbours off), when node 2 last heard from it more than
-// gone_ms before, or never did. A record of node 3 that node 2 has, told later than the client's, is taken; one
-// told earlier is not.
+// gone_ms before, or never did, or when node 2's answers come three periods late: it heard from node 3 0.1 s before
+// the poll it answers, four periods before, not 0.1 s before the answer came. A record of node 3 that node 2 has,
+// told later than the client's, is taken; one told earlier is not.
 void test_ask_neighbours()
 {
-	for (int k = 0; k < 4; k++) {
+	for (int k = 0; k < 5; k++) {
 		Scene s;
 		s.set.ask_neighbours = k != 1;
 		const uint64_t a1 = make_attempt(1, -1);
@@ -523,8 +530,14 @@ void test_ask_neighbours()
 		s.period(2 * S, who);
 		who.erase(3);
 		for (int t = 3; t <= 8; t++) {
-			if (t >= 5)
-				who[2].heard = { HeardOf{ 3, k == 2 ? 4100 : k == 3 ? -1 : 100, 3, true, 1u << 20, 0, true, Said{ 1, a1, -1, true } } };
+			const HeardOf of3{ 3, k == 2 ? 4100 : k == 3 ? -1 : 100, 3, true, 1u << 20, 0, true, Said{ 1, a1, -1, true } };
+			if (t >= 5 && k != 4)
+				who[2].heard = { of3 };
+			if (t >= 5 && k == 4) {
+				Record late = who[2];
+				late.heard = { of3 };
+				s.tell(t * S - S / 2, 2, late, REC_POLL, -1, 3);
+			}
 			s.period(t * S, who);
 			int to = -1;
 			if (const Msg *m = assign(s.net, &to)) {	// the node takes it
@@ -714,9 +727,10 @@ void test_backoff()
 			CHECK(polled.size() == 60 && asked.size() == 59);	// asked of from 4 s (not heard for two periods)
 			continue;
 		}
-		// heard of at 53.4 s last: gone again at 58 s, and polled every 2 periods again
-		CHECK(polled == (std::vector<int>{ 3, 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 58, 60 }));
-		CHECK(asked == (std::vector<int>{ 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 58, 60 }));
+		// heard of at 52.9 s last (0.1 s before the poll of 53 s that node 2 answered): gone again at 57 s, and
+		// polled every 2, 4 ... periods again
+		CHECK(polled == (std::vector<int>{ 3, 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 59 }));
+		CHECK(asked == (std::vector<int>{ 4, 5, 6, 8, 12, 20, 36, 52, 53, 54, 55, 56, 57, 59 }));
 	}
 }
 

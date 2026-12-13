@@ -8,8 +8,9 @@
 //
 // A value larger than a datagram comes in pieces (pieces.h), pushed or pulled. A node that lacks a value
 // it needs judges what is lost by what comes, not by how long it waited. A missing piece before one that came is
-// lost (a node sends a value's pieces in order, and they keep it on the way). The pieces missing after every one
-// that came may be on their way behind other values (a link that queues delivers late, not never): they are lost
+// lost (a node sends a value's pieces in order, and they keep it on the way), or, of a value that comes with its
+// parity (with_parity), once the parity came, which puts one piece missing together. The pieces missing after every
+// one that came may be on their way behind other values (a link that queues delivers late, not never): they are lost
 // once its link has been quiet for Settings::quiet_ms. Those lost it pulls, by a bitmap, from one node that has
 // the value (the first of ask_order), then from the next if that one gives none. A checkpoint comes in pieces
 // too, and what is missing of it is pulled so, from the node it came from (checkpoints.cpp). A value of which
@@ -268,7 +269,10 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 		bulk_asks();
 	};
 	const int passed = k->second.passed();
-	auto newly_lost = [&] {	// pieces it now knows lost: pulled at once
+	// pieces it now knows lost, or its parity come with pieces lost (they waited for it): pulled at once
+	auto newly_lost = [&] {
+		if ((m.h.part & 0xffff) == PARITY && k->second.lost())
+			return true;
 		for (int i = std::max(passed, 0), p = k->second.passed(); i < p; i++)
 			if (k->second.got[i].empty())
 				return true;
@@ -308,7 +312,9 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 }
 
 // Does this node take the value (or a piece of it) now: it holds the state, does not have it, and it is of a
-// step to come, not one done (nor, within the step being computed, of an all-reduce that has its sum).
+// step to come, not one done (nor, within the step being computed, of an all-reduce that has its sum, or whose partial
+// sums the compute side is adding: given away, they are not in kept.vals, and a piece of one that came late, the copy
+// of its last piece say, would begin it anew, every other piece taken for lost and pulled again).
 bool NodeProtocol::takes(const RequestState &c, const Name &n, const Msg &m) const
 {
 	if (!c.state.held || c.kept.vals.count(n))
@@ -326,6 +332,8 @@ bool NodeProtocol::takes(const RequestState &c, const Name &n, const Msg &m) con
 	if (n.kind != V_PARTIAL && (n.kind != V_SUM || !n.slice))	// a sum whole comes only when pulled
 		return true;
 	if (n.kind == V_PARTIAL && c.kept.vals.count(Name{ V_SUM, n.allreduce, g, n.step, n.slice }))
+		return false;
+	if (n.kind == V_PARTIAL && c.computing.on && n.step == c.computing.step && (int)n.allreduce == c.computing.adding)
 		return false;
 	// A partial sum (a slice of one, of the sum) that came before its all-reduce is kept only while there is room:
 	// the next all-reduce's always; of the all-reduces beyond, Settings::ahead_kb in all, those coming in pieces at
@@ -854,7 +862,7 @@ Name NodeProtocol::in_group(const Name &n) const
 bool NodeProtocol::still_coming(const RequestState &c) const
 {
 	for (const Name &n : c.wait.block)
-		if (auto it = c.wait.last_in.find(in_group(n)); it != c.wait.last_in.end() && now - it->second < ms_ns(set.quiet_ms))
+		if (auto it = c.wait.last_in.find(in_group(n)); it != c.wait.last_in.end() && !reached(it->second + ms_ns(set.quiet_ms)))
 			return true;
 	return false;
 }
@@ -876,15 +884,17 @@ bool NodeProtocol::overdue(const RequestState &c, int x) const
 		return false;
 	auto a = c.wait.asked.find(x);
 	const int k = std::min(a != c.wait.asked.end() ? a->second.unanswered : 0, 6);
-	return now - p->second >= std::min<uint64_t>(ms_ns(set.poll_ms), (ms_ns(set.quiet_ms) + answer_time(c, x)) << k);
+	return reached(p->second + std::min<uint64_t>(ms_ns(set.poll_ms), (ms_ns(set.quiet_ms) + answer_time(c, x)) << k));
 }
 
-// Node x is silent: asked again and overdue still. One answer missing is as likely a datagram lost as a node gone or
-// cut off; two in a row, a node that does not answer
+// Node x is silent: two of its answers in a row are missing (asked again and that answer overdue too, or asked once
+// more since without one). One answer missing is as likely a datagram lost as a node gone or cut off; two in a row, a
+// node that does not answer. Not only while the last is overdue: a node is asked again as soon as it is (ask_due), and
+// the nodes asked first would be silent together only when their answers fell due in one tick
 bool NodeProtocol::silent(const RequestState &c, int x) const
 {
 	auto a = c.wait.asked.find(x);
-	return a != c.wait.asked.end() && a->second.unanswered >= 1 && overdue(c, x);
+	return a != c.wait.asked.end() && (a->second.unanswered >= 2 || (a->second.unanswered == 1 && overdue(c, x)));
 }
 
 // node x pushes value n to this node, by the records (it is on the shard that makes it, and pushes it here: pushes_to)
@@ -903,7 +913,7 @@ bool NodeProtocol::ask_due(const RequestState &c, int x) const
 	auto a = c.wait.asked.find(x);
 	if (a == c.wait.asked.end() || !a->second.answered || a->second.again)
 		return true;
-	return now - a->second.answered >= ms_ns(set.poll_ms);
+	return reached(a->second.answered + ms_ns(set.poll_ms));
 }
 
 // Value grp (an all-reduce's partial sums: their in_group) was asked for from a node (WANT_ASK) that has not answered
@@ -945,9 +955,9 @@ void NodeProtocol::pull(RequestState &c)
 		const bool round = f != c.wait.from.end() && f->second.round;	// pulled by piece from everyone: no piece came
 		if (c.kept.coming.count(pulled_as(c, n)) && !round)
 			continue;
-		if (auto cu = c.wait.coming_until.find(n); cu != c.wait.coming_until.end() && now < cu->second)
+		if (auto cu = c.wait.coming_until.find(n); cu != c.wait.coming_until.end() && !reached(cu->second))
 			continue;
-		if (!made(c, n) && now - c.wait.t_block < wait_of(n))
+		if (!made(c, n) && !reached(c.wait.t_block + wait_of(n)))
 			continue;
 		if (!round && sender_passed(c, n) >= 0)
 			continue;	// lost by what came after it from its pusher: pull_pieces pulls it
@@ -1033,7 +1043,6 @@ void NodeProtocol::pull(RequestState &c)
 // instead (checkpoints.cpp, bulk_tick).
 void NodeProtocol::pull_pieces(RequestState &c)
 {
-	const bool all = down.quiet(now);
 	const uint64_t q = ms_ns(set.quiet_ms);
 	const uint64_t waited = (now - c.wait.t_block) / 1000000;
 	std::set<Name> pulled;
@@ -1047,7 +1056,7 @@ void NodeProtocol::pull_pieces(RequestState &c)
 		const Name t = pulled_as(c, n);
 		if (!pulled.insert(t).second)
 			continue;
-		if (auto cu = c.wait.coming_until.find(n); cu != c.wait.coming_until.end() && now < cu->second)
+		if (auto cu = c.wait.coming_until.find(n); cu != c.wait.coming_until.end() && !reached(cu->second))
 			continue;	// on its way from a node, by what it said: waited for
 		if (n.kind == V_CHECKPOINT || n.kind == V_STATE)	// at this node's pace (checkpoints.cpp, bulk_tick)
 			continue;
@@ -1077,10 +1086,21 @@ void NodeProtocol::pull_pieces(RequestState &c)
 			continue;
 		// the rest of it said to be on its way from its sender (send_in_turn): only what is known lost; all that is
 		// missing once its senders have passed it
-		const bool quiet_rest = all && (k == c.kept.coming.end() || now >= k->second.until + q);
+		const bool quiet_rest = reached(down.quiet_at()) && (k == c.kept.coming.end() || reached(k->second.until + q));
 		const bool rest = quiet_rest || shown >= 0;
 		if (!rest && (k == c.kept.coming.end() || !k->second.lost()))
 			continue;
+		// lost by what came after it of the value alone, its parity still to come (from the one node its pieces came
+		// from, not in answer to a pull: with_parity): that puts one piece together, and comes after the last; what is
+		// still lost once it came is pulled then. Waited for while it can be on its way: until quiet_ms after a piece
+		// of the value last came, or after the time its sender said all of it would have left its link up (in turn)
+		if (!rest && k->second.parity.empty() && k->second.from.size() == 1 &&
+		    !reached(std::max(k->second.last, k->second.until) + q)) {
+			const int x = k->second.from.begin()->first;
+			const auto pf = c.wait.from.find(t);
+			if ((pf == c.wait.from.end() || pf->second.node != x) && with_parity(c, t, x, id))
+				continue;
+		}
 		const int missing = k == c.kept.coming.end() ? INT32_MAX : k->second.missing;
 		RequestState::Wait::From &f = c.wait.from[t];
 		bool same = false;	// from the node pulled from once more
@@ -1088,7 +1108,7 @@ void NodeProtocol::pull_pieces(RequestState &c)
 			// pulled lately: its pieces may not have begun to come. They begin when what that node sends before
 			// them has gone, which this node cannot see: it waits quiet_ms, and as long as that node's last
 			// answer to a pull from this node took (what it sent before then).
-			if (now - f.t < q + answer_time(c, f.node))
+			if (!reached(f.t + q + answer_time(c, f.node)))
 				continue;
 			// None came from it. Of a value nothing of which had come (pulled whole), the pull may have been
 			// lost: from that node once more, which costs a datagram, not a copy (a node whose answer is still

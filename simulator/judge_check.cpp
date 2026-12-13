@@ -55,7 +55,7 @@ int check_judge()
 		 t.find / 1e9, t.pulls / 1e9, t.step / 1e9, t.decode / 1e9, t.go_on / 1e9, t.broken / 1e9);
 	check(t.read > 0 && t.decode < t.step &&
 		      t.go_on == t.find + t.get + t.pulls + (uint64_t)(o.set.chunks_kept + o.G) * t.step + (uint64_t)o.set.steps_kept * t.decode &&
-		      t.broken == t.find + (uint64_t)((o.host.fetch_ms + o.host.load_ms) * ms) + t.get, buf);
+		      t.broken == t.find + (uint64_t)(std::max(o.host.fetch_ms, o.host.load_ms) * ms) + t.get, buf);
 	// a question answered the first time: found within gone_ms, two poll periods and one more, a wait
 	// and a value's trip
 	check(t.tries == 1 && t.find == (uint64_t)((o.set.gone_ms + 3 * o.set.poll_ms + o.set.wait_in_ms + o.set.trip_ms) * ms),

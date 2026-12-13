@@ -664,7 +664,7 @@ void test_relay_middle()
 		relay(6, big);
 		CHECK(io.out.empty() && n.up.queued().size() == 1 && n.up.queued().back().reliable && n.up.queued().back().dst == 6);
 		const int reliably = io.reliably;
-		n.link_free(3 * S + 100 * MS);
+		n.woken(3 * S + 100 * MS);
 		CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.reliably == reliably + 1 && io.out[0].second.data == pack_inner(big) &&
 		      n.up.queued().empty());
 		n.up.set_free_at(3 * S + 100 * MS);

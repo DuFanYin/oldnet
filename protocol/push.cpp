@@ -1,7 +1,8 @@
 // The push feature: what a node computes is sent at once to the nodes that will need it, so that they
 // do not have to pull. A hint, not a decision: two nodes that both push send the same bits twice; if
 // none pushes, the value is pulled by name. Left out altogether, every request still
-// completes, slower. A value larger than a datagram goes in pieces (pieces.h).
+// completes, slower. A value larger than a datagram goes in pieces (pieces.h); to a node that it goes to from this
+// node alone, with its parity after them (parity_to).
 //
 // One node of a shard pushes each value (Settings::pushers; a slice two: pushers_of): of those the evidence shows
 // furthest along, its partial sums (their slices, its slices of the sums) the lowest-numbered, what its stage hands
@@ -308,48 +309,91 @@ size_t NodeProtocol::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 }
 
 // Values in pieces to several nodes one after another (what a stage hands on, the slices of a partial sum): the
-// first piece to each of them first, saying (IN_TURN, aux: 1 + milliseconds) when the rest to it will have left this
-// node's link up, then the rest to each in turn. A node that waits for it knows it is on its way, behind what goes
-// before it on this node's link, and does not take it for lost meanwhile: nothing else of this node's could tell it
-// in time, as it would wait on the same link (R4).
-void NodeProtocol::send_in_turn(const std::vector<int> &xs, const Msg &m)
-{
-	std::vector<std::pair<int, const Msg *>> to;
-	for (int x : xs)
-		to.emplace_back(x, &m);
-	send_in_turn(to);
-}
-
-void NodeProtocol::send_in_turn(const std::vector<std::pair<int, const Msg *>> &to)
+// first piece to each of them first, saying (IN_TURN, aux: 1 + milliseconds) when all of it to that node (the rest,
+// and its parity) will have left this node's link up, then the rest to each in turn, then the parity to each it goes
+// to with its parity (parity_to).
+// A node that waits for it knows it is on its way, behind what goes before it on this node's link,
+// and does not take it for lost meanwhile: nothing else of this node's could tell it in time, as it would wait on the
+// same link (R4).
+void NodeProtocol::send_in_turn(const std::vector<InTurn> &to)
 {
 	std::vector<std::vector<Msg>> ps;
-	for (const auto &[x, m] : to)
-		ps.push_back(pieces_of(Msg(*m), (size_t)link.datagram_max));
+	for (const InTurn &i : to)
+		ps.push_back(pieces_of(Msg(*i.m), (size_t)link.datagram_max));
+	std::vector<std::pair<size_t, Msg>> parities;	// the parity to each it goes to with one
+	for (size_t i = 0; i < to.size(); i++)
+		if (to[i].parity)
+			parities.emplace_back(i, parity_of(ps[i], (size_t)link.datagram_max));
+	auto send_parities = [&] {
+		for (auto &[i, p] : parities)
+			send_these(to[i].to, std::vector<Msg>(1, std::move(p)));
+	};
 	if (to.size() < 2) {
 		for (size_t i = 0; i < to.size(); i++)
-			send_these(to[i].first, std::move(ps[i]));
+			send_these(to[i].to, std::move(ps[i]));
+		send_parities();
 		return;
 	}
+	// when all of it to each will have left this node's link up: its rest, then its parity after everyone's rest
 	uint64_t t = std::max(up.free_at(), now);
 	for (const std::vector<Msg> &p : ps)
 		t += link.ns(p[0].data.size());
+	std::vector<uint64_t> until(to.size());
 	for (size_t i = 0; i < to.size(); i++) {
 		for (size_t k = 1; k < ps[i].size(); k++)
 			t += link.ns(ps[i][k].data.size());
+		until[i] = t;
+	}
+	for (const auto &[i, p] : parities)
+		until[i] = t += link.ns(p.data.size());
+	for (size_t i = 0; i < to.size(); i++) {
 		std::vector<Msg> first(1, ps[i][0]);
 		if (ps[i].size() > 1) {
 			first[0].h.flags |= IN_TURN;
-			first[0].h.aux = (int32_t)std::min<uint64_t>((t - now + 999999) / 1000000, INT32_MAX - 1) + 1;
+			first[0].h.aux = (int32_t)std::min<uint64_t>((until[i] - now + 999999) / 1000000, INT32_MAX - 1) + 1;
 		}
-		send_these(to[i].first, std::move(first));
+		send_these(to[i].to, std::move(first));
 	}
 	for (size_t i = 0; i < to.size(); i++)
 		if (ps[i].size() > 1)
-			send_these(to[i].first, std::vector<Msg>(ps[i].begin() + 1, ps[i].end()));
+			send_these(to[i].to, std::vector<Msg>(ps[i].begin() + 1, ps[i].end()));
+	send_parities();
+}
+
+// Whether node x pushes value n, which its shard makes, to node y with its parity (push_parity): no other node of
+// x's shard pushes it to y, by the records this node has (pushes_to, as y judges): the pusher judges so where it
+// goes (parity_to), the taker what to wait for (pull_pieces). Nothing after the last piece of a value from its sender
+// shows that it was lost (R4), which would be found only once the link is quiet, and a piece lost before it costs a
+// pull and its answer: from one node, its parity (parity_of) goes after all else of the push, which shows that
+// every piece went, and puts any one piece lost together without a pull (of a value of one datagram, it is the
+// datagram again); from two (a slice, pushers_of), the other's is the copy.
+bool NodeProtocol::with_parity(const RequestState &c, const Name &n, int x, int y) const
+{
+	if (!set.push_parity)
+		return false;
+	for (int z : directory.holders(x == id ? shard : directory[x].shard))
+		if (z != x && pushes_to(c, z, n, y))
+			return false;
+	return true;
+}
+
+bool NodeProtocol::parity_to(const RequestState &c, const Name &n, int y) const
+{
+	return with_parity(c, n, id, y);
+}
+
+// value n's message m in pieces, as pushed to node y (to the takers of this node's domain: y = this node), with its
+// parity after them where it goes so (parity_to)
+std::vector<Msg> NodeProtocol::pushed_pieces(const RequestState &c, const Name &n, const Msg &m, int y) const
+{
+	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max);
+	if (!ps.empty() && parity_to(c, n, y))
+		ps.push_back(parity_of(ps, (size_t)link.datagram_max));
+	return ps;
 }
 
 // an all-reduce's partial sum whole, or this node's slice of its sum: to the stage (multicast), and the same pieces to
-// each node of the stage under another switch; what the stage hands on: to the nodes of this rank in the next stage.
+// each node of the stage in another domain that this node pushes to (pushes_to); what the stage hands on: to the nodes of this rank in the next stage.
 // A node that pushes only by rule L sends it to the nodes it pushes to, or, most of those that take it being among
 // them, as the pusher.
 void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
@@ -385,7 +429,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 	auto skip = [&](int x) { return set.push_there && !there(x); };
 	auto one = [&](int x) {
 		count_push(by_rule_l, m.data.size());
-		send_pieces(x, m, nullptr);
+		send_these(x, pushed_pieces(c, n, m, x));
 		gone_to(v, x);
 		v.pushed.insert(x);
 	};
@@ -395,7 +439,10 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 			if (!skip(x))
 				xs.push_back(x);
 		if (n.kind == V_HIDDEN) {
-			send_in_turn(xs, m);
+			std::vector<InTurn> in_turn;
+			for (int x : xs)
+				in_turn.push_back({ x, &m, parity_to(c, n, x) });
+			send_in_turn(in_turn);
 			for (int x : xs) {
 				count_push(by_rule_l, m.data.size());
 				gone_to(v, x);
@@ -409,7 +456,7 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 		const bool near = !lay.several_domains() || near_and_away(id, shard, away);
 		if (near && (here || by_rule_l)) {
 			count_push(by_rule_l, m.data.size());
-			std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max);
+			std::vector<Msg> ps = pushed_pieces(c, n, m, id);
 			for (const Msg &p : ps)
 				up.sent(now, p.data.size());
 			net.multicasts(std::move(ps));
@@ -493,7 +540,7 @@ void NodeProtocol::push_slices(RequestState &c, uint32_t allreduce, int32_t step
 	const bool here = pushes_to(c, id, Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, 1 }, id);
 	auto skip = [&](int x) { return set.push_there && !there(x); };
 	std::vector<Msg> ms(lay.P);
-	std::vector<std::pair<int, const Msg *>> to;
+	std::vector<InTurn> to;
 	std::vector<int> of;	// each one's slice
 	for (int s = 0; s < lay.P; s++) {
 		if (s == k)
@@ -515,7 +562,7 @@ void NodeProtocol::push_slices(RequestState &c, uint32_t allreduce, int32_t step
 				xs.push_back(x);
 		for (int x : xs)
 			if (!skip(x)) {
-				to.emplace_back(x, &ms[s]);
+				to.push_back({ x, &ms[s], parity_to(c, n, x) });
 				of.push_back(s);
 				count_push(!pusher, ms[s].data.size());
 			}
@@ -523,8 +570,8 @@ void NodeProtocol::push_slices(RequestState &c, uint32_t allreduce, int32_t step
 	send_in_turn(to);
 	for (size_t i = 0; i < to.size(); i++) {
 		Value &v = c.kept.vals.at(Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(of[i] + 1) });
-		gone_to(v, to[i].first);
-		v.pushed.insert(to[i].first);
+		gone_to(v, to[i].to);
+		v.pushed.insert(to[i].to);
 		v.out = up.free_at();
 	}
 }
@@ -568,6 +615,9 @@ void NodeProtocol::push_token(RequestState &c, int32_t step)
 		count_push(by_rule_l, m.data.size());
 		to(x, Msg(m), false);
 	}
+	for (int x : to_these)	// its parity, after all, where it goes with one: its one datagram again
+		if (parity_to(c, t, x))
+			to(x, Msg(m), false);
 	keep_promises(c, t, [&] { return m; }, true,
 		      [&](int x) { return std::find(to_these.begin(), to_these.end(), x) != to_these.end(); });
 }

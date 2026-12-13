@@ -48,12 +48,13 @@
 //    Not when the node leaves a shard (without holders_give: those of a shard it leaves and does not store by the
 //    layout, as it is no longer a giver of it). A storage wiped holds none when the node starts.
 // C5 The start: the client's (client.cpp); the attempt carries it (make_attempt).
-// C6 Get: a node without a usable state of the request (none, or one that cannot go on: stuck_takes) or far
-//    behind takes the farthest state of its shard it can get, from the attempt's start up to the farther of the
-//    last stage's step and the common checkpoint it heard: its own checkpoints, the empty state in an attempt
-//    from -1, the checkpoint of the attempt's start or of the common checkpoint, and those the client told it
-//    holders of; its own at an equal step. One with a state takes only one farther on than it, and one far behind
-//    only its own. Meanwhile its record says its state usable, a stuck node's not. A pulled one is asked of its
+// C6 Get: a node without a usable state of the request (none, or one that cannot go on: stuck_takes) takes the
+//    farthest state of its shard it can get, from the attempt's start up to the farther of the last stage's step
+//    and the common checkpoint it heard: its own checkpoints, the empty state in an attempt from -1, the
+//    checkpoint of the attempt's start or of the common checkpoint, and those the client told it holders of; its
+//    own at an equal step. One with a state takes only one farther on than it, and one whose state is usable only
+//    its own, between two steps (read from its storage, it saves the steps between). Meanwhile its record says its
+//    state usable, a stuck node's not. A pulled one is asked of its
 //    holders one at a time, the rest asked by piece of the holder it came from; when every holder
 //    that is there has said it has not, the step is at a dead end, and the next farthest is taken (one whose
 //    holders all said so is not taken again until another is known). When there is nothing to take, its record
@@ -264,12 +265,19 @@ void NodeProtocol::pace()
 		net.wake_at(w);
 }
 
-void NodeProtocol::link_free(uint64_t t)
+// Woken (Net::wake_at): at a decision's time (reached), the node ticks, which sends what waits for its link up too;
+// else its link up is free, as it reckons, and what waits for it goes
+void NodeProtocol::woken(uint64_t t)
 {
 	now = t;
-	up.woken();
+	up.woken(t);
 	if (!started)
 		return;
+	if (wake_due && t >= wake_due) {
+		wake_due = 0;
+		tick(t);
+		return;
+	}
 	pace();
 	for (auto &[r, c] : requests)
 		push_next(c);
@@ -617,14 +625,15 @@ void NodeProtocol::expire_checkpoints()
 // state (empty_checkpoint: in an attempt from -1), the checkpoint of the attempt's start or of the common checkpoint,
 // and those its client told it holders of (holders_give), from the attempt's start up to the farther of the last
 // stage's step and the common checkpoint it heard; its own at an equal step; one found at a dead end left out. A
-// node with a usable state takes none; one far behind only its own farther on; one whose state cannot go on
-// (stuck_takes: in the middle of a step too) one farther on than it. A state past that bound is ahead of the rest of
-// the request: the stage after waits for outputs of the steps it skips, which nobody makes again.
+// node with a usable state takes only its own farther on, between two steps: read from its storage, it saves the
+// steps between and loses nothing (it took the state it has before it heard the bound rise, say); one whose state
+// cannot go on (stuck_takes: in the middle of a step too) any farther on than it. A state past that bound is ahead of
+// the rest of the request: the stage after waits for outputs of the steps it skips, which nobody makes again.
 NodeProtocol::Source NodeProtocol::best_source(const RequestState &c) const
 {
 	Source b;
 	const bool stuck = c.state.held && c.wait.stuck;
-	if (!ready || (c.state.held && !stuck && !behind(c)) || (c.computing.on && !(stuck && set.stuck_takes)))
+	if (!ready || (c.computing.on && !(stuck && set.stuck_takes)))
 		return b;
 	const int32_t s = attempt_start(c.attempt), hi = std::max({ s, top(c), c.checkpoints.common });
 	const int32_t lo = c.state.held ? std::max(s, c.state.done + 1) : s;
@@ -635,7 +644,7 @@ NodeProtocol::Source NodeProtocol::best_source(const RequestState &c) const
 				b = Source{ k.second, true };
 	if (set.empty_checkpoint && lo <= -1 && b.step == NO_STATE)
 		b = Source{ -1, true };
-	if (c.state.held && !(stuck && set.stuck_takes))	// far behind: its own alone
+	if (c.state.held && !(stuck && set.stuck_takes))	// its own alone
 		return b;
 	auto pulled = [&](int32_t t) {
 		if (t >= 0 && t >= lo && t <= hi && t > b.step && !dead_checkpoint(c, t))
@@ -873,7 +882,7 @@ void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n)
 			said = a->second;
 	Coming::Asked &a = k->second.asked;
 	if (bulk_class(c, n) < 0 || !there(src) || (said && said != HAS && said != COMING) ||
-	    (a.waiting > 0 && now >= std::max(a.since, a.told) + ms_ns(set.gone_ms))) {
+	    (a.waiting > 0 && reached(std::max(a.since, a.told) + ms_ns(set.gone_ms)))) {
 		c.kept.coming.erase(k);
 		c.wait.from.erase(n);
 		return;
@@ -882,7 +891,7 @@ void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n)
 		return;
 	const uint64_t answer = std::max(down.trip_of(src), down.last_trip(src));
 	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(set.quiet_ms) + answer : a.t + ms_ns(set.wait_in_ms), a.told);
-	if (now < due)
+	if (!reached(due))
 		return;
 	counts.pulled_pieces++;
 	k->second.all_lost();

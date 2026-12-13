@@ -62,6 +62,13 @@ struct NodeProtocol {
 	// never): what it handles then may have waited for it, of an age it cannot tell (ran)
 	uint64_t last_ran = 0, stalled = 0;
 	void ran(uint64_t t);
+	// A decision that waits for a time (of what a request waits for: R4's pulls and asks, the nodes asked wide, a dead
+	// end, a checkpoint's pieces taken lost) is taken at that time: each such time not yet come is noted (reached),
+	// and the node is woken at the earliest (Net::wake_at), not only at its next tick
+	mutable uint64_t due = 0;	// the earliest noted since it last ticked (0: none)
+	uint64_t wake_due = 0;		// the time it asked to be woken for one (0: none)
+	bool reached(uint64_t t) const;
+	void wake_for_due();
 	std::optional<uint64_t> started;	// when it started (none: not yet)
 	uint32_t incarnation = 1;	// a restart: + 1
 	// this node's record
@@ -197,7 +204,7 @@ struct NodeProtocol {
 	void checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data);
 	void checkpoint_written(uint64_t t, uint32_t req_id, int32_t q, int32_t step);	// the storage wrote it
 	void lost(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version);	// the compute side lost the state
-	void link_free(uint64_t t);		// asked for (Net::wake_at): its link up is free, as it reckons
+	void woken(uint64_t t);		// asked for (Net::wake_at): its link up free, as it reckons, or a decision's time come
 	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 
 	// the definitions (all of them functions of records)
@@ -415,8 +422,15 @@ struct NodeProtocol {
 	size_t send_these(int x, std::vector<Msg> &&ps);
 	size_t relay_pieces(int r, int x, const std::vector<Msg> &ps);
 	void on_its_way(Coming &k, const Name &n, const Msg &m) const;
-	void send_in_turn(const std::vector<int> &xs, const Msg &m);
-	void send_in_turn(const std::vector<std::pair<int, const Msg *>> &to);
+	bool with_parity(const RequestState &c, const Name &n, int x, int y) const;
+	bool parity_to(const RequestState &c, const Name &n, int y) const;
+	std::vector<Msg> pushed_pieces(const RequestState &c, const Name &n, const Msg &m, int y) const;
+	struct InTurn {		// a value sent in turn with others (send_in_turn) to a node, its parity after all
+		int to;
+		const Msg *m;
+		bool parity;
+	};
+	void send_in_turn(const std::vector<InTurn> &to);
 	bool near_and_away(int x, int q, std::vector<int> &away) const;
 	bool in_flight(const Value &v, int x) const;
 	bool sent_there(const Value &v, int x) const;

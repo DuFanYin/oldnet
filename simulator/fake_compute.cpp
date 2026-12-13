@@ -620,9 +620,10 @@ void Simulation::NodeIo::restore(uint32_t req_id, uint32_t, int32_t n_past, std:
 	}
 }
 
-// A shard load: every state goes. Fetched first when another node's storage has it and this one's has
-// not (over the network, sharing the links: FakeNet::bulk); the fetch fails if its path stays broken
-// for the connection timeout from when it broke, or its source no longer stores the shard when it ends.
+// A shard load: every state goes. Read from storage (load_ms), or fetched when another node's storage has it
+// and this one's has not (over the network, sharing the links: FakeNet::bulk) and read as it comes, so that it is
+// read when the fetch ends (the runtime's, runtime/shard.h); the fetch fails if its path stays broken for the
+// connection timeout from when it broke, or its source no longer stores the shard when it ends.
 // A read from storage that a later one replaced still ends, and says so with its load epoch; a fetch
 // that ends is in the storage. A fetch stops, failed, as the runtime's (runtime/shard.cpp), when a
 // later load replaces it, when the node is gone, or when its source is up again after a restart (the new
@@ -643,8 +644,9 @@ void Simulation::NodeIo::load(int shard, int from, uint32_t load_epoch)
 	const uint64_t no = f.load_no = ++sim.serial, life = sim.nodes[n].life;
 	sim.net.wanted_changed();	// a fetch for a load this one replaces: stopped now
 	const bool warm = sim.host.warm && sim.nodes[n].incarnation == 1 && from < 0 && sim.now < 1000000000ULL;
-	auto read = [&sim = sim, n, no, shard, load_epoch, warm](bool in_storage) {
-		sim.later_for(n, in_storage && !warm ? (uint64_t)(sim.host.load_ms * 1e6) : 0, [&sim = sim, n, no, shard, load_epoch, in_storage] {
+	// read (ok: the shard is in the storage) after ns
+	auto read = [&sim = sim, n, no, shard, load_epoch](bool in_storage, uint64_t ns) {
+		sim.later_for(n, ns, [&sim = sim, n, no, shard, load_epoch, in_storage] {
 			if (sim.frozen)
 				return;
 			Node &nd = sim.nodes[n];
@@ -661,7 +663,7 @@ void Simulation::NodeIo::load(int shard, int from, uint32_t load_epoch)
 		});
 	};
 	if (from < 0 || sim.nodes[n].store.shards.count(shard)) {
-		read(true);
+		read(true, warm ? 0 : (uint64_t)(sim.host.load_ms * 1e6));
 		return;
 	}
 	const double size = sim.host.fetch_ms / 1000 * sim.net.cfg.rate_mbit * 1e6 / 8;
@@ -677,7 +679,7 @@ void Simulation::NodeIo::load(int shard, int from, uint32_t load_epoch)
 				sim.nodes[n].store.shards.insert(shard);
 				sim.answer(n, [&sim = sim, shard](NodeProtocol &k) { k.stored(sim.now, shard); });
 			}
-			read(ok);
+			read(ok, 0);	// read as it came
 		},
 		[&sim = sim, n, no, life, from, from_life] {
 			const Node &s = sim.nodes[from];

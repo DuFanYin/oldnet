@@ -191,14 +191,22 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 		// the shard is decided again with it (it shows why: the node has moved on, or its record changed)
 		if (m.h.flags != REC_POLL && m.h.flags != REC_REFUSE)
 			return;
+		// when the question it answers went: the poll it echoes, or the assignment it refuses (0: not known)
 		Seen &s = seen[src];
+		uint64_t asked = 0;
 		if (m.h.flags == REC_REFUSE) {
+			auto a = sent.find(src);
+			if (a != sent.end() && a->second.shard == m.h.to)
+				asked = a->second.t;
 			sent.erase(src);
 			pend.erase(m.h.to);
-		} else
+		} else {
 			s.poll = std::max(s.poll, m.h.step);
+			if (m.h.step <= poll_no && poll_no - m.h.step < POLLS_KEPT)
+				asked = polled[m.h.step % POLLS_KEPT];
+		}
 		for (const HeardOf &h : rec.heard)
-			heard_of(src, h);
+			heard_of(src, h, asked);
 		if (!s.t || rec.version > s.rec.version || (rec.version == s.rec.version && rec.counter >= s.rec.counter)) {
 			shard_of[src] = rec.shard;
 			rec.heard.clear();
@@ -342,13 +350,17 @@ void ClientProtocol::period()
 // taken when newer than the one the client has. A newer version: x has moved or restarted since, and what the
 // record said of its requests and checkpoints no longer counts; what r has of x's part of this request is at r's
 // version of x
-void ClientProtocol::heard_of(int r, const HeardOf &h)
+// How long ago r heard from x is dated from the question its answer answers: r made the record after the question
+// went, so it heard from x at least that long before the question. Dated from the answer's arrival, a record that
+// came late (a datagram held seconds on its way) would say that x was heard more lately than it was, and a node gone
+// would stay there for the client as much longer. An answer to a question it no longer knows says nothing of when
+void ClientProtocol::heard_of(int r, const HeardOf &h, uint64_t asked)
 {
 	const int x = h.node;
 	if (!set.ask_neighbours || x < 0 || x >= lay.N || x == r)
 		return;
-	if (h.ago_ms >= 0 && ms_ns(h.ago_ms) <= now) {
-		const uint64_t t = now - ms_ns(h.ago_ms);
+	if (asked && h.ago_ms >= 0 && ms_ns(h.ago_ms) <= asked) {
+		const uint64_t t = asked - ms_ns(h.ago_ms);
 		uint64_t &w = hearers[x][r];
 		w = std::max(w, t);
 		heard_by_neighbours[x] = std::max(heard_by_neighbours[x], t);
@@ -737,16 +749,24 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const View &v, 
 // one that is moving itself (its record says it is loading a shard: it may be given up, and it is busy),
 // of those the one this client has the fewest fetches going from (a source's link and storage are shared
 // by its fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then
-// one in x's domain (the shard then does not cross the links between the domains), then the lowest-numbered.
+// one in x's domain (the shard then does not cross the links between the domains), then one in the domain the
+// fewest fetches go out of to another domain (its link to the rest of the network carries them all), then the
+// lowest-numbered. That spreads the fetches of nodes in several domains; those of nodes in one domain share its
+// link in, wherever they come from (in the simulation sixteen fetched into one domain, after a stage's domains
+// were lost, were ready at the same time from one domain's nodes as from four's).
 int ClientProtocol::fetch_from(int x, int q, const View &v) const
 {
-	std::map<int, int> going;
-	for (const auto &[n, a] : fetching)
+	std::map<int, int> going, leaving;	// by node: the fetches going from it; by domain: those out of it
+	for (const auto &[n, a] : fetching) {
 		going[a.second]++;
+		if (!lay.same_domain(a.second, n))
+			leaving[lay.domain_of(a.second)]++;
+	}
 	int from = -1;
-	std::tuple<bool, int, bool> best;
+	std::tuple<bool, int, bool, int> best;
 	for (const auto &[n, s] : v) {
-		const std::tuple<bool, int, bool> k = { !s->rec.ready, going[n], !lay.same_domain(n, x) };
+		const bool away = !lay.same_domain(n, x);
+		const std::tuple<bool, int, bool, int> k = { !s->rec.ready, going[n], away, away ? leaving[lay.domain_of(n)] : 0 };
 		if (n != x && stores(s->rec, q) && !quiet(n) && (from < 0 || k < best)) {
 			from = n;
 			best = k;
@@ -1002,6 +1022,7 @@ void ClientProtocol::poll()
 {
 	const uint32_t latest = poll_no;
 	poll_no++;
+	polled[poll_no % POLLS_KEPT] = now;
 	const bool say_done = done() && !simulation.hold_done;
 	if (say_done && !done_poll)
 		done_poll = poll_no;

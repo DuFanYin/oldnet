@@ -1,9 +1,10 @@
 // A value larger than a datagram goes in pieces (MsgHeader::part), each a datagram of one IP packet with the
 // value's header, pushed and pulled alike; the receiver puts them together. A piece lost loses that piece
-// alone: whoever needs the value pulls the pieces it lacks (R4). Pieces of a value other than the last are of
-// one size, Link::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
-// of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces are put together of
-// one node's copy (checkpoints.cpp).
+// alone: whoever needs the value pulls the pieces it lacks (R4), unless its parity came (parity_of: after the
+// pieces, where a value goes from one node alone), which puts any one piece missing together. Pieces of a value
+// other than the last are of one size, Link::datagram_max, the same on every node; and a value's name decides its
+// bits, so the pieces of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces
+// are put together of one node's copy (checkpoints.cpp).
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -18,6 +19,14 @@ std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w = nullptr);
 // the pieces of a message of header h and `data` (more than max bytes), as above: only the bytes of those taken
 // are copied (a checkpoint or a state given a window at a time is not copied whole for each)
 std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const Want *w = nullptr);
+// The index of a value's parity piece (MsgHeader::part's low half; a value has at most 0xffff pieces, the last
+// 0xfffe).
+constexpr uint32_t PARITY = 0xffff;
+// The parity of a value's pieces ps (pieces_of's): of a value of one datagram, that datagram again; of one in pieces,
+// one more (index PARITY) of their bytes XORed, each padded with zeros to max, then the last piece's size (two bytes,
+// little-endian): max + 2 bytes. With it, every piece but one puts the one missing together (Coming::add), the last
+// piece with its size.
+Msg parity_of(const std::vector<Msg> &ps, size_t max);
 // how many pieces a value of `bytes` goes in
 inline size_t pieces_in(size_t bytes, size_t max)
 {
@@ -27,19 +36,21 @@ inline size_t pieces_in(size_t bytes, size_t max)
 // a value coming in pieces, as far as they came
 struct Coming {
 	std::vector<std::vector<char>> got;	// by index (empty: not yet; a piece is never empty)
+	std::vector<char> parity;		// its parity (parity_of), once it came while pieces were missing
 	int missing = 0;
 	size_t bytes = 0;
 	uint64_t last = 0;			// when a piece of it last came
-	uint64_t until = 0;			// a piece said the rest would have left its sender's link up by then
+	uint64_t until = 0;			// a piece said all of it would have left its sender's link up by then
 	std::map<int, int> from;		// the nodes its pieces came from (they have it): the highest index of
-						// those that came from each
+						// those that came from each (its parity: the count, as it comes after the last)
 	enum Took {
 		NEW,		// a piece it lacked
 		WHOLE,		// ... its last missing one: whole() is the value's data
 		AGAIN,		// one it had
 		WRONG,		// one that does not fit: of another count, beyond it, or not of max bytes but the last
 	};
-	// a piece (part != 0) of a value in pieces of max bytes, from node src
+	// a piece (part != 0) of a value in pieces of max bytes, from node src, or its parity: with the parity and every
+	// piece but one, that one is put together (WHOLE)
 	Took add(uint64_t now, int src, const Msg &piece, size_t max);
 	std::vector<char> whole() const;
 	// A missing piece is lost when every node its pieces came from has passed it (a piece after it came from each):

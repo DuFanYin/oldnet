@@ -1,6 +1,6 @@
 // The protocol's tests (main.cpp): values in pieces, pulled by what came of them (R4), rule L by its evidence's
 // reach, a shard's pushing shared by kind, a node made ready asking for its neighbours' records, and partial sums
-// across access switches.
+// across domains.
 #include "tests/protocol/harness.h"
 
 namespace {
@@ -132,7 +132,8 @@ struct Bed {
 } // namespace
 
 // A value larger than a datagram goes in pieces of datagram_max, put together whatever order they come in and
-// from whichever nodes; pieces that do not fit are not taken; the missing ones are wanted by a bitmap
+// from whichever nodes; pieces that do not fit are not taken; the missing ones are wanted by a bitmap, but for one,
+// which their parity puts together
 void test_pieces()
 {
 	Msg m = make_msg((uint16_t)K_VALUE, 7, 3, 0, 8);
@@ -180,6 +181,30 @@ void test_pieces()
 		Msg shorter = ps[1];
 		shorter.data.resize(90);
 		CHECK(k.add(5, 2, shorter, 100) == Coming::WRONG && k.add(6, 2, ps[1], 99) == Coming::WRONG && k.missing == 2);
+	}
+	{	// the parity (parity_of): the pieces' bytes XORed, then the last one's size. With every piece but one it puts
+		// that one together, the last at its size; it comes after them all (its sender passed every one), so the
+		// pieces missing then are lost. Of one datagram, the datagram again; one of another size does not fit
+		const Msg p = parity_of(ps, 100);
+		CHECK(p.h.part == (3u << 16 | PARITY) && p.h.req_id == 7 && p.data.size() == 102 && p.data[100] == 50 && p.data[101] == 0);
+		CHECK(p.data[0] == (char)(0 ^ 100 ^ 200) && p.data[60] == (char)(60 ^ 160));
+		for (int lost = 0; lost < 3; lost++) {
+			Coming k;
+			for (int i = 0; i < 3; i++)
+				if (i != lost)
+					CHECK(k.add(1 + (uint64_t)i, 2, ps[i], 100) == Coming::NEW);
+			CHECK(k.add(5, 2, p, 100) == Coming::WHOLE && k.missing == 0 && k.bytes == 250 && k.whole() == m.data);
+		}
+		Coming k;
+		CHECK(k.add(1, 2, p, 100) == Coming::NEW && k.lost() == 3 && k.from.at(2) == 3);
+		CHECK(k.add(2, 2, p, 100) == Coming::AGAIN && k.add(3, 3, ps[2], 100) == Coming::NEW && k.lost() == 2);
+		CHECK(k.add(4, 3, ps[0], 100) == Coming::WHOLE && k.whole() == m.data);
+		Msg wrong = p;
+		wrong.data.resize(101);
+		Coming k2;
+		CHECK(k2.add(1, 2, wrong, 100) == Coming::WRONG && k2.missing == 0 && k2.got.empty());
+		const std::vector<Msg> one = pieces_of(Msg(m), 250);
+		CHECK(parity_of(one, 250).h.part == 0 && parity_of(one, 250).data == m.data);
 	}
 	{	// the wants on the wire; names alone are questions
 		Want a = want(Name{ V_HIDDEN, 0, 1, 7 }, WANT_ALL), b;
@@ -270,21 +295,38 @@ void test_pieces()
 		const Name a1{ V_PARTIAL, 0, 1, 0 };
 		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1 }, 5), 2);
 		b.n->message(++b.t, Msg(vs[1]));
-		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->down.quiet(b.t + ms_ns(b.set.quiet_ms)) &&
-		      !b.n->down.quiet(b.t + ms_ns(b.set.quiet_ms) - 1));
+		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->down.quiet_at() == b.t + ms_ns(b.set.quiet_ms));
 		b.n->message(++b.t, Msg(vs[1]));
 		CHECK(b.n->counts.pieces_again == 1);
 		b.n->message(++b.t, Msg(vs[0]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials == (std::vector<std::vector<char>>{ { 3, 1, 1 }, { 4, 1, 1 } }));
 		CHECK(b.n->counts.pieces_whole == 1 && c.kept.coming.empty());
+		// a piece of it, or its parity (push_parity), come late, after the partial sums went to the compute side to
+		// be added: not taken (taken, it would begin the value anew, its other pieces lost and pulled again)
+		b.io.out.clear();
+		b.n->message(++b.t, Msg(vs[1]));
+		b.n->message(++b.t, parity_of(vs, 2));
+		b.n->tick(b.t + ms_ns(b.set.quiet_ms) + ms_ns(b.set.tick_ms));
+		CHECK(c.computing.adding == 0 && c.kept.coming.empty() && b.n->counts.pieces_not_taken == 2 &&
+		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == K_PULL; }));
 	}
-	{	// node 0, the pusher: its partial sum multicast, in pieces
+	{	// node 0, the pusher: its partial sum multicast, in pieces, their parity after them (push_parity): nothing
+		// after the last would show it lost; the parity is their bytes XORed, then the last one's size
 		Bed b(0);
 		b.told(4, 0, true);
 		RequestState &c = b.c();
 		b.n->partial_out(++b.t, b.n->load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
-		CHECK(b.io.mc.size() == 2 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 });
+		CHECK(b.io.mc.size() == 3 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 } &&
+		      b.io.mc[2].data == (std::vector<char>{ 2, 1, 1, 0 }) && b.io.mc[2].h.part == (2u << 16 | PARITY));
 		CHECK(b.io.mc[1].h.part == (2u << 16 | 1) && b.n->counts.pushed == 1 && b.n->counts.pushed_bytes == 3);
+	}
+	{	// the same with push_parity off: each piece once
+		Bed b(0);
+		b.set.push_parity = false;
+		b.told(4, 0, true);
+		RequestState &c = b.c();
+		b.n->partial_out(++b.t, b.n->load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
+		CHECK(b.io.mc.size() == 2 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 });
 	}
 }
 
@@ -295,7 +337,8 @@ void test_pieces()
 // it, not before one that said it is on its way could have sent it; none of it came after quiet_ms and as long as
 // that node's answer took, from that node once more, and from the next once none came for as long as a value not
 // begun to come is waited for (wait_in_ms) and as its answer took. A value coming ahead of being waited for is
-// pulled the same way: a piece of it known lost, at once.
+// pulled the same way: a piece of it known lost, at once, or, of a value that comes with its parity, once the parity
+// came (with_parity).
 void test_pulls_by_piece()
 {
 	const Name a1{ V_PARTIAL, 0, 1, 0 };
@@ -396,16 +439,25 @@ void test_pulls_by_piece()
 		b.n->message(t4 + q + 30 * MS + 12 * MS, std::move(v));
 		CHECK(c.wait.answered_in.at(1) == 12 * MS && !c.wait.pulled_at.count(1));
 	}
-	{	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, its first piece lost
+	for (int lost : { 1, 2 }) {	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, from node 4 alone, with
+					// its parity: its first piece lost, the parity puts it together; its first two, they
+					// are pulled when the parity came
 		Bed b(6);
 		RequestState &c = b.c();
 		const Name h0{ V_HIDDEN, 0, 0, 0 }, h1{ V_HIDDEN, 0, 0, 1 };
 		CHECK(std::count(c.wait.block.begin(), c.wait.block.end(), h0) == 1 && !std::count(c.wait.block.begin(), c.wait.block.end(), h1));
 		const std::vector<Msg> vs = pieces_of(value_from(h1, { 1, 2, 3, 4, 5, 6 }, 4), 2);
 		b.io.out.clear();
-		b.n->message(++b.t, Msg(vs[1]));
+		for (int i = lost; i < 3; i++)
+			b.n->message(++b.t, Msg(vs[i]));
+		CHECK(pulls_of(b.io).empty() && c.kept.coming.count(h1));
+		b.n->message(++b.t, parity_of(vs, 2));
 		const auto p = pulls_of(b.io);
-		CHECK(p.size() == 1 && p[0].first == 4 && p[0].second.size() == 1 && p[0].second[0].name == h1 && p[0].second[0].wants(0) && !p[0].second[0].wants(2));
+		if (lost == 1)
+			CHECK(p.empty() && !c.kept.coming.count(h1));
+		else
+			CHECK(p.size() == 1 && p[0].first == 4 && p[0].second.size() == 1 && p[0].second[0].name == h1 && p[0].second[0].wants(0) &&
+			      p[0].second[0].wants(1) && !p[0].second[0].wants(2));
 	}
 }
 
@@ -442,9 +494,10 @@ void test_dead_end_partly_in()
 }
 
 // What a stage hands on, pushed in pieces to two nodes of the next stage: the first piece to each first, saying when
-// the rest to it will have left this node's link up (to the second, later); then the rest to each in turn. A node
-// that has such a piece takes the rest as on its way until then: it is not pulled before that time and quiet_ms
-// more, though the link is quiet, and is after.
+// all of it to that node will have left this node's link up (its parity after both nodes' rest: to the second,
+// later); then the rest to each in turn; then their parity to each (push_parity). A node that has such a piece takes
+// the rest as on its way until then: it is not pulled before that time and quiet_ms more, though the link is quiet,
+// and is after.
 void test_push_in_turn()
 {
 	const uint64_t q = 20 * MS;
@@ -462,10 +515,17 @@ void test_push_in_turn()
 		for (const auto &[x, m] : b.io.out)
 			if (m.h.type == K_VALUE)
 				v.push_back({ x, m });
-		const uint32_t k = (uint32_t)v.size() / 2;	// its pieces
-		CHECK(k >= 3 && v.size() == 2 * k && b.n->counts.pushed == 2);
+		const uint32_t k = ((uint32_t)v.size() - 2) / 2;	// its pieces, and their parity to each after all
+		CHECK(k >= 3 && v.size() == 2 * k + 2 && b.n->counts.pushed == 2);
+		CHECK(v[2 * k].first == 2 && v[2 * k].second.h.part == (k << 16 | PARITY) && v[2 * k + 1].first == 6 &&
+		      v[2 * k + 1].second.h.part == (k << 16 | PARITY) && v[2 * k].second.data == v[2 * k + 1].second.data);
 		CHECK(v[0].first == 2 && v[1].first == 6 && v[0].second.h.part == k << 16 && v[1].second.h.part == k << 16);
 		CHECK(v[0].second.h.aux > 1 && v[1].second.h.aux > v[0].second.h.aux);
+		uint64_t pieces = 0;	// the time of every piece but the parities on the link
+		for (const auto &[x, m] : v)
+			if ((m.h.part & 0xffff) != PARITY)
+				pieces += b.link.ns(m.data.size());
+		CHECK((uint64_t)(v[0].second.h.aux - 1) * MS >= pieces);
 		CHECK((v[0].second.h.flags & IN_TURN) && (v[1].second.h.flags & IN_TURN) && !(v[2].second.h.flags & IN_TURN));
 		for (uint32_t i = 1; i < k; i++)
 			CHECK(v[1 + i].first == 2 && v[1 + i].second.h.part == (k << 16 | i) && v[k + i].first == 6 && v[k + i].second.h.part == (k << 16 | i));
@@ -593,6 +653,7 @@ void test_rule_l_reach()
 	b.io.out.clear();
 	b.n->partial_out(due + 7, b.n->load_epoch, 1, c.state.version, 0, 1, { 5, 1, 1 });
 	CHECK(b.io.mc.empty() && b.n->counts.pushed_rule_l == 1 && b.n->counts.pushed_rule_l_all == 0);
+	// its two pieces, no parity: node 0 pushes it to node 1 too (parity_to)
 	CHECK(b.io.out.size() == 2 && b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[0].second.h.type == K_VALUE);
 	// node 5 too: most of those that take it (nodes 1 and 5): multicast, as the pusher's
 	const Name a01{ V_PARTIAL, 1, 0, 0 };
@@ -713,9 +774,11 @@ void test_push_across_domains()
 		b.io.out.clear();
 		n.partial_out(++b.t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
 		// without node 3 no node of the stage is in this node's domain: not multicast
-		CHECK(b.io.mc.size() == (three ? 2u : 0u));
-		CHECK(b.io.out.size() == 4 && b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[2].first == 5 && b.io.out[3].first == 5);
-		CHECK(b.io.out[0].second.data == (std::vector<char>{ 3, 1 }) && b.io.out[1].second.data == std::vector<char>{ 1 });
+		CHECK(b.io.mc.size() == (three ? 3u : 0u));	// its two pieces and their parity (push_parity)
+		CHECK(b.io.out.size() == 6 && b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[2].first == 1 &&
+		      b.io.out[3].first == 5 && b.io.out[4].first == 5 && b.io.out[5].first == 5);
+		CHECK(b.io.out[0].second.data == (std::vector<char>{ 3, 1 }) && b.io.out[1].second.data == std::vector<char>{ 1 } &&
+		      b.io.out[2].second.h.part == (2u << 16 | PARITY));
 		CHECK(b.io.out[1].second.h.part == (2u << 16 | 1) && b.io.out[3].second.h.src == 4);
 		CHECK(n.counts.pushed == (three ? 3u : 2u) && n.counts.pushed_bytes == (three ? 9u : 6u));
 		CHECK(n.counts.pushed_away == 2 && n.counts.pushed_away_bytes == 6);
@@ -748,8 +811,9 @@ void test_push_by_domain()
 		RequestState &c = b.c();
 		b.io.out.clear();
 		n.partial_out(++b.t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
-		CHECK(b.io.mc.size() == 2);	// to node 5, in its domain (two pieces)
-		CHECK(b.io.out.size() == (zero ? 0u : 2u) && (zero || (b.io.out[0].first == 1 && b.io.out[1].first == 1)));
+		CHECK(b.io.mc.size() == 3);	// to node 5, in its domain (two pieces, the last twice)
+		CHECK(b.io.out.size() == (zero ? 0u : 3u) &&
+		      (zero || (b.io.out[0].first == 1 && b.io.out[1].first == 1 && b.io.out[2].first == 1)));
 		CHECK(n.counts.pushed_away == (zero ? 0u : 1u));
 	}
 	const Name a0{ V_PARTIAL, 0, 0, 0 };
@@ -944,9 +1008,8 @@ void test_pusher_by_evidence()
 		};
 		const Name h0{ V_HIDDEN, 0, 0, 0 };
 		CHECK(!c.computing.on && std::count(c.wait.block.begin(), c.wait.block.end(), h0) == 1);
-		b.said(2, { h0 }, NAME_HAVE, 1);
 		b.io.out.clear();
-		n.tick(++b.t);
+		b.said(2, { h0 }, NAME_HAVE, 1);	// pulled at once: no other answer is awaited
 		const auto p = pulls_of(b.io);
 		CHECK(p.size() == 1 && p[0].first == 2 && p[0].second[0].how == WANT_ALL && c.lag.pulled == 0 && !c.lag.on);
 		b.io.out.clear();
@@ -1083,8 +1146,8 @@ void test_one_asked_for_it()
 		b.told(2, 2, true);
 		b.told(4, 0, true);	// node 4 pushes shard 0's output, not node 0: node 0 comes before node 2 in ask_order
 		const Name h0{ V_HIDDEN, 0, 0, 0 };
-		b.said(2, { h0 }, NAME_HAVE, 1);
 		b.io.out.clear();
+		b.said(2, { h0 }, NAME_HAVE, 1);	// pulled at once: no other answer is awaited
 		const uint64_t t1 = b.t + 1;
 		b.n->tick(t1);
 		auto p = pulls_of(b.io);
@@ -1215,6 +1278,8 @@ void test_slices()
 	CHECK(c.computing.sliced && b.io.mc.empty());
 	for (int s = 0; s < 4; s++)
 		CHECK(c.kept.vals.count(A(1, s)) && c.kept.vals.at(A(1, s)).data == slice(s));
+	// each slice once to each: node 9, of its shard, pushes them too (a slice from two: pushers_of), so no parity
+	// (parity_to)
 	std::multimap<int, Name> to;
 	for (const auto &[x, m] : b.io.out)
 		if (m.h.type == K_VALUE) {
@@ -1302,7 +1367,7 @@ void test_slices()
 		w.set.scatter_ms = off ? -1000 : 0;
 		RequestState &cw = w.c();
 		w.n->partial_out(++w.t, w.n->load_epoch, 1, cw.state.version, 0, 0, std::vector<char>(off ? 32 : 16, 1));
-		CHECK(!cw.computing.sliced && w.io.mc.size() == (off ? 2u : 1u));	// in pieces of 16 bytes
+		CHECK(!cw.computing.sliced && w.io.mc.size() == (off ? 3u : 2u));	// in pieces of 16 bytes, the last twice
 		for (const Msg &m : w.io.mc)
 			CHECK(value_name(m.h) == (Name{ V_PARTIAL, 0, 1, 0 }));
 	}
@@ -1311,7 +1376,7 @@ void test_slices()
 	h.set.scatter_ms = -1000;
 	RequestState &ch = h.c();
 	h.n->partial_out(++h.t, h.n->load_epoch, 1, ch.state.version, 0, 0, std::vector<char>(32, 1), false);
-	CHECK(!ch.computing.sliced && h.io.mc.size() == 16);	// in pieces of 2 bytes
+	CHECK(!ch.computing.sliced && h.io.mc.size() == 17);	// its 16 pieces, the last twice	// in pieces of 2 bytes
 }
 
 // A slice of the sum this node's shard makes, part of which came from the shard's other node, which is then gone (R3):
@@ -1377,9 +1442,10 @@ void test_slice_maker_gone()
 }
 
 // Where an all-reduce goes in slices (allreduce_in_slices): where they take a node's busiest link scatter_ms (1 ms) less
-// than the partial sums whole, at the link's rate (Link::mbit, 100), each piece with its header, each slice from two nodes of its
-// shard (as many as it has). A decode step's partial sum is 8 KB,
-// a chunk's of 64 tokens 512 KB, the head's best token 8 bytes.
+// than the partial sums whole, at the link's rate (Link::mbit, 100), each piece with its header, each slice from two
+// nodes of its shard (as many as it has), and a value from one node with its parity (parity_to). A
+// decode step's partial sum is 8 KB (7 pieces, the last of 992 bytes), a chunk's of 64 tokens 512 KB, the head's best
+// token 8 bytes.
 void test_slices_when()
 {
 	auto layout = [](int G, int P, int N) {
@@ -1396,29 +1462,31 @@ void test_slices_when()
 	auto bytes = [&](const Layout &l, size_t b, bool slices) { return allreduce_link_bytes(l, link, set, b, slices); };
 	auto sliced = [&](const Layout &l, size_t b) { return allreduce_in_slices(l, link, set, b); };
 	// 14 x 16 shards, two nodes each and 64 spares (three on some shards): on a node's link down two copies of a slice
-	// of each of 15 partial sums and of each of 15 slices of the sum (a slice comes from two nodes of its shard), more
-	// than a pusher's link up (a slice for each of 15 x 3 nodes and its slice of the sum), far less than 15 partial
-	// sums: every partial sum in slices, not the head's
+	// of each of 15 partial sums and of each of 15 slices of the sum (a slice comes from two nodes of its shard, each
+	// once), more than a pusher's link up (a slice for each of 15 x 3 nodes and its slice of the sum), far less than
+	// 15 partial sums: every partial sum in slices, not the head's
 	Layout a = layout(14, 16, 512);
-	CHECK(bytes(a, token, false) == 15 * (8192 + 7 * 64.0) && bytes(a, token, true) == 60 * (512 + 64.0));
+	CHECK(bytes(a, token, false) == 15 * (8192 + 7 * 64.0 + 1202 + 64) && bytes(a, token, true) == 60 * (512 + 64.0));
 	CHECK(sliced(a, token) && sliced(a, chunk) && !sliced(a, 8));
-	// 2 x 8, two nodes each: 28 slices of an eighth against 7 partial sums, a token's 2.4 ms saved
+	// 2 x 8, one node each: 14 slices of an eighth, each twice (from one node), against 7 partial sums, a token's 3.0
+	// ms saved
 	Layout b = layout(2, 8, 16);
-	CHECK(sliced(b, token) && sliced(b, chunk));
+	CHECK(bytes(b, token, true) == 14 * 2 * (1024 + 64.0) && sliced(b, token) && sliced(b, chunk));
 	// 2 x 4 and 3 x 3, two nodes a shard or three: none, the two copies of each slice carry as much as the partial sums
-	// whole (12 slices of a quarter against 3, 8 of a third against 2), and a trip more; one node a shard, one copy: 2 x
-	// 4's 6 slices of a quarter, a token's 1.03 ms saved
+	// whole (12 slices of a quarter against 3, 8 of a third against 2), and a trip more; one node a shard, one copy
+	// with its parity: 2 x 4's 6 slices of a quarter (2 pieces, the parity of 1202 bytes), a token's 0.73 ms saved
+	// (none), a chunk's 66 ms
 	Layout c = layout(2, 4, 12), d = layout(3, 3, 18), d3 = layout(3, 3, 22), c1 = layout(2, 4, 8);
 	CHECK(!sliced(c, token) && !sliced(c, chunk) && !sliced(d, token) && !sliced(d, chunk));
 	CHECK(!sliced(d3, token) && !sliced(d3, chunk));
-	CHECK(bytes(c1, token, true) == 6 * (2048 + 2 * 64.0) && sliced(c1, token));
+	CHECK(bytes(c1, token, true) == 6 * (2048 + 2 * 64.0 + 1202 + 64) && !sliced(c1, token) && sliced(c1, chunk));
 	// 2 x 2: none, a node's links would carry as much and a trip more; with scatter_ms negative, every one that can
 	Layout e = layout(2, 2, 4);
 	CHECK(!sliced(e, token) && !sliced(e, chunk));
 	Settings any;
 	any.scatter_ms = -1000;
 	CHECK(allreduce_in_slices(e, link, any, token) && allreduce_in_slices(e, link, any, chunk) && !allreduce_in_slices(e, link, any, 4));
-	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.5 ms saved at 100 Mbit, 5 ms at 10; with
+	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.91 ms saved at 100 Mbit, 9.1 ms at 10; with
 	// allreduce_scatter off, none
 	Layout f = layout(2, 5, 20);
 	CHECK(!sliced(f, token));
@@ -1433,7 +1501,7 @@ void test_slices_when()
 // A node asked about a value it makes and has not made yet, on its way to it (its state usable, at the step before),
 // tells the asker when it has made it (promise): the value when asked for it (WANT_ASK) and it fits a datagram (how 0),
 // else that it has it (how 1: asked only to say; how 3: larger than a datagram); nothing when its push went to the asker
-// (how 2: node 5 the pusher, node 1 not usable). Node 5 (shard 1) computes step 0; node 4 asks about shard 1's partial
+// (how 2: node 5 the pusher, node 1 not usable; the push its one datagram twice). Node 5 (shard 1) computes step 0; node 4 asks about shard 1's partial
 // sum of all-reduce 0. A question about a value of a step beyond the next is no promise.
 void test_promise()
 {
@@ -1457,12 +1525,13 @@ void test_promise()
 		const std::vector<Name> said = said_to(b.io, 4);
 		const bool have = std::count(said.begin(), said.end(), Name{ (uint8_t)(V_PARTIAL | NAME_HAVE), 0, 1, 0 }) == 1;
 		CHECK(!c.kept.promised.count(a) && n.counts.promises_kept == (how == 2 ? 0u : 1u));
-		CHECK(values == (how == 0 || how == 2 ? 1 : 0) && have == (how == 1 || how == 3));
+		CHECK(values == (how == 0 ? 1 : how == 2 ? 2 : 0) && have == (how == 1 || how == 3));
 	}
 }
 
 // A slice of an all-reduce goes from two nodes of its shard (pushers_of): node 9, the second of shard 1, pushes its
-// slices to the nodes of each other shard and multicasts its slice of the sum, as node 1 does; its partial sum whole it
+// slices to the nodes of each other shard and multicasts its slice of the sum, as node 1 does, each one datagram once
+// (the other's is its copy: parity_to); its partial sum whole it
 // does not push. A slice of which nothing came is lost once both have passed it: node 0 (shard 0) waits for shard 1's
 // slice of rank 0; shard 1's slice of the sum from node 1 shows node 1 sent it, not node 9 (no pull), then node 9's
 // shows that both did (pulled at once). With node 9's record not usable, node 1 alone pushes it: pulled after node 1's.
@@ -1537,6 +1606,60 @@ void test_slices_two_pushers()
 	}
 }
 
+// Of a value that comes with its parity (with_parity: node 2 alone pushes shard 2's partial sums to node 6), a piece
+// lost by what came after it is not pulled before the parity came, which puts one piece together (how 0: none
+// pulled); two lost, they are pulled when it came (how 1); the parity lost too, quiet_ms after the value's last piece
+// came, the node woken then (reached): the link quiet (how 2), or not, another value's pieces coming (how 3)
+void test_parity_awaited()
+{
+	const Name a2{ V_PARTIAL, 0, 2, 0 };
+	for (int how : { 0, 1, 2, 3 }) {
+		Bed b(6, {}, 3);
+		b.told(2, 2, true);
+		NodeProtocol &n = *b.n;
+		RequestState &c = b.c();
+		uint64_t t = b.t + 1;
+		n.partial_out(t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
+		const std::vector<Msg> twos = pieces_of(value_from(a2, { 4, 1, 1, 1, 1, 1, 1, 1, 1 }, 2), 2);
+		CHECK(twos.size() == 5 && n.with_parity(c, a2, 2, 6));
+		auto pulled = [&](Want &got) {
+			for (const auto &[x, ws] : pulls_of(b.io))
+				for (const Want &w : ws)
+					if (w.name == a2 && x == 2) {
+						got = w;
+						return true;
+					}
+			return false;
+		};
+		b.io.out.clear();
+		Want w;
+		n.message(t += MS, Msg(twos[0]));
+		n.message(t += MS, Msg(twos[2]));	// piece 1 lost
+		n.message(t += MS, Msg(twos[3]));
+		if (how != 1)
+			n.message(t += MS, Msg(twos[4]));
+		CHECK(!pulled(w) && c.kept.coming.count(a2) && c.kept.coming.at(a2).lost() == (how == 1 ? 1 : 1));
+		if (how >= 2) {
+			const uint64_t due = t + ms_ns(b.set.quiet_ms);
+			const std::vector<Msg> other = pieces_of(value_from(Name{ V_PARTIAL, 1, 1, 0 }, std::vector<char>(40, 1), 1), 2);
+			for (size_t i = 0; how == 3 && i < 6; i++)	// the link not quiet
+				n.message(t + (i + 1) * 3 * MS, Msg(other[i]));
+			b.io.wakes.clear();
+			n.tick(due - 1);
+			CHECK(!pulled(w) && std::find(b.io.wakes.begin(), b.io.wakes.end(), due) != b.io.wakes.end());
+			n.woken(due);
+			CHECK(pulled(w) && w.how == WANT_THESE && w.wants(1) && !w.wants(0) && !w.wants(4));
+			CHECK((how == 3) == (n.down.quiet_at() > due));
+			continue;
+		}
+		n.message(t += MS, parity_of(twos, 2));
+		if (how == 0)
+			CHECK(!pulled(w) && !c.kept.coming.count(a2));
+		else
+			CHECK(pulled(w) && w.how == WANT_THESE && w.wants(1) && w.wants(4) && !w.wants(0) && !w.wants(2) && !w.wants(3));
+	}
+}
+
 // A value lost is found by what comes after it from the node that sends it (the making order): node 6 (shard 0) waits at
 // all-reduce 0 for shard 1's and shard 2's partial sums; shard 2's come piece by piece (the link is not quiet), shard 1's
 // does not (how 0: nothing of it; how 1: its first piece of two). A partial sum of all-reduce 1 from node 7 (shard 1, not
@@ -1589,7 +1712,7 @@ void test_lost_by_order()
 			n.message(t += MS, std::move(w));
 		} else
 			n.message(t += MS, value_from(later, { 5, 1 }, 1));
-		CHECK(t - b.t < (uint64_t)ms_ns(b.set.quiet_ms) && !n.down.quiet(t));
+		CHECK(t - b.t < (uint64_t)ms_ns(b.set.quiet_ms) && t < n.down.quiet_at());
 		if (how == 2) {
 			CHECK(!asked() && n.counts.lost_by_order == 0);
 			continue;

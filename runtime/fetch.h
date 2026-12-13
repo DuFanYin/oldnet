@@ -1,9 +1,8 @@
-// Fetching a shard into a node's storage from a node whose storage holds it (fetch first, then
-// take the shard: the protocol's load with from >= 0). Each node serves the shards its storage
-// holds over TCP, on its plan port + FETCH_PORT_OFFSET. As many bytes go as the shard has, at the
-// rate the network and the source's storage allow: what a fetch puts on the links and how long it
-// takes are a real fetch's. Their content is not the shard's: every shard is read from the plan's
-// one model file (compute.h), so a node that fetched it reads it from there.
+// Fetching a shard into a node's storage from a node whose storage holds it, read as it comes (the protocol's
+// load with from >= 0: shard.h). Each node serves the shards its storage holds over TCP, on its plan port +
+// FETCH_PORT_OFFSET. As many bytes go as the shard has, at the rate the network and the source's storage allow:
+// what a fetch puts on the links and how long it takes are a real fetch's. Their content is not the shard's: every
+// shard is read from the plan's one model file (compute.h), so a node that fetches it reads it from there.
 //
 //   asked:    "ONSH", u32 shard, u64 bytes
 //   answered: u32 1 (the bytes follow) or 0 (not stored here), after u32 2 (wait) every second while the

@@ -112,7 +112,7 @@ static void costs(const std::string &path)
 static void stage_lines(const Budget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
-		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.fixed_loading;
+		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.network - n.fixed_loading;
 		printf("stage %d %d %d %d %d", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.state, n.values_kept, n.values_in_flight, n.graphs,
 				    n.network, n.checkpoints, n.stage.scratch, n.fixed, n.pages(), n.stage.load.bytes(),

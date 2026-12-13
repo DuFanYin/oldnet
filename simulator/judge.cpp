@@ -490,10 +490,11 @@ Simulation::Times Simulation::times() const
 	// most chunks_kept of the prompt and steps_kept decoding: beyond, the values they need are gone, and the
 	// chain is broken, not whole) and one on each stage after
 	t.go_on = t.find + t.get + t.tries * t.pulls + (uint64_t)(s.chunks_kept + lay.G) * t.step + (uint64_t)s.steps_kept * t.decode;
-	// broken: found (a shard gone), a node assigned to it (its shard fetched and read), seen to hold nothing,
-	// and the checkpoint the nodes that wait on it wait for got (one being read says its state usable
-	// meanwhile, C6, and a node that needs its values does not find its dead end before it has it)
-	t.broken = t.find + ms_ns(host.fetch_ms + host.load_ms) + t.get;
+	// broken: found (a shard gone), a node assigned to it (its shard read from storage, or fetched and read as
+	// it comes), seen to hold nothing, and the checkpoint the nodes that wait on it wait for got (one being read
+	// says its state usable meanwhile, C6, and a node that needs its values does not find its dead end before it
+	// has it)
+	t.broken = t.find + ms_ns(std::max(host.fetch_ms, host.load_ms)) + t.get;
 	// The other checks' times. tick: what is due is done at the protocol's next tick. trip: a datagram (a
 	// record, a question, an answer, a poll) from an endpoint to another: four links, behind what was sent
 	// before it on its path, and behind what its sender may have queued on its link up and its receiver on

@@ -107,8 +107,8 @@ inline ByteRange slice_of(size_t bytes, int s, int P)
 // name's slice in its top byte (at < 2^24); step. FINAL: the step's head runs (Job::final); AGAIN: the request's
 // next step is of as many tokens (Job::again). Stage 0 knows both from the request, the other stages from their
 // input. IN_TURN: the first piece of a value sent to several nodes in turn (NodeProtocol::send_in_turn); aux =
-// 1 + the milliseconds until the rest of it to this node will have left the sender's link up. 0x4000 is HEARD
-// in every message sent to one endpoint (below), a value too.
+// 1 + the milliseconds until all of it to this node (the rest, and its parity) will have left the sender's link
+// up. 0x4000 is HEARD in every message sent to one endpoint (below), a value too.
 constexpr uint16_t FINAL = 0x8000;
 constexpr uint16_t AGAIN = 0x2000;
 constexpr uint16_t IN_TURN = 0x1000;

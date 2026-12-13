@@ -59,6 +59,11 @@ struct Settings {
 	// directly (relay_heard: and the other said lately that it heard this node), and asks one that is gone
 	// through others only every few periods (false: each left out, to compare)
 	bool push_there = true, relay_direct = true, relay_heard = true;
+	// a value pushed to a node no other node pushes it to goes with its parity (its one datagram again, if it has one;
+	// of its pieces, one datagram more that puts any one lost together: parity_of), after all else of the push:
+	// nothing after its last piece shows that it was lost, which would be found only once the link is quiet, and a
+	// piece lost costs a pull and its answer (NodeProtocol::parity_to; false: each piece once, to compare)
+	bool push_parity = true;
 	// the client (docs/protocol.md): it asks a node's neighbours of it before it takes the node to be gone
 	// (ask_neighbours: its questions go through those first, as a node's go through those known to hear the one
 	// asked); a recomputation does not start from a checkpoint found at a dead end until

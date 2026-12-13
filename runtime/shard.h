@@ -1,12 +1,14 @@
 // A node's shard (compute.h): read on a thread of its own, held under the node's CPU.
 //
 // Every shard is read from the plan's one model file; the plan's storage (storage_mbs, storage_ms) makes a
-// read from storage take as long as it would. A shard the storage does not hold is first fetched over the network from the node the
-// protocol names (fetch.h): as many bytes as the shard's weights, as fast as the links and the source let them
-// go; a fetch that fails is a read that fails. The tables a shard of stage 0 reads rows of are not fetched: a node
-// that does not hold them reads each step's rows from one that does (rows.h). A load begins once the requests' threads are done; the
-// old shard goes first. A newer load leaves an older one where it is (its read, its fetch and its storage
-// time stop; the protocol drops what is not of its load epoch), as a node asked to end does.
+// read from storage take as long as it would. A shard the storage does not hold is fetched over the network from
+// the node the protocol names (fetch.h) and read as it comes, not from the storage once all of it is there: as many
+// bytes as its stage's weights, as fast as the links and the source let them go, the read alongside; it is read
+// when both are done, and a fetch that fails is a read that fails. The tables a shard of stage 0 reads rows of are
+// not fetched: a node that does not hold them reads each step's rows from one that does (rows.h). A load begins
+// once the requests' threads are done; the old shard goes first. A newer load leaves an older one where it is (its
+// read, its fetch and its storage time stop; the protocol drops what is not of its load epoch), as a node asked to
+// end does.
 #pragma once
 #include <atomic>
 #include <condition_variable>

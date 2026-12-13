@@ -139,7 +139,7 @@ int main(int argc, char **argv)
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());
 	protocol = std::make_unique<NodeProtocol>(plan.lay, plan.link, set, id, net, cmp, disk);
-	net.on_wake = [&protocol] { protocol->link_free(now_ns()); };
+	net.on_wake = [&protocol] { protocol->woken(now_ns()); };
 	cmp.protocol = protocol.get();
 	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	if (plan.break_sum)

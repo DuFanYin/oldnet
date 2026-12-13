@@ -64,7 +64,7 @@ struct HostConfig {
 					// lost with the process
 	double load_ms = 15000;		// a shard loaded from storage
 	double fetch_ms = 12000;	// a shard fetched alone over a node's link (its weights: the tables are not
-					// fetched, runtime/rows.h)
+					// fetched, runtime/rows.h), and read as it comes: read when the fetch ends
 	// a step's rows of the tables a token (model/tables.h): of the token embeddings and of the PLE table, how many
 	// and the bytes of each (the model's), which a node of stage 0 that does not hold the tables asks for
 	int rows_embd = 1, rows_ple = 16;

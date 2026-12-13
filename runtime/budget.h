@@ -23,8 +23,9 @@
 //   fixed        the rest of the process running (measured): a node's own besides its weights once loaded,
 //                ggml's work buffer, the kernel's slab
 //   page tables  of all of it (model/budget.h: page_tables)
-// Loading, the node holds its weights, the loader's buffers (model/weights.h: load_buffers), the fixed part of
-// a process loading (measured) and their page tables. A node's budget is the larger of running and loading.
+// Loading, the node holds its weights, the loader's buffers (model/weights.h: load_buffers), its network (its
+// sockets stay, and a shard fetched is read as it comes: runtime/shard.h), the fixed part of a process loading
+// (measured) and their page tables. A node's budget is the larger of running and loading.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -56,7 +57,7 @@ struct NodeBudget {
 	uint64_t running() const { return mapped() + pages(); }
 	uint64_t loading() const
 	{
-		const uint64_t m = stage.held + stage.load.bytes() + fixed_loading;
+		const uint64_t m = stage.held + stage.load.bytes() + network + fixed_loading;
 		return m + page_tables(m);
 	}
 	uint64_t peak() const { return running() > loading() ? running() : loading(); }

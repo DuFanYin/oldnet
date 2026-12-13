@@ -453,7 +453,7 @@ void test_state_paced()
 	// the link free: its first pieces go, in order
 	io.out.clear();
 	for (int i = 0; i < b && !n.up.queued().empty(); i++)
-		n.link_free(std::max(io.wakes.back(), t + 200 * MS));
+		n.woken(std::max(io.wakes.back(), t + 200 * MS));
 	auto sent = [&] {
 		std::vector<int> idx;
 		for (const auto &[x, m] : io.out)
@@ -498,7 +498,7 @@ void test_state_paced()
 	pull(left - 1, window);
 	CHECK(said(NAME_COMING) == 0 && said(0) == 0 && n.up.queued().size() == window.size() && sent().empty());
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(sent() == window && n.up.queued().empty());
 	// its bytes go wait_in_ms after it has left: pulled then, it is not here
 	const uint64_t gone = n.up.going_of(g)->until + ms_ns(set.wait_in_ms) + 1;
@@ -1174,7 +1174,7 @@ void test_contract()
 	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty() && io.out[0].second.h.aux >= 1 &&
 	      value_name(io.out[0].second.h) == (Name{ V_STATE, 0, 0, 0 }) && n.up.queued().size() == 1);
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(io.out.size() == 2 && io.out[1].first == 0 && n.up.queued().empty());
 	const Msg &sn = io.out[1].second;
 	Snapshot got;
@@ -1208,7 +1208,7 @@ void test_contract()
 	CHECK(c.transfer.asked_by.count(0) && io.snapshots == 2 && c.transfer.snapping);
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(!c.transfer.snapping && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
 	// without transfer_values, the state alone
 	set.transfer_values = false;
@@ -1217,7 +1217,7 @@ void test_contract()
 	io.out.clear();
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(io.out.size() == 2);	// the state (at once, the link free) and the word
 	for (const auto &[x, m] : io.out)
 		if (!m.data.empty())
@@ -1235,7 +1235,7 @@ void test_contract()
 	io.out.clear();
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(io.out.size() == 2);
 	{
 		size_t made = 0;
@@ -1469,6 +1469,35 @@ void test_dead_end()
 			CHECK(!c.wait.stuck && n.usable(c) && !io.logged("a dead end"));
 		CHECK(!io.logged("WRONG"));
 	}
+}
+
+// R4: a node is silent once two of its answers in a row are missing: asked again and that answer overdue too, and so
+// still once asked a third time (it is asked again as soon as it is overdue: the nodes asked first must not have to
+// fall due in one tick to be silent together); an answer ends it
+void test_silent()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	FakeIo io;
+	NodeProtocol n(lay, default_link, set, 4, io);
+	RequestState c;
+	const uint64_t t = 10 * S, q = ms_ns(set.quiet_ms);
+	n.now = t;
+	CHECK(!n.silent(c, 1));
+	c.wait.pulled_at[1] = t - q;	// asked once, overdue: one answer missing
+	c.wait.asked[1].unanswered = 0;
+	CHECK(n.overdue(c, 1) && !n.silent(c, 1));
+	c.wait.pulled_at[1] = t;	// asked again
+	c.wait.asked[1].unanswered = 1;
+	CHECK(!n.silent(c, 1));
+	n.now = t + 2 * q;	// that one overdue too
+	CHECK(n.silent(c, 1));
+	c.wait.pulled_at[1] = n.now;	// asked a third time: still silent
+	c.wait.asked[1].unanswered = 2;
+	CHECK(!n.overdue(c, 1) && n.silent(c, 1));
+	c.wait.pulled_at.erase(1);	// it answered
+	c.wait.asked[1].unanswered = 0;
+	CHECK(!n.silent(c, 1));
 }
 
 // R6: a value of an earlier attempt is not taken (the node that sent it drops its state when it hears
@@ -1760,11 +1789,17 @@ void test_steps_again()
 		n.done(++t, n.load_epoch, 1, c.state.version, step, std::move(d));
 	}
 	CHECK(io.jobs.size() == 6 && io.again == want);
-	// what it handed on: AGAIN as it was told; given to node 6, which is told the same
-	int handed = 0;
+	// what it handed on: AGAIN as it was told, each one datagram and so twice (push_parity: the parity of one datagram
+	// is that datagram); given to node 6, which
+	// is told the same
+	int handed = 0, copies = 0;
 	for (const auto &[x, m] : io.out)
 		if (x == 6 && m.h.type == K_VALUE && value_name(m.h).kind == V_HIDDEN) {
 			const int32_t step = value_name(m.h).step;
+			if (step == handed - 1) {
+				copies++;
+				continue;
+			}
 			CHECK(step == handed && ((m.h.flags & AGAIN) != 0) == want[step]);
 			handed++;
 			n1.message(++t, Msg(m));
@@ -1772,7 +1807,7 @@ void test_steps_again()
 			CHECK(c1.computing.on && c1.computing.step == step);
 			n1.done(++t, n1.load_epoch, 1, c1.state.version, step, Done{});
 		}
-	CHECK(handed == 6 && io1.again == want);
+	CHECK(handed == 6 && copies == 6 && io1.again == want);
 	CHECK(!io.logged("WRONG") && !io1.logged("WRONG"));
 }
 

@@ -113,7 +113,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 		Besides bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.running = v.kept + v.flight + net + ckpt + FIXED_RUNNING;
-		bs.loading = FIXED_LOADING;
+		bs.loading = net + FIXED_LOADING;
 		const Stages st = given ? *given : divide_layers(c, lay.G, bs);
 		uint64_t m = 0;
 		for (int gi = 0; gi < st.G(); gi++)

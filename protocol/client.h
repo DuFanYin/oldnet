@@ -36,6 +36,7 @@
 // delegate) follows it.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -90,6 +91,8 @@ struct ClientProtocol {
 							// when they last did (ask_neighbours)
 	std::vector<uint64_t> heard_by_neighbours;	// by node: the latest of those times (0: none)
 	uint32_t poll_no = 0;
+	static constexpr uint32_t POLLS_KEPT = 64;
+	std::array<uint64_t, POLLS_KEPT> polled{};	// when each of the latest POLLS_KEPT polls went, by number mod POLLS_KEPT
 	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it is gone, the
 							// poll it is next polled in (backoff_max)
 	std::vector<uint32_t> last_probe;	// by node: the latest poll it was polled (and asked of) in
@@ -160,7 +163,8 @@ struct ClientProtocol {
 	void hand_in();
 	void period();
 	void want();
-	void heard_of(int r, const HeardOf &h);	// what node r said it has of another (ask_neighbours)
+	void heard_of(int r, const HeardOf &h, uint64_t asked);	// what node r said it has of another (ask_neighbours), in
+								// an answer to a question sent at `asked` (0: not known)
 
 	// What period() goes by: the newest records of the nodes that are there, by node, and the picture they make
 	using View = std::map<int, const Seen *>;

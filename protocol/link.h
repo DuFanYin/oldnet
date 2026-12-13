@@ -79,7 +79,7 @@ struct Uplink {
 	// When to be woken to go on (Net::wake_at), 0: no need
 	uint64_t pace(uint64_t now, const std::function<void(int, Msg &&)> &reliable,
 		      const std::function<void(int, std::vector<Msg> &&)> &datagrams);
-	void woken() { wake = 0; }
+	void woken(uint64_t now) { wake = wake <= now ? 0 : wake; }
 	// g waits here, or has not left the link up yet
 	bool on_its_way(uint64_t now, const Giving &g) const;
 	// when g will have left the link up, as it reckons now; being read (`read`): as if it were read now, behind all
@@ -124,7 +124,7 @@ struct Downlink {
 	// a value, a checkpoint or a whole state, or a piece of one, came: the link down is not quiet until quiet_ms
 	// after it (R4)
 	void came(uint64_t now) { last = now; }
-	bool quiet(uint64_t now) const { return now - last >= ms_ns(set.quiet_ms); }
+	uint64_t quiet_at() const { return last + ms_ns(set.quiet_ms); }
 	// what the node's link down takes in a trip and a millisecond more. Fewer, it would idle while the asks cross the
 	// network; more, they wait on it, or in the givers' queues, and the values to the node behind them.
 	int window(uint64_t trip) const;

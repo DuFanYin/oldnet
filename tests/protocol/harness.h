@@ -109,9 +109,10 @@ struct Scene {
 			m[n] = rec(n, true, attempt);
 		return m;
 	}
-	void tell(uint64_t t, int n, const Record &r, uint16_t why = REC_POLL, int to = -1)
+	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
+	void tell(uint64_t t, int n, const Record &r, uint16_t why = REC_POLL, int to = -1, uint32_t polls_late = 0)
 	{
-		Msg m = make_msg((uint16_t)K_RECORD, 0, c.poll_no, 0, 0);
+		Msg m = make_msg((uint16_t)K_RECORD, 0, c.poll_no - polls_late, 0, 0);
 		m.h.flags = why;
 		m.h.to = to;
 		m.h.src = n;
@@ -152,7 +153,7 @@ struct FakeIo : Io {
 	void datagram(int to, Msg &&m) override { out.emplace_back(to, std::move(m)); }
 	std::vector<Msg> mc;			// what it multicast
 	void multicast(Msg &&m) override { mc.push_back(std::move(m)); }
-	std::vector<uint64_t> wakes;		// when the node asked to be woken (link_free)
+	std::vector<uint64_t> wakes;		// when the node asked to be woken (woken)
 	void wake_at(uint64_t t) override { wakes.push_back(t); }
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step

@@ -45,7 +45,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			return true;
 		}
 	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "guard", &s.guard },
-			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct },
+			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there },
+			    B{ "push_parity", &s.push_parity }, B{ "relay_direct", &s.relay_direct },
 			    B{ "relay_heard", &s.relay_heard }, B{ "ask_neighbours", &s.ask_neighbours },
 			    B{ "dead_starts", &s.dead_starts }, B{ "needed_only", &s.needed_only },
 			    B{ "recompute_loading", &s.recompute_loading },

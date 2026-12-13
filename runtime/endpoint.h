@@ -65,7 +65,7 @@ struct Endpoint : Net {
 	void send(int to, Msg &&m) override;
 	void datagram(int to, Msg &&m) override;
 	void multicast(Msg &&m) override;
-	void wake_at(uint64_t t) override;	// on_wake, at t (a node: NodeProtocol::link_free)
+	void wake_at(uint64_t t) override;	// on_wake, at t (a node: NodeProtocol::woken)
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;
 

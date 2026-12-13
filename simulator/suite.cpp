@@ -145,7 +145,8 @@ int suite(const Options &base)
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
 		    "--fault", "kill:19@10", "--fault", "kill:20@10", "--fault", "kill:21@10" },
-		  2, lost_lo + 12, lost_hi + 13, 1, "holders cannot go on", "shard 0's other node goes to shard 7, its shard fetched first (+ 12 s)" },
+		  2, lost_lo - 3, lost_hi - 2, 1, "holders cannot go on",
+		  "shard 0's other node goes to shard 7, its shard fetched and read as it comes (12 s; c's read from storage, 15 s: 3 s less)" },
 		// The tables are held by the nodes that store a shard of stage 0 (homes 7, 8, 0, 1, 2: they store 3 shards
 		// from their home). Shard 0's nodes killed, and with them the others of the shards of its storers 7 and 8 and
 		// of stage 0's other shards: every node that holds the tables and is left is alone on its shard and stays,
@@ -155,8 +156,8 @@ int suite(const Options &base)
 		{ "j  shard 0 lost, the node assigned without the tables",
 		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:16@10", "--fault",
 		    "kill:17@10", "--fault", "kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10", "--fault", "kill:20@10" },
-		  2, lost_lo + 12, lost_hi + 13, 1, "holders cannot go on",
-		  "as h: its weights fetched first (+ 12 s); then every step of shard 0 with its rows from another node", nullptr, {},
+		  2, lost_lo - 3, lost_hi - 2, 1, "holders cannot go on",
+		  "as h: its weights fetched and read as they come (3 s less than c); then every step of shard 0 with its rows from another node", nullptr, {},
 		  true },
 		{ "i  the client cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, 1, g0 - 0.03, g0 + 0.1, 0, "",
 		  "nothing changes: it asks them through other nodes" },
@@ -235,9 +236,10 @@ int suite(const Options &base)
 	// the same faults give: shard 5 assigned at 14 s, read by 29 s, the recomputation at 31 s, the prompt's
 	// three chunks and the token again 7.2 s later, 26.7 s after the token before the fault. With
 	// loss, a second more for each answer of shard 5's new node that is lost (one in ten), three more
-	// if the assignment is; and then the node assigned in its place may not store the shard: 15 s
-	// more to fetch it; the token before the fault may be late too, by a lost answer (up to 2.8 s off
-	// the pause). (First written 29.5 - 51 s, then 27.5, with a prompt of one chunk: 30.3 s
+	// if the assignment is; and then the node assigned in its place may not store the shard: it fetches it
+	// and reads it as it comes, 12 s, no more than a read from storage (first written as 15 s more, when a
+	// fetched shard was read from storage after); the token before the fault may be late too, by a lost answer
+	// (up to 2.8 s off the pause). (First written 29.5 - 51 s, then 27.5, with a prompt of one chunk: 30.3 s
 	// without loss. The defaults measured on 240 nodes cut it into chunks of 8, 14 in flight: 3.6 s
 	// sooner.)
 	{

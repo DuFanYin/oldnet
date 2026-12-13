@@ -410,6 +410,15 @@ void NodeProtocol::record_msg(const Msg &m)
 				c.wait.t_no = now;
 			}
 		}
+		// a value waited for that a node says it has, and every answer to this node's pulls in: its pieces are pulled
+		// now (pull_pieces), not at the next tick. Not before: one may say that it is on its way (its push), and a copy
+		// pulled meanwhile would come twice. An answer missing (lost, or its node gone): at the tick, as before
+		const bool has = std::any_of(c.wait.block.begin(), c.wait.block.end(), [&](const Name &n) {
+			auto no = c.wait.no.find(n);
+			return no != c.wait.no.end() && std::any_of(no->second.begin(), no->second.end(), [](const auto &a) { return a.second == HAS; });
+		});
+		if (has && c.wait.pulled_at.empty())
+			pull_pieces(c);
 	}
 }
 

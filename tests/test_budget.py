@@ -36,7 +36,8 @@ class Layouts(unittest.TestCase):
                 self.assertEqual(s["running"], sum(s[k] for k in ("held", "state", "kept", "flight", "graphs",
                                                                   "network", "checkpoints", "scratch", "fixed",
                                                                   "pages")))
-                self.assertEqual(s["loading"], s["held"] + s["load_buffers"] + s["fixed_loading"] + s["load_pages"])
+                self.assertEqual(s["loading"], s["held"] + s["load_buffers"] + s["network"] + s["fixed_loading"] +
+                                 s["load_pages"])
                 # the page tables: a 512th of what the rest maps, and 72 KiB
                 self.assertEqual(s["pages"], (s["running"] - s["pages"]) // 512 + (72 << 10))
                 self.assertEqual(s["load_pages"], (s["loading"] - s["load_pages"]) // 512 + (72 << 10))

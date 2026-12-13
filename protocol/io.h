@@ -53,9 +53,9 @@ struct Net {
 		for (Msg &m : ms)
 			multicast(std::move(m));
 	}
-	// A node has datagrams that go only when its link up is free, as it reckons (a checkpoint's pieces: they wait
-	// behind everything else it sends): NodeProtocol::link_free is called at time t (or later). Without it they
-	// go at the node's ticks alone.
+	// NodeProtocol::woken is to be called at time t (or later): a node has datagrams that go only when its link up is
+	// free, as it reckons (a checkpoint's pieces: they wait behind everything else it sends), or a decision that
+	// waits for that time (NodeProtocol::reached). Without it they go, and are taken, at the node's ticks alone.
 	virtual void wake_at(uint64_t /*t*/) {}
 	virtual void log(const std::string &line) = 0;
 };
@@ -88,8 +88,8 @@ struct Compute {
 	virtual void forget(uint32_t req_id) = 0;		// its state goes, and its step being computed
 	virtual void snapshot(uint32_t req_id, uint32_t state_version) = 0;	// asked between steps; then NodeProtocol::snapshot_ready
 	virtual void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) = 0;
-	// load shard (from >= 0: fetched from that node's storage into this one's first, then
-	// NodeProtocol::stored) as load epoch `load_epoch`: every state goes; then NodeProtocol::loaded. A failed
+	// load shard (from >= 0: fetched from that node's storage into this one's, and read as it comes; once all of it
+	// came, NodeProtocol::stored) as load epoch `load_epoch`: every state goes; then NodeProtocol::loaded. A failed
 	// loaded may also come after one that said it was done: the shard cannot be computed here (a shard of stage 0
 	// whose table rows none of the nodes that hold the tables gives: Layout::holds_tables), as if it had not loaded
 	virtual void load(int shard, int from, uint32_t load_epoch) = 0;

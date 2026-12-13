@@ -645,7 +645,8 @@ def storage_node(c, m, st, P, memory_mib):
     whole = st["held"] - exp_stored
     exp_avg = exp_stored * NU / E
     exp_max = exp_stored * max_experts(P) * P / E
-    budget = memory_mib * MIB - max(st["running"] - st["held"], st["load_buffers"] + st["fixed_loading"])
+    budget = memory_mib * MIB - max(st["running"] - st["held"],
+                                    st["load_buffers"] + st["network"] + st["fixed_loading"])
     if whole > budget:
         budget -= max(whole_l)
     if whole + exp_stored > budget:

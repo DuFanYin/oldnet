@@ -277,9 +277,9 @@ void Simulation::NodeIo::multicasts(std::vector<Msg> &&ms)
 	sim.net.multicasts(id, sim.group(id), std::move(ms));
 }
 
-// a checkpoint's pieces wait for the node's link up to be free, as its protocol reckons: it is woken then (while
-// stopped, once it goes on)
+// the node is woken when its protocol asks (its link up free, as it reckons, or a decision's time: NodeProtocol::woken;
+// while stopped, once it goes on)
 void Simulation::NodeIo::wake_at(uint64_t t)
 {
-	sim.later_for(id, t > sim.now ? t - sim.now : 0, [this] { sim.nodes[id].protocol->link_free(sim.now); });
+	sim.later_for(id, t > sim.now ? t - sim.now : 0, [this] { sim.nodes[id].protocol->woken(sim.now); });
 }

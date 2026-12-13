@@ -320,13 +320,34 @@ void NodeProtocol::tick(uint64_t t)
 		load_epoch++;
 		cmp.load(shard, -1, load_epoch);
 	}
+	due = 0;
 	pace();	// D3: what waits for its link up (checkpoints.cpp), when nothing wakes it for that
 	bulk_tick();	// ... and what comes to it in pieces, at its pace
-	if (!ready)
-		return;
-	if (set.n_pre > 0 && lay.stage(shard) == 0)
-		give_back();
-	for (auto &[k, c] : requests)
-		if (!c.over)
-			tick_request(c);
+	if (ready) {
+		if (set.n_pre > 0 && lay.stage(shard) == 0)
+			give_back();
+		for (auto &[k, c] : requests)
+			if (!c.over)
+				tick_request(c);
+	}
+	wake_for_due();
+}
+
+// time t has come; if not, it is noted: the node is woken at the earliest time noted (wake_for_due)
+bool NodeProtocol::reached(uint64_t t) const
+{
+	if (now >= t)
+		return true;
+	if (!due || t < due)
+		due = t;
+	return false;
+}
+
+// woken at the earliest time a decision waits for (Net::wake_at: woken), unless it is to be woken before
+void NodeProtocol::wake_for_due()
+{
+	if (due && (wake_due <= now || due < wake_due)) {
+		wake_due = due;
+		net.wake_at(due);
+	}
 }

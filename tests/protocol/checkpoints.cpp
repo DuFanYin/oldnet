@@ -632,7 +632,7 @@ void test_checkpoints_node()
 	CHECK(io.reads.empty() && sent(5) == 1 && sent(7) == 0 && coming(5) == 1 && coming(7) == 1 && n.up.queued().size() == 1 &&
 	      !io.wakes.empty() && io.wakes.back() > 4 * S + 2 * MS && n.counts.checkpoints_answered == given + 5);
 	for (int i = 0; i < 3 && !n.up.queued().empty(); i++)	// the records said meanwhile go ahead of it: woken again
-		n.link_free(io.wakes.back());
+		n.woken(io.wakes.back());
 	CHECK(sent(7) == 1 && n.up.queued().empty());
 	n.tick(4 * S + 3 * MS + ms_ns(set.wait_in_ms));	// their bytes go once wait_in_ms has gone by: read again
 	io.out.clear();
@@ -640,10 +640,13 @@ void test_checkpoints_node()
 	CHECK(io.reads.size() == 1 && coming(6) == 1 && sent(6) == 0);
 	io.give_reads(n, 4 * S + 4 * MS + ms_ns(set.wait_in_ms));
 	CHECK(sent(6) == 1 && n.counts.checkpoints_answered == given + 6);
+	// C6: in attempt 1 its state is the empty one and the common checkpoint 4: between two steps it took its own
+	// checkpoint at step 4, read for node 6 above
+	CHECK(n.requests.at(1).state.held && n.requests.at(1).state.done == 4 && io.restores == 1);
 	// an attempt from step 4: its own checkpoint, read off the loop; usable meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
 	const RequestState &c = n.requests.at(1);
-	CHECK(!c.state.held && n.said_usable(c) && io.reads.size() == 1 && io.restores == 0);
+	CHECK(!c.state.held && n.said_usable(c) && io.reads.size() == 1 && io.restores == 1);
 	bool pulls_it = false;				// it has it: it does not pull it from the others
 	for (uint64_t t = 5 * S + 1; t < 6 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -653,7 +656,7 @@ void test_checkpoints_node()
 	}
 	CHECK(io.reads.size() == 1 && !pulls_it);	// read once
 	io.give_reads(n, 6 * S - 1);
-	CHECK(c.state.held && c.state.done == 4 && c.state.n_past == 24 && io.restores == 1 && c.kept.ys.size() == 5 && c.kept.ys.at(4).token == 104);
+	CHECK(c.state.held && c.state.done == 4 && c.state.n_past == 24 && io.restores == 2 && c.kept.ys.size() == 5 && c.kept.ys.at(4).token == 104);
 	CHECK(c.heard.top == 4 && io.logged("starts from its own checkpoint at step 4"));
 	// an attempt from step 6, which it has not: it pulls it, and its record says usable meanwhile
 	poll(6 * S, make_attempt(3, 6), 4);
@@ -673,7 +676,7 @@ void test_checkpoints_node()
 	CHECK(pulled.size() == 2 && pulled[3].size() >= 2 && pulled[3][0] == w0 && pulled[3][1] >= w0 + q && pulled[3][1] < w0 + q + n.tick_ns() &&
 	      pulled[7][0] >= pulled[3][1] + 2 * q && pulled[7][0] < pulled[3][1] + 2 * q + n.tick_ns());
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));
-	CHECK(c.state.held && c.state.done == 6 && io.restores == 2 && n.checkpoints.at(1).count({ 0, 6 }) && io.logged("starts from node 0's checkpoint at step 6"));
+	CHECK(c.state.held && c.state.done == 6 && io.restores == 3 && n.checkpoints.at(1).count({ 0, 6 }) && io.logged("starts from node 0's checkpoint at step 6"));
 	// an attempt from step 8: node 0, the only one heard from, has not got it: a dead end
 	poll(8 * S, make_attempt(4, 8), 4);
 	CHECK(n.said_usable(c) && !c.state.held);
@@ -1088,12 +1091,12 @@ void test_checkpoint_pieces()
 	n.tell(REC_PERIODIC, { 5 });	// what it sends meanwhile goes at once, ahead of the pieces
 	CHECK(io.out.size() == 2 && io.out[1].first == 5 && io.out[1].second.h.type == K_RECORD && pieces(3).empty());
 	const uint64_t free1 = n.up.free_at();
-	n.link_free(free1);		// the link free: a millisecond of the pieces, to 3 first
+	n.woken(free1);		// the link free: a millisecond of the pieces, to 3 first
 	const std::vector<int> first = pieces(3);
 	CHECK(!first.empty() && (int)first.size() <= b && first[0] == 0 && n.up.free_at() - free1 <= MS + n.link.ns(default_link.datagram_max) &&
 	      (n.up.queued().empty() || io.wakes.back() == n.up.free_at()));	// more waiting: woken once the link is free again
 	for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-		n.link_free(n.up.free_at());
+		n.woken(n.up.free_at());
 	const std::vector<int> all3 = pieces(3), all7 = pieces(7);
 	CHECK(n.up.queued().empty() && (int)all3.size() == b && (int)all7.size() == b);	// node 7's begun once node 3's had left
 	for (int i = 0; i < b; i++)
@@ -1163,7 +1166,7 @@ void test_checkpoint_pieces()
 			fives.push_back((int)std::count(w.begin(), w.end(), 5));
 			n.message(t3, Msg(m));
 			for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-				n.link_free(std::max(n.up.free_at(), t3));
+				n.woken(std::max(n.up.free_at(), t3));
 			for (const auto &[x, p] : io.out)
 				if (x == 3 && p.h.type == K_CHECKPOINT)
 					in(*s, p);
@@ -1189,7 +1192,7 @@ void test_checkpoint_pieces()
 		const std::vector<int> w = wanted(k[0]);
 		n.message(t3, Msg(k[0]));
 		for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-			n.link_free(std::max(n.up.free_at(), t3));
+			n.woken(std::max(n.up.free_at(), t3));
 		std::vector<Msg> ps;
 		for (const auto &[x, p] : io.out)
 			if (x == 3 && p.h.type == K_CHECKPOINT)
@@ -1310,7 +1313,7 @@ void test_checkpoint_pieces()
 		n.message(u += 1000, relayed(1, 4, via1[0]));
 		io.give_reads(n, u);	// its bytes read again, if they are no longer kept
 		for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-			n.link_free(std::max(n.up.free_at(), u));
+			n.woken(std::max(n.up.free_at(), u));
 		int through[2] = { 0, -1 }, straight = 0;
 		answers(through, &straight);
 		CHECK(through[0] == (int)wanted(via1[0]).size() && through[1] == 1 && straight == 0);
@@ -1338,7 +1341,7 @@ void test_checkpoint_pieces()
 		n.message(u += 1000, std::move(m));
 		io.give_reads(n, u);
 		for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-			n.link_free(std::max(n.up.free_at(), u));
+			n.woken(std::max(n.up.free_at(), u));
 		int through[2] = { 0, -1 }, straight = 0;
 		answers(through, &straight);
 		CHECK(straight == (int)wanted(k[0]).size() && through[0] == straight && through[1] >= 0);
@@ -1349,7 +1352,7 @@ void test_checkpoint_pieces()
 	// keeps what came, asks nothing more of it before then, and takes node 4 for gone only gone_ms after that
 	{
 		for (int i = 0; i < 100 && !n.up.queued().empty(); i++)
-			n.link_free(std::max(n.up.free_at(), 11 * S));
+			n.woken(std::max(n.up.free_at(), 11 * S));
 		FakeIo io3g;
 		auto s7 = storer(io3g);
 		uint64_t u = 12 * S;
@@ -1456,7 +1459,7 @@ struct Pusher {
 		for (int i = 0; i < 1000 && (!n->up.queued().empty() || !io.reads.empty()); i++) {
 			io.give_reads(*n, t);
 			if (!n->up.queued().empty())
-				n->link_free(std::max(n->up.free_at(), t));
+				n->woken(std::max(n->up.free_at(), t));
 			look();
 		}
 		t = std::max(t, n->up.free_at());
@@ -1551,7 +1554,7 @@ void test_push_copies_in_turn()
 	for (int i = 0; i < 1000 && (!n.up.queued().empty() || !p.io.reads.empty()); i++) {
 		p.io.give_reads(n, p.t);
 		if (!n.up.queued().empty())
-			n.link_free(std::max(n.up.free_at(), p.t));
+			n.woken(std::max(n.up.free_at(), p.t));
 		for (const auto &[x, m] : p.io.out)
 			relayed += m.h.type == K_RELAY;
 		p.look();
@@ -1608,7 +1611,7 @@ void test_push_copy_clock()
 	for (; u <= begun + busy + 2 * ms_ns(n.set.gone_ms) && on(); u += 25 * MS) {
 		n.tick(u);
 		if (n.up.free_at() <= u)
-			n.link_free(u);
+			n.woken(u);
 		p.look();
 		if (!left && std::any_of(p.sent.begin(), p.sent.end(), [&](const auto &e) { return std::get<1>(e) == x; }))
 			left = u;
@@ -1640,7 +1643,7 @@ void test_push_new_pusher()
 		n.tick(u);
 		p.io.give_reads(n, u);
 		if (n.up.free_at() <= u)
-			n.link_free(u);
+			n.woken(u);
 		p.look();
 	}
 	CHECK(n.pushes_by_record(c, n.id, true));

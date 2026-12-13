@@ -34,24 +34,65 @@ std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, si
 	return out;
 }
 
+Msg parity_of(const std::vector<Msg> &ps, size_t max)
+{
+	if (ps.size() < 2)
+		return ps.empty() ? Msg{} : ps[0];
+	max = std::max<size_t>(max, 1);
+	Msg p;
+	p.h = ps.back().h;
+	p.h.part = (uint32_t)(ps.size() << 16 | PARITY);
+	p.data.assign(max + 2, 0);
+	for (const Msg &q : ps)
+		for (size_t b = 0; b < q.data.size() && b < max; b++)
+			p.data[b] ^= q.data[b];
+	const size_t last = ps.back().data.size();
+	p.data[max] = (char)(last & 0xff);
+	p.data[max + 1] = (char)(last >> 8 & 0xff);
+	return p;
+}
+
 Coming::Took Coming::add(uint64_t now, int src, const Msg &piece, size_t max)
 {
 	const size_t n = piece.h.part >> 16, i = piece.h.part & 0xffff;
-	if (n < 2 || i >= n || (!got.empty() && got.size() != n) || piece.data.empty() || piece.data.size() > max ||
-	    (i + 1 < n && piece.data.size() != max))
+	if (n < 2 || (!got.empty() && got.size() != n) ||
+	    (i == PARITY ? piece.data.size() != max + 2
+			 : i >= n || piece.data.empty() || piece.data.size() > max || (i + 1 < n && piece.data.size() != max)))
 		return WRONG;
 	if (got.empty()) {
 		got.resize(n);
 		missing = (int)n;
 	}
 	last = now;
-	int &h = from.try_emplace(src, (int)i).first->second;
-	h = std::max(h, (int)i);
-	if (!got[i].empty())
-		return AGAIN;
-	got[i] = piece.data;
-	bytes += piece.data.size();
-	return --missing == 0 ? WHOLE : NEW;
+	int &h = from.try_emplace(src, (int)std::min(i, n)).first->second;
+	h = std::max(h, (int)std::min(i, n));
+	if (i == PARITY) {
+		if (!parity.empty() || missing == 0)
+			return AGAIN;
+		parity = piece.data;
+	} else {
+		if (!got[i].empty())
+			return AGAIN;
+		got[i] = piece.data;
+		bytes += piece.data.size();
+		--missing;
+	}
+	// every piece but one, and the parity: that one is the parity XOR the others (the last piece of the size the
+	// parity gives)
+	if (missing == 1 && !parity.empty()) {
+		const size_t j = (size_t)(std::find_if(got.begin(), got.end(), [](const auto &g) { return g.empty(); }) - got.begin());
+		const size_t size = j + 1 < n ? max : ((size_t)(uint8_t)parity[max] | (size_t)(uint8_t)parity[max + 1] << 8);
+		if (size == 0 || size > max)
+			return NEW;
+		std::vector<char> d(parity.begin(), parity.begin() + (std::ptrdiff_t)size);
+		for (size_t k = 0; k < n; k++)
+			for (size_t b = 0; k != j && b < got[k].size() && b < size; b++)
+				d[b] ^= got[k][b];
+		got[j] = std::move(d);
+		bytes += size;
+		missing = 0;
+	}
+	return missing == 0 ? WHOLE : NEW;
 }
 
 std::vector<char> Coming::whole() const

@@ -20,7 +20,6 @@
 // next token comes of the last stage's step); it matters when the input is known ahead: a prompt
 // of several chunks, a request recomputed.
 #include <algorithm>
-#include <cmath>
 
 #include "protocol/node.h"
 
@@ -190,19 +189,25 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 	try_sum(c);
 }
 
-// What an all-reduce puts on a node's busiest link, each piece with its header (a value goes in pieces of a datagram).
-// Whole: a node's link down takes the stage's other P - 1 partial sums (its link up its own once: a multicast). In
-// slices: a pusher's link up takes a slice of its partial sum for each node of each other shard (ceil(N / S) a shard
-// at most) and its slice of the sum once (a multicast); each node's link down a slice of each other shard's partial
-// sum and each other slice of the sum, from each of the shard's nodes that push a slice (two: NodeProtocol::pushers_of).
+// What an all-reduce puts on a node's busiest link, each piece with its header (a value goes in pieces of a datagram;
+// from one node, with its parity: parity_to). Whole: a node's link down takes the stage's other P - 1
+// partial sums (its link up its own once: a multicast). In slices: a pusher's link up takes a slice of its partial sum
+// for each node of each other shard (ceil(N / S) a shard at most) and its slice of the sum once (a multicast); each
+// node's link down a slice of each other shard's partial sum and each other slice of the sum, from each of the
+// shard's nodes that push a slice (two: NodeProtocol::pushers_of).
 double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
-	auto sent = [&](size_t b) { return (double)b + std::ceil((double)b / link.datagram_max) * sizeof(MsgHeader); };
+	auto sent = [&](size_t b, int from) {	// a value of b bytes from `from` nodes
+		const size_t n = pieces_in(b, (size_t)link.datagram_max), parity = n == 1 ? b : (size_t)link.datagram_max + 2;
+		const double once = (double)b + (double)n * sizeof(MsgHeader);
+		return from * once + (from == 1 && set.push_parity ? (double)(parity + sizeof(MsgHeader)) : 0);
+	};
 	if (!slices)
-		return (P - 1) * sent(bytes);
-	const int copies = std::max(1, std::min(per_shard, std::max(set.pushers, 2)));
-	return std::max(per_shard * (P - 1) + 1, copies * 2 * (P - 1)) * sent(slice_of(bytes, P - 1, P).size);	// the largest slice
+		return (P - 1) * sent(bytes, 1);
+	const int from = std::max(1, std::min(per_shard, std::max(set.pushers, 2)));
+	const double slice = sent(slice_of(bytes, P - 1, P).size, from) / from;	// the largest slice, from one of them
+	return std::max(per_shard * (P - 1) + 1, from * 2 * (P - 1)) * slice;
 }
 
 // An all-reduce goes in slices where they take a node's busiest link less time than the partial sums whole, by more
@@ -502,11 +507,11 @@ void NodeProtocol::tick_request(RequestState &c)
 	// pulled the value and found its dead end. So does one that has waited a poll period while
 	// a node of its shard is farther on: when everything has stopped (a shard without a node), the
 	// nodes of a shard come to hold the same state of every request, and all but one can go.
-	// C6: its own checkpoint, when it has none or one that cannot go on
-	if (!c.state.held || c.wait.stuck || behind(c))
-		from_checkpoint(c);
+	// C6: its own checkpoint, when it has no state, one that cannot go on, or one behind its own checkpoint within the
+	// bound (best_source)
+	from_checkpoint(c);
 	if (!c.state.held || c.wait.stuck || behind(c) || lags(c)) {
-		if (set.state_transfer && now - c.transfer.t_asked >= c.transfer.gap && !state_coming(c)) {
+		if (set.state_transfer && reached(c.transfer.t_asked + c.transfer.gap) && !state_coming(c)) {
 			c.transfer.t_asked = now;
 			c.transfer.gap = std::min<uint64_t>(ms_ns(set.poll_ms), std::max<uint64_t>(ms_ns(set.wait_in_ms), c.transfer.gap * 2));
 			Msg q = msg(K_STATE_REQ, c.id, c.attempt);
@@ -533,7 +538,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	// it is not relied on, though not taken as gone), everyone who can have it is asked. A maker cut off or
 	// gone in the middle of its push holds the value back no longer than two of its answers' times: the nodes
 	// that took the value from it before give it.
-	if (!c.wait.wide && now - c.wait.t_block >= wait)
+	if (!c.wait.wide && reached(c.wait.t_block + wait))
 		for (const Name &n : c.wait.block) {
 			if (n.kind == V_REQ)
 				continue;
@@ -559,7 +564,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	// after a cut, counts as gone until it answers: the first answers back must not end the wait for it). A
 	// checkpoint at one is remembered with the holders that said they have not, and the next farthest is taken
 	// (C6: best_source); a value of the step, the state cannot go on
-	if (c.wait.t_wide && now - c.wait.t_wide >= wait && now - c.wait.t_no >= wait)
+	if (c.wait.t_wide && reached(std::max(c.wait.t_wide, c.wait.t_no) + wait))
 		for (const Name &n : c.wait.block) {
 			if (n.kind == V_CHECKPOINT) {
 				if (dead_checkpoint(c, n.step) || !dead_end(c, n))
@@ -589,7 +594,7 @@ void NodeProtocol::tick_request(RequestState &c)
 
 bool NodeProtocol::lags(const RequestState &c) const
 {
-	if (!c.state.held || c.wait.block.empty() || now - c.wait.t_block < ms_ns(set.poll_ms))
+	if (!c.state.held || c.wait.block.empty() || !reached(c.wait.t_block + ms_ns(set.poll_ms)))
 		return false;
 	for (const auto &[x, p] : c.heard.peers)
 		if (x != id && directory[x].shard == shard && directory[x].ready && there(x) && p.attempt == c.attempt &&
