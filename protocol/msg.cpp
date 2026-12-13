@@ -1,5 +1,7 @@
 #include "protocol/msg.h"
 
+#include <algorithm>
+
 static void put_names(Writer &w, const std::vector<Name> &names)
 {
 	w.put<int32_t>((int32_t)names.size());
@@ -203,9 +205,12 @@ std::vector<char> pack_wants(const std::vector<Want> &wants)
 		w.put<int32_t>(x.name.at);
 		w.put<int32_t>(x.name.step);
 		if (x.how == WANT_THESE) {
+			const int first = std::min<int>(x.first, x.count), bytes = std::min<int>((int)x.pieces.size(), (x.count - first + 7) / 8);
 			w.put<uint16_t>(x.count);
-			for (int i = 0; i < (x.count + 7) / 8; i++)
-				w.put<uint8_t>(i < (int)x.pieces.size() ? x.pieces[i] : 0);
+			w.put<uint16_t>((uint16_t)first);
+			w.put<uint16_t>((uint16_t)bytes);
+			for (int i = 0; i < bytes; i++)
+				w.put<uint8_t>(x.pieces[i]);
 		}
 	}
 	return std::move(w.d);
@@ -229,7 +234,11 @@ bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
 			return false;
 		if (x.how == WANT_THESE) {
 			x.count = r.get<uint16_t>();
-			x.pieces.resize((x.count + 7) / 8);
+			x.first = r.get<uint16_t>();
+			const uint16_t bytes = r.get<uint16_t>();
+			if (!r.ok || x.first > x.count || bytes > (x.count - x.first + 7) / 8 || bytes > r.left)
+				return false;
+			x.pieces.resize(bytes);
 			for (uint8_t &b : x.pieces)
 				b = r.get<uint8_t>();
 		}
@@ -302,7 +311,10 @@ bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep)
 std::vector<char> pack_snapshot(const Snapshot &s)
 {
 	Writer w;
-	w.d.reserve(16 + 8 * s.tokens.size() + s.blob.size());	// the blob is most of it: once
+	size_t vb = 0;
+	for (const SnapValue &v : s.vals)
+		vb += 28 + v.data.size();
+	w.d.reserve(20 + 8 * s.tokens.size() + vb + s.blob.size());	// the blob is most of it: once
 	w.put<int32_t>(s.M);
 	w.put<int32_t>(s.last);
 	w.put<int32_t>(s.n_past);
@@ -311,38 +323,86 @@ std::vector<char> pack_snapshot(const Snapshot &s)
 		w.put<int32_t>(st);
 		w.put<int32_t>(tok);
 	}
+	w.put<int32_t>((int32_t)s.vals.size());
+	for (const SnapValue &v : s.vals) {
+		w.put<uint8_t>(v.n.kind);
+		w.put<uint8_t>(v.n.allreduce);
+		w.put<uint8_t>(v.n.slice);
+		w.put<uint8_t>((uint8_t)((v.final ? 1 : 0) | (v.again ? 2 : 0)));
+		w.put<int32_t>(v.n.at);
+		w.put<int32_t>(v.n.step);
+		w.put<int32_t>(v.pos);
+		w.put<int32_t>(v.T);
+		w.put<uint32_t>((uint32_t)v.data.size());
+		w.d.insert(w.d.end(), v.data.begin(), v.data.end());
+	}
 	w.d.insert(w.d.end(), s.blob.begin(), s.blob.end());
 	return std::move(w.d);
+}
+
+// the head of a snapshot: its tokens and values (into s when given), r left at the blob; false: not whole
+static bool snapshot_head(Reader &r, Snapshot *s)
+{
+	const int32_t M = r.get<int32_t>(), last = r.get<int32_t>(), n_past = r.get<int32_t>();
+	const int32_t n = r.get<int32_t>();
+	if (!r.ok || n < 0 || (size_t)n * 8 > r.left)
+		return false;
+	if (s) {
+		s->M = M;
+		s->last = last;
+		s->n_past = n_past;
+		s->tokens.resize(n);
+	}
+	for (int32_t i = 0; i < n; i++) {
+		const int32_t st = r.get<int32_t>(), tok = r.get<int32_t>();
+		if (s)
+			s->tokens[i] = { st, tok };
+	}
+	const int32_t v = r.get<int32_t>();
+	if (!r.ok || v < 0 || (size_t)v * 28 > r.left)
+		return false;
+	if (s)
+		s->vals.resize(v);
+	for (int32_t i = 0; i < v; i++) {
+		SnapValue x;
+		x.n.kind = r.get<uint8_t>();
+		x.n.allreduce = r.get<uint8_t>();
+		x.n.slice = r.get<uint8_t>();
+		const uint8_t f = r.get<uint8_t>();
+		x.final = f & 1;
+		x.again = f & 2;
+		x.n.at = r.get<int32_t>();
+		x.n.step = r.get<int32_t>();
+		x.pos = r.get<int32_t>();
+		x.T = r.get<int32_t>();
+		const uint32_t b = r.get<uint32_t>();
+		if (!r.ok || b > r.left)
+			return false;
+		if (s) {
+			x.data.assign(r.p, r.p + b);
+			s->vals[i] = std::move(x);
+		}
+		r.p += b;
+		r.left -= b;
+	}
+	return r.ok;
 }
 
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s)
 {
 	Reader r(d);
-	s.M = r.get<int32_t>();
-	s.last = r.get<int32_t>();
-	s.n_past = r.get<int32_t>();
-	const int32_t n = r.get<int32_t>();
-	if (!r.ok || n < 0 || (size_t)n * 8 > r.left)
+	if (!snapshot_head(r, &s))
 		return false;
-	s.tokens.resize(n);
-	for (auto &[st, tok] : s.tokens) {
-		st = r.get<int32_t>();
-		tok = r.get<int32_t>();
-	}
 	s.blob.assign(r.p, r.p + r.left);
-	return r.ok;
+	return true;
 }
 
-// whether d is a whole snapshot as far as this side can tell: its header and its tokens are there (the state's
+// whether d is a whole snapshot as far as this side can tell: its head (tokens, values) is there (the state's
 // bytes are the compute side's); unlike unpack_snapshot, nothing is copied
 bool snapshot_whole(const std::vector<char> &d)
 {
 	Reader r(d);
-	r.get<int32_t>();
-	r.get<int32_t>();
-	r.get<int32_t>();
-	const int32_t n = r.get<int32_t>();
-	return r.ok && n >= 0 && (size_t)n * 8 <= r.left;
+	return snapshot_head(r, nullptr);
 }
 
 std::vector<char> pack_inner(const Msg &m)

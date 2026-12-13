@@ -42,12 +42,12 @@ void NodeProtocol::to(int n, Msg &&m, bool reliable)
 	m.h.src = id;
 	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears(n) ? HEARD : 0));
 	if (n < lay.N)
-		directory.link(n).sent_to(now);
-	else if (auto it = client_links.find(n); it != client_links.end())
+		directory.contact(n).sent_to(now);
+	else if (auto it = client_contacts.find(n); it != client_contacts.end())
 		it->second.sent_to(now);
-	on_link(m.data.size());
+	up.sent(now, m.data.size());
 	// a K_RELAY of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
-	const size_t most = (size_t)set.datagram_max + (m.h.type == K_RELAY ? sizeof(MsgHeader) : 0);
+	const size_t most = (size_t)lay.datagram_max + (m.h.type == K_RELAY ? sizeof(MsgHeader) : 0);
 	if (reliable || m.data.size() > most)
 		net.send(n, std::move(m));
 	else
@@ -67,9 +67,9 @@ int NodeProtocol::relay_for(int n)
 bool NodeProtocol::hears(int n) const
 {
 	if (n < lay.N)
-		return directory[n].link.hears(lay, now);
-	auto it = client_links.find(n);
-	return it != client_links.end() && it->second.hears(lay, now);
+		return directory[n].contact.hears(lay, now);
+	auto it = client_contacts.find(n);
+	return it != client_contacts.end() && it->second.hears(lay, now);
 }
 
 // R1: with its memory empty, a node loads its home shard; nobody assigns it
@@ -179,9 +179,13 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 	c.checkpoints.common = c.checkpoints.below = attempt_start(attempt);	// C3: the common checkpoint belongs to an attempt
 	c.checkpoints.told.clear();
 	c.checkpoints.dead.clear();
+	c.checkpoints.out = c.checkpoints.push = NO_STATE;	// C1: this attempt's checkpoints go out from the first
+	c.checkpoints.push_left.clear();
 	c.transfer.given.clear();	// a state given in the attempt before is of no use (D3); one asked for starts over
 	c.transfer.tried.clear();
 	c.transfer.gap = 0;
+	c.transfer.from = -1;
+	c.transfer.until = 0;
 	c.state.held = ready && c.heard.top < 0;
 	if (!c.state.held)
 		from_checkpoint(c);	// C6
@@ -207,11 +211,11 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	const bool heard_you = (m.h.flags & HEARD) != 0;
 	m.h.flags &= (uint16_t)~HEARD;
 	if (src < lay.N)
-		directory.link(src).heard_from(now, via < 0, heard_you, via);
+		directory.contact(src).heard_from(now, via < 0, heard_you, via);
 	else
-		client_links[src].heard_from(now, via < 0, heard_you, via);
-	if (m.h.type == K_VALUE || m.h.type == K_CHECKPOINT)	// a value or a checkpoint, or a piece of one: this node's link is not quiet (R4)
-		t_link = now;
+		client_contacts[src].heard_from(now, via < 0, heard_you, via);
+	if (m.h.type == K_VALUE || m.h.type == K_CHECKPOINT || (m.h.type == K_STATE && !m.data.empty()))	// a value, a
+		down.came(now);	// checkpoint or a whole state, or a piece of one: this node's link is not quiet (R4)
 	switch ((Kind)m.h.type) {
 	case K_RECORD:
 		record_msg(m);
@@ -308,7 +312,7 @@ void NodeProtocol::tick(uint64_t t)
 				++it;
 		}
 		expire_checkpoints();	// C4: of requests not known here
-		std::erase_if(client_links, [&](const auto &e) { return now - e.second.heard > (uint64_t)(set.expire_s * 1e9); });
+		std::erase_if(client_contacts, [&](const auto &e) { return now - e.second.heard > (uint64_t)(set.expire_s * 1e9); });
 	}
 	if (load_again && now >= *load_again) {	// R1: its home shard, which could not be loaded
 		load_again.reset();
@@ -317,6 +321,7 @@ void NodeProtocol::tick(uint64_t t)
 		cmp.load(shard, -1, load_epoch);
 	}
 	pace();	// D3: what waits for its link up (checkpoints.cpp), when nothing wakes it for that
+	bulk_tick();	// ... and what comes to it in pieces, at its pace
 	if (!ready)
 		return;
 	if (set.n_pre > 0 && lay.stage(shard) == 0)

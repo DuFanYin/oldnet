@@ -85,7 +85,7 @@ struct ClientProtocol {
 	// what the nodes said
 	std::vector<Seen> seen;		// by node
 	std::vector<int32_t> shard_of;	// the shard each node was last known on (at first: its home)
-	std::vector<Link> links;	// by node: what the client heard from it, and sent it (relay.h)
+	std::vector<Contact> contacts;	// by node: what the client heard from it, and sent it (relay.h)
 	std::vector<std::map<int, uint64_t>> hearers;	// by node: the nodes that said they heard from it, and
 							// when they last did (ask_neighbours)
 	std::vector<uint64_t> heard_near;	// by node: the latest of those times (0: none)
@@ -117,7 +117,6 @@ struct ClientProtocol {
 		int shard;		// the shard it gave the node
 	};
 	std::map<int, Sent> sent;				// by node: the assignment it was sent last
-	std::map<int, uint64_t> refused;			// by node: when it did not take one
 	std::map<int, std::pair<int, int>> fetching;		// by node assigned a shard it fetches:
 								// the shard, the node it fetches from; until it is
 								// ready there, on another shard, or gone
@@ -213,13 +212,13 @@ struct ClientProtocol {
 	void assign(const View &v, Picture &pic);
 	void recompute(const std::vector<int> &shards, int32_t start);
 	void poll();
-	// not there: not heard of within gone_ms (Link::there), by the client or by the node's neighbours
+	// not there: not heard of within gone_ms (Contact::there), by the client or by the node's neighbours
 	// (ask_neighbours); one never heard of is there for gone_ms from the client's start
 	bool gone(int n) const
 	{
 		if (set.ask_neighbours && heard_near[n] && now - heard_near[n] <= lay.ns(set.gone_ms))
 			return false;
-		return links[n].heard ? !links[n].there(lay, now) : now - t0 > lay.ns(set.gone_ms);
+		return contacts[n].heard ? !contacts[n].there(lay, now) : now - t0 > lay.ns(set.gone_ms);
 	}
 	// not there on evidence of a known age: gone, and polled (and asked of) in the latest poll, the one the client
 	// decides on (R7), without being heard of since. A node gone that the backoff did not poll in it may be back (a
@@ -230,7 +229,7 @@ struct ClientProtocol {
 	// neighbours: what its record says is of an age the client cannot bound; neither relied on nor taken as gone
 	bool quiet(int n) const
 	{
-		const uint64_t last = std::max({ links[n].heard, set.ask_neighbours ? heard_near[n] : 0, t0 });
+		const uint64_t last = std::max({ contacts[n].heard, set.ask_neighbours ? heard_near[n] : 0, t0 });
 		return set.quiet_waits && !gone(n) && now - last > 2 * lay.ns(set.poll_ms);
 	}
 	int keep(int32_t step) const { return step < M ? set.chunks_kept : set.steps_kept; }

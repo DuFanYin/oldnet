@@ -653,6 +653,22 @@ void test_plan_pad()
 	CHECK(plan_refused(plan_with("socket_max 4194304 4194304 4194304\n")));
 }
 
+// the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
+// 1200 bytes), not settings
+void test_plan_network()
+{
+	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\n"), pb = plan_with("");
+	const Plan a = read_plan(pa), b = read_plan(pb);
+	unlink(pa.c_str());
+	unlink(pb.c_str());
+	CHECK(a.lay.link_mbit == 2.5 && a.lay.datagram_max == 1400 && b.lay.link_mbit == 100 && b.lay.datagram_max == 1200);
+	CHECK(plan_refused(plan_with("link_mbit 0\n")));
+	CHECK(plan_refused(plan_with("datagram_max 0\n")));
+	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
+	CHECK(plan_refused(plan_with("set link_mbit 10\n")));
+	CHECK(plan_refused(plan_with("set datagram_max 2100\n")));
+}
+
 std::vector<char> floats(std::initializer_list<float> v)
 {
 	std::vector<char> b(v.size() * sizeof(float));
@@ -1093,7 +1109,7 @@ void test_udp_bufs()
 	socklen_t tl = sizeof(to);
 	CHECK(getsockname(fd, (sockaddr *)&to, &tl) == 0);
 	const int tx = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	const std::vector<char> piece(sizeof(MsgHeader) + lay.set.datagram_max, 'p');
+	const std::vector<char> piece(sizeof(MsgHeader) + lay.datagram_max, 'p');
 	const int want = 219 + SMALL_DATAGRAMS;
 	for (int k = 0; k < want; k++)
 		CHECK(sendto(tx, piece.data(), piece.size(), 0, (sockaddr *)&to, sizeof(to)) == (ssize_t)piece.size());
@@ -1251,6 +1267,7 @@ int main()
 		{ "load_stops", test_load_stops },
 		{ "load_gathers_mapped", test_load_gathers_mapped },
 		{ "plan_pad", test_plan_pad },
+		{ "plan_network", test_plan_network },
 		{ "reduce_partials", test_reduce_partials },
 		{ "turns", test_turns },
 		{ "shard_server_ends", test_shard_server_ends },

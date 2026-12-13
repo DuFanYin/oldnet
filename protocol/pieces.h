@@ -1,11 +1,12 @@
 // A value larger than a datagram goes in pieces (MsgHeader::part), each a datagram of one IP packet with the
 // value's header, pushed and pulled alike; the receiver puts them together. A piece lost loses that piece
 // alone: whoever needs the value pulls the pieces it lacks (R4). Pieces of a value other than the last are of
-// one size, Settings::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
+// one size, Layout::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
 // of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces are put together of
 // one node's copy (checkpoints.cpp).
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <vector>
 
@@ -14,6 +15,9 @@
 // m alone if its data is at most max bytes; else its pieces of max bytes, the last of the rest (none: more than
 // 65535 pieces). With w (WANT_THESE): those of its pieces that w wants.
 std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w = nullptr);
+// the pieces of a message of header h and `data` (more than max bytes), as above: only the bytes of those taken
+// are copied (a checkpoint or a state given a window at a time is not copied whole for each)
+std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const Want *w = nullptr);
 // how many pieces a value of `bytes` goes in
 inline size_t pieces_in(size_t bytes, size_t max)
 {
@@ -48,4 +52,40 @@ struct Coming {
 	int lost() const;	// how many
 	// its missing pieces (only those lost, when lost_only), wanted (WANT_THESE)
 	Want want(const Name &n, bool lost_only = false) const;
+
+	// D3: a checkpoint's or a whole state's pieces come at the taker's pace (checkpoints.cpp): its giver sends the
+	// first few unasked (the burst), the taker asks the rest a window at a time, in order, the way they come. A
+	// piece asked and not come is lost once one asked after it came: the giver sends what it is asked in the order
+	// asked, and a path keeps the order.
+	struct Asked {
+		std::vector<uint32_t> round;	// by index: the ask it is waited for from (0: not waited for)
+		std::vector<uint8_t> asks;	// by index: how many times it was asked (the burst as one)
+		std::deque<std::pair<uint32_t, int>> order;	// (ask, index) of those asked, in the order asked
+		std::vector<int> again;		// known lost: asked again first
+		uint32_t rounds = 0;		// asks so far, the burst the first (0: none yet)
+		int next = 0;			// the first piece never asked
+		int waiting = 0;		// asked and not come, not known lost
+		uint64_t t = 0;			// when it last asked
+		uint64_t came_t = 0;		// when a piece it lacked last came
+		uint64_t since = 0;		// since when it waits for its giver, nothing come (the last piece that came,
+						// or an ask with none waited for, none lost unasked again)
+		bool lost_all = false;		// all it waited for taken for lost, none come since
+		uint32_t timed = 0;		// the ask whose first piece times a trip (0: none), ...
+		uint64_t timed_t = 0;		// ... made then
+		int via = -1;			// the way its last piece came: the node that passed it on (-1: straight)
+		uint64_t told = 0;		// its giver said those asked wait on its link up: until then (and quiet_ms)
+	} asked;
+	// the burst: the first b of its `count` pieces, waited for as if asked
+	void burst(int count, int b, uint64_t now);
+	// piece i came, one it lacked: those asked before it and not come are lost, when it was asked once (asked again,
+	// it may answer either ask). Returns how long after it was asked the first piece of the ask being timed came
+	// (0: not that one)
+	uint64_t came(int i, uint64_t now);
+	// nothing came for a while: every piece asked and not come is lost
+	void all_lost();
+	// how many are still to be asked: those lost and those never asked, not come
+	int to_ask() const;
+	// up to k pieces to ask now, those lost first (how many: lost), then the next never asked, in order: asked (a
+	// new ask) and wanted (WANT_THESE, its bitmap from the first of them); none: count 0
+	Want ask(const Name &n, int k, uint64_t now, int &lost);
 };

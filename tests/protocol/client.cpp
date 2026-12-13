@@ -286,7 +286,9 @@ void test_assign()
 		const Msg *m = assign(s.net, &to);
 		CHECK(m && to == 5 && m->h.to == 3 && m->h.pos == 1);
 	}
-	// the node does not take the assignment (its guard): another one is asked, not the same again
+	// the node does not take the assignment (its guard): it has done a step since its record, and is farther on
+	// than node 2, named to stay. Its refusal carries its record as it is, which the client takes: node 6 stays
+	// on shard 2 and node 2 goes (it stores shard 3 too), at the next period
 	{
 		Scene s;
 		auto who = s.all();
@@ -295,11 +297,17 @@ void test_assign()
 		for (int t = 2; t <= 6; t++)
 			s.period(t * S, who);
 		int to = -1;
-		CHECK(assign(s.net, &to) && to == 6);
-		s.tell(6 * S + 1, 6, who[6], REC_REFUSE, 3);
-		s.period(7 * S, who);
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 4 && m->h.pos == 2 && s.c.counts.assigns == 2);
+		std::vector<Keep> keep;
+		CHECK(m && to == 6 && unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 2, make_attempt(1, -1), -1 } }));
+		who[6] = s.rec(6, true, make_attempt(1, -1), 0);
+		s.tell(6 * S + 1, 6, who[6], REC_REFUSE, 3);
+		CHECK(s.c.seen.at(6).rec.requests.at(0).done == 0);
+		s.period(7 * S, who);
+		m = assign(s.net, &to);
+		keep.clear();
+		CHECK(m && to == 2 && m->h.to == 3 && s.c.counts.assigns == 2);
+		CHECK(unpack_keep(m->data, keep) && keep == (std::vector<Keep>{ { 1, 6, make_attempt(1, -1), 0 } }));
 	}
 	// The node that stays on a shard is the good one farthest on, not the lowest-numbered: node 2's
 	// record says its state is usable (a state is usable until its node has found that it cannot go

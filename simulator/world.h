@@ -93,7 +93,9 @@ struct FakeConfig {
 	size_t hidden_bytes = 32768;	// what a stage hands on, per token
 	size_t partial_bytes = 8192;	// a partial sum, per token
 	int vocab = 248320;
-	double snapshot_ms = 50;	// a snapshot of a request's whole state taken
+	double mem_gbs = 0.4;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
+					// state takes twice its bytes at it, as the runtime charges one (Runner::outside;
+					// the compute nodes' spec, as emulator/devices.py has it). A restore is not charged
 	double cb_ms = 1;		// a compute side's answer reaches the protocol up to this long after it is
 					// made, at random (the runtime posts it to the node's loop)
 	bool warm = true;		// the run starts with every node's home shard already read
@@ -253,7 +255,7 @@ struct World {
 		std::set<int> a, b;
 		bool oneway = false;	// only from a to b (b non-empty)
 	};
-	// a sender's connection to an endpoint (the runtime's Endpoint::Peer), for the sender's life
+	// a sender's connection to an endpoint (the runtime's Endpoint::Conn), for the sender's life
 	struct Conn {
 		ConnState st = ConnState::CONNECTING;
 		uint64_t since = 0;		// CONNECTING: begun; DEAD: failed
@@ -544,6 +546,8 @@ struct World {
 		int tries = 1;		// how often a question is asked before it is answered, but for a chance in a million
 		int ops = 0;		// the storage operations a read waits for, its own included
 		size_t checkpoint = 0;	// the largest checkpoint of the run's requests, bytes
+		uint64_t snapshot = 0;	// a snapshot of the largest state taken
+		uint64_t get_read = 0, get_node = 0;	// get's two ways (judge.cpp): a checkpoint read, a node's state
 	};
 	Times times() const;
 	bool judge = true;			// judge every recomputation with it too, and every second

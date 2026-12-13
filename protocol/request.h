@@ -169,12 +169,17 @@ struct RequestState {
 	struct Transfer {
 		std::map<int, int> asked_by;	// who asked for it, and through which node (-1: directly)
 		bool snapping = false;		// a snapshot is being taken (for them, or for a checkpoint)
-		// D3: to whom it gave its state, of which step, and until when that is on its way
-		std::map<int, std::pair<int32_t, uint64_t>> given;
+		// D3: to whom it gave its state, and of which step (Z(q, step): on its way while given_coming says so)
+		std::map<int, int32_t> given;
 		// asking for one: when it last asked, how long it waits to ask again (twice as long each time, up to a
 		// poll period), and the nodes of its shard asked (one more each time: one copy comes, not one from each)
 		uint64_t t_asked = 0, gap = 0;
 		std::set<int> tried;
+		// D3: a node said a state is on its way to this one: which node, of which step, until when (it will have
+		// left that node's link up, and quiet_ms after)
+		int from = -1;
+		int32_t step = NO_STATE;
+		uint64_t until = 0;
 	} transfer;
 	// its clients
 	struct Clients {
@@ -193,6 +198,18 @@ struct RequestState {
 		// C6: the steps of this shard's checkpoints found at a dead end in this attempt, with the holders that
 		// said they have not: not taken again until another holder is known
 		std::map<int32_t, std::set<int>> dead;
+		// C1, this node its shard's pusher: its checkpoints go to the storers off the shard (push_next)
+		int32_t push = NO_STATE;	// the one whose copies go now, or went last (push_choose) ...
+		std::vector<int> push_left;	// ... to these storers still, in turn (none: its round is over)
+		int32_t out = NO_STATE;		// the farthest of which a whole copy has left this node, in this attempt
+		struct Copy {
+			int32_t step;		// a copy on its way: of this step, ...
+			int to;			// ... to this storer, ...
+			uint64_t t;		// ... begun then, or the last of it left or was asked then (kept here: what
+						// is on its way is forgotten wait_in_ms after it left, D3)
+		};
+		std::vector<Copy> copies;	// in the order begun
+		int push_turn = -1;		// the storer last given a copy: the next is the one after it
 	} checkpoints;
 	bool over = false;	// its client has every token (POLL_DONE): it keeps the tokens alone, and does nothing more for it
 };

@@ -16,8 +16,8 @@ Plan read_plan(const std::string &path)
 	if (!f)
 		die("cannot read the plan %s", path.c_str());
 	Plan p;
-	int G = 0, P = 0, N = 0, store = 1, ctx = 2048;
-	double cache_kib = -1;
+	int G = 0, P = 0, N = 0, store = 1, ctx = 2048, datagram_max = Layout{}.datagram_max;
+	double cache_kib = -1, link_mbit = Layout{}.link_mbit;
 	std::vector<int> leaf;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
@@ -28,6 +28,10 @@ Plan read_plan(const std::string &path)
 			continue;
 		if (k == "model")
 			in >> p.model;
+		else if (k == "link_mbit")
+			in >> link_mbit;
+		else if (k == "datagram_max")
+			in >> datagram_max;
 		else if (k == "dir")
 			in >> p.dir;
 		else if (k == "layout")
@@ -137,6 +141,10 @@ Plan read_plan(const std::string &path)
 		die("plan %s: an access switch on every node line or on none", path.c_str());
 	if (N > 0 && leaf[0] >= 0)
 		p.lay.leaf = leaf;
+	if (!(link_mbit > 0))
+		die("plan %s: link_mbit above 0", path.c_str());
+	p.lay.link_mbit = link_mbit;
+	p.lay.datagram_max = datagram_max;
 	p.lay.set.ctx = ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.lay.set, n, v))
@@ -144,7 +152,7 @@ Plan read_plan(const std::string &path)
 	if (const char *why = settings_conflict(p.lay.set))
 		die("plan %s: %s", path.c_str(), why);
 	const int most = (int)(MAX_DATAGRAM - sizeof(MsgHeader));	// a datagram's data, at most
-	if (p.lay.set.datagram_max < 1 || p.lay.set.datagram_max > most)
+	if (p.lay.datagram_max < 1 || p.lay.datagram_max > most)
 		die("plan %s: datagram_max 1 to %d", path.c_str(), most);
 	return p;
 }

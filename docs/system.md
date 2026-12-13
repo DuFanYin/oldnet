@@ -52,8 +52,9 @@ The C++ is four parts. `model/` is the model on one node and knows nothing of ne
 | `record.cpp` | a node's record (R1, R5), the anti-entropy of its directory, the node's side of an assignment |
 | `directory.h`, `directory.cpp` | a node's directory of the others' records (`Directory`): whom it asks and tells, the nodes ready on each shard kept by shard |
 | `push.cpp` | the push feature: which nodes of a shard push which kind (a slice two), rule L by its evidence's reach |
-| `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Link`) |
+| `relay.h`, `relay.cpp` | the relay feature: asking through a third node; what an endpoint heard from another and sent it (`Contact`) |
 | `checkpoints.cpp` | checkpoints: a request recomputed goes on from a step every shard has a checkpoint of |
+| `link.h`, `link.cpp` | a node's two ends as it reckons them (D3): its link up (`Uplink`: what it sent is on its way until it has left it; a checkpoint's or a whole state's pieces wait behind everything else it sends) and its link down (`Downlink`: what it takes of those in pieces it asks a window at a time) |
 | `admit.cpp` | how many requests a node of stage 0 has in their prompt at once (`n_pre`) |
 | `client.h`, `client.cpp` | a request's client (`ClientProtocol`): its rules R7-R10, the two decisions |
 | `layout.h`, `layout.cpp` | what the protocol knows of a run (`Layout`): shards, nodes, stored shards, access switches, the settings |
@@ -77,7 +78,7 @@ Two libraries: `runtime` is what a client needs too (`net`, `log`, `loop`, `proc
 | `endpoint` | a process's network for the protocol: a TCP connection to each peer, which goes as the simulation's, at most `conn_max` each way; UDP; multicast to its stage; what waits to go out and what is being read, each within a budget, what comes in handled as it is read; at `conn_max` the connection in idle longest asked to end (a close alone is a process gone); a client's address, learnt from its datagrams and carried by what a node passes on from it |
 | `loop` | the one thread that runs the protocol and its network: an epoll of its sockets, timers, functions other threads post and signals; the sockets read and written by coroutines |
 | `net` | sockets: TCP, UDP, multicast; the UDP sockets' buffers as the kernel gives them (`udp_bufs_short`), forced no further than the device's limits |
-| `log` | the process's log, from any thread, written at once |
+| `log` | the process's log, from any thread, written at once, to stderr: a pipe or a socket to the system's logger (a file there waits for its file system; `experiments.run`'s `LogWriter`) |
 | `process` | what a node's or a client's process does first (signals to its loop, file descriptors) and last |
 | `store` | a node's storage, which outlives its process: its incarnation, the shards it stores, checkpoints (each written whole or not at all; at the end what waits is written, a read back stops) |
 | `fetch` | fetching a shard from a node whose storage holds it (`SERVE_MAX` at once from a node, the others told to wait) |

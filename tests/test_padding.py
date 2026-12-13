@@ -113,8 +113,12 @@ class Device(unittest.TestCase):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 21.4 21.4 0.4", "cache_kib 512", "storage_mbs 20", "storage_ms 0.5",
-                     "socket_max 4194304 4194304"):
+                     "socket_max 4194304 4194304", "link_mbit 100", "datagram_max 1200"):
             self.assertIn(want, lines)
+        # the network's facts are the plan's lines, not settings: the device's port, the network's datagram
+        self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))
+        self.assertIn("link_mbit 1000", self.plan(["--emulate", "host"]))
+        self.assertFalse([x for x in lines if x.startswith("set link_mbit") or x.startswith("set datagram_max")])
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it

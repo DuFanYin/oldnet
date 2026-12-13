@@ -81,7 +81,7 @@ struct Endpoint : Net {
 	size_t queued_bytes() const { return queued; }
 
 private:
-	struct Peer {
+	struct Conn {
 		ConnState st = ConnState::IDLE;
 		uint64_t since = 0;	// DEAD: since when
 		std::deque<Msg> q;	// to be written, in order, the first maybe in part
@@ -107,7 +107,7 @@ private:
 	std::function<void(Msg &&)> deliver;
 	int lfd = -1, udp = -1, mc_rx = -1, stage = -1;
 	uint32_t mc_gen = 0;			// the multicast socket's: its reader ends when it changes
-	std::map<int, Peer> peers;		// by peer
+	std::map<int, Conn> conns;		// by peer
 	size_t queued = 0;			// bytes in the peers' queues
 	std::map<int, Reader> reading;		// the connections in, by socket
 	size_t in_held = 0;			// bytes of the messages being read
@@ -121,13 +121,13 @@ private:
 	void carry(Msg &m) const;
 	void learn(const Msg &m, const std::string *from_ip, int from_port);
 	void self(Msg &&m);
-	void enqueue(Peer &p, Msg &&m);
-	void lose(Peer &p);
-	bool write_some(Peer &p, int fd);
+	void enqueue(Conn &p, Msg &&m);
+	void lose(Conn &p);
+	bool write_some(Conn &p, int fd);
 	bool capped() const { return id < plan.lay.N; }	// conn_max holds: a node, not a client
 	bool make_room(int to);
 	bool ask_end();
-	bool write_first(Peer &p, int fd);
+	bool write_first(Conn &p, int fd);
 	void in_room();
 	Task sender(int to, std::string ip_, int port_);
 	Task acceptor();

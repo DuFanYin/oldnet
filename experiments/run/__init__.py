@@ -5,8 +5,8 @@
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
 Writes the plan (runtime/plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
-nodes (compute-node, each logging to node<i>.log, its storage in n<i>/), waits until every node
-says it is ready, then starts one client (client) per prompt, all at once. Faults are
+nodes (compute-node, each logging to node<i>.log through a pipe the run writes, its storage in n<i>/),
+waits until every node says it is ready, then starts one client (client) per prompt, all at once. Faults are
 given in seconds after the clients start, of a node I or a set of them (0-3,7, as the simulation's):
   kill:I@T      node I killed (SIGKILL)
   restart:I@T   node I started again: its storage is kept (a new incarnation, memory empty)
@@ -30,7 +30,7 @@ Where the processes run: on this host as they are (every node at this host's add
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch (or as
 --topology puts them: placement.leaves_of()) with the
 device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
-plan's pad, cache_kib, storage_mbs, storage_ms and socket_max lines, from emulator/devices.py), the
+plan's pad, cache_kib, storage_mbs, storage_ms, socket_max and link_mbit lines, from emulator/devices.py), the
 hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the padding charges the
 device's memory), a burner on each thread, a stage's nodes spread evenly over the threads (place()), no rows
 more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's

@@ -55,8 +55,9 @@ int suite(const Options &base)
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "", "the same: shard 0 is not special" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, lost_lo, lost_hi, 1, "holders cannot go on",
 		  "one assignment, one recomputation" },
-		// The same with checkpoints (every 8 tokens; the prompt's three chunks are steps 0-2, a checkpoint at 2, 10,
-		// 18 ...), each switch of a local repair with its twin that leaves it out and must recompute. Shard 4's nodes
+		// The same with checkpoints (every 8 tokens; the prompt's three chunks are steps 0-2, a checkpoint after each
+		// of them, chunks_kept 1, then at 10, 18 ...), each switch of a local repair with its twin that leaves it out
+		// and must recompute. Shard 4's nodes
 		// are 4 and 13 (13 pushes its output and its checkpoints); its storers off the shard 2, 3, 11, 12, 20, 21.
 		// (The pauses written after a run of each, the rest before.)
 		{ "c1 the same with checkpoints",
@@ -68,6 +69,16 @@ int suite(const Options &base)
 		{ "c2o the same without the empty state as a checkpoint",
 		  { "--set", "checkpoint_every=8", "--set", "empty_checkpoint=0", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" },
 		  2, g0 - 0.03, g0 + 0.05, 1, "no holder", "one recomputation from the start" },
+		// A prompt of 320 tokens (40 chunks, one a step; the first token at 19 s without a fault); shard 4's nodes
+		// killed at 12 s, the last stage past step 20: the node assigned takes the newest checkpoint in the prompt at
+		// or below the last stage's step (one after every chunks_kept chunks), every value after it still kept
+		{ "c5 a shard lost in the prompt, the last stage well into it",
+		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@12", "--fault", "kill:13@12" }, 1, g0 - 0.03, g0 + 0.05, 1, "",
+		  "no recomputation: the node assigned goes on from a storer's checkpoint in the prompt" },
+		{ "c5o the same without checkpoints in the prompt",
+		  { "--set", "checkpoint_every=8", "--set", "prompt_checkpoints=0", "--prompt", "320", "--fault", "kill:4@12", "--fault",
+		    "kill:13@12" },
+		  2, g0 - 0.03, g0 + 0.05, 1, "holders cannot go on", "the empty state at a dead end (step 0's values gone): one recomputation from the start" },
 		// node 13's messages to the storers lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
 		// common checkpoint the client tells once they say it is written; then both are killed. (Their pauses written
 		// again after a run on links that queue: nothing of the token in flight at the kill is left to come after it.
@@ -91,6 +102,22 @@ int suite(const Options &base)
 		  { "--set", "checkpoint_every=8", "--set", "holders_give=0", "--set", "stuck_takes=0", "--allreduces", "6", "--fault",
 		    "stop:13@10-30", "--fault", "kill:4@29" },
 		  2, 9.5, 12.0, 0, "holders cannot go on", "one recomputation, from X(·, 26)" },
+		// A node takes a state (with the values its giver made and keeps), and its giver is killed while a node
+		// of the next stage still needs what it handed on before. One shard a stage (P = 1), so what a stage hands
+		// on is held by that shard's nodes alone; 6 nodes, shard q's q and q + 3. Node 4 (shard 1) restarts at 5 s
+		// (loads of 0.2 s) and takes node 1's state; node 5 (shard 2) is stopped from 4 to 7.5 s, its shard's
+		// other node 2 killed at 7 s, node 1 at 7.2 s: node 5 then needs stage 1's outputs of the steps it
+		// missed, which node 1 made and node 4 did not. (Written as the scenario that showed it, after a run:
+		// at P = 3 every node of the stage holds the sums, which stand for a shard's partial sums, and the state's
+		// values are not needed.)
+		{ "c6 a node takes a state, then its giver is killed",
+		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--fault", "restart:4@5-5.5", "--fault", "stop:5@4-7.5", "--fault",
+		    "kill:2@7", "--fault", "kill:1@7.2" },
+		  1, 1.3, 2.0, 0, "", "no recomputation: the state node 4 took carries what node 1 handed on, which it gives node 5" },
+		{ "c6o the same, a state without its values",
+		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=0", "--fault", "restart:4@5-5.5", "--fault",
+		    "stop:5@4-7.5", "--fault", "kill:2@7", "--fault", "kill:1@7.2" },
+		  2, 8.5, 10.5, 0, "holders cannot go on", "one recomputation from -1: stage 1's outputs of node 5's missed steps are gone" },
 		{ "d  the three nodes of shard 0 killed", { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10" }, 2,
 		  lost_lo, lost_hi, 1, "holders cannot go on", "as c" },
 		{ "e1 cut in halves for 3 s",

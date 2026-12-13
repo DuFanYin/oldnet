@@ -75,7 +75,7 @@ struct Bed {
 	{
 		lay = layout_of(2, P, 4 * P, 2, 0);
 		lay.set.guard = false;
-		lay.set.datagram_max = 2;
+		lay.datagram_max = 2;
 		if (!leaf.empty())
 			lay.leaf = leaf;
 		n = std::make_unique<NodeProtocol>(lay, self, io);
@@ -194,6 +194,68 @@ void test_pieces()
 		CHECK(unpack_wants(bad, got) && got.size() == 1 && got[0].how == WANT_SAY && got[0].name == a.name);
 		bad[6] = WANT_SAY + 1;	// no such how
 		CHECK(!unpack_wants(bad, got));
+		// a window of a large one: its bitmap from its first piece, a few bytes
+		Want w;
+		w.name = Name{ V_CHECKPOINT, 0, 3, 7 };
+		w.how = WANT_THESE;
+		w.count = 20000;
+		w.first = 12000;
+		w.pieces = { 0x05, 0x80 };
+		const std::vector<char> packed = pack_wants({ w });
+		CHECK(packed.size() < 30 && unpack_wants(packed, got) && got.size() == 1 && got[0].count == 20000 && got[0].first == 12000 &&
+		      got[0].wants(12000) && !got[0].wants(12001) && got[0].wants(12002) && got[0].wants(12015) && !got[0].wants(12016) &&
+		      !got[0].wants(11999) && !got[0].wants(0));
+		w.first = 19999;	// a bitmap past its count: not on the wire
+		CHECK(unpack_wants(pack_wants({ w }), got) && got[0].pieces.size() == 1 && got[0].wants(19999));
+		// the pieces a window wants, of a header and bytes not copied whole: those of the message's own
+		Msg big = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		big.data.resize(10 * 1200 + 7);
+		for (size_t i = 0; i < big.data.size(); i++)
+			big.data[i] = (char)(i * 7);
+		Want win;
+		win.name = w.name;
+		win.how = WANT_THESE;
+		win.count = 11;
+		win.first = 3;
+		win.pieces = { 0x05, 0x01 };	// 3, 5, 11 (past its count: none)
+		const std::vector<Msg> of_bytes = pieces_of(big.h, big.data, 1200, &win), of_msg = pieces_of(Msg(big), 1200, &win);
+		CHECK(of_bytes.size() == 2 && of_msg.size() == 2 && pieces_of(big.h, big.data, 1200).size() == 11 &&
+		      pieces_of(big.h, std::vector<char>(1200), 1200).empty());
+		for (size_t i = 0; i < of_bytes.size(); i++)
+			CHECK(of_bytes[i].h.part == of_msg[i].h.part && of_bytes[i].data == of_msg[i].data);
+		CHECK((of_bytes[0].h.part & 0xffff) == 3 && (of_bytes[1].h.part & 0xffff) == 5 && of_bytes[1].data.size() == 1200 &&
+		      of_bytes[0].data[0] == (char)(3 * 1200 * 7));
+	}
+	{	// D3: a checkpoint's pieces at its taker's pace: the burst waited for as asked; one asked before a piece that
+		// came, not come, lost and asked again first; the next asked in order; nothing come: all asked lost
+		Coming k;
+		Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		auto piece = [&](int i) {
+			Msg p = m;
+			p.h.part = (uint32_t)(40u << 16 | (uint32_t)i);
+			p.data.assign(100, (char)i);
+			return p;
+		};
+		const Name n{ V_CHECKPOINT, 0, 0, 0 };
+		k.burst(40, 8, 10);
+		CHECK(k.asked.waiting == 8 && k.asked.next == 8 && k.to_ask() == 32);
+		CHECK(k.add(11, 4, piece(0), 100) == Coming::NEW && k.came(0, 11) == 0 && k.asked.waiting == 7);
+		int lost = 0;
+		Want w = k.ask(n, 6, 12, lost);
+		CHECK(w.count == 40 && w.first == 8 && lost == 0 && k.asked.waiting == 13 && k.asked.next == 14);
+		for (int i = 8; i < 14; i++)
+			CHECK(w.wants(i));
+		CHECK(!w.wants(7) && !w.wants(14));
+		CHECK(k.add(13, 4, piece(2), 100) == Coming::NEW && k.came(2, 13) == 0 && k.asked.waiting == 11 && k.asked.again == std::vector<int>{ 1 });
+		CHECK(k.add(20, 4, piece(8), 100) == Coming::NEW && k.came(8, 20) == 8 && k.asked.waiting == 5);	// the ask's first: a trip of 8 ns
+		// 3 to 7, of the burst, passed too: lost
+		w = k.ask(n, 3, 21, lost);
+		CHECK(lost == 3 && w.first == 1 && w.wants(1) && !w.wants(2) && w.wants(3) && w.wants(4) && !w.wants(5) && k.asked.waiting == 8 &&
+		      k.asked.next == 14);
+		k.all_lost();
+		CHECK(k.asked.waiting == 0 && k.asked.lost_all && k.asked.since == 20 && k.to_ask() == 37);
+		w = k.ask(n, 100, 30, lost);
+		CHECK(lost == 11 && k.asked.since == 20 && w.first == 1 && k.asked.next == 40 && k.asked.waiting == 37 && k.to_ask() == 0);
 	}
 	{	// a node: its partial sum multicast in pieces of datagram_max; the other shard's put together
 		Bed b;
@@ -205,7 +267,8 @@ void test_pieces()
 		const Name a1{ V_PARTIAL, 0, 1, 0 };
 		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1 }, 5), 2);
 		b.n->message(++b.t, Msg(vs[1]));
-		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->t_link == b.t);
+		CHECK(b.io.adds.empty() && c.kept.coming.count(a1) && b.n->down.quiet(b.t + b.lay.ns(b.lay.set.quiet_ms)) &&
+		      !b.n->down.quiet(b.t + b.lay.ns(b.lay.set.quiet_ms) - 1));
 		b.n->message(++b.t, Msg(vs[1]));
 		CHECK(b.n->counts.pieces_again == 1);
 		b.n->message(++b.t, Msg(vs[0]));
@@ -384,7 +447,7 @@ void test_push_in_turn()
 	const uint64_t q = 20 * MS;
 	{
 		Bed b;	// node 4 pushes what shard 0 hands on (the highest-numbered of nodes 0 and 4)
-		b.lay.set.link_mbit = 1;	// a piece's time on the link: about half a millisecond
+		b.lay.link_mbit = 1;	// a piece's time on the link: about half a millisecond
 		b.told(2, 2, true);
 		b.told(6, 2, true);
 		RequestState &c = b.c();
@@ -582,7 +645,7 @@ void test_push_by_kind()
 void test_ready_asks()
 {
 	Bed b(1);	// node 1, shard 1: told nodes 0 and 5
-	b.lay.set.datagram_max = 1200;
+	b.lay.datagram_max = 1200;
 	b.io.out.clear();
 	Record r;
 	r.shard = 3;
@@ -1102,7 +1165,7 @@ void test_answer_one_relay()
 void test_slices()
 {
 	Bed b(1, {}, 4);
-	b.lay.set.datagram_max = 8;
+	b.lay.datagram_max = 8;
 	b.lay.set.scatter_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
 		b.told(x, x % 8, true);
@@ -1202,7 +1265,7 @@ void test_slices()
 	// node's link longer, even with scatter_ms 0), and one larger in slices whatever they save, with allreduce_scatter off
 	for (const bool off : { false, true }) {
 		Bed w(1, {}, 4);
-		w.lay.set.datagram_max = 16;
+		w.lay.datagram_max = 16;
 		w.lay.set.allreduce_scatter = !off;
 		w.lay.set.scatter_ms = off ? -1000 : 0;
 		RequestState &cw = w.c();
@@ -1228,7 +1291,7 @@ void test_slices()
 void test_slice_maker_gone()
 {
 	Bed b(1, {}, 4);
-	b.lay.set.datagram_max = 2;
+	b.lay.datagram_max = 2;
 	b.lay.set.scatter_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
 		b.told(x, x % 8, true);
@@ -1322,7 +1385,7 @@ void test_slices_when()
 	// allreduce_scatter off, none
 	Layout f = layout(2, 5, 20);
 	CHECK(!allreduce_in_slices(f, token));
-	f.set.link_mbit = 10;
+	f.link_mbit = 10;
 	a.set.allreduce_scatter = false;
 	CHECK(allreduce_in_slices(f, token) && !allreduce_in_slices(a, token) && !allreduce_in_slices(a, chunk));
 }
@@ -1372,7 +1435,7 @@ void test_slices_two_pushers()
 		p[i] = (char)(i + 1);
 	{
 		Bed b(9, {}, 4);
-		b.lay.set.datagram_max = 8;
+		b.lay.datagram_max = 8;
 		b.lay.set.scatter_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
@@ -1394,7 +1457,7 @@ void test_slices_two_pushers()
 	}
 	{	// its partial sum whole: node 1 pushes it, node 9 does not
 		Bed b(9, {}, 4);
-		b.lay.set.datagram_max = 8;
+		b.lay.datagram_max = 8;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
 		RequestState &c = b.c();
@@ -1404,7 +1467,7 @@ void test_slices_two_pushers()
 	}
 	for (bool nine : { true, false }) {
 		Bed b(0, {}, 4);
-		b.lay.set.datagram_max = 8;
+		b.lay.datagram_max = 8;
 		b.lay.set.scatter_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
 			b.told(x, x % 8, true);
@@ -1486,7 +1549,7 @@ void test_lost_by_order()
 			n.message(t += MS, std::move(w));
 		} else
 			n.message(t += MS, value_from(later, { 5, 1 }, 1));
-		CHECK(t - b.t < (uint64_t)b.lay.ns(b.lay.set.quiet_ms) && !n.quiet());
+		CHECK(t - b.t < (uint64_t)b.lay.ns(b.lay.set.quiet_ms) && !n.down.quiet(t));
 		if (how == 2) {
 			CHECK(!asked() && n.counts.lost_by_order == 0);
 			continue;

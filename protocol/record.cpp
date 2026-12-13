@@ -35,8 +35,8 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector
 		const DirectoryEntry &e = directory[x];
 		HeardOf h;
 		h.node = x;
-		const bool knows = e.link.heard && now >= e.link.heard && !(stalled && now - stalled <= lay.ns(set.gone_ms));
-		h.ago_ms = knows ? (int32_t)std::min<uint64_t>((now - e.link.heard) / 1000000, INT32_MAX) : -1;
+		const bool knows = e.contact.heard && now >= e.contact.heard && !(stalled && now - stalled <= lay.ns(set.gone_ms));
+		h.ago_ms = knows ? (int32_t)std::min<uint64_t>((now - e.contact.heard) / 1000000, INT32_MAX) : -1;
 		h.shard = e.shard;
 		h.ready = e.ready;
 		h.version = e.version;
@@ -152,7 +152,7 @@ void NodeProtocol::digest_msg(const Msg &m)
 		return;
 	Msg a = msg(K_RECORD);
 	a.h.flags = REC_VERSIONS;
-	a.data = versions(fitting(differ, digest_turn++, set.datagram_max));
+	a.data = versions(fitting(differ, digest_turn++, lay.datagram_max));
 	to(m.h.src, std::move(a), false);
 }
 
@@ -180,7 +180,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 			if (x == id && theirs > mine)	// a record of an earlier life of this node
 				seen = std::max(seen, theirs);
 			newer = newer || theirs > mine;
-			if (mine <= theirs || w.d.size() + 20 > (size_t)set.datagram_max)
+			if (mine <= theirs || w.d.size() + 20 > (size_t)lay.datagram_max)
 				continue;
 			w.put<int32_t>(x);
 			w.put<int32_t>(x == id ? shard : directory[x].shard);
@@ -203,7 +203,7 @@ void NodeProtocol::versions_msg(const Msg &m)
 	if (!older.empty() && m.h.flags == REC_VERSIONS) {
 		Msg a = msg(K_RECORD);
 		a.h.flags = REC_VERSIONS2;
-		a.data = versions(fitting(older, 0, set.datagram_max));
+		a.data = versions(fitting(older, 0, lay.datagram_max));
 		to(m.h.src, std::move(a), false);
 	}
 }
@@ -223,7 +223,7 @@ void NodeProtocol::ready_answer(int x, int32_t q)
 	for (int y : directory.neighbours(q)) {
 		if (y == x || !directory[y].version || !directory[y].ready)
 			continue;
-		if (w.d.size() + 20 > (size_t)set.datagram_max)
+		if (w.d.size() + 20 > (size_t)lay.datagram_max)
 			break;
 		w.put<int32_t>(y);
 		w.put<int32_t>(directory[y].shard);
@@ -383,15 +383,22 @@ void NodeProtocol::record_msg(const Msg &m)
 		for (Name n : names) {
 			const uint8_t bits = n.kind;
 			n.kind &= (uint8_t)~(NAME_BEYOND | NAME_HAVE | NAME_COMING);
-			// a checkpoint coming in pieces is pulled by piece when not waited for too (checkpoints.cpp)
+			// a checkpoint or a whole state coming in pieces is pulled by piece when not waited for too
+			// (checkpoints.cpp)
 			if (std::find(c.wait.block.begin(), c.wait.block.end(), n) == c.wait.block.end() &&
-			    !(n.kind == V_CHECKPOINT && c.kept.coming.count(n)))
+			    !((n.kind == V_CHECKPOINT || n.kind == V_STATE) && c.kept.coming.count(n)))
 				continue;
 			Answer a = NOT_YET;
 			if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
 				a = COMING;
+				const uint64_t t = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms);
 				uint64_t &until = c.wait.coming_until[n];
-				until = std::max(until, now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms));
+				until = std::max(until, t);
+				// D3: of what comes in pieces from that node, the pieces asked wait on its link up (checkpoints.cpp)
+				if (n.kind == V_CHECKPOINT || n.kind == V_STATE)
+					if (auto k = c.kept.coming.find(n); k != c.kept.coming.end() && !k->second.from.empty() &&
+									    k->second.from.begin()->first == src)
+						k->second.asked.told = std::max(k->second.asked.told, t);
 			}
 			else if (bits & NAME_HAVE)
 				a = HAS;
@@ -439,7 +446,7 @@ void NodeProtocol::assign_msg(const Msg &m)
 			a.h.flags = REC_REFUSE;
 			a.h.to = q;
 			counter++;
-			a.data = pack_record(record(true));
+			a.data = pack_record(record(true, m.h.req_id));	// as a poll's answer (the client takes it as one)
 			answer(m.h.src, std::move(a), false);
 			return;
 		}
@@ -450,13 +457,19 @@ void NodeProtocol::assign_msg(const Msg &m)
 }
 
 // to another shard: every state goes; the checkpoints it holds stay (C4: holders_give; without it those of the
-// shard left go unless the node stores it by the layout: it is no longer a giver of it); the new record is told
-// to the old neighbours too
+// shard left go unless the node stores it by the layout: it is no longer a giver of it), their copies still to
+// push go to none (C1: it is no longer its shard's pusher); the new record is told to the old neighbours too
 void NodeProtocol::move_to(int q, int from)
 {
 	std::vector<int> whom = directory.neighbours(shard);
-	for (auto &[k, c] : requests)
+	for (auto &[k, c] : requests) {
 		drop_state(c);
+		c.checkpoints.push = c.checkpoints.out = NO_STATE;
+		c.checkpoints.push_left.clear();
+		for (const auto &p : c.checkpoints.copies)	// they go on as answers to pulls, if asked
+			up.push_ended({ c.id, Name{ V_CHECKPOINT, 0, shard, p.step }, p.to });
+		c.checkpoints.copies.clear();
+	}
 	if (!set.holders_give && shard != q && !lay.gives_checkpoint(id, q, shard))
 		drop_shard_checkpoints(shard);
 	shard = q;

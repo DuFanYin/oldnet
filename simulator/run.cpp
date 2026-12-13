@@ -18,7 +18,7 @@ std::unique_ptr<World> build(const Options &o, uint64_t seed, double *last_fault
 		fc.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		fc.fetch_ms = o.fetch_ms;
-	lay.set.link_mbit = o.net.rate_mbit;	// the protocol knows its link
+	lay.link_mbit = o.net.rate_mbit;	// the protocol knows its link
 	auto w = std::make_unique<World>(lay, o.net, fc, seed);
 	w->judge = o.judge;
 	w->never_recompute = o.no_recompute;
@@ -235,6 +235,10 @@ Result run(const Options &o, uint64_t seed, bool print)
 				cs.pieces_taken += k->counts.pieces_taken, cs.pieces_not_taken += k->counts.pieces_not_taken;
 				cs.asked_say += k->counts.asked_say, cs.caught_behind += k->counts.caught_behind;
 				cs.promises_kept += k->counts.promises_kept, cs.lost_by_order += k->counts.lost_by_order;
+				cs.checkpoints_pushed_bytes += k->counts.checkpoints_pushed_bytes;
+				cs.checkpoints_answered_bytes += k->counts.checkpoints_answered_bytes;
+				cs.states_given_bytes += k->counts.states_given_bytes, cs.repaired_bytes += k->counts.repaired_bytes;
+				cs.bulk_asks += k->counts.bulk_asks;
 			}
 		// said only when there were any: the pieces the nodes took and those that came for a value no longer taken;
 		// the names asked only to say; the times a node began catching up; the nodes told of a value made that they
@@ -250,6 +254,15 @@ Result run(const Options &o, uint64_t seed, bool print)
 			waits += " promised=" + std::to_string(cs.promises_kept);
 		if (cs.lost_by_order)
 			waits += " by_order=" + std::to_string(cs.lost_by_order);
+		// the bulk: checkpoints sent (to their storers and when asked), whole states given, pieces given again by piece
+		// or asked again, and how often a taker asked a checkpoint's or a state's pieces
+		if (cs.checkpoints_pushed_bytes || cs.checkpoints_answered_bytes || cs.states_given_bytes || cs.repaired_bytes) {
+			char b[192];
+			snprintf(b, sizeof(b), " checkpoints_mb=%.1f states_mb=%.1f repaired_mb=%.1f bulk_asks=%llu",
+				 (cs.checkpoints_pushed_bytes + cs.checkpoints_answered_bytes) / 1e6, cs.states_given_bytes / 1e6,
+				 cs.repaired_bytes / 1e6, (unsigned long long)cs.bulk_asks);
+			waits += b;
+		}
 		std::string storage;	// fetches cut, the storage's checkpoints, what no client was sent: said only when there were any
 		if (w.fetches_cut || w.checkpoints_lost || w.checkpoints_refused || w.read_back_ns) {
 			char b[160];

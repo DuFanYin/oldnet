@@ -145,7 +145,7 @@ int connect_to(const std::string &ip, int port, int timeout_ms, const std::funct
 
 UdpBufs udp_bufs(const Layout &lay, uint64_t sum_token, uint64_t hand_token)
 {
-	const size_t C = (size_t)std::max(lay.set.chunk_len, 1), D = (size_t)std::max(lay.set.datagram_max, 1);
+	const size_t C = (size_t)std::max(lay.set.chunk_len, 1), D = (size_t)std::max(lay.datagram_max, 1);
 	const int64_t hand = hand_token ? (int64_t)pieces_in(C * hand_token, D) : 0,
 		      sum = sum_token && lay.P > 1 ? (int64_t)pieces_in(C * sum_token, D) : 0,
 		      per_shard = (lay.N + lay.S - 1) / std::max(lay.S, 1);	// the nodes of a shard

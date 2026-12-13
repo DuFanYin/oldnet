@@ -218,7 +218,8 @@ COUNT_RES = {
                       r"(\d+) multicast, (\d+) bytes; dropped going out (\d+)"),
     "protocol": re.compile(r"values pushed (\d+) \((\d+) bytes\), by rule L (\d+) \((\d+) bytes\) in (\d+) times; "
                            r"answered (\d+) \((\d+) bytes\); checkpoints pushed (\d+) \((\d+) bytes\), answered (\d+) "
-                           r"\((\d+) bytes\); pulls (\d+) \(at once (\d+) times; names: partial sums (\d+), "
+                           r"\((\d+) bytes\)(?:; states given (\d+) \((\d+) bytes\))?; "
+                           r"pulls (\d+) \(at once (\d+) times; names: partial sums (\d+), "
                            r"inputs (\d+), tokens (\d+)\); said no (\d+); "
                            r"values kept at most (\d+) bytes"
                            r"(?:; (?:messages in pieces put together (\d+), given up (\d+)|"
@@ -226,11 +227,13 @@ COUNT_RES = {
                            r"pieces that did not fit (\d+))?"
                            r"(?:; partial sums sent to nodes under another switch (\d+) \((\d+) bytes\))?"
                            r"(?:; names asked about (\d+), pulled by piece (\d+); pieces given when pulled by piece "
-                           r"(\d+) \((\d+) bytes\); rule L pushes to every taker (\d+))?"
+                           r"(?:or asked again of a checkpoint or state )?(\d+) \((\d+) bytes\); "
+                           r"rule L pushes to every taker (\d+))?"
                            r"(?:; a prompt's chunks begun ahead of the last stage at most (\d+))?"
                            r"(?:; asked only to say (\d+); "
                            r"pieces taken (\d+), for a value no longer taken (\d+); caught up (\d+) times; "
-                           r"told of a value made (\d+); pulled as lost by what came after them (\d+))?"),
+                           r"told of a value made (\d+); pulled as lost by what came after them (\d+))?"
+                           r"(?:; a checkpoint's or state's pieces asked (\d+) times)?"),
     "times": re.compile(r"steps: decode (\d+) \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
                         r"([\d.]+) s\); "
                         r"prompt (\d+) of (\d+) tokens \(computing ([\d.]+) s, at all-reduces ([\d.]+) s, for the CPU "
@@ -242,13 +245,13 @@ COUNT_NAMES = {
     "protocol": ("pushed", "pushed_bytes", "pushed_rule_l", "pushed_rule_l_bytes", "rule_l_times",
                  "answered", "answered_bytes",
                  "checkpoints_pushed", "checkpoints_pushed_bytes", "checkpoints_answered",
-                 "checkpoints_answered_bytes", "pulls", "pulls_at_once",
+                 "checkpoints_answered_bytes", "states_given", "states_given_bytes", "pulls", "pulls_at_once",
                  "pulled_partials", "pulled_inputs", "pulled_tokens", "said_no", "values_kept_most",
                  "pieces_whole", "pieces_given_up", "values_whole", "pieces_again", "pieces_wrong",
                  "pushed_away", "pushed_away_bytes",
                  "asked", "pulled_pieces", "repaired", "repaired_bytes", "pushed_rule_l_all", "chunks_ahead_most",
                  "asked_say", "pieces_taken", "pieces_not_taken", "caught_behind",
-                 "promises_kept", "lost_by_order"),
+                 "promises_kept", "lost_by_order", "bulk_asks"),
     "times": ("decode_steps", "decode_compute_s", "decode_allreduce_s", "decode_cpu_s", "prompt_steps", "prompt_tokens",
               "prompt_compute_s", "prompt_allreduce_s", "prompt_cpu_s", "late_s", "gave"),
 }
@@ -263,10 +266,11 @@ def counts_of(log):
     switch, no asked, pulled_pieces, repaired* or pushed_rule_l_all where it does not say how values were pulled by
     piece (before), no chunks_ahead_most where it does not say how far ahead stage 0 began a prompt's chunks
     (before), no asked_say, pieces_taken, pieces_not_taken, caught_behind, promises_kept or lost_by_order
-    where it does not say how a value is asked about and waited for (before), no gave where the steps: line does not
-    say how often the CPU was let go mid-graph (before them)"""
+    where it does not say how a value is asked about and waited for (before), no states_given* where it does not say
+    the whole states given, no bulk_asks where it does not say how often a checkpoint's or state's pieces were asked
+    (before them), no gave where the steps: line does not say how often the CPU was let go mid-graph (before them)"""
     optional = ("pieces_", "values_whole", "pushed_away", "asked", "pulled_pieces", "repaired", "pushed_rule_l_all",
-                "chunks_ahead_most", "caught_behind", "promises_kept", "lost_by_order")
+                "chunks_ahead_most", "caught_behind", "promises_kept", "lost_by_order", "states_given", "bulk_asks")
     out = {}
     for kind, rx in COUNT_RES.items():
         last = None

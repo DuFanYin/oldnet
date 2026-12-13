@@ -512,7 +512,10 @@ void World::NodeIo::snapshot(uint32_t req_id, uint32_t state_version)
 		w.log(buf);
 	}
 	const uint32_t load_epoch = f0.load_epoch;
-	w.later_for(id, (uint64_t)(w.fc.snapshot_ms * 1e6), [this, req_id, state_version, load_epoch] {
+	// twice the state's bytes at the device's memory bandwidth: read, and written into the snapshot
+	auto at = f0.states.find(req_id);
+	const uint64_t ns = (uint64_t)(2.0 * (double)w.state_bytes(at == f0.states.end() ? 0 : at->second.n_past) / w.fc.mem_gbs);
+	w.later_for(id, ns, [this, req_id, state_version, load_epoch] {
 		Fake &f = w.nodes[id].fake;
 		auto it = f.states.find(req_id);
 		if (f.load_epoch != load_epoch)

@@ -4,10 +4,12 @@ import fcntl
 import json
 import math
 import os
+import selectors
 import signal
 import socket
 import struct
 import subprocess
+import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -117,6 +119,73 @@ def products(a, rec, tries=30):
     raise SystemExit(f"experiments.run: the products' costs not measured in {tries} tries: {seen}")
 
 
+class LogWriter:
+    """The processes' logs, as a device's system logger takes them: a process's stdout and stderr are a pipe, and
+    this thread (in the run's process: off the nodes' cgroups and cores) appends what comes of it to its log file.
+    A process writing to the file itself waits for that file system, and a commit there (a checkpoint's
+    fdatasync starts one) holds every write to it while it lasts, seconds on a slow or full disk: a node's loop
+    held by a line it logs. A line is one write, whole in the pipe; a process killed still has its lines
+    written, from the pipe."""
+
+    def __init__(self):
+        self.sel = selectors.DefaultSelector()
+        self.wake_r, self.wake_w = os.pipe()
+        self.sel.register(self.wake_r, selectors.EVENT_READ)
+        self.lock = threading.Lock()
+        self.adds = []          # (the pipe's read end, the log file's) to take
+        self.open = 0           # pipes not yet at their end
+        self.ended = threading.Condition(self.lock)
+        self.thread = threading.Thread(target=self.loop, name="logs", daemon=True)
+        self.thread.start()
+
+    def popen(self, argv, path, mode, **kw):
+        """argv started, its stdout and stderr a pipe to the log at path (mode "a" or "w")"""
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "a" else os.O_TRUNC), 0o644)
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+        except BaseException:
+            os.close(fd)
+            raise
+        r = p.stdout.fileno()
+        os.set_blocking(r, False)
+        with self.lock:
+            self.adds.append((os.dup(r), fd))
+            self.open += 1
+        p.stdout.close()
+        os.write(self.wake_w, b"x")
+        return p
+
+    def loop(self):
+        while True:
+            for key, _ in self.sel.select():
+                if key.fd == self.wake_r:
+                    os.read(self.wake_r, 4096)
+                    with self.lock:
+                        adds, self.adds = self.adds, []
+                    for r, fd in adds:
+                        self.sel.register(r, selectors.EVENT_READ, fd)
+                    continue
+                try:
+                    data = os.read(key.fd, 1 << 16)
+                except BlockingIOError:
+                    continue
+                if data:
+                    while data:
+                        data = data[os.write(key.data, data):]
+                    continue
+                self.sel.unregister(key.fd)
+                os.close(key.fd)
+                os.close(key.data)
+                with self.lock:
+                    self.open -= 1
+                    self.ended.notify_all()
+
+    def drain(self, timeout=30):
+        """once the processes have ended: until every pipe is at its end (what they logged written)"""
+        with self.lock:
+            self.ended.wait_for(lambda: self.open == 0 and not self.adds, timeout)
+
+
 def host_ip(ifname="eth0"):
     """this host's address on ifname: multicast looped back on it reaches the other processes"""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -137,8 +206,8 @@ class Local:
     def leaf(self, i):
         return None
 
-    def popen(self, i, cmd, out):
-        return subprocess.Popen([str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT, preexec_fn=child_setup)
+    def popen(self, logs, i, cmd, path, mode):
+        return logs.popen([str(c) for c in cmd], path, mode, preexec_fn=child_setup)
 
     def cgroup(self, i):
         return None
@@ -164,10 +233,9 @@ class Emulated:
     def leaf(self, i):
         return self.at(i)["leaf"]
 
-    def popen(self, i, cmd, out):
+    def popen(self, logs, i, cmd, path, mode):
         from emulator import launch
-        return subprocess.Popen(launch.argv(self.topo, self.at(i), cmd), stdout=out,
-                                stderr=subprocess.STDOUT, preexec_fn=child_setup)
+        return logs.popen(launch.argv(self.topo, self.at(i), cmd), path, mode, preexec_fn=child_setup)
 
     def cgroup(self, i):
         return self.cg / self.at(i)["ns"]
@@ -258,6 +326,7 @@ class Run:
         self.log_t0 = 0         # the plan's log_t0
         self.place = None       # Local or Emulated, and the plan file: set once the place is up (main)
         self.plan = None
+        self.logs = LogWriter()  # every process's log, through a pipe
 
     def log_time(self):
         """now, as the processes' logs count it"""
@@ -268,8 +337,8 @@ class Run:
         if old is not None and old.poll() is None:      # a restart of a node still running: it goes first
             self.signal(i, signal.SIGKILL)
             old.wait()
-        log = open(self.dir / f"node{i}.log", "a")
-        self.nodes[i] = self.place.popen(i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i], log)
+        self.nodes[i] = self.place.popen(self.logs, i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i],
+                                         self.dir / f"node{i}.log", "a")
         self.started[i] = self.started.get(i, 0) + 1
 
     def signal(self, i, sig):
@@ -334,7 +403,8 @@ class Run:
         return sorted(waiting)
 
     def stop_all(self):
-        """every node and client still running, killed (a stopped one continued first); not cut short by a signal"""
+        """every node and client still running, killed (a stopped one continued first), and what they logged
+        written; not cut short by a signal"""
         with held():
             ps = list(self.nodes.values()) + list(self.clients.values())
             for p in ps:
@@ -347,6 +417,7 @@ class Run:
                         pass
             for p in ps:
                 p.wait()
+            self.logs.drain()
 
     def how_ended(self, i):
         """a node whose process ended: how, and, emulated, its cgroup's oom kills and most memory"""
@@ -391,7 +462,7 @@ def run(a, r, prompts, rec):
                 cmd = [a.bin / "client", "--plan", r.plan, "--id", cid, "--ip", r.place.ip(cid),
                        "--port", BASE_PORT + cid, "--req-id", k + 1, "--prompt", r.dir / f"prompt{k}.txt",
                        "--n-gen", a.n_gen, "--out", r.dir / f"client{k}.out", "--timeout", a.timeout]
-                r.clients[k] = r.place.popen(cid, cmd, open(r.dir / f"client{k}.log", "w"))
+                r.clients[k] = r.place.popen(r.logs, cid, cmd, r.dir / f"client{k}.log", "w")
 
             for k in range(len(prompts)):
                 if k not in a.start:

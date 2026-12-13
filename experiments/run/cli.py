@@ -82,6 +82,8 @@ def parser():
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
+    ap.add_argument("--datagram-max", type=int, default=1200, help="the most bytes of data a message goes as a "
+                    "datagram with, the network's (1200: one IP packet each of an MTU of 1500; more: IP fragments)")
     ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node "
                     "or a set, 0-3,7)")
     ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
@@ -270,13 +272,14 @@ def node_memory(a):
 def plan_lines(a, d, place=None, log_t0=0, memory=True):
     """the plan file's lines; place None: the nodes' addresses made up (a plan for its budget alone); memory False:
     no node's memory said (what the budget takes with no memory, fitting_memory())"""
-    from emulator.devices import socket_max
+    from emulator.devices import link_mbit, socket_max
     multicast = place.multicast if place else "1 0"
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"multicast {BASE_PORT - 1} {multicast}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
-             "socket_max {} {}".format(*socket_max(a.emulate))]     # the device's (emulator/devices.py)
+             "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (emulator/devices.py)
+             f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}"]
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     if place:

@@ -167,7 +167,7 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 		for (int s = 0; s < lay.P; s++) {	// the nodes promised a slice (promise)
 			const Name n{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(s + 1) };
 			Value &v = c.kept.vals[n];
-			keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)set.datagram_max,
+			keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)lay.datagram_max,
 				      [&](int x) { return sent_there(v, x); });
 		}
 	}
@@ -182,7 +182,7 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 double allreduce_link_bytes(const Layout &lay, size_t bytes, bool slices)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
-	auto sent = [&](size_t b) { return (double)b + std::ceil((double)b / lay.set.datagram_max) * sizeof(MsgHeader); };
+	auto sent = [&](size_t b) { return (double)b + std::ceil((double)b / lay.datagram_max) * sizeof(MsgHeader); };
 	if (!slices)
 		return (P - 1) * sent(bytes);
 	const int copies = std::max(1, std::min(per_shard, std::max(lay.set.pushers, 2)));
@@ -202,7 +202,7 @@ bool allreduce_in_slices(const Layout &lay, size_t bytes)
 	if (!s.allreduce_scatter || lay.P < 2 || bytes % 4 || bytes / 4 < (size_t)lay.P)
 		return false;
 	const double saved = allreduce_link_bytes(lay, bytes, false) - allreduce_link_bytes(lay, bytes, true);
-	return saved * 8 / (s.link_mbit * 1e3) > s.scatter_ms;
+	return saved * 8 / (lay.link_mbit * 1e3) > s.scatter_ms;
 }
 
 // The all-reduce's sum is here (from a node that has it): the compute side goes on with it. Or every shard's
@@ -496,7 +496,7 @@ void NodeProtocol::tick_request(RequestState &c)
 	if (!c.state.held || c.wait.stuck || behind(c))
 		from_checkpoint(c);
 	if (!c.state.held || c.wait.stuck || behind(c) || lags(c)) {
-		if (set.state_transfer && now - c.transfer.t_asked >= c.transfer.gap) {
+		if (set.state_transfer && now - c.transfer.t_asked >= c.transfer.gap && !state_coming(c)) {
 			c.transfer.t_asked = now;
 			c.transfer.gap = std::min<uint64_t>(lay.ns(set.poll_ms), std::max<uint64_t>(lay.ns(set.wait_in_ms), c.transfer.gap * 2));
 			Msg q = msg(K_STATE_REQ, c.id, c.attempt);
@@ -593,7 +593,9 @@ bool NodeProtocol::lags(const RequestState &c) const
 // them as a checkpoint is asked of its holders (ask_order): those whose record says they are
 // farther on first, one more each time, those asked before again (a question or its answer may be
 // lost). One copy comes, not one from each node of the shard: a state is large, and a second copy
-// adds to the links what the first is waiting behind.
+// adds to the links what the first is waiting behind. The state goes as a checkpoint goes (D3,
+// checkpoints.cpp): in pieces, behind everything else its giver sends, said to be on its way and until
+// when; while it is, the node asks no other (state_coming).
 std::vector<int> NodeProtocol::state_asked(RequestState &c)
 {
 	std::vector<int> can;
@@ -619,6 +621,40 @@ std::vector<int> NodeProtocol::state_asked(RequestState &c)
 	return out;
 }
 
+// D3: a state a node said is on its way to this one, or whose pieces come, from a node that is there, that this node
+// would still take: it asks no other meanwhile. Pieces whose giver is gone, or said it has them not, or sent none
+// and answered no pull for gone_ms, go (checkpoint_pieces), and the node asks again.
+bool NodeProtocol::state_coming(const RequestState &c) const
+{
+	if (c.transfer.from >= 0 && now < c.transfer.until && there(c.transfer.from) && takes_state(c, c.transfer.step))
+		return true;
+	for (const auto &[n, k] : c.kept.coming)
+		if (n.kind == V_STATE && takes_state(c, n.step))
+			for (const auto &[x, i] : k.from)
+				if (there(x))
+					return true;
+	return false;
+}
+
+// a whole state after step `step` of this node's shard: taken when it has none, or one less far (a node whose
+// state cannot go on takes only one farther on: one as far would come to the same dead end)
+bool NodeProtocol::takes_state(const RequestState &c, int32_t step) const
+{
+	return set.state_transfer && ready && (!c.state.held || step > c.state.done);
+}
+
+// D3: a state it gives to node x is on its way: x is told so, and until when it will have left this node's link up
+// (aux: 1 + the milliseconds, as a "no"'s NAME_COMING), the way x's ask came
+void NodeProtocol::say_state_coming(const RequestState &c, int x, int through, int32_t step)
+{
+	const Name n{ V_STATE, 0, shard, step };
+	const uint64_t until = given_until({ c.id, n, x });
+	Msg a = msg(K_STATE, c.id, c.attempt);
+	set_name(a.h, n);
+	a.h.aux = (int32_t)std::min<uint64_t>((until > now ? until - now : 0) / 1000000 + 1, INT32_MAX);
+	answer_via(x, through, std::move(a), false);
+}
+
 void NodeProtocol::state_req_msg(RequestState &c, const Msg &m)
 {
 	if (!set.state_transfer || m.h.src >= lay.N || m.h.from != shard)	// not of this shard
@@ -626,15 +662,35 @@ void NodeProtocol::state_req_msg(RequestState &c, const Msg &m)
 	c.heard.state_asked[m.h.src] = now;	// it is catching up (catching_up)
 	if (!usable(c) || c.state.done <= (int32_t)m.h.step)	// or it is as far as this node
 		return;
-	// D3: a state given to it and still of use is on its way: not given again before it should be there
+	// D3: a state given to it and still of use is on its way: not given again, it is told so
 	if (auto g = c.transfer.given.find(m.h.src);
-	    g != c.transfer.given.end() && g->second.first > (int32_t)m.h.step && now < g->second.second)
+	    g != c.transfer.given.end() && g->second > (int32_t)m.h.step && given_coming({ c.id, Name{ V_STATE, 0, shard, g->second }, m.h.src })) {
+		say_state_coming(c, m.h.src, via, g->second);
 		return;
+	}
 	c.transfer.asked_by[m.h.src] = via;
 	if (!c.transfer.snapping && !c.computing.on) {
 		c.transfer.snapping = true;
 		cmp.snapshot(c.id, c.state.version);
 	}
+}
+
+// D3: the rest of a whole state it gave to node src (the pieces w wants: a window src asks, or those it lost), from
+// its bytes while it has them, behind what else it sends, the way the pull came; asked whole, nothing while it is
+// on its way to src; pieces asked that wait here still for src, not again (waiting). False: they are gone.
+bool NodeProtocol::give_state(const RequestState &c, const Want &w, int src, bool *waiting)
+{
+	const Name &n = w.name;
+	auto g = up.bytes(c.id, n);
+	if (!g)
+		return false;
+	if (w.how != WANT_THESE && given_coming({ c.id, n, src }))
+		return true;
+	Msg a = msg(K_STATE, c.id, c.attempt);
+	set_name(a.h, n);
+	counts.states_given_bytes += send_given({ c.id, n, src }, via, a.h, *g, w.how == WANT_THESE ? &w : nullptr, waiting);
+	pace();
+	return true;
 }
 
 void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t n_past,
@@ -651,27 +707,47 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 		checkpoint_ready(c, transfer ? std::vector<char>(blob) : std::move(blob));
 	c.checkpoints.taking = NO_STATE;
 	if (transfer) {
+		// D3: Z(q, i) with every token it has and the values it made (transfer_values), packed once, in pieces behind
+		// everything else this node sends, to each node that asked, the way its ask came; each told at once that it
+		// is on its way, and until when
+		const Name n{ V_STATE, 0, shard, c.state.done };
+		auto data = std::make_shared<const std::vector<char>>(pack_snapshot(state_of(c, INT32_MAX, std::move(blob), set.transfer_values)));
+		up.keep(c.id, n, data);
 		Msg m = msg(K_STATE, c.id, c.attempt);
-		m.h.to = shard;
-		m.h.step = (uint32_t)c.state.done;
-		m.data = pack_snapshot(state_of(c, INT32_MAX, std::move(blob)));	// with every token it has
+		set_name(m.h, n);
 		for (const auto &[x, through] : c.transfer.asked_by) {
-			answer_via(x, through, Msg(m), true);
-			// D3: there once its bytes have left this node's link, and wait_in_ms after (the asker does not
-			// know its size, and asks again wait_in_ms after at the soonest)
-			c.transfer.given[x] = { c.state.done, up_free + lay.ns(set.wait_in_ms) };
+			counts.states_given++;
+			counts.states_given_bytes += send_given({ c.id, n, x }, through, m.h, *data, nullptr);
+			c.transfer.given[x] = c.state.done;
 		}
+		pace();
+		for (const auto &[x, through] : c.transfer.asked_by)
+			say_state_coming(c, x, through, c.state.done);
 	}
 	c.transfer.asked_by.clear();
 	advance(c);
 }
 
-void NodeProtocol::state_msg(RequestState &c, const Msg &m)
+// A whole state of this node's shard given to it, Z(q, d), or a piece of it, or word that it is on its way (no data):
+// put together of the giver's copy, the rest asked of the giver at this node's pace (bulk_asks, checkpoint_pieces);
+// whole, taken if it still would be (takes_state)
+void NodeProtocol::state_msg(RequestState &c, Msg &m)
 {
-	const int32_t d = (int32_t)m.h.step;
-	if (!set.state_transfer || !ready || m.h.to != shard || m.h.attempt != c.attempt)
+	const Name n = value_name(m.h);
+	const int32_t d = n.step;
+	if (n.kind != V_STATE || n.at != shard || m.h.attempt != c.attempt || m.h.src >= lay.N)
 		return;
-	if (c.state.held && !((c.wait.stuck || behind(c) || lags(c)) && d > c.state.done))
+	if (!takes_state(c, d)) {	// what came of it goes
+		c.kept.coming.erase(n);
+		return;
+	}
+	if (m.data.empty() && !m.h.part) {	// D3: on its way from m.h.src, until then (and quiet_ms after)
+		c.transfer.from = m.h.src;
+		c.transfer.step = d;
+		c.transfer.until = now + (uint64_t)std::max(m.h.aux - 1, 0) * 1000000 + lay.ns(set.quiet_ms);
+		return;
+	}
+	if (!piece_in(c, n, m))
 		return;
 	Snapshot s;
 	if (!unpack_snapshot(m.data, s))
@@ -681,8 +757,12 @@ void NodeProtocol::state_msg(RequestState &c, const Msg &m)
 	take_state(c, d, std::move(s));
 }
 
-// what a state is made of, with the tokens this node has of the steps up to `upto` (D1: a checkpoint's)
-Snapshot NodeProtocol::state_of(const RequestState &c, int32_t upto, std::vector<char> &&blob) const
+// what a state is made of, with the tokens this node has of the steps up to `upto` (D1: a checkpoint's); with
+// `values` (a state given, transfer_values), the values it made that it keeps, of the steps up to its own: what computing those
+// steps would have left on the node taking it (R3), whatever other nodes hold. Leaving out those another node there
+// holds by its record trusts a record up to gone_ms old: a node of the stage killed a moment before counts as a
+// holder, and its stage's sums go with the giver
+Snapshot NodeProtocol::state_of(const RequestState &c, int32_t upto, std::vector<char> &&blob, bool values) const
 {
 	Snapshot s;
 	s.M = c.known.M;
@@ -691,6 +771,10 @@ Snapshot NodeProtocol::state_of(const RequestState &c, int32_t upto, std::vector
 	for (const auto &[st, y] : c.kept.ys)
 		if (st <= upto && y.token != NO_TOKEN)
 			s.tokens.push_back({ st, y.token });
+	if (values)
+		for (const auto &[n, v] : c.kept.vals)
+			if (v.mine && n.step <= c.state.done)
+				s.vals.push_back(SnapValue{ n, v.pos, v.T, v.final, v.again, v.data });
 	s.blob = std::move(blob);
 	return s;
 }
@@ -715,9 +799,26 @@ void NodeProtocol::take_state(RequestState &c, int32_t step, Snapshot &&s)
 	c.transfer.asked_by.clear();
 	c.transfer.gap = 0;
 	c.transfer.tried.clear();
+	c.transfer.from = -1;
+	c.transfer.until = 0;
 	shape_in(c, s.M, s.last);
 	for (const auto &[st, tok] : s.tokens)
 		set_token(c, st, tok, 0, false);
+	// transfer_values: the values its giver made and kept, as made here: given when pulled as their maker would (R3), gone
+	// when trimmed as its own are; one it has already stays
+	for (SnapValue &x : s.vals) {
+		if (x.n.step > step || c.kept.vals.count(x.n))
+			continue;
+		Value v;
+		v.data = std::move(x.data);
+		v.pos = x.pos;
+		v.T = x.T;
+		v.final = x.final;
+		v.again = x.again;
+		v.mine = true;
+		v.born = v.out = now;
+		c.kept.vals[x.n] = std::move(v);
+	}
 	cmp.restore(c.id, c.state.version, c.state.n_past, std::move(s.blob));
 	trim(c);
 	advance(c);

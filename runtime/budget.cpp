@@ -25,7 +25,7 @@ struct Values {
 Values values_of(const Layout &lay, const ModelCosts &c)
 {
 	const Settings &s = lay.set;
-	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(s.datagram_max, 1);
+	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(lay.datagram_max, 1);
 	const uint64_t sum = lay.P > 1 ? c.sum_token : 0, sums = ALLREDUCES * sum, hand = c.hand_token;
 	auto in_pieces = [D](uint64_t bytes) { return bytes ? bytes + pieces_in(bytes, D) * PIECE_HELD : 0; };
 	// tokens of the steps kept and in flight: chunks of C tokens, generated steps of one

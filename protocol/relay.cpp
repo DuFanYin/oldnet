@@ -18,20 +18,19 @@
 
 // the same for a node's question and a client's: what each has of the others decides
 std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int most,
-			   const std::function<const Link &(int)> &link, const std::function<int(int)> &shard,
+			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears)
 {
-	const Link &to = link(n);
+	const Contact &to = contact(n);
 	const bool fresh = to.through >= 0 && now - to.through_t <= lay.ns(lay.set.gone_ms);
 	std::vector<int> can;
 	for (int x = 0; x < lay.N; x++)
-		if (x != self && x != n && link(x).there(lay, now))
+		if (x != self && x != n && contact(x).there(lay, now))
 			can.push_back(x);
-	auto sw = [&](int x) { return x >= 0 && x < lay.N && x < (int)lay.leaf.size() ? lay.leaf[x] : -1; };
 	std::vector<int> out = ask_order(
-		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return link(x).hears(lay, now); },
+		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).hears(lay, now); },
 		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : lay.near(shard(n), shard(x)) ? 1 : 0; },
-		[&](int x) { return sw(self) >= 0 && sw(x) == sw(self); }, [](int) { return false; });
+		[&](int x) { return lay.switch_of(self) >= 0 && lay.switch_of(x) == lay.switch_of(self); }, [](int) { return false; });
 	if ((int)out.size() > most)
 		out.resize(std::max(most, 0));
 	return out;
@@ -43,7 +42,7 @@ std::vector<int> relays_to(const Layout &lay, int self, int n, uint64_t now, int
 // from says nothing of the other way); and, when it is not there (not heard from at all for the time to find
 // a node gone), only every four periods. Without relay_direct, heard from at all is enough, every period. One
 // never heard from counts as heard when the asker started (since). When it does, relayed is now.
-bool Link::relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there)
+bool Contact::relay_due(const Layout &lay, uint64_t now, uint64_t since, bool is_there)
 {
 	const Settings &set = lay.set;
 	const uint64_t wait = 2 * lay.ns(set.poll_ms);
@@ -81,28 +80,37 @@ int relayed_from(const Msg &w)
 	return h.src;
 }
 
-// the nodes to ask through: up to `most` of those heard lately, those known to hear n first (relays_to). n is a
-// node or a client: what this node has of a client is in client_links, and a client is on no shard
-std::vector<int> NodeProtocol::relays(int n, int most)
+uint16_t relayed_kind(const Msg &w)
 {
-	static const Link none;
-	auto link = [this](int x) -> const Link & {
-		if (x < lay.N)
-			return directory[x].link;
-		auto it = client_links.find(x);
-		return it != client_links.end() ? it->second : none;
-	};
-	return relays_to(lay, id, n, now, most, link, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
+	if (w.h.type != K_RELAY || w.data.size() < sizeof(MsgHeader))
+		return 0;
+	MsgHeader h;
+	memcpy(&h, w.data.data(), sizeof(h));
+	return h.type;
 }
 
-// does a question to endpoint n also go through others: Link::relay_due, with what the directory has of a node,
+// the nodes to ask through: up to `most` of those heard lately, those known to hear n first (relays_to). n is a
+// node or a client: what this node has of a client is in client_contacts, and a client is on no shard
+std::vector<int> NodeProtocol::relays(int n, int most)
+{
+	static const Contact none;
+	auto contact = [this](int x) -> const Contact & {
+		if (x < lay.N)
+			return directory[x].contact;
+		auto it = client_contacts.find(x);
+		return it != client_contacts.end() ? it->second : none;
+	};
+	return relays_to(lay, id, n, now, most, contact, [this](int x) { return x < lay.N ? directory[x].shard : -1; });
+}
+
+// does a question to endpoint n also go through others: Contact::relay_due, with what the directory has of a node,
 // or what this node heard of a client (a client is there while heard from within Settings::gone_ms, as a
 // node is)
 bool NodeProtocol::relay_due_to(int n)
 {
 	if (n < lay.N)
-		return directory.link(n).relay_due(lay, now, started.value_or(now), there(n));
-	Link &l = client_links[n];
+		return directory.contact(n).relay_due(lay, now, started.value_or(now), there(n));
+	Contact &l = client_contacts[n];
 	return l.relay_due(lay, now, started.value_or(now), l.there(lay, now));
 }
 
@@ -140,12 +148,21 @@ void NodeProtocol::answer_via(int n, int through, Msg &&m, bool reliable)
 }
 
 // a message to pass on (it leaves as this node's: NodeProtocol::to), or one passed on to this node: taken as
-// if its sender had sent it here, answered through the node that passed it on
+// if its sender had sent it here, answered through the node that passed it on. A checkpoint's or a whole state's
+// pieces passed on go behind what else this node sends, as its own would (D3, checkpoints.cpp): at once, a window
+// of them would hold up this node's values.
 void NodeProtocol::relay_msg(Msg &&m)
 {
 	if (!set.relay)
 		return;
 	if (m.h.pos != id) {
+		const uint16_t k = relayed_kind(m);
+		if (k == K_CHECKPOINT || k == K_STATE) {
+			const int dst = m.h.pos;
+			up.add(Giving{ m.h.req_id, Name{}, dst }, dst, std::move(m), true);
+			pace();
+			return;
+		}
 		to(m.h.pos, std::move(m), false);
 		return;
 	}

@@ -25,7 +25,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	};
 	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "quiet_ms", &s.quiet_ms }, D{ "wait_in_ms", &s.wait_in_ms },
 			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
-			    D{ "link_mbit", &s.link_mbit }, D{ "scatter_ms", &s.scatter_ms }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
+			    D{ "scatter_ms", &s.scatter_ms }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
 			    D{ "load_retry_ms", &s.load_retry_ms } })
 		if (name == d.n) {
 			if (!num)
@@ -37,7 +37,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "chunks_kept", &s.chunks_kept }, I{ "chunks_in_flight", &s.chunks_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "ahead_kb", &s.ahead_kb }, I{ "pushers", &s.pushers },
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "n_pre", &s.n_pre },
-			    I{ "datagram_max", &s.datagram_max }, I{ "ctx", &s.ctx }, I{ "backoff_max", &s.backoff_max } })
+			    I{ "ctx", &s.ctx }, I{ "backoff_max", &s.backoff_max } })
 		if (name == d.n) {
 			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX)
 				return false;
@@ -52,7 +52,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    B{ "quiet_waits", &s.quiet_waits }, B{ "empty_checkpoint", &s.empty_checkpoint },
 			    B{ "holders_give", &s.holders_give }, B{ "said_written", &s.said_written },
 			    B{ "two_levels", &s.two_levels }, B{ "stuck_takes", &s.stuck_takes }, B{ "dead_ends", &s.dead_ends },
-			    B{ "allreduce_scatter", &s.allreduce_scatter } })
+			    B{ "allreduce_scatter", &s.allreduce_scatter }, B{ "transfer_values", &s.transfer_values },
+			    B{ "prompt_checkpoints", &s.prompt_checkpoints } })
 		if (name == d.n) {
 			if (!sw)
 				return false;

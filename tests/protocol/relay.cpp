@@ -1,7 +1,7 @@
 // The protocol's tests (main.cpp): the relay feature, a node's and a client's.
 #include "tests/protocol/harness.h"
 
-// What an endpoint heard from another and sent it (Link, relay.h), at the edges of its times (a poll period 1 s,
+// What an endpoint heard from another and sent it (Contact, relay.h), at the edges of its times (a poll period 1 s,
 // gone_ms 4 s): the other is there while heard from within gone_ms, and heard while heard from directly within two
 // periods; a question to it also goes through others once it has not been heard from directly for two periods, or
 // has not said for two periods that it hears this endpoint (relay_heard), and to one not there only every four
@@ -14,7 +14,7 @@ void test_link()
 	lay.set.relay_heard = true;
 	const uint64_t gone = lay.ns(lay.set.gone_ms), period = lay.ns(lay.set.poll_ms);
 	CHECK(gone == 4 * S && period == S);
-	Link l;
+	Contact l;
 	CHECK(!l.there(lay, 1 * S) && !l.hears(lay, 1 * S));	// never heard from
 	l.heard_from(10 * S, false, false);			// through others
 	CHECK(l.heard == 10 * S && l.direct == 0 && !l.hears(lay, 10 * S));
@@ -25,10 +25,10 @@ void test_link()
 	CHECK(!l.relay_due(lay, 20 * S + 2 * period, 0, true) && l.relayed == 0);
 	CHECK(l.relay_due(lay, 20 * S + 2 * period + 1, 0, true) && l.relayed == 20 * S + 2 * period + 1);
 	// never heard from: from when the asker started
-	Link never;
+	Contact never;
 	CHECK(!never.relay_due(lay, 30 * S + 2 * period, 30 * S, true) && never.relay_due(lay, 30 * S + 2 * period + 1, 30 * S, true));
 	// relay_heard: heard directly all along, and what was sent to it from 40 s on not said to be heard
-	Link p8;
+	Contact p8;
 	p8.heard_from(40 * S, true, false);
 	p8.sent_to(40 * S);
 	p8.sent_to(41 * S);
@@ -40,7 +40,7 @@ void test_link()
 	p8.heard_from(42 * S + 3, true, true);
 	CHECK(p8.unheard == 0 && !p8.relay_due(lay, 42 * S + 4, 0, true));
 	// not there (heard last at 50 s): through others, then only every four periods
-	Link away;
+	Contact away;
 	away.heard_from(50 * S, true, false);
 	const uint64_t t = 50 * S + gone + 1;
 	CHECK(!away.there(lay, t) && away.relay_due(lay, t, 0, false) && away.relayed == t);
@@ -56,8 +56,8 @@ void test_link()
 	Cap net;
 	ClientProtocol c(lay, net, lay.N, 1, { 5, 5 }, 4);
 	for (const auto &[x, h] : std::map<int, uint64_t>{ { 1, 9 * S }, { 2, 5 * S }, { 3, 10 * S }, { 4, 7 * S }, { 6, 6 * S }, { 7, 10 * S } }) {
-		n.directory.link(x).heard = h;
-		c.links[x].heard = h;
+		n.directory.contact(x).heard = h;
+		c.contacts[x].heard = h;
 	}
 	n.now = c.now = 10 * S;
 	auto round_from = [&](std::vector<int> v, int asker, int to, int most) {	// v round from asker's start for `to`
@@ -86,8 +86,8 @@ void test_link()
 	// next to shard 3 (1, 6 and 7, on shards 1, 2 and 3), round from each asker's start
 	for (int x = 1; x < lay.N; x++)
 		n.directory.learn(x, lay.home(x), true, 1);
-	n.directory.link(3).heard_from(10 * S, false, false, 4);
-	c.links[3].heard_from(10 * S, false, false, 4);
+	n.directory.contact(3).heard_from(10 * S, false, false, 4);
+	c.contacts[3].heard_from(10 * S, false, false, 4);
 	for (int most : { 1, 2, 3, 4, 6 }) {
 		lay.set.relays = most;
 		const std::vector<int> by_node = n.relays(3, most), cv = by_client(3);
@@ -100,17 +100,17 @@ void test_link()
 	}
 	// one heard directly lately comes first, before the one known to hear node 3 (only a message straight from a
 	// node says anything of the link to it); then the rest as before
-	n.directory.link(7).direct = 10 * S;
+	n.directory.contact(7).direct = 10 * S;
 	CHECK(n.relays(3, 2) == (std::vector<int>{ 7, 4 }));
-	n.directory.link(7).direct = 0;
+	n.directory.contact(7).direct = 0;
 	// the one that passed it on longer ago than gone_ms is not known to hear it
 	n.now = 10 * S + 4 * S + 1;
-	n.directory.link(3).heard = n.now;
-	n.directory.link(4).heard = n.directory.link(1).heard = n.now;
+	n.directory.contact(3).heard = n.now;
+	n.directory.contact(4).heard = n.directory.contact(1).heard = n.now;
 	CHECK(n.relays(3, 1) == std::vector<int>{ 1 });	// node 4 (shard 0) is not next to shard 3
 	// a node's question to a client (endpoint 8): the node that passed on a message from it within gone_ms first
 	// (node 4); a client is on no shard, so then the others there (nodes 1 and 3) round from the node's start
-	n.client_links[8].heard_from(n.now, false, false, 4);
+	n.client_contacts[8].heard_from(n.now, false, false, 4);
 	{
 		std::vector<int> want{ 4 };
 		for (int x : round_from({ 1, 3 }, 0, 8, 2))
@@ -119,7 +119,7 @@ void test_link()
 	}
 	// a client also takes the nodes that said they heard from node 3 within gone_ms (ask_neighbours)
 	lay.set.relays = 1;
-	c.links[3].through = -1;
+	c.contacts[3].through = -1;
 	c.hearers[3][6] = 9 * S;
 	c.hearers[3][1] = 5 * S;	// gone_ms before 10 s: not
 	CHECK(by_client(3) == std::vector<int>{ 6 });
@@ -175,7 +175,7 @@ void test_relay_direct()
 			from(t * S, 3, -1);
 			from(t * S + 1, 1, 2);
 		}
-		CHECK(n.there(1) && n.directory[1].link.heard == 6 * S + 1);
+		CHECK(n.there(1) && n.directory[1].contact.heard == 6 * S + 1);
 		CHECK(!relayed(3 * S + 2));			// heard directly a period ago
 		CHECK(relayed(6 * S + 2) == direct);		// directly four periods ago, through 2 since
 		// nothing at all from node 1 after 6 s
@@ -246,7 +246,7 @@ void test_relay_client()
 		if (t > 2)
 			poll(t * S + 1, 2);
 	}
-	CHECK(n.client_links.count(cl) && n.client_links[cl].direct == 2 * S && n.client_links[cl].heard == 6 * S + 1);
+	CHECK(n.client_contacts.count(cl) && n.client_contacts[cl].direct == 2 * S && n.client_contacts[cl].heard == 6 * S + 1);
 	CHECK(!relayed(3 * S + 2));	// heard directly a period ago
 	CHECK(relayed(6 * S + 2));	// directly four periods ago, through 2 since
 	// heard directly again: directly only
@@ -255,9 +255,9 @@ void test_relay_client()
 	// not heard of for expire_s: forgotten at the next period
 	const uint64_t later = 7 * S + (uint64_t)(lay.set.expire_s * 1e9);
 	n.tick(later);
-	CHECK(n.client_links.count(cl));
+	CHECK(n.client_contacts.count(cl));
 	n.tick(later + 2 * S);
-	CHECK(!n.client_links.count(cl));
+	CHECK(!n.client_contacts.count(cl));
 }
 
 // relay_heard: that a node is heard directly says nothing of whether it hears this one. A node asks another through
@@ -312,8 +312,8 @@ void test_relay_heard()
 		};
 		for (int x : { 1, 2, 3 })
 			from(2 * S, x, true, -1);
-		CHECK(n.directory[1].link.unheard == 0);
-		CHECK(!relayed(2 * S + 2) && heard && n.directory[1].link.unheard == 2 * S + 2);
+		CHECK(n.directory[1].contact.unheard == 0);
+		CHECK(!relayed(2 * S + 2) && heard && n.directory[1].contact.unheard == 2 * S + 2);
 		// from 3 s on node 1 is heard directly every second, but it does not hear this node, and says so
 		for (uint64_t t = 3; t <= 5; t++) {
 			for (int x : { 2, 3 })
@@ -322,17 +322,17 @@ void test_relay_heard()
 			if (t == 4)
 				CHECK(!relayed(4 * S + 2));	// two periods after the first message to it: not past them
 		}
-		CHECK(n.directory[1].link.unheard == 2 * S + 2 && n.directory[1].link.direct == 5 * S);
+		CHECK(n.directory[1].contact.unheard == 2 * S + 2 && n.directory[1].contact.direct == 5 * S);
 		CHECK(relayed(5 * S + 2) == on && heard);	// past them: through others too, while heard directly
 		// node 1 says it heard this node: directly only
 		from(6 * S, 1, true, -1);
-		CHECK(n.directory[1].link.unheard == 0 && !relayed(6 * S + 2) && n.directory[1].link.unheard == 6 * S + 2);
+		CHECK(n.directory[1].contact.unheard == 0 && !relayed(6 * S + 2) && n.directory[1].contact.unheard == 6 * S + 2);
 		// what node 2 passes on from node 1, saying it heard this node, does not count
 		for (uint64_t t = 7; t <= 9; t++) {
 			from(t * S, 1, false, -1);
 			from(t * S + 1, 1, true, 2);
 		}
-		CHECK(n.directory[1].link.unheard == 6 * S + 2 && n.directory[1].link.direct == 9 * S);
+		CHECK(n.directory[1].contact.unheard == 6 * S + 2 && n.directory[1].contact.direct == 9 * S);
 		CHECK(relayed(9 * S + 2) == on && heard_relays);
 		// to a node heard directly within two periods (2, at 9 s + 1, as the relay): HEARD; not (3, at 5 s)
 		io.out.clear();
@@ -490,17 +490,17 @@ void test_relay_heard_client()
 		};
 		nodes(2 * S);
 		poll(2 * S + 1, true);	// answered directly: unheard from then
-		CHECK(n.client_links[cl].unheard == 2 * S + 1 && !relayed(2 * S + 2));
+		CHECK(n.client_contacts[cl].unheard == 2 * S + 1 && !relayed(2 * S + 2));
 		// heard directly every second from 3 s on, but the client does not say it hears this node
 		for (uint64_t t = 3; t <= 5; t++) {
 			nodes(t * S);
 			poll(t * S + 1, false);
 		}
-		CHECK(n.client_links[cl].direct == 5 * S + 1 && n.client_links[cl].unheard == 2 * S + 1);
+		CHECK(n.client_contacts[cl].direct == 5 * S + 1 && n.client_contacts[cl].unheard == 2 * S + 1);
 		CHECK(relayed(5 * S + 2) == on);
 		nodes(6 * S);
 		poll(6 * S + 1, true);	// it says it does (the poll's answer starts a new count): directly only
-		CHECK(n.client_links[cl].unheard == 6 * S + 1 && !relayed(6 * S + 2));
+		CHECK(n.client_contacts[cl].unheard == 6 * S + 1 && !relayed(6 * S + 2));
 	}
 	// the client's messages say whether it heard the node directly within two periods
 	Layout lay = layout_of(2, 2, 8, 2, 0);
@@ -563,14 +563,14 @@ void test_client_relay_heard()
 		};
 		for (int x = 0; x < lay.N; x++)
 			from(1 * S + 1, x, true);
-		CHECK(c.links[1].unheard == 0 && !relayed(1 * S + 2) && c.links[1].unheard == 1 * S + 2);
+		CHECK(c.contacts[1].unheard == 0 && !relayed(1 * S + 2) && c.contacts[1].unheard == 1 * S + 2);
 		for (uint64_t t = 2; t <= 4; t++) {
 			for (int x = 0; x < lay.N; x++)
 				from(t * S, x, x != 1);
 			if (t == 3)
 				CHECK(!relayed(3 * S + 2));	// two periods after the first message to it: not past them
 		}
-		CHECK(c.links[1].unheard == 1 * S + 2 && c.links[1].direct == 4 * S && relayed(4 * S + 2) == on);
+		CHECK(c.contacts[1].unheard == 1 * S + 2 && c.contacts[1].direct == 4 * S && relayed(4 * S + 2) == on);
 		// the client's answer to a question that came directly: through others too on the same terms
 		auto pulled = [&](uint64_t t) {	// node 1 pulls the request directly: answered through others too?
 			Msg q = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
@@ -588,7 +588,7 @@ void test_client_relay_heard()
 		};
 		CHECK(pulled(4 * S + 3) == on);
 		from(5 * S, 1, true);
-		CHECK(c.links[1].unheard == 0 && !relayed(5 * S + 2) && !pulled(5 * S + 3));
+		CHECK(c.contacts[1].unheard == 0 && !relayed(5 * S + 2) && !pulled(5 * S + 3));
 		// a poll's answer with HEARD is taken as one
 		Record r;
 		r.shard = 3;
@@ -604,7 +604,8 @@ void test_client_relay_heard()
 // The relay feature in the middle: a message for another node is passed on as this node's (its
 // receiver answers through this node; a runtime would otherwise take this node's address for the
 // asker's); one for this node is handled as if it came from the node inside, and the answer goes
-// back the way it came; a relay inside a relay is not
+// back the way it came; a relay inside a relay is not. A checkpoint or a whole state passed on goes behind what else
+// this node sends (D3)
 void test_relay_middle()
 {
 	Layout lay = layout_of(2, 2, 8, 2, 0);
@@ -637,13 +638,30 @@ void test_relay_middle()
 	CHECK(io.out.size() == 1 && io.out[0].first == 1 && io.out[0].second.h.type == K_RELAY && io.out[0].second.h.pos == 0);
 	CHECK(unpack_inner(io.out[0].second.data, inner) && inner.h.type == K_REQUEST && inner.h.src == 4 &&
 	      inner.h.bytes == inner.data.size());
-	CHECK(n.via == -1 && n.directory[0].link.heard == 3 * S && n.directory[0].link.direct == 0 && n.directory[1].link.direct == 3 * S);
+	CHECK(n.via == -1 && n.directory[0].contact.heard == 3 * S && n.directory[0].contact.direct == 0 && n.directory[1].contact.direct == 3 * S);
 	Msg twice = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
 	twice.h.src = 0;
 	twice.h.pos = 4;
 	twice.data = pack_inner(pull);
 	relay(4, twice);
 	CHECK(io.out.empty());
+	// a checkpoint or a whole state passed on whole goes behind what else this node sends (D3), over its connection:
+	// with its link up busy, not at once; the small pull at once still
+	n.up.set_free_at(3 * S + 100 * MS);
+	for (uint16_t k : { (uint16_t)K_CHECKPOINT, (uint16_t)K_STATE }) {
+		Msg big = make_msg(k, 1, 0, 0, 0);
+		big.h.src = 0;
+		big.data.assign(3 * lay.datagram_max, 1);
+		relay(6, big);
+		CHECK(io.out.empty() && n.up.queued().size() == 1 && n.up.queued().back().reliable && n.up.queued().back().dst == 6);
+		const int reliably = io.reliably;
+		n.link_free(3 * S + 100 * MS);
+		CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.reliably == reliably + 1 && io.out[0].second.data == pack_inner(big) &&
+		      n.up.queued().empty());
+		n.up.set_free_at(3 * S + 100 * MS);
+	}
+	relay(6, pull);
+	CHECK(io.out.size() == 1 && io.out[0].first == 6);
 	lay.set.relay = false;		// the feature off
 	relay(6, pull);
 	CHECK(io.out.empty());

@@ -28,10 +28,14 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 14;	// 14: a "no"'s progress word, a record's catching-up bit, WANT_SAY, a
-					// value's pieces passed on as datagrams, checkpoints named and in pieces
-					// as values are, partial sums and sums in slices (a name's slice in the
-					// header's to, wants' and names' slice byte, IN_TURN) (13: a record says which
+constexpr uint16_t MSG_VERSION = 16;	// 16: a checkpoint or whole state at its taker's pace (a burst unasked,
+					// the rest pulled a window at a time), a Want's bitmap from its first piece;
+					// 15: the whole state named (V_STATE) and in pieces, a K_STATE without
+					// data saying it is on its way, a snapshot's values (14: a "no"'s progress
+					// word, a record's catching-up bit, WANT_SAY, a value's pieces passed on as
+					// datagrams, checkpoints named and in pieces as values are, partial sums and
+					// sums in slices (a name's slice in the header's to, wants' and names' slice
+					// byte, IN_TURN); 13: a record says which
 					// of its checkpoints are written (CheckpointSaid::written) and whether the node
 					// pulls one (Said::getting), a poll the level below the common checkpoint, the
 					// last stage's step and the holders of a shard's checkpoints (PollData); 12: a

@@ -37,7 +37,8 @@ target_link_libraries(model ggml ggml-base ggml-cpu)
 # protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock
 add_library(protocol STATIC protocol/settings.cpp protocol/layout.cpp protocol/division.cpp protocol/msg.cpp
             protocol/node.cpp protocol/record.cpp protocol/values.cpp protocol/steps.cpp protocol/push.cpp protocol/pieces.cpp
-            protocol/relay.cpp protocol/client.cpp protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp)
+            protocol/relay.cpp protocol/client.cpp protocol/checkpoints.cpp protocol/admit.cpp protocol/directory.cpp
+            protocol/link.cpp)
 
 # simulator/: the protocol in one process, with a made-up network and compute and virtual time
 add_executable(simulate simulator/main.cpp simulator/options.cpp simulator/faults.cpp simulator/run.cpp

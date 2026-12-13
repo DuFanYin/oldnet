@@ -6,7 +6,8 @@
 // D1 The checkpoint X(q, i): shard q's state after step i, with the tokens of the steps up to i that the node
 //    taking it has (on stage 0 and the last stage the generated tokens; on the others usually none). Values
 //    are fixed (a value's name decides its bits), so it does not depend on the attempt it was taken in. Taken at
-//    the prompt's last step and every Settings::checkpoint_every generated tokens after it, on every shard alike.
+//    the prompt's last step and every Settings::checkpoint_every generated tokens after it, on every shard alike,
+//    and in the prompt after every chunks_kept chunks (prompt_checkpoints).
 //    X(q, -1) is the empty state: every node holds it, it has no bytes and is never pulled (empty_checkpoint).
 // D2 The holders of X(q, i): the nodes that hold it, whatever shard they are on (holders_give; without it, only
 //    the givers: the nodes on q and those whose storage holds q by the layout, Layout::gives_checkpoint). The
@@ -15,16 +16,26 @@
 //    directory's nodes on q and storers of q, and those its client told it of (holders_give: a holder off the
 //    layout is known by the client's telling, C2).
 // D3 On its way: a checkpoint goes in pieces as a value does, behind everything else its node sends: its pieces
-//    leave only when the node's link up is free, as it reckons. A node giving one to a node (reading it, its pieces
-//    waiting or not yet off its link up) does not give it to that node again meanwhile, nor says it is not here: it
-//    says it is coming, and for how long more (NAME_COMING), as of a value.
+//    leave only when the node's link up is free, as it reckons; and at its taker's pace: unasked, its first pieces
+//    alone (a millisecond of the link), the taker asking the rest a window at a time, so that what comes to its
+//    link down from all its givers together is at most what it takes in a trip and a millisecond (bulk_asks). A
+//    node giving one to a node (reading it, its pieces waiting or not yet off its link up) does not give it to that
+//    node again meanwhile, nor says it is not here: it says it is coming, and for how long more (NAME_COMING), as
+//    of a value; what is asked by piece it sends, but a piece still waiting for that taker it does not queue
+//    again: it says those are coming and for how long more, and the taker counts the giver gone only gone_ms
+//    after that (Coming::Asked::told). A whole state given (state transfer, steps.cpp) goes the same way, and so
+//    does what a node passes on of either (relay.cpp).
 //
 // C1 Take and keep: a node on q that has done a checkpoint step, its state usable, takes a snapshot and keeps
 //    it, unless the step is older than the drop line (C4); the shard's pusher sends it, in pieces, to the storers
-//    off the shard. A node keeps every checkpoint it is sent or pulls (without holders_give: while it is a giver
-//    of its shard), unless it is older than the drop line; it pulls the pieces it lost from the node they came
-//    from (one it cannot have of that node is one copy less: a matter of budget). The storage may refuse one;
-//    one it has not written yet is lost with the process.
+//    off the shard, its link serving the copies in the order begun, behind all else it sends, a copy begun when
+//    the link has room: of the newest a node could start from were the shard lost (C6's bound as the pusher knows
+//    it), else the oldest, past those out or on their way; else the newest to more storers (push_next,
+//    push_choose); looked for each tick, so a node that becomes the pusher sends those it holds. A node keeps every
+//    checkpoint it is sent or pulls (without holders_give: while it is a giver of its shard), unless it is older
+//    than the drop line; of one that comes in pieces it asks the rest of the node they came from, at its own pace
+//    (D3; one it cannot have of that node is one copy less: a matter of budget). The storage may refuse one; one it
+//    has not written yet is lost with the process.
 // C2 Tell: in answer to a client's poll, the checkpoints it holds of the polled request, each with whether its
 //    storage has written it (said_written: without it, each as written). The client tells a node without a
 //    usable state the holders it counts of its shard's checkpoints (holders_give).
@@ -43,7 +54,7 @@
 //    from -1, the checkpoint of the attempt's start or of the common checkpoint, and those the client told it
 //    holders of; its own at an equal step. One with a state takes only one farther on than it, and one far behind
 //    only its own. Meanwhile its record says its state usable, a stuck node's not. A pulled one is asked of its
-//    holders one at a time, what is missing of it pulled by piece from the holder it came from; when every holder
+//    holders one at a time, the rest asked by piece of the holder it came from; when every holder
 //    that is there has said it has not, the step is at a dead end, and the next farthest is taken (one whose
 //    holders all said so is not taken again until another is known). When there is nothing to take, its record
 //    says unusable. A checkpoint is read off the node's loop and taken when read if it is still the one; a pulled
@@ -55,11 +66,16 @@
 // ---- D1 the checkpoint
 
 // D1: a checkpoint is taken after the prompt's last step and every checkpoint_every generated tokens after it; not
-// after the request's last step (nothing comes after it)
+// after the request's last step (nothing comes after it). In the prompt (prompt_checkpoints), after every
+// chunks_kept chunks: R3 keeps a value until the last stage is chunks_kept chunks past its step, so the newest
+// checkpoint at or below the last stage's step has every value of the steps after it still kept (before the first
+// one, the empty state has)
 bool NodeProtocol::checkpoint_step(const RequestState &c, int32_t i) const
 {
-	if (set.checkpoint_every <= 0 || c.known.M < 1 || i < c.known.M - 1 || i >= c.known.last)
+	if (set.checkpoint_every <= 0 || c.known.M < 1 || i < 0 || i >= c.known.last)
 		return false;
+	if (i < c.known.M - 1)
+		return set.prompt_checkpoints && (i + 1) % std::max(set.chunks_kept, 1) == 0;
 	return (i - (c.known.M - 1)) % set.checkpoint_every == 0;
 }
 
@@ -89,47 +105,42 @@ bool NodeProtocol::keeps_checkpoints_of(int32_t q) const
 // ---- D3 on its way
 
 // D3: a checkpoint pulled that this node has goes later, in pieces as a value goes (pieces.h): those the pull
-// wants by piece (WANT_THESE), else all of them (a checkpoint is asked of one giver at a time, C6: the question
-// is answered with it), behind what else this node sends; the way the pull came. Its bytes are read off the loop,
-// once for every node that pulls it meanwhile; given lately, they are still here (given), for the pieces pulled
-// again. One on its way to the node that pulls (being read, its pieces waiting for this node's link up or not yet
-// off it) is neither read nor sent again: the answer says it is coming (NAME_COMING), as of a value. False: it is
-// not here.
-bool NodeProtocol::give_checkpoint(const RequestState &c, const Want &w, int src)
+// wants by piece (WANT_THESE: a window the taker asks, or those it lost), else its first ones, the rest at the
+// taker's pace (a checkpoint is asked of one giver at a time, C6: the question is answered with it), behind what
+// else this node sends; the way the pull came. Its bytes are read off the loop, once for every node that pulls it
+// meanwhile; given lately, they are still here (given), for the pieces asked. One on its way to the node that
+// pulls the whole (being read, its pieces waiting for this node's link up or not yet off it) is neither read nor
+// sent again: the answer says it is coming (NAME_COMING), as of a value; so are pieces asked that wait here still for
+// that node (waiting: they are not queued again). False: it is not here.
+bool NodeProtocol::give_checkpoint(const RequestState &c, const Want &w, int src, bool *waiting)
 {
 	const Name &n = w.name;
 	auto it = checkpoints.find(c.id);
 	if (it == checkpoints.end() || !it->second.count({ n.at, n.step }))
 		return false;
-	if (!checkpoint_coming({ c.id, n.at, n.step, src })) {
+	if (w.how == WANT_THESE || !given_coming({ c.id, n, src })) {
 		Want all = w;
 		if (all.how != WANT_THESE)
 			all.how = WANT_ALL;
-		auto g = given.find({ c.id, n.at, n.step });
-		if (g != given.end()) {
-			answer_checkpoint(c, n.at, n.step, src, via, *g->second, all);
+		if (auto g = up.bytes(c.id, n)) {
+			answer_checkpoint(c, n.at, n.step, src, via, *g, all, waiting);
 			pace();
 		} else
-			read_checkpoint(c.id, n.at, n.step).to.emplace(std::make_pair(src, via), std::move(all));
+			read_checkpoint(c.id, n.at, n.step).to[{ src, via }].push_back(std::move(all));
 	}
 	return true;
 }
 
 // D3: what node src wants of checkpoint X(q, step), its bytes `data`, the way its pull came (through)
 void NodeProtocol::answer_checkpoint(const RequestState &c, int32_t q, int32_t step, int src, int through, const std::vector<char> &data,
-				     const Want &w)
+				     const Want &w, bool *waiting)
 {
 	Msg a = msg(K_CHECKPOINT, c.id, c.attempt);
 	set_name(a.h, Name{ V_CHECKPOINT, 0, q, step });
-	a.data = data;
-	const bool these = w.how == WANT_THESE;
-	const size_t bytes = send_checkpoint({ c.id, q, step, src }, through, a, these ? &w : nullptr, false);
+	const size_t bytes = send_given({ c.id, Name{ V_CHECKPOINT, 0, q, step }, src }, through, a.h, data, w.how == WANT_THESE ? &w : nullptr,
+					waiting);
 	counts.checkpoints_answered++;
 	counts.checkpoints_answered_bytes += bytes;
-	if (these) {	// by piece
-		counts.repaired += pieces_in(bytes, (size_t)set.datagram_max);
-		counts.repaired_bytes += bytes;
-	}
 }
 
 // D3: a checkpoint read from the storage off the loop, once for whoever asks while it is read
@@ -142,10 +153,10 @@ NodeProtocol::Reading &NodeProtocol::read_checkpoint(uint32_t req_id_, int32_t q
 }
 
 // D3, C6: read: sent to each node that pulled it meanwhile, the pieces it wants, the way its pull came (as an
-// answer given at once: through the node that passed the pull on), and started from if it is still the one this
-// node would start from. C4: one that could not be read, or that is not whole, is forgotten (a pull of it is then
-// told it is not here): kept, it would be started from and pulled again and again, and the node's record would
-// say its state usable all along.
+// answer given at once: through the node that passed the pull on), a pusher's copy (C1), and started
+// from if it is still the one this node would start from. C4: one that could not be read, or that is not whole,
+// is forgotten (a pull of it is then told it is not here): kept, it would be started from and pulled again and
+// again, and the node's record would say its state usable all along.
 void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
 {
 	now = t;
@@ -163,10 +174,14 @@ void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q,
 	if (it == requests.end())
 		return;
 	RequestState &c = it->second;
-	if (!rd.to.empty()) {
-		given[{ c.id, q, step }] = std::make_shared<const std::vector<char>>(data);
-		for (const auto &[k, w] : rd.to)
-			answer_checkpoint(c, q, step, k.first, k.second, data, w);
+	if (!rd.to.empty() || !rd.push.empty()) {
+		const Name n{ V_CHECKPOINT, 0, q, step };
+		up.keep(c.id, n, std::make_shared<const std::vector<char>>(data));
+		for (const auto &[k, ws] : rd.to)
+			for (const Want &w : ws)
+				answer_checkpoint(c, q, step, k.first, k.second, data, w);
+		for (int x : rd.push)
+			push_copy(c, n, x, data);
 		pace();
 	}
 	if (rd.start && q == shard) {
@@ -176,129 +191,109 @@ void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q,
 	}
 }
 
-// D3: a checkpoint to node x (g), after everything that waits for this node's link up: its pieces (those w wants;
-// all without w) straight to x; whole and reliably through the node a pull came through (as any answer given at
-// once goes, relay.cpp); an answer also through others, whole, when x is not heard directly (relay_heard). Queued
-// only: the caller paces them (pace) once it has queued all it sends. Returns the bytes of data sent.
-size_t NodeProtocol::send_checkpoint(const Giving &g, int through, const Msg &m, const Want *w, bool push)
+// D3: a checkpoint or a whole state to node x (g), after everything that waits for this node's link up (a pushed
+// copy, C1: behind all but the copies begun after it, Uplink::add): its pieces that w wants, or unasked (w none: a
+// push, a state given, the answer to a pull of the whole) its first ones, as many as a millisecond of this node's
+// link takes (burst_pieces): x asks the rest at its own pace (bulk_asks). Straight to x; each reliably through the
+// node a pull came through (as any answer given at once goes, relay.cpp; the node passes them on in its own paced
+// lane, relay_msg); an answer also through others when x is not heard directly (relay_heard), but not a pushed copy:
+// no one asked for it. Of a message of header h and `data`, only the bytes of the pieces sent copied. A piece w
+// wants that waits here still for x is not queued again (waiting: one did): x asked again only because nothing came
+// for a while, and is told it is coming (pull_msg). Queued only: the caller paces them (pace) once it has queued all
+// it sends. Returns the bytes of data sent.
+size_t NodeProtocol::send_given(const Giving &g, int through, const MsgHeader &h, const std::vector<char> &data, const Want *w,
+				bool *waiting)
 {
-	const int x = std::get<3>(g);
-	Going &o = going[g];
+	const int x = std::get<2>(g);
+	Want left;
+	w = up.begin(now, g, (int)pieces_in(data.size(), (size_t)lay.datagram_max), w, left, waiting);
 	size_t bytes = 0;
-	auto add = [&](int dst, Msg &&a, bool reliable) {
-		bytes += a.h.type == K_RELAY ? m.data.size() : a.data.size();
-		later.push_back(Later{ g, dst, std::move(a), reliable });
-		o.waiting++;
+	auto add = [&](int dst, Msg &&a, size_t data, bool reliable, int piece) {
+		bytes += data;
+		up.add(g, dst, std::move(a), reliable, piece);
 	};
-	if (!push && through >= 0 && through != x && set.relay)
-		add(through, relay_wrap(msg(K_RELAY), x, m), true);
+	auto index = [](const Msg &p) { return p.h.part ? (int)(p.h.part & 0xffff) : -1; };
+	Want first;
+	if (!w) {
+		first.name = std::get<1>(g);
+		first.how = WANT_THESE;
+		first.count = (uint16_t)std::min<size_t>(pieces_in(data.size(), (size_t)lay.datagram_max), 0xffff);
+		const int b = std::min<int>(burst_pieces(lay), first.count);
+		first.pieces.assign((size_t)(b + 7) / 8, 0);
+		for (int i = 0; i < b; i++)
+			first.pieces[(size_t)i / 8] |= (uint8_t)(1u << (i % 8));
+	}
+	auto whole = [&] {
+		Msg a;
+		a.h = h;
+		a.data = data;
+		return a;
+	};
+	std::vector<Msg> ps;
+	if (data.size() <= (size_t)lay.datagram_max) {		// one datagram, as it is
+		ps.push_back(whole());
+		ps.back().h.part = 0;
+	} else
+		ps = pieces_of(h, data, (size_t)lay.datagram_max, w ? w : &first);
+	if (ps.empty() && !w)	// more pieces than a value can have: whole
+		add(x, whole(), data.size(), true, -1);
+	auto wrapped = [&](int r) {
+		for (const Msg &p : ps)
+			add(r, relay_wrap(msg(K_RELAY), x, p), p.data.size(), true, index(p));
+	};
+	if (through >= 0 && through != x && set.relay)
+		wrapped(through);
 	else {
-		if (!push && set.relay_heard && relay_due_to(x))
-			for (int r : relays(x, set.relays))
-				add(r, relay_wrap(msg(K_RELAY), x, m), true);
-		std::vector<Msg> ps = pieces_of(Msg(m), (size_t)set.datagram_max, w);
-		if (ps.empty() && !w)	// more pieces than a value can have: whole
-			add(x, Msg(m), true);
-		for (Msg &p : ps)
-			add(x, std::move(p), false);
+		if (!up.pushed(g) && set.relay_heard && relay_due_to(x))	// through one other node too, as a value is
+			if (const int r = relay_for(x); r >= 0)
+				wrapped(r);
+		for (Msg &p : ps) {
+			const int i = index(p);
+			add(x, std::move(p), p.data.size(), false, i);
+		}
 	}
 	return bytes;
 }
 
-// D3: what waits for this node's link up goes once the link is free, as this node reckons it (all else it sent has
-// left it), a millisecond of it at a time: a value made meanwhile waits behind that much at most. The protocol
-// paces it, not the network (a second queue, a socket's priority), so that it goes alike in the simulation and the
-// runtime, by the same reckoning that says what is on its way (in_flight). It asks to be woken when the link
-// is free again (Net::wake_at), and goes on at its ticks too.
+// D3: what waits for this node's link up goes once the link is free (Uplink::pace), each as this node sends it; it asks
+// to be woken when the link is free again (Net::wake_at), and goes on at its ticks too
 void NodeProtocol::pace()
 {
-	if (!later.empty() && up_free <= now) {
-		const uint64_t end = now + lay.ns(1);
-		uint64_t t = now;
-		while (!later.empty() && t < end) {
-			const int dst = later.front().dst;
-			if (later.front().reliable) {
-				Later a = std::move(later.front());
-				later.pop_front();
-				t += link_ns(a.m.data.size());
-				to(dst, std::move(a.m), true);
-				Going &o = going[a.g];
-				o.waiting--;
-				o.until = up_free;
-				continue;
-			}
-			std::vector<Msg> ps;	// to one node, at once: the network may take them together
-			std::vector<Giving> gs;
-			while (!later.empty() && t < end && later.front().dst == dst && !later.front().reliable) {
-				t += link_ns(later.front().m.data.size());
-				ps.push_back(std::move(later.front().m));
-				gs.push_back(later.front().g);
-				later.pop_front();
-			}
-			send_these(dst, std::move(ps));
-			for (const Giving &g : gs) {
-				Going &o = going[g];
-				o.waiting--;
-				o.until = up_free;
-			}
-		}
-	}
-	if (!later.empty() && (wake <= now || up_free < wake)) {
-		wake = std::max(up_free, now + 1);
-		net.wake_at(wake);
-	}
+	if (const uint64_t w = up.pace(now, [&](int x, Msg &&m) { to(x, std::move(m), true); },
+				       [&](int x, std::vector<Msg> &&ps) { send_these(x, std::move(ps)); }))
+		net.wake_at(w);
 }
 
 void NodeProtocol::link_free(uint64_t t)
 {
 	now = t;
-	wake = 0;
-	if (started)
-		pace();
+	up.woken();
+	if (!started)
+		return;
+	pace();
+	for (auto &[r, c] : requests)
+		push_next(c);
 }
 
-// D3: a checkpoint on its way to node x (g): being read for it, its datagrams waiting for this node's link up, or
-// not yet off it
-bool NodeProtocol::checkpoint_coming(const Giving &g) const
+// D3: a checkpoint or a whole state on its way to node x (g): being read for it, its datagrams waiting for this
+// node's link up, or not yet off it
+bool NodeProtocol::given_coming(const Giving &g) const
 {
-	const auto &[r, q, step, x] = g;
-	auto rd = reading.find({ r, q, step });
+	const auto &[r, n, x] = g;
+	auto rd = n.kind == V_CHECKPOINT ? reading.find({ r, n.at, n.step }) : reading.end();
 	if (rd != reading.end())
 		for (const auto &[k, w] : rd->second.to)
 			if (k.first == x)
 				return true;
-	auto it = going.find(g);
-	return it != going.end() && (it->second.waiting > 0 || now < it->second.until);
+	return up.on_its_way(now, g);
 }
 
 // D3: when it will have left this node's link up, as it reckons now (being read: as if it were read now, behind
 // all that waits)
-uint64_t NodeProtocol::checkpoint_until(const Giving &g) const
+uint64_t NodeProtocol::given_until(const Giving &g) const
 {
-	uint64_t t = std::max(up_free, now), last = 0;
-	for (const Later &l : later) {
-		t += link_ns(l.m.data.size());
-		if (l.g == g)
-			last = t;
-	}
-	auto it = going.find(g);
-	if (it != going.end() && it->second.waiting > 0)
-		return last;
-	const auto &[r, q, step, x] = g;
-	if (reading.count({ r, q, step }))
-		return t;
-	return it != going.end() ? it->second.until : now;
-}
-
-// C4: what waits to go of a request's checkpoints older than `below` goes no more (they are dropped)
-void NodeProtocol::unsend(uint32_t req_id_, int32_t below)
-{
-	std::erase_if(later, [&](const Later &l) {
-		if (std::get<0>(l.g) != req_id_ || std::get<2>(l.g) >= below)
-			return false;
-		going[l.g].waiting--;
-		return true;
-	});
+	const auto &[r, n, x] = g;
+	return up.until(now, g, n.kind == V_CHECKPOINT && reading.count({ r, n.at, n.step }));
 }
 
 // ---- C1 take and keep
@@ -332,22 +327,132 @@ void NodeProtocol::take_checkpoint(RequestState &c, int32_t step)
 
 // C1: the snapshot for a checkpoint is in: kept here, and sent by the shard's pusher of its output (push.cpp) to the
 // nodes off the shard that store it by the layout (each its own copy, the storage takes the checkpoint itself), in
-// pieces, behind everything else this node sends (D3)
+// pieces, behind everything else this node sends (D3), the copies in the order begun (push_next)
 void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 {
 	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
-	if (set.pushers > 0 && pushes_by_record(c, id, true)) {
-		Msg m = msg(K_CHECKPOINT, c.id, c.attempt);
-		set_name(m.h, Name{ V_CHECKPOINT, 0, shard, c.state.done });
-		m.data = data;
-		given[{ c.id, shard, c.state.done }] = std::make_shared<const std::vector<char>>(data);	// for the pieces lost
-		for (int n : directory.storers_off(shard)) {
-			counts.checkpoints_pushed++;
-			counts.checkpoints_pushed_bytes += send_checkpoint({ c.id, shard, c.state.done, n }, -1, m, nullptr, true);
+	const int32_t step = c.state.done;
+	const bool pushes = set.pushers > 0 && pushes_by_record(c, id, true);
+	const std::pair<uint32_t, Name> b{ c.id, Name{ V_CHECKPOINT, 0, shard, step } };
+	if (pushes)	// its bytes for a copy begun now and the pieces its taker asks
+		up.keep(b.first, b.second, std::make_shared<const std::vector<char>>(data));
+	keep_checkpoint(c.id, shard, step, std::move(data));
+	if (!pushes)
+		return;
+	push_next(c);
+	if (std::none_of(c.checkpoints.copies.begin(), c.checkpoints.copies.end(), [&](const auto &p) { return p.step == step; }))
+		up.forget(b.first, b.second);	// read again when its turn comes
+}
+
+// C1, D3: a pusher's checkpoints go to the storers off its shard so that one whole copy is out of the shard as soon as
+// its link allows, and none waits on a storer that is slow or silent. Its link serves the copies in the order begun,
+// behind everything else it sends (Uplink::add): a copy begun later goes only when none begun before it has pieces
+// waiting, so the first is as quick as alone (shared, a copy to each of s storers of each of k checkpoints taken
+// meanwhile would each have 1/(s k) of what the link has left after the values, and none would be whole until all
+// are), and one whose storer asks nothing holds back none of the others (one at a time, it held them all for up to
+// gone_ms). A copy begins once none on its way has pieces waiting here (the link has room: it holds the bytes of the
+// copies it serves, no more): of the checkpoint push_choose says, to the storer next in its round, its bytes read
+// again if they are no longer here. A copy ends once its last piece has left this
+// node (the rest its taker asks again, if lost, as of any), or nothing of it was asked for gone_ms after the last of
+// it left (its taker gone, or keeping it no more), or it is older than the drop line. Called each tick and whenever
+// the link is free, not only when a checkpoint is taken: a node that becomes its shard's pusher (the one before it
+// gone) sends those it holds, though it takes none then.
+void NodeProtocol::push_next(RequestState &c)
+{
+	auto &k = c.checkpoints;
+	const int32_t line = drop_line(c);
+	bool room = true;
+	std::erase_if(k.copies, [&](auto &p) {
+		const Giving g{ c.id, Name{ V_CHECKPOINT, 0, shard, p.step }, p.to };
+		const Uplink::Going *o = up.going_of(g);
+		auto rd = reading.find({ c.id, shard, p.step });
+		const bool left = o && o->top + 1 >= o->count && o->waiting <= 0;
+		const bool waits = (o && o->waiting > 0) || (rd != reading.end() && rd->second.push.count(p.to));
+		if (o)
+			p.t = std::max({ p.t, o->asked, o->until });
+		if (p.step >= line && !left && (waits || now < p.t + lay.ns(set.gone_ms))) {
+			room = room && !waits;
+			return false;
 		}
+		if (left)
+			k.out = std::max(k.out, p.step);
+		up.push_ended(g);
+		return true;
+	});
+	if (!room || !(set.pushers > 0 && pushes_by_record(c, id, true)))
+		return;
+	push_choose(c, line);
+	if (k.push_left.empty())
+		return;
+	const int x = k.push_left.front();
+	k.push_left.erase(k.push_left.begin());
+	const Name n{ V_CHECKPOINT, 0, shard, k.push };
+	k.copies.push_back({ k.push, x, now });
+	k.push_turn = x;
+	up.push_begun({ c.id, n, x });
+	counts.checkpoints_pushed++;
+	if (auto g = up.bytes(c.id, n)) {
+		push_copy(c, n, x, *g);
 		pace();
+	} else
+		read_checkpoint(c.id, shard, n.step).push.insert(x);
+}
+
+// C1: the checkpoint whose copies go next, of its shard's this node holds not older than the drop line: the newest a
+// node could start from were the shard lost now, past those of which a whole copy has left this node (out) or one
+// is on its way. Its bound, C6's as this node knows it: the farthest of the attempt's start, the common checkpoint,
+// the last stage's step it knows (top), and the one its own steps show (stage 0 begins step i once the last stage
+// has done i - the steps in flight). Else the oldest past them: the next to be of use. Else the newest, to more
+// storers. The newest first would not do: a shard's checkpoint is ahead of the last stage until it gets there (the
+// steps in flight, several chunks in a prompt), and one past the bound is of no use to a node that takes the shard
+// over meanwhile; nor the oldest first: copies that fell behind (a slow link, a silent storer) would go out farther
+// and farther behind the last stage, and one more than chunks_kept chunks behind it is of no use either (the values
+// after it are gone, R3). A checkpoint's round goes to the storers in turn, from the one after the last given a copy;
+// it begins when the checkpoint is chosen, and goes on while it stays chosen.
+void NodeProtocol::push_choose(RequestState &c, int32_t line)
+{
+	auto &k = c.checkpoints;
+	int32_t hi = std::max({ attempt_start(c.attempt), top(c), k.common });
+	if (c.state.done != NO_STATE)
+		hi = std::max(hi, c.state.done - in_flight_at(c, c.state.done));
+	int32_t past = k.out;
+	for (const auto &p : k.copies)
+		past = std::max(past, p.step);
+	int32_t usable = NO_STATE, oldest = NO_STATE, newest = NO_STATE;
+	if (auto it = checkpoints.find(c.id); it != checkpoints.end())
+		for (const auto &[q, h] : it->second) {
+			const int32_t s = q.second;
+			if (q.first != shard || s < line)
+				continue;
+			newest = std::max(newest, s);
+			if (s <= past)
+				continue;
+			if (s <= hi)
+				usable = std::max(usable, s);
+			if (oldest == NO_STATE || s < oldest)
+				oldest = s;
+		}
+	const int32_t t = usable != NO_STATE ? usable : oldest != NO_STATE ? oldest : newest;
+	if (t != NO_STATE && t != k.push) {
+		k.push = t;
+		k.push_left.clear();
+		std::vector<int> to = directory.storers_off(shard);
+		std::sort(to.begin(), to.end());
+		auto first = std::upper_bound(to.begin(), to.end(), k.push_turn);
+		k.push_left.insert(k.push_left.end(), first, to.end());
+		k.push_left.insert(k.push_left.end(), to.begin(), first);
 	}
-	keep_checkpoint(c.id, shard, c.state.done, std::move(data));
+	if (k.push != NO_STATE && k.push < line)
+		k.push_left.clear();
+}
+
+// C1: a copy of checkpoint n to storer x, unasked (D3: straight, behind the copies begun before it), whether its bytes
+// were here or read again
+void NodeProtocol::push_copy(const RequestState &c, const Name &n, int x, const std::vector<char> &data)
+{
+	Msg m = msg(K_CHECKPOINT, c.id, c.attempt);
+	set_name(m.h, n);
+	counts.checkpoints_pushed_bytes += send_given({ c.id, n, x }, -1, m.h, data, nullptr);
 }
 
 // C1: into the storage, which may refuse it (checkpoints_unwritten_max): then it is not kept, nor said (C2)
@@ -450,8 +555,8 @@ void NodeProtocol::drop_checkpoints(uint32_t req_id_, int32_t below)
 {
 	if (auto r = requests.find(req_id_); r != requests.end())
 		std::erase_if(r->second.kept.coming, [&](const auto &k) { return k.first.kind == V_CHECKPOINT && k.first.step < below; });
-	unsend(req_id_, below);
-	std::erase_if(given, [&](const auto &g) { return std::get<0>(g.first) == req_id_ && std::get<2>(g.first) < below; });
+	up.unsend(req_id_, below);
+	up.forget_checkpoints(req_id_, below);
 	auto it = checkpoints.find(req_id_);
 	if (it == checkpoints.end())
 		return;
@@ -488,13 +593,7 @@ void NodeProtocol::drop_shard_checkpoints(int32_t q)
 // link up; their bytes stay wait_in_ms more, for the pieces pulled again.
 void NodeProtocol::expire_checkpoints()
 {
-	const uint64_t after = lay.ns(set.wait_in_ms);
-	std::set<std::tuple<uint32_t, int32_t, int32_t>> still;	// given lately: their bytes stay
-	for (const auto &[g, o] : going)
-		if (o.waiting > 0 || now < o.until + after)
-			still.insert({ std::get<0>(g), std::get<1>(g), std::get<2>(g) });
-	std::erase_if(given, [&](const auto &g) { return !still.count(g.first); });
-	std::erase_if(going, [&](const auto &g) { return g.second.waiting <= 0 && now >= g.second.until + after; });
+	up.expire(now, lay.ns(set.wait_in_ms));
 	const uint64_t life = (uint64_t)(set.expire_s * 1e9);
 	for (auto it = checkpoints.begin(); it != checkpoints.end();) {
 		if (requests.count(it->first)) {
@@ -676,16 +775,92 @@ bool NodeProtocol::checkpoint_dead_end(const RequestState &c, const Name &n) con
 	return true;
 }
 
-// C6, C1: what is missing of a checkpoint partly in, pulled by piece (WANT_THESE) from the node its pieces came from
-// (its copy: another node's may not be of the same bytes, D1), as a value's are (pull_pieces): those known lost at
-// once, the rest once the link is quiet. Pulled again after quiet_ms and as long as that node's last answer took,
-// when it answered the last pull or sent pieces since; after wait_in_ms when it did neither (it may be busy, or what
-// crosses the network before its answer long: each pull that comes once the pieces have left it has them sent
-// again). An answer slow to come is no reason to drop what came. Of a node that is gone, or has said it has not
-// it, or has neither answered a pull nor sent a piece missing for gone_ms (gone, to this node), no more: what came
-// of it goes, and a checkpoint waited for is pulled again (C6); one pushed to this node is one copy less. One it
-// takes no more (it has it, or no longer pulls or keeps it): what came of it goes.
-void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n, bool quiet_link, std::map<int, std::vector<Want>> &by)
+// D3 at the taker: what it takes of a checkpoint or a whole state coming in pieces: as its state (0: a whole state
+// given that it takes, steps.cpp, or the checkpoint it pulls to start from, C6), as a copy it keeps (1, C1), or
+// not (-1)
+int NodeProtocol::bulk_class(const RequestState &c, const Name &n) const
+{
+	if (n.kind == V_STATE)
+		return n.at == shard && takes_state(c, n.step) ? 0 : -1;
+	if (n.kind != V_CHECKPOINT)
+		return -1;
+	const Source b = best_source(c);
+	if (fetching(c) && n.at == shard && !b.own && n.step == b.step)
+		return 0;
+	return keeps_checkpoint(c, n.at, n.step) ? 1 : -1;
+}
+
+// D3 at the taker: the rest of what comes to it in pieces, asked of each giver by piece (WANT_THESE), so that the
+// pieces asked and not come are at most its window (Downlink::window, of the longest trip among the givers asked): its
+// link down, not its givers', sets the pace, however many give at once, and a value to it waits behind a
+// millisecond of them at most. Asked a batch at a time (a millisecond of the link, or a quarter of the window if
+// more; less only for the last of one) once there is room for it; what it takes as its state before the copies it
+// keeps, those of one kind in turn, a batch each; of each, the pieces lost first, then the next in order.
+void NodeProtocol::bulk_asks()
+{
+	struct T {
+		RequestState *c;
+		Name n;
+		Coming *k;
+		int src;
+	};
+	std::vector<T> by[2];
+	int waiting = 0;
+	for (auto &[r, c] : requests)
+		for (auto &[n, k] : c.kept.coming) {
+			if ((n.kind != V_CHECKPOINT && n.kind != V_STATE) || k.from.empty() || !k.asked.rounds)
+				continue;
+			waiting += k.asked.waiting;
+			const int cls = bulk_class(c, n);
+			if (cls >= 0 && there(k.from.begin()->first) && k.to_ask() > 0)
+				by[cls].push_back(T{ &c, n, &k, k.from.begin()->first });
+		}
+	std::vector<T> &ts = by[0].empty() ? by[1] : by[0];
+	if (ts.empty())
+		return;
+	uint64_t trip = 0;
+	for (const T &t : ts)
+		trip = std::max(trip, down.trip_of(t.src));
+	const int window = down.window(trip), batch = std::max(burst_pieces(lay), window / 4);
+	int room = window - waiting;
+	for (size_t j = 0; j < ts.size(); j++) {
+		const T &t = ts[(down.turn + j) % ts.size()];
+		if (room < std::min(batch, t.k->to_ask()))
+			break;
+		down.turn = (down.turn + j + 1) % ts.size();
+		const int before = t.k->asked.waiting;
+		int lost = 0;
+		Want w = t.k->ask(t.n, batch, now, lost);
+		if (!w.count)
+			continue;
+		room -= t.k->asked.waiting - before;
+		counts.repaired += (uint64_t)lost;
+		counts.repaired_bytes += (uint64_t)lost * (uint64_t)lay.datagram_max;
+		counts.bulk_asks++;
+		Msg m = msg(K_PULL, t.c->id, t.c->attempt);
+		m.h.aux = 1;
+		m.data = pack_wants({ w });
+		// the way its pieces come: straight, or through the node that passes them on (the giver answers the way
+		// the ask came): one copy of the ask and of its answer
+		if (const int r = t.k->asked.via; r >= 0 && r != t.src && set.relay)
+			to(r, relay_wrap(msg(K_RELAY), t.src, m), false);
+		else
+			to(t.src, std::move(m), false);
+	}
+}
+
+// C6, C1: a checkpoint partly in (or a whole state given, steps.cpp), its pieces of the node they came from (its copy:
+// another node's may not be of the same bytes, D1), the rest asked of it at this node's pace (bulk_asks). The pieces
+// asked and not come are lost, and asked again, when nothing came for quiet_ms and as long as that node's answers
+// take (its last, its shortest if longer) once some came since the last ask (as it asked); when nothing came since
+// it, after wait_in_ms (that node may be busy, or what crosses the network before its answer long: the ask itself
+// may be lost); not before the time that node said they wait on its link up till (told: asked again, they waited
+// there still, behind what it sends first). An answer slow to come is no reason to drop what came, nor a node
+// that says what was asked waits on its link. Of a node that is gone, or has said it has not it, or has sent
+// nothing asked, nor said it waits, for gone_ms (gone, to this node), no more: what came of it goes, and a
+// checkpoint waited for is pulled again (C6); one pushed to this node is one copy less. One it takes no more (it has
+// it, or no longer pulls or keeps it): what came of it goes.
+void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n)
 {
 	auto k = c.kept.coming.find(n);
 	if (k == c.kept.coming.end() || k->second.from.empty())
@@ -696,39 +871,36 @@ void NodeProtocol::checkpoint_pieces(RequestState &c, const Name &n, bool quiet_
 	if (no != c.wait.no.end())
 		if (auto a = no->second.find(src); a != no->second.end())
 			said = a->second;
-	auto drop = [&] {
+	Coming::Asked &a = k->second.asked;
+	if (bulk_class(c, n) < 0 || !there(src) || (said && said != HAS && said != COMING) ||
+	    (a.waiting > 0 && now >= std::max(a.since, a.told) + lay.ns(set.gone_ms))) {
 		c.kept.coming.erase(k);
 		c.wait.from.erase(n);
-	};
-	const Source b = best_source(c);
-	const bool taken = (fetching(c) && n.at == shard && !b.own && n.step == b.step) || keeps_checkpoint(c, n.at, n.step);
-	if (!taken || !there(src) || (said && said != HAS && said != COMING)) {
-		drop();
 		return;
 	}
-	if (!quiet_link && !k->second.lost())
+	if (a.waiting <= 0)
 		return;
-	const int missing = k->second.missing;
-	RequestState::Wait::From &f = c.wait.from[n];
-	if (f.node < 0)
-		f.heard = now;
-	else {
-		const bool answered = said || missing < f.missing;	// since the last pull
-		auto in = c.wait.answered_in.find(f.node);
-		if (now - f.t < lay.ns(answered ? set.quiet_ms : set.wait_in_ms) + (in != c.wait.answered_in.end() ? in->second : 0))
-			return;
-		if (answered)
-			f.heard = now;
-		else if (now - f.heard >= lay.ns(set.gone_ms)) {
-			drop();
-			return;
-		}
-	}
-	if (no != c.wait.no.end())	// what it says now
-		no->second.erase(src);
-	f.node = src;
-	f.t = now;
-	f.missing = missing;
+	const uint64_t answer = std::max(down.trip_of(src), down.last_trip(src));
+	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + lay.ns(set.quiet_ms) + answer : a.t + lay.ns(set.wait_in_ms), a.told);
+	if (now < due)
+		return;
 	counts.pulled_pieces++;
-	by[src].push_back(k->second.want(n, !quiet_link));
+	k->second.all_lost();
+}
+
+// D3 at the taker, each tick: of what comes to it in pieces, what goes and what is taken for lost (checkpoint_pieces),
+// then the rest asked (bulk_asks)
+void NodeProtocol::bulk_tick()
+{
+	for (auto &[r, c] : requests)
+		push_next(c);
+	for (auto &[r, c] : requests) {
+		std::vector<Name> ns;
+		for (const auto &[n, k] : c.kept.coming)
+			if (n.kind == V_CHECKPOINT || n.kind == V_STATE)
+				ns.push_back(n);
+		for (const Name &n : ns)
+			checkpoint_pieces(c, n);
+	}
+	bulk_asks();
 }

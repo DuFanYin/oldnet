@@ -397,6 +397,7 @@ World::Times World::times() const
 		gives = std::max(gives, qs.size() + 1);
 	}
 	t.ops = 1 + requests * (int)gives;
+	t.snapshot = (uint64_t)(2.0 * (double)t.checkpoint / fc.mem_gbs);	// the device's memory, as the runtime charges it
 	if (fc.storage.on() && s.checkpoint_every > 0)
 		t.read = fc.storage.ns(t.ops, t.ops * t.checkpoint);
 	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
@@ -418,7 +419,7 @@ World::Times World::times() const
 	// is not in it: the record of a node that has it); once the link has been quiet for quiet_ms its pieces are
 	// pulled from that node, a datagram, and come. (Pieces of it lost, others come, are pulled by piece: sooner.) In
 	// slices, an all-reduce's two in turn: a slice of a partial sum, then a slice of the sum
-	auto pull = [&](uint64_t wait, double b) { return 2 * link(b, 1) + wait + lay.ns(s.quiet_ms) + 3 * link(s.datagram_max, 1); };
+	auto pull = [&](uint64_t wait, double b) { return 2 * link(b, 1) + wait + lay.ns(s.quiet_ms) + 3 * link(lay.datagram_max, 1); };
 	auto pulls = [&](int T) {
 		const uint64_t a = sliced(T) ? 2 * pull(lay.ns(s.quiet_ms), partial(T) / lay.P) : pull(lay.ns(s.quiet_ms), partial(T));
 		return ar * a + pull(lay.ns(s.wait_in_ms), input(T));
@@ -433,7 +434,7 @@ World::Times World::times() const
 		slowest = std::max(slowest, x);
 	auto compute = [&](int T) { return piece_ns(T) / 1e9 * (ar + 1) * slowest; };
 	auto step = [&](int T) {
-		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + lay.ns(fc.snapshot_ms) +
+		uint64_t x = secs(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot +
 			     link(values(T), per_stage) + (ar + 1) * lay.ns(fc.cb_ms) + (sliced(T) ? ar * (link(0, 1) + lay.ns(fc.cb_ms)) : 0);
 		return x + (net.loss > 0 || net.late > 0 ? pulls(T) : 0);
 	};
@@ -454,7 +455,7 @@ World::Times World::times() const
 	auto pushed = [&](int T) {	// on the link up, seconds
 		const double to_stage = 1 + (switches ? per_stage - 1 : 0);
 		const double b = ar * partial(T) * (sliced(T) ? (per_shard * (lay.P - 1) + to_stage) / lay.P : to_stage) + input(T) * per_shard;
-		return (b + std::ceil(b / s.datagram_max) * sizeof(MsgHeader)) * 8 / (net.rate_mbit * 1e6);
+		return (b + std::ceil(b / lay.datagram_max) * sizeof(MsgHeader)) * 8 / (net.rate_mbit * 1e6);
 	};
 	double behind_values = 0, most = 0;	// the share of the time the values take, a step's
 	for (int T : { 1, Tm }) {
@@ -462,9 +463,15 @@ World::Times World::times() const
 			behind_values = std::max(behind_values, pushed(T) / compute(T));
 		most = std::max(most, pushed(T));
 	}
-	const uint64_t bytes_in = link((double)t.checkpoint, (int)gives * per_shard);
-	t.get = std::max(t.read, lay.ns(fc.snapshot_ms)) + bytes_in + (uint64_t)((double)bytes_in * behind_values) + secs(most) +
-		lay.ns(fc.cb_ms);
+	// a node's state carries the values its giver keeps (transfer_values): of the steps kept, each all-reduce's sum, its own
+	// latest partial sum and what its stage hands on (chunks_kept of the prompt's chunks, steps_kept tokens)
+	const double kept = std::max((double)s.chunks_kept * ((ar + 1) * partial(Tm) + input(Tm)),
+				     (double)s.steps_kept * ((ar + 1) * partial(1) + input(1)));
+	const uint64_t read_in = link((double)t.checkpoint, (int)gives * per_shard),
+		       node_in = link((double)t.checkpoint + kept, (int)gives * per_shard);
+	t.get_read = t.read + read_in + (uint64_t)((double)read_in * behind_values);
+	t.get_node = t.snapshot + node_in + (uint64_t)((double)node_in * behind_values);
+	t.get = std::max(t.get_read, t.get_node) + secs(most) + lay.ns(fc.cb_ms);
 	// go_on: found, got, a step's values pulled (those sent while a fault lasted; asked again as a question
 	// is), and the steps computed again before the last stage is further on: those since the state got (at
 	// most chunks_kept of the prompt and steps_kept decoding: beyond, the values they need are gone, and the
@@ -485,7 +492,7 @@ World::Times World::times() const
 	// a path's datagrams keep their order: one comes no sooner than what was sent before it on its path, which
 	// the network carries as one message of a datagram or a bundle of a value's pieces (World::BUNDLE bytes, a
 	// header each piece but the first) at most
-	const double bundle = std::max<double>(s.datagram_max, World::BUNDLE + (std::ceil((double)World::BUNDLE / s.datagram_max) - 1) * sizeof(MsgHeader));
+	const double bundle = std::max<double>(lay.datagram_max, World::BUNDLE + (std::ceil((double)World::BUNDLE / lay.datagram_max) - 1) * sizeof(MsgHeader));
 	t.trip = link(bundle, 1) + behind(copies + (double)requests * per_stage * (values(Tm) + sizeof(MsgHeader)));
 	// heal: two endpoints that could not talk can again. A node that waited on the other hears its record
 	// within a poll period and a tick, and the record's trip; asks again after wait_in_ms and a tick, the
@@ -498,9 +505,10 @@ World::Times World::times() const
 	t.picture = lay.ns(s.poll_ms) + t.tick + 4 * t.trip;
 	// pass: a request computed once from its start: its prompt's chunks through every stage, each a step
 	// behind the one before, then each token through every stage, and behind each of its checkpoints' copies
-	// (at the prompt's last step and every checkpoint_every tokens after)
+	// (in the prompt after every chunks_kept chunks, at its last step and every checkpoint_every tokens after)
 	for (const auto &[k, r] : refs) {
-		const uint64_t checkpoints = s.checkpoint_every > 0 ? 1 + (uint64_t)(r.n_gen / s.checkpoint_every) : 0;
+		const uint64_t in_prompt = s.prompt_checkpoints ? (uint64_t)((r.div.M() - 1) / std::max(s.chunks_kept, 1)) : 0;
+		const uint64_t checkpoints = s.checkpoint_every > 0 ? in_prompt + 1 + (uint64_t)(r.n_gen / s.checkpoint_every) : 0;
 		t.pass = std::max(t.pass, (uint64_t)(r.div.M() + lay.G) * t.step + (uint64_t)r.n_gen * (uint64_t)lay.G * t.decode +
 						  checkpoints * behind(copies));
 	}

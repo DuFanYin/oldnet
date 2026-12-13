@@ -6,6 +6,10 @@
 //   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
 //   store <c>                shards a node's storage holds at first: its home shard and the next c - 1
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
+//   link_mbit <x>            a node's link, each way, Mbit/s: the device's network port (Layout::link_mbit;
+//                            absent: 100)
+//   datagram_max <n>         the most bytes of data a message goes as a datagram with: the network's (Layout::
+//                            datagram_max; absent: 1200, one IP packet each of an MTU of 1500)
 //   ctx <n>                  the context a request's state holds (Settings::ctx)
 //   memory <MiB>             a node's memory: a plan whose heaviest node's budget (runtime/budget.h) is
 //                            more is refused before anything starts (absent: not said, nothing refused)

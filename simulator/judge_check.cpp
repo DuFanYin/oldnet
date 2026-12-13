@@ -65,8 +65,10 @@ int check_judge()
 		a.fc.storage.mbs = 0;
 		b.set.checkpoint_every = 0;
 		const World::Times u = times(a), v = times(b);
-		snprintf(buf, sizeof(buf), "no storage: no read, and got %.3f s sooner, the read less a snapshot; no checkpoints: the same", (t.get - u.get) / 1e9);
-		check(u.read == 0 && t.get - u.get == t.read - (uint64_t)(o.fc.snapshot_ms * ms) && v.read == 0 && v.get == u.get, buf);
+		snprintf(buf, sizeof(buf), "no storage: no read, and got %.3f s sooner, the checkpoint's way the read less; a node's state "
+			 "the same, its snapshot twice the largest state's bytes at the device's memory; no checkpoints: the same", (t.get - u.get) / 1e9);
+		check(u.read == 0 && t.get_read - u.get_read == t.read && t.get_node == u.get_node && u.get_node >= u.get_read &&
+			      t.snapshot == (uint64_t)(2.0 * (double)t.checkpoint / o.fc.mem_gbs) && v.read == 0 && v.get == u.get, buf);
 	}
 	{	// half the rate: twice the read; the default, 20 MB/s, a thousandth of it
 		Options a = o, b = o;
@@ -149,10 +151,11 @@ int check_judge()
 			      v.picture - t.picture == 4 * (v.trip - t.trip),
 		      buf);
 		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
-		// through every stage; behind its 21 checkpoints' copies on two links
+		// through every stage; behind its 23 checkpoints' copies on two links (two in the prompt before its last
+		// step: chunks_kept 1)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
 		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
-		const uint64_t ckpts = 1 + o.n_gen / o.set.checkpoint_every;
+		const uint64_t ckpts = (M - 1) / o.set.chunks_kept + 1 + o.n_gen / o.set.checkpoint_every;
 		snprintf(buf, sizeof(buf), "a request computed once: %.1f s (%d chunks, %d tokens, %d stages), %llu checkpoints' copies %.2f s each",
 			 t.pass / 1e9, M, o.n_gen, o.G, (unsigned long long)ckpts, 2 * copies / (o.net.rate_mbit * 1e6));
 		check(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +

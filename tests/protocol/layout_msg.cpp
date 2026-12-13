@@ -224,6 +224,7 @@ void test_settings()
 	CHECK(set_setting(s, "quiet_ms", "70") && s.quiet_ms == 70);
 	CHECK(set_setting(s, "quiet_ms", "1e9") && s.quiet_ms == 1e9);
 	CHECK(!set_setting(s, "partial_timeout_ms", "20") && !set_setting(s, "multicast_max", "60000"));
+	CHECK(!set_setting(s, "link_mbit", "10") && !set_setting(s, "datagram_max", "2100"));	// the network's: Layout
 	CHECK(set_setting(s, "steps_kept", "8") && s.steps_kept == 8);
 	CHECK(set_setting(s, "load_retry_ms", "2000") && s.load_retry_ms == 2000);
 	CHECK(!set_setting(s, "steps_kept", "8.5") && !set_setting(s, "steps_kept", "1e12") && s.steps_kept == 8);

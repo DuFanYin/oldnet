@@ -159,18 +159,6 @@ void NodeProtocol::late(RequestState &c, int src, uint64_t born, size_t bytes, i
 	until = now + 2 * lay.ns(set.poll_ms);
 }
 
-// What this node sends leaves its link up one message after another (a multicast once); it
-// reckons when the link is free, at its link's rate
-uint64_t NodeProtocol::link_ns(uint64_t bytes) const
-{
-	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (set.link_mbit * 1e6) * 1e9);
-}
-
-void NodeProtocol::on_link(size_t bytes)
-{
-	up_free = std::max(up_free, now) + link_ns(bytes);
-}
-
 // The access switches do not route multicast (docs/emulator.md): a partial sum multicast reaches only the
 // nodes of the stage under the sender's switch, and each of the others gets a copy of its own, in the
 // same datagrams. The layout says which switch each node is under; one switch (as before them) changes
@@ -183,18 +171,12 @@ void NodeProtocol::note_switches()
 	}
 }
 
-// a node's switch (-1: a client, or one the layout does not place)
-int NodeProtocol::switch_of(int x) const
-{
-	return x >= 0 && x < lay.N && x < (int)lay.leaf.size() ? lay.leaf[x] : -1;
-}
-
 // Node x on shard q: the nodes of the other shards of q's stage under another switch than x's (into away),
 // and whether one is under x's: one the directory has, or one whose home shard is on the stage (early on
 // the directory may not have them yet)
 bool NodeProtocol::near_and_away(int x, int q, std::vector<int> &away) const
 {
-	const int sw = switch_of(x), g = lay.stage(q);
+	const int sw = lay.switch_of(x), g = lay.stage(q);
 	auto h = homes_under.find({ sw, g });
 	bool near = h != homes_under.end() && h->second > (lay.stage(lay.home(x)) == g ? 1 : 0);
 	for (int r = 0; r < lay.P; r++) {
@@ -203,7 +185,7 @@ bool NodeProtocol::near_and_away(int x, int q, std::vector<int> &away) const
 		for (int y : directory.holders(lay.shard(g, r)))
 			if (y == x)
 				continue;
-			else if (switch_of(y) == sw)
+			else if (lay.switch_of(y) == sw)
 				near = true;
 			else
 				away.push_back(y);
@@ -219,25 +201,25 @@ bool NodeProtocol::in_flight(const Value &v, int x) const
 	if (a != v.sent.end() && now < a->second)
 		return true;
 	a = v.sent.find(-1);	// the multicast: only to the nodes under this node's switch
-	return a != v.sent.end() && now < a->second && (!switches || switch_of(x) == switch_of(id));
+	return a != v.sent.end() && now < a->second && (!switches || lay.switch_of(x) == lay.switch_of(id));
 }
 
 // this node's push of the value went to x (a multicast: x under this node's switch), not an answer to it
 bool NodeProtocol::sent_there(const Value &v, int x) const
 {
-	return v.pushed.count(x) || (v.pushed.count(-1) && (!switches || switch_of(x) == switch_of(id)));
+	return v.pushed.count(x) || (v.pushed.count(-1) && (!switches || lay.switch_of(x) == lay.switch_of(id)));
 }
 
 void NodeProtocol::gone_to(Value &v, int x)
 {
-	v.sent[x] = up_free;
+	v.sent[x] = up.free_at();
 }
 
 // A value to node x in pieces (those w wants, when given; one datagram when it fits), each as NodeProtocol::to
 // sends a datagram; the bytes of data sent
 size_t NodeProtocol::send_pieces(int x, const Msg &m, const Want *w, size_t *pieces)
 {
-	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)set.datagram_max, w);
+	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)lay.datagram_max, w);
 	if (pieces)
 		*pieces = ps.size();
 	return send_these(x, std::move(ps));
@@ -247,12 +229,12 @@ size_t NodeProtocol::send_these(int x, std::vector<Msg> &&ps)
 {
 	const uint16_t heard = hears(x) ? HEARD : 0;
 	if (x < lay.N)
-		directory.link(x).sent_to(now);
+		directory.contact(x).sent_to(now);
 	size_t bytes = 0;
 	for (Msg &p : ps) {
 		p.h.src = id;
 		p.h.flags = (uint16_t)((p.h.flags & ~HEARD) | heard);
-		on_link(p.data.size());
+		up.sent(now, p.data.size());
 		bytes += p.data.size();
 	}
 	net.datagrams_to(x, std::move(ps));
@@ -292,18 +274,18 @@ void NodeProtocol::send_in_turn(const std::vector<std::pair<int, const Msg *>> &
 {
 	std::vector<std::vector<Msg>> ps;
 	for (const auto &[x, m] : to)
-		ps.push_back(pieces_of(Msg(*m), (size_t)set.datagram_max));
+		ps.push_back(pieces_of(Msg(*m), (size_t)lay.datagram_max));
 	if (to.size() < 2) {
 		for (size_t i = 0; i < to.size(); i++)
 			send_these(to[i].first, std::move(ps[i]));
 		return;
 	}
-	uint64_t t = std::max(up_free, now);
+	uint64_t t = std::max(up.free_at(), now);
 	for (const std::vector<Msg> &p : ps)
-		t += link_ns(p[0].data.size());
+		t += up.ns(p[0].data.size());
 	for (size_t i = 0; i < to.size(); i++) {
 		for (size_t k = 1; k < ps[i].size(); k++)
-			t += link_ns(ps[i][k].data.size());
+			t += up.ns(ps[i][k].data.size());
 		std::vector<Msg> first(1, ps[i][0]);
 		if (ps[i].size() > 1) {
 			first[0].h.flags |= IN_TURN;
@@ -369,9 +351,9 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 		const bool near = !switches || near_and_away(id, shard, away);
 		if (near) {
 			count_push(by_rule_l, m.data.size());
-			std::vector<Msg> ps = pieces_of(Msg(m), (size_t)set.datagram_max);
+			std::vector<Msg> ps = pieces_of(Msg(m), (size_t)lay.datagram_max);
 			for (const Msg &p : ps)
-				on_link(p.data.size());
+				up.sent(now, p.data.size());
 			net.multicasts(std::move(ps));
 			gone_to(v, -1);
 			v.pushed.insert(-1);
@@ -384,14 +366,14 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 			one(x);
 		}
 	}
-	v.out = up_free;
+	v.out = up.free_at();
 }
 
 // A value this node made (kept as v): pushed, and the nodes promised told (keep_promises)
 void NodeProtocol::made_value(RequestState &c, const Name &n, Value &v)
 {
 	push(c, n, v);
-	keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)set.datagram_max,
+	keep_promises(c, n, [&] { return value_msg(c, n, v); }, v.data.size() <= (size_t)lay.datagram_max,
 		      [&](int x) { return sent_there(v, x); });
 }
 
@@ -479,7 +461,7 @@ void NodeProtocol::push_slices(RequestState &c, uint32_t allreduce, int32_t step
 		Value &v = c.kept.vals.at(Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(of[i] + 1) });
 		gone_to(v, to[i].first);
 		v.pushed.insert(to[i].first);
-		v.out = up_free;
+		v.out = up.free_at();
 	}
 }
 

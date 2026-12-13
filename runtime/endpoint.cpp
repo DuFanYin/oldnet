@@ -113,7 +113,7 @@ std::string Endpoint::counts_line() const
 size_t Endpoint::connections_out() const
 {
 	size_t n = 0;
-	for (const auto &[k, p] : peers)
+	for (const auto &[k, p] : conns)
 		n += (p.st == ConnState::CONNECTING || p.st == ConnState::UP) && !p.end;
 	return n;
 }
@@ -180,7 +180,7 @@ void Endpoint::send(int to, Msg &&m)
 		self(std::move(m));
 		return;
 	}
-	Peer &p = peers[to];
+	Conn &p = conns[to];
 	const size_t b = sizeof(MsgHeader) + m.data.size();
 	// OUT_BUDGET: beyond it, a small message to a peer with nothing waiting, or any one when nothing waits
 	const bool fits = queued == 0 || queued + b <= OUT_BUDGET || (p.q.empty() && b <= OUT_SMALL);
@@ -215,8 +215,8 @@ void Endpoint::send(int to, Msg &&m)
 // conn_max: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
 bool Endpoint::make_room(int to)
 {
-	Peer *idle = nullptr;
-	for (auto &[k, p] : peers)
+	Conn *idle = nullptr;
+	for (auto &[k, p] : conns)
 		if (k != to && p.st == ConnState::UP && p.q.empty() && !p.end && (!idle || p.used < idle->used))
 			idle = &p;
 	if (!idle)
@@ -226,7 +226,7 @@ bool Endpoint::make_room(int to)
 	return true;
 }
 
-void Endpoint::enqueue(Peer &p, Msg &&m)
+void Endpoint::enqueue(Conn &p, Msg &&m)
 {
 	m.h.bytes = m.data.size();
 	const size_t b = sizeof(MsgHeader) + m.data.size();
@@ -239,7 +239,7 @@ void Endpoint::enqueue(Peer &p, Msg &&m)
 }
 
 // what the peer's connection held: lost
-void Endpoint::lose(Peer &p)
+void Endpoint::lose(Conn &p)
 {
 	counts.lost += p.q.size();
 	for (const Msg &m : p.q)
@@ -249,7 +249,7 @@ void Endpoint::lose(Peer &p)
 }
 
 // as much of the queue as the socket takes now: false if the connection broke
-bool Endpoint::write_some(Peer &p, int fd)
+bool Endpoint::write_some(Conn &p, int fd)
 {
 	constexpr int IOV = 64;
 	while (!p.q.empty()) {
@@ -293,7 +293,7 @@ bool Endpoint::write_some(Peer &p, int fd)
 
 // the rest of the message begun (asked to end: the connection carries it whole, and nothing more): false if the
 // connection broke
-bool Endpoint::write_first(Peer &p, int fd)
+bool Endpoint::write_first(Conn &p, int fd)
 {
 	while (p.off > 0) {
 		const Msg &m = p.q.front();
@@ -330,7 +330,7 @@ bool Endpoint::write_first(Peer &p, int fd)
 // (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
 Task Endpoint::sender(int to, std::string ip_, int port_)
 {
-	Peer &p = peers.at(to);		// a map's: stays where it is
+	Conn &p = conns.at(to);		// a map's: stays where it is
 	Owned s(loop);
 	for (;;) {
 		const uint64_t give_up = now_ns() + ns_of(CONNECT_S);

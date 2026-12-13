@@ -28,12 +28,16 @@ struct Settings {
 					// sum to each shard of the stage, which adds its slice of all and gives the stage
 					// that (V_PARTIAL; false: each partial sum whole to the whole stage, to compare)
 	double scatter_ms = 1;		// ... where they take a node's busiest link this much less time than the partial
-					// sums whole, at link_mbit: the trip the slices' sums take after the slices, and
-					// their adding (allreduce_in_slices; negative: also where they take longer, to test)
+					// sums whole, at its link (Layout::link_mbit): the trip the slices' sums take after
+					// the slices, and their adding (allreduce_in_slices; negative: also where they take
+					// longer, to test)
 	double trip_ms = 20;		// rule L: a value a node had none of, pulled this long after it was computed
 					// (and after the node began to wait for it): the push did not reach that node
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
+	bool transfer_values = true;	// a whole state given carries the values its giver made and keeps (of
+					// its steps up to the state's), which the node that takes it gives as their
+					// maker would (false: the state alone, to compare)
 	bool relay = true;
 	int relays = 4;			// nodes a question is also sent through, to a node not heard from (a
 					// large answer: one, NodeProtocol::relay_for)
@@ -45,10 +49,11 @@ struct Settings {
 					// and every this many generated tokens after it (0: no checkpoints). At
 					// most steps_kept: a shard that loses all its nodes then goes on from a
 					// checkpoint instead of recomputing
+	bool prompt_checkpoints = true;	// D1: with checkpoints, one in the prompt too, after every chunks_kept
+					// chunks: a shard that loses all its nodes in the prompt goes on from it
+					// (false: none before the prompt's last step, to show what it buys)
 	int n_pre = 1;			// requests a node of stage 0 has in their prompt at once
 					// (admit.cpp; 0: no limit)
-	double link_mbit = 100;		// its own link (each way): when what it sent has left it (a value asked about
-					// while its pieces wait to go: on its way, and for how long)
 	// a value is pushed only to nodes still there; a node reaches another directly only if it heard it
 	// directly (relay_heard: and the other said lately that it heard this node), and asks one that is gone
 	// through others only every few periods (false: each left out, to compare)
@@ -86,9 +91,7 @@ struct Settings {
 	bool empty_checkpoint = true, holders_give = true, said_written = true, two_levels = true,
 	     stuck_takes = true, dead_ends = true;
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
-	// the network's sizes and the protocol's clock
-	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP); a
-					// value goes in pieces of this many (1200: each one IP packet of an MTU of 1500)
+	// the protocol's clock
 	double tick_ms = 25;		// the protocol is ticked at least this often
 	double load_retry_ms = 5000;	// R1: a node whose home shard could not be loaded loads it again after this long
 	int ctx = 0;			// positions a node's state holds: a longer request is not taken

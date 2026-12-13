@@ -87,6 +87,15 @@ def socket_max(device):
     return tuple(int(Path(f"/proc/sys/net/core/{k}").read_text()) for k in ("rmem_max", "wmem_max"))
 
 
+def link_mbit(device):
+    """a node's link, each way, Mbit/s (the plan's link_mbit line): the device's network port; with no device
+    (on this host as it is: the loopback, no rate of its own) the protocol's 100"""
+    if not device:
+        return 100
+    from emulator.topo import rate_bps
+    return rate_bps(DEVICES[device].link) / 1e6
+
+
 def cpu_padding(device, dilation, cpu=None):
     """The numbers of the runtime's plan file's pad line for a node of device ("pad <ops> <sw> <GB/s>"): wall
     time to add per ns of CPU so that CPU work takes cpu (default the device's) times a host thread's

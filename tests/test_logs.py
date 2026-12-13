@@ -61,6 +61,23 @@ class Counts(unittest.TestCase):
                           c["promises_kept"], c["lost_by_order"]),
                          (7, 4, 70, 8, 2, 3, 11))
 
+    def test_states_and_bulk_asks(self):
+        line = PROTOCOL.replace("answered 0 (0 bytes); pulls",
+                                "answered 0 (0 bytes); states given 2 (1600000 bytes); pulls")
+        c = counts_of(line + "; values put together from pieces 40, pieces again 3, pieces that did not fit 1"
+                      "; partial sums sent to nodes under another switch 31 (253952 bytes); names asked about 7, "
+                      "pulled by piece 5; pieces given when pulled by piece or asked again of a checkpoint or state 9 "
+                      "(10800 bytes); rule L pushes to every taker 2; a prompt's chunks begun ahead of the last stage "
+                      "at most 3; asked only to say 4; pieces taken 70, for a value no longer taken 8; caught up 2 "
+                      "times; told of a value made 3; pulled as lost by what came after them 11; a checkpoint's or "
+                      "state's pieces asked 120 times")
+        self.assertEqual((c["states_given"], c["states_given_bytes"], c["pulls"]), (2, 1600000, 1083))
+        self.assertEqual((c["repaired"], c["repaired_bytes"], c["lost_by_order"], c["bulk_asks"]), (9, 10800, 11, 120))
+        old = counts_of(PROTOCOL)
+        self.assertEqual(old["pulls"], 1083)
+        self.assertNotIn("states_given", old)
+        self.assertNotIn("bulk_asks", old)
+
     def test_pushed_away(self):
         pieces = PROTOCOL + "; messages in pieces put together 52, given up 1, pieces that did not fit 0"
         c = counts_of(pieces + "; partial sums sent to nodes under another switch 31 (253952 bytes)")

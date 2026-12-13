@@ -158,7 +158,9 @@ def report(a, d, prompts, want, seen):
                  f"by rule L {tot['pushed_rule_l']} ({tot['pushed_rule_l_bytes'] / 1e6:.2f} MB, "
                  f"{tot['rule_l_times']} times); answered {tot['answered']} "
                  f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "
-                 f"({tot['checkpoints_pushed_bytes'] / 1e6:.1f} MB), answered {tot['checkpoints_answered']}")
+                 f"({tot['checkpoints_pushed_bytes'] / 1e6:.1f} MB), answered {tot['checkpoints_answered']}"
+                 + (f"; states given {tot['states_given']} ({tot['states_given_bytes'] / 1e6:.1f} MB)"
+                    if any("states_given" in c for c in counts.values()) else ""))
     kept = max((c.get("values_kept_most", 0) for c in counts.values()), default=0)
     lines.append(f"  pulls {tot['pulls']} (at once {tot['pulls_at_once']} times; names: partial sums "
                  f"{tot['pulled_partials']}, inputs {tot['pulled_inputs']}, tokens {tot['pulled_tokens']}); said no "
@@ -170,9 +172,12 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  values put together from pieces {tot['values_whole']}, pieces again {tot['pieces_again']}, "
                      f"pieces that did not fit {tot['pieces_wrong']}")
     if any("asked" in c for c in counts.values()):
+        bulk = (f"; a checkpoint's or state's pieces asked {tot['bulk_asks']} times"
+                if any("bulk_asks" in c for c in counts.values()) else "")
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
-                     f"pulled by piece {tot['repaired']} ({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to "
-                     f"every taker {tot['pushed_rule_l_all']}")
+                     f"pulled by piece {'or asked again of a checkpoint or state ' if bulk else ''}{tot['repaired']} "
+                     f"({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to every taker {tot['pushed_rule_l_all']}"
+                     f"{bulk}")
     if any("lost_by_order" in c for c in counts.values()):
         lines.append(f"  asked only to say {tot['asked_say']}; pieces taken {tot['pieces_taken']}, for a value no "
                      f"longer taken {tot['pieces_not_taken']}; caught up {tot['caught_behind']} times; told of a value "

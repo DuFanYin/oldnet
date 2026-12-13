@@ -6,7 +6,7 @@
 static Msg state_from(int src, int q, uint64_t attempt, int32_t step, const Snapshot &st)
 {
 	Msg m = make_msg((uint16_t)K_STATE, 1, (uint32_t)step, 0, 0);
-	m.h.to = q;
+	set_name(m.h, Name{ V_STATE, 0, q, step });
 	m.h.attempt = attempt;
 	m.h.src = src;
 	m.data = pack_snapshot(st);
@@ -42,7 +42,7 @@ void test_shape_learned_once()
 	n.loaded(3 * S + 1, n.load_epoch, true);
 	CHECK(n.ready && n.shard == 1 && io.loads == 2 && !n.requests.at(1).state.held && n.requests.at(1).known.M == 1);
 	// the empty state from a node of shard 1 that knows neither number
-	n.message(4 * S, state_from(1, 1, make_attempt(1, -1), -1, Snapshot{ -1, -1, 0, {}, {} }));
+	n.message(4 * S, state_from(1, 1, make_attempt(1, -1), -1, Snapshot{ -1, -1, 0, {}, {}, {} }));
 	CHECK(io.restores == 1 && n.requests.at(1).state.held && n.requests.at(1).state.done == -1);
 	CHECK(n.requests.at(1).known.M == 1 && n.requests.at(1).known.last == 7);
 	// the client recomputes with three tokens: they are the tokens of steps 0, 1, 2
@@ -52,7 +52,7 @@ void test_shape_learned_once()
 	CHECK(!io.logged("WRONG"));
 	// two who know and do not agree: said aloud, and the node keeps what it had
 	n.requests.at(1).wait.stuck = true;	// it would take a state now
-	n.message(6 * S, state_from(1, 1, make_attempt(2, -1), 5, Snapshot{ 3, 9, 0, {}, {} }));
+	n.message(6 * S, state_from(1, 1, make_attempt(2, -1), 5, Snapshot{ 3, 9, 0, {}, {}, {} }));
 	CHECK(io.logged("WRONG") && n.requests.at(1).known.M == 1 && n.requests.at(1).known.last == 7);
 }
 
@@ -214,7 +214,7 @@ void test_takes_farther_state()
 	told(3 * S + 300 * MS, 3);
 	n.tick(3 * S + 400 * MS);
 	CHECK(asked() == 1 && n.lags(c) && n.usable(c));
-	n.message(3 * S + 500 * MS, state_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {} }));
+	n.message(3 * S + 500 * MS, state_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
 	CHECK(io.restores == 1 && c.state.done == 3 && n.usable(c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
 }
@@ -270,14 +270,235 @@ void test_state_asked_one_at_a_time()
 	CHECK(asked().empty());
 	n.tick(t0 + 1500 * MS);
 	CHECK(asked() == (std::set<int>{ 0, 4 }));
-	n.message(t0 + 1600 * MS, state_from(4, 0, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {} }));
+	n.message(t0 + 1600 * MS, state_from(4, 0, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
 	CHECK(c.state.held && c.state.done == 3 && c.transfer.tried.empty() && c.transfer.gap == 0);
 	// a new attempt: a state given in the one before is of no use (D3 forgets it), one asked for starts over
-	c.transfer.given[0] = { 3, t0 + 100 * S };
+	c.transfer.given[0] = 3;
 	c.transfer.tried = { 4 };
 	c.transfer.gap = S;
 	n.message(t0 + 1700 * MS, request_msg(q, make_attempt(2, -1), 12));
 	CHECK(c.attempt == make_attempt(2, -1) && c.transfer.given.empty() && c.transfer.tried.empty() && c.transfer.gap == 0);
+	CHECK(!io.logged("WRONG"));
+}
+
+// The whole state goes as a checkpoint goes (D3): word from its giver that it is on its way holds the asker's asks
+// to the shard's other nodes until then; its pieces are put together of the giver's copy, what is lost of them pulled
+// by piece from the giver; whole, it is taken with the values it carries (transfer_values), which the node then gives when pulled
+// as their maker would. Node 8 on shard 0, with nodes 0 and 4.
+void test_state_in_pieces()
+{
+	Layout lay = layout_of(2, 2, 12, 2, 0);
+	lay.set.empty_checkpoint = false;
+	FakeIo io;
+	NodeProtocol n(lay, 8, io);
+	n.start(1 * S, 1, lay.stores[8]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	RequestState &c = n.requests.at(1);
+	uint32_t counter = 0;
+	auto told = [&](uint64_t t, int x, int32_t done, bool usable) {
+		Record r;
+		r.shard = 0;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { Said{ 1, make_attempt(1, -1), done, usable } };
+		n.message(t, record_msg(r, x));
+	};
+	told(2 * S + 10 * MS, 0, -1, false);
+	told(2 * S + 20 * MS, 4, 3, true);
+	n.lost(2 * S + 30 * MS, n.load_epoch, 1, c.state.version);
+	CHECK(!c.state.held);
+	auto asked = [&]() {
+		std::set<int> to;
+		for (const auto &[x, m] : io.out)
+			if (m.h.type == K_STATE_REQ)
+				to.insert(x);
+		return to;
+	};
+	io.out.clear();
+	uint64_t t = 2 * S + 100 * MS;
+	n.tick(t);
+	CHECK(asked() == std::set<int>{ 4 });
+	// node 4: on its way, for 3 s more by its link (and quiet_ms): node 0 is not asked meanwhile
+	Msg w = state_from(4, 0, make_attempt(1, -1), 3, Snapshot{});
+	w.data.clear();
+	w.h.aux = 3001;
+	n.message(t + 10 * MS, std::move(w));
+	CHECK(c.transfer.from == 4 && c.transfer.step == 3 && n.state_coming(c));
+	io.out.clear();
+	for (uint64_t d : { 500, 1500, 2500 })
+		n.tick(t + d * MS);
+	CHECK(asked().empty());
+	// its pieces, three of a datagram: the second lost, known so once the third came (the giver sends in order),
+	// and pulled at once by piece from node 4 alone
+	Snapshot st{ 1, 7, 4, { { 0, 70 } }, { SnapValue{ Name{ V_PARTIAL, 0, 0, 3 }, 3, 1, true, false, { 1, 2, 3 } } },
+		     std::vector<char>(2 * lay.datagram_max + 10, 7) };
+	std::vector<Msg> ps = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st), (size_t)lay.datagram_max);
+	CHECK(ps.size() == 3);
+	t += 2600 * MS;
+	n.message(t, Msg(ps[0]));
+	n.message(t + MS, Msg(ps[2]));
+	CHECK(!c.state.held && c.kept.coming.count(Name{ V_STATE, 0, 0, 3 }) && n.state_coming(c));
+	int pulled = 0, others = 0;
+	for (const auto &[x, m] : io.out) {
+		std::vector<Want> ws;
+		if (m.h.type != K_PULL || !unpack_wants(m.data, ws))
+			continue;
+		const bool it = ws.size() == 1 && ws[0].name == (Name{ V_STATE, 0, 0, 3 }) && ws[0].how == WANT_THESE && ws[0].wants(1) &&
+				!ws[0].wants(0) && !ws[0].wants(2);
+		pulled += x == 4 && it;
+		others += x != 4 && it;
+	}
+	CHECK(pulled == 1 && others == 0);
+	// node 4 says it is on its way (the pull's answer, NAME_COMING): waited for
+	Record r4;
+	r4.shard = 0;
+	r4.ready = true;
+	r4.version = 1u << 20;
+	r4.counter = ++counter;
+	r4.requests = { Said{ 1, make_attempt(1, -1), 3, true } };
+	Msg no = record_msg(r4, 4, REC_NO);
+	no.h.req_id = 1;
+	no.h.attempt = make_attempt(1, -1);
+	no.h.aux = 101;
+	no.data = pack_record(r4, { Name{ (uint8_t)(V_STATE | NAME_COMING), 0, 0, 3 } });
+	n.message(t + 2 * MS, std::move(no));
+	CHECK(c.wait.no.count(Name{ V_STATE, 0, 0, 3 }) && c.wait.no.at(Name{ V_STATE, 0, 0, 3 }).at(4) == COMING);
+	// whole: taken, with its token and its value, the attempt's tokens as the giver had them
+	n.message(t + 50 * MS, Msg(ps[1]));
+	CHECK(c.state.held && c.state.done == 3 && c.state.n_past == 4 && io.restores == 1 && !c.kept.coming.count(Name{ V_STATE, 0, 0, 3 }));
+	CHECK(c.kept.ys.count(0) && c.kept.ys.at(0).token == 70 && c.transfer.from < 0 && !n.state_coming(c));
+	const Name a3{ V_PARTIAL, 0, 0, 3 };
+	CHECK(c.kept.vals.count(a3) && c.kept.vals.at(a3).mine && c.kept.vals.at(a3).data == (std::vector<char>{ 1, 2, 3 }));
+	// pulled by node 5 (shard 1, its stage's other shard), as its maker would give it
+	io.out.clear();
+	Msg pl = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+	pl.h.attempt = make_attempt(1, -1);
+	pl.h.src = 5;
+	pl.data = pack_names({ a3 });
+	n.message(t + 60 * MS, std::move(pl));
+	int gave = 0;
+	for (const auto &[x, m] : io.out)
+		gave += x == 5 && m.h.type == K_VALUE && value_name(m.h) == a3 && m.data == (std::vector<char>{ 1, 2, 3 });
+	CHECK(gave == 1);
+	// a state of a step not farther on than its own goes, what came of it too
+	ps = pieces_of(state_from(0, 0, make_attempt(1, -1), 2, st), (size_t)lay.datagram_max);
+	n.message(t + 70 * MS, Msg(ps[0]));
+	CHECK(!c.kept.coming.count(Name{ V_STATE, 0, 0, 2 }) && c.state.done == 3 && io.restores == 1);
+	CHECK(!io.logged("WRONG"));
+}
+
+// D3 for the whole state on the giving side: behind everything else on its giver's link, its asker told at once that
+// it is on its way and until when; unasked, its first pieces only (a millisecond of the link), the rest asked by
+// piece at its taker's pace and sent from its bytes, whatever is on its way still; once those are gone, it is not
+// here. Node 4 on shard 0.
+void test_state_paced()
+{
+	Layout lay = layout_of(2, 2, 12, 2, 0);
+	lay.set.guard = false;
+	FakeIo io;
+	NodeProtocol n(lay, 4, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	RequestState &c = n.requests.at(1);
+	CHECK(c.state.held && n.usable(c) && c.computing.on);
+	c.computing.on = false;	// between steps (how it got there is not what this test is about)
+	uint64_t t = 3 * S;
+	auto ask = [&](uint64_t at, int x, int32_t has) {
+		Msg rq = make_msg((uint16_t)K_STATE_REQ, 1, (uint32_t)has, 0, 0);
+		rq.h.attempt = make_attempt(1, -1);
+		rq.h.src = x;
+		rq.h.from = 0;
+		n.message(at, std::move(rq));
+	};
+	// its link up busy for 200 ms more, as it reckons (what it sent before)
+	n.up.set_free_at(t + 200 * MS);
+	c.state.done = 2;
+	ask(t, 8, NO_STATE);
+	CHECK(io.snapshots == 1);
+	io.out.clear();
+	const std::vector<char> blob(30 * lay.datagram_max, 5);
+	n.snapshot_ready(t + MS, n.load_epoch, 1, c.state.version, c.state.n_past, std::vector<char>(blob));
+	const Name z{ V_STATE, 0, 0, 2 };
+	const Giving g{ 1, z, 8 };
+	const int b = burst_pieces(n.lay), total = (int)pieces_in(n.up.bytes(1, z)->size(), lay.datagram_max);
+	// nothing of it yet: word to node 8 that it is on its way, until its first pieces have left the link (as many as
+	// a millisecond of it takes: node 8 asks the rest at its own pace)
+	int pieces = 0, word = 0;
+	for (const auto &[x, m] : io.out) {
+		pieces += m.h.type == K_STATE && !m.data.empty();
+		word += x == 8 && m.h.type == K_STATE && m.data.empty() && value_name(m.h) == z &&
+			(uint64_t)(m.h.aux - 1) * MS + MS > n.given_until(g) - (t + MS) && n.given_until(g) > t + 200 * MS;
+	}
+	CHECK(pieces == 0 && word == 1 && b > 1 && total > b && n.up.queued().size() == (size_t)b && n.given_coming(g) && !io.wakes.empty());
+	// asked again meanwhile: not snapped again, said to be on its way
+	io.out.clear();
+	ask(t + 2 * MS, 8, NO_STATE);
+	CHECK(io.snapshots == 1 && io.out.size() == 1 && io.out[0].second.data.empty());
+	// the link free: its first pieces go, in order
+	io.out.clear();
+	for (int i = 0; i < b && !n.up.queued().empty(); i++)
+		n.link_free(std::max(io.wakes.back(), t + 200 * MS));
+	auto sent = [&] {
+		std::vector<int> idx;
+		for (const auto &[x, m] : io.out)
+			if (x == 8 && m.h.type == K_STATE && !m.data.empty() && (int)(m.h.part >> 16) == total)
+				idx.push_back((int)(m.h.part & 0xffff));
+		return idx;
+	};
+	std::vector<int> first;
+	for (int i = 0; i < b; i++)
+		first.push_back(i);
+	CHECK(sent() == first && n.up.queued().empty());
+	// the rest at node 8's pace: pieces pulled by piece go, from its bytes, behind what is on its way, whatever is
+	// (a window, and one of those before lost), nothing said
+	auto pull = [&](uint64_t at, const std::vector<int> &want) {
+		Want wnt;
+		wnt.name = z;
+		wnt.how = WANT_THESE;
+		wnt.count = (uint16_t)total;
+		wnt.first = (uint16_t)want.front();
+		wnt.pieces.assign((size_t)(want.back() - want.front()) / 8 + 1, 0);
+		for (int i : want)
+			wnt.pieces[(size_t)(i - want.front()) / 8] |= (uint8_t)(1u << ((i - want.front()) % 8));
+		Msg m = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+		m.h.attempt = make_attempt(1, -1);
+		m.h.src = 8;
+		m.data = pack_wants({ wnt });
+		n.message(at, std::move(m));
+	};
+	auto said = [&](uint8_t bits) {
+		int k = 0;
+		for (const auto &[x, m] : io.out) {
+			Record r;
+			std::vector<Name> v;
+			k += x == 8 && m.h.type == K_RECORD && why_of(m) == REC_NO && unpack_record(m.data, r, v) && v.size() == 1 &&
+			     v[0] == (Name{ (uint8_t)(V_STATE | bits), 0, 0, 2 });
+		}
+		return k;
+	};
+	const uint64_t left = n.up.going_of(g)->until;
+	io.out.clear();
+	const std::vector<int> window{ 2, b, b + 1, b + 2 };
+	pull(left - 1, window);
+	CHECK(said(NAME_COMING) == 0 && said(0) == 0 && n.up.queued().size() == window.size() && sent().empty());
+	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
+		n.link_free(io.wakes.back());
+	CHECK(sent() == window && n.up.queued().empty());
+	// its bytes go wait_in_ms after it has left: pulled then, it is not here
+	const uint64_t gone = n.up.going_of(g)->until + lay.ns(lay.set.wait_in_ms) + 1;
+	n.tick(gone);
+	io.out.clear();
+	pull(gone, { 1 });
+	CHECK(said(0) == 1 && !n.up.bytes(1, z));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -935,22 +1156,83 @@ void test_contract()
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version - 1, c.state.n_past, { 9 });	// late: nothing
 	CHECK(io.out.empty() && c.transfer.snapping);
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
-	CHECK(!c.transfer.snapping && c.transfer.asked_by.empty() && io.out.size() == 1 && io.out[0].first == 0);
-	const Msg &sn = io.out[0].second;
+	// D3: word to node 0 that Z(0, 0) is on its way, at once; the state behind what else this node sent before
+	CHECK(!c.transfer.snapping && c.transfer.asked_by.empty() && io.out.size() == 1 && io.out[0].first == 0 &&
+	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty() && io.out[0].second.h.aux >= 1 &&
+	      value_name(io.out[0].second.h) == (Name{ V_STATE, 0, 0, 0 }) && n.up.queued().size() == 1);
+	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
+		n.link_free(io.wakes.back());
+	CHECK(io.out.size() == 2 && io.out[1].first == 0 && n.up.queued().empty());
+	const Msg &sn = io.out[1].second;
 	Snapshot got;
-	CHECK(sn.h.type == K_STATE && sn.h.to == 0 && (int32_t)sn.h.step == 0 && unpack_snapshot(sn.data, got));
+	CHECK(sn.h.type == K_STATE && value_name(sn.h) == (Name{ V_STATE, 0, 0, 0 }) && unpack_snapshot(sn.data, got));
 	CHECK(got.M == c.known.M && got.last == c.known.last && got.n_past == c.state.n_past && got.blob == (std::vector<char>{ 9, 8 }));
-	// D3: asked again while it is on its way (its bytes on this node's link, and wait_in_ms), it is not given
-	// again; once it should be there, it is
-	CHECK(c.transfer.given.at(0) == std::make_pair(0, n.up_free + lay.ns(lay.set.wait_in_ms)));
+	// its values: what it made of step 0 and keeps (its partial sum and the sum among them), as it keeps them
+	{
+		size_t made = 0;
+		for (const auto &[nm, v] : c.kept.vals)
+			made += v.mine && nm.step <= c.state.done;
+		bool all_in = got.vals.size() == made, partial = false, sum = false;
+		for (const SnapValue &x : got.vals) {
+			all_in = all_in && c.kept.vals.count(x.n) && c.kept.vals.at(x.n).mine && c.kept.vals.at(x.n).data == x.data;
+			partial = partial || x.n == mine;
+			sum = sum || x.n == s0;
+		}
+		CHECK(all_in && partial && sum);
+	}
+	// D3: asked again while it is on its way (not yet off this node's link), it is not given again but said to be
+	// on its way; once it has left, it is given again
+	const Giving g0{ 1, Name{ V_STATE, 0, 0, 0 }, 0 };
+	CHECK(c.transfer.given.at(0) == 0 && n.given_coming(g0));
+	const uint64_t left = n.up.going_of(g0)->until;
 	io.out.clear();
-	ask0(c.transfer.given.at(0).second - 1);
-	CHECK(c.transfer.asked_by.empty() && io.snapshots == 1 && !c.transfer.snapping);
-	t = c.transfer.given.at(0).second;
+	ask0(left - 1);
+	CHECK(c.transfer.asked_by.empty() && io.snapshots == 1 && !c.transfer.snapping && io.out.size() == 1 &&
+	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty());
+	io.out.clear();
+	t = left;
 	ask0(t);
 	CHECK(c.transfer.asked_by.count(0) && io.snapshots == 2 && c.transfer.snapping);
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
-	CHECK(!c.transfer.snapping && io.out.size() == 1 && io.out[0].second.h.type == K_STATE);
+	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
+		n.link_free(io.wakes.back());
+	CHECK(!c.transfer.snapping && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
+	// without transfer_values, the state alone
+	lay.set.transfer_values = false;
+	t = n.up.going_of(g0)->until;
+	ask0(t);
+	io.out.clear();
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
+	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
+		n.link_free(io.wakes.back());
+	CHECK(io.out.size() == 2);	// the state (at once, the link free) and the word
+	for (const auto &[x, m] : io.out)
+		if (!m.data.empty())
+			CHECK(unpack_snapshot(m.data, got) && got.vals.empty());
+	lay.set.transfer_values = true;
+	// transfer_values: a value another node there holds by its record is carried all the same (node 5, of the stage, did step 0
+	// in this attempt and keeps the sum): the node taking the state is to hold what computing the step would have
+	// left on it
+	c.heard.peers[5].attempt = c.attempt;
+	c.heard.peers[5].done = 0;
+	n.directory.learn(5, lay.home(5), true, 1);
+	n.directory.contact(5).heard_from(t, true, false);
+	t = n.up.going_of(g0)->until;
+	ask0(t);
+	io.out.clear();
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
+	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
+		n.link_free(io.wakes.back());
+	CHECK(io.out.size() == 2);
+	{
+		size_t made = 0;
+		for (const auto &[nm, v] : c.kept.vals)
+			made += v.mine && nm.step <= c.state.done;
+		for (const auto &[x, m] : io.out)
+			if (!m.data.empty())
+				CHECK(unpack_snapshot(m.data, got) && made >= 2 && got.vals.size() == made && got.blob == (std::vector<char>{ 9, 8 }));
+	}
+	c.heard.peers.erase(5);
 	// the compute side lost the state: as if it had none (a late word of it, nothing). In an attempt from -1 it
 	// takes the empty state (C6); without empty_checkpoint it has none
 	n.lost(++t, n.load_epoch, 1, c.state.version - 1);

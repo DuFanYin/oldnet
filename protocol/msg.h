@@ -35,9 +35,13 @@ enum Kind : uint16_t {		// MsgHeader::type
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
 				// data: per request, the node that stays on the shard it leaves and how
 				// far that node's record said it is (pack_keep)
-	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state
-	K_STATE,		// the state: to = the shard, step = the last step done; data: a Snapshot
-				// (pack_snapshot) with every token the sender has
+	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state; step = the last step
+				// of the state it has (NO_STATE: none): only one farther on is of use
+	K_STATE,		// the whole state, V_STATE Z(q, i): its name in the header as a value's (set_name), in
+				// pieces when larger than a datagram, as K_CHECKPOINT. Data: a Snapshot
+				// (pack_snapshot) with every token the sender has and, with Settings::transfer_values,
+				// the values it keeps that it made. With no data: it is on its way (D3), aux = 1 +
+				// the milliseconds until it will have left the sender's link up
 	K_RELAY,		// pass the message inside on to node pos (the header and data of it); aux, aux2: where
 				// the client is whose message it carries, the network's (relay.h, relayed_from)
 	K_CHECKPOINT,		// a checkpoint (D1): shard `to`'s state after step `step`, pushed to the nodes that
@@ -68,6 +72,9 @@ enum ValueKind : uint8_t {
 			// (the sum is its P slices one after another); it stands for slice s of each partial sum
 	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (D1); at = q. It comes as a K_CHECKPOINT,
 			// pushed or pulled, its pieces of one node's copy (the tokens it carries are that node's)
+	V_STATE,	// Z(q, i): a node of shard q's whole state after step i, given to a node of q that asked for
+			// one (state transfer); at = q. It comes as a K_STATE, its pieces of the giver's copy (the
+			// tokens and values it carries are that node's); what is lost of them is pulled by name
 };
 
 // slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind)
@@ -272,15 +279,23 @@ std::vector<char> pack_record(const Record &r, const std::vector<Name> &names = 
 bool unpack_record(const std::vector<char> &d, Record &r, std::vector<Name> &names);
 std::vector<char> pack_names(const std::vector<Name> &names);
 bool unpack_names(const std::vector<char> &d, std::vector<Name> &names);
-// K_PULL's data: int32 how many, then each: uint8 the kind, uint8 the all-reduce, uint16 how (WantHow), int32
-// at, int32 step, and for WANT_THESE uint16 the value's pieces and its bitmap, a bit a piece. Names alone
-// (pack_names) are questions.
+// K_PULL's data: int32 how many, then each: uint8 the kind, uint8 the all-reduce, uint8 how (WantHow), uint8 the
+// slice, int32 at, int32 step, and for WANT_THESE uint16 the value's pieces, uint16 the first its bitmap is of,
+// uint16 the bitmap's bytes and the bitmap, a bit a piece from that one on. Names alone (pack_names) are
+// questions.
 struct Want {
 	Name name;
 	uint16_t how = WANT_ASK;
 	uint16_t count = 0;		// WANT_THESE: the value's pieces
-	std::vector<uint8_t> pieces;	// ... the bitmap of those wanted
-	bool wants(int i) const { return how != WANT_THESE || (i < count && (pieces[i / 8] >> (i % 8) & 1)); }
+	uint16_t first = 0;		// ... the first piece its bitmap is of (a window of a large one: a few bytes)
+	std::vector<uint8_t> pieces;	// ... the bitmap of those wanted, from `first` on
+	bool wants(int i) const
+	{
+		if (how != WANT_THESE)
+			return true;
+		const int k = i - first;
+		return k >= 0 && i < count && k / 8 < (int)pieces.size() && (pieces[k / 8] >> (k % 8) & 1);
+	}
 };
 std::vector<char> pack_wants(const std::vector<Want> &wants);
 bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants);
@@ -322,14 +337,23 @@ std::vector<char> pack_keep(const std::vector<Keep> &keep);
 bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep);
 // A whole state (a checkpoint, a snapshot): what a request's state after a step is made of, with
 // tokens: int32 the prompt's steps, int32 the last step, int32 the position after the step, int32 n,
-// n x (int32 step, int32 token), then the compute side's blob.
+// n x (int32 step, int32 token); int32 v, v values (a state given: those the giver made and keeps, transfer_values; a
+// checkpoint: none), each uint8 kind, allreduce, slice, flags (1 final, 2 again), int32 at, step, pos, T,
+// uint32 bytes, its bytes; then the compute side's blob.
+struct SnapValue {
+	Name n;
+	int32_t pos = 0, T = 0;
+	bool final = false, again = false;
+	std::vector<char> data;
+};
 struct Snapshot {
 	int32_t M = -1, last = -1, n_past = 0;
 	std::vector<std::pair<int32_t, int32_t>> tokens;	// (step, token)
+	std::vector<SnapValue> vals;
 	std::vector<char> blob;					// the compute side's
 };
 std::vector<char> pack_snapshot(const Snapshot &s);
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s);
-bool snapshot_whole(const std::vector<char> &d);	// its header and tokens are there (not the state's bytes)
+bool snapshot_whole(const std::vector<char> &d);	// its header, tokens and values are there (not the state's bytes)
 std::vector<char> pack_inner(const Msg &m);	// K_RELAY's data: the header (bytes set) and the data
 bool unpack_inner(const std::vector<char> &d, Msg &m);

@@ -242,20 +242,31 @@ void NodeProtocol::value_in(RequestState &c, Msg &&m)
 	advance(c);
 }
 
-// A piece of value n, or of a checkpoint (m.h.part; a whole one: true at once): put together with those that came;
-// true once it is whole, m then holding the whole. The pieces it now knows lost are pulled at once. A checkpoint's
-// pieces are of one node's copy: of another's they are not taken (checkpoints.cpp).
+// A piece of value n, or of a checkpoint or a whole state (m.h.part; a whole one: true at once): put together with
+// those that came; true once it is whole, m then holding the whole. The pieces it now knows lost are pulled at once.
+// A checkpoint's or a state's pieces are of one node's copy: of another's they are not taken (checkpoints.cpp); they
+// come at this node's pace, the rest asked a window at a time as they come (D3, bulk_asks).
 bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 {
 	if (!m.h.part) {
 		c.kept.coming.erase(n);
 		return true;
 	}
+	const bool bulk = n.kind == V_CHECKPOINT || n.kind == V_STATE;
 	auto [k, fresh] = c.kept.coming.try_emplace(n);
-	if (n.kind == V_CHECKPOINT && !k->second.from.empty() && !k->second.from.count(m.h.src)) {
+	if (bulk && !k->second.from.empty() && !k->second.from.count(m.h.src)) {
 		counts.pieces_wrong++;
 		return false;
 	}
+	if (bulk && !k->second.asked.rounds)	// its first: the burst its giver sends unasked
+		k->second.burst((int)(m.h.part >> 16), burst_pieces(lay), now);
+	if (bulk)	// the rest is asked the way it comes
+		k->second.asked.via = via;
+	auto bulk_came = [&] {	// D3: those asked before it and not come are lost; a trip timed; the rest asked
+		if (const uint64_t trip = k->second.came((int)(m.h.part & 0xffff), now))
+			down.timed(m.h.src, trip);
+		bulk_asks();
+	};
 	const int passed = k->second.passed();
 	auto newly_lost = [&] {	// pieces it now knows lost: pulled at once
 		for (int i = std::max(passed, 0), p = k->second.passed(); i < p; i++)
@@ -263,7 +274,7 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 				return true;
 		return false;
 	};
-	switch (k->second.add(now, m.h.src, m, (size_t)set.datagram_max)) {
+	switch (k->second.add(now, m.h.src, m, (size_t)lay.datagram_max)) {
 	case Coming::WRONG:
 		counts.pieces_wrong++;
 		if (fresh)
@@ -272,13 +283,15 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 	case Coming::AGAIN:
 		counts.pieces_again++;
 		on_its_way(k->second, n, m);
-		if (newly_lost())
+		if (!bulk && newly_lost())
 			pull_pieces(c);
 		return false;
 	case Coming::NEW:
 		counts.pieces_taken++;
 		on_its_way(k->second, n, m);
-		if (newly_lost())
+		if (bulk)
+			bulk_came();
+		else if (newly_lost())
 			pull_pieces(c);
 		return false;
 	case Coming::WHOLE:
@@ -289,6 +302,8 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 	m.h.part = 0;
 	c.kept.coming.erase(k);
 	counts.pieces_whole++;
+	if (bulk)	// its window is free for the others
+		bulk_asks();
 	return true;
 }
 
@@ -322,13 +337,13 @@ bool NodeProtocol::takes(const RequestState &c, const Name &n, const Msg &m) con
 		return ((o.kind == V_PARTIAL && o.at != shard) || (o.kind == V_SUM && o.slice && !mine)) &&
 		       (o.step != next || o.allreduce != allreduces_done);
 	};
-	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)set.datagram_max : m.data.size();
+	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)lay.datagram_max : m.data.size();
 	for (const auto &[o, v] : c.kept.vals)
 		if (ahead(o, v.mine))
 			bytes += v.data.size();
 	for (const auto &[o, k2] : c.kept.coming)
 		if (ahead(o, false))
-			bytes += k2.got.size() * (size_t)set.datagram_max;
+			bytes += k2.got.size() * (size_t)lay.datagram_max;
 	return bytes <= (size_t)set.ahead_kb * 1024;
 }
 
@@ -357,7 +372,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 	// evidence, if that node waited for it since before the value should have come (late)
 	auto give_value = [&](const Want &w, const Name &vn, Value &v, bool made_here) {
 		Name said = w.name;
-		const bool fits = v.data.size() <= (size_t)set.datagram_max;
+		const bool fits = v.data.size() <= (size_t)lay.datagram_max;
 		if (made_here && v.mine && (w.how == WANT_ALL || (w.how == WANT_ASK && fits)))
 			late(c, src, std::max(v.born, v.out), v.data.size(), waited, sent_there(v, src));
 		if (in_flight(v, src))
@@ -375,7 +390,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 				// datagram (relay_pieces); else straight to the node that pulled, and across a one-way fault
 				// (relay_due: what goes straight may not arrive) through one other node too (relay_for)
 				const Want *these = w.how == WANT_THESE && vn == w.name ? &w : nullptr;
-				const std::vector<Msg> ps = pieces_of(Msg(a), (size_t)set.datagram_max, these);
+				const std::vector<Msg> ps = pieces_of(Msg(a), (size_t)lay.datagram_max, these);
 				const size_t pieces = ps.size();
 				size_t bytes = 0;
 				if (via >= 0 && set.relay)
@@ -399,7 +414,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		nots.push_back(said);
 	};
 	// until when what is said to be on its way will have left this node's link up (NAME_COMING)
-	uint64_t until = up_free;
+	uint64_t until = up.free_at();
 	for (const Want &w : wants) {
 		const Name &n = w.name;
 		if (n.kind == V_TOKEN) {
@@ -418,11 +433,29 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		} else if (n.kind == V_CHECKPOINT) {
 			// D3: a checkpoint it has goes later (read, then behind what else it sends): on its way, as a value
 			// not yet off its link up. So the node pulling it, which may not have heard of this node (it does not
-			// store the node's shard: it is not near), does not take it for gone nor that checkpoint for a dead end
-			if (give_checkpoint(c, w, src)) {	// checkpoints.cpp
+			// store the node's shard: it is not near), does not take it for gone nor that checkpoint for a dead end.
+			// Pieces asked by piece (a window, or those lost): they come, nothing said; but those asked again that
+			// wait here still (this node's link up is busy with what goes before them): said to be on their way, and
+			// for how long, so that the taker neither takes them for lost again nor this node for gone
+			bool waiting = false;
+			if (give_checkpoint(c, w, src, &waiting)) {	// checkpoints.cpp
+				if (w.how == WANT_THESE && !waiting)
+					continue;
 				nots.push_back(n);
 				nots.back().kind |= NAME_COMING;
-				until = std::max(until, checkpoint_until({ c.id, n.at, n.step, src }));
+				until = std::max(until, given_until({ c.id, n, src }));
+				continue;
+			}
+		} else if (n.kind == V_STATE) {
+			// D3: what is missing of a whole state it gave, from its bytes while it has them (steps.cpp); pieces
+			// asked again that wait here still, as of a checkpoint
+			bool waiting = false;
+			if (give_state(c, w, src, &waiting)) {
+				if (w.how == WANT_THESE && !waiting)
+					continue;
+				nots.push_back(n);
+				nots.back().kind |= NAME_COMING;
+				until = std::max(until, given_until({ c.id, n, src }));
 				continue;
 			}
 		} else {
@@ -1008,12 +1041,11 @@ void NodeProtocol::pull(RequestState &c)
 // has been quiet for Settings::quiet_ms (and, of a value whose first piece said when the rest would have left its
 // sender, after that). Pieces came of it from that node since, the rest from it again; none came, from the next
 // (a value pulled whole: from the same node once more first), and a node that gave none is asked again only once
-// every node that can have it was.
-// A checkpoint coming in pieces, waited for or not: what is missing of it, from the node its pieces came from
-// (checkpoints.cpp).
+// every node that can have it was. A checkpoint or a whole state coming in pieces is asked at this node's pace
+// instead (checkpoints.cpp, bulk_tick).
 void NodeProtocol::pull_pieces(RequestState &c)
 {
-	const bool all = quiet();
+	const bool all = down.quiet(now);
 	const uint64_t q = lay.ns(set.quiet_ms);
 	const uint64_t waited = (now - c.wait.t_block) / 1000000;
 	std::set<Name> pulled;
@@ -1022,17 +1054,15 @@ void NodeProtocol::pull_pieces(RequestState &c)
 	for (const auto &[t, k] : c.kept.coming)
 		names.push_back(t);
 	for (const Name &n : names) {
-		if (n.kind != V_PARTIAL && n.kind != V_HIDDEN && n.kind != V_SUM && n.kind != V_CHECKPOINT)
+		if (n.kind != V_PARTIAL && n.kind != V_HIDDEN && n.kind != V_SUM && n.kind != V_CHECKPOINT && n.kind != V_STATE)
 			continue;
 		const Name t = pulled_as(c, n);
 		if (!pulled.insert(t).second)
 			continue;
 		if (auto cu = c.wait.coming_until.find(n); cu != c.wait.coming_until.end() && now < cu->second)
 			continue;	// on its way from a node, by what it said: waited for
-		if (n.kind == V_CHECKPOINT) {	// from the node its pieces came from (checkpoints.cpp)
-			checkpoint_pieces(c, t, all, by);
+		if (n.kind == V_CHECKPOINT || n.kind == V_STATE)	// at this node's pace (checkpoints.cpp, bulk_tick)
 			continue;
-		}
 		auto k = c.kept.coming.find(t);
 		auto no = c.wait.no.find(n);
 		const int shown = sender_passed(c, t);	// lost by what came after it from the nodes that send it
@@ -1193,9 +1223,9 @@ bool NodeProtocol::has_by_evidence(const RequestState &c, const Name &n, int x) 
 std::vector<int> NodeProtocol::ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has,
 					 const std::function<bool(int)> &busy) const
 {
-	const int sw = switch_of(id);
+	const int sw = lay.switch_of(id);
 	return ::ask_order(std::move(v), lay.N, order_start(id, thing), [this](int x) { return hears(x); }, has,
-			   [&](int x) { return sw >= 0 && switch_of(x) == sw; }, busy);
+			   [&](int x) { return sw >= 0 && lay.switch_of(x) == sw; }, busy);
 }
 
 // R3: what this node made stays for steps_kept steps (a prompt's chunks: chunks_kept): each all-reduce's

@@ -19,7 +19,7 @@ struct DirectoryEntry {
 	bool ready = false;
 	uint64_t version = 0;
 	uint32_t counter = 0;
-	Link link;
+	Contact contact;
 };
 
 struct Directory {
@@ -32,8 +32,8 @@ struct Directory {
 	// version the directory has and the telling is later than any before (which it then is)
 	bool told(int n, uint64_t version, uint32_t counter);
 	// what this node heard from node n, and sent it (relay.h)
-	Link &link(int n) { return entries[n].link; }
-	bool there(int n, uint64_t now) const { return entries[n].link.there(lay, now); }
+	Contact &contact(int n) { return entries[n].contact; }
+	bool there(int n, uint64_t now) const { return entries[n].contact.there(lay, now); }
 
 	// The nodes other than this one, by number. q is a shard of the layout, g a stage.
 	const std::vector<int> &holders(int q) const;	// ready on shard q

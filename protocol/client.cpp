@@ -26,7 +26,7 @@ ClientProtocol::ClientProtocol(const Layout &l, Net &io_, int id_, uint32_t req_
 	for (size_t t = 0; t < out.size(); t++)
 		toks[(int)t] = out[t];
 	seen.resize(lay.N);
-	links.resize(lay.N);
+	contacts.resize(lay.N);
 	hearers.resize(lay.N);
 	heard_near.assign(lay.N, 0);
 	poll_gap.assign(lay.N, 1);
@@ -47,11 +47,11 @@ Msg ClientProtocol::msg(Kind k) const
 	return m;
 }
 
-// a question to node n: directly, and through a few nodes heard lately when Link::relay_due says so (the
+// a question to node n: directly, and through a few nodes heard lately when Contact::relay_due says so (the
 // relay feature, relay.cpp; as for the nodes)
 void ClientProtocol::ask_to(int n, Msg &&m)
 {
-	if (links[n].relay_due(lay, now, t0, !gone(n)))
+	if (contacts[n].relay_due(lay, now, t0, !gone(n)))
 		through_others(n, m, false);
 	send(n, std::move(m), false);
 }
@@ -62,7 +62,7 @@ void ClientProtocol::through_others(int n, const Msg &m, bool reliable)
 {
 	const uint64_t G = lay.ns(set.gone_ms);
 	for (int r : relays_to(
-		     lay, id, n, now, set.relays, [this](int x) -> const Link & { return links[x]; },
+		     lay, id, n, now, set.relays, [this](int x) -> const Contact & { return contacts[x]; },
 		     [this](int x) { return shard_of[x]; },
 		     [&](int x) {
 			     auto h = hearers[n].find(x);
@@ -71,14 +71,14 @@ void ClientProtocol::through_others(int n, const Msg &m, bool reliable)
 		send(r, relay_wrap(msg(K_RELAY), n, m), reliable);
 }
 
-// the way the question came; one that came directly also through others when Link::relay_due says so (as a
+// the way the question came; one that came directly also through others when Contact::relay_due says so (as a
 // node's)
 void ClientProtocol::answer(int n, Msg &&m, bool reliable)
 {
 	if (via >= 0 && via != n && set.relay) {
 		m = relay_wrap(msg(K_RELAY), n, m);
 		n = via;
-	} else if (set.relay_heard && links[n].relay_due(lay, now, t0, !gone(n)))
+	} else if (set.relay_heard && contacts[n].relay_due(lay, now, t0, !gone(n)))
 		through_others(n, m, reliable);
 	send(n, std::move(m), reliable);
 }
@@ -88,8 +88,8 @@ void ClientProtocol::answer(int n, Msg &&m, bool reliable)
 // when it does not.
 void ClientProtocol::send(int n, Msg &&m, bool reliable)
 {
-	links[n].sent_to(now);
-	const bool hears = links[n].hears(lay, now);
+	contacts[n].sent_to(now);
+	const bool hears = contacts[n].hears(lay, now);
 	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears ? HEARD : 0));
 	if (reliable)
 		io.send(n, std::move(m));
@@ -166,7 +166,7 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 		return;
 	const bool heard_you = (m.h.flags & HEARD) != 0;
 	m.h.flags &= (uint16_t)~HEARD;
-	links[src].heard_from(now, via < 0, heard_you, via);
+	contacts[src].heard_from(now, via < 0, heard_you, via);
 	if (m.h.type == K_RELAY) {	// an answer passed on
 		Msg inner;
 		if (m.h.pos != id || !relay_unwrap(m, inner))
@@ -184,25 +184,26 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 		std::vector<Name> names;
 		if (!unpack_record(m.data, rec, names))
 			return;
+		// the newest record: one told later in the node's life, or in a later life (an older one is a telling
+		// that came late). A node whose storage was wiped tells older ones until its neighbours tell it its last
+		// incarnation (docs/protocol.md, Records): meanwhile its last record before stands. A node that refuses
+		// an assignment (R9) answers with its record as it is then, as it answers a poll: it is taken alike, and
+		// the shard is decided again with it (it shows why: the node has moved on, or its record changed)
+		if (m.h.flags != REC_POLL && m.h.flags != REC_REFUSE)
+			return;
+		Seen &s = seen[src];
 		if (m.h.flags == REC_REFUSE) {
 			sent.erase(src);
 			pend.erase(m.h.to);
-			refused[src] = now;
-		} else if (m.h.flags == REC_POLL) {
-			// the newest record: one told later in the node's life, or in a later life (an older one is a
-			// telling that came late). A node whose storage was wiped tells older ones until its
-			// neighbours tell it its last incarnation (docs/protocol.md, Records): meanwhile its last
-			// record before stands
-			Seen &s = seen[src];
+		} else
 			s.poll = std::max(s.poll, m.h.step);
-			for (const HeardOf &h : rec.heard)
-				heard_of(src, h);
-			if (!s.t || rec.version > s.rec.version || (rec.version == s.rec.version && rec.counter >= s.rec.counter)) {
-				shard_of[src] = rec.shard;
-				rec.heard.clear();
-				s.rec = std::move(rec);
-				s.t = now;
-			}
+		for (const HeardOf &h : rec.heard)
+			heard_of(src, h);
+		if (!s.t || rec.version > s.rec.version || (rec.version == s.rec.version && rec.counter >= s.rec.counter)) {
+			shard_of[src] = rec.shard;
+			rec.heard.clear();
+			s.rec = std::move(rec);
+			s.t = now;
 		}
 		return;
 	}
@@ -634,12 +635,6 @@ static bool stores(const Record &r, int q)
 	return std::find(r.stores.begin(), r.stores.end(), q) != r.stores.end();
 }
 
-// a node's access switch, by the layout (-1: none given)
-static int switch_of(const Layout &lay, int n)
-{
-	return n >= 0 && n < (int)lay.leaf.size() ? lay.leaf[n] : -1;
-}
-
 // R9: shard q has no node: none ready on it or loading it by the answers, none assigned it lately (refresh), and
 // every node last known on it not there by the latest poll (absent). While they are all gone they are all polled in
 // every poll (probe_now), so that the decision has them on one poll (polling only those not on the latest poll
@@ -665,7 +660,7 @@ bool ClientProtocol::without_node(int q, const Picture &pic) const
 
 // R9: who can go to shard q, those that store it first, then those under the access switch that has most
 // of q's stage, then by number: on each shard, not the node that stays for any request (with no request
-// there: not the lowest-numbered node), nor one that just refused, nor a quiet one; none of a shard where a node
+// there: not the lowest-numbered node), nor a quiet one; none of a shard where a node
 // that stays is quiet (quiet_waits: it would be relied on as the one that stays on a record of unknown age). The
 // node that stays for a request is the good one farthest on, the lowest-numbered of those as far (farther,
 // msg.h): a state farther on along the same chain is all that the others could become.
@@ -702,10 +697,9 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const View &v, 
 			continue;
 		for (const auto *v : { &pic.ready[qq], &pic.loading[qq] })
 			for (int n : *v) {
-				auto rf = refused.find(n);
 				if (quiet(n))
 					continue;
-				if ((simulation.blind || !stay.count(n)) && (rf == refused.end() || now - rf->second > 5 * lay.ns(set.poll_ms)))
+				if (simulation.blind || !stay.count(n))
 					out.push_back(Move{ n, kp });
 			}
 	}
@@ -719,12 +713,12 @@ std::vector<ClientProtocol::Move> ClientProtocol::movable(int q, const View &v, 
 		const int qq = lay.shard(lay.stage(q), r);
 		for (const auto *v : { &pic.ready[qq], &pic.loading[qq] })
 			for (int n : *v) {
-				under[switch_of(lay, n)]++;
+				under[lay.switch_of(n)]++;
 				on_stage++;
 			}
 	}
 	auto key = [&](int x) {
-		auto u = under.find(switch_of(lay, x));
+		auto u = under.find(lay.switch_of(x));
 		return std::make_tuple(!stores(v.at(x)->rec, q), on_stage - (u == under.end() ? 0 : u->second), x);
 	};
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
@@ -745,7 +739,7 @@ int ClientProtocol::fetch_from(int x, int q, const View &v) const
 	int from = -1;
 	std::tuple<bool, int, bool> best;
 	for (const auto &[n, s] : v) {
-		const std::tuple<bool, int, bool> k = { !s->rec.ready, going[n], switch_of(lay, n) != switch_of(lay, x) };
+		const std::tuple<bool, int, bool> k = { !s->rec.ready, going[n], lay.switch_of(n) != lay.switch_of(x) };
 		if (n != x && stores(s->rec, q) && !quiet(n) && (from < 0 || k < best)) {
 			from = n;
 			best = k;
@@ -778,13 +772,13 @@ void ClientProtocol::assign(const View &v, Picture &pic)
 		counts.assigns++;
 		char buf[160];
 		snprintf(buf, sizeof(buf), "client %d: shard %d has no node: assigns node %d (on shard %d, heard %.1f s ago, by its neighbours %.1f)", id, q, x, rec.shard,
-			 links[x].heard ? (now - links[x].heard) / 1e9 : -1.0, heard_near[x] ? (now - heard_near[x]) / 1e9 : -1.0);
+			 contacts[x].heard ? (now - contacts[x].heard) / 1e9 : -1.0, heard_near[x] ? (now - heard_near[x]) / 1e9 : -1.0);
 		std::string line = buf;
 		if (from >= 0)
 			line += ", fetched from node " + std::to_string(from);
 		for (int n = 0; n < lay.N; n++)		// the shard's nodes it last knew: last heard, directly, by its neighbours
 			if (shard_of[n] == q) {
-				const Link &l = links[n];
+				const Contact &l = contacts[n];
 				snprintf(buf, sizeof(buf), "; node %d heard %.1f s ago, directly %.1f, by its neighbours %.1f", n,
 					 l.heard ? (now - l.heard) / 1e9 : -1.0, l.direct ? (now - l.direct) / 1e9 : -1.0,
 					 heard_near[n] ? (now - heard_near[n]) / 1e9 : -1.0);
@@ -1029,9 +1023,9 @@ void ClientProtocol::poll()
 	std::vector<int> asked;
 	if (set.ask_neighbours && !say_done) {
 		const uint64_t P2 = 2 * lay.ns(set.poll_ms);
-		auto last = [&](int n) { return std::max(links[n].heard, heard_near[n]); };
+		auto last = [&](int n) { return std::max(contacts[n].heard, heard_near[n]); };
 		for (int n = 0; n < lay.N; n++)
-			if (due[n] && now - std::max(links[n].heard, t0) > P2)
+			if (due[n] && now - std::max(contacts[n].heard, t0) > P2)
 				asked.push_back(n);
 		std::stable_sort(asked.begin(), asked.end(),
 				 [&](int a, int b) { return std::make_pair(gone(a), last(a)) < std::make_pair(gone(b), last(b)); });

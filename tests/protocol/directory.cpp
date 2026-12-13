@@ -318,11 +318,11 @@ void test_directory_digest()
 	b.message(7 * S, digest_msg(c));
 	CHECK(ib.out.size() == 2 && groups_in(ib.out[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
 	      groups_in(ib.out[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
-	      ib.out[0].second.data.size() <= (size_t)lay.set.datagram_max);
+	      ib.out[0].second.data.size() <= (size_t)lay.datagram_max);
 	c.message(8 * S, std::move(ib.out[0].second));
 	ib.out.clear();
-	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.set.datagram_max &&
-	      ic.out[0].second.data.size() + 20 > (size_t)lay.set.datagram_max);
+	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == REC_OF && ic.out[0].second.data.size() <= (size_t)lay.datagram_max &&
+	      ic.out[0].second.data.size() + 20 > (size_t)lay.datagram_max);
 	ic.out.clear();
 	// b and c exchange until they agree: every message a datagram, a few exchanges
 	std::map<int, std::pair<NodeProtocol *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
@@ -341,7 +341,7 @@ void test_directory_digest()
 				std::vector<std::pair<int, Msg>> out = std::move(nio.second->out);
 				nio.second->out.clear();
 				for (auto &[to, m] : out) {
-					small = small && m.data.size() <= (size_t)lay.set.datagram_max;
+					small = small && m.data.size() <= (size_t)lay.datagram_max;
 					if (at.count(to)) {
 						at[to].first->message((9 + exchanges) * S, std::move(m));
 						moved = true;

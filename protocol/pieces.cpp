@@ -4,25 +4,31 @@
 
 std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w)
 {
-	max = std::max<size_t>(max, 1);
-	std::vector<Msg> out;
-	if (m.data.size() <= max) {
+	if (m.data.size() <= std::max<size_t>(max, 1)) {
 		m.h.part = 0;
+		std::vector<Msg> out;
 		out.push_back(std::move(m));
 		return out;
 	}
-	const size_t n = (m.data.size() + max - 1) / max;
-	if (n > 0xffff)
+	return pieces_of(m.h, m.data, max, w);
+}
+
+std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const Want *w)
+{
+	max = std::max<size_t>(max, 1);
+	std::vector<Msg> out;
+	const size_t n = (data.size() + max - 1) / max;
+	if (n < 2 || n > 0xffff)
 		return out;
 	out.reserve(w ? 0 : n);
-	for (size_t i = 0; i < n; i++) {
+	for (size_t i = w ? w->first : 0; i < n; i++) {
 		if (w && !w->wants((int)i))
 			continue;
 		Msg p;
-		p.h = m.h;
+		p.h = h;
 		p.h.part = (uint32_t)(n << 16 | i);
-		const size_t a = i * max, b = std::min(m.data.size(), a + max);
-		p.data.assign(m.data.begin() + a, m.data.begin() + b);
+		const size_t a = i * max, b = std::min(data.size(), a + max);
+		p.data.assign(data.begin() + (std::ptrdiff_t)a, data.begin() + (std::ptrdiff_t)b);
 		out.push_back(std::move(p));
 	}
 	return out;
@@ -85,5 +91,124 @@ Want Coming::want(const Name &n, bool lost_only) const
 	for (size_t i = 0; i < got.size(); i++)
 		if (got[i].empty() && (!lost_only || lost((int)i)))
 			w.pieces[i / 8] |= (uint8_t)(1u << (i % 8));
+	return w;
+}
+
+void Coming::burst(int count, int b, uint64_t now)
+{
+	if (asked.rounds || count <= 0 || (!got.empty() && (int)got.size() != count))
+		return;
+	if (got.empty()) {
+		got.resize(count);
+		missing = count;
+	}
+	asked.round.assign(count, 0);
+	asked.asks.assign(count, 0);
+	asked.rounds = 1;
+	asked.next = std::min(std::max(b, 0), count);
+	for (int i = 0; i < asked.next; i++) {
+		asked.round[i] = 1;
+		asked.asks[i] = 1;
+		asked.order.push_back({ 1, i });
+	}
+	asked.waiting = asked.next;
+	asked.t = asked.since = now;
+}
+
+uint64_t Coming::came(int i, uint64_t now)
+{
+	asked.since = asked.came_t = now;
+	asked.lost_all = false;
+	if (i < 0 || i >= (int)asked.round.size() || !asked.round[i])
+		return 0;
+	const uint32_t r = asked.round[i];
+	asked.round[i] = 0;
+	asked.waiting--;
+	if (asked.asks[i] > 1)	// which ask it answers, unknown: it shows nothing of the others
+		return 0;
+	uint64_t trip = 0;
+	if (r == asked.timed) {
+		trip = std::max<uint64_t>(now - std::min(now, asked.timed_t), 1);
+		asked.timed = 0;
+	}
+	const std::pair<uint32_t, int> key{ r, i };
+	while (!asked.order.empty() && asked.order.front() <= key) {
+		const auto [fr, fi] = asked.order.front();
+		asked.order.pop_front();
+		if (asked.round[fi] != fr)	// come, or asked again since
+			continue;
+		asked.round[fi] = 0;		// passed: lost
+		asked.waiting--;
+		asked.again.push_back(fi);
+		if (fr == asked.timed)
+			asked.timed = 0;
+	}
+	return trip;
+}
+
+void Coming::all_lost()
+{
+	for (const auto &[r, i] : asked.order)
+		if (asked.round[i] == r) {
+			asked.round[i] = 0;
+			asked.waiting--;
+			asked.again.push_back(i);
+		}
+	asked.order.clear();
+	asked.timed = 0;
+	asked.lost_all = true;
+}
+
+int Coming::to_ask() const
+{
+	int n = 0;
+	for (int i : asked.again)
+		n += got[i].empty() && !asked.round[i];
+	for (int i = asked.next; i < (int)got.size(); i++)
+		n += got[i].empty();
+	return n;
+}
+
+Want Coming::ask(const Name &n, int k, uint64_t now, int &lost)
+{
+	lost = 0;
+	Want w;
+	w.name = n;
+	w.how = WANT_THESE;
+	std::vector<int> idx;
+	std::sort(asked.again.begin(), asked.again.end());
+	asked.again.erase(std::unique(asked.again.begin(), asked.again.end()), asked.again.end());
+	size_t a = 0;
+	for (; a < asked.again.size() && (int)idx.size() < k; a++) {
+		const int i = asked.again[a];
+		if (got[i].empty() && !asked.round[i])
+			idx.push_back(i);
+	}
+	asked.again.erase(asked.again.begin(), asked.again.begin() + (long)a);
+	lost = (int)idx.size();
+	for (; asked.next < (int)got.size() && (int)idx.size() < k; asked.next++)
+		if (got[asked.next].empty())
+			idx.push_back(asked.next);
+	if (idx.empty())
+		return w;
+	if (!asked.waiting && !asked.lost_all)
+		asked.since = now;
+	const uint32_t r = ++asked.rounds;
+	for (int i : idx) {
+		asked.round[i] = r;
+		asked.asks[i] = (uint8_t)std::min(asked.asks[i] + 1, 255);
+		asked.order.push_back({ r, i });
+	}
+	asked.waiting += (int)idx.size();
+	asked.t = now;
+	if (!asked.timed) {
+		asked.timed = r;
+		asked.timed_t = now;
+	}
+	w.count = (uint16_t)got.size();
+	w.first = (uint16_t)idx.front();
+	w.pieces.assign((size_t)(idx.back() - idx.front()) / 8 + 1, 0);
+	for (int i : idx)
+		w.pieces[(size_t)(i - idx.front()) / 8] |= (uint8_t)(1u << ((i - idx.front()) % 8));
 	return w;
 }
