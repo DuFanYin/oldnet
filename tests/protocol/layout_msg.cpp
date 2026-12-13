@@ -89,13 +89,14 @@ static bool same(const Record &a, const Record &b)
 		return false;
 	for (size_t i = 0; i < a.requests.size(); i++)
 		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
-		    a.requests[i].usable != b.requests[i].usable)
+		    a.requests[i].usable != b.requests[i].usable || a.requests[i].has_input != b.requests[i].has_input ||
+		    a.requests[i].getting != b.requests[i].getting)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
 		const HeardOf &x = a.heard[i], &y = b.heard[i];
 		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
 		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
-		    x.said.usable != y.said.usable)
+		    x.said.usable != y.said.usable || x.said.getting != y.said.getting)
 			return false;
 	}
 	return true;
@@ -117,9 +118,10 @@ void test_packing()
 	r.version = 3u << 20 | 5;
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
-	r.checkpoints = { CheckpointSaid{ 1, 7, 0 }, CheckpointSaid{ 1, 3, 32 } };
-	r.requests = { Said{ 1, 4, 17, true }, Said{ 2, 1ULL << 40, NO_STATE, false }, Said{ 9, 1, -1, true } };
-	r.heard = { HeardOf{ 4, 120, 3, true, 2u << 20 | 1, 41, true, Said{ 1, 4, 16, true } }, HeardOf{ 6, -1, -1, false, 0, 0, false, Said{} } };
+	r.checkpoints = { CheckpointSaid{ 1, 7, 0 }, CheckpointSaid{ 1, 3, 32, false } };
+	r.requests = { Said{ 1, 4, 17, true, true }, Said{ 2, 1ULL << 40, NO_STATE, false, false, true }, Said{ 9, 1, -1, true } };
+	r.heard = { HeardOf{ 4, 120, 3, true, 2u << 20 | 1, 41, true, Said{ 1, 4, 16, false, false, true } },
+		    HeardOf{ 6, -1, -1, false, 0, 0, false, Said{} } };
 	const std::vector<Name> names = { Name{ V_PARTIAL, 3, 5, 12 }, Name{ V_HIDDEN, 0, 2, 12 }, Name{ V_TOKEN, 0, 0, 30 },
 					  Name{ V_REQ, 0, 0, 0 } };
 	Record r2;
@@ -134,13 +136,15 @@ void test_packing()
 	CHECK(unpack_record(pack_record(Record{}), r2, names2) && same(Record{}, r2) && names2.empty());
 
 	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
-	// the nodes a client's poll asks of
-	std::vector<int> nodes;
-	CHECK(unpack_nodes(pack_nodes({ 3, 0, 447 }), nodes) && nodes == (std::vector<int>{ 3, 0, 447 }));
-	CHECK(every_prefix_fails(pack_nodes({ 3, 0, 447 }), [](const std::vector<char> &x) {
-		std::vector<int> b;
-		return unpack_nodes(x, b);
-	}));
+	// a client's poll: the nodes it asks of, and the holders it tells (C2); no holders, no section of them
+	PollData pd{ { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } } }, pd2;
+	const std::vector<char> pp = pack_poll(pd);
+	CHECK(unpack_poll(pp, pd2) && pd2.about == pd.about && pd2.holders == pd.holders);
+	CHECK(unpack_poll(pack_poll(PollData{ { 3 }, {} }), pd2) && pd2.about == std::vector<int>{ 3 } && pd2.holders.empty());
+	CHECK(unpack_poll(pack_poll(PollData{ {}, { { -1, 4 } } }), pd2) && pd2.about.empty() && pd2.holders.size() == 1);
+	CHECK(pack_poll(PollData{ { 3, 0, 447 }, {} }).size() == 16 && unpack_poll({}, pd2) && pd2.about.empty());
+	for (size_t k = 1; k < pp.size(); k++)	// a cut poll is refused, but where the holders would begin
+		CHECK(unpack_poll(std::vector<char>(pp.begin(), pp.begin() + k), pd2) == (k == 16));
 	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
 		std::vector<Name> b;
 		return unpack_names(x, b);

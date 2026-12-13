@@ -50,6 +50,7 @@ bool World::NodeIo::checkpoint_put(uint32_t req_id, int shard, int32_t step, std
 	const CheckpointKey k{ req_id, shard, step };
 	if (!w.fc.storage.on()) {
 		w.flash[id][k] = { std::move(d), w.now };
+		w.later_for(id, 0, [this, k] { w.nodes[id].protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
 		return true;
 	}
 	Node &nd = w.nodes[id];
@@ -134,6 +135,7 @@ void World::storage_next(int n)
 				d.unwritten_bytes -= v->second.data.size();
 				flash[n][k] = { std::move(v->second.data), v->second.t };
 				d.unwritten.erase(v);
+				d.protocol->checkpoint_written(now, std::get<0>(k), std::get<1>(k), std::get<2>(k));
 			}
 			storage_next(n);
 		});

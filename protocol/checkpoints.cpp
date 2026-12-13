@@ -1,41 +1,49 @@
 // Checkpoints: a request recomputed goes on from a step every shard has a checkpoint of, not from the empty
-// state. Three definitions and six rules (docs/protocol.md); this file is the node's side of them, the client's
-// (C3, C5) is in client.cpp. Where the code does less than a rule, a line that begins "Not yet" says so.
+// state, and a shard whose nodes are all gone goes on from a checkpoint by itself, without a recomputation. Three
+// definitions and six rules (docs/protocol.md); this file is the node's side of them, the client's (C2, C3, C5) is
+// in client.cpp. Each switch of Settings that leaves a part out is named where its rule is.
 //
 // D1 The checkpoint X(q, i): shard q's state after step i, with the tokens of the steps up to i that the node
 //    taking it has (on stage 0 and the last stage the generated tokens; on the others usually none). Values
 //    are fixed (a value's name decides its bits), so it does not depend on the attempt it was taken in. Taken at
 //    the prompt's last step and every Settings::checkpoint_every generated tokens after it, on every shard alike.
-// D2 The givers of shard q's checkpoints: the nodes on q and those whose storage holds q by the layout. A
-//    shard's nodes all gone is what makes a recomputation needed, so the checkpoint has to leave the shard.
-//    One definition (Layout::gives_checkpoint; a shard fetched since does not count): pulled from the
-//    givers the directory has; pushed to those off q; kept by a node while it is one; counted by the client
-//    only on them.
+//    X(q, -1) is the empty state: every node holds it, it has no bytes and is never pulled (empty_checkpoint).
+// D2 The holders of X(q, i): the nodes that hold it, whatever shard they are on (holders_give; without it, only
+//    the givers: the nodes on q and those whose storage holds q by the layout, Layout::gives_checkpoint). The
+//    layout's storers of q are where the shard's pusher sends a copy, so that a checkpoint leaves the shard;
+//    once there, a copy is like any other. A checkpoint is pulled from the holders this node knows of: the
+//    directory's nodes on q and storers of q, and those its client told it of (holders_give: a holder off the
+//    layout is known by the client's telling, C2).
 // D3 On its way: a node that gives a checkpoint to a node (reads it, sends it) does not give it to that node
 //    again before it should be there, nor says it is not here: it answers with its record and no names.
-//    Not yet one way with values: a value on its way is said to be coming (NAME_COMING, with for how long more,
-//    by the node's link up), a checkpoint answered with the record alone.
 //
 // C1 Take and keep: a node on q that has done a checkpoint step, its state usable, takes a snapshot and keeps
-//    it, unless the step is older than the common checkpoint it heard; the shard's pusher sends it to the
-//    givers off the shard (one lost on the way is one copy less: a matter of budget). A node keeps one sent
-//    to it while it is a giver of q, unless it is older than the common checkpoint it heard.
-// C2 Tell: in answer to a client's poll, the checkpoints it holds of the polled request, with its record.
-// C3 The common checkpoint: the client's, told in its polls (client.cpp). A node takes it from a poll of its
-//    attempt only, and only a greater one; taking a greater attempt sets it to that attempt's start.
-// C4 Drop: those older than the common checkpoint heard; a request's when its client has every token (POLL_DONE:
-//    the request is over, NodeProtocol::over) or when it expires; those of a request the node does not know,
-//    expire_s after they were put; one that cannot be read; those of a shard it leaves and does not store by
-//    the layout, as it is no longer a giver of it. A storage wiped holds none when the node starts (the
-//    simulation's wipe; its incarnation is learnt again from the others, record.cpp).
+//    it, unless the step is older than the drop line (C4); the shard's pusher sends it to the storers off the
+//    shard (one lost on the way is one copy less: a matter of budget). A node keeps every checkpoint it is sent
+//    or pulls (without holders_give: while it is a giver of its shard), unless it is older than the drop line.
+//    The storage may refuse one; one it has not written yet is lost with the process.
+// C2 Tell: in answer to a client's poll, the checkpoints it holds of the polled request, each with whether its
+//    storage has written it (said_written: without it, each as written). The client tells a node without a
+//    usable state the holders it counts of its shard's checkpoints (holders_give).
+// C3 The common checkpoint: the client's, told in its polls with the level below it, the one it told before in
+//    the attempt (two_levels). A node takes them from a poll of its attempt only, and only greater ones; taking a
+//    greater attempt sets both to that attempt's start.
+// C4 Drop: those older than the level below heard (without two_levels: the common checkpoint), of every shard; a
+//    request's when its client has every token (POLL_DONE: the request is over, NodeProtocol::over) or when it
+//    expires; those of a request the node does not know, expire_s after they were put; one that cannot be read.
+//    Not when the node leaves a shard (without holders_give: those of a shard it leaves and does not store by the
+//    layout, as it is no longer a giver of it). A storage wiped holds none when the node starts.
 // C5 The start: the client's (client.cpp); the attempt carries it (make_attempt).
-// C6 Get: a node without a usable state takes its own latest checkpoint of its shard from the attempt's start
-//    up to the last stage's step or the checkpoint it would pull, the farther (so does one whose state cannot
-//    go on or is far behind, when the checkpoint is farther on); lacking one, it pulls the checkpoint of the
-//    attempt's start or of the common checkpoint it heard, the later, from the givers (a push may have been
-//    lost: a node must not depend on it). Meanwhile its record says its state usable. When every giver that is
-//    there has said it has not, the checkpoint is at a dead end: its record says unusable, and the client
-//    recomputes again. A checkpoint is read off the node's loop and taken when read if it is still the one.
+// C6 Get: a node without a usable state of the request (none, or one that cannot go on: stuck_takes) or far
+//    behind takes the farthest state of its shard it can get, from the attempt's start up to the farther of the
+//    last stage's step and the common checkpoint it heard: its own checkpoints, the empty state in an attempt
+//    from -1, the checkpoint of the attempt's start or of the common checkpoint, and those the client told it
+//    holders of; its own at an equal step. One with a state takes only one farther on than it, and one far behind
+//    only its own. Meanwhile its record says its state usable, a stuck node's not. A pulled one is asked of its
+//    holders one at a time; when every holder that is there has said it has not, the step is at a dead end, and
+//    the next farthest is taken (one whose holders all said so is not taken again until another is known). When
+//    there is nothing to take, its record says unusable. A checkpoint is read off the node's loop and taken when
+//    read if it is still the one; a pulled one is taken when it comes if it is still the one.
 #include <algorithm>
 
 #include "protocol/node.h"
@@ -51,20 +59,27 @@ bool NodeProtocol::checkpoint_step(const RequestState &c, int32_t i) const
 	return (i - (c.known.M - 1)) % set.checkpoint_every == 0;
 }
 
-// ---- D2 the givers
+// ---- D2 the holders
 
-// D2: whom a checkpoint of shard q is pulled from, and who must have said it has not for a dead end: the givers
-// the directory has (Layout::gives_checkpoint): the nodes it has on q, and the layout's storers of q
-std::vector<int> NodeProtocol::checkpoint_givers(int32_t q) const
+// D2: whom checkpoint n (X(n.at, n.step)) is pulled from, and who must have said it has not for a dead end: the
+// nodes the directory has on its shard and the layout's storers of it, and (holders_give) those the client told
+// this node of for its own shard
+std::vector<int> NodeProtocol::checkpoint_holders(const RequestState &c, const Name &n) const
 {
-	return directory.checkpoint_holders(q);
+	std::vector<int> out = directory.checkpoint_holders(n.at);
+	auto t = c.checkpoints.told.find(n.step);
+	if (set.holders_give && n.at == shard && t != c.checkpoints.told.end())
+		for (int x : t->second)
+			if (std::find(out.begin(), out.end(), x) == out.end())
+				out.push_back(x);
+	return out;
 }
 
-// D2: whether this node keeps a checkpoint of shard q sent to it: while it is a giver of q (on q, or storing
-// q by the layout; a shard it fetched since does not count, no node pulls its checkpoints from it)
+// D2: whether this node keeps a checkpoint of shard q sent to it: any (holders_give), else while it is a giver of
+// q (on q, or storing q by the layout; a shard it fetched since does not count)
 bool NodeProtocol::keeps_checkpoints_of(int32_t q) const
 {
-	return lay.gives_checkpoint(id, shard, q);
+	return set.holders_give || lay.gives_checkpoint(id, shard, q);
 }
 
 // ---- D3 on its way
@@ -124,8 +139,11 @@ void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q,
 		answer_via(src, through, std::move(a), true);
 		checkpoints_given[{ c.id, q, step, src }] = up_free + lay.ns(set.wait_in_ms);
 	}
-	if (rd.start && q == shard && own_checkpoint(c) == step)
-		restore_checkpoint(c, step, data, -1);
+	if (rd.start && q == shard) {
+		const Source b = best_source(c);
+		if (b.own && b.step == step)
+			restore_checkpoint(c, step, data, -1);
+	}
 }
 
 // ---- C1 take and keep
@@ -134,14 +152,26 @@ void NodeProtocol::checkpoint_read_done(uint64_t t, uint32_t req_id_, int32_t q,
 void NodeProtocol::held_checkpoints(const std::vector<CheckpointHeld> &held)
 {
 	for (const CheckpointHeld &s : held)
-		checkpoints[s.req_id][{ s.shard, s.step }] = s.t;
+		checkpoints[s.req_id][{ s.shard, s.step }] = HeldCheckpoint{ s.t, true };
 }
 
-// C1: a step done: at a checkpoint step, its state usable and the step not older than the common checkpoint,
-// the snapshot taken next (between steps) is the checkpoint of it
+// C2: a checkpoint put is written: said so from now on (it outlives the process)
+void NodeProtocol::checkpoint_written(uint64_t t, uint32_t req_id_, int32_t q, int32_t step)
+{
+	now = t;
+	auto it = checkpoints.find(req_id_);
+	if (it == checkpoints.end())
+		return;
+	auto k = it->second.find({ q, step });
+	if (k != it->second.end())
+		k->second.written = true;
+}
+
+// C1: a step done: at a checkpoint step, its state usable and the step not older than the drop line (C4), the
+// snapshot taken next (between steps) is the checkpoint of it
 void NodeProtocol::take_checkpoint(RequestState &c, int32_t step)
 {
-	if (checkpoint_step(c, step) && step >= c.checkpoints.common && usable(c))
+	if (checkpoint_step(c, step) && step >= drop_line(c) && usable(c))
 		c.checkpoints.taking = step;
 }
 
@@ -173,23 +203,24 @@ void NodeProtocol::keep_checkpoint(uint32_t req_id_, int32_t q, int32_t step, st
 	if (m.count({ q, step }))
 		return;
 	if (store.checkpoint_put(req_id_, q, step, std::move(data)))
-		m[{ q, step }] = now;
+		m[{ q, step }] = HeldCheckpoint{ now, false };
 	else
 		logf("request %u: shard %d's checkpoint at step %d could not be kept", req_id_, q, step);
 	if (m.empty())
 		checkpoints.erase(req_id_);
 }
 
-// C1, C6: a checkpoint came: pushed to this node as one that stores the shard, or the answer to its pull. Kept
-// while this node keeps the shard's and it is not older than the common checkpoint (the storage takes its data,
-// unless the node starts from it); started from when it is the one pulled
+// C1, C6: a checkpoint came: pushed to this node as a storer of the shard, or the answer to its pull. Kept
+// while this node keeps the shard's and it is not older than the drop line (the storage takes its data, unless
+// the node starts from it); started from when it is the one pulled
 void NodeProtocol::checkpoint_msg(RequestState &c, Msg &m)
 {
 	const int32_t q = m.h.to, step = (int32_t)m.h.step;
 	if (q < 0 || q >= lay.S || step < 0)
 		return;
-	const bool restore = fetching(c) && q == shard && step == fetch_step(c);
-	if (step >= c.checkpoints.common && keeps_checkpoints_of(q)) {
+	const Source b = best_source(c);
+	const bool restore = fetching(c) && q == shard && !b.own && step == b.step;
+	if (step >= drop_line(c) && keeps_checkpoints_of(q)) {
 		if (restore)
 			keep_checkpoint(c.id, q, step, m.data);
 		else
@@ -202,27 +233,31 @@ void NodeProtocol::checkpoint_msg(RequestState &c, Msg &m)
 // ---- C2 tell
 
 // C2: the checkpoints it holds of a request, said in answer to its client's poll (that request's only; one its
-// storage has not written yet too)
+// storage has not written yet too, said as such: said_written)
 std::vector<CheckpointSaid> NodeProtocol::checkpoints_said(uint32_t req_id_) const
 {
 	std::vector<CheckpointSaid> out;
 	auto it = checkpoints.find(req_id_);
 	if (it != checkpoints.end())
-		for (const auto &[qs, t] : it->second)
-			out.push_back(CheckpointSaid{ req_id_, qs.first, qs.second });
+		for (const auto &[qs, h] : it->second)
+			out.push_back(CheckpointSaid{ req_id_, qs.first, qs.second, h.written || !set.said_written });
 	return out;
 }
 
 // ---- C3 the common checkpoint
 
-// C3: a client's poll tells its common checkpoint: taken from a poll of this attempt only (a poll of an older
-// attempt is late, its common checkpoint is not this attempt's), and only a greater one; the older go (C4)
-void NodeProtocol::common_heard(RequestState &c, uint64_t attempt, int32_t common)
+// C3: a client's poll tells its common checkpoint and the level below it: taken from a poll of this attempt only (a
+// poll of an older attempt is late, its common checkpoint is not this attempt's), and only greater ones; those
+// older than the drop line go (C4)
+void NodeProtocol::common_heard(RequestState &c, uint64_t attempt, int32_t common, int32_t below)
 {
-	if (attempt == c.attempt && common > c.checkpoints.common) {
-		c.checkpoints.common = common;
-		drop_checkpoints(c.id, c.checkpoints.common);
-	}
+	if (attempt != c.attempt)
+		return;
+	const int32_t line = drop_line(c);
+	c.checkpoints.common = std::max(c.checkpoints.common, common);
+	c.checkpoints.below = std::max(c.checkpoints.below, std::min(below, c.checkpoints.common));
+	if (drop_line(c) > line)
+		drop_checkpoints(c.id, drop_line(c));
 }
 
 // ---- C4 drop
@@ -285,7 +320,7 @@ void NodeProtocol::expire_checkpoints()
 			continue;
 		}
 		for (auto s = it->second.begin(); s != it->second.end();) {
-			if (now - s->second > life) {
+			if (now - s->second.t > life) {
 				store.checkpoint_drop(it->first, s->first.first, s->first.second);
 				s = it->second.erase(s);
 			} else
@@ -297,43 +332,86 @@ void NodeProtocol::expire_checkpoints()
 
 // ---- C6 get
 
-// C6: a node without a state pulls the checkpoint the attempt starts from, or the common checkpoint (fetch_step),
-// unless it is its own (being read)
-bool NodeProtocol::pulls_checkpoint(const RequestState &c) const
+// C6: where this node takes the request's state from now: the farthest of its own checkpoints of its shard, the empty
+// state (empty_checkpoint: in an attempt from -1), the checkpoint of the attempt's start or of the common checkpoint,
+// and those its client told it holders of (holders_give), from the attempt's start up to the farther of the last
+// stage's step and the common checkpoint it heard; its own at an equal step; one found at a dead end left out. A
+// node with a usable state takes none; one far behind only its own farther on; one whose state cannot go on
+// (stuck_takes: in the middle of a step too) one farther on than it. A state past that bound is ahead of the rest of
+// the request: the stage after waits for outputs of the steps it skips, which nobody makes again.
+NodeProtocol::Source NodeProtocol::best_source(const RequestState &c) const
 {
-	return fetching(c) && own_checkpoint(c) != fetch_step(c);
-}
-
-// C6: the step of its own checkpoint this node would start the request from now (NO_STATE: none)
-int32_t NodeProtocol::own_checkpoint(const RequestState &c) const
-{
-	if (!ready || (c.state.held && !(c.wait.stuck || behind(c))) || c.computing.on)
-		return NO_STATE;
+	Source b;
+	const bool stuck = c.state.held && c.wait.stuck;
+	if (!ready || (c.state.held && !stuck && !behind(c)) || (c.computing.on && !(stuck && set.stuck_takes)))
+		return b;
+	const int32_t s = attempt_start(c.attempt), hi = std::max({ s, top(c), c.checkpoints.common });
+	const int32_t lo = c.state.held ? std::max(s, c.state.done + 1) : s;
 	auto it = checkpoints.find(c.id);
-	if (it == checkpoints.end())
-		return NO_STATE;
-	const int32_t s = attempt_start(c.attempt), hi = std::max({ s, top(c), fetch_step(c) });
-	int32_t best = NO_STATE;
-	for (const auto &[k, t] : it->second)
-		if (k.first == shard && k.second >= s && k.second <= hi)
-			best = std::max(best, k.second);
-	return c.state.held && best <= c.state.done ? NO_STATE : best;
+	if (it != checkpoints.end())
+		for (const auto &[k, h] : it->second)
+			if (k.first == shard && k.second >= lo && k.second <= hi && k.second > b.step)
+				b = Source{ k.second, true };
+	if (set.empty_checkpoint && lo <= -1 && b.step == NO_STATE)
+		b = Source{ -1, true };
+	if (c.state.held && !(stuck && set.stuck_takes))	// far behind: its own alone
+		return b;
+	auto pulled = [&](int32_t t) {
+		if (t >= 0 && t >= lo && t <= hi && t > b.step && !dead_checkpoint(c, t))
+			b = Source{ t, false };
+	};
+	pulled(std::max(s, c.checkpoints.common));
+	if (set.holders_give)
+		for (const auto &[t, x] : c.checkpoints.told)
+			pulled(t);
+	return b;
 }
 
-// C6: a node without a state takes its own latest checkpoint of its shard from the attempt's start up to the last
-// stage's step or the checkpoint it would pull (at an attempt's start: the checkpoint the attempt starts from); so
-// does one whose state cannot go on or is far behind, when the checkpoint is farther on (as it takes a snapshot).
-// It is read from the storage off the loop, and taken when read if it is still the one (its state, the
-// attempt, its shard can change meanwhile).
+// C6: it pulls a checkpoint to take: one whose state is not usable (none, or one that cannot go on)
+bool NodeProtocol::fetching(const RequestState &c) const
+{
+	if (!ready || (c.state.held && !c.wait.stuck))
+		return false;
+	const Source b = best_source(c);
+	return b.step != NO_STATE && !b.own;
+}
+
+// C6: step's checkpoint of this shard was found at a dead end, and no holder is known that has not said it has not
+bool NodeProtocol::dead_checkpoint(const RequestState &c, int32_t step) const
+{
+	auto d = c.checkpoints.dead.find(step);
+	if (d == c.checkpoints.dead.end())
+		return false;
+	for (int x : checkpoint_holders(c, Name{ V_CHECKPOINT, 0, shard, step }))
+		if (x != id && x < lay.N && there(x) && !d->second.count(x))
+			return false;
+	return true;
+}
+
+// C6: its own checkpoint is read from the storage off the loop, and taken when read if it is still the one (its
+// state, the attempt, its shard can change meanwhile); the empty state is taken at once
 void NodeProtocol::from_checkpoint(RequestState &c)
 {
-	const int32_t best = own_checkpoint(c);
-	if (best != NO_STATE)
-		read_checkpoint(c.id, shard, best).start = true;
+	const Source b = best_source(c);
+	if (!b.own)
+		return;
+	if (b.step < 0)
+		take_empty(c);
+	else
+		read_checkpoint(c.id, shard, b.step).start = true;
 }
 
-// C6: the request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (C1: a
-// node on the shard keeps its checkpoints)
+// C6 (empty_checkpoint): the empty state, in an attempt from -1: the request computed from its first step, as by
+// a node that heard of the attempt ready (R6)
+void NodeProtocol::take_empty(RequestState &c)
+{
+	logf("request %u: starts from the empty state", c.id);
+	drop_state(c);
+	c.state.held = true;
+	advance(c);
+}
+
+// C6: the request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (C1)
 void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::vector<char> &data, int from)
 {
 	Snapshot s;
@@ -341,22 +419,23 @@ void NodeProtocol::restore_checkpoint(RequestState &c, int32_t step, const std::
 		return;
 	logf("request %u: starts from %s checkpoint at step %d", c.id, from < 0 ? "its own" : ("node " + std::to_string(from) + "'s").c_str(),
 	     step);
-	if (from >= 0)		// a node on the shard stores it: it keeps the checkpoint it fetched
+	if (from >= 0)
 		keep_checkpoint(c.id, shard, step, data);
 	take_state(c, step, std::move(s));
 }
 
-// C6, and whom it is asked of (ask_order, as a value's pieces are pulled): of the givers there that have not said
-// they have not it, the best first (on the shard, where it was taken; near; not pushing the shard's output; by
-// number), and at each pull one more, those asked before again (a pull or its answer may be lost); a giver's "not
-// here" has the next one asked at once (record.cpp). One copy comes, not one from every giver, unless the first says
-// nothing for a pull's gap (its storage slow, its process stopped). None there that has not said: every giver.
+// C6, and whom it is asked of (ask_order, as a value's pieces are pulled): of the holders there that have not said
+// they have not it, the best first (one its client told of: it said it has it; on the shard; near; not pushing the
+// shard's output; by number), and at each pull one more, those asked before again (a pull or its answer may be
+// lost); a holder's "not here" has the next one asked at once (record.cpp). One copy comes, not one from every
+// holder, unless the first says nothing for a pull's gap (its storage slow, its process stopped). None there that
+// has not said: every holder.
 std::vector<int> NodeProtocol::checkpoint_asked(RequestState &c, const Name &n)
 {
-	const std::vector<int> givers = checkpoint_givers(n.at);
+	const std::vector<int> holders = checkpoint_holders(c, n);
 	auto no = c.wait.no.find(n);
 	std::vector<int> can;
-	for (int x : givers) {
+	for (int x : holders) {
 		if (x == id || x >= lay.N || !there(x))
 			continue;
 		if (no != c.wait.no.end()) {
@@ -367,9 +446,11 @@ std::vector<int> NodeProtocol::checkpoint_asked(RequestState &c, const Name &n)
 		can.push_back(x);
 	}
 	if (can.empty())
-		return givers;
+		return holders;
 	RequestState::Wait::From &f = c.wait.from[n];
-	const std::vector<int> order = ask_order(std::move(can), [&](int x) { return directory[x].shard == n.at ? 1 : 0; },
+	auto t = c.checkpoints.told.find(n.step);
+	auto told = [&](int x) { return set.holders_give && t != c.checkpoints.told.end() && std::find(t->second.begin(), t->second.end(), x) != t->second.end(); };
+	const std::vector<int> order = ask_order(std::move(can), [&](int x) { return told(x) ? 2 : directory[x].shard == n.at ? 1 : 0; },
 						 [&](int x) { return pushes_by_record(c, x, true); });
 	std::vector<int> out;
 	bool one_more = false;
@@ -384,14 +465,14 @@ std::vector<int> NodeProtocol::checkpoint_asked(RequestState &c, const Name &n)
 	return out;
 }
 
-// C6: the checkpoint pulled is at a dead end: every giver that is there has said it has not (one that has it and
+// C6: the checkpoint pulled is at a dead end: every holder that is there has said it has not (one that has it and
 // sends it later answers with no names: not a "no", D3)
 bool NodeProtocol::checkpoint_dead_end(const RequestState &c, const Name &n) const
 {
 	auto it = c.wait.no.find(n);
 	if (it == c.wait.no.end())
 		return false;
-	for (int x : checkpoint_givers(n.at))
+	for (int x : checkpoint_holders(c, n))
 		if (x < lay.N && there(x) && !it->second.count(x))
 			return false;
 	return true;

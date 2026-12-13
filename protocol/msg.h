@@ -25,9 +25,11 @@ enum Kind : uint16_t {		// MsgHeader::type
 				// milliseconds the sender has waited for them (0: not said)
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
-				// back by the answer (a record, REC_POLL); pos = its common checkpoint; flags:
-				// POLL_DONE once it has every token; data: the nodes it asks of (pack_nodes),
-				// told in the answer's HeardOf
+				// back by the answer (a record, REC_POLL); pos = its common checkpoint, aux = the
+				// level below it (C3); aux2 = 1 + the last stage's step in the poll's attempt it knows
+				// (C6's bound; 0: not said); flags: POLL_DONE once it has every token; data (pack_poll):
+				// the nodes it asks of, told in the answer's HeardOf, and to a node without a usable
+				// state of the request the holders of its shard's checkpoints the client counts (C2)
 	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
 				// the client saw (an assignment is of no request: the field holds the 64-bit
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
@@ -157,12 +159,14 @@ struct Said {
 	int32_t done = NO_STATE;	// the last step done (-1: the empty state)
 	bool usable = false;		// its state can go on (the model's definition)
 	bool has_input = false;		// it holds the input of its next step, done + 1 (R10's needed_only)
+	bool getting = false;		// it pulls a checkpoint to take (C6): a dead end is said by its absence (C5)
 };
 
 // a checkpoint a node holds (C2)
 struct CheckpointSaid {
 	uint32_t req_id = 0;
 	int32_t shard = -1, step = -1;
+	bool written = true;	// its storage has written it: it outlives the process (C2, C3)
 	bool operator==(const CheckpointSaid &) const = default;
 };
 
@@ -244,8 +248,14 @@ struct Want {
 };
 std::vector<char> pack_wants(const std::vector<Want> &wants);
 bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants);
-std::vector<char> pack_nodes(const std::vector<int> &nodes);	// int32 how many, then int32 each
-bool unpack_nodes(const std::vector<char> &d, std::vector<int> &nodes);
+// A poll's data: the nodes it asks of (int32 how many, then int32 each), then the holders it tells of its shard's
+// checkpoints (int32 how many, then int32 step and int32 node each), when there are any
+struct PollData {
+	std::vector<int> about;
+	std::vector<std::pair<int32_t, int>> holders;	// (step, node), the farthest step first
+};
+std::vector<char> pack_poll(const PollData &p);
+bool unpack_poll(const std::vector<char> &d, PollData &p);
 std::vector<char> pack_request(const Request &r);
 bool unpack_request(const std::vector<char> &d, Request &r);
 // In an assignment, by request: the node that stays on the shard the assigned node leaves, and

@@ -1,8 +1,8 @@
 // The protocol's tests (main.cpp): checkpoints, the client's side and the node's.
 #include "tests/protocol/harness.h"
 
-// C3, C5: the client's common checkpoint, told in its poll; a recomputation from it, or from the empty state
-// when the checkpoints of the common checkpoint it told are no longer all heard of
+// C3, C5: the client's common checkpoint, told in its poll with the level below; a recomputation from it, or from
+// the empty state when it is older than the greatest level below told (without two_levels: the greatest told)
 void test_checkpoints_client()
 {
 	{
@@ -23,34 +23,60 @@ void test_checkpoints_client()
 			CHECK(p->second.h.pos == 0);
 		who[7].checkpoints = { CheckpointSaid{ 1, 3, 8 } };	// shard 3's on its other node does as well
 		s.period(4 * S, who);
-		CHECK(s.c.common == 8 && s.c.counts.recomputations.empty());
-		who[2] = s.rec(2, false);
+		CHECK(s.c.common == 8 && s.c.below == 0 && s.c.counts.recomputations.empty());
+		for (const auto *p : s.net.of(K_POLL))
+			CHECK(p->second.h.pos == 8 && p->second.h.aux == 0);
+		// shard 2's nodes cannot go on from step 10, past every checkpoint of shard 2 (C6: nothing to take)
+		who[2] = s.rec(2, false, make_attempt(1, -1), 10);
 		who[2].checkpoints = { CheckpointSaid{ 1, 2, 0 }, CheckpointSaid{ 1, 2, 8 } };
-		who[6] = s.rec(6, false);
+		who[6] = s.rec(6, false, make_attempt(1, -1), 10);
 		s.period(5 * S, who);
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.net.logged("attempt 2 from step 8"));
+		CHECK(s.c.common == 8 && s.c.below == 8);
 	}
-	{
+	// the common checkpoint rises 0, 8, 16; shard 3's checkpoints at 8 and 16 are no longer heard of. Two levels:
+	// the nodes keep what is not older than the level below told, 8: a recomputation starts from 8, or, with
+	// shard 3's at step 0 only, from the empty state. One level: they keep 16 only, and it starts from the empty
+	// state
+	for (int k = 0; k < 3; k++) {
 		Scene s;
 		s.lay.set.checkpoint_every = 8;
+		s.lay.set.two_levels = k < 2;
 		auto who = s.all();
-		for (int n = 0; n < 4; n++)
-			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
-		s.period(2 * S, who);
-		CHECK(s.c.common == 8);
-		// shard 3's checkpoint at step 8 is no longer heard of; its checkpoint at step 0 is, but the nodes that
-		// heard of the common checkpoint at step 8 may have dropped theirs
+		for (int st : { 0, 8, 16 }) {
+			for (int n = 0; n < 4; n++)
+				who[n].checkpoints.push_back(CheckpointSaid{ 1, n, st });
+			s.period((2 + st / 8) * S, who);
+			CHECK(s.c.common == st);
+		}
+		CHECK(s.c.below == 8 && s.c.told_below == 8 && s.c.told == 16);
 		who[3].checkpoints = { CheckpointSaid{ 1, 3, 0 } };
-		who[2] = s.rec(2, false);
-		who[2].checkpoints = { CheckpointSaid{ 1, 2, 0 }, CheckpointSaid{ 1, 2, 8 } };
-		who[6] = s.rec(6, false);
-		s.period(3 * S, who);
-		// C3: the common checkpoint belongs to an attempt: the new one's is its start
-		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, -1) && s.c.common == -1);
-		s.period(4 * S, who);
+		if (k == 0)
+			who[3].checkpoints.push_back(CheckpointSaid{ 1, 3, 8 });
+		for (int n : { 2, 6 }) {	// stuck past every checkpoint of shard 2
+			who[n] = s.rec(n, false, make_attempt(1, -1), 20);
+			who[n].checkpoints = { CheckpointSaid{ 1, 2, 0 }, CheckpointSaid{ 1, 2, 8 } };
+		}
+		s.period(5 * S, who);
+		const int32_t from = k == 0 ? 8 : -1;
+		// C3: the common checkpoint belongs to an attempt: the new one's is its start, and so is the level below
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, from) && s.c.common == from &&
+		      s.c.below == from);
+		s.period(6 * S, who);
 		CHECK(!s.net.of(K_POLL).empty());
 		for (const auto *p : s.net.of(K_POLL))
-			CHECK(p->second.h.pos == -1 && p->second.h.attempt == make_attempt(2, -1));
+			CHECK(p->second.h.pos == from && p->second.h.aux == from && p->second.h.attempt == make_attempt(2, from));
+	}
+	// said_written: a checkpoint its storage has not written yet does not make the common checkpoint
+	for (int w = 0; w < 2; w++) {
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		s.lay.set.said_written = w;
+		auto who = s.all();
+		for (int n = 0; n < 4; n++)
+			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8, n != 1 } };
+		s.period(2 * S, who);
+		CHECK(s.c.common == (w ? 0 : 8));
 	}
 	{	// another client's attempt, followed: its common checkpoint is that attempt's start, and so is the one
 		// told in the polls (C3); one told above it would have the nodes drop the checkpoint the attempt
@@ -66,29 +92,30 @@ void test_checkpoints_client()
 		CHECK(s.c.attempt == make_attempt(2, 0) && s.c.common == 0 && s.c.told == 8 && s.c.counts.recomputations.empty());
 		CHECK(!s.net.of(K_POLL).empty());
 		for (const auto *p : s.net.of(K_POLL))
-			CHECK(p->second.h.pos == 0 && p->second.h.attempt == make_attempt(2, 0));
+			CHECK(p->second.h.pos == 0 && p->second.h.aux == 0 && p->second.h.attempt == make_attempt(2, 0));
 		// one from a step beyond the greatest told: told in the polls, it is the greatest told
 		s.period(4 * S, s.all(make_attempt(3, 16)));
 		CHECK(s.c.attempt == make_attempt(3, 16) && s.c.common == 16 && s.c.told == 16);
 		for (const auto *p : s.net.of(K_POLL))
-			CHECK(p->second.h.pos == 16);
+			CHECK(p->second.h.pos == 16 && p->second.h.aux == 16);
 	}
-	// D2: a checkpoint counts only on a node the shard's nodes pull it from: on the shard, or storing it
-	// (nodes n stores shards n mod 4 and n + 1 mod 4). Node 5 is on shard 1 and stores 1 and 2: shard 3's
-	// checkpoint it says it has (it was on shard 3 and left) is not counted; on shard 3 it is; so is node 6's,
-	// which stores shard 3 from shard 2
-	for (int k = 0; k < 3; k++) {
+	// D2: a checkpoint counts on any node that holds it (holders_give). Without it, only on a node the shard's
+	// nodes pull it from: on the shard, or storing it (nodes n stores shards n mod 4 and n + 1 mod 4). Node 5 is
+	// on shard 1 and stores 1 and 2: shard 3's checkpoint it says it has (it was on shard 3 and left) is not
+	// counted; on shard 3 it is; so is node 6's, which stores shard 3 from shard 2
+	for (int k = 0; k < 6; k++) {
 		Scene s;
 		s.lay.set.checkpoint_every = 8;
+		s.lay.set.holders_give = k >= 3;
 		auto who = s.all();
 		for (int n = 0; n < 4; n++) {
 			who[n].checkpoints = { CheckpointSaid{ 1, n, 0 } };
 			if (n < 3)
 				who[n].checkpoints.push_back(CheckpointSaid{ 1, n, 8 });
 		}
-		const int by = k == 2 ? 6 : 5;
+		const int by = k % 3 == 2 ? 6 : 5;
 		who[by].checkpoints = { CheckpointSaid{ 1, 3, 8 } };
-		if (k == 1)
+		if (k % 3 == 1)
 			who[5].shard = 3;
 		s.period(2 * S, who);
 		CHECK(s.c.common == (k == 0 ? 0 : 8));
@@ -105,17 +132,24 @@ void test_checkpoints_client()
 
 // C5 (dead_starts): an attempt that started from a checkpoint and found it at a dead end on a shard (a ready node of
 // the shard of this attempt without a state, and not saying its state usable: it could not get the checkpoint, C6)
-// does not start from it again until a giver not counted then says it has the shard's checkpoint. Without
-// dead_starts the next attempt starts from it again.
+// does not start from it again until a holder not counted then says it has the shard's checkpoint. Without
+// dead_starts the next attempt starts from it again. The client's count alone (k 0, 1): without the holders it
+// tells (holders_give), which have the shard's nodes say the dead end themselves (test_holders_told). With them
+// from attempt 2 on (k 2), the shard's nodes find the holders told at a dead end, and the holders it remembers
+// for the start are those it counts, node 0 off the layout too
 void test_dead_start()
 {
-	for (bool on : { true, false }) {
+	for (int k = 0; k < 3; k++) {
+		const bool on = k != 1, give = k == 2;
 		Scene s;
 		s.lay.set.checkpoint_every = 8;
 		s.lay.set.dead_starts = on;
+		s.lay.set.holders_give = false;
 		auto with_checkpoints = [&](std::map<int, Record> who) {
 			for (int n = 0; n < 4; n++)
 				who[n].checkpoints = { CheckpointSaid{ 1, n, 0 }, CheckpointSaid{ 1, n, 8 } };
+			if (give)
+				who[0].checkpoints.push_back(CheckpointSaid{ 1, 2, 8 });
 			return who;
 		};
 		auto who = s.all();
@@ -124,31 +158,39 @@ void test_dead_start()
 		s.period(2 * S, with_checkpoints(who));
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.attempt == make_attempt(2, 8) && s.c.common == 8);
 		// attempt 2: shard 2's nodes have no state and could not get X(2, 8)
+		s.lay.set.holders_give = give;
 		const uint64_t a2 = make_attempt(2, 8);
 		who = s.all(a2);
 		who[2] = s.rec(2, false, a2, NO_STATE);
 		who[6] = s.rec(6, false, a2, NO_STATE);
-		s.period(3 * S, with_checkpoints(who));
+		uint64_t t = 3;
+		if (give) {	// told the holders of X(2, 8) in this poll, they say in the next that they pull none
+			s.period(t++ * S, with_checkpoints(who));
+			CHECK(s.c.counts.recomputations.size() == 1 && s.c.listed.count(2) && s.c.listed.count(6));
+		}
+		s.period(t++ * S, with_checkpoints(who));
 		CHECK(s.c.counts.recomputations.size() == 2 && s.net.logged("is at a dead end on shard 2") == on);
 		CHECK(s.c.attempt == (on ? make_attempt(3, -1) : make_attempt(3, 8)));	// not from step 0: told 8 (C5)
 		if (!on)
 			continue;
-		CHECK(s.c.dead_starts.size() == 1 && s.c.dead_starts.at(8).at(2) == std::set<int>{ 2 });
-		// the same givers: step 8 is not the common checkpoint of attempt 3
+		CHECK(s.c.dead_starts.size() == 1 && s.c.dead_starts.at(8).at(2) == (give ? std::set<int>{ 0, 2 } : std::set<int>{ 2 }));
+		// the same holders: step 8 is not the common checkpoint of attempt 3
 		const uint64_t a3 = make_attempt(3, -1);
-		s.period(4 * S, with_checkpoints(s.all(a3)));
+		s.period(t++ * S, with_checkpoints(s.all(a3)));
 		CHECK(s.c.common == -1);
-		// node 6 (on shard 2) says it has X(2, 8): a giver not counted then
+		// node 6 (on shard 2) says it has X(2, 8): a holder not counted then
 		who = with_checkpoints(s.all(a3));
 		who[6].checkpoints = { CheckpointSaid{ 1, 2, 8 } };
-		s.period(5 * S, who);
+		s.period(t * S, who);
 		CHECK(s.c.common == 8 && s.c.counts.recomputations.size() == 2);
 	}
 	// an attempt that started from the empty state, or whose common checkpoint has risen above its start (its nodes
-	// may be taking either): nothing is remembered
+	// may be taking either): nothing is remembered. Without the empty state as a checkpoint: with it, a node without
+	// a state in an attempt from -1 takes it, and the shard is not broken
 	for (int k = 0; k < 2; k++) {
 		Scene s;
 		s.lay.set.checkpoint_every = 8;
+		s.lay.set.holders_give = s.lay.set.empty_checkpoint = false;
 		const uint64_t a = k == 0 ? make_attempt(1, -1) : make_attempt(2, 0);
 		auto who = s.all(a);
 		for (int n = 0; n < 4; n++)
@@ -162,64 +204,253 @@ void test_dead_start()
 	}
 }
 
-// D2, C4: a node keeps a checkpoint only while the shard's nodes would pull it from it: on the shard or storing
-// it. Moved off a shard it does not store, it drops that shard's checkpoints; off one it stores, it keeps them.
-void test_checkpoints_leave()
+// C2 (holders_give): to a node without a usable state the client tells, in its poll, the holders of its shard's
+// checkpoints from past the node's state to C6's bound (the farthest held by another node and the next lower, 8
+// each, those that answered its latest poll first, written or not), and the last stage's step it knows (aux2). R10
+// counts the state such a node would take. C5 (dead_ends): a node told holders that says no usable state and not
+// that it pulls one has found them at a dead end: remembered until a holder not among them says it has it.
+void test_holders_told()
+{
+	{
+		Scene s;
+		s.lay.set.checkpoint_every = 8;
+		auto who = s.all();
+		for (int n : { 3, 7 })	// the last stage's shard 3 is at step 2 (the request's steps: 0 to 3)
+			who[n] = s.rec(n, true, make_attempt(1, -1), 2);
+		who[2] = s.rec(2, false, make_attempt(1, -1), 0);	// shard 2: node 2 cannot go on from 0, node 6 can
+		who[6] = s.rec(6, true, make_attempt(1, -1), 2);
+		who[0].checkpoints = { CheckpointSaid{ 1, 2, 0 } };	// not past node 2's state
+		who[4].checkpoints = { CheckpointSaid{ 1, 2, 3 } };	// past the last stage's step
+		for (int n : { 1, 3, 5, 7 })
+			who[n].checkpoints = { CheckpointSaid{ 1, 2, 1, n != 5 } };	// written or not
+		using List = std::vector<std::pair<int32_t, int>>;
+		auto told = [&](int to) {
+			List l;
+			for (const auto *p : s.net.of(K_POLL)) {
+				PollData pd;
+				CHECK(unpack_poll(p->second.data, pd) && p->second.h.aux2 == 3);	// the last stage at 2
+				if (p->first == to)
+					l = pd.holders;
+				else
+					CHECK(pd.holders.empty());
+			}
+			return l;
+		};
+		s.period(2 * S, who);
+		CHECK(told(2) == (List{ { 1, 1 }, { 1, 3 }, { 1, 5 }, { 1, 7 } }));
+		CHECK(s.c.listed.count(2) && s.c.listed.at(2).holders.at(1) == (std::set<int>{ 1, 3, 5, 7 }));
+		// node 2 answers: no usable state, and it pulls none: X(2, 1) is a dead end at those
+		s.period(3 * S, who);
+		CHECK(s.c.dead_ends.at({ 2, 1 }) == (std::set<int>{ 1, 3, 5, 7 }) && s.net.logged("at step 1 is at a dead end for node 2"));
+		CHECK(told(2).empty() && s.c.counts.recomputations.empty());	// node 6 has a usable state
+		// node 0 says it has X(2, 1): a holder it was not found at
+		who[0].checkpoints.push_back(CheckpointSaid{ 1, 2, 1 });
+		s.period(4 * S, who);
+		CHECK(told(2) == (List{ { 1, 0 }, { 1, 1 }, { 1, 3 }, { 1, 5 }, { 1, 7 } }));
+		// node 6 cannot go on from 0 either: R10 waits while the shard has a state to take, X(2, 1)
+		who[6] = s.rec(6, false, make_attempt(1, -1), 0);
+		who[2].requests[0].getting = who[6].requests[0].getting = true;	// they pull it
+		s.period(5 * S, who);
+		s.period(6 * S, who);
+		CHECK(s.c.counts.recomputations.empty());
+		// they found it at a dead end: the shard is broken, and recomputed
+		who[2].requests[0].getting = who[6].requests[0].getting = false;
+		s.period(7 * S, who);
+		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == std::vector<int>{ 2 });
+	}
+	{	// 8 holders a step, those that answered the latest poll first; the farthest step and the next lower; R10
+		// without the list (holders_give off) does not count them
+		for (bool on : { true, false }) {
+			Scene s(3);	// 6 shards, 12 nodes: shard 2 has nodes 2 and 8; the last stage, shards 4 and 5
+			s.lay.set.checkpoint_every = 8;
+			s.lay.set.holders_give = on;
+			auto who = s.all();
+			for (int n : { 4, 5, 10, 11 })
+				who[n] = s.rec(n, true, make_attempt(1, -1), 2);
+			for (int n : { 2, 8 }) {	// they cannot go on from the empty state, and pull what they are told
+				who[n] = s.rec(n, false, make_attempt(1, -1), -1);
+				who[n].requests[0].getting = on;
+			}
+			for (int n : { 0, 1, 3, 4, 5, 6, 7, 9, 10, 11 })
+				who[n].checkpoints = { CheckpointSaid{ 1, 2, 2 } };
+			if (on)		// node 2 itself says it has one: not told it
+				who[2].checkpoints = { CheckpointSaid{ 1, 2, 2 } };
+			who[0].checkpoints.push_back(CheckpointSaid{ 1, 2, 1 });
+			who[1].checkpoints.push_back(CheckpointSaid{ 1, 2, 0 });	// a third step: not told
+			s.period(2 * S, who);
+			auto quiet = who;
+			quiet.erase(3);		// node 3 does not answer this poll
+			s.period(3 * S, quiet);
+			std::vector<std::pair<int32_t, int>> l;
+			for (const auto *p : s.net.of(K_POLL)) {
+				PollData pd;
+				CHECK(unpack_poll(p->second.data, pd));
+				if (p->first == 2)
+					l = pd.holders;
+			}
+			if (on)
+				CHECK(l == (std::vector<std::pair<int32_t, int>>{ { 2, 0 }, { 2, 1 }, { 2, 4 }, { 2, 5 }, { 2, 6 }, { 2, 7 },
+										     { 2, 9 }, { 2, 10 }, { 1, 0 } }));
+			else
+				CHECK(l.empty());
+			CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u));
+		}
+	}
+}
+
+// C6: what a node takes. Its own checkpoints and, in an attempt from -1, the empty state (empty_checkpoint); those
+// its client told it holders of (holders_give) and the attempt's start or common checkpoint (by the directory's
+// holders): the farthest from the attempt's start to C6's bound (the farther of the last stage's step, which the
+// client's poll tells too, and the common checkpoint), only one farther than a state it has; a step found at a dead
+// end gives way to the next. A state that cannot go on takes one too, in the middle of a step (stuck_takes). Its
+// record says whether it pulls one (Said::getting) and which checkpoints its storage has written (said_written).
+void test_checkpoint_sources()
 {
 	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.checkpoint_every = 2;
-	lay.set.guard = false;
 	FakeIo io;
-	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+	NodeProtocol n(lay, 4, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.load_epoch, true);
-	auto checkpoint = [&](uint64_t t, int from, int q, int32_t step) {
-		Snapshot sv;
-		sv.M = 1;
-		sv.last = 7;
-		sv.n_past = 20 + step;
-		for (int32_t i = 0; i <= step; i++)
-			sv.tokens.push_back({ i, 100 + i });
-		sv.blob = std::vector<char>(8, (char)step);
-		Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
-		m.h.attempt = make_attempt(1, -1);
-		m.h.src = from;
-		m.h.to = q;
-		m.h.step = (uint32_t)step;
-		m.data = pack_snapshot(sv);
-		n.message(t, std::move(m));
+	uint64_t t = 2 * S;
+	using List = std::vector<std::pair<int32_t, int>>;
+	auto poll = [&](uint64_t attempt, int32_t common, int32_t last, const List &holders) {
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		m.h.attempt = attempt;
+		m.h.src = 8;
+		m.h.step = 1;
+		m.h.pos = m.h.aux = common;
+		m.h.aux2 = (uint32_t)(last + 1);
+		m.data = pack_poll(PollData{ {}, holders });
+		n.message(++t, std::move(m));
 	};
-	auto has = [&](int q, int32_t step) { return n.checkpoints.count(1) && n.checkpoints.at(1).count({ q, step }); };
-	checkpoint(2 * S, 1, 1, 2);	// it stores shard 1
-	checkpoint(2 * S, 0, 0, 4);	// its shard
-	CHECK(has(1, 2) && has(0, 4) && io.flash.size() == 2);
-	n.message(3 * S, assign_msg(2, n.record_version, 8, {}));	// to shard 2, which it does not store by the layout
-	n.loaded(3 * S + 1, n.load_epoch, true);
-	n.stored(3 * S + 2, 2);		// its storage holds shard 2 now, fetched: no node pulls shard 2's checkpoints from it
-	CHECK(n.shard == 2 && has(1, 2) && has(0, 4) && io.drops == 0);	// it stores shards 0 and 1 still
-	checkpoint(4 * S, 6, 2, 6);	// its shard's, now
-	CHECK(has(2, 6) && io.flash.size() == 3);
-	n.message(5 * S, assign_msg(3, n.record_version, 8, {}));	// to shard 3: off shard 2, which it does not store
-	n.loaded(5 * S + 1, n.load_epoch, true);
-	CHECK(n.shard == 3 && !has(2, 6) && has(1, 2) && has(0, 4) && io.drops == 1 && io.flash.size() == 2);
-	checkpoint(6 * S, 6, 2, 8);	// shard 2's: neither on it nor storing it, it keeps none
-	CHECK(!has(2, 8) && io.flash.size() == 2);
-	// a client's poll is answered with the checkpoints it keeps
-	Msg pm = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
-	pm.h.attempt = make_attempt(1, -1);
-	pm.h.src = 8;
-	pm.h.step = 1;
-	pm.h.pos = -1;
-	io.out.clear();
-	n.message(7 * S, std::move(pm));
-	Record rec;
-	std::vector<Name> names;
-	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names));
-	CHECK(rec.shard == 3 && rec.checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 4 }, { 1, 1, 2 } }));
-	n.message(8 * S, assign_msg(0, n.record_version, 8, {}));	// back home: off shard 3, which it does not store
-	n.loaded(8 * S + 1, n.load_epoch, true);
-	CHECK(n.shard == 0 && has(1, 2) && has(0, 4) && io.drops == 1);
+	auto said = [&]() { return n.record(true, 1).requests.at(0); };
+	poll(make_attempt(1, -1), -1, -1, {});
+	RequestState &c = n.requests.at(1);
+	CHECK(c.state.held && c.state.done == -1);
+	// the empty state, in an attempt from -1: its own; without empty_checkpoint, nothing
+	n.lost(++t, n.load_epoch, 1, c.state.version);
+	CHECK(n.best_source(c).step == -1 && n.best_source(c).own && said().usable && !said().getting);
+	lay.set.empty_checkpoint = false;
+	CHECK(n.best_source(c).step == NO_STATE && !said().usable);
+	lay.set.empty_checkpoint = true;
+	// an attempt from 4: the client tells holders of X(0, 8) (nodes 5, 6) and X(0, 6) (node 1), the last stage at 9
+	poll(make_attempt(2, 4), 4, 9, { { 8, 5 }, { 8, 6 }, { 6, 1 } });
+	CHECK(c.heard.top == 9 && c.checkpoints.told.at(8) == (std::vector<int>{ 5, 6 }));
+	CHECK(n.best_source(c).step == 8 && !n.best_source(c).own && n.fetching(c) && said().usable && said().getting);
+	const std::vector<int> h8 = n.checkpoint_holders(c, Name{ V_CHECKPOINT, 0, 0, 8 });	// pulled from them too
+	CHECK(std::count(h8.begin(), h8.end(), 5) == 1 && std::count(h8.begin(), h8.end(), 6) == 1);
+	lay.set.holders_give = false;	// without the list: the attempt's start, by the directory's holders
+	CHECK(n.best_source(c).step == 4);
+	lay.set.holders_give = true;
+	// a step found at a dead end gives way to the next farthest: X(0, 6), then the start, then nothing
+	c.checkpoints.dead[8] = { 5, 6 };
+	CHECK(n.best_source(c).step == 6);
+	c.checkpoints.dead[6] = { 1 };
+	CHECK(n.best_source(c).step == 4);
+	c.checkpoints.dead[4] = { 0, 3, 7 };
+	CHECK(n.best_source(c).step == NO_STATE && !n.fetching(c) && !said().usable && !said().getting);
+	// one of its own, kept: said written once its storage has written it (said_written); taken (its own first)
+	n.keep_checkpoint(1, 0, 6, { 1, 2 });
+	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6, false } }));
+	n.checkpoint_written(++t, 1, 0, 6);
+	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6, true } }));
+	lay.set.said_written = false;
+	n.keep_checkpoint(1, 0, 8, { 1, 2 });
+	CHECK(n.record(true, 1).checkpoints == (std::vector<CheckpointSaid>{ { 1, 0, 6 }, { 1, 0, 8 } }));
+	lay.set.said_written = true;
+	CHECK(n.best_source(c).step == 8 && n.best_source(c).own && said().usable && !said().getting);
+	// a state at 6 that cannot go on, in the middle of a step: its own X(0, 8) (stuck_takes), said usable as one it
+	// reads itself; its own at 6 is not farther; without stuck_takes nothing while it computes
+	c.state.held = true;
+	c.state.done = 6;
+	c.wait.stuck = true;
+	c.computing.on = true;
+	CHECK(n.best_source(c).step == 8 && n.best_source(c).own && said().usable && !said().getting);
+	lay.set.stuck_takes = false;
+	CHECK(n.best_source(c).step == NO_STATE);
+	lay.set.stuck_takes = true;
+	c.state.done = 8;	// past every checkpoint it can get: nothing
+	CHECK(n.best_source(c).step == NO_STATE && !said().getting);
+	n.keep_checkpoint(1, 0, 10, { 1, 2 });	// its own past the bound (the last stage at 9): not taken
+	CHECK(n.best_source(c).step == NO_STATE && !said().getting);
+	c.checkpoints.told[9] = { 5 };	// one told farther on, within the bound: pulled; its state said not usable
+	CHECK(n.best_source(c).step == 9 && n.fetching(c) && !said().usable && said().getting);
+	c.checkpoints.told.erase(9);
+	c.computing.on = c.wait.stuck = false;
+	// a new attempt: the list, the dead steps and the client's bound go
+	poll(make_attempt(3, 4), 4, -1, {});
+	CHECK(c.checkpoints.told.empty() && c.checkpoints.dead.empty() && c.heard.top == 4);
 	CHECK(!io.logged("WRONG"));
+}
+
+// D2, C4: a node keeps every checkpoint it is sent, of any shard, and none goes when it leaves a shard
+// (holders_give). Without it, only while the shard's nodes would pull it from it: on the shard or storing it; moved
+// off a shard it does not store, it drops that shard's checkpoints; off one it stores, it keeps them.
+void test_checkpoints_leave()
+{
+	for (bool give : { false, true }) {
+		Layout lay = layout_of(2, 2, 8, 2, 0);
+		lay.set.checkpoint_every = 2;
+		lay.set.guard = false;
+		lay.set.holders_give = give;
+		lay.set.said_written = false;
+		FakeIo io;
+		NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
+		n.start(1 * S, 1, lay.stores[4]);
+		n.loaded(1 * S + 1, n.load_epoch, true);
+		auto checkpoint = [&](uint64_t t, int from, int q, int32_t step) {
+			Snapshot sv;
+			sv.M = 1;
+			sv.last = 7;
+			sv.n_past = 20 + step;
+			for (int32_t i = 0; i <= step; i++)
+				sv.tokens.push_back({ i, 100 + i });
+			sv.blob = std::vector<char>(8, (char)step);
+			Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+			m.h.attempt = make_attempt(1, -1);
+			m.h.src = from;
+			m.h.to = q;
+			m.h.step = (uint32_t)step;
+			m.data = pack_snapshot(sv);
+			n.message(t, std::move(m));
+		};
+		auto has = [&](int q, int32_t step) { return n.checkpoints.count(1) && n.checkpoints.at(1).count({ q, step }); };
+		checkpoint(2 * S, 1, 1, 2);	// it stores shard 1
+		checkpoint(2 * S, 0, 0, 4);	// its shard
+		CHECK(has(1, 2) && has(0, 4) && io.flash.size() == 2);
+		n.message(3 * S, assign_msg(2, n.record_version, 8, {}));	// to shard 2, which it does not store by the layout
+		n.loaded(3 * S + 1, n.load_epoch, true);
+		n.stored(3 * S + 2, 2);		// its storage holds shard 2 now, fetched: no node pulls shard 2's checkpoints from it
+		CHECK(n.shard == 2 && has(1, 2) && has(0, 4) && io.drops == 0);	// it stores shards 0 and 1 still
+		checkpoint(4 * S, 6, 2, 6);	// its shard's, now
+		CHECK(has(2, 6) && io.flash.size() == 3);
+		n.message(5 * S, assign_msg(3, n.record_version, 8, {}));	// to shard 3: off shard 2, which it does not store
+		n.loaded(5 * S + 1, n.load_epoch, true);
+		CHECK(n.shard == 3 && has(2, 6) == give && has(1, 2) && has(0, 4) && io.drops == (give ? 0 : 1) &&
+		      io.flash.size() == (give ? 3u : 2u));
+		checkpoint(6 * S, 6, 2, 8);	// shard 2's: neither on it nor storing it, it keeps it only as any holder
+		CHECK(has(2, 8) == give && io.flash.size() == (give ? 4u : 2u));
+		// a client's poll is answered with the checkpoints it keeps
+		Msg pm = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		pm.h.attempt = make_attempt(1, -1);
+		pm.h.src = 8;
+		pm.h.step = 1;
+		pm.h.pos = pm.h.aux = -1;
+		io.out.clear();
+		n.message(7 * S, std::move(pm));
+		Record rec;
+		std::vector<Name> names;
+		CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names));
+		std::vector<CheckpointSaid> said = { { 1, 0, 4 }, { 1, 1, 2 } };
+		if (give)
+			said.insert(said.end(), { { 1, 2, 6 }, { 1, 2, 8 } });
+		CHECK(rec.shard == 3 && rec.checkpoints == said);
+		n.message(8 * S, assign_msg(0, n.record_version, 8, {}));	// back home: off shard 3, which it does not store
+		n.loaded(8 * S + 1, n.load_epoch, true);
+		CHECK(n.shard == 0 && has(1, 2) && has(0, 4) && has(2, 6) == give && io.drops == (give ? 0 : 1));
+		CHECK(!io.logged("WRONG"));
+	}
 }
 
 // C3: a node's common checkpoint belongs to an attempt: a new attempt's is its start; a late poll of an older
@@ -253,15 +484,15 @@ void test_common_attempt()
 		m.h.attempt = attempt;
 		m.h.src = 8;
 		m.h.step = 1;
-		m.h.pos = common;
+		m.h.pos = m.h.aux = common;
 		n.message(t, std::move(m));
 	};
 	const uint64_t r1 = make_attempt(1, -1), r2 = make_attempt(2, -1);
 	poll(2 * S, r1, 4);
-	CHECK(n.requests.at(1).checkpoints.common == 4 && n.fetch_step(n.requests.at(1)) == 4);
+	CHECK(n.requests.at(1).checkpoints.common == 4 && n.requests.at(1).checkpoints.below == 4);
 	poll(3 * S, r2, -1);
 	const RequestState &c = n.requests.at(1);
-	CHECK(c.attempt == r2 && c.checkpoints.common == -1 && n.fetch_step(c) == -1 && c.state.held && c.state.done == -1);
+	CHECK(c.attempt == r2 && c.checkpoints.common == -1 && c.checkpoints.below == -1 && c.state.held && c.state.done == -1);
 	checkpoint(4 * S, 1, 2, r2);
 	CHECK(n.checkpoints.at(1).count({ 1, 2 }));
 	poll(5 * S, r1, 4);		// late, of attempt 1
@@ -270,14 +501,16 @@ void test_common_attempt()
 	CHECK(c.checkpoints.common == 2 && n.checkpoints.at(1).count({ 1, 2 }));
 }
 
-// Checkpoints, a node: it keeps the checkpoints of the shards it stores; tells them in answer to a
-// poll; drops those older than the common checkpoint it hears; starts an attempt from its own checkpoint; pulls
-// one it has not (its record says usable meanwhile); finds a dead end when every node there that
-// can hold it says it has not
+// Checkpoints, a node, by the layout's givers alone (without holders_give; the client's level below the common
+// checkpoint it tells; each said as written): it keeps the checkpoints of the shards it stores; tells them in answer
+// to a poll; drops those older than the common checkpoint it hears; starts an attempt from its own checkpoint; pulls
+// one it has not (its record says usable meanwhile); finds a dead end when every node there that can hold it says
+// it has not
 void test_checkpoints_node()
 {
 	Layout lay = layout_of(2, 2, 8, 2, 0);
 	lay.set.checkpoint_every = 2;
+	lay.set.holders_give = lay.set.said_written = false;
 	FakeIo io;
 	NodeProtocol n(lay, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
@@ -303,7 +536,7 @@ void test_checkpoints_node()
 		m.h.attempt = attempt;
 		m.h.src = 8;
 		m.h.step = 1;
-		m.h.pos = common;
+		m.h.pos = m.h.aux = common;
 		io.out.clear();
 		n.message(t, std::move(m));
 	};
@@ -435,17 +668,17 @@ void test_checkpoints_node()
 	r0.version = 1u << 20;
 	r0.counter = 1;
 	r0.requests = { Said{ 1, make_attempt(4, 8), NO_STATE, false } };
-	bool stuck = false;
-	for (uint64_t t = 8 * S; t < 12 * S && !stuck; t += n.tick_ns()) {
+	bool dead = false;	// C6: the step is dead; with no other to take, its record says no usable state (C5)
+	for (uint64_t t = 8 * S; t < 12 * S && !dead; t += n.tick_ns()) {
 		n.tick(t);
 		if (!n.requests.at(1).wait.no.empty() || t > 9 * S) {
 			r0.counter++;
 			no.data = pack_record(r0, { Name{ V_CHECKPOINT, 0, 0, 8 } });
 			n.message(t, Msg(no));
 		}
-		stuck = c.wait.stuck;
+		dead = c.checkpoints.dead.count(8) != 0;
 	}
-	CHECK(stuck && !n.said_usable(c) && io.logged("a dead end"));
+	CHECK(dead && !c.wait.stuck && !n.said_usable(c) && !n.fetching(c) && io.logged("at step 8 is at a dead end"));
 	// a checkpoint that cannot be read: forgotten, and nothing sent when that is found
 	io.flash.erase({ 1, 0, 6 });
 	io.out.clear();
@@ -457,7 +690,7 @@ void test_checkpoints_node()
 	// one read but not whole (its tokens cut off): forgotten as one that cannot be read, here and in the storage
 	io.flash[{ 1, 0, 7 }] = std::vector<char>(20, 0);
 	io.flash[{ 1, 0, 7 }][12] = 9;	// 9 tokens, none there
-	n.checkpoints[1][{ 0, 7 }] = 12 * S;
+	n.checkpoints[1][{ 0, 7 }] = NodeProtocol::HeldCheckpoint{ 12 * S, true };
 	const int drops = io.drops;
 	io.out.clear();
 	pull_checkpoint(12 * S + 2, 5, 7, make_attempt(4, 8));
@@ -485,7 +718,7 @@ void test_checkpoints_node()
 	bool early = false;
 	for (uint64_t t = t0; t < t0 + half; t += n.tick_ns()) {
 		n.tick(t);
-		early = early || c.wait.stuck;
+		early = early || c.checkpoints.dead.count(10);
 	}
 	CHECK(!early && n.there(0) && n.said_usable(c));	// the answers have not settled
 	Record r3 = r0;
@@ -499,16 +732,16 @@ void test_checkpoints_node()
 		rec3.data = pack_record(r3, {});
 		n.message(t, Msg(rec3));
 		n.tick(t);
-		early = early || c.wait.stuck;
+		early = early || c.checkpoints.dead.count(10);
 	}
 	CHECK(!early && n.there(3) && n.said_usable(c));
-	stuck = false;
-	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + lay.ns(lay.set.gone_ms) + 2 * S && !stuck; t += n.tick_ns()) {
+	dead = false;
+	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + lay.ns(lay.set.gone_ms) + 2 * S && !dead; t += n.tick_ns()) {
 		no0(t);
 		n.tick(t);
-		stuck = c.wait.stuck;
+		dead = c.checkpoints.dead.count(10) != 0;
 	}
-	CHECK(stuck && !n.there(3) && !n.said_usable(c));
+	CHECK(dead && !n.there(3) && !n.said_usable(c));
 }
 
 // A state dropped while the snapshot for a checkpoint was being taken (here: a new attempt): that
@@ -587,15 +820,15 @@ void test_checkpoint_asked()
 	CHECK(later == (std::set<int>{ 3, 7 }));
 	tell(t, 3, 3, { x6 });
 	tell(t, 7, 3, { x6 });
-	bool stuck = false;
-	for (; t < 7 * S && !stuck; t += n.tick_ns()) {
+	bool dead = false;
+	for (; t < 7 * S && !dead; t += n.tick_ns()) {
 		n.tick(t);
 		if (t % S < n.tick_ns())	// their records go on, as each period
 			for (int x : { 0, 3, 7 })
 				tell(t, x, x == 0 ? 0 : 3);
-		stuck = c.wait.stuck;
+		dead = c.checkpoints.dead.count(6) != 0;
 	}
-	CHECK(stuck && io.logged("a dead end"));
+	CHECK(dead && c.checkpoints.dead.at(6) == (std::set<int>{ 0, 3, 7 }) && !n.fetching(c) && io.logged("a dead end"));
 	// no giver there (none heard): every giver asked, as before
 	FakeIo io2;
 	NodeProtocol n2(lay, 4, io2);
@@ -644,7 +877,7 @@ void test_checkpoint_of_dropped_state()
 		m.h.attempt = attempt;
 		m.h.src = 8;
 		m.h.step = 1;
-		m.h.pos = common;
+		m.h.pos = m.h.aux = common;
 		n.message(++t, std::move(m));
 		n.tick(++t);
 	};
@@ -657,7 +890,7 @@ void test_checkpoint_of_dropped_state()
 	CHECK(io.snapshots == 2 && c.transfer.snapping && c.checkpoints.taking == 2);
 	poll(make_attempt(2, -1), -1);	// ... when another attempt, from the empty state, drops the state
 	CHECK(c.attempt == make_attempt(2, -1) && !c.transfer.snapping && c.computing.on && c.computing.step == 0);
-	poll(make_attempt(2, -1), 4);	// the common checkpoint of this attempt: step 4
+	poll(make_attempt(2, -1), 4);	// the common checkpoint of this attempt and the level below: step 4
 	CHECK(c.checkpoints.common == 4 && io.flash.empty());
 	done(0);
 	done(1);
@@ -731,15 +964,17 @@ void test_start_with_checkpoints()
 }
 
 // quiet_waits, C3 and C5: shard 3's checkpoints are on node 3 alone, which answers until 2 s (heard at 1.5 s), when the
-// common checkpoint is 8. Shard 2's nodes have no usable state from 5 s: the start would be step 8 with node 3 there and
-// the empty state without it (told 8), so the recomputation waits for node 3, gone at 6 s, and starts from the empty
-// state. Off: from step 8 at 5 s, which nobody but node 3 holds.
+// common checkpoint is 8. Shard 2's nodes cannot go on from step 10 from 5 s (past every checkpoint of shard 2: C6 has
+// nothing to take): the start would be step 8 with node 3 there and the empty state without it (one level: told 8),
+// so the recomputation waits for node 3, gone at 6 s, and starts from the empty state. Off: from step 8 at 5 s, which
+// nobody but node 3 holds.
 void test_quiet_giver()
 {
 	for (bool on : { true, false }) {
 		Scene s;
 		s.lay.set.checkpoint_every = 8;
 		s.lay.set.quiet_waits = on;
+		s.lay.set.two_levels = false;
 		auto with_checkpoints = [&](std::map<int, Record> who) {
 			for (int n = 0; n < 4; n++)
 				if (who.count(n))
@@ -752,8 +987,8 @@ void test_quiet_giver()
 		who.erase(3);
 		for (int t = 3; t <= 4; t++)
 			s.period(t * S, with_checkpoints(who));
-		who[2] = s.rec(2, false);
-		who[6] = s.rec(6, false);
+		who[2] = s.rec(2, false, make_attempt(1, -1), 10);
+		who[6] = s.rec(6, false, make_attempt(1, -1), 10);
 		s.period(5 * S, with_checkpoints(who));
 		CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u) && s.c.common == 8);
 		if (!on) {

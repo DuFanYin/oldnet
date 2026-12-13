@@ -448,7 +448,8 @@ struct World {
 	// load ending, none of the nodes on it the client reaches got beyond the farthest of those states in the
 	// judge's time for a chain that can go on, Times::go_on), "just reconnected" (they could, but a fault
 	// ended within the time the client's picture takes to follow), or "should not" (none of these: the
-	// recomputation was not needed).
+	// recomputation was not needed). And of the recomputation as a whole (shard -1), "information there": the
+	// judge's fixed point has the request finish in the attempt it ends, so what it needed was there.
 	bool on_recompute(int client, const std::vector<int> &shards);
 	struct Verdict {		// of a recomputation, for each shard its client found without a usable state
 		uint64_t t;
@@ -484,8 +485,9 @@ struct World {
 	// recomputation's verdict alike): by the protocol's rules as they stand, from facts only, a node on a
 	// shard (World::on_shard) holds a state in its compute side's memory, or the empty state when the attempt
 	// starts from the beginning (it holds it, or would take it on hearing of the attempt: R6); it can take its
-	// own checkpoint of the shard from the attempt's start on, written or not (C6), and, holding no state, one
-	// of the shard's givers' (D2), with the tokens it carries (D1). Who reaches whom is asked apart.
+	// own checkpoint of the shard from the attempt's start on, written or not (C6), and another holder's (D2:
+	// any, holders_give; else a giver of the shard), holding no state or any (stuck_takes), up to C6's bound
+	// (World::bound), with the tokens it carries (D1). Who reaches whom is asked apart.
 	struct Held {
 		enum Kind { MEMORY, EMPTY, OWN, GIVEN } kind;
 		int node;			// the node on the shard that holds it, or would take it
@@ -494,7 +496,9 @@ struct World {
 		int32_t step;			// the state after this step (-1: the empty state)
 		const std::vector<char> *data;	// the checkpoint's bytes
 	};
-	std::vector<Held> held(uint32_t req_id, uint64_t attempt) const;
+	std::vector<Held> held(uint32_t req_id, uint64_t attempt, bool bounded = true) const;
+	int32_t bound(uint32_t req_id, uint64_t attempt) const;		// C6's bound, from facts
+	int32_t step_of(uint32_t req_id, int32_t n_past) const;
 	// The simulation's own judge of whether a shard's chain is broken, sharing no code with the protocol.
 	// By shard, the farthest step a node on it gets to (-2: none) in the frozen world, with the steps of
 	// nodes on it to begin with (their states, the empty state), and the farthest state held (World::held)

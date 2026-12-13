@@ -47,7 +47,7 @@ struct Settings {
 	// the client (docs/protocol.md): it asks a node's neighbours of it before it takes the node to be gone
 	// (ask_neighbours); a question goes through the nodes known to hear the one asked before others
 	// (relay_known: a node's too); a recomputation does not start from a checkpoint found at a dead end until
-	// a new giver says it has it (dead_starts); a shard without a usable state has it recompute only when a
+	// a new holder says it has it (dead_starts); a shard without a usable state has it recompute only when a
 	// step still to be made needs the shard (needed_only). False: each left out, to compare
 	bool ask_neighbours = true, relay_known = true, dead_starts = true, needed_only = true;
 	// a decision that depends on a quiet node (not heard of for two poll periods) waits until it is heard of
@@ -56,6 +56,23 @@ struct Settings {
 	// within 16 periods, about as long as it takes to load its home shard before it can do anything (R1)
 	bool quiet_waits = true;
 	int backoff_max = 16;
+	// the checkpoints' rules (docs/protocol.md, Checkpoints). False: each left out, to compare:
+	// empty_checkpoint (C1): the empty state is a checkpoint every node holds, taken in an attempt from -1 by a node
+	//   without a state, or with one that cannot go on, ready or loading when it heard of the attempt;
+	// holders_give (D2, C2): a checkpoint is pulled from, and counted on, any node that holds it, whatever shard it
+	//   is on: a node keeps every checkpoint it is sent or pulls, none goes when it leaves a shard, and the client
+	//   tells a node without a usable state the holders it counts of its shard's checkpoints (a holder off the
+	//   layout is known to the node by that alone); the node takes the farthest it can get (C6), and R10 counts what
+	//   such a node would take. It needs stuck_takes;
+	// said_written (C3): a node says which of its checkpoints its storage has written, and only those make the
+	//   common checkpoint and a recomputation's start;
+	// two_levels (C3, C4): the client tells, with the common checkpoint, the one it told before in the attempt: the
+	//   nodes drop what is older than that, and a recomputation starts from no older one;
+	// stuck_takes (C6): a node whose state cannot go on takes a farther state, in the middle of a step too;
+	// dead_ends (C5): a checkpoint every holder the client told a node of has not is not counted again until
+	//   another holder says it has it
+	bool empty_checkpoint = true, holders_give = true, said_written = true, two_levels = true,
+	     stuck_takes = true, dead_ends = true;
 	double trip_mbit = 25;		// L: a value's bytes at this rate are added to trip_ms
 	// the network's sizes and the protocol's clock
 	int datagram_max = 1200;	// bytes of data a message goes as a datagram with, at most (more: TCP); a
@@ -70,3 +87,5 @@ struct Settings {
 // or a value that is not one: a number for a number (whole for a count), 1, true, on, 0, false or off
 // for a switch
 bool set_setting(Settings &s, const std::string &name, const std::string &value);
+// why the settings cannot go together (nullptr: they can): one switch that needs another off
+const char *settings_conflict(const Settings &s);

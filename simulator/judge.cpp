@@ -12,15 +12,16 @@
 // i: some node it reaches holds them, or some node on that shard that it reaches does the step too
 // (the largest such set of nodes: those that lack a shard are taken out until none does). What a node
 // does it then holds. A node takes the state of a node of its own shard that it reaches and that is
-// farther on (state transfer), or a checkpoint of its shard, not before the attempt's start step:
-// its own, or, when it had no state, one that a giver of the shard it reaches stores (a node on the
-// shard, or one whose storage holds it by the layout: D2; a node whose state cannot go on does not
-// fetch one: its client recomputes from it). A checkpoint carries the tokens its taker had (D1: on the
-// last stage the token of its step too, on the middle stages usually none), as its bytes say; the others
-// are got as any token is. A node that has not the request, or
-// has it in an older attempt, starts from the empty state when the attempt starts from the beginning.
-// Repeated until nothing changes. By when the protocol must have done what it can: World::times, from the
-// run's facts.
+// farther on (state transfer), or a checkpoint of its shard farther on than its state (C6), from the
+// attempt's start up to the farther of the common checkpoint told and the last stage's step in the attempt
+// (as the last stage goes on, so does the bound): its own, or one that a node it reaches stores (any node:
+// holders_give; without it a giver of the shard, on it or storing it by the layout: D2), whatever state it
+// has (stuck_takes; without it only a node without a state). A checkpoint carries the tokens its taker had
+// (D1: on the last stage the token of every generated step up to its own, or it is not taken whole; on the
+// middle stages usually none), as its bytes say; the others are got as any token is. A node that has not the
+// request, or has it in an older attempt, or has it in the attempt without a state (empty_checkpoint), starts
+// from the empty state when the attempt starts from the beginning. Repeated until nothing changes. By when the
+// protocol must have done what it can: World::times, from the run's facts.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -56,34 +57,81 @@ std::vector<int32_t> carried_tokens(const std::vector<char> &d)
 }
 }
 
+// the step after which a compute side's state of the request is, by its position (-1: the empty state; -2: none)
+int32_t World::step_of(uint32_t req_id, int32_t n_past) const
+{
+	const Reference &ref = refs.at(req_id);
+	if (n_past == 0)
+		return -1;
+	for (int32_t i = 0; i <= ref.last(); i++)
+		if (ref.div.pos(i) + ref.div.T(i) == n_past)
+			return i;
+	return -2;
+}
+
+// C6's bound in an attempt, from facts: the farther of its start, the common checkpoint its clients told in it,
+// and the last stage's step in it (a node of the last stage whose compute side holds a state of the attempt; a
+// token made in the attempt that a node holds)
+int32_t World::bound(uint32_t req_id, uint64_t attempt) const
+{
+	int32_t b = attempt_start(attempt);
+	for (const auto &cl : clients)
+		if (cl.c && cl.c->req_id == req_id && cl.c->attempt == attempt)
+			b = std::max(b, cl.c->common);
+	for (int x = 0; x < lay.N; x++) {
+		if (!running(x))
+			continue;
+		const NodeProtocol &k = *nodes[x].protocol;
+		auto it = k.requests.find(req_id);
+		if (it == k.requests.end() || it->second.attempt != attempt)
+			continue;
+		for (const auto &[i, y] : it->second.kept.ys)
+			if (y.token != NO_TOKEN && y.made == attempt)
+				b = std::max(b, i);
+		const int q = on_shard(x);
+		auto st = nodes[x].fake.states.find(req_id);
+		if (q >= 0 && lay.last_stage(q) && st != nodes[x].fake.states.end())
+			b = std::max(b, step_of(req_id, st->second.n_past));
+	}
+	return b;
+}
+
 // Who holds a usable state of a request in an attempt, as the protocol's rules have it, from facts only.
 // A node on a shard (it runs, its shard read) holds the state its compute side holds of the attempt; or the
 // empty state, when the attempt starts from the beginning and it holds it (it heard of the attempt while
-// ready) or would take it on hearing of the attempt (R6: it has not the request, or has it in an older
-// attempt). It can take its own checkpoint of the shard from the attempt's start on, written or not (C6);
-// and, holding no state, one that a giver of the shard stores (D2: a node on the shard, or one whose
-// storage holds it by the layout), with the tokens it carries (D1). Each checkpoint by its giver in order, as
+// ready, or without a state: empty_checkpoint) or would take it on hearing of the attempt (R6: it has not the
+// request, or has it in an older attempt). It can take its own checkpoint of the shard from the attempt's start
+// on, written or not (C6); and one that another node stores (any: holders_give; else a giver of the shard, on it or
+// storing it by the layout: D2), holding no state or any (stuck_takes), with the tokens it carries (D1): of the
+// last stage only whole, with the token of every generated step up to its own. Bounded (C6): none past World::bound;
+// unbounded for the fixed point, whose bound rises with the last stage. Each checkpoint by its holder in order, as
 // the storage has them (written, then not yet written). Who reaches whom is not asked here.
-std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt) const
+std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt, bool bounded) const
 {
 	std::vector<Held> out;
 	const Reference &ref = refs.at(req_id);
 	const Division &div = ref.div;
-	const int32_t last = ref.last(), start = attempt_start(attempt);
-	auto step_of = [&](int32_t n_past) {
-		if (n_past == 0)
-			return (int32_t)-1;
-		for (int32_t i = 0; i <= last; i++)
-			if (div.pos(i) + div.T(i) == n_past)
-				return i;
-		return (int32_t)-2;
+	const int32_t start = attempt_start(attempt), hi = bounded ? bound(req_id, attempt) : INT32_MAX;
+	auto whole = [&](int q, int32_t step, const std::vector<char> &d) {
+		if (!lay.last_stage(q) || step < div.M() - 1)
+			return true;
+		const std::vector<int32_t> c = carried_tokens(d);
+		const std::set<int32_t> has(c.begin(), c.end());
+		for (int32_t i = div.M() - 1; i <= step; i++)
+			if (!has.count(i))
+				return false;
+		return true;
 	};
 	auto checkpoints = [&](int x, int y, int q, Held::Kind kind) {
+		auto fits = [&](const auto &key, const std::vector<char> &d) {
+			return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start && std::get<2>(key) <= hi &&
+			       whole(q, std::get<2>(key), d);
+		};
 		for (const auto &[key, v] : flash[y])
-			if (std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start)
+			if (fits(key, v.first))
 				out.push_back(Held{ kind, x, y, q, std::get<2>(key), &v.first });
 		for (const auto &[key, v] : nodes[y].unwritten)
-			if (std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start)
+			if (fits(key, v.data))
 				out.push_back(Held{ kind, x, y, q, std::get<2>(key), &v.data });
 	};
 	for (int x = 0; x < lay.N; x++) {
@@ -96,8 +144,8 @@ std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt) const
 		int32_t mine = -2;
 		if (it != k.requests.end() && it->second.attempt == attempt) {
 			if (st != nodes[x].fake.states.end())
-				mine = step_of(st->second.n_past);
-			else if (start < 0 && it->second.state.held)
+				mine = step_of(req_id, st->second.n_past);
+			else if (start < 0 && (it->second.state.held || lay.set.empty_checkpoint))
 				mine = -1;
 		} else if (start < 0 && (it == k.requests.end() || it->second.attempt < attempt))
 			mine = -1;
@@ -107,7 +155,8 @@ std::vector<World::Held> World::held(uint32_t req_id, uint64_t attempt) const
 		for (int y = 0; y < lay.N; y++) {
 			if (y == x)
 				checkpoints(x, x, q, Held::OWN);
-			else if (mine < -1 && running(y) && lay.gives_checkpoint(y, nodes[y].fake.shard, q))
+			else if ((mine < -1 || lay.set.stuck_takes) && running(y) &&
+				 (lay.set.holders_give || lay.gives_checkpoint(y, nodes[y].fake.shard, q)))
 				checkpoints(x, y, q, Held::GIVEN);
 		}
 	}
@@ -138,8 +187,10 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 	auto client_near = [&](int x) { return near_client[x] != 0; };
 	auto allreduces = [&](int q, int32_t i) { return n_allreduces(q, div.final(i)); };
 
-	// the states held (World::held): each node's own to begin with, and the checkpoints it can take, by giver
-	const std::vector<Held> hs = held(req_id, attempt);
+	// the states held (World::held): each node's own to begin with, and the checkpoints it can take, by holder;
+	// C6's bound as the facts have it now (the farthest held counts within it), rising with the last stage's steps
+	const std::vector<Held> hs = held(req_id, attempt, false);
+	const int32_t bound0 = bound(req_id, attempt);
 	std::vector<int32_t> done(N, -2);
 	std::vector<std::vector<const Held *>> takes(N);
 	Reach out;
@@ -149,7 +200,8 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 			done[h.node] = h.step;
 		else
 			takes[h.node].push_back(&h);
-		out.best[h.shard] = std::max(out.best[h.shard], h.step);
+		if (h.kind == Held::MEMORY || h.kind == Held::EMPTY || h.step <= bound0)
+			out.best[h.shard] = std::max(out.best[h.shard], h.step);
 	}
 	std::map<Item, std::vector<int>> holders;
 	for (int x = 0; x < N; x++) {
@@ -199,7 +251,11 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 
 	for (bool changed = true; changed;) {
 		changed = false;
-		// a farther state of its own shard, or a checkpoint
+		int32_t hi = bound0;
+		for (int x = 0; x < N; x++)
+			if (on(x) >= 0 && lay.last_stage(on(x)))
+				hi = std::max(hi, done[x]);
+		// a farther state of its own shard, or a checkpoint within the bound
 		for (int x = 0; x < N; x++) {
 			const int q = on(x);
 			if (q < 0)
@@ -215,7 +271,7 @@ World::Reach World::fixed_point(uint32_t req_id, uint64_t attempt) const
 				if (lay.set.state_transfer && on(y) == q)
 					best = std::max(best, done[y]);
 				for (size_t j = t0; j < t; j++)
-					if (takes[x][j]->step > best) {
+					if (takes[x][j]->step > best && takes[x][j]->step <= hi) {
 						best = takes[x][j]->step;
 						for (int32_t i : carried_tokens(*takes[x][j]->data))
 							give(x, { TOK, 0, i });
@@ -327,16 +383,25 @@ World::Times World::times() const
 	t.find = lay.ns(s.gone_ms + 2 * s.poll_ms) + t.tries * lay.ns(s.poll_ms + s.wait_in_ms + s.trip_ms);
 	// read: a storage does one thing at a time. It ends what it is doing (a write, of a checkpoint at most),
 	// then the reads asked before (one a request for each shard it gives checkpoints of, D2: those it stores by
-	// the layout and the one it is on), then this one; each its latency and its bytes at its rate. No
-	// checkpoints, none read
+	// the layout and the one it is on; with holders_give, also every shard its storage holds a checkpoint of
+	// now, wherever it got it), then this one; each its latency and its bytes at its rate. No checkpoints, none
+	// read
 	size_t gives = 1;
-	for (const std::set<int> &st : lay.stores)
-		gives = std::max(gives, st.size() + 1);
+	for (int n = 0; n < lay.N; n++) {
+		std::set<int> qs(lay.stores[n].begin(), lay.stores[n].end());
+		if (s.holders_give) {
+			for (const auto &[key, v] : flash[n])
+				qs.insert(std::get<1>(key));
+			for (const auto &[key, v] : nodes[n].unwritten)
+				qs.insert(std::get<1>(key));
+		}
+		gives = std::max(gives, qs.size() + 1);
+	}
 	t.ops = 1 + requests * (int)gives;
 	if (fc.storage.on() && s.checkpoint_every > 0)
 		t.read = fc.storage.ns(t.ops, t.ops * t.checkpoint);
 	// get: a node without a state has one from a checkpoint (read), or from a node of its shard (a snapshot);
-	// then its bytes come over the links (wanted at once by the nodes of every shard its giver gives), and the
+	// then its bytes come over the links (wanted at once by the nodes of every shard its holder gives checkpoints of), and the
 	// compute side takes it
 	t.get = std::max(t.read, lay.ns(fc.snapshot_ms)) + link((double)t.checkpoint, (int)gives * per_shard) + lay.ns(fc.cb_ms);
 	// a step of T tokens: its input and its all-reduces' partial sums (pushed to every node of a stage)
@@ -379,8 +444,8 @@ World::Times World::times() const
 	// The other checks' times. tick: what is due is done at the protocol's next tick. trip: a datagram (a
 	// record, a question, an answer, a poll) from an endpoint to another: four links, behind what was sent
 	// before it on its path, and, on links that queue, behind what its sender may have queued on its link up
-	// and its receiver on its link down at once: a checkpoint for each node of the shards a giver gives (as
-	// get), and each request's step's values for each node of a stage (as step)
+	// and its receiver on its link down at once: a checkpoint for each node of the shards a node gives
+	// checkpoints of (as get), and each request's step's values for each node of a stage (as step)
 	t.tick = lay.ns(s.tick_ms);
 	auto behind = [&](double bytes) { return net.queue ? secs(2 * bytes * 8 / (net.rate_mbit * 1e6) * (1 + net.jitter)) : 0; };
 	const double copies = (double)gives * per_shard * (t.checkpoint + sizeof(MsgHeader));

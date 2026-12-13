@@ -48,7 +48,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    B{ "keep_far", &s.keep_far }, B{ "push_there", &s.push_there }, B{ "relay_direct", &s.relay_direct },
 			    B{ "relay_heard", &s.relay_heard }, B{ "ask_neighbours", &s.ask_neighbours },
 			    B{ "relay_known", &s.relay_known }, B{ "dead_starts", &s.dead_starts }, B{ "needed_only", &s.needed_only },
-			    B{ "quiet_waits", &s.quiet_waits } })
+			    B{ "quiet_waits", &s.quiet_waits }, B{ "empty_checkpoint", &s.empty_checkpoint },
+			    B{ "holders_give", &s.holders_give }, B{ "said_written", &s.said_written },
+			    B{ "two_levels", &s.two_levels }, B{ "stuck_takes", &s.stuck_takes }, B{ "dead_ends", &s.dead_ends } })
 		if (name == d.n) {
 			if (!sw)
 				return false;
@@ -56,4 +58,13 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			return true;
 		}
 	return false;
+}
+
+// holders_give has R10 count what a node whose state cannot go on would take (stuck_takes): without it the client
+// would count a state no node takes
+const char *settings_conflict(const Settings &s)
+{
+	if (s.holders_give && !s.stuck_takes)
+		return "holders_give needs stuck_takes";
+	return nullptr;
 }

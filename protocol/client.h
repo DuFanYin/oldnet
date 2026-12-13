@@ -9,22 +9,28 @@
 //       its questions go through those first (relay_known), and the record they have of it is taken when newer.
 //       Every decision (R9, R10, C3, C5) is made on the newest records of the nodes that are there, and only in
 //       a period in which some node answered its latest poll (one that hears no node is the one cut off). A node
-//       not heard of for two poll periods is quiet: a decision that depends on it waits until it is heard of
-//       again or gone (quiet_waits). A node gone is polled, and asked of, every 2, 4, 8 ... periods up to
-//       backoff_max, every period again once anyone hears it
+//       not heard of for two poll periods is quiet: a decision that rests on what it says waits until it is heard
+//       of again or gone (quiet_waits); it still counts as a shard's ready node for R10. A node gone is polled,
+//       and asked of, every 2, 4, 8 ... periods up to backoff_max, every period again once anyone hears it
 //   R8  it hands the request to the nodes of stage 0 and pulls the tokens it lacks by name
 //   R9  assign: a shard with no node on it (none ready, none loading it, every node last seen on
 //       it not there) is given a node that is not the one that stays on its shard for any request:
 //       of the shard's good nodes the one farthest on, the lowest-numbered of those as far (keep_far;
 //       without it the lowest-numbered good one); with no request there, the lowest-numbered node
 //   R10 recompute: every shard has a ready node, and on some shard no node has a usable state of the
-//       request in this attempt, by the nodes' own records or their silence, while a step still to be made
-//       needs that shard (needed_only: its stage has not done the last step, and it is the last stage or the
-//       next stage, needed itself, does not hold the last step's input on every shard): the request's attempt
-//       goes up by one, and every node that hears of it computes from the attempt's start again: the common
-//       checkpoint (C3: the greatest step every shard has a checkpoint of on a giver that is there, none found
-//       at a dead end since: dead_starts), or the empty state when that is older than the greatest common
-//       checkpoint it has told (C5)
+//       request in this attempt, by the nodes' own records or their silence, and the view has no state of it
+//       a node of it would take (holders_give: a checkpoint within C6's bounds, farther than every state of the
+//       shard a node is stuck at, held by a node there, not a dead end it remembers; in an attempt from -1 the
+//       empty state, while no node of the shard is stuck), while a step still to be made needs that shard
+//       (needed_only: its stage has not done the last step, and it is the last stage or the next stage, needed
+//       itself, does not hold the last step's input on every shard): the request's attempt goes up by one, and
+//       every node that hears of it computes from the attempt's start again: the common checkpoint (C3: the
+//       greatest step every shard has a checkpoint of on a holder that is there, written by its storage, none
+//       found at a dead end since: dead_starts, dead_ends), or the empty state when that is older than the
+//       greatest level below it has told (C5)
+//   C2  in its poll to a node whose record has no usable state of the request in this attempt, it tells the
+//       holders it counts of the node's shard's checkpoints (holders_give), and the last stage's step in this
+//       attempt it knows (C6's bound)
 // A client that sees a greater attempt of its request than its own (another client's doing: a
 // delegate) follows it.
 #pragma once
@@ -64,8 +70,12 @@ struct ClientProtocol {
 	uint64_t attempt = make_attempt(1, -1);
 	int32_t common = -1;		// C3: the common checkpoint it tells the nodes in this attempt: a recomputation
 					// sets it to the attempt's start
-	int32_t told = -1;		// C3: the greatest it has ever told, never below common: older checkpoints may be
-					// gone, so it neither starts from (C5) nor tells one older
+	int32_t below = -1;		// C3 (two_levels): the level below, the common checkpoint told before it in
+					// this attempt (at first the start): the nodes drop what is older (C4)
+	int32_t told = -1;		// C3: the greatest common checkpoint it has ever told, never below common
+	int32_t told_below = -1;	// C3: the greatest level below it has ever told: older checkpoints may be gone,
+					// so it neither starts from (C5) nor tells one older (without two_levels: told)
+	int32_t tok_top = -1;		// C6's bound: the greatest step whose token it has, made in this attempt
 	// the tokens
 	std::map<int, int32_t> toks;	// by number (0: the first generated)
 	std::vector<int32_t> out;	// those in order from the first
@@ -85,8 +95,19 @@ struct ClientProtocol {
 	mutable std::vector<char> probe_now;	// by node: a pending decision rests on whether it is there: polled in every poll
 	uint32_t done_poll = 0;			// the first poll that said it has every token (0: none yet)
 	// C5 (dead_starts): the steps a recomputation started from and found at a dead end; by step, by shard
-	// at a dead end there, the givers counted as having its checkpoint then
+	// at a dead end there, the holders counted as having its checkpoint then
 	std::map<int32_t, std::map<int, std::set<int>>> dead_starts;
+	// C2 (holders_give): by node, the holders of its shard's checkpoints the client told it last, by step
+	struct Listed {
+		uint32_t poll;		// the poll that told it
+		uint64_t attempt;
+		int shard;
+		std::map<int32_t, std::set<int>> holders;
+	};
+	std::map<int, Listed> listed;
+	// C5 (dead_ends): by shard and step, a checkpoint found at a dead end, with the holders told then: it is not
+	// counted again (C3, C2, R10) until a holder not among them says it has it
+	std::map<std::pair<int, int32_t>, std::set<int>> dead_ends;
 	uint64_t t_poll = 0;
 	std::map<int, uint64_t> pend;				// by shard: an assignment sent for it, when
 	struct Sent {
@@ -164,13 +185,25 @@ struct ClientProtocol {
 	int32_t common_checkpoint(const View &v, bool fresh_only) const;
 	int32_t common_to_tell(int32_t made) const;
 	int32_t recompute_from(int32_t made) const;
+	int32_t floor_told() const { return set.two_levels ? told_below : told; }
+	// C5: X(q, step) is a dead end it remembers, and none of `holders` is one it was not found at then
+	bool remembered_dead(int q, int32_t step, const std::set<int> &holders) const;
+	// D2: by step, the nodes in the view that hold a checkpoint of shard q, written or not
+	std::map<int32_t, std::set<int>> holders_of(int q, const View &v) const;
+	// C6's bound: the last stage's step in this attempt it knows
+	int32_t last_step(const View &v) const;
+	// C2: the holders to tell node `self` of shard q, whose state, if any, is at lo - 1: the farthest step
+	// within C6's bounds and the next lower, 8 each
+	std::vector<std::pair<int32_t, int>> holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const;
+	bool reachable(int q, const View &v) const;
+	void dead_ends_seen(const View &v);
 	bool without_node(int q, const Picture &pic) const;
 	std::vector<Move> movable(int q, const View &v, const Picture &pic) const;
 	int fetch_from(int x, int q, const View &v) const;
 	bool all_ready(const Picture &pic) const;
 	bool without_state(int q, const View &v, const Picture &pic) const;
 	bool needed(int q, const View &v) const;
-	std::vector<int> broken(const View &v, const Picture &pic) const;
+	std::vector<int> broken(const View &v, const Picture &pic, std::vector<int> *lacking = nullptr) const;
 	void dead_start(const std::vector<int> &shards, const View &v);
 	// what the client does on them
 	void follow(uint64_t top);

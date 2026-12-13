@@ -46,6 +46,8 @@ struct DiskStore : Store {
 	// told of a checkpoint read, whether it could be, and its bytes: from the writer's thread, or from the
 	// caller's for one not written yet (so it must not call the protocol at once: node.cpp posts it to the loop)
 	std::function<void(uint32_t req_id, int shard, int32_t step, bool ok, std::vector<char> &&data)> read_done;
+	// told of a checkpoint written (from the writer's thread): one dropped, or put again, before is not
+	std::function<void(uint32_t req_id, int shard, int32_t step)> written_done;
 	static constexpr uint64_t SLOW_WRITE_NS = 100000000;
 	// what may wait to be written (more than one checkpoint): a node sets it, checkpoints_unwritten_max
 	// (protocol/io.h) of its plan's store and the layout's largest checkpoint (runtime/budget.h); until then
@@ -85,6 +87,9 @@ private:
 		uint64_t id = 0;
 		std::string path;
 		std::shared_ptr<const std::vector<char>> data;
+		uint32_t req_id = 0;	// the checkpoint's (a write's)
+		int shard = -1;
+		int32_t step = -1;
 	};
 	mutable std::mutex wmu;
 	std::condition_variable wcv, done_cv;

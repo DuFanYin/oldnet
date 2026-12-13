@@ -304,15 +304,19 @@ void NodeProtocol::tick_request(RequestState &c)
 	if (!c.state.held || c.wait.stuck || behind(c))
 		from_checkpoint(c);
 	if (!c.state.held || c.wait.stuck || behind(c) || lags(c)) {
-		if (set.state_transfer && now - c.transfer.t_asked >= lay.ns(set.wait_in_ms)) {
+		if (set.state_transfer && now - c.transfer.t_asked >= c.transfer.gap) {
 			c.transfer.t_asked = now;
+			c.transfer.gap = std::min<uint64_t>(lay.ns(set.poll_ms), std::max<uint64_t>(lay.ns(set.wait_in_ms), c.transfer.gap * 2));
 			Msg q = msg(K_STATE_REQ, c.id, c.attempt);
 			q.h.step = (uint32_t)(c.state.held ? c.state.done : NO_STATE);	// only a state farther on is of use
-			for (int x : directory.holders(shard))
+			for (int x : state_asked(c))
 				ask_to(x, Msg(q));
 		}
 		if (!c.state.held && !fetching(c))
 			return;
+	} else {
+		c.transfer.gap = 0;
+		c.transfer.tried.clear();
 	}
 	if (c.state.held)
 		advance(c);
@@ -350,16 +354,29 @@ void NodeProtocol::tick_request(RequestState &c)
 		}
 	// a dead end is looked for once everyone who can have the value has had the time to answer: since
 	// it was asked of everyone, and since the answers last changed (a node not heard for a while, as
-	// after a cut, counts as gone until it answers: the first answers back must not end the wait for it)
-	if (!c.wait.stuck && c.wait.t_wide && now - c.wait.t_wide >= wait && now - c.wait.t_no >= wait)
-		for (const Name &n : c.wait.block)
-			if (dead_end(c, n)) {
-				c.wait.stuck = true;
-				c.wait.t_unusable = now;
-				logf("request %u: a dead end at step %d (attempt %llu): value %d.%d of %d, the last stage at %d", c.id, n.step,
-				     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce, n.at, top(c));
-				break;
+	// after a cut, counts as gone until it answers: the first answers back must not end the wait for it). A
+	// checkpoint at one is remembered with the holders that said they have not, and the next farthest is taken
+	// (C6: best_source); a value of the step, the state cannot go on
+	if (c.wait.t_wide && now - c.wait.t_wide >= wait && now - c.wait.t_no >= wait)
+		for (const Name &n : c.wait.block) {
+			if (n.kind == V_CHECKPOINT) {
+				if (dead_checkpoint(c, n.step) || !dead_end(c, n))
+					continue;
+				std::set<int> &no = c.checkpoints.dead[n.step];
+				for (const auto &[x, a] : c.wait.no.at(n))
+					no.insert(x);
+				logf("request %u: its shard's checkpoint at step %d is at a dead end (attempt %llu), the last stage at %d",
+				     c.id, n.step, (unsigned long long)attempt_count(c.attempt), top(c));
+				continue;
 			}
+			if (c.wait.stuck || !dead_end(c, n))
+				continue;
+			c.wait.stuck = true;
+			c.wait.t_unusable = now;
+			logf("request %u: a dead end at step %d (attempt %llu): value %d.%d of %d, the last stage at %d", c.id, n.step,
+			     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce, n.at, top(c));
+			break;
+		}
 	// R4: what is missing of the values partly in, and of those a node said it has, pulled: the pieces known
 	// lost at once, the rest once the link is quiet (pull_pieces); the others asked about after the wait (at once
 	// when known to be made, once), busy link or not (a question is a datagram, its answer a record or a value
@@ -386,12 +403,45 @@ bool NodeProtocol::lags(const RequestState &c) const
 }
 
 // State transfer: a node without a usable state of a request asks the nodes of its own
-// shard for theirs; one whose state is usable gives it whole, taken between two steps.
+// shard for theirs; one whose state is usable gives it whole, taken between two steps. It asks
+// them as a checkpoint is asked of its holders (ask_order): those whose record says they are
+// farther on first, one more each time, those asked before again (a question or its answer may be
+// lost). One copy comes, not one from each node of the shard: a state is large, and a second copy
+// adds to the links what the first is waiting behind.
+std::vector<int> NodeProtocol::state_asked(RequestState &c)
+{
+	std::vector<int> can;
+	for (int x : directory.holders(shard))
+		if (x != id && x < lay.N)
+			can.push_back(x);
+	auto farther = [&](int x) {
+		auto p = c.heard.peers.find(x);
+		return p != c.heard.peers.end() && p->second.attempt == c.attempt && p->second.usable &&
+		       (!c.state.held || p->second.done > c.state.done);
+	};
+	std::vector<int> out;
+	bool one_more = false;
+	for (int x : ask_order(std::move(can), [&](int x) { return farther(x) ? 1 : 0; },
+			       [&](int x) { return pushes_by_record(c, x, true); }))
+		if (c.transfer.tried.count(x))
+			out.push_back(x);
+		else if (!one_more) {
+			one_more = true;
+			c.transfer.tried.insert(x);
+			out.push_back(x);
+		}
+	return out;
+}
+
 void NodeProtocol::state_req_msg(RequestState &c, const Msg &m)
 {
 	if (!set.state_transfer || m.h.src >= lay.N || !usable(c))
 		return;
 	if (m.h.from != shard || c.state.done <= (int32_t)m.h.step)	// not of this shard; or it is as far as this node
+		return;
+	// D3: a state given to it and still of use is on its way: not given again before it should be there
+	if (auto g = c.transfer.given.find(m.h.src);
+	    g != c.transfer.given.end() && g->second.first > (int32_t)m.h.step && now < g->second.second)
 		return;
 	c.transfer.asked_by[m.h.src] = via;
 	if (!c.transfer.snapping && !c.computing.on) {
@@ -418,8 +468,12 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 		m.h.to = shard;
 		m.h.step = (uint32_t)c.state.done;
 		m.data = pack_snapshot(state_of(c, INT32_MAX, std::move(blob)));	// with every token it has
-		for (const auto &[x, through] : c.transfer.asked_by)
+		for (const auto &[x, through] : c.transfer.asked_by) {
 			answer_via(x, through, Msg(m), true);
+			// D3: there once its bytes have left this node's link, and wait_in_ms after (the asker does not
+			// know its size, and asks again wait_in_ms after at the soonest)
+			c.transfer.given[x] = { c.state.done, up_free + lay.ns(set.wait_in_ms) };
+		}
 	}
 	c.transfer.asked_by.clear();
 	advance(c);
@@ -471,6 +525,8 @@ void NodeProtocol::take_state(RequestState &c, int32_t step, Snapshot &&s)
 	c.wait.block.clear();
 	unblock(c);
 	c.transfer.asked_by.clear();
+	c.transfer.gap = 0;
+	c.transfer.tried.clear();
 	shape_in(c, s.M, s.last);
 	for (const auto &[st, tok] : s.tokens)
 		set_token(c, st, tok, 0, false);

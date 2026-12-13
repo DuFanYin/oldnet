@@ -19,9 +19,10 @@ struct Layout {
 
 	int home(int n) const { return n % S; }
 	// whether node n, on shard `on`, is a giver of shard q's checkpoints (D2, docs/protocol.md): on it, or
-	// storing it by the layout. A checkpoint is pulled from these alone (NodeProtocol::checkpoint_givers), a
-	// client counts only the checkpoints these say they have (ClientProtocol::common_checkpoint), and a node
-	// keeps a checkpoint only while it is one of them (NodeProtocol::keeps_checkpoints_of, move_to)
+	// storing it by the layout. A node pulls a checkpoint from the givers its directory has, and those its
+	// client told it of (NodeProtocol::checkpoint_holders). Without holders_give (Settings) a client counts only
+	// the checkpoints these say they have (ClientProtocol::common_checkpoint), and a node keeps a checkpoint only
+	// while it is one of them (NodeProtocol::keeps_checkpoints_of, move_to)
 	bool gives_checkpoint(int n, int on, int q) const
 	{
 		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));

@@ -28,8 +28,11 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 12;	// 12: a record says whether a node holds its next step's input
-					// (Said::has_input) (11: a client's poll asks of nodes, a record answering it tells of
+constexpr uint16_t MSG_VERSION = 13;	// 13: a record says which of its checkpoints are written
+					// (CheckpointSaid::written) and whether the node pulls one (Said::getting), a poll the
+					// level below the common checkpoint, the last stage's step and the holders of a shard's
+					// checkpoints (PollData) (12: a record says whether a node holds its next step's input,
+					// Said::has_input; 11: a client's poll asks of nodes, a record answering it tells of
 					// them, Record::heard; 10: values in pieces of a datagram, pulled by piece; 9: HEARD in
 					// flags; 8: multicast messages in pieces; 7: the directory's anti-entropy by digests;
 					// 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the first of

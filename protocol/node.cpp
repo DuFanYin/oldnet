@@ -160,7 +160,12 @@ void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 	drop_state(c);
 	c.attempt = attempt;
 	c.heard.top = attempt_start(attempt);	// the last stage is there: the attempt starts after it
-	c.checkpoints.common = attempt_start(attempt);	// C3: the common checkpoint belongs to an attempt
+	c.checkpoints.common = c.checkpoints.below = attempt_start(attempt);	// C3: the common checkpoint belongs to an attempt
+	c.checkpoints.told.clear();
+	c.checkpoints.dead.clear();
+	c.transfer.given.clear();	// a state given in the attempt before is of no use (D3); one asked for starts over
+	c.transfer.tried.clear();
+	c.transfer.gap = 0;
 	c.state.held = ready && c.heard.top < 0;
 	if (!c.state.held)
 		from_checkpoint(c);	// C6
@@ -233,12 +238,21 @@ void NodeProtocol::message(uint64_t t, Msg &&m)
 	case K_POLL: {
 		if ((m.h.flags & POLL_DONE) && !c.over)
 			over(c);
-		if (!c.over)
-			common_heard(c, m.h.attempt, (int32_t)m.h.pos);	// C3: the client's common checkpoint
-		std::vector<int> about;		// the nodes the client asks of (Settings::ask_neighbours)
-		if (!m.data.empty() && !unpack_nodes(m.data, about))
-			about.clear();
-		tell(REC_POLL, { src }, m.h.step, c.id, about);
+		PollData p;	// the nodes the client asks of (Settings::ask_neighbours); its shard's holders (C2)
+		if (!unpack_poll(m.data, p))
+			p = PollData{};
+		if (!c.over) {
+			common_heard(c, m.h.attempt, (int32_t)m.h.pos, m.h.aux);	// C3: the client's common checkpoint
+			if (m.h.attempt == c.attempt && m.h.aux2)	// C6's bound: the last stage's step the client knows
+				c.heard.top = std::max(c.heard.top, (int32_t)m.h.aux2 - 1);
+			if (m.h.attempt == c.attempt && !p.holders.empty()) {
+				c.checkpoints.told.clear();
+				for (const auto &[st, x] : p.holders)
+					if (x >= 0 && x < lay.N)
+						c.checkpoints.told[st].push_back(x);
+			}
+		}
+		tell(REC_POLL, { src }, m.h.step, c.id, p.about);
 		break;
 	}
 	case K_CHECKPOINT:

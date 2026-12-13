@@ -133,6 +133,9 @@ int main(int argc, char **argv)
 		auto d = std::make_shared<std::vector<char>>(std::move(data));
 		loop.post([&protocol, r, q, st, ok, d] { protocol->checkpoint_read_done(now_ns(), r, q, st, ok, std::move(*d)); });
 	};
+	disk.written_done = [&loop, &protocol](uint32_t r, int q, int32_t st) {
+		loop.post([&protocol, r, q, st] { protocol->checkpoint_written(now_ns(), r, q, st); });
+	};
 	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
 	double pace = 0;	// a shard it sends: read from its storage, and on one host the link
 	for (double r : { plan.dev.storage.mbs, plan.fetch_mbs })

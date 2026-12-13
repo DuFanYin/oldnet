@@ -4,9 +4,11 @@
 // reads before it; a question lost more often is asked more times, and a step's values are pulled; slower
 // links take a checkpoint's bytes longer. The other checks' times: a datagram's trip, its four links, and on
 // links that queue the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
-// protocol's periods, ticks and trips; a request computed once. Then three runs: the largest checkpoint a
-// run's storage holds is within the judge's, a counterfactual's world (World::frozen) ends no shard load,
-// and across one-way faults a question and its answer get where the relay settings let them (World::reach).
+// protocol's periods, ticks and trips; a request computed once. Then runs: the largest checkpoint a run's
+// storage holds is within the judge's; a checkpoint a node not a giver of its shard stores counts for the
+// shard's nodes as holders_give says, and one past C6's bound only for the fixed point (World::held); a
+// counterfactual's world (World::frozen) ends no shard load; and across one-way faults a question and its
+// answer get where the relay settings let them (World::reach).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -119,8 +121,8 @@ int check_judge()
 	}
 	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
 		// path (60000 bytes, fifty pieces' headers); on links that queue, behind two bursts too (a checkpoint for
-		// each node of the shards a giver gives, each request's step's values for each node of a stage), the one
-		// on the sender's link up, the other on the receiver's link down
+		// each node of the shards a node gives checkpoints of, each request's step's values for each node of a
+		// stage), the one on the sender's link up, the other on the receiver's link down
 		const double bits = (World::BUNDLE + 50.0 * sizeof(MsgHeader)) * 8;
 		auto four_links = [&](double mbit) { return (uint64_t)(4 * (o.net.delay_ms / 1e3 + bits / (std::min(mbit, o.net.core_mbit) * 1e6)) * 1e9); };
 		const uint64_t four = four_links(o.net.rate_mbit);
@@ -218,6 +220,67 @@ int check_judge()
 		});
 		snprintf(buf, sizeof(buf), "a run's largest checkpoint, %zu bytes, within the judge's %zu and over 90%% of it", largest, t.checkpoint);
 		check(largest <= t.checkpoint && largest > t.checkpoint * 0.9, buf);
+	}
+	{	// who holds a usable state (World::held): a checkpoint stored by a node that is not a giver of its shard by the
+		// layout counts for the shard's nodes with holders_give, not without; one past C6's bound (World::bound) does
+		// not count, though the fixed point's (unbounded) does
+		std::string got;
+		int bad_held = 0;
+		for (bool give : { true, false }) {
+			Options a = o;
+			a.set.holders_give = give;
+			std::unique_ptr<World> w = build(a, 1);
+			w->run_until(ns(120));	// checkpoints taken, the request not done
+			const int N = w->lay.N;
+			int x = -1, y = -1;
+			const CheckpointKey *key = nullptr;
+			for (int n = 0; n < N && !key; n++)
+				for (const auto &[k, f] : w->flash[n])
+					if (std::get<0>(k) == 1 && !w->lay.last_stage(std::get<1>(k)) && std::get<2>(k) >= 0) {
+						key = &k;
+						break;
+					}
+			if (!key) {
+				bad_held++;
+				got += "no checkpoint written; ";
+				continue;
+			}
+			const int q = std::get<1>(*key);
+			for (int n = 0; n < N; n++)
+				if (w->on_shard(n) == q && x < 0)
+					x = n;
+				else if (w->running(n) && w->on_shard(n) >= 0 && !w->lay.gives_checkpoint(n, w->on_shard(n), q) && y < 0)
+					y = n;
+			auto r = w->nodes[x].protocol->requests.find(1);
+			if (x < 0 || y < 0 || r == w->nodes[x].protocol->requests.end()) {
+				bad_held++;
+				got += "no node to try; ";
+				continue;
+			}
+			const uint64_t attempt = r->second.attempt;
+			const int32_t step = std::get<2>(*key), past = w->bound(1, attempt) + 8;
+			std::vector<char> bytes;
+			for (int n = 0; n < N; n++)
+				if (auto f = w->flash[n].find(*key); f != w->flash[n].end()) {
+					bytes = f->second.first;
+					break;
+				}
+			const CheckpointKey at{ 1, q, step }, beyond{ 1, q, past };
+			w->flash[y][at] = { bytes, 0 };
+			w->flash[y][beyond] = { bytes, 0 };
+			auto has = [&](bool bounded, int32_t s) {
+				for (const World::Held &h : w->held(1, attempt, bounded))
+					if (h.kind == World::Held::GIVEN && h.node == x && h.from == y && h.step == s)
+						return true;
+				return false;
+			};
+			const bool off = has(true, step), past_b = has(true, past), past_u = has(false, past);
+			bad_held += off != give || past_b || past_u != give;
+			got += std::string(give ? "holders_give" : "without it") + ": node " + std::to_string(y) + "'s X(" + std::to_string(q) + ", " +
+			       std::to_string(step) + ") " + (off ? "counts" : "does not") + ", past the bound " + (past_b ? "counts" : "does not") +
+			       ", unbounded " + (past_u ? "counts" : "does not") + (give ? "; " : "");
+		}
+		check(bad_held == 0, "who holds a usable state: " + got);
 	}
 	{	// a counterfactual's world: the loads begun end in none (every node's home shard, read at once
 		// at the start), in the run itself in all

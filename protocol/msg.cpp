@@ -28,16 +28,17 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 	return r.ok;
 }
 
-// a Said's two flags in one word: 1 its state usable, 2 it holds its next step's input
+// a Said's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint
 static uint32_t said_bits(const Said &s)
 {
-	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u);
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u);
 }
 
 static void said_from_bits(Said &s, uint32_t b)
 {
 	s.usable = b & 1;
 	s.has_input = b & 2;
+	s.getting = b & 4;
 }
 
 std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
@@ -55,6 +56,7 @@ std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 		w.put<uint32_t>(s.req_id);
 		w.put<int32_t>(s.shard);
 		w.put<int32_t>(s.step);
+		w.put<uint8_t>(s.written);
 	}
 	w.put<int32_t>((int32_t)rec.requests.size());
 	for (const Said &s : rec.requests) {
@@ -94,13 +96,14 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	for (int32_t &s : rec.stores)
 		s = r.get<int32_t>();
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 12 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 13 > r.left)
 		return false;
 	rec.checkpoints.resize(k);
 	for (CheckpointSaid &s : rec.checkpoints) {
 		s.req_id = r.get<uint32_t>();
 		s.shard = r.get<int32_t>();
 		s.step = r.get<int32_t>();
+		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 20 > r.left)
@@ -131,24 +134,44 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	return get_names(r, names);
 }
 
-std::vector<char> pack_nodes(const std::vector<int> &nodes)
+std::vector<char> pack_poll(const PollData &p)
 {
 	Writer w;
-	w.put<int32_t>((int32_t)nodes.size());
-	for (int n : nodes)
+	w.put<int32_t>((int32_t)p.about.size());
+	for (int n : p.about)
 		w.put<int32_t>(n);
+	if (p.holders.empty())
+		return std::move(w.d);
+	w.put<int32_t>((int32_t)p.holders.size());
+	for (const auto &[step, n] : p.holders) {
+		w.put<int32_t>(step);
+		w.put<int32_t>(n);
+	}
 	return std::move(w.d);
 }
 
-bool unpack_nodes(const std::vector<char> &d, std::vector<int> &nodes)
+bool unpack_poll(const std::vector<char> &d, PollData &p)
 {
+	p = PollData{};
+	if (d.empty())
+		return true;
 	Reader r(d);
-	const int32_t k = r.get<int32_t>();
+	int32_t k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
 		return false;
-	nodes.resize(k);
-	for (int &n : nodes)
+	p.about.resize(k);
+	for (int &n : p.about)
 		n = r.get<int32_t>();
+	if (!r.ok || r.left == 0)
+		return r.ok;
+	k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 8 > r.left)
+		return false;
+	p.holders.resize(k);
+	for (auto &[step, n] : p.holders) {
+		step = r.get<int32_t>();
+		n = r.get<int32_t>();
+	}
 	return r.ok;
 }
 

@@ -40,6 +40,7 @@ struct Peer {
 	int32_t done = NO_STATE;
 	bool usable = false;
 	bool has_input = false;		// it holds its next step's input (Said::has_input)
+	bool getting = false;		// it pulls a checkpoint to take (Said::getting)
 	uint64_t at = 0;		// when it was taken
 	int32_t mine = NO_STATE;	// this node's own step done then (NO_STATE: its state not usable)
 };
@@ -131,7 +132,12 @@ struct RequestState {
 	struct Transfer {
 		std::map<int, int> asked_by;	// who asked for it, and through which node (-1: directly)
 		bool snapping = false;		// a snapshot is being taken (for them, or for a checkpoint)
-		uint64_t t_asked = 0;		// when this node last asked the nodes of its shard for theirs
+		// D3: to whom it gave its state, of which step, and until when that is on its way
+		std::map<int, std::pair<int32_t, uint64_t>> given;
+		// asking for one: when it last asked, how long it waits to ask again (twice as long each time, up to a
+		// poll period), and the nodes of its shard asked (one more each time: one copy comes, not one from each)
+		uint64_t t_asked = 0, gap = 0;
+		std::set<int> tried;
 	} transfer;
 	// its clients
 	struct Clients {
@@ -141,9 +147,15 @@ struct RequestState {
 	} clients;
 	// checkpoints (checkpoints.cpp)
 	struct Checkpoints {
-		int32_t common = -1;		// C3: the greatest common checkpoint its clients told in this attempt: older
-						// checkpoints go (C4)
+		int32_t common = -1;		// C3: the greatest common checkpoint its clients told in this attempt
+		int32_t below = -1;		// ... and the level below it (two_levels): older checkpoints go (C4)
 		int32_t taking = NO_STATE;	// C1: the step whose checkpoint the snapshot being taken is for
+		// C2: the holders of this shard's checkpoints its client told it, by step (from the latest poll that
+		// told any, of this attempt)
+		std::map<int32_t, std::vector<int>> told;
+		// C6: the steps of this shard's checkpoints found at a dead end in this attempt, with the holders that
+		// said they have not: not taken again until another holder is known
+		std::map<int32_t, std::set<int>> dead;
 	} checkpoints;
 	bool over = false;	// its client has every token (POLL_DONE): it keeps the tokens alone, and does nothing more for it
 };

@@ -27,7 +27,7 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector
 	for (const auto &[k, c] : requests)
 		if (!c.over)
 			r.requests.push_back(Said{ k, c.attempt, c.state.held ? c.state.done : NO_STATE, said_usable(c),
-						   c.state.held && has_input(c, c.state.done + 1) });
+						   c.state.held && has_input(c, c.state.done + 1), fetching(c) });
 	auto rq = requests.find(req_id);
 	for (int x : about) {
 		if (x < 0 || x >= lay.N || x == id || r.heard.size() >= 64)
@@ -45,7 +45,8 @@ Record NodeProtocol::record(bool with_stores, uint32_t req_id, const std::vector
 			auto p = rq->second.heard.peers.find(x);
 			if (p != rq->second.heard.peers.end()) {
 				h.has_said = true;
-				h.said = Said{ req_id, p->second.attempt, p->second.done, p->second.usable, p->second.has_input };
+				h.said = Said{ req_id, p->second.attempt, p->second.done, p->second.usable, p->second.has_input,
+					       p->second.getting };
 			}
 		}
 		r.heard.push_back(h);
@@ -364,7 +365,7 @@ void NodeProtocol::record_msg(const Msg &m)
 		RequestState &c = it->second;
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
-		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, s.has_input, now, usable(c) ? c.state.done : NO_STATE };
+		c.heard.peers[src] = Peer{ s.attempt, s.done, s.usable, s.has_input, s.getting, now, usable(c) ? c.state.done : NO_STATE };
 		// R4: a node that had not the value answered with its record and what its "no" means: it
 		// makes such values and is beyond this one (it says so itself, name by name), or has no
 		// usable state, or neither (it has not got there, or it only takes the value as input too).
@@ -395,7 +396,7 @@ void NodeProtocol::record_msg(const Msg &m)
 				if (fresh || w->second != a) {
 					w->second = a;
 					c.wait.t_no = now;
-					if (n.kind == V_CHECKPOINT && a == NOT_YET)	// the next giver asked at once (checkpoint_asked)
+					if (n.kind == V_CHECKPOINT && a == NOT_YET)	// the next holder asked at once (checkpoint_asked)
 						c.wait.t_pulled = 0;
 				}
 			}
@@ -445,15 +446,15 @@ void NodeProtocol::assign_msg(const Msg &m)
 	move_to(q, stores.count(q) ? -1 : m.h.pos);
 }
 
-// to another shard: every state goes, and the checkpoints of the shard left unless the node stores it by the
-// layout (C4: it is no longer a giver of it, no node pulls them from it); the new record is told to the old
-// neighbours too
+// to another shard: every state goes; the checkpoints it holds stay (C4: holders_give; without it those of the
+// shard left go unless the node stores it by the layout: it is no longer a giver of it); the new record is told
+// to the old neighbours too
 void NodeProtocol::move_to(int q, int from)
 {
 	std::vector<int> whom = directory.neighbours(shard);
 	for (auto &[k, c] : requests)
 		drop_state(c);
-	if (shard != q && !lay.gives_checkpoint(id, q, shard))
+	if (!set.holders_give && shard != q && !lay.gives_checkpoint(id, q, shard))
 		drop_shard_checkpoints(shard);
 	shard = q;
 	ready = false;

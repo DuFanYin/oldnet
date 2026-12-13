@@ -14,9 +14,11 @@ struct Scenario {
 	uint64_t attempt;			// of every request at the end
 	double pause_lo, pause_hi;	// the longest time between two tokens (-1: not predicted)
 	int moves;			// nodes that changed shard (-1: not predicted)
-	const char *why;		// the verdict every recomputation's shards must have ("": none)
+	const char *why;		// the verdict every recomputation's shards must have ("": none; a|b: a or b). Not of
+					// a shard, "information there" (World::on_recompute) is shown, not predicted
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
+	std::vector<uint64_t> each = {};	// the attempt of each request at the end, when they differ
 };
 
 int suite(const Options &base)
@@ -27,8 +29,12 @@ int suite(const Options &base)
 			fprintf(stderr, "--suite sets --%s itself, scenario by scenario\n", k);
 			return 2;
 		}
-	// The scenarios are written for no checkpoints: a shard lost is computed again from the start. The
-	// default takes checkpoints; the random sets run with it (and with --set checkpoint_every=0 to compare)
+	// The scenarios are written for no checkpoints: a shard lost is computed again from the start (but c1-c4,
+	// which set them). The default takes checkpoints; the random sets run with it (and with --set
+	// checkpoint_every=0 to compare).
+	// A shard lost: its new node holds the empty state (C6: the attempt starts from it), which cannot go on (the
+	// values after it are gone): "holders cannot go on" (first written "no holder", before the empty state was a
+	// state every node of the shard holds)
 	if (base.given.count("set checkpoint_every")) {
 		fprintf(stderr, "--suite sets checkpoint_every itself (0)\n");
 		return 2;
@@ -47,17 +53,52 @@ int suite(const Options &base)
 		{ "b2 the node of a shard that pushes its partial sums killed", { "--fault", "kill:4@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
 		  "no recomputation; a token late by one wait-then-pull (<= 0.6 s)" },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "", "the same: shard 0 is not special" },
-		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, lost_lo, lost_hi, 1, "no holder",
+		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, lost_lo, lost_hi, 1, "holders cannot go on",
 		  "one assignment, one recomputation" },
+		// The same with checkpoints (every 8 tokens; the prompt's three chunks are steps 0-2, a checkpoint at 2, 10,
+		// 18 ...), each switch of a local repair with its twin that leaves it out and must recompute. Shard 4's nodes
+		// are 4 and 13 (13 pushes its output and its checkpoints); its storers off the shard 2, 3, 11, 12, 20, 21.
+		// (The pauses written after a run of each, the rest before.)
+		{ "c1 the same with checkpoints",
+		  { "--set", "checkpoint_every=8", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1, 19.0, 21.5, 1, "",
+		  "no recomputation: the node assigned (a storer of shard 4) goes on from its own checkpoint at step 10" },
+		{ "c2 a shard lost before the last stage's first step",
+		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" }, 1, g0 - 0.03, g0 + 0.05, 1, "",
+		  "no recomputation: the node assigned takes the empty state (every value after it is kept)" },
+		{ "c2o the same without the empty state as a checkpoint",
+		  { "--set", "checkpoint_every=8", "--set", "empty_checkpoint=0", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" },
+		  2, g0 - 0.03, g0 + 0.05, 1, "no holder", "one recomputation from the start" },
+		// node 13's messages to the storers lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
+		// common checkpoint the client tells once they say it is written; then both are killed
+		{ "c3 the newest checkpoint on the shard only, shard lost",
+		  { "--set", "checkpoint_every=8", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
+		    "kill:13@28.5" },
+		  1, 22.0, 25.0, 1, "", "no recomputation: X(4, 26) at a dead end, the node assigned goes on from its own X(4, 18), the level below" },
+		{ "c3o the same with one level",
+		  { "--set", "checkpoint_every=8", "--set", "two_levels=0", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault",
+		    "kill:4@28.5", "--fault", "kill:13@28.5" },
+		  2, 30.0, 35.0, 1, "holders cannot go on",
+		  "the storers dropped X(4, 18) when told 26: the empty state at a dead end, one recomputation from the start" },
+		// node 13 stopped in a step at 10 s (six all-reduces a step); node 4 goes on past two checkpoints and more
+		// than steps_kept steps, and is killed at 29 s: node 13 comes back in a step whose values are gone
+		{ "c4 a node stuck in a step, its shard's other killed",
+		  { "--set", "checkpoint_every=8", "--allreduces", "6", "--fault", "stop:13@10-30", "--fault", "kill:4@29" }, 1, 7.5, 10.0, 0, "",
+		  "no recomputation: node 13 at a dead end in its step takes a storer's X(4, 26)" },
+		{ "c4o the same, a stuck node taking nothing",
+		  { "--set", "checkpoint_every=8", "--set", "holders_give=0", "--set", "stuck_takes=0", "--allreduces", "6", "--fault",
+		    "stop:13@10-30", "--fault", "kill:4@29" },
+		  2, 9.5, 12.0, 0, "holders cannot go on", "one recomputation, from X(·, 26)" },
 		{ "d  the three nodes of shard 0 killed", { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10" }, 2,
-		  lost_lo, lost_hi, 1, "no holder", "as c" },
+		  lost_lo, lost_hi, 1, "holders cannot go on", "as c" },
 		{ "e1 cut in halves for 3 s",
 		  { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-13" }, 1, g0 - 0.03, g0 + 2.0, 0, "",
 		  "no recomputation: both halves have every shard and go on; where the pushing node is on the other side, a wait-then-pull" },
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, 1, g0 - 0.03, g0 + 2.0, 0, "",
 		  "the same" },
+		// (first written with the recomputation in the cut, "holders on the other side": the new node of shard 4
+		// takes the empty state first and finds it at a dead end a second later, so it comes as the cut heals)
 		{ "e4 the client's side lacks shard 4 for 23 s", { "--fault", "cut:" + B + "@10-33" }, 2, lost_lo, lost_hi, 1,
-		  "holders on the other side", "one assignment, one recomputation; the other side catches up after the heal" },
+		  "holders on the other side|just reconnected", "one assignment, one recomputation; the other side catches up after the heal" },
 		// (first written as 8.0 - 10.5 s: wrong, a token in flight when the cut begins still arrives)
 		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 1, 8.0 - g0, 10.5, 1, "",
 		  "no recomputation: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the node assigned meanwhile takes the state whole" },
@@ -65,12 +106,12 @@ int suite(const Options &base)
 		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, 1.5, 3.8, 0, "",
 		  "no recomputation, no assignment: asked through a third node after two periods" },
 		{ "g  a node of shard 0 killed, then a shard lost", { "--fault", "kill:0@10", "--fault", "kill:5@10.2", "--fault", "kill:14@10.2" },
-		  2, lost_lo, lost_hi + 0.5, 1, "no holder", "as c" },
+		  2, lost_lo, lost_hi + 0.5, 1, "holders cannot go on", "as c" },
 		{ "h  9 nodes left, two of them on shard 0",
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
 		    "--fault", "kill:19@10", "--fault", "kill:20@10", "--fault", "kill:21@10" },
-		  2, lost_lo + 12, lost_hi + 13, 1, "no holder", "shard 0's other node goes to shard 7, its shard fetched first (+ 12 s)" },
+		  2, lost_lo + 12, lost_hi + 13, 1, "holders cannot go on", "shard 0's other node goes to shard 7, its shard fetched first (+ 12 s)" },
 		{ "i  the client cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, 1, g0 - 0.03, g0 + 0.1, 0, "",
 		  "nothing changes: it asks them through other nodes" },
 		// The client cannot reach shard 4's nodes, the nodes can, and nobody passes questions on (relay off): the
@@ -85,28 +126,32 @@ int suite(const Options &base)
 		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--fault", "cut:4,13|c@2-60", "--fault",
 		    "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
 		  1, 4.0, 7.0, 0, "", "nothing changes but the stall: the client hears of them from their neighbours" },
+		// (first written with a recomputation in the stall, "holders on the other side": the node assigned takes the
+		// empty state (C6) and finds it at a dead end as the stall ends, when the tokens come again)
 		{ "i3 the same, not asking the neighbours",
 		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--set", "ask_neighbours=0", "--fault", "cut:4,13|c@2-60",
 		    "--fault", "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
-		  2, -1, -1, 1, "holders on the other side", "taken to be gone: in the stall one assignment, one recomputation" },
+		  1, -1, -1, 1, "", "taken to be gone: in the stall one assignment; its node at a dead end from the empty state, no recomputation" },
 		{ "k  two requests, no fault", { "--requests", "2", "--stagger", "0.4" }, 1, g0 - 0.03, 2 * g0 + 0.1, 0, "",
 		  "both done; they share the nodes' compute: between g0 and 2 g0 a token" },
 		{ "l  two requests, both nodes of a shard killed",
-		  { "--requests", "2", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, -1, -1, 1, "no holder",
+		  { "--requests", "2", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, -1, -1, 1, "holders cannot go on",
 		  "both recompute once; one node moves" },
 		// (first written with shard 2's three nodes killed at 70 s: the requests are done by 64 s,
-		// and node 11 has gone to shard 4 at 14 s)
+		// and node 11 has gone to shard 4 at 14 s; then with every request recomputed twice: request 3, waiting
+		// its turn at stage 0, still has the values after the empty state when shard 4's new node takes it)
 		{ "l2 three requests, two shards lost one after the other",
 		  { "--requests", "3", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:2@45", "--fault",
 		    "kill:20@45" },
-		  3, -1, -1, 2, "no holder", "each recomputes twice; two nodes move" },
+		  3, -1, -1, 2, "holders cannot go on", "requests 1 and 2 recompute twice, request 3 once; two nodes move", nullptr, { 3, 3, 2 } },
 		{ "m  a delegate takes over, nothing wrong with the system", { "--fault", "cut:0-21|c0@10-33", "--delegate", "10.2" }, 1,
 		  g0 - 0.03, g0 + 1.8, 0, "", "no recomputation, attempt 1: the delegate polls for records and pulls the tokens it lacks" },
 		{ "n  a shard lost and a delegate takes over",
 		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "cut:0-21|c0@10.5", "--delegate", "11" }, 2, lost_lo + 1,
-		  lost_hi + 2, 1, "no holder", "one recomputation, the delegate's (its own waiting starts 1 s later)" },
+		  lost_hi + 2, 1, "holders cannot go on", "one recomputation, the delegate's (its own waiting starts 1 s later)" },
 		{ "o  two clients of one request, a shard lost", { "--second", "1.02", "--fault", "kill:4@10", "--fault", "kill:13@10" },
-		  2, lost_lo, lost_hi, 1, "no holder", "both decide; the attempt ends 2, not 3; one node moves" },
+		  2, lost_lo, lost_hi, 1, "holders cannot go on|no holder",
+		  "both decide; the attempt ends 2, not 3; one node moves (the second, of attempt 1, after the nodes took 2: no holder)" },
 		// (first written for chunks of 64, one in flight: five chunks, the first token after 5 x
 		// 4.45 s, 22.3 s measured; with the defaults measured on 240 nodes, rewritten after the run: 16.4 s)
 		{ "p  a prompt of 40 chunks, no fault", { "--prompt", "320" }, 1, g0 - 0.03, g0 + 0.05, 0, "",
@@ -114,7 +159,7 @@ int suite(const Options &base)
 		{ "p2 a node killed in the prompt", { "--prompt", "320", "--fault", "kill:4@5" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
 		  "no recomputation: the other node of the shard computes the same chunk" },
 		{ "p3 a shard lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" }, 2, -1, -1, 1,
-		  "no holder", "one recomputation; the whole prompt again" },
+		  "holders cannot go on", "one recomputation; the whole prompt again" },
 		// what node 7 sends the nodes it needs values from is lost, what they send it arrives.
 		// They ask it through others (they do not hear it), and it answers them that way too; it hears
 		// them all the time, so it asks them through others, and answers the questions that come
@@ -153,7 +198,7 @@ int suite(const Options &base)
 		Scenario q{ "q  224 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "14", "--P", "16", "--replicas", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
 			      "300", "--fault", "kill:5@10", "--fault", "kill:229@10" },
-			    2, 23.9, 47.4, 1, "no holder", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
+			    2, 23.9, 47.4, 1, "holders cannot go on", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
 		for (int n = 324; n < 424; n++) {
 			q.args.push_back("--fault");
 			q.args.push_back("kill:" + std::to_string(n) + "@10");
@@ -165,7 +210,10 @@ int suite(const Options &base)
 		// (x1 first written with node 4 killed: a node that is gone lacks nothing; x2 first with the two
 		// requests 0.4 s apart: every node then begins them in the same order, and with no
 		// yielding they still go on, one after the other)
-		{ "x1 broken clients: recompute as soon as one node lacks a state", { "--blind", "--fault", "restart:4@10-11" }, 0, -1, -1,
+		// (without the empty state as a checkpoint: with it node 4 takes it, asks its shard for the state, far behind,
+		// and has it before it finds the dead end; the broken client sees no node without a state)
+		{ "x1 broken clients: recompute as soon as one node lacks a state",
+		  { "--blind", "--set", "empty_checkpoint=0", "--fault", "restart:4@10-11" }, 0, -1, -1,
 		  -1, "", "node 4 comes back ready and without states: a recomputation that should not have been", "could go on" },
 		// (both prompts at once: n_pre 1 would put them in one order on every shard of stage 0)
 		{ "x2 a broken compute side: no yielding",
@@ -203,15 +251,17 @@ int suite(const Options &base)
 			missed += !seen;
 			continue;
 		}
-		for (const auto &[k, rho] : r.attempts)
-			if (attempt_count(rho) != s.attempt)
-				miss += " attempt " + std::to_string(attempt_count(rho)) + " (predicted " + std::to_string(s.attempt) + ")";
+		for (const auto &[k, rho] : r.attempts) {
+			const uint64_t want = s.each.empty() ? s.attempt : s.each.at(k - 1);
+			if (attempt_count(rho) != want)
+				miss += " attempt " + std::to_string(attempt_count(rho)) + " (predicted " + std::to_string(want) + ")";
+		}
 		if (s.pause_lo >= 0 && (r.pause < s.pause_lo || r.pause > s.pause_hi))
 			miss += " pause outside the prediction";
 		if (s.moves >= 0 && (int)r.moves != s.moves)
 			miss += " moves " + std::to_string(r.moves) + " (predicted " + std::to_string(s.moves) + ")";
 		for (const auto &[why, n] : r.why)
-			if (why != s.why)
+			if (why != "information there" && ("|" + std::string(s.why) + "|").find("|" + why + "|") == std::string::npos)
 				miss += " a recomputation for \"" + why + "\"";
 		if (!r.ok)
 			miss += " problems";

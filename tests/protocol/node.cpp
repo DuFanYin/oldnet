@@ -219,6 +219,68 @@ void test_takes_farther_state()
 	CHECK(!io.logged("WRONG"));
 }
 
+// The whole state is asked of the nodes of the shard as a checkpoint is of its holders: one more each time (one whose
+// record says it has a state of use first), those asked before again, twice as long after the last, up to a poll
+// period; taking one, it starts over. Node 8 on shard 0, with nodes 0 and 4.
+void test_state_asked_one_at_a_time()
+{
+	Layout lay = layout_of(2, 2, 12, 2, 0);
+	lay.set.empty_checkpoint = false;
+	FakeIo io;
+	NodeProtocol n(lay, 8, io);
+	n.start(1 * S, 1, lay.stores[8]);
+	n.loaded(1 * S + 1, n.load_epoch, true);
+	CHECK(n.shard == 0);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	RequestState &c = n.requests.at(1);
+	uint32_t counter = 0;
+	auto told = [&](uint64_t t, int x, int32_t done, bool usable) {
+		Record r;
+		r.shard = 0;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { Said{ 1, make_attempt(1, -1), done, usable } };
+		n.message(t, record_msg(r, x));
+	};
+	told(2 * S + 10 * MS, 0, -1, false);
+	told(2 * S + 20 * MS, 4, 3, true);	// node 4 has a usable state, node 0 none
+	n.lost(2 * S + 30 * MS, n.load_epoch, 1, c.state.version);
+	CHECK(!c.state.held);
+	auto asked = [&]() {
+		std::set<int> to;
+		for (const auto &[x, m] : io.out)
+			if (m.h.type == K_STATE_REQ)
+				to.insert(x);
+		io.out.clear();
+		return to;
+	};
+	io.out.clear();
+	const uint64_t t0 = 2 * S + 100 * MS;
+	n.tick(t0);
+	CHECK(asked() == std::set<int>{ 4 });
+	n.tick(t0 + 499 * MS);
+	CHECK(asked().empty());
+	n.tick(t0 + 500 * MS);
+	CHECK(asked() == (std::set<int>{ 0, 4 }));
+	n.tick(t0 + 1499 * MS);
+	CHECK(asked().empty());
+	n.tick(t0 + 1500 * MS);
+	CHECK(asked() == (std::set<int>{ 0, 4 }));
+	n.message(t0 + 1600 * MS, state_from(4, 0, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {} }));
+	CHECK(c.state.held && c.state.done == 3 && c.transfer.tried.empty() && c.transfer.gap == 0);
+	// a new attempt: a state given in the one before is of no use (D3 forgets it), one asked for starts over
+	c.transfer.given[0] = { 3, t0 + 100 * S };
+	c.transfer.tried = { 4 };
+	c.transfer.gap = S;
+	n.message(t0 + 1700 * MS, request_msg(q, make_attempt(2, -1), 12));
+	CHECK(c.attempt == make_attempt(2, -1) && c.transfer.given.empty() && c.transfer.tried.empty() && c.transfer.gap == 0);
+	CHECK(!io.logged("WRONG"));
+}
+
 // An all-reduce's partial sums are kept only until they are all in: then their sum is, and the sum is given to a
 // node that pulls one of them. What a node made stays for steps_kept steps, what it took goes
 // when it is used. Partial sums that come before their all-reduce are kept only while there is room.
@@ -837,11 +899,14 @@ void test_contract()
 	n.loaded(++t, n.load_epoch - 1, false);	// a shard load long replaced: nothing
 	CHECK(n.ready && n.shard == 0);
 	// the whole state asked for by node 0 of its shard: taken between steps, given as a checkpoint is
-	Msg rq = make_msg((uint16_t)K_STATE_REQ, 1, (uint32_t)NO_STATE, 0, 0);
-	rq.h.attempt = make_attempt(1, -1);
-	rq.h.src = 0;
-	rq.h.from = 0;
-	n.message(++t, std::move(rq));
+	auto ask0 = [&](uint64_t at) {
+		Msg rq = make_msg((uint16_t)K_STATE_REQ, 1, (uint32_t)NO_STATE, 0, 0);
+		rq.h.attempt = make_attempt(1, -1);
+		rq.h.src = 0;
+		rq.h.from = 0;
+		n.message(at, std::move(rq));
+	};
+	ask0(++t);
 	CHECK(c.transfer.asked_by.count(0) && io.snapshots == 1 && c.transfer.snapping);
 	io.out.clear();
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version - 1, c.state.n_past, { 9 });	// late: nothing
@@ -852,12 +917,29 @@ void test_contract()
 	Snapshot got;
 	CHECK(sn.h.type == K_STATE && sn.h.to == 0 && (int32_t)sn.h.step == 0 && unpack_snapshot(sn.data, got));
 	CHECK(got.M == c.known.M && got.last == c.known.last && got.n_past == c.state.n_past && got.blob == (std::vector<char>{ 9, 8 }));
-	// the compute side lost the state: as if it had none (a late word of it, nothing)
+	// D3: asked again while it is on its way (its bytes on this node's link, and wait_in_ms), it is not given
+	// again; once it should be there, it is
+	CHECK(c.transfer.given.at(0) == std::make_pair(0, n.up_free + lay.ns(lay.set.wait_in_ms)));
+	io.out.clear();
+	ask0(c.transfer.given.at(0).second - 1);
+	CHECK(c.transfer.asked_by.empty() && io.snapshots == 1 && !c.transfer.snapping);
+	t = c.transfer.given.at(0).second;
+	ask0(t);
+	CHECK(c.transfer.asked_by.count(0) && io.snapshots == 2 && c.transfer.snapping);
+	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
+	CHECK(!c.transfer.snapping && io.out.size() == 1 && io.out[0].second.h.type == K_STATE);
+	// the compute side lost the state: as if it had none (a late word of it, nothing). In an attempt from -1 it
+	// takes the empty state (C6); without empty_checkpoint it has none
 	n.lost(++t, n.load_epoch, 1, c.state.version - 1);
 	CHECK(c.state.held);
 	const uint32_t g = c.state.version;
 	n.lost(++t, n.load_epoch, 1, g);
-	CHECK(!c.state.held && !c.computing.on && c.state.version == g + 1 && io.logged("lost its state"));
+	CHECK(!c.state.held && c.state.version == g + 1 && io.logged("lost its state"));
+	n.tick(++t);
+	CHECK(c.state.held && c.state.done == -1 && io.logged("starts from the empty state"));
+	lay.set.empty_checkpoint = false;
+	n.lost(++t, n.load_epoch, 1, c.state.version);
+	CHECK(!c.state.held && !c.computing.on);
 	Record r0;		// node 0 is ready on shard 0
 	r0.shard = 0;
 	r0.ready = true;
@@ -1452,7 +1534,7 @@ void test_heard_of()
 		m.h.step = 5;
 		m.h.attempt = make_attempt(1, -1);
 		if (!about.empty())
-			m.data = pack_nodes(about);
+			m.data = pack_poll(PollData{ about, {} });
 		io.out.clear();
 		n.message(t, std::move(m));
 		Record r;

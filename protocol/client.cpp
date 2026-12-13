@@ -213,6 +213,8 @@ void ClientProtocol::message(uint64_t t, Msg &&m)
 			return;
 		int32_t tok;
 		memcpy(&tok, m.data.data(), 4);
+		if (m.h.aux2 && m.h.attempt == attempt)	// made in this attempt: the last stage has done the step (C6)
+			tok_top = std::max(tok_top, n.step);
 		auto [it, fresh] = toks.try_emplace(k, tok);
 		if (!fresh) {
 			if (it->second != tok) {
@@ -285,30 +287,40 @@ void ClientProtocol::period()
 		answered = seen[n].poll == poll_no;
 	if (answered && !v.empty()) {
 		refresh(v);
+		dead_ends_seen(v);
 		Picture pic = picture(v);
 		// the gone nodes a pending decision rests on (R9's, R10's, below) are polled in every poll while it is
 		// pending, not by the backoff, and stay asked for through the periods that decide nothing: whenever the rest
 		// lets the decision go, it is on one poll
 		std::fill(probe_now.begin(), probe_now.end(), 0);
-		// C3: the common checkpoint, by the checkpoints the givers that are there hold (not quiet: told, it has
-		// the nodes drop the older ones); told to the nodes. C5: a recomputation starts from it (made again after
-		// dead_start has had its say), or from the empty state
-		const int32_t now_common = common_checkpoint(v, true);
-		common = common_to_tell(now_common);
+		// C3: the common checkpoint, by the checkpoints the holders that are there hold (not quiet: told, it has
+		// the nodes drop the older ones); told to the nodes, with the level below. C5: a recomputation starts from
+		// it (made again after dead_start has had its say), or from the empty state
+		const int32_t next = common_to_tell(common_checkpoint(v, true));
+		if (next != common) {
+			below = common;
+			common = next;
+		}
 		told = std::max(told, common);
+		told_below = std::max(told_below, below);
 		assign(v, pic);
 		// R10: recompute. Every judgement is on the newest records of the nodes that are there, not on the
 		// latest poll's answers alone: answers are lost now and then, and the chance that every shard
 		// answers within the same period falls exponentially with their number
-		const std::vector<int> shards = broken(v, pic);
+		// R10's decision rests on the gone nodes of a shard without a usable state from the moment it lacks
+		// one, while a node of it may still take a state (reachable): once none can, it is on one poll
+		std::vector<int> lacking;
+		const std::vector<int> shards = broken(v, pic, &lacking);
 		bool on_poll = true;
 		for (int n = 0; n < lay.N; n++)
-			if (gone(n) && std::find(shards.begin(), shards.end(), shard_of[n]) != shards.end()) {
-				on_poll = on_poll && absent(n);
-				probe_now[n] = 1;
+			if (gone(n)) {
+				if (std::find(lacking.begin(), lacking.end(), shard_of[n]) != lacking.end())
+					probe_now[n] = 1;
+				if (std::find(shards.begin(), shards.end(), shard_of[n]) != shards.end())
+					on_poll = on_poll && absent(n);
 			}
 		if (all_ready(pic)) {
-			// the start would be another if a quiet giver were not there: the recomputation waits for it; so it
+			// the start would be another if a quiet holder were not there: the recomputation waits for it; so it
 			// does while a node last known on one of the shards that is gone was not polled in the latest poll (it
 			// may be back with the shard's state)
 			const bool waits = !on_poll || recompute_from(common_checkpoint(v, true)) != recompute_from(common_checkpoint(v, false));
@@ -391,10 +403,11 @@ void ClientProtocol::follow(uint64_t top)
 	io.log(buf);
 	attempt = top;
 	// C3: the common checkpoint belongs to an attempt: the one told in this attempt's polls is its start
-	// (one above it would have the nodes drop the checkpoint the attempt starts from); the greatest ever
-	// told rises with it
-	common = attempt_start(top);
+	// (one above it would have the nodes drop the checkpoint the attempt starts from), and so is the level
+	// below; the greatest ever told rise with them
+	common = below = tok_top = attempt_start(top);
 	told = std::max(told, common);
+	told_below = std::max(told_below, below);
 }
 
 // What it sent and the fetches it started, by the view. An assignment is over once the node's record
@@ -467,51 +480,153 @@ ClientProtocol::Picture ClientProtocol::picture(const View &v) const
 	return pic;
 }
 
-// C3: the greatest step every shard has a checkpoint of on a node that is there (-1: none), by the node's newest
-// record. Only on a giver of the shard (D2, Layout::gives_checkpoint): one on the shard, or storing it by the
-// layout. One that left the shard may still say it has one; counted, the recomputation from it would find it at
-// a dead end. C5 (dead_starts): not a step a recomputation started from and found at a dead end, unless on each
-// shard it was found at one on a giver says it has the checkpoint that was not counted then. fresh_only: the givers
-// that are not quiet only.
+// C3: the greatest step every shard has a checkpoint of on a holder that is there (-1: none), by the node's newest
+// record, one its storage has written (said_written: it outlives a restart). Any holder (holders_give); without it
+// only a giver of the shard (Layout::gives_checkpoint): one on the shard, or storing it by the layout, as one that
+// left the shard dropped it. C5: not a dead end it remembers (dead_starts, dead_ends), unless a holder it was not
+// found at says it has it. fresh_only: the holders that are not quiet only.
 int32_t ClientProtocol::common_checkpoint(const View &v, bool fresh_only) const
 {
 	int32_t now_common = -1;
 	if (set.checkpoint_every <= 0)
 		return now_common;
-	std::vector<std::map<int32_t, std::set<int>>> at(lay.S);	// by shard, by step: the givers that have it
+	std::vector<std::map<int32_t, std::set<int>>> at(lay.S);	// by shard, by step: the holders that have it
 	for (const auto &[n, s] : v)
 		for (const CheckpointSaid &c : s->rec.checkpoints)
-			if (c.req_id == req_id && c.shard >= 0 && c.shard < lay.S && lay.gives_checkpoint(n, s->rec.shard, c.shard) &&
-			    !(fresh_only && quiet(n)))
+			if (c.req_id == req_id && c.shard >= 0 && c.shard < lay.S && (c.written || !set.said_written) &&
+			    (set.holders_give || lay.gives_checkpoint(n, s->rec.shard, c.shard)) && !(fresh_only && quiet(n)))
 				at[c.shard][c.step].insert(n);
 	for (const auto &[st, g0] : at[0]) {
 		bool all = true;
-		for (int q = 1; q < lay.S && all; q++)
-			all = at[q].count(st) != 0;
-		auto d = dead_starts.find(st);
-		if (all && set.dead_starts && d != dead_starts.end())
-			for (const auto &[q, counted] : d->second) {
-				const std::set<int> &now_at = at[q][st];
-				all = all && std::any_of(now_at.begin(), now_at.end(), [&](int n) { return !counted.count(n); });
-			}
+		for (int q = 0; q < lay.S && all; q++) {
+			auto f = at[q].find(st);
+			all = f != at[q].end() && !remembered_dead(q, st, f->second);
+		}
 		if (all)
 			now_common = std::max(now_common, st);
 	}
 	return now_common;
 }
 
+// C5: X(q, step) was found at a dead end (dead_starts: as a recomputation's start, at the holders counted then;
+// dead_ends: by a node told its holders, at those told), and no holder of `holders` is one it was not found at
+bool ClientProtocol::remembered_dead(int q, int32_t step, const std::set<int> &holders) const
+{
+	auto none_new = [&](const std::set<int> &then) {
+		return std::none_of(holders.begin(), holders.end(), [&](int n) { return !then.count(n); });
+	};
+	if (set.dead_starts) {
+		auto d = dead_starts.find(step);
+		if (d != dead_starts.end()) {
+			auto e = d->second.find(q);
+			if (e != d->second.end() && none_new(e->second))
+				return true;
+		}
+	}
+	if (set.dead_ends) {
+		auto d = dead_ends.find({ q, step });
+		if (d != dead_ends.end() && none_new(d->second))
+			return true;
+	}
+	return false;
+}
+
 // C3: the common checkpoint told from now on in this attempt, the answers making `made`: it only rises, and
-// none older than the greatest ever told is told
+// none older than the greatest level below ever told is told (without two_levels: the greatest ever told)
 int32_t ClientProtocol::common_to_tell(int32_t made) const
 {
-	return made > common && made >= told ? made : common;
+	return made > common && made >= floor_told() ? made : common;
 }
 
 // C5: the step a recomputation starts from, the answers making the common checkpoint `made`: that one, or the empty
-// state (-1) when it is older than the greatest ever told (those checkpoints may be gone)
+// state (-1) when it is older than the greatest level below ever told (the nodes drop what is older: C4)
 int32_t ClientProtocol::recompute_from(int32_t made) const
 {
-	return made >= told ? made : -1;
+	return made >= floor_told() ? made : -1;
+}
+
+// D2: by step, the nodes in the view on a shard (ready or loading it) that say they hold shard q's checkpoint at
+// it, written or not: any (holders_give), or a giver of q (Layout::gives_checkpoint). X(q, -1) is not held: every
+// node has it
+std::map<int32_t, std::set<int>> ClientProtocol::holders_of(int q, const View &v) const
+{
+	std::map<int32_t, std::set<int>> out;
+	for (const auto &[n, s] : v)
+		if (s->rec.shard >= 0 && s->rec.shard < lay.S)
+			for (const CheckpointSaid &c : s->rec.checkpoints)
+				if (c.req_id == req_id && c.shard == q && c.step >= 0 &&
+				    (set.holders_give || lay.gives_checkpoint(n, s->rec.shard, q)))
+					out[c.step].insert(n);
+	return out;
+}
+
+// C6's bound as the client knows it: the last stage's step in this attempt, by the tokens made in it that it has
+// and by the records of the last stage's nodes in it (at least the attempt's start)
+int32_t ClientProtocol::last_step(const View &v) const
+{
+	int32_t t = std::max(tok_top, attempt_start(attempt));
+	for (const auto &[n, s] : v) {
+		const Said *sd = said(s->rec, req_id);
+		if (sd && sd->attempt == attempt && sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S &&
+		    lay.last_stage(s->rec.shard))
+			t = std::max(t, sd->done);
+	}
+	return t;
+}
+
+// C2: what it tells node `self` of shard q, whose state (if any) is at lo - 1: of the steps from lo to C6's bound
+// (the farther of the last stage's step and the common checkpoint) that are not dead ends it remembers, the
+// farthest held by another node and the next lower, up to 8 holders each, those that answered its latest poll
+// first; the farthest step first
+std::vector<std::pair<int32_t, int>> ClientProtocol::holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const
+{
+	std::vector<std::pair<int32_t, int>> out;
+	const int32_t hi = std::max(last_step(v), common);
+	const std::map<int32_t, std::set<int>> h = holders_of(q, v);
+	int steps = 0;
+	for (auto it = h.rbegin(); it != h.rend() && steps < 2; ++it) {
+		const auto &[c, hs] = *it;
+		if (c < lo || c > hi || remembered_dead(q, c, hs))
+			continue;
+		std::vector<int> xs;
+		for (int x : hs)
+			if (x != self)
+				xs.push_back(x);
+		if (xs.empty())
+			continue;
+		std::stable_sort(xs.begin(), xs.end(), [&](int a, int b) { return (seen[a].poll == latest) > (seen[b].poll == latest); });
+		if (xs.size() > 8)
+			xs.resize(8);
+		for (int x : xs)
+			out.emplace_back(c, x);
+		steps++;
+	}
+	return out;
+}
+
+// R10: the view has a state of shard q that a node of it would take (C6): in an attempt from -1, the empty state
+// while no node of q is stuck (empty_checkpoint); a checkpoint of q from the attempt's start to C6's bound, farther
+// than every state of q a ready node of q says it is stuck at, held by a node in the view, not a dead end it
+// remembers (holders_give: the same as holders_for tells it; without it no checkpoint counts, as no node is told
+// where one is)
+bool ClientProtocol::reachable(int q, const View &v) const
+{
+	const int32_t s = attempt_start(attempt);
+	int32_t stuck = NO_STATE;
+	for (const auto &[n, x] : v) {
+		const Said *sd = said(x->rec, req_id);
+		if (x->rec.shard == q && x->rec.ready && sd && sd->attempt == attempt && sd->done != NO_STATE && !sd->usable)
+			stuck = std::max(stuck, sd->done);
+	}
+	if (set.empty_checkpoint && s < 0 && stuck == NO_STATE)
+		return true;
+	if (!set.holders_give)
+		return false;
+	const int32_t lo = stuck == NO_STATE ? s : std::max(s, stuck + 1), hi = std::max(last_step(v), common);
+	for (const auto &[c, hs] : holders_of(q, v))
+		if (c >= lo && c <= hi && !remembered_dead(q, c, hs))
+			return true;
+	return false;
 }
 
 static bool stores(const Record &r, int q)
@@ -528,11 +643,11 @@ static int switch_of(const Layout &lay, int n)
 // R9: shard q has no node: none ready on it or loading it by the answers, none assigned it lately (refresh), and
 // every node last known on it not there by the latest poll (absent). While they are all gone they are all polled in
 // every poll (probe_now), so that the decision has them on one poll (polling only those not on the latest poll
-// would have the backoff take the others out of the next, one shard's nodes taking turns)
+// would have the backoff take the others out of the next, one shard's nodes taking turns); while an assignment is
+// pending too: the assignment found lost (refresh) has the shard decided again at once, on the latest poll
 bool ClientProtocol::without_node(int q, const Picture &pic) const
 {
-	auto pd = pend.find(q);
-	if (!pic.ready[q].empty() || !pic.loading[q].empty() || (pd != pend.end() && now - pd->second < 3 * lay.ns(set.poll_ms)))
+	if (!pic.ready[q].empty() || !pic.loading[q].empty())
 		return false;
 	bool on_poll = true;
 	for (int n = 0; n < lay.N; n++)
@@ -544,7 +659,8 @@ bool ClientProtocol::without_node(int q, const Picture &pic) const
 	for (int n = 0; n < lay.N; n++)
 		if (shard_of[n] == q)
 			probe_now[n] = 1;
-	return on_poll;
+	auto pd = pend.find(q);
+	return on_poll && !(pd != pend.end() && now - pd->second < 3 * lay.ns(set.poll_ms));
 }
 
 // R9: who can go to shard q, those that store it first, then those under the access switch that has most
@@ -684,18 +800,21 @@ void ClientProtocol::assign(const View &v, Picture &pic)
 	}
 }
 
-// R10: every shard has a ready node that is not quiet, by the view (a node assigned by this client left out)
+// R10: every shard has a ready node, by the view (a node assigned by this client left out). A quiet node counts:
+// that it is there through the recomputation is no more known of a node heard a moment ago, and one that goes
+// is a shard to fill (R9), whose new node takes the attempt's start, as after any node lost then. Waiting for it
+// to be heard of again holds R10 back in most periods once the shards are many and answers are lost
 bool ClientProtocol::all_ready(const Picture &pic) const
 {
 	for (int q = 0; q < lay.S; q++)
-		if (std::all_of(pic.ready[q].begin(), pic.ready[q].end(), [&](int n) { return quiet(n); }))
+		if (pic.ready[q].empty())
 			return false;
 	return true;
 }
 
 // R10: no node has a usable state of the request in this attempt on shard q, by the view or the nodes' silence.
-// What the shard lacks is judged here alone (a condition on the givers' checkpoints would be one more line here);
-// whether a step still to be made needs the shard is needed's
+// What the shard lacks is judged here alone; whether a node of it would take a state is reachable's, whether a
+// step still to be made needs the shard needed's
 bool ClientProtocol::without_state(int q, const View &v, const Picture &pic) const
 {
 	const std::vector<int> &good = pic.goods.at(req_id)[q];
@@ -761,22 +880,28 @@ bool ClientProtocol::needed(int q, const View &v) const
 	return true;
 }
 
-// R10: the shards without a usable state that a step still to be made needs
-std::vector<int> ClientProtocol::broken(const View &v, const Picture &pic) const
+// R10: the shards without a usable state that a step still to be made needs (lacking), and of those the ones
+// that the view has no state of that a node of them would take (broken)
+std::vector<int> ClientProtocol::broken(const View &v, const Picture &pic, std::vector<int> *lacking) const
 {
 	std::vector<int> out;
 	for (int q = 0; q < lay.S; q++)
-		if (without_state(q, v, pic) && needed(q, v))
-			out.push_back(q);
+		if (without_state(q, v, pic) && needed(q, v)) {
+			if (lacking)
+				lacking->push_back(q);
+			if (!reachable(q, v))
+				out.push_back(q);
+		}
 	return out;
 }
 
 // C5 (dead_starts): a recomputation is due and the attempt started from a checkpoint (the common one told since is
 // its start, so that is the one its nodes take: C6). On a shard without a usable state a ready node of this attempt
-// says it has no state, and not that its state is usable: it could not get the start's checkpoint from any giver
-// (C6: a dead end). The step is remembered with the givers counted as having the shard's checkpoint now: no
-// recomputation starts from it again until one not counted says it has it (common_checkpoint). Without it, the
-// common checkpoint the same givers make is the same step, and the next attempt finds the same dead end.
+// says it has no state, and not that its state is usable: it could not get the start's checkpoint from any holder
+// (C6: a dead end). The step is remembered with the holders that say they have the shard's checkpoint now, those
+// the common checkpoint is counted on (holders_of): no recomputation starts from it again until one not among
+// them says it has it (common_checkpoint). Without it, the common checkpoint the same holders make is the same
+// step, and the next attempt finds the same dead end.
 void ClientProtocol::dead_start(const std::vector<int> &shards, const View &v)
 {
 	const int32_t s = attempt_start(attempt);
@@ -791,14 +916,48 @@ void ClientProtocol::dead_start(const std::vector<int> &shards, const View &v)
 		if (!dead)
 			continue;
 		std::set<int> &counted = dead_starts[s][q];
-		for (const auto &[n, x] : v)
-			for (const CheckpointSaid &c : x->rec.checkpoints)
-				if (c.req_id == req_id && c.shard == q && c.step == s && lay.gives_checkpoint(n, x->rec.shard, q))
-					counted.insert(n);
+		const std::map<int32_t, std::set<int>> h = holders_of(q, v);
+		if (auto f = h.find(s); f != h.end())
+			counted.insert(f->second.begin(), f->second.end());
 		char buf[160];
-		snprintf(buf, sizeof(buf), "client %d: request %u: the start, step %d, is at a dead end on shard %d (%zu givers said it)",
+		snprintf(buf, sizeof(buf), "client %d: request %u: the start, step %d, is at a dead end on shard %d (%zu holders said it)",
 			 id, req_id, s, q, counted.size());
 		io.log(buf);
+	}
+}
+
+// C5 (dead_ends): a node it told holders of its shard's checkpoints (C2) says, in a record that answers that poll
+// or a later one, in this attempt and ready on that shard, that its state is not usable and that it pulls none:
+// every holder it knows of each step farther than its state has said it has not (C6). Each such step is
+// remembered with the holders told
+void ClientProtocol::dead_ends_seen(const View &v)
+{
+	for (auto it = listed.begin(); it != listed.end();) {
+		const int n = it->first;
+		const Listed &l = it->second;
+		auto f = v.find(n);
+		if (l.attempt != attempt || f == v.end()) {
+			it = listed.erase(it);
+			continue;
+		}
+		const Record &r = f->second->rec;
+		const Said *sd = said(r, req_id);
+		if (seen[n].poll < l.poll || !sd || sd->attempt != attempt || r.shard != l.shard || !r.ready || sd->usable ||
+		    sd->getting) {
+			++it;
+			continue;
+		}
+		for (const auto &[c, hs] : l.holders) {
+			if (sd->done != NO_STATE && c <= sd->done)
+				continue;
+			std::set<int> &d = dead_ends[{ l.shard, c }];
+			d.insert(hs.begin(), hs.end());
+			char buf[200];
+			snprintf(buf, sizeof(buf), "client %d: request %u: shard %d's checkpoint at step %d is at a dead end for node %d (%zu holders told)",
+				 id, req_id, l.shard, c, n, hs.size());
+			io.log(buf);
+		}
+		it = listed.erase(it);
 	}
 }
 
@@ -806,7 +965,8 @@ void ClientProtocol::dead_start(const std::vector<int> &shards, const View &v)
 void ClientProtocol::recompute(const std::vector<int> &shards, int32_t start)
 {
 	attempt = make_attempt(attempt_count(attempt) + 1, start);
-	common = start;		// C3: the common checkpoint belongs to an attempt (start is never above told)
+	common = below = tok_top = start;	// C3: the common checkpoint and the level below belong to an attempt
+						// (start is never below the greatest level below told)
 	counts.recomputations.push_back(Recomputation{ now, shards, attempt });
 	std::string list;
 	for (size_t i = 0; i < shards.size() && i < 8; i++)
@@ -818,13 +978,16 @@ void ClientProtocol::recompute(const std::vector<int> &shards, int32_t start)
 	hand_in();
 }
 
-// R7: the next poll, with the common checkpoint (C3). Once it has every token, it says so (POLL_DONE): the
+// R7: the next poll, with the common checkpoint and the level below (C3), and C6's bound (the last stage's step in
+// this attempt it knows); to a node whose record in the view has no usable state of the request in this attempt,
+// the holders of its shard's checkpoints (C2: holders_give). Once it has every token, it says so (POLL_DONE): the
 // nodes keep nothing of the request but its tokens (the evidence that the state is no longer needed comes
 // from the one who needed it, as for the checkpoints: C4). ask_neighbours: each node is asked of the nodes the
 // client has not heard of for two poll periods that are its neighbours (on shards next to its own, as the client
 // last knew them), those not gone first, then those heard of last the longest ago; at most 64 in a poll
 void ClientProtocol::poll()
 {
+	const uint32_t latest = poll_no;
 	poll_no++;
 	const bool say_done = done() && !simulation.hold_done;
 	if (say_done && !done_poll)
@@ -861,20 +1024,45 @@ void ClientProtocol::poll()
 		std::stable_sort(asked.begin(), asked.end(),
 				 [&](int a, int b) { return std::make_pair(gone(a), last(a)) < std::make_pair(gone(b), last(b)); });
 	}
+	View v;
+	int32_t last = -1;
+	if (!say_done) {
+		v = view();
+		last = last_step(v);
+	}
+	const int32_t s = attempt_start(attempt);
 	for (int n = 0; n < lay.N; n++) {
 		if (!due[n])
 			continue;
 		Msg m = msg(K_POLL);
 		m.h.step = poll_no;
 		m.h.pos = common;
+		m.h.aux = set.two_levels ? below : common;
+		m.h.aux2 = (uint32_t)(last + 1);
 		if (say_done)
 			m.h.flags = POLL_DONE;
-		std::vector<int> about;
+		PollData p;
 		for (int x : asked)
-			if (x != n && about.size() < 64 && lay.near(shard_of[n], shard_of[x]))
-				about.push_back(x);
-		if (!about.empty())
-			m.data = pack_nodes(about);
+			if (x != n && p.about.size() < 64 && lay.near(shard_of[n], shard_of[x]))
+				p.about.push_back(x);
+		auto f = v.find(n);
+		if (set.holders_give && f != v.end() && f->second->rec.shard >= 0 && f->second->rec.shard < lay.S) {
+			const int q = f->second->rec.shard;
+			const Said *sd = said(f->second->rec, req_id);
+			const bool in = sd && sd->attempt == attempt;
+			if (!in || !sd->usable) {
+				const int32_t lo = in && sd->done != NO_STATE ? std::max(s, sd->done + 1) : s;
+				p.holders = holders_for(q, lo, n, v, latest);
+				if (!p.holders.empty()) {
+					Listed &l = listed[n];
+					l = Listed{ poll_no, attempt, q, {} };
+					for (const auto &[c, x] : p.holders)
+						l.holders[c].insert(x);
+				}
+			}
+		}
+		if (!p.about.empty() || !p.holders.empty())
+			m.data = pack_poll(p);
 		ask_to(n, std::move(m));
 	}
 }

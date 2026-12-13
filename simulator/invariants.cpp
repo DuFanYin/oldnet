@@ -171,7 +171,8 @@ std::vector<std::string> World::verify() const
 				continue;
 			auto it = nd.protocol->requests.find(k);
 			const RequestState *c = it == nd.protocol->requests.end() ? nullptr : &it->second;
-			if (!lay.set.state_transfer && (!c || !c->state.held))	// without that feature it waits for the next attempt
+			// without that feature, one without a state, or whose state cannot go on, waits for the next attempt
+			if (!lay.set.state_transfer && (!c || !c->state.held || c->wait.stuck))
 				continue;
 			if (c && c->over)	// let go, a client having every token (--done-at-once)
 				continue;
@@ -318,7 +319,7 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 	const uint32_t req_id = c.req_id;
 	const int32_t last = refs.at(req_id).last();
 	// who holds a usable state of the request in this attempt (World::held, as the judge has it); the
-	// client's side: a node on the shard that it reaches, holding the state or reaching the checkpoint's giver
+	// client's side: a node on the shard that it reaches, holding the state or reaching the checkpoint's holder
 	const std::vector<Held> hs = held(req_id, c.attempt);
 	auto near_ = [&](const Held &h) { return reach(endpoint, h.node) && (h.from < 0 || h.from == h.node || reach(h.node, h.from)); };
 	// Two endpoints that could not talk came to within the time the picture takes to follow (Times::heal):
@@ -332,8 +333,17 @@ bool World::on_recompute(int i, const std::vector<int> &shards)
 	std::unique_ptr<World> cf;
 	std::vector<Held> went;	// what is held there (World::held)
 	Reach fp;
-	if (judge)
+	if (judge) {
 		fp = fixed_point(req_id, c.attempt);
+		// the judge's fixed point has the request finish in this attempt: what it needs is there (the information
+		// the recomputation throws away), whatever the client could tell of it
+		bool finish = true;
+		for (int q = 0; q < lay.S; q++)
+			if (lay.last_stage(q))
+				finish = finish && fp.to[q] == last;
+		if (finish)
+			verdicts.push_back(Verdict{ now, endpoint, req_id, attempt_count(c.attempt) + 1, -1, "information there" });
+	}
 	for (int q : shards) {
 		// the farthest usable state on the client's side (-1 at least)
 		bool have = false, near = false;

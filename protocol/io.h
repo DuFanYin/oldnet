@@ -116,6 +116,8 @@ struct Store {
 	// could be read, and its bytes
 	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/) {}
 	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
+	// (a checkpoint put is written: the node is told by NodeProtocol::checkpoint_written, later, never from
+	// within checkpoint_put; one dropped or put again before it is written is not told of)
 	// the node's incarnation, greater than its storage had (it was wiped): kept for its next start
 	virtual void incarnation_kept(uint32_t) {}
 };

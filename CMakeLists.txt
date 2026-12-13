@@ -55,13 +55,22 @@ add_test(NAME protocol-tests COMMAND protocol-tests)
 add_test(NAME simulation-suite COMMAND simulate --suite)
 add_test(NAME simulation-net COMMAND simulate --check-net)
 add_test(NAME simulation-judge COMMAND simulate --check-judge)
-# the judge takes a checkpoint from its shard's givers only (D2): node 3 fetched shard 2, made X(2, 0) there and
-# restarted on its home shard 0 with it in its storage; shard 2's storers lack it (the push cut), and once shard 2's
-# nodes are gone the client recomputes from the start, which the judge must find needed (a few seconds)
+# a checkpoint off its shard: node 3 fetched shard 2, made X(2, 0) there and restarted on its home shard 0 with it
+# in its storage; the push to shard 2's storer is cut, so node 3 is its only holder. Once shard 2's nodes are gone,
+# the client tells the node it puts there that node 3 holds it, and that node goes on from it with no
+# recomputation (D2, C2: one would be found not needed by the judge, which takes from any holder too)
 add_test(NAME simulation-givers COMMAND simulate --stages 3 --P 1 --replicas 2 --spares 3 --store 2 --prompt 7 --n-gen 1000
          --set checkpoint_every=1000 --set steps_kept=2000 --fault kill:5@0.5 --fault kill:8@0.5 --fault kill:4@0.5
-         --fault restart:2@0.5-60 --fault restart:7@0.5-90 --fault "cut:1|3@34-60" --fault restart:3@120-121
+         --fault restart:2@0.5-60 --fault restart:7@0.5-90 --fault "cut:1|3@33.005-60" --fault restart:3@120-121
          --fault kill:0@140 --fault kill:6@140 --fault kill:2@150)
+# the same with a checkpoint pulled from and counted on its shard's givers only: the new node finds X(2, 0) at a
+# dead end, then the empty state (the prompt's values are no longer kept), and the client recomputes from the
+# start, which the judge must find needed
+add_test(NAME simulation-givers-off COMMAND simulate --stages 3 --P 1 --replicas 2 --spares 3 --store 2 --prompt 7 --n-gen 1000
+         --set checkpoint_every=1000 --set steps_kept=2000 --fault kill:5@0.5 --fault kill:8@0.5 --fault kill:4@0.5
+         --fault restart:2@0.5-60 --fault restart:7@0.5-90 --fault "cut:1|3@33.005-60" --fault restart:3@120-121
+         --fault kill:0@140 --fault kill:6@140 --fault kill:2@150
+         --set holders_give=0)
 # model-tests: the model's parts that need no model file (which graphs a Runner keeps, the rows a step reads)
 add_executable(model-tests tests/model_tests.cpp)
 target_link_libraries(model-tests model)

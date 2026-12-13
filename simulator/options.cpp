@@ -106,6 +106,10 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		fprintf(stderr, "--leaf and --leaf-stages: one or the other\n");
 		return false;
 	}
+	if (const char *why = settings_conflict(o.set)) {
+		fprintf(stderr, "--set: %s\n", why);
+		return false;
+	}
 	return true;
 }
 

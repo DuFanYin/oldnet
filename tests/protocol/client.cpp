@@ -192,11 +192,17 @@ void test_assign()
 		for (int t = 9; t <= 13; t++)
 			s.period(t * S, who);
 		CHECK(s.c.counts.assigns == 2 && s.c.counts.recomputations.empty());
-		// ready, with no state of the request's attempt: now the chain of shard 3 is broken
+		// ready, with no state of the request's attempt: in an attempt from -1 it takes the empty state (C6), so
+		// the shard is not broken yet
 		who[6].ready = true;
 		who[6].version++;
 		who[6].requests = { Said{ 1, make_attempt(1, -1), NO_STATE, false } };
 		s.period(14 * S, who);
+		CHECK(s.c.counts.recomputations.empty());
+		// it took it and cannot go on from it (the values after it are gone), with no checkpoint to take: now the
+		// chain of shard 3 is broken
+		who[6].requests = { Said{ 1, make_attempt(1, -1), -1, false } };
+		s.period(15 * S, who);
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }) && s.c.counts.assigns == 2);
 	}
 	// every other shard has one node left: nobody can go, and the shard stays empty
@@ -506,9 +512,9 @@ void test_ask_neighbours()
 			}
 			if (t == 4 && k != 1) {		// the polls out at 4 s
 				for (const auto *p : s.net.of(K_POLL)) {
-					std::vector<int> about;
-					if (!p->second.data.empty())
-						CHECK(unpack_nodes(p->second.data, about));
+					PollData pd;
+					CHECK(unpack_poll(p->second.data, pd));
+					const std::vector<int> &about = pd.about;
 					const bool near = p->first != 0 && p->first != 4;
 					CHECK(near == (std::find(about.begin(), about.end(), 3) != about.end()) || p->first == 3);
 				}
@@ -630,8 +636,9 @@ void test_quiet()
 		s.period(6 * S, who);
 		CHECK(s.c.counts.recomputations.size() == 1 && s.c.counts.recomputations[0].shards == (std::vector<int>{ 3 }));
 	}
-	// R10: shard 1's one ready node (node 1, the other loading) answers until 2 s: from 4 s not every shard has a
-	// ready node that is not quiet, and shard 3, without a usable state from 5 s, waits. Off: recomputed at 5 s.
+	// R10: shard 1's one ready node (node 1, the other loading) answers until 2 s: quiet from 4 s, it still counts
+	// as the shard's ready node (all_ready), and shard 3, without a usable state from 5 s, is recomputed at 5 s, on
+	// or off (it is not known of a node heard a moment ago either that it is there through the recomputation)
 	for (bool on : { true, false }) {
 		Scene s;
 		s.lay.set.quiet_waits = on;
@@ -644,7 +651,7 @@ void test_quiet()
 		who[3] = s.rec(3, false);
 		who[7] = s.rec(7, false);
 		s.period(5 * S, who);
-		CHECK(s.c.counts.recomputations.size() == (on ? 0u : 1u));
+		CHECK(s.c.quiet(1) == on && s.c.counts.recomputations.size() == 1u);
 	}
 }
 
@@ -668,9 +675,9 @@ void test_backoff()
 			s.period(t * S, who);
 			bool to3 = false, of3 = false;
 			for (const auto *p : s.net.of(K_POLL)) {
-				std::vector<int> about;
-				if (!p->second.data.empty())
-					CHECK(unpack_nodes(p->second.data, about));
+				PollData pd;
+				CHECK(unpack_poll(p->second.data, pd));
+				const std::vector<int> &about = pd.about;
 				to3 = to3 || p->first == 3;
 				of3 = of3 || std::find(about.begin(), about.end(), 3) != about.end();
 			}

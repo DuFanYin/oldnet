@@ -186,7 +186,7 @@ bool DiskStore::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::ve
 		const uint64_t id = ++next_id;
 		unwritten[p] = { id, d };
 		unwritten_bytes = others + d->size();
-		ops.push_back(Op{ id, p, d });
+		ops.push_back(Op{ id, p, d, req_id, shard, step });
 	}
 	wcv.notify_one();
 	return true;
@@ -325,16 +325,20 @@ void DiskStore::write_loop()
 			if (ok)
 				at_rate(t, op.data->size());
 			size_t left;
+			bool still = false;	// the one put: not dropped or put again meanwhile
 			{
 				std::lock_guard<std::mutex> g(wmu);
 				auto it = unwritten.find(op.path);
 				if (it != unwritten.end() && it->second.first == op.id) {
 					unwritten_bytes -= it->second.second->size();
 					unwritten.erase(it);
+					still = true;
 				}
 				left = unwritten.size();
 				n_written += ok;
 			}
+			if (ok && still && written_done)
+				written_done(op.req_id, op.shard, op.step);
 			const std::string name = op.path.substr(op.path.rfind('/') + 1);
 			char buf[200];
 			if (!ok)

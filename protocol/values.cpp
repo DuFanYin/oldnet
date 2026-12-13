@@ -409,8 +409,8 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 {
 	std::vector<Name> out;
-	if (pulls_checkpoint(c))	// C6: the checkpoint the attempt starts from, or the common checkpoint
-		out.push_back(Name{ V_CHECKPOINT, 0, shard, fetch_step(c) });
+	if (fetching(c))	// C6: the checkpoint it takes
+		out.push_back(Name{ V_CHECKPOINT, 0, shard, best_source(c).step });
 	if (!ready || !c.state.held)
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);
@@ -469,8 +469,8 @@ bool NodeProtocol::makes(int32_t shard_, const Name &n) const
 std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, bool wide) const
 {
 	const int g = lay.stage(shard), k = lay.rank(shard);
-	if (n.kind == V_CHECKPOINT)	// D2: the givers, near or wide
-		return checkpoint_givers(n.at);
+	if (n.kind == V_CHECKPOINT)	// D2: the holders, near or wide
+		return checkpoint_holders(c, n);
 	std::vector<int> out = wide ? directory.stage_holders(g) : directory.holders(shard);
 	auto add = [&](const std::vector<int> &v) { out.insert(out.end(), v.begin(), v.end()); };
 	switch (n.kind) {
@@ -515,7 +515,7 @@ bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 // (the step gave it; a state taken whole comes with the tokens).
 bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 {
-	if (n.kind == V_CHECKPOINT)	// every giver that is there has said it has not (checkpoints.cpp)
+	if (n.kind == V_CHECKPOINT)	// every holder that is there has said it has not (checkpoints.cpp)
 		return checkpoint_dead_end(c, n);
 	auto it = c.wait.no.find(n);
 	if (n.kind != V_PARTIAL && n.kind != V_HIDDEN)
@@ -583,8 +583,16 @@ void NodeProtocol::wait_for(RequestState &c)
 {
 	std::vector<Name> w = wanted(c);
 	if (w != c.wait.block) {
+		// a state that cannot go on still cannot while what it waits for of its step is the same: only the
+		// checkpoint it would take instead changed (C6)
+		auto of_step = [](std::vector<Name> v) {
+			std::erase_if(v, [](const Name &n) { return n.kind == V_CHECKPOINT; });
+			return v;
+		};
+		const bool stuck = c.wait.stuck && of_step(w) == of_step(c.wait.block);
 		c.wait.block = std::move(w);
 		unblock(c);
+		c.wait.stuck = stuck;
 	}
 	if (!c.wait.block.empty() && !c.wait.asked_made && !c.wait.wide && all_made(c)) {
 		counts.pulls_at_once++;
