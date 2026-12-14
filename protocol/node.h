@@ -44,10 +44,11 @@
 #include "protocol/relay.h"
 #include "protocol/request.h"
 
-// An all-reduce of partial sums of `bytes` bytes on this layout, link and settings: whether it goes in slices, and the
-// bytes it puts on a node's busiest link, whole or in slices (steps.cpp)
-bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes);
-double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices);
+// An all-reduce of partial sums of `bytes` bytes on this layout, link and settings, the first `own` of each a node's
+// own (partial_out): whether it goes in slices, and the bytes it puts on a node's busiest link, whole or in slices
+// (steps.cpp)
+bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes, size_t own = 0);
+double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
 
 struct NodeProtocol {
 	const Layout &lay;
@@ -189,9 +190,11 @@ struct NodeProtocol {
 	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<CheckpointHeld> &checkpointed = {});
 	void message(uint64_t t, Msg &&m);	// m.h.src: the sender (>= lay.N: a client)
 	void tick(uint64_t t);			// at least every tick_ns()
-	// sum: the stage's partial sums are added (false: the head's, whose best is taken); only a sum goes in slices
+	// own: the partial sum's first bytes that are this node's own, which the all-reduce's value takes as they are, in
+	// rank order (a node's share of a value put together; the head's best token, whose best is taken: all of it);
+	// the rest is added word by word, and only that goes in slices
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
-		      std::vector<char> &&partial, bool sum = true);
+		      std::vector<char> &&partial, size_t own = 0);
 	void sum_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
 		      std::vector<char> &&sum);
 	void slice_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,

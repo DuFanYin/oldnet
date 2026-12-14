@@ -41,7 +41,8 @@ struct UdpBufs {
 };
 // in: a chunk's input from the stage before; out: what the stage hands on, to each node of this rank in the next
 // stage, and a partial sum; multicast (P > 1): the other P - 1 shards' partial sums of one all-reduce. sum_token,
-// hand_token: an all-reduce's partial sum a token, what a stage hands on a token (model/budget.h, ModelCosts);
+// hand_token: the largest partial sum a token, what a stage hands on a token (model/budget.h,
+// ModelCosts: partial_most_token, hand_token);
 // 0: the values' sizes not known (a client: what it takes is datagrams alone)
 UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token);
 // Whether b's buffers fit the device's limits (b.max): a UDP socket's in and multicast what may be asked to

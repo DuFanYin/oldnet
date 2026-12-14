@@ -29,8 +29,10 @@ Reference Simulation::reference(uint32_t req_id, const std::vector<int32_t> &pro
 			if (lay.P < 2)
 				acc = mix64(acc, st[lay.shard(g, 0)]);
 			for (int j = 0; j < regular(); j++) {
-				const size_t n = host.partial_bytes * T;
+				const size_t own = std::min(host.own_bytes, host.partial_bytes) * T, n = host.partial_bytes * T - own;
 				uint64_t said = 0;
+				for (int k = 0; k < lay.P && own; k++)
+					said = mix64(said, model::head_of(mix64(model::partial(st[lay.shard(g, k)], acc, j), model::OWN), own));
 				for (int sl = 0; sl < lay.P; sl++) {
 					uint64_t s = 0;
 					for (int k = 0; k < lay.P; k++)

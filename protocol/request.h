@@ -82,6 +82,7 @@ struct RequestState {
 		int allreduce = -1;		// the all-reduce whose partial sums are waited for (-1: none)
 		int adding = -1;		// ... whose partial sums (or their slice) the compute side is adding
 		size_t bytes = 0;		// ... this node's partial sum of it, its bytes
+		size_t own = 0;			// ... of them, its own first ones, not added (partial_out)
 		bool sliced = false;		// ... in slices (allreduce_in_slices)
 		int allreduces_done = 0;	// the step's all-reduces that have their sum: the next all-reduce's number
 	} computing;
@@ -137,6 +138,10 @@ struct RequestState {
 		// came (a partial sum or sum by its all-reduce, any other by its name)
 		std::map<Name, uint64_t> last_in;
 		std::map<Name, std::map<int, Answer>> no;	// who answered without it, and how
+		// by value, the nodes that said straight (not passed on by another node) that they have it and that none of
+		// it is on its way from them (HAS): what they pushed of it to this node came before their answer, or is lost
+		// (sender_passed)
+		std::map<Name, std::set<int>> said_has;
 		uint64_t t_no = 0;		// when that last changed: a dead end waits for the answers to settle
 		// a value whose pieces are pulled: from one node at a time (the first of ask_order), the node, when,
 		// the pieces missing then, whether it was pulled from that node once more (nothing of it had come), and the

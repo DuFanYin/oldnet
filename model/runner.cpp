@@ -157,7 +157,6 @@ std::unique_ptr<Carry> Runner::carry(int T)
 	c->ctx = ggml_init(ip);
 	c->v[C_RES] = ggml_new_tensor_3d(c->ctx, GGML_TYPE_F32, hp.n_embd, hp.hc, T);
 	c->v[C_INJ] = ggml_new_tensor_2d(c->ctx, GGML_TYPE_F32, hp.hc, T);
-	c->v[C_X] = ggml_new_tensor_2d(c->ctx, GGML_TYPE_F32, hp.n_embd, T);
 	c->v[C_FINJ] = ggml_new_tensor_2d(c->ctx, GGML_TYPE_F32, hp.hc, T);
 	c->buf = ggml_backend_alloc_ctx_tensors(c->ctx, be);
 	if (!c->buf)
@@ -347,10 +346,10 @@ struct Runner::StepRun {
 		return bd.g.probe(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
 	}
 
-	ggml_tensor *ple(Builder &bd, const LayerW &l, ggml_tensor *res)
-	{
-		return bd.g.ple(l, st, bd.in(IN_PLE, GGML_TYPE_F32, hp.ple_dim * hp.ple_heads, T), res, bd.b.stores);
-	}
+	// the PLE layer's n-gram rows of the step's tokens
+	ggml_tensor *ple_rows(Builder &bd) { return bd.in(IN_PLE, GGML_TYPE_F32, hp.ple_dim * hp.ple_heads, T); }
+
+	ggml_tensor *ple(Builder &bd, const LayerW &l, ggml_tensor *res) { return bd.g.ple(l, st, ple_rows(bd), res, bd.b.stores); }
 
 	// the step's shape; with no attention layer, every context's graphs are the same
 	Shape shape() const
@@ -544,13 +543,55 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 	get(b.outs[0], s.head ? s.out.logits : s.out.hidden);
 }
 
-// With an exchange, a layer is three graphs cut where the partial results are summed
-// (docs/compute.md, Split layers): A, the mixer's mix and this node's heads of the mixer
-// -> its partial sum, summed; B, the residual combine, the FFN's mix and the router -> the experts, read
-// back; C, this node's experts and rows of the shared expert -> its partial sum, summed. The FFN's
-// combine opens the next layer's A (or the last graph, with the head). Between the graphs only the
-// partial sums and the router's choice go through the host; the rest is carried in the node's memory
-// (Carry). False: the exchange said to leave the step.
+// With an exchange, a layer is seven graphs cut at its all-reduces (docs/compute.md, Split layers; Allreduce):
+// ATTN_MIX, the layer's residual streams (the FFN's combine of the layer before, the token's embedding or the
+// stage's input; the PLE layer's rows), every stream normed and the attention mix's projection down of this
+// node's share of n_embd -> its partial sum, summed; ATTN_IN, the attention's mix of that share -> the mixer's
+// input, put together of the nodes' shares; A, this node's heads of the mixer -> its partial sum, summed; FFN_MIX,
+// the residual combine, every stream normed and the FFN mix's projection down, as the attention's -> its partial
+// sum, summed; B, the FFN's mix of that share and the router's logits of it -> the FFN's input, put together as
+// the mixer's, and the logits summed; R, the router's choice of the summed logits -> the
+// experts, read back; C, this node's experts and rows of the shared expert on the summed input -> its partial
+// sum, summed. The PLE layer with P > 1 opens with one graph more, PLE: the residual streams and the PLE layer of
+// this node's share of n_embd -> its value's share and the key's sums over it, put together and summed; ATTN_MIX
+// then takes the residual streams from it and the PLE layer's rest of the sum. The FFN's combine opens the next
+// layer (or the last graph, with the head). Between the graphs only the all-reduces' values and the router's
+// choice go through the host; the rest is carried in the node's memory (Carry). False: the exchange said to leave
+// the step.
+
+int64_t allreduce_floats(const Hparams &hp, int k)
+{
+	if (k == AR_ATTN_MIX || k == AR_FFN_MIX)
+		return (int64_t)hp.hc_lr + hp.hc;
+	if (k == AR_PLE)
+		return (int64_t)hp.n_embd + 2 * hp.hc;
+	return k == AR_FFN_IN ? (int64_t)hp.n_embd + hp.n_expert : hp.n_embd;
+}
+
+int64_t allreduce_own_floats(const Hparams &hp, int P, int k)
+{
+	return k == AR_PLE || k == AR_ATTN_IN || k == AR_FFN_IN ? hp.n_embd / P : 0;
+}
+
+int64_t allreduce_partial_floats(const Hparams &hp, int P, int k)
+{
+	return allreduce_floats(hp, k) - (int64_t)(P - 1) * allreduce_own_floats(hp, P, k);
+}
+
+bool has_allreduce(const Hparams &hp, int P, int il, int k)
+{
+	return k != AR_PLE || (P > 1 && hp.is_ple(il));
+}
+
+uint32_t allreduce_number(const Hparams &hp, int P, int first, int il, int k)
+{
+	uint32_t n = 0;
+	for (int l = first; l <= il; l++)
+		for (int kk = 0; kk < (l < il ? (int)AR_KINDS : k); kk++)
+			n += has_allreduce(hp, P, l, kk) ? 1 : 0;
+	return n;
+}
+
 bool Runner::layers(StepRun &s, uint64_t t_start)
 {
 	const Hparams &hp = s.hp;
@@ -587,8 +628,28 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		bd.b.carried[k] = t;
 	};
 	std::vector<float> partial, wts, lw;	// a partial sum, then the sum; the router's weights
+	std::vector<float> added;	// what a partial sum adds after the node's share: B's router's logits, the PLE
+					// layer's key sums
 	std::vector<int32_t> sel, lid;
-	auto sum = [&](int il, int k) { return away([&] { return s.ex->sum(il, k, partial); }) && s.ex->finish(il, k, partial); };
+	const int64_t NE = hp.n_expert;
+	const int64_t e_lo = embd_share(hp, m.P, m.rank).first;	// this node's share of the FFN's input
+	// all-reduce k: partial, this node's partial sum (its own share first), then the value. Of shares, the value is
+	// rank by rank, each share token by token; the graphs read it token by token, each token's shares in rank order
+	// (its n_embd), the rest after as it is
+	std::vector<float> shares;
+	auto sum = [&](int il, int k) {
+		const size_t own = (size_t)allreduce_own_floats(hp, m.P, k) * T;
+		if (!away([&] { return s.ex->sum(il, k, partial, own); }) || !s.ex->finish(il, k, partial))
+			return false;
+		if (own && T > 1) {
+			const size_t n = own / T;
+			shares.assign(partial.begin(), partial.begin() + (long)(own * m.P));
+			for (int r = 0; r < m.P; r++)
+				for (int t = 0; t < T; t++)
+					std::copy_n(shares.data() + ((size_t)r * T + t) * n, n, partial.data() + (size_t)t * E + r * n);
+		}
+		return true;
+	};
 	auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
 		const uint64_t t0 = mono_ns();
 		Built &b = graph(s, k, keep, T, hp, build, once);
@@ -620,37 +681,117 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		const LayerW &l = m.L[il];
 		const bool first = il == m.first;
 		std::unique_ptr<Built> once;
-		// A: the mixer's partial sum
-		Built &a = graph_run(s.key(3 * il, 0, first ? (m.has_embd ? 1 : 2) : 0), [&](Builder &bd) {
+		// the layer's residual streams: the FFN's combine of the layer before, the token's embedding or the stage's input
+		auto opening = [&](Builder &bd) {
+			return first ? (m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T))
+				     : bd.g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
+		};
+		const int open_flags = first ? (m.has_embd ? 1 : 2) : 0;
+		// PLE (the PLE layer split): the layer's residual streams, the PLE layer's value of this node's share and the key's
+		// sums over it
+		const bool ple_split = has_allreduce(hp, m.P, il, AR_PLE);
+		if (ple_split) {
+			Built &pg = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_PLE, 0, open_flags), [&](Builder &bd) {
+				ggml_tensor *r = opening(bd);
+				const G::PlePart p = bd.g.ple_part(l, s.ple_rows(bd), r, e_lo);
+				bd.out(p.value);
+				bd.out(p.sums);
+				carry_out(bd, C_RES, r);
+			}, once);
+			get(pg.outs[0], partial);	// this node's share of the value, then the key's sums over it
+			get(pg.outs[1], added);
+			once.reset();
+			partial.insert(partial.end(), added.begin(), added.end());
+			if (!sum(il, AR_PLE))
+				return false;
+		}
+
+		// ATTN_MIX: the layer's residual streams (the PLE layer's on them), every stream normed, the attention mix's
+		// projection down of this node's share
+		Built &am = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_ATTN_MIX, 0, ple_split ? 0 : open_flags), [&](Builder &bd) {
 			G &g = bd.g;
-			ggml_tensor *r = first ? (m.has_embd ? s.embed(bd) : bd.in(IN_HIDDEN, GGML_TYPE_F32, E, HC, T))
-					       : g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
-			if (hp.is_ple(il))
-				r = s.ple(bd, l, r);
-			G::Mix am = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
-			bd.out(s.mixer(bd, l, il, am.cur));
+			ggml_tensor *r;
+			if (ple_split) {	// the PLE layer's rest, of the sum: the value [n_embd, T], then the key's sums [2 hc, T]
+				ggml_tensor *in = bd.in(IN_CUR, GGML_TYPE_F32, allreduce_floats(hp, AR_PLE) * T);
+				ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
+				ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
+								 ggml_row_size(in->type, (int64_t)E * T));
+				r = g.ple_rest(l, s.st, value, g.ple_score(sums), carried(bd, C_RES), bd.b.stores);
+			} else {
+				r = opening(bd);
+				if (hp.is_ple(il))
+					r = s.ple(bd, l, r);
+			}
+			bd.out(g.hc_down(g.hc_norm(r, l.hc_attn_norm), l.hc_attn_down_inject, e_lo));
 			carry_out(bd, C_RES, r);
-			carry_out(bd, C_INJ, am.inject);
+		}, once);
+		get(am.outs[0], partial);
+		once.reset();
+		if (!sum(il, AR_ATTN_MIX))
+			return false;
+
+		// ATTN_IN: the attention's mix of this node's share of the summed projection
+		Built &ai = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_ATTN_IN, 0, 0), [&](Builder &bd) {
+			G &g = bd.g;
+			G::Mix mix = g.hc_up(g.hc_norm(carried(bd, C_RES), l.hc_attn_norm),
+					     bd.in(IN_CUR, GGML_TYPE_F32, allreduce_floats(hp, AR_ATTN_MIX), T), l.hc_attn_up, true,
+					     true, -1, e_lo);
+			bd.out(mix.cur);
+			carry_out(bd, C_INJ, mix.inject);
+		}, once);
+		get(ai.outs[0], partial);	// this node's share of the input
+		once.reset();
+		if (!sum(il, AR_ATTN_IN))
+			return false;
+
+		// A: this node's heads of the mixer on the summed input -> the mixer's partial sum
+		Built &a = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_A, 0, 0), [&](Builder &bd) {
+			bd.out(s.mixer(bd, l, il, bd.in(IN_CUR, GGML_TYPE_F32, E, T)));
 		}, once);
 		get(a.outs[0], partial);
 		once.reset();
-		if (!sum(il, 0))
+		if (!sum(il, AR_MIXER))
 			return false;
 
-		// B: the residual combine, the FFN's mix, the router -> the experts to the host
-		Built &b = graph_run(s.key(3 * il + 1, 0, 0), [&](Builder &bd) {
+		// FFN_MIX: the residual combine, every stream normed, the FFN mix's projection down of this node's share
+		Built &mg = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_FFN_MIX, 0, 0), [&](Builder &bd) {
 			G &g = bd.g;
 			ggml_tensor *rb = g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_INJ));
-			G::Mix fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, il);
-			G::Route rt = g.route(l, fm.cur, il);
-			bd.out(rt.sel);
-			bd.out(rt.wts);
+			bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, il), l.hc_ffn_down_inject, e_lo));
 			carry_out(bd, C_RES, rb);
-			carry_out(bd, C_X, fm.cur);
+		}, once);
+		get(mg.outs[0], partial);
+		once.reset();
+		if (!sum(il, AR_FFN_MIX))
+			return false;
+
+		// B: the FFN's mix of this node's share of the summed projection, the router's logits of it
+		Built &b = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_B, 0, 0), [&](Builder &bd) {
+			G &g = bd.g;
+			G::Mix fm = g.hc_up(g.hc_norm(carried(bd, C_RES), l.hc_ffn_norm),
+					    bd.in(IN_CUR, GGML_TYPE_F32, allreduce_floats(hp, AR_FFN_MIX), T), l.hc_ffn_up, true,
+					    true, il, e_lo);
+			bd.out(fm.cur);
+			bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 			carry_out(bd, C_FINJ, fm.inject);
 		}, once);
-		get(b.outs[0], sel);
-		get(b.outs[1], wts);
+		get(b.outs[0], partial);	// this node's share of the input, then the logits of it
+		get(b.outs[1], added);
+		once.reset();
+		partial.insert(partial.end(), added.begin(), added.end());
+		if (!sum(il, AR_FFN_IN))
+			return false;
+
+		// R: the router's choice of the summed logits -> the experts to the host
+		Built &rg = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_R, 0, 0), [&](Builder &bd) {
+			ggml_tensor *in = bd.in(IN_CUR, GGML_TYPE_F32, (E + NE) * T);
+			G::Route rt = bd.g.route_logits(ggml_view_2d(bd.b.ctx, in, NE, T, ggml_row_size(in->type, NE),
+								    ggml_row_size(in->type, (int64_t)E * T)), il);
+			bd.out(rt.sel);
+			bd.out(rt.wts);
+		}, once);
+		get(rg.outs[0], sel);
+		get(rg.outs[1], wts);
 		once.reset();
 		if (diag) {
 			routes.resize(hp.n_layer);
@@ -658,11 +799,11 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		}
 		const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
 
-		// C: this node's experts and rows of the shared expert -> its partial sum
+		// C: this node's experts and rows of the shared expert on the summed input -> its partial sum
 		if (mx > 0 || l.up_sh) {
-			Built &cg = graph_run(s.key(3 * il + 2, mx, 0), [&](Builder &bd) {
+			Built &cg = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_C, mx, 0), [&](Builder &bd) {
 				G &g = bd.g;
-				ggml_tensor *o = nullptr, *x = carried(bd, C_X);
+				ggml_tensor *o = nullptr, *x = bd.in(IN_CUR, GGML_TYPE_F32, E, T);	// the sum's first part
 				if (mx > 0)
 					o = g.experts(l, x, bd.in(IN_LID, GGML_TYPE_I32, mx, T), bd.in(IN_LW, GGML_TYPE_F32, 1, mx, T), il);
 				if (l.up_sh)
@@ -673,14 +814,14 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			once.reset();
 		} else
 			partial.assign((size_t)E * T, 0.0f);
-		if (!sum(il, 1))
+		if (!sum(il, AR_EXPERTS))
 			return false;
 	}
 
 	// the last combine, then the head (this node's rows) and the hidden state (for the next
 	// nodes, and state_hash)
 	std::unique_ptr<Built> once;
-	Built &f = graph_run(s.key(3 * hp.n_layer, 0, s.head_flags), [&](Builder &bd) {
+	Built &f = graph_run(s.key(LAYER_GRAPHS * hp.n_layer, 0, s.head_flags), [&](Builder &bd) {
 		ggml_tensor *r = bd.g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
 		bd.out(r);
 		if (s.head)

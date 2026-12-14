@@ -13,35 +13,39 @@
 
 namespace {
 
-constexpr int ALLREDUCES = 2;	// a split layer's all-reduces: the mixer's and the MoE's (model/graph.h)
 // what a value coming in pieces holds besides its bytes, a piece: the piece's vector in Coming::got and malloc's
 // header of its bytes (protocol/pieces.h)
 constexpr uint64_t PIECE_HELD = sizeof(std::vector<char>) + 16;
 
-// the values of one request on a node of a stage of P shards: per layer of the stage, and besides
+// the values of one request on a node of a stage of P shards: per layer of the stage, of the PLE layer's own
+// all-reduce on its stage, and besides
 struct Values {
-	uint64_t kept_layer = 0, kept = 0, flight_layer = 0, flight = 0;
+	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0;
 };
 
 Values values_of(const Layout &lay, const Link &link, const Settings &s, const ModelCosts &c)
 {
 	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.datagram_max, 1);
-	const uint64_t sum = lay.P > 1 ? c.sum_token : 0, sums = ALLREDUCES * sum, hand = c.hand_token;
+	// a layer's all-reduces' sums, the PLE layer's own; the largest partial sum (model/runner.h: Allreduce)
+	const uint64_t sums = lay.P > 1 ? c.sums_token : 0, ple = lay.P > 1 ? c.ple_sum_token : 0,
+		       partial = lay.P > 1 ? c.partial_most_token : 0, hand = c.hand_token;
 	auto in_pieces = [D](uint64_t bytes) { return bytes ? bytes + pieces_in(bytes, D) * PIECE_HELD : 0; };
 	// tokens of the steps kept and in flight: chunks of C tokens, generated steps of one
 	const uint64_t kept = (uint64_t)s.chunks_kept * C + (uint64_t)s.steps_kept,
 		       flight = std::max((uint64_t)s.chunks_in_flight * C, (uint64_t)s.steps_in_flight);
 	Values v;
 	v.kept_layer = kept * sums;
+	v.kept_ple = kept * ple;
 	v.kept = kept * hand;
 	v.flight_layer = flight * sums;
+	v.flight_ple = flight * ple;
 	// what it made, and its input from the stage before as it comes in pieces; the other P - 1 shards' partial
 	// sums of the all-reduce under way and those kept ahead of theirs (ahead_kb), in pieces; its own partial sum,
 	// kept with the sum until the next all-reduce's; and a value put together from its pieces, whole beside them
 	// (Coming::whole: at most a chunk's input)
 	v.flight = flight * hand + in_pieces(flight * hand);
 	if (lay.P > 1)
-		v.flight += (uint64_t)(lay.P - 1) * in_pieces(C * sum) + in_pieces((uint64_t)s.ahead_kb * 1024) + C * sum;
+		v.flight += (uint64_t)(lay.P - 1) * in_pieces(C * partial) + in_pieces((uint64_t)s.ahead_kb * 1024) + C * partial;
 	v.flight += C * hand;
 	return v;
 }
@@ -63,9 +67,9 @@ uint64_t checkpoint_of(const StageCost &s, int ctx)
 
 } // namespace
 
-uint64_t network_bound(const Layout &lay, uint64_t msg_most, const UdpBufs &udp)
+uint64_t network_bound(uint64_t msg_most, const UdpBufs &udp)
 {
-	const uint64_t conns = Endpoint::conn_max(lay);
+	const uint64_t conns = Endpoint::CONN_MAX;
 	const uint64_t msg = msg_most + sizeof(MsgHeader);
 	uint64_t b = 0;
 	b += 2 * conns * 2 * (uint64_t)TCP_BUF;		// in and out: a connection carries messages one way
@@ -100,7 +104,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	b.memory = memory;
 	b.chunks_in_flight = set.chunks_in_flight;
 	b.steps_in_flight = set.steps_in_flight;
-	b.udp = udp_bufs(lay, link, set, c.sum_token, c.hand_token);
+	b.udp = udp_bufs(lay, link, set, c.partial_most_token, c.hand_token);
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
 	// before, from one with none, until the division is the same as the one before (twice, as a rule)
@@ -108,13 +112,14 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	for (int gi = 0; gi < lay.G; gi++)
 		rows = std::max(rows, rows_bound(lay, gi));
 	for (int round = 0; round < 8; round++) {
-		const uint64_t net = network_bound(lay, std::max(most, hand), b.udp) + rows;
+		const uint64_t net = network_bound(std::max(most, hand), b.udp) + rows;
 		const uint64_t ckpt = checkpoints_unwritten_max(lay.store, most) + 2 * most;
 		Besides bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
+		bs.ple = v.kept_ple + v.flight_ple;
 		bs.running = v.kept + v.flight + net + ckpt + FIXED_RUNNING;
 		bs.loading = net + FIXED_LOADING;
-		const Stages st = given ? *given : divide_layers(c, lay.G, bs);
+		const Stages st = given ? *given : divide_layers(c, lay.G, bs, memory);
 		uint64_t m = 0;
 		for (int gi = 0; gi < st.G(); gi++)
 			m = std::max(m, checkpoint_of(stage_cost(c, st.begin(gi), st.end(gi)), ctx));
@@ -132,10 +137,10 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 		n.first = b.stages.begin(gi);
 		n.last = b.stages.end(gi) - 1;
 		n.stage = stage_cost(c, n.first, n.last + 1);
-		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + v.kept;
-		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + v.flight;
+		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + (n.stage.ple ? v.kept_ple : 0) + v.kept;
+		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
 		n.graphs = n.stage.graphs;
-		n.network = network_bound(lay, std::max(b.checkpoint_most, hand), b.udp) + rows_bound(lay, gi);
+		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp) + rows_bound(lay, gi);
 		n.checkpoints = checkpoints_unwritten_max(lay.store, b.checkpoint_most) + 2 * b.checkpoint_most;
 		b.node.push_back(n);
 	}
@@ -162,11 +167,26 @@ Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, co
 	return b;
 }
 
+Budget plan_budget(const GgufModel &g, const Plan &p)
+{
+	if (p.division.empty())
+		return layout_budget(g, p.lay, p.link, p.set, p.graph_cap, p.memory, p.sock);
+	Hparams hp;
+	hp.load(g);
+	Stages given;
+	given.first.push_back(0);
+	given.first.insert(given.first.end(), p.division.begin(), p.division.end());
+	given.first.push_back(hp.n_layer);
+	if (given.first[given.first.size() - 2] >= hp.n_layer)
+		die("plan: a division of %d layers: first layers below %d", hp.n_layer, hp.n_layer);
+	return layout_budget(g, p.lay, p.link, p.set, p.graph_cap, p.memory, p.sock, &given);
+}
+
 Budget plan_budget(const Plan &p)
 {
 	GgufModel g;
 	g.open(p.model);
-	return layout_budget(g, p.lay, p.link, p.set, p.graph_cap, p.memory, p.sock);
+	return plan_budget(g, p);
 }
 
 const NodeBudget &Budget::heaviest() const

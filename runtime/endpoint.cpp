@@ -185,8 +185,10 @@ void Endpoint::send(int to, Msg &&m)
 	case ConnSend::CONNECT: {
 		std::string a;
 		int pt;
-		if (!fits || !where(to, a, pt) || (capped() && connections_out() >= conn_max(plan.lay) && !make_room(to))) {
+		const bool room = !capped() || connections_out() < CONN_MAX || make_room(to);
+		if (!fits || !where(to, a, pt) || !room) {
 			counts.lost++;
+			counts.lost_at_cap += fits && !room;
 			return;
 		}
 		p.st = ConnState::CONNECTING;
@@ -206,7 +208,7 @@ void Endpoint::send(int to, Msg &&m)
 	}
 }
 
-// conn_max: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
+// CONN_MAX: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
 bool Endpoint::make_room(int to)
 {
 	Conn *idle = nullptr;
@@ -368,7 +370,7 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 Task Endpoint::acceptor()
 {
 	for (;;) {
-		if (capped() && reading.size() >= conn_max(plan.lay)) {
+		if (capped() && reading.size() >= CONN_MAX) {
 			// at the cap: one that comes waits in the backlog while one in that is idle is asked to end. The
 			// loop's readiness is edge-triggered, and one may have come while it waited for a reader to go:
 			// the backlog is looked at as it is
@@ -509,7 +511,7 @@ Task Endpoint::reader(int fd)
 	}
 }
 
-// conn_max: the connection in idle longest between messages is asked to end (ASK_END, the other way: its peer
+// CONN_MAX: the connection in idle longest between messages is asked to end (ASK_END, the other way: its peer
 // writes whole what it has begun, ends it, and goes on with a new one); false if every one is in the middle of a
 // message. One that cannot be asked (broken) is ended at once.
 bool Endpoint::ask_end()

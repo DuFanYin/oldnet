@@ -4,8 +4,8 @@
 //   weights      its share of its stage's layers, and its rows of the head on the last stage (model/budget.h)
 //   state        the request's state of the plan's ctx positions
 //   values kept  what it made of the last chunks_kept chunks and steps_kept steps (protocol/values.cpp): a step
-//                of T tokens makes T (sums x layers + hand-on) bytes: each all-reduce's sum (two a layer when
-//                P > 1, n_embd floats a token) and what the stage hands on (hc x n_embd floats a token)
+//                of T tokens makes T (sums x layers + hand-on) bytes: each all-reduce's sum (four a layer when
+//                P > 1: model/runner.h, Allreduce) and what the stage hands on (hc x n_embd floats a token)
 //   in flight    what it made of the chunks (steps) in flight, chunks_in_flight (steps_in_flight) of them,
 //                their inputs from the stage before, the other P - 1 shards' partial sums of the all-reduce
 //                under way and those kept ahead of theirs (ahead_kb), what comes in pieces held as pieces
@@ -85,18 +85,19 @@ struct Budget {
 
 // The budget of layout lay (its store), link and settings set (ctx among them) on model g, with the graph cache's cap graph_cap
 // (bytes; below 0: GRAPH_CAP; INT64_MAX: none, what the graphs need bounds them), nodes of memory bytes and the
-// device's socket limits sock; the layers divided by it (divide_layers), or as given (another division, to
-// compare). The chunks in flight are the most up to the settings' with which both fit (Budget::chunks_in_flight):
+// device's socket limits sock; the layers divided by it (divide_layers: of the divisions that fit it, the fastest
+// at a prompt), or as given (another division, to compare). The chunks in flight are the most up to the settings' with which both fit (Budget::chunks_in_flight):
 // the memory lowers the count; a socket's buffers hold one chunk's datagrams whatever the count, so they fit the
 // limits with every count or with none. A plan that does not fit even with one chunk in flight is refused
 Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &set, int64_t graph_cap,
 		     uint64_t memory, const SocketMax &sock = {}, const Stages *given = nullptr);
 Budget plan_budget(const Plan &p);		// the plan's (its model opened, metadata only)
+Budget plan_budget(const GgufModel &g, const Plan &p);	// ... on its model g: the plan's division, if it says one
 
-// What the network takes at most on a node of a stage of P shards (the plan's settings) whose largest message by
-// TCP is msg_most bytes: the sockets' buffers as the kernel counts them (twice what is asked of it; the UDP
-// sockets' udp, net.h) and the messages held, as the runtime caps them
-uint64_t network_bound(const Layout &lay, uint64_t msg_most, const UdpBufs &udp);
+// What the network takes at most on a node whose largest message by TCP is msg_most bytes and whose UDP sockets
+// ask udp (net.h): the sockets' buffers as the kernel counts them (twice what is asked of it), CONN_MAX
+// connections each way (endpoint.h: whatever the network's size) and the messages held, as the runtime caps them
+uint64_t network_bound(uint64_t msg_most, const UdpBufs &udp);
 // ... and the tables' rows across the network (runtime/rows.h) on a node of stage g: on stage 0 a connection to a
 // node that holds them; on a stage whose nodes hold them, the connections such a node serves and one answer
 uint64_t rows_bound(const Layout &lay, int g);

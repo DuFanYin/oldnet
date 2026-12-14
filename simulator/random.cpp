@@ -108,6 +108,12 @@ Options drawn(const Options &base, int seed)
 	Rng sc(mix64((uint64_t)seed, 0x7363));
 	if (!given("set scatter_ms") && sc.uniform() < 0.5)
 		o.set.scatter_ms = -1000;
+	// half the seeds with partial sums whose first bytes are the node's own (its share of a value put together, as the
+	// model's mixer's and FFN's inputs: 512 bytes of 8192 a token), so that what is sliced after them, and the sum put
+	// together of them, meet the faults too (drawn apart, as the storage)
+	Rng ow(mix64((uint64_t)seed, 0x6f77));
+	if (!given("own-bytes") && ow.uniform() < 0.5)
+		o.host.own_bytes = 512;
 
 	int n_clients = o.requests;
 	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
@@ -253,6 +259,7 @@ int random_runs(const Options &base)
 		on["storage-mbs"] += o.host.storage.mbs != base.host.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["slices"] += o.set.scatter_ms < 0;
+		on["own-bytes"] += o.host.own_bytes > 0;
 		const Result r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;

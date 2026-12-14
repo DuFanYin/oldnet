@@ -263,7 +263,7 @@ ProductCosts ProductCosts::measure(ggml_backend_t be, const std::vector<const gg
 		return x != y ? x > y : strcmp(a->name, b->name) < 0;
 	};
 	for (const ggml_tensor *w : weights) {
-		if (ggml_n_dims(w) < 2 || !w->data || ggml_is_transposed(w))
+		if (!w->data || ggml_is_transposed(w))
 			continue;
 		Kind kind{ (int)w->type, buft_of(w), w->ne[0], w->ne[2] > 1, {}, {} };
 		const Kind *k = costs.find_kind(kind);
@@ -540,7 +540,7 @@ std::vector<const ggml_tensor *> CpuPad::products() const
 {
 	std::vector<const ggml_tensor *> v;
 	for (const ggml_tensor *w : weights)
-		if (ggml_n_dims(w) >= 2 && w->data && !ggml_is_transposed(w))
+		if (w->data && !ggml_is_transposed(w))
 			v.push_back(w);
 	std::sort(v.begin(), v.end(), [](const ggml_tensor *a, const ggml_tensor *b) { return strcmp(a->name, b->name) < 0; });
 	return v;

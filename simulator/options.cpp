@@ -54,6 +54,7 @@ bool parse(Options &o, const std::vector<std::string> &args)
 		else if (a == "--load-ms") o.load_ms = num();
 		else if (a == "--fetch-ms") o.fetch_ms = num();
 		else if (a == "--allreduces") o.host.allreduces = (int)num();
+		else if (a == "--own-bytes") o.host.own_bytes = (size_t)num();
 		else if (a == "--cb-ms") o.host.cb_ms = num();
 		else if (a == "--storage-mbs") o.host.storage.mbs = num();
 		else if (a == "--storage-ms") o.host.storage.ms = num();

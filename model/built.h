@@ -16,8 +16,8 @@
 enum In { IN_EMBD, IN_HIDDEN, IN_CUR, IN_PLE, IN_POS, IN_MASK, IN_KV_IDX, IN_LID, IN_LW, IN_N };
 
 // What split layers carry from one graph to the next: the residual stream [n_embd, hc, T], the
-// mixer's weights [hc, T], the FFN's input [n_embd, T] and weights [hc, T].
-enum Carried { C_RES, C_INJ, C_X, C_FINJ, C_N };
+// mixer's weights [hc, T] and the FFN's [hc, T] (the FFN's input comes summed, through the host).
+enum Carried { C_RES, C_INJ, C_FINJ, C_N };
 
 struct Inputs {
 	const void *data[IN_N] = {};

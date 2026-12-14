@@ -107,7 +107,8 @@ struct Bed {
 	}
 	// node x's answer to a question: of each of the names, that it has it (NAME_HAVE) or that it is on its way
 	// (NAME_COMING, for aux - 1 ms more at most), or (no bits) that it has not
-	void said(int x, const std::vector<Name> &names, uint8_t bits, int aux)
+	void said(int x, const std::vector<Name> &names, uint8_t bits, int aux) { n->message(++t, said_msg(x, names, bits, aux)); }
+	Msg said_msg(int x, const std::vector<Name> &names, uint8_t bits, int aux)
 	{
 		Record r;
 		r.shard = x % lay.S;
@@ -124,7 +125,7 @@ struct Bed {
 		m.h.attempt = make_attempt(1, -1);
 		m.h.aux = aux;
 		m.data = pack_record(r, ns);
-		n->message(++t, std::move(m));
+		return m;
 	}
 	RequestState &c() { return n->requests.at(1); }
 };
@@ -1371,12 +1372,86 @@ void test_slices()
 		for (const Msg &m : w.io.mc)
 			CHECK(value_name(m.h) == (Name{ V_PARTIAL, 0, 1, 0 }));
 	}
-	// the head's (not a sum: the best of them is taken) goes whole, whatever its slices would save
+	// the head's (all its own: the best of them is taken) goes whole, whatever its slices would save
 	Bed h(1, {}, 4);
 	h.set.scatter_ms = -1000;
 	RequestState &ch = h.c();
-	h.n->partial_out(++h.t, h.n->load_epoch, 1, ch.state.version, 0, 0, std::vector<char>(32, 1), false);
+	h.n->partial_out(++h.t, h.n->load_epoch, 1, ch.state.version, 0, 0, std::vector<char>(32, 1), 32);
 	CHECK(!ch.computing.sliced && h.io.mc.size() == 17);	// its 16 pieces, the last twice	// in pieces of 2 bytes
+}
+
+// An all-reduce of partial sums with own bytes first (a node's share of a value put together: partial_out), in slices
+// (scatter_ms negative): only what is added is sliced. Node 1's own bytes go before its own rank's slice, which it adds
+// with the other shards' slices of rank 1, and before the slice of the sum it makes; a slice of the sum without its
+// own bytes is not of this all-reduce. With every slice of the sum in, the sum is their own bytes in rank order, then
+// the rest of each. Partial sums of own bytes alone (an all-gather) go whole, whatever slices would save.
+void test_slices_own()
+{
+	Bed b(1, {}, 4);
+	b.link.datagram_max = 16;
+	b.set.scatter_ms = -1000;
+	for (int x : { 2, 3, 8, 9, 10, 11 })
+		b.told(x, x % 8, true);
+	NodeProtocol &n = *b.n;
+	RequestState &c = b.c();
+	auto A = [](int q, int s) { return Name{ V_PARTIAL, 0, q, 0, (uint8_t)(s + 1) }; };
+	auto S = [](int s) { return Name{ V_SUM, 0, 0, 0, (uint8_t)(s + 1) }; };
+	std::vector<char> p(40);	// 8 bytes its own, then 32 to add: 4 slices of 8
+	for (int i = 0; i < 40; i++)
+		p[i] = (char)(i + 1);
+	auto bytes = [](char v, size_t k) { return std::vector<char>(k, v); };
+	auto cat = [](std::vector<char> a, const std::vector<char> &b) {
+		a.insert(a.end(), b.begin(), b.end());
+		return a;
+	};
+	const std::vector<char> own(p.begin(), p.begin() + 8);
+	auto slice = [&](int s) { return std::vector<char>(p.begin() + 8 + 8 * s, p.begin() + 16 + 8 * s); };
+	b.io.out.clear();
+	n.partial_out(++b.t, n.load_epoch, 1, c.state.version, 0, 0, std::vector<char>(p), 8);
+	CHECK(c.computing.sliced && c.computing.own == 8 && b.io.mc.empty());
+	for (int s = 0; s < 4; s++)
+		CHECK(c.kept.vals.count(A(1, s)) && c.kept.vals.at(A(1, s)).data == (s == 1 ? cat(own, slice(1)) : slice(s)));
+	int pushed = 0;
+	for (const auto &[x, m] : b.io.out)
+		if (m.h.type == K_VALUE) {
+			CHECK(value_name(m.h).slice != 2 && m.data == slice(value_name(m.h).slice - 1));
+			pushed++;
+		}
+	CHECK(pushed == 6);
+	// its rank's slices of the other shards' partial sums (what they add, without their own bytes)
+	for (int q : { 0, 2, 3 })
+		n.message(++b.t, value_from(A(q, 1), bytes((char)(10 * (q + 1)), 8), q));
+	CHECK(b.io.slice_adds.size() == 1 && b.io.slice_adds[0].slice == 1);
+	CHECK(b.io.slice_adds[0].slices == (std::vector<std::vector<char>>{ bytes(10, 8), cat(own, slice(1)), bytes(30, 8), bytes(40, 8) }));
+	// the slice of the sum it makes, its own bytes before it: kept, multicast
+	const std::vector<char> s1 = cat(own, bytes(51, 8));
+	n.slice_made(++b.t, n.load_epoch, 1, c.state.version, 0, 0, 1, std::vector<char>(s1));
+	CHECK(c.kept.vals.count(S(1)) && c.kept.vals.at(S(1)).data == s1);
+	CHECK(b.io.mc.size() == 1 && value_name(b.io.mc[0].h) == S(1) && b.io.mc[0].data == s1);
+	// the other slices of the sum: one without its own bytes is not taken; with every one in, the sum
+	std::vector<std::vector<char>> ss(4);
+	for (int s : { 0, 2, 3 })
+		ss[s] = cat(bytes((char)(100 + s), 8), bytes((char)(110 + s), 8));
+	ss[1] = s1;
+	n.message(++b.t, value_from(S(0), ss[0], 8));
+	n.message(++b.t, value_from(S(2), ss[2], 2));
+	CHECK(!b.io.logged("WRONG"));
+	n.message(++b.t, value_from(S(3), bytes(43, 8), 3));
+	CHECK(!c.kept.vals.count(S(3)) && b.io.logged("WRONG") && b.io.sums.empty());
+	n.message(++b.t, value_from(S(3), ss[3], 3));
+	std::vector<char> whole;
+	for (int s = 0; s < 4; s++)
+		whole.insert(whole.end(), ss[s].begin(), ss[s].begin() + 8);
+	for (int s = 0; s < 4; s++)
+		whole.insert(whole.end(), ss[s].begin() + 8, ss[s].end());
+	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing.allreduces_done == 1);
+	// an all-gather: whole, its 16 bytes (a datagram) and their parity (a copy) to the stage
+	Bed g(1, {}, 4);
+	g.link.datagram_max = 16;
+	g.set.scatter_ms = -1000;
+	RequestState &cg = g.c();
+	g.n->partial_out(++g.t, g.n->load_epoch, 1, cg.state.version, 0, 0, bytes(7, 16), 16);
+	CHECK(!cg.computing.sliced && g.io.mc.size() == 2 && value_name(g.io.mc[0].h) == (Name{ V_PARTIAL, 0, 1, 0 }));
 }
 
 // A slice of the sum this node's shard makes, part of which came from the shard's other node, which is then gone (R3):
@@ -1459,8 +1534,8 @@ void test_slices_when()
 	const size_t token = 8192, chunk = 64 * 8192;
 	const Link link;
 	const Settings set;
-	auto bytes = [&](const Layout &l, size_t b, bool slices) { return allreduce_link_bytes(l, link, set, b, slices); };
-	auto sliced = [&](const Layout &l, size_t b) { return allreduce_in_slices(l, link, set, b); };
+	auto bytes = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return allreduce_link_bytes(l, link, set, b, slices, own); };
+	auto sliced = [&](const Layout &l, size_t b, size_t own = 0) { return allreduce_in_slices(l, link, set, b, own); };
 	// 14 x 16 shards, two nodes each and 64 spares (three on some shards): on a node's link down two copies of a slice
 	// of each of 15 partial sums and of each of 15 slices of the sum (a slice comes from two nodes of its shard, each
 	// once), more than a pusher's link up (a slice for each of 15 x 3 nodes and its slice of the sum), far less than
@@ -1486,6 +1561,16 @@ void test_slices_when()
 	Settings any;
 	any.scatter_ms = -1000;
 	CHECK(allreduce_in_slices(e, link, any, token) && allreduce_in_slices(e, link, any, chunk) && !allreduce_in_slices(e, link, any, 4));
+	// with own bytes first (a node's share of a value put together: partial_out), only what is added goes in slices,
+	// the own bytes once, before the slice of the sum. 14 x 16, one node a shard: a decode step's FFN input (a share of
+	// 512 bytes and 1024 to add) puts on a node's link down 15 slices of 64 bytes and 15 of the sum of 576, each a
+	// datagram with its parity (a copy), against 15 partial sums of two pieces and their parity whole: in slices, as a
+	// chunk's of 8 tokens; the mixer's input, the share alone (an all-gather), goes whole, whatever slices would save
+	Layout g = layout(14, 16, 224);
+	CHECK(bytes(g, 1536, false, 512) == 15 * (1536 + 2 * 64.0 + 1202 + 64));
+	CHECK(bytes(g, 1536, true, 512) == 15 * (2 * (64 + 64.0) + 2 * (576 + 64.0)));
+	CHECK(sliced(g, 1536, 512) && sliced(g, 8 * 1536, 8 * 512));
+	CHECK(!sliced(g, 512, 512) && !allreduce_in_slices(g, link, any, 8 * 512, 8 * 512) && !allreduce_in_slices(e, link, any, 8, 8));
 	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.91 ms saved at 100 Mbit, 9.1 ms at 10; with
 	// allreduce_scatter off, none
 	Layout f = layout(2, 5, 20);
@@ -1723,5 +1808,61 @@ void test_lost_by_order()
 			CHECK(w.how == WANT_ALL);
 		else
 			CHECK(w.how == WANT_THESE && w.count == 2 && !w.wants(0) && w.wants(1));
+	}
+}
+
+// A value of which nothing came is lost once its pusher says straight that it has it, none of it on its way (its push to
+// this node, if any, left before its answer, and one node's datagrams to another keep their order): node 4 (shard 0)
+// waits at all-reduce 0 for shard 1's partial sum, which node 1 pushes. Node 5's of all-reduce 1 (shard 1, not its
+// pusher) shows it made, and keeps the link from being quiet: node 4 asks nodes 0, 1 and 5, node 5 for it (heard
+// lately). Node 1 says it has it (how 0), then node 5: pulled whole at once, though node 0 has not answered and the
+// link is not quiet. Passed on by another node (how 1), node 1's answer shows nothing (another path); nor does node 5's
+// alone (how 2: it does not push it): pulled once the link is quiet, as before.
+void test_lost_by_answer()
+{
+	for (int how : { 0, 1, 2 }) {
+		Bed b;
+		NodeProtocol &n = *b.n;
+		RequestState &c = b.c();
+		const Name a1{ V_PARTIAL, 0, 1, 0 }, later{ V_PARTIAL, 1, 1, 0 };
+		CHECK(n.pusher_of(c, 1, a1) && !n.pusher_of(c, 5, a1));
+		uint64_t t = b.t + 1;
+		n.partial_out(t, n.load_epoch, 1, c.state.version, 0, 0, { 3, 1, 1 });
+		b.io.out.clear();
+		n.message(t += MS, value_from(later, { 5, 1 }, 5));
+		std::set<int> asked;
+		for (const auto &[x, ws] : pulls_of(b.io))
+			for (const Want &w : ws)
+				if (w.name == a1)
+					asked.insert(x);
+		CHECK(n.made(c, a1) && c.wait.block == std::vector<Name>{ a1 } && asked == (std::set<int>{ 0, 1, 5 }));
+		CHECK(c.wait.value_from.at(n.in_group(a1)) == 5);
+		b.io.out.clear();
+		b.t = t + MS;
+		if (how == 0)
+			b.said(1, { a1 }, NAME_HAVE, 1);
+		else if (how == 1) {
+			Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+			w.h.src = 2;
+			w.h.pos = 4;
+			w.data = pack_inner(b.said_msg(1, { a1 }, NAME_HAVE, 1));
+			n.message(++b.t, std::move(w));
+		}
+		CHECK(pulls_of(b.io).empty() && n.sender_passed(c, a1) == (how == 0 ? 1 : -1));	// node 5's answer awaited
+		b.said(5, { a1 }, NAME_HAVE, 1);
+		CHECK(c.wait.no.at(a1).at(5) == HAS && c.wait.pulled_at.count(0) && b.t < n.down.quiet_at());
+		auto pulled = [&] {
+			const auto p = pulls_of(b.io);
+			return p.size() == 1 && p[0].second.size() == 1 && p[0].second[0].name == a1 && p[0].second[0].how == WANT_ALL;
+		};
+		if (how == 0) {
+			CHECK(pulled());
+			continue;
+		}
+		CHECK(pulls_of(b.io).empty());
+		n.tick(n.down.quiet_at() - 1);
+		CHECK(pulls_of(b.io).empty());
+		n.tick(n.down.quiet_at());
+		CHECK(pulled());
 	}
 }

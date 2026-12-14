@@ -400,8 +400,11 @@ void NodeProtocol::record_msg(const Msg &m)
 									    k->second.from.begin()->first == src)
 						k->second.asked.told = std::max(k->second.asked.told, t);
 			}
-			else if (bits & NAME_HAVE)
+			else if (bits & NAME_HAVE) {
 				a = HAS;
+				if (via < 0)
+					c.wait.said_has[n].insert(src);
+			}
 			else if (makes(rec.shard, n))
 				a = !s.usable ? NO_HOPE : (bits & NAME_BEYOND) ? PASSED : NOT_YET;
 			auto [w, fresh] = c.wait.no[n].try_emplace(src, a);
@@ -412,12 +415,18 @@ void NodeProtocol::record_msg(const Msg &m)
 		}
 		// a value waited for that a node says it has, and every answer to this node's pulls in: its pieces are pulled
 		// now (pull_pieces), not at the next tick. Not before: one may say that it is on its way (its push), and a copy
-		// pulled meanwhile would come twice. An answer missing (lost, or its node gone): at the tick, as before
-		const bool has = std::any_of(c.wait.block.begin(), c.wait.block.end(), [&](const Name &n) {
+		// pulled meanwhile would come twice. Nor when the nodes that push it here have all passed it (sender_passed, a
+		// pusher's HAS among the evidence): none of it is on its way, whatever the others answer (a node gone never
+		// does). An answer missing otherwise (lost, or its node gone): at the tick, as before
+		bool has = false, passed_all = false;
+		for (const Name &n : c.wait.block) {
 			auto no = c.wait.no.find(n);
-			return no != c.wait.no.end() && std::any_of(no->second.begin(), no->second.end(), [](const auto &a) { return a.second == HAS; });
-		});
-		if (has && c.wait.pulled_at.empty())
+			if (no == c.wait.no.end() || std::none_of(no->second.begin(), no->second.end(), [](const auto &a) { return a.second == HAS; }))
+				continue;
+			has = true;
+			passed_all = passed_all || sender_passed(c, pulled_as(c, n)) >= 0;
+		}
+		if (has && (c.wait.pulled_at.empty() || passed_all))
 			pull_pieces(c);
 	}
 }

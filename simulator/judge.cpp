@@ -410,17 +410,21 @@ Simulation::Times Simulation::times() const
 	if (host.storage.on() && s.checkpoint_every > 0)
 		t.read = host.storage.ns(t.ops, t.ops * t.checkpoint);
 	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
-	// slices (allreduce_in_slices): then a node's link down takes 2 (P - 1) / P of a partial sum from each of a shard's
-	// nodes that push a slice (two, as many as the shard has), a pusher's link up a slice for each node of the other
+	// slices (allreduce_in_slices, of what is added after a node's own bytes): then a node's link down takes from each
+	// of a shard's nodes that push a slice (two, as many as the shard has) a slice of each other shard's partial sum
+	// and each other slice of the sum, its own bytes before it; a pusher's link up a slice for each node of the other
 	// shards and its slice of the sum
 	const int ar = n_allreduces(lay.shard(lay.G - 1, 0), true);
 	auto partial = [&](int T) { return (double)host.partial_bytes * T; };
+	auto own = [&](int T) { return (double)std::min(host.own_bytes, host.partial_bytes) * T; };
+	auto slice = [&](int T) { return (partial(T) - own(T)) / lay.P; };
 	auto input = [&](int T) { return (double)host.hidden_bytes * T; };
-	auto sliced = [&](int T) { return allreduce_in_slices(lay, link, set, (size_t)partial(T)); };
+	auto sliced = [&](int T) { return allreduce_in_slices(lay, link, set, (size_t)partial(T), (size_t)own(T)); };
 	auto values = [&](int T) {
 		const int P = lay.P;
 		const int copies = std::max(1, std::min(per_shard, std::max(s.pushers, 2)));
-		return input(T) + ar * (sliced(T) ? std::max(per_shard * (P - 1) + 1, copies * 2 * (P - 1)) * partial(T) / P : (P - 1) * partial(T));
+		const double a = slice(T), sum = own(T) + a;
+		return input(T) + ar * (sliced(T) ? std::max(per_shard * (P - 1) * a + sum, copies * (P - 1) * (a + sum)) : (P - 1) * partial(T));
 	};
 	// pulls: a step's values that did not come (their push lost, or sent while a node was gone or cut off). Of
 	// each, after its push's time, nothing come: it is asked about after its wait (quiet_ms for an all-reduce's
@@ -430,7 +434,8 @@ Simulation::Times Simulation::times() const
 	// slices, an all-reduce's two in turn: a slice of a partial sum, then a slice of the sum
 	auto pull = [&](uint64_t wait, double b) { return 2 * cross(b, 1) + wait + ms_ns(s.quiet_ms) + 3 * cross(link.datagram_max, 1); };
 	auto pulls = [&](int T) {
-		const uint64_t a = sliced(T) ? 2 * pull(ms_ns(s.quiet_ms), partial(T) / lay.P) : pull(ms_ns(s.quiet_ms), partial(T));
+		const uint64_t q = ms_ns(s.quiet_ms);
+		const uint64_t a = sliced(T) ? pull(q, slice(T)) + pull(q, own(T) + slice(T)) : pull(q, partial(T));
 		return ar * a + pull(ms_ns(s.wait_in_ms), input(T));
 	};
 	// step: its pieces (Simulation::piece_ns), the head's all-reduce's included, on the slowest node, after a step
@@ -462,12 +467,14 @@ Simulation::Times Simulation::times() const
 	// left it (D3): they wait behind the values the giver pushes meanwhile, a step's at most once a step's
 	// compute, the most a node pushes being as the one node of its shard (its partial sums to the stage, with a
 	// copy to each node of it in another domain, or in slices a slice to each node of the other shards and its
-	// slice of the sum to the stage; what the stage hands on to each node of the next stage's shard), and behind
+	// slice of the sum, its own bytes before it, to the stage; what the stage hands on to each node of the next
+	// stage's shard), and behind
 	// one step's of them when they begin
 	const bool several = lay.several_domains();
 	auto pushed = [&](int T) {	// on the link up, seconds
 		const double to_stage = 1 + (several ? per_stage - 1 : 0);
-		const double b = ar * partial(T) * (sliced(T) ? (per_shard * (lay.P - 1) + to_stage) / lay.P : to_stage) + input(T) * per_shard;
+		const double b = ar * (sliced(T) ? per_shard * (lay.P - 1) * slice(T) + to_stage * (own(T) + slice(T)) : partial(T) * to_stage) +
+				 input(T) * per_shard;
 		return (b + std::ceil(b / link.datagram_max) * sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6);
 	};
 	double behind_values = 0, most = 0;	// the share of the time the values take, a step's

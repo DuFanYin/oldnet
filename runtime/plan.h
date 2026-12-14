@@ -4,6 +4,8 @@
 //   model <gguf>             the model; every shard is read from it
 //   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (store.h)
 //   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
+//   division <F1,..>         the layers divided so: stages 1 to G - 1's first layers, rising (absent: the
+//                            budget's division, model/budget.h divide_layers; another one, to compare)
 //   store <c>                shards a node's storage holds at first: its home shard and c - 1 more (Layout::
 //                            set_domains)
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
@@ -73,6 +75,7 @@ struct Plan {
 						// model/pad.h, ProductCosts::parse)
 	std::string calibrated;		// the calibrated line's text
 	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none
+	std::vector<int> division;	// the division line's first layers of stages 1 to G - 1; empty: none
 	uint64_t memory = 0;		// bytes (memory line); 0: not said
 	SocketMax sock;			// the socket_max line; 0: not said
 	int multicast_port = 0, multicast_ttl = 1;

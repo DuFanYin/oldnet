@@ -6,10 +6,10 @@
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
 //                                                   item (runtime/budget.h); exit 1 if the heaviest node does not fit
 //                                                   the plan's memory (src/experiments/run asks before a run)
-//   model-info --layout <model.gguf> G P [--stages F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none]
+//   model-info --layout <model.gguf> G P [--division F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none]
 //              [--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
 //                                                   the same for G stages of P nodes and the settings' defaults (or
-//                                                   these), the layers divided by the budget or as --stages says (each
+//                                                   these), the layers divided by the budget or as --division says (each
 //                                                   stage's first layer but the first's)
 //   model-info --layouts <model.gguf> [--nodes N] [--ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
@@ -127,7 +127,7 @@ static void stage_lines(const Budget &b, int G, int P)
 {
 	die("usage: model-info --info <model> [--layers a-b]\n       model-info --costs <model>\n"
 	    "       model-info --budget <plan>\n"
-	    "       model-info --layout <model> G P [--stages F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none] "
+	    "       model-info --layout <model> G P [--division F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
 	    "       model-info --layouts <model> [--nodes N] [--ctx N] [--memory MIB]");
 }
@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 	int64_t graph_cap = -1;
 	uint64_t memory = 0;
 	SocketMax sock;
-	std::string what, path, stages;
+	std::string what, path, division;
 	std::vector<std::string> sets;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
@@ -158,8 +158,8 @@ int main(int argc, char **argv)
 		} else if (a == "--layers") {
 			if (sscanf(next(), "%d-%d", &la, &lb) != 2)
 				usage();
-		} else if (a == "--stages")
-			stages = next();
+		} else if (a == "--division")
+			division = next();
 		else if (a == "--ctx")
 			ctx = atoi(next());
 		else if (a == "--store")
@@ -211,19 +211,19 @@ int main(int argc, char **argv)
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				die("%d stages of %d nodes: 1 to %d stages, and nodes a layer splits over", G, P, hp.n_layer);
 			Stages given;
-			if (!stages.empty()) {
+			if (!division.empty()) {
 				given.first.push_back(0);
-				for (size_t at = 0; at < stages.size();) {
-					const size_t comma = stages.find(',', at);
-					given.first.push_back(atoi(stages.substr(at, comma - at).c_str()));
-					at = comma == std::string::npos ? stages.size() : comma + 1;
+				for (size_t at = 0; at < division.size();) {
+					const size_t comma = division.find(',', at);
+					given.first.push_back(atoi(division.substr(at, comma - at).c_str()));
+					at = comma == std::string::npos ? division.size() : comma + 1;
 				}
 				given.first.push_back(hp.n_layer);
 				for (int k = 1; k < (int)given.first.size(); k++)
 					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
-						die("--stages: %d first layers, rising, of 1 to %d", G - 1, hp.n_layer - 1);
+						die("--division: %d first layers, rising, of 1 to %d", G - 1, hp.n_layer - 1);
 			}
-			const Budget b = layout_budget(g, layout(G, P), Link{}, set, graph_cap, memory, sock, stages.empty() ? nullptr : &given);
+			const Budget b = layout_budget(g, layout(G, P), Link{}, set, graph_cap, memory, sock, division.empty() ? nullptr : &given);
 			b.print(stdout);
 			return b.fits() ? 0 : 1;
 		}

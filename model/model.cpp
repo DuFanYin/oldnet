@@ -106,14 +106,21 @@ bool Hparams::is_ple(int il) const
 bool Hparams::splits(int P) const
 {
 	return P >= 1 && ssm_kheads % P == 0 && ssm_vheads % ssm_kheads == 0 && n_head % P == 0 && (P == 1 || P >= n_head_kv) &&
-	       n_expert % P == 0 && shexp_ff % P == 0 && (shexp_ff / P) % 32 == 0;
+	       n_expert % P == 0 && shexp_ff % P == 0 && (shexp_ff / P) % 32 == 0 && n_embd % P == 0 && (n_embd / P) % 32 == 0;
+}
+
+std::pair<int64_t, int64_t> embd_share(const Hparams &hp, int P, int rank)
+{
+	const int64_t n = hp.n_embd / P;
+	return { n * rank, n * (rank + 1) };
 }
 
 Hparams Hparams::share(int P) const
 {
 	if (!splits(P))
-		die("split over %d nodes: needs a divisor of %d key heads, %d query heads, %d experts and %d/32 inner rows of "
-		    "the shared expert, at least %d", P, ssm_kheads, n_head, n_expert, shexp_ff, n_head_kv);
+		die("split over %d nodes: needs a divisor of %d key heads, %d query heads, %d experts, %d/32 inner rows of "
+		    "the shared expert and %d/32 of n_embd, at least %d", P, ssm_kheads, n_head, n_expert, shexp_ff, n_embd,
+		    n_head_kv);
 	Hparams h = *this;
 	h.ssm_kheads /= P;
 	h.ssm_vheads /= P;
@@ -126,7 +133,10 @@ Hparams Hparams::share(int P) const
 // The rank-th of P nodes' share of a layer tensor (docs/compute.md, Split layers): Gated
 // DeltaNet by key heads (with the value heads that use them: value head h uses key head h mod Hk),
 // QSA by query heads (with the one KV head they share), routed experts by id, the shared expert by
-// its inner dimension. The rest (mixing, router, norms, indexer, PLE) every node holds whole.
+// its inner dimension, the mixes, the router and the PLE layer's products by the node's share of n_embd
+// (embd_share): each mix's projection down's inputs of that share in each of the hc streams and its up's rows of
+// it, the router's inputs of it, the PLE value's rows of it and the PLE key's rows of it in each stream. The rest
+// (the shared expert's gate, norms, indexer, the PLE layer's convolution) every node holds whole.
 Cut split_cut(const Hparams &hp, const std::string &name, int P, int r)
 {
 	Cut c;
@@ -170,6 +180,24 @@ Cut split_cut(const Hparams &hp, const std::string &name, int P, int r)
 		c = { 1, { { nf * r, nf * (r + 1) } } };
 	else if (n == "ffn_down_shexp.weight")
 		c = { 0, { { nf * r, nf * (r + 1) } } };
+	else if (n == "hc_attn_down_inject.weight" || n == "hc_attn_up.weight" || n == "hc_ffn_down_inject.weight" ||
+		 n == "hc_ffn_up.weight") {
+		const auto [lo, hi] = embd_share(hp, P, r);	// an up's rows, a down's inputs: the share in each stream
+		c.dim = n == "hc_attn_up.weight" || n == "hc_ffn_up.weight" ? 1 : 0;
+		for (int64_t st = 0; st < hp.hc; st++)
+			c.segs.push_back({ st * hp.n_embd + lo, st * hp.n_embd + hi });
+	} else if (n == "ffn_gate_inp.weight") {	// inputs: the share
+		const auto [lo, hi] = embd_share(hp, P, r);
+		c = { 0, { { lo, hi } } };
+	} else if (n == "ple_value.weight") {		// rows: the share
+		const auto [lo, hi] = embd_share(hp, P, r);
+		c = { 1, { { lo, hi } } };
+	} else if (n == "ple_key.weight") {		// rows: the share in each stream
+		const auto [lo, hi] = embd_share(hp, P, r);
+		c.dim = 1;
+		for (int64_t st = 0; st < hp.hc; st++)
+			c.segs.push_back({ st * hp.n_embd + lo, st * hp.n_embd + hi });
+	}
 	return c;
 }
 
@@ -517,14 +545,16 @@ std::pair<int64_t, int64_t> head_rows(int P, int k, int64_t n_vocab)
 	return { n_vocab * k / P, n_vocab * (k + 1) / P };
 }
 
-std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, std::string &why)
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, size_t added, bool head, std::string &why)
 {
 	if (partials.empty())
 		return {};
-	const size_t size = head ? 8 : partials[0].size();
+	if (head)
+		added = 0;
 	for (const auto &p : partials)
-		if (p.size() != size || size % sizeof(float)) {
-			why = "a partial sum of " + std::to_string(p.size()) + " bytes, not " + std::to_string(size);
+		if (head ? p.size() != 8 : p.size() < added || added % sizeof(float)) {
+			why = "a partial sum of " + std::to_string(p.size()) + " bytes, " +
+			      (head ? std::string("not 8") : "of which " + std::to_string(added) + " to add");
 			return {};
 		}
 	if (head) {
@@ -538,11 +568,14 @@ std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials
 		}
 		return partials[best];
 	}
-	const size_t n = size / sizeof(float);
+	std::vector<char> out;
 	std::vector<const float *> in;
-	for (const auto &p : partials)
-		in.push_back((const float *)p.data());
-	std::vector<char> out(size);
-	add_partials((float *)out.data(), in, n);
+	for (const auto &p : partials) {
+		out.insert(out.end(), p.begin(), p.end() - (long)added);
+		in.push_back((const float *)(p.data() + p.size() - added));
+	}
+	const size_t own = out.size();
+	out.resize(own + added);
+	add_partials((float *)(out.data() + own), in, added / sizeof(float));
 	return out;
 }

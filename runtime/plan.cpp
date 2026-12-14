@@ -82,6 +82,18 @@ Plan read_plan(const std::string &path)
 					die("plan %s: graph_cap <MiB> or none: %s", path.c_str(), line.c_str());
 				p.graph_cap = (int64_t)(mib * 1048576);
 			}
+		} else if (k == "division") {
+			std::string v;
+			in >> v;
+			for (size_t at = 0; at < v.size();) {
+				const size_t comma = std::min(v.find(',', at), v.size());
+				char *end = nullptr;
+				const long f = strtol(v.c_str() + at, &end, 10);
+				if (end != v.c_str() + comma || f < 1 || (!p.division.empty() && f <= p.division.back()))
+					die("plan %s: division <first layers of stages 1 to G - 1, rising>: %s", path.c_str(), line.c_str());
+				p.division.push_back((int)f);
+				at = comma + 1;
+			}
 		} else if (k == "multicast") {
 			int loop = 0;
 			in >> p.multicast_port >> p.multicast_ttl >> loop;
@@ -127,6 +139,8 @@ Plan read_plan(const std::string &path)
 	}
 	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != N || p.model.empty() || p.dir.empty())
 		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
+	if (!p.division.empty() && (int)p.division.size() != G - 1)
+		die("plan %s: a division of %d stages: %d first layers, not %zu", path.c_str(), G, G - 1, p.division.size());
 	if (P > 1 && p.multicast_port <= 0)
 		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
 	if (p.threads > 1 && p.dev.padded())

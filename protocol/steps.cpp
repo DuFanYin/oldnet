@@ -5,11 +5,13 @@
 // from the step before), for the other stages what the stage before hands on. At each all-reduce the
 // compute side gives this shard's partial sum and waits for the sum of the stage's; the protocol gathers
 // the other shards' partial sums and has the compute side add them, which gives the sum back to be kept in
-// their place (or takes the sum from a node that has it). Where that saves time (allreduce_in_slices) the partial
-// sums go in slices, one to each shard of the stage: a node gathers its rank's slice of every shard's partial sum,
-// has the compute side add them, and gives the stage that slice of the sum; with every slice of the sum, the
-// compute side goes on with the sum. Each node's link down then carries 2 (P - 1) / P of a partial sum at an
-// all-reduce, not P - 1 of them. A step waiting at an all-reduce does not hold up
+// their place (or takes the sum from a node that has it). A partial sum's first bytes may be the node's own (its
+// share of a value put together, partial_out), which the sum takes as they are, in rank order: an all-reduce of
+// shares alone is an all-gather, one trip. Where that saves time (allreduce_in_slices) the partial sums go in
+// slices, one to each shard of the stage: a node gathers its rank's slice of every shard's partial sum (of what is
+// added), has the compute side add them, and gives the stage that slice of the sum, its own bytes before it; with
+// every slice of the sum, the compute side goes on with the sum. Each node's link down then carries 2 (P - 1) / P
+// of what is added at an all-reduce, not P - 1 times. A step waiting at an all-reduce does not hold up
 // another request's step: the compute side takes them as independent (yielding, which is all that keeps several
 // requests from deadlocking). In the last stage a step whose head runs has one more all-reduce: each
 // shard's partial sum is the best token of its rows of the head, and the best of the partial sums is the step's
@@ -150,7 +152,7 @@ RequestState *NodeProtocol::computing_step(uint32_t load_epoch_, uint32_t req_id
 }
 
 void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, uint32_t allreduce,
-		    std::vector<char> &&partial, bool sum)
+		    std::vector<char> &&partial, size_t own)
 {
 	now = t;
 	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
@@ -159,7 +161,8 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 	RequestState &c = *cp;
 	c.computing.allreduce = (int)allreduce;
 	c.computing.bytes = partial.size();
-	c.computing.sliced = sum && allreduce_in_slices(lay, link, set, partial.size());
+	c.computing.own = std::min(own, partial.size());
+	c.computing.sliced = allreduce_in_slices(lay, link, set, partial.size(), c.computing.own);
 	auto value = [&](std::vector<char> &&d) {
 		Value v;
 		v.data = std::move(d);
@@ -172,11 +175,14 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 	if (!c.computing.sliced) {
 		const Name n{ V_PARTIAL, (uint8_t)allreduce, shard, step };
 		made_value(c, n, c.kept.vals[n] = value(std::move(partial)));
-	} else {		// its slices, each a value: kept, each but its own rank's pushed to the shard of its rank
+	} else {		// its slices of what is added, each a value (its own rank's after this node's own): kept, each but
+				// its own rank's pushed to the shard of its rank
+		const size_t o = c.computing.own, added = partial.size() - o;
 		for (int s = 0; s < lay.P; s++) {
-			const ByteRange sl = slice_of(partial.size(), s, lay.P);
-			c.kept.vals[Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(s + 1) }] =
-				value(std::vector<char>(partial.begin() + (long)sl.at, partial.begin() + (long)(sl.at + sl.size)));
+			const ByteRange sl = slice_of(added, s, lay.P);
+			std::vector<char> d(partial.begin(), partial.begin() + (long)(s == lay.rank(shard) ? o : 0));
+			d.insert(d.end(), partial.begin() + (long)(o + sl.at), partial.begin() + (long)(o + sl.at + sl.size));
+			c.kept.vals[Name{ V_PARTIAL, (uint8_t)allreduce, shard, step, (uint8_t)(s + 1) }] = value(std::move(d));
 		}
 		push_slices(c, allreduce, step);
 		for (int s = 0; s < lay.P; s++) {	// the nodes promised a slice (promise)
@@ -191,11 +197,12 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 
 // What an all-reduce puts on a node's busiest link, each piece with its header (a value goes in pieces of a datagram;
 // from one node, with its parity: parity_to). Whole: a node's link down takes the stage's other P - 1
-// partial sums (its link up its own once: a multicast). In slices: a pusher's link up takes a slice of its partial sum
-// for each node of each other shard (ceil(N / S) a shard at most) and its slice of the sum once (a multicast); each
-// node's link down a slice of each other shard's partial sum and each other slice of the sum, from each of the
-// shard's nodes that push a slice (two: NodeProtocol::pushers_of).
-double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices)
+// partial sums (its link up its own once: a multicast). In slices (of what is added: a partial sum after its own
+// bytes): a pusher's link up takes a slice of its partial sum for each node of each other shard (ceil(N / S) a shard
+// at most) and its slice of the sum, its own bytes before it, once (a multicast); each node's link down a slice of
+// each other shard's partial sum and each other slice of the sum, from each of the shard's nodes that push a slice
+// (two: NodeProtocol::pushers_of).
+double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
 	auto sent = [&](size_t b, int from) {	// a value of b bytes from `from` nodes
@@ -206,22 +213,24 @@ double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings 
 	if (!slices)
 		return (P - 1) * sent(bytes, 1);
 	const int from = std::max(1, std::min(per_shard, std::max(set.pushers, 2)));
-	const double slice = sent(slice_of(bytes, P - 1, P).size, from) / from;	// the largest slice, from one of them
-	return std::max(per_shard * (P - 1) + 1, from * 2 * (P - 1)) * slice;
+	auto one = [&](size_t b) { return sent(b, from) / from; };	// a value from one of them
+	const size_t a = slice_of(bytes - own, P - 1, P).size;		// the largest slice
+	return std::max(per_shard * (P - 1) * one(a) + one(own + a), from * (P - 1) * (one(a) + one(own + a)));
 }
 
 // An all-reduce goes in slices where they take a node's busiest link less time than the partial sums whole, by more
 // than scatter_ms: the slices' sums go out a trip after the slices, once added. So never with P = 2 (a node's links
 // carry as much, and a trip more), nor where a pusher's link up takes more for the nodes of the other shards than
 // a node's link down saves (P = 3, three nodes a shard), nor a partial sum of a few datagrams at a small P (a decode
-// step's 8 KB with P = 3 saves 0.5 ms at 100 Mbit at most); with 16 shards a stage, every one of a partial sum. Only a
-// sum, added word by word (partial_out's sum): the head's, whose best is taken, goes whole. Every node of the stage
-// has a partial sum of the same size at an all-reduce, and the same layout: they all choose alike.
-bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes)
+// step's 8 KB with P = 3 saves 0.5 ms at 100 Mbit at most); with 16 shards a stage, every one of a partial sum. Only
+// what is added word by word (after a node's own bytes: partial_out) is sliced: the head's best token, all its own,
+// goes whole, as a value put together of the nodes' shares alone. Every node of the stage has a partial sum of the
+// same size and own bytes at an all-reduce, and the same layout: they all choose alike.
+bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes, size_t own)
 {
-	if (!set.allreduce_scatter || lay.P < 2 || bytes % 4 || bytes / 4 < (size_t)lay.P)
+	if (!set.allreduce_scatter || lay.P < 2 || own > bytes || (bytes - own) % 4 || (bytes - own) / 4 < (size_t)lay.P)
 		return false;
-	const double saved = allreduce_link_bytes(lay, link, set, bytes, false) - allreduce_link_bytes(lay, link, set, bytes, true);
+	const double saved = allreduce_link_bytes(lay, link, set, bytes, false, own) - allreduce_link_bytes(lay, link, set, bytes, true, own);
 	return saved * 8 / (link.mbit * 1e3) > set.scatter_ms;
 }
 
@@ -279,14 +288,16 @@ void NodeProtocol::try_sum(RequestState &c)
 }
 
 // An all-reduce in slices: this node's rank's slice of the sum, of that slice of every shard's partial sum (added by the
-// compute side, given back: slice_made), or from a node of its shard that has it; then the other slices of the sum,
-// from the nodes of their shards (or any node that has them). With every slice of the sum here, the compute side
-// goes on with the sum, its slices one after another.
+// compute side, its own bytes before it, given back: slice_made), or from a node of its shard that has it; then the
+// other slices of the sum, from the nodes of their shards (or any node that has them). With every slice of the sum
+// here, the compute side goes on with the sum: the slices' own bytes in rank order, then what they added, one after
+// another.
 void NodeProtocol::try_slices(RequestState &c)
 {
 	const int g = lay.stage(shard), r = lay.rank(shard);
 	const uint32_t j = (uint32_t)c.computing.allreduce;
 	const int32_t i = c.computing.step;
+	const size_t own = c.computing.own, added = c.computing.bytes - own;
 	auto sum = [&](int s) { return Name{ V_SUM, (uint8_t)j, g, i, (uint8_t)(s + 1) }; };
 	if (!c.kept.vals.count(sum(r))) {
 		if (c.computing.adding == (int)j) {
@@ -300,9 +311,9 @@ void NodeProtocol::try_slices(RequestState &c)
 				return;
 			}
 		measure();
-		const size_t size = slice_of(c.computing.bytes, r, lay.P).size;
+		const size_t size = slice_of(added, r, lay.P).size;
 		for (int kk = 0; kk < lay.P; kk++)
-			if (c.kept.vals.at(slice(kk)).data.size() != size) {	// one is not of this all-reduce: the
+			if (c.kept.vals.at(slice(kk)).data.size() != size + (kk == r ? own : 0)) {	// one is not of this all-reduce: the
 										// others' go, pulled again
 				logf("WRONG: request %u step %d all-reduce %u: the slices of the partial sums do not add up", c.id, i, j);
 				for (int k = 0; k < lay.P; k++)
@@ -326,24 +337,29 @@ void NodeProtocol::try_slices(RequestState &c)
 		wait_for(c);	// meanwhile, the other slices of the sum
 		return;
 	}
-	std::vector<char> whole;
-	whole.reserve(c.computing.bytes);
+	std::vector<const std::vector<char> *> slices;
 	for (int s = 0; s < lay.P; s++) {
 		auto it = c.kept.vals.find(sum(s));
 		if (it == c.kept.vals.end()) {
 			wait_for(c);
 			return;
 		}
-		if (it->second.data.size() != slice_of(c.computing.bytes, s, lay.P).size) {	// not of this all-reduce: it
-												// goes, pulled again
+		if (it->second.data.size() != own + slice_of(added, s, lay.P).size) {	// not of this all-reduce: it goes,
+											// pulled again
 			logf("WRONG: request %u step %d all-reduce %u: slice %d of the sum is %zu bytes", c.id, i, j, s,
 			     it->second.data.size());
 			c.kept.vals.erase(it);
 			wait_for(c);
 			return;
 		}
-		whole.insert(whole.end(), it->second.data.begin(), it->second.data.end());
+		slices.push_back(&it->second.data);
 	}
+	std::vector<char> whole;
+	whole.reserve(lay.P * own + added);
+	for (const std::vector<char> *d : slices)
+		whole.insert(whole.end(), d->begin(), d->begin() + (long)own);
+	for (const std::vector<char> *d : slices)
+		whole.insert(whole.end(), d->begin() + (long)own, d->end());
 	summed_slices(c, j);
 	cmp.sum_in(c.id, c.state.version, i, j, std::move(whole));
 }

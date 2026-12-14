@@ -7,7 +7,8 @@
 //                                                  the checks; not given: from the run's facts, run.cpp)
 //                     [--set name=value]...  (the protocol's settings, protocol/settings.h)
 //                     the network: [--loss 0] [--jitter 0] [--dup P] [--late P] [--late-s 5] [--rate-mbit 100]
-//                     the compute side: [--step-ms 260] [--allreduces 2] [--cb-ms 1] [--late-cb P] [--mem-mb M] [--mem-gbs 0.4]
+//                     the compute side: [--step-ms 260] [--allreduces 2] [--own-bytes 0] [--cb-ms 1] [--late-cb P] [--mem-mb M]
+//                                       [--mem-gbs 0.4]
 //                                       [--load-ms 15000] [--fetch-ms 12000] [--storage-mbs 20] [--storage-ms 0]
 //                                       [--tiny-states]
 //                                       [--cold] [--slow N]...

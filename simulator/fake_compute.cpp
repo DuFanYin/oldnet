@@ -343,9 +343,12 @@ void Simulation::piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_
 		return;
 	}
 	std::vector<char> partial;
-	if (r.allreduces_done < regular())	// this shard's partial sum: what any node of the shard would give
-		partial = model::partial_value(model::partial(f.states[req_id].hash, r.acc, r.allreduces_done), host.partial_bytes * r.job.T, lay.P);
-	else {			// the head: the best token of this shard's rows
+	if (r.allreduces_done < regular()) {	// this shard's partial sum: what any node of the shard would give
+		r.own = std::min(host.own_bytes, host.partial_bytes) * r.job.T;
+		partial = model::partial_value(model::partial(f.states[req_id].hash, r.acc, r.allreduces_done), host.partial_bytes * r.job.T,
+					       r.own, lay.P);
+	} else {		// the head: the best token of this shard's rows, all its own
+		r.own = 8;
 		const model::Best b = model::head(r.acc, lay.rank(f.shard), lay.P, host.vocab);
 		partial.resize(8);
 		memcpy(partial.data(), &b.token, 4);
@@ -354,32 +357,34 @@ void Simulation::piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_
 	const uint32_t allreduce = (uint32_t)r.allreduces_done++, state_version = r.job.state_version, load_epoch = f.load_epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
-	const bool sum = (int)allreduce < regular();	// not the head's: its best is taken
-	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, sum, partial = std::move(partial)](NodeProtocol &k) mutable {
-		k.partial_out(now, load_epoch, req_id, state_version, step, allreduce, std::move(partial), sum);
+	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, own = r.own, partial = std::move(partial)](NodeProtocol &k) mutable {
+		k.partial_out(now, load_epoch, req_id, state_version, step, allreduce, std::move(partial), own);
 	});
 	schedule(n);
 }
 
-// An all-reduce's sum: of partial sums, a value of a partial sum's size whose every slice says the hash of that slice
-// of the partial sums in rank order (fake_model.h); of the head's partial sums, the best of them. A function of the
-// partial sums alone. The step goes on with it, and it is given back to the protocol at once (as the runtime's comes
-// before the step's next partial sum).
+// An all-reduce's sum: of partial sums, their own bytes in rank order (as many as the step waiting gave its own), then
+// a value of the rest's size whose every slice says the hash of that slice of the partial sums in rank order
+// (fake_model.h); of the head's partial sums, the best of them. A function of the partial sums alone. The step goes on
+// with it, and it is given back to the protocol at once (as the runtime's comes before the step's next partial sum).
 void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
+	const FakeCompute::Step *r = waiting_at(req_id, state_version, step, allreduce);
 	std::vector<char> out;
 	bool ok = !partials.empty();
 	for (const auto &p : partials)
 		ok = ok && p.size() == partials[0].size();
 	if (ok && (int)allreduce < sim.regular()) {
-		const size_t n = partials[0].size();
-		out.assign(n < 8 ? 8 : n, 0);
+		const size_t n = partials[0].size(), own = std::min(r ? r->own : 0, n), added = n - own;
+		for (const auto &p : partials)
+			out.insert(out.end(), p.begin(), p.begin() + (long)own);
+		out.resize(std::max<size_t>(out.size() + added, 8), 0);
 		for (int s = 0; s < sim.lay.P; s++) {
-			const ByteRange sl = slice_of(n, s, sim.lay.P);
+			const ByteRange sl = slice_of(added, s, sim.lay.P);
 			std::vector<const char *> ps;
 			for (const auto &p : partials)
-				ps.push_back(p.data() + sl.at);
-			model::put(out, sl.at, sl.size, model::slice_sum(ps, sl.size));
+				ps.push_back(p.data() + own + sl.at);
+			model::put(out, partials.size() * own + sl.at, sl.size, model::slice_sum(ps, sl.size));
 		}
 	} else if (ok) {
 		out.assign(8, 0);
@@ -401,7 +406,7 @@ void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t st
 		sim.log(buf);
 		return;
 	}
-	if (!waiting_at(req_id, state_version, step, allreduce))
+	if (!r)
 		return;
 	const uint32_t load_epoch = sim.nodes[id].compute.load_epoch;
 	sim.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, s = out]() mutable {
@@ -410,14 +415,19 @@ void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t st
 	sum_in(req_id, state_version, step, allreduce, std::move(out));
 }
 
-// A slice of an all-reduce's partial sums: that slice of the sum (as add makes it), given back to the protocol at once;
-// the step waits on for the sum
+// A slice of an all-reduce's partial sums: that slice of the sum (as add makes it), its own rank's own bytes before
+// it, given back to the protocol at once; the step waits on for the sum
 void Simulation::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
 			      std::vector<std::vector<char>> &&slices)
 {
-	bool ok = !slices.empty() && (int)allreduce < sim.regular();
-	for (const auto &p : slices)
-		ok = ok && p.size() == slices[0].size();
+	const FakeCompute::Step *r = waiting_at(req_id, state_version, step, allreduce);
+	if (!r)		// nothing to add for (its own bytes are the step's)
+		return;
+	const size_t own = r->own;
+	bool ok = slices.size() > slice && (int)allreduce < sim.regular();
+	const size_t n = ok ? slices[slice].size() - std::min(own, slices[slice].size()) : 0;	// a slice's, to add
+	for (size_t k = 0; ok && k < slices.size(); k++)
+		ok = slices[k].size() == n + (k == slice ? own : 0);
 	if (!ok) {
 		char buf[200];
 		snprintf(buf, sizeof(buf), "node %d: WRONG: request %u step %d all-reduce %u: slices given that do not add up", id,
@@ -425,14 +435,12 @@ void Simulation::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int3
 		sim.log(buf);
 		return;
 	}
-	if (!waiting_at(req_id, state_version, step, allreduce))
-		return;
-	const size_t n = slices[0].size();
 	std::vector<const char *> ps;
-	for (const auto &p : slices)
-		ps.push_back(p.data());
-	std::vector<char> out(n, 0);
-	model::put(out, 0, n, model::slice_sum(ps, n));
+	for (size_t k = 0; k < slices.size(); k++)
+		ps.push_back(slices[k].data() + (k == slice ? own : 0));
+	std::vector<char> out(slices[slice].begin(), slices[slice].begin() + (long)own);
+	out.resize(own + n, 0);
+	model::put(out, own, n, model::slice_sum(ps, n));
 	const uint32_t load_epoch = sim.nodes[id].compute.load_epoch;
 	sim.later_for(id, 0, [this, load_epoch, req_id, state_version, step, allreduce, slice, s = std::move(out)]() mutable {
 		sim.nodes[id].protocol->slice_made(sim.now, load_epoch, req_id, state_version, step, allreduce, slice, std::move(s));
@@ -459,7 +467,7 @@ void Simulation::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t
 	FakeCompute::Step &r = *rp;
 	r.waiting = false;
 	if ((int)allreduce < sim.regular()) {
-		r.acc = mix64(r.acc, model::sum_said(sum, sim.lay.P));
+		r.acc = mix64(r.acc, model::sum_said(sum, r.own, sim.lay.P));
 		r.ready = true;
 		sim.schedule(id);
 		return;
@@ -520,7 +528,8 @@ void Simulation::late_callback(int n, const FakeCompute::Step &r)
 	later_for(n, (uint64_t)(host.step_ms * 1e6 * rng_cb[n].uniform()), [this, n, job, load_epoch, allreduce, acc] {
 		NodeProtocol &k = *nodes[n].protocol;
 		if (allreduce < regular())
-			k.partial_out(now, load_epoch, job.req_id, job.state_version, job.step, (uint32_t)allreduce, model::bytes(acc, host.partial_bytes * job.T));
+			k.partial_out(now, load_epoch, job.req_id, job.state_version, job.step, (uint32_t)allreduce, model::bytes(acc, host.partial_bytes * job.T),
+				      std::min(host.own_bytes, host.partial_bytes) * job.T);
 		Done d;
 		if (!lay.last_stage(nodes[n].compute.shard))
 			d.hidden = model::bytes(model::hidden(acc), host.hidden_bytes * job.T);

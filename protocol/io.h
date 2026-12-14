@@ -71,18 +71,19 @@ struct Net {
 // says so with NodeProtocol::lost: the protocol takes it that the request's state is gone.
 struct Compute {
 	virtual ~Compute() = default;
-	// one step; then NodeProtocol::partial_out at each all-reduce (saying whether it is a sum: not the head's),
-	// NodeProtocol::done at its end
+	// one step; then NodeProtocol::partial_out at each all-reduce (saying which of its bytes are its own, not
+	// added), NodeProtocol::done at its end
 	virtual void compute(Job &&j) = 0;
 	// The all-reduce the step waits at: the stage's partial sums, in rank order and of one size (this node's own
-	// among them), which the compute side adds (the same bits on every node, whatever its state), goes on with
-	// and gives back (NodeProtocol::sum_made); or their sum, from a node that has it (put together of its
-	// slices, when the partial sums go in slices)
+	// among them), which the compute side adds (their own bytes in rank order, then the rest added; the same bits
+	// on every node, whatever its state), goes on with and gives back (NodeProtocol::sum_made); or their sum,
+	// from a node that has it (put together of its slices, when the partial sums go in slices)
 	virtual void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) = 0;
 	virtual void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) = 0;
 	// Slice `slice` of the partial sums of the all-reduce the step waits at (msg.h, slice_of), in rank order and of
-	// one size, which the compute side adds as add does and gives back (NodeProtocol::slice_made); the step
-	// waits on for the sum (sum_in)
+	// one size but the slice's own rank's, its own bytes before it, which the compute side adds as add does (that
+	// node's own bytes, then the slices added) and gives back (NodeProtocol::slice_made); the step waits on for the
+	// sum (sum_in)
 	virtual void add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
 			       std::vector<std::vector<char>> &&slices) = 0;
 	virtual void forget(uint32_t req_id) = 0;		// its state goes, and its step being computed

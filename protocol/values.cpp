@@ -786,12 +786,17 @@ bool NodeProtocol::passed(const RequestState &c, const Name &n, int x) const
 // nodes that send it to this node: every node pieces of it came from, and every node that pushes it by the records
 // (a slice: two, pushers_of; a copy from one may still come when the other's is lost), made it and has passed it,
 // none being the node it was last pulled from (its answer leaves when the pull comes), and one of them is known to
-// have. That node (which has it), or -1.
+// have. That node (which has it), or -1. Passed: something it made after t came from it (made_by), or it said
+// straight that it has t, none of it on its way from it (said_has): it says so only once its push of t here has left
+// its link up, and its datagrams to this node keep their order, so what came of t came before its answer.
 int NodeProtocol::sender_passed(const RequestState &c, const Name &t) const
 {
 	auto f = c.wait.from.find(t);
 	const int pulled = f != c.wait.from.end() ? f->second.node : -1;
-	auto sent_all = [&](int x) { return x != pulled && passed(c, t, x); };
+	auto said = c.wait.said_has.find(t);
+	auto sent_all = [&](int x) {
+		return x != pulled && (passed(c, t, x) || (said != c.wait.said_has.end() && said->second.count(x)));
+	};
 	int by = -1;
 	if (auto k = c.kept.coming.find(t); k != c.kept.coming.end()) {
 		if (k->second.from.empty())

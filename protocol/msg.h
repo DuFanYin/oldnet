@@ -58,18 +58,22 @@ enum ValueKind : uint8_t {
 	V_HIDDEN,	// H(g, i): what stage g hands on after step i; at = g. Data: int32 the prompt's
 			// steps, int32 the last step, int32 x T the step's tokens, then the bytes;
 			// FINAL and AGAIN in flags
-	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum; at the
+	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum: its
+			// own bytes first, which the sum takes as they are, in rank order (the shard's share of
+			// a value put together), then what is added (NodeProtocol::partial_out); at the
 			// last stage's last all-reduce of a step whose head runs, the best token of the
-			// shard's rows and its logit (the "sum" is the best of them). A partial sum in
-			// slices (allreduce_in_slices) goes in P (slice_of): A(q, j, i, s), slice s of it, goes to
-			// the nodes of the stage's shard of rank s, which add slice s of every shard's
-			// partial sum and give the stage that slice of the sum (V_SUM)
+			// shard's rows and its logit, all its own (the "sum" is the best of them). A partial sum in
+			// slices (allreduce_in_slices) goes in P (slice_of, of what is added): A(q, j, i, s), slice s
+			// of it (shard q's own bytes before it when s is q's rank), goes to the nodes of the
+			// stage's shard of rank s, which add slice s of every shard's partial sum and give the
+			// stage that slice of the sum, their own bytes before it (V_SUM)
 	V_REQ,		// the request itself (pulled by a node of stage 0 that lacks it)
-	V_SUM,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i, added in rank order;
-			// at = g. It stands for each of the partial sums: a node that has the sum gives it when
-			// a partial sum is pulled. Of partial sums in slices, S(g, j, i, s): slice s of the
-			// sum, which the nodes of the stage's shard of rank s make and the whole stage takes
-			// (the sum is its P slices one after another); it stands for slice s of each partial sum
+	V_SUM,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i: their own bytes in
+			// rank order, then the rest added in rank order; at = g. It stands for each of the
+			// partial sums: a node that has the sum gives it when a partial sum is pulled. Of partial
+			// sums in slices, S(g, j, i, s): slice s of the sum, which the nodes of the stage's shard
+			// of rank s make and the whole stage takes (the sum is the P slices' own bytes one after
+			// another, then the rest of each); it stands for slice s of each partial sum
 	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (D1); at = q. It comes as a K_CHECKPOINT,
 			// pushed or pulled, its pieces of one node's copy (the tokens it carries are that node's)
 	V_STATE,	// Z(q, i): a node of shard q's whole state after step i, given to a node of q that asked for
@@ -91,9 +95,9 @@ inline uint64_t name_key(const Name &n)
 	return ((((uint64_t)n.kind * 257 + n.allreduce) * 257 + n.slice) << 40) ^ ((uint64_t)(uint32_t)n.at << 20) ^ (uint64_t)(uint32_t)n.step;
 }
 
-// Slice s of P of a value of `bytes` bytes, a partial sum or a sum (whole 4-byte words, as the sum is of floats):
-// its first byte and its size. Slice s of a sum is the sum of slice s of the partial sums, added word by word in
-// rank order: the same bits as the sum's slice s (model.h's add_partials).
+// Slice s of P of `bytes` bytes, what is added of a partial sum or of a sum (whole 4-byte words, as the sum is of
+// floats): its first byte and its size. Slice s of a sum is the sum of slice s of the partial sums, added word by word
+// in rank order: the same bits as the sum's slice s (model.h's add_partials).
 struct ByteRange {
 	size_t at, size;
 };

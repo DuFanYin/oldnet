@@ -67,10 +67,41 @@ struct StepOut {
 	StepTimes times;
 };
 
-// A split layer's all-reduce (docs/compute.md, Split layers): every node of the layer gives its
-// partial result and gets back the sum of all of them, added in rank order 0..P-1, so that it is
-// the same on every node. il: the layer; k: 0 after the mixer, 1 after the experts.
-// sum returns false if the step is to be left (the state it was computed on is given up).
+// A split layer's all-reduces, in the order its step reaches them (docs/compute.md, Split layers): the PLE layer's, in
+// its layer with P > 1 (has_allreduce): the PLE value put together of the nodes' shares (a node's own, [n_embd / P, T]),
+// then per stream the key's squares and its products with the query of the node's share, added ([2 hc, T]: G::ple_part);
+// the attention mix's projection down of this node's share's inputs (embd_share; [hc_lr + hc, T]: the sum is the whole
+// projection); the mixer's input, put together of the nodes' shares of the mixed stream (a node's own, [n_embd / P,
+// T]: an all-gather; the value [n_embd, T]); the mixer's partial sum; the FFN mix's projection down, as the
+// attention's; the FFN's input, put together as the mixer's, then the router's logits of that share's inputs, added
+// ([n_expert, T]); the experts' partial sum, the shared expert's rows with them. AR_KINDS: how many kinds. A step's
+// are numbered in its order from 0, the head's after them (allreduce_number).
+enum Allreduce { AR_PLE, AR_ATTN_MIX, AR_ATTN_IN, AR_MIXER, AR_FFN_MIX, AR_FFN_IN, AR_EXPERTS, AR_KINDS };
+// all-reduce k's value: its floats a token
+int64_t allreduce_floats(const Hparams &hp, int k);
+// ... of them, each node's own share of P (which the value takes as it is, in rank order): n_embd / P of the PLE value,
+// of the mixer's input and of the FFN's, else none. A node's partial sum is its own share, then the rest of the value,
+// added.
+int64_t allreduce_own_floats(const Hparams &hp, int P, int k);
+// ... a node's partial sum of it: its own share and the rest
+int64_t allreduce_partial_floats(const Hparams &hp, int P, int k);
+// whether layer il split over P nodes has all-reduce k: every layer each but the PLE layer's, which the PLE layer has
+// with P > 1 (with 1 its layer is computed whole, as llama.cpp computes it)
+bool has_allreduce(const Hparams &hp, int P, int il, int k);
+// the number of layer il's all-reduce k in a step of the layers from first: the step's all-reduces counted in their
+// order from 0. Of layer last + 1 and k 0: the head's, after the layers' (as many as they have)
+uint32_t allreduce_number(const Hparams &hp, int P, int first, int il, int k);
+// A split layer's graphs, in the order its step runs them, cut at its all-reduces and at the router's choice
+// (runner.cpp, Runner::layers): their keys' places (graph_cache.h) are LAYER_GRAPHS a layer, LAYER_GRAPHS * il and
+// the graph's, the last graph's LAYER_GRAPHS * n_layer; a whole step's one graph's -1
+// a layer's: the PLE layer's share (with its all-reduce), the attention mix's projection down, the mixer's input, the
+// mixer (A), the FFN mix's projection down, the FFN's input (B), the router (R), the experts (C)
+enum LayerGraph { GRAPH_PLE, GRAPH_ATTN_MIX, GRAPH_ATTN_IN, GRAPH_A, GRAPH_FFN_MIX, GRAPH_B, GRAPH_R, GRAPH_C, LAYER_GRAPHS };
+
+// A split layer's all-reduce (above): every node of the layer gives its partial result and gets back the value of
+// all of them, the same on every node: their own shares in rank order 0..P-1, then the rest added in rank order. il:
+// the layer; k: which of its all-reduces (Allreduce). sum returns false if the step is to be left (the state it was
+// computed on is given up).
 //
 // A step may yield in sum (and mid-graph: Turn): another thread may run another state's step on the
 // same Runner meanwhile, as long as only one thread uses the Runner at a time (the caller's lock, given
@@ -80,7 +111,9 @@ struct StepOut {
 // waited for) is the step's, padded as the rest of its work.
 struct Exchange {
 	virtual ~Exchange() = default;
-	virtual bool sum(int il, int k, std::vector<float> &partial) = 0;	// [n_embd, T] in, the sum out
+	// partial: allreduce_partial_floats(k) x T in, own of them its own share; the value out (allreduce_floats(k) x T:
+	// the shares in rank order, each T x own / T, then the rest)
+	virtual bool sum(int il, int k, std::vector<float> &partial, size_t own) = 0;
 	virtual bool finish(int, int, std::vector<float> &) { return true; }
 };
 
@@ -115,14 +148,14 @@ struct GraphStats {
 };
 
 // What a Runner keeps of graphs at most, in bytes, as a step begins (graph_cache.h); 0: none. Measured with
-// pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 2.1-2.5 MiB on a
+// pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 1.9-2.3 MiB on a
 // shard with an attention layer (twice as many graphs: a step that completes a QSA block has its own), a
-// prompt's chunk graphs 6-8 MiB; ggml's allocator keeps about 20 KB a graph more of its own, not counted.
+// prompt's chunk graphs 5-7 MiB; ggml's allocator keeps about 20 KB a graph more of its own, not counted.
 // 16 MiB holds one prompt's chunk graphs beside the decode graphs of 3-7 requests, on a node of 200 MiB
 // (docs/results/runtime-240-nodes.md: 167-178 MiB in use with three requests and the decode graphs kept).
 // On a node of many layers one request's graphs are over it alone, and none of that kind are kept (20
-// layers at P = 2: a prompt's chunk graphs 67 MiB, a request's decode graphs 23 MiB at its first step
-// and 53-57 MiB after 40, as more experts per token and QSA's blocks give graphs of their own).
+// layers at P = 2: a prompt's chunk graphs 65-97 MiB, a request's decode graphs up to 54 MiB, as more
+// experts per token and QSA's blocks give graphs of their own).
 constexpr size_t GRAPH_CAP = 16ull << 20;
 
 struct Built;		// a graph and what it takes and gives (built.h)
@@ -157,8 +190,9 @@ struct Runner {
 	void outside(const std::function<uint64_t()> &f);
 
 	// One step. Without an exchange (a node holding whole layers) the step is one graph. With one
-	// (split layers: Model::P nodes per layer, any P including 1) every layer is three graphs, the
-	// mixer's and the experts' partial results summed through ex (runner.cpp). The head, if this
+	// (split layers: Model::P nodes per layer, any P including 1) every layer is seven graphs, its six
+	// all-reduces (Allreduce) through ex between them, and the PLE layer with P > 1 one graph and all-reduce more
+	// before them (runner.cpp). The head, if this
 	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
 	// an all-reduce or mid-graph, the caller having let another state's step use the Runner). A state is
 	// stepped on one Runner, which keeps graphs of its tensors until it goes away: a state goes

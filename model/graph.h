@@ -61,12 +61,23 @@ struct G {
 		ggml_tensor *cur, *inject;
 	};
 
-	// hyper-connection pre-mix: [n_embd, hc, T] -> mixed [n_embd, T] and scatter weights [hc, T]
+	// hyper-connection pre-mix: [n_embd, hc, T] -> mixed [n_embd, T] and scatter weights [hc, T], in three steps
+	// (hc_norm, hc_down, hc_up), which a split layer runs with an all-reduce between the last two.
 	// fused: the sigmoid gate and the stream mean as one op, as llama.cpp does inside the layers.
 	// probe_il: probe hc_norm/hc_gate/hc_mixed of layer probe_il. Only the FFN mix is probed:
 	// llama.cpp gives both mixes of a layer the same names and dump-ref keeps the second one.
 	Mix hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up, bool has_inject, bool fused,
 		   int probe_il = -1);
+	// every stream normed: [hc x n_embd, T]
+	ggml_tensor *hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int probe_il = -1);
+	// the mix's projection down, scaled 1/hc: [hc_lr + hc, T] (with inject, else hc_lr). w_down with the inputs
+	// of a share of n_embd in each stream (split_cut: n = its inputs / hc), from share_lo: the projection of that
+	// share's inputs, a partial sum of the whole's
+	ggml_tensor *hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t share_lo = 0);
+	// the mix of the projection li: w_up with the rows of a share of n_embd in each stream (split_cut: n = its rows
+	// / hc), from share_lo: mixed is that share [n, T], each of its numbers as the whole mix's (fused only)
+	Mix hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused, int probe_il = -1,
+		  int64_t share_lo = 0);
 
 	// res + block * 2*sigmoid(inject), every stream with its own weight (one fused op)
 	ggml_tensor *hc_combine(ggml_tensor *res, ggml_tensor *block, ggml_tensor *inject);
@@ -75,8 +86,10 @@ struct G {
 		ggml_tensor *sel, *wts;		// I32 [n_used, T]: the experts in order; F32 [1, n_used, T]: their weights
 	};
 
-	// the router: every token's n_used experts and their normalized weights
+	// the router: every token's n_used experts and their normalized weights, of the input x or of its logits
+	// [n_expert, T] (the router's product, summed over the nodes of a split layer)
 	Route route(const LayerW &l, ggml_tensor *x, int il);
+	Route route_logits(ggml_tensor *logits, int il);
 
 	// the routed experts: ids [n, T] of the stacked experts held, weights [1, n, T]; their weighted
 	// outputs added in order
@@ -121,6 +134,20 @@ struct G {
 
 	// the PLE layer on res, its n-gram table's rows emb [ple_dim * ple_heads, T] (tables.h)
 	ggml_tensor *ple(const LayerW &l, State &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores);
+	// ... split: of a share of n_embd from share_lo (split_cut: ple_value's rows of it, ple_key's rows of it in each
+	// stream), the value's share [n, T] and per stream the key's sums over the share [2 hc, T]: its squares (hc), then
+	// its products with the key's norm weight and the query (hc). Summed over the shares they give the score
+	// (ple_score): the key's RMS norm and its product with the query are of the whole stream, a sum's scale
+	struct PlePart {
+		ggml_tensor *value, *sums;
+	};
+	PlePart ple_part(const LayerW &l, ggml_tensor *emb, ggml_tensor *res, int64_t share_lo);
+	// the score [1, hc, T] of the key's sums over the whole stream [2 hc, T] (a view may do)
+	ggml_tensor *ple_score(ggml_tensor *sums);
+	// the rest of the PLE layer on res, of the value [n_embd, T] and the score s [1, hc, T]: the gate, the history's
+	// convolution, the residual added
+	ggml_tensor *ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
+			      std::vector<ggml_tensor *> &stores);
 };
 // The output head (this node's rows of it) on the hidden state res [n_embd, hc, T]: logits of
 // every position, or of the last one (the head is per token, so taking the last position first

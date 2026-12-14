@@ -18,7 +18,7 @@ ShardSlot::ShardSlot(const Plan &p, int id_, ggml_backend_t be_, Turns &cpu_, Ho
 	for (int t = 0; t < TAB_N; t++)
 		tables[t] = table_info(g, (TableId)t, true);
 	paths = g.paths;
-	budget = layout_budget(g, plan.lay, plan.link, plan.set, plan.graph_cap, plan.memory, plan.sock);
+	budget = plan_budget(g, plan);
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
 	if (!plan.products.empty() && !costs.parse(plan.products, why))
@@ -129,6 +129,10 @@ void ShardSlot::read(const Ask &a)
 		cpu.unlock();
 		return;
 	}
+	// a value's name holds the number of its all-reduce in a step in a byte (protocol/msg.h), the head's the last
+	const uint32_t allreduces = allreduce_number(model->hp, plan.lay.P, slice.first, slice.last + 1, 0);
+	if (plan.lay.P > 1 && allreduces > 255)
+		die("node: shard %d: %u all-reduces a step before the head's: a value's name numbers 0 to 255", a.shard, allreduces);
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
 	if (plan.lay.first_stage(a.shard) && !plan.lay.holds_tables(id)) {	// its rows from those that hold them

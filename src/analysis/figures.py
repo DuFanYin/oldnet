@@ -625,7 +625,7 @@ def fig_engine_throughput():
     save(fig, "engine_throughput")
 
 
-# ---------------------------------------------------------------- the first part: the fewest nodes are the fastest
+# ---------------------------------------------------------------- the first part: the fastest layout for one stream
 
 DUO_NODES = (224, 240, 256, 384, 512, 640)   # 16 nodes a stage; 224 = 14 stages of at most 3 layers, the fewest
                                              # that fit; 640 = 40 stages of one layer, the most without replicas

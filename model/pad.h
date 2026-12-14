@@ -194,7 +194,9 @@ private:
 	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op
 	ggml_cgraph *one = nullptr;
-	std::vector<const ggml_tensor *> products() const;	// of the weights, those a product may read
+	// of the weights, those a product may read: any, a vector too (the shared expert's gate is one row, and once
+	// the router is cut no matrix of the node's has its kind: f32 rows of n_embd)
+	std::vector<const ggml_tensor *> products() const;
 	void add(uint64_t ns);			// padding, added to when the work is due
 	// work of host ns of CPU, compute ns on the device, over (running an op alone), cold bytes read from
 	// the device's memory: the roofline added to when the work is due; returns the padding

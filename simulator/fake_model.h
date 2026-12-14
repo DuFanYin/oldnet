@@ -5,10 +5,12 @@
 //
 // A shard's state of a request is a hash, at first of the shard. A step's input (its position,
 // its tokens, what the stage before handed on) is the same on every shard of a stage. At each all-reduce a
-// shard's partial sum is a hash of its state and of the step so far, said in each of its P slices (as the protocol
-// cuts it: protocol/msg.h, slice_of); slice s of the sum is a hash of slice s of the partial sums in rank order (a
-// value of a slice's size that says it): as a sum added word by word, the sum's slice is the sum of the slices, so
-// the sum is the same bits whether added whole or slice by slice. The step takes in what each slice of the sum says.
+// shard's partial sum is a hash of its state and of the step so far, said in its own bytes (HostConfig::own_bytes: its
+// share, which the sum takes as it is) and in each of the P slices of the rest (as the protocol cuts it:
+// protocol/msg.h, slice_of); the sum is the partial sums' own bytes in rank order, then slice by slice a hash of that
+// slice of the partial sums in rank order (a value of a slice's size that says it): as a sum added word by word, the
+// sum's slice is the sum of the slices, so the sum is the same bits whether added whole or slice by slice. The step
+// takes in what each node's own bytes and each slice of the sum say.
 // What the stage hands on is a hash of the step at its end, the same on every shard; a shard's
 // state takes the step in. In the last stage a step whose head runs has one more all-reduce: a shard's partial sum
 // is the best token of its rows and its logit, and the best of the partial sums is the step's token.
@@ -85,17 +87,22 @@ inline uint64_t head_of(uint64_t h, size_t n)
 	return x;
 }
 inline void put(std::vector<char> &d, size_t at, size_t n, uint64_t h) { memcpy(d.data() + at, &h, n < 8 ? n : 8); }
-// a partial sum of n bytes that says h: in each of its P slices, h mixed with the slice's number, then zeros
-inline std::vector<char> partial_value(uint64_t h, size_t n, int P)
+// what a partial sum's own bytes say, of the partial sum's hash h
+constexpr uint64_t OWN = 0x6f776e;
+// a partial sum of n bytes, its first own bytes its own, that says h: in its own, h mixed with OWN; in each of the
+// P slices of the rest, h mixed with the slice's number; each then zeros
+inline std::vector<char> partial_value(uint64_t h, size_t n, size_t own, int P)
 {
 	std::vector<char> d(n < 8 ? 8 : n, 0);
+	if (own)
+		put(d, 0, own, mix64(h, OWN));
 	for (int s = 0; s < P; s++) {
-		const ByteRange sl = slice_of(n, s, P);
-		put(d, sl.at, sl.size, mix64(h, (uint64_t)s));
+		const ByteRange sl = slice_of(n - own, s, P);
+		put(d, own + sl.at, sl.size, mix64(h, (uint64_t)s));
 	}
 	return d;
 }
-// the digest of slice s of n bytes of partial_value(h, n, P), without making them
+// the digest of slice s of what is added of partial_value(h, ., ., P), n bytes, without making them
 inline uint64_t digest_of_slice(uint64_t h, size_t n, int s, int P)
 {
 	const ByteRange sl = slice_of(n, s, P);
@@ -109,15 +116,21 @@ inline uint64_t slice_sum(const std::vector<const char *> &slices, size_t n)
 		h = mix64(h, digest(p, n));
 	return h;
 }
-// what a sum says: what each of its P slices says
-inline uint64_t sum_said(const std::vector<char> &sum, int P)
+// what a sum says: what each of the P nodes' own bytes says (own each), then each of the P slices of the rest
+inline uint64_t sum_said(const std::vector<char> &sum, size_t own, int P)
 {
 	uint64_t h = 0;
-	for (int s = 0; s < P; s++) {
-		const ByteRange sl = slice_of(sum.size(), s, P);
+	auto said = [&](size_t at, size_t n) {
 		uint64_t x = 0;
-		memcpy(&x, sum.data() + sl.at, sl.size < 8 ? sl.size : 8);
+		memcpy(&x, sum.data() + at, n < 8 ? n : 8);
 		h = mix64(h, x);
+	};
+	for (int k = 0; k < P && own; k++)
+		said((size_t)k * own, own);
+	const size_t rest = sum.size() - (size_t)P * own;
+	for (int s = 0; s < P; s++) {
+		const ByteRange sl = slice_of(rest, s, P);
+		said((size_t)P * own + sl.at, sl.size);
 	}
 	return h;
 }

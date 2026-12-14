@@ -31,7 +31,8 @@ __attribute__((optimize("fp-contract=off"))) static void hc_post_rows(ggml_tenso
 	}
 }
 
-// dst [n_embd, T] = 1/hc * sum over the streams of x [n_embd, hc, T] * sigmoid(gate [n_embd, hc, T])
+// dst [n, T] = 1/hc * sum over the streams of x [n, hc, T] * sigmoid(gate [n, hc, T]); n: n_embd, or a share of it
+// (x a view of those columns of every stream)
 static void hc_pre_rows(ggml_tensor *dst, int ith, int nth, void *)
 {
 	const ggml_tensor *x = dst->src[0], *g = dst->src[1];
@@ -181,23 +182,52 @@ ggml_tensor *G::grouped_norm(ggml_tensor *x, ggml_tensor *w)
 // probe_il: probe hc_norm/hc_gate/hc_mixed of layer probe_il. Only the FFN mix is probed:
 // llama.cpp gives both mixes of a layer the same names and dump-ref keeps the second one.
 G::Mix G::hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up, bool has_inject, bool fused,
-	   int probe_il)
+		 int probe_il)
+{
+	ggml_tensor *xn = hc_norm(x, w_norm, probe_il);
+	return hc_up(xn, hc_down(xn, w_down), w_up, has_inject, fused, probe_il);
+}
+
+ggml_tensor *G::hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int probe_il)
+{
+	ggml_tensor *xn = ggml_reshape_2d(ctx, grouped_norm(x, w_norm), hp.hc * hp.n_embd, T);
+	return probe_il >= 0 ? probe(xn, "hc_norm", probe_il) : xn;
+}
+
+ggml_tensor *G::hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t share_lo)
+{
+	const int hc = hp.hc;
+	const int64_t n = w_down->ne[0] / hc;	// the share of n_embd projected
+	GGML_ASSERT(n * hc == w_down->ne[0] && share_lo >= 0 && share_lo + n <= hp.n_embd);
+	if (n < hp.n_embd) {	// the share's inputs of every stream, as split_cut cuts w_down
+		ggml_tensor *x3 = ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T);
+		x3 = ggml_view_3d(ctx, x3, n, hc, T, x3->nb[1], x3->nb[2], ggml_row_size(x3->type, share_lo));
+		xn = ggml_reshape_2d(ctx, ggml_cont(ctx, x3), n * hc, T);
+	}
+	return ggml_scale(ctx, ggml_mul_mat(ctx, w_down, xn), 1.0f / hc);
+}
+
+G::Mix G::hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused, int probe_il,
+		int64_t share_lo)
 {
 	auto pr = [&](ggml_tensor *t, const char *n) { return probe_il >= 0 ? probe(t, n, probe_il) : t; };
-	const int hc = hp.hc, hc_dim = hc * hp.n_embd;
-	ggml_tensor *xn = pr(ggml_reshape_2d(ctx, grouped_norm(x, w_norm), hc_dim, T), "hc_norm");
+	const int hc = hp.hc;
+	const int64_t n = w_up->ne[1] / hc;	// the share of n_embd mixed
+	GGML_ASSERT(n * hc == w_up->ne[1] && share_lo >= 0 && share_lo + n <= hp.n_embd && (fused || n == hp.n_embd));
 	ggml_tensor *lo, *inject = nullptr;
-	ggml_tensor *li = ggml_scale(ctx, ggml_mul_mat(ctx, w_down, xn), 1.0f / hc);
 	if (has_inject) {
-		const int64_t n_lo = w_down->ne[1] - hc;
+		const int64_t n_lo = li->ne[0] - hc;
 		lo = ggml_view_2d(ctx, li, n_lo, T, li->nb[1], 0);
 		inject = ggml_view_2d(ctx, li, hc, T, li->nb[1], ggml_row_size(li->type, n_lo));
 	} else
 		lo = li;
 	ggml_tensor *gate = pr(ggml_mul_mat(ctx, w_up, ggml_silu(ctx, lo)), "hc_gate");
 	if (fused) {		// ggml_dsv4_hc_pre_gated(x, gate, 1 / hc), faster (hc_pre_rows)
-		ggml_tensor *args[2] = { ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T), ggml_reshape_3d(ctx, gate, hp.n_embd, hc, T) };
-		return { pr(ggml_custom_4d(ctx, GGML_TYPE_F32, hp.n_embd, T, 1, 1, args, 2, hc_pre_rows, GGML_N_TASKS_MAX, nullptr),
+		ggml_tensor *x3 = ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T);
+		if (n < hp.n_embd)	// the share's columns of every stream
+			x3 = ggml_view_3d(ctx, x3, n, hc, T, x3->nb[1], x3->nb[2], ggml_row_size(x3->type, share_lo));
+		ggml_tensor *args[2] = { x3, ggml_reshape_3d(ctx, gate, n, hc, T) };
+		return { pr(ggml_custom_4d(ctx, GGML_TYPE_F32, n, T, 1, 1, args, 2, hc_pre_rows, GGML_N_TASKS_MAX, nullptr),
 			    "hc_mixed"),
 			 inject };
 	}
@@ -222,8 +252,13 @@ ggml_tensor *G::hc_combine(ggml_tensor *res, ggml_tensor *block, ggml_tensor *in
 // the router: every token's n_used experts and their normalized weights
 G::Route G::route(const LayerW &l, ggml_tensor *x, int il)
 {
+	return route_logits(ggml_mul_mat(ctx, l.gate_inp, x), il);
+}
+
+G::Route G::route_logits(ggml_tensor *logits, int il)
+{
 	const int n_used = hp.n_used;
-	ggml_tensor *probs = probe(ggml_soft_max(ctx, ggml_mul_mat(ctx, l.gate_inp, x)), "ffn_moe_probs", il);
+	ggml_tensor *probs = probe(ggml_soft_max(ctx, logits), "ffn_moe_probs", il);
 	ggml_tensor *sel = ggml_argsort_top_k(ctx, probs, n_used);			// [n_used, T]
 	ggml_tensor *wts = ggml_get_rows(ctx, ggml_reshape_3d(ctx, probs, 1, hp.n_expert, T), sel);
 	wts = ggml_reshape_2d(ctx, wts, n_used, T);
@@ -410,11 +445,43 @@ ggml_tensor *G::attention(ggml_cgraph *gf, const LayerW &l, State &st, int il, g
 
 ggml_tensor *G::ple(const LayerW &l, State &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores)
 {
-	const int hc = hp.hc, hc_dim = hc * hp.n_embd;
 	ggml_tensor *key = grouped_norm(ggml_mul_mat(ctx, l.ple_key, emb), l.ple_norm_key);
 	ggml_tensor *value = ggml_mul_mat(ctx, l.ple_value, emb);
 	ggml_tensor *query = grouped_norm(res, l.ple_norm_query);
 	ggml_tensor *s = ggml_scale(ctx, ggml_sum_rows(ctx, ggml_mul(ctx, key, query)), 1.0f / sqrtf((float)hp.n_embd));
+	return ple_rest(l, st, value, s, res, stores);
+}
+
+G::PlePart G::ple_part(const LayerW &l, ggml_tensor *emb, ggml_tensor *res, int64_t share_lo)
+{
+	const int hc = hp.hc;
+	const int64_t n = l.ple_value->ne[1];	// the share of n_embd
+	GGML_ASSERT(l.ple_key->ne[1] == n * hc && share_lo >= 0 && share_lo + n <= hp.n_embd);
+	ggml_tensor *key = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, l.ple_key, emb), n, hc, T);
+	ggml_tensor *query = grouped_norm(res, l.ple_norm_query);	// every stream whole: its norm is of the stream
+	query = ggml_view_3d(ctx, query, n, hc, T, query->nb[1], query->nb[2], ggml_row_size(query->type, share_lo));
+	ggml_tensor *w = ggml_reshape_2d(ctx, l.ple_norm_key, hp.n_embd, hc);
+	w = ggml_cont(ctx, ggml_view_2d(ctx, w, n, hc, w->nb[1], ggml_row_size(w->type, share_lo)));
+	ggml_tensor *sq = ggml_sum_rows(ctx, ggml_sqr(ctx, key));				// [1, hc, T]
+	ggml_tensor *kq = ggml_sum_rows(ctx, ggml_mul(ctx, ggml_mul(ctx, key, w), query));	// [1, hc, T]
+	return { ggml_mul_mat(ctx, l.ple_value, emb), ggml_reshape_2d(ctx, ggml_concat(ctx, sq, kq, 1), 2 * hc, T) };
+}
+
+ggml_tensor *G::ple_score(ggml_tensor *sums)
+{
+	const int hc = hp.hc;
+	ggml_tensor *sq = ggml_cont(ctx, ggml_view_2d(ctx, sums, hc, T, sums->nb[1], 0));
+	ggml_tensor *kq = ggml_cont(ctx, ggml_view_2d(ctx, sums, hc, T, sums->nb[1], ggml_row_size(sums->type, hc)));
+	// the key's RMS norm, sqrt(mean of the squares + eps), as ggml_rms_norm's; the score's 1 / sqrt(n_embd)
+	ggml_tensor *rms = ggml_sqrt(ctx, ggml_scale_bias(ctx, sq, 1.0f / (float)hp.n_embd, hp.eps));
+	ggml_tensor *s = ggml_scale(ctx, ggml_div(ctx, kq, rms), 1.0f / sqrtf((float)hp.n_embd));
+	return ggml_reshape_3d(ctx, s, 1, hc, T);
+}
+
+ggml_tensor *G::ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
+			 std::vector<ggml_tensor *> &stores)
+{
+	const int hc = hp.hc, hc_dim = hc * hp.n_embd;
 	ggml_tensor *mag = ggml_sqrt(ctx, ggml_clamp(ctx, ggml_abs(ctx, s), 1e-6f, INFINITY));
 	ggml_tensor *gate = ggml_sigmoid(ctx, ggml_mul(ctx, ggml_sgn(ctx, s), mag));
 	ggml_tensor *v3 = ggml_repeat_4d(ctx, ggml_reshape_3d(ctx, value, hp.n_embd, 1, T), hp.n_embd, hc, T, 1);

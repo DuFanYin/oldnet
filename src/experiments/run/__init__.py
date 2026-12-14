@@ -14,16 +14,18 @@ given in seconds after the clients start, of a node I or a set of them (0-3,7, a
 When the clients end, every node is asked for its counts (SIGUSR1; the run waits until each has written
 them, and names those that did not) and killed. A run passes when every request got the tokens of the
 same model split over P ranks of one process (model-check --gen: every layer split as the nodes split it,
-the prompt cut into the same steps, each rank with a node's threads, runs/ref/runtime/), no node logged
+the prompt cut into the same steps, each rank with a node's threads, runs/ref/runtime/, made again for another
+model-check binary, as a split layer's arithmetic is its; each request's in the run's reference<k>.txt), no node logged
 WRONG, none ended by itself, and every node kept to the budget's chunks in flight (budget.txt: its budget line
 says them, and stage 0 began no chunk of a prompt more steps ahead of the last stage than that). --node-mem MIB
 is a node's memory for its budget (on the host too); fits:K the least with which K chunks in flight fit the
-plan's heaviest node. A plan whose sockets ask more than the device's limits (net.core.rmem_max, wmem_max:
-src/emulator/devices.py; the host's own on the host) is refused too. A rank's thread count is part of the bits:
-ggml's attention for one token over 512 positions or more splits the work by threads, and adds the pieces in
-an order that depends on how many there are. With --stops the faults leave a shard no node can serve
-(analysis.survival_odds --draw ... --want infeasible): the run passes when every request ends at the
-clients' --timeout with fewer tokens than asked for, each of them the reference's.
+plan's heaviest node. --division F1,.. divides the layers so (stages 1 to G - 1's first layers; the plan's
+division line), not as the budget does, to compare. A plan whose sockets ask more than the device's limits
+(net.core.rmem_max, wmem_max: src/emulator/devices.py; the host's own on the host) is refused too. A rank's
+thread count is part of the bits: ggml's attention for one token over 512 positions or more splits the work
+by threads, and adds the pieces in an order that depends on how many there are. With --stops the faults leave
+a shard no node can serve (analysis.survival_odds --draw ... --want infeasible): the run passes when every
+request ends at the clients' --timeout with fewer tokens than asked for, each of them the reference's.
 
 Where the processes run: on this host as they are (every node at this host's address), or with
 --emulate DEVICE on the emulator (src/emulator/, docs/emulator.md; needs root): every node and client in a

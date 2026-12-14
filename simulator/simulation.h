@@ -33,10 +33,13 @@
 using CheckpointKey = std::tuple<uint32_t, int, int32_t>;	// request, shard, step
 
 struct HostConfig {
-	int allreduces = 2;			// all-reduces a step (the real model: 2 a layer)
+	int allreduces = 2;			// all-reduces a step (the real model: 6 a layer, model/runner.h)
 	double step_ms = 260;		// a decode step on a shard (224 shards of nodes equivalent to a Duo 256M: 3.68 s a token over 14 stages)
 	size_t hidden_bytes = 32768;	// what a stage hands on, per token
-	size_t partial_bytes = 8192;	// a partial sum, per token
+	size_t partial_bytes = 8192;	// a partial sum, per token (the real model's: 8192; a mix's projection 1040; at 16
+					// shards a stage, the mixer's input 512 and the FFN's 1536)
+	size_t own_bytes = 0;		// ... of it, the node's own, which the sum takes as it is (the real model's: the mixer's
+					// input all of it, the FFN's 512 of 1536; NodeProtocol::partial_out)
 	int vocab = 248320;
 	double mem_gbs = 0.4;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
 					// state takes twice its bytes at it, as the runtime charges one (Runner::outside;
@@ -83,6 +86,7 @@ struct FakeCompute {
 		Job job;
 		uint64_t no = 0;
 		int allreduces_done = 0;	// the all-reduces passed
+		size_t own = 0;		// the own bytes of its partial sum at the all-reduce it waits at
 		uint64_t acc = 0;	// the step so far
 		bool ready = false;	// wants the CPU
 		bool waiting = false;	// at an all-reduce

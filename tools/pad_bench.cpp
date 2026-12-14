@@ -30,7 +30,8 @@
 // and with --meter the bytes the counter in that file (resctrl's mbm_total_bytes of the process's group) went
 // up by over the op.
 // --graphs: after each step, each graph kept, tab separated: its key (model/graph_cache.h), its nodes, its
-// metadata's bytes and its buffer's.
+// metadata's bytes and its buffer's, and the budget's bounds of them by its kind (model/budget.h: graph_a and the
+// rest, KEPT_META_A and KEPT_META; the kind by the key's place, model/runner.h: LayerGraph).
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
 // gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
 // process's heap in use (malloc's: its arena and its mapped blocks), the reads from the device's storage
@@ -68,12 +69,24 @@
 
 namespace {
 
+constexpr int CHUNK = 8;	// a prompt's steps: chunks of 8 tokens, as the settings' chunk_len
+
+// an all-reduce: its time (ar_ns), and a value as if each node gave this one's partial sum (its own share standing
+// for each node's, the rest for the sum)
 struct Wait : Exchange {
+	int P = 1;
 	uint64_t ar_ns = 0;
-	bool sum(int, int, std::vector<float> &) override
+	bool sum(int, int, std::vector<float> &v, size_t own) override
 	{
 		if (ar_ns)
 			sleep_ns(ar_ns);
+		if (own) {
+			const std::vector<float> p = std::move(v);
+			v.clear();
+			for (int r = 0; r < P; r++)
+				v.insert(v.end(), p.begin(), p.begin() + (long)own);
+			v.insert(v.end(), p.begin() + (long)own, p.end());
+		}
 		return true;
 	}
 };
@@ -112,8 +125,6 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 	auto slice_of = [&](int s) { return shard_slice(st, P, s / P, s % P, hp.n_vocab); };
 	for (int s = 0; s < G * P; s++)
 		for (const Placed &w : Weights::placed(g, shard_spec(hp, slice_of(s), true))) {
-			if (w.n_dims < 2)
-				continue;
 			Rep &r = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
 			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
 			if (r.shard < 0 || bytes > r.bytes || (bytes == r.bytes && w.name < r.name))
@@ -231,6 +242,7 @@ int main(int argc, char **argv)
 		ctx = n_prompt + n_steps + 1;
 	Slice slice;
 	Hparams hp;
+	ModelCosts costs;	// the bounds of the graphs kept (--graphs)
 	{	// the model's metadata, gone before the shard loads
 		GgufModel g;
 		g.open(model);
@@ -241,6 +253,7 @@ int main(int argc, char **argv)
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
 		if (calibrate)
 			return products(g, hp, b.stages, P, cols);
+		costs = model_costs(g, P, ctx, CHUNK);
 		slice = shard_slice(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
@@ -275,6 +288,7 @@ int main(int argc, char **argv)
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
+	ex.P = slice.P;
 	ex.ar_ns = ar_ns;
 	FILE *ops = nullptr;
 	std::vector<OpTrace> trace;
@@ -290,7 +304,7 @@ int main(int argc, char **argv)
 		graphs = fopen(graphs_path.c_str(), "w");
 		if (!graphs)
 			die("cannot write %s", graphs_path.c_str());
-		fprintf(graphs, "step\tT\tn_kv\tn_pool\tn_new\tplace\tmx\tflags\tnodes\tmeta\tbuffer\n");
+		fprintf(graphs, "step\tT\tn_kv\tn_pool\tn_new\tplace\tmx\tflags\tnodes\tmeta\tbuffer\tmeta_bound\tbound\n");
 	}
 	if (!meter_path.empty()) {
 		const int fd = open(meter_path.c_str(), O_RDONLY);
@@ -333,7 +347,7 @@ int main(int argc, char **argv)
 	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\n");
 	StepOut out;
 	int done = 0;
-	auto len = [&](int at) { return at < n_prompt ? std::min(8, n_prompt - at) : 1; };	// a step's tokens
+	auto len = [&](int at) { return at < n_prompt ? std::min(CHUNK, n_prompt - at) : 1; };	// a step's tokens
 	for (int s = 0; done < n_prompt + n_steps; s++) {
 		const int T = len(done);
 		StepIn in;
@@ -369,8 +383,23 @@ int main(int argc, char **argv)
 		trace.clear();
 		if (graphs)
 			r.each_kept([&](const GraphKey &k, const Built &b) {
-				fprintf(graphs, "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%zu\t%zu\n", s, k.T, k.n_kv, k.n_pool, k.n_new,
-					k.place, k.mx, k.flags, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size());
+				// its kind's bounds: a whole step's graph, a split layer's, or the last
+				const int il = k.place / LAYER_GRAPHS, kind = k.place % LAYER_GRAPHS;
+				const bool head = k.flags & 1, last = k.place == LAYER_GRAPHS * hp.n_layer;
+				const uint64_t bound = k.place < 0 ? graph_whole(costs, m.first, m.last + 1, k.T, head)
+						       : last ? graph_last(costs, k.T, head)
+						       : kind == GRAPH_PLE ? graph_ple(costs, il, k.T)
+						       : kind == GRAPH_ATTN_MIX ? graph_attn_mix(costs, il, k.T)
+						       : kind == GRAPH_ATTN_IN ? graph_attn_in(costs, k.T)
+						       : kind == GRAPH_A ? graph_a(costs, il, k.T)
+						       : kind == GRAPH_FFN_MIX ? graph_ffn_mix(costs, k.T)
+						       : kind == GRAPH_B ? graph_b(costs, k.T)
+						       : kind == GRAPH_R ? graph_r(costs, k.T) : graph_c(costs, k.T, k.mx);
+				const bool big = kind == GRAPH_ATTN_MIX || kind == GRAPH_A;
+				const uint64_t meta_bound = k.place < 0 ? 0 : !last && big ? KEPT_META_A : KEPT_META;
+				fprintf(graphs, "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%zu\t%zu\t%llu\t%llu\n", s, k.T, k.n_kv, k.n_pool,
+					k.n_new, k.place, k.mx, k.flags, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size(),
+					(unsigned long long)meta_bound, (unsigned long long)bound);
 			});
 		done += T;
 	}

@@ -147,16 +147,18 @@ private:
 	bool take_input(const RequestThread &c, const Job &j, uint32_t load_epoch_, StepIn &in);
 	bool compute_step(RequestThread &c, uint64_t no, const Job &j, uint32_t load_epoch_, StepIn &in, Done &d, Spent &spent);
 	void hand_back(const RequestThread &c, const Job &j, uint32_t load_epoch_, Done &&d, const Spent &spent);
-	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add
+	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add (added: the bytes of each
+	// that are added, after its own)
 	struct Given {
 		bool partials = false;
 		std::vector<char> sum;
 		std::vector<std::vector<char>> parts;
+		size_t added = 0;
 	};
 	bool wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const Job &j, uint32_t allreduce, std::vector<char> &&partial_,
-		      bool sum, Given &given, uint64_t &cpu_ns);
+		      size_t own, Given &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const Job &j, uint32_t allreduce, bool head, Given &&given);
-	std::vector<char> slice_sum(const RequestThread &c, const Job &j, uint32_t allreduce, std::vector<std::vector<char>> &&slices);
+	std::vector<char> slice_sum(const RequestThread &c, const Job &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
 	template <class F> void give_to_waiting(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, F &&put);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
@@ -165,6 +167,9 @@ private:
 	{
 		later([load_epoch_, req_id, state_version](NodeProtocol &k) { k.lost(now_ns(), load_epoch_, req_id, state_version); });
 	}
-	// a shard's all-reduces of its layers: two a layer; the head's is the next
-	static uint32_t head_allreduces(const Slice &p) { return 2 * (uint32_t)(p.last - p.first + 1); }
+	// the number of the head's all-reduce, after the shard's layers' (model/runner.h: allreduce_number)
+	uint32_t head_allreduce() const
+	{
+		return allreduce_number(slot.model->hp, plan.lay.P, slot.slice.first, slot.slice.last + 1, 0);
+	}
 };

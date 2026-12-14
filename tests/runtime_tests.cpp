@@ -782,11 +782,12 @@ void test_counts_line()
 	Endpoint::Counts c;
 	c.in_tcp = 1;
 	c.lost = 9;
+	c.lost_at_cap = 2;
 	CountsLine l("net");
 	l.add(c, "x_");
 	l.put("y", 3);
 	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_mc=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 x_out_mc=0 "
-		     "x_out_bytes=0 x_lost=9 y=3");
+		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 y=3");
 }
 
 void test_plan_network()
@@ -823,10 +824,17 @@ void test_reduce_partials()
 	// in rank order, each added to the sum so far: 1 + 1e8 rounds to 1e8, so the first word is 0; the
 	// other way round, 1
 	const std::vector<std::vector<char>> p = { floats({ 1, 2 }), floats({ 1e8f, 3 }), floats({ -1e8f, 4 }) };
-	std::vector<char> s = reduce_partials(p, false, why);
+	std::vector<char> s = reduce_partials(p, 8, false, why);
 	CHECK(why.empty() && s.size() == 8 && word(s, 0) == 0 && word(s, 1) == 9);
-	s = reduce_partials({ p[2], p[1], p[0] }, false, why);
+	s = reduce_partials({ p[2], p[1], p[0] }, 8, false, why);
 	CHECK(word(s, 0) == 1 && word(s, 1) == 9);
+	// each node's own first, as it is, in rank order, then the rest added: a share and a logit each; shares alone
+	s = reduce_partials({ floats({ 5, 1 }), floats({ 6, 2 }), floats({ 7, 3 }) }, 4, false, why);
+	CHECK(s == floats({ 5, 6, 7, 6 }));
+	CHECK(reduce_partials({ floats({ 5, 1 }), floats({ 6, 2 }) }, 0, false, why) == floats({ 5, 1, 6, 2 }));
+	// a slice: its own rank's with that node's own before it
+	CHECK(reduce_partials({ floats({ 1 }), floats({ 9, 2 }), floats({ 3 }) }, 4, false, why) == floats({ 9, 6 }));
+	CHECK(why.empty());
 	// the head's: the highest logit, the lower rank of equals
 	auto best = [](int32_t token, float logit) {
 		std::vector<char> b(8);
@@ -834,14 +842,16 @@ void test_reduce_partials()
 		memcpy(b.data() + 4, &logit, 4);
 		return b;
 	};
-	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, true, why);
+	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, 0, true, why);
 	CHECK(s == best(8, 3));
-	// sizes that do not match: none, and why
-	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, false, why).empty() && !why.empty());
+	// fewer bytes than are added, what is added not of floats, the head's not of 8 bytes: none, and why
+	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, 8, false, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, true, why).empty() && !why.empty());
+	CHECK(reduce_partials({ floats({ 1, 2 }), floats({ 1, 2 }) }, 6, false, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({}, false, why).empty() && why.empty());
+	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, 0, true, why).empty() && !why.empty());
+	why.clear();
+	CHECK(reduce_partials({}, 0, false, why).empty() && why.empty());
 }
 
 // the CPU's turns: by claim (fewer tokens, then the lower request), equal claims in the order they were
@@ -1158,7 +1168,7 @@ void test_out_small()
 	close(lc);
 }
 
-// n endpoints on loop, each counting the messages it gets (got[k]); endpoint 0 alone is capped by conn_max
+// n endpoints on loop, each counting the messages it gets (got[k]); endpoint 0 alone is capped by CONN_MAX
 // (a node of the plan's layout, which has one; the others are taken for clients)
 struct Many {
 	std::vector<int> ports;
@@ -1177,12 +1187,12 @@ struct Many {
 	}
 };
 
-// A node's connections out are at most conn_max: one more ends the one idle longest, and nothing is lost (the
+// A node's connections out are at most CONN_MAX: one more ends the one idle longest, and nothing is lost (the
 // next message to its peer makes a new one)
 void test_conns_out_capped()
 {
 	Loop loop;
-	const size_t most = Endpoint::conn_max(Layout{});	// 17: a node a stage, and 16
+	const size_t most = Endpoint::CONN_MAX;
 	Many m(loop, (int)most + 2);
 	Endpoint &a = *m.e[0];
 	for (int k = 1; k <= (int)most + 1; k++) {
@@ -1190,19 +1200,19 @@ void test_conns_out_capped()
 		CHECK(run_until(loop, 2, [&] { return m.got[k] == 1; }));
 		CHECK(a.connections_out() <= most);
 	}
-	CHECK(a.connections_out() == most && a.counts.lost == 0);
+	CHECK(a.connections_out() == most && a.counts.lost == 0 && a.counts.lost_at_cap == 0);
 	a.send(1, numbered(1, 10));	// its connection was the one ended
 	CHECK(run_until(loop, 2, [&] { return m.got[1] == 2; }));
 	CHECK(a.connections_out() == most && a.counts.lost == 0);
 }
 
-// A node's connections in are at most conn_max: one more waits while the one in idle longest is asked to end. Its
+// A node's connections in are at most CONN_MAX: one more waits while the one in idle longest is asked to end. Its
 // peer ends it, nothing lost, and takes it as a sign of nothing: its next message goes at once, on a new
 // connection (a connection its peer ended without asking would lose it, as a peer's process gone)
 void test_conns_in_capped()
 {
 	Loop loop;
-	const size_t most = Endpoint::conn_max(Layout{});
+	const size_t most = Endpoint::CONN_MAX;
 	Many m(loop, (int)most + 2);
 	Endpoint &a = *m.e[0];
 	for (int k = 1; k <= (int)most + 1; k++) {

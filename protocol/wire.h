@@ -30,7 +30,11 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 17;	// 17: a value's parity, a piece of index PARITY (protocol/pieces.h); 16: a
+constexpr uint16_t MSG_VERSION = 19;	// 19: a step's all-reduces numbered in its order, the PLE layer's
+					// split with one of its own (model/runner.h: allreduce_number); 18: a
+					// partial sum's own bytes first, not added (a share of a value put
+					// together), its slices of what is added after them; 17: a value's
+					// parity, a piece of index PARITY (protocol/pieces.h); 16: a
 					// checkpoint or whole state at its taker's pace (a burst unasked,
 					// the rest pulled a window at a time), a Want's bitmap from its first piece;
 					// 15: the whole state named (V_STATE) and in pieces, a K_STATE without

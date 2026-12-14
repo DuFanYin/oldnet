@@ -146,6 +146,7 @@ void NodeProtocol::unblock(RequestState &c)
 	c.wait.asked_made = false;
 	c.wait.asked.clear();
 	c.wait.no.clear();
+	c.wait.said_has.clear();
 	c.wait.t_no = 0;
 	c.wait.stuck = c.wait.wide = false;
 	c.wait.t_wide = 0;

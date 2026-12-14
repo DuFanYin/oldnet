@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "model/graph.h"
 #include "model/graph_cache.h"
 #include "model/pad.h"
+#include "model/runner.h"
 #include "model/tables.h"
 
 static int checks = 0;
@@ -804,32 +806,39 @@ static ModelCosts made_up(int L, unsigned seed)
 	return c;
 }
 
-// Against every division of L layers into G stages: the heaviest node as light as any, then the stage reading
-// most as light as any of those, then the least sum of the reads' squares of those, and of the divisions that
-// do all three, the one whose last stage begins earliest (then the stage before it, ...)
+// Against every division of L layers into G stages, with a node's memory none, one that only the lightest fit,
+// more, and less than any: of those whose heaviest node fits it (with none given or none fitting, of the
+// lightest), the slowest stage's pace (a layer one, the PLE layer two) as fast as any, then the stage that reads
+// most of a chunk (the head left out) as light as any of those, then the heaviest node as light as any, then the
+// least sum of those reads' squares, and of the divisions that do all four, the one whose last stage begins
+// earliest (then the stage before it, ...)
 static void test_divide_layers()
 {
-	const Besides b = { 3, 7, 9 };
+	const Besides b = { 3, 4, 7, 9 };
+	int faster = 0;	// divisions given a memory not the lightest
 	for (unsigned seed = 1; seed <= 6; seed++)
 		for (int L = 1; L <= 9; L++) {
 			const ModelCosts c = made_up(L, seed);
 			for (int G = 1; G <= L; G++) {
-				// every division's (peak, most read, sum of squares, the stages' first layers from the
-				// last back): the least of these is the one wanted
-				std::tuple<uint64_t, uint64_t, uint64_t, std::vector<int>> best{ ~0ull, 0, 0, {} };
+				// every division's (pace, most read, peak, sum of squares, the stages' first layers from the
+				// last back)
+				using Division = std::tuple<uint64_t, uint64_t, uint64_t, uint64_t, std::vector<int>>;
+				std::vector<Division> all;
 				std::vector<int> first = { 0 };
 				std::function<void(int)> go = [&](int a) {
 					if ((int)first.size() == G) {
 						first.push_back(L);
-						uint64_t peak = 0, most = 0, sq = 0;
+						uint64_t pace = 0, most = 0, peak = 0, sq = 0;
 						for (int k = 0; k < G; k++) {
 							const StageCost s = stage_cost(c, first[k], first[k + 1]);
+							const uint64_t read = s.read - (k == G - 1 ? c.head.read : 0);
+							const bool ple = first[k] <= 1 && first[k + 1] > 1;
+							pace = std::max(pace, (uint64_t)s.layers + (ple ? 1 : 0));
+							most = std::max(most, read);
 							peak = std::max(peak, node_peak(s, b));
-							most = std::max(most, s.read);
-							sq += s.read * s.read;
+							sq += read * read;
 						}
-						std::vector<int> back(first.rbegin() + 1, first.rend());
-						best = std::min(best, std::make_tuple(peak, most, sq, back));
+						all.emplace_back(pace, most, peak, sq, std::vector<int>(first.rbegin() + 1, first.rend()));
 						first.pop_back();
 						return;
 					}
@@ -840,12 +849,24 @@ static void test_divide_layers()
 					}
 				};
 				go(0);
-				const Stages st = divide_layers(c, G, b);
-				std::vector<int> back(st.first.rbegin() + 1, st.first.rend());
-				CHECK(st.G() == G && st.begin(0) == 0 && st.end(G - 1) == L);
-				CHECK(back == std::get<3>(best));
+				uint64_t lightest = ~0ull;
+				for (const Division &d : all)
+					lightest = std::min(lightest, std::get<2>(d));
+				for (uint64_t memory : { (uint64_t)0, lightest, lightest + 15, lightest + 60, lightest - 1 }) {
+					const uint64_t fit = memory && lightest <= memory ? memory : lightest;
+					std::optional<Division> best;
+					for (const Division &d : all)
+						if (std::get<2>(d) <= fit && (!best || d < *best))
+							best = d;
+					const Stages st = divide_layers(c, G, b, memory);
+					std::vector<int> back(st.first.rbegin() + 1, st.first.rend());
+					CHECK(st.G() == G && st.begin(0) == 0 && st.end(G - 1) == L);
+					CHECK(back == std::get<4>(*best));
+					faster += memory > lightest && std::get<2>(*best) > lightest;
+				}
 			}
 		}
+	CHECK(faster > 0);	// the memory does choose faster divisions, not only the lightest
 	// a stage holds the tables of its layers (in its storage), which it reads no more of a token
 	const ModelCosts c = made_up(4, 7);
 	const StageCost s0 = stage_cost(c, 0, 1), s1 = stage_cost(c, 1, 3), s2 = stage_cost(c, 3, 4);
@@ -858,18 +879,23 @@ static void test_divide_layers()
 	CHECK(s0.scratch == 11 + 2 * (c.layer[0].recurrent + 2 * 5 + 2 * 5));
 	CHECK(s1.scratch == 11 + 2 * (c.layer[1].recurrent + 2 * (5 + PLE_TOKEN) + 2 * 5));
 	CHECK(s2.scratch == 11 + 2 * (c.layer[3].recurrent + 2 * 5 + 2 * 5));
-	// a node's peak: the larger of running (weights, state, per layer, scratch, graphs kept, besides) and loading
-	// (weights, the loader's buffers, besides), each with the page tables of what it maps
+	// a node's peak: the larger of running (weights, state, per layer, on the PLE layer's stage its own all-reduce's
+	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
+	// tables of what it maps
 	const uint64_t loading = s1.held + s1.load.bytes() + (4u << 20);
-	const uint64_t running = s1.held + s1.state + 2 * 3 + s1.scratch + s1.graphs + 7;
-	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need);
-	CHECK(node_peak(s1, { 3, 7, 4u << 20 }) == loading + page_tables(loading));
-	CHECK(node_peak(s1, { 3, 7, 0 }) == running + page_tables(running));
+	const uint64_t running = s1.held + s1.state + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
+	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need && s1.ple && !s0.ple && !s2.ple);
+	CHECK(node_peak(s1, { 3, 5, 7, 4u << 20 }) == loading + page_tables(loading));
+	CHECK(node_peak(s1, { 3, 5, 7, 0 }) == running + page_tables(running));
+	const uint64_t running2 = s2.held + s2.state + 3 + s2.scratch + s2.graphs + 7;
+	CHECK(node_peak(s2, { 3, 5, 7, 0 }) == std::max(running2 + page_tables(running2),
+						     s2.held + s2.load.bytes() + page_tables(s2.held + s2.load.bytes())));
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
 }
 
 // The graphs a node keeps (graphs_kept), on made-up costs at P 2: the more of a prompt's chunk's and a decode
-// step's, each every graph of every layer, graph C once for each count of the node's experts a token, all twice
+// step's, each every graph of every layer (ATTN_MIX, ATTN_IN, A, FFN_MIX, B, R, C), graph C once for each count of the node's experts a token
+// and with its input, all twice
 // where the steps of a kind may complete a QSA block or not, the last graph with and without the head on the
 // last stage; a stage is charged at most the cap. A step's scratch takes the table rows of its stage's tables.
 static void test_graphs_kept()
@@ -884,22 +910,26 @@ static void test_graphs_kept()
 	c.shared_token = 10;
 	c.hand_token = 6;
 	c.sum_token = 4;
+	c.sum_most_token = 5;
+	c.route_token = 2;
 	c.mask_token = 1;
 	for (ModelCosts::Part &p : c.layer)
 		p.recurrent = 0;
 	c.layer[2].mixer_token = 3;
 	const uint64_t A = KEPT_META_A, M = KEPT_META;
-	// layer 2: a chunk (8 tokens, a whole QSA block) the last graph 80, A 8 x (5 + 3 + 1), B 40, C 80, 880,
-	// 1680; a decode step (one token: a block completed or not, twice) 10, 9, 5, 10 + 110 + 210
-	const uint64_t chunk = 80 + 72 + 40 + 2640 + A + 5 * M, decode = 2 * (10 + 9 + 5 + 330 + A + 5 * M);
+	// layer 2: a chunk (8 tokens, a whole QSA block) the last graph 80, ATTN_MIX and ATTN_IN 40 each, A 8 x (5 + 3 +
+	// 1), FFN_MIX and B 40 each, R 8 x (5 + 2), C 112, 912, 1712; a decode step (one token: a block completed or
+	// not, twice) 10, 5, 5, 9, 5, 5, 7, 14 + 114 + 214
+	const uint64_t chunk = 80 + 80 + 72 + 80 + 56 + 2736 + 2 * A + 8 * M,
+		       decode = 2 * (10 + 10 + 9 + 10 + 7 + 342 + 2 * A + 8 * M);
 	CHECK(decode > chunk && graphs_kept(c, 2, 3) == decode);
-	c.mx_most = 3;		// a count more of the node's experts a token: graph C once more, 1 x 310 a decode step
-	CHECK(graphs_kept(c, 2, 3) == decode + 2 * (310 + M));
+	c.mx_most = 3;		// a count more of the node's experts a token: graph C once more, 1 x 314 a decode step
+	CHECK(graphs_kept(c, 2, 3) == decode + 2 * (314 + M));
 	c.kpool = 1;		// no QSA blocks: a decode step's graphs once, and a chunk's are the more
-	CHECK(graphs_kept(c, 2, 3) == chunk + 8 * 310 + M && chunk + 8 * 310 > decode / 2 + 310);
+	CHECK(graphs_kept(c, 2, 3) == chunk + 8 * 314 + M && chunk + 8 * 314 > decode / 2 + 314);
 	c.kpool = 4;
 	c.shared = false;	// no shared expert: no graph C of none of the routed ones
-	CHECK(graphs_kept(c, 2, 3) == decode + 2 * 310 - 2 * 10);
+	CHECK(graphs_kept(c, 2, 3) == decode + 2 * 314 - 2 * 14);
 	c.shared = true;
 	// the last stage: the head's logits in a decode step's last graph (twice: a QSA block completed or not)
 	const uint64_t last = graphs_kept(c, 3, 4);
@@ -910,7 +940,7 @@ static void test_graphs_kept()
 	c.graph_cap = 1000000;
 	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
 	c.graph_cap = 100000;
-	CHECK(stage_cost(c, 2, 3).graphs_need == decode + 2 * (310 + M) && stage_cost(c, 2, 3).graphs == 100000);
+	CHECK(stage_cost(c, 2, 3).graphs_need == decode + 2 * (314 + M) && stage_cost(c, 2, 3).graphs == 100000);
 	// the scratch takes the table rows of a chunk's tokens, of layer 0's tables and the PLE layer's: their
 	// floats, and the largest of their raw rows
 	const uint64_t s0 = scratch_bytes(c, 0, 1), s1 = scratch_bytes(c, 1, 2), s01 = scratch_bytes(c, 0, 2),
@@ -921,10 +951,99 @@ static void test_graphs_kept()
 	c.rows_raw_ple = 2;
 	CHECK(scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) && scratch_bytes(c, 1, 2) == s1 + 8 * (7 + 2));
 	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4) && scratch_bytes(c, 2, 3) == s2);
+	// the PLE layer split (P 2) has a graph more, bounded as its attention mix's graph: on a chunk (no QSA blocks, the
+	// larger kind) the PLE rows in both and the residual streams in the PLE graph, a token
+	c.kpool = 1;
+	ModelCosts d = c;
+	d.ple_layers = {};
+	CHECK(graphs_kept(c, 1, 2) == graphs_kept(d, 1, 2) + 8 * (2 * PLE_TOKEN + 5) + M);
+}
+
+// The mixes, the FFN's input and the PLE layer's products are split by shares of n_embd (embd_share): the P shares
+// are n_embd's columns once each, in rank order; a node holds each mix's projection down's inputs and its up's rows
+// of its share in every stream, the router's inputs of it, the PLE key's rows of it in every stream and the PLE
+// value's rows of it; a mix's all-reduce carries the projection (hc_lr + hc floats), the mixer's input all-reduce
+// n_embd floats a token, the FFN's input all-reduce n_embd floats and the logits, the PLE layer's n_embd floats and
+// two a stream; a step's all-reduces are numbered in its order
+static void test_embd_share()
+{
+	Hparams hp{};
+	hp.n_embd = 64;
+	hp.hc = 4;
+	hp.hc_lr = 16;
+	hp.n_expert = 8;
+	for (int P : { 1, 2, 4, 8 }) {
+		int64_t next = 0;
+		std::vector<int> rows((size_t)hp.hc * hp.n_embd, 0), down((size_t)hp.hc * hp.n_embd, 0), cols(hp.n_embd, 0);
+		for (int r = 0; r < P; r++) {
+			const auto [lo, hi] = embd_share(hp, P, r);
+			CHECK(lo == next && hi - lo == hp.n_embd / P);
+			next = hi;
+			const Cut up = split_cut(hp, "blk.3.hc_ffn_up.weight", P, r), in = split_cut(hp, "blk.3.ffn_gate_inp.weight", P, r);
+			const Cut dn = split_cut(hp, "blk.3.hc_ffn_down_inject.weight", P, r);
+			const Cut adn = split_cut(hp, "blk.3.hc_attn_down_inject.weight", P, r),
+				  aup = split_cut(hp, "blk.3.hc_attn_up.weight", P, r);
+			const Cut pk = split_cut(hp, "blk.1.ple_key.weight", P, r), pv = split_cut(hp, "blk.1.ple_value.weight", P, r),
+				  pc = split_cut(hp, "blk.1.ple_conv1d.weight", P, r);
+			CHECK(pc.dim == -1);	// the convolution whole
+			if (P == 1) {	// whole
+				CHECK(up.dim == -1 && in.dim == -1 && dn.dim == -1 && adn.dim == -1 && aup.dim == -1 && pk.dim == -1 &&
+				      pv.dim == -1);
+				continue;
+			}
+			CHECK(up.dim == 1 && (int)up.segs.size() == hp.hc && in.dim == 0 && in.segs.size() == 1);
+			CHECK(dn.dim == 0 && dn.segs == up.segs && adn.dim == 0 && adn.segs == up.segs);
+			CHECK(aup.dim == 1 && aup.segs == up.segs);
+			// the PLE key's rows of the share in each stream, its value's of the share
+			CHECK(pk.dim == 1 && pk.segs == up.segs && pv.dim == 1 && pv.segs == in.segs);
+			for (const auto &[a, b] : dn.segs)
+				for (int64_t i = a; i < b; i++)
+					down[i]++;
+			for (int64_t i = in.segs[0].first; i < in.segs[0].second; i++)
+				cols[i]++;
+			CHECK(in.segs[0].first == lo && in.segs[0].second == hi);
+			for (int st = 0; st < hp.hc; st++) {
+				CHECK(up.segs[st].first == st * hp.n_embd + lo && up.segs[st].second == st * hp.n_embd + hi);
+				for (int64_t i = up.segs[st].first; i < up.segs[st].second; i++)
+					rows[i]++;
+			}
+		}
+		CHECK(next == hp.n_embd);
+		for (int v : P > 1 ? rows : std::vector<int>{})
+			CHECK(v == 1);
+		for (int v : P > 1 ? down : std::vector<int>{})
+			CHECK(v == 1);
+		for (int v : P > 1 ? cols : std::vector<int>{})
+			CHECK(v == 1);
+	}
+	CHECK(allreduce_floats(hp, AR_ATTN_MIX) == 20 && allreduce_floats(hp, AR_ATTN_IN) == 64 &&
+	      allreduce_floats(hp, AR_MIXER) == 64 && allreduce_floats(hp, AR_FFN_MIX) == 20 &&
+	      allreduce_floats(hp, AR_FFN_IN) == 72 && allreduce_floats(hp, AR_EXPERTS) == 64);
+	// a node's partial sum: its own share of the mixer's input and of the FFN's (an n_embd / P, put together), the
+	// rest added: the router's logits after the FFN's share; a sum's partial sum is the whole value
+	CHECK(allreduce_own_floats(hp, 2, AR_ATTN_IN) == 32 && allreduce_own_floats(hp, 2, AR_FFN_IN) == 32 &&
+	      allreduce_own_floats(hp, 2, AR_MIXER) == 0 && allreduce_own_floats(hp, 2, AR_FFN_MIX) == 0);
+	CHECK(allreduce_partial_floats(hp, 2, AR_ATTN_IN) == 32 && allreduce_partial_floats(hp, 2, AR_FFN_IN) == 40 &&
+	      allreduce_partial_floats(hp, 2, AR_EXPERTS) == 64 && allreduce_partial_floats(hp, 2, AR_ATTN_MIX) == 20);
+	// the PLE layer's: its value put together of the shares, then per stream the key's two sums added
+	CHECK(allreduce_floats(hp, AR_PLE) == 72 && allreduce_own_floats(hp, 2, AR_PLE) == 32 &&
+	      allreduce_partial_floats(hp, 2, AR_PLE) == 40 && allreduce_partial_floats(hp, 4, AR_PLE) == 24);
+	// a step's all-reduces numbered in its order: six a layer, the PLE layer's (layer 1) first in its layer with P > 1,
+	// the head's after the layers'
+	hp.ple_layers = { 1 };
+	CHECK(!has_allreduce(hp, 1, 1, AR_PLE) && has_allreduce(hp, 2, 1, AR_PLE) && !has_allreduce(hp, 2, 0, AR_PLE) &&
+	      !has_allreduce(hp, 2, 2, AR_PLE) && has_allreduce(hp, 1, 1, AR_ATTN_MIX) && has_allreduce(hp, 2, 0, AR_EXPERTS));
+	CHECK(allreduce_number(hp, 2, 0, 0, AR_ATTN_MIX) == 0 && allreduce_number(hp, 2, 0, 0, AR_EXPERTS) == 5 &&
+	      allreduce_number(hp, 2, 0, 1, AR_PLE) == 6 && allreduce_number(hp, 2, 0, 1, AR_ATTN_MIX) == 7 &&
+	      allreduce_number(hp, 2, 0, 2, AR_ATTN_MIX) == 13 && allreduce_number(hp, 2, 0, 3, 0) == 19);
+	CHECK(allreduce_number(hp, 1, 0, 1, AR_ATTN_MIX) == 6 && allreduce_number(hp, 1, 0, 3, 0) == 18);
+	CHECK(allreduce_number(hp, 2, 1, 1, AR_PLE) == 0 && allreduce_number(hp, 2, 1, 1, AR_EXPERTS) == 6 &&
+	      allreduce_number(hp, 2, 2, 2, AR_FFN_IN) == 4 && allreduce_number(hp, 2, 2, 4, 0) == 12);
 }
 
 int main()
 {
+	test_embd_share();
 	test_cache_room();
 	test_cache_latest_shape();
 	test_cache_over_alone();

@@ -31,7 +31,15 @@ ModelCosts model_costs(const GgufModel &g, int P, int ctx, int tokens)
 	c.ctx = ctx;
 	c.tokens = std::max(tokens, 1);
 	c.act_token = 4ull * hp.n_embd * hp.hc * sizeof(float);
-	c.sum_token = (uint64_t)hp.n_embd * sizeof(float);
+	c.sum_token = (uint64_t)allreduce_floats(hp, AR_MIXER) * sizeof(float);
+	for (int k = 0; k < AR_KINDS; k++) {
+		if (k == AR_PLE && P == 1)	// the PLE layer whole: none
+			continue;
+		const uint64_t b = (uint64_t)allreduce_floats(hp, k) * sizeof(float);
+		c.sum_most_token = std::max(c.sum_most_token, b);
+		(k == AR_PLE ? c.ple_sum_token : c.sums_token) += b;
+		c.partial_most_token = std::max(c.partial_most_token, (uint64_t)allreduce_partial_floats(hp, P, k) * sizeof(float));
+	}
 	c.hand_token = (uint64_t)hp.n_embd * hp.hc * sizeof(float);
 	c.graph_meta = graph_meta_bytes(P);
 	c.layer.assign(hp.n_layer, {});
@@ -44,8 +52,11 @@ ModelCosts model_costs(const GgufModel &g, int P, int ctx, int tokens)
 	c.expert_token = (3 * n_ff + hp.n_embd) * sizeof(float);
 	c.shared = g.tensors.count("blk.0.ffn_up_shexp.weight") > 0;
 	c.shared_token = ((c.shared ? 3ull * hp.shexp_ff / P : 0) + hp.n_embd) * sizeof(float);
+	// the probabilities, their order (int32) and the chosen ones' weights, as G::route_logits makes them
+	c.route_token = (3ull * hp.n_expert + 4ull * hp.n_used + 2) * sizeof(float);
 	c.mx_most = std::min(hp.n_used, hp.n_expert / P);
 	c.head_token = (uint64_t)((hp.n_vocab + P - 1) / P) * sizeof(float) + c.hand_token;
+	c.combine_token = 2ull * hp.hc * sizeof(float);
 	c.embd_token = (uint64_t)hp.n_embd * sizeof(float);
 	c.kpool = std::max(hp.kpool, 1);
 	{
@@ -55,7 +66,8 @@ ModelCosts model_costs(const GgufModel &g, int P, int ctx, int tokens)
 		c.qsa_token = n_kv * sizeof(ggml_fp16_t) + n_pool * (sizeof(ggml_fp16_t) + 2 * sizeof(float));
 		c.mask_token = n_kv * sizeof(ggml_fp16_t);
 	}
-	c.ple_fixed = 2ull * std::max(hp.ple_conv_k - 1, 0) * hp.hc * hp.n_embd * sizeof(float);
+	// the history is the convolution's reach, (k - 1) taps ngram positions apart (G::ple: im2col's dilation)
+	c.ple_fixed = (uint64_t)std::max(hp.ple_conv_k - 1, 0) * hp.ple_ngram * hp.hc * hp.n_embd * sizeof(float);
 	{
 		const TableInfo e = table_info(g, TAB_EMBD, true), p = table_info(g, TAB_PLE, true);
 		c.rows_embd = (uint64_t)e.row_len * sizeof(float);
@@ -141,6 +153,7 @@ StageCost stage_cost(const ModelCosts &c, int a, int b)
 	for (int64_t l : c.ple_layers)
 		if (l >= a && l < b) {
 			s.tables += c.ple_table;
+			s.ple = true;
 			break;
 		}
 	s.scratch = scratch_bytes(c, a, b);
@@ -154,6 +167,32 @@ static bool is_ple(const ModelCosts &c, int il)
 	return std::find(c.ple_layers.begin(), c.ple_layers.end(), (int64_t)il) != c.ple_layers.end();
 }
 
+// what opening layer il adds to its first graph: the PLE layer's rows and history, a token's embedding (layer 0)
+static uint64_t opening(const ModelCosts &c, int il, int T)
+{
+	uint64_t b = 0;
+	if (is_ple(c, il))
+		b += (uint64_t)T * PLE_TOKEN + c.ple_fixed;
+	if (il == 0)
+		b += (uint64_t)T * c.embd_token;
+	return b;
+}
+
+uint64_t graph_attn_mix(const ModelCosts &c, int il, int T)
+{
+	return (uint64_t)T * c.act_token + opening(c, il, T);
+}
+
+uint64_t graph_ple(const ModelCosts &c, int il, int T)
+{
+	return graph_attn_mix(c, il, T);
+}
+
+uint64_t graph_attn_in(const ModelCosts &c, int T)
+{
+	return (uint64_t)T * c.act_token;
+}
+
 uint64_t graph_a(const ModelCosts &c, int il, int T)
 {
 	const ModelCosts::Part &l = c.layer[il];
@@ -164,11 +203,12 @@ uint64_t graph_a(const ModelCosts &c, int il, int T)
 		b += c.qsa_fixed + (uint64_t)T * c.qsa_token;
 	else
 		b += (uint64_t)T * c.mask_token;
-	if (is_ple(c, il))
-		b += (uint64_t)T * PLE_TOKEN + c.ple_fixed;
-	if (il == 0)
-		b += (uint64_t)T * c.embd_token;
 	return b;
+}
+
+uint64_t graph_ffn_mix(const ModelCosts &c, int T)
+{
+	return (uint64_t)T * c.act_token;
 }
 
 uint64_t graph_b(const ModelCosts &c, int T)
@@ -176,21 +216,28 @@ uint64_t graph_b(const ModelCosts &c, int T)
 	return (uint64_t)T * c.act_token;
 }
 
+uint64_t graph_r(const ModelCosts &c, int T)
+{
+	return (uint64_t)T * (c.sum_most_token + c.route_token);
+}
+
 uint64_t graph_c(const ModelCosts &c, int T, int mx)
 {
-	return (uint64_t)T * ((uint64_t)mx * c.expert_token + c.shared_token);
+	return (uint64_t)T * ((uint64_t)mx * c.expert_token + c.shared_token + c.sum_token);	// its input: the sum's
+												// first n_embd floats
 }
 
 uint64_t graph_last(const ModelCosts &c, int T, bool head)
 {
-	return (uint64_t)T * (c.hand_token + c.sum_token) + (head ? c.head_token : 0);
+	return (uint64_t)T * (c.hand_token + c.sum_token + c.combine_token) + (head ? c.head_token : 0);
 }
 
 uint64_t graph_whole(const ModelCosts &c, int a, int b, int T, bool head)
 {
-	uint64_t most = std::max({ graph_b(c, T), graph_c(c, T, c.mx_most), graph_last(c, T, head) });
-	for (int il = a; il < b; il++)
-		most = std::max(most, graph_a(c, il, T));
+	uint64_t most = std::max({ graph_b(c, T), graph_c(c, T, c.mx_most), graph_last(c, T, head) });	// (the mixes'
+													// are as B)
+	for (int il = a; il < b; il++)	// a layer's mixer and its opening in one graph
+		most = std::max(most, graph_a(c, il, T) + opening(c, il, T));
 	return most + (uint64_t)T * c.act_token;	// the residual stream going on through the layers beside
 }
 
@@ -223,7 +270,11 @@ uint64_t graphs_kept(const ModelCosts &c, int a, int b)
 		}
 		if (c.P > 1)
 			for (int il = a; il < b; il++) {
-				g += graph_a(c, il, T) + KEPT_META_A + graph_b(c, T) + KEPT_META;
+				if (is_ple(c, il))
+					g += graph_ple(c, il, T) + KEPT_META;
+				g += graph_attn_mix(c, il, T) + KEPT_META_A + graph_attn_in(c, T) + KEPT_META + graph_a(c, il, T) +
+				     KEPT_META_A + graph_ffn_mix(c, T) + KEPT_META + graph_b(c, T) + KEPT_META + graph_r(c, T) +
+				     KEPT_META;
 				for (int mx = c.shared ? 0 : 1; mx <= c.mx_most; mx++)
 					g += graph_c(c, T, mx) + KEPT_META;
 			}
@@ -242,9 +293,10 @@ uint64_t scratch_bytes(const ModelCosts &c, int a, int b)
 			largest = std::max(largest, graph_whole(c, a, b, T, last));
 			continue;
 		}
-		largest = std::max({ largest, graph_b(c, T), graph_c(c, T, c.mx_most), graph_last(c, T, last) });
+		largest = std::max({ largest, graph_attn_in(c, T), graph_ffn_mix(c, T), graph_b(c, T), graph_r(c, T),
+				     graph_c(c, T, c.mx_most), graph_last(c, T, last) });
 		for (int il = a; il < b; il++)
-			largest = std::max(largest, graph_a(c, il, T));
+			largest = std::max({ largest, graph_attn_mix(c, il, T), graph_a(c, il, T), is_ple(c, il) ? graph_ple(c, il, T) : 0 });
 	}
 	bool ple = false;
 	for (int il = a; il < b; il++)
@@ -256,41 +308,53 @@ uint64_t scratch_bytes(const ModelCosts &c, int a, int b)
 
 uint64_t node_peak(const StageCost &s, const Besides &b)
 {
-	uint64_t running = s.held + s.state + (uint64_t)s.layers * b.per_layer + s.scratch + s.graphs + b.running;
+	uint64_t running = s.held + s.state + (uint64_t)s.layers * b.per_layer + (s.ple ? b.ple : 0) + s.scratch + s.graphs + b.running;
 	uint64_t loading = s.held + s.load.bytes() + b.loading;
 	running += page_tables(running);
 	loading += page_tables(loading);
 	return std::max(running, loading);
 }
 
-Stages divide_layers(const ModelCosts &c, int G, const Besides &b)
+Stages divide_layers(const ModelCosts &c, int G, const Besides &b, uint64_t memory)
 {
 	const int L = c.n_layer();
 	if (G < 1 || G > L)
 		die("%d stages for %d layers", G, L);
-	std::vector<std::vector<uint64_t>> peak(L + 1, std::vector<uint64_t>(L + 1, 0)), read = peak;
+	// a stage's measures: its node's peak, its pace at a chunk (its layers, the PLE layer twice: PACE_PLE), what a
+	// chunk reads a token (a chunk skips the head: its read left out)
+	enum { PEAK, PACE, READ, MEASURES };
+	std::vector<std::vector<std::vector<uint64_t>>> m(MEASURES, std::vector<std::vector<uint64_t>>(L + 1, std::vector<uint64_t>(L + 1, 0)));
 	for (int a = 0; a < L; a++)
 		for (int e = a + 1; e <= L; e++) {
 			const StageCost s = stage_cost(c, a, e);
-			peak[a][e] = node_peak(s, b);
-			read[a][e] = s.read;
+			m[PEAK][a][e] = node_peak(s, b);
+			m[PACE][a][e] = (uint64_t)s.layers * PACE_LAYER;
+			for (int64_t l : c.ple_layers)
+				m[PACE][a][e] += l >= a && l < e ? PACE_PLE : 0;
+			m[READ][a][e] = s.read - (e == L ? c.head.read : 0);
 		}
 	using Cost = unsigned __int128;
 	constexpr Cost NONE = ~(Cost)0;
+	constexpr uint64_t ANY = ~(uint64_t)0;
+	uint64_t limit[MEASURES] = { ANY, ANY, ANY };
 	// best[k][e]: the least, over the divisions of layers [0, e) into k stages whose every stage keeps within the
-	// limits, of their stages' cost added (add) or the most of them; from[k][e]: where its last stage begins (the
-	// earliest of those that make it so)
+	// limits, of their stages' measure x summed squared (even) or the most of them; from[k][e]: where its last stage
+	// begins (the earliest of those that make it so)
 	std::vector<std::vector<int>> from;
-	auto search = [&](auto cost, bool add, uint64_t peak_most, uint64_t read_most) {
+	auto search = [&](int x, bool even) {
 		std::vector<std::vector<Cost>> best(G + 1, std::vector<Cost>(L + 1, NONE));
 		from.assign(G + 1, std::vector<int>(L + 1, -1));
 		best[0][0] = 0;
 		for (int k = 1; k <= G; k++)
 			for (int e = k; e <= L - (G - k); e++)
 				for (int a = k - 1; a < e; a++) {
-					if (best[k - 1][a] == NONE || peak[a][e] > peak_most || read[a][e] > read_most)
+					bool within = best[k - 1][a] != NONE;
+					for (int y = 0; y < MEASURES; y++)
+						within = within && m[y][a][e] <= limit[y];
+					if (!within)
 						continue;
-					const Cost x = cost(a, e), v = add ? best[k - 1][a] + x : std::max(best[k - 1][a], x);
+					const Cost v = even ? best[k - 1][a] + (Cost)m[x][a][e] * m[x][a][e] :
+							      std::max(best[k - 1][a], (Cost)m[x][a][e]);
 					if (v < best[k][e]) {
 						best[k][e] = v;
 						from[k][e] = a;
@@ -298,14 +362,16 @@ Stages divide_layers(const ModelCosts &c, int G, const Besides &b)
 				}
 		if (best[G][L] == NONE)
 			die("dividing %d layers in %d stages", L, G);
-		return (uint64_t)std::min<Cost>(best[G][L], ~(uint64_t)0);
+		return (uint64_t)std::min<Cost>(best[G][L], ANY);
 	};
-	constexpr uint64_t ANY = ~(uint64_t)0;
-	// the heaviest node; then the stage reading most a token; then the reads as even as they can be (the least sum
-	// of their squares)
-	const uint64_t lightest = search([&](int a, int e) { return (Cost)peak[a][e]; }, false, ANY, ANY);
-	const uint64_t fastest = search([&](int a, int e) { return (Cost)read[a][e]; }, false, lightest, ANY);
-	search([&](int a, int e) { return (Cost)read[a][e] * read[a][e]; }, true, lightest, fastest);
+	// the divisions that fit the memory, or the lightest; of them the fastest at a prompt, then the one whose stage
+	// reading most of a chunk reads least, then the lightest, then a chunk's reads as even as they can be
+	const uint64_t lightest = search(PEAK, false);
+	limit[PEAK] = memory && lightest <= memory ? memory : lightest;
+	limit[PACE] = search(PACE, false);
+	limit[READ] = search(READ, false);
+	limit[PEAK] = search(PEAK, false);
+	search(READ, true);
 	Stages st;
 	st.first.assign(G + 1, L);
 	for (int k = G, e = L; k > 0; k--)

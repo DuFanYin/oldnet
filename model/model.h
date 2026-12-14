@@ -39,7 +39,8 @@ struct Hparams {
 	bool is_ple(int il) const;
 	int qkv_dim() const { return 2 * ssm_state * ssm_kheads + ssm_state * ssm_vheads; }
 	// can layers be split over P nodes: whole heads, experts and slices of quantization blocks (Q8_0: 32)
-	// on every node, a node's query heads within one KV head's group
+	// on every node (of the shared expert's inner rows, of n_embd), a node's query heads within one KV head's
+	// group
 	bool splits(int P) const;
 	// one of P nodes' share of the heads, when layers are split over P (Model::hl); dies unless splits(P)
 	Hparams share(int P) const;
@@ -102,11 +103,12 @@ inline void add_partials(float *out, const std::vector<const float *> &partials,
 			out[i] += partials[r][i];
 }
 
-// An all-reduce's sum, the same on every node: partial sums added in rank order (add_partials, as the
-// reference adds them); of the head's partial sums (the best token of each shard's rows and its logit), the
-// one with the highest logit, the lower rank of equals. Partial sums of different sizes, or not of floats:
-// none, and why says so.
-std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, bool head, std::string &why);
+// An all-reduce's sum, the same on every node, of the partial sums in rank order, each its node's own bytes (its
+// share, as it is) and then the `added` bytes that are added: their own bytes one after another, then what is added,
+// added in rank order (add_partials, as the reference adds them); of the head's partial sums (the best token of each
+// shard's rows and its logit), the one with the highest logit, the lower rank of equals. Partial sums of fewer
+// bytes, what is added not of floats or the head's not of 8 bytes: none, and why says so.
+std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, size_t added, bool head, std::string &why);
 
 struct Model {
 	GgufModel g;
@@ -193,6 +195,10 @@ struct State {
 
 // The rank-th of P nodes' share of a layer tensor when layers are split (whole: dim -1).
 Cut split_cut(const Hparams &hp, const std::string &name, int P, int rank);
+// The rank-th of P nodes' share of the residual stream's n_embd, [first, end): of the mixer's and the FFN's mixed
+// inputs, the mixes' rows up and projections' inputs and the router's inputs it holds (split_cut) and computes
+// (runner.cpp)
+std::pair<int64_t, int64_t> embd_share(const Hparams &hp, int P, int rank);
 
 // The weights a node of slice holds and how, as Model::load reads them (Weights::placed: where each goes)
 WeightSpec shard_spec(const Hparams &hp, const Slice &slice, bool private_mem);

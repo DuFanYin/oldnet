@@ -37,13 +37,19 @@ def prompt_tokens(spec, model):
 
 
 def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, make=True):
-    """the tokens each prompt must give (made once per model, P, chunk_len, n_gen, a node's threads and prompt);
-    make False: only those there are (sys.exit if one is missing)"""
+    """the tokens each prompt must give (made once per model, P, chunk_len, n_gen, a node's threads, prompt and
+    model-check binary: a split layer's arithmetic is the binary's, and one made by another is not this one's);
+    make False: only those there are (sys.exit if one is missing); bin_dir None: those made before they were kept
+    by binary, which the runs of then were checked against (make False only)"""
+    assert bin_dir is not None or not make
     runs_dir(RUN_REF)
     paths, missing = [], []
+    arith = ""
+    if bin_dir is not None:
+        arith = "-m" + hashlib.sha1((Path(bin_dir) / "model-check").read_bytes()).hexdigest()[:10]
     for p in prompts:
         h = hashlib.sha1(" ".join(map(str, p)).encode()).hexdigest()[:12]
-        path = RUN_REF / f"{model_tag(model)}-P{P}-C{chunk_len}-n{n_gen}-t{threads}-{h}.txt"
+        path = RUN_REF / f"{model_tag(model)}-P{P}-C{chunk_len}-n{n_gen}-t{threads}-{h}{arith}.txt"
         paths.append(path)
         if not path.exists():
             missing.append((p, path))
@@ -77,6 +83,8 @@ def parser():
     ap.add_argument("--replicas", type=int, default=1, help="replicas of each shard (N = replicas * G * P)")
     ap.add_argument("--nodes", type=int, default=0, help="N, instead of replicas")
     ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
+    ap.add_argument("--division", default=None, metavar="F1,..", help="the layers divided so: stages 1 to G - 1's "
+                    "first layers (default: the budget's division)")
     ap.add_argument("--chunk-len", type=int, default=8, help="a prompt's chunks, tokens at most")
     ap.add_argument("--prompt", action="append", default=[], help="a request's prompt (repeat)")
     ap.add_argument("--n-gen", type=int, default=32)
@@ -283,6 +291,8 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (src/emulator/devices.py)
              f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}"]
+    if a.division:
+        lines.append(f"division {a.division}")
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     if place:
@@ -387,6 +397,8 @@ def main(argv=None):
     check_budget(a, r.dir)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
     want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin)
+    for k, w in enumerate(want):     # what --report checks the run against
+        (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")
     rec = Record(r.dir, "run.log")
     ok = False
     try:
@@ -441,7 +453,10 @@ def report_dir(d, out=None):
     for k, spec in enumerate(a.prompt):
         p = d / f"prompt{k}.txt"
         prompts.append([int(x) for x in p.read_text().split()] if p.exists() else prompt_tokens(spec, a.model))
-    want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, make=False)
+    # what the run was checked against: its own copy, or for a run before it kept one, the reference of then
+    refs = [d / f"reference{k}.txt" for k in range(len(prompts))]
+    want = ([[int(x) for x in f.read_text().split()] for f in refs] if all(f.exists() for f in refs)
+            else references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, None, make=False))
     ok, lines, _ = report(a, d, prompts, want, seen)
     text = "\n".join([command, *seen.get("events", []), *lines]) + "\n"
     out = Path(out) if out else d / "summary-report.txt"

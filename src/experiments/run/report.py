@@ -159,7 +159,8 @@ def report(a, d, prompts, want, seen):
         lines.append("  no node wrote its counts")
     else:
         lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, {tot['out_udp']} udp, "
-                     f"{tot['out_mc']} multicast), dropped going out {tot['lost']}")
+                     f"{tot['out_mc']} multicast), dropped going out {tot['lost']}"
+                     + (f" ({tot['lost_at_cap']} at the connections' cap)" if tot.get("lost_at_cap") else ""))
         lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), to nodes under another "
                      f"switch {tot['pushed_away']} ({tot['pushed_away_bytes'] / 1e6:.1f} MB), "
                      f"by rule L {tot['pushed_rule_l']} ({tot['pushed_rule_l_bytes'] / 1e6:.2f} MB, "

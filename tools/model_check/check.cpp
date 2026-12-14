@@ -253,8 +253,9 @@ bool check_layerwise(const CheckOpts &o)
 
 namespace {
 
-// P threads of one process as the nodes of a split layer: each puts its partial sum, all wait, each adds
-// the partial sums in rank order, all wait again (so no partial sum is overwritten while being read)
+// P threads of one process as the nodes of a split layer: each puts its partial sum, all wait, each makes the value
+// of the partial sums as the nodes do (reduce_partials: their own in rank order, the rest added in rank order), all
+// wait again (so no partial sum is overwritten while being read)
 struct LocalSum {
 	int P;
 	std::vector<std::vector<float>> partial;
@@ -281,14 +282,19 @@ struct LocalExchange : Exchange {
 	LocalSum &s;
 	int rank;
 	LocalExchange(LocalSum &s_, int r) : s(s_), rank(r) {}
-	bool sum(int, int, std::vector<float> &v) override
+	bool sum(int, int, std::vector<float> &v, size_t own) override
 	{
 		s.partial[rank] = v;
 		s.barrier();
-		std::vector<const float *> in;
+		std::vector<std::vector<char>> parts;
 		for (int r = 0; r < s.P; r++)
-			in.push_back(s.partial[r].data());
-		add_partials(v.data(), in, v.size());	// as the nodes add them
+			parts.emplace_back((const char *)s.partial[r].data(), (const char *)(s.partial[r].data() + s.partial[r].size()));
+		std::string why;
+		const std::vector<char> b = reduce_partials(parts, (v.size() - own) * sizeof(float), false, why);
+		if (b.empty())
+			die("an all-reduce: %s", why.c_str());
+		v.resize(b.size() / sizeof(float));
+		memcpy(v.data(), b.data(), b.size());
 		s.barrier();
 		return true;
 	}
@@ -630,10 +636,10 @@ bool gen_split(const CheckOpts &o)
 		std::atomic<uint64_t> &taken;
 		std::unique_lock<std::mutex> *held = nullptr;
 		Yield(LocalSum &s, int r, std::mutex &c, std::atomic<uint64_t> &t) : ex(s, r), cpu(c), taken(t) {}
-		bool sum(int il, int k, std::vector<float> &v) override
+		bool sum(int il, int k, std::vector<float> &v, size_t own) override
 		{
 			held->unlock();
-			const bool on = ex.sum(il, k, v);
+			const bool on = ex.sum(il, k, v, own);
 			held->lock();
 			taken++;
 			return on;

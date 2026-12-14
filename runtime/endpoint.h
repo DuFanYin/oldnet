@@ -10,9 +10,9 @@
 // - What waits to be written, to all peers together, is at most OUT_BUDGET bytes, beyond one message of at most
 //   OUT_SMALL bytes a peer with nothing waiting (a question or an answer still goes when values fill it), and
 //   any one message when nothing waits: a message that does not fit is lost (R1).
-// - A node has at most conn_max connections each way. One more to make ends the one out that has been idle longest
+// - A node has at most CONN_MAX connections each way. One more to make ends the one out that has been idle longest
 //   (nothing waiting: nothing is lost; the next message to its peer makes a new one), or the message is lost
-//   if every one is busy. One more that comes in waits in the listening socket's backlog (TCP holds its sender
+//   if every one is busy (lost_at_cap). One more that comes in waits in the listening socket's backlog (TCP holds its sender
 //   back) while the one in that has been idle longest between messages is asked to end (ASK_END, written on
 //   it the other way): its peer writes whole the message it has begun, ends the connection, and sends what it
 //   has left on a new one. Nothing is lost, and the peer takes it as a sign of nothing: a connection its peer
@@ -49,10 +49,12 @@ struct Endpoint : Net {
 	static constexpr size_t READ_BUDGET = 256u << 10;
 	static constexpr size_t STAGE = 16u << 10;	// a reader's buffer: small messages, many a read
 	static constexpr int DATAGRAM_BUDGET = 256;	// datagrams a socket gives a pass, at most
-	static constexpr unsigned char ASK_END = 0xe5;	// on a connection in, to its peer: end it (conn_max)
-	// a node's connections each way, at most: one for each node of a stage (spares too) and 16 more (clients,
-	// relays, pulls). A client's are not capped.
-	static size_t conn_max(const Layout &lay) { return (size_t)((lay.N + lay.G - 1) / lay.G) + 16; }
+	static constexpr unsigned char ASK_END = 0xe5;	// on a connection in, to its peer: end it (CONN_MAX)
+	// A node's connections each way, at most, whatever the network's size. TCP carries a message too large for a
+	// datagram that does not go in pieces, what goes to a client whole, and what a node passes on across a one-way
+	// fault and the answers through it (relay.cpp); between nodes values, checkpoints and states go in pieces, as
+	// datagrams. A run of 512 nodes (store 5) held at most 12 connections out and 5 in. A client's are not capped.
+	static constexpr size_t CONN_MAX = 32;
 
 	Endpoint(const Plan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(Msg &&)> deliver);
 	~Endpoint() override;
@@ -69,10 +71,11 @@ struct Endpoint : Net {
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;
 
-	// messages by way: TCP, datagrams, multicast; in, out, and lost going out; bytes in and out (header and
+	// messages by way: TCP, datagrams, multicast; in, out, and lost going out (of them, at CONN_MAX with every
+	// connection busy); bytes in and out (header and
 	// data: what a multicast sends once). Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
 #define ENDPOINT_COUNTS(X) \
-	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost)
+	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost) X(lost_at_cap)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		ENDPOINT_COUNTS(X)
@@ -97,13 +100,13 @@ private:
 		size_t off = 0;		// bytes of the first written
 		Event more;		// a message queued, or end (idle)
 		uint64_t used = 0;	// when a message was last queued
-		bool end = false;	// UP and idle: to end, to make room for another (conn_max)
+		bool end = false;	// UP and idle: to end, to make room for another (CONN_MAX)
 	};
 	struct Reader {
 		uint64_t last = 0;	// when its last message was read whole (or it began)
 		bool mid = false;	// a message read in part
 		bool waiting = false;	// for IN_BUDGET's room
-		bool asked = false;	// asked to end, to make room for another (conn_max)
+		bool asked = false;	// asked to end, to make room for another (CONN_MAX)
 		uint64_t end_by = 0;	// then: ended by this time if its peer has not ended it
 		Event room;
 	};
@@ -133,7 +136,7 @@ private:
 	void enqueue(Conn &p, Msg &&m);
 	void lose(Conn &p);
 	bool write_some(Conn &p, int fd, bool begun_only = false);
-	bool capped() const { return id < plan.lay.N; }	// conn_max holds: a node, not a client
+	bool capped() const { return id < plan.lay.N; }	// CONN_MAX holds: a node, not a client
 	bool make_room(int to);
 	bool ask_end();
 	void in_room();
