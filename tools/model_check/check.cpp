@@ -167,6 +167,10 @@ bool check_ref(const CheckOpts &o)
 		r.probes = has_step0 && b0 + last == prompt.size();
 		StepIn in{ prompt.data() + b0, nullptr, last, true };
 		in.again = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
+		if (b0 + last < prompt.size()) {	// the next piece's rows read ahead, as a node of stage 0 reads them
+			in.next = prompt.data() + b0 + last;
+			in.next_T = (int)std::min<size_t>(UBATCH, prompt.size() - b0 - last);
+		}
 		r.step(st, in, out);
 		r.head(out.head_input.data(), last, logits);	// the head's rows on its input (all of them here)
 	}
@@ -420,10 +424,13 @@ bool check_split(const CheckOpts &o)
 	FILE *routes = nullptr;
 	if (!o.routes_out.empty() && !(routes = fopen(o.routes_out.c_str(), "wb")))
 		die("cannot write %s", o.routes_out.c_str());
-	auto run = [&](const int32_t *tokens, int T, bool final, bool again) {
+	// next: the next prompt piece's tokens, its rows read ahead as a node of stage 0 reads them (Job::next)
+	auto run = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr, int next_T = 0) {
 		StepIn in{ tokens, nullptr, T, false };
 		in.skip_head = !final;
 		in.again = again;
+		in.next = next;
+		in.next_T = next_T;
 		same_state = sg.step(in, out) && same_state;
 		if (routes) {
 			const int32_t t = T;
@@ -437,7 +444,9 @@ bool check_split(const CheckOpts &o)
 	};
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
 		const int n = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
-		run(prompt.data() + b0, n, b0 + n == prompt.size(), again_after(prompt.size(), b0 + n, n, gen.size() > 1));
+		const bool more = b0 + n < prompt.size();
+		run(prompt.data() + b0, n, !more, again_after(prompt.size(), b0 + n, n, gen.size() > 1),
+		    more ? prompt.data() + b0 + n : nullptr, more ? (int)std::min<size_t>(UBATCH, prompt.size() - b0 - n) : 0);
 	}
 
 	{	// the prefill's last position against llama.cpp's
@@ -696,7 +705,8 @@ bool gen_split(const CheckOpts &o)
 					mid[k]->be = cpu_backend(1);
 			}
 			std::vector<float> logits(V);
-			auto step = [&](const int32_t *tokens, int T, bool final, bool again) {
+			auto step = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr,
+					int next_T = 0) {
 				std::vector<StepOut> out(P);
 				std::vector<std::thread> rk;
 				for (int k = 0; k < P; k++)
@@ -704,6 +714,8 @@ bool gen_split(const CheckOpts &o)
 						StepIn in{ tokens, nullptr, T, false };
 						in.skip_head = !final;
 						in.again = again;
+						in.next = next;	// the next chunk's rows read ahead (Job::next)
+						in.next_T = next_T;
 						in.turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
 						taken[k]++;
@@ -727,7 +739,8 @@ bool gen_split(const CheckOpts &o)
 			const RequestSteps steps((int)prompt.size(), o.chunk_len);
 			const int last = steps.M() + o.n_gen - 2;
 			for (int i = 0; i < steps.M(); i++)
-				step(prompt.data() + steps.pos(i), steps.T(i), steps.final(i), i < last && steps.T(i + 1) == steps.T(i));
+				step(prompt.data() + steps.pos(i), steps.T(i), steps.final(i), i < last && steps.T(i + 1) == steps.T(i),
+				     i + 1 < steps.M() ? prompt.data() + steps.pos(i + 1) : nullptr, i + 1 < steps.M() ? steps.T(i + 1) : 0);
 			for (int g = 0; g < o.n_gen; g++) {
 				const int32_t t = greedy(logits.data(), V);
 				gen[c].push_back(t);

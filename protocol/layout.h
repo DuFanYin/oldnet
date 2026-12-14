@@ -10,6 +10,7 @@
 // its storage, its checkpoints) go into as many domains as they can (what each node stores: set_domains), and a
 // node near another is one in its domain (same_domain). With one domain both are as if there were none.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -19,6 +20,12 @@ struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
 	std::vector<std::set<int>> stores;	// by node: the shards its storage holds at the start
 	int store = 1, store_cap = 1;		// shards stored at the start, at most
+	// The stages whose layers read a table (model/tables.h, a few rows of it a token): layer 0's the token embeddings,
+	// the PLE layer's the n-gram table. They follow the division of the layers, which the model's budget makes: the
+	// runtime sets them from its plan's (read_plan); stage 0 alone unless set (the simulation's model reads no tables,
+	// its stage 0 standing for one whose layers read both, as stage 0 of 14 x 16 or 20 x 16 does)
+	std::vector<int> table_stages{ 0 };
+	bool reads_tables(int g) const { return std::find(table_stages.begin(), table_stages.end(), g) != table_stages.end(); }
 
 	int home(int n) const { return n % S; }
 	// Each node's domain (by node), set once the shards, the nodes and `store` are, and with them what each node
@@ -42,16 +49,24 @@ struct Layout {
 	{
 		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));
 	}
-	// whether node n's storage holds the model's tables (model/tables.h: the token embeddings and the PLE n-gram
-	// table, which stage 0 reads a few rows of a token): it holds a shard of stage 0 by the layout, and the tables
-	// once with it, however many it holds. A fetch moves a shard's weights alone: a node on a shard of stage 0 that
-	// does not hold the tables reads each step's rows from one that does (runtime/rows.h)
-	bool holds_tables(int n) const
+	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
+	// the layout, and those tables once with it, however many it holds. A fetch moves a shard's weights alone: a node
+	// on a shard of such a stage that does not hold its tables reads each step's rows from one that does
+	// (runtime/rows.h)
+	bool holds_tables(int n, int g) const
 	{
-		if (n < 0 || n >= (int)stores.size())
+		if (n < 0 || n >= (int)stores.size() || !reads_tables(g))
 			return false;
 		for (int q : stores[n])
-			if (first_stage(q))
+			if (stage(q) == g)
+				return true;
+		return false;
+	}
+	// ... the tables of any stage
+	bool holds_tables(int n) const
+	{
+		for (int g : table_stages)
+			if (holds_tables(n, g))
 				return true;
 		return false;
 	}
@@ -85,6 +100,6 @@ private:
 // fewer put a shard's nodes in as many domains, and of a multiple of P a replica's stage in one.
 Layout ring_layout(int G, int P, int N, int c, int domain_size);
 
-// The nodes that hold the tables (Layout::holds_tables) in the order node n asks them for rows (runtime/rows.h):
-// those in n's domain first, then the rest, each part round from n's place
-std::vector<int> rows_order(const Layout &lay, int n);
+// The nodes that hold the tables stage g reads (Layout::holds_tables) in the order node n asks them for rows
+// (runtime/rows.h): those in n's domain first, then the rest, each part round from n's place
+std::vector<int> rows_order(const Layout &lay, int n, int g);

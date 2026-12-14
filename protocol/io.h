@@ -22,6 +22,10 @@ struct Job {
 	bool again = false;		// the request's next step is of as many tokens (a prompt's chunk followed
 					// by one of its length, a generated token's step but the last): what the
 					// compute side builds for this step it may keep, to run it again
+	std::vector<int32_t> next;	// a prompt's chunk followed by another: the next chunk's tokens if the node
+					// has them (stage 0 from the request, another stage once that chunk's input
+					// is here), so the compute side may read its table rows ahead, behind this
+					// step's compute
 };
 
 // what a step gave
@@ -100,8 +104,9 @@ struct Compute {
 	virtual void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) = 0;
 	// load shard (from >= 0: fetched from that node's storage into this one's, and read as it comes; once all of it
 	// came, NodeProtocol::stored) as load epoch `load_epoch`: every state goes; then NodeProtocol::loaded. A failed
-	// loaded may also come after one that said it was done: the shard cannot be computed here (a shard of stage 0
-	// whose table rows none of the nodes that hold the tables gives: Layout::holds_tables), as if it had not loaded
+	// loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a stage
+	// that reads tables whose rows none of the nodes that hold them gives: Layout::holds_tables), as if it had not
+	// loaded
 	virtual void load(int shard, int from, uint32_t load_epoch) = 0;
 };
 

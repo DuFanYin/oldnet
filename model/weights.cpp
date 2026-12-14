@@ -168,9 +168,30 @@ Weights::~Weights()
 	for (size_t s = 0; s < maps.size(); s++)
 		if (maps[s])
 			munmap(maps[s], map_sizes[s]);
-	for (ggml_context *c : { ctx_map, ctx_priv, ctx_repack })
+	for (ggml_context *c : { ctx_map, ctx_priv, ctx_repack, ctx_none })
 		if (c)
 			ggml_free(c);
+}
+
+ggml_backend_buffer_t no_data_buffer()
+{
+	alignas(64) static char none[64];
+	static ggml_backend_buffer_t b = ggml_backend_cpu_buffer_from_ptr(none, sizeof(none));
+	return b;
+}
+
+void Weights::describe(const GgufModel &m, const WeightSpec &spec)
+{
+	if (ctx_none || !index.empty())
+		die("weights described twice, or loaded");
+	const std::vector<Placed> all = placed(m, spec);
+	ctx_none = meta_ctx(all.size());
+	for (const Placed &p : all) {
+		ggml_tensor *t = ggml_new_tensor(ctx_none, p.type, p.n_dims, p.ne);
+		ggml_set_name(t, p.name.c_str());
+		t->buffer = no_data_buffer();
+		index[p.name] = t;
+	}
 }
 
 static size_t span(const ggml_tensor *t, int dim, int64_t n)	// bytes of n indices along dim

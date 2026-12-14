@@ -78,6 +78,7 @@ struct Budget {
 	int chunks_kept = 0, kept_wanted = 0;
 	UdpBufs udp;			// the UDP sockets' buffers (runtime/net.h, udp_bufs), in the network item
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
+	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
 	uint64_t checkpoint_most = 0;	// the largest checkpoint of the layout's shards
 	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
@@ -107,6 +108,7 @@ Budget plan_budget(const GgufModel &g, const Plan &p);	// ... on its model g: th
 // ask udp (net.h): the sockets' buffers as the kernel counts them (twice what is asked of it), CONN_MAX
 // connections each way (endpoint.h: whatever the network's size) and the messages held, as the runtime caps them
 uint64_t network_bound(uint64_t msg_most, const UdpBufs &udp);
-// ... and the tables' rows across the network (runtime/rows.h) on a node of stage g: on stage 0 a connection to a
-// node that holds them; on a stage whose nodes hold them, the connections such a node serves and one answer
+// ... and the tables' rows across the network (runtime/rows.h) on a node of stage g: on a stage that reads tables
+// (Layout::table_stages) a connection to a node that holds them; on a stage whose nodes hold some, the connections
+// such a node serves and one answer
 uint64_t rows_bound(const Layout &lay, int g);

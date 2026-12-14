@@ -31,7 +31,7 @@ set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
 
 # model/: the model on one node (a node's share, one step); it knows nothing of networks
 add_library(model STATIC model/gguf_model.cpp model/weights.cpp model/model.cpp model/budget.cpp model/tables.cpp
-            model/graph.cpp model/graph_cache.cpp model/runner.cpp model/pad.cpp)
+            model/graph.cpp model/graph_cache.cpp model/runner.cpp model/pad.cpp model/graph_sizes.cpp)
 target_link_libraries(model ggml ggml-base ggml-cpu)
 
 # protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock

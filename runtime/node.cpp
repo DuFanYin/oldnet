@@ -92,7 +92,11 @@ int main(int argc, char **argv)
 		die("usage: compute-node --plan <file> --id <n>");
 	process_setup();
 	tight_malloc();
-	const Plan plan = read_plan(plan_path);
+	Plan read = read_plan(plan_path);
+	// the stages whose layers read a table, by the division of the plan's budget (the model's metadata opened):
+	// their nodes hold those tables, or ask for their rows (Layout::table_stages)
+	read.lay.table_stages = plan_budget(read).table_stages;
+	const Plan plan = std::move(read);
 	if (id >= plan.lay.N)
 		die("node %d: the plan has %d nodes", id, plan.lay.N);
 	if (plan.log_t0)
@@ -119,7 +123,8 @@ int main(int argc, char **argv)
 	ShardServer shards(plan.addr[id].first, plan.addr[id].second + FETCH_PORT_OFFSET, pace,
 			   [&disk](int q) { return disk.holds(q); });
 	RealCompute cmp(plan, id, loop, net, disk);
-	// the tables' rows, given to the nodes on a shard of stage 0 that do not hold them, when this one does (rows.h)
+	// the tables' rows, given to the nodes on a shard of a stage that reads them that do not hold them, when this one
+	// holds some (rows.h)
 	std::unique_ptr<RowServer> rows;
 	if (plan.lay.holds_tables(id))
 		rows = std::make_unique<RowServer>(plan.addr[id].first, plan.addr[id].second + ROWS_PORT_OFFSET, cmp.paths(),

@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 #include "base/util.h"
+#include "ggml-cpu.h"
 
 // ggml's DSV4_HC_POST and DSV4_HC_PRE (gated) on the CPU, faster: every output element is the same
 // arithmetic in the same order as ggml's, but the loops go row by row, without the 64-bit division
@@ -52,6 +55,57 @@ static void hc_pre_rows(ggml_tensor *dst, int ith, int nth, void *)
 				sum += xv * wv;
 			}
 			d[i0] = scale * sum;
+		}
+	}
+}
+
+// The PLE layer's convolution (G::ple_conv): dst [C, T] of x [L, C] (a channel's history and its T new values in a
+// row, L = T + d (K - 1)) and the kernel w [K, C] (BF16), dst[c, t] = sum over k < K of w[k, c] x[t + k d, c]; the
+// dilation d in userdata. llama.cpp computes it as im2col, then a product of K-long rows for every channel and
+// position, in which ggml makes each input BF16 (the type's from_float, called here too) and takes each output's dot
+// product of the kernel's row and those K inputs (ggml_vec_dot_bf16, whose SIMD loops take 32 or 64 at a time on
+// x86: at K < 32 its scalar loop alone, each product of two BF16 values made in float and summed in double from 0,
+// in k's order): the same arithmetic in the same order, so the same bits (model-tests checks them against ggml's).
+// ggml's time went to the product's work a row, C x T rows of one dot product each (docs/compute.md). It holds no
+// memory but its stack: inputs are made BF16 and back CONV_TILE at a time (each value alone: the same bits however
+// many at once), so what a step holds is its graphs' buffers (model/budget.h counts them). A channel's inputs are its
+// row of x, the rows one after another: as many whole rows as a tile holds at once (a step's: 10 to 17 inputs a
+// channel, so 240 to 256 channels a call), or a channel's row a tile of positions at a time if it is longer.
+constexpr int64_t CONV_TILE = 4096;
+__attribute__((optimize("fp-contract=off"))) static void ple_conv_rows(ggml_tensor *dst, int ith, int nth, void *ud)
+{
+	const ggml_tensor *x = dst->src[0], *w = dst->src[1];
+	const int64_t d = (int64_t)(intptr_t)ud, K = w->ne[0], C = w->ne[1], T = dst->ne[1], L = x->ne[0];
+	const int64_t span = d * (K - 1);	// the inputs an output reaches beyond its own position
+	GGML_ASSERT(x->type == GGML_TYPE_F32 && w->type == GGML_TYPE_BF16 && dst->type == GGML_TYPE_F32);
+	GGML_ASSERT(ggml_is_contiguous(x) && ggml_is_contiguous(w) && ggml_is_contiguous(dst));
+	GGML_ASSERT(x->ne[1] == C && dst->ne[0] == C && L == T + span && K <= 16 && span < CONV_TILE);
+	const int64_t c0 = C * ith / nth, c1 = C * (ith + 1) / nth;
+	const bool rows = L <= CONV_TILE;	// whole rows at a time
+	const int64_t g = rows ? std::min(CONV_TILE / L, CONV_TILE / K) : 1;	// channels at a time
+	const int64_t tile = rows ? T : CONV_TILE - span;			// a channel's outputs at a time
+	const auto to_bf16 = ggml_get_type_traits_cpu(GGML_TYPE_BF16)->from_float;
+	ggml_bf16_t xb[CONV_TILE];
+	float xf[CONV_TILE], wf[CONV_TILE];
+	float *out = (float *)dst->data;
+	for (int64_t cg = c0; cg < c1; cg += g) {
+		const int64_t ng = std::min(g, c1 - cg);
+		ggml_cpu_bf16_to_fp32((const ggml_bf16_t *)w->data + cg * K, wf, ng * K);
+		for (int64_t t0 = 0; t0 < T; t0 += tile) {
+			const int64_t n = std::min(tile, T - t0), len = (ng - 1) * L + n + span;	// (ng > 1: t0 0, n T)
+			to_bf16((const float *)x->data + cg * L + t0, xb, len);
+			ggml_cpu_bf16_to_fp32(xb, xf, len);
+			for (int64_t c = cg; c < cg + ng; c++) {
+				const float *xr = xf + (c - cg) * L, *wr = wf + (c - cg) * K;
+				for (int64_t t = 0; t < n; t++) {
+					double sum = 0;
+					for (int64_t k = 0; k < K; k++) {
+						const float p = wr[k] * xr[t + k * d];
+						sum += (double)p;
+					}
+					out[(t0 + t) * C + c] = (float)sum;
+				}
+			}
 		}
 	}
 }
@@ -489,14 +543,17 @@ ggml_tensor *G::ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_te
 	ggml_tensor *normd = ggml_reshape_3d(ctx, grouped_norm(ggml_reshape_2d(ctx, gated, hc_dim, T), l.ple_norm_conv),
 					     hc_dim, T, 1);
 	ggml_tensor *padded = with_history(st.ple_hist, normd, stores);	// [hist + T, hc_dim, 1]
-	ggml_tensor *p2 = ggml_reshape_3d(ctx, padded, padded->ne[0], 1, hc_dim);
-	ggml_tensor *kshape = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.ple_conv_k, 1);
-	ggml_tensor *im = ggml_im2col(ctx, kshape, p2, 1, 0, 0, 0, hp.ple_ngram, 0, false, GGML_TYPE_F32);
-	ggml_tensor *xi = ggml_reshape_4d(ctx, im, hp.ple_conv_k, T, hc_dim, 1);
-	ggml_tensor *y = ggml_mul_mat(ctx, ggml_reshape_3d(ctx, l.ple_conv1d, hp.ple_conv_k, 1, hc_dim), xi);
-	y = ggml_cont(ctx, ggml_permute(ctx, y, 2, 1, 0, 3));
-	ggml_tensor *co = ggml_reshape_3d(ctx, ggml_silu(ctx, ggml_reshape_3d(ctx, y, hc_dim, T, 1)), hp.n_embd, hc, T);
+	ggml_tensor *co = ggml_reshape_3d(ctx, ggml_silu(ctx, ple_conv(padded, l.ple_conv1d)), hp.n_embd, hc, T);
 	return ggml_add(ctx, res, ggml_add(ctx, gated, co));
+}
+
+ggml_tensor *G::ple_conv(ggml_tensor *padded, ggml_tensor *w)
+{
+	const int64_t C = w->ne[1];
+	GGML_ASSERT(w->ne[0] == hp.ple_conv_k && padded->ne[1] == C && padded->ne[0] == T + hp.ple_ngram * (hp.ple_conv_k - 1));
+	ggml_tensor *args[2] = { padded, w };
+	return ggml_custom_4d(ctx, GGML_TYPE_F32, C, T, 1, 1, args, 2, ple_conv_rows, GGML_N_TASKS_MAX,
+			      (void *)(intptr_t)hp.ple_ngram);
 }
 
 

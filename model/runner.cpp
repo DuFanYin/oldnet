@@ -164,37 +164,137 @@ std::unique_ptr<Carry> Runner::carry(int T)
 	return c;
 }
 
+// The metadata a graph built in metadata for cap nodes (b) takes when kept, built again in metadata of its own: its
+// own tensors, and a graph as large as its nodes or its leafs (its sources that are not nodes: inputs, and tensors
+// of other contexts such as the weights). Its bytes, and the graph's size in nodes.
+static std::pair<size_t, size_t> kept_meta(const Built &b, size_t cap)
+{
+	const size_t own = (ggml_used_mem(b.ctx) - ggml_graph_overhead_custom(cap, false)) / ggml_tensor_overhead() + 1;
+	std::unordered_set<const ggml_tensor *> nodes, leafs;
+	for (int i = 0; i < ggml_graph_n_nodes(b.gf); i++)
+		nodes.insert(ggml_graph_node(b.gf, i));
+	for (const ggml_tensor *t : nodes)
+		for (int j = 0; j < GGML_MAX_SRC && t->src[j]; j++)
+			if (!nodes.count(t->src[j]))
+				leafs.insert(t->src[j]);
+	const size_t size = std::max(nodes.size(), leafs.size()) + 16;
+	return { ggml_tensor_overhead() * (own + 4) + ggml_graph_overhead_custom(size, false), size };
+}
+
+// A graph's tensors with no place yet: those an allocator will place, or view (the rest are where they are: a value
+// a graph before it carries, read where it is)
+static std::vector<ggml_tensor *> unplaced(const Built &b)
+{
+	std::vector<ggml_tensor *> v;
+	for (ggml_tensor *t = ggml_get_first_tensor(b.ctx); t; t = ggml_get_next_tensor(b.ctx, t))
+		if (!t->buffer)
+			v.push_back(t);
+	return v;
+}
+
+// A graph an allocator has just placed (b; its tensors that had no place before, fresh), moved to a buffer of its
+// own of what they reach there: the end of the last one's block, as the allocator's plan rounds each (a plan made for
+// this graph: so its size, ggml_gallocr_reserve_n_size), the tensors it placed and their views given the same
+// offsets in it; the rest (views of the weights or the state, other graphs' values) are left. So the graph holds its
+// metadata and that buffer, and no allocator. An allocator of the graph's own for the while (passing) is freed before
+// the buffer is made, so that the two are not held at once. Its size.
+static size_t move_out(Built &b, const std::vector<ggml_tensor *> &fresh, ggml_backend_buffer_type_t buft,
+		       ggml_gallocr_t passing = nullptr)
+{
+	ggml_backend_buffer_t from = nullptr;
+	for (ggml_tensor *t : fresh)
+		if (t->buffer && !t->view_src) {	// placed (an input no op reads is not)
+			if (from && t->buffer != from)
+				die("a graph placed in more than one buffer");
+			from = t->buffer;
+		}
+	std::vector<std::pair<ggml_tensor *, size_t>> at;	// the tensors to move, at their offsets
+	const size_t align = ggml_backend_buft_get_alignment(buft);
+	const char *base = from ? (const char *)ggml_backend_buffer_get_base(from) : nullptr;
+	size_t end = 0;
+	for (ggml_tensor *t : fresh)
+		if (from && t->buffer == from) {
+			const size_t off = (size_t)((const char *)t->data - base);
+			at.emplace_back(t, off);
+			if (!t->view_src)
+				end = std::max(end, off + GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align));
+		}
+	if (passing)
+		ggml_gallocr_free(passing);
+	if (!from)
+		return 0;
+	b.buf = ggml_backend_buft_alloc_buffer(buft, end);
+	if (!b.buf)
+		die("cannot allocate a graph's buffer of %zu bytes", end);
+	char *to = (char *)ggml_backend_buffer_get_base(b.buf);
+	for (const auto &[t, off] : at) {
+		t->data = to + off;
+		t->buffer = b.buf;
+	}
+	return end;
+}
+
+void Runner::make(Built &b, void *mem, size_t bytes, size_t size, int T, const Hparams &hp,
+		  const std::function<void(Builder &)> &build)
+{
+	ggml_init_params ip = { bytes, mem, true };
+	b.ctx = ggml_init(ip);
+	b.gf = ggml_new_graph_custom(b.ctx, size, false);
+	Builder bd{ b, G{ b.ctx, hp, T, probes ? &b.named : nullptr }, hp, T };
+	build(bd);
+	for (ggml_tensor *t : b.outs)
+		ggml_build_forward_expand(b.gf, t);
+	for (ggml_tensor *t : b.stores)
+		ggml_build_forward_expand(b.gf, t);
+	for (const auto &[name, t] : b.named)	// probe copies of views (G::probe)
+		ggml_build_forward_expand(b.gf, t);
+}
+
+Built &Runner::sized(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
+		     std::unique_ptr<Built> &once)
+{
+	once = std::make_unique<Built>();	// what the step goes on with: nothing of it is read while sizing
+	for (const SizedGraph &g : sizing->graphs)
+		if (g.kept == keep && g.T == k.T && g.n_kv == k.n_kv && g.n_pool == k.n_pool && g.n_new == k.n_new &&
+		    g.place == k.place && g.mx == k.mx && g.flags == k.flags)
+			return *once;
+	const size_t cap = k.place == -1 ? STEP_NODES : SPLIT_NODES;
+	std::vector<uint8_t> &mem = scratch->mem;
+	if (mem.size() < graph_bytes(cap))
+		mem.resize(graph_bytes(cap));
+	make(*once, mem.data(), graph_bytes(cap), cap, T, hp, build);
+	// what the scratch's allocator plans for it: a kept graph's buffer (of its graph built again in its own metadata,
+	// the same nodes in the same order: move_out), the scratch's
+	size_t buffer = 0;
+	ggml_gallocr_reserve_n_size(scratch->ga, once->gf, nullptr, nullptr, &buffer);
+	sizing->graphs.push_back({ k.T, k.n_kv, k.n_pool, k.n_new, k.place, k.mx, k.flags, keep,
+				   keep ? kept_meta(*once, cap).first : 0, buffer });
+	return *once;
+}
+
 // The graph for k: kept from an earlier step, or built now by build. A graph to keep is built twice,
-// once to count its tensors and once in metadata of that size; one the cache does not keep (GraphCache::keep)
-// is in once, as a graph not kept is, and freed with it. The step's graph before it is done with.
+// once to count its tensors and once in metadata of that size (kept_meta), placed by the scratch's allocator
+// and moved to a buffer of its own (move_out); one the cache does not keep (GraphCache::keep) is in once, as a
+// graph not kept is, and freed with it. Every graph is placed by the scratch's allocator, so the scratch's
+// buffer is the largest of them all. The step's graph before it is done with. While sizing, built once a key and
+// sized (sized).
 Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hparams &hp,
 		     const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once)
 {
 	give_back(s);
 	if (!scratch)		// taken along by a step that let the CPU go mid-graph
 		scratch = std::make_unique<Scratch>(be);
+	if (sizing)
+		return sized(k, keep, T, hp, build, once);
 	if (Built *b = keep ? cache->find(k) : nullptr)
 		return *b;
 	cache->stats.built++;
 	const size_t cap = k.place == -1 ? STEP_NODES : SPLIT_NODES;
-	auto make = [&](Built &b, void *mem, size_t bytes, size_t size) {	// graph of size nodes in bytes of metadata
-		ggml_init_params ip = { bytes, mem, true };
-		b.ctx = ggml_init(ip);
-		b.gf = ggml_new_graph_custom(b.ctx, size, false);
-		Builder bd{ b, G{ b.ctx, hp, T, probes ? &b.named : nullptr }, hp, T };
-		build(bd);
-		for (ggml_tensor *t : b.outs)
-			ggml_build_forward_expand(b.gf, t);
-		for (ggml_tensor *t : b.stores)
-			ggml_build_forward_expand(b.gf, t);
-		for (const auto &[name, t] : b.named)	// probe copies of views (G::probe)
-			ggml_build_forward_expand(b.gf, t);
-	};
 	std::vector<uint8_t> &mem = scratch->mem;
 	if (mem.size() < graph_bytes(cap))
 		mem.resize(graph_bytes(cap));
 	auto b = std::make_unique<Built>();
-	make(*b, mem.data(), graph_bytes(cap), cap);
+	make(*b, mem.data(), graph_bytes(cap), cap, T, hp, build);
 	GraphStats &gs = cache->stats;
 	gs.work_most = std::max(gs.work_most, ggml_graph_plan(b->gf, 1, nullptr).work_size);
 	if (!keep) {
@@ -204,24 +304,17 @@ Built &Runner::graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hpar
 		once = std::move(b);
 		return *once;
 	}
-	// the metadata it needs: its own tensors, and a graph as large as its nodes or its leafs (its
-	// sources that are not nodes: inputs, and tensors of other contexts such as the weights)
-	const size_t own = (ggml_used_mem(b->ctx) - ggml_graph_overhead_custom(cap, false)) / ggml_tensor_overhead() + 1;
-	std::unordered_set<const ggml_tensor *> nodes, leafs;
-	for (int i = 0; i < ggml_graph_n_nodes(b->gf); i++)
-		nodes.insert(ggml_graph_node(b->gf, i));
-	for (const ggml_tensor *t : nodes)
-		for (int j = 0; j < GGML_MAX_SRC && t->src[j]; j++)
-			if (!nodes.count(t->src[j]))
-				leafs.insert(t->src[j]);
-	const size_t size = std::max(nodes.size(), leafs.size()) + 16;
+	const auto [meta, size] = kept_meta(*b, cap);
 	b = std::make_unique<Built>();
-	b->mem.resize(ggml_tensor_overhead() * (own + 4) + ggml_graph_overhead_custom(size, false));
-	make(*b, b->mem.data(), b->mem.size(), size);
-	b->ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
-	if (!ggml_gallocr_alloc_graph(b->ga, b->gf))
+	b->mem.resize(meta);
+	make(*b, b->mem.data(), b->mem.size(), size, T, hp, build);
+	// a plan of its own (the allocator would place a graph like the last it placed, of the same nodes, where that
+	// one's tensors went: a decode step's where its prompt's chunk's did), then placed by it and moved out
+	const std::vector<ggml_tensor *> fresh = unplaced(*b);
+	if (!ggml_gallocr_reserve(scratch->ga, b->gf) || !ggml_gallocr_alloc_graph(scratch->ga, b->gf))
 		die("cannot allocate the compute graph");
-	b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);	// what the cache counts it at
+	gs.scratch_most = std::max(gs.scratch_most, scratch->bytes());
+	b->bytes = b->mem.size() + move_out(*b, fresh, ggml_backend_get_default_buffer_type(be));	// the cache's count
 	if (Built *kept = cache->keep(k, b))
 		return *kept;
 	gs.refused_most = std::max(gs.refused_most, b->bytes);
@@ -284,41 +377,86 @@ struct Runner::StepRun {
 				mask = causal_mask(n_past, T, n_kv);
 				break;
 			}
+		d.T = T;
+		d.n_past = n_past;
+		d.n_kv = n_kv;
+		if (r.sizing)	// no data: no inputs (none is set), no rows read
+			return true;
 		if (in.tokens)
 			st.tokens.insert(st.tokens.end(), in.tokens, in.tokens + T);
 		if (m.tables[TAB_PLE].there && (int)st.tokens.size() < n_end)
 			die("the PLE layer needs the token ids");
 		// the rows' bytes from where they are, then made floats (the CPU's work, padded as the rest). From
 		// this node's storage: its CPU is not padded (the kernel's work stands for the storage), the device's
-		// storage is waited for, a read a row
+		// storage is waited for, a read a row. Rows read ahead for this state's step (Runner::Ahead), if they are
+		// this step's (the same ids), are taken once the storage has them; another state's are left as they are.
 		StepRows ids;
 		step_rows(hp, m.tables, st.tokens, T, ids);
 		RowSource &src = r.row_source();
+		Ahead &ah = r.ahead;
+		bool have = ah.got && ah.state == st.id;
+		for (int t = 0; t < TAB_N && have; t++)
+			have = !m.tables[t].there || ah.ids.ids[t] == ids.ids[t];
+		if (ah.state == st.id)
+			ah.got = false;	// this state's: taken, or not its step's rows
+		if (have) {
+			r.pad.point();
+			r.pad.wait_storage(ah.ready);
+		}
 		for (int t = 0; t < TAB_N; t++) {
 			const TableInfo &ti = m.tables[t];
 			if (!ti.there)
 				continue;
 			const size_t n = ids.ids[t].size();
-			raw.resize(n * ti.row_bytes);
-			auto read = [&] { return src.read((TableId)t, ids.ids[t].data(), n, raw.data()); };
-			if (src.waits()) {
-				if (!r.away(read))
-					return false;
-			} else {
-				r.pad.point();
-				const uint64_t w0 = mono_ns();
-				const bool got = read();
-				r.pad.storage(n, raw.size(), mono_ns() - w0);
-				if (!got)
-					return false;
+			if (!have) {
+				raw.resize(n * ti.row_bytes);
+				auto read = [&] { return src.read((TableId)t, ids.ids[t].data(), n, raw.data()); };
+				if (src.waits()) {
+					if (!r.away(read))
+						return false;
+				} else {
+					r.pad.point();
+					const uint64_t w0 = mono_ns();
+					const bool got = read();
+					r.pad.storage(n, raw.size(), mono_ns() - w0);
+					if (!got)
+						return false;
+				}
 			}
+			const char *bytes = have ? ah.raw[t].data() : raw.data();
 			rows[t].resize(n * ti.row_len);
 			for (size_t i = 0; i < n; i++)
-				row_to_float(ti, raw.data() + i * ti.row_bytes, rows[t].data() + i * ti.row_len);
+				row_to_float(ti, bytes + i * ti.row_bytes, rows[t].data() + i * ti.row_len);
 		}
-		d.T = T;
-		d.n_past = n_past;
-		d.n_kv = n_kv;
+		// the next step's rows (a prompt's next chunk), from this node's storage: read now, on the device while
+		// this step computes (CpuPad::storage_ahead). Not from other nodes' (they would wait here, the step's
+		// CPU let go: RemoteRows), nor by a node without the tables.
+		bool tables = false;
+		for (int t = 0; t < TAB_N; t++)
+			tables = tables || m.tables[t].there;
+		if (in.next && in.next_T > 0 && tables && !src.waits()) {
+			const size_t had = st.tokens.size();
+			st.tokens.insert(st.tokens.end(), in.next, in.next + in.next_T);
+			step_rows(hp, m.tables, st.tokens, in.next_T, ah.ids);
+			st.tokens.resize(had);
+			r.pad.point();
+			const uint64_t w0 = mono_ns();
+			bool got = true;
+			uint64_t ops = 0, size = 0;
+			for (int t = 0; t < TAB_N; t++) {
+				const TableInfo &ti = m.tables[t];
+				if (!ti.there)
+					continue;
+				const size_t n = ah.ids.ids[t].size();
+				ah.raw[t].resize(n * ti.row_bytes);
+				got = got && src.read((TableId)t, ah.ids.ids[t].data(), n, ah.raw[t].data());
+				ops += n;
+				size += ah.raw[t].size();
+			}
+			ah.ready = r.pad.storage_ahead(ops, size, mono_ns() - w0);
+			ah.state = st.id;
+			ah.got = got;	// if not, the next step reads its own
+		}
 		d.data[IN_EMBD] = rows[TAB_EMBD].empty() ? nullptr : rows[TAB_EMBD].data();
 		d.data[IN_HIDDEN] = in.hidden;
 		d.data[IN_PLE] = rows[TAB_PLE].empty() ? nullptr : rows[TAB_PLE].data();
@@ -420,7 +558,7 @@ void Runner::run(StepRun &s, Built &b, uint64_t t0)
 			r.times.gave++;
 			waited += w;
 		}
-	} mid(*this, s, b.ga != nullptr);
+	} mid(*this, s, b.buf != nullptr);
 	Turn *turn = s.in.turn;
 	const uint64_t t1 = mono_ns();
 	pad.compute(turn && turn->be ? turn->be : be, b.gf, turn ? &mid : nullptr);
@@ -491,7 +629,7 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	pad.begin();
 	out_probes.clear();
 	cache->cap = graph_cap;
-	s.keep = cache->begin(st, s.shape(), !probes, in.again);
+	s.keep = sizing ? sizing->keep : cache->begin(st, s.shape(), !probes, in.again);
 	struct Done {		// however the step ends
 		Runner &r;
 		uint64_t id;
@@ -514,6 +652,9 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	}
 	settle_step();
 	times.late = pad.n.late_ns;
+	times.storage_ops = pad.n.storage_ops;
+	times.ahead_ops = pad.n.ahead_ops;
+	times.storage_wait = pad.n.storage_wait_ns;
 	st.n_past += s.T;
 }
 
@@ -531,19 +672,24 @@ void Runner::head(const float *input, int T, std::vector<float> &logits)
 		auto b = std::make_unique<Built>();
 		constexpr size_t cap = 16;	// the input, the product, a probe's copy
 		b->mem.resize(graph_bytes(cap));
-		const ggml_init_params ip = { b->mem.size(), b->mem.data(), true };
-		b->ctx = ggml_init(ip);
-		b->gf = ggml_new_graph_custom(b->ctx, cap, false);
-		Builder bd{ *b, G{ b->ctx, m.hp, T, probes ? &b->named : nullptr }, m.hp, T };
-		bd.out(head_rows_graph(bd.g, m, bd.in(IN_CUR, GGML_TYPE_F32, m.hp.n_embd, T)));
-		for (ggml_tensor *t : b->outs)
-			ggml_build_forward_expand(b->gf, t);
-		for (const auto &[name, t] : b->named)
-			ggml_build_forward_expand(b->gf, t);
-		b->ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
-		if (!ggml_gallocr_alloc_graph(b->ga, b->gf))
+		make(*b, b->mem.data(), b->mem.size(), cap, T, m.hp,
+		     [&](Builder &bd) { bd.out(head_rows_graph(bd.g, m, bd.in(IN_CUR, GGML_TYPE_F32, m.hp.n_embd, T))); });
+		if (sizing) {	// sized, as kept: its metadata and its allocator's buffer (place -2)
+			if (!scratch)
+				scratch = std::make_unique<Scratch>(be);
+			size_t buffer = 0;
+			ggml_gallocr_reserve_n_size(scratch->ga, b->gf, nullptr, nullptr, &buffer);
+			sizing->graphs.push_back({ T, 0, 0, 0, -2, 0, 0, true, b->mem.size(), buffer });
+			return;
+		}
+		// placed by an allocator of its own for the while (not the scratch's: another step's graph may be
+		// under way in it, the CPU let go mid-graph) and moved to its buffer
+		ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(be);
+		const std::vector<ggml_tensor *> fresh = unplaced(*b);
+		ggml_gallocr_t ga = ggml_gallocr_new(buft);
+		if (!ggml_gallocr_alloc_graph(ga, b->gf))
 			die("cannot allocate the head's graph");
-		b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);
+		b->bytes = b->mem.size() + move_out(*b, fresh, buft, ga);
 		head_built = std::move(b);
 		head_T = T;
 		head_probes = probes;
@@ -585,6 +731,8 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 		}
 		bd.out(s.head ? head_input_graph(g, m, res, s.in.all_positions) : res);
 	}, once);
+	if (sizing)
+		return;
 	run(s, b, t_start);
 	get(b.outs[0], s.head ? s.out.head_input : s.out.hidden);
 }
@@ -644,13 +792,16 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 	const int E = s.E, HC = s.HC, T = s.T;
 	bool keep = s.keep;
 	// the carried values the next graph reads: a kept graph's outputs, or else the Carry's tensors
-	// (written at the end of each graph)
+	// (written at the end of each graph). Sizing, the Carry's either way: a kept graph reads them as it would read
+	// the graph's before it, in a buffer not its own
 	ggml_tensor *src[C_N] = {};
 	std::unique_ptr<Carry> own;
-	if (!keep) {
+	if (!keep || sizing) {
 		own = carry(T);
 		for (int k = 0; k < C_N; k++)
 			src[k] = own->v[k];
+		if (sizing)
+			sizing->carry = std::max<uint64_t>(sizing->carry, ggml_backend_buffer_get_size(own->buf));
 	}
 	// what a graph reads of it: a kept graph's output as a tensor of this graph with the same data
 	// and no sources (a tensor with sources would bring the graph that computed it along)
@@ -684,6 +835,8 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 	// (its n_embd), the rest after as it is
 	std::vector<float> shares;
 	auto sum = [&](int il, int k) {
+		if (sizing)
+			return true;
 		const size_t own = (size_t)allreduce_own_floats(hp, m.P, k) * T;
 		if (!away([&] { return s.ex->sum(il, k, partial, own); }) || !s.ex->finish(il, k, partial))
 			return false;
@@ -699,6 +852,8 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 	auto graph_run = [&](const GraphKey &k, const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once) -> Built & {
 		const uint64_t t0 = mono_ns();
 		Built &b = graph(s, k, keep, T, hp, build, once);
+		if (sizing)
+			return b;
 		s.d.data[IN_CUR] = partial.data();
 		s.d.data[IN_LID] = lid.empty() ? nullptr : lid.data();
 		s.d.data[IN_LW] = lw.empty() ? nullptr : lw.data();
@@ -722,6 +877,11 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		}
 		return b;
 	};
+	// graph b's output i, read back (sizing: nothing is computed, nothing read)
+	auto read = [&](Built &b, int i, auto &v) {
+		if (!sizing)
+			get(b.outs[i], v);
+	};
 	times.build += mono_ns() - t_start;	// the step's own setup
 	for (int il = m.first; il <= m.last; il++) {
 		const LayerW &l = m.L[il];
@@ -744,8 +904,8 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 				bd.out(p.sums);
 				carry_out(bd, C_RES, r);
 			}, once);
-			get(pg.outs[0], partial);	// this node's share of the value, then the key's sums over it
-			get(pg.outs[1], added);
+			read(pg, 0, partial);	// this node's share of the value, then the key's sums over it
+			read(pg, 1, added);
 			once.reset();
 			partial.insert(partial.end(), added.begin(), added.end());
 			if (!sum(il, AR_PLE))
@@ -771,7 +931,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			bd.out(g.hc_down(g.hc_norm(r, l.hc_attn_norm), l.hc_attn_down_inject, e_lo));
 			carry_out(bd, C_RES, r);
 		}, once);
-		get(am.outs[0], partial);
+		read(am, 0, partial);
 		once.reset();
 		if (!sum(il, AR_ATTN_MIX))
 			return false;
@@ -785,7 +945,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			bd.out(mix.cur);
 			carry_out(bd, C_INJ, mix.inject);
 		}, once);
-		get(ai.outs[0], partial);	// this node's share of the input
+		read(ai, 0, partial);	// this node's share of the input
 		once.reset();
 		if (!sum(il, AR_ATTN_IN))
 			return false;
@@ -794,7 +954,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		Built &a = graph_run(s.key(LAYER_GRAPHS * il + GRAPH_A, 0, 0), [&](Builder &bd) {
 			bd.out(s.mixer(bd, l, il, bd.in(IN_CUR, GGML_TYPE_F32, E, T)));
 		}, once);
-		get(a.outs[0], partial);
+		read(a, 0, partial);
 		once.reset();
 		if (!sum(il, AR_MIXER))
 			return false;
@@ -806,7 +966,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, il), l.hc_ffn_down_inject, e_lo));
 			carry_out(bd, C_RES, rb);
 		}, once);
-		get(mg.outs[0], partial);
+		read(mg, 0, partial);
 		once.reset();
 		if (!sum(il, AR_FFN_MIX))
 			return false;
@@ -821,8 +981,8 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 			carry_out(bd, C_FINJ, fm.inject);
 		}, once);
-		get(b.outs[0], partial);	// this node's share of the input, then the logits of it
-		get(b.outs[1], added);
+		read(b, 0, partial);	// this node's share of the input, then the logits of it
+		read(b, 1, added);
 		once.reset();
 		partial.insert(partial.end(), added.begin(), added.end());
 		if (!sum(il, AR_FFN_IN))
@@ -836,14 +996,14 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			bd.out(rt.sel);
 			bd.out(rt.wts);
 		}, once);
-		get(rg.outs[0], sel);
-		get(rg.outs[1], wts);
+		read(rg, 0, sel);
+		read(rg, 1, wts);
 		once.reset();
 		if (diag) {
 			routes.resize(hp.n_layer);
 			routes[il] = sel;
 		}
-		const int mx = local_experts(m, hp.n_used, T, sel, wts, lid, lw);
+		const int mx = sizing ? sizing->mx : local_experts(m, hp.n_used, T, sel, wts, lid, lw);
 
 		// C: this node's experts and rows of the shared expert on the summed input -> its partial sum
 		if (mx > 0 || l.up_sh) {
@@ -856,7 +1016,7 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 					o = o ? ggml_add(bd.b.ctx, o, g.shared(l, x, il)) : g.shared(l, x, il);
 				bd.out(o);
 			}, once);
-			get(cg.outs[0], partial);
+			read(cg, 0, partial);
 			once.reset();
 		} else
 			partial.assign((size_t)E * T, 0.0f);
@@ -872,9 +1032,9 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 		if (s.head)
 			bd.out(head_input_graph(bd.g, m, r, s.in.all_positions));
 	}, once);
-	get(f.outs[0], s.out.hidden);
+	read(f, 0, s.out.hidden);
 	if (s.head)
-		get(f.outs[1], s.out.head_input);
+		read(f, 1, s.out.head_input);
 	if (diag) {
 		state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal
 		for (float x : s.out.hidden) {		// on the nodes of a split layer

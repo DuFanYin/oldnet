@@ -38,6 +38,8 @@ struct PadCounts {
 	uint64_t storage_ops = 0, storage_bytes = 0;	// reads from the device's storage
 	uint64_t storage_ns = 0;		// the device's time for them
 	uint64_t storage_cpu_ns = 0;		// this thread's CPU in them (not padded)
+	uint64_t ahead_ops = 0;			// of the reads, those ahead of the step wanting them (storage_ahead)
+	uint64_t storage_wait_ns = 0;		// the device waiting for a read ahead (wait_storage)
 };
 
 // One op of a graph run op by op, as it was charged (pad-bench --ops)
@@ -174,8 +176,15 @@ struct CpuPad {
 	void point();			// pads this thread's CPU work since the last point or graph (sw)
 	// A read of ops pieces of the device's storage, bytes in all, done on this thread since the last point,
 	// in host_ns of wall clock: its CPU is not padded, and the device waits dev.storage for it (added to when
-	// the work is due; the CPU not emulated, slept now, less host_ns). Call point() before the read.
+	// the work is due; the CPU not emulated, slept now, less host_ns), after what its storage was given before
+	// (storage_ahead). Call point() before the read.
 	void storage(uint64_t ops, uint64_t bytes, uint64_t host_ns);
+	// ... a read ahead of the work that wants it (a prompt's next chunk's table rows): the device's compute goes on
+	// meanwhile, its storage doing the read once it has done what it was given before. Returns when the storage
+	// has it (CLOCK_MONOTONIC ns), for wait_storage before it is used.
+	uint64_t storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns);
+	// the device waits until then (a read ahead done; the CPU not emulated, slept now). Call point() before.
+	void wait_storage(uint64_t ready);
 	// The CPU since the last point was work on bytes of memory outside a graph (a state saved or loaded: what
 	// it reads and writes): padded as an op on them (sw), all of them read from the device's memory
 	void work(uint64_t bytes);
@@ -191,6 +200,7 @@ private:
 	Cache cache;
 	uint64_t mark = 0;			// this thread's CPU time at the last point
 	uint64_t due = 0;			// when the work so far would be done on the device
+	uint64_t storage_free = 0;		// when the device's storage has done the reads it was given
 	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op
 	ggml_cgraph *one = nullptr;

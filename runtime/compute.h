@@ -65,7 +65,10 @@ struct RealCompute : Compute {
 #define STEP_TIMES(X) \
 	X(steps) X(tokens) X(compute_ns) X(allreduce_ns) X(cpu_ns) \
 	X(late_ns)	/* woken from the padding after the work was due (of compute_ns) */ \
-	X(gave)		/* the CPU let go mid-graph (its wait is in cpu_ns) */
+	X(gave)		/* the CPU let go mid-graph (its wait is in cpu_ns) */ \
+	X(storage_ops) X(ahead_ops)	/* reads from the node's storage (table rows), and of them the next step's read
+					   ahead (StepIn::next) */ \
+	X(storage_wait_ns)	/* the device waiting for rows read ahead (of compute_ns) */
 	struct StepTimes {	// each named once, in STEP_TIMES; each() gives every one with its name
 #define X(n) std::atomic<uint64_t> n{ 0 };
 		STEP_TIMES(X)
@@ -150,6 +153,7 @@ private:
 		uint64_t cpu_waited = 0;	// ... of it, for the CPU
 		uint64_t late = 0;		// woken from the padding after the work was due
 		int gave = 0;			// the CPU let go mid-graph
+		uint64_t storage_ops = 0, ahead_ops = 0, storage_wait = 0;	// StepTimes's (model/runner.h)
 	};
 	bool take_input(const RequestThread &c, const Job &j, uint32_t load_epoch_, StepIn &in);
 	bool compute_step(RequestThread &c, uint64_t no, const Job &j, uint32_t load_epoch_, StepIn &in, Done &d, Spent &spent);

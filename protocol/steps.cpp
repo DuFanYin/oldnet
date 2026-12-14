@@ -86,6 +86,10 @@ void NodeProtocol::advance(RequestState &c)
 		j.again = i < c.known.last && c.known.steps.T(i + 1) == j.T;
 		if (chunk) {
 			j.tokens.assign(c.known.req.prompt.begin() + j.pos, c.known.req.prompt.begin() + j.pos + j.T);
+			if (i + 1 < c.known.M) {
+				const int32_t at = c.known.steps.pos(i + 1);
+				j.next.assign(c.known.req.prompt.begin() + at, c.known.req.prompt.begin() + at + c.known.steps.T(i + 1));
+			}
 			counts.chunks_ahead_most = std::max(counts.chunks_ahead_most, i - top(c));
 		} else {
 			if (!has_input(c, i)) {
@@ -118,6 +122,14 @@ void NodeProtocol::advance(RequestState &c)
 		memcpy(j.tokens.data(), v.data.data() + 8, (size_t)v.T * 4);
 		j.hidden.assign(v.data.begin() + head, v.data.end());
 		c.kept.vals.erase(it);	// used: the nodes that made it keep it
+		// a prompt's next chunk whose input is here already: its tokens (a stage with the PLE layer reads its rows ahead)
+		if (i + 1 < c.known.M) {
+			auto nx = c.kept.vals.find(Name{ V_HIDDEN, 0, g - 1, i + 1 });
+			if (nx != c.kept.vals.end() && nx->second.T > 0 && nx->second.data.size() >= 8 + (size_t)nx->second.T * 4) {
+				j.next.resize(nx->second.T);
+				memcpy(j.next.data(), nx->second.data.data() + 8, (size_t)nx->second.T * 4);
+			}
+		}
 	}
 	j.req_id = c.id;
 	j.state_version = c.state.version;

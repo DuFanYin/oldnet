@@ -20,7 +20,7 @@ struct Scenario {
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	std::vector<uint64_t> each = {};	// the attempt of each request at the end, when they differ
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the
-					// tables: Layout::holds_tables), else none does
+					// tables stage 0 reads: Layout::holds_tables), else none does
 };
 
 int suite(const Options &base)

@@ -282,6 +282,23 @@ WeightSpec shard_spec(const Hparams &hp, const Slice &slice, bool private_mem)
 	return spec_of(hp, holding(hp, slice), private_mem);
 }
 
+// m's slice as holding h says, of a model of m.hp
+static void hold(Model &m, const Holding &h)
+{
+	m.first = h.first;
+	m.last = h.last;
+	m.head_lo = h.head_lo;
+	m.head_hi = h.head_hi;
+	m.has_embd = h.has_embd;
+	m.has_head = h.has_head;
+	m.has_head_mix = h.has_head_mix;
+	m.P = h.P;
+	m.rank = h.rank;
+	m.hl = m.hp.share(m.P);
+	m.n_exp = m.hp.n_expert / m.P;
+	m.e_lo = m.n_exp * m.rank;
+}
+
 bool Model::load(const std::string &path, const Slice &slice, bool private_mem, std::function<bool()> stop)
 {
 	g.open(path);
@@ -289,29 +306,35 @@ bool Model::load(const std::string &path, const Slice &slice, bool private_mem, 
 		die("%s: architecture %s, expected qwen4exp", path.c_str(), g.arch.c_str());
 	hp.load(g);
 	const Holding h = holding(hp, slice);
-	first = h.first;
-	last = h.last;
-	head_lo = h.head_lo;
-	head_hi = h.head_hi;
-	has_embd = h.has_embd;
-	has_head = h.has_head;
-	has_head_mix = h.has_head_mix;
-	P = h.P;
-	rank = h.rank;
-	hl = hp.share(P);
-	n_exp = hp.n_expert / P;
-	e_lo = n_exp * rank;
+	hold(*this, h);
 	WeightSpec spec = spec_of(hp, h, private_mem);
 	spec.stop = std::move(stop);
 	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of it)
 	malloc_trim(0);		// and goes back to the system before the weights take their place (5 MiB of the heap)
 	if (!w.load(g, spec))
 		return false;
+	wire(g);
+	return true;
+}
+
+void Model::describe(const GgufModel &src, const Slice &slice)
+{
+	if (src.arch != "qwen4exp")
+		die("architecture %s, expected qwen4exp", src.arch.c_str());
+	hp.load(src);
+	const Holding h = holding(hp, slice);
+	hold(*this, h);
+	w.describe(src, spec_of(hp, h, true));
+	wire(src);
+}
+
+void Model::wire(const GgufModel &src)
+{
 	bool ple = false;
 	for (int64_t l : hp.ple_layers)
 		ple = ple || (l >= first && l <= last);
-	tables[TAB_EMBD] = table_info(g, TAB_EMBD, has_embd);
-	tables[TAB_PLE] = table_info(g, TAB_PLE, ple);
+	tables[TAB_EMBD] = table_info(src, TAB_EMBD, has_embd);
+	tables[TAB_PLE] = table_info(src, TAB_PLE, ple);
 	if (has_head_mix) {
 		out_norm = w.get("output_hc_norm.weight");
 		out_down = w.get("output_hc_down.weight");
@@ -369,7 +392,6 @@ bool Model::load(const std::string &path, const Slice &slice, bool private_mem, 
 			l.ple_conv1d = r("ple_conv1d.weight");
 		}
 	}
-	return true;
 }
 
 LayerState layer_state(ggml_context *ctx, const Hparams &hl, int il, int n_cells)
@@ -420,6 +442,11 @@ void State::init(const Model &m, ggml_backend_t be, int n_ctx_)
 		idx_pool[il] = ls.idx_pool;
 		if (ls.ple_hist)
 			ple_hist = ls.ple_hist;
+	}
+	if (!be) {	// no data (State::init's note)
+		for (ggml_tensor *t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t))
+			t->buffer = no_data_buffer();
+		return;
 	}
 	buf = ggml_backend_alloc_ctx_tensors(ctx, be);
 	clear();

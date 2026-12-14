@@ -79,6 +79,12 @@ struct LoadBuffers {
 LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Cut &c, bool repacked,
 			 bool mapped = false);
 
+// A buffer of no bytes that tensors with no data say they are in: ggml's graph allocator takes such a tensor as
+// allocated elsewhere, as it takes a weight or a state's tensor, so that a graph built on them (Weights::describe,
+// State::describe) is sized as the same graph on real ones is (model/graph_sizes.h). Nothing reads or writes
+// through it. One for the process, never freed.
+ggml_backend_buffer_t no_data_buffer();
+
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;
 	size_t bytes = 0, repacked = 0, mapped = 0, priv = 0;
@@ -89,6 +95,9 @@ struct Weights {
 	~Weights();		// the buffers freed, the files unmapped (a node loading another shard)
 	// false if spec.stop said to stop: what was read is of no use (freed with these Weights)
 	bool load(const GgufModel &m, const WeightSpec &spec);
+	// load()'s tensors as it places them (their types and shapes there), with no data: in no_data_buffer(), none of
+	// them read (graphs built on them are sized, not computed: model/graph_sizes.h)
+	void describe(const GgufModel &m, const WeightSpec &spec);
 	LoadBuffers buffers;	// what the last load read through (none for tensors it maps)
 	static std::vector<Placed> placed(const GgufModel &m, const WeightSpec &spec);	// load()'s placing alone
 	ggml_tensor *find(const std::string &name) const;
@@ -98,6 +107,6 @@ private:
 	std::vector<void *> maps;				// per file, null if not mapped
 	std::vector<size_t> map_sizes;
 	std::vector<ggml_backend_buffer_t> map_bufs;
-	ggml_context *ctx_map = nullptr, *ctx_priv = nullptr, *ctx_repack = nullptr;
+	ggml_context *ctx_map = nullptr, *ctx_priv = nullptr, *ctx_repack = nullptr, *ctx_none = nullptr;
 	ggml_backend_buffer_t buf_priv = nullptr, buf_repack = nullptr;
 };

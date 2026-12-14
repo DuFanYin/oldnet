@@ -502,6 +502,8 @@ bool RealCompute::take_input(const RequestThread &c, const Job &j, uint32_t load
 	in.hidden = slice.first > 0 ? (const float *)j.hidden.data() : nullptr;
 	in.T = j.T;
 	in.again = j.again;
+	in.next = j.next.empty() ? nullptr : j.next.data();
+	in.next_T = (int)j.next.size();
 	return true;
 }
 
@@ -587,6 +589,9 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 	}
 	spent.late = out.times.late;
 	spent.gave = out.times.gave;
+	spent.storage_ops = out.times.storage_ops;
+	spent.ahead_ops = out.times.ahead_ops;
+	spent.storage_wait = out.times.storage_wait;
 	if (!last)
 		d.hidden.assign((const char *)out.hidden.data(), (const char *)(out.hidden.data() + out.hidden.size()));
 	else if (final) {
@@ -635,6 +640,9 @@ void RealCompute::hand_back(const RequestThread &c, const Job &j, uint32_t load_
 	tm.compute_ns += now_ns() - spent.start - spent.waited;
 	tm.late_ns += spent.late;
 	tm.gave += (uint64_t)spent.gave;
+	tm.storage_ops += spent.storage_ops;
+	tm.ahead_ops += spent.ahead_ops;
+	tm.storage_wait_ns += spent.storage_wait;
 	later([load_epoch_, req_id = c.id, state_version = j.state_version, stp = j.step, d = std::move(d)](NodeProtocol &k) mutable {
 		k.done(now_ns(), load_epoch_, req_id, state_version, stp, std::move(d));
 	});

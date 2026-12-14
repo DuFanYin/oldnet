@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ggml-alloc.h"
+#include "ggml-backend.h"
 #include "ggml.h"
 #include "model/graph.h"
 
@@ -25,13 +26,15 @@ struct Inputs {
 };
 
 // A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
-// the scratch's memory, allocated by its allocator), or kept with metadata, allocator and buffer of its
-// own, so that its tensors stay where they are.
+// the scratch's memory, its tensors in the scratch's buffer), or kept with metadata and a buffer of its
+// own, so that its tensors stay where they are. A kept graph is placed by the scratch's allocator and
+// then moved to its buffer (Runner::graph), which is the allocator's plan for it: it keeps no allocator,
+// so what it holds is its metadata and that buffer (bytes), what the cache counts and the budget charges.
 struct Built {
 	std::vector<uint8_t> mem;	// a kept graph's metadata
 	ggml_context *ctx = nullptr;
 	ggml_cgraph *gf = nullptr;
-	ggml_gallocr_t ga = nullptr;	// a kept graph's allocator
+	ggml_backend_buffer_t buf = nullptr;	// a kept graph's tensors
 	size_t bytes = 0;		// a kept graph's metadata and buffer
 	bool ran = false;		// run before: its QSA inputs hold an earlier step's values
 	ggml_tensor *in[IN_N] = {};
@@ -46,8 +49,8 @@ struct Built {
 	Built &operator=(const Built &) = delete;
 	~Built()
 	{
-		if (ga)
-			ggml_gallocr_free(ga);
+		if (buf)
+			ggml_backend_buffer_free(buf);
 		if (ctx)
 			ggml_free(ctx);
 	}

@@ -138,8 +138,14 @@ struct Model {
 	// asked before each piece of the weights is read: true, the load stops there and returns false (what was
 	// read is of no use: the Model is to go)
 	bool load(const std::string &path, const Slice &slice, bool private_mem, std::function<bool()> stop = {});
+	// The slice of model src (opened) as load() would hold it, its weights with no data (Weights::describe): a
+	// Runner on it builds graphs to size them, computing none (model/graph_sizes.h). Its g stays unopened.
+	void describe(const GgufModel &src, const Slice &slice);
 	bool has_layers() const { return first <= last; }
 	uint64_t table_bytes() const { return tables[TAB_EMBD].bytes() + tables[TAB_PLE].bytes(); }
+
+private:
+	void wire(const GgufModel &src);	// the tables and the head's and layers' tensors, once the weights are there
 };
 
 struct State;
@@ -185,7 +191,9 @@ struct State {
 	State(const State &) = delete;
 	State &operator=(const State &) = delete;
 	~State();
-	void init(const Model &m, ggml_backend_t be, int n_ctx);	// n_ctx rounded up to a multiple of 256
+	// n_ctx rounded up to a multiple of 256. be null: its tensors with no data, in no_data_buffer() (weights.h), for a
+	// Runner that sizes graphs (Model::describe); such a state is not cleared, saved or loaded
+	void init(const Model &m, ggml_backend_t be, int n_ctx);
 	void clear();
 	// All of it, to give a node of the same shard (a snapshot, a checkpoint) and to take on one initialised
 	// for the same layers, shard and n_ctx. The bytes begin with eight int32: "ONST", n_past, the

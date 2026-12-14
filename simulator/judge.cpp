@@ -186,12 +186,13 @@ Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) con
 				reaches_client[x] = reaches_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && net.reach(x, lay.N + (int)i));
 		}
 	auto client_reached = [&](int x) { return reaches_client[x] != 0; };
-	// the tables' rows: held, or from a node that holds them (runtime/rows.h: a connection, no relay)
-	auto rows_reached = [&](int x) {
-		if (lay.holds_tables(x))
+	// the rows of the tables stage g reads, for node x: none read, held, or from a node that holds them
+	// (runtime/rows.h: a connection, no relay)
+	auto rows_reached = [&](int x, int g) {
+		if (!lay.reads_tables(g) || lay.holds_tables(x, g))
 			return true;
 		for (int h = 0; h < N; h++)
-			if (lay.holds_tables(h) && running(h) && net.conn(x, h))
+			if (lay.holds_tables(h, g) && running(h) && net.conn(x, h))
 				return true;
 		return false;
 	};
@@ -318,7 +319,7 @@ Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) con
 						in = has(x, { REQ, 0, 0 }) || client_reached(x);
 					else
 						in = has(x, { TOK, 0, i - 1 }) || (client_reached(x) && client_tokens > (size_t)(i - (M - 1) - 1));
-					if (in && (g > 0 || rows_reached(x)))
+					if (in && rows_reached(x, g))
 						can.push_back(x);
 				}
 				// those that lack a shard's partial sums go; at the last stage, of a step whose head runs, those of

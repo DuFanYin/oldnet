@@ -87,12 +87,12 @@ Layout ring_layout(int G, int P, int N, int c, int domain_size)
 	return lay;
 }
 
-std::vector<int> rows_order(const Layout &lay, int n)
+std::vector<int> rows_order(const Layout &lay, int n, int g)
 {
 	std::vector<int> near, far;
 	for (int k = 1; k <= lay.N; k++) {
 		const int h = (n + k) % lay.N;
-		if (h == n || !lay.holds_tables(h))
+		if (h == n || !lay.holds_tables(h, g))
 			continue;
 		(lay.same_domain(n, h) ? near : far).push_back(h);
 	}

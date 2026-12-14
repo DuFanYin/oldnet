@@ -45,6 +45,10 @@ struct StepIn {
 	bool again = false;			// the state's next step is of as many tokens (a generated token's
 						// step but the last, a prompt's chunk followed by one of its length):
 						// the graphs built for this step are kept, to be run again (Runner)
+	const int32_t *next = nullptr;		// the state's next step's next_T tokens, if known (a prompt's next
+	int next_T = 0;				// chunk): a node that reads table rows from its own storage reads
+						// that step's once this step's are read, its device's storage then
+						// not holding up its compute (Runner: ahead)
 };
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting
@@ -55,6 +59,9 @@ struct StepIn {
 struct StepTimes {
 	uint64_t build = 0, compute = 0, wait = 0;
 	uint64_t late = 0;		// woken from the padding after the work was due
+	uint64_t storage_ops = 0;	// reads from this node's storage (PadCounts), and of them those of the next
+	uint64_t ahead_ops = 0;		// step's rows read ahead (StepIn::next); the device waiting for rows read
+	uint64_t storage_wait = 0;	// ahead (of compute)
 	int graphs = 0;
 	int gave = 0;			// the CPU let go mid-graph
 };
@@ -133,7 +140,7 @@ size_t graph_meta_bytes(int P);
 	X(uint64_t, again)	/* kept graphs run again */ \
 	X(uint64_t, evicted)	/* kept graphs dropped to stay within the cap */ \
 	/* besides the kept graphs, the most at once of: the Runner's scratch (the metadata of graphs as they are \
-	   built, and the allocator's buffer of those not kept, which grows to the largest of them); a graph built \
+	   built, and its allocator's buffer, which places every graph and grows to the largest); a graph built \
 	   to be kept and not kept (run once beside the kept ones); ggml's work buffer (the CPU's, as large as the \
 	   largest op's work: its inputs converted for a matrix product) */ \
 	X(size_t, scratch_most) X(size_t, refused_most) X(size_t, work_most)
@@ -152,7 +159,7 @@ struct GraphStats {
 // What a Runner keeps of graphs at most, in bytes, as a step begins (graph_cache.h); 0: none. Measured with
 // pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 1.9-2.3 MiB on a
 // shard with an attention layer (twice as many graphs: a step that completes a QSA block has its own), a
-// prompt's chunk graphs 5-7 MiB; ggml's allocator keeps about 20 KB a graph more of its own, not counted.
+// prompt's chunk graphs 5-7 MiB (a kept graph keeps no allocator of its own: built.h).
 // 16 MiB holds one prompt's chunk graphs beside the decode graphs of 3-7 requests, on a node of 200 MiB
 // (docs/results/runtime-240-nodes.md: 167-178 MiB in use with three requests and the decode graphs kept).
 // On a node of many layers one request's graphs are over it alone, and none of that kind are kept (20
@@ -165,6 +172,29 @@ struct Builder;
 struct GraphKey;	// the graphs kept and which ones (graph_cache.h)
 struct GraphCache;
 struct Carry;
+
+// A graph a Runner sized (Sizing): its key's shape and place (graph_cache.h, GraphKey: its state's left out), whether
+// it was built to be kept, and what it takes: kept, its metadata (Built::mem) and its buffer (Built::bytes is their
+// sum); built in the Runner's scratch, the buffer its allocator needs for it (meta 0). The head's rows' graph
+// (Runner::head) has place -2.
+struct SizedGraph {
+	int T = 0, n_kv = 0, n_pool = 0, n_new = 0, place = 0, mx = 0, flags = 0;
+	bool kept = false;
+	uint64_t meta = 0, buffer = 0;
+};
+
+// A Runner set to size graphs (Runner::sizing; model/graph_sizes.h): on a Model and a State with no data
+// (Model::describe; State::init with no backend) a step builds every graph a step builds, as it builds them, and
+// sizes each with ggml's allocator as the step's would allocate it, computing nothing: no input set, no result
+// read, no all-reduce (the exchange is not called), no table rows read, the state's graphs not kept. A key built
+// once is not built again (the step goes on to its next graph), so a step of another count of experts builds its
+// graphs C alone.
+struct Sizing {
+	bool keep = true;		// the steps' graphs as built to be kept, or in the scratch
+	int mx = 0;			// the node's experts a token, in every layer (graph C)
+	std::vector<SizedGraph> graphs;	// each graph sized, as built
+	uint64_t carry = 0;		// the values a step that keeps no graphs carries between them (Carry), its buffer
+};
 
 struct Runner {
 	Model &m;
@@ -180,6 +210,8 @@ struct Runner {
 	// Where a step's table rows come from (tables.h): the owner's, if it sets one (it outlives the
 	// Runner); else the model's own files.
 	RowSource *rows = nullptr;
+	// Set (the caller's, outliving its steps): the Runner sizes graphs, computing none (Sizing above)
+	Sizing *sizing = nullptr;
 
 	Runner(Model &m, ggml_backend_t be);
 	~Runner();
@@ -226,8 +258,8 @@ struct Runner {
 	}
 
 private:
-	// the metadata of graphs as they are built and the allocator of those not kept, reused from step to
-	// step; a step that lets the CPU go mid-graph takes them along (Turn)
+	// the metadata of graphs as they are built and the allocator that places every graph (its buffer
+	// those not kept), reused from step to step; a step that lets the CPU go mid-graph takes them along (Turn)
 	struct Scratch;
 	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
@@ -237,6 +269,20 @@ private:
 	bool head_probes = false;
 	std::unique_ptr<FileRows> file_rows;	// made when first wanted, if rows is not set
 	RowSource &row_source();
+	// A step's table rows read ahead, at the step before it (StepIn::next): the state whose next step they are for
+	// (State::id), their ids, their bytes as stored, and when the device's storage has them (CpuPad::storage_ahead).
+	// That state's next step takes them if they are its rows, waiting for the storage if it has not done yet, and
+	// reads its own if not; another state's steps leave them (decode steps of other requests between a prompt's
+	// chunks), but one that reads ahead itself, which takes their place. One at a time: a node has one prompt's
+	// chunks under way at a time (n_pre 1), so one is all it holds (model/budget.h, scratch_bytes).
+	struct Ahead {
+		bool got = false;
+		uint64_t state = 0;
+		StepRows ids;
+		std::vector<char> raw[TAB_N];
+		uint64_t ready = 0;
+	};
+	Ahead ahead;
 
 	struct StepRun;			// a step's inputs and shapes (runner.cpp)
 	void whole(StepRun &s, uint64_t t_start);
@@ -249,6 +295,12 @@ private:
 	std::unique_ptr<Carry> carry(int T);
 	Built &graph(StepRun &s, const GraphKey &k, bool keep, int T, const Hparams &hp,
 		     const std::function<void(Builder &)> &build, std::unique_ptr<Built> &once);
+	// b's graph of size nodes, its metadata in bytes at mem, built by build for a step of T tokens
+	void make(Built &b, void *mem, size_t bytes, size_t size, int T, const Hparams &hp,
+		  const std::function<void(Builder &)> &build);
+	// graph() while sizing: built once a key (sizing->graphs), in the scratch, and sized
+	Built &sized(const GraphKey &k, bool keep, int T, const Hparams &hp, const std::function<void(Builder &)> &build,
+		     std::unique_ptr<Built> &once);
 	void run(StepRun &s, Built &b, uint64_t t0);
 	void give_back(StepRun &s);	// the scratch the step took along, once its graph's outputs are read
 };

@@ -290,10 +290,11 @@ struct Simulation final : Scheduler, Hosts {
 	void storage_next(int n);				// the storage's next read, or write
 	void answer(int n, std::function<void(NodeProtocol &)> fn);		// a compute side's answer, a little later
 	void late_callback(int n, const FakeCompute::Step &r);	// HostConfig::late_cb
-	// a step's rows of T tokens to node n, from the first node in its order (rows_order) that holds the tables, runs
-	// and talks with it both ways: a question and its answer a table, over the links with nothing else on them
-	// (Layout::holds_tables, runtime/rows.h); none such: nothing
-	std::optional<uint64_t> rows_ns(int n, int T) const;
+	// a step's rows of T tokens to node n on stage g, from the first node in its order (rows_order) that holds the
+	// tables g reads, runs and talks with it both ways: a question and its answer a table (both: the simulation's
+	// stage 0 reads both), over the links with nothing else on them (Layout::holds_tables, runtime/rows.h); none
+	// such: nothing
+	std::optional<uint64_t> rows_ns(int n, int g, int T) const;
 	std::vector<char> state_blob(int shard, const FakeCompute::State &st) const;
 	size_t state_bytes(int32_t n_past) const;	// ... its size
 	size_t checkpoint_most() const;			// ... the largest (of state_pos positions)

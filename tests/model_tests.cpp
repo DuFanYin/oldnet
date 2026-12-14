@@ -1,13 +1,15 @@
 // Unit tests of the model's parts that need no model file: which graphs a Runner keeps (GraphCache,
 // graph_cache.h: its bookkeeping, with graphs of given sizes and no ggml graph in them), the rows a
 // step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters), how the device's time is
-// charged (CpuPad, pad.h: storage, the roofline, work outside a graph, the cache, a product's calibrated
-// compute, the products' table as a plan carries it, weights in a file mapping), and the division of the layers among stages (divide_layers, budget.h,
-// on made-up costs). What needs the model's weights is model-check's. Exits 1 on the first failure.
+// charged (CpuPad, pad.h: storage and a read of it ahead, the roofline, work outside a graph, the cache, a
+// product's calibrated compute, the products' table as a plan carries it, weights in a file mapping), the division
+// of the layers among stages (divide_layers, budget.h, on made-up costs), and the PLE layer's convolution op against
+// llama.cpp's ops. What needs the model's weights is model-check's. Exits 1 on the first failure.
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -406,6 +408,51 @@ static void test_pad_storage()
 	CHECK(mono_ns() - t < want / 2);
 }
 
+// A read ahead of the work that wants it (a prompt's next chunk's rows): the device's compute goes on meanwhile and
+// waits only where the rows are used, for what is left of the read; the storage does one read at a time, so a read
+// after it waits for it too; the CPU not emulated, the read ahead slept for where it is used
+static void test_pad_storage_ahead()
+{
+	Weights w;
+	CpuPad pad(w);
+	pad.dev = duo();
+	const uint64_t small = pad.dev.storage.ns(17, 3328), big = pad.dev.storage.ns(136, 26624);	// 14 x 16's
+	CHECK(small < 15000000 && big > 60000000);
+	const uint64_t t0 = mono_ns();
+	pad.resume();
+	const uint64_t r1 = pad.storage_ahead(17, 3328, 0);
+	CHECK(r1 >= t0 + small && r1 < mono_ns() + small);	// from where the work is
+	CHECK(pad.n.storage_ns == small && pad.n.ahead_ops == 17 && pad.n.storage_ops == 17);
+	busy(1000000);						// 21.4 ms and more on the device: the read done
+	pad.point();
+	pad.wait_storage(r1);
+	CHECK(pad.n.storage_wait_ns == 0);
+	const uint64_t r2 = pad.storage_ahead(136, 26624, 0);
+	pad.point();
+	pad.wait_storage(r2);					// used at once: all of it waited for
+	CHECK(pad.n.storage_wait_ns <= big && pad.n.storage_wait_ns + 2000000 >= big);
+	const uint64_t r3 = pad.storage_ahead(136, 26624, 0);
+	pad.point();
+	pad.storage(17, 3328, 0);				// after the read ahead, which it waits for
+	pad.point();
+	const uint64_t waited = pad.n.storage_wait_ns;
+	pad.wait_storage(r3);					// done before the read after it
+	CHECK(pad.n.storage_wait_ns == waited);
+	pad.settle();
+	CHECK(mono_ns() - t0 >= 21400000 + 2 * big + small);
+
+	pad.dev = Device{};					// not emulated: slept where it is used
+	pad.dev.storage = Storage{ 20, 0.5 };
+	pad.n = {};
+	pad.resume();
+	const uint64_t t = mono_ns();
+	const uint64_t r4 = pad.storage_ahead(17, 3328, 0);
+	CHECK(mono_ns() - t < small / 2);
+	pad.point();
+	pad.wait_storage(r4);
+	CHECK(mono_ns() - t >= small && pad.n.storage_wait_ns > 0);
+}
+
 // One rule for every op: on the device it takes as long as its slowest resource, its compute or its memory
 // (the bytes it reads from it at the device's bandwidth), and the overhead of running an op alone; never
 // their sum
@@ -779,8 +826,9 @@ static void test_pad_mapped()
 
 // ---- the division of the layers among stages
 
-// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1, a node's rows of the
-// head, the head's mix heavy to hold and light to read
+// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1 (an all-reduce more
+// than the rest's six), a node's rows of the head, the head's mix heavy to hold and light to read; whole layers' graphs
+// (P = 1: one a step, of every range of layers) growing with the stage's layers
 static ModelCosts made_up(int L, unsigned seed)
 {
 	ModelCosts c;
@@ -792,10 +840,9 @@ static ModelCosts made_up(int L, unsigned seed)
 		p.read = p.held / 2 + (seed >> 20) % 3;
 		p.state = (seed >> 24) % 2;
 		p.load.read = (seed >> 26) % 3;
-		p.recurrent = (seed >> 28) % 3;
+		p.allreduces = il == 1 ? 7 : 6;
 	}
 	c.tokens = 2;
-	c.act_token = 5;
 	c.graph_meta = 11;
 	c.head_rows.held = 4;
 	c.head_rows.read = 4;
@@ -804,12 +851,20 @@ static ModelCosts made_up(int L, unsigned seed)
 	c.ple_layers = { 1 };
 	c.embd_table = 100;
 	c.ple_table = 1000;
+	GraphTable t;
+	for (int k = 0; k < 2; k++) {
+		t.whole[k].assign(L, std::vector<GraphAgg>(L + 1));
+		for (int a = 0; a < L; a++)
+			for (int b = a + 1; b <= L; b++)
+				t.whole[k][a][b] = { 7ull * (b - a) + k, 3ull * (b - a) + 2 * k, 2ull * (b - a) + 3 * k };
+	}
+	c.graphs = { t };
 	return c;
 }
 
 // Against every division of L layers into G stages, with a node's memory none, one that only the lightest fit,
 // more, and less than any: of those whose heaviest node fits it (with none given or none fitting, of the
-// lightest), the slowest stage's pace (a layer one, the PLE layer two) as fast as any, then the stage that reads
+// lightest), the slowest stage's pace (the all-reduces its layers' steps wait at) as fast as any, then the stage that reads
 // most of a chunk (the head's rows and mix left out) as light as any of those, then the heaviest node as light as any, then the
 // least sum of those reads' squares, and of the divisions that do all four, the one whose last stage begins
 // earliest (then the stage before it, ...)
@@ -833,8 +888,10 @@ static void test_divide_layers()
 						for (int k = 0; k < G; k++) {
 							const StageCost s = stage_cost(c, first[k], first[k + 1]);
 							const uint64_t read = s.read - c.head_rows.read - (k == G - 1 ? c.head_mix.read : 0);
-							const bool ple = first[k] <= 1 && first[k + 1] > 1;
-							pace = std::max(pace, (uint64_t)s.layers + (ple ? 1 : 0));
+							uint64_t ars = 0;
+							for (int il = first[k]; il < first[k + 1]; il++)
+								ars += (uint64_t)c.layer[il].allreduces;
+							pace = std::max(pace, ars);
 							most = std::max(most, read);
 							peak = std::max(peak, node_peak(s, b));
 							sq += read * read;
@@ -876,12 +933,11 @@ static void test_divide_layers()
 	CHECK(s0.held == c.layer[0].held + 4 && s0.read == c.layer[0].read + 4);
 	CHECK(s1.read == c.layer[1].read + c.layer[2].read + 4 && s1.held == c.layer[1].held + c.layer[2].held + 4);
 	CHECK(s2.held == c.layer[3].held + 22 + 4 && s2.read == c.layer[3].read + 6 + 4 && s2.layers == 1);
-	// a step's scratch at P 1 (one graph a step): the graphs' metadata and two of the largest graph's buffer, a
-	// layer's (its recurrent state and per token the activations, the PLE rows on the PLE layer) with the
-	// residual stream beside, per token
-	CHECK(s0.scratch == 11 + 2 * (c.layer[0].recurrent + 2 * 5 + 2 * 5));
-	CHECK(s1.scratch == 11 + 2 * (c.layer[1].recurrent + 2 * (5 + PLE_TOKEN) + 2 * 5));
-	CHECK(s2.scratch == 11 + 2 * (c.layer[3].recurrent + 2 * 5 + 2 * 5));
+	// a step's scratch at P 1 (one graph a step, as measured): the graphs' metadata, the largest graph's buffer
+	// built in the scratch and the largest kept (one refused), of either kind (n layers: 2 n + 3 and 3 n + 2, a
+	// decode step's); the graphs kept, the more of a kind's (7 n + 1)
+	CHECK(s0.scratch == 11 + 5 + 5 && s1.scratch == 11 + 7 + 8 && s2.scratch == 11 + 5 + 5);
+	CHECK(s0.graphs_need == 8 && s1.graphs_need == 15 && s2.graphs_need == 8);
 	// a node's peak: the larger of running (weights, state, per layer, on the PLE layer's stage its own all-reduce's
 	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
 	// tables of what it maps
@@ -896,73 +952,75 @@ static void test_divide_layers()
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
 }
 
-// The graphs a node keeps (graphs_kept), on made-up costs at P 2: the more of a prompt's chunk's and a decode
-// step's, each every graph of every layer (ATTN_MIX, ATTN_IN, A, FFN_MIX, B, R, C), graph C once for each count of the node's experts a token
-// and with its input, all twice
-// where the steps of a kind may complete a QSA block or not, the last graph with and without the head on the
-// last stage; a stage is charged at most the cap. A step's scratch takes the table rows of its stage's tables.
+// The graphs a node keeps (graphs_kept) and a step's scratch (scratch_bytes), at P 2 on a made-up measured table of
+// 4 layers, layer 2 an attention layer: of a kind, the most of its shapes, each its counts of QSA blocks completed
+// summed (a stage with no attention layer: one shape and count), each a stage's layers' graphs, the first layer's
+// opening graph as the stage's first, the last graph without the head but on the last stage, with it there (a
+// chunk's both); the more of the two kinds; at most the cap. The scratch: the graphs' metadata, the largest graph
+// built in the scratch and the largest kept (one refused) of all of them, the Carry, the table rows of its stage's
+// tables, the head's graph.
 static void test_graphs_kept()
 {
 	ModelCosts c = made_up(4, 7);
 	c.P = 2;
 	c.tokens = 8;
-	c.kpool = 4;
-	c.mx_most = 2;
-	c.shared = true;
-	c.expert_token = 100;
-	c.shared_token = 10;
-	c.hand_token = 6;
-	c.sum_token = 4;
-	c.sum_most_token = 5;
-	c.route_token = 2;
-	c.mask_token = 1;
-	for (ModelCosts::Part &p : c.layer)
-		p.recurrent = 0;
-	c.layer[2].mixer_token = 3;
-	const uint64_t A = KEPT_META_A, M = KEPT_META;
-	// layer 2: a chunk (8 tokens, a whole QSA block) the last graph 80, ATTN_MIX and ATTN_IN 40 each, A 8 x (5 + 3 +
-	// 1), FFN_MIX and B 40 each, R 8 x (5 + 2), C 112, 912, 1712; a decode step (one token: a block completed or
-	// not, twice) 10, 5, 5, 9, 5, 5, 7, 14 + 114 + 214
-	const uint64_t chunk = 80 + 80 + 72 + 80 + 56 + 2736 + 2 * A + 8 * M,
-		       decode = 2 * (10 + 10 + 9 + 10 + 7 + 342 + 2 * A + 8 * M);
-	CHECK(decode > chunk && graphs_kept(c, 2, 3) == decode);
-	c.mx_most = 3;		// a count more of the node's experts a token: graph C once more, 1 x 314 a decode step
-	CHECK(graphs_kept(c, 2, 3) == decode + 2 * (314 + M));
-	c.kpool = 1;		// no QSA blocks: a decode step's graphs once, and a chunk's are the more
-	CHECK(graphs_kept(c, 2, 3) == chunk + 8 * 314 + M && chunk + 8 * 314 > decode / 2 + 314);
-	c.kpool = 4;
-	c.shared = false;	// no shared expert: no graph C of none of the routed ones
-	CHECK(graphs_kept(c, 2, 3) == decode + 2 * 314 - 2 * 14);
-	c.shared = true;
-	// the last stage: the head's input in a decode step's last graph (twice: a QSA block completed or not)
-	const uint64_t last = graphs_kept(c, 3, 4);
-	c.head_token = 1000;
-	CHECK(graphs_kept(c, 3, 4) == last + 2 * 1000);
+	c.layer[2].attention = true;
+	// a step's graphs: layer il's opening graph as a stage's first f, as another i, its rest r; the last graph
+	// without the head l0, with it l1 (each one graph, as kept and in the scratch, of the given scale)
+	auto step = [](uint64_t x) {
+		StepGraphs sg;
+		sg.layer.resize(4);
+		for (int il = 0; il < 4; il++) {
+			sg.layer[il].open_first.graph(x * (100 + il), x * (10 + il));
+			sg.layer[il].open_inner.graph(x * (200 + il), x * (20 + il));
+			sg.layer[il].rest.graph(x * (300 + il), x * (30 + il));
+		}
+		sg.last[0].graph(x * 50, x * 5);
+		sg.last[1].graph(x * 70, x * 7);
+		return sg;
+	};
+	GraphTable t;
+	t.carry = 9;
+	t.split[0] = { { step(4) } };			// a chunk: one shape, one count of blocks
+	t.split[1] = { { step(1), step(2) }, { step(5) } };	// a decode step: two shapes, of two counts and one
+	c.graphs = { t };
+	// layer 2 (attends): a chunk 4 (102 + 302 + 50) = 1816; a decode step the most of (1 + 2) 454 = 1362 and 5 x 454 =
+	// 2270
+	CHECK(graphs_kept(c, 2, 3) == 2270);
+	// layers 0-1 (no attention): one shape and count: a chunk 4 (100 + 300 + 201 + 301 + 50) = 3808, a decode step 952
+	CHECK(graphs_kept(c, 0, 2) == 3808);
+	// the last stage, layer 3 (no attention): a chunk with and without the head 4 (103 + 303 + 50 + 70), a decode
+	// step with it (one shape and count) 476
+	CHECK(graphs_kept(c, 3, 4) == 4 * (103 + 303 + 50 + 70));
+	// layers 2-3, the last stage with the attention layer: a decode step's second shape 5 (102 + 302 + 203 + 303 + 70)
+	CHECK(graphs_kept(c, 2, 4) == 5 * (102 + 302 + 203 + 303 + 70));
+	// a group of ranks of more: the most of them
+	GraphTable u = t;
+	u.split[1][1][0] = step(6);
+	c.graphs = { t, u };
+	CHECK(graphs_kept(c, 2, 3) == 6 * 454);
+	c.graphs = { t };
 	// the cap: a stage is charged its need, at most the cap
 	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
-	c.graph_cap = 1000000;
-	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
-	c.graph_cap = 100000;
-	CHECK(stage_cost(c, 2, 3).graphs_need == decode + 2 * (314 + M) && stage_cost(c, 2, 3).graphs == 100000);
-	// the scratch takes the table rows of a chunk's tokens, of layer 0's tables and the PLE layer's: their
-	// floats, and the largest of their raw rows
-	const uint64_t s0 = scratch_bytes(c, 0, 1), s1 = scratch_bytes(c, 1, 2), s01 = scratch_bytes(c, 0, 2),
-		       s2 = scratch_bytes(c, 2, 3);
+	c.graph_cap = 1000;
+	CHECK(stage_cost(c, 2, 3).graphs_need == 2270 && stage_cost(c, 2, 3).graphs == 1000);
+	c.graph_cap = UINT64_MAX;
+	// the scratch: 11, the largest built in it of layer 2's (5 x 32) and kept (5 x 302), the Carry 9
+	const uint64_t s2 = scratch_bytes(c, 2, 3);
+	CHECK(s2 == 11 + 5 * 32 + 5 * 302 + 9);
+	// ... and the table rows of a chunk's tokens, of layer 0's tables and the PLE layer's: their floats, the largest
+	// of their raw rows, and the next chunk's read ahead (both tables' raw rows and their ids); the head's graph
+	const uint64_t s0 = scratch_bytes(c, 0, 1), s1 = scratch_bytes(c, 1, 2), s01 = scratch_bytes(c, 0, 2);
 	c.rows_embd = 3;
 	c.rows_raw_embd = 4;
 	c.rows_ple = 7;
 	c.rows_raw_ple = 2;
-	CHECK(scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) && scratch_bytes(c, 1, 2) == s1 + 8 * (7 + 2));
-	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4) && scratch_bytes(c, 2, 3) == s2);
+	c.rows_ids_embd = 5;
+	c.rows_ids_ple = 6;
+	CHECK(scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4 + 4 + 5) && scratch_bytes(c, 1, 2) == s1 + 8 * (7 + 2 + 2 + 6));
+	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4 + 4 + 5 + 2 + 6) && scratch_bytes(c, 2, 3) == s2);
 	c.head_graph = 50;	// the graph of its rows of the head, on every stage
-	CHECK(scratch_bytes(c, 2, 3) == s2 + 50 && scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) + 50);
-	c.head_graph = 0;
-	// the PLE layer split (P 2) has a graph more, bounded as its attention mix's graph: on a chunk (no QSA blocks, the
-	// larger kind) the PLE rows in both and the residual streams in the PLE graph, a token
-	c.kpool = 1;
-	ModelCosts d = c;
-	d.ple_layers = {};
-	CHECK(graphs_kept(c, 1, 2) == graphs_kept(d, 1, 2) + 8 * (2 * PLE_TOKEN + 5) + M);
+	CHECK(scratch_bytes(c, 2, 3) == s2 + 50 && scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4 + 4 + 5) + 50);
 }
 
 // The mixes, the FFN's input and the PLE layer's products are split by shares of n_embd (embd_share): the P shares
@@ -1047,6 +1105,79 @@ static void test_embd_share()
 	      allreduce_number(hp, 2, 2, 2, AR_FFN_IN) == 4 && allreduce_number(hp, 2, 2, 4, 0) == 12);
 }
 
+// The PLE layer's convolution as one op (G::ple_conv) gives the bits of what llama.cpp computes it as, im2col then a
+// BF16 product (the graph it replaced): on values of every size and sign, some that BF16 rounds to even, some
+// subnormal, channel counts no thread count divides, a decode step's T, a chunk's, one of more channels than the op
+// takes at once and one whose channel's inputs are more than it takes at once (CONV_TILE), on 1 and 4 threads
+static void test_ple_conv()
+{
+	Hparams hp{};
+	hp.ple_ngram = 3;
+	hp.ple_conv_k = 4;
+	const int K = hp.ple_conv_k, d = hp.ple_ngram;
+	uint64_t seed = 12345;
+	auto rnd = [&] {	// in [0, 1)
+		seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+		return (double)(seed >> 11) / (double)(1ull << 53);
+	};
+	for (const int T : { 1, 8, 16, 300, 4200 })
+		for (const int C : { 1, 7, 1003 })
+			for (const int threads : { 1, 4 }) {
+				if ((int64_t)T * C > 400000)
+					continue;
+				const int L = T + d * (K - 1);
+				ggml_init_params ip = { 64 << 20, nullptr, false };
+				ggml_context *ctx = ggml_init(ip);
+				ggml_tensor *padded = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, L, C, 1);
+				ggml_tensor *w = ggml_new_tensor_2d(ctx, GGML_TYPE_BF16, K, C);
+				float *xp = (float *)padded->data;
+				for (int i = 0; i < L * C; i++) {
+					const double u = rnd();
+					float v = (float)((rnd() - 0.5) * pow(10.0, 8 * u - 4));
+					if (i % 97 == 5)
+						v = 1e-40f * (float)(rnd() - 0.5);	// subnormal
+					else if (i % 89 == 7) {	// halfway between two BF16 values, of v's size (a product of
+						uint32_t b;	// any size could overflow a float, which no step's values do)
+						memcpy(&b, &v, 4);
+						b = (b & 0xffff0000u) | 0x8000u;
+						memcpy(&v, &b, 4);
+					}
+					xp[i] = v;
+				}
+				ggml_bf16_t *wp = (ggml_bf16_t *)w->data;
+				for (int i = 0; i < K * C; i++)
+					wp[i] = ggml_fp32_to_bf16((float)((rnd() - 0.5) * 4));
+				// llama.cpp's
+				ggml_tensor *p2 = ggml_reshape_3d(ctx, padded, L, 1, C);
+				ggml_tensor *kshape = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
+				ggml_tensor *im = ggml_im2col(ctx, kshape, p2, 1, 0, 0, 0, d, 0, false, GGML_TYPE_F32);
+				ggml_tensor *xi = ggml_reshape_4d(ctx, im, K, T, C, 1);
+				ggml_tensor *y = ggml_mul_mat(ctx, ggml_reshape_3d(ctx, w, K, 1, C), xi);
+				y = ggml_cont(ctx, ggml_permute(ctx, y, 2, 1, 0, 3));
+				// the op
+				G g{ ctx, hp, T, nullptr };
+				ggml_tensor *z = g.ple_conv(padded, w);
+				ggml_cgraph *gf = ggml_new_graph(ctx);
+				ggml_build_forward_expand(gf, y);
+				ggml_build_forward_expand(gf, z);
+				CHECK(ggml_graph_compute_with_ctx(ctx, gf, threads) == GGML_STATUS_SUCCESS);
+				CHECK(ggml_nelements(y) == (int64_t)C * T && ggml_nelements(z) == (int64_t)C * T);
+				CHECK(memcmp(y->data, z->data, ggml_nbytes(z)) == 0);
+				// and the op is the sum it says, near enough
+				for (int c = 0; c < C; c += 101)
+					for (int t = 0; t < T; t++) {
+						double s = 0, a = 0;
+						for (int k = 0; k < K; k++) {
+							const double p = (double)ggml_bf16_to_fp32(wp[c * K + k]) * xp[c * L + t + k * d];
+							s += p;
+							a += fabs(p);
+						}
+						CHECK(fabs(((float *)z->data)[t * C + c] - s) <= 0.01 * a + 1e-30);
+					}
+				ggml_free(ctx);
+			}
+}
+
 int main()
 {
 	test_embd_share();
@@ -1059,6 +1190,7 @@ int main()
 	test_ple_rows();
 	test_step_rows();
 	test_pad_storage();
+	test_pad_storage_ahead();
 	test_pad_roofline();
 	test_pad_work();
 	test_pad_cache_ranges();
@@ -1071,6 +1203,7 @@ int main()
 	test_pad_mapped();
 	test_divide_layers();
 	test_graphs_kept();
+	test_ple_conv();	// last: its threads (OpenMP's) would hang a child forked after it
 	printf("model-tests: %d checks passed\n", checks);
 	return 0;
 }

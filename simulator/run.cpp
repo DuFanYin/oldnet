@@ -197,21 +197,25 @@ Result run(const Options &o, uint64_t seed, bool print)
 		// every other endpoint: a domain down for good is not left; takes_part, as the end checks), the shards
 		// none of them stores, the most shards one of them stores. The requests can be completed if and only if
 		// there is a node for every shard, every shard is still stored, and a node that takes part holds the
-		// tables (Layout::holds_tables: stage 0 reads their rows).
+		// tables of every stage that reads some (Layout::holds_tables: the simulation's stage 0 reads their rows).
 		int alive = 0, unstored = 0;
-		bool tables = false;
+		std::vector<char> held_by(sim.lay.G, 0);
 		size_t most = 0;
 		std::vector<char> has(sim.lay.S, 0);
 		for (int n = 0; n < sim.lay.N; n++)
 			if (sim.takes_part(n)) {
 				alive++;
-				tables = tables || sim.lay.holds_tables(n);
+				for (int g : sim.lay.table_stages)
+					held_by[g] = held_by[g] || sim.lay.holds_tables(n, g);
 				most = std::max(most, sim.nodes[n].store.shards.size());
 				for (int q : sim.nodes[n].store.shards)
 					has[q] = 1;
 			}
 		for (int q = 0; q < sim.lay.S; q++)
 			unstored += !has[q];
+		bool tables = true;
+		for (int g : sim.lay.table_stages)
+			tables = tables && held_by[g];
 		// anything wrong, whether or not the run completed: a line logged WRONG, a token a client
 		// has that is not the reference's
 		int wrong = (int)sim.wrong.size();

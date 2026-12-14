@@ -148,6 +148,10 @@ struct G {
 	// convolution, the residual added
 	ggml_tensor *ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
 			      std::vector<ggml_tensor *> &stores);
+	// its convolution, depthwise and dilated (ple_ngram), of padded [hist + T, hc_dim] (each channel's history,
+	// then its T new values) by the kernel w [ple_conv_k, hc_dim] (BF16): [hc_dim, T], one op of its own with the
+	// bits of llama.cpp's im2col and BF16 product (graph.cpp, ple_conv_rows)
+	ggml_tensor *ple_conv(ggml_tensor *padded, ggml_tensor *w);
 };
 // The output head in two: its input, the head's mix of the hidden state res [n_embd, hc, T] (the last
 // layer's node: Model::has_head_mix), [n_embd, T] of every position or [n_embd, 1] of the last one (the head

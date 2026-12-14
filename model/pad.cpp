@@ -483,13 +483,52 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 	n.storage_ops += ops;
 	n.storage_bytes += bytes;
 	n.storage_ns += ns;
-	if (on())
-		due += ns;			// the device's time; the host's own went by meanwhile
-	else {
-		if (ns > host_ns)
-			sleep_ns(ns - host_ns);
+	if (on()) {
+		due = std::max(due, storage_free) + ns;	// the device's time; the host's own went by meanwhile
+		storage_free = due;
+	} else {
+		const uint64_t now_w = mono_ns();
+		const uint64_t until = std::max(now_w, storage_free) + (ns > host_ns ? ns - host_ns : 0);
+		if (until > now_w)
+			sleep_ns(until - now_w);
+		storage_free = until;
 		mark = thread_cpu_ns();
 	}
+}
+
+uint64_t CpuPad::storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns)
+{
+	const uint64_t now = thread_cpu_ns();
+	if (mark && now > mark)
+		n.storage_cpu_ns += now - mark;
+	mark = now;
+	const uint64_t ns = dev.storage.ns(ops, bytes);
+	n.storage_ops += ops;
+	n.storage_bytes += bytes;
+	n.storage_ns += ns;
+	n.ahead_ops += ops;
+	if (on())	// from where the device's work is, its compute going on
+		storage_free = std::max(due, storage_free) + ns;
+	else		// the host read it in host_ns, just now
+		storage_free = std::max(mono_ns() - host_ns, storage_free) + ns;
+	return storage_free;
+}
+
+void CpuPad::wait_storage(uint64_t ready)
+{
+	if (on()) {
+		if (ready > due) {
+			n.storage_wait_ns += ready - due;
+			due = ready;
+		}
+		return;
+	}
+	const uint64_t now = mono_ns();
+	if (ready > now) {
+		n.storage_wait_ns += ready - now;
+		sleep_ns(ready - now);
+	}
+	mark = thread_cpu_ns();
 }
 
 void CpuPad::work(uint64_t bytes)

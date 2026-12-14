@@ -84,7 +84,7 @@ uint64_t network_bound(uint64_t msg_most, const UdpBufs &udp)
 uint64_t rows_bound(const Layout &lay, int g)
 {
 	const uint64_t conn = 2 * 2 * (uint64_t)ROWS_BUF;
-	uint64_t b = g == 0 ? conn : 0;			// asking
+	uint64_t b = lay.reads_tables(g) ? conn : 0;	// asking
 	bool holds = false;
 	for (int n = 0; n < lay.N && !holds; n++)
 		holds = lay.stage(lay.home(n)) == g && lay.holds_tables(n);
@@ -108,10 +108,15 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	b.udp = udp_bufs(lay, link, set, c.partial_most_token, c.hand_token, c.embd_token);
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
-	// before, from one with none, until the division is the same as the one before (twice, as a rule)
+	// before, from one with none, until the division is the same as the one before (twice, as a rule). The rows'
+	// buffers, before a division says which stages read tables, as the most of a stage that might
 	uint64_t most = 0, rows = 0;
+	Layout any = lay;
+	any.table_stages.clear();
 	for (int gi = 0; gi < lay.G; gi++)
-		rows = std::max(rows, rows_bound(lay, gi));
+		any.table_stages.push_back(gi);
+	for (int gi = 0; gi < lay.G; gi++)
+		rows = std::max(rows, rows_bound(any, gi));
 	for (int round = 0; round < 8; round++) {
 		const uint64_t net = network_bound(std::max(most, hand), b.udp) + rows;
 		const uint64_t ckpt = checkpoints_unwritten_max(lay.store, most) + 2 * most;
@@ -132,6 +137,11 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	}
 	for (int gi = 0; gi < b.stages.G(); gi++)	// the items count the division's own
 		b.checkpoint_most = std::max(b.checkpoint_most, checkpoint_of(stage_cost(c, b.stages.begin(gi), b.stages.end(gi)), ctx));
+	Layout tl = lay;	// the division's stages that read tables, and so ask for their rows or give them
+	for (int gi = 0; gi < b.stages.G(); gi++)
+		if (stage_cost(c, b.stages.begin(gi), b.stages.end(gi)).tables > 0)
+			b.table_stages.push_back(gi);
+	tl.table_stages = b.table_stages;
 	for (int gi = 0; gi < lay.G; gi++) {
 		NodeBudget n;
 		n.g = gi;
@@ -141,7 +151,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + (n.stage.ple ? v.kept_ple : 0) + v.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
 		n.graphs = n.stage.graphs;
-		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp) + rows_bound(lay, gi);
+		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp) + rows_bound(tl, gi);
 		n.checkpoints = checkpoints_unwritten_max(lay.store, b.checkpoint_most) + 2 * b.checkpoint_most;
 		b.node.push_back(n);
 	}

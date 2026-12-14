@@ -136,9 +136,10 @@ void ShardSlot::read(const Ask &a)
 		    HEAD_ALLREDUCE - 1, HEAD_ALLREDUCE);
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
-	if (plan.lay.first_stage(a.shard) && !plan.lay.holds_tables(id)) {	// its rows from those that hold them
+	const int g = plan.lay.stage(a.shard);
+	if (plan.lay.reads_tables(g) && !plan.lay.holds_tables(id, g)) {	// its rows from those that hold them
 		std::vector<std::pair<std::string, int>> holders;
-		for (const int h : rows_order(plan.lay, id))
+		for (const int h : rows_order(plan.lay, id, g))
 			holders.emplace_back(plan.addr[h].first, plan.addr[h].second + ROWS_PORT_OFFSET);
 		remote = std::make_unique<RemoteRows>(std::move(holders), model->tables, [this, no = a.no] {
 			std::lock_guard<std::mutex> g(mu);
@@ -190,7 +191,9 @@ void ShardSlot::read(const Ask &a)
 	}
 	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB; the tables' rows read %s%s) in %.1f s",
 	     a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
-	     !plan.lay.first_stage(a.shard) ? "nowhere" : plan.lay.holds_tables(id) ? "here" : "from the nodes that hold them",
+	     !plan.lay.reads_tables(plan.lay.stage(a.shard))	    ? "nowhere"
+	     : plan.lay.holds_tables(id, plan.lay.stage(a.shard)) ? "here"
+								    : "from the nodes that hold them",
 	     fetching ? "; read as it was fetched" : "", (now_ns() - t0) / 1e9);
 	if (!told.empty())
 		logf("products' costs: %s", told.c_str());

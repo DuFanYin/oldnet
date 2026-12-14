@@ -1,7 +1,7 @@
-// The tables' rows across the network (model/tables.h: the token embeddings, the PLE n-gram table). The tables are
-// in the storage of the nodes that hold a shard of stage 0 by the layout, once each (Layout::holds_tables); a
-// fetch moves a shard's weights alone. A node on a shard of stage 0 whose storage does not hold them reads each
-// step's rows from one whose does: a question and its answer on a TCP connection kept for the next, at that node's
+// The tables' rows across the network (model/tables.h: the token embeddings, the PLE n-gram table). A stage's tables
+// (those its layers read: Layout::table_stages) are in the storage of the nodes that hold a shard of it by the
+// layout, once each (Layout::holds_tables); a fetch moves a shard's weights alone. A node on a shard of such a stage
+// whose storage does not hold them reads each step's rows from one whose does: a question and its answer on a TCP connection kept for the next, at that node's
 // plan port + ROWS_PORT_OFFSET (apart from the shards' fetches, which rows must not wait behind).
 //
 //   asked:    "ONRW", u32 table, u32 n, then n i32 rows

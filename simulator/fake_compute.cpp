@@ -228,12 +228,13 @@ void Simulation::NodeIo::compute(Job &&j)
 	r.job = std::move(j);
 	r.no = ++sim.serial;
 	r.ready = true;
-	// a node of stage 0 that does not hold the tables has the step's rows from one that does first, its CPU free
-	// meanwhile; from none: the shard cannot be computed here, as one whose load failed (the runtime's: the state
-	// lost, the load failed)
+	// a node of a stage that reads tables (the simulation's: stage 0) that does not hold them has the step's rows
+	// from one that does first, its CPU free meanwhile; from none: the shard cannot be computed here, as one whose load
+	// failed (the runtime's: the state lost, the load failed)
 	std::optional<uint64_t> rows;
-	if (!bad && sim.lay.first_stage(f.shard) && !sim.lay.holds_tables(id)) {
-		if (!(rows = sim.rows_ns(id, r.job.T))) {
+	const int g = sim.lay.stage(f.shard);
+	if (!bad && sim.lay.reads_tables(g) && !sim.lay.holds_tables(id, g)) {
+		if (!(rows = sim.rows_ns(id, g, r.job.T))) {
 			sim.rows_none++;
 			sim.answer(id, [&sim = sim, e = f.load_epoch, req_id, v = r.job.state_version](NodeProtocol &k) {
 				k.lost(sim.now, e, req_id, v);
@@ -284,9 +285,9 @@ void Simulation::NodeIo::head(uint32_t req_id, int32_t step, std::vector<char> &
 	sim.schedule(id);
 }
 
-std::optional<uint64_t> Simulation::rows_ns(int n, int T) const
+std::optional<uint64_t> Simulation::rows_ns(int n, int g, int T) const
 {
-	for (const int h : rows_order(lay, n))
+	for (const int h : rows_order(lay, n, g))
 		if (running(h) && net.conn(n, h))
 			return net.latency(n, h, 12 + (size_t)T * host.rows_embd * 4) +
 			       net.latency(h, n, 8 + (size_t)((double)T * host.rows_embd * host.row_embd_bytes)) +
