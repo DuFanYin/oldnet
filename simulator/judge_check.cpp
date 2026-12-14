@@ -151,8 +151,8 @@ int check_judge()
 			      v.picture - t.picture == 4 * (v.trip - t.trip),
 		      buf);
 		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
-		// through every stage; behind its 23 checkpoints' copies on two links (two in the prompt before its last
-		// step: chunks_kept 1)
+		// through every stage; behind its 21 checkpoints' copies on two links (none in the prompt before its last
+		// step: chunks_kept 16; with 1, two more)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
 		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
 		const uint64_t ckpts = (M - 1) / o.set.chunks_kept + 1 + o.n_gen / o.set.checkpoint_every;
@@ -220,8 +220,13 @@ int check_judge()
 		check(bad_reach == 0, buf);
 	}
 	{	// the checkpoints a run's storage holds, written or not: none larger than the judge's, the
-		// largest close to it
-		std::unique_ptr<Simulation> sim = build(o, 1);
+		// largest close to it. On the default storage, which keeps up (619619 bytes of 628574, the newest
+		// checkpoint): at 0.02 MB/s it refuses nearly every one (a write takes 30 s, one comes every 12), and
+		// which it took last is the queue's timing (with one chunk kept 619619, with 16 558297; first written
+		// for 0.02)
+		Options q = o;
+		q.host.storage.mbs = HostConfig{}.storage.mbs;
+		std::unique_ptr<Simulation> sim = build(q, 1);
 		size_t largest = 0;
 		sim->run_until(s_ns(600), [&] {	// its 160 tokens are done long before
 			for (int n = 0; n < sim->lay.N; n++) {

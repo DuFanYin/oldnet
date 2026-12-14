@@ -18,7 +18,10 @@ struct Settings {
 	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
 	int steps_kept = 16;		// decode steps: a value made is kept until the last stage is this many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
-	int chunks_kept = 1;		// the same for a prompt's chunks
+	int chunks_kept = 16;		// the same for a prompt's chunks, which are also the chunks between its checkpoints
+					// (prompt_checkpoints), as checkpoint_every's tokens are kept steps_kept steps (a
+					// compute node takes the most up to this that fit its memory, once the chunks in
+					// flight are chosen: runtime/budget.h)
 	int chunks_in_flight = 14;	// ... (one in flight for each of 224 shards' 14 stages; a compute node takes
 					// the most up to this that fit its memory: runtime/budget.h)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)

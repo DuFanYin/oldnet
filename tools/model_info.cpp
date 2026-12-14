@@ -14,8 +14,9 @@
 //   model-info --layouts <model.gguf> [--nodes N] [--ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
 //                                                   --layout gives it: one line a stage, for src/analysis/layouts.py
-// With a memory, the chunks in flight are what fits it (runtime/budget.h, layout_budget); with the device's socket
-// limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not fit at all.
+// With a memory, the chunks in flight, then the chunks kept, are what fits it (runtime/budget.h, layout_budget); with
+// the device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does
+// not fit at all.
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -108,7 +109,7 @@ static void costs(const std::string &path)
 // one line a stage of a layout's budget, for src/analysis/layouts.py: G P g first last, then in bytes its weights,
 // the routed experts of them, state, values kept, in flight, graphs, network, checkpoints, scratch, fixed, page
 // tables, the load's buffers, fixed loading, the page tables loading, running, loading, peak, what a token
-// reads, the tables stored; and the chunks in flight the layout's budget is for (with --memory: what fits)
+// reads, the tables stored; and the chunks in flight and kept the layout's budget is for (with --memory: what fits)
 static void stage_lines(const Budget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
@@ -117,7 +118,7 @@ static void stage_lines(const Budget &b, int G, int P)
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.state, n.values_kept, n.values_in_flight, n.graphs,
 				    n.network, n.checkpoints, n.stage.scratch, n.fixed, n.pages(), n.stage.load.bytes(),
 				    n.fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read,
-				    n.stage.tables, (uint64_t)b.chunks_in_flight })
+				    n.stage.tables, (uint64_t)b.chunks_in_flight, (uint64_t)b.chunks_kept })
 			printf(" %llu", (unsigned long long)x);
 		printf("\n");
 	}

@@ -42,7 +42,7 @@ class Counts(unittest.TestCase):
         line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, state 1.00, values kept 1.00, in "
                 "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, scratch 1.00, fixed 1.00, page tables "
                 "0.10: running 9.10; loading 9.10 (load buffers 1.00); peak 9.10 MiB; chunks_in_flight {}, "
-                "steps_in_flight {} of 9.20")
+                "steps_in_flight {}, chunks_kept 16 of 9.20")
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "budget.txt").write_text(budget)
             logs = {0: line.format(0, 1, 8), 1: line.format(1, 1, 8)}

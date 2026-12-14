@@ -1668,7 +1668,7 @@ void test_checkpoint_steps()
 	c.known.last = 30;
 	auto steps = [&]() {
 		std::vector<int32_t> v;
-		for (int32_t i = -1; i <= 31; i++)
+		for (int32_t i = -1; i <= c.known.last + 1; i++)
 			if (n.checkpoint_step(c, i))
 				v.push_back(i);
 		return v;
@@ -1676,6 +1676,14 @@ void test_checkpoint_steps()
 	CHECK(steps() == (std::vector<int32_t>{ 0, 1, 2, 3, 4, 5, 6, 14, 22 }));	// chunks_kept 1: every chunk
 	set.chunks_kept = 3;
 	CHECK(steps() == (std::vector<int32_t>{ 2, 5, 6, 14, 22 }));
+	set.chunks_kept = Settings{}.chunks_kept;	// the settings' 16: a prompt of 7 chunks takes none before its last
+	CHECK(set.chunks_kept == 16 && steps() == (std::vector<int32_t>{ 6, 14, 22 }));
+	c.known.M = 40;					// 40: after its 16th and 32nd, and at its last
+	c.known.last = 60;
+	CHECK(steps() == (std::vector<int32_t>{ 15, 31, 39, 47, 55 }));
+	c.known.M = 7;
+	c.known.last = 30;
+	set.chunks_kept = 3;
 	set.prompt_checkpoints = false;
 	CHECK(steps() == (std::vector<int32_t>{ 6, 14, 22 }));
 	set.prompt_checkpoints = true;

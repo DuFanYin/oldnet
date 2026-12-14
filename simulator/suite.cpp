@@ -31,16 +31,18 @@ int suite(const Options &base)
 			fprintf(stderr, "--suite sets --%s itself, scenario by scenario\n", k);
 			return 2;
 		}
-	// The scenarios are written for no checkpoints: a shard lost is computed again from the start (but c1-c4,
-	// which set them). The default takes checkpoints; the random sets run with it (and with --set
-	// checkpoint_every=0 to compare).
+	// The scenarios are written for no checkpoints and one chunk of the prompt kept: a shard lost is computed again
+	// from the start (but c1-c7, which set them). The default takes checkpoints and keeps 16 chunks; the random sets
+	// run with it (and with --set checkpoint_every=0 to compare).
 	// A shard lost: its new node holds the empty state (C6: the attempt starts from it), which cannot go on (the
 	// values after it are gone): "holders cannot go on" (first written "no holder", before the empty state was a
-	// state every node of the shard holds)
-	if (base.given.count("set checkpoint_every")) {
-		fprintf(stderr, "--suite sets checkpoint_every itself (0)\n");
-		return 2;
-	}
+	// state every node of the shard holds). With 16 chunks kept the prompt's values stay until the last stage is 16
+	// steps past them, so a shard lost before then goes on from the empty state (c7)
+	for (const auto &[k, v] : { std::pair{ "checkpoint_every", 0 }, std::pair{ "chunks_kept", 1 } })
+		if (base.given.count(std::string("set ") + k)) {
+			fprintf(stderr, "--suite sets %s itself (%d)\n", k, v);
+			return 2;
+		}
 	const double g0 = 0.802;
 	// A shard lost: gone_ms (4) + the client's next period (<= 1) + the shard load (15) + two periods to
 	// see the node ready and decide (<= 2) + the request computed again to where it was (the
@@ -77,13 +79,14 @@ int suite(const Options &base)
 		  2, g0 - 0.03, g0 + 0.05, 1, "no holder", "one recomputation from the start" },
 		// A prompt of 320 tokens (40 chunks, one a step; the first token at 19 s without a fault); shard 4's nodes
 		// killed at 12 s, the last stage past step 20: the node assigned takes the newest checkpoint in the prompt at
-		// or below the last stage's step (one after every chunks_kept chunks), every value after it still kept
+		// or below the last stage's step (one after every chunks_kept chunks, the settings' 16: X(4, 15)), every value
+		// after it still kept (first written for one after every chunk)
 		{ "c5 a shard lost in the prompt, the last stage well into it",
-		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@12", "--fault", "kill:13@12" }, 1, g0 - 0.03, g0 + 0.05, 1, "",
-		  "no recomputation: the node assigned goes on from a storer's checkpoint in the prompt" },
+		  { "--set", "checkpoint_every=8", "--set", "chunks_kept=16", "--prompt", "320", "--fault", "kill:4@12", "--fault", "kill:13@12" }, 1,
+		  g0 - 0.03, g0 + 0.05, 1, "", "no recomputation: the node assigned goes on from a storer's checkpoint in the prompt" },
 		{ "c5o the same without checkpoints in the prompt",
-		  { "--set", "checkpoint_every=8", "--set", "prompt_checkpoints=0", "--prompt", "320", "--fault", "kill:4@12", "--fault",
-		    "kill:13@12" },
+		  { "--set", "checkpoint_every=8", "--set", "chunks_kept=16", "--set", "prompt_checkpoints=0", "--prompt", "320", "--fault",
+		    "kill:4@12", "--fault", "kill:13@12" },
 		  2, g0 - 0.03, g0 + 0.05, 1, "holders cannot go on", "the empty state at a dead end (step 0's values gone): one recomputation from the start" },
 		// node 13's messages to the storers lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
 		// common checkpoint the client tells once they say it is written; then both are killed. (Their pauses written
@@ -127,6 +130,13 @@ int suite(const Options &base)
 		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=0", "--fault", "restart:4@5-5.5", "--fault",
 		    "stop:5@4-7.5", "--fault", "kill:2@7", "--fault", "kill:1@7.2" },
 		  2, 8.5, 10.5, 0, "holders cannot go on", "one recomputation from -1: stage 1's outputs of node 5's missed steps are gone" },
+		// Both nodes of a shard killed as in c, with the settings' 16 chunks of the prompt kept: at 10 s the last stage
+		// is under 16 steps past the prompt's chunks (steps 0-2), so every value since the start is kept and the node
+		// assigned goes on from the empty state. (Written after check c80's run of c with 16 kept, which showed it:
+		// c, d, e4, g, h, j, l, l2 and n then recomputed nothing, c6o neither; pause 23.6 s)
+		{ "c7 both nodes of a shard killed, the prompt's 16 chunks kept",
+		  { "--set", "chunks_kept=16", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1, lost_lo, lost_hi, 1, "",
+		  "no recomputation: the node assigned takes the empty state, every value after it still kept" },
 		{ "d  the three nodes of shard 0 killed", { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10" }, 2,
 		  lost_lo, lost_hi, 1, "holders cannot go on", "as c" },
 		{ "e1 cut in halves for 3 s",
@@ -292,6 +302,7 @@ int suite(const Options &base)
 		Options o = base;
 		o.G = 3, o.P = 3, o.R = 2, o.spares = 4, o.store = 3, o.n_gen = 40;
 		o.set.checkpoint_every = 0;
+		o.set.chunks_kept = 1;
 		if (!parse(o, s.args))
 			return 2;
 		const Result r = run(o, o.seed, false);

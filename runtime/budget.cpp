@@ -104,6 +104,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	b.memory = memory;
 	b.chunks_in_flight = set.chunks_in_flight;
 	b.steps_in_flight = set.steps_in_flight;
+	b.chunks_kept = set.chunks_kept;
 	b.udp = udp_bufs(lay, link, set, c.partial_most_token, c.hand_token, c.embd_token);
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
@@ -154,16 +155,35 @@ Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, co
 	ModelCosts c = model_costs(g, lay.P, lay.S, ctx, set.chunk_len);
 	c.graph_cap = graph_cap < 0 ? GRAPH_CAP : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
 	const int wanted = std::max(set.chunks_in_flight, 1);
-	// the values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest
+	// A prompt's speed first: the layers are divided and the chunks in flight chosen with one chunk kept, the least.
+	// The values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest
 	// node fits the memory and the sockets the device's limits. A socket's buffers hold a chunk's datagrams, whatever
 	// is in flight (net.cpp, udp_bufs): they fit the limits with every count or with none, so only the memory lowers
 	// the count, and a plan whose sockets ask more than the limits does not fit with any (refusal says which)
-	Budget b = budget_as_set(c, lay, link, set, ctx, memory, sock, given);
+	Settings one = set;
+	one.chunks_kept = 1;
+	Budget b = budget_as_set(c, lay, link, one, ctx, memory, sock, given);
 	for (int n = wanted - 1; memory && n >= 1 && b.heaviest().peak() > memory; n--)
-		b = budget_as_set(c, lay, link, with_in_flight(set, n), ctx, memory, sock, given);
+		b = budget_as_set(c, lay, link, with_in_flight(one, n), ctx, memory, sock, given);
+	// Then the chunks kept, which are also the chunks between a prompt's checkpoints: the most up to the settings'
+	// with which the heaviest node of that division still fits, those in flight as chosen (a plan that does not fit
+	// with one keeps one, and is refused)
+	const Stages division = b.stages;
+	Settings kept = set;
+	kept.chunks_in_flight = b.chunks_in_flight;
+	kept.steps_in_flight = b.steps_in_flight;
+	for (int k = std::max(set.chunks_kept, 1); k > 1; k--) {
+		kept.chunks_kept = k;
+		const Budget t = budget_as_set(c, lay, link, kept, ctx, memory, sock, &division);
+		if (!memory || t.heaviest().peak() <= memory) {
+			b = t;
+			break;
+		}
+	}
 	b.graph_cap = c.graph_cap;
 	b.chunks_wanted = set.chunks_in_flight;
 	b.steps_wanted = set.steps_in_flight;
+	b.kept_wanted = set.chunks_kept;
 	return b;
 }
 
@@ -224,6 +244,11 @@ void Budget::print(FILE *f) const
 	else
 		fprintf(f, "in flight: chunks_in_flight %d, steps_in_flight %d (the settings')\n", chunks_in_flight,
 			steps_in_flight);
+	// the prompt's chunks kept, and between its checkpoints
+	if (chunks_kept != kept_wanted)
+		fprintf(f, "kept: chunks_kept %d: what fits (the settings' %d)\n", chunks_kept, kept_wanted);
+	else
+		fprintf(f, "kept: chunks_kept %d (the settings')\n", chunks_kept);
 	const NodeBudget &h = heaviest();
 	// the graphs: what one state's need (model/budget.h, graphs_kept), at most the cap
 	fprintf(f, "graphs: what they need, at most the cap (%s): the heaviest stage's %.2f MiB\n",

@@ -160,7 +160,7 @@ def split_nodes(c, ranges, rows, P, key="read", ctx=0):
 
 BUDGET_KEYS = ("held", "experts", "state", "kept", "flight", "graphs", "network", "checkpoints", "scratch",
                "fixed", "pages", "load_buffers", "fixed_loading", "load_pages", "running", "loading", "peak", "read",
-               "tables", "chunks")
+               "tables", "chunks", "chunks_kept")
 
 
 @functools.cache
@@ -171,8 +171,9 @@ def budgets(model, nodes=256, ctx=2048, memory_mib=0):
     heaviest node's: its weights (the routed experts of them), state, values kept and in flight, graphs,
     network, checkpoints, a step's scratch, fixed, the page tables; the load's buffers, fixed and page tables
     while loading; running (all of the first), loading (weights and the second), the peak (the larger), what a
-    token reads and the tables it stores (read by rows from storage, not memory); and the chunks in flight the
-    budget is for: the settings', or with a node's memory (MiB) the most that fit it (one when none fits)."""
+    token reads and the tables it stores (read by rows from storage, not memory); and the chunks in flight and the
+    prompt's chunks kept the budget is for: the settings', or with a node's memory (MiB) the most that fit it, those
+    in flight first (one when none fits)."""
     out = subprocess.run([str(BUILD / "model-info"), "--layouts", str(model), "--nodes", str(nodes), "--ctx",
                           str(ctx)] + (["--memory", str(memory_mib)] if memory_mib else []),
                          capture_output=True, text=True, check=True).stdout

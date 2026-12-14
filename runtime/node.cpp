@@ -63,11 +63,11 @@ std::string budget_line(const NodeBudget &n, const Budget &b)
 	snprintf(s, sizeof(s),
 		 "budget of stage %d (layers %d-%d): weights %.2f, state %.2f, values kept %.2f, in flight %.2f, graphs %.2f, "
 		 "network %.2f, checkpoints %.2f, scratch %.2f, fixed %.2f, page tables %.2f: running %.2f; loading %.2f "
-		 "(load buffers %.2f); peak %.2f MiB; chunks_in_flight %d, steps_in_flight %d",
+		 "(load buffers %.2f); peak %.2f MiB; chunks_in_flight %d, steps_in_flight %d, chunks_kept %d",
 		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.state), mib(n.values_kept), mib(n.values_in_flight),
 		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.stage.scratch), mib(n.fixed), mib(n.pages()),
 		 mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(n.peak()), b.chunks_in_flight,
-		 b.steps_in_flight);
+		 b.steps_in_flight, b.chunks_kept);
 	if (!b.memory)
 		return std::string(s) + " (the plan says no memory: nothing refused)";
 	return s + strf(" of %.2f", mib(b.memory));
@@ -131,10 +131,13 @@ int main(int argc, char **argv)
 	net.log(me + budget_line(nb, budget));
 	if (const std::string why = budget.refusal(); !why.empty())
 		die("node %d: %s (model-info --budget)", id, why.c_str());
-	// what fits in flight (layout_budget): the protocol keeps to it, and the sockets' buffers are the budget's
+	// what fits in flight and kept (layout_budget): the protocol keeps to it, and the sockets' buffers are the
+	// budget's. The chunks kept are also those between a prompt's checkpoints: every node's budget is the plan's,
+	// so every shard takes them at the same steps (D1)
 	Settings set = plan.set;
 	set.chunks_in_flight = budget.chunks_in_flight;
 	set.steps_in_flight = budget.steps_in_flight;
+	set.chunks_kept = budget.chunks_kept;
 	net.bufs = budget.udp;
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());

@@ -236,5 +236,4 @@ struct ClientProtocol {
 		const uint64_t last = std::max({ contacts[n].heard, set.ask_neighbours ? heard_by_neighbours[n] : 0, t0 });
 		return set.quiet_waits && !gone(n) && now - last > 2 * ms_ns(set.poll_ms);
 	}
-	int keep(int32_t step) const { return step < M ? set.chunks_kept : set.steps_kept; }
 };

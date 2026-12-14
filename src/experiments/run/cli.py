@@ -328,11 +328,13 @@ def fitting_memory(a, d):
     """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K chunks in
     flight: its budget with K chunks and their tokens' decode steps in flight (what layout_budget takes for K,
     runtime/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
-    two) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more takes at least
-    its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over the device's limits
-    (exit 1 with no memory said) are check_budget()'s to refuse"""
+    two), one chunk kept (layout_budget chooses those in flight with one kept, then keeps more where they fit:
+    here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more in flight
+    or kept takes at least its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over
+    the device's limits (exit 1 with no memory said) are check_budget()'s to refuse"""
     K = a.node_fits
-    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}"], memory=False)
+    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}", "set chunks_kept 1"],
+                     memory=False)
     peaks = [p for _, _, p in budget_of(r.stdout).values()]
     if r.returncode not in (0, 1) or not peaks:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")

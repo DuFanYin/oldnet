@@ -25,12 +25,14 @@ extern int checks;	// CHECKs passed (main.cpp)
 // The tests' settings. The tests are written for no checkpoints (checkpoint_every 0): the tests of checkpoints set
 // checkpoint_every themselves. relay_heard off: the messages the tests make up do not say whether their senders hear
 // the node (HEARD), and a node would ask and answer them through others too (tested on its own: test_relay_heard and
-// the like)
+// the like). chunks_kept 1: the tests of a prompt's values and checkpoints are written for one chunk kept, a
+// checkpoint after every chunk (test_checkpoint_steps takes others)
 inline Settings settings_for_tests()
 {
 	Settings set;
 	set.checkpoint_every = 0;
 	set.relay_heard = false;
+	set.chunks_kept = 1;
 	return set;
 }
 

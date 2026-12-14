@@ -5,7 +5,9 @@
 //   state        the request's state of the plan's ctx positions
 //   values kept  what it made of the last chunks_kept chunks and steps_kept steps (protocol/values.cpp): a step
 //                of T tokens makes T (sums x layers + hand-on) bytes: each all-reduce's sum (four a layer when
-//                P > 1: model/runner.h, Allreduce) and what the stage hands on (hc x n_embd floats a token)
+//                P > 1: model/runner.h, Allreduce) and what the stage hands on (hc x n_embd floats a token). With a
+//                memory, chunks_kept is what fits once the layers are divided and the chunks in flight chosen
+//                (layout_budget)
 //   in flight    what it made of the chunks (steps) in flight, chunks_in_flight (steps_in_flight) of them,
 //                their inputs from the stage before, the other P - 1 shards' partial sums of the all-reduce
 //                under way and those kept ahead of theirs (ahead_kb), what comes in pieces held as pieces
@@ -69,6 +71,11 @@ struct Budget {
 	// up to the settings' with which the heaviest node fits it, and decode steps no more than those chunks' tokens. A node
 	// takes these (runtime/node.cpp), so a plan it fits is held by construction
 	int chunks_in_flight = 0, steps_in_flight = 0, chunks_wanted = 0, steps_wanted = 0;
+	// the prompt's chunks whose values are kept, which are also the chunks between its checkpoints (D1, R3:
+	// protocol/checkpoints.cpp): the settings', or with a memory the most up to the settings' with which the
+	// heaviest node still fits it, the layers divided and the chunks in flight chosen with one kept. A node takes
+	// it too; every node's budget is the plan's, so every shard takes its checkpoints at the same steps
+	int chunks_kept = 0, kept_wanted = 0;
 	UdpBufs udp;			// the UDP sockets' buffers (runtime/net.h, udp_bufs), in the network item
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
@@ -86,9 +93,11 @@ struct Budget {
 // The budget of layout lay (its store), link and settings set (ctx among them) on model g, with the graph cache's cap graph_cap
 // (bytes; below 0: GRAPH_CAP; INT64_MAX: none, what the graphs need bounds them), nodes of memory bytes and the
 // device's socket limits sock; the layers divided by it (divide_layers: of the divisions that fit it, the fastest
-// at a prompt), or as given (another division, to compare). The chunks in flight are the most up to the settings' with which both fit (Budget::chunks_in_flight):
+// at a prompt), or as given (another division, to compare). A prompt's speed first: the layers are divided and the
+// chunks in flight chosen with one chunk kept, the least. The chunks in flight are the most up to the settings' with which both fit (Budget::chunks_in_flight):
 // the memory lowers the count; a socket's buffers hold one chunk's datagrams whatever the count, so they fit the
-// limits with every count or with none. A plan that does not fit even with one chunk in flight is refused
+// limits with every count or with none. A plan that does not fit even with one chunk in flight is refused. Then
+// the chunks kept are the most up to the settings' with which that division still fits (Budget::chunks_kept)
 Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &set, int64_t graph_cap,
 		     uint64_t memory, const SocketMax &sock = {}, const Stages *given = nullptr);
 Budget plan_budget(const Plan &p);		// the plan's (its model opened, metadata only)
