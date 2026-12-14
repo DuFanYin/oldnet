@@ -62,7 +62,7 @@ Heard heard(int fd)
 } // namespace
 
 Endpoint::Endpoint(const Plan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
-	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
+	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
 	bufs.max = p.sock;	// the device's limits, a client's too
 }
@@ -607,15 +607,15 @@ void Endpoint::wake_at(uint64_t t)
 		loop.at(t, on_wake);
 }
 
-void Endpoint::multicast(Msg &&m)
+void Endpoint::multicast(Msg &&m, int g)
 {
-	if (stage < 0 || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {	// not on a stage yet; too large
-		counts.lost++;
+	if (stage < 0 || g < 0 || g >= plan.lay.G || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {	// not on a stage
+		counts.lost++;									// yet; too large
 		return;
 	}
 	counts.out_mc++;
 	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
-	udp_send(udp, multicast_group(stage), plan.multicast_port, m);
+	udp_send(udp, multicast_group(g), plan.multicast_port, m);
 }
 
 void Endpoint::join_group(int g)

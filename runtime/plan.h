@@ -34,7 +34,8 @@
 //                            logs it)
 //   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/runner.h, graph_cap;
 //                            absent: GRAPH_CAP, 16 MiB; none: no cap; 0 keeps none)
-//   multicast <port> <ttl> <loop>   a stage's partial sums go to 239.193.0.(g + 1):port (needed when P > 1)
+//   multicast <port> <ttl> <loop>   stage g's group, 239.193.0.(g + 1):port: its partial sums, the head's (needed
+//                                   with more than one shard)
 //   storage_mbs <x>          the device's storage: loading a shard from storage takes at least the bytes
 //                            read at load (all but the tables) at this rate; a node sending shards it
 //                            stores, all of each, reads them no faster either, all its fetches together;

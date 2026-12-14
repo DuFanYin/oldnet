@@ -252,9 +252,8 @@ void Simulation::net_changed(bool heal)
 		last_fault = now;
 }
 
-std::vector<int> Simulation::group(int n) const
+std::vector<int> Simulation::group(int n, int g) const
 {
-	const int g = lay.stage(nodes[n].protocol->shard);
 	std::vector<int> to;
 	for (int x = 0; x < lay.N; x++) {
 		const Node &nd = nodes[x];
@@ -265,16 +264,16 @@ std::vector<int> Simulation::group(int n) const
 	return to;
 }
 
-void Simulation::NodeIo::multicast(Msg &&m)
+void Simulation::NodeIo::multicast(Msg &&m, int g)
 {
-	sim.net.multicast(id, sim.group(id), std::move(m));
+	sim.net.multicast(id, sim.group(id, g), std::move(m));
 }
 
-void Simulation::NodeIo::multicasts(std::vector<Msg> &&ms)
+void Simulation::NodeIo::multicasts(std::vector<Msg> &&ms, int g)
 {
 	if (ms.empty() || sim.nodes[id].power != Power::up)
 		return;
-	sim.net.multicasts(id, sim.group(id), std::move(ms));
+	sim.net.multicasts(id, sim.group(id, g), std::move(ms));
 }
 
 // the node is woken when its protocol asks (its link up free, as it reckons, or a decision's time: NodeProtocol::woken;

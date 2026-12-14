@@ -2,11 +2,11 @@
 // compute side's and the storage's answers.
 #include "tests/protocol/harness.h"
 
-// node src's state of request 1 on shard q after step `step`, as state transfer sends it
-static Msg state_from(int src, int q, uint64_t attempt, int32_t step, const Snapshot &st)
+// node src's state of request 1 on shard q after step `step`, its copy `copy`, as state transfer sends it
+static Msg state_from(int src, int q, uint64_t attempt, int32_t step, const Snapshot &st, uint8_t copy = 0)
 {
 	Msg m = make_msg((uint16_t)K_STATE, 1, (uint32_t)step, 0, 0);
-	set_name(m.h, Name{ V_STATE, 0, q, step });
+	set_name(m.h, Name{ V_STATE, 0, q, step, 0, copy });
 	m.h.attempt = attempt;
 	m.h.src = src;
 	m.data = pack_snapshot(st);
@@ -278,7 +278,7 @@ void test_state_asked_one_at_a_time()
 	n.message(t0 + 1600 * MS, state_from(4, 0, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
 	CHECK(c.state.held && c.state.done == 3 && c.transfer.tried.empty() && c.transfer.gap == 0);
 	// a new attempt: a state given in the one before is of no use (D3 forgets it), one asked for starts over
-	c.transfer.given[0] = 3;
+	c.transfer.given[0] = Name{ V_STATE, 0, 0, 3 };
 	c.transfer.tried = { 4 };
 	c.transfer.gap = S;
 	n.message(t0 + 1700 * MS, request_msg(q, make_attempt(2, -1), 12));
@@ -330,7 +330,7 @@ void test_state_in_pieces()
 	n.tick(t);
 	CHECK(asked() == std::set<int>{ 4 });
 	// node 4: on its way, for 3 s more by its link (and quiet_ms): node 0 is not asked meanwhile
-	Msg w = state_from(4, 0, make_attempt(1, -1), 3, Snapshot{});
+	Msg w = state_from(4, 0, make_attempt(1, -1), 3, Snapshot{}, 1);
 	w.data.clear();
 	w.h.aux = 3001;
 	n.message(t + 10 * MS, std::move(w));
@@ -343,18 +343,19 @@ void test_state_in_pieces()
 	// and pulled at once by piece from node 4 alone
 	Snapshot st{ 1, 7, 4, { { 0, 70 } }, { SnapValue{ Name{ V_PARTIAL, 0, 0, 3 }, 3, 1, true, false, { 1, 2, 3 } } },
 		     std::vector<char>(2 * default_link.datagram_max + 10, 7) };
-	std::vector<Msg> ps = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st), (size_t)default_link.datagram_max);
+	std::vector<Msg> ps = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st, 1), (size_t)default_link.datagram_max);
 	CHECK(ps.size() == 3);
+	const Name z1{ V_STATE, 0, 0, 3, 0, 1 }, z2{ V_STATE, 0, 0, 3, 0, 2 };
 	t += 2600 * MS;
 	n.message(t, Msg(ps[0]));
 	n.message(t + MS, Msg(ps[2]));
-	CHECK(!c.state.held && c.kept.coming.count(Name{ V_STATE, 0, 0, 3 }) && n.state_coming(c));
+	CHECK(!c.state.held && c.kept.coming.count(z1) && n.state_coming(c));
 	int pulled = 0, others = 0;
 	for (const auto &[x, m] : io.out) {
 		std::vector<Want> ws;
 		if (m.h.type != K_PULL || !unpack_wants(m.data, ws))
 			continue;
-		const bool it = ws.size() == 1 && ws[0].name == (Name{ V_STATE, 0, 0, 3 }) && ws[0].how == WANT_THESE && ws[0].wants(1) &&
+		const bool it = ws.size() == 1 && ws[0].name == z1 && ws[0].how == WANT_THESE && ws[0].wants(1) &&
 				!ws[0].wants(0) && !ws[0].wants(2);
 		pulled += x == 4 && it;
 		others += x != 4 && it;
@@ -371,12 +372,23 @@ void test_state_in_pieces()
 	no.h.req_id = 1;
 	no.h.attempt = make_attempt(1, -1);
 	no.h.aux = 101;
-	no.data = pack_record(r4, { Name{ (uint8_t)(V_STATE | NAME_COMING), 0, 0, 3 } });
+	no.data = pack_record(r4, { Name{ (uint8_t)(V_STATE | NAME_COMING), 0, 0, 3, 0, 1 } });
 	n.message(t + 2 * MS, std::move(no));
-	CHECK(c.wait.no.count(Name{ V_STATE, 0, 0, 3 }) && c.wait.no.at(Name{ V_STATE, 0, 0, 3 }).at(4) == COMING);
+	CHECK(c.wait.no.count(z1) && c.wait.no.at(z1).at(4) == COMING);
+	// node 4's next copy of the step, packed for another node's ask with a token more (8 bytes longer): its pieces
+	// are a value of their own, never put together with the first copy's (whose second piece they would have
+	// stood for, the state then 8 bytes off)
+	Snapshot st2 = st;
+	st2.tokens.push_back({ 1, 71 });
+	const std::vector<Msg> ps2 = pieces_of(state_from(4, 0, make_attempt(1, -1), 3, st2, 2), (size_t)default_link.datagram_max);
+	CHECK(ps2.size() == 3);
+	n.message(t + 3 * MS, Msg(ps2[1]));
+	n.message(t + 4 * MS, Msg(ps2[2]));
+	CHECK(!c.state.held && c.kept.coming.count(z1) && c.kept.coming.count(z2) && io.restores == 0);
 	// whole: taken, with its token and its value, the attempt's tokens as the giver had them
 	n.message(t + 50 * MS, Msg(ps[1]));
-	CHECK(c.state.held && c.state.done == 3 && c.state.n_past == 4 && io.restores == 1 && !c.kept.coming.count(Name{ V_STATE, 0, 0, 3 }));
+	CHECK(c.state.held && c.state.done == 3 && c.state.n_past == 4 && io.restores == 1 && !c.kept.coming.count(z1));
+	CHECK(io.blobs.size() == 1 && io.blobs[0] == st.blob && !c.kept.ys.count(1));
 	CHECK(c.kept.ys.count(0) && c.kept.ys.at(0).token == 70 && c.transfer.from < 0 && !n.state_coming(c));
 	const Name a3{ V_PARTIAL, 0, 0, 3 };
 	CHECK(c.kept.vals.count(a3) && c.kept.vals.at(a3).mine && c.kept.vals.at(a3).data == (std::vector<char>{ 1, 2, 3 }));
@@ -434,7 +446,7 @@ void test_state_paced()
 	io.out.clear();
 	const std::vector<char> blob(30 * default_link.datagram_max, 5);
 	n.snapshot_ready(t + MS, n.load_epoch, 1, c.state.version, c.state.n_past, std::vector<char>(blob));
-	const Name z{ V_STATE, 0, 0, 2 };
+	const Name z{ V_STATE, 0, 0, 2, 0, 1 };
 	const Giving g{ 1, z, 8 };
 	const int b = n.link.burst_pieces(), total = (int)pieces_in(n.up.bytes(1, z)->size(), default_link.datagram_max);
 	// nothing of it yet: word to node 8 that it is on its way, until its first pieces have left the link (as many as
@@ -488,7 +500,7 @@ void test_state_paced()
 			Record r;
 			std::vector<Name> v;
 			k += x == 8 && m.h.type == K_RECORD && why_of(m) == REC_NO && unpack_record(m.data, r, v) && v.size() == 1 &&
-			     v[0] == (Name{ (uint8_t)(V_STATE | bits), 0, 0, 2 });
+			     v[0] == (Name{ (uint8_t)(V_STATE | bits), 0, 0, 2, 0, 1 });
 		}
 		return k;
 	};
@@ -1172,13 +1184,13 @@ void test_contract()
 	// D3: word to node 0 that Z(0, 0) is on its way, at once; the state behind what else this node sent before
 	CHECK(!c.transfer.snapping && c.transfer.asked_by.empty() && io.out.size() == 1 && io.out[0].first == 0 &&
 	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty() && io.out[0].second.h.aux >= 1 &&
-	      value_name(io.out[0].second.h) == (Name{ V_STATE, 0, 0, 0 }) && n.up.queued().size() == 1);
+	      value_name(io.out[0].second.h) == (Name{ V_STATE, 0, 0, 0, 0, 1 }) && n.up.queued().size() == 1);
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
 		n.woken(io.wakes.back());
 	CHECK(io.out.size() == 2 && io.out[1].first == 0 && n.up.queued().empty());
 	const Msg &sn = io.out[1].second;
 	Snapshot got;
-	CHECK(sn.h.type == K_STATE && value_name(sn.h) == (Name{ V_STATE, 0, 0, 0 }) && unpack_snapshot(sn.data, got));
+	CHECK(sn.h.type == K_STATE && value_name(sn.h) == (Name{ V_STATE, 0, 0, 0, 0, 1 }) && unpack_snapshot(sn.data, got));
 	CHECK(got.M == c.known.M && got.last == c.known.last && got.n_past == c.state.n_past && got.blob == (std::vector<char>{ 9, 8 }));
 	// its values: what it made of step 0 and keeps (its partial sum and the sum among them), as it keeps them
 	{
@@ -1195,8 +1207,8 @@ void test_contract()
 	}
 	// D3: asked again while it is on its way (not yet off this node's link), it is not given again but said to be
 	// on its way; once it has left, it is given again
-	const Giving g0{ 1, Name{ V_STATE, 0, 0, 0 }, 0 };
-	CHECK(c.transfer.given.at(0) == 0 && n.given_coming(g0));
+	const Giving g0{ 1, Name{ V_STATE, 0, 0, 0, 0, 1 }, 0 };
+	CHECK(c.transfer.given.at(0) == std::get<1>(g0) && n.given_coming(g0));
 	const uint64_t left = n.up.going_of(g0)->until;
 	io.out.clear();
 	ask0(left - 1);
@@ -1210,9 +1222,12 @@ void test_contract()
 	for (int i = 0; i < 4 && !n.up.queued().empty(); i++)
 		n.woken(io.wakes.back());
 	CHECK(!c.transfer.snapping && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
+	// a copy of its own, the first's bytes still here (for its pieces pulled again)
+	CHECK(value_name(io.out[0].second.h) == (Name{ V_STATE, 0, 0, 0, 0, 2 }) && value_name(io.out[1].second.h) == value_name(io.out[0].second.h) &&
+	      n.up.bytes(1, std::get<1>(g0)) && n.up.bytes(1, value_name(io.out[0].second.h)));
 	// without transfer_values, the state alone
 	set.transfer_values = false;
-	t = n.up.going_of(g0)->until;
+	t = n.up.going_of(Giving{ 1, c.transfer.given.at(0), 0 })->until;	// the copy given last
 	ask0(t);
 	io.out.clear();
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });
@@ -1230,7 +1245,7 @@ void test_contract()
 	c.heard.peers[5].done = 0;
 	n.directory.learn(5, lay.home(5), true, 1);
 	n.directory.contact(5).heard_from(t, true, false);
-	t = n.up.going_of(g0)->until;
+	t = n.up.going_of(Giving{ 1, c.transfer.given.at(0), 0 })->until;	// the copy given last
 	ask0(t);
 	io.out.clear();
 	n.snapshot_ready(++t, n.load_epoch, 1, c.state.version, c.state.n_past, { 9, 8 });

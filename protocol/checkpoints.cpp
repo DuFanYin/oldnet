@@ -338,8 +338,13 @@ void NodeProtocol::take_checkpoint(RequestState &c, int32_t step)
 // pieces, behind everything else this node sends (D3), the copies in the order begun (push_next)
 void NodeProtocol::checkpoint_ready(RequestState &c, std::vector<char> &&blob)
 {
-	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
 	const int32_t step = c.state.done;
+	// a node's copy of a checkpoint is the first it keeps: one taken again of the step (its state taken at an
+	// earlier one and the step computed again) goes, as it would at the storage, so that the pieces it gives of its
+	// copy are all of one (V_CHECKPOINT: what is missing is pulled of the same node)
+	if (auto held = checkpoints.find(c.id); held != checkpoints.end() && held->second.count({ shard, step }))
+		return;
+	std::vector<char> data = pack_snapshot(state_of(c, c.state.done, std::move(blob)));
 	const bool pushes = set.pushers > 0 && pushes_here(c, id, true);
 	const std::pair<uint32_t, Name> b{ c.id, Name{ V_CHECKPOINT, 0, shard, step } };
 	if (pushes)	// its bytes for a copy begun now and the pieces its taker asks

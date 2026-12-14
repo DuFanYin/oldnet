@@ -47,7 +47,7 @@ struct Cap : Net {
 	std::vector<std::string> lines;
 	void send(int to, Msg &&m) override { out.push_back({ to, std::move(m) }); }
 	void datagram(int to, Msg &&m) override { out.push_back({ to, std::move(m) }); }
-	void multicast(Msg &&) override {}
+	void multicast(Msg &&, int) override {}
 	void log(const std::string &l) override { lines.push_back(l); }
 
 	std::vector<const std::pair<int, Msg> *> of(Kind k) const
@@ -143,6 +143,7 @@ struct Scene {
 struct FakeIo : Io {
 	std::vector<std::string> lines;
 	int loads = 0, restores = 0;
+	std::vector<std::vector<char>> blobs;	// the states restored, in order
 	std::vector<std::pair<int, Msg>> out;	// what the node sent, to whom
 	int reliably = 0;			// ... of it, over a connection
 	void send(int to, Msg &&m) override
@@ -152,16 +153,30 @@ struct FakeIo : Io {
 	}
 	void datagram(int to, Msg &&m) override { out.emplace_back(to, std::move(m)); }
 	std::vector<Msg> mc;			// what it multicast
-	void multicast(Msg &&m) override { mc.push_back(std::move(m)); }
+	std::vector<int> mc_to;			// ... to which stage, each
+	void multicast(Msg &&m, int g) override
+	{
+		mc.push_back(std::move(m));
+		mc_to.push_back(g);
+	}
 	std::vector<uint64_t> wakes;		// when the node asked to be woken (woken)
 	void wake_at(uint64_t t) override { wakes.push_back(t); }
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step
 	std::vector<bool> again;			// ... and whether the next step is of as many tokens
+	std::vector<bool> finals;			// ... and whether its head runs
 	void compute(Job &&j) override
 	{
 		jobs.emplace_back(j.req_id, j.step);
 		again.push_back(j.again);
+		finals.push_back(j.final);
+	}
+	std::vector<std::pair<uint32_t, int32_t>> heads;	// the head's rows asked of it: request, step
+	std::vector<std::vector<char>> head_inputs;		// ... on that input
+	void head(uint32_t r, int32_t st, std::vector<char> &&input) override
+	{
+		heads.emplace_back(r, st);
+		head_inputs.push_back(std::move(input));
 	}
 	// partial sums given to add: their sum (their first bytes added) is what the compute side goes on with, and
 	// what it gives back when the test says (give_sums)
@@ -220,7 +235,11 @@ struct FakeIo : Io {
 	void forget(uint32_t) override {}
 	int snapshots = 0;
 	void snapshot(uint32_t, uint32_t) override { snapshots++; }
-	void restore(uint32_t, uint32_t, int32_t, std::vector<char> &&) override { restores++; }
+	void restore(uint32_t, uint32_t, int32_t, std::vector<char> &&blob) override
+	{
+		restores++;
+		blobs.push_back(std::move(blob));
+	}
 	void load(int, int, uint32_t) override { loads++; }
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the checkpoints
 	int drops = 0;

@@ -1,6 +1,9 @@
 // The simulation's compute side and storage (simulation.h, fake_model.h). A node has one CPU. Each request has at most one
 // step being computed; a step is all-reduces + 1 pieces of compute, and at each all-reduce the node's partial sum goes
-// to its protocol (partial_out) and the step waits for the stage's partial sums (add) or their sum (sum_in).
+// to its protocol (partial_out) and the step waits for the stage's partial sums (add) or their sum (sum_in). At the
+// last stage the head's all-reduce, of a step whose head runs, follows the head's input (hidden_out); on a node of
+// another stage, the head's rows of a request on that input are a piece of their own (HostConfig::head_ms, head_made),
+// which takes the CPU as a step does.
 // While a step waits, the CPU goes to another request's step, in the runtime's order (step_claim, protocol/io.h):
 // the steps of fewer tokens first, then the lower request number; one that becomes ready before the step
 // computing takes the CPU from it at once (the runtime's does at the next op), and the rest of that piece is
@@ -173,7 +176,7 @@ void Simulation::storage_next(int n)
 
 int Simulation::n_allreduces(int shard, bool final) const
 {
-	return lay.P < 2 ? 0 : regular() + (lay.last_stage(shard) && final ? 1 : 0);
+	return regular() + (lay.last_stage(shard) && final && lay.S > 1 ? 1 : 0);
 }
 
 // A state's bytes, as a snapshot or a checkpoint carries them: its hash, its shard and position, then its
@@ -255,6 +258,32 @@ void Simulation::NodeIo::compute(Job &&j)
 	sim.schedule(id);
 }
 
+// The head's rows of this shard on the last stage's input, a piece of their own: one at a time a request
+void Simulation::NodeIo::head(uint32_t req_id, int32_t step, std::vector<char> &&input)
+{
+	FakeCompute &f = sim.nodes[id].compute;
+	const char *bad = f.loading || !f.ok			 ? "without its shard loaded"
+			  : f.heads.count(req_id)		 ? "while the head of it is being computed"
+			  : sim.lay.last_stage(f.shard)		 ? "on the last stage"
+								 : nullptr;
+	if (bad) {
+		char buf[200];
+		snprintf(buf, sizeof(buf), "node %d: WRONG: request %u step %d: the head's rows asked of the compute side %s", id, req_id, step, bad);
+		sim.log(buf);
+		return;
+	}
+	FakeCompute::Step r;
+	r.job.req_id = req_id;
+	r.job.step = step;
+	r.job.T = 1;
+	r.job.hidden = std::move(input);
+	r.head = true;
+	r.no = ++sim.serial;
+	r.ready = true;
+	f.heads[req_id] = std::move(r);
+	sim.schedule(id);
+}
+
 std::optional<uint64_t> Simulation::rows_ns(int n, int T) const
 {
 	for (const int h : rows_order(lay, n))
@@ -266,39 +295,45 @@ std::optional<uint64_t> Simulation::rows_ns(int n, int T) const
 	return std::nullopt;
 }
 
-// the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it
+// the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it. The
+// head's rows of a request go as a step of one token, before a step of as many (another stage waits for them)
 void Simulation::schedule(int n)
 {
 	Node &nd = nodes[n];
 	FakeCompute &f = nd.compute;
-	if (f.loading || f.steps.empty())
+	if (f.loading || (f.steps.empty() && f.heads.empty()))
 		return;
 	bool held = false;		// the broken compute side: a step begun keeps the others out
 	if (host.hold)
-		for (const auto &[k, r] : f.steps)
-			held = held || r.begun;
+		for (const auto *m : { &f.heads, &f.steps })
+			for (const auto &[k, r] : *m)
+				held = held || r.begun;
 	auto before = [](const FakeCompute::Step &a, const FakeCompute::Step &b) {
 		return step_claim(a.job.T, a.job.req_id) < step_claim(b.job.T, b.job.req_id);
 	};
 	FakeCompute::Step *pick = nullptr;
-	for (auto &[k, r] : f.steps)
-		if (r.ready && (!held || r.begun) && (!pick || before(r, *pick)))
-			pick = &r;
+	for (auto *m : { &f.heads, &f.steps })
+		for (auto &[k, r] : *m)
+			if (r.ready && (!held || r.begun) && (!pick || before(r, *pick)))
+				pick = &r;
 	if (!pick)
 		return;
 	if (f.busy) {		// a step forgotten meanwhile ends its piece
-		auto cur = f.steps.find(f.running);
-		if (host.hold || cur == f.steps.end() || cur->second.no != f.running_no || !before(*pick, cur->second))
+		FakeCompute::Step *cur = nullptr;
+		for (auto *m : { &f.heads, &f.steps })
+			if (auto it = m->find(f.running); it != m->end() && it->second.no == f.running_no)
+				cur = &it->second;
+		if (host.hold || !cur || !before(*pick, *cur))
 			return;
-		cur->second.left = f.piece_end - now;
-		cur->second.cut = true;
-		cur->second.ready = true;
+		cur->left = f.piece_end - now;
+		cur->cut = true;
+		cur->ready = true;
 		f.busy = false;
 		f.piece = ++serial;	// its piece's end does nothing
 	}
 	FakeCompute::Step &r = *pick;
 	const uint32_t req_id = r.job.req_id;
-	if (!r.begun) {
+	if (!r.begun && !r.head) {
 		FakeCompute::State &st = f.states.try_emplace(req_id, FakeCompute::State{ 0, model::state0(f.shard, req_id) }).first->second;
 		if (st.n_past != r.job.pos) {
 			char buf[200];
@@ -309,15 +344,15 @@ void Simulation::schedule(int n)
 		r.acc = model::input(r.job.pos, r.job.tokens, r.job.hidden.empty() ? 0 : model::digest(r.job.hidden));
 		if (lay.P < 2)
 			r.acc = mix64(r.acc, st.hash);
-		r.begun = true;
 	}
 	r.ready = false;
 	f.busy = true;
 	f.running = req_id;
 	f.running_no = r.no;
 	const uint64_t piece_no = f.piece = ++serial, step_no = r.no;
+	r.begun = true;
 	const uint64_t dt = r.cut ? r.left
-				  : (uint64_t)(piece_ns(r.job.T) * (slow.empty() ? 1.0 : slow[n]));
+				  : (uint64_t)((r.head ? host.head_ms * 1e6 : piece_ns(r.job.T)) * (slow.empty() ? 1.0 : slow[n]));
 	r.cut = false;
 	f.piece_end = now + dt;
 	later_for(n, dt, [this, n, req_id, step_no, piece_no] { piece(n, req_id, step_no, piece_no); });
@@ -331,6 +366,11 @@ void Simulation::piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_
 	if (!f.busy || f.piece != piece_no)
 		return;
 	f.busy = false;
+	if (auto h = f.heads.find(req_id); h != f.heads.end() && h->second.no == step_no) {
+		head_done(n, req_id);
+		schedule(n);
+		return;
+	}
 	auto it = f.steps.find(req_id);
 	if (it == f.steps.end() || it->second.no != step_no) {	// forgotten meanwhile
 		schedule(n);
@@ -342,22 +382,26 @@ void Simulation::piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_
 		schedule(n);
 		return;
 	}
-	std::vector<char> partial;
+	std::vector<char> partial, input;
 	if (r.allreduces_done < regular()) {	// this shard's partial sum: what any node of the shard would give
 		r.own = std::min(host.own_bytes, host.partial_bytes) * r.job.T;
 		partial = model::partial_value(model::partial(f.states[req_id].hash, r.acc, r.allreduces_done), host.partial_bytes * r.job.T,
 					       r.own, lay.P);
-	} else {		// the head: the best token of this shard's rows, all its own
+		r.allreduce = (uint32_t)r.allreduces_done;
+	} else {		// the head: its input, then the best token of this shard's rows of it, all its own
 		r.own = 8;
-		const model::Best b = model::head(r.acc, lay.rank(f.shard), lay.P, host.vocab);
-		partial.resize(8);
-		memcpy(partial.data(), &b.token, 4);
-		memcpy(partial.data() + 4, &b.logit, 4);
+		input = model::bytes(model::head_input(r.acc), host.head_in_bytes);
+		partial = model::best_bytes(model::head(model::digest(input), f.shard, lay.S, host.vocab));
+		r.allreduce = HEAD_ALLREDUCE;
 	}
-	const uint32_t allreduce = (uint32_t)r.allreduces_done++, state_version = r.job.state_version, load_epoch = f.load_epoch;
+	r.allreduces_done++;
+	const uint32_t allreduce = r.allreduce, state_version = r.job.state_version, load_epoch = f.load_epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
-	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, own = r.own, partial = std::move(partial)](NodeProtocol &k) mutable {
+	answer(n, [this, load_epoch, req_id, state_version, step, allreduce, own = r.own, partial = std::move(partial),
+		   input = std::move(input)](NodeProtocol &k) mutable {
+		if (allreduce == HEAD_ALLREDUCE)
+			k.hidden_out(now, load_epoch, req_id, state_version, step, std::move(input));
 		k.partial_out(now, load_epoch, req_id, state_version, step, allreduce, std::move(partial), own);
 	});
 	schedule(n);
@@ -365,16 +409,17 @@ void Simulation::piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_
 
 // An all-reduce's sum: of partial sums, their own bytes in rank order (as many as the step waiting gave its own), then
 // a value of the rest's size whose every slice says the hash of that slice of the partial sums in rank order
-// (fake_model.h); of the head's partial sums, the best of them. A function of the partial sums alone. The step goes on
-// with it, and it is given back to the protocol at once (as the runtime's comes before the step's next partial sum).
+// (fake_model.h); of the head's partial sums (each one or more bests of 8 bytes), the best of them all, as
+// model::reduce_partials takes it. A function of the partial sums alone. The step goes on with it, and it is given
+// back to the protocol at once (as the runtime's comes before the step's next partial sum).
 void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
 	const FakeCompute::Step *r = waiting_at(req_id, state_version, step, allreduce);
 	std::vector<char> out;
 	bool ok = !partials.empty();
 	for (const auto &p : partials)
-		ok = ok && p.size() == partials[0].size();
-	if (ok && (int)allreduce < sim.regular()) {
+		ok = ok && (allreduce == HEAD_ALLREDUCE ? !p.empty() && p.size() % 8 == 0 : p.size() == partials[0].size());
+	if (ok && allreduce != HEAD_ALLREDUCE) {
 		const size_t n = partials[0].size(), own = std::min(r ? r->own : 0, n), added = n - own;
 		for (const auto &p : partials)
 			out.insert(out.end(), p.begin(), p.begin() + (long)own);
@@ -387,17 +432,16 @@ void Simulation::NodeIo::add(uint32_t req_id, uint32_t state_version, int32_t st
 			model::put(out, partials.size() * own + sl.at, sl.size, model::slice_sum(ps, sl.size));
 		}
 	} else if (ok) {
-		out.assign(8, 0);
-		float best = -1;		// the head: the highest logit, the lower rank of equals
-		for (const auto &p : partials) {
-			float l = -1;
-			if (p.size() >= 8)
-				memcpy(&l, p.data() + 4, 4);
-			if (l > best) {
-				best = l;
-				out = p;
+		model::Best best{ 0, -1 };	// the head: the highest logit, the lowest token of equals
+		for (const auto &p : partials)
+			for (size_t o = 0; o < p.size(); o += 8) {
+				model::Best b;
+				memcpy(&b.token, p.data() + o, 4);
+				memcpy(&b.logit, p.data() + o + 4, 4);
+				if (b.logit > best.logit || (b.logit == best.logit && b.token < best.token))
+					best = b;
 			}
-		}
+		out = model::best_bytes(best);
 	}
 	if (out.size() < 8) {
 		char buf[200];
@@ -424,7 +468,7 @@ void Simulation::NodeIo::add_slice(uint32_t req_id, uint32_t state_version, int3
 	if (!r)		// nothing to add for (its own bytes are the step's)
 		return;
 	const size_t own = r->own;
-	bool ok = slices.size() > slice && (int)allreduce < sim.regular();
+	bool ok = slices.size() > slice && allreduce != HEAD_ALLREDUCE;
 	const size_t n = ok ? slices[slice].size() - std::min(own, slices[slice].size()) : 0;	// a slice's, to add
 	for (size_t k = 0; ok && k < slices.size(); k++)
 		ok = slices[k].size() == n + (k == slice ? own : 0);
@@ -454,7 +498,7 @@ FakeCompute::Step *Simulation::NodeIo::waiting_at(uint32_t req_id, uint32_t stat
 	if (it == f.steps.end())
 		return nullptr;
 	FakeCompute::Step &r = it->second;
-	if (!r.waiting || r.job.state_version != state_version || r.job.step != step || (int)allreduce != r.allreduces_done - 1)
+	if (!r.waiting || r.job.state_version != state_version || r.job.step != step || allreduce != r.allreduce)
 		return nullptr;
 	return &r;
 }
@@ -466,7 +510,7 @@ void Simulation::NodeIo::sum_in(uint32_t req_id, uint32_t state_version, int32_t
 		return;
 	FakeCompute::Step &r = *rp;
 	r.waiting = false;
-	if ((int)allreduce < sim.regular()) {
+	if (allreduce != HEAD_ALLREDUCE) {
 		r.acc = mix64(r.acc, model::sum_said(sum, r.own, sim.lay.P));
 		r.ready = true;
 		sim.schedule(id);
@@ -504,14 +548,30 @@ void Simulation::finish(int n, uint32_t req_id)
 	Done d;
 	if (!lay.last_stage(f.shard))
 		d.hidden = model::bytes(model::hidden(r.acc), host.hidden_bytes * r.job.T);
-	else if (r.job.final) {
+	else if (r.job.final) {	// one shard: no all-reduce of the head
 		d.has_token = true;
-		d.token = lay.P < 2 ? model::head(r.acc, 0, 1, host.vocab).token : r.token;
+		d.token = lay.S < 2 ? model::head(model::digest_of_bytes(model::head_input(r.acc), host.head_in_bytes), 0, 1, host.vocab).token
+				    : r.token;
 	}
 	last_work = now;
 	const uint32_t load_epoch = f.load_epoch, state_version = r.job.state_version;
 	const int32_t step = r.job.step;
 	answer(n, [this, load_epoch, req_id, state_version, step, d = std::move(d)](NodeProtocol &k) mutable { k.done(now, load_epoch, req_id, state_version, step, std::move(d)); });
+}
+
+// the head's rows of a request computed: the best token of them, to the protocol (head_made)
+void Simulation::head_done(int n, uint32_t req_id)
+{
+	FakeCompute &f = nodes[n].compute;
+	const FakeCompute::Step r = std::move(f.heads[req_id]);
+	f.heads.erase(req_id);
+	std::vector<char> best = model::best_bytes(model::head(model::digest(r.job.hidden), f.shard, lay.S, host.vocab));
+	last_work = now;
+	const uint32_t load_epoch = f.load_epoch;
+	const int32_t step = r.job.step;
+	answer(n, [this, load_epoch, req_id, step, best = std::move(best)](NodeProtocol &k) mutable {
+		k.head_made(now, load_epoch, req_id, step, std::move(best));
+	});
 }
 
 // A step the protocol no longer wants still calls back now and then (a real compute side finishes
@@ -576,6 +636,7 @@ void Simulation::NodeIo::forget(uint32_t req_id)
 		sim.late_callback(id, r->second);
 	f.states.erase(req_id);
 	f.steps.erase(req_id);
+	f.heads.erase(req_id);
 }
 
 // asked between two steps: the state's bytes, a little later
@@ -646,6 +707,7 @@ void Simulation::NodeIo::load(int shard, int from, uint32_t load_epoch)
 		sim.late_callback(n, r);
 	f.states.clear();
 	f.steps.clear();
+	f.heads.clear();
 	f.loading = true;
 	f.ok = false;
 	f.shard = shard;

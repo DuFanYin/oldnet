@@ -28,7 +28,7 @@ std::vector<int> relays_to(const Layout &lay, const Settings &set, int self, int
 		if (x != self && x != n && contact(x).there(set, now))
 			can.push_back(x);
 	std::vector<int> out = ask_order(
-		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).hears(set, now); },
+		std::move(can), lay.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).both_ways(set, now); },
 		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : lay.neighbours(shard(n), shard(x)) ? 1 : 0; },
 		[&](int x) { return lay.same_domain(self, x); }, [](int) { return false; });
 	if ((int)out.size() > most)

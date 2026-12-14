@@ -113,6 +113,10 @@ void test_slow_pusher();
 void test_pusher_by_evidence();
 void test_one_asked_for_it();
 void test_answer_one_relay();
+void test_head_last_stage();
+void test_head_token();
+void test_head_other_stage();
+void test_head_promised();
 
 int main()
 {
@@ -177,6 +181,10 @@ int main()
 	test_pusher_by_evidence();
 	test_one_asked_for_it();
 	test_answer_one_relay();
+	test_head_last_stage();
+	test_head_token();
+	test_head_other_stage();
+	test_head_promised();
 	test_checkpoint_asked();
 	test_checkpoint_of_dropped_state();
 	test_checkpoint_pieces();

@@ -13,15 +13,20 @@
 // every slice of the sum, the compute side goes on with the sum. Each node's link down then carries 2 (P - 1) / P
 // of what is added at an all-reduce, not P - 1 times. A step waiting at an all-reduce does not hold up
 // another request's step: the compute side takes them as independent (yielding, which is all that keeps several
-// requests from deadlocking). In the last stage a step whose head runs has one more all-reduce: each
-// shard's partial sum is the best token of its rows of the head, and the best of the partial sums is the step's
-// token. So a node of the last stage whose state is beyond a step has that step's token.
+// requests from deadlocking). In the last stage a step whose head runs has one more all-reduce, the head's
+// (HEAD_ALLREDUCE): the last stage makes the head's input (its last position, mixed and normed) and each of its
+// shards hands it to the stages it is the partner of (hidden_out, Layout::head_from); a node of such a stage gives
+// its partner the best token of its shard's rows of the head (of no state: head_made). A partner's partial sum is
+// the best of its own rows, then each of those shards' (try_sum), and the best of the last stage's partial sums is
+// the step's token. So a node of the last stage whose state is beyond a step has that step's token. A step whose
+// token the node has already (computed again) runs without the head.
 //
 // Stage 0 keeps to the steps in flight: it does not start step i before the last stage has done
 // step i - steps_in_flight in this attempt. While tokens are generated that holds by itself (the
 // next token comes of the last stage's step); it matters when the input is known ahead: a prompt
 // of several chunks, a request recomputed.
 #include <algorithm>
+#include <cstring>
 
 #include "protocol/node.h"
 
@@ -105,7 +110,9 @@ void NodeProtocol::advance(RequestState &c)
 		}
 		j.pos = v.pos;
 		j.T = v.T;
-		j.final = v.final;
+		// at the last stage, a step whose token this node has (computed again: in a recomputation, catching up) runs
+		// without the head: its token is the one it has (done), and the head would wait for every shard's rows
+		j.final = v.final && !(g == lay.G - 1 && token_of(c, i) != NO_TOKEN);
 		j.again = v.again;
 		j.tokens.resize(v.T);
 		memcpy(j.tokens.data(), v.data.data() + 8, (size_t)v.T * 4);
@@ -130,6 +137,7 @@ void NodeProtocol::advance(RequestState &c)
 	c.computing.allreduce = -1;
 	c.computing.adding = -1;
 	c.computing.allreduces_done = 0;
+	c.computing.head_rows.clear();
 	cmp.compute(std::move(j));
 }
 
@@ -163,16 +171,12 @@ void NodeProtocol::partial_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id
 	c.computing.bytes = partial.size();
 	c.computing.own = std::min(own, partial.size());
 	c.computing.sliced = allreduce_in_slices(lay, link, set, partial.size(), c.computing.own);
-	auto value = [&](std::vector<char> &&d) {
-		Value v;
-		v.data = std::move(d);
-		v.pos = c.computing.pos;
-		v.T = c.computing.T;
-		v.mine = true;
-		v.born = now;
-		return v;
-	};
-	if (!c.computing.sliced) {
+	auto value = [&](std::vector<char> &&d) { return made_here(c, std::move(d)); };
+	if (allreduce == HEAD_ALLREDUCE && !lay.head_served(shard).empty()) {	// a partner's: its rows' best, its partial
+		c.computing.head_rows = std::move(partial);			// sum once the shards' it is the partner
+		c.computing.bytes = c.computing.own = head_partial_bytes(shard);	// of are here (try_sum)
+		c.computing.sliced = false;
+	} else if (!c.computing.sliced) {
 		const Name n{ V_PARTIAL, (uint8_t)allreduce, shard, step };
 		made_value(c, n, c.kept.vals[n] = value(std::move(partial)));
 	} else {		// its slices of what is added, each a value (its own rank's after this node's own): kept, each but
@@ -234,9 +238,30 @@ bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &se
 	return saved * 8 / (link.mbit * 1e3) > set.scatter_ms;
 }
 
+// A value of this node's making in the step being computed, made now
+Value NodeProtocol::made_here(const RequestState &c, std::vector<char> &&d) const
+{
+	Value v;
+	v.data = std::move(d);
+	v.pos = c.computing.pos;
+	v.T = c.computing.T;
+	v.mine = true;
+	v.born = now;
+	return v;
+}
+
+// The bytes of shard q's partial sum of the head: of a shard of the last stage, its rows' best and those of the shards
+// whose partner it is; of any other, its rows' best
+size_t NodeProtocol::head_partial_bytes(int32_t q) const
+{
+	return 8 * (1 + lay.head_served(q).size());
+}
+
 // The all-reduce's sum is here (from a node that has it): the compute side goes on with it. Or every shard's
 // partial sum of it: the compute side adds them, goes on, and gives the sum back (sum_made), which is then kept in
-// their place. Meanwhile this node's own is kept (others may pull it), the others' are given away.
+// their place. Meanwhile this node's own is kept (others may pull it), the others' are given away. The head's, on a
+// partner: its own partial sum is made first, its rows' best and then each of the shards' whose partner it is, in
+// shard order, once they are here (an 8-byte best each, all its own: the compute side takes the best of all).
 void NodeProtocol::try_sum(RequestState &c)
 {
 	if (!c.computing.on || c.computing.allreduce < 0)
@@ -249,34 +274,65 @@ void NodeProtocol::try_sum(RequestState &c)
 		return;
 	const int g = lay.stage(shard);
 	const uint32_t allreduce = (uint32_t)c.computing.allreduce;
-	auto sum = c.kept.vals.find(Name{ V_SUM, (uint8_t)allreduce, g, c.computing.step });
+	const Name sn{ V_SUM, (uint8_t)allreduce, g, c.computing.step };
+	// the head's: the step's token, once this node has it (from a client, or a node of the last stage that did the
+	// step), stands for its sum, the best of every shard's rows; its logit is of no use and goes as 0. The nodes of the
+	// last stage that have the token run the step without the head (advance): their partial sums never come
+	if (const int32_t tok = token_of(c, c.computing.step); allreduce == HEAD_ALLREDUCE && tok != NO_TOKEN && !c.kept.vals.count(sn)) {
+		Value v;
+		v.data.assign(8, 0);
+		memcpy(v.data.data(), &tok, 4);
+		v.pos = c.computing.pos;
+		v.T = c.computing.T;
+		c.kept.vals.emplace(sn, std::move(v));
+	}
+	auto sum = c.kept.vals.find(sn);
 	if (sum != c.kept.vals.end()) {
 		summed(c, allreduce, sum->second);
 		cmp.sum_in(c.id, c.state.version, c.computing.step, allreduce, std::vector<char>(sum->second.data));
 		return;
 	}
-	auto partial = [&](int kk) { return Name{ V_PARTIAL, (uint8_t)allreduce, lay.shard(g, kk), c.computing.step }; };
-	for (int kk = 0; kk < lay.P; kk++)
-		if (!c.kept.vals.count(partial(kk))) {
+	const std::vector<int32_t> qs = ar_shards(g, allreduce);	// in the order they are added
+	auto partial = [&](int32_t q) { return Name{ V_PARTIAL, (uint8_t)allreduce, q, c.computing.step }; };
+	if (!c.computing.head_rows.empty() && !c.kept.vals.count(partial(shard))) {
+		std::vector<char> d = c.computing.head_rows;
+		for (int32_t q : lay.head_served(shard)) {
+			auto it = c.kept.vals.find(partial(q));
+			if (it == c.kept.vals.end() || it->second.data.size() != 8) {	// to come (one of another size: pulled again)
+				if (it != c.kept.vals.end()) {
+					logf("WRONG: request %u step %d: shard %d's best of the head of %zu bytes", c.id, c.computing.step, q,
+					     it->second.data.size());
+					c.kept.vals.erase(it);
+				}
+				wait_for(c);
+				return;
+			}
+			d.insert(d.end(), it->second.data.begin(), it->second.data.end());
+		}
+		made_value(c, partial(shard), c.kept.vals[partial(shard)] = made_here(c, std::move(d)));
+	}
+	for (int32_t q : qs)
+		if (!c.kept.vals.count(partial(q))) {
 			wait_for(c);
 			return;
 		}
 	measure();
-	const size_t size = c.kept.vals.at(partial(0)).data.size();
-	for (int kk = 1; kk < lay.P; kk++)
-		if (c.kept.vals.at(partial(kk)).data.size() != size) {	// one is not of this all-reduce: the others' go,
-									// pulled again
+	const size_t size = c.kept.vals.at(partial(qs[0])).data.size();
+	auto bytes = [&](int32_t q) { return allreduce == HEAD_ALLREDUCE ? head_partial_bytes(q) : size; };
+	for (int32_t q : qs)
+		if (c.kept.vals.at(partial(q)).data.size() != bytes(q)) {	// one is not of this all-reduce: the others'
+										// go, pulled again
 			logf("WRONG: request %u step %d all-reduce %u: the partial sums do not add up", c.id, c.computing.step, allreduce);
-			for (int k = 0; k < lay.P; k++)
-				if (lay.shard(g, k) != shard)
-					c.kept.vals.erase(partial(k));
+			for (int32_t o : qs)
+				if (o != shard)
+					c.kept.vals.erase(partial(o));
 			wait_for(c);
 			return;
 		}
 	std::vector<std::vector<char>> partials;
-	for (int kk = 0; kk < lay.P; kk++) {
-		auto it = c.kept.vals.find(partial(kk));
-		if (lay.shard(g, kk) == shard)
+	for (int32_t q : qs) {
+		auto it = c.kept.vals.find(partial(q));
+		if (q == shard)
 			partials.push_back(it->second.data);
 		else {
 			partials.push_back(std::move(it->second.data));
@@ -428,12 +484,16 @@ void NodeProtocol::summed(RequestState &c, uint32_t allreduce, Value &sum)
 }
 
 // The all-reduce has its sum: the others' partial sums of it (or their slices) go, and what was coming of it, the
-// step goes on. This node's own stays until it has the sum of its next all-reduce (its slices too).
+// step goes on. This node's own stays until it has the sum of its next all-reduce (its slices too); its partial sum
+// of the head, on a stage before the last, until trimmed (made of no step of its own).
 void NodeProtocol::gone_partials(RequestState &c, uint32_t allreduce)
 {
 	const int32_t i = c.computing.step;
 	auto of = [&](const Name &n) { return n.kind == V_PARTIAL && n.allreduce == allreduce && n.step == i; };
-	std::erase_if(c.kept.vals, [&](const auto &kv) { return kv.first.kind == V_PARTIAL && (kv.first.at == shard ? !of(kv.first) : of(kv.first)); });
+	auto own_head = [&](const Name &n) { return head_partial(n) && !lay.last_stage(shard); };
+	std::erase_if(c.kept.vals, [&](const auto &kv) {
+		return kv.first.kind == V_PARTIAL && !own_head(kv.first) && (kv.first.at == shard ? !of(kv.first) : of(kv.first));
+	});
 	std::erase_if(c.kept.coming, [&](const auto &kv) {
 		return of(kv.first) || (kv.first.kind == V_SUM && kv.first.allreduce == allreduce && kv.first.step == i);
 	});
@@ -464,6 +524,96 @@ void NodeProtocol::summed_slices(RequestState &c, uint32_t allreduce)
 	gone_partials(c, allreduce);
 }
 
+// What the step being computed hands on (a stage's to the next, the last stage's input to the head): the prompt's
+// steps and the last step, the step's tokens, then the bytes
+Value NodeProtocol::handed_on(const RequestState &c, const std::vector<char> &hidden) const
+{
+	Writer w;
+	w.put<int32_t>(c.known.M);
+	w.put<int32_t>(c.known.last);
+	for (int32_t tok : c.computing.tokens)
+		w.put<int32_t>(tok);
+	w.d.insert(w.d.end(), hidden.begin(), hidden.end());
+	Value v;
+	v.data = std::move(w.d);
+	v.pos = c.computing.pos;
+	v.T = c.computing.T;
+	v.final = c.computing.final;
+	v.again = c.computing.again;
+	v.mine = true;
+	v.born = now;
+	return v;
+}
+
+// The last stage's input to the head of the step being computed (its last position, mixed and normed), before the
+// head's all-reduce: kept as what the last stage hands on, and pushed to the nodes of the stages whose partner this
+// shard is, which compute their rows of the head of it (head_made). With one stage no other node takes it.
+void NodeProtocol::hidden_out(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step,
+			      std::vector<char> &&hidden)
+{
+	now = t;
+	RequestState *cp = computing_step(load_epoch_, req_id_, state_version, step);
+	if (!cp || lay.G < 2 || !lay.last_stage(shard))
+		return;
+	RequestState &c = *cp;
+	const Name n{ V_HIDDEN, 0, lay.G - 1, step };
+	if (!c.kept.vals.count(n))
+		made_value(c, n, c.kept.vals[n] = handed_on(c, hidden));
+}
+
+// On a node of a stage before the last, the head's input of a step that came, of which its rows are not computed yet
+// (takes_head_input): to the compute side, one at a time, the earliest first. Of no state: whatever this node holds
+// of the request
+void NodeProtocol::head_next(RequestState &c)
+{
+	if (!ready || shard < 0 || lay.last_stage(shard) || c.head.step != NO_STATE)
+		return;
+	for (auto it = c.kept.vals.lower_bound(Name{ V_HIDDEN, 0, lay.G - 1, INT32_MIN });
+	     it != c.kept.vals.end() && it->first.kind == V_HIDDEN && it->first.at == lay.G - 1;) {
+		const Value &v = it->second;
+		const size_t head = 8 + (size_t)std::max(v.T, 0) * 4;
+		if (v.data.size() < head) {	// logged once: it goes, to be pulled again
+			logf("WRONG: request %u step %d: the head's input of %zu bytes, %d tokens", c.id, it->first.step, v.data.size(), v.T);
+			it = c.kept.vals.erase(it);
+			continue;
+		}
+		c.head.step = it->first.step;
+		cmp.head(c.id, c.head.step, std::vector<char>(v.data.begin() + (long)head, v.data.end()));
+		return;
+	}
+}
+
+// the compute side's best token of this shard's rows of the head, of the head's input of step `step`: kept as this
+// node's partial sum of the head's all-reduce (made here: R3), pushed to its stage's partner, the nodes promised told
+void NodeProtocol::head_made(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, int32_t step, std::vector<char> &&best)
+{
+	now = t;
+	auto it = requests.find(req_id_);
+	if (load_epoch_ != load_epoch || it == requests.end() || it->second.head.step != step)
+		return;
+	RequestState &c = it->second;
+	c.head.step = NO_STATE;
+	const Name e{ V_HIDDEN, 0, lay.G - 1, step }, n{ V_PARTIAL, HEAD_ALLREDUCE, shard, step };
+	auto in = c.kept.vals.find(e);
+	if (best.size() == 8 && !c.kept.vals.count(n)) {
+		Value v;
+		v.data = std::move(best);
+		if (in != c.kept.vals.end()) {
+			v.pos = in->second.pos;
+			v.T = in->second.T;
+		}
+		v.final = true;
+		v.mine = true;
+		v.born = now;
+		counts.heads++;
+		made_value(c, n, c.kept.vals[n] = std::move(v));
+	} else if (best.size() != 8)
+		logf("WRONG: request %u step %d: the head's best of %zu bytes", c.id, step, best.size());
+	c.kept.vals.erase(e);
+	head_next(c);
+	wait_for(c);
+}
+
 void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint32_t state_version, int32_t step, Done &&d)
 {
 	now = t;
@@ -480,24 +630,11 @@ void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint
 	c.wait.block.clear();
 	const int g = lay.stage(shard);
 	if (g < lay.G - 1) {		// what this stage hands on: the same bits on every shard of it
-		Writer w;
-		w.put<int32_t>(c.known.M);
-		w.put<int32_t>(c.known.last);
-		for (int32_t tok : c.computing.tokens)
-			w.put<int32_t>(tok);
-		w.d.insert(w.d.end(), d.hidden.begin(), d.hidden.end());
-		Value v;
-		v.data = std::move(w.d);
-		v.pos = c.computing.pos;
-		v.T = c.computing.T;
-		v.final = c.computing.final;
-		v.again = c.computing.again;
-		v.mine = true;
-		v.born = now;
 		const Name n{ V_HIDDEN, 0, g, step };
-		made_value(c, n, c.kept.vals[n] = std::move(v));
-	} else		// the last stage: the step's token (a prompt's chunk before its last gives none)
-		set_token(c, step, d.has_token ? d.token : NO_TOKEN, c.attempt, true);
+		made_value(c, n, c.kept.vals[n] = handed_on(c, d.hidden));
+	} else		// the last stage: the step's token (a prompt's chunk before its last gives none; a step run without the
+			// head, its token known, the one it has)
+		set_token(c, step, d.has_token ? d.token : token_of(c, step), c.attempt, true);
 	measure();
 	trim(c);
 	// a checkpoint (C1, checkpoints.cpp); a state asked for while the step ran
@@ -514,8 +651,11 @@ void NodeProtocol::done(uint64_t t, uint32_t load_epoch_, uint32_t req_id_, uint
 // for by name; a dead end found
 void NodeProtocol::tick_request(RequestState &c)
 {
+	head_next(c);
 	if (c.state.held && top(c) != c.kept.trimmed)	// the last stage has gone on: what nobody can need goes
 		trim(c);
+	else if (!c.state.held)
+		trim_heads(c);
 	// A state that cannot go on is kept and said to be so, until a node of the same shard gives its
 	// own, whole (state transfer), or a greater attempt comes (R6). A state so far behind the
 	// last stage that the values of its next step have most likely gone asks too: that is a guess,
@@ -676,9 +816,8 @@ bool NodeProtocol::takes_state(const RequestState &c, int32_t step) const
 
 // D3: a state it gives to node x is on its way: x is told so, and until when it will have left this node's link up
 // (aux: 1 + the milliseconds, as a "no"'s NAME_COMING), the way x's ask came
-void NodeProtocol::say_state_coming(const RequestState &c, int x, int through, int32_t step)
+void NodeProtocol::say_state_coming(const RequestState &c, int x, int through, const Name &n)
 {
-	const Name n{ V_STATE, 0, shard, step };
 	const uint64_t until = given_until({ c.id, n, x });
 	Msg a = msg(K_STATE, c.id, c.attempt);
 	set_name(a.h, n);
@@ -695,7 +834,7 @@ void NodeProtocol::state_req_msg(RequestState &c, const Msg &m)
 		return;
 	// D3: a state given to it and still of use is on its way: not given again, it is told so
 	if (auto g = c.transfer.given.find(m.h.src);
-	    g != c.transfer.given.end() && g->second > (int32_t)m.h.step && given_coming({ c.id, Name{ V_STATE, 0, shard, g->second }, m.h.src })) {
+	    g != c.transfer.given.end() && g->second.step > (int32_t)m.h.step && given_coming({ c.id, g->second, m.h.src })) {
 		say_state_coming(c, m.h.src, via, g->second);
 		return;
 	}
@@ -740,8 +879,17 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 	if (transfer) {
 		// D3: Z(q, i) with every token it has and the values it made (transfer_values), packed once, in pieces behind
 		// everything else this node sends, to each node that asked, the way its ask came; each told at once that it
-		// is on its way, and until when
-		const Name n{ V_STATE, 0, shard, c.state.done };
+		// is on its way, and until when. A copy of its own (Name::copy): what the node has by now may differ from
+		// what an earlier copy of the step carries (the tokens and the head's rows it has made since), and a node
+		// that asked for that one may still be putting it together. Its number is one none of this step's copies
+		// whose bytes are still here has; one whose bytes are gone is no longer given, and its pieces go at its takers
+		// when nothing more of them comes (checkpoint_pieces) long before 256 more copies are packed
+		Name n{ V_STATE, 0, shard, c.state.done };
+		for (int k = 0; k < 256; k++) {
+			n.copy = ++state_copy;
+			if (!up.bytes(c.id, n))
+				break;
+		}
 		auto data = std::make_shared<const std::vector<char>>(pack_snapshot(state_of(c, INT32_MAX, std::move(blob), set.transfer_values)));
 		up.keep(c.id, n, data);
 		Msg m = msg(K_STATE, c.id, c.attempt);
@@ -749,11 +897,11 @@ void NodeProtocol::snapshot_ready(uint64_t t, uint32_t load_epoch_, uint32_t req
 		for (const auto &[x, through] : c.transfer.asked_by) {
 			counts.states_given++;
 			counts.states_given_bytes += send_given({ c.id, n, x }, through, m.h, *data, nullptr);
-			c.transfer.given[x] = c.state.done;
+			c.transfer.given[x] = n;
 		}
 		pace();
 		for (const auto &[x, through] : c.transfer.asked_by)
-			say_state_coming(c, x, through, c.state.done);
+			say_state_coming(c, x, through, n);
 	}
 	c.transfer.asked_by.clear();
 	advance(c);
@@ -814,8 +962,9 @@ Snapshot NodeProtocol::state_of(const RequestState &c, int32_t upto, std::vector
 // is given its blob, and the steps after it go on
 void NodeProtocol::take_state(RequestState &c, int32_t step, Snapshot &&s)
 {
-	if (c.state.held || c.computing.on)
+	if (c.state.held || c.computing.on || c.head.step != NO_STATE)
 		cmp.forget(c.id);
+	c.head.step = NO_STATE;		// the head's rows being computed, forgotten too: given again (head_next)
 	c.state.version++;
 	c.state.held = true;
 	c.computing.on = c.transfer.snapping = false;
@@ -852,6 +1001,7 @@ void NodeProtocol::take_state(RequestState &c, int32_t step, Snapshot &&s)
 	}
 	cmp.restore(c.id, c.state.version, c.state.n_past, std::move(s.blob));
 	trim(c);
+	head_next(c);
 	advance(c);
 }
 

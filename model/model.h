@@ -58,9 +58,11 @@ struct LayerW {
 };
 
 // What a node holds: a range of layers (layer 0 brings the embeddings) and a range of rows of the
-// output head (token ids). The defaults are the whole model. With P > 1 every layer of the range
-// is split over P nodes (docs/compute.md, Split layers) and this node is the rank-th of them: it
-// holds its share of the heads, experts and shared expert, and all of the rest.
+// output head (token ids); with the last layer, the head's mix, which makes the head's input (the last
+// position's residual streams mixed and normed) that every node's rows take. The defaults are the whole
+// model. With P > 1 every layer of the range is split over P nodes (docs/compute.md, Split layers) and
+// this node is the rank-th of them: it holds its share of the heads, experts and shared expert, and all
+// of the rest.
 struct Slice {
 	int first = 0, last = -1;		// layers; last -1: through the last layer; first -1: none
 	int64_t head_lo = 0, head_hi = -1;	// output rows [lo, hi); hi -1: all of them if the node
@@ -79,11 +81,11 @@ struct Stages {
 };
 
 // What shard (g, k) of stages of P shards holds of a model of n_vocab rows of the head: stage g's
-// layers, split over the stage's P shards, rank k the k-th; the last stage's rank k also its rows of
-// the head (head_rows).
+// layers, split over the stage's P shards, rank k the k-th, and its rows of the head, every shard's
+// share: of the G P shards the (g P + k)-th (head_rows; the protocol's shard number, protocol/layout.h)
 Slice shard_slice(const Stages &st, int P, int g, int k, int64_t n_vocab);
-// rank k of P's rows of the head: [V k / P, V (k + 1) / P)
-std::pair<int64_t, int64_t> head_rows(int P, int k, int64_t n_vocab);
+// shard q of S's rows of the head: [V q / S, V (q + 1) / S)
+std::pair<int64_t, int64_t> head_rows(int S, int q, int64_t n_vocab);
 // may weight `name` go to CPU_REPACK (Model::load's WeightSpec::repackable): the matrices of matrix
 // products, not the conv kernels (reshaped in the graph)
 bool weight_repackable(const std::string &name);
@@ -105,9 +107,10 @@ inline void add_partials(float *out, const std::vector<const float *> &partials,
 
 // An all-reduce's sum, the same on every node, of the partial sums in rank order, each its node's own bytes (its
 // share, as it is) and then the `added` bytes that are added: their own bytes one after another, then what is added,
-// added in rank order (add_partials, as the reference adds them); of the head's partial sums (the best token of each
-// shard's rows and its logit), the one with the highest logit, the lower rank of equals. Partial sums of fewer
-// bytes, what is added not of floats or the head's not of 8 bytes: none, and why says so.
+// added in rank order (add_partials, as the reference adds them); of the head's partial sums (each one or more bests
+// of 8 bytes: a token of a shard's rows of the head and its logit), the best of them all: the highest logit, the lowest
+// token of equals, whatever their order. Partial sums of fewer bytes, what is added not of floats or the head's not of
+// bests of 8 bytes: none, and why says so.
 std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, size_t added, bool head, std::string &why);
 
 struct Model {
@@ -120,15 +123,17 @@ struct Model {
 	Weights w;
 	int first = 0, last = -1;	// this node's layers (none if first > last)
 	int64_t head_lo = 0, head_hi = 0;	// its rows of the output head (none if equal)
-	bool has_embd = false, has_head = false;
+	bool has_embd = false;
+	bool has_head = false;		// rows of the head
+	bool has_head_mix = false;	// the head's mix (with the last layer): it makes the head's input
 	// the tables it reads rows of (tables.h): the token embeddings with layer 0, the PLE n-gram table with
 	// the PLE layer; not weights it holds
 	TableInfo tables[TAB_N];
-	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr, *output = nullptr;
+	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr;	// the head's mix
+	ggml_tensor *output = nullptr;							// its rows
 	std::vector<LayerW> L;
 
-	// A node holds layers, rows of the head, or both if it has the last layer (and the whole head
-	// unless it is split).
+	// A node holds layers, rows of the head, or both.
 	// private_mem: node mode (weights in the process's own memory), else everything mapped. stop, if set, is
 	// asked before each piece of the weights is read: true, the load stops there and returns false (what was
 	// read is of no use: the Model is to go)

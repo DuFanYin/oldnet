@@ -41,10 +41,11 @@ Reference Simulation::reference(uint32_t req_id, const std::vector<int32_t> &pro
 				}
 				acc = mix64(acc, said);
 			}
-			if (g == lay.G - 1 && r.steps.final(i)) {
+			if (g == lay.G - 1 && r.steps.final(i)) {	// the head: every shard's rows of its input, in shard order
+				const uint64_t in = model::digest_of_bytes(model::head_input(acc), host.head_in_bytes);
 				model::Best best{ NO_TOKEN, -1 };
-				for (int k = 0; k < lay.P; k++) {
-					const model::Best b = model::head(acc, k, lay.P, host.vocab);
+				for (int q = 0; q < lay.S; q++) {
+					const model::Best b = model::head(in, q, lay.S, host.vocab);
 					if (b.logit > best.logit)
 						best = b;
 				}

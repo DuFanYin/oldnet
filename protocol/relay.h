@@ -43,6 +43,14 @@ struct Contact {
 	bool there(const Settings &set, uint64_t now) const { return heard && now - heard <= ms_ns(set.gone_ms); }
 	// heard from directly within the last two poll periods (what is sent to it says so: HEARD)
 	bool hears(const Settings &set, uint64_t now) const { return direct && now - direct <= 2 * ms_ns(set.poll_ms); }
+	// it hears this endpoint, as far as it said: it has not left unsaid for two poll periods since this endpoint
+	// sent it something directly (unheard; without relay_heard it is taken to)
+	bool hears_back(const Settings &set, uint64_t now) const
+	{
+		return !set.relay_heard || !unheard || now - unheard <= 2 * ms_ns(set.poll_ms);
+	}
+	// the two hear each other: what goes to it arrives, as far as either knows
+	bool both_ways(const Settings &set, uint64_t now) const { return hears(set, now) && hears_back(set, now); }
 	// does a question to it also go through others (relay.cpp); since: when the asker started; is_there: whether
 	// the asker takes it to be there. When it does, relayed is now
 	bool relay_due(const Settings &set, uint64_t now, uint64_t since, bool is_there);

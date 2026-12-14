@@ -12,8 +12,10 @@
 // sum's slice is the sum of the slices, so the sum is the same bits whether added whole or slice by slice. The step
 // takes in what each node's own bytes and each slice of the sum say.
 // What the stage hands on is a hash of the step at its end, the same on every shard; a shard's
-// state takes the step in. In the last stage a step whose head runs has one more all-reduce: a shard's partial sum
-// is the best token of its rows and its logit, and the best of the partial sums is the step's token.
+// state takes the step in. In the last stage a step whose head runs has one more all-reduce, of every shard: the last
+// stage's input to the head is a hash of the step at its end, which it hands every other stage; a shard's best is the
+// best token of its rows of the head on that input's bytes, and its logit; the best of them all (the highest logit,
+// the lowest token of equals), whatever the partial sums they come in, is the step's token.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -135,18 +137,28 @@ inline uint64_t sum_said(const std::vector<char> &sum, size_t own, int P)
 	return h;
 }
 inline uint64_t hidden(uint64_t acc) { return mix64(acc, 0x41dd); }
+inline uint64_t head_input(uint64_t acc) { return mix64(acc, 0x4ead); }
 inline uint64_t next_state(uint64_t state, uint64_t acc) { return mix64(state, acc); }
 
 struct Best {
 	int32_t token;
 	float logit;
 };
-// the best token of the rows of the head a shard of that rank has
-inline Best head(uint64_t acc, int rank, int P, int vocab)
+// the best token of the rows of the head shard q of S has, of the head's input (its bytes' digest)
+inline Best head(uint64_t input, int q, int S, int vocab)
 {
-	const uint64_t h = mix64(mix64(acc, 0x7031), (uint64_t)rank);
-	const int chunk = vocab / (P < 1 ? 1 : P);
-	return Best{ (int32_t)(h % (uint64_t)chunk) + rank * chunk, (float)((h >> 40) & 0xffff) / 65536.0f };
+	const uint64_t h = mix64(mix64(input, 0x7031), (uint64_t)q);
+	const int chunk = vocab / (S < 1 ? 1 : S);
+	return Best{ (int32_t)(h % (uint64_t)chunk) + q * chunk, (float)((h >> 40) & 0xffff) / 65536.0f };
+}
+
+// a partial sum of the head: the token, then its logit
+inline std::vector<char> best_bytes(const Best &b)
+{
+	std::vector<char> d(8);
+	memcpy(d.data(), &b.token, 4);
+	memcpy(d.data() + 4, &b.logit, 4);
+	return d;
 }
 
 }	// namespace model

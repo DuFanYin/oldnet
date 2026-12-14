@@ -206,16 +206,23 @@ int connect_to(const std::string &ip, int port, int timeout_ms, const std::funct
 
 // ---------------------------------------------------------------- datagrams
 
-UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token)
+UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token,
+		 uint64_t head_token)
 {
 	const size_t C = (size_t)std::max(set.chunk_len, 1), D = (size_t)std::max(link.datagram_max, 1);
 	const int64_t hand = hand_token ? (int64_t)pieces_in(C * hand_token, D) : 0,
 		      sum = sum_token && lay.P > 1 ? (int64_t)pieces_in(C * sum_token, D) : 0,
 		      per_shard = (lay.N + lay.S - 1) / std::max(lay.S, 1);	// the nodes of a shard
+	// the head's: the most shards a partner gives the best of (rank 0's stages: G - 1 over P, rounded up, of P
+	// shards each); on the last stage's multicast socket the others' partial sums, of 8 bytes for each of its
+	// rows' best and its stages' shards', on another stage's the head's input
+	const int64_t served = (int64_t)lay.head_served(lay.shard(lay.G - 1, 0)).size(),
+		      head = std::max<int64_t>((lay.P - 1) * (int64_t)pieces_in(8 * (size_t)(1 + served), D),
+					       head_token ? (int64_t)pieces_in(head_token, D) : 0);
 	UdpBufs b;
-	b.in = (hand + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
+	b.in = (hand + served + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
 	b.out = (per_shard * hand + sum + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
-	b.multicast = lay.P > 1 ? ((lay.P - 1) * sum + SMALL_DATAGRAMS) * DATAGRAM_CHARGE : 0;
+	b.multicast = lay.S > 1 ? ((lay.P - 1) * sum + head + SMALL_DATAGRAMS) * DATAGRAM_CHARGE : 0;
 	return b;
 }
 

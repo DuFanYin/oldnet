@@ -41,6 +41,10 @@ struct HostConfig {
 	size_t own_bytes = 0;		// ... of it, the node's own, which the sum takes as it is (the real model's: the mixer's
 					// input all of it, the FFN's 512 of 1536; NodeProtocol::partial_out)
 	int vocab = 248320;
+	size_t head_in_bytes = 8192;	// the head's input, which the last stage hands every other stage (the real model's:
+					// its last position mixed and normed, n_embd floats)
+	double head_ms = 12;		// a shard's rows of the head on it, on a node of another stage (the real model's at 224
+					// shards: 2.3 MiB of rows, about a twentieth of what a decode step reads)
 	double mem_gbs = 0.4;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
 					// state takes twice its bytes at it, as the runtime charges one (Runner::outside;
 					// the compute nodes' spec, as src/emulator/devices.py has it). A restore is not charged
@@ -82,10 +86,12 @@ struct FakeCompute {
 		int32_t n_past = 0;
 		uint64_t hash = 0;
 	};
-	struct Step {			// a step being computed
+	struct Step {			// a step being computed, or the head's rows of a request (head)
 		Job job;
+		bool head = false;	// the head's rows of the last stage's input (Compute::head): job.hidden, job.T = 1
 		uint64_t no = 0;
 		int allreduces_done = 0;	// the all-reduces passed
+		uint32_t allreduce = 0;	// the one it waits at (HEAD_ALLREDUCE: the head's)
 		size_t own = 0;		// the own bytes of its partial sum at the all-reduce it waits at
 		uint64_t acc = 0;	// the step so far
 		bool ready = false;	// wants the CPU
@@ -99,6 +105,7 @@ struct FakeCompute {
 	uint32_t load_epoch = 0;
 	std::map<uint32_t, State> states;
 	std::map<uint32_t, Step> steps;
+	std::map<uint32_t, Step> heads;		// the head's rows being computed, by request (they take the CPU as steps do)
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the judge's fact)
 	uint64_t piece = 0, load_no = 0;	// stale timers do nothing
@@ -147,12 +154,13 @@ struct Simulation final : Scheduler, Hosts {
 		NodeIo(Simulation &s, int i) : sim(s), id(i) {}
 		void send(int to, Msg &&m) override { sim.net.send(id, to, std::move(m), true); }
 		void datagram(int to, Msg &&m) override { sim.net.send(id, to, std::move(m), false); }
-		void multicast(Msg &&m) override;
+		void multicast(Msg &&m, int g) override;
 		void datagrams_to(int to, std::vector<Msg> &&ms) override { sim.net.send_datagrams(id, to, std::move(ms)); }
-		void multicasts(std::vector<Msg> &&ms) override;
+		void multicasts(std::vector<Msg> &&ms, int g) override;
 		void wake_at(uint64_t t) override;
 		void log(const std::string &line) override { sim.log(line); }
 		void compute(Job &&j) override;
+		void head(uint32_t req_id, int32_t step, std::vector<char> &&input) override;
 		void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 		void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
 		void add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
@@ -178,7 +186,7 @@ struct Simulation final : Scheduler, Hosts {
 		ClientIo(Simulation &s, int e) : sim(s), endpoint(e) {}
 		void send(int to, Msg &&m) override { sim.net.send(endpoint, to, std::move(m), true); }
 		void datagram(int to, Msg &&m) override { sim.net.send(endpoint, to, std::move(m), false); }
-		void multicast(Msg &&) override {}
+		void multicast(Msg &&, int) override {}
 		void log(const std::string &line) override { sim.log(line); }
 	};
 	struct Node {
@@ -264,9 +272,9 @@ struct Simulation final : Scheduler, Hosts {
 	void log(const std::string &line) override;	// a protocol's or client's line, or the simulation's event
 	// the shard a node is on, as the judge counts it: it runs, its compute side has read the shard (-1: none)
 	int on_shard(int x) const { return running(x) && !nodes[x].compute.loading && nodes[x].compute.ok ? nodes[x].compute.shard : -1; }
-	// the nodes a multicast of node n reaches: those on a shard of its stage now (they joined the stage's group)
+	// the nodes a multicast of node n to stage g reaches: those on a shard of g now (they joined the stage's group)
 	// in its domain, the access switches not routing multicast (docs/emulator.md), and that are on
-	std::vector<int> group(int n) const;
+	std::vector<int> group(int n, int g) const;
 	// after any fault or heal: the network follows (FakeNet::paths_changed); a heal is when a fault ends
 	void net_changed(bool heal = true);
 
@@ -275,6 +283,7 @@ struct Simulation final : Scheduler, Hosts {
 	int n_allreduces(int shard, bool final) const;	// a step's all-reduces on that shard, the head's included
 	void schedule(int n);
 	void piece(int n, uint32_t req_id, uint64_t step_no, uint64_t piece_no);
+	void head_done(int n, uint32_t req_id);
 	double piece_ns(int T) const;			// a piece of a step of T tokens (on a node not made slower)
 	void finish(int n, uint32_t req_id);
 	void later_for(int n, uint64_t dt, std::function<void()> fn);	// waits while the node is stopped

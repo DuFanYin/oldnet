@@ -115,10 +115,14 @@ RequestState &NodeProtocol::request_state(uint32_t id_, uint64_t attempt)
 	return it->second;
 }
 
-void NodeProtocol::drop_state(RequestState &c)
+// The state goes, and what this node had of it. The head's values of no state (head_value) stay, the head's rows
+// being computed given again (head_next), unless all goes: the request's attempt or this node's shard changes, or the
+// request is over.
+void NodeProtocol::drop_state(RequestState &c, bool all)
 {
-	if (c.state.held || c.computing.on)
+	if (c.state.held || c.computing.on || c.head.step != NO_STATE)
 		cmp.forget(c.id);
+	c.head.step = NO_STATE;
 	c.state.version++;
 	c.state.held = false;
 	c.computing.on = c.transfer.snapping = false;
@@ -130,13 +134,17 @@ void NodeProtocol::drop_state(RequestState &c)
 	c.heard.made_by.clear();
 	c.state.done = -1;
 	c.state.n_past = 0;
-	c.kept.vals.clear();
-	c.kept.promised.clear();
-	std::erase_if(c.kept.coming, [](const auto &k) { return k.first.kind != V_CHECKPOINT; });	// a checkpoint is of no attempt (D1)
+	std::erase_if(c.kept.vals, [&](const auto &kv) { return all || !head_value(kv.first); });
+	std::erase_if(c.kept.promised, [&](const auto &p) { return all || !head_value(p.first); });
+	std::erase_if(c.kept.coming, [&](const auto &k) {	// a checkpoint is of no attempt (D1)
+		return k.first.kind != V_CHECKPOINT && (all || !head_value(k.first));
+	});
 	unblock(c);
 	c.wait.block.clear();
 	c.transfer.asked_by.clear();
 	c.kept.trimmed = NO_STATE;
+	if (!all)
+		head_next(c);
 }
 
 // what it waited for is no longer what it waits for
@@ -164,7 +172,7 @@ void NodeProtocol::unblock(RequestState &c)
 void NodeProtocol::over(RequestState &c)
 {
 	logf("request %u is over: its client has every token", c.id);
-	drop_state(c);
+	drop_state(c, true);
 	drop_checkpoints(c.id, INT32_MAX);	// C4: a request's, once its client has every token
 	c.kept.push_to.clear();
 	c.over = true;
@@ -172,7 +180,7 @@ void NodeProtocol::over(RequestState &c)
 
 void NodeProtocol::new_attempt(RequestState &c, uint64_t attempt)
 {
-	drop_state(c);
+	drop_state(c, true);
 	c.attempt = attempt;
 	c.t_attempt = now;
 	c.lag = RequestState::Lag{};
@@ -306,7 +314,7 @@ void NodeProtocol::tick(uint64_t t)
 		// a request no client asked about for a long time goes, its checkpoints with it (C4)
 		for (auto it = requests.begin(); it != requests.end();) {
 			if (now - it->second.clients.last > s_ns(set.expire_s)) {
-				drop_state(it->second);
+				drop_state(it->second, true);
 				drop_checkpoints(it->first, INT32_MAX);
 				it = requests.erase(it);
 			} else

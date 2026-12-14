@@ -31,13 +31,16 @@
 // up by over the op.
 // --graphs: after each step, each graph kept, tab separated: its key (model/graph_cache.h), its nodes, its
 // metadata's bytes and its buffer's, and the budget's bounds of them by its kind (model/budget.h: graph_a and the
-// rest, KEPT_META_A and KEPT_META; the kind by the key's place, model/runner.h: LayerGraph).
+// rest, KEPT_META_A and KEPT_META; the kind by the key's place, model/runner.h: LayerGraph); and the head's graph,
+// kept apart, once built (place -2; its bound ModelCosts::head_graph).
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
 // gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
 // process's heap in use (malloc's: its arena and its mapped blocks), the reads from the device's storage
 // (the table rows: reads, bytes, the device's time for them, the CPU they took on the host, not padded), of
-// the ops' memory time what is beyond their compute (the device waiting on its memory); and the most so far of
-// the Runner's scratch, of a graph built to be kept and not kept, and of ggml's work buffer (GraphStats).
+// the ops' memory time what is beyond their compute (the device waiting on its memory); the most so far of
+// the Runner's scratch, of a graph built to be kept and not kept, and of ggml's work buffer (GraphStats); and
+// after a decode step the wall clock of the shard's rows of the head on a token's input (Runner::head: every
+// shard computes them on the last stage's input of a decode step; head_ns, 0 after a chunk).
 // While a node sleeps, its CPU must not idle, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (src/emulator/cgroup.py, burners_on).
@@ -253,17 +256,13 @@ int main(int argc, char **argv)
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
 		if (calibrate)
 			return products(g, hp, b.stages, P, cols);
-		costs = model_costs(g, P, ctx, CHUNK);
+		costs = model_costs(g, P, G * P, ctx, CHUNK);
 		slice = shard_slice(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
 				die("--layers %d-%d of %d", la, lb, hp.n_layer);
 			slice.first = la;
-			slice.last = lb;
-			if (lb == hp.n_layer - 1)
-				std::tie(slice.head_lo, slice.head_hi) = head_rows(P, shard % P, hp.n_vocab);
-			else
-				slice.head_lo = slice.head_hi = 0;
+			slice.last = lb;	// (its rows of the head the shard's)
 		}
 	}
 	malloc_trim(0);
@@ -344,8 +343,9 @@ int main(int argc, char **argv)
 	}
 	printf("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
 	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
-	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\n");
+	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\thead_ns\n");
 	StepOut out;
+	std::vector<float> logits;
 	int done = 0;
 	auto len = [&](int at) { return at < n_prompt ? std::min(CHUNK, n_prompt - at) : 1; };	// a step's tokens
 	for (int s = 0; done < n_prompt + n_steps; s++) {
@@ -358,20 +358,26 @@ int main(int argc, char **argv)
 		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
 		r.step(st, in, out, slice.P > 1 ? &ex : nullptr);
 		const uint64_t wall = mono_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
-		const PadCounts &n = r.pad.n;
+		const PadCounts n = r.pad.n;
 		const GraphStats gs = r.graph_stats();
+		uint64_t head_ns = 0;	// the rows on the step's head input (the last stage's), or a stand-in of as many floats
+		if (T == 1) {
+			const uint64_t h0 = mono_ns();
+			r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
+			head_ns = mono_ns() - h0;
+		}
 		const struct mallinfo2 mi = mallinfo2();
 		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
-		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\t%zu\t%zu\t%zu\n", s, T,
+		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\t%zu\t%zu\t%zu\t%llu\n", s, T,
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
 		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
 		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.cold_ops,
-		       (unsigned long long)n.cold_bytes, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.logits.empty() ? out.hidden : out.logits),
+		       (unsigned long long)n.cold_bytes, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.head_input.empty() ? out.hidden : out.head_input),
 		       gs.kept, gs.bytes, (unsigned long long)gs.built, (unsigned long long)gs.again, (unsigned long long)gs.evicted,
 		       mi.uordblks + mi.hblkhd, (unsigned long long)n.storage_ops, (unsigned long long)n.storage_bytes,
 		       (unsigned long long)n.storage_ns, (unsigned long long)n.storage_cpu_ns, (unsigned long long)n.bound_ns,
-		       gs.scratch_most, gs.refused_most, gs.work_most);
+		       gs.scratch_most, gs.refused_most, gs.work_most, (unsigned long long)head_ns);
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];
@@ -401,6 +407,11 @@ int main(int argc, char **argv)
 					k.n_new, k.place, k.mx, k.flags, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size(),
 					(unsigned long long)meta_bound, (unsigned long long)bound);
 			});
+		int head_T = 0;		// the head's graph, kept apart: place -2
+		if (const Built *b = graphs ? r.head_graph(&head_T) : nullptr)
+			fprintf(graphs, "%d\t%d\t0\t0\t0\t-2\t0\t0\t%d\t%zu\t%zu\t%llu\t%llu\n", s, head_T, ggml_graph_n_nodes(b->gf),
+				b->mem.size(), b->bytes - b->mem.size(), (unsigned long long)KEPT_META,
+				(unsigned long long)(costs.head_graph - KEPT_META));
 		done += T;
 	}
 	return 0;

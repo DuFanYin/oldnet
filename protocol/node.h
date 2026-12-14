@@ -112,6 +112,7 @@ struct NodeProtocol {
 	// comes to it in pieces, asked a window at a time
 	Uplink up{ link };
 	Downlink down{ link, set };
+	uint8_t state_copy = 0;		// D3: the last copy of a whole state it packed (Name::copy)
 	// What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 	// by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
 	// pushers, rule L; a multicast counts once; bytes are the messages' data); the assignments it took;
@@ -154,6 +155,7 @@ struct NodeProtocol {
 	X(uint64_t, pieces_taken) X(uint64_t, pieces_not_taken) \
 	X(uint64_t, caught_behind)	/* times this node began catching up (catching_up) */ \
 	X(uint64_t, promises_kept)	/* nodes told of a value made that they asked about before (promise) */ \
+	X(uint64_t, heads)		/* the head's rows computed for the last stage, on a node of another stage */ \
 	/* values whose missing pieces were pulled as lost by what came after them from the nodes that send them \
 	   (sender_passed), the link not quiet */ \
 	X(uint64_t, lost_by_order) \
@@ -200,6 +202,11 @@ struct NodeProtocol {
 	void slice_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce,
 			uint32_t slice, std::vector<char> &&sum);
 	void done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, Done &&d);
+	// the head (HEAD_ALLREDUCE): the last stage's input to it, made in the step before its all-reduce; on a node of
+	// another stage, the best token of its shard's rows of it (Compute::head)
+	void hidden_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step,
+			std::vector<char> &&hidden);
+	void head_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, int32_t step, std::vector<char> &&best);
 	void snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t n_past,
 			    std::vector<char> &&blob);
 	void loaded(uint64_t t, uint32_t load_epoch, bool ok);
@@ -229,7 +236,7 @@ struct NodeProtocol {
 	RequestState &request_state(uint32_t id_, uint64_t attempt);
 	void new_attempt(RequestState &c, uint64_t attempt);
 	void over(RequestState &c);
-	void drop_state(RequestState &c);
+	void drop_state(RequestState &c, bool all = false);
 	Msg msg(Kind k, uint32_t req_id_ = 0, uint64_t attempt = 0) const;
 	void to(int n, Msg &&m, bool reliable);
 	bool hears(int n) const;
@@ -270,6 +277,31 @@ struct NodeProtocol {
 	std::vector<int> targets(const RequestState &c, const Name &n, bool wide) const;
 	void unblock(RequestState &c);
 	bool makes(int32_t shard_, const Name &n) const;
+	// The head (HEAD_ALLREDUCE): a partial sum of its all-reduce, of any shard; the last stage's input to it, as a node
+	// of another stage takes it. The stage whose all-reduce a partial sum is of (the head's: the last stage's, whose
+	// partners take the others' stages'), and the shards whose partial sums all-reduce j of stage g adds, in the order
+	// they are added (the head's: the last stage's)
+	bool head_partial(const Name &n) const { return n.kind == V_PARTIAL && n.allreduce == HEAD_ALLREDUCE; }
+	// the token of step i this node has (NO_TOKEN: none)
+	int32_t token_of(const RequestState &c, int32_t i) const
+	{
+		auto it = c.kept.ys.find(i);
+		return it == c.kept.ys.end() ? NO_TOKEN : it->second.token;
+	}
+	bool head_input(const Name &n) const { return n.kind == V_HIDDEN && n.at == lay.G - 1 && shard >= 0 && !lay.last_stage(shard); }
+	// on a node of a stage before the last, the head's values of no state: the last stage's input to the head, this
+	// node's partial sum of the head (and the promises of it)
+	bool head_value(const Name &n) const
+	{
+		return head_input(n) || (head_partial(n) && n.at == shard && shard >= 0 && !lay.last_stage(shard));
+	}
+	int32_t sum_stage(const Name &n) const { return n.allreduce == HEAD_ALLREDUCE ? lay.G - 1 : lay.stage(n.at); }
+	std::vector<int32_t> ar_shards(int g, uint32_t allreduce) const;
+	bool takes_head_input(const RequestState &c, int32_t step) const;
+	void head_next(RequestState &c);
+	Value handed_on(const RequestState &c, const std::vector<char> &hidden) const;
+	Value made_here(const RequestState &c, std::vector<char> &&d) const;
+	size_t head_partial_bytes(int32_t q) const;
 	bool beyond(const RequestState &c, const Name &n) const;
 	// its next step's values are older than what the nodes that made them keep, by what this node knows
 	bool behind(const RequestState &c) const { return c.state.held && c.state.done + 1 <= top(c) - keep_of(c, c.state.done + 1); }
@@ -300,6 +332,7 @@ struct NodeProtocol {
 	Name pulled_as(const RequestState &c, const Name &n) const;
 	std::vector<int> ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has, const std::function<bool(int)> &busy) const;
 	void trim(RequestState &c);
+	void trim_heads(RequestState &c);
 	void measure();
 
 	// steps.cpp
@@ -319,7 +352,7 @@ struct NodeProtocol {
 	bool takes_state(const RequestState &c, int32_t step) const;
 	void state_req_msg(RequestState &c, const Msg &m);
 	void state_msg(RequestState &c, Msg &m);
-	void say_state_coming(const RequestState &c, int x, int through, int32_t step);
+	void say_state_coming(const RequestState &c, int x, int through, const Name &n);
 	bool give_state(const RequestState &c, const Want &w, int src, bool *waiting = nullptr);
 	// a whole state: its own or another node's checkpoint, or a node of its shard's (state transfer: with the
 	// values it made that it keeps, transfer_values)
@@ -434,7 +467,10 @@ struct NodeProtocol {
 		bool parity;
 	};
 	void send_in_turn(const std::vector<InTurn> &to);
-	bool near_and_away(int x, int q, std::vector<int> &away) const;
+	void push_to_stage(RequestState &c, const Name &n, Value &v, int s);
+	void push_to_shard(RequestState &c, const Name &n, Value &v, int q);
+	bool near_and_away(int x, int q, int g, std::vector<int> &away) const;
+	int mc_of(int x) const;
 	bool in_flight(const Value &v, int x) const;
 	bool sent_there(const Value &v, int x) const;
 	void gone_to(Value &v, int x);

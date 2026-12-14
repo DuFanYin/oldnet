@@ -500,19 +500,20 @@ ggml_tensor *G::ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_te
 }
 
 
-// The output head (this node's rows of it) on the hidden state res [n_embd, hc, T]: logits of
-// every position, or of the last one (the head is per token, so taking the last position first
-// gives the same numbers).
-ggml_tensor *head_graph(G &g, const Model &m, ggml_tensor *res, bool all_logits)
+// The output head in two (graph.h): its input, of the last position or every one, then this node's rows
+ggml_tensor *head_input_graph(G &g, const Model &m, ggml_tensor *res, bool all_positions)
 {
 	const int T = res->ne[2];
 	ggml_tensor *r = res;
-	if (!all_logits && T > 1)
+	if (!all_positions && T > 1)
 		r = ggml_view_3d(g.ctx, res, g.hp.n_embd, g.hp.hc, 1, res->nb[1], res->nb[2], res->nb[2] * (T - 1));
 	G hg{ g.ctx, g.hp, (int)r->ne[2], g.probes };
-	ggml_tensor *hn = hg.hc_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur;
-	g.probe(hn, "result_norm");
-	return g.probe(ggml_mul_mat(g.ctx, m.output, hn), "result_output");
+	return g.probe(hg.hc_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur, "result_norm");
+}
+
+ggml_tensor *head_rows_graph(G &g, const Model &m, ggml_tensor *input)
+{
+	return g.probe(ggml_mul_mat(g.ctx, m.output, input), "result_output");
 }
 
 

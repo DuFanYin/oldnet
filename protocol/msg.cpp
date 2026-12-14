@@ -7,7 +7,7 @@ static void put_names(Writer &w, const std::vector<Name> &names)
 	w.put<int32_t>((int32_t)names.size());
 	for (const Name &n : names) {
 		w.put<uint8_t>(n.kind);
-		w.put<uint8_t>(n.allreduce);
+		w.put<uint8_t>(allreduce_or_copy(n));
 		w.put<uint8_t>(n.slice);
 		w.put<uint8_t>(0);
 		w.put<int32_t>(n.at);
@@ -22,8 +22,9 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 		return false;
 	names.resize(k);
 	for (Name &n : names) {
+		n = Name{};	// its all-reduce or its copy, the other 0
 		n.kind = r.get<uint8_t>();
-		n.allreduce = r.get<uint8_t>();
+		set_allreduce_or_copy(n, r.get<uint8_t>());
 		n.slice = r.get<uint8_t>();
 		r.get<uint8_t>();
 		n.at = r.get<int32_t>();
@@ -199,7 +200,7 @@ std::vector<char> pack_wants(const std::vector<Want> &wants)
 	w.put<int32_t>((int32_t)wants.size());
 	for (const Want &x : wants) {
 		w.put<uint8_t>(x.name.kind);
-		w.put<uint8_t>(x.name.allreduce);
+		w.put<uint8_t>(allreduce_or_copy(x.name));
 		w.put<uint8_t>((uint8_t)x.how);
 		w.put<uint8_t>(x.name.slice);
 		w.put<int32_t>(x.name.at);
@@ -224,8 +225,9 @@ bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
 		return false;
 	wants.resize(k);
 	for (Want &x : wants) {
+		x = Want{};
 		x.name.kind = r.get<uint8_t>();
-		x.name.allreduce = r.get<uint8_t>();
+		set_allreduce_or_copy(x.name, r.get<uint8_t>());
 		x.how = r.get<uint8_t>();
 		x.name.slice = r.get<uint8_t>();
 		x.name.at = r.get<int32_t>();

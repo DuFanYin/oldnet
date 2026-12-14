@@ -149,10 +149,13 @@ struct G {
 	ggml_tensor *ple_rest(const LayerW &l, State &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
 			      std::vector<ggml_tensor *> &stores);
 };
-// The output head (this node's rows of it) on the hidden state res [n_embd, hc, T]: logits of
-// every position, or of the last one (the head is per token, so taking the last position first
-// gives the same numbers).
-ggml_tensor *head_graph(G &g, const Model &m, ggml_tensor *res, bool all_logits);
+// The output head in two: its input, the head's mix of the hidden state res [n_embd, hc, T] (the last
+// layer's node: Model::has_head_mix), [n_embd, T] of every position or [n_embd, 1] of the last one (the head
+// is per token, so taking the last position first gives the same numbers); and this node's rows of it on
+// that input [n_embd, T]: their logits [rows, T]. Every shard holds rows (head_rows) and computes them on
+// the last stage's input.
+ggml_tensor *head_input_graph(G &g, const Model &m, ggml_tensor *res, bool all_positions);
+ggml_tensor *head_rows_graph(G &g, const Model &m, ggml_tensor *input);
 
 // PLE n-gram rows of the T tokens just appended to toks, as llama.cpp computes them: a token's context is
 // itself and the ple_ngram - 1 tokens before it (cut at an EOS before it or at the start: EOS from there

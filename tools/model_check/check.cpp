@@ -157,6 +157,7 @@ bool check_ref(const CheckOpts &o)
 
 	double worst = 0;
 	StepOut out;
+	std::vector<float> logits;
 	// the prompt in pieces of UBATCH tokens, as llama.cpp; with a long prompt the reference keeps
 	// no prefill tensors (dump-ref --from-step 1), only those of the decode steps
 	const bool has_step0 = exists(o.dir + "/step0/index.txt");
@@ -167,6 +168,7 @@ bool check_ref(const CheckOpts &o)
 		StepIn in{ prompt.data() + b0, nullptr, last, true };
 		in.again = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
 		r.step(st, in, out);
+		r.head(out.head_input.data(), last, logits);	// the head's rows on its input (all of them here)
 	}
 	if (has_step0) {
 		RefStep s0;
@@ -175,7 +177,7 @@ bool check_ref(const CheckOpts &o)
 		worst = fmax(worst, compare(s0, r.out_probes, false));
 	}
 	int match = 0, first_miss = -1;
-	int tok = greedy(out.logits.data() + (size_t)V * (last - 1), V);
+	int tok = greedy(logits.data() + (size_t)V * (last - 1), V);
 	for (size_t k = 0; k < gen.size(); k++) {
 		if (tok == gen[k])
 			match++;
@@ -189,13 +191,14 @@ bool check_ref(const CheckOpts &o)
 		StepIn in{ &t, nullptr, 1, false };
 		in.again = k + 2 < gen.size();
 		r.step(st, in, out);
+		r.head(out.head_input.data(), 1, logits);
 		if (r.probes) {
 			RefStep sk;
 			sk.open(sdir);
 			printf("decode step %zu:\n", k + 1);
 			worst = fmax(worst, compare(sk, r.out_probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
 		}
-		tok = greedy(out.logits.data(), V);
+		tok = greedy(logits.data(), V);
 	}
 	const GraphStats gs = r.graph_stats();
 	printf("graphs: %llu built, %llu kept ones run again, %llu evicted, at most %.1f MiB kept\n",
@@ -229,7 +232,7 @@ bool check_layerwise(const CheckOpts &o)
 		// run layer il alone: the layer range of the loaded model, narrowed
 		m.first = m.last = il;
 		m.has_embd = il == 0;
-		m.has_head = false;
+		m.has_head_mix = false;
 		if (il > 0 && !ref.load(strf("l_last-%d", il - 1), in))
 			die("no reference input for layer %d", il);
 		st.clear();
@@ -369,6 +372,14 @@ struct SplitStage {
 			ggml_backend_free(b);
 	}
 
+	// node k's rows of the head on the head's input its step gave, into their place among all of the logits [V]
+	void head(int k, const StepOut &out, std::vector<float> &logits)
+	{
+		std::vector<float> rows;
+		r[k]->head(out.head_input.data(), 1, rows);
+		std::copy(rows.begin(), rows.end(), logits.begin() + m[k]->head_lo);
+	}
+
 	// one step on every node at once; true if their hidden states are identical
 	bool step(const StepIn &in, std::vector<StepOut> &out)
 	{
@@ -422,7 +433,7 @@ bool check_split(const CheckOpts &o)
 		}
 		if (final)
 			for (int k = 0; k < P; k++)
-				std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + m[k]->head_lo);
+				sg.head(k, out[k], logits);
 	};
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
 		const int n = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
@@ -512,7 +523,7 @@ bool check_split_layerwise(const CheckOpts &o)
 			Model &mk = *sg.m[k];
 			mk.first = mk.last = il;
 			mk.has_embd = il == 0;
-			mk.has_head = false;
+			mk.has_head_mix = false;
 			sg.st[k]->clear();
 		}
 		if (il > 0 && !ref.load(strf("l_last-%d", il - 1), in))
@@ -707,8 +718,10 @@ bool gen_split(const CheckOpts &o)
 						reload(st[k], *sg.m[k], sg.be[k], n_ctx);
 					}
 				if (final)
-					for (int k = 0; k < P; k++)
-						std::copy(out[k].logits.begin(), out[k].logits.end(), logits.begin() + sg.m[k]->head_lo);
+					for (int k = 0; k < P; k++) {
+						std::lock_guard<std::mutex> g(cpu[k]);
+						sg.head(k, out[k], logits);
+					}
 			};
 			// the steps, and whether each is followed by one of as many tokens, as a node is told (Job::again)
 			const RequestSteps steps((int)prompt.size(), o.chunk_len);

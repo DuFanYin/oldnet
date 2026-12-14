@@ -85,7 +85,15 @@ struct RequestState {
 		size_t own = 0;			// ... of them, its own first ones, not added (partial_out)
 		bool sliced = false;		// ... in slices (allreduce_in_slices)
 		int allreduces_done = 0;	// the step's all-reduces that have their sum: the next all-reduce's number
+		std::vector<char> head_rows;	// the head's, on a partner (Layout::head_from): the best of its rows, before
+						// its partial sum is made of it and the best of the shards it is the partner of
 	} computing;
+	// the head (HEAD_ALLREDUCE): on a node of a stage before the last, the step whose head's input its rows are computed
+	// on (Compute::head; NO_STATE: none). Of no state: whatever this node holds of the request, a step of it computed
+	// or not
+	struct Head {
+		int32_t step = NO_STATE;
+	} head;
 	// what it knows of the request
 	struct Known {
 		bool has_req = false;
@@ -174,8 +182,8 @@ struct RequestState {
 	struct Transfer {
 		std::map<int, int> asked_by;	// who asked for it, and through which node (-1: directly)
 		bool snapping = false;		// a snapshot is being taken (for them, or for a checkpoint)
-		// D3: to whom it gave its state, and of which step (Z(q, step): on its way while given_coming says so)
-		std::map<int, int32_t> given;
+		// D3: to whom it gave its state, which copy (Z(q, step), Name::copy: on its way while given_coming says so)
+		std::map<int, Name> given;
 		// asking for one: when it last asked, how long it waits to ask again (twice as long each time, up to a
 		// poll period), and the nodes of its shard asked (one more each time: one copy comes, not one from each)
 		uint64_t t_asked = 0, gap = 0;

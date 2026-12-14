@@ -481,7 +481,7 @@ void NodeProtocol::move_to(int q, int from)
 {
 	std::vector<int> whom = directory.neighbours(shard);
 	for (auto &[k, c] : requests) {
-		drop_state(c);
+		drop_state(c, true);
 		c.checkpoints.push = c.checkpoints.out = NO_STATE;
 		c.checkpoints.push_left.clear();
 		for (const auto &p : c.checkpoints.copies)	// they go on as answers to pulls, if asked

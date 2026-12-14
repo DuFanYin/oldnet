@@ -45,8 +45,12 @@ int suite(const Options &base)
 	// A shard lost: gone_ms (4) + the client's next period (<= 1) + the shard load (15) + two periods to
 	// see the node ready and decide (<= 2) + the request computed again to where it was (the
 	// prompt 1.6, ten tokens in the pipeline 2.9): 26.5 from the fault, less up to one token's time
-	// since the last token before it.
-	const double lost_lo = 20, lost_hi = 28;
+	// since the last token before it. Every shard holds rows of the head: a step whose head waits at the fault
+	// for the lost shard's rows gives its token once the node assigned is ready (gone_ms + the next period + the
+	// load, 19-20.5 s from the fault: it gives them at once, of no state), and the pause is split there, the
+	// computing again after it shorter. Whether a step's head waits so depends on where in it the fault falls (c3,
+	// c3o, d, g and q do, c and o not; first written from 20 s, before the head went over every shard).
+	const double lost_lo = 19, lost_hi = 28;
 	const std::string B = "4,9-17,19,21";
 	std::vector<Scenario> all = {
 		{ "a  no fault", {}, 1, g0 - 0.03, g0 + 0.05, 0, "", "done, no recomputation" },
@@ -85,15 +89,18 @@ int suite(const Options &base)
 		// common checkpoint the client tells once they say it is written; then both are killed. (Their pauses written
 		// again after a run on links that queue: nothing of the token in flight at the kill is left to come after it.
 		// On links that did not, it came 4 s late, from a node asked once its pusher was judged gone, and the pause was
-		// counted from it)
+		// counted from it. Written again after the head went over every shard, 25.0 - 27.5 s before: the token in
+		// flight at the kill waits for shard 4's rows of the head, which the node assigned gives once ready, 19.5 s
+		// after the kill; the longest pause is to it, the level below's catching up after it 6 s; c3o's computing again
+		// from the start after it 15 s, 34.0 - 37.0 s before)
 		{ "c3 the newest checkpoint on the shard only, shard lost",
 		  { "--set", "checkpoint_every=8", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
 		    "kill:13@28.5" },
-		  1, 25.0, 27.5, 1, "", "no recomputation: X(4, 26) at a dead end, the node assigned goes on from its own X(4, 18), the level below" },
+		  1, 19.0, 21.5, 1, "", "no recomputation: X(4, 26) at a dead end, the node assigned goes on from its own X(4, 18), the level below" },
 		{ "c3o the same with one level",
 		  { "--set", "checkpoint_every=8", "--set", "two_levels=0", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault",
 		    "kill:4@28.5", "--fault", "kill:13@28.5" },
-		  2, 34.0, 37.0, 1, "holders cannot go on",
+		  2, 19.0, 21.5, 1, "holders cannot go on",
 		  "the storers dropped X(4, 18) when told 26: the empty state at a dead end, one recomputation from the start" },
 		// node 13 stopped in a step at 10 s (six all-reduces a step); node 4 goes on past two checkpoints and more
 		// than steps_kept steps, and is killed at 29 s: node 13 comes back in a step whose values are gone
@@ -241,12 +248,13 @@ int suite(const Options &base)
 	// fetched shard was read from storage after); the token before the fault may be late too, by a lost answer
 	// (up to 2.8 s off the pause). (First written 29.5 - 51 s, then 27.5, with a prompt of one chunk: 30.3 s
 	// without loss. The defaults measured on 240 nodes cut it into chunks of 8, 14 in flight: 3.6 s
-	// sooner.)
+	// sooner.) From 19 s since the head went over every shard (from 23.9 before): the token in flight at the fault
+	// comes once shard 5's node is ready, as lost_lo says.
 	{
 		Scenario q{ "q  224 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "14", "--P", "16", "--replicas", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
 			      "300", "--fault", "kill:5@10", "--fault", "kill:229@10" },
-			    2, 23.9, 47.4, 1, "holders cannot go on", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
+			    2, 19.0, 47.4, 1, "holders cannot go on", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
 		for (int n = 324; n < 424; n++) {
 			q.args.push_back("--fault");
 			q.args.push_back("kill:" + std::to_string(n) + "@10");

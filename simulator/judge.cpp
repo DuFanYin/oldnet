@@ -33,8 +33,8 @@
 
 namespace {
 // what a node holds of a request: shard q's partial sums of step i, what stage g hands on after step i,
-// the token of step i, the request
-enum Kind { PART, HID, TOK, REQ };
+// the token of step i, the request, shard q's partial sum of the head of step i (q of a stage before the last)
+enum Kind { PART, HID, TOK, REQ, HEAD };
 using Item = std::tuple<int, int, int32_t>;
 
 // the steps whose tokens a checkpoint carries, from its bytes as the protocol packs a snapshot
@@ -228,11 +228,22 @@ Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) con
 		for (const auto &[n, v] : c.kept.vals) {
 			if (n.kind == V_HIDDEN)
 				holders[{ HID, n.at, n.step }].push_back(x);
-			else if (n.kind == V_PARTIAL)
+			else if (n.kind == V_PARTIAL && n.allreduce == HEAD_ALLREDUCE && !lay.last_stage(n.at))	// the head's, of
+				holders[{ HEAD, n.at, n.step }].push_back(x);						// another stage
+			else if (n.kind == V_PARTIAL) {
 				partials[{ n.at, n.step }].insert(n.allreduce);
-			else if (n.kind == V_SUM)		// stands for every shard's partial sum of that all-reduce
+				if (n.allreduce == HEAD_ALLREDUCE)	// a partner's: made of the shards' whose partner it is
+					for (int q : lay.head_served(n.at))
+						holders[{ HEAD, q, n.step }].push_back(x);
+			}
+			else if (n.kind == V_SUM) {		// stands for every shard's partial sum of that all-reduce
 				for (int kk = 0; kk < lay.P; kk++)
 					partials[{ lay.shard(n.at, kk), n.step }].insert(n.allreduce);
+				if (n.allreduce == HEAD_ALLREDUCE)
+					for (int q = 0; q < S; q++)
+						if (!lay.last_stage(q))
+							holders[{ HEAD, q, n.step }].push_back(x);
+			}
 		}
 		for (const auto &[qi, held] : partials)
 			if ((int)held.size() >= allreduces(qi.first, qi.second))
@@ -310,10 +321,17 @@ Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) con
 					if (in && (g > 0 || rows_reached(x)))
 						can.push_back(x);
 				}
-				for (bool out_ = true; out_ && !can.empty();) {	// those that lack a shard's partial sums go
+				// those that lack a shard's partial sums go; at the last stage, of a step whose head runs, those of
+				// the head of the shards whose partner the node's shard is too: held, or made of no state by a node on
+				// the shard it reaches (another shard's partner, which this one takes the partial sum of, goes if it
+				// lacks its own). Unless the node has the step's token or reaches a node or client that has it: it
+				// stands for the head's sum (a node with it runs the step without the head)
+				for (bool out_ = true; out_ && !can.empty();) {
 					out_ = false;
 					for (size_t a = 0; a < can.size(); a++) {
 						const int x = can[a];
+						const bool head = g == lay.G - 1 && steps.final(i) && !has(x, { TOK, 0, i }) &&
+								  !(client_reached(x) && client_tokens > (size_t)(i - (M - 1)));
 						bool ok = true;
 						for (int kk = 0; kk < lay.P && ok; kk++) {
 							const int q2 = lay.shard(g, kk);
@@ -322,6 +340,15 @@ Simulation::Reach Simulation::fixed_point(uint32_t req_id, uint64_t attempt) con
 							ok = false;
 							for (int y : can)
 								ok = ok || (on(y) == q2 && reach_(x, y));
+						}
+						for (int q2 : head ? lay.head_served(on(x)) : std::vector<int>{}) {
+							if (!ok)
+								break;
+							if (has(x, { HEAD, q2, i }))
+								continue;
+							ok = false;
+							for (int y = 0; y < N && !ok; y++)
+								ok = on(y) == q2 && reach_(x, y);
 						}
 						if (!ok) {
 							can.erase(can.begin() + (long)a);
@@ -431,12 +458,16 @@ Simulation::Times Simulation::times() const
 	// partial sum, wait_in_ms for the input), a datagram, and the answer, a datagram (larger than one, the value
 	// is not in it: the record of a node that has it); once the link has been quiet for quiet_ms its pieces are
 	// pulled from that node, a datagram, and come. (Pieces of it lost, others come, are pulled by piece: sooner.) In
-	// slices, an all-reduce's two in turn: a slice of a partial sum, then a slice of the sum
+	// slices, an all-reduce's two in turn: a slice of a partial sum, then a slice of the sum. The head's partial sum of
+	// a node of another stage, its input lost: pulled by its partner, which has the node pull the input; then the
+	// partner's partial sum, pulled by the last stage (its own bests and those of the shards whose partner it is)
+	const int served = (lay.G - 1 + lay.P - 1) / lay.P;	// the most stages a shard is the partner of
 	auto pull = [&](uint64_t wait, double b) { return 2 * cross(b, 1) + wait + ms_ns(s.quiet_ms) + 3 * cross(link.datagram_max, 1); };
 	auto pulls = [&](int T) {
 		const uint64_t q = ms_ns(s.quiet_ms);
 		const uint64_t a = sliced(T) ? pull(q, slice(T)) + pull(q, own(T) + slice(T)) : pull(q, partial(T));
-		return ar * a + pull(ms_ns(s.wait_in_ms), input(T));
+		return ar * a + pull(ms_ns(s.wait_in_ms), input(T)) +
+		       (lay.G > 1 ? pull(q, 8) + pull(0, (double)host.head_in_bytes) + pull(q, 8.0 * (1 + lay.P * served)) : 0);
 	};
 	// step: its pieces (Simulation::piece_ns), the head's all-reduce's included, on the slowest node, after a step
 	// of each other request (one CPU; theirs taken as chunks), a snapshot and its rows of the tables; its values
@@ -447,6 +478,13 @@ Simulation::Times Simulation::times() const
 	for (double x : slow)
 		slowest = std::max(slowest, x);
 	auto compute = [&](int T) { return piece_ns(T) / 1e9 * (ar + 1) * slowest; };
+	// the head, of a step whose head runs, with more than one stage: the last stage's input to it to each other stage
+	// from its partner (a multicast to each), a shard's rows on the slowest node, each such stage's shards' bests back
+	// to its partner, the partners' partial sums to the last stage, an answer each
+	const uint64_t head = lay.G > 1 ? s_ns(host.head_ms / 1e3 * slowest) + cross((double)host.head_in_bytes, 1) +
+						  cross(8.0, lay.P * served) + cross(8.0 * (1 + lay.P * served), lay.P - 1) +
+						  3 * ms_ns(host.cb_ms)
+					: 0;
 	// a node of stage 0 that does not hold the tables has a step's rows first: a question and its answer a table
 	// (Simulation::rows_ns)
 	auto rows = [&](int T) {
@@ -454,7 +492,7 @@ Simulation::Times Simulation::times() const
 		       cross(12 + 4.0 * T * host.rows_ple, 1) + cross(8 + (double)T * host.rows_ple * host.row_ple_bytes, 1);
 	};
 	auto step = [&](int T) {
-		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot + rows(T) +
+		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot + rows(T) + head +
 			     cross(values(T), per_stage) + (ar + 1) * ms_ns(host.cb_ms) + (sliced(T) ? ar * (cross(0, 1) + ms_ns(host.cb_ms)) : 0);
 		return x + (net.cfg.loss > 0 || net.cfg.late > 0 ? pulls(T) : 0);
 	};

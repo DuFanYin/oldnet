@@ -28,6 +28,7 @@ RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore
 			 });
 		 } })
 {
+	head_th = std::thread([this] { heads(); });
 }
 
 // Every request's thread ends: what it was asked is left (a step under way stops at its next
@@ -36,6 +37,12 @@ RealCompute::RealCompute(const Plan &p, int id_, Loop &l, Endpoint &n, DiskStore
 RealCompute::~RealCompute()
 {
 	slot.stop();		// a load under way lets the CPU go (the requests' threads may wait for it)
+	{
+		std::lock_guard<std::mutex> g(head_mu);
+		head_stop = true;
+	}
+	head_cv.notify_all();
+	head_th.join();
 	for (auto &[k, c] : requests) {
 		push(*c, Op(Op::FORGET), true);
 		dying.push_back(c);
@@ -100,6 +107,15 @@ void RealCompute::compute(Job &&j)
 	Op op(Op::STEP);
 	op.job = std::move(j);
 	push(*c, std::move(op), false);
+}
+
+void RealCompute::head(uint32_t req_id, int32_t step, std::vector<char> &&input)
+{
+	{
+		std::lock_guard<std::mutex> g(head_mu);
+		head_jobs.push_back(HeadJob{ req_id, step, asked_epoch, std::move(input) });
+	}
+	head_cv.notify_all();
 }
 
 void RealCompute::forget(uint32_t req_id)
@@ -182,6 +198,7 @@ void RealCompute::add(uint32_t req_id, uint32_t state_version, int32_t step, uin
 void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 {
 	reap();
+	asked_epoch = load_epoch_;
 	for (auto &[k, c] : requests) {
 		push(*c, Op(Op::FORGET), true);
 		dying.push_back(c);
@@ -194,6 +211,62 @@ void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 				return false;
 		return true;
 	});
+}
+
+// ---------------------------------------------------------------- the head's thread
+
+// The head's rows asked, one at a time: each with the CPU, on the shard of the load epoch it was asked in (none if
+// another is loaded or loading now: the protocol has dropped what it asked of the shard before), the best of them to the
+// protocol (head_made)
+void RealCompute::heads()
+{
+	for (;;) {
+		HeadJob h;
+		{
+			std::unique_lock<std::mutex> g(head_mu);
+			head_cv.wait(g, [&] { return head_stop || !head_jobs.empty(); });
+			if (head_stop)
+				return;
+			h = std::move(head_jobs.front());
+			head_jobs.pop_front();
+		}
+		cpu.lock(Turns::claim(1, h.req_id));
+		std::vector<char> best;
+		const uint32_t epoch = slot.epoch;
+		if (slot.runner && epoch == h.load_epoch && slot.model->has_head)
+			best = head_best((const float *)h.input.data(), h.input.size() / sizeof(float), h.req_id, h.step);
+		cpu.unlock();
+		if (!best.empty())
+			later([epoch, h = std::move(h), best = std::move(best)](NodeProtocol &k) mutable {
+				k.head_made(now_ns(), epoch, h.req_id, h.step, std::move(best));
+			});
+	}
+}
+
+std::vector<char> RealCompute::head_best(const float *input, size_t floats, uint32_t req_id, int32_t step)
+{
+	const Hparams &hp = slot.model->hp;
+	if (floats != (size_t)hp.n_embd) {
+		logf("WRONG: request %u step %d: the head's input of %zu floats, not %d", req_id, step, floats, hp.n_embd);
+		return {};
+	}
+	std::vector<float> logits;
+	slot.runner->head(input, 1, logits);
+	const int rows = (int)(slot.model->head_hi - slot.model->head_lo);
+	if ((int)logits.size() != rows) {
+		logf("WRONG: request %u step %d: %zu logits for %d rows", req_id, step, logits.size(), rows);
+		return {};
+	}
+	int i = 0;
+	slot.runner->outside([&] {	// the best of them: work of the head's, after its graph
+		i = greedy(logits.data(), rows);
+		return (uint64_t)rows * sizeof(float);
+	});
+	const int32_t token = (int32_t)(slot.model->head_lo + i);
+	std::vector<char> best(8);
+	memcpy(best.data(), &token, 4);
+	memcpy(best.data() + 4, &logits[i], 4);
+	return best;
 }
 
 // ---------------------------------------------------------------- a request's thread
@@ -433,12 +506,12 @@ bool RealCompute::take_input(const RequestThread &c, const Job &j, uint32_t load
 }
 
 // The step computed on the shard, the CPU let go at its all-reduces and mid-graph: what it gives the protocol (the
-// hidden state for the next stage, or the step's token: the stage's best, at one more all-reduce) and where its time
-// went (false: left at an all-reduce, or no token)
+// hidden state for the next stage, or at the last stage the head's input and the step's token: the best of every
+// shard's rows of the head, at one more all-reduce) and where its time went (false: left at an all-reduce, or no token)
 bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint32_t load_epoch_, StepIn &in, Done &d, Spent &spent)
 {
 	const Slice &slice = slot.slice;
-	const bool head = slice.head_lo < slice.head_hi, final = head && j.final;
+	const bool last = slot.model->has_head_mix, final = last && j.final;
 	struct Ex : Exchange {
 		RealCompute &rc;
 		RequestThread &c;
@@ -514,32 +587,28 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const Job &j, uint
 	}
 	spent.late = out.times.late;
 	spent.gave = out.times.gave;
-	if (!head)
+	if (!last)
 		d.hidden.assign((const char *)out.hidden.data(), (const char *)(out.hidden.data() + out.hidden.size()));
 	else if (final) {
-		const int rows = (int)(slice.head_hi - slice.head_lo);
-		if ((int)out.logits.size() != rows) {
-			logf("WRONG: request %u step %d: %zu logits for %d rows", c.id, j.step, out.logits.size(), rows);
+		// the head's input to the protocol at once (every other shard's rows take it), then this shard's rows of it
+		later([load_epoch_, req_id = c.id, state_version = j.state_version, step = j.step,
+		       e = std::vector<char>((const char *)out.head_input.data(), (const char *)(out.head_input.data() + out.head_input.size()))](
+			      NodeProtocol &k) mutable { k.hidden_out(now_ns(), load_epoch_, req_id, state_version, step, std::move(e)); });
+		std::vector<char> p = head_best(out.head_input.data(), out.head_input.size(), c.id, j.step);
+		if (p.empty()) {
 			lost(load_epoch_, c.id, j.state_version);
 			return false;
 		}
-		int i = 0;
-		slot.runner->outside([&] {	// the step's own work, after its end
-			i = greedy(out.logits.data(), rows);
-			return (uint64_t)rows * sizeof(float);
-		});
-		int32_t token = (int32_t)(slice.head_lo + i);
-		if (plan.lay.P > 1) {	// the stage's best: one more all-reduce
-			std::vector<char> p(8);
-			memcpy(p.data(), &token, 4);
-			memcpy(p.data() + 4, &out.logits[i], 4);
+		int32_t token;
+		memcpy(&token, p.data(), 4);
+		if (plan.lay.S > 1) {	// every shard's best: one more all-reduce, the head's
 			const uint64_t w0 = now_ns();
 			Given given;
-			const bool ok = wait_sum(c, no, load_epoch_, j, head_allreduce(), std::move(p), 8, given, spent.cpu_waited);
+			const bool ok = wait_sum(c, no, load_epoch_, j, HEAD_ALLREDUCE, std::move(p), 8, given, spent.cpu_waited);
 			spent.waited += now_ns() - w0;
 			if (!ok)
 				return false;
-			const std::vector<char> s = sum_of(c, load_epoch_, j, head_allreduce(), true, std::move(given));
+			const std::vector<char> s = sum_of(c, load_epoch_, j, HEAD_ALLREDUCE, true, std::move(given));
 			if (s.size() != 8) {
 				if (!s.empty())
 					logf("WRONG: request %u step %d: the head's sum of %zu bytes", c.id, j.step, s.size());

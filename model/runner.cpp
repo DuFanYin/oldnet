@@ -261,8 +261,8 @@ struct Runner::StepRun {
 
 	StepRun(Runner &r_, State &st_, const StepIn &in_, StepOut &out_, Exchange *ex_)
 		: r(r_), st(st_), in(in_), out(out_), ex(ex_), m(r_.m), hp(r_.m.hl), T(in_.T), n_past(st_.n_past),
-		  n_end(n_past + T), n_kv(kv_cells(st_, n_end)), E(hp.n_embd), HC(hp.hc), head(m.has_head && !in_.skip_head),
-		  head_flags((head ? 1 : 0) | (in_.all_logits ? 2 : 0))
+		  n_end(n_past + T), n_kv(kv_cells(st_, n_end)), E(hp.n_embd), HC(hp.hc), head(m.has_head_mix && !in_.skip_head),
+		  head_flags((head ? 1 : 0) | (in_.all_positions ? 2 : 0))
 	{
 		for (int il = m.first; il <= m.last; il++)
 			attends = attends || !hp.is_recurrent(il);
@@ -517,6 +517,52 @@ void Runner::step(State &st, const StepIn &in, StepOut &out, Exchange *ex)
 	st.n_past += s.T;
 }
 
+// This node's rows of the head on its input (runner.h): a graph of the product (and its probes), kept for the
+// next of as many tokens; on the Runner's backend, padded as a step's work, settled before the logits go out. Its
+// probes join the last step's.
+void Runner::head(const float *input, int T, std::vector<float> &logits)
+{
+	if (!m.has_head)
+		die("this node has no rows of the head");
+	if (T <= 0 || T > UBATCH)
+		die("the head on %d tokens: 1 to %d", T, UBATCH);
+	if (!head_built || head_T != T || head_probes != probes) {
+		head_built.reset();
+		auto b = std::make_unique<Built>();
+		constexpr size_t cap = 16;	// the input, the product, a probe's copy
+		b->mem.resize(graph_bytes(cap));
+		const ggml_init_params ip = { b->mem.size(), b->mem.data(), true };
+		b->ctx = ggml_init(ip);
+		b->gf = ggml_new_graph_custom(b->ctx, cap, false);
+		Builder bd{ *b, G{ b->ctx, m.hp, T, probes ? &b->named : nullptr }, m.hp, T };
+		bd.out(head_rows_graph(bd.g, m, bd.in(IN_CUR, GGML_TYPE_F32, m.hp.n_embd, T)));
+		for (ggml_tensor *t : b->outs)
+			ggml_build_forward_expand(b->gf, t);
+		for (const auto &[name, t] : b->named)
+			ggml_build_forward_expand(b->gf, t);
+		b->ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
+		if (!ggml_gallocr_alloc_graph(b->ga, b->gf))
+			die("cannot allocate the head's graph");
+		b->bytes = b->mem.size() + ggml_gallocr_get_buffer_size(b->ga, 0);
+		head_built = std::move(b);
+		head_T = T;
+		head_probes = probes;
+	}
+	Built &b = *head_built;
+	pad.resume();
+	ggml_backend_tensor_set(b.in[IN_CUR], input, 0, ggml_nbytes(b.in[IN_CUR]));
+	pad.point();
+	pad.compute(be, b.gf);
+	get(b.outs[0], logits);
+	for (const auto &[name, t] : b.named) {
+		Probe p{ name, { t->ne[0], t->ne[1], t->ne[2], t->ne[3] }, std::vector<float>(ggml_nelements(t)) };
+		ggml_backend_tensor_get(t, p.data.data(), 0, ggml_nbytes(t));
+		out_probes.push_back(std::move(p));
+	}
+	pad.point();
+	pad.settle();
+}
+
 // Without an exchange: the same ops as split layers, with the experts chosen in the graph, all in one
 // graph.
 void Runner::whole(StepRun &s, uint64_t t_start)
@@ -537,10 +583,10 @@ void Runner::whole(StepRun &s, uint64_t t_start)
 			ggml_tensor *cur = g.probe(g.ffn(l, fm.cur, il), "ffn_out", il);
 			res = g.probe(g.hc_combine(res, cur, fm.inject), "l_last", il);
 		}
-		bd.out(s.head ? head_graph(g, m, res, s.in.all_logits) : res);
+		bd.out(s.head ? head_input_graph(g, m, res, s.in.all_positions) : res);
 	}, once);
 	run(s, b, t_start);
-	get(b.outs[0], s.head ? s.out.logits : s.out.hidden);
+	get(b.outs[0], s.head ? s.out.head_input : s.out.hidden);
 }
 
 // With an exchange, a layer is seven graphs cut at its all-reduces (docs/compute.md, Split layers; Allreduce):
@@ -818,18 +864,17 @@ bool Runner::layers(StepRun &s, uint64_t t_start)
 			return false;
 	}
 
-	// the last combine, then the head (this node's rows) and the hidden state (for the next
-	// nodes, and state_hash)
+	// the last combine, then the head's input and the hidden state (for the next nodes, and state_hash)
 	std::unique_ptr<Built> once;
 	Built &f = graph_run(s.key(LAYER_GRAPHS * hp.n_layer, 0, s.head_flags), [&](Builder &bd) {
 		ggml_tensor *r = bd.g.hc_combine(carried(bd, C_RES), bd.in(IN_CUR, GGML_TYPE_F32, E, T), carried(bd, C_FINJ));
 		bd.out(r);
 		if (s.head)
-			bd.out(head_graph(bd.g, m, r, s.in.all_logits));
+			bd.out(head_input_graph(bd.g, m, r, s.in.all_positions));
 	}, once);
 	get(f.outs[0], s.out.hidden);
 	if (s.head)
-		get(f.outs[1], s.out.logits);
+		get(f.outs[1], s.out.head_input);
 	if (diag) {
 		state_hash = 1469598103934665603ull;	// FNV-1a over the words of the hidden state: equal
 		for (float x : s.out.hidden) {		// on the nodes of a split layer

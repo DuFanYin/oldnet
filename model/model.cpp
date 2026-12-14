@@ -217,7 +217,7 @@ namespace {
 struct Holding {
 	int first = 0, last = -1;
 	int64_t head_lo = 0, head_hi = 0;
-	bool has_embd = false, has_head = false;
+	bool has_embd = false, has_head = false, has_head_mix = false;
 	int P = 1, rank = 0;
 	bool has_layers() const { return first <= last; }
 };
@@ -241,13 +241,12 @@ Holding holding(const Hparams &hp, const Slice &slice)
 		die("head rows %lld-%lld out of 0-%d", (long long)h.head_lo, (long long)h.head_hi, hp.n_vocab);
 	h.has_embd = h.has_layers() && h.first == 0;
 	h.has_head = h.head_lo < h.head_hi;
+	h.has_head_mix = has_last;
 	h.P = slice.P;
 	h.rank = slice.rank;
 	const int P = h.P, rank = h.rank;
 	if (!h.has_layers() && !h.has_head)
 		die("a node needs layers or rows of the head");
-	if (h.has_layers() && h.has_head && !(has_last && (P > 1 || (h.head_lo == 0 && h.head_hi == hp.n_vocab))))
-		die("a node with layers holds the head only with the last layer and all of it (unless split)");
 	// split layers (Hparams::splits: share() dies unless the layers split so)
 	if (rank < 0 || rank >= P || (P > 1 && !h.has_layers()))
 		die("split over %d nodes: rank %d, %s", P, rank, h.has_layers() ? "layers" : "no layers");
@@ -262,8 +261,10 @@ WeightSpec spec_of(const Hparams &hp, const Holding &h, bool private_mem)
 		int il;
 		if (sscanf(name.c_str(), "blk.%d.", &il) == 1)
 			return il >= h.first && il <= h.last;
-		if (name.rfind("output", 0) == 0)
+		if (name == "output.weight")
 			return h.has_head;
+		if (name.rfind("output", 0) == 0)	// the head's mix
+			return h.has_head_mix;
 		return false;
 	};
 	spec.cut = [hp, h](const std::string &n) { return node_cut(hp, n, h.P, h.rank, h.head_lo, h.head_hi); };
@@ -294,6 +295,7 @@ bool Model::load(const std::string &path, const Slice &slice, bool private_mem, 
 	head_hi = h.head_hi;
 	has_embd = h.has_embd;
 	has_head = h.has_head;
+	has_head_mix = h.has_head_mix;
 	P = h.P;
 	rank = h.rank;
 	hl = hp.share(P);
@@ -310,12 +312,13 @@ bool Model::load(const std::string &path, const Slice &slice, bool private_mem, 
 		ple = ple || (l >= first && l <= last);
 	tables[TAB_EMBD] = table_info(g, TAB_EMBD, has_embd);
 	tables[TAB_PLE] = table_info(g, TAB_PLE, ple);
-	if (has_head) {
+	if (has_head_mix) {
 		out_norm = w.get("output_hc_norm.weight");
 		out_down = w.get("output_hc_down.weight");
 		out_up = w.get("output_hc_up.weight");
-		output = w.get("output.weight");
 	}
+	if (has_head)
+		output = w.get("output.weight");
 	L.assign(hp.n_layer, LayerW{});
 	for (int il = first; il <= last; il++) {
 		auto t = [&](const char *n) { return w.find(strf("blk.%d.%s", il, n)); };
@@ -533,16 +536,13 @@ Slice shard_slice(const Stages &st, int P, int g, int k, int64_t n_vocab)
 	slice.last = st.end(g) - 1;
 	slice.P = P;
 	slice.rank = k;
-	if (g == G - 1)
-		std::tie(slice.head_lo, slice.head_hi) = head_rows(P, k, n_vocab);
-	else
-		slice.head_lo = slice.head_hi = 0;
+	std::tie(slice.head_lo, slice.head_hi) = head_rows(G * P, g * P + k, n_vocab);
 	return slice;
 }
 
-std::pair<int64_t, int64_t> head_rows(int P, int k, int64_t n_vocab)
+std::pair<int64_t, int64_t> head_rows(int S, int q, int64_t n_vocab)
 {
-	return { n_vocab * k / P, n_vocab * (k + 1) / P };
+	return { n_vocab * q / S, n_vocab * (q + 1) / S };
 }
 
 std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials, size_t added, bool head, std::string &why)
@@ -552,21 +552,25 @@ std::vector<char> reduce_partials(const std::vector<std::vector<char>> &partials
 	if (head)
 		added = 0;
 	for (const auto &p : partials)
-		if (head ? p.size() != 8 : p.size() < added || added % sizeof(float)) {
+		if (head ? p.empty() || p.size() % 8 : p.size() < added || added % sizeof(float)) {
 			why = "a partial sum of " + std::to_string(p.size()) + " bytes, " +
-			      (head ? std::string("not 8") : "of which " + std::to_string(added) + " to add");
+			      (head ? std::string("not of bests of 8") : "of which " + std::to_string(added) + " to add");
 			return {};
 		}
 	if (head) {
-		size_t best = 0;
-		for (size_t r = 1; r < partials.size(); r++) {
-			float l, b;
-			memcpy(&l, partials[r].data() + 4, 4);
-			memcpy(&b, partials[best].data() + 4, 4);
-			if (l > b)
-				best = r;
-		}
-		return partials[best];
+		const char *best = partials[0].data();
+		for (const auto &p : partials)
+			for (size_t o = 0; o < p.size(); o += 8) {
+				int32_t t, bt;
+				float l, bl;
+				memcpy(&t, p.data() + o, 4);
+				memcpy(&l, p.data() + o + 4, 4);
+				memcpy(&bt, best, 4);
+				memcpy(&bl, best + 4, 4);
+				if (l > bl || (l == bl && t < bt))
+					best = p.data() + o;
+			}
+		return std::vector<char>(best, best + 8);
 	}
 	std::vector<char> out;
 	std::vector<const float *> in;

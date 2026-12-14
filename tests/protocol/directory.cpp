@@ -20,7 +20,10 @@ void test_directory()
 	auto check = [&] {
 		for (int q = 0; q < lay.S; q++) {
 			const int g = lay.stage(q), k = lay.rank(q);
-			auto neighbour = [&](int s) { return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k)); };
+			auto neighbour = [&](int s) {	// (the head's: the stage's partner, or the shards whose partner q is)
+				return s >= 0 && (lay.stage(s) == g || s == lay.shard(g + 1, k) || s == lay.shard(g - 1, k) ||
+						  (!lay.last_stage(q) && s == lay.head_from(g)) || lay.head_serves(q, s));
+			};
 			CHECK(d.holders(q) == scan([&](int, const DirectoryEntry &e) { return e.shard == q && e.ready; }));
 			CHECK(d.neighbours(q) == scan([&](int n, const DirectoryEntry &e) { return neighbour(e.shard) || neighbour(lay.home(n)); }));
 			CHECK(d.checkpoint_holders(q) ==

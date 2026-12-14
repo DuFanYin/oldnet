@@ -104,7 +104,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 	b.memory = memory;
 	b.chunks_in_flight = set.chunks_in_flight;
 	b.steps_in_flight = set.steps_in_flight;
-	b.udp = udp_bufs(lay, link, set, c.partial_most_token, c.hand_token);
+	b.udp = udp_bufs(lay, link, set, c.partial_most_token, c.hand_token, c.embd_token);
 	b.udp.max = sock;
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
 	// before, from one with none, until the division is the same as the one before (twice, as a rule)
@@ -151,7 +151,7 @@ Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, co
 		     uint64_t memory, const SocketMax &sock, const Stages *given)
 {
 	const int ctx = set.ctx > 0 ? set.ctx : 2048;
-	ModelCosts c = model_costs(g, lay.P, ctx, set.chunk_len);
+	ModelCosts c = model_costs(g, lay.P, lay.S, ctx, set.chunk_len);
 	c.graph_cap = graph_cap < 0 ? GRAPH_CAP : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
 	const int wanted = std::max(set.chunks_in_flight, 1);
 	// the values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest

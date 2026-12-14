@@ -1,7 +1,7 @@
 // What a node of a layout holds of the model, by layer, and the division of the layers among the stages by it.
 //
-// A node of stage g of G stages of P nodes holds its share of the stage's layers (split_cut), and on the last
-// stage its rows of the head (head_rows): its weights, as Weights::load allocates them (held_bytes), a
+// A node of stage g of G stages of P nodes holds its share of the stage's layers (split_cut), its shard's rows of
+// the head (head_rows: V / (G P) of them) and on the last stage the head's mix: its weights, as Weights::load allocates them (held_bytes), a
 // request's state of those layers (layer_state), and while it loads, the loader's buffers (load_buffers). The
 // tables a step reads a few rows of (tables.h) are in its storage, not its memory: they are counted as what it
 // stores, and neither as memory nor as what a token reads.
@@ -21,7 +21,8 @@
 #include "model/model.h"
 #include "model/weights.h"
 
-// What one of P nodes holds of each layer and of the head (on the last stage), the most of the P ranks
+// What one of P nodes holds of each layer and of the head, the most of the P ranks (of the head's rows, of the S
+// shards)
 struct ModelCosts {
 	struct Part {
 		uint64_t held = 0;	// weights in the node's memory
@@ -51,7 +52,10 @@ struct ModelCosts {
 	uint64_t shared_token = 0;	// the shared expert's rows on the node and the experts' sum
 	uint64_t route_token = 0;	// the router's choice of the summed logits (graph R): its probabilities, their order,
 					// the chosen ones' weights
-	uint64_t head_token = 0;	// the head's: this node's logits of a token and its residual stream normed
+	uint64_t head_token = 0;	// the head's input (the last graph's, on the last stage): the mix of a token's
+					// residual streams (output_hc_*), bounded as a layer's mixes (act_token)
+	uint64_t head_graph = 0;	// the head's rows' graph (Runner::head, kept beside the others): its metadata,
+					// a token's input, its quantized copy and the node's logits
 	uint64_t combine_token = 0;	// the last graph's residual combine: its weights a token, as a sigmoid and doubled
 					// (G::hc_combine)
 	uint64_t embd_token = 0;	// layer 0's: a token's embedding
@@ -67,16 +71,19 @@ struct ModelCosts {
 	int kpool = 1;			// QSA's cells a pooled block: a step's graphs are of how many it completes
 	uint64_t graph_cap = UINT64_MAX;	// the plan's cap on the graphs kept (UINT64_MAX: none)
 	std::vector<Part> layer;	// by layer
-	Part head;			// the head's part on a node of the last stage
+	Part head_rows;			// a node's rows of the head (output.weight's), on every stage
+	Part head_mix;			// the head's mix (output_hc_*), on the last stage
 	std::vector<int64_t> ple_layers;
 	uint64_t embd_table = 0, ple_table = 0;	// the tables' bytes: in the storage of the nodes with layer 0, the
 						// PLE layer
 	int n_layer() const { return (int)layer.size(); }
 };
-// of the model g's tensors, for P nodes a stage and a state of ctx positions; dies unless the model splits so
-ModelCosts model_costs(const GgufModel &g, int P, int ctx, int tokens);
+// of the model g's tensors, for P nodes a stage of S shards in all (G P) and a state of ctx positions; dies unless
+// the model splits so
+ModelCosts model_costs(const GgufModel &g, int P, int S, int ctx, int tokens);
 
-// What a node of a stage of layers [a, b) holds (with the head if b is the last layer's end)
+// What a node of a stage of layers [a, b) holds (its rows of the head, and the head's mix if b is the last layer's
+// end)
 struct StageCost {
 	int layers = 0;
 	uint64_t held = 0, experts = 0, read = 0, state = 0, tables = 0;
@@ -94,11 +101,12 @@ struct StageCost {
 // graph A, the mixer's projections (mixer_token), the recurrent state copied whole (a recurrent layer's) or the
 // pooled keys, mask and scores (a QSA layer's, at the longest context); in graph R, the FFN's summed input and the router's choice of its logits;
 // in graph C, its input, a token's experts (mx of them on the node) and the shared expert's rows; in the last,
-// the residual stream, the partial sum, the combine's weights and on the head the logits. Measured with
+// the residual stream, the partial sum, the combine's weights and on the last stage the head's input. Measured with
 // pad-bench --graphs, every graph kept after every step of 8 layouts at 1 to 2048 positions (14 x 16's first,
-// second and last stages, 24 x 8's layers 11-12, layers 11-12 at 1, 2 and 16 nodes, 2 x 2's last; 73553 in all):
-// each within these; graph C with the shared expert alone and the last graph of a decode step exactly, the rest
-// by 1.6% (whole layers at P = 1) or more, the PLE layer's first graph at a decode step by 3.6%.
+// second and last stages, 24 x 8's layers 11-12, layers 11-12 at 1, 2 and 16 nodes, 2 x 2's last; 76708 in all,
+// the head's graph among them): each within these; graph C with the shared expert alone and the last graph of a
+// decode step off the last stage exactly, the rest by 1.6% (whole layers at P = 1) or more, the head's graph by
+// 3.1% (2 x 2's, V/4 rows), the last stage's last graph by 21.4% (its head input bounded as the mixes).
 constexpr uint64_t PLE_TOKEN = 165u << 10;	// the PLE layer's graph a token (its rows' products, measured)
 uint64_t graph_attn_mix(const ModelCosts &c, int il, int T);
 uint64_t graph_ple(const ModelCosts &c, int il, int T);	// as its layer's attention mix's, which holds more of it
@@ -130,8 +138,8 @@ uint64_t graphs_kept(const ModelCosts &c, int a, int b);
 // What a step takes besides the kept graphs (model/runner.h, GraphStats): the Runner's scratch, the metadata of a
 // graph as it is built (graph_meta) and the allocator's buffer of the largest graph not kept; one graph built to
 // be kept and refused beside the cache's cap, run once, as large; and its table rows (StepRun: those of a step's
-// tokens as read, one buffer for both tables, and as floats). The largest graph: of the graphs above, of a
-// prompt's chunk or a decode step.
+// tokens as read, one buffer for both tables, and as floats); and the graph of its rows of the head, which the
+// Runner keeps (head_graph). The largest graph: of the graphs above, of a prompt's chunk or a decode step.
 uint64_t scratch_bytes(const ModelCosts &c, int a, int b);
 
 // The page tables of a process holding `mapped` bytes: 8 bytes a page of 4 KiB, and 72 KiB besides (their upper

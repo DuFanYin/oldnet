@@ -12,6 +12,12 @@
 // also lets the CPU go mid-graph, between two ops, when one to go first waits for it (model/runner.h's
 // Turn; with threads 1, on a CPU backend of the request's own).
 //
+// At the last stage a step whose head runs gives the head's input to the protocol (hidden_out) as soon as it is made,
+// then computes the shard's rows of the head and waits at the head's all-reduce for every shard's best of its rows
+// (HEAD_ALLREDUCE: the last stage's partial sums, each its shard's best and those of the stages it is the partner of). On a node of another stage the protocol asks for the shard's rows on that input (head): one thread
+// computes them, a request's at a time, each with the CPU as a step of one token of its request (of equal claims the
+// first asked: a request's head and its step are not asked of a node at once, its step waiting for the token).
+//
 // forget, restore and load leave what was asked before them: a step under way stops at its next
 // all-reduce (its state is given up), and one between its last all-reduce and its end finishes and calls back
 // as usual (the protocol drops what is not of its request's state version and load epoch). A shard
@@ -42,6 +48,7 @@ struct RealCompute : Compute {
 	NodeProtocol *protocol = nullptr;
 
 	void compute(Job &&j) override;
+	void head(uint32_t req_id, int32_t step, std::vector<char> &&input) override;
 	void add(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials) override;
 	void sum_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum) override;
 	void add_slice(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, uint32_t slice,
@@ -167,9 +174,21 @@ private:
 	{
 		later([load_epoch_, req_id, state_version](NodeProtocol &k) { k.lost(now_ns(), load_epoch_, req_id, state_version); });
 	}
-	// the number of the head's all-reduce, after the shard's layers' (model/runner.h: allreduce_number)
-	uint32_t head_allreduce() const
-	{
-		return allreduce_number(slot.model->hp, plan.lay.P, slot.slice.first, slot.slice.last + 1, 0);
-	}
+	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
+	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)
+	std::vector<char> head_best(const float *input, size_t floats, uint32_t req_id, int32_t step);
+	// the head's rows asked of a node of a stage before the last (head), in the load epoch they were asked in
+	struct HeadJob {
+		uint32_t req_id = 0;
+		int32_t step = 0;
+		uint32_t load_epoch = 0;
+		std::vector<char> input;
+	};
+	uint32_t asked_epoch = 0;		// the loop's: the load epoch of the last load asked
+	std::mutex head_mu;
+	std::condition_variable head_cv;
+	std::deque<HeadJob> head_jobs;
+	bool head_stop = false;
+	std::thread head_th;
+	void heads();				// the head's thread
 };

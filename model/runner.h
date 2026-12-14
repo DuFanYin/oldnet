@@ -1,4 +1,4 @@
-// One forward step of one sequence through a node's layers (or its rows of the output head).
+// One forward step of one sequence through a node's layers; a node's rows of the output head on its input.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -38,8 +38,9 @@ struct StepIn {
 	const int32_t *tokens = nullptr;	// the T token ids: needed with the embeddings or the PLE layer
 	const float *hidden = nullptr;		// [n_embd, hc, T] from the node before; null on the first node
 	int T = 0;
-	bool all_logits = false;		// last node: logits of every position, else of the last one
-	bool skip_head = false;			// a node with the head: no logits (a prompt piece before the last)
+	bool all_positions = false;		// the last layer's node: the head's input of every position, else
+						// of the last one
+	bool skip_head = false;			// ... no head's input (a prompt piece before the last)
 	Turn *turn = nullptr;			// the CPU shared with other states' steps (above)
 	bool again = false;			// the state's next step is of as many tokens (a generated token's
 						// step but the last, a prompt's chunk followed by one of its length):
@@ -59,8 +60,9 @@ struct StepTimes {
 };
 
 struct StepOut {
-	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head ran
-	std::vector<float> logits;		// [head rows, 1 or T] if this node has the head
+	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head's input was made
+	std::vector<float> head_input;		// [n_embd, 1 or T] on the last layer's node (head_input_graph),
+						// which every node's rows of the head take (Runner::head)
 	bool left = false;			// the exchange said to leave the step, or a table's rows
 						// could not be had: the state is half written and nothing
 						// came out (it is to be dropped)
@@ -75,7 +77,7 @@ struct StepOut {
 // T]: an all-gather; the value [n_embd, T]); the mixer's partial sum; the FFN mix's projection down, as the
 // attention's; the FFN's input, put together as the mixer's, then the router's logits of that share's inputs, added
 // ([n_expert, T]); the experts' partial sum, the shared expert's rows with them. AR_KINDS: how many kinds. A step's
-// are numbered in its order from 0, the head's after them (allreduce_number).
+// are numbered in its order from 0 (allreduce_number), below the head's (protocol/msg.h: HEAD_ALLREDUCE).
 enum Allreduce { AR_PLE, AR_ATTN_MIX, AR_ATTN_IN, AR_MIXER, AR_FFN_MIX, AR_FFN_IN, AR_EXPERTS, AR_KINDS };
 // all-reduce k's value: its floats a token
 int64_t allreduce_floats(const Hparams &hp, int k);
@@ -89,7 +91,7 @@ int64_t allreduce_partial_floats(const Hparams &hp, int P, int k);
 // with P > 1 (with 1 its layer is computed whole, as llama.cpp computes it)
 bool has_allreduce(const Hparams &hp, int P, int il, int k);
 // the number of layer il's all-reduce k in a step of the layers from first: the step's all-reduces counted in their
-// order from 0. Of layer last + 1 and k 0: the head's, after the layers' (as many as they have)
+// order from 0. Of layer last + 1 and k 0: how many the step has
 uint32_t allreduce_number(const Hparams &hp, int P, int first, int il, int k);
 // A split layer's graphs, in the order its step runs them, cut at its all-reduces and at the router's choice
 // (runner.cpp, Runner::layers): their keys' places (graph_cache.h) are LAYER_GRAPHS a layer, LAYER_GRAPHS * il and
@@ -192,12 +194,18 @@ struct Runner {
 	// One step. Without an exchange (a node holding whole layers) the step is one graph. With one
 	// (split layers: Model::P nodes per layer, any P including 1) every layer is seven graphs, its six
 	// all-reduces (Allreduce) through ex between them, and the PLE layer with P > 1 one graph and all-reduce more
-	// before them (runner.cpp). The head, if this
-	// node has rows of it, gives their logits. Not for a state whose step is under way (waiting in
+	// before them (runner.cpp). On the last layer's node it gives the head's input (unless skip_head), which
+	// its rows of the head take as every node's do (head). Not for a state whose step is under way (waiting in
 	// an all-reduce or mid-graph, the caller having let another state's step use the Runner). A state is
 	// stepped on one Runner, which keeps graphs of its tensors until it goes away: a state goes
 	// away under the same lock as its steps, never while its step is under way.
 	void step(State &st, const StepIn &in, StepOut &out, Exchange *ex = nullptr);
+
+	// This node's rows of the head (Model::has_head) on its input [n_embd, T] (StepOut::head_input of the last
+	// layer's node): their logits [rows, T]. Of no state: between steps, or while a step waits (at an all-reduce or
+	// mid-graph, another thread holding the Runner), on the Runner's backend; its CPU padded as a step's and
+	// settled before it returns. The graph of the last T is kept (one: a decode step's).
+	void head(const float *input, int T, std::vector<float> &logits);
 
 	// A step followed by one of as many tokens (StepIn::again: decode steps, a prompt's chunks of one
 	// length) keeps its graphs: the next step's graph in the same place and of the same shape is run
@@ -207,8 +215,15 @@ struct Runner {
 	// graph_cap line, runtime/plan.h).
 	size_t graph_cap = GRAPH_CAP;
 	GraphStats graph_stats() const;
-	// each graph kept: its key and itself (pad-bench's --graphs)
+	// each graph kept: its key and itself (pad-bench's --graphs); the head's, kept apart (null: none built), and its
+	// tokens
 	void each_kept(const std::function<void(const GraphKey &, const Built &)> &f) const;
+	const Built *head_graph(int *T = nullptr) const
+	{
+		if (T)
+			*T = head_T;
+		return head_built.get();
+	}
 
 private:
 	// the metadata of graphs as they are built and the allocator of those not kept, reused from step to
@@ -217,6 +232,9 @@ private:
 	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
 	StepTimes times;		// the step being run (put aside while it waits in an all-reduce)
+	std::unique_ptr<Built> head_built;	// head's graph, of head_T tokens, with probes or not
+	int head_T = 0;
+	bool head_probes = false;
 	std::unique_ptr<FileRows> file_rows;	// made when first wanted, if rows is not set
 	RowSource &row_source();
 

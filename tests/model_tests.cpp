@@ -779,8 +779,8 @@ static void test_pad_mapped()
 
 // ---- the division of the layers among stages
 
-// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1, the head
-// heavy to hold and light to read
+// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1, a node's rows of the
+// head, the head's mix heavy to hold and light to read
 static ModelCosts made_up(int L, unsigned seed)
 {
 	ModelCosts c;
@@ -797,9 +797,10 @@ static ModelCosts made_up(int L, unsigned seed)
 	c.tokens = 2;
 	c.act_token = 5;
 	c.graph_meta = 11;
-	c.head = {};
-	c.head.held = 22;
-	c.head.read = 6;
+	c.head_rows.held = 4;
+	c.head_rows.read = 4;
+	c.head_mix.held = 22;
+	c.head_mix.read = 6;
 	c.ple_layers = { 1 };
 	c.embd_table = 100;
 	c.ple_table = 1000;
@@ -809,7 +810,7 @@ static ModelCosts made_up(int L, unsigned seed)
 // Against every division of L layers into G stages, with a node's memory none, one that only the lightest fit,
 // more, and less than any: of those whose heaviest node fits it (with none given or none fitting, of the
 // lightest), the slowest stage's pace (a layer one, the PLE layer two) as fast as any, then the stage that reads
-// most of a chunk (the head left out) as light as any of those, then the heaviest node as light as any, then the
+// most of a chunk (the head's rows and mix left out) as light as any of those, then the heaviest node as light as any, then the
 // least sum of those reads' squares, and of the divisions that do all four, the one whose last stage begins
 // earliest (then the stage before it, ...)
 static void test_divide_layers()
@@ -831,7 +832,7 @@ static void test_divide_layers()
 						uint64_t pace = 0, most = 0, peak = 0, sq = 0;
 						for (int k = 0; k < G; k++) {
 							const StageCost s = stage_cost(c, first[k], first[k + 1]);
-							const uint64_t read = s.read - (k == G - 1 ? c.head.read : 0);
+							const uint64_t read = s.read - c.head_rows.read - (k == G - 1 ? c.head_mix.read : 0);
 							const bool ple = first[k] <= 1 && first[k + 1] > 1;
 							pace = std::max(pace, (uint64_t)s.layers + (ple ? 1 : 0));
 							most = std::max(most, read);
@@ -867,12 +868,14 @@ static void test_divide_layers()
 			}
 		}
 	CHECK(faster > 0);	// the memory does choose faster divisions, not only the lightest
-	// a stage holds the tables of its layers (in its storage), which it reads no more of a token
+	// a stage holds the tables of its layers (in its storage), which it reads no more of a token; every stage its rows
+	// of the head, the last the head's mix
 	const ModelCosts c = made_up(4, 7);
 	const StageCost s0 = stage_cost(c, 0, 1), s1 = stage_cost(c, 1, 3), s2 = stage_cost(c, 3, 4);
 	CHECK(s0.tables == 100 && s1.tables == 1000 && s2.tables == 0);
-	CHECK(s1.read == c.layer[1].read + c.layer[2].read && s1.held == c.layer[1].held + c.layer[2].held);
-	CHECK(s2.held == c.layer[3].held + 22 && s2.read == c.layer[3].read + 6 && s2.layers == 1);
+	CHECK(s0.held == c.layer[0].held + 4 && s0.read == c.layer[0].read + 4);
+	CHECK(s1.read == c.layer[1].read + c.layer[2].read + 4 && s1.held == c.layer[1].held + c.layer[2].held + 4);
+	CHECK(s2.held == c.layer[3].held + 22 + 4 && s2.read == c.layer[3].read + 6 + 4 && s2.layers == 1);
 	// a step's scratch at P 1 (one graph a step): the graphs' metadata and two of the largest graph's buffer, a
 	// layer's (its recurrent state and per token the activations, the PLE rows on the PLE layer) with the
 	// residual stream beside, per token
@@ -931,7 +934,7 @@ static void test_graphs_kept()
 	c.shared = false;	// no shared expert: no graph C of none of the routed ones
 	CHECK(graphs_kept(c, 2, 3) == decode + 2 * 314 - 2 * 14);
 	c.shared = true;
-	// the last stage: the head's logits in a decode step's last graph (twice: a QSA block completed or not)
+	// the last stage: the head's input in a decode step's last graph (twice: a QSA block completed or not)
 	const uint64_t last = graphs_kept(c, 3, 4);
 	c.head_token = 1000;
 	CHECK(graphs_kept(c, 3, 4) == last + 2 * 1000);
@@ -951,6 +954,9 @@ static void test_graphs_kept()
 	c.rows_raw_ple = 2;
 	CHECK(scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) && scratch_bytes(c, 1, 2) == s1 + 8 * (7 + 2));
 	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4) && scratch_bytes(c, 2, 3) == s2);
+	c.head_graph = 50;	// the graph of its rows of the head, on every stage
+	CHECK(scratch_bytes(c, 2, 3) == s2 + 50 && scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4) + 50);
+	c.head_graph = 0;
 	// the PLE layer split (P 2) has a graph more, bounded as its attention mix's graph: on a chunk (no QSA blocks, the
 	// larger kind) the PLE rows in both and the residual streams in the PLE graph, a token
 	c.kpool = 1;

@@ -16,6 +16,7 @@
 // by this node too for the next two poll periods, it alone; when most of the nodes that take a value are,
 // this node pushes it as the pusher does. By then the records say who is the lowest.
 #include <algorithm>
+#include <climits>
 
 #include "protocol/node.h"
 
@@ -223,15 +224,15 @@ void NodeProtocol::late(RequestState &c, int src, uint64_t born, size_t bytes, i
 // multicast reaches only the nodes of the stage in the sender's domain, and each of the others gets a copy of
 // its own, in the same datagrams. One domain (as before them) changes nothing.
 //
-// Node x on shard q: the nodes of the other shards of q's stage in another domain than x's (into away), and
-// whether one is in x's: one the directory has, or one whose home shard is on the stage (early on the
+// Node x on shard q, a multicast to stage g: the nodes of g's shards (but q) in another domain than x's (into away),
+// and whether one is in x's: one the directory has, or one whose home shard is on the stage (early on the
 // directory may not have them yet)
-bool NodeProtocol::near_and_away(int x, int q, std::vector<int> &away) const
+bool NodeProtocol::near_and_away(int x, int q, int g, std::vector<int> &away) const
 {
-	const int d = lay.domain_of(x), g = lay.stage(q);
+	const int d = lay.domain_of(x);
 	bool near = lay.homes_in(d, g) > (lay.stage(lay.home(x)) == g ? 1 : 0);
 	for (int r = 0; r < lay.P; r++) {
-		if (r == lay.rank(q))
+		if (lay.shard(g, r) == q)
 			continue;
 		for (int y : directory.holders(lay.shard(g, r)))
 			if (y == x)
@@ -244,6 +245,21 @@ bool NodeProtocol::near_and_away(int x, int q, std::vector<int> &away) const
 	return near;
 }
 
+// Among the nodes a value went to (Value::sent, pushed), a multicast to stage g: -1 - g. Node x's stage's: the
+// multicast that reaches it (x on the shard the directory has, or its home shard: early on the directory may not
+// have it yet; INT_MIN: x is no node)
+static int mc_key(int g)
+{
+	return -1 - g;
+}
+int NodeProtocol::mc_of(int x) const
+{
+	if (x < 0 || x >= lay.N)
+		return INT_MIN;
+	const int32_t q = x == id ? shard : directory[x].shard >= 0 ? directory[x].shard : lay.home(x);
+	return q >= 0 ? mc_key(lay.stage(q)) : INT_MIN;
+}
+
 // A value sent to a node is on its way until it has left this node's link up (as this node reckons it): it is
 // not sent to that node again before. After that, the node it went to judges by its own link what came (R4).
 bool NodeProtocol::in_flight(const Value &v, int x) const
@@ -251,14 +267,14 @@ bool NodeProtocol::in_flight(const Value &v, int x) const
 	auto a = v.sent.find(x);
 	if (a != v.sent.end() && now < a->second)
 		return true;
-	a = v.sent.find(-1);	// the multicast
+	a = v.sent.find(mc_of(x));	// the multicast to its stage
 	return a != v.sent.end() && now < a->second && lay.multicast_reaches(id, x);
 }
 
-// this node's push of the value went to x (by itself, or the multicast), not an answer to it
+// this node's push of the value went to x (by itself, or the multicast to its stage), not an answer to it
 bool NodeProtocol::sent_there(const Value &v, int x) const
 {
-	return v.pushed.count(x) || (v.pushed.count(-1) && lay.multicast_reaches(id, x));
+	return v.pushed.count(x) || (v.pushed.count(mc_of(x)) && lay.multicast_reaches(id, x));
 }
 
 void NodeProtocol::gone_to(Value &v, int x)
@@ -392,23 +408,78 @@ std::vector<Msg> NodeProtocol::pushed_pieces(const RequestState &c, const Name &
 	return ps;
 }
 
-// an all-reduce's partial sum whole, or this node's slice of its sum: to the stage (multicast), and the same pieces to
-// each node of the stage in another domain that this node pushes to (pushes_to); what the stage hands on: to the nodes of this rank in the next stage.
-// A node that pushes only by rule L sends it to the nodes it pushes to, or, most of those that take it being among
-// them, as the pusher.
+// What this node made, to the nodes that take it: an all-reduce's partial sum whole, or this node's slice of its sum,
+// to the stage (push_to_stage); the head's partial sum of a stage before the last, to its stage's partner
+// (Layout::head_from); what the stage hands on, to the nodes of this rank in the next stage, in turn; the last stage's
+// input to the head, to each stage this shard is the partner of, as a partial sum to its stage.
 void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 {
 	if (set.pushers <= 0)
 		return;
 	const int g = lay.stage(shard), k = lay.rank(shard);
+	if (head_partial(n) && !lay.last_stage(shard)) {
+		push_to_shard(c, n, v, lay.head_from(g));
+		return;
+	}
+	if (n.kind == V_HIDDEN && g == lay.G - 1) {
+		for (int s = k; s < lay.G - 1; s += lay.P)
+			push_to_stage(c, n, v, s);
+		return;
+	}
+	if (n.kind != V_HIDDEN) {
+		push_to_stage(c, n, v, g);
+		return;
+	}
+	push_to_shard(c, n, v, lay.shard(g + 1, k));
+}
+
+// Value n to the nodes of shard q, in turn (what a stage hands on, a datagram of each value to each node in turn),
+// by the pushers to the takers of their domain and those pushed_by gives, and by rule L
+void NodeProtocol::push_to_shard(RequestState &c, const Name &n, Value &v, int q)
+{
+	const std::vector<int> takers = directory.holders(q);
+	// as a pusher: to the takers of its own domain (here), to those pushed_by gives
+	const bool here = pushes_to(c, id, n, id);
+	const std::vector<int> mine = pushed_by(c, id, n, takers);
+	const bool by_rule_l = !here && mine.empty();
+	bool all = !by_rule_l;
+	const std::vector<int> only = push_to(c, takers, all);
+	if (!all && only.empty())
+		return;
+	if (by_rule_l && all)
+		counts.pushed_rule_l_all++;
+	// to: every taker (rule L: most of them pulled it late), else those it pushes to as a pusher, and rule L's
+	std::vector<int> to = by_rule_l && all ? takers : mine;
+	for (int x : only)
+		if (std::find(to.begin(), to.end(), x) == to.end())
+			to.push_back(x);
+	const Msg m = value_msg(c, n, v);
+	std::vector<int> xs;	// only to the nodes still there (push_there; a node not heard from pulls what it lacks)
+	for (int x : to)
+		if (!set.push_there || there(x))
+			xs.push_back(x);
+	std::vector<InTurn> in_turn;
+	for (int x : xs)
+		in_turn.push_back({ x, &m, parity_to(c, n, x) });
+	send_in_turn(in_turn);
+	for (int x : xs) {
+		count_push(by_rule_l, m.data.size());
+		gone_to(v, x);
+		v.pushed.insert(x);
+	}
+	v.out = up.free_at();
+}
+
+// Value n to the nodes of stage s's shards (but this node's): to the stage (multicast), and the same pieces to each
+// node of it in another domain that this node pushes to (pushes_to). A node that pushes only by rule L sends it to the
+// nodes it pushes to, or, most of those that take it being among them, as the pusher.
+void NodeProtocol::push_to_stage(RequestState &c, const Name &n, Value &v, int s)
+{
 	std::vector<int> takers;
-	if (n.kind == V_HIDDEN)
-		takers = directory.holders(lay.shard(g + 1, k));
-	else
-		for (int r = 0; r < lay.P; r++)
-			if (r != k)
-				for (int x : directory.holders(lay.shard(g, r)))
-					takers.push_back(x);
+	for (int r = 0; r < lay.P; r++)
+		if (lay.shard(s, r) != shard)
+			for (int x : directory.holders(lay.shard(s, r)))
+				takers.push_back(x);
 	// as a pusher: to the takers of its own domain (here), to those pushed_by gives
 	const bool here = pushes_to(c, id, n, id);
 	const std::vector<int> mine = pushed_by(c, id, n, takers);
@@ -433,35 +504,21 @@ void NodeProtocol::push(RequestState &c, const Name &n, Value &v)
 		gone_to(v, x);
 		v.pushed.insert(x);
 	};
-	if (!all || n.kind == V_HIDDEN) {
-		std::vector<int> xs;
+	if (!all) {
 		for (int x : to)
 			if (!skip(x))
-				xs.push_back(x);
-		if (n.kind == V_HIDDEN) {
-			std::vector<InTurn> in_turn;
-			for (int x : xs)
-				in_turn.push_back({ x, &m, parity_to(c, n, x) });
-			send_in_turn(in_turn);
-			for (int x : xs) {
-				count_push(by_rule_l, m.data.size());
-				gone_to(v, x);
-				v.pushed.insert(x);
-			}
-		} else
-			for (int x : xs)
 				one(x);
 	} else {
 		std::vector<int> away;
-		const bool near = !lay.several_domains() || near_and_away(id, shard, away);
+		const bool near = !lay.several_domains() || near_and_away(id, shard, s, away);
 		if (near && (here || by_rule_l)) {
 			count_push(by_rule_l, m.data.size());
 			std::vector<Msg> ps = pushed_pieces(c, n, m, id);
 			for (const Msg &p : ps)
 				up.sent(now, p.data.size());
-			net.multicasts(std::move(ps));
-			gone_to(v, -1);
-			v.pushed.insert(-1);
+			net.multicasts(std::move(ps), s);
+			gone_to(v, mc_key(s));
+			v.pushed.insert(mc_key(s));
 		}
 		for (int x : away) {
 			if (skip(x) || std::find(to.begin(), to.end(), x) == to.end())
@@ -486,11 +543,16 @@ void NodeProtocol::made_value(RequestState &c, const Name &n, Value &v)
 // usable, at the step before the one that makes it: computing that step or waiting for its input): told when it is
 // made (keep_promises). So the node that asked learns of it when it is made, without asking again and again. A
 // promise lapses when the state goes (drop_state) or passes the step without it.
+// The head's partial sum of a shard of another stage than the last is of no state: promised by a node that is ready,
+// whatever its state, which then pulls the head's input (wanted); it lapses once the last stage has done the step
+// (trim_heads).
 void NodeProtocol::promise(RequestState &c, const Name &n, int src, bool ask)
 {
-	if (src >= lay.N || !usable(c) || !makes(shard, n) || c.state.done != n.step - 1 || beyond(c, n))
+	const bool heads = !lay.last_stage(shard);	// this node's partial sums of the head are of no state
+	if (src >= lay.N || !makes(shard, n) ||
+	    (heads && head_partial(n) ? !ready : !usable(c) || c.state.done != n.step - 1 || beyond(c, n)))
 		return;
-	std::erase_if(c.kept.promised, [&](const auto &p) { return p.first.step <= c.state.done; });
+	std::erase_if(c.kept.promised, [&](const auto &p) { return !(heads && head_partial(p.first)) && p.first.step <= c.state.done; });
 	bool &a = c.kept.promised[n][src];
 	a = a || ask;
 }

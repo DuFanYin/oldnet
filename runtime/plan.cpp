@@ -141,8 +141,9 @@ Plan read_plan(const std::string &path)
 		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
 	if (!p.division.empty() && (int)p.division.size() != G - 1)
 		die("plan %s: a division of %d stages: %d first layers, not %zu", path.c_str(), G, G - 1, p.division.size());
-	if (P > 1 && p.multicast_port <= 0)
-		die("plan %s: %d shards a stage need multicast (a multicast line with a port)", path.c_str(), P);
+	if (G * P > 1 && p.multicast_port <= 0)
+		die("plan %s: %d shards need multicast (a multicast line with a port): a stage's partial sums, and the head's "
+		    "input to each stage, go to the stage so", path.c_str(), G * P);
 	if (p.threads > 1 && p.dev.padded())
 		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
 	// the device's numbers are the plan's (src/emulator/devices.py), none taken for granted here

@@ -60,9 +60,17 @@ struct Layout {
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }
 	bool first_stage(int q) const { return q / P == 0; }
 	bool last_stage(int q) const { return q / P == G - 1; }
+	// The head (protocol/msg.h, HEAD_ALLREDUCE): stage g's partner (g < G - 1), the last stage's shard of rank g mod P,
+	// a stage to each rank in turn. Its nodes push the stage the head's input and take the best of each of the stage's
+	// shards' rows of it. The shards of the stages the last stage's shard q is the partner of, in shard order (none
+	// for q of another stage); last shard a is the partner of shard b's stage
+	int head_from(int g) const { return shard(G - 1, g % P); }
+	std::vector<int> head_served(int q) const;
+	bool head_serves(int a, int b) const { return last_stage(a) && !last_stage(b) && head_from(stage(b)) == a; }
 	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the same rank's of the stages
-	// before and after (the last stage and stage 0 are adjacent); none for a q that is no shard. The nodes on them
-	// are q's nodes' neighbours (Directory::neighbours). (Near is of nodes: in one domain, same_domain.)
+	// before and after (the last stage and stage 0 are adjacent), and the head's: its stage's partner, or, of a shard
+	// of the last stage, the shards of the stages it is the partner of; none for a q that is no shard. The nodes on
+	// them are q's nodes' neighbours (Directory::neighbours). (Near is of nodes: in one domain, same_domain.)
 	std::vector<int> neighbour_shards(int q) const;
 	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
 

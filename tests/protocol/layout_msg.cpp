@@ -34,17 +34,33 @@ void test_layout()
 	CHECK(lay.stage(7) == 1 && lay.rank(7) == 3 && lay.shard(1, 3) == 7);
 	CHECK(lay.shard(3, 2) == 2 && lay.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
 	CHECK(lay.first_stage(3) && !lay.first_stage(4) && lay.last_stage(8) && !lay.last_stage(7));
-	// the shards a shard exchanges values with: its stage's, the same rank's of the stages before and after
+	// the head's partner of stage g: the last stage's shard of rank g mod P; the shards it is the partner of
+	CHECK(lay.head_from(0) == 8 && lay.head_from(1) == 9);
+	CHECK(lay.head_served(8) == (std::vector<int>{ 0, 1, 2, 3 }) && lay.head_served(9) == (std::vector<int>{ 4, 5, 6, 7 }) &&
+	      lay.head_served(10).empty() && lay.head_served(1).empty());
+	CHECK(lay.head_serves(9, 6) && !lay.head_serves(8, 6) && !lay.head_serves(6, 9) && !lay.head_serves(9, 10));
+	// the shards a shard exchanges values with: its stage's, the same rank's of the stages before and after (stage 0
+	// is next to the last), and the head's: its stage's partner (here the same rank's of the next stage, or another),
+	// or the shards of the stages it is the partner of
 	CHECK(lay.neighbour_shards(5) == (std::vector<int>{ 1, 4, 5, 6, 7, 9 }));
-	CHECK(lay.neighbour_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));	// stage 2's: stage 0 is next to it
+	CHECK(lay.neighbour_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));
+	CHECK(lay.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3, 5, 8, 9 }) && !lay.neighbours(1, 6) && !lay.neighbours(1, 10));
+	CHECK(lay.neighbour_shards(8) == (std::vector<int>{ 0, 1, 2, 3, 4, 8, 9, 10, 11 }));
+	CHECK(lay.neighbour_shards(9) == (std::vector<int>{ 1, 4, 5, 6, 7, 8, 9, 10, 11 }));
+	// stages over ranks: a partner of several stages, every shard's neighbours as few whatever the network
+	const Layout tall = ring_layout(7, 2, 14, 1, 0);
+	CHECK(tall.head_served(12) == (std::vector<int>{ 0, 1, 4, 5, 8, 9 }) && tall.head_served(13) == (std::vector<int>{ 2, 3, 6, 7, 10, 11 }));
+	for (int q = 0; q < tall.S; q++)
+		CHECK(tall.neighbour_shards(q).size() <= (size_t)(tall.last_stage(q) ? 2 + 2 + 6 : 2 + 2 + 1));
 	for (int a = 0; a < lay.S; a++)
 		for (int b = 0; b < lay.S; b++) {
 			const std::vector<int> na = lay.neighbour_shards(a);
 			CHECK(lay.neighbours(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && lay.neighbours(a, b) == lay.neighbours(b, a));
 		}
 	CHECK(!lay.neighbours(-1, 0) && !lay.neighbours(0, 12));
-	const Layout two = ring_layout(2, 2, 8, 2, 0);	// two stages: before and after are one
-	CHECK(two.neighbour_shards(3) == (std::vector<int>{ 1, 2, 3 }) && two.neighbours(0, 2) && !two.neighbours(0, 3));
+	const Layout two = ring_layout(2, 2, 8, 2, 0);	// two stages: before and after are one; stage 0's partner, rank 0's
+	CHECK(two.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3 }) && two.neighbour_shards(3) == (std::vector<int>{ 1, 2, 3 }) &&
+	      two.neighbours(0, 2) && !two.neighbours(0, 3));
 }
 
 static std::vector<int> lengths(const RequestSteps &d)
@@ -143,8 +159,9 @@ void test_packing()
 	r.requests = { Said{ 1, 4, 17, true, true }, Said{ 2, 1ULL << 40, NO_STATE, false, false, true }, Said{ 9, 1, -1, true } };
 	r.heard = { HeardOf{ 4, 120, 3, true, 2u << 20 | 1, 41, true, Said{ 1, 4, 16, false, false, true } },
 		    HeardOf{ 6, -1, -1, false, 0, 0, false, Said{} } };
+	// a whole state's copy where an all-reduce's number would be (allreduce_or_copy)
 	const std::vector<Name> names = { Name{ V_PARTIAL, 3, 5, 12 }, Name{ V_HIDDEN, 0, 2, 12 }, Name{ V_TOKEN, 0, 0, 30 },
-					  Name{ V_REQ, 0, 0, 0 } };
+					  Name{ V_REQ, 0, 0, 0 }, Name{ V_STATE, 0, 4, 9, 0, 3 } };
 	Record r2;
 	std::vector<Name> names2;
 	const std::vector<char> d = pack_record(r, names);
@@ -157,6 +174,9 @@ void test_packing()
 	CHECK(unpack_record(pack_record(Record{}), r2, names2) && same(Record{}, r2) && names2.empty());
 
 	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
+	// ... with an answer's bits on its kind too
+	CHECK(unpack_names(pack_names({ Name{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9, 0, 200 } }), names2) && names2.size() == 1 &&
+	      names2[0].copy == 200 && names2[0].allreduce == 0);
 	// a client's poll: the nodes it asks of, and the holders it tells (C2); no holders, no section of them
 	PollData pd{ { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } } }, pd2;
 	const std::vector<char> pp = pack_poll(pd);

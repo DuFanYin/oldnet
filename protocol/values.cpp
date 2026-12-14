@@ -47,8 +47,10 @@ Msg NodeProtocol::value_msg(const RequestState &c, const Name &n, const Value &v
 	Msg m = msg(K_VALUE, c.id, c.attempt);
 	set_name(m.h, n, v.final, v.again);
 	m.h.aux2 = (uint32_t)(top(c) + 1);	// how far the last stage is in this attempt, as the sender knows
-	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing.on && c.computing.step == n.step)
-		m.h.aux = c.computing.allreduces_done;		// how far this node is in that step
+	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
+	// stage: made of the last stage's input, in no step of its own)
+	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && sum_stage(n) == lay.stage(shard) && c.computing.on && c.computing.step == n.step)
+		m.h.aux = c.computing.allreduces_done;
 	m.h.pos = v.pos;
 	m.h.T = v.T;
 	m.data = v.data;
@@ -173,17 +175,19 @@ void NodeProtocol::value_in(RequestState &c, Msg &&m)
 		return;
 	if (m.h.aux2)
 		c.heard.top = std::max(c.heard.top, (int32_t)m.h.aux2 - 1);
-	// only what this shard takes: what the stage before hands on; the other shards' partial sums of its
-	// stage's all-reduces (its own partial sum it computes itself: its state comes of it), or their slices of
-	// this node's rank; their sum, or its slices
+	// only what this shard takes: what the stage before hands on (and before the last stage, the last stage's input to
+	// the head); the other shards' partial sums of its stage's all-reduces (its own partial sum it computes itself: its
+	// state comes of it), or their slices of this node's rank, and at the last stage the head's of the shards whose
+	// partner it is; their sum, or its slices
 	const int g = lay.stage(shard);
 	switch (n.kind) {
 	case V_HIDDEN:
-		if (g == 0 || n.at != g - 1)
+		if (!head_input(n) && (g == 0 || n.at != g - 1))
 			return;
 		break;
 	case V_PARTIAL:
-		if (n.at < 0 || n.at >= lay.S || lay.stage(n.at) != g || n.at == shard || (n.slice && n.slice != lay.rank(shard) + 1))
+		if (n.at < 0 || n.at >= lay.S || sum_stage(n) != g || n.at == shard || (n.slice && n.slice != lay.rank(shard) + 1) ||
+		    (head_partial(n) && !lay.last_stage(n.at) && !lay.head_serves(shard, n.at)))
 			return;
 		break;
 	case V_SUM:
@@ -221,10 +225,10 @@ void NodeProtocol::value_in(RequestState &c, Msg &&m)
 	if (!piece_in(c, n, m))
 		return;
 	if (n.kind == V_SUM)		// the sum stands for the partial sums (a slice of it, for that slice of them)
-		for (int kk = 0; kk < lay.P; kk++)
-			if (lay.shard(g, kk) != shard) {
-				c.kept.vals.erase(Name{ V_PARTIAL, n.allreduce, lay.shard(g, kk), n.step, n.slice });
-				c.kept.coming.erase(Name{ V_PARTIAL, n.allreduce, lay.shard(g, kk), n.step, n.slice });
+		for (int32_t q : ar_shards(g, n.allreduce))
+			if (q != shard) {
+				c.kept.vals.erase(Name{ V_PARTIAL, n.allreduce, q, n.step, n.slice });
+				c.kept.coming.erase(Name{ V_PARTIAL, n.allreduce, q, n.step, n.slice });
 			}
 	Value v;
 	v.data = std::move(m.data);
@@ -240,6 +244,7 @@ void NodeProtocol::value_in(RequestState &c, Msg &&m)
 		shape_in(c, M, last);
 	}
 	c.kept.vals[n] = std::move(v);
+	head_next(c);
 	advance(c);
 }
 
@@ -317,6 +322,8 @@ bool NodeProtocol::piece_in(RequestState &c, const Name &n, Msg &m)
 // of its last piece say, would begin it anew, every other piece taken for lost and pulled again).
 bool NodeProtocol::takes(const RequestState &c, const Name &n, const Msg &m) const
 {
+	if (head_input(n))
+		return !c.kept.vals.count(n) && takes_head_input(c, n.step);
 	if (!c.state.held || c.kept.vals.count(n))
 		return false;
 	const int g = lay.stage(shard);
@@ -355,6 +362,14 @@ bool NodeProtocol::takes(const RequestState &c, const Name &n, const Msg &m) con
 	return bytes <= (size_t)set.ahead_kb * 1024;
 }
 
+// The head's input of step i, on a node of a stage before the last: taken while its rows of it are to be computed, of no
+// state: the node is ready (its shard's rows are there), has not made its partial sum of the head of that step nor is
+// making it, and the last stage has not done the step (it has the step's token then: nobody waits for it)
+bool NodeProtocol::takes_head_input(const RequestState &c, int32_t i) const
+{
+	return ready && c.head.step != i && !c.kept.vals.count(Name{ V_PARTIAL, HEAD_ALLREDUCE, shard, i }) && top(c) < i;
+}
+
 // R4, pulled: the value if this node has it, whoever pulls; else its record, with the names. Pulled
 // partial sums of an all-reduce whose sum it has, it gives the sum, once. A value asked about (WANT_ASK) that
 // is larger than a datagram, or asked only to say about (WANT_SAY), is not given: the record says the node has it
@@ -377,12 +392,14 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 		answer(src, std::move(a), reliable);
 	};
 	// a value this node has, as w wants it. Of one it made, pulled by a node that had none of it: rule L's
-	// evidence, if that node waited for it since before the value should have come (late)
+	// evidence, if that node waited for it since before the value should have come (late). The head's input a node of
+	// another stage comes to only when its partial sum of the head is pulled from it: its pull is the evidence
 	auto give_value = [&](const Want &w, const Name &vn, Value &v, bool made_here) {
 		Name said = w.name;
 		const bool fits = v.data.size() <= (size_t)link.datagram_max;
+		const bool head_in = vn.kind == V_HIDDEN && vn.at == lay.G - 1 && lay.last_stage(shard);
 		if (made_here && v.mine && (w.how == WANT_ALL || (w.how == WANT_ASK && fits)))
-			late(c, src, std::max(v.born, v.out), v.data.size(), waited, sent_there(v, src));
+			late(c, src, std::max(v.born, v.out), v.data.size(), head_in ? -1 : waited, sent_there(v, src));
 		if (in_flight(v, src))
 			said.kind |= NAME_COMING;
 		else if ((w.how == WANT_ASK && !fits) || w.how == WANT_SAY)
@@ -460,7 +477,7 @@ void NodeProtocol::pull_msg(RequestState &c, const Msg &m)
 			// pulls has the rest of it), when this node has it still (its own: summed); wanted whole or asked
 			// about, the sum, once for all of the all-reduce's partial sums wanted
 			const bool partial = n.kind == V_PARTIAL && n.at >= 0 && n.at < lay.S;
-			const Name s{ V_SUM, n.allreduce, partial ? lay.stage(n.at) : 0, n.step, n.slice };
+			const Name s{ V_SUM, n.allreduce, partial ? sum_stage(n) : 0, n.step, n.slice };
 			const bool by_sum = partial && (w.how != WANT_THESE || !c.kept.vals.count(n)) && c.kept.vals.count(s);
 			auto it = c.kept.vals.find(n);
 			if (it != c.kept.vals.end() && !by_sum) {	// a slice of the sum: made here, this node's rank's
@@ -502,7 +519,16 @@ std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 	std::vector<Name> out;
 	if (fetching(c))	// C6: the checkpoint it takes
 		out.push_back(Name{ V_CHECKPOINT, 0, shard, best_source(c).step });
-	if (!ready || !c.state.held)
+	if (!ready)
+		return out;
+	// before the last stage: the head's input of a step whose partial sum of the head this node promised (a node of
+	// its stage's partner pulled it from this one), not made nor being made, the last stage not past it. Of no state
+	if (shard >= 0 && !lay.last_stage(shard))
+		for (const auto &[n, by] : c.kept.promised)
+			if (head_partial(n) && n.at == shard && n.step > top(c) && c.head.step != n.step && !c.kept.vals.count(n) &&
+			    !c.kept.vals.count(Name{ V_HIDDEN, 0, lay.G - 1, n.step }))
+				out.push_back(Name{ V_HIDDEN, 0, lay.G - 1, n.step });
+	if (!c.state.held)
 		return out;
 	const int g = lay.stage(shard), k = lay.rank(shard);
 	if (c.computing.on) {
@@ -511,12 +537,23 @@ std::vector<Name> NodeProtocol::wanted(const RequestState &c) const
 		if (j < 0)
 			return out;
 		if (!c.computing.sliced) {
-			if (c.computing.adding != j && !c.kept.vals.count(Name{ V_SUM, (uint8_t)j, g, s }))
-				for (int kk = 0; kk < lay.P; kk++) {
-					const Name n{ V_PARTIAL, (uint8_t)j, lay.shard(g, kk), s };
-					if (kk != k && !c.kept.vals.count(n))
+			if (c.computing.adding != j && !c.kept.vals.count(Name{ V_SUM, (uint8_t)j, g, s })) {
+				// a partner's partial sum of the head is made of the shards' whose partner it is (try_sum)
+				if (!c.computing.head_rows.empty() && !c.kept.vals.count(Name{ V_PARTIAL, (uint8_t)j, shard, s }))
+					for (int32_t q : lay.head_served(shard))
+						if (!c.kept.vals.count(Name{ V_PARTIAL, (uint8_t)j, q, s }))
+							out.push_back(Name{ V_PARTIAL, (uint8_t)j, q, s });
+				for (int32_t q : ar_shards(g, (uint32_t)j)) {
+					const Name n{ V_PARTIAL, (uint8_t)j, q, s };
+					if (q != shard && !c.kept.vals.count(n))
 						out.push_back(n);
 				}
+				// the head's: or the step's token, which stands for its sum (try_sum). A node of the last stage that
+				// has it runs the step without the head and makes no partial sum of it (advance): those that
+				// lack it take it from such a node, or from a client
+				if (j == HEAD_ALLREDUCE && token_of(c, s) == NO_TOKEN)
+					out.push_back(Name{ V_TOKEN, 0, 0, s });
+			}
 			return out;
 		}
 		// in slices: this node's rank's slice of the other shards' partial sums, unless it has that slice of the
@@ -588,16 +625,29 @@ int32_t NodeProtocol::sent_from(const Name &n) const
 		return n.at;
 	case V_SUM:
 		return n.slice >= 1 && n.slice <= lay.P && n.at >= 0 && n.at < lay.G ? lay.shard(n.at, n.slice - 1) : -1;
-	case V_HIDDEN:
+	case V_HIDDEN:		// the head's input: from its stage's partner
+		if (head_input(n))
+			return lay.head_from(lay.stage(shard));
 		return n.at >= 0 && n.at < lay.G ? lay.shard(n.at, lay.rank(shard)) : -1;
 	default:
 		return -1;
 	}
 }
 
-// Whom to pull a value from. First: the nodes that make it on the shard it comes to this node from (sent_from), the
-// nodes of this node's own shard, a token's clients. Wide: every node of the stage that makes it and of the stage
-// that takes it.
+// The shards whose partial sums all-reduce j of stage g adds, in the order they are added: the stage's, by rank (the
+// head's: the last stage's, each with the best of the shards whose partner it is)
+std::vector<int32_t> NodeProtocol::ar_shards(int g, uint32_t allreduce) const
+{
+	std::vector<int32_t> out;
+	for (int kk = 0; kk < lay.P; kk++)
+		out.push_back(lay.shard(allreduce == HEAD_ALLREDUCE ? lay.G - 1 : g, kk));
+	return out;
+}
+
+// Whom to pull a value from. First: the nodes that make it on the shard it comes to this node from (sent_from; the
+// head's input, its stage's partner), the nodes of this node's own shard, a token's clients. Wide: every node of the
+// stage that makes it and of the stage that takes it (of the head's partial sum of a shard of another stage, the
+// nodes of that shard; of its input, every node of the last stage: they make the same bits).
 std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, bool wide) const
 {
 	const int g = lay.stage(shard), k = lay.rank(shard);
@@ -608,7 +658,7 @@ std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, boo
 	switch (n.kind) {
 	case V_PARTIAL:
 	case V_SUM:
-		if (!wide && sent_from(n) >= 0)
+		if ((!wide || head_partial(n)) && sent_from(n) >= 0)
 			add(directory.holders(sent_from(n)));
 		break;
 	case V_HIDDEN:
@@ -637,8 +687,8 @@ std::vector<int> NodeProtocol::targets(const RequestState &c, const Name &n, boo
 // done; within the step being computed, an all-reduce that has its sum.
 bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 {
-	if (!c.state.held || !makes(shard, n))
-		return false;
+	if (!c.state.held || !makes(shard, n) || (head_partial(n) && !lay.last_stage(shard)))	// the head's: made again of its
+		return false;										// input, of no state
 	if (c.state.done >= n.step)
 		return true;
 	return (n.kind == V_PARTIAL || n.kind == V_SUM) && c.computing.on && c.computing.step == n.step &&
@@ -649,11 +699,17 @@ bool NodeProtocol::beyond(const RequestState &c, const Name &n) const
 // usable state are all beyond it (at least one), and every other node that can be has
 // answered too, none with the value. Then nobody has it and nobody will compute it again.
 // A token is never at one: a node of the last stage whose state is beyond a step has its token
-// (the step gave it; a state taken whole comes with the tokens).
+// (the step gave it; a state taken whole comes with the tokens). Nor is the head's input on a node of another stage,
+// nor the head's partial sum: of a shard of another stage, of no state, any node of the shard makes it again of the
+// input, which the last stage keeps (a node not there for it is one for the shard's step after too); of a shard of the
+// last stage, a node of it beyond the step has the step's token, which stands for the head's sum (try_sum), and the
+// node waiting for them pulls it too (wanted).
 bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 {
 	if (n.kind == V_CHECKPOINT)	// every holder that is there has said it has not (checkpoints.cpp)
 		return checkpoint_dead_end(c, n);
+	if (head_input(n) || head_partial(n))
+		return false;
 	auto it = c.wait.no.find(n);
 	if (n.kind != V_PARTIAL && n.kind != V_HIDDEN && n.kind != V_SUM)
 		return false;
@@ -684,9 +740,15 @@ bool NodeProtocol::dead_end(const RequestState &c, const Name &n) const
 // pusher did not know of yet: each all-reduce before is waited for otherwise); so is each slice of its sum. A
 // slice of shard q's partial sum whose all-reduce's slice of the sum that q's nodes make is here (or coming): they had
 // it. And this stage's input of a step whose all-reduce a node of this stage told of: that node had it. And a value
-// that a node making it has passed (made_by): it made it before what came from it.
+// that a node making it has passed (made_by): it made it before what came from it. The head's input of a step whose
+// partial sum of the head a node asked this one for: the node that asked made it (it is of the stage's partner, in
+// its head's all-reduce).
 bool NodeProtocol::made(const RequestState &c, const Name &n) const
 {
+	if (head_input(n))
+		for (const auto &[p, by] : c.kept.promised)
+			if (head_partial(p) && p.step == n.step)
+				return true;
 	if ((n.kind == V_PARTIAL || n.kind == V_SUM) && n.step == c.heard.told_step && n.allreduce < c.heard.told_allreduces)
 		return true;
 	for (const auto &[x, o] : c.heard.made_by)
@@ -705,7 +767,7 @@ bool NodeProtocol::made(const RequestState &c, const Name &n) const
 		return true;
 	int g;
 	if (n.kind == V_PARTIAL)
-		g = lay.stage(n.at);
+		g = sum_stage(n);
 	else if (n.kind == V_SUM)
 		g = n.at;
 	else if (n.kind == V_HIDDEN)
@@ -724,18 +786,22 @@ bool NodeProtocol::made(const RequestState &c, const Name &n) const
 }
 
 // The order in which a node makes a request's values: by step; in a step by all-reduce, its partial sum (or its
-// slices) before the slice of the sum its shard makes; what its stage hands on after the step's all-reduces. -1: a
-// value not pushed when made (a token goes by its own way; a sum whole only when pulled; a checkpoint)
+// slices) before the slice of the sum its shard makes; what its stage hands on after the step's all-reduces, and on
+// a stage before the last its partial sum of the head after that (made of the last stage's input, after the step);
+// the last stage's input to the head before its partial sum of the head, after its other all-reduces. -1: a value
+// not pushed when made (a token goes by its own way; a sum whole only when pulled; a checkpoint)
 int64_t NodeProtocol::making_order(const Name &n) const
 {
 	const int64_t s = (int64_t)n.step << 10;
 	switch (n.kind) {
 	case V_PARTIAL:
+		if (head_partial(n) && n.at >= 0 && n.at < lay.S && !lay.last_stage(n.at))
+			return s | 1023;
 		return s | ((int64_t)n.allreduce << 1);
 	case V_SUM:
 		return n.slice ? s | ((int64_t)n.allreduce << 1) | 1 : -1;
 	case V_HIDDEN:
-		return s | 1023;
+		return s | (n.at == lay.G - 1 ? (HEAD_ALLREDUCE << 1) - 1 : 1022);
 	default:
 		return -1;
 	}
@@ -858,7 +924,7 @@ uint64_t NodeProtocol::wait_of(const Name &n) const
 Name NodeProtocol::in_group(const Name &n) const
 {
 	if (n.kind == V_PARTIAL && n.at >= 0 && n.at < lay.S)
-		return Name{ V_SUM, n.allreduce, lay.stage(n.at), n.step };
+		return Name{ V_SUM, n.allreduce, sum_stage(n), n.step };
 	return n;
 }
 
@@ -1203,7 +1269,7 @@ void NodeProtocol::pull_pieces(RequestState &c)
 Name NodeProtocol::pulled_as(const RequestState &c, const Name &n) const
 {
 	if (n.kind == V_PARTIAL && n.at >= 0 && n.at < lay.S) {
-		const Name s{ V_SUM, n.allreduce, lay.stage(n.at), n.step, n.slice };
+		const Name s{ V_SUM, n.allreduce, sum_stage(n), n.step, n.slice };
 		const auto f = c.wait.from.find(s);
 		if (c.kept.coming.count(s) && (f == c.wait.from.end() || !f->second.round))
 			return s;
@@ -1223,8 +1289,8 @@ bool NodeProtocol::has_by_evidence(const RequestState &c, const Name &n, int x) 
 	const int32_t q = directory[x].shard;
 	if (n.kind == V_HIDDEN)
 		return lay.stage(q) == n.at && p->second.done >= n.step;
-	if (n.kind == V_PARTIAL || n.kind == V_SUM)
-		return lay.stage(q) == (n.kind == V_SUM ? n.at : lay.stage(n.at)) && p->second.done >= n.step;
+	if (n.kind == V_PARTIAL || n.kind == V_SUM)	// (the head's: the last stage's sum stands for it)
+		return lay.stage(q) == (n.kind == V_SUM ? n.at : sum_stage(n)) && p->second.done >= n.step;
 	return false;
 }
 
@@ -1236,14 +1302,15 @@ bool NodeProtocol::has_by_evidence(const RequestState &c, const Name &n, int x) 
 std::vector<int> NodeProtocol::ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has,
 					 const std::function<bool(int)> &busy) const
 {
-	return ::ask_order(std::move(v), lay.N, order_start(id, thing), [this](int x) { return hears(x); }, has,
+	return ::ask_order(std::move(v), lay.N, order_start(id, thing), [this](int x) { return x < lay.N && directory[x].contact.both_ways(set, now); }, has,
 			   [&](int x) { return lay.same_domain(id, x); }, busy);
 }
 
 // R3: what this node made stays for steps_kept steps (a prompt's chunks: chunks_kept): each all-reduce's
 // sum, what its stage hands on, and its own latest partial sum (summed drops it at the next all-reduce's sum: the
 // nodes it went to may still pull pieces of it after this node's step is done). What it took of a step done goes:
-// the nodes that made it keep it. A checkpoint coming in pieces stays: it is of no step of this node's.
+// the nodes that made it keep it. A checkpoint coming in pieces stays: it is of no step of this node's. The head's
+// values of no state go by the last stage's steps alone (trim_heads).
 void NodeProtocol::trim(RequestState &c)
 {
 	c.kept.trimmed = top(c);
@@ -1251,12 +1318,31 @@ void NodeProtocol::trim(RequestState &c)
 	for (auto it = c.kept.vals.begin(); it != c.kept.vals.end();) {
 		const Name &n = it->first;
 		const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g) || (n.kind == V_PARTIAL && n.at == shard);
-		if (made ? n.step <= top(c) - keep_of(c, n.step, it->second.T) : n.step <= c.state.done)
+		if (!head_value(n) && (made ? n.step <= top(c) - keep_of(c, n.step, it->second.T) : n.step <= c.state.done))
 			it = c.kept.vals.erase(it);
 		else
 			++it;
 	}
-	std::erase_if(c.kept.coming, [&](const auto &k) { return k.first.kind != V_CHECKPOINT && k.first.step <= c.state.done; });
+	std::erase_if(c.kept.coming, [&](const auto &k) {
+		return k.first.kind != V_CHECKPOINT && !head_value(k.first) && k.first.step <= c.state.done;
+	});
+	trim_heads(c);
+}
+
+// The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
+// the head goes once the last stage has done its step (it has the token then), as do the promises of that step's
+// partial sum of the head; this node's partial sum of the head stays as long as what it made (R3)
+void NodeProtocol::trim_heads(RequestState &c)
+{
+	if (shard < 0 || lay.last_stage(shard))
+		return;
+	const int32_t top_ = top(c);
+	std::erase_if(c.kept.vals, [&](const auto &kv) {
+		const Name &n = kv.first;
+		return head_value(n) && n.step <= (head_input(n) ? top_ : top_ - keep_of(c, n.step, kv.second.T));
+	});
+	std::erase_if(c.kept.coming, [&](const auto &k) { return head_input(k.first) && k.first.step <= top_; });
+	std::erase_if(c.kept.promised, [&](const auto &p) { return head_value(p.first) && p.first.step <= top_; });
 }
 
 // the bytes of values this node has, at their most: at a step's end, and when an all-reduce's partial sums are

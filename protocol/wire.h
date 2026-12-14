@@ -30,7 +30,9 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 19;	// 19: a step's all-reduces numbered in its order, the PLE layer's
+constexpr uint16_t MSG_VERSION = 20;	// 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
+					// gives it the head's input and takes its shards' bests, the last
+					// stage sums its partners'), a whole state's copy named (Name::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
 					// split with one of its own (model/runner.h: allreduce_number); 18: a
 					// partial sum's own bytes first, not added (a share of a value put
 					// together), its slices of what is added after them; 17: a value's

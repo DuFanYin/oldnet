@@ -25,8 +25,9 @@
 //   message does not fit waits, and TCP holds its sender back.
 // What all of it holds at most is runtime/budget.h's network_bound.
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
-// - multicast: to the stage this node is on (join_group), looped back to the host's other processes when the
-//   plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
+// - multicast: to a stage's group (that of the stage this node is on, which it takes part in: join_group; the last
+//   stage's, the head's partial sums; another stage's, the head's input), looped back to the host's other
+//   processes when the plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
 //   protocol sends a value larger than a datagram in pieces of one: protocol/pieces.h).
 // - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
 //   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
@@ -66,7 +67,7 @@ struct Endpoint : Net {
 
 	void send(int to, Msg &&m) override;
 	void datagram(int to, Msg &&m) override;
-	void multicast(Msg &&m) override;
+	void multicast(Msg &&m, int g) override;
 	void wake_at(uint64_t t) override;	// on_wake, at t (a node: NodeProtocol::woken)
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;

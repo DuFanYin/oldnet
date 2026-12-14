@@ -39,12 +39,16 @@ struct UdpBufs {
 	int64_t in = 0, out = 0, multicast = 0;	// bytes as the kernel counts them (twice what it is asked)
 	SocketMax max;				// the device's: no buffer is asked, or forced, beyond them
 };
-// in: a chunk's input from the stage before; out: what the stage hands on, to each node of this rank in the next
-// stage, and a partial sum; multicast (P > 1): the other P - 1 shards' partial sums of one all-reduce. sum_token,
-// hand_token: the largest partial sum a token, what a stage hands on a token (model/budget.h,
-// ModelCosts: partial_most_token, hand_token);
-// 0: the values' sizes not known (a client: what it takes is datagrams alone)
-UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token);
+// in: a chunk's input from the stage before, and on a partner of the head (protocol/layout.h, head_from) its
+// stages' shards' best of their rows, a datagram each; out: what the stage hands on, to each node of this rank in
+// the next stage, and a partial sum; multicast (more than one shard): the other P - 1 shards' partial sums of one
+// all-reduce, and the head's (protocol/msg.h, HEAD_ALLREDUCE): on the last stage the other P - 1 partners' (each
+// its rows' best and its stages' shards', 8 bytes each), on another stage the head's input from its partner.
+// sum_token, hand_token, head_token: the largest partial sum a
+// token, what a stage hands on a token, the head's input (model/budget.h, ModelCosts: partial_most_token,
+// hand_token, embd_token); 0: the values' sizes not known (a client: what it takes is datagrams alone)
+UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token,
+		 uint64_t head_token);
 // Whether b's buffers fit the device's limits (b.max): a UDP socket's in and multicast what may be asked to
 // receive, out to send, a TCP connection's TCP_BUF and a fetch's FETCH_BUF each way (the kernel counts twice what
 // is asked: a buffer of x bytes asks x / 2 of the limit). "" if they do (or the limits are not said), else which

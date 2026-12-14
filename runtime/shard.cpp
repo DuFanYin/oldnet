@@ -129,10 +129,11 @@ void ShardSlot::read(const Ask &a)
 		cpu.unlock();
 		return;
 	}
-	// a value's name holds the number of its all-reduce in a step in a byte (protocol/msg.h), the head's the last
+	// a value's name holds the number of its all-reduce in a step in a byte (protocol/msg.h), below the head's
 	const uint32_t allreduces = allreduce_number(model->hp, plan.lay.P, slice.first, slice.last + 1, 0);
-	if (plan.lay.P > 1 && allreduces > 255)
-		die("node: shard %d: %u all-reduces a step before the head's: a value's name numbers 0 to 255", a.shard, allreduces);
+	if (plan.lay.P > 1 && allreduces >= HEAD_ALLREDUCE)
+		die("node: shard %d: %u all-reduces a step: a value's name numbers them 0 to %d, the head's %d", a.shard, allreduces,
+		    HEAD_ALLREDUCE - 1, HEAD_ALLREDUCE);
 	runner = std::make_unique<Runner>(*model, be);
 	runner->pad.dev = plan.dev;
 	if (plan.lay.first_stage(a.shard) && !plan.lay.holds_tables(id)) {	// its rows from those that hold them

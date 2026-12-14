@@ -835,7 +835,8 @@ void test_reduce_partials()
 	// a slice: its own rank's with that node's own before it
 	CHECK(reduce_partials({ floats({ 1 }), floats({ 9, 2 }), floats({ 3 }) }, 4, false, why) == floats({ 9, 6 }));
 	CHECK(why.empty());
-	// the head's: the highest logit, the lower rank of equals
+	// the head's: the highest logit, the lowest token of equals, whatever their order; a partner's partial sum is its
+	// rows' best and then its stages' shards', one after another
 	auto best = [](int32_t token, float logit) {
 		std::vector<char> b(8);
 		memcpy(b.data(), &token, 4);
@@ -844,7 +845,17 @@ void test_reduce_partials()
 	};
 	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, 0, true, why);
 	CHECK(s == best(8, 3));
-	// fewer bytes than are added, what is added not of floats, the head's not of 8 bytes: none, and why
+	CHECK(reduce_partials({ best(9, 3), best(8, 3), best(7, 1) }, 0, true, why) == best(8, 3));
+	auto cat = [](std::vector<std::vector<char>> bs) {
+		std::vector<char> o;
+		for (const auto &b : bs)
+			o.insert(o.end(), b.begin(), b.end());
+		return o;
+	};
+	const std::vector<char> partner = cat({ best(50, 2), best(3, 4), best(9, 4) });
+	CHECK(reduce_partials({ partner, best(60, 1) }, 0, true, why) == best(3, 4));
+	CHECK(reduce_partials({ best(60, 1), partner, best(2, 4) }, 0, true, why) == best(2, 4) && why.empty());
+	// fewer bytes than are added, what is added not of floats, the head's not of bests of 8 bytes: none, and why
 	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, 8, false, why).empty() && !why.empty());
 	why.clear();
 	CHECK(reduce_partials({ floats({ 1, 2 }), floats({ 1, 2 }) }, 6, false, why).empty() && !why.empty());
@@ -1238,11 +1249,22 @@ void test_udp_bufs()
 	const Layout lay = ring_layout(14, 16, 224, 3, 0);	// a node a shard
 	const Link link;
 	const Settings set;
-	const UdpBufs b = udp_bufs(lay, link, set, 8192, 32768);	// a partial sum a token, what a stage hands on
-	CHECK(b.in == (219 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// a chunk's input: 8 x 32 KiB, pieces of 1200
+	// a partial sum a token, what a stage hands on, the head's input
+	const UdpBufs b = udp_bufs(lay, link, set, 8192, 32768, 8192);
+	// a chunk's input: 8 x 32 KiB, pieces of 1200; on a partner of the head, the 16 shards' of stage 0 its best
+	CHECK(b.in == (219 + 16 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
 	CHECK(b.out == (219 + 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// that to the next stage, a partial sum
-	CHECK(b.multicast == (15 * 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// the stage's 15 others' sums
-	CHECK(udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768).multicast == 0);
+	// the stage's 15 others' sums, and the head's: the other 15 partners' on the last stage, a datagram each (17
+	// bests, 136 bytes), more than the head's input elsewhere, 7 pieces
+	CHECK(b.multicast == (15 * 55 + 15 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
+	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
+	const UdpBufs one = udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768, 8192);
+	CHECK(one.in == (219 + 13 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
+	CHECK(one.multicast == (7 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
+	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram
+	CHECK(udp_bufs(ring_layout(2, 70, 140, 1, 0), link, set, 8192, 32768, 8192).multicast ==
+	      (69 * 55 + 69 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
+	CHECK(udp_bufs(ring_layout(1, 1, 1, 1, 0), link, set, 8192, 32768, 8192).multicast == 0);
 	const int fd = udp_bind(LO, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -1299,7 +1321,7 @@ void test_udp_bufs()
 	dev.max = { b.multicast / 2, b.out / 2 };
 	CHECK(bufs_over(dev).empty() && udp_bufs_short(dev).empty());
 	dev.max.rmem = b.multicast / 2 - 1;
-	CHECK(bufs_over(dev).find("receive buffer asks 1097856 bytes, more than the device's net.core.rmem_max, 1097855") !=
+	CHECK(bufs_over(dev).find("receive buffer asks 1115136 bytes, more than the device's net.core.rmem_max, 1115135") !=
 	      std::string::npos);
 	dev.max = { b.multicast / 2, b.out / 2 - 1 };
 	CHECK(bufs_over(dev).find("send buffer") != std::string::npos);

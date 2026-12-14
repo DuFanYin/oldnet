@@ -40,7 +40,9 @@ struct Net {
 	// longer than the connection's timeout)
 	virtual void send(int to, Msg &&m) = 0;
 	virtual void datagram(int to, Msg &&m) = 0;	// may be lost, doubled, late (UDP)
-	virtual void multicast(Msg &&m) = 0;		// to the nodes on the shards of this node's stage (UDP)
+	// to the nodes on the shards of stage g (UDP; its group): a stage's partial sums to the stage, the head's to the
+	// last stage, the head's input to the other stages
+	virtual void multicast(Msg &&m, int g) = 0;
 	// several datagrams one after another (a value's pieces): each as datagram or multicast sends it, which is
 	// what these do unless the Net takes them together (the simulation does)
 	virtual void datagrams_to(int to, std::vector<Msg> &&ms)
@@ -48,10 +50,10 @@ struct Net {
 		for (Msg &m : ms)
 			datagram(to, std::move(m));
 	}
-	virtual void multicasts(std::vector<Msg> &&ms)
+	virtual void multicasts(std::vector<Msg> &&ms, int g)
 	{
 		for (Msg &m : ms)
-			multicast(std::move(m));
+			multicast(std::move(m), g);
 	}
 	// NodeProtocol::woken is to be called at time t (or later): a node has datagrams that go only when its link up is
 	// free, as it reckons (a checkpoint's pieces: they wait behind everything else it sends), or a decision that
@@ -72,8 +74,15 @@ struct Net {
 struct Compute {
 	virtual ~Compute() = default;
 	// one step; then NodeProtocol::partial_out at each all-reduce (saying which of its bytes are its own, not
-	// added), NodeProtocol::done at its end
+	// added), NodeProtocol::done at its end. At the last stage, of a step whose head runs: the head's input
+	// (NodeProtocol::hidden_out) before the head's all-reduce, whose partial sum is the best token of the shard's
+	// rows of the head and its logit (HEAD_ALLREDUCE, protocol/msg.h)
 	virtual void compute(Job &&j) = 0;
+	// The head's rows of this node's shard on the head's input of step `step` (the last stage's, after its tokens:
+	// V_HIDDEN of stage G - 1): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
+	// the head's all-reduce; then NodeProtocol::head_made. Of no state: asked of a node of any other stage, whatever
+	// it holds of the request, a step of it being computed or not
+	virtual void head(uint32_t req_id, int32_t step, std::vector<char> &&input) = 0;
 	// The all-reduce the step waits at: the stage's partial sums, in rank order and of one size (this node's own
 	// among them), which the compute side adds (their own bytes in rank order, then the rest added; the same bits
 	// on every node, whatever its state), goes on with and gives back (NodeProtocol::sum_made); or their sum,

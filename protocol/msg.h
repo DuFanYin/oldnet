@@ -57,12 +57,17 @@ enum ValueKind : uint8_t {
 			// stage to have done the step in the message's attempt
 	V_HIDDEN,	// H(g, i): what stage g hands on after step i; at = g. Data: int32 the prompt's
 			// steps, int32 the last step, int32 x T the step's tokens, then the bytes;
-			// FINAL and AGAIN in flags
+			// FINAL and AGAIN in flags. Of the last stage (g = G - 1), the head's input of a step whose
+			// head runs (its last position, mixed and normed), made before the head's all-reduce:
+			// every other stage's nodes take it from their stage's partner, for their rows of the head
 	V_PARTIAL,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. A partial sum: its
 			// own bytes first, which the sum takes as they are, in rank order (the shard's share of
-			// a value put together), then what is added (NodeProtocol::partial_out); at the
-			// last stage's last all-reduce of a step whose head runs, the best token of the
-			// shard's rows and its logit, all its own (the "sum" is the best of them). A partial sum in
+			// a value put together), then what is added (NodeProtocol::partial_out). At the head's
+			// all-reduce (j = HEAD_ALLREDUCE), of a step whose head runs: of a shard q of a stage
+			// before the last, the best token of q's rows of the head and its logit (8 bytes), to
+			// q's stage's partner (Layout::head_from); of a shard of the last stage, the best of its
+			// rows, then those of the shards whose partner it is, in shard order, all its own (the
+			// sum, the last stage's, is the best of them all: the step's token). A partial sum in
 			// slices (allreduce_in_slices) goes in P (slice_of, of what is added): A(q, j, i, s), slice s
 			// of it (shard q's own bytes before it when s is q's rank), goes to the nodes of the
 			// stage's shard of rank s, which add slice s of every shard's partial sum and give the
@@ -77,22 +82,44 @@ enum ValueKind : uint8_t {
 	V_CHECKPOINT,		// X(q, i): shard q's checkpoint after step i (D1); at = q. It comes as a K_CHECKPOINT,
 			// pushed or pulled, its pieces of one node's copy (the tokens it carries are that node's)
 	V_STATE,	// Z(q, i): a node of shard q's whole state after step i, given to a node of q that asked for
-			// one (state transfer); at = q. It comes as a K_STATE, its pieces of the giver's copy (the
-			// tokens and values it carries are that node's); what is lost of them is pulled by name
+			// one (state transfer); at = q, copy = which of the giver's copies (Name). It comes as a
+			// K_STATE, its pieces of that copy (the tokens and values it carries are that node's then);
+			// what is lost of them is pulled by name
 };
 
-// slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind)
+// The head's all-reduce: every shard holds rows of the head (model/model.h: head_rows of the S shards). The last
+// stage's shard of rank k is the partner of the stages g with g mod P = k: it gives them the head's input, and each
+// of their shards gives it its best; it puts them after its own, and the last stage sums its shards' (the best
+// taken: the highest logit, of equals the lowest token). A stage's own all-reduces are numbered from 0 in the step's
+// order, below it (model/runner.h: allreduce_number)
+constexpr uint8_t HEAD_ALLREDUCE = 255;
+
+// slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind). copy: of a
+// whole state (V_STATE), which of its giver's copies of it: a node packs its state anew for each ask it serves, with
+// the tokens and values it has by then (Snapshot), so that two copies of one step may differ; each is a value of its
+// own, whose pieces never make one with another's (0: every other kind)
 struct Name {
 	uint8_t kind = 0, allreduce = 0;
 	int32_t at = 0, step = 0;
-	uint8_t slice = 0;
+	uint8_t slice = 0, copy = 0;
 	auto operator<=>(const Name &) const = default;
 };
+
+// On the wire a name's all-reduce and copy share a byte: a whole state has no all-reduce, a value of any other kind no
+// copy (its kind without an answer's bits: NAME_BEYOND and the others below)
+inline uint8_t allreduce_or_copy(const Name &n)
+{
+	return (n.kind & 0x1f) == V_STATE ? n.copy : n.allreduce;
+}
+inline void set_allreduce_or_copy(Name &n, uint8_t b)
+{
+	((n.kind & 0x1f) == V_STATE ? n.copy : n.allreduce) = b;
+}
 
 // a number for a name: where the one order of nodes to ask for it starts (protocol/order.h's order_start)
 inline uint64_t name_key(const Name &n)
 {
-	return ((((uint64_t)n.kind * 257 + n.allreduce) * 257 + n.slice) << 40) ^ ((uint64_t)(uint32_t)n.at << 20) ^ (uint64_t)(uint32_t)n.step;
+	return ((((uint64_t)n.kind * 257 + allreduce_or_copy(n)) * 257 + n.slice) << 40) ^ ((uint64_t)(uint32_t)n.at << 20) ^ (uint64_t)(uint32_t)n.step;
 }
 
 // Slice s of P of `bytes` bytes, what is added of a partial sum or of a sum (whole 4-byte words, as the sum is of
@@ -107,7 +134,7 @@ inline ByteRange slice_of(size_t bytes, int s, int P)
 	return ByteRange{ 4 * a, 4 * (b - a) };
 }
 
-// header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | AGAIN | FINAL | IN_TURN; to = at, the
+// header fields of a value: flags = kind (0xf) | all-reduce or copy << 4 (0xff0) | AGAIN | FINAL | IN_TURN; to = at, the
 // name's slice in its top byte (at < 2^24); step. FINAL: the step's head runs (Job::final); AGAIN: the request's
 // next step is of as many tokens (Job::again). Stage 0 knows both from the request, the other stages from their
 // input. IN_TURN: the first piece of a value sent to several nodes in turn (NodeProtocol::send_in_turn); aux =
@@ -127,14 +154,15 @@ static_assert(((FINAL | AGAIN | IN_TURN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN
 	      "a value's flags and HEARD: one bit each");
 inline void set_name(MsgHeader &h, const Name &n, bool final = false, bool again = false)
 {
-	h.flags = (uint16_t)(n.kind | n.allreduce << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
+	h.flags = (uint16_t)(n.kind | allreduce_or_copy(n) << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
 	h.to = n.at < 0 ? n.at : (int32_t)((uint32_t)(n.at & 0xffffff) | (uint32_t)n.slice << 24);
 	h.step = (uint32_t)n.step;
 }
 inline Name value_name(const MsgHeader &h)
 {
-	return Name{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step,
-		     (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
+	Name n{ (uint8_t)(h.flags & 0xf), 0, h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step, (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
+	set_allreduce_or_copy(n, (uint8_t)((h.flags >> 4) & 0xff));
+	return n;
 }
 
 // In a "no" (REC_NO), a name's kind with this bit: the node that answers makes such values and its
