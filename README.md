@@ -1,65 +1,78 @@
 # OldNet
 
-A 35B model on a crowd of small compute nodes, each too small to hold more than a sliver of it, that cannot be shut down. Qwen4-35B-A3B is split into shards of a few hundred MiB, each held by a couple of nodes and stored on a few more; nodes may die, stop, come back or be cut off with their switch, and the model goes on answering, every token the same as on one machine. Two parts, in order, on compute nodes each equivalent to a Milk-V Duo 256M (200 MiB of memory, 0.4 GB/s of memory bandwidth, one core 22.4 times slower than a host thread, a 100 Mbit link, storage read at 20 MB/s):
+OldNet runs a 35-billion-parameter language model, Qwen4-35B-A3B, on hundreds of tiny computers, none of which can hold more than a sliver of it. The computers can crash, pause, come back, or lose their network, and the model keeps answering. Every token it produces is exactly the same, bit for bit, as the token one big machine would produce.
 
-1. One stream as fast as it goes: 224 nodes, 14 stages of 16, measured against one machine holding the whole model. A stage's nodes split its layers, at most 16 ways (the attention's 16 heads), each node reading its share; a token goes through the stages one after another, and a stage costs about nothing besides its layers, while a prompt's chunks go through them as a pipeline, at its slowest stage's pace. Fewer stages of 16 have stages of four layers, whose nodes hold fewer chunks in flight than there are stages: they decode as fast and take a prompt slower. More stages decode and take a prompt no faster, as stage 0 (the token embeddings and the PLE layer) is already the slowest at 14 ([why 224](docs/results/fewest-nodes.md#why-224)).
-2. So the nodes beyond them go to surviving: with the model in its 224 shards, how large a fraction of 256 to 1120 nodes (224 x 5) can be killed at once and it still answers.
+Each computer, or **node**, stands for a device like a Milk-V Duo 256M: 200 MiB of memory, one slow CPU core, a 100 Mbit network port, and a microSD card for storage. The whole model is about a hundred times larger than one node's memory.
 
-The repository is three things: the system (`model/`, `protocol/`, `runtime/`, `simulator/`, C++), the emulator it runs on (`src/emulator/`, Python), and the experiments on it (`src/experiments/`, `src/analysis/`, Python). The compute nodes are emulated on a single host: every node is a network namespace and a cgroup, resctrl caps each node's memory bandwidth and L3, links are shaped with tc netem, a node pads its CPU work to the device's, and a time dilation keeps compute and communication in the ratio they have on the real machines. CPU and memory only, no GPU.
+## The two questions
 
-![emulator architecture](docs/figures/arch.svg)
+1. **How fast can one request go?** The model is cut into 224 pieces, called shards: 14 stages of consecutive layers, each split 16 ways. In the first measurements, 224 nodes, one per shard, generated tokens 3.5 times as fast as a single such node with enough memory for the whole model. More nodes generate tokens no faster, and take a long prompt only a few percent faster ([why 224](docs/results/fewest-nodes.md#why-224)).
+2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more. With 512 nodes we killed 25%, 50% and 55% of them at once, chosen at random, and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25% ([surviving-kills.md](docs/results/surviving-kills.md)). The odds of surviving a given fraction of failures are computed exactly, as a curve.
+
+## How it works
+
+- **Sharding.** The model's layers are divided into stages, and each stage's layers are split across its shards. A token passes through the stages in turn; within a stage, the shards combine their partial results with all-reduces, always adding in the same order, so every node gets the same bits. Details: [compute.md](docs/compute.md).
+- **Values by name.** Everything nodes exchange has a name that fixes its bits, so a missing value can be taken from anyone who has it. Nothing needs to be agreed on beyond the nodes' own records of what they hold.
+- **Two decisions, one place.** Each request's client watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its state. Checkpoints let a recomputation resume partway. Details: [protocol.md](docs/protocol.md).
+- **Mistakes cost time, never tokens.** A step only runs on exactly the state that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
+
+## How it is tested
+
+All of this runs on one large host, with no special hardware and no GPU.
+
+- **The emulator** makes each node a real process in its own network namespace and memory-limited cgroup, connected by shaped network links. Each node charges itself the time the real device's CPU, memory and storage would take, so the timings are those of the device ([emulator.md](docs/emulator.md)).
+- **The simulator** runs the same protocol code for a whole network inside one process, with a simulated network and a stand-in model, so thousands of failure scenarios run in minutes ([simulation.md](docs/simulation.md)).
+- **Exactness is checked everywhere.** The model is compared with llama.cpp tensor by tensor, and every run's tokens are compared with a reference computed in one place.
+
+## Read more
 
 The system:
-- [docs/system.md](docs/system.md): the whole: roles, shards, a token's way, the parts of the code and a map of it.
-- [docs/compute.md](docs/compute.md): computing the model over the nodes: stages, split layers, several requests on a node, the output head, long context, nodes padded to a device's CPU.
-- [docs/protocol.md](docs/protocol.md): surviving faults: values by name, records, the client's two decisions (assign, recompute), checkpoints, the whole state from a node of the same shard, asking through a third node, the settings.
-- [docs/simulation.md](docs/simulation.md): the protocol of a whole run in one process: one run, its faults and checks, the scenarios, runs with faults drawn from the seed.
+
+- [system.md](docs/system.md): the big picture and a map of the code.
+- [compute.md](docs/compute.md): how the nodes divide the model's computation, how memory is budgeted, and how a node behaves like a slower device.
+- [protocol.md](docs/protocol.md): how nodes and clients keep requests going through failures.
+- [simulation.md](docs/simulation.md): the simulator, its scenarios, and its random failure runs.
 
 The emulator and the experiments:
-- [docs/emulator.md](docs/emulator.md): how the emulator works, its configuration, and what it cannot emulate.
-- [docs/experiments.md](docs/experiments.md): runs of the runtime, what a run measures, the checks, the figures.
+
+- [emulator.md](docs/emulator.md): how the emulator works, how to configure it, and what it cannot emulate.
+- [experiments.md](docs/experiments.md): how runs are made, what they measure, and the checks.
 
 Results:
-- [docs/results/emulator-checks.md](docs/results/emulator-checks.md): how faithful the emulator is (CPU share, scheduling pauses, memory bandwidth, L3, network, time dilation).
-- [docs/results/baseline.md](docs/results/baseline.md): llama.cpp RPC over 8 and 15 nodes, the baseline.
-- [docs/results/fewest-nodes.md](docs/results/fewest-nodes.md): the first part: 224 to 640 compute nodes, each equivalent to a Milk-V Duo 256M, against one holding the whole model.
-- [docs/results/speed.md](docs/results/speed.md): the first phase's runtime: correctness, where a token's time goes, several requests, long context, split layers, nodes equivalent to a Raspberry Pi 5 or 4.
-- [docs/results/runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the runtime on 240 compute nodes, each equivalent to a Milk-V Duo 256M: a prompt's chunks, requests at once, recomputing, fetching shards, checkpoints, waits, rule L, and the settings they decide.
-- [docs/results/surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds that the requests can still be completed, the protocol in the simulation (256 to 1024 nodes), and the runtime on 256, 448 and 512 compute nodes, each equivalent to a Milk-V Duo 256M.
-- [docs/results/performance-model.md](docs/results/performance-model.md): a model of decoding speed fitted on the first phase's runs, and the bounds it gives for layouts not built yet.
+
+- [fewest-nodes.md](docs/results/fewest-nodes.md): which layout is fastest for one request, and why 224 nodes.
+- [surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds, the simulator, and 256 to 512 real nodes.
+- [runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the system on 240 nodes: prompts, recomputing, fetching shards, checkpoints, and the settings they decided.
+- [speed.md](docs/results/speed.md): the first version's speed, on nodes with a Raspberry Pi's CPU.
+- [performance-model.md](docs/results/performance-model.md): a model of decoding speed, and the bounds it gives.
+- [baseline.md](docs/results/baseline.md): llama.cpp's RPC backend on the same kind of cluster, for comparison.
+- [emulator-checks.md](docs/results/emulator-checks.md): how faithful the emulator is.
 
 ## Layout
 
-```
-CMakeLists.txt  builds all the C++ into build/
-base/           C++: fatal errors, formatted strings, clocks (headers only, for every part)
-model/          C++: the model on one node, on ggml (a node's shard, one step); knows nothing of networks
-protocol/       C++: every rule of the distributed system, a node's and a request's client's; no I/O, no model
-runtime/        C++: compute-node and client: the protocol in real processes, on the model and a real network
-simulator/      C++: simulate: the protocol of a whole run in one process, a made-up network and compute
-tools/          C++: model-check (the model against llama.cpp), dump-ref (llama.cpp's reference outputs),
-                pad-bench (one shard's steps, padded), model-info (the model's tensors and costs, a node's
-                memory by the budget)
-tests/          protocol-tests, runtime-tests, model-tests (C++); the Python's unit tests; check.sh, the whole
-                check of a change, and sim_outputs.sh, the simulation's outputs it compares
-src/            the Python, three packages (uv run -m <package>):
-  emulator/     the emulator: nodes, topologies (topologies/), devices, resctrl, netem, running programs in
-                nodes (launch.c, burn.c); validate/: how faithful it is, and the probes it runs
-  experiments/  runs of the runtime, the model against llama.cpp, the llama.cpp baseline
-  analysis/     layouts, the performance model, the odds of surviving, the first phase's analysis, figures
-docs/           documentation; results/; figures/
-Dockerfile      the container's image
-runs/           not tracked: runtime/ (experiments.run's runs), emulator-up/ (what the emulator has up),
-                emulator/ (the emulator's checks; stage0/ before 12-08), ref/ (llama.cpp's reference
-                outputs), baseline/, engine/ (the first phase's runs), worktrees/ (older commits)
-```
+| path | what |
+|---|---|
+| `model/` | C++: the model on one node, on llama.cpp's ggml |
+| `protocol/` | C++: every rule of the distributed system; no I/O, no clock, no model |
+| `runtime/` | C++: the `compute-node` and `client` programs, which run the protocol on the model and a real network |
+| `simulator/` | C++: the `simulate` program, which runs a whole network in one process |
+| `tools/` | C++: `model-check`, `dump-ref`, `pad-bench` and `model-info`, which check and measure the model |
+| `base/` | C++: small helpers every part uses |
+| `tests/` | the tests, and `check.sh`, which runs every check of a change |
+| `src/emulator/` | Python: the emulator, its topologies and devices, and its own checks (`validate/`) |
+| `src/experiments/` | Python: runs of the system, the model against llama.cpp, the llama.cpp baseline |
+| `src/analysis/` | Python: layouts, the performance model, the odds of surviving, the figures |
+| `docs/` | the documentation, `results/` and `figures/` |
+| `third_party/llama.cpp` | not tracked: llama.cpp at commit `dd3417b`, whose ggml the C++ builds on |
+| `models/` | not tracked: the model's GGUF files |
+| `runs/` | not tracked: every run's output |
 
-## Setup
+## Getting started
 
-Everything runs inside the `oldnet` container, never on the host. The host is shared and has no passwordless sudo; the account is in the `docker` group. KVM, tun and vhost-net come in as devices; namespaces, qdiscs and the container's own cgroups need `NET_ADMIN`, `SYS_ADMIN` and no AppArmor profile (`ip netns` and remounting cgroupfs use mount). No `--privileged`.
+Everything runs inside a Docker container. The host needs Docker, KVM, and the `tun` and `vhost-net` devices. The container needs the `NET_ADMIN` and `SYS_ADMIN` capabilities and no AppArmor profile, since it creates network namespaces, traffic shapers and cgroups; it does not need `--privileged`.
 
 ```bash
-S=$PWD
+S=$PWD    # the repository's root; the container mounts it at the same path
 docker build -t oldnet:26.04 - < $S/Dockerfile
 docker volume create oldnet-ccache
 docker run -d --name oldnet --init --cpuset-cpus 0-7,32-39 --memory 128g --memory-swap 128g --shm-size 16g \
@@ -69,46 +82,56 @@ docker run -d --name oldnet --init --cpuset-cpus 0-7,32-39 --memory 128g --memor
   -v $S:$S -v oldnet-ccache:/ccache -w $S oldnet:26.04 sleep infinity
 docker exec -u root oldnet chown ubuntu /ccache
 docker exec oldnet uv sync
-docker exec oldnet sh -c 'cmake -S . -B build && cmake --build build -j16'   # the C++, and the emulator's C programs
-# after every start of the container: the model's files on a RAM disk (32 GiB), which runs read from
+
+# llama.cpp, whose ggml the C++ builds on
+git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp && git -C third_party/llama.cpp checkout dd3417b
+docker exec oldnet sh -c 'cd third_party/llama.cpp && cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_RPC=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF && cmake --build build -j16'
+
+# the C++ and the emulator's C programs
+docker exec oldnet sh -c 'cmake -S . -B build && cmake --build build -j16'
+
+# the model: put the three GGUF files of Qwen4-35B-A3B Q4_K_M in models/, then, after every start of the
+# container, copy them to a RAM disk, which the runs read from
 docker exec -u root oldnet sh -c 'mkdir -p /models-ram && mount -t tmpfs -o size=33g tmpfs /models-ram && chown ubuntu /models-ram'
 docker exec oldnet sh -c 'cp -L models/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf /models-ram/'
 ```
 
-- The RAM disk: a node loads its shard from the model's files, and the host's disk is shared: when others use it, a load that takes seconds can take minutes. `experiments` reads the model from `/models-ram` when it is there, else from `models/`.
-- CPUs are a fixed set (`--cpuset-cpus`), not a time quota (`--cpus`): when a quota runs out the whole container stops until the next period, freezing every node at once. The normal set is CCD 0 (8 cores, 16 threads); the emulated runs of 240 nodes use CCD 0-2 (`docker update --cpuset-cpus 0-23,32-55 oldnet`). For larger runs widen it without recreating the container, e.g. `docker update --cpuset-cpus 0-63 --memory 256g --memory-swap 256g oldnet`, and narrow it again afterwards.
-- Node setup (namespaces, cgroups, qdiscs) runs as root in the container (`docker exec -u root oldnet ...`); builds and everything else run as the default `ubuntu` user (uid 1000, like the host user).
-- Inside the container, kill only processes you started; never signal PID 1 (`docker-init`), or the container exits.
-- The repository is mounted at the same path as on the host.
-- Python: uv with the container's Python 3.14 (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages under `src/`, which `uv sync` installs editable into `.venv/`; run them from the repository's root as `uv run -m <package>[.<module>]`. The emulator's programs in C (`launch.c`, `burn.c` and the probes) are built by CMake with the rest, into `build/`. Orchestration uses the standard library only; the `plots` dependency group (matplotlib) draws the figures in docs/figures/; `uv run --group lint ruff check` must pass. The image sets `PYTHONDONTWRITEBYTECODE`, so what runs as root leaves no root-owned bytecode in the tree.
+A few things worth knowing:
+
+- **Give the container a fixed set of CPUs** (`--cpuset-cpus`), not a time quota (`--cpus`). When a quota runs out, the whole container stops until the next period, freezing every node at once. Eight cores with both hardware threads are enough for small runs; 240 emulated nodes used 24 cores. The set can be changed without recreating the container: `docker update --cpuset-cpus ... --memory ... oldnet`.
+- **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `models/`.
+- **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`); building and everything else run as the default `ubuntu` user.
+- **Never signal PID 1** inside the container (`docker-init`): the container would exit.
+- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages under `src/`; run them from the repository's root as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
 
 ## Use
+
+The emulator on its own:
 
 ```bash
 docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
 docker exec -u root oldnet uv run -m emulator check src/emulator/topologies/tree32.toml
 docker exec -u root oldnet uv run -m emulator up src/emulator/topologies/tree32.toml
 docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
-docker exec -u root oldnet uv run -m emulator exec all --print -- hostname -I
 docker exec -u root oldnet uv run -m emulator down
 ```
 
-Checks:
-
-```bash
-docker exec -u root oldnet uv run -m emulator.validate all   # the emulator's checks; nothing may be up
-docker exec oldnet uv run -m experiments.model_check         # builds the C++; the model = llama.cpp, bit for bit
-docker exec oldnet uv run -m experiments.model_check --split # ... split layers in one process
-docker exec oldnet uv run -m experiments.model_check --long  # ... prompts of 1.9K-13K tokens too (slow)
-docker exec oldnet sh -c 'cd build && ctest'                 # the protocol's tests, the runtime's, the simulation's scenarios
-docker exec oldnet ./build/simulate --random 100 --hard      # 100 runs with faults drawn from the seed
-docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]  # all of a change's checks (runs/check/NAME/)
-```
-
-Runs ([docs/experiments.md](docs/experiments.md)):
+Runs of the system ([experiments.md](docs/experiments.md)):
 
 ```bash
 docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
 docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --fault kill:1@2
 docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
+```
+
+Checks:
+
+```bash
+docker exec -u root oldnet uv run -m emulator.validate all       # the emulator's own checks (nothing may be up)
+docker exec oldnet uv run -m experiments.model_check             # the model equals llama.cpp, bit for bit
+docker exec oldnet uv run -m experiments.model_check --split     # ... with split layers, in one process
+docker exec oldnet sh -c 'cd build && ctest'                     # the protocol's, the runtime's and the model's tests, the simulator's scenarios
+docker exec oldnet ./build/simulate --random 100 --hard          # 100 simulated runs with random failures
+docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]   # every check of a change, into runs/check/NAME/
+docker exec oldnet uv run --group lint ruff check                # Python lint
 ```
