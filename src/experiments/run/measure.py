@@ -233,6 +233,25 @@ def counts_of(log):
             for name, v in (kv.split("=") for kv in rest.split())}
 
 
+def counts_window(log, kinds):
+    """a node's counts of the given kinds at its first counts lines and at its last, of its last process (after its
+    last incarnation line): (t0, first, t1, last), the times of the first kind's lines (s in the logs) and
+    {name: number} of every kind; None unless each kind was written twice or more"""
+    i = log.rfind(": incarnation ")
+    if i >= 0:
+        log = log[log.rfind("\n", 0, i) + 1:]
+    seen = {}
+    for m in COUNTS.finditer(log):
+        if m.group(2) in kinds:
+            seen.setdefault(m.group(2), []).append((float(m.group(1)), m.group(3)))
+    if any(len(seen.get(k, [])) < 2 for k in kinds):
+        return None
+
+    def values(j):
+        return {name: int(v) for k in kinds for name, v in (kv.split("=") for kv in seen[k][j][1].split())}
+    return seen[kinds[0]][0][0], values(0), seen[kinds[0]][-1][0], values(-1)
+
+
 def counts_time(log):
     """when (s in the logs) a node last wrote its counts (its steps line, the last of the three), None if it has
     not"""

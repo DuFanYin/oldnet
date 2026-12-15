@@ -142,6 +142,7 @@ void ShardSlot::read(const Ask &a)
 		die("node: shard %d: %zu all-reduces a step: a value's name numbers them 0 to %d, the head's %d", a.shard, allreduces,
 		    HEAD_ALLREDUCE - 1, HEAD_ALLREDUCE);
 	runner->pad.dev = plan.dev;
+	runner->pad.core = core;
 	const int g = plan.lay.stage(a.shard);
 	if (plan.lay.reads_tables(g) && !plan.lay.holds_tables(id, g)) {	// its rows from those that hold them
 		std::vector<std::pair<std::string, int>> holders;

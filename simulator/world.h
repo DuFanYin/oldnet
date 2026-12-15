@@ -74,15 +74,16 @@ private:
 
 struct World final : WorldEnvironment, EndpointProcesses {
 	// A node's process's way out (the protocol's NodeIo): the network's half here, the compute side's and the storage's
-	// handed to the node's devices
+	// handed to the node's devices. What it sends goes to the network once its core has sent the first datagram of it
+	// (Machine::sends; a message over a connection as one datagram, a multicast as one): the link then paces the rest
 	struct FakeNodeIo : protocol::NodeIo {
 		World &sim;
 		int id;
 		FakeNodeIo(World &s, int i) : sim(s), id(i) {}
-		void send(int to, protocol::Msg &&m) override { sim.net.send(id, to, std::move(m), true); }
-		void datagram(int to, protocol::Msg &&m) override { sim.net.send(id, to, std::move(m), false); }
+		void send(int to, protocol::Msg &&m) override;
+		void datagram(int to, protocol::Msg &&m) override;
 		void multicast(protocol::Msg &&m, int g) override;
-		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override { sim.net.send_datagrams(id, to, std::move(ms)); }
+		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override;
 		void multicasts(std::vector<protocol::Msg> &&ms, int g) override;
 		void wake_at(uint64_t t) override;
 		void log(const std::string &line) override { sim.log(line); }
@@ -171,8 +172,10 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	bool knows(int node, int client) const override { return nodes[node].clients_known.count(client) > 0; }
 	void learn(int node, int client) override { nodes[node].clients_known.insert(client); }
 	// a message the receiver's process takes in (the one way in, whatever held it): a stopped node's kernel holds
-	// it until the node runs again; an assignment is told to the watcher (Watcher::assigning, assigned)
+	// it until the node runs again; a node's protocol takes it in its turn of the core (Machine::to_protocol), and
+	// takes_now does: the core charged its in, an assignment told to the watcher (Watcher::assigning, assigned)
 	void take(int to, protocol::Msg &&m) override;
+	void takes_now(int to, protocol::Msg &&m);
 	void log(const std::string &line) override { WorldEnvironment::log(line); }
 	// the nodes a multicast of node n to stage g reaches: those on a shard of g now (they joined the stage's group)
 	// in its domain, the access switches not routing multicast (docs/emulator.md), and that are on

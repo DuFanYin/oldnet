@@ -156,7 +156,17 @@ private:
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given);
 	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-	template <class F> void later(F f) { loop.post([this, f = std::move(f)]() mutable { f(*protocol); }); }
+	// what the compute side tells the protocol: on the loop's thread, in its turn of the node's core (NodeCore)
+	template <class F> void later(F f)
+	{
+		auto p = std::make_shared<F>(std::move(f));
+		loop.post([this, p] {
+			if (net.core)
+				net.core->run([this, p] { (*p)(*protocol); });
+			else
+				(*p)(*protocol);
+		});
+	}
 	// the step could not be done or the state not taken: the protocol is told the state is gone
 	void lost(uint32_t load_epoch_, uint32_t req_id, uint32_t state_version)
 	{

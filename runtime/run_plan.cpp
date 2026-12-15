@@ -70,6 +70,11 @@ RunPlan read_plan(const std::string &path)
 			if (!(in >> p.dev.ops >> p.dev.sw >> p.dev.gbs) || in >> more)
 				die("plan %s: pad <ops> <sw> <GB/s>: %s", path.c_str(), line.c_str());
 			in.clear();	// nothing after the bandwidth, as it must be
+		} else if (k == "core") {
+			std::string more;
+			if (!(in >> p.dev.core.in >> p.dev.core.out >> p.dev.core.per_s) || in >> more)
+				die("plan %s: core <in ns> <out ns> <per_s ns>: %s", path.c_str(), line.c_str());
+			in.clear();	// nothing after per_s, as it must be
 		} else if (k == "cache_kib") {
 			double kib = 0;
 			in >> kib;
@@ -154,6 +159,8 @@ RunPlan read_plan(const std::string &path)
 	// the device's numbers are the plan's (src/emulator/devices.py), none taken for granted here
 	if (p.dev.padded() && !(cache_kib > 0 && p.dev.gbs > 0))
 		die("plan %s: a pad line needs the device's bandwidth and cache_kib (each above 0)", path.c_str());
+	if (p.dev.core.on() && !p.dev.padded())
+		die("plan %s: a core line needs a pad line (the device's compute waits behind its core's high work)", path.c_str());
 	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
 		die("plan %s: storage_mbs and storage_ms 0 or more", path.c_str());
 	p.lay = ring_layout(G, P, N, store, 0);

@@ -12,7 +12,9 @@ namespace simulator {
 // on purpose, each with the problem it must report (so that a check that stops seeing what it is for is found
 // out). 22 nodes, all on their home shards: shards 0 - 3 have three nodes each (n, n + 9, n + 18), shards
 // 4 - 8 two (n, n + 9). 40 tokens generated; the faults fall at 10 s, in the middle of them. g0: the time
-// between two tokens with no fault, 3 x 0.26 s.
+// between two tokens with no fault, 3 x 0.26 s, and each stage's step pushed back by its nodes' cores' high work
+// meanwhile (the device's core, base/core.h): its ticks, 1.7 ms, and its messages in and out, ~4 ms (0.802 before the
+// core was charged; 0.829 s between tokens then, 0.847 since, measured 12-16 on a).
 struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
@@ -48,7 +50,12 @@ int suite(const SimulateOptions &base)
 			fprintf(stderr, "--suite sets %s itself (%d)\n", k, v);
 			return 2;
 		}
-	const double g0 = 0.802;
+	const double g0 = 0.802 + 0.018;
+	// Every 8 tokens (checkpoint_every) each shard's checkpoint goes to its storers: of a request of 320 tokens' prompt
+	// 2.2 MB, 1843 datagrams a copy, which its pusher's core sends (26 us each) and each storer's takes in (60 us), each
+	// while it computes: that token's steps are pushed back, up to g_ckpt more between two tokens (measured 12-16 on c2 -
+	// c5o: 0.09 - 0.10 s, before tokens 8, 16, 24, 32)
+	const double g_ckpt = 0.12;
 	// A shard lost: gone_ms (4) + the client's next period (<= 1) + the shard load (15) + two periods to
 	// see the node ready and decide (<= 2) + the request computed again to where it was (the
 	// prompt 1.6, ten tokens in the pipeline 2.9): 26.5 from the fault, less up to one token's time
@@ -77,22 +84,23 @@ int suite(const SimulateOptions &base)
 		  { "--set", "checkpoint_every=8", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1, 19.0, 21.5, 1, "",
 		  "no recomputation: the node assigned (a storer of shard 4) goes on from its own checkpoint at step 10" },
 		{ "c2 a shard lost before the last stage's first step",
-		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" }, 1, g0 - 0.03, g0 + 0.05, 1, "",
-		  "no recomputation: the node assigned takes the empty state (every value after it is kept)" },
+		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" }, 1, g0 - 0.03,
+		  g0 + 0.05 + g_ckpt, 1, "", "no recomputation: the node assigned takes the empty state (every value after it is kept)" },
 		{ "c2o the same without the empty state as a checkpoint",
 		  { "--set", "checkpoint_every=8", "--set", "empty_checkpoint=0", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" },
-		  2, g0 - 0.03, g0 + 0.05, 1, "no holder", "one recomputation from the start" },
+		  2, g0 - 0.03, g0 + 0.05 + g_ckpt, 1, "no holder", "one recomputation from the start" },
 		// A prompt of 320 tokens (40 chunks, one a step; the first token at 19 s without a fault); shard 4's nodes
 		// killed at 12 s, the last stage past step 20: the node assigned takes the newest checkpoint in the prompt at
 		// or below the last stage's step (one after every chunks_kept chunks, the settings' 16: X(4, 15)), every value
 		// after it still kept (first written for one after every chunk)
 		{ "c5 a shard lost in the prompt, the last stage well into it",
 		  { "--set", "checkpoint_every=8", "--set", "chunks_kept=16", "--prompt", "320", "--fault", "kill:4@12", "--fault", "kill:13@12" }, 1,
-		  g0 - 0.03, g0 + 0.05, 1, "", "no recomputation: the node assigned goes on from a storer's checkpoint in the prompt" },
+		  g0 - 0.03, g0 + 0.05 + g_ckpt, 1, "", "no recomputation: the node assigned goes on from a storer's checkpoint in the prompt" },
 		{ "c5o the same without checkpoints in the prompt",
 		  { "--set", "checkpoint_every=8", "--set", "chunks_kept=16", "--set", "prompt_checkpoints=0", "--prompt", "320", "--fault",
 		    "kill:4@12", "--fault", "kill:13@12" },
-		  2, g0 - 0.03, g0 + 0.05, 1, "holders cannot go on", "the empty state at a dead end (step 0's values gone): one recomputation from the start" },
+		  2, g0 - 0.03, g0 + 0.05 + g_ckpt, 1, "holders cannot go on",
+		  "the empty state at a dead end (step 0's values gone): one recomputation from the start" },
 		// node 13's messages to the storers lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
 		// common checkpoint the client tells once they say it is written; then both are killed. (Their pauses written
 		// again after a run on links that queue: nothing of the token in flight at the kill is left to come after it.
@@ -161,8 +169,11 @@ int suite(const SimulateOptions &base)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
 		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
 		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
+		// (as c: the shard lost 0.2 s later, and the token after it maybe late by a wait-then-pull through shard 0, <= 0.6
+		// s, as in b3. First written lost_hi + 0.5, when its head always waited at the fault: since the device's core
+		// is charged it does not, and the pause is not split, 28.7 s)
 		{ "g  a node of shard 0 killed, then a shard lost", { "--fault", "kill:0@10", "--fault", "kill:5@10.2", "--fault", "kill:14@10.2" },
-		  2, lost_lo, lost_hi + 0.5, 1, "holders cannot go on", "as c" },
+		  2, lost_lo, lost_hi + 0.2 + 0.6, 1, "holders cannot go on", "as c" },
 		{ "h  9 nodes left, two of them on shard 0",
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
@@ -264,15 +275,17 @@ int suite(const SimulateOptions &base)
 	// (up to 2.8 s off the pause). (First written 29.5 - 51 s, then 27.5, with a prompt of one chunk: 30.3 s
 	// without loss. The defaults measured on 240 nodes cut it into chunks of 8, 14 in flight: 3.6 s
 	// sooner.) From 19 s since the head went over every shard (from 23.9 before): the token in flight at the fault
-	// comes once shard 5's node is ready, as lost_lo says.
+	// comes once shard 5's node is ready, as lost_lo says. The faults at 12 s since the device's core is charged
+	// (item 122): the first token comes at 10.1 s (9.6 s before), and at 10 s they fell before it; the token before them
+	// 1.9 s before them, not 0.4 s as when the pauses were written: 1.5 s more at most.
 	{
 		Scenario q{ "q  224 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "14", "--P", "16", "--replicas", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
-			      "300", "--fault", "kill:5@10", "--fault", "kill:229@10" },
-			    2, 19.0, 47.4, 1, "holders cannot go on", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
+			      "300", "--fault", "kill:5@12", "--fault", "kill:229@12" },
+			    2, 19.0, 47.4 + 1.5, 1, "holders cannot go on", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
 		for (int n = 324; n < 424; n++) {
 			q.args.push_back("--fault");
-			q.args.push_back("kill:" + std::to_string(n) + "@10");
+			q.args.push_back("kill:" + std::to_string(n) + "@12");
 		}
 		all.push_back(q);
 	}

@@ -3,12 +3,13 @@ refuses; the options; and the device's numbers the plan gives a node (src/emulat
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
 """
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from emulator.devices import padding_lines
+from emulator.devices import DEVICES, HOST_CORE_US, padding_lines
 from emulator.stats import parse_list
 from experiments.run import cli
 from experiments.run.placement import default_cpus, refusal
@@ -96,8 +97,21 @@ class Device(unittest.TestCase):
     """the device's numbers a node is charged by come from src/emulator/devices.py through the plan's lines"""
 
     def test_lines(self):
-        self.assertEqual(padding_lines("duo256m", 1), ["pad 21.4 21.4 0.4", "cache_kib 512"])
+        self.assertEqual(padding_lines("duo256m", 1),
+                         ["pad 21.4 21.4 0.4", "cache_kib 512", "core 60256 26432 6720000"])
+        self.assertEqual(padding_lines("duo256m", 1, core=False), ["pad 21.4 21.4 0.4", "cache_kib 512"])
         self.assertEqual(padding_lines("host", 1), [])
+
+    def test_simulator_core(self):
+        """the simulator's device core (simulator/world_environment.h, WorldConfig) is the duo256m's: HOST_CORE_US
+        times its single-threaded factor, us"""
+        text = (Path(__file__).resolve().parent.parent / "simulator" / "world_environment.h").read_text()
+        got = re.search(r"double core_in_us = ([\d.]+), core_out_us = ([\d.]+), core_per_s_us = ([\d.]+);", text)
+        self.assertIsNotNone(got)
+        h, f = HOST_CORE_US, DEVICES["duo256m"].cpu[1]
+        want = ((h["p_in"] + h["k_in"]) * f, (h["p_out"] + h["k_out"]) * f, h["per_s"] * f)
+        for g, w in zip(got.groups(), want, strict=True):
+            self.assertAlmostEqual(float(g), w, places=6)
 
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
@@ -112,8 +126,8 @@ class Device(unittest.TestCase):
     def test_plan(self):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
-        for want in ("pad 21.4 21.4 0.4", "cache_kib 512", "storage_mbs 20", "storage_ms 0.5",
-                     "socket_max 4194304 4194304", "link_mbit 100", "datagram_max 1200"):
+        for want in ("pad 21.4 21.4 0.4", "cache_kib 512", "core 60256 26432 6720000", "storage_mbs 20",
+                     "storage_ms 0.5", "socket_max 4194304 4194304", "link_mbit 100", "datagram_max 1200"):
             self.assertIn(want, lines)
         # the network's facts are the plan's lines, not settings: the device's port, the network's datagram
         self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))

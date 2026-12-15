@@ -131,7 +131,8 @@ int check_judge()
 	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
 		// path (60000 bytes, fifty pieces' headers), and behind two bursts (a checkpoint for each node of the
 		// shards a node gives checkpoints of, each request's step's values for each node of a stage), the one on
-		// the sender's link up, the other on the receiver's link down
+		// the sender's link up, the other on the receiver's link down; the sender's core's first datagram out, the
+		// receiver's last in (the cores keep up with the links at these rates)
 		const double bits = (FakeNetwork::BUNDLE + 50.0 * sizeof(MsgHeader)) * 8;
 		auto four_links = [&](double mbit) { return (uint64_t)(4 * (o.net.delay_ms / 1e3 + bits / (std::min(mbit, o.net.core_mbit) * 1e6)) * 1e9); };
 		SimulateOptions b = o;
@@ -142,7 +143,9 @@ int check_judge()
 		// a chunk of 8 tokens: its input, and the partial sums of its all-reduces, the head's included
 		const double values = ((double)o.host.hidden_bytes + (o.host.allreduces + 1.0) * (o.P - 1) * o.host.partial_bytes) * 8;
 		const double burst = ((o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) + per_stage * (values + sizeof(MsgHeader))) * 8;
-		auto trip = [&](double mbit) { return four_links(mbit) + (uint64_t)(2 * burst / (mbit * 1e6) * 1e9); };
+		auto trip = [&](double mbit) {
+			return four_links(mbit) + sim->core_cost.out + sim->core_cost.in + (uint64_t)(2 * burst / (mbit * 1e6) * 1e9);
+		};
 		snprintf(buf, sizeof(buf), "a datagram's trip: %.3f s, four links behind a bundle of pieces and %.1f MB on each of two links; "
 			 "at 2 Mbit %.2f s", t.trip / 1e9, burst / 8e6, v.trip / 1e9);
 		check(t.trip == trip(o.net.rate_mbit) && v.trip == trip(2), buf);

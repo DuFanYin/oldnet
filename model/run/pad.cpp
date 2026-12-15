@@ -458,7 +458,10 @@ void CpuPad::add(uint64_t ns)
 
 void CpuPad::resume()
 {
-	due = mono_ns();
+	due = start = mono_ns();
+	waits = 0;
+	if (core)
+		core->low_from(start);
 	mark = thread_cpu_ns();
 }
 
@@ -488,8 +491,10 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 	n.storage_bytes += bytes;
 	n.storage_ns += ns;
 	if (on()) {
+		const uint64_t before = due;
 		due = std::max(due, storage_free) + ns;	// the device's time; the host's own went by meanwhile
 		storage_free = due;
+		waits += due - before;
 	} else {
 		const uint64_t now_w = mono_ns();
 		const uint64_t until = std::max(now_w, storage_free) + (ns > host_ns ? ns - host_ns : 0);
@@ -523,6 +528,7 @@ void CpuPad::wait_storage(uint64_t ready)
 	if (on()) {
 		if (ready > due) {
 			n.storage_wait_ns += ready - due;
+			waits += ready - due;
 			due = ready;
 		}
 		return;
@@ -560,21 +566,35 @@ uint64_t CpuPad::settle()
 		prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
 		slack = true;
 	}
+	// when the work is done: with the core, its compute since start (the storage's waits put after it) pushed back by
+	// the high work charged meanwhile; looked at again once woken, as more may have been charged since
+	auto done = [&] { return core && start ? core->low_end(start, due - start - waits) + waits : due; };
 	const uint64_t now = mono_ns();
-	if (due > now && settle_spin) {
-		while (mono_ns() < due) {
+	uint64_t until = done();
+	for (;;) {
+		const uint64_t t = mono_ns();
+		if (until > t && settle_spin) {
+			while (mono_ns() < until) {
+			}
+		} else if (until > t) {
+			timespec ts = { (time_t)(until / 1000000000ull), (long)(until % 1000000000ull) };
+			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
+			}
 		}
-		n.slept_ns += due - now;
-	} else if (due > now) {
-		timespec ts = { (time_t)(due / 1000000000ull), (long)(due % 1000000000ull) };
-		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
-		}
-		n.slept_ns += due - now;
+		const uint64_t again = done();
+		if (again <= until)
+			break;
+		until = again;
 	}
 	const uint64_t woke = mono_ns();
-	if (woke > due)
-		n.late_ns += woke - due;
-	due = woke;
+	if (woke > now)
+		n.slept_ns += std::min(woke, std::max(until, now)) - now;
+	if (woke > until)
+		n.late_ns += woke - until;
+	due = start = woke;
+	waits = 0;
+	if (core)
+		core->low_none();
 	mark = thread_cpu_ns();
 	return woke - now;
 }

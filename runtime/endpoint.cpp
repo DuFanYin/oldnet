@@ -98,6 +98,8 @@ void Endpoint::start()
 	lfd = listen_on(ip, port);
 	loop.add(lfd);
 	udp = udp_bind(ip, port, bufs);
+	if (core)	// what comes is charged from when it came (hand)
+		stamp_arrivals(udp);
 	loop.add(udp);
 	if (plan.multicast_port > 0)
 		multicast_setup(udp, ip, plan.multicast_ttl, plan.multicast_loop);
@@ -182,12 +184,25 @@ void Endpoint::learn(const Msg &m, const sockaddr_in *from)
 	}
 }
 
-// to itself: handled in the loop's next pass, not inside the call that sent it; as it would come
+// to itself: handled in the loop's next pass, not inside the call that sent it; as it would come, in its turn of the core
 void Endpoint::self(Msg &&m)
 {
 	m.h.bytes = m.data.size();
 	auto p = std::make_shared<Msg>(std::move(m));
-	loop.post([this, p] { deliver(std::move(*p)); });
+	loop.post([this, p] {
+		if (core)
+			core->run([this, p] { hand(std::move(*p), 0); });
+		else
+			deliver(std::move(*p));
+	});
+}
+
+void Endpoint::hand(Msg &&m, uint64_t at)
+{
+	if (core)
+		core->take(at, [&] { deliver(std::move(m)); });
+	else
+		deliver(std::move(m));
 }
 
 // ---------------------------------------------------------------- sending
@@ -253,6 +268,8 @@ void Endpoint::enqueue(Conn &p, Msg &&m)
 	const size_t b = sizeof(MsgHeader) + m.data.size();
 	counts.out_tcp++;
 	counts.out_bytes += b;
+	if (core)
+		core->sent();
 	queued += b;
 	p.q.push_back(std::move(m));
 	p.used = now_ns();
@@ -492,10 +509,12 @@ LoopTask Endpoint::reader(int fd)
 			me.mid = false;
 			me.last = now_ns();
 			in_room();
+			while (!core_free())	// the protocol takes it once the core is free
+				co_await loop.wait({ .until = std::max<uint64_t>(core->free_at(), 1) });
 			counts.in_tcp++;
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 			learn(m, nullptr);
-			deliver(std::move(m));
+			hand(std::move(m), 0);
 			m = Msg();
 		}
 		if (lo == hi)
@@ -570,7 +589,8 @@ void Endpoint::in_room()
 }
 
 // Datagrams from the process's UDP socket, or from its stage's multicast (mc: until join_group closes the
-// socket, gen then not mc_gen any more), DATAGRAM_BUDGET a pass
+// socket, gen then not mc_gen any more), DATAGRAM_BUDGET a pass; each read once the core is free (the next stays in the
+// socket meanwhile)
 LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 {
 	UdpIn in;
@@ -578,7 +598,10 @@ LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 	sockaddr_in a{};
 	for (;;) {
 		int k = 0;
+		bool busy = false;
 		for (; k < DATAGRAM_BUDGET; k++) {
+			if ((busy = !core_free()))
+				break;
 			const int got = in.recv(fd);
 			if (got == 0)
 				break;
@@ -593,11 +616,14 @@ LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 				counts.in_udp++;
 			}
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
-			deliver(std::move(m));
+			hand(std::move(m), in.at);
 			if (mc && gen != mc_gen)	// closed meanwhile
 				co_return;
 		}
-		co_await loop.wait({ .readable = k < DATAGRAM_BUDGET ? fd : -1, .yield = k == DATAGRAM_BUDGET });
+		if (busy)
+			co_await loop.wait({ .until = std::max<uint64_t>(core->free_at(), 1) });
+		else
+			co_await loop.wait({ .readable = k < DATAGRAM_BUDGET ? fd : -1, .yield = k == DATAGRAM_BUDGET });
 		if (mc && gen != mc_gen)
 			co_return;
 	}
@@ -621,7 +647,56 @@ void Endpoint::datagram(int to, Msg &&m)
 	}
 	counts.out_udp++;
 	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
-	udp_send(udp, a, m);
+	out(a, m.h, m.data.data(), m.data.size());
+}
+
+void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
+{
+	if (core) {
+		const uint64_t now = now_ns(), at = core->sent();
+		if (!held_out.empty() || at > now + RELEASE_EARLY) {	// in order, behind what is held
+			HeldOut x{ at, to, std::vector<char>(sizeof(MsgHeader) + bytes) };
+			memcpy(x.bytes.data(), &h, sizeof(MsgHeader));
+			if (bytes)
+				memcpy(x.bytes.data() + sizeof(MsgHeader), data, bytes);
+			held_bytes += x.bytes.size();
+			core->counts.core_held++;
+			core->counts.core_held_most_bytes = std::max<uint64_t>(core->counts.core_held_most_bytes, held_bytes);
+			held_out.push_back(std::move(x));
+			if (!release_set) {
+				release_set = true;
+				loop.at(at - RELEASE_EARLY, [this] { release(); });
+			}
+			return;
+		}
+		if (now > at) {	// the core sent it before the loop got to it
+			core->counts.core_late++;
+			core->counts.core_late_ns += now - at;
+		}
+	}
+	udp_send(udp, to, h, data, bytes);
+}
+
+void Endpoint::release()
+{
+	release_set = false;
+	const uint64_t now = now_ns();
+	while (!held_out.empty() && held_out.front().at <= now + RELEASE_EARLY) {
+		const HeldOut &x = held_out.front();
+		if (now > x.at) {
+			core->counts.core_late++;
+			core->counts.core_late_ns += now - x.at;
+		}
+		MsgHeader h;
+		memcpy(&h, x.bytes.data(), sizeof(MsgHeader));
+		udp_send(udp, x.to, h, x.bytes.data() + sizeof(MsgHeader), x.bytes.size() - sizeof(MsgHeader));
+		held_bytes -= x.bytes.size();
+		held_out.pop_front();
+	}
+	if (!held_out.empty()) {
+		release_set = true;
+		loop.at(held_out.front().at - RELEASE_EARLY, [this] { release(); });
+	}
 }
 
 void Endpoint::wake_at(uint64_t t)
@@ -639,7 +714,7 @@ void Endpoint::multicast(Msg &&m, int g)
 	counts.out_mc++;
 	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
 	if ((size_t)g < group_at.size() && group_at[(size_t)g].sin_family == AF_INET)
-		udp_send(udp, group_at[(size_t)g], m);
+		out(group_at[(size_t)g], m.h, m.data.data(), m.data.size());
 }
 
 // Each datagram of r as datagram sends it, read in place: those that would go otherwise than as a datagram to another
@@ -662,7 +737,7 @@ void Endpoint::pieces_to(int to, const PieceRun &r)
 		}
 		counts.out_udp++;
 		counts.out_bytes += sizeof(MsgHeader) + n;
-		udp_send(udp, a, h, p, n);
+		out(a, h, p, n);
 	});
 }
 
@@ -678,7 +753,7 @@ void Endpoint::pieces_multicast(const PieceRun &r, int g)
 		counts.out_mc++;
 		counts.out_bytes += sizeof(MsgHeader) + n;
 		if (known)
-			udp_send(udp, group_at[(size_t)g], h, p, n);
+			out(group_at[(size_t)g], h, p, n);
 	});
 }
 
@@ -695,6 +770,8 @@ void Endpoint::join_group(int g)
 	stage = g;
 	if (g >= 0) {
 		mc_rx = multicast_rx(multicast_group(g), plan.multicast_port, ip, bufs);
+		if (core)
+			stamp_arrivals(mc_rx);
 		loop.add(mc_rx);
 		tasks.spawn(datagrams(mc_rx, true, mc_gen));
 	}

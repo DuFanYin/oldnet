@@ -187,20 +187,37 @@ These runs found two things a node held that no item counted, both now fixed: th
 
 ## Nodes as devices
 
-The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`model/run/pad.h`, `base/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `src/emulator/devices.py`); no device number is in the code.
+The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`model/run/pad.h`, `base/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `core`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `src/emulator/devices.py`); no device number is in the code.
 
 | resource | how it is charged |
 |---|---|
 | CPU | the node's own work takes `ratio` times its host CPU time; for the Duo 256M's single 1 GHz Cortex-A53 core, 22.4 times a host thread (from published benchmarks, sources in `devices.py`) |
+| network work | the protocol's and the kernel's, on the same one core, by a fixed cost a message in, a datagram out and a second (below); the compute waits behind it |
 | matrix products | by a table calibrated once per run, not by the CPU they happen to take (below) |
 | memory | bytes not in the core's 512 KiB cache come from memory at the device's bandwidth |
 | storage | each read or write waits the latency, then its bytes at the device's rate (microSD: 0.5 ms and 20 MB/s) |
 
 ### CPU
 
-The node's own work is charged: graph ops, building graphs, setting inputs and reading results, adding partial sums, picking the head's best word, saving and loading a request's state. Work that takes t of a host thread's CPU takes `ratio × t` on the device (times the run's time dilation, if any), so the node waits the difference. The protocol's own work, the network threads and the kernel's network work are not charged.
+The node's own work is charged: graph ops, building graphs, setting inputs and reading results, adding partial sums, picking the head's best word, saving and loading a request's state. Work that takes t of a host thread's CPU takes `ratio × t` on the device (times the run's time dilation, if any), so the node waits the difference. The protocol's work and the kernel's network work are charged apart, on the same core (below).
 
 The kernel's work that stands in for the device's storage is not compute either: a table row's read is charged as storage, and no graph op may read from a memory-mapped file (a node whose weights are mapped stops at its first graph).
+
+### The core's network work
+
+The device has one core, and its protocol and its kernel's network work run on it as well as the compute. On the host they would run free on other cores, at about 1.1 times the compute's own time on 14 × 16 (a node of long0:128 takes in 1727 datagrams a second and sends 880). So that work is charged too, as **high** work, which runs first come, first served and before any compute (the device's kernel takes a datagram before any thread runs, and the protocol's thread, woken by it, preempts the computing one); the compute is **low** work, which runs only when no high work does (`base/core.h`, `CoreTimeline`). The costs are fixed, measured once on the host and scaled by the CPU's single-threaded ratio (`HOST_CORE_US` in `devices.py`, the plan's `core` line):
+
+| charged | host | Duo 256M |
+|---|---|---|
+| a message the protocol takes in: the kernel receiving and reading it, the protocol's rules on it | 2.69 µs | 60.3 µs |
+| a datagram it sends (a multicast once, a message over a connection as one) | 1.18 µs | 26.4 µs |
+| a second of its life (its ticks and timers) | 0.3 ms | 6.7 ms |
+
+They were measured on the runtime of 12-16: the protocol's main thread took 1.33–1.42 µs of user CPU a datagram either way, split by its profile into 1.6 a message in and 0.7 a datagram out; the kernel, on plain veth, 1.09 µs to receive and read a datagram and 0.48 to send one. A node of long0:128 then charges 134 ms a second against 116 ms of compute, as measured. The ratio (22.4 for the Duo 256M) is the compute's: that the protocol's and the kernel's code is as many times slower on the device is assumed, not measured, and the host's clock was not locked while they were measured. At 100 Mbit/s a full datagram takes about 100 µs of the link: receiving at line rate keeps the core 60% busy, sending 26%.
+
+On a node (`runtime/node_core.h`, `NodeCore`): a datagram is read only once the core has done the work charged before it (the next stays in the socket, as the device's kernel queues it); every other event of the protocol (a tick, a wake, the compute's and the storage's answers, a message to itself) waits for the core too, in the order the events came; a datagram sent is charged and leaves once the core has sent it (held until then, released at most 0.5 ms early); a tick charges the time since the last. Each event is at the time it began on the core, not at the host's time the loop got to it: a datagram when it reached the node (the kernel's stamp) or when the core was free, if later; another event when it came or when the core was free. What it charges goes on from there. The loop wakes a little late for each datagram it waits on the core for; were the charge taken from when it ran, that lateness would add up a datagram at a time (at 14 × 16 a decode token came out 3% slower so). A datagram that leaves later than the core sent it is counted late. The compute's padding (`CpuPad::settle`) sleeps until its work since it resumed ends, pushed back by the high work charged meanwhile, and looks again after it wakes. The node's `core` counts line has what was charged, and its `loop` line its loop thread's CPU. The run's report sets that CPU, from each node's first counts to its last, against `HOST_CORE_US` for the datagrams counted then: with the core not charged (`--no-core`), as the costs were measured, a gap of more than 25% says to measure them again; with it charged, the loop also runs the core's gate, and the gap is only shown. The simulator charges the same (`simulation.md`).
+
+At 14 × 16 the core's network work is as large as the compute in a decode step. A node's step has 37 all-reduces; each node multicasts its partial sum (512–1536 bytes, one datagram) to the 15 others, so it takes in 555 datagrams, and it sends and takes some 550 more each way to and from single nodes (the values it pushes). That is about 1100 datagrams in and 590 out, averaging about 400 bytes, 36 µs of the link each but 60 µs of the core to take in: 67 ms in, 16 ms out and 18 ms of ticks a step, against 57–63 ms of compute. The all-reduces then wait for the core rather than the link, and a decode token takes 2.31–2.37 s instead of 1.77–1.83 (a prompt's first token 10–11% longer).
 
 ### Matrix products
 
@@ -224,7 +241,7 @@ During a prompt, a node is told the next chunk's tokens (`StepJob::next`) and re
 
 ### Time
 
-The node computes at the host's full speed and keeps a running total of when the work it has done would finish on the device. Each op takes as long as its slower resource, compute or memory, as a real core overlaps the two (`CpuPad::roofline`), plus a small fixed cost per op. Before a partial sum goes out and at the end of a step, the node sleeps until the device would be done. Meanwhile a low-priority "burner" keeps the core busy so that it does not clock down ([emulator.md](emulator.md#cpu)). If the node wakes up later than it should, the delay is counted as **late** (`late_ns`, in the node's `steps:` log line).
+The node computes at the host's full speed and keeps a running total of when the work it has done would finish on the device. Each op takes as long as its slower resource, compute or memory, as a real core overlaps the two (`CpuPad::roofline`), plus a small fixed cost per op. Before a partial sum goes out and at the end of a step, the node sleeps until the device would be done, its compute pushed back by the core's network work meanwhile (above). Meanwhile a low-priority "burner" keeps the core busy so that it does not clock down ([emulator.md](emulator.md#cpu)). If the node wakes up later than it should, the delay is counted as **late** (`late_ns`, in the node's `steps:` log line).
 
 On 7 threads of one CCD, 240 nodes decoding were late 0.12% of their computing time. A full pipeline of a 256-token prompt, with every stage busy at once, was late 21%: the threads and the CCD's memory were overloaded.
 

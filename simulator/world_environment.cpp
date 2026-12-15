@@ -9,7 +9,8 @@ using namespace protocol;
 namespace simulator {
 
 WorldEnvironment::WorldEnvironment(const Layout &l, const Link &k, const Settings &s, const WorldConfig &h, uint64_t seed_)
-	: lay(l), link(k), set(s), host(h), seed(seed_)
+	: lay(l), link(k), set(s), host(h), seed(seed_),
+	  core_cost{ (uint64_t)(h.core_in_us * 1e3), (uint64_t)(h.core_out_us * 1e3), (uint64_t)(h.core_per_s_us * 1e3) }
 {
 }
 
@@ -137,7 +138,57 @@ void Machine::later_for(uint64_t dt, std::function<void()> fn)
 void Machine::answer(std::function<void(Node &)> fn)
 {
 	const uint64_t dt = w.host.cb_ms > 0 ? (uint64_t)(w.host.cb_ms * 1e6 * cb.uniform()) : 0;
-	later_for(dt, [this, fn = std::move(fn)] { fn(*protocol); });
+	later_for(dt, [this, fn = std::move(fn)] { to_protocol([this, fn] { fn(*protocol); }); });
+}
+
+void Machine::to_protocol(std::function<void()> fn)
+{
+	if (core_free()) {
+		fn();
+		return;
+	}
+	for_core.push_back(std::move(fn));
+	drain_core();
+}
+
+// One event a turn of the core, as long as the core is free when it comes (each charges its own high work); then a turn
+// at the time the core is free again
+void Machine::drain_core()
+{
+	if (core_drain || for_core.empty() || power != Power::up)
+		return;
+	core_drain = true;
+	const uint64_t at_life = life;
+	w.at(std::max(w.now, core.free_at()), [this, at_life] {
+		if (life != at_life)
+			return;
+		core_drain = false;
+		while (!for_core.empty() && power == Power::up && core.free_at() <= w.now) {
+			std::function<void()> fn = std::move(for_core.front());
+			for_core.pop_front();
+			fn();
+		}
+		drain_core();
+	});
+}
+
+uint64_t Machine::sends(size_t n)
+{
+	uint64_t first = w.now;
+	for (size_t k = 0; k < n; k++) {
+		const uint64_t e = charge(w.core_cost.out);
+		if (k == 0)
+			first = e;
+	}
+	return first;
+}
+
+void Machine::core_anew()
+{
+	core = base::CoreTimeline{};
+	for_core.clear();
+	core_drain = false;
+	ticked = w.now;
 }
 
 }	// namespace simulator

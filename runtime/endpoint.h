@@ -32,6 +32,11 @@
 // - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
 //   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
 //   relayed_from). So a node the client cannot reach can still send it what it pushes.
+// - A node's core (core, node_core.h; a client has none): a message is read only once the core is free (the next
+//   stays in its socket, or a message read whole from a connection waits), and charged from when it came (a datagram:
+//   the kernel's stamp, stamp_arrivals) or from when the core was free, if later; a datagram sent is charged and
+//   leaves once the core has sent it (out: RELEASE_EARLY early at most; what goes later is copied and held in order;
+//   one that leaves after that is late), a message over a connection is charged as it is queued.
 // - log: the process's log (log.h), from any thread.
 #pragma once
 #include <cstdint>
@@ -43,6 +48,7 @@
 
 #include "protocol/io.h"
 #include "runtime/loop.h"
+#include "runtime/node_core.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {
@@ -59,9 +65,13 @@ struct Endpoint : protocol::NodeNetwork {
 	// fault and the answers through it (relay.cpp); between nodes values, checkpoints and states go in pieces, as
 	// datagrams. A run of 512 nodes (store 5) held at most 12 connections out and 5 in. A client's are not capped.
 	static constexpr size_t CONN_MAX = 32;
+	// a datagram whose core's work ends within this goes at once; one that ends later is held until this before
+	// then (a timer a datagram would cost the loop more than the core's time it is early by)
+	static constexpr uint64_t RELEASE_EARLY = 500000;
 
 	Endpoint(const RunPlan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(protocol::Msg &&)> deliver);
 	~Endpoint() override;
+	NodeCore *core = nullptr;	// a node's, set before start (none: nothing charged, nothing waits)
 	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/node/budget.h), set before start; until then
 	// those of datagrams alone (a client's)
 	UdpBuffers bufs;
@@ -137,6 +147,15 @@ private:
 	// the nodes' UDP addresses (the plan's), by id, and the stages' multicast groups (multicast_port), by stage:
 	// resolved once (sin_family 0: not an address)
 	std::vector<sockaddr_in> node_at, group_at;
+	// datagrams the core has not sent yet (out), in order: when it has, where to, the header and the data
+	struct HeldOut {
+		uint64_t at;
+		sockaddr_in to;
+		std::vector<char> bytes;
+	};
+	std::deque<HeldOut> held_out;
+	size_t held_bytes = 0;
+	bool release_set = false;		// release() is to run
 	LoopTasks tasks;				// last: its coroutines are destroyed before what they use
 
 	bool where(int to, std::string &ip_, int &port_) const;
@@ -144,6 +163,11 @@ private:
 	void carry(protocol::Msg &m) const;
 	void learn(const protocol::Msg &m, const sockaddr_in *from);
 	void self(protocol::Msg &&m);
+	bool core_free() const { return !core || core->free(); }
+	void hand(protocol::Msg &&m, uint64_t at);	// to the protocol (deliver), the core charged its in from at (0: now)
+	// the one way a datagram leaves (datagram, multicast, the pieces'): the core charged its out, sent now or held
+	void out(const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
+	void release();				// the held datagrams due, sent
 	void enqueue(Conn &p, protocol::Msg &&m);
 	void lose(Conn &p);
 	bool write_some(Conn &p, int fd, bool begun_only = false);

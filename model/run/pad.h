@@ -9,7 +9,9 @@
 // With the CPU emulated, graphs run op by op, the same ops in the same order: the same numbers.
 //
 // The node computes at the host's speed and adds up when the work would be done on the device; settle()
-// sleeps until then, before what it computed goes out. Its thread is free meanwhile.
+// sleeps until then, before what it computed goes out. Its thread is free meanwhile. With the device's one core
+// (core, base/core.h): the compute is low work, pushed back by the high work its protocol and its kernel's network
+// work are charged while it runs; settle() sleeps until that ends.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -151,6 +153,9 @@ struct CpuPad {
 	std::function<uint64_t()> meter;	// a count of bytes moved to and from memory, read around each op
 						// for the trace, if set (resctrl's mbm_total_bytes)
 	MatmulCosts costs;		// calibrate()'s, or use()'s
+	// the device's one core (none: the compute has it to itself): its work from resume() to settle() is low work there
+	// (CpuPad's device time but the storage's waits), which settle() waits the end of
+	base::SharedCore *core = nullptr;
 
 	explicit CpuPad(const Weights &w);
 	~CpuPad();
@@ -194,7 +199,7 @@ struct CpuPad {
 					// on; the Runner, and so this, is shared by its requests' threads):
 					// this thread's CPU counts from now, and the work is due from now
 	uint64_t settle();		// waits until the work so far is due (before its result goes out); the
-					// ns it waited
+					// ns it waited. Until the next resume() it does no work (on the core: none)
 
 private:
 	std::unordered_set<const ggml_tensor *> weights;	// products reading them are calibrated
@@ -202,6 +207,8 @@ private:
 	DeviceCache cache;
 	uint64_t mark = 0;			// this thread's CPU time at the last point
 	uint64_t due = 0;			// when the work so far would be done on the device
+	uint64_t start = 0;			// ... from when (resume, settle)
+	uint64_t waits = 0;			// ... of it, waiting for the device's storage (not on its core)
 	uint64_t storage_free = 0;		// when the device's storage has done the reads it was given
 	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op

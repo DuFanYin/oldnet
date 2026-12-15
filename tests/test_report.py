@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 from experiments.run import RUNS, cli
-from experiments.run.report import report
+from experiments.run.measure import counts_of
+from experiments.run.report import core_lines, report
 
 RUNS_TRIED = ("1213-135340-c30",)
 # a node's counts lines: two as a node wrote them, the steps' made up
@@ -64,6 +65,30 @@ class MadeUp(unittest.TestCase):
         self.assertIn("  == CPU busy outside the node cgroups", text)
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)
+
+    def test_loop_cpu(self):
+        """the loops' user CPU from each node's first counts to its last against HOST_CORE_US (p_in 1.6 us a message
+        in, p_out 0.7 a datagram out, per_s 300 us a second): judged with the core not charged, only shown with it;
+        a restarted node's last process alone"""
+        def at(t, user, more_in, more_out):
+            return (NET.format(t=t, i=0).replace("in_udp=28825", f"in_udp={28825 + more_in}")
+                    .replace("out_udp=50609", f"out_udp={50609 + more_out}")
+                    + f"\n   {t} node 0: counts loop loop_user_ns={user} loop_sys_ns=0\n")
+        core = "   20.0 node 0: counts core core_in=1 core_in_ns=60256 core_out=0 core_out_ns=0 core_tick_ns=0\n"
+        # 10 s, 1000000 in, 500000 out: 1.6 + 0.35 + 0.003 s
+        before = at(3.0, 7 * 10 ** 9, -9, -9) + at(5.0, 8 * 10 ** 9, -5, -5) + "   6.0 node 0: incarnation 2, 0\n"
+        log = before + at(10.0, 10 ** 9, 0, 0) + at(20.0, 3 * 10 ** 9, 10 ** 6, 5 * 10 ** 5)
+        self.assertEqual(core_lines({0: counts_of(log)}, {0: log}, "duo256m"),
+                         ["  the loops' user CPU from each node's first counts to its last 2.00 s against 1.95 s by "
+                          "HOST_CORE_US: +2%"])
+        log = log.replace("loop_user_ns=3000000000", "loop_user_ns=4000000000")
+        self.assertTrue(core_lines({0: counts_of(log)}, {0: log}, "duo256m")[0].endswith(
+            "against 1.95 s by HOST_CORE_US: +54% (more than 25% off: measure them again)"))
+        log += core
+        lines = core_lines({0: counts_of(log)}, {0: log}, "duo256m")
+        self.assertTrue(lines[0].startswith("  the device's core: 0.0 s of network work charged (1 messages in"))
+        self.assertTrue(lines[1].endswith("+54% (the core's gate's own work in it: judged with the core not charged)"))
+        self.assertEqual(core_lines({0: counts_of(log)}, {0: log}, None), [])
 
 
 class Regenerated(unittest.TestCase):

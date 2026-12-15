@@ -405,11 +405,11 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 
 // The judge's times. The fixed point says what the frozen run can do, not when: these say by when, each
 // the longest a legitimate way to it takes, from the run's facts: the protocol's periods as they are set, the
-// links' delay and rate, the compute side's times, the storage's rate and time an operation, the sizes of
-// what a node gets. A checkpoint is charged its storage's work and its read, and its bytes on the links; a
-// state, its snapshot and its bytes. None is fixed, so they hold at any speed of the storage, the links and
-// the compute side; with datagrams lost, a question is asked again as often as it takes but for a chance in
-// a million (no time holds for every draw of a loss).
+// links' delay and rate, the compute side's times, the device's core's costs, the storage's rate and time an
+// operation, the sizes of what a node gets. A checkpoint is charged its storage's work and its read, and its bytes on
+// the links; a state, its snapshot and its bytes. None is fixed, so they hold at any speed of the storage, the links,
+// the core and the compute side; with datagrams lost, a question is asked again as often as it takes but for a chance
+// in a million (no time holds for every draw of a loss).
 Facts::JudgeTimes Facts::times() const
 {
 	const Settings &s = set;
@@ -428,11 +428,17 @@ Facts::JudgeTimes Facts::times() const
 	// b bytes from a node to another cross four links at most (up, the core's two, down), each its delay and
 	// the bytes at the slower rate, longer by the jitter; also behind a copy on the sender's link up and one
 	// on the receiver's link down for each of the other k - 1 nodes that may want the same of the sender at
-	// the same time
+	// the same time. The sender's core sends the first of their datagrams, the receiver's takes the last in
+	// (WorldEnvironment::core_cost); the rest go as the links take them, or each as the slower core does it
 	const double rate = std::min(net.cfg.rate_mbit, net.cfg.core_mbit) * 1e6;
+	const CoreCosts &core = sim.core_cost;
+	const double datagram_ns = (link.datagram_max + sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6) * 1e9;
+	const double core_over = std::max(0.0, (double)std::max(core.in, core.out) - datagram_ns);	// a datagram's
 	auto cross = [&](double b, int k) {
 		const double bits = (b + sizeof(MsgHeader)) * 8;
-		return s_ns((4 * (net.cfg.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.cfg.rate_mbit * 1e6)) * (1 + net.cfg.jitter));
+		const double rest = std::max(0.0, std::ceil(b / link.datagram_max) - 1);
+		return s_ns((4 * (net.cfg.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.cfg.rate_mbit * 1e6)) * (1 + net.cfg.jitter)) +
+		       core.out + core.in + (uint64_t)(rest * core_over);
 	};
 	const int per_shard = (lay.N + lay.S - 1) / lay.S, per_stage = (lay.N + lay.G - 1) / lay.G;
 	// a question and its answer, each a datagram of a packet, lost at random or late (as good as lost while
@@ -518,9 +524,25 @@ Facts::JudgeTimes Facts::times() const
 		return cross(12 + 4.0 * T * host.rows_embd, 1) + cross(8 + (double)T * host.rows_embd * host.row_embd_bytes, 1) +
 		       cross(12 + 4.0 * T * host.rows_ple, 1) + cross(8 + (double)T * host.rows_ple * host.row_ple_bytes, 1);
 	};
+	// what a node pushes in a step of T tokens, bytes: its partial sums to the stage, with a copy to each node of it in
+	// another domain, or in slices a slice to each node of the other shards and its slice of the sum, its own bytes before
+	// it, to the stage; what the stage hands on to each node of the next stage's shard
+	const bool several = lay.several_domains();
+	auto pushes = [&](int T) {
+		const double to_stage = 1 + (several ? per_stage - 1 : 0);
+		return ar * (sliced(T) ? per_shard * (lay.P - 1) * slice(T) + to_stage * (own(T) + slice(T)) : partial(T) * to_stage) +
+		       input(T) * per_shard;
+	};
+	// a step's compute waits behind the high work its core is charged meanwhile (base/core.h), at most: every datagram of
+	// its values in, every one it pushes out, and the node's ticks for as long as it computes
+	auto core_of = [&](int T) {
+		return (uint64_t)(std::ceil(values(T) / link.datagram_max) * (double)core.in + std::ceil(pushes(T) / link.datagram_max) * (double)core.out +
+				  compute(T) * (double)core.per_s);
+	};
 	auto step = [&](int T) {
-		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + t.snapshot + rows(T) + head +
-			     cross(values(T), per_stage) + (ar + 1) * ms_ns(host.cb_ms) + (sliced(T) ? ar * (cross(0, 1) + ms_ns(host.cb_ms)) : 0);
+		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + core_of(T) + (uint64_t)(requests - 1) * core_of(Tm) + t.snapshot +
+			     rows(T) + head + cross(values(T), per_stage) + (ar + 1) * ms_ns(host.cb_ms) +
+			     (sliced(T) ? ar * (cross(0, 1) + ms_ns(host.cb_ms)) : 0);
 		return x + (net.cfg.loss > 0 || net.cfg.late > 0 ? pulls(T) : 0);
 	};
 	t.pulls = pulls(Tm);
@@ -529,17 +551,11 @@ Facts::JudgeTimes Facts::times() const
 	// get: a node without a state has one from a checkpoint (read), or from a node of its shard (a snapshot);
 	// then its bytes come over the links (wanted at once by the nodes of every shard its holder gives checkpoints of), and the
 	// compute side takes it. A checkpoint's pieces leave the giver's link up only once what else it sends has
-	// left it (On its way): they wait behind the values the giver pushes meanwhile, a step's at most once a step's
-	// compute, the most a node pushes being as the one node of its shard (its partial sums to the stage, with a
-	// copy to each node of it in another domain, or in slices a slice to each node of the other shards and its
-	// slice of the sum, its own bytes before it, to the stage; what the stage hands on to each node of the next
-	// stage's shard), and behind
-	// one step's of them when they begin
-	const bool several = lay.several_domains();
+	// left it (On its way): they wait behind the values the giver pushes meanwhile (pushes, the most a node pushes
+	// being as the one node of its shard), a step's at most once a step's compute, and behind one step's of them
+	// when they begin
 	auto pushed = [&](int T) {	// on the link up, seconds
-		const double to_stage = 1 + (several ? per_stage - 1 : 0);
-		const double b = ar * (sliced(T) ? per_shard * (lay.P - 1) * slice(T) + to_stage * (own(T) + slice(T)) : partial(T) * to_stage) +
-				 input(T) * per_shard;
+		const double b = pushes(T);
 		return (b + std::ceil(b / link.datagram_max) * sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6);
 	};
 	double behind_values = 0, most = 0;	// the share of the time the values take, a step's

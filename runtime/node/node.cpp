@@ -2,6 +2,9 @@
 // a real network (endpoint.h), the model (compute.h) and a storage that outlives the process
 // (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM, SIGHUP: it then writes its counts,
 // ends its threads and what its storage still had to write, and exits 0). SIGUSR1: its counts, now.
+#include <sys/prctl.h>
+#include <sys/resource.h>
+
 #include <algorithm>
 #include <csignal>
 #include <cstdio>
@@ -112,18 +115,34 @@ int main(int argc, char **argv)
 	if (plan.log_t0)
 		log_since(plan.log_t0);
 	Loop loop;
+	// the device's one core (node_core.h), with the plan's core line: the protocol's events in their turns of it, its
+	// network work charged; the loop's timers then wake when asked, not up to 50 us later
+	std::unique_ptr<NodeCore> core;
+	if (plan.dev.core.on()) {
+		core = std::make_unique<NodeCore>(loop, plan.dev.core);
+		prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+	}
+	auto on_core = [&core](std::function<void()> f) {
+		if (core)
+			core->run(std::move(f));
+		else
+			f();
+	};
 	std::unique_ptr<Node> protocol;
 	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop,
 		     [&protocol](Msg &&m) { protocol->message(now_ns(), std::move(m)); });
+	net.core = core.get();
 	DiskStorage disk(plan.dir, id, plan.lay.stores[id], plan.dev.storage);
 	const std::string me = "node " + std::to_string(id) + ": ";
 	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
-	disk.read_done = [&loop, &protocol](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
+	disk.read_done = [&loop, &protocol, &on_core](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
 		auto d = std::make_shared<std::vector<char>>(std::move(data));
-		loop.post([&protocol, r, q, st, ok, d] { protocol->checkpoint_read_done(now_ns(), r, q, st, ok, std::move(*d)); });
+		loop.post([&protocol, &on_core, r, q, st, ok, d] {
+			on_core([&protocol, r, q, st, ok, d] { protocol->checkpoint_read_done(now_ns(), r, q, st, ok, std::move(*d)); });
+		});
 	};
-	disk.written_done = [&loop, &protocol](uint32_t r, int q, int32_t st) {
-		loop.post([&protocol, r, q, st] { protocol->checkpoint_written(now_ns(), r, q, st); });
+	disk.written_done = [&loop, &protocol, &on_core](uint32_t r, int q, int32_t st) {
+		loop.post([&protocol, &on_core, r, q, st] { on_core([&protocol, r, q, st] { protocol->checkpoint_written(now_ns(), r, q, st); }); });
 	};
 	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
 	double pace = 0;	// a shard it sends: read from its storage, and on one host the link
@@ -157,7 +176,7 @@ int main(int argc, char **argv)
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());
 	protocol = std::make_unique<Node>(plan.lay, plan.link, set, id, net, cmp, disk);
-	net.on_wake = [&protocol] { protocol->woken(now_ns()); };
+	net.on_wake = [&protocol, &on_core] { on_core([&protocol] { protocol->woken(now_ns()); }); };
 	cmp.protocol = protocol.get();
 	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	if (plan.break_sum)
@@ -177,17 +196,40 @@ int main(int argc, char **argv)
 		} else if (sig == SIGUSR1)
 			counts_asked = true;
 	});
-	auto counts = [&] {	// its counts lines (log.h): the network's, the protocol's, the steps'
+	// its counts lines (log.h): the network's, the protocol's, the loop's thread's CPU (what the device's core is
+	// charged for its in and out stands for: experiments' report sets them side by side), the core's, the steps'
+	auto counts = [&] {
 		last_counts = now_ns();
 		net.log(me + net.counts_line());
 		CountsLine p("protocol");
 		p.add(protocol->counts());
 		net.log(me + p.s);
+		CountsLine l("loop");
+		rusage u{};
+		getrusage(RUSAGE_THREAD, &u);
+		l.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000);
+		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
+		net.log(me + l.s);
+		if (core) {
+			CountsLine c("core");
+			c.add(core->counts);
+			net.log(me + c.s);
+		}
 		net.log(me + cmp.counts_line());
 	};
 	StallReport stalls;
+	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
 	loop.run(protocol->tick_ns(), [&] {
-		protocol->tick(now_ns());
+		if (!core)
+			protocol->tick(now_ns());
+		else if (!tick_waits) {
+			tick_waits = true;
+			core->run([&] {
+				tick_waits = false;
+				core->ticked(protocol->tick_ns());
+				protocol->tick(now_ns());
+			});
+		}
 		if (now_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked
 			counts_asked = false;
 			counts();

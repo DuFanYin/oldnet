@@ -130,6 +130,8 @@ def parser():
     # padding spun, retired (docs/compute.md, Nodes as devices)
     ap.add_argument("--pad-sleep", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--pad-spin", action="store_true", help=argparse.SUPPRESS)
+    # emulated: the device's core not charged, its protocol and kernel running free as before item 122 (to compare)
+    ap.add_argument("--no-core", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--bin", type=Path, default=BUILD,
                     help="the directory of compute-node, client, model-check, model-info")
     ap.add_argument("--name", default="")

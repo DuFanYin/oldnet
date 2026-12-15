@@ -130,6 +130,8 @@ std::optional<uint64_t> FakeCompute::rows_ns(int g, int T) const
 // head's rows of a request go as a step of one token, before a step of as many (another stage waits for them)
 void FakeCompute::schedule()
 {
+	if (!busy)	// no low work on the core until a stretch begins
+		m.core.low_none();
 	if (loading || (steps.empty() && heads.empty()))
 		return;
 	bool held = false;		// the broken compute side: a step begun keeps the others out
@@ -154,7 +156,7 @@ void FakeCompute::schedule()
 				cur = &it->second;
 		if (w.host.hold || !cur || !before(*pick, *cur))
 			return;
-		cur->left = piece_end - w.now;
+		cur->left = piece_dt - std::min(piece_dt, m.core.idle(piece_start, w.now));	// what the core had for it so far
 		cur->cut = true;
 		cur->ready = true;
 		busy = false;
@@ -183,15 +185,24 @@ void FakeCompute::schedule()
 	const uint64_t dt = r.cut ? r.left
 				  : (uint64_t)((r.head ? w.host.head_ms * 1e6 : w.stretch_ns(r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
 	r.cut = false;
-	piece_end = w.now + dt;
-	m.later_for(dt, [this, req_id, step_no, stretch_no] { stretch_done(req_id, step_no, stretch_no); });
+	m.core.low_from(w.now);
+	piece_start = w.now;
+	piece_dt = dt;
+	piece_end = m.core.low_end(w.now, dt);
+	m.later_for(piece_end - w.now, [this, req_id, step_no, stretch_no] { stretch_done(req_id, step_no, stretch_no); });
 }
 
-// a stretch of a step computed: the next all-reduce, or the step's end
+// a stretch of a step computed (unless high work charged meanwhile put its end later): the next all-reduce, or the
+// step's end
 void FakeCompute::stretch_done(uint32_t req_id, uint64_t step_no, uint64_t stretch_no)
 {
 	if (!busy || stretch != stretch_no)
 		return;
+	if (const uint64_t e = m.core.low_end(piece_start, piece_dt); e > w.now) {
+		piece_end = e;
+		m.later_for(e - w.now, [this, req_id, step_no, stretch_no] { stretch_done(req_id, step_no, stretch_no); });
+		return;
+	}
 	busy = false;
 	if (auto h = heads.find(req_id); h != heads.end() && h->second.no == step_no) {
 		head_done(req_id);
@@ -280,7 +291,9 @@ void FakeCompute::add(uint32_t req_id, uint32_t state_version, int32_t step, uin
 		return;
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, req_id, state_version, step, allreduce, s = out]() mutable {
-		m.protocol->sum_out(w.now, epoch, req_id, state_version, step, allreduce, std::move(s));
+		m.to_protocol([this, epoch, req_id, state_version, step, allreduce, s = std::move(s)]() mutable {
+			m.protocol->sum_out(w.now, epoch, req_id, state_version, step, allreduce, std::move(s));
+		});
 	});
 	sum_in(req_id, state_version, step, allreduce, std::move(out));
 }
@@ -311,7 +324,9 @@ void FakeCompute::add_slice(uint32_t req_id, uint32_t state_version, int32_t ste
 	}, why);
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, req_id, state_version, step, allreduce, s = std::move(out)]() mutable {
-		m.protocol->sum_out(w.now, epoch, req_id, state_version, step, allreduce, std::move(s));
+		m.to_protocol([this, epoch, req_id, state_version, step, allreduce, s = std::move(s)]() mutable {
+			m.protocol->sum_out(w.now, epoch, req_id, state_version, step, allreduce, std::move(s));
+		});
 	});
 }
 
@@ -407,18 +422,20 @@ void FakeCompute::late_callback(const FakeStep &r)
 	const int allreduce = r.allreduces_done;
 	const uint64_t acc = r.acc ^ 0x5a5a5a5a5a5a5a5aULL;
 	m.later_for((uint64_t)(w.host.step_ms * 1e6 * m.cb.uniform()), [this, job, epoch, allreduce, acc] {
-		Node &k = *m.protocol;
-		if (allreduce < w.regular())
-			k.partial_out(w.now, epoch, job.req_id, job.state_version, job.step, (uint32_t)allreduce,
-				      fake_model::bytes(acc, w.host.partial_bytes * job.T), std::min(w.host.own_bytes, w.host.partial_bytes) * job.T);
-		StepResult d;
-		if (!w.lay.last_stage(shard))
-			d.hidden = fake_model::bytes(fake_model::hidden(acc), w.host.hidden_bytes * job.T);
-		else if (job.final) {
-			d.has_token = true;
-			d.token = (int32_t)(acc % (uint64_t)w.host.vocab);
-		}
-		k.done(w.now, epoch, job.req_id, job.state_version, job.step, std::move(d));
+		m.to_protocol([this, job, epoch, allreduce, acc] {
+			Node &k = *m.protocol;
+			if (allreduce < w.regular())
+				k.partial_out(w.now, epoch, job.req_id, job.state_version, job.step, (uint32_t)allreduce,
+					      fake_model::bytes(acc, w.host.partial_bytes * job.T), std::min(w.host.own_bytes, w.host.partial_bytes) * job.T);
+			StepResult d;
+			if (!w.lay.last_stage(shard))
+				d.hidden = fake_model::bytes(fake_model::hidden(acc), w.host.hidden_bytes * job.T);
+			else if (job.final) {
+				d.has_token = true;
+				d.token = (int32_t)(acc % (uint64_t)w.host.vocab);
+			}
+			k.done(w.now, epoch, job.req_id, job.state_version, job.step, std::move(d));
+		});
 	});
 }
 

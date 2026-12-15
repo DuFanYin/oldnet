@@ -64,7 +64,9 @@ bool FakeStorage::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::
 	const CheckpointKey k{ req_id, shard, step };
 	if (!w.host.storage.on()) {
 		flash[k] = { std::move(d), w.now };
-		m.later_for(0, [this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
+		m.later_for(0, [this, k] {
+			m.to_protocol([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
+		});
 		return true;
 	}
 	if (!put(k, std::move(d), w.now, checkpoints_unwritten_max(w.lay.store, w.checkpoint_most()))) {
@@ -96,7 +98,9 @@ void FakeStorage::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 	const bool ok = u != unwritten.end() || f != flash.end();
 	auto data = std::make_shared<std::vector<char>>(u != unwritten.end() ? u->second.data : ok ? f->second.first : std::vector<char>());
 	m.later_for(0, [this, k, ok, data] {
-		m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
+		m.to_protocol([this, k, ok, data] {
+			m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
+		});
 	});
 }
 
@@ -126,8 +130,10 @@ void FakeStorage::next()
 			busy = false;
 			auto f = flash.find(k);	// as the storage has it now
 			const bool ok = f != flash.end();
-			m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok,
-							 ok ? std::vector<char>(f->second.first) : std::vector<char>());
+			auto data = std::make_shared<std::vector<char>>(ok ? f->second.first : std::vector<char>());
+			m.to_protocol([this, k, ok, data] {
+				m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
+			});
 			next();
 		});
 		return;
@@ -142,7 +148,7 @@ void FakeStorage::next()
 		m.later_for(w.host.storage.ns(1, u->second.data.size()), [this, k = k, no = no] {
 			busy = false;
 			if (written(k, no))
-				m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k));
+				m.to_protocol([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
 			next();
 		});
 		return;

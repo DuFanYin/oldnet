@@ -770,6 +770,14 @@ void test_plan_pad()
 	CHECK(plan_refused(plan_with("storage_ms -1\n")));
 	CHECK(!plan_refused(plan_with("threads 2\n")));
 	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
+	// the device's core, wall ns: with a pad line only
+	const std::string pc = plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000\n");
+	const RunPlan k = read_plan(pc);
+	unlink(pc.c_str());
+	CHECK(k.dev.core.in == 60256 && k.dev.core.out == 26432 && k.dev.core.per_s == 6720000 && k.dev.core.on() && !a.dev.core.on());
+	CHECK(plan_refused(plan_with("core 60256 26432 6720000\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000 1\n")));
 	// the device's socket limits, bytes: both, above 0
 	const std::string ps = plan_with("socket_max 4194304 212992\n");
 	const RunPlan c = read_plan(ps);
@@ -1015,6 +1023,100 @@ bool intact(const Msg &m, int k, size_t bytes)
 		if (m.data[i] != (char)(k * 31 + i * 7))
 			return false;
 	return true;
+}
+
+// the device's core's time (base/core.h): high work first come, first served, touching spans one; low work only where
+// none runs; what low work would have had of a time; the spans that ended before the low work's start, or before the
+// time charged when none runs, forgotten
+void test_core_timeline()
+{
+	CoreTimeline c;
+	c.low_from(0);
+	CHECK(c.high(100, 10) == 110 && c.high(105, 10) == 120 && c.spans() == 1);	// behind the first; touching it
+	CHECK(c.high(200, 5) == 205 && c.spans() == 2 && c.free_at() == 205);
+	CHECK(c.high(150, 0) == 205 && c.spans() == 2 && c.free_at() == 205);		// nothing charged
+	CHECK(c.low_end(90, 50) == 160 && c.low_end(90, 100) == 215 && c.low_end(130, 10) == 140 && c.low_end(110, 5) == 125);
+	CHECK(c.idle(90, 210) == 95 && c.idle(110, 115) == 0 && c.idle(120, 200) == 80);
+	c.low_from(150);
+	CHECK(c.high(300, 1) == 301 && c.spans() == 2);			// [100, 120) forgotten
+	c.low_none();
+	CHECK(c.high(400, 1) == 401 && c.spans() == 1);
+}
+
+// The device's core (node_core.h) on a node's endpoint: a datagram is read only once the core has done what the one
+// before it charged (in), and an event of the protocol that came meanwhile waits for it too, before the next datagram;
+// what a node sends leaves once its core has sent it (out), held until RELEASE_EARLY before then, in order
+void test_core_gate()
+{
+	Loop loop;
+	const int pa = free_port(), pb = free_port();
+	const RunPlan plan = plan_of({ pa, pb });
+	std::vector<uint64_t> at;
+	std::vector<int> order;
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&m) {
+		at.push_back(now_ns());
+		order.push_back((int)m.h.req_id);
+	});
+	NodeCore ca(loop, CoreCosts{ 0, 2000000, 0 }), cb(loop, CoreCosts{ 3000000, 0, 0 });
+	a.core = &ca;
+	b.core = &cb;
+	a.start();
+	b.start();
+	const uint64_t t0 = now_ns();
+	for (int k = 0; k < 4; k++)
+		a.datagram(1, numbered(k, 10));
+	CHECK(ca.counts.core_out == 4 && ca.counts.core_held == 4 && ca.free_at() >= t0 + 8000000);
+	uint64_t ran = 0;
+	bool asked = false;
+	CHECK(run_until(loop, 2, [&] {
+		if (at.size() == 1 && !asked) {
+			asked = true;
+			cb.run([&] { ran = now_ns(); });
+		}
+		return at.size() == 4 && ran;
+	}));
+	CHECK(order == std::vector<int>({ 0, 1, 2, 3 }) && cb.counts.core_in == 4);
+	CHECK(at[0] >= t0 + 1500000);			// its first datagram's out, less RELEASE_EARLY
+	for (size_t k = 1; k < at.size(); k++)
+		CHECK(at[k] - at[k - 1] >= 2900000);	// in, less the time from its charge to the protocol
+	CHECK(ran >= at[0] + 2900000 && ran <= at[1]);	// the event before the next datagram
+}
+
+// The core's own time (node_core.h): datagrams that wait for it are each at the time the one before freed it, to the
+// ns, however late the loop gets to them; what an event sends is charged from the event's time on; the first at its
+// stamp, when it came, not when the loop read it
+void test_core_time()
+{
+	Loop loop;
+	const int pa = free_port(), pb = free_port();
+	const RunPlan plan = plan_of({ pa, pb });
+	NodeCore cb(loop, CoreCosts{ 1000000, 500000, 0 });
+	std::vector<uint64_t> t, read;
+	uint64_t free_after_send = 0;
+	Endpoint *bp = nullptr;
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&) {
+		t.push_back(cb.time());
+		read.push_back(now_ns());
+		if (t.size() == 3) {
+			bp->datagram(0, numbered(9, 10));
+			free_after_send = cb.free_at();
+		}
+	});
+	bp = &b;
+	b.core = &cb;
+	a.start();
+	b.start();
+	const uint64_t t0 = now_ns();
+	for (int k = 0; k < 6; k++)	// a charges nothing: all six come at once
+		a.datagram(1, numbered(k, 10));
+	CHECK(run_until(loop, 2, [&] { return t.size() == 6; }));
+	CHECK(t[0] >= t0 && t[0] <= read[0]);
+	for (size_t k = 1; k < t.size(); k++)
+		CHECK(t[k] - t[k - 1] == (k == 3 ? 1500000u : 1000000u));	// in; after the third, its datagram's out too
+	CHECK(free_after_send == t[2] + 1500000);
+	CHECK(cb.counts.core_in == 6 && cb.counts.core_out == 1);
 }
 
 // messages of every size, some written in many pieces (3 MiB, the socket's buffer 32 KiB) and read across
@@ -1477,6 +1579,9 @@ int main()
 		{ "shard_server_ends", test_shard_server_ends },
 		{ "messages_in_order", test_messages_in_order },
 		{ "to_itself", test_to_itself },
+		{ "core_timeline", test_core_timeline },
+		{ "core_gate", test_core_gate },
+		{ "core_time", test_core_time },
 		{ "wake_at", test_wake_at },
 		{ "port_closed", test_port_closed },
 		{ "peer_starts_late", test_peer_starts_late },

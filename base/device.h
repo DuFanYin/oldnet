@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "base/core.h"
+
 namespace base {
 
 // A read or a write of the device's storage waits its latency, then its bytes at the storage's rate.
@@ -26,6 +28,8 @@ struct Device {
 	double gbs = 0;			// its memory's bandwidth, GB/s (bytes per ns)
 	size_t cache = 0;		// a core's cache, bytes (model/run/pad.h, DeviceCache)
 	StorageSpec storage;
+	// its one core's high work, wall ns: the protocol's and the kernel's network work (base/core.h; all 0: not charged)
+	CoreCosts core;
 	bool padded() const { return ops > 0 || sw > 0; }
 };
 

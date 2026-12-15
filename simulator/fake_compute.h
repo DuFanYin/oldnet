@@ -43,7 +43,10 @@ struct FakeComputeData {
 	bool ok = false;			// its shard loaded: it computes on its shard (the judge's fact)
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
 	uint32_t running = 0;			// busy: the request whose stretch is computed, and its step
-	uint64_t running_no = 0, piece_end = 0;
+	uint64_t running_no = 0;
+	// ... the piece of it computed now: from when, how much (ns of the core to itself), and when it ends, the high work
+	// charged to the machine's core so far having had the core first (Machine::core; looked at again then)
+	uint64_t piece_start = 0, piece_dt = 0, piece_end = 0;
 };
 
 class FakeCompute : public FakeComputeData {

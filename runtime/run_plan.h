@@ -27,6 +27,9 @@
 //                            of a host thread's CPU: graph ops, the rest) and its memory's bandwidth
 //   cache_kib <n>            with a pad line: a core's cache on the device; what an op reads and writes that
 //                            the step's ops before it did not leave there is read from the device's memory
+//   core <in> <out> <per_s>  with a pad line: the device's one core's high work, wall ns (base/core.h, NodeCore): a
+//                            message the protocol takes in, a datagram it sends, a second of its ticks; the protocol's
+//                            events wait for it, and the compute is pushed back by it (absent: none charged)
 //   products <cols> <n_used> <ns>   with a pad line: the host's cost of the products reading weights, made once
 //   product <...>            for the run, for every node alike, before they started (model/run/pad.h, MatmulCosts:
 //                            its lines); a node whose plan has none measures its own when it loads a shard
@@ -73,7 +76,7 @@ struct RunPlan {
 	protocol::Link link;
 	protocol::Settings set;
 	int threads = 1, break_sum = 0;
-	base::Device dev;			// pad, cache_kib, storage_mbs and storage_ms lines
+	base::Device dev;			// pad, cache_kib, core, storage_mbs and storage_ms lines
 	std::vector<std::string> products;	// the products and product lines, as they are (a node reads them:
 						// model/run/pad.h, MatmulCosts::parse)
 	std::string calibrated;		// the calibrated line's text

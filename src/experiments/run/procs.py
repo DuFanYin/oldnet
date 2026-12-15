@@ -300,7 +300,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield EmulatedLauncher(st, padding_lines(a.emulate, 1) + costs, slot)
+        yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core) + costs, slot)
 
 
 def network_line(a, topo):

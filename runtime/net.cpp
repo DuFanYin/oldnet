@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #include "base/util.h"
 #include "protocol/pieces.h"
@@ -296,6 +297,13 @@ int udp_bind(const std::string &ip, int port, const UdpBuffers &b)
 	return fd;
 }
 
+void stamp_arrivals(int fd)
+{
+	const int on = 1;
+	if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)) != 0)
+		die("cannot have the kernel stamp a UDP socket's datagrams: %s", strerror(errno));
+}
+
 bool udp_addr(const std::string &ip, int port, sockaddr_in &a)
 {
 	return addr_of(ip, port, a);
@@ -316,14 +324,33 @@ void udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *dat
 
 int UdpIn::recv(int fd)
 {
-	socklen_t len = sizeof(from_);
+	iovec v{ buf.get(), MAX_DATAGRAM + 1 };
+	alignas(cmsghdr) char ctl[CMSG_SPACE(sizeof(timespec))];
+	msghdr h{};
+	h.msg_name = &from_;
+	h.msg_namelen = sizeof(from_);
+	h.msg_iov = &v;
+	h.msg_iovlen = 1;
+	h.msg_control = ctl;
+	h.msg_controllen = sizeof(ctl);
 	ssize_t r;
 	do
-		r = recvfrom(fd, buf.get(), MAX_DATAGRAM + 1, MSG_DONTWAIT, (sockaddr *)&from_, &len);
+		r = recvmsg(fd, &h, MSG_DONTWAIT);
 	while (r < 0 && errno == EINTR);
 	if (r < 0)
 		return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
 	got = (size_t)r;
+	at = 0;
+	for (cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
+			timespec stamp, real, mono;
+			memcpy(&stamp, CMSG_DATA(c), sizeof(stamp));
+			clock_gettime(CLOCK_REALTIME, &real);
+			clock_gettime(CLOCK_MONOTONIC, &mono);
+			auto ns = [](const timespec &t) { return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec; };
+			const int64_t ago = std::max<int64_t>(0, ns(real) - ns(stamp));	// before now; a stamp not yet: now
+			at = (uint64_t)std::max<int64_t>(1, ns(mono) - ago);
+		}
 	return 1;
 }
 

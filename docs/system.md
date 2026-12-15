@@ -70,7 +70,8 @@ Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has
 |---|---|
 | `util.h` | fatal errors (`die`) and formatted strings (`strf`) |
 | `clock.h` | the monotonic clock, a thread's CPU time, sleeping |
-| `device.h` | the device a node stands for: its CPU, memory, cache and storage speeds (`Device`, `StorageSpec`) |
+| `device.h` | the device a node stands for: its CPU, memory, cache and storage speeds, its core's network work (`Device`, `StorageSpec`) |
+| `core.h` | the device's one core: its protocol's and kernel's network work first, the compute when none runs (`CoreTimeline`; `SharedCore` for the runtime's threads), which the runtime and the simulator share ([compute.md](compute.md#the-cores-network-work)) |
 | `reduce.h` | an all-reduce's arithmetic, which the compute, the protocol and the simulator share: how partial sums make the sum, how the head's bests make the token, how a sum is cut into slices and put back together |
 
 ### model/: the model on one node
@@ -201,6 +202,7 @@ A run has two kinds of process, as the protocol has two actors: the nodes, and a
 | file | what |
 |---|---|
 | `endpoint` | the process's network connections, each kept within a memory budget |
+| `node_core` | a node's one core as its loop uses it: its network work charged, the protocol's events each in its turn (`NodeCore`) |
 | `loop` | the single thread that runs the protocol and its network |
 | `net` | sockets: TCP, UDP, multicast |
 | `log` | the process's log, and the counters it reports |
@@ -219,7 +221,7 @@ The simulator is in three layers, each a folder that uses only the ones before i
 | `rng.h` | random draws, all from the run's seed |
 | `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
 | `fake_network.h`, `fake_network.cpp` | the simulated network: links, switches, connections, and faults on them |
-| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives) |
+| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
 | `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
 | `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
 | `world.h`, `world.cpp` | the world: every node and client on the network, the faults' operations, and what watches it |

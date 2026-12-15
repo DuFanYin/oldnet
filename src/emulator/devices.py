@@ -3,7 +3,7 @@ dilation) or the padding charges, how much slower than one of the host's threads
 runtime pads its CPU work to (docs/compute.md), a core's cache, their storage, their network port and the
 memory a node gets on them. From public numbers, as none of them is at hand. Every number the runtime
 charges a node's time by comes from here, through the run's plan (padding_lines(), experiments.run): a
-change of the device is a change of numbers here.
+change of the device is a change of numbers here. Its one core's network work too (HOST_CORE_US, below).
 
 The three devices of the study, from the strongest down (12-08), and the Pi 5 they are compared to:
 - pi4, a Raspberry Pi 4 (1 GB): 4 x Cortex-A72 at 1.8 GHz, LPDDR4. 2.2 and 2.4 times slower than a Pi 5
@@ -32,6 +32,19 @@ is 512 KiB for every device, the value every measurement so far used: the device
 here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core; the Duo 256M's Cortex-A53 is not documented); the
 device's own is a change of this number only.
 
+A node's one core also does its protocol's and its kernel's network work, which the compute waits behind (base/core.h;
+docs/compute.md): HOST_CORE_US, what that work takes a host thread, measured on the runtime of 12-16 (item 122,
+runs/tmp/t122m): the protocol's main thread 1.33-1.42 us of user CPU a datagram either way over a run of long0:128,
+split by its profile's phases into p_in 1.6 a message it takes in and p_out 0.7 a datagram it sends, and 0.3 ms a
+second of its life (per_s: its ticks and timers); the kernel, on plain veth between two namespaces, 0.54 us receiving
+a datagram and 0.55 reading it (k_in), 0.48 sending one (k_out). The device takes cpu[1] times as long, single-threaded
+work, the kernel's taken alike (cpu[1] is the compute's: that this code is as many times slower is assumed): on the
+duo256m 60.3 us a message in, 26.4 us a datagram out, 6.7 ms a second. A node of long0:128 takes 1727 datagrams a
+second and sends 880: 134 ms a second of such work against 116 of compute, as the runtime measured (1.11-1.15). The
+plan's core line (core_costs()); the simulator's WorldConfig has the duo256m's (tests/test_padding.py checks them
+against these). A run with the core not charged (experiments.run --no-core) is measured as p_in, p_out and per_s were:
+its report sets the loops' user CPU against them (experiments.run.report, core_lines).
+
 A socket's buffers are bounded by the device's kernel, not its hardware: net.core.rmem_max and wmem_max, the
 most a process may ask for a socket's receive and send buffer (the kernel counts twice what is asked). They are
 the settings of the OS image the spec assumes, rmem_max and wmem_max here, in bytes. A stock Linux kernel's
@@ -51,6 +64,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SOCKET_MAX = 4194304    # bytes: net.core.rmem_max and wmem_max of the OS image the spec assumes
+# a node's protocol's and kernel's network work, us of a host thread (the docstring): a message in, a datagram out, a
+# second of its life
+HOST_CORE_US = {"p_in": 1.6, "p_out": 0.7, "per_s": 300, "k_in": 1.09, "k_out": 0.48}
 
 
 @dataclass(frozen=True)
@@ -109,10 +125,24 @@ def cpu_padding(device, dilation, cpu=None):
     return (*(max(0.0, r * dilation - 1) for r in cpu), d.mem_bw / dilation)
 
 
-def padding_lines(device, dilation):
-    """The plan's lines for a node of device's CPU and memory (runtime/run_plan.h): pad, with the device's cache;
-    none if its CPU is not emulated"""
+def core_costs(device, dilation):
+    """The numbers of the plan's core line for a node of device ("core <in> <out> <per_s>"): wall ns its one core takes
+    for a message the protocol takes in, a datagram it sends and a second of its life, HOST_CORE_US times cpu[1] (the
+    device's single-threaded work) times the dilation. None if its CPU is not emulated."""
+    cpu = DEVICES[device].cpu
+    if not cpu:
+        return None
+    h, f = HOST_CORE_US, cpu[1] * dilation * 1e3
+    return (h["p_in"] + h["k_in"]) * f, (h["p_out"] + h["k_out"]) * f, h["per_s"] * f
+
+
+def padding_lines(device, dilation, core=True):
+    """The plan's lines for a node of device's CPU and memory (runtime/run_plan.h): pad, with the device's cache, and
+    its core's (core false: its protocol and kernel run free, as before item 122); none if its CPU is not emulated"""
     pad = cpu_padding(device, dilation)
     if not pad:
         return []
-    return ["pad " + " ".join(f"{x:g}" for x in pad), f"cache_kib {DEVICES[device].cache_kib}"]
+    lines = ["pad " + " ".join(f"{x:g}" for x in pad), f"cache_kib {DEVICES[device].cache_kib}"]
+    if core:
+        lines.append("core " + " ".join(f"{x:.0f}" for x in core_costs(device, dilation)))
+    return lines

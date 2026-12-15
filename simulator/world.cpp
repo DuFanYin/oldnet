@@ -39,6 +39,7 @@ void World::start_node(int n)
 	nd.compute.reset();
 	nd.on_resume.clear();
 	nd.held.clear();
+	nd.core_anew();
 	nd.clients_known.clear();
 	checkpoints_lost += nd.store.lose_unwritten();	// a restart loses what its storage had not written
 	if (nd.protocol) {
@@ -50,16 +51,23 @@ void World::start_node(int n)
 	for (const auto &[k, v] : nd.store.flash)
 		checkpointed.push_back(StoredCheckpoint{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
 	nd.protocol->start(now, nd.incarnation, nd.store.shards, checkpointed);
+	// a tick in its turn of the core, which is charged the node's life since the last (two ticks at most: none while
+	// it was stopped)
 	struct Ticker {
 		static void go(World *sim, int i, uint64_t life)
 		{
 			WorldNode &nd = sim->nodes[i];
 			if (nd.life != life || nd.power == Power::off)
 				return;
-			if (nd.power == Power::up) {
-				sim->mix(0x7c ^ (uint64_t)i);
-				nd.protocol->tick(sim->now);
-			}
+			if (nd.power == Power::up)
+				nd.to_protocol([sim, i] {
+					WorldNode &d = sim->nodes[i];
+					const uint64_t lived = std::min(sim->now - d.ticked, 2 * d.protocol->tick_ns());
+					d.charge(sim->core_cost.per_s * lived / 1000000000ULL);
+					d.ticked = sim->now;
+					sim->mix(0x7c ^ (uint64_t)i);
+					d.protocol->tick(sim->now);
+				});
 			sim->at(sim->now + nd.protocol->tick_ns(), [sim, i, life] { go(sim, i, life); });
 		}
 	};
@@ -190,6 +198,18 @@ void World::take(int to, Msg &&m)
 		nd.held.push_back(std::move(m));
 		return;
 	}
+	if (nd.core_free()) {
+		takes_now(to, std::move(m));
+		return;
+	}
+	nd.to_protocol([this, to, m = std::move(m)]() mutable { takes_now(to, std::move(m)); });
+}
+
+void World::takes_now(int to, Msg &&m)
+{
+	const int from = m.h.src;
+	WorldNode &nd = nodes[to];
+	nd.charge(core_cost.in);
 	if (m.h.type == K_RELAY && m.h.aux) {	// the address of the client whose message it passes on (FakeNetwork::send)
 		const int c = relayed_from(m);
 		if (net.is_endpoint(c) && !net.is_node(c))
@@ -238,23 +258,63 @@ std::vector<int> World::group(int n, int g) const
 	return to;
 }
 
+// What the node sends goes to the network when its core has sent the first datagram of it (Machine::sends): later, as
+// Machine::later_for has it (held while the node is stopped, as the runtime's endpoint holds what it releases later)
+void World::FakeNodeIo::send(int to, Msg &&m)
+{
+	const uint64_t t = sim.nodes[id].sends(1);
+	if (t <= sim.now)
+		sim.net.send(id, to, std::move(m), true);
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, to, m = std::move(m)]() mutable { sim.net.send(id, to, std::move(m), true); });
+}
+
+void World::FakeNodeIo::datagram(int to, Msg &&m)
+{
+	const uint64_t t = sim.nodes[id].sends(1);
+	if (t <= sim.now)
+		sim.net.send(id, to, std::move(m), false);
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, to, m = std::move(m)]() mutable { sim.net.send(id, to, std::move(m), false); });
+}
+
+void World::FakeNodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
+{
+	const uint64_t t = sim.nodes[id].sends(ms.size());
+	if (t <= sim.now)
+		sim.net.send_datagrams(id, to, std::move(ms));
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
+}
+
+// the switch copies it to the stage's group as that is when the datagram has left
 void World::FakeNodeIo::multicast(Msg &&m, int g)
 {
-	sim.net.multicast(id, sim.group(id, g), std::move(m));
+	const uint64_t t = sim.nodes[id].sends(1);
+	if (t <= sim.now)
+		sim.net.multicast(id, sim.group(id, g), std::move(m));
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, g, m = std::move(m)]() mutable { sim.net.multicast(id, sim.group(id, g), std::move(m)); });
 }
 
 void World::FakeNodeIo::multicasts(std::vector<Msg> &&ms, int g)
 {
 	if (ms.empty() || sim.nodes[id].power != Power::up)
 		return;
-	sim.net.multicasts(id, sim.group(id, g), std::move(ms));
+	const uint64_t t = sim.nodes[id].sends(ms.size());
+	if (t <= sim.now)
+		sim.net.multicasts(id, sim.group(id, g), std::move(ms));
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, g, ms = std::move(ms)]() mutable { sim.net.multicasts(id, sim.group(id, g), std::move(ms)); });
 }
 
 // the node is woken when its protocol asks (its link up free, as it reckons, or a decision's time: Node::woken;
-// while stopped, once it goes on)
+// while stopped, once it goes on), in its turn of the core
 void World::FakeNodeIo::wake_at(uint64_t t)
 {
-	sim.nodes[id].later_for(t > sim.now ? t - sim.now : 0, [this] { sim.nodes[id].protocol->woken(sim.now); });
+	sim.nodes[id].later_for(t > sim.now ? t - sim.now : 0, [this] {
+		sim.nodes[id].to_protocol([this] { sim.nodes[id].protocol->woken(sim.now); });
+	});
 }
 
 void World::FakeNodeIo::load(int shard, int from, uint32_t load_epoch)
@@ -301,6 +361,7 @@ void World::power_off(int n)
 	nd.life++;
 	nd.held.clear();
 	nd.on_resume.clear();
+	nd.core_anew();
 	nd.compute.reset();
 	checkpoints_lost += nd.store.lose_unwritten();	// what its storage had not written is lost
 	net.gone(n);	// its connections go with it, and what they held
@@ -350,6 +411,7 @@ void World::resume(int n)
 	nd.on_resume.clear();
 	for (auto &fn : r)
 		fn();
+	nd.drain_core();	// what waited for its core when it stopped
 	net_changed();
 }
 

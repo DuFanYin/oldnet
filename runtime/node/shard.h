@@ -62,6 +62,9 @@ struct ShardSlot {
 	std::unique_ptr<model::Runner> runner;
 	model::ShardSpec spec;
 	uint32_t epoch = 0;
+	// the node's core, which its Runner's padding waits behind (model/run/pad.h, CpuPad::core): set before the first
+	// load (none: not charged)
+	base::SharedCore *core = nullptr;
 
 private:
 	struct Ask {

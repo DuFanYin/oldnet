@@ -28,6 +28,7 @@ RealCompute::RealCompute(const RunPlan &p, int id_, Loop &l, Endpoint &n, DiskSt
 			 });
 		 } })
 {
+	slot.core = n.core ? &n.core->shared : nullptr;
 	head_th = std::thread([this] { heads(); });
 }
 

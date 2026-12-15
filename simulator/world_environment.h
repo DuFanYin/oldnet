@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 
+#include "base/core.h"
 #include "base/device.h"
 #include "protocol/node/node.h"
 #include "protocol/request_steps.h"
@@ -68,6 +69,10 @@ struct WorldConfig {
 	// and the bytes of each (the model's), which a node of stage 0 that does not hold the tables asks for
 	int rows_embd = 1, rows_ple = 16;
 	double row_embd_bytes = 2176, row_ple_bytes = 72;
+	// The device's one core (base/core.h, Machine::core), what its protocol's and kernel's network work takes, us of the
+	// device: a message the protocol takes in, a datagram it sends, a second of the node's life (its ticks). The
+	// duo256m's: src/emulator/devices.py's HOST_CORE_US x 22.4 (tests/test_padding.py checks it); all 0: none charged
+	double core_in_us = 60.256, core_out_us = 26.432, core_per_s_us = 6720;
 };
 
 enum class Power { up, stopped, off };
@@ -90,6 +95,7 @@ struct WorldEnvironment : Scheduler {
 	WorldConfig host;
 	uint64_t seed;
 	std::vector<double> slow;		// by node: its compute this many times slower (empty: none)
+	base::CoreCosts core_cost;		// a node's core's, ns (WorldConfig::core_in_us and the rest)
 	std::map<uint32_t, Reference> refs;	// by request (the world's, as a client of it is added)
 	uint64_t serial = 0;			// numbers the compute sides' steps, stretches and loads
 	bool frozen = false;	// a counterfactual: no more faults, no more recomputations, no shard load
@@ -136,10 +142,26 @@ struct Machine {
 	// Endpoint learns a client's address so, and only so (runtime/endpoint.h); forgotten when it restarts
 	std::set<int> clients_known;
 	Rng cb;				// its compute side's draws (WorldConfig::cb_ms, WorldConfig::forgotten_answer)
+	// Its device's one core (base/core.h): the high work its protocol and its kernel's network work are charged
+	// (WorldEnvironment::core_cost), which its compute waits behind (FakeCompute); each event of its protocol (a message, a
+	// tick, a wake, an answer of its compute side or its storage) begins once the high work before it is done, in the order
+	// they came (to_protocol)
+	base::CoreTimeline core;
+	std::deque<std::function<void()>> for_core;	// the events waiting for the core, in order
+	bool core_drain = false;			// ... their turn scheduled
+	uint64_t ticked = 0;				// when its protocol was last ticked (core_cost.per_s)
 
 	Machine(WorldEnvironment &w, int id);
 	void later_for(uint64_t dt, std::function<void()> fn);	// waits while the node is stopped
 	void answer(std::function<void(protocol::Node &)> fn);	// a compute side's answer, a little later
+	// an event of its protocol: now, if the core is free and none waits before it; else in its turn
+	bool core_free() const { return for_core.empty() && core.free_at() <= w.now && power == Power::up; }
+	void to_protocol(std::function<void()> fn);
+	void drain_core();				// the events waiting, in turn (again when it runs once more: World::resume)
+	uint64_t charge(uint64_t ns) { return core.high(w.now, ns); }	// high work from now: when it is done
+	// n datagrams sent, each core_cost.out: when the first has left (they go to the network then: World::FakeNodeIo)
+	uint64_t sends(size_t n);
+	void core_anew();				// a new life, or none: the core idle, nothing waiting
 };
 
 }	// namespace simulator

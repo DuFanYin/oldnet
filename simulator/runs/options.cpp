@@ -66,6 +66,14 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--late-cb") o.host.forgotten_answer = num();
 		else if (a == "--mem-mb") o.host.mem_mb = num();
 		else if (a == "--mem-gbs") o.host.mem_gbs = num();
+		else if (a == "--core-us") {	// the device's one core: in,out,per_s (WorldConfig::core_in_us and the rest)
+			const std::string v = i + 1 < args.size() ? args[++i] : "";
+			if (sscanf(v.c_str(), "%lf,%lf,%lf", &o.host.core_in_us, &o.host.core_out_us, &o.host.core_per_s_us) != 3 ||
+			    o.host.core_in_us < 0 || o.host.core_out_us < 0 || o.host.core_per_s_us < 0) {
+				fprintf(stderr, "--core-us %s: not in,out,per_s, us of the device, 0 or more\n", v.c_str());
+				return false;
+			}
+		}
 		else if (a == "--tiny-states") o.host.tiny = true;
 		else if (a == "--cold") o.host.warm = false;
 		else if (a == "--slow") o.slow.push_back((int)num());
@@ -116,13 +124,17 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 
 std::string describe(const SimulateOptions &o)
 {
-	char buf[500];
-	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d domain-size %d, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s",
+	const WorldConfig d{};
+	char core[100] = "";
+	if (o.host.core_in_us != d.core_in_us || o.host.core_out_us != d.core_out_us || o.host.core_per_s_us != d.core_per_s_us)
+		snprintf(core, sizeof(core), " core-us %g,%g,%g", o.host.core_in_us, o.host.core_out_us, o.host.core_per_s_us);
+	char buf[600];
+	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d domain-size %d, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s%s",
 		 o.G, o.P, o.R, o.spares, o.store, o.domain_size, o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
 		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.host.cb_ms, o.host.forgotten_answer, o.host.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.host.mem_mb)).c_str() : "",
 		 o.host.storage.mbs != WorldConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.host.storage.mbs)).c_str() : "",
 		 o.host.storage.ms != WorldConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.host.storage.ms)).c_str() : "",
-		 o.host.mem_gbs != WorldConfig{}.mem_gbs ? (" mem-gbs " + std::to_string(o.host.mem_gbs)).c_str() : "",
+		 o.host.mem_gbs != WorldConfig{}.mem_gbs ? (" mem-gbs " + std::to_string(o.host.mem_gbs)).c_str() : "", core,
 		 o.set.slices_save_ms < 0 ? " slices whatever they save" : "");
 	return buf;
 }
