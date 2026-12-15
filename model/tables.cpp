@@ -6,8 +6,11 @@
 #include <cstring>
 
 #include "base/util.h"
-#include "model/graph.h"
-#include "model/model.h"
+#include "model/gguf_model.h"
+
+using namespace base;
+
+namespace model {
 
 const char *const TABLE_NAMES[TAB_N] = { "token_embd.weight", "per_layer_token_embd.weight" };
 
@@ -40,17 +43,6 @@ void row_to_float(const TableInfo &t, const void *row, float *dst)
 		memcpy(dst, row, t.row_bytes);
 	else
 		ggml_get_type_traits(t.type)->to_float(row, dst, t.row_len);
-}
-
-void step_rows(const Hparams &hp, const TableInfo tables[TAB_N], const std::vector<int32_t> &toks, int T,
-	       StepRows &out)
-{
-	for (auto &v : out.ids)
-		v.clear();
-	if (tables[TAB_EMBD].there)
-		out.ids[TAB_EMBD].assign(toks.end() - T, toks.end());
-	if (tables[TAB_PLE].there)
-		ple_rows(hp, toks, T, out.ids[TAB_PLE]);
 }
 
 FileRows::FileRows(const std::vector<std::string> &paths_, const TableInfo tables[TAB_N])
@@ -89,3 +81,5 @@ bool FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 	}
 	return true;
 }
+
+}	// namespace model

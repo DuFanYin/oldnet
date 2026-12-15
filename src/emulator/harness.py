@@ -42,10 +42,10 @@ def end_on(prog):
         signal.signal(s, ended_by)
 
 
-class Record:
+class ExperimentRecord:
     """What an experiment keeps as it goes: its directory (out), the lines it printed (lines; with log, each also
-    appended to out/<log> at once), the host's noise (noise: Noise's records) and what goes to summary.json
-    (data). What up() and Noise use of an experiment."""
+    appended to out/<log> at once), the host's noise (noise: HostNoise's records) and what goes to summary.json
+    (data). What up() and HostNoise use of an experiment."""
 
     def __init__(self, out, log=None):
         self.out = Path(out)
@@ -65,7 +65,7 @@ class Record:
             self._log = None
 
 
-class Test(Record):
+class ExperimentTest(ExperimentRecord):
     """an emulator check or a baseline: runs/<base>/<name>-<time>/, its summary.txt the lines it printed"""
 
     def __init__(self, name, base, quick=False):
@@ -153,7 +153,7 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
 def up(t, cfg, log=None):
     """Bring up cfg (a dict, written next to the results, or a config path) in this process, and bring it down
     however the block ends; neither is cut short by a signal (src/emulator/lifecycle.py). log: where the emulator's
-    lines go (none by default). Something the teardown could not remove is printed, and raised (NotDown) unless
+    lines go (none by default). Something the teardown could not remove is printed, and raised (NotDownError) unless
     the block is already ending on an error."""
     if isinstance(cfg, dict):
         path = t.out / f"{cfg['name']}.toml"
@@ -177,7 +177,7 @@ def up(t, cfg, log=None):
 def _down(log, raising):
     try:
         lifecycle.down(log)
-    except lifecycle.NotDown as e:
+    except lifecycle.NotDownError as e:
         print(f"emulator: {e}", file=sys.stderr, flush=True)
         if raising:
             raise
@@ -235,7 +235,7 @@ def thread_use(busy, used, pinned, burn, dt):
     return out
 
 
-class Noise:
+class HostNoise:
     """CPU time on the experiment's CPUs not charged to any node cgroup (nor to the burners) while it runs:
     other users of the shared host, plus interrupts and softirqs (network processing) that land there
     (other_cpu). Also per thread that nodes are pinned to (thread_use()): how busy it was in all, by our nodes, by
@@ -272,12 +272,12 @@ class Noise:
 
 def run_nodes(t, st, cmds, tag, parse=True):
     """Run cmds {id: argv} in their nodes at once, recording the host noise meanwhile."""
-    with Noise(t, st, tag):
+    with HostNoise(t, st, tag):
         return collect({i: spawn(t, st, i, c, tag) for i, c in cmds.items()}, parse)
 
 
 def noise_lines(noise):
-    """the lines that say what Noise recorded (its records, a list)"""
+    """the lines that say what HostNoise recorded (its records, a list)"""
     xs = [n["other_cpu"] for n in noise]
     if not xs:
         return []

@@ -16,6 +16,8 @@
 #include <set>
 #include <vector>
 
+namespace protocol {
+
 struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
 	std::vector<std::set<int>> stores;	// by node: the shards its storage holds at the start
@@ -40,11 +42,11 @@ struct Layout {
 	// a multicast from node a reaches x: x is in a's domain (with one domain: always)
 	bool multicast_reaches(int a, int x) const { return !several || same_domain(a, x); }
 	int homes_in(int d, int g) const;	// the nodes in domain d whose home shard is on stage g
-	// whether node n, on shard `on`, is a giver of shard q's checkpoints (D2, docs/protocol.md): on it, or
-	// storing it by the layout. A node pulls a checkpoint from the givers its directory has, and those its
-	// client told it of (NodeProtocol::checkpoint_holders). Without holders_give (Settings) a client counts only
-	// the checkpoints these say they have (ClientProtocol::common_checkpoint), and a node keeps a checkpoint only
-	// while it is one of them (NodeProtocol::keeps_checkpoints_of, move_to)
+	// whether node n, on shard `on`, is a giver of shard q's checkpoints (The holders, node_states.cpp): on it, or storing
+	// it by the layout. A node pulls a checkpoint from the givers its directory has, and those its client told it of
+	// (StateRecovery::holders). Without any_holder (Settings) a client counts only the checkpoints these say
+	// they have (ShardSummary::common_checkpoint), and a node keeps a checkpoint only while it is one of them
+	// (StoredCheckpoints::keeps_checkpoints_of, move_to)
 	bool gives_checkpoint(int n, int on, int q) const
 	{
 		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));
@@ -52,7 +54,7 @@ struct Layout {
 	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
 	// the layout, and those tables once with it, however many it holds. A fetch moves a shard's weights alone: a node
 	// on a shard of such a stage that does not hold its tables reads each step's rows from one that does
-	// (runtime/rows.h)
+	// (runtime/node/rows.h)
 	bool holds_tables(int n, int g) const
 	{
 		if (n < 0 || n >= (int)stores.size() || !reads_tables(g))
@@ -101,5 +103,7 @@ private:
 Layout ring_layout(int G, int P, int N, int c, int domain_size);
 
 // The nodes that hold the tables stage g reads (Layout::holds_tables) in the order node n asks them for rows
-// (runtime/rows.h): those in n's domain first, then the rest, each part round from n's place
+// (runtime/node/rows.h): those in n's domain first, then the rest, each part round from n's place
 std::vector<int> rows_order(const Layout &lay, int n, int g);
+
+}	// namespace protocol

@@ -1,38 +1,38 @@
 // pad-bench: one shard's steps, computed as a node computes them, with its device's time charged
-// (model/pad.h, docs/compute.md): what a step's time is made of, and how it changes with what else runs on
-// the host. The all-reduces return at once (or after --ar-us), so only computing is measured; the numbers
-// are not a real run's.
+// (model/run/pad.h, docs/compute.md): what a step's time is made of, and how it changes with what else runs on the
+// host. The all-reduces return at once (or after --ar-us), so only computing is measured; the numbers are not a real
+// run's.
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
 //             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS]
-//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--ctx N] [--layers A-B]
+//             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--n-ctx N] [--layers A-B]
 //             [--ops FILE [--meter FILE]] [--graphs FILE]
 //   pad-bench --model M --layout G P --calibrate [--cols N]
 //
-// --calibrate: the products' costs (model/pad.h, ProductCosts) of every shard of the layout, for steps of up to
-// N tokens (8 unless given), measured once on the CPU it runs on, as the plan's lines (runtime/plan.h) on
+// --calibrate: the products' costs (model/run/pad.h, MatmulCosts) of every shard of the layout, for steps of up to
+// N tokens (8 unless given), measured once on the CPU it runs on, as the plan's lines (runtime/run_plan.h) on
 // stdout: experiments.run's, made before a run's nodes start, for every node alike. Of each kind of weights the
 // layout's shards hold (their union) only the largest matrix is read. What it measured, where (the CPU, how
 // busy its core's other thread was meanwhile) and in how long go to stderr.
 // --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
-// storage_ms lines (runtime/plan.h; experiments.run writes them from src/emulator/devices.py).
+// storage_ms lines (runtime/run_plan.h; experiments.run writes them from src/emulator/devices.py).
 // The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr, with how busy
 // the other thread of the core it ran on was meanwhile.
-// The shard's layers are its stage's as the runtime divides them (runtime/budget.h), or A-B (--layers); its
-// state holds --ctx positions (default: the prompt's and the steps'). The model's metadata is dropped before
-// the shard loads, as a node drops it.
+// The shard's layers are its stage's as the runtime divides them (runtime/node/budget.h), or A-B (--layers); its state
+// holds --n-ctx positions (default: the prompt's and the steps'). The model's metadata is dropped before the shard loads,
+// as a node drops it.
 // --settle-spin: waiting until the work is due by spinning (the thread never idle).
 // --start-at: CLOCK_MONOTONIC ns to start the first step at (every node's clock is the host's), so
 // that several of them step at once. --graph-cap: the Runner's cap on the graphs it keeps (runner.h).
-// --ops: each op of each step to FILE, as it was charged (model/pad.h, OpTrace), tab separated: its bytes (a
+// --ops: each op of each step to FILE, as it was charged (model/run/pad.h, OpTrace), tab separated: its bytes (a
 // product's weights read, another op's touched) and of them those not in the cache, host CPU, wall clock and
 // overhead, the device's compute and its time charged,
 // and with --meter the bytes the counter in that file (resctrl's mbm_total_bytes of the process's group) went
 // up by over the op.
-// --graphs: after each step, each graph kept, tab separated: its key (model/graph_cache.h), its nodes, its
+// --graphs: after each step, each graph kept, tab separated: its key (model/run/graph_cache.h), its nodes, its
 // metadata's bytes and its buffer's, and what the budget charges for them, the same graph built and sized as the
-// budget measures it (model/graph_sizes.h: a Runner sizing graphs on the model's metadata, the step done again from
-// the same position, with every count of the node's experts a token; after the run, the model's metadata read
+// budget measures it (model/cost/graph_sizes.h: a Runner sizing graphs on the model's metadata, the step done again
+// from the same position, with every count of the node's experts a token; after the run, the model's metadata read
 // again); and the head's graph, kept apart, once built (place -2). Each is to be the same.
 // One line a step on stdout (tab separated, a header first): its times and padding, a hash of what it
 // gave, the graphs kept after it (how many, their bytes), the graphs built and run again so far, the
@@ -43,7 +43,7 @@
 // after a decode step the wall clock of the shard's rows of the head on a token's input (Runner::head: every
 // shard computes them on the last stage's input of a decode step; head_ns, 0 after a chunk); of the reads from the
 // storage, those of the next chunk's rows read ahead (a prompt's chunk followed by another, as a node of stage 0 is
-// told: Job::next) and the device's time waiting for such a read where its rows are used.
+// told: StepJob::next) and the device's time waiting for such a read where its rows are used.
 // While a node sleeps, its CPU must not idle, or the core clocks down and its CPU work after a
 // sleep is measured slow: run a burner at the lowest priority on it, in a cgroup with cpu.idle 1
 // beside the nodes' (src/emulator/cgroup.py, burners_on).
@@ -66,13 +66,18 @@
 #include "base/clock.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
-#include "model/built.h"
+#include "model/graph/built.h"
 #include "model/gguf_model.h"
-#include "model/graph_cache.h"
+#include "model/run/graph_cache.h"
 #include "model/model.h"
-#include "model/graph_sizes.h"
-#include "model/runner.h"
-#include "runtime/budget.h"
+#include "model/cost/graph_sizes.h"
+#include "model/run/runner.h"
+#include "runtime/node/budget.h"
+
+using namespace base;
+using namespace model;
+using namespace protocol;
+using namespace runtime;
 
 namespace {
 
@@ -86,25 +91,25 @@ struct KeptLine {
 	size_t meta = 0, buffer = 0;
 };
 
-// Each graph kept, and the head's (if built), with what the budget measures of it (model/graph_sizes.h): the shard's
-// slice described on the model's metadata, each step done again from its position by a Runner sizing graphs (every
-// count of the node's experts a token, with the head's input as the steps had it), once for each step whose graphs
-// kept it has not sized yet
-void measured_graphs(FILE *f, const std::string &path, const Slice &slice, const Model &m, int ctx,
+// Each graph kept, and the head's (if built), with what the budget measures of it (model/cost/graph_sizes.h): the
+// model shard described on the model's metadata, each step done again from its position by a Runner sizing graphs
+// (every count of the node's experts a token, with the head's input as the steps had it), once for each step whose
+// graphs kept it has not sized yet
+void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, const Model &m, int n_ctx,
 		     const std::vector<KeptLine> &kept, const KeptLine &head)
 {
 	GgufModel g;
 	g.open(path);
 	Model dry;
-	dry.describe(g, slice);
+	dry.describe(g, spec);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	std::map<std::tuple<int, int, int, int, int, int, int>, std::pair<uint64_t, uint64_t>> sized;
 	auto key = [](const GraphKey &k) { return std::make_tuple(k.T, k.n_kv, k.n_pool, k.n_new, k.place, k.mx, k.flags); };
 	{
-		State st;
-		st.init(dry, nullptr, ctx);
+		SequenceState st;
+		st.init(dry, nullptr, n_ctx);
 		Runner r(dry, be);
-		const int mx_most = dry.P > 1 ? std::min(dry.hp.n_used, (int)dry.n_exp) : 0;
+		const int mx_most = std::min(dry.hp.n_used, (int)dry.shard.n_exp);
 		for (const KeptLine &l : kept) {
 			if (sized.count(key(l.k)))
 				continue;
@@ -129,7 +134,7 @@ void measured_graphs(FILE *f, const std::string &path, const Slice &slice, const
 	}
 	if (head.s >= 0) {	// the shard's rows of the head, as the budget sizes them
 		Model hm;
-		hm.describe(g, Slice{ -1, -1, m.head_lo, m.head_hi, 1, 0 });
+		hm.describe(g, ShardSpec{ -1, -1, m.shard.head_lo, m.shard.head_hi, 1, 0 });
 		Sizing z;
 		{
 			Runner r(hm, be);
@@ -145,11 +150,11 @@ void measured_graphs(FILE *f, const std::string &path, const Slice &slice, const
 // an all-reduce: its time (ar_ns), and a value as if each node gave this one's partial sum (its own share standing
 // for each node's, the rest for the sum). The partial sum is copied to a buffer kept for the next (a node's values
 // are its budget's; here they take no more of the heap than the largest)
-struct Wait : Exchange {
+struct Wait : Communicator {
 	int P = 1;
 	uint64_t ar_ns = 0;
 	std::vector<float> p;
-	bool sum(int, int, std::vector<float> &v, size_t own) override
+	bool sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
 		if (ar_ns)
 			sleep_ns(ar_ns);
@@ -195,9 +200,9 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 		size_t bytes = 0;	// a matrix's
 	};
 	std::map<std::tuple<int, std::string, int64_t, bool>, Rep> kinds;
-	auto slice_of = [&](int s) { return shard_slice(st, P, s / P, s % P, hp.n_vocab); };
+	auto spec_of = [&](int s) { return shard_spec(st, P, s / P, s % P, hp.n_vocab); };
 	for (int s = 0; s < G * P; s++)
-		for (const Placed &w : Weights::placed(g, shard_spec(hp, slice_of(s), true))) {
+		for (const PlacedTensor &w : Weights::placed(g, shard_weight_spec(hp, spec_of(s), true))) {
 			Rep &r = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
 			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
 			if (r.shard < 0 || bytes > r.bytes || (bytes == r.bytes && w.name < r.name))
@@ -211,7 +216,7 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 	std::vector<const ggml_tensor *> reps;
 	size_t read = 0;
 	for (const auto &[s, names] : by_shard) {
-		WeightSpec spec = shard_spec(hp, slice_of(s), true);
+		WeightSpec spec = shard_weight_spec(hp, spec_of(s), true);
 		spec.want = [&names](const std::string &n) { return names.count(n) > 0; };
 		held.push_back(std::make_unique<Weights>());
 		held.back()->load(g, spec);
@@ -224,7 +229,7 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 	ggml_backend_cpu_set_n_threads(be, 1);
 	SiblingLoad sib;
 	sib.start();
-	const ProductCosts costs = ProductCosts::measure(be, reps, cols, hp.n_used);
+	const MatmulCosts costs = MatmulCosts::measure(be, reps, cols, hp.n_used);
 	const std::string where = sib.line();
 	if (costs.kinds.size() != kinds.size())
 		die("%zu kinds of weights in the layout's shards, %zu measured", kinds.size(), costs.kinds.size());
@@ -249,7 +254,7 @@ int main(int argc, char **argv)
 	uint64_t start_at = 0, ar_ns = 0;
 	double graph_cap_mib = -1;
 	std::string ops_path, meter_path, graphs_path;
-	int ctx = 0, la = -1, lb = -1;
+	int n_ctx = 0, la = -1, lb = -1;
 	bool calibrate = false;
 	int cols = 8;
 	for (int i = 1; i < argc; i++) {
@@ -293,8 +298,8 @@ int main(int argc, char **argv)
 			meter_path = next();
 		else if (a == "--graphs")
 			graphs_path = next();
-		else if (a == "--ctx")
-			ctx = atoi(next());
+		else if (a == "--n-ctx")
+			n_ctx = atoi(next());
 		else if (a == "--layers") {
 			if (sscanf(next(), "%d-%d", &la, &lb) != 2 || la < 0 || lb < la)
 				die("--layers A-B");
@@ -311,38 +316,38 @@ int main(int argc, char **argv)
 	if (dev.padded() && !(dev.cache > 0 && dev.gbs > 0))
 		die("--pad needs the device's bandwidth and --cache-kib (each above 0)");
 
-	if (ctx <= 0)
-		ctx = n_prompt + n_steps + 1;
-	Slice slice;
+	if (n_ctx <= 0)
+		n_ctx = n_prompt + n_steps + 1;
+	ShardSpec spec;
 	Hparams hp;
 	{	// the model's metadata, gone before the shard loads
 		GgufModel g;
 		g.open(model);
 		hp.load(g);
 		Settings set;
-		set.ctx = ctx;
+		set.n_ctx = n_ctx;
 		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1, 0), Link{}, set,
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
 		if (calibrate)
 			return products(g, hp, b.stages, P, cols);
-		slice = shard_slice(b.stages, P, shard / P, shard % P, hp.n_vocab);
+		spec = shard_spec(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
 				die("--layers %d-%d of %d", la, lb, hp.n_layer);
-			slice.first = la;
-			slice.last = lb;	// (its rows of the head the shard's)
+			spec.first = la;
+			spec.last = lb;	// (its rows of the head the shard's)
 		}
 	}
 	malloc_trim(0);
 
 	const uint64_t l0 = mono_ns();
 	Model m;
-	m.load(model, slice, true);
+	m.load(model, spec, true);
 	malloc_trim(0);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	ggml_backend_cpu_set_n_threads(be, 1);
-	State st;
-	st.init(m, be, ctx);
+	SequenceState st;
+	st.init(m, be, n_ctx);
 	Runner r(m, be);
 	r.pad.dev = dev;
 	r.pad.settle_spin = settle_spin;
@@ -355,7 +360,7 @@ int main(int argc, char **argv)
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
-	ex.P = slice.P;
+	ex.P = spec.P;
 	ex.ar_ns = ar_ns;
 	FILE *ops = nullptr;
 	std::vector<OpTrace> trace;
@@ -387,11 +392,11 @@ int main(int argc, char **argv)
 	fprintf(stderr,
 		"shard %d (layers %d-%d, rank %d of %d, head rows %lld-%lld): %.3f GiB, and %.3f GiB of tables read by rows, "
 		"loaded in %.1f s\n",
-		shard, slice.first, slice.last, slice.rank, slice.P, (long long)slice.head_lo, (long long)slice.head_hi,
+		shard, spec.first, spec.last, spec.rank, spec.P, (long long)spec.head_lo, (long long)spec.head_hi,
 		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (mono_ns() - l0) / 1e9);
 
 	// the same inputs every run: token ids, and the hidden state of a node before
-	const int E = m.hl.n_embd, HC = m.hl.hc;
+	const int E = m.shard.shard_hparams.n_embd, HC = m.shard.shard_hparams.hc;
 	std::vector<int32_t> tokens(n_prompt + n_steps);
 	for (size_t i = 0; i < tokens.size(); i++)
 		tokens[i] = (int32_t)((i * 7919 + 13) % (uint64_t)hp.n_vocab);
@@ -413,7 +418,7 @@ int main(int argc, char **argv)
 	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
 	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\thead_ns\t"
 	       "ahead_ops\tstorage_wait_ns\n");
-	StepOut out;
+	StepOutput out;
 	std::vector<float> logits;
 	int done = 0;
 	std::vector<KeptLine> kept;	// --graphs: each step's graphs kept, and the head's
@@ -422,17 +427,17 @@ int main(int argc, char **argv)
 	auto len = [&](int at) { return at < n_prompt ? std::min(CHUNK, n_prompt - at) : 1; };	// a step's tokens
 	for (int s = 0; done < n_prompt + n_steps; s++) {
 		const int T = len(done);
-		StepIn in;
+		StepInput in;
 		in.tokens = tokens.data() + done;
-		in.hidden = m.has_embd ? nullptr : hidden.data();
+		in.hidden = m.shard.has_embd ? nullptr : hidden.data();
 		in.T = T;
-		in.again = done + T < n_prompt + n_steps && len(done + T) == T;	// as a node is told (Job::again)
-		if (done + T < n_prompt) {	// a prompt's next chunk (Job::next)
+		in.again = done + T < n_prompt + n_steps && len(done + T) == T;	// as a node is told (StepJob::again)
+		if (done + T < n_prompt) {	// a prompt's next chunk (StepJob::next)
 			in.next = tokens.data() + done + T;
 			in.next_T = len(done + T);
 		}
 		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
-		r.step(st, in, out, slice.P > 1 ? &ex : nullptr);
+		r.step(st, in, out, spec.P > 1 ? &ex : nullptr);
 		const uint64_t wall = mono_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
 		const PadCounts n = r.pad.n;
 		const GraphStats gs = r.graph_stats();
@@ -443,10 +448,10 @@ int main(int argc, char **argv)
 			head_ns = mono_ns() - h0;
 		}
 		const struct mallinfo2 mi = mallinfo2();
-		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
+		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"
 		       "%llu\t%zu\t%llu\t%llu\t%llu\t%llu\t%llu\t%zu\t%zu\t%zu\t%llu\t%llu\t%llu\n", s, T,
 		       (unsigned long long)wall, (unsigned long long)cpu, (unsigned long long)pcpu,
-		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, out.times.graphs,
+		       (unsigned long long)out.times.compute, (unsigned long long)out.times.build, (unsigned long long)out.times.graphs,
 		       (unsigned long long)n.mem_ns, (unsigned long long)n.pad_ns, (unsigned long long)n.mm_bytes,
 		       (unsigned long long)n.slept_ns, (unsigned long long)n.late_ns, (unsigned long long)n.cold_ops,
 		       (unsigned long long)n.cold_bytes, (unsigned long long)n.pad_ops_ns, (unsigned long long)fnv(out.head_input.empty() ? out.hidden : out.head_input),
@@ -465,16 +470,16 @@ int main(int argc, char **argv)
 		}
 		trace.clear();
 		if (graphs) {	// printed after the run, with what the budget measures of them
-			r.each_kept([&](const GraphKey &k, const Built &b) {
+			r.each_kept([&](const GraphKey &k, const BuiltGraph &b) {
 				kept.push_back({ s, done, T, k, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size() });
 			});
-			if (const Built *b = r.head_graph(&head_T))
+			if (const BuiltGraph *b = r.head_graph(&head_T))
 				head_line = { s, done, head_T, GraphKey{ 0, head_T, 0, 0, 0, -2, 0, 0 }, ggml_graph_n_nodes(b->gf),
 					      b->mem.size(), b->bytes - b->mem.size() };
 		}
 		done += T;
 	}
 	if (graphs)
-		measured_graphs(graphs, model, slice, m, ctx, kept, head_line);
+		measured_graphs(graphs, model, spec, m, n_ctx, kept, head_line);
 	return 0;
 }

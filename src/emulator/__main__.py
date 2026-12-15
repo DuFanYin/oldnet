@@ -36,7 +36,7 @@ def load_active():
 def load_topo(path):
     try:
         return lifecycle.load_topo(path)
-    except lifecycle.Refused as e:
+    except lifecycle.RefusedError as e:
         die(str(e))
 
 
@@ -111,7 +111,7 @@ def cmd_up(args):
     need_root(PROG)
     try:
         lifecycle.up(args.config)
-    except lifecycle.Refused as e:
+    except lifecycle.RefusedError as e:
         die(str(e))
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         die(f"bring-up failed: {e}")
@@ -121,7 +121,7 @@ def cmd_down(args):
     need_root(PROG)
     try:
         lifecycle.down()
-    except lifecycle.NotDown as e:
+    except lifecycle.NotDownError as e:
         die(str(e))
 
 

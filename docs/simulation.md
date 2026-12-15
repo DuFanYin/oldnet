@@ -1,6 +1,6 @@
 # The simulation
 
-`simulate` (`simulator/`) runs the protocol of a whole network in one process: every node's `NodeProtocol` and every request's `ClientProtocol` from `protocol/`, on a simulated network, with a stand-in for the model, in virtual time. It is single-threaded, with one queue of events ordered by time, and every random draw comes from the seed, so the same seed gives the same run, event for event. Hundreds of nodes run for minutes of virtual time in seconds of real time. So the rules can be tried on hundreds of seeds and on faults no test bench can make. This is known as deterministic simulation testing.
+`simulate` (`simulator/`) runs the protocol of a whole network in one process: every node's `Node` and every request's `Client` from `protocol/`, on a simulated network, with a stand-in for the model, in virtual time. It is single-threaded, with one queue of events ordered by time, and every random draw comes from the seed, so the same seed gives the same run, event for event. Hundreds of nodes run for minutes of virtual time in seconds of real time. So the rules can be tried on hundreds of seeds and on faults no test bench can make. This is known as deterministic simulation testing.
 
 **What is real:** the rules. Every line of `protocol/` is the same code the real nodes run.
 
@@ -12,7 +12,7 @@
   - **Multicast** reaches only the nodes under the sender's access switch, since no switch routes it.
   - **Clients' addresses.** A node can reach a client only after it has learnt the client's address, from a datagram of the client's or from a message passed on by another node, as in the real system.
   - **Shards** fetched from other nodes travel over the links they cross.
-- **The compute side.** A node has one CPU. A step is its all-reduces plus pieces of compute between them (`--step-ms` for a decode step). A step waiting at an all-reduce gives the CPU to another request's step, in the same order as the real system (fewer tokens first, then the lower request number). A node of a stage before the last computes its rows of the output head as a piece of its own (12 ms). Answers reach the protocol a little later (`--cb-ms`).
+- **The compute side.** A node has one CPU. A step is its all-reduces plus stretches of compute between them (`--step-ms` for a decode step). A step waiting at an all-reduce gives the CPU to another request's step, in the same order as the real system (fewer tokens first, then the lower request number). A node of a stage before the last computes its rows of the output head as a stretch of its own (12 ms). Answers reach the protocol a little later (`--cb-ms`).
 - **The model.** Everything a step produces is a hash of what went in. So any node computing a shard's step gives the same bits, a state that missed anything gives different bits, and the tokens never depend on timing.
 
 ## One run
@@ -21,7 +21,7 @@
 docker exec oldnet ./build/simulate --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10
 ```
 
-`--stages` G and `--P` P make S = G × P shards, each with `--replicas` nodes (node n's home shard is n mod S), plus `--spares` nodes beyond them. Each node's storage holds `--store` shards. The defaults are the main layout: 224 shards, 14 stages of 16, two nodes each. All options are in `simulator/main.cpp`; the protocol's settings are set by name (`--set name=value`, [protocol.md](protocol.md#settings)).
+`--stages` G and `--P` P make S = G × P shards, each with `--replicas` nodes (node n's home shard is n mod S), plus `--spares` nodes beyond them. Each node's storage holds `--store` shards. The defaults are the main layout: 224 shards, 14 stages of 16, two nodes each. All options are in `simulator/runs/main.cpp`; the protocol's settings are set by name (`--set name=value`, [protocol.md](protocol.md#settings)).
 
 | | options |
 |---|---|
@@ -67,7 +67,7 @@ A run prints what its nodes did (`counts:`), its messages by kind (`messages:`),
 |---|---|
 | `ok`, `pause`, `recomputations`, `assigns` | whether it passed, the longest pause between two tokens, the recomputations and the assignments |
 | `fetches_cut`, `checkpoints_lost`, `checkpoints_refused`, `read_back_s` | fetches stopped, checkpoints lost before they were written or refused by the storage, time spent reading checkpoints back |
-| `taken`, `not_taken`, `asked_say`, `promised`, `by_order`, `caught_behind` | how values were pulled and asked for |
+| `taken`, `not_taken`, `asked_say`, `promised`, `by_order`, `catch_ups` | how values were pulled and asked for |
 | `checkpoints_mb`, `states_mb`, `repaired_mb`, `bulk_asks` | megabytes of checkpoints and whole states sent, and of pieces sent again |
 | `wiped`, `learnt`, `told_older` | wiped storages, and the incarnations relearnt |
 
@@ -75,14 +75,14 @@ A run that did not finish says where each request is waiting.
 
 ### The judge
 
-The judge (`judge.cpp`) shares no code with the protocol. It reads only facts (who holds what, who can reach whom) and decides independently whether the protocol did the right thing: no shard's chain of states may break without a recomputation, and no unbroken chain may stall.
+The judge (`simulator/judge/`) shares no code with the protocol. It reads only facts (who holds what, who can reach whom) and decides independently whether the protocol did the right thing: no shard's chain of states may break without a recomputation, and no unbroken chain may stall.
 
 - **What a node may start from.** The judge takes a checkpoint as the protocol may: from the attempt's start up to the farther of the common checkpoint and the last stage's step; the node's own or one held by any node it can reach; with the tokens it carries. A node with no state in an attempt that starts from the beginning starts from the empty state.
-- **Who holds a usable state** has one definition (`Simulation::held`), used both by the judge and by the check of whether a recomputation was needed.
-- **Who can reach whom** (`FakeNet::reach`) is what the network and the relay settings allow, each way: a question directly or through a node the asker hears, and the answer back the way it came, or through a node the answerer hears, so that a question and its answer get there and back even across a one-way fault.
+- **Who holds a usable state** has one definition (`Facts::held`), used both by the judge and by the check of whether a recomputation was needed.
+- **Who can reach whom** (`FakeNetwork::reach`) is what the network and the relay settings allow, each way: a question directly or through a node the asker hears, and the answer back the way it came, or through a node the answerer hears, so that a question and its answer get there and back even across a one-way fault.
 - **A recomputation was not needed** if the request could have finished in its attempt without it. A recomputation needed only because the information was there but out of the client's reach is shown as such ("information there"), not as a problem.
 
-**The judge's times** are not fixed numbers. Each is the longest a legitimate path can take, computed from the run's facts (`Simulation::times`): the protocol's periods, the links' rates and delays, the bursts that may be queued ahead, the storage's speed, and the compute side's speed. An unbroken chain must move within the time to find a node gone, ask around it, get a state (from a checkpoint or from a node of the same shard), pull a step's values, and recompute what was kept. A broken chain must be recomputed within the time to find the shard gone, load it on a node, and get the checkpoint the nodes wait for. So the times hold at any speed: at 0.02 MB/s of storage, a chain of a 160-token run has 176 s to move; at the default 20 MB/s, 19 s. A run settles, and is judged, once nothing has happened for that long.
+**The judge's times** are not fixed numbers. Each is the longest a legitimate path can take, computed from the run's facts (`Facts::times`): the protocol's periods, the links' rates and delays, the bursts that may be queued ahead, the storage's speed, and the compute side's speed. An unbroken chain must move within the time to find a node gone, ask around it, get a state (from a checkpoint or from a node of the same shard), pull a step's values, and recompute what was kept. A broken chain must be recomputed within the time to find the shard gone, load it on a node, and get the checkpoint the nodes wait for. So the times hold at any speed: at 0.02 MB/s of storage, a chain of a 160-token run has 176 s to move; at the default 20 MB/s, 19 s. A run settles, and is judged, once nothing has happened for that long.
 
 `simulate --check-judge` (`ctest`: `simulation-judge`) checks each time against what it is made of, that a run's checkpoints fit the judge's size, who holds a usable state, and who reaches whom across one-way faults.
 
@@ -108,7 +108,7 @@ Five break something on purpose, and each must be reported: clients that recompu
 `ctest` runs the scenarios as `simulation-suite`. Two more ctest targets:
 
 - `simulation-net` (`simulate --check-net`) checks the simulated links on messages sent by hand, with no protocol running: ordering at switches, ordering on connections, the timing of pieces and bundles, the share of pieces that get through at 5% loss, and TCP's repair of lost segments.
-- `simulation-givers` is one run in which a node holds the only checkpoint of a shard it does not normally store. Once the shard's nodes are gone, the client tells the new node about that holder, and it resumes from the checkpoint without a recomputation. `simulation-givers-off` is the same run with `holders_give` off: the checkpoint is at a dead end, the client recomputes from the start, and the judge must find that recomputation needed.
+- `simulation-any-holder` is one run in which a node holds the only checkpoint of a shard it does not normally store. Once the shard's nodes are gone, the client tells the new node about that holder, and it resumes from the checkpoint without a recomputation. `simulation-any-holder-off` is the same run with `any_holder` off: the checkpoint is at a dead end, the client recomputes from the start, and the judge must find that recomputation needed.
 
 ## The odds a layout survives
 

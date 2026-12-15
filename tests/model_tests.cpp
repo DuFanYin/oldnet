@@ -22,12 +22,17 @@
 
 #include "base/clock.h"
 #include "ggml-cpu.h"
-#include "model/budget.h"
-#include "model/graph.h"
-#include "model/graph_cache.h"
-#include "model/pad.h"
-#include "model/runner.h"
+#include "model/cost/budget.h"
+#include "model/graph/graph.h"
+#include "model/graph/inputs.h"
+#include "model/run/graph_cache.h"
+#include "model/run/pad.h"
+#include "model/run/runner.h"
+#include "model/stage_plan.h"
 #include "model/tables.h"
+
+using namespace base;
+using namespace model;
 
 static int checks = 0;
 
@@ -43,28 +48,28 @@ static int checks = 0;
 // ---- which graphs a Runner keeps
 
 // a step of T tokens of layers 0-0, with the tokens; n_kv, n_pool: an attention layer's
-static Shape shape(int T, int n_kv = 0, int n_pool = 0)
+static StepShape shape(int T, int n_kv = 0, int n_pool = 0)
 {
-	return Shape{ 0, 0, true, T, n_kv, n_pool };
+	return StepShape{ 0, 0, true, T, n_kv, n_pool };
 }
 
-static GraphKey key(const State &st, const Shape &sh, int place)
+static GraphKey key(const SequenceState &st, const StepShape &sh, int place)
 {
 	return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, 0, place, 0, 0 };
 }
 
 // a graph of `bytes` for st at place, given the cache to keep as Runner::graph gives one it has built: whether
 // it is kept
-static bool keep(GraphCache &c, const State &st, const Shape &sh, int place, size_t bytes)
+static bool keep(GraphCache &c, const SequenceState &st, const StepShape &sh, int place, size_t bytes)
 {
-	auto b = std::make_unique<Built>();
+	auto b = std::make_unique<BuiltGraph>();
 	b->bytes = bytes;
-	Built *kept = c.keep(key(st, sh, place), b);
+	BuiltGraph *kept = c.keep(key(st, sh, place), b);
 	return kept && !b && kept->bytes == bytes;
 }
 
 // the graphs kept for st
-static size_t kept(const GraphCache &c, const State &st)
+static size_t kept(const GraphCache &c, const SequenceState &st)
 {
 	size_t n = 0;
 	for (const auto &[k, b] : c.graphs)
@@ -75,7 +80,7 @@ static size_t kept(const GraphCache &c, const State &st)
 // A step of st of shape sh with n graphs of `bytes` each, as Runner::step goes: a graph kept for its place
 // is run again, any other is built, and given the cache to keep if the step keeps its graphs. Returns whether
 // it keeps them (as it begins).
-static bool step(GraphCache &c, State &st, const Shape &sh, bool again, int n, size_t bytes)
+static bool step(GraphCache &c, SequenceState &st, const StepShape &sh, bool again, int n, size_t bytes)
 {
 	const bool keeps = c.begin(st, sh, true, again);
 	for (int place = 0; place < n; place++)
@@ -91,7 +96,7 @@ static void test_cache_room()
 {
 	GraphCache c;
 	c.cap = 100;
-	State a, b, x, d;
+	SequenceState a, b, x, d;
 	a.id = 1, b.id = 2, x.id = 3, d.id = 4;
 	CHECK(step(c, a, shape(1), true, 1, 30));
 	CHECK(step(c, b, shape(1), true, 1, 30));
@@ -113,7 +118,7 @@ static void test_cache_room()
 	// a state whose step is under way is not evicted, though it stepped longest ago
 	GraphCache u;
 	u.cap = 70;
-	State p, q, r;
+	SequenceState p, q, r;
 	p.id = 1, q.id = 2, r.id = 3;
 	CHECK(u.begin(p, shape(1), true, true));	// p's step under way: it waits in an all-reduce
 	CHECK(keep(u, p, shape(1), 0, 30));
@@ -127,7 +132,7 @@ static void test_cache_room()
 	// begins does
 	GraphCache g;
 	g.cap = 100;
-	State e, f;
+	SequenceState e, f;
 	e.id = 1, f.id = 2;
 	CHECK(step(g, e, shape(1), true, 1, 50));
 	CHECK(step(g, f, shape(1), true, 1, 40));
@@ -142,21 +147,21 @@ static void test_cache_room()
 static void test_cache_latest_shape()
 {
 	GraphCache c;
-	State a;
+	SequenceState a;
 	a.id = 1;
-	const Shape s0{ 0, 3, true, 1, 256, 2 };
+	const StepShape s0{ 0, 3, true, 1, 256, 2 };
 	CHECK(step(c, a, s0, true, 2, 10));
 	CHECK(kept(c, a) == 2 && c.stats.again == 0);
 	CHECK(step(c, a, s0, true, 2, 10));	// the same shape: run again
 	CHECK(kept(c, a) == 2 && c.stats.again == 2);
-	Shape changed[6] = { s0, s0, s0, s0, s0, s0 };
+	StepShape changed[6] = { s0, s0, s0, s0, s0, s0 };
 	changed[0].first = 1;
 	changed[1].last = 2;
 	changed[2].embd = false;
 	changed[3].T = 2;
 	changed[4].n_kv = 512;
 	changed[5].n_pool = 3;
-	for (const Shape &sh : changed) {
+	for (const StepShape &sh : changed) {
 		CHECK(c.begin(a, sh, true, true));
 		CHECK(kept(c, a) == 0 && c.stats.bytes == 0 && c.stats.kept == 0);
 		CHECK(keep(c, a, sh, 0, 10));
@@ -174,7 +179,7 @@ static void test_cache_over_alone()
 {
 	GraphCache c;
 	c.cap = 100;
-	State a, b, x;
+	SequenceState a, b, x;
 	a.id = 1, b.id = 2, x.id = 3;
 	CHECK(step(c, x, shape(8), true, 1, 10));	// a chunk's graphs
 	// a's decode graphs, measured within its step: over the cap alone, the second not kept
@@ -203,7 +208,7 @@ static void test_cache_cap_held()
 {
 	GraphCache c;
 	c.cap = 100;
-	State a, b;
+	SequenceState a, b;
 	a.id = 1, b.id = 2;
 	// a's first decode step, of graphs of 30, 40, 50 and 10: the third does not fit (120), and the fourth,
 	// which would (80), is not kept either
@@ -224,7 +229,7 @@ static void test_cache_cap_held()
 	// within the cap alone, not beside another state's graphs that cannot go
 	GraphCache u;
 	u.cap = 100;
-	State p, q;
+	SequenceState p, q;
 	p.id = 1, q.id = 2;
 	CHECK(u.begin(p, shape(8), true, true));	// p's chunk graphs, its step under way
 	CHECK(keep(u, p, shape(8), 0, 60));
@@ -244,13 +249,13 @@ static void test_cache_cap_held()
 // When a state goes, its graphs go; when the cache goes first, the state is no longer watched.
 static void test_cache_state_goes()
 {
-	State s;
+	SequenceState s;
 	s.id = 3;
 	{
 		GraphCache c;
-		State a;
+		SequenceState a;
 		a.id = 1;
-		auto b = std::make_unique<State>();
+		auto b = std::make_unique<SequenceState>();
 		b->id = 2;
 		CHECK(step(c, a, shape(1), true, 2, 10));
 		CHECK(step(c, *b, shape(1), true, 3, 10));
@@ -270,7 +275,7 @@ static void test_cache_state_goes()
 static void test_cache_again()
 {
 	GraphCache c;
-	State a;
+	SequenceState a;
 	a.id = 1;
 	CHECK(!step(c, a, shape(8), false, 2, 10));	// a prompt's last chunk, the first
 	CHECK(kept(c, a) == 0);
@@ -358,7 +363,7 @@ static Device duo()
 	d.ops = d.sw = 21.4;
 	d.gbs = 0.4;
 	d.cache = 512 * 1024;
-	d.storage = Storage{ 20, 0.5 };
+	d.storage = StorageSpec{ 20, 0.5 };
 	return d;
 }
 
@@ -396,7 +401,7 @@ static void test_pad_storage()
 	CHECK(took < padded + 1000000 + want + 15000000);	// and not the read's CPU padded too
 
 	pad.dev = Device{};					// not emulated, the storage still waited for
-	pad.dev.storage = Storage{ 20, 0.5 };
+	pad.dev.storage = StorageSpec{ 20, 0.5 };
 	pad.resume();
 	uint64_t t = mono_ns();
 	pad.point();
@@ -442,7 +447,7 @@ static void test_pad_storage_ahead()
 	CHECK(mono_ns() - t0 >= 21400000 + 2 * big + small);
 
 	pad.dev = Device{};					// not emulated: slept where it is used
-	pad.dev.storage = Storage{ 20, 0.5 };
+	pad.dev.storage = StorageSpec{ 20, 0.5 };
 	pad.n = {};
 	pad.resume();
 	const uint64_t t = mono_ns();
@@ -494,7 +499,7 @@ static void test_pad_work()
 // in it is not read from memory again; a range larger than it streams through and leaves nothing
 static void test_pad_cache_ranges()
 {
-	Cache c;
+	DeviceCache c;
 	c.cap = 1000;
 	CHECK(c.touch(0, 400) == 400 && c.touch(0, 400) == 0);		// the second time, in it
 	CHECK(c.touch(100, 200) == 0 && c.touch(300, 500) == 100);	// a part of it; partly
@@ -584,7 +589,7 @@ static void test_pad_product()
 	pad.dev.gbs = 400;				// a memory fast enough that the product is compute-bound
 	pad.calibrate(be, 8, 1);
 	CHECK(pad.costs.kinds.size() == 1 && pad.costs.kinds[0].by_cols.size() == 8 && pad.costs.over > 0);
-	const ProductCosts::Kind &k = pad.costs.kinds[0];
+	const MatmulCosts::Kind &k = pad.costs.kinds[0];
 	CHECK(k.type == GGML_TYPE_F32 && k.k == 2048 && k.fixed.size() == 8);
 	for (double c : k.by_cols)
 		CHECK(c > 0 && c < 1);			// ns a byte: in a core's cache, far under 1
@@ -640,7 +645,7 @@ static void test_pad_product_experts()
 	pad.dev = duo();
 	pad.calibrate(be, 4, 2);
 	CHECK(pad.costs.kinds.size() == 1);
-	const ProductCosts::Kind &k = pad.costs.kinds[0];
+	const MatmulCosts::Kind &k = pad.costs.kinds[0];
 	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 2 * 2 * 4 && pad.costs.find(we) == &k);
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
@@ -648,7 +653,7 @@ static void test_pad_product_experts()
 	pad.begin();
 	pad.compute(be, gf);
 	const double per = (double)(ggml_nbytes(we) / 4);
-	const ProductCosts &c = pad.costs;
+	const MatmulCosts &c = pad.costs;
 	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * (per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) +
 							      c.fixed_id(k, false, 2, 3)));	// a row a token
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].bytes == 3 * per && trace[0].compute == want);
@@ -676,7 +681,7 @@ static void test_pad_costs_by_row_length()
 	pad.dev = duo();
 	pad.calibrate(be, 2, 1);
 	CHECK(pad.costs.kinds.size() == 2);
-	const ProductCosts::Kind *ka = pad.costs.find(a), *kb = pad.costs.find(b);
+	const MatmulCosts::Kind *ka = pad.costs.find(a), *kb = pad.costs.find(b);
 	CHECK(ka && kb && ka != kb && ka->k == 2048 && kb->k == 512);
 	ggml_backend_free(be);
 	ggml_free(ctx);
@@ -711,11 +716,11 @@ static void test_pad_costs_lines()
 	ggml_set_f32(e, 0.5f);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	ggml_backend_cpu_set_n_threads(be, 1);
-	const ProductCosts m = ProductCosts::measure(be, { a, e }, 3, 2);
+	const MatmulCosts m = MatmulCosts::measure(be, { a, e }, 3, 2);
 	CHECK(m.kinds.size() == 2 && m.cols == 3 && m.n_used == 2);
 	const std::vector<std::string> ls = m.lines();
 	CHECK(ls.size() == 3 && ls[0].rfind("products 3 2 ", 0) == 0);
-	ProductCosts back;
+	MatmulCosts back;
 	std::string why;
 	CHECK(back.parse(ls, why) && back.lines() == ls && back.over == m.over && back.kinds.size() == 2);
 	for (size_t i = 0; i < 2; i++)
@@ -723,7 +728,7 @@ static void test_pad_costs_lines()
 		      back.kinds[i].buft == "plain" && back.kinds[i].type == GGML_TYPE_F32);
 	CHECK(back.find(a) == &back.kinds[0] && back.find(e) == &back.kinds[1]);
 	auto refused = [&](std::vector<std::string> v) {
-		ProductCosts c;
+		MatmulCosts c;
 		std::string w;
 		return !c.parse(v, w) && !w.empty();
 	};
@@ -760,7 +765,7 @@ static void test_pad_uses_table()
 	CpuPad pad(w);
 	pad.dev = duo();
 	pad.dev.gbs = 400;				// compute-bound
-	ProductCosts t;
+	MatmulCosts t;
 	std::string why;
 	CHECK(t.parse({ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" }, why));
 	CHECK(pad.use(t, 4, 8).empty() && pad.costs.over == 300);
@@ -771,13 +776,13 @@ static void test_pad_uses_table()
 	pad.compute(be, gf);
 	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));	// 3 columns
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want && trace[0].device == 300 + want);
-	ProductCosts other;
+	MatmulCosts other;
 	CHECK(other.parse({ "products 4 8 300", "product f32 plain 256 dense 0.5 0.25 0.125 0.0625 1 2 3 4" }, why));
 	const std::string missing = pad.use(other, 4, 8);	// rows of 256 only
 	CHECK(missing.find("w, f32 plain (rows of 512)") == 0);
 	CHECK(!pad.use(t, 8, 8).empty());			// steps of 8 tokens, a table of 4
 	CHECK(!pad.use(t, 4, 9).empty());
-	ProductCosts small;
+	MatmulCosts small;
 	CHECK(small.parse({ "products 2 8 300", "product f32 plain 512 dense 0.5 0.25 1000 2000" }, why));
 	CHECK(dies([&] {
 		CpuPad p(w);
@@ -827,15 +832,15 @@ static void test_pad_mapped()
 // ---- the division of the layers among stages
 
 // made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1 (an all-reduce more
-// than the rest's six), a node's rows of the head, the head's mix heavy to hold and light to read; whole layers' graphs
-// (P = 1: one a step, of every range of layers) growing with the stage's layers
+// than the rest's six), a node's rows of the head, the head's mix heavy to hold and light to read; each layer's graphs
+// (one shape of one count of QSA blocks), a chunk's rest growing with its layer, so that a stage's grow with its layers
 static ModelCosts made_up(int L, unsigned seed)
 {
 	ModelCosts c;
 	c.layer.resize(L);
 	for (int il = 0; il < L; il++) {
 		seed = seed * 1103515245u + 12345u;
-		ModelCosts::Part &p = c.layer[il];
+		ModelCosts::CostItem &p = c.layer[il];
 		p.held = 10 + (seed >> 16) % 4 * 5;
 		p.read = p.held / 2 + (seed >> 20) % 3;
 		p.state = (seed >> 24) % 2;
@@ -851,12 +856,21 @@ static ModelCosts made_up(int L, unsigned seed)
 	c.ple_layers = { 1 };
 	c.embd_table = 100;
 	c.ple_table = 1000;
+	// a chunk's (k 0) and a decode step's (1): layer il's opening graph as a stage's first, as another, its rest; the
+	// last graph without and with the head (each one graph: kept, in the scratch)
 	GraphTable t;
+	t.carry = 1;
 	for (int k = 0; k < 2; k++) {
-		t.whole[k].assign(L, std::vector<GraphAgg>(L + 1));
-		for (int a = 0; a < L; a++)
-			for (int b = a + 1; b <= L; b++)
-				t.whole[k][a][b] = { 7ull * (b - a) + k, 3ull * (b - a) + 2 * k, 2ull * (b - a) + 3 * k };
+		StepGraphs sg;
+		sg.layer.resize(L);
+		for (int il = 0; il < L; il++) {
+			sg.layer[il].open_first.graph(k ? 2 : 5, k ? 1 : 3);
+			sg.layer[il].open_inner.graph(k ? 1 : 4, k ? 1 : 2);
+			sg.layer[il].rest.graph(k ? 3 : 6 + il, k ? 2 : 4 + il);
+		}
+		sg.last[0].graph(k ? 1 : 2, 1);
+		sg.last[1].graph(k ? 2 : 3, 1);
+		t.split[k] = { { sg } };
 	}
 	c.graphs = { t };
 	return c;
@@ -870,7 +884,7 @@ static ModelCosts made_up(int L, unsigned seed)
 // earliest (then the stage before it, ...)
 static void test_divide_layers()
 {
-	const Besides b = { 3, 4, 7, 9 };
+	const MemoryOverhead b = { 3, 4, 7, 9 };
 	int faster = 0;	// divisions given a memory not the lightest
 	for (unsigned seed = 1; seed <= 6; seed++)
 		for (int L = 1; L <= 9; L++) {
@@ -933,11 +947,12 @@ static void test_divide_layers()
 	CHECK(s0.held == c.layer[0].held + 4 && s0.read == c.layer[0].read + 4);
 	CHECK(s1.read == c.layer[1].read + c.layer[2].read + 4 && s1.held == c.layer[1].held + c.layer[2].held + 4);
 	CHECK(s2.held == c.layer[3].held + 22 + 4 && s2.read == c.layer[3].read + 6 + 4 && s2.layers == 1);
-	// a step's scratch at P 1 (one graph a step, as measured): the graphs' metadata, the largest graph's buffer
-	// built in the scratch and the largest kept (one refused), of either kind (n layers: 2 n + 3 and 3 n + 2, a
-	// decode step's); the graphs kept, the more of a kind's (7 n + 1)
-	CHECK(s0.scratch == 11 + 5 + 5 && s1.scratch == 11 + 7 + 8 && s2.scratch == 11 + 5 + 5);
-	CHECK(s0.graphs_need == 8 && s1.graphs_need == 15 && s2.graphs_need == 8);
+	// a step's scratch: the graphs' metadata, the largest graph's buffer built in the scratch and the largest kept (one
+	// refused), of either kind (a chunk's rest of the stage's last layer), the CarryBuffer; the graphs kept, the more of a
+	// kind's (a chunk's: the opening graph, each layer's rest, the next layers' openings, the last graph, and on the
+	// last stage the last graph with the head too)
+	CHECK(s0.scratch == 11 + 4 + 6 + 1 && s1.scratch == 11 + 6 + 8 + 1 && s2.scratch == 11 + 7 + 9 + 1);
+	CHECK(s0.graphs_need == 5 + 6 + 2 && s1.graphs_need == 5 + 7 + 4 + 8 + 2 && s2.graphs_need == 5 + 9 + 2 + 3);
 	// a node's peak: the larger of running (weights, state, per layer, on the PLE layer's stage its own all-reduce's
 	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
 	// tables of what it maps
@@ -957,7 +972,7 @@ static void test_divide_layers()
 // summed (a stage with no attention layer: one shape and count), each a stage's layers' graphs, the first layer's
 // opening graph as the stage's first, the last graph without the head but on the last stage, with it there (a
 // chunk's both); the more of the two kinds; at most the cap. The scratch: the graphs' metadata, the largest graph
-// built in the scratch and the largest kept (one refused) of all of them, the Carry, the table rows of its stage's
+// built in the scratch and the largest kept (one refused) of all of them, the CarryBuffer, the table rows of its stage's
 // tables, the head's graph.
 static void test_graphs_kept()
 {
@@ -1005,7 +1020,7 @@ static void test_graphs_kept()
 	c.graph_cap = 1000;
 	CHECK(stage_cost(c, 2, 3).graphs_need == 2270 && stage_cost(c, 2, 3).graphs == 1000);
 	c.graph_cap = UINT64_MAX;
-	// the scratch: 11, the largest built in it of layer 2's (5 x 32) and kept (5 x 302), the Carry 9
+	// the scratch: 11, the largest built in it of layer 2's (5 x 32) and kept (5 x 302), the CarryBuffer 9
 	const uint64_t s2 = scratch_bytes(c, 2, 3);
 	CHECK(s2 == 11 + 5 * 32 + 5 * 302 + 9);
 	// ... and the table rows of a chunk's tokens, of layer 0's tables and the PLE layer's: their floats, the largest
@@ -1021,6 +1036,63 @@ static void test_graphs_kept()
 	CHECK(scratch_bytes(c, 0, 2) == s01 + 8 * (3 + 7 + 4 + 4 + 5 + 2 + 6) && scratch_bytes(c, 2, 3) == s2);
 	c.head_graph = 50;	// the graph of its rows of the head, on every stage
 	CHECK(scratch_bytes(c, 2, 3) == s2 + 50 && scratch_bytes(c, 0, 1) == s0 + 8 * (3 + 4 + 4 + 5) + 50);
+}
+
+// A stage's plan (stage_plan.h), for every range of a model's 40 layers, the PLE layer at 1, and P 1 to 16: each
+// layer's subgraphs in a step's order (the PLE layer's share with P > 1 on the PLE layer, then the attention's mix, its
+// input, the mixer, the FFN's mix, its input, the router, the experts) and the last subgraph after them; each at its
+// place, rising; the first of a layer opens it; the PLE layer whole in the attention's mix with P = 1; an all-reduce
+// after each but the router and the last, numbered from 0 in order; a subgraph that reads the all-reduce before it (the
+// attention's mix after the PLE share, the mix's inputs) has one, numbered one less than its own (build_subgraph,
+// model/graph/subgraph.h)
+static void test_stage_plan()
+{
+	Hparams hp{};
+	hp.n_layer = 40;
+	hp.n_embd = 2048;
+	hp.hc = 4;
+	hp.hc_lr = 24;
+	hp.n_expert = 256;
+	hp.ple_layers = { 1 };
+	using K = SubgraphKind;
+	for (int P : { 1, 2, 4, 8, 16 })
+		for (int first = 0; first < hp.n_layer; first++)
+			for (int last = first; last < hp.n_layer; last++) {
+				const StagePlan plan = stage_plan(hp, P, first, last);
+				CHECK(plan.first == first && plan.last == last && plan.P == P);
+				std::vector<K> want;
+				std::vector<int> il_of;
+				for (int il = first; il <= last; il++)
+					for (K k : { K::PLE, K::ATTN_MIX, K::ATTN_IN, K::MIXER, K::FFN_MIX, K::FFN_IN, K::ROUTER, K::EXPERTS })
+						if (k != K::PLE || (P > 1 && hp.is_ple(il))) {
+							want.push_back(k);
+							il_of.push_back(il);
+						}
+				want.push_back(K::LAST);
+				il_of.push_back(last);
+				CHECK(plan.subgraphs.size() == want.size());
+				if (plan.subgraphs.size() != want.size())
+					continue;
+				uint32_t number = 0;
+				for (size_t i = 0; i < want.size(); i++) {
+					const Subgraph &p = plan.subgraphs[i];
+					CHECK(p.kind == want[i] && p.il == il_of[i]);
+					CHECK(p.place == (p.kind == K::LAST ? LAYER_GRAPHS * hp.n_layer : LAYER_GRAPHS * p.il + (int)p.kind));
+					CHECK(i == 0 || p.place > plan.subgraphs[i - 1].place);
+					CHECK(p.opens == (p.kind != K::LAST && (i == 0 || plan.subgraphs[i - 1].il != p.il)));
+					CHECK(p.ple_inline == (P == 1 && p.kind == K::ATTN_MIX && hp.is_ple(p.il)));
+					CHECK(p.ar.has_value() == (p.kind != K::ROUTER && p.kind != K::LAST));
+					if (p.ar) {
+						CHECK(p.ar_number == number && plan.allreduces.at(number) == *p.ar);
+						number++;
+					}
+					if ((p.kind == K::ATTN_MIX && !p.opens) || p.kind == K::ATTN_IN || p.kind == K::FFN_IN) {
+						const Subgraph &before = plan.subgraphs.at(i - 1);
+						CHECK(before.ar && before.ar_number + 1 == p.ar_number);
+					}
+				}
+				CHECK(plan.allreduces.size() == number);
+			}
 }
 
 // The mixes, the FFN's input and the PLE layer's products are split by shares of n_embd (embd_share): the P shares
@@ -1043,12 +1115,12 @@ static void test_embd_share()
 			const auto [lo, hi] = embd_share(hp, P, r);
 			CHECK(lo == next && hi - lo == hp.n_embd / P);
 			next = hi;
-			const Cut up = split_cut(hp, "blk.3.hc_ffn_up.weight", P, r), in = split_cut(hp, "blk.3.ffn_gate_inp.weight", P, r);
-			const Cut dn = split_cut(hp, "blk.3.hc_ffn_down_inject.weight", P, r);
-			const Cut adn = split_cut(hp, "blk.3.hc_attn_down_inject.weight", P, r),
-				  aup = split_cut(hp, "blk.3.hc_attn_up.weight", P, r);
-			const Cut pk = split_cut(hp, "blk.1.ple_key.weight", P, r), pv = split_cut(hp, "blk.1.ple_value.weight", P, r),
-				  pc = split_cut(hp, "blk.1.ple_conv1d.weight", P, r);
+			const TensorRanges up = split_ranges(hp, "blk.3.hc_ffn_up.weight", P, r), in = split_ranges(hp, "blk.3.ffn_gate_inp.weight", P, r);
+			const TensorRanges dn = split_ranges(hp, "blk.3.hc_ffn_down_inject.weight", P, r);
+			const TensorRanges adn = split_ranges(hp, "blk.3.hc_attn_down_inject.weight", P, r),
+				  aup = split_ranges(hp, "blk.3.hc_attn_up.weight", P, r);
+			const TensorRanges pk = split_ranges(hp, "blk.1.ple_key.weight", P, r), pv = split_ranges(hp, "blk.1.ple_value.weight", P, r),
+				  pc = split_ranges(hp, "blk.1.ple_conv1d.weight", P, r);
 			CHECK(pc.dim == -1);	// the convolution whole
 			if (P == 1) {	// whole
 				CHECK(up.dim == -1 && in.dim == -1 && dn.dim == -1 && adn.dim == -1 && aup.dim == -1 && pk.dim == -1 &&
@@ -1080,32 +1152,31 @@ static void test_embd_share()
 		for (int v : P > 1 ? cols : std::vector<int>{})
 			CHECK(v == 1);
 	}
-	CHECK(allreduce_floats(hp, AR_ATTN_MIX) == 20 && allreduce_floats(hp, AR_ATTN_IN) == 64 &&
-	      allreduce_floats(hp, AR_MIXER) == 64 && allreduce_floats(hp, AR_FFN_MIX) == 20 &&
-	      allreduce_floats(hp, AR_FFN_IN) == 72 && allreduce_floats(hp, AR_EXPERTS) == 64);
-	// a node's partial sum: its own share of the mixer's input and of the FFN's (an n_embd / P, put together), the
-	// rest added: the router's logits after the FFN's share; a sum's partial sum is the whole value
-	CHECK(allreduce_own_floats(hp, 2, AR_ATTN_IN) == 32 && allreduce_own_floats(hp, 2, AR_FFN_IN) == 32 &&
-	      allreduce_own_floats(hp, 2, AR_MIXER) == 0 && allreduce_own_floats(hp, 2, AR_FFN_MIX) == 0);
-	CHECK(allreduce_partial_floats(hp, 2, AR_ATTN_IN) == 32 && allreduce_partial_floats(hp, 2, AR_FFN_IN) == 40 &&
-	      allreduce_partial_floats(hp, 2, AR_EXPERTS) == 64 && allreduce_partial_floats(hp, 2, AR_ATTN_MIX) == 20);
-	// the PLE layer's: its value put together of the shares, then per stream the key's two sums added
-	CHECK(allreduce_floats(hp, AR_PLE) == 72 && allreduce_own_floats(hp, 2, AR_PLE) == 32 &&
-	      allreduce_partial_floats(hp, 2, AR_PLE) == 40 && allreduce_partial_floats(hp, 4, AR_PLE) == 24);
-	// a step's all-reduces numbered in its order: six a layer, the PLE layer's (layer 1) first in its layer with P > 1,
-	// the head's after the layers'
+	// a layer's all-reduces (stage_plan.h), a value's floats and a node's own of them at P 2: a mix's projection down
+	// added (hc_lr + hc = 20); the mixer's input put together of the shares (an n_embd / P each); the mixer's partial
+	// sums added (n_embd); the FFN's input put together, then the router's logits added (n_expert); the experts'
+	// partial sums added; with the PLE layer (layer 1) split, before them its value put together of the shares, then
+	// per stream the key's two sums added. A node's partial sum: its own share, then what is added.
+	hp.n_layer = 5;
 	hp.ple_layers = { 1 };
-	CHECK(!has_allreduce(hp, 1, 1, AR_PLE) && has_allreduce(hp, 2, 1, AR_PLE) && !has_allreduce(hp, 2, 0, AR_PLE) &&
-	      !has_allreduce(hp, 2, 2, AR_PLE) && has_allreduce(hp, 1, 1, AR_ATTN_MIX) && has_allreduce(hp, 2, 0, AR_EXPERTS));
-	CHECK(allreduce_number(hp, 2, 0, 0, AR_ATTN_MIX) == 0 && allreduce_number(hp, 2, 0, 0, AR_EXPERTS) == 5 &&
-	      allreduce_number(hp, 2, 0, 1, AR_PLE) == 6 && allreduce_number(hp, 2, 0, 1, AR_ATTN_MIX) == 7 &&
-	      allreduce_number(hp, 2, 0, 2, AR_ATTN_MIX) == 13 && allreduce_number(hp, 2, 0, 3, 0) == 19);
-	CHECK(allreduce_number(hp, 1, 0, 1, AR_ATTN_MIX) == 6 && allreduce_number(hp, 1, 0, 3, 0) == 18);
-	CHECK(allreduce_number(hp, 2, 1, 1, AR_PLE) == 0 && allreduce_number(hp, 2, 1, 1, AR_EXPERTS) == 6 &&
-	      allreduce_number(hp, 2, 2, 2, AR_FFN_IN) == 4 && allreduce_number(hp, 2, 2, 4, 0) == 12);
+	const std::vector<AllreduceSpec> layer = { { 0, 20 }, { 32, 0 }, { 0, 64 }, { 0, 20 }, { 32, 8 }, { 0, 64 } };
+	std::vector<AllreduceSpec> want = layer;
+	want.push_back({ 32, 8 });
+	for (int il = 1; il <= 2; il++)
+		want.insert(want.end(), layer.begin(), layer.end());
+	const StagePlan two = stage_plan(hp, 2, 0, 2);
+	CHECK(two.allreduces == want);
+	CHECK(want[1].value(2) == 64 && want[1].partial() == 32 && want[4].value(2) == 72 && want[4].partial() == 40 &&
+	      want[5].partial() == 64 && want[6].value(2) == 72 && want[6].partial() == 40);
+	CHECK(stage_plan(hp, 4, 1, 1).allreduces.at(0) == (AllreduceSpec{ 16, 8 }) &&
+	      stage_plan(hp, 4, 1, 1).allreduces.at(0).partial() == 24);
+	// a step's all-reduces numbered in its order from 0, the head's after the layers': six a layer, the PLE layer's
+	// first in its layer with P > 1; with P = 1 none of the PLE layer
+	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, 0, 2).allreduces.size() == 18);
+	CHECK(stage_plan(hp, 2, 1, 1).allreduces.size() == 7 && stage_plan(hp, 2, 2, 3).allreduces.size() == 12);
 }
 
-// The PLE layer's convolution as one op (G::ple_conv) gives the bits of what llama.cpp computes it as, im2col then a
+// The PLE layer's convolution as one op (ModelOps::ple_conv) gives the bits of what llama.cpp computes it as, im2col then a
 // BF16 product (the graph it replaced): on values of every size and sign, some that BF16 rounds to even, some
 // subnormal, channel counts no thread count divides, a decode step's T, a chunk's, one of more channels than the op
 // takes at once and one whose channel's inputs are more than it takes at once (CONV_TILE), on 1 and 4 threads
@@ -1155,7 +1226,7 @@ static void test_ple_conv()
 				ggml_tensor *y = ggml_mul_mat(ctx, ggml_reshape_3d(ctx, w, K, 1, C), xi);
 				y = ggml_cont(ctx, ggml_permute(ctx, y, 2, 1, 0, 3));
 				// the op
-				G g{ ctx, hp, T, nullptr };
+				ModelOps g{ ctx, hp, T, nullptr };
 				ggml_tensor *z = g.ple_conv(padded, w);
 				ggml_cgraph *gf = ggml_new_graph(ctx);
 				ggml_build_forward_expand(gf, y);
@@ -1181,6 +1252,7 @@ static void test_ple_conv()
 int main()
 {
 	test_embd_share();
+	test_stage_plan();
 	test_cache_room();
 	test_cache_latest_shape();
 	test_cache_over_alone();

@@ -1,4 +1,4 @@
-"""What a run measures besides the tokens: each node's memory while the requests run (MemWatch, and its state as
+"""What a run measures besides the tokens: each node's memory while the requests run (MemoryWatch, and its state as
 seen.json keeps it, or as mem.tsv gives it back), and what the nodes' logs say (counts_of, counts_time,
 shard_events)."""
 import re
@@ -12,7 +12,7 @@ from experiments.run import MIB, stage_of
 MEM_COLUMNS = ("hwm", "rss", "anon", "sock", "kernel", "at_one_look", "file", "dirty")
 
 
-class MemWatch:
+class MemoryWatch:
     """Each node process's memory while the requests run, every interval s: its peak resident
     memory (VmHWM; reset when every node is ready, with /proc/<pid>/clear_refs), what is resident now,
     and, emulated, its cgroup's anonymous, socket and kernel memory, and their sum at one look (what
@@ -132,7 +132,7 @@ def memory_from_tsv(text, cgroups):
 
 
 def budget_of(text):
-    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/budget.h)"""
+    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/node/budget.h)"""
     out = {}
     for line in text.splitlines():
         f = line.split()
@@ -158,7 +158,7 @@ def node_in_flight(log):
 
 
 def memory_lines(state, stages, P, budget=None):
-    """the summary's memory lines from a MemWatch's state: the most of every node reset when all were
+    """the summary's memory lines from a MemoryWatch's state: the most of every node reset when all were
     ready, the stage it is in, and the processes started during the run; with a budget (budget_of()), the
     node nearest its stage's: what it held at one look against the budget's running, the cgroup's peak
     against its peak"""
@@ -216,13 +216,21 @@ def memory_lines(state, stages, P, budget=None):
 COUNTS = re.compile(r"^\s*([\d.]+) node \d+: counts (\w+)((?: \w+=\d+)*)\s*$", re.M)
 
 
+# Counts the nodes named otherwise before 2026-12-15, read under today's names: the logs of the runs before
+OLD_COUNTS = {"pushed_rule_l": "pushed_late", "pushed_rule_l_bytes": "pushed_late_bytes", "rule_l_times": "shown_late",
+              "pushed_rule_l_all": "pushed_late_all", "caught_behind": "catch_ups", "heads": "head_rows_computed",
+              "pre_most": "prompts_held_most"}
+
+
 def counts_of(log):
     """a node's last counts lines, the last of each kind (runtime/log.h's CountsLine: "counts", its kind, then
-    name=value), {name: number}, as the node named them; a restarted node's are its last process's"""
+    name=value), {name: number}, as the node names them today (OLD_COUNTS); a restarted node's are its last
+    process's"""
     last = {}
     for m in COUNTS.finditer(log):
         last[m.group(2)] = m.group(3)
-    return {name: int(v) for rest in last.values() for name, v in (kv.split("=") for kv in rest.split())}
+    return {OLD_COUNTS.get(name, name): int(v) for rest in last.values()
+            for name, v in (kv.split("=") for kv in rest.split())}
 
 
 def counts_time(log):

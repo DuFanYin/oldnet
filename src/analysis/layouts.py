@@ -14,7 +14,7 @@ range of layers split over its nodes; a node reads the parts every node holds wh
 head's K and V projections and 1/P of the rest; the last stage's nodes hold the head's rows.
 
 The runtime's layouts (budgets()): the layers divided among the stages as the runtime divides them, and
-a node's memory item by item, as `model-info --layouts` gives them (runtime/budget.h): the analysis
+a node's memory item by item, as `model-info --layouts` gives them (runtime/node/budget.h): the analysis
 takes them from there, not from a model of its own.
 """
 import functools
@@ -123,9 +123,9 @@ def node_costs(read, head, ranges):
     return [sum(read[a:b + 1]) + (head if b == L - 1 else 0) for a, b in ranges]
 
 
-def node_stored(c, ranges, rows, ctx=0):
-    """bytes of weights each node stores, in node order, and the cache of ctx tokens of context"""
-    return ([s + ctx * k for s, k in zip(node_costs(c["stored"], 0 if rows else c["head"], ranges),
+def node_stored(c, ranges, rows, n_ctx=0):
+    """bytes of weights each node stores, in node order, and the cache of n_ctx tokens of context"""
+    return ([s + n_ctx * k for s, k in zip(node_costs(c["stored"], 0 if rows else c["head"], ranges),
                                          node_costs(c["cache"], 0, ranges), strict=True)] +
             [shard_bytes(c, lo, hi) for lo, hi in rows])
 
@@ -145,15 +145,15 @@ def split_layout(c, n, P):
     return split(split_layer(c, P), head, n // P), rows
 
 
-def split_nodes(c, ranges, rows, P, key="read", ctx=0):
+def split_nodes(c, ranges, rows, P, key="read", n_ctx=0):
     """split layers: per node (stage by stage, rank by rank) the bytes it reads per token, or stores
-    with the cache of ctx tokens (each node keeps the cache of one KV head of a QSA layer, and all of
+    with the cache of n_ctx tokens (each node keeps the cache of one KV head of a QSA layer, and all of
     its indexer keys: taken whole here)"""
     per = split_layer(c, P, key)
     out = []
     for g, (a, b) in enumerate(ranges):
         for r in range(P):
-            x = sum(per[a:b + 1]) + (ctx * sum(c["cache"][a:b + 1]) if key == "stored" else 0)
+            x = sum(per[a:b + 1]) + (n_ctx * sum(c["cache"][a:b + 1]) if key == "stored" else 0)
             out.append(x + (shard_bytes(c, *rows[r]) if g == len(ranges) - 1 else 0))
     return out
 
@@ -164,18 +164,18 @@ BUDGET_KEYS = ("held", "experts", "state", "kept", "flight", "graphs", "network"
 
 
 @functools.cache
-def budgets(model, nodes=256, ctx=2048, memory_mib=0):
+def budgets(model, nodes=256, n_ctx=2048, memory_mib=0):
     """{(G, P): [a stage's {"first", "last", and BUDGET_KEYS in bytes}]}: every layout of G stages of P nodes,
     at most `nodes`, with the layers divided among the stages as the runtime divides them and a node's memory
-    as the runtime budgets it (`model-info --layouts`; runtime/budget.h, model/budget.h). A stage's are its
+    as the runtime budgets it (`model-info --layouts`; runtime/node/budget.h, model/cost/budget.h). A stage's are its
     heaviest node's: its weights (the routed experts of them), state, values kept and in flight, graphs,
     network, checkpoints, a step's scratch, fixed, the page tables; the load's buffers, fixed and page tables
     while loading; running (all of the first), loading (weights and the second), the peak (the larger), what a
     token reads and the tables it stores (read by rows from storage, not memory); and the chunks in flight and the
     prompt's chunks kept the budget is for: the settings', or with a node's memory (MiB) the most that fit it, those
     in flight first (one when none fits)."""
-    out = subprocess.run([str(BUILD / "model-info"), "--layouts", str(model), "--nodes", str(nodes), "--ctx",
-                          str(ctx)] + (["--memory", str(memory_mib)] if memory_mib else []),
+    out = subprocess.run([str(BUILD / "model-info"), "--layouts", str(model), "--nodes", str(nodes), "--n-ctx",
+                          str(n_ctx)] + (["--memory", str(memory_mib)] if memory_mib else []),
                          capture_output=True, text=True, check=True).stdout
     lay = {}
     for line in out.splitlines():

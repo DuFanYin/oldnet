@@ -1,6 +1,6 @@
-"""A node's memory by the plan (runtime/budget.h) as model-info gives it, and as experiments.run and the analysis take
-it: every layout's items add up, the layers are divided as they must be, and a plan that does not fit is refused
-before anything starts. Needs build/model-info and the model (skipped otherwise)."""
+"""A node's memory by the plan (runtime/node/budget.h) as model-info gives it, and as experiments.run and the
+analysis take it: every layout's items add up, the layers are divided as they must be, and a plan that does not fit
+is refused before anything starts. Needs build/model-info and the model (skipped otherwise)."""
 import tempfile
 import unittest
 from pathlib import Path

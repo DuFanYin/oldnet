@@ -1,6 +1,7 @@
 // The relay feature, the same for nodes and clients (relay.cpp): what an endpoint heard from another and sent
 // it (Contact), whether a question to it also goes through others and through which, and the messages that pass on.
 #pragma once
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -9,8 +10,19 @@
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 
-// What an endpoint heard from another, and sent it: a node's of every node (DirectoryEntry) and of the clients
-// heard from (NodeProtocol::client_contacts), a client's of every node (ClientProtocol::contacts)
+namespace protocol {
+
+// How a message came to this endpoint: who sent it, and the node that passed it on (-1: it came straight). An answer
+// goes back the same way (Transport::answer, Client::answer); kept, it is where to answer later.
+struct ReturnPath {
+	int src = -1;
+	int via = -1;
+	bool straight() const { return via < 0; }
+	auto operator<=>(const ReturnPath &) const = default;
+};
+
+// What an endpoint heard from another, and sent it: a node's of every node and of every client heard from (Contacts,
+// transport.h), a client's of every node (NodeView::contact)
 struct Contact {
 	uint64_t heard = 0;		// the last message of any kind from it (0: none)
 	uint64_t direct = 0;		// ... that came directly, not passed on by a third node
@@ -44,10 +56,10 @@ struct Contact {
 	// heard from directly within the last two poll periods (what is sent to it says so: HEARD)
 	bool hears(const Settings &set, uint64_t now) const { return direct && now - direct <= 2 * ms_ns(set.poll_ms); }
 	// it hears this endpoint, as far as it said: it has not left unsaid for two poll periods since this endpoint
-	// sent it something directly (unheard; without relay_heard it is taken to)
+	// sent it something directly (unheard; without direct_both_ways it is taken to)
 	bool hears_back(const Settings &set, uint64_t now) const
 	{
-		return !set.relay_heard || !unheard || now - unheard <= 2 * ms_ns(set.poll_ms);
+		return !set.direct_both_ways || !unheard || now - unheard <= 2 * ms_ns(set.poll_ms);
 	}
 	// the two hear each other: what goes to it arrives, as far as either knows
 	bool both_ways(const Settings &set, uint64_t now) const { return hears(set, now) && hears_back(set, now); }
@@ -73,10 +85,12 @@ bool relay_unwrap(const Msg &w, Msg &inner);
 // The endpoint whose message a K_RELAY carries (the message inside's sender), -1 if w carries none. An endpoint's
 // address goes with its messages: one a node passes on from a client carries where the client is, as the network
 // of the node that passes it on learnt it from the client's own messages, in the header's aux (a port; 0: not
-// carried) and aux2 (an IPv4 address). They are the network's (runtime/endpoint.cpp; FakeNet::send and FakeNet::hand in
+// carried) and aux2 (an IPv4 address). They are the network's (runtime/endpoint.cpp; FakeNetwork::send and FakeNetwork::hand in
 // the simulation): the protocol leaves them alone. So the node it goes to can send the client what it would
 // otherwise lose for want of the client's address, the tokens it pushes across a one-way fault from the client to
 // it, from before it first heard the client (or since it restarted).
 int relayed_from(const Msg &w);
 // the kind of the message a K_RELAY passes on (0: none)
 uint16_t relayed_kind(const Msg &w);
+
+}	// namespace protocol

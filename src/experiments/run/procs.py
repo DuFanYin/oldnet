@@ -1,5 +1,5 @@
-"""A run's processes: where they run (Local, Emulated, place_of() bringing the emulator up), starting, signalling
-and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner())."""
+"""A run's processes: where they run (LocalLauncher, EmulatedLauncher, place_of() bringing the emulator up),
+starting, signalling and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner())."""
 import fcntl
 import json
 import math
@@ -18,8 +18,8 @@ from emulator.signals import held
 from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, RUNS
-from experiments.run.measure import MemWatch, counts_time
-from experiments.run.placement import NoRoom, calibration_core, domains_of, emulated_nodes, place, runner_cpus
+from experiments.run.measure import MemoryWatch, counts_time
+from experiments.run.placement import NoRoomError, calibration_core, domains_of, emulated_nodes, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -34,7 +34,7 @@ def child_setup():
 
 def pin_runner(node_cpus):
     """This process (its threads to come; its children get their CPUs back, child_setup()) on the container's
-    CPUs off the nodes' cores (placement.runner_cpus()), so that its polling, MemWatch and the waits do not
+    CPUs off the nodes' cores (placement.runner_cpus()), so that its polling, MemoryWatch and the waits do not
     run on the nodes' threads or beside them, nor count as other users there. The line that says where."""
     global _affinity
     from emulator.cpus import topology
@@ -49,11 +49,11 @@ def pin_runner(node_cpus):
                 f"threads)")
     _affinity = set(allowed)
     os.sched_setaffinity(0, mine)
-    return f"  the run itself (polling, MemWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
+    return f"  the run itself (polling, MemoryWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
 
 
 def products(a, rec, tries=30):
-    """The products' costs (model/pad.h, ProductCosts) for the plan: measured once for the run, for every node
+    """The products' costs (model/run/pad.h, MatmulCosts) for the plan: measured once for the run, for every node
     alike, before any starts and before the emulator's burners do (pad-bench --calibrate: every kind of weights the
     layout's shards hold), on one of the nodes' cores whose two threads were idle the second before
     (calibration_core(): neither over harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and
@@ -192,7 +192,7 @@ def host_ip(ifname="eth0"):
     return socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", ifname.encode()))[20:24])
 
 
-class Local:
+class LocalLauncher:
     """this host: every process at its address, one port each; multicast looped back to the others"""
     multicast = "0 1"
     pad = []
@@ -213,7 +213,7 @@ class Local:
         return None
 
 
-class Emulated:
+class EmulatedLauncher:
     """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the clients
     after the nodes) and the resctrl group of that node's thread; multicast within an access switch"""
     multicast = "1 0"
@@ -244,10 +244,10 @@ class Emulated:
 
 @contextmanager
 def place_of(a, d, rec):
-    """Local(), or the emulator brought up for the run's nodes and clients and the processes placed on its
+    """LocalLauncher(), or the emulator brought up for the run's nodes and clients and the processes placed on its
     nodes (always brought down; the placement's lines and the emulator's go to rec)"""
     if not a.emulate:
-        yield Local()
+        yield LocalLauncher()
         return
     from emulator import harness as h
     from emulator import lifecycle
@@ -268,7 +268,7 @@ def place_of(a, d, rec):
     # change where its nodes run): a topology of several switches puts each stage's under one (domains_of())
     try:
         pre = lifecycle.topo_of(config())
-    except lifecycle.Refused as e:
+    except lifecycle.RefusedError as e:
         raise SystemExit(f"experiments.run: the emulator: {e}") from e
     burners = len(pre.get("burn", []))
     most = 1
@@ -276,7 +276,7 @@ def place_of(a, d, rec):
         cpu = [parse_list(x["cpus"])[0] for x in pre["nodes"]]
         try:
             slot, most = place(cpu, a.N, S, a.P, len(a.prompt))
-        except NoRoom as e:
+        except NoRoomError as e:
             raise SystemExit(f"experiments.run: placement: {e}") from e
     else:
         slot = list(range(a.N))
@@ -300,7 +300,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield Emulated(st, padding_lines(a.emulate, 1) + costs, slot)
+        yield EmulatedLauncher(st, padding_lines(a.emulate, 1) + costs, slot)
 
 
 def network_line(a, topo):
@@ -451,10 +451,10 @@ def run(a, r, prompts, rec):
         rec.log(f"  every node ready after {took:.1f} s")
         if a.emulate:
             from emulator import harness as h
-            noise = h.Noise(rec, r.place.st, "requests")
+            noise = h.HostNoise(rec, r.place.st, "requests")
         else:
             noise = nullcontext()
-        with MemWatch(r) as mem, noise:
+        with MemoryWatch(r) as mem, noise:
             def start_client(k):
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 cid = a.N + k

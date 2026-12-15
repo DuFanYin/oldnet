@@ -1,4 +1,4 @@
-// Shared pieces of the probes (programs src/emulator/validate runs inside nodes): clocks, a common start time,
+// What the probes share (programs src/emulator/validate runs inside nodes): clocks, a common start time,
 // option parsing and a 1 us histogram printed as JSON.
 //
 // Every emulated node runs on the same host kernel, so their

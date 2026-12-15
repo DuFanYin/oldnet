@@ -1,5 +1,5 @@
 """Running programs inside nodes: the command line of launch (launch.c) and exit codes; burn (burn.c). Both
-are built by CMake (CMakeLists.txt) into build/."""
+are built by CMake (src/emulator/CMakeLists.txt) into build/."""
 from pathlib import Path
 
 from emulator import BUILD, built, cgroup, rdt

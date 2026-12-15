@@ -1,12 +1,14 @@
 // The device a node stands for, as its time is charged (docs/compute.md, Nodes as devices): what its CPU, its
-// memory and its storage cost. The numbers come from the run's plan (runtime/plan.h), which takes them from
+// memory and its storage cost. The numbers come from the run's plan (runtime/run_plan.h), which takes them from
 // src/emulator/devices.py; none is fixed here.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
+namespace base {
+
 // A read or a write of the device's storage waits its latency, then its bytes at the storage's rate.
-struct Storage {
+struct StorageSpec {
 	double mbs = 0;		// MB/s; 0: no limit
 	double ms = 0;		// latency of one read or write
 	bool on() const { return mbs > 0 || ms > 0; }
@@ -22,7 +24,9 @@ struct Device {
 	// its work (sw); both 0: not emulated
 	double ops = 0, sw = 0;
 	double gbs = 0;			// its memory's bandwidth, GB/s (bytes per ns)
-	size_t cache = 0;		// a core's cache, bytes (model/pad.h, Cache)
-	Storage storage;
+	size_t cache = 0;		// a core's cache, bytes (model/run/pad.h, DeviceCache)
+	StorageSpec storage;
 	bool padded() const { return ops > 0 || sw > 0; }
 };
+
+}	// namespace base

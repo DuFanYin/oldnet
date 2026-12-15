@@ -13,10 +13,15 @@
 #include <thread>
 #include <vector>
 
+#include "base/reduce.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
-#include "model/runner.h"
+#include "model/run/runner.h"
 #include "protocol/request_steps.h"
+
+using namespace base;
+using namespace model;
+using namespace protocol;
 
 namespace {
 
@@ -25,14 +30,14 @@ bool exists(const std::string &path)
 	return access(path.c_str(), F_OK) == 0;
 }
 
-// StepIn::again of a prompt's piece of T tokens that ends at `end` of n, the prompt cut into pieces of
-// UBATCH: the next piece is of as many tokens, or a piece of one token is followed by a decode step
+// StepInput::again of a prompt's ubatch of T tokens that ends at `end` of n, the prompt cut into ubatches of
+// UBATCH: the next ubatch is of as many tokens, or a ubatch of one token is followed by a decode step
 bool again_after(size_t n, size_t end, int T, bool decodes)
 {
 	return end < n ? std::min<size_t>(UBATCH, n - end) == (size_t)T : T == 1 && decodes;
 }
 
-struct RefStep {
+struct ReferenceStep {
 	std::string dir;
 	std::map<std::string, int64_t> numel;
 
@@ -107,7 +112,7 @@ double rel_error(const std::vector<float> &a, const std::vector<float> &b)
 }
 
 // relative error of every probe with a reference; returns the worst
-double compare(const RefStep &ref, const std::vector<Probe> &probes, bool verbose)
+double compare(const ReferenceStep &ref, const std::vector<Probe> &probes, bool verbose)
 {
 	double worst = 0;
 	std::string worst_name;
@@ -138,14 +143,14 @@ ggml_backend_t cpu_backend(int threads)
 
 } // namespace
 
-bool check_ref(const CheckOpts &o)
+bool check_ref(const CheckOptions &o)
 {
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, Slice{}, o.private_mem);
+	m.load(o.model, ShardSpec{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
-	State st;
+	SequenceState st;
 	st.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
 	Runner r(m, be);
 	const int V = m.hp.n_vocab;
@@ -156,18 +161,18 @@ bool check_ref(const CheckOpts &o)
 	       gen.size());
 
 	double worst = 0;
-	StepOut out;
+	StepOutput out;
 	std::vector<float> logits;
-	// the prompt in pieces of UBATCH tokens, as llama.cpp; with a long prompt the reference keeps
+	// the prompt in ubatches of UBATCH tokens, as llama.cpp; with a long prompt the reference keeps
 	// no prefill tensors (dump-ref --from-step 1), only those of the decode steps
 	const bool has_step0 = exists(o.dir + "/step0/index.txt");
 	int last = 0;
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += UBATCH) {
 		last = (int)std::min<size_t>(UBATCH, prompt.size() - b0);
 		r.probes = has_step0 && b0 + last == prompt.size();
-		StepIn in{ prompt.data() + b0, nullptr, last, true };
+		StepInput in{ prompt.data() + b0, nullptr, last, true };
 		in.again = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
-		if (b0 + last < prompt.size()) {	// the next piece's rows read ahead, as a node of stage 0 reads them
+		if (b0 + last < prompt.size()) {	// the next ubatch's rows read ahead, as a node of stage 0 reads them
 			in.next = prompt.data() + b0 + last;
 			in.next_T = (int)std::min<size_t>(UBATCH, prompt.size() - b0 - last);
 		}
@@ -175,7 +180,7 @@ bool check_ref(const CheckOpts &o)
 		r.head(out.head_input.data(), last, logits);	// the head's rows on its input (all of them here)
 	}
 	if (has_step0) {
-		RefStep s0;
+		ReferenceStep s0;
 		s0.open(o.dir + "/step0");
 		printf("prefill:\n");
 		worst = fmax(worst, compare(s0, r.out_probes, false));
@@ -192,12 +197,12 @@ bool check_ref(const CheckOpts &o)
 		const std::string sdir = o.dir + "/step" + std::to_string(k + 1);
 		r.probes = k + 1 <= 2 && exists(sdir + "/index.txt");
 		int32_t t = gen[k];		// the reference token, so that the steps stay comparable
-		StepIn in{ &t, nullptr, 1, false };
+		StepInput in{ &t, nullptr, 1, false };
 		in.again = k + 2 < gen.size();
 		r.step(st, in, out);
 		r.head(out.head_input.data(), 1, logits);
 		if (r.probes) {
-			RefStep sk;
+			ReferenceStep sk;
 			sk.open(sdir);
 			printf("decode step %zu:\n", k + 1);
 			worst = fmax(worst, compare(sk, r.out_probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
@@ -215,28 +220,28 @@ bool check_ref(const CheckOpts &o)
 	return ok;
 }
 
-bool check_layerwise(const CheckOpts &o)
+bool check_layerwise(const CheckOptions &o)
 {
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	Model m;
-	m.load(o.model, Slice{}, o.private_mem);
+	m.load(o.model, ShardSpec{}, o.private_mem);
 	ggml_backend_t be = cpu_backend(o.threads);
-	State st;
+	SequenceState st;
 	st.init(m, be, m.hp.qsa_budget);
 	Runner r(m, be);
-	RefStep ref;
+	ReferenceStep ref;
 	ref.open(o.dir + "/step0");
-	const int T = prompt.size(), L = m.hp.n_layer, last = m.last;
+	const int T = prompt.size(), L = m.hp.n_layer, last = m.shard.last;
 	std::vector<float> in, want;
-	StepOut out;
+	StepOutput out;
 	double worst = 0;
 	int worst_l = -1;
 	for (int il = 0; il < L; il++) {
 		// run layer il alone: the layer range of the loaded model, narrowed
-		m.first = m.last = il;
-		m.has_embd = il == 0;
-		m.has_head_mix = false;
+		m.shard.first = m.shard.last = il;
+		m.shard.has_embd = il == 0;
+		m.shard.has_head_mix = false;
 		if (il > 0 && !ref.load(strf("l_last-%d", il - 1), in))
 			die("no reference input for layer %d", il);
 		st.clear();
@@ -249,8 +254,8 @@ bool check_layerwise(const CheckOpts &o)
 			worst_l = il;
 		}
 	}
-	m.first = 0;
-	m.last = last;
+	m.shard.first = 0;
+	m.shard.last = last;
 	if (worst == 0)
 		printf("layer by layer: every layer exact\nPASS: bit for bit\n");
 	else
@@ -261,7 +266,7 @@ bool check_layerwise(const CheckOpts &o)
 namespace {
 
 // P threads of one process as the nodes of a split layer: each puts its partial sum, all wait, each makes the value
-// of the partial sums as the nodes do (reduce_partials: their own in rank order, the rest added in rank order), all
+// of the partial sums as the nodes do (base/reduce.h's reduce_floats: their own in rank order, the rest added in rank order), all
 // wait again (so no partial sum is overwritten while being read)
 struct LocalSum {
 	int P;
@@ -285,11 +290,11 @@ struct LocalSum {
 	}
 };
 
-struct LocalExchange : Exchange {
+struct LocalCommunicator : Communicator {
 	LocalSum &s;
 	int rank;
-	LocalExchange(LocalSum &s_, int r) : s(s_), rank(r) {}
-	bool sum(int, int, std::vector<float> &v, size_t own) override
+	LocalCommunicator(LocalSum &s_, int r) : s(s_), rank(r) {}
+	bool sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
 		s.partial[rank] = v;
 		s.barrier();
@@ -297,7 +302,7 @@ struct LocalExchange : Exchange {
 		for (int r = 0; r < s.P; r++)
 			parts.emplace_back((const char *)s.partial[r].data(), (const char *)(s.partial[r].data() + s.partial[r].size()));
 		std::string why;
-		const std::vector<char> b = reduce_partials(parts, (v.size() - own) * sizeof(float), false, why);
+		const std::vector<char> b = reduce_floats(parts, (v.size() - own) * sizeof(float), why);
 		if (b.empty())
 			die("an all-reduce: %s", why.c_str());
 		v.resize(b.size() / sizeof(float));
@@ -334,18 +339,37 @@ std::vector<std::vector<std::pair<int, float>>> read_top5(const std::string &dir
 	return top;
 }
 
+// What checking compares of a node's last step (StepWatch): each layer's experts of every token, and a hash of the
+// hidden state it ended with (FNV-1a over its words: equal on the nodes of a split layer)
+struct Watched final : StepWatch {
+	std::vector<std::vector<int32_t>> routes;
+	uint64_t state_hash = 0;
+	explicit Watched(int n_layer) : routes(n_layer) {}
+	void routed(int il, const std::vector<int32_t> &experts) override { routes[il] = experts; }
+	void ended(const std::vector<float> &hidden) override
+	{
+		state_hash = 1469598103934665603ull;
+		for (float x : hidden) {
+			uint32_t w;
+			memcpy(&w, &x, sizeof(w));
+			state_hash = (state_hash ^ w) * 1099511628211ull;
+		}
+	}
+};
+
 // P nodes of one stage holding all layers, the head's rows in rank order, in this process
 struct SplitStage {
 	int P, threads;
 	std::vector<std::unique_ptr<Model>> m;
 	std::vector<ggml_backend_t> be;
-	std::vector<std::unique_ptr<State>> st;
+	std::vector<std::unique_ptr<SequenceState>> st;
 	std::vector<std::unique_ptr<Runner>> r;
-	std::vector<std::unique_ptr<LocalExchange>> ex;
+	std::vector<std::unique_ptr<LocalCommunicator>> ex;
+	std::vector<std::unique_ptr<Watched>> watched;	// with watch, each node's
 	LocalSum sum;
 
-	// n_ctx 0: no states (the caller keeps its own); diag: the runners keep what checking compares
-	SplitStage(const CheckOpts &o, int n_ctx, bool diag = true)
+	// n_ctx 0: no states (the caller keeps its own); watch: the runners tell what checking compares
+	SplitStage(const CheckOptions &o, int n_ctx, bool watch = true)
 		: P(o.split), threads(std::max(1, o.threads / o.split)), sum(o.split)
 	{
 		GgufModel g;
@@ -354,17 +378,20 @@ struct SplitStage {
 		Hparams hp;
 		hp.load(g);
 		for (int k = 0; k < P; k++) {
-			const Slice slice = shard_slice(Stages::whole(hp.n_layer), P, 0, k, V);	// as a node of one stage holds it
+			const ShardSpec spec = shard_spec(Stages::whole(hp.n_layer), P, 0, k, V);	// as a node of one stage holds it
 			m.push_back(std::make_unique<Model>());
-			m[k]->load(o.model, slice, o.private_mem);
+			m[k]->load(o.model, spec, o.private_mem);
 			be.push_back(cpu_backend(threads));
 			if (n_ctx) {
-				st.push_back(std::make_unique<State>());
+				st.push_back(std::make_unique<SequenceState>());
 				st[k]->init(*m[k], be[k], n_ctx);
 			}
 			r.push_back(std::make_unique<Runner>(*m[k], be[k]));
-			r[k]->diag = diag;
-			ex.push_back(std::make_unique<LocalExchange>(sum, k));
+			if (watch) {
+				watched.push_back(std::make_unique<Watched>(hp.n_layer));
+				r[k]->watch = watched[k].get();
+			}
+			ex.push_back(std::make_unique<LocalCommunicator>(sum, k));
 		}
 	}
 
@@ -377,15 +404,15 @@ struct SplitStage {
 	}
 
 	// node k's rows of the head on the head's input its step gave, into their place among all of the logits [V]
-	void head(int k, const StepOut &out, std::vector<float> &logits)
+	void head(int k, const StepOutput &out, std::vector<float> &logits)
 	{
 		std::vector<float> rows;
 		r[k]->head(out.head_input.data(), 1, rows);
-		std::copy(rows.begin(), rows.end(), logits.begin() + m[k]->head_lo);
+		std::copy(rows.begin(), rows.end(), logits.begin() + m[k]->shard.head_lo);
 	}
 
 	// one step on every node at once; true if their hidden states are identical
-	bool step(const StepIn &in, std::vector<StepOut> &out)
+	bool step(const StepInput &in, std::vector<StepOutput> &out)
 	{
 		out.resize(P);
 		std::vector<std::thread> th;
@@ -393,8 +420,8 @@ struct SplitStage {
 			th.emplace_back([&, k] { r[k]->step(*st[k], in, out[k], ex[k].get()); });
 		for (auto &t : th)
 			t.join();
-		for (int k = 1; k < P; k++)
-			if (r[k]->state_hash != r[0]->state_hash)
+		for (int k = 1; k < (int)watched.size(); k++)
+			if (watched[k]->state_hash != watched[0]->state_hash)
 				return false;
 		return true;
 	}
@@ -402,7 +429,7 @@ struct SplitStage {
 
 } // namespace
 
-bool check_split(const CheckOpts &o)
+bool check_split(const CheckOptions &o)
 {
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
@@ -418,15 +445,15 @@ bool check_split(const CheckOpts &o)
 	printf("split over %d nodes, %d thread(s) each, up to %.2f GiB of weights per node; prompt %zu tokens, %zu reference "
 	       "tokens\n", P, threads, gib, prompt.size(), gen.size());
 
-	std::vector<StepOut> out(P);
+	std::vector<StepOutput> out(P);
 	std::vector<float> logits(V);
 	bool same_state = true;
 	FILE *routes = nullptr;
 	if (!o.routes_out.empty() && !(routes = fopen(o.routes_out.c_str(), "wb")))
 		die("cannot write %s", o.routes_out.c_str());
-	// next: the next prompt piece's tokens, its rows read ahead as a node of stage 0 reads them (Job::next)
+	// next: the next prompt chunk's tokens, its rows read ahead as a node of stage 0 reads them (StepJob::next)
 	auto run = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr, int next_T = 0) {
-		StepIn in{ tokens, nullptr, T, false };
+		StepInput in{ tokens, nullptr, T, false };
 		in.skip_head = !final;
 		in.again = again;
 		in.next = next;
@@ -435,7 +462,7 @@ bool check_split(const CheckOpts &o)
 		if (routes) {
 			const int32_t t = T;
 			fwrite(&t, sizeof(t), 1, routes);
-			for (const auto &r : sg.r[0]->routes)
+			for (const auto &r : sg.watched[0]->routes)
 				fwrite(r.data(), sizeof(int32_t), r.size(), routes);
 		}
 		if (final)
@@ -450,7 +477,7 @@ bool check_split(const CheckOpts &o)
 	}
 
 	{	// the prefill's last position against llama.cpp's
-		RefStep s0;
+		ReferenceStep s0;
 		std::vector<float> want;
 		if (exists(o.dir + "/step0/index.txt")) {
 			s0.open(o.dir + "/step0");
@@ -473,7 +500,7 @@ bool check_split(const CheckOpts &o)
 		else {
 			misses.push_back({ k, k < top.size() && top[k].size() > 1 ? top[k][0].second - top[k][1].second : INFINITY });
 		}
-		RefStep sk;
+		ReferenceStep sk;
 		std::vector<float> want;
 		if (exists(o.dir + "/step" + std::to_string(k) + "/index.txt") && k > 0) {
 			sk.open(o.dir + "/step" + std::to_string(k));
@@ -514,25 +541,25 @@ bool check_split(const CheckOpts &o)
 	return ok;
 }
 
-bool check_split_layerwise(const CheckOpts &o)
+bool check_split_layerwise(const CheckOptions &o)
 {
 	std::vector<int32_t> prompt, gen;
 	read_tokens(o.dir, prompt, gen);
 	SplitStage sg(o, 2048);
-	RefStep ref;
+	ReferenceStep ref;
 	ref.open(o.dir + "/step0");
 	const int T = prompt.size(), L = sg.m[0]->hp.n_layer;
 	std::vector<float> in, want;
-	std::vector<StepOut> out;
+	std::vector<StepOutput> out;
 	double worst = 0;
 	std::vector<double> rel_dn, rel_qsa;
 	bool all_same = true;
 	for (int il = 0; il < L; il++) {
 		for (int k = 0; k < sg.P; k++) {	// layer il alone, as check_layerwise
 			Model &mk = *sg.m[k];
-			mk.first = mk.last = il;
-			mk.has_embd = il == 0;
-			mk.has_head_mix = false;
+			mk.shard.first = mk.shard.last = il;
+			mk.shard.has_embd = il == 0;
+			mk.shard.has_head_mix = false;
 			sg.st[k]->clear();
 		}
 		if (il > 0 && !ref.load(strf("l_last-%d", il - 1), in))
@@ -553,8 +580,8 @@ bool check_split_layerwise(const CheckOpts &o)
 					idx[e] = e;
 				std::partial_sort(idx.begin(), idx.begin() + U, idx.end(),
 						  [&](int a, int b) { return probs[(size_t)t * NE + a] > probs[(size_t)t * NE + b]; });
-				std::vector<int> want_e(idx.begin(), idx.begin() + U), got(sg.r[0]->routes[il].begin() + t * U,
-										 sg.r[0]->routes[il].begin() + (t + 1) * U);
+				std::vector<int> want_e(idx.begin(), idx.begin() + U), got(sg.watched[0]->routes[il].begin() + t * U,
+										 sg.watched[0]->routes[il].begin() + (t + 1) * U);
 				std::sort(want_e.begin(), want_e.end());
 				std::sort(got.begin(), got.end());
 				rerouted += want_e != got;
@@ -585,7 +612,7 @@ bool check_split_layerwise(const CheckOpts &o)
 }
 
 // Every byte of a state's tensors, the cells it has not used too
-static std::vector<char> all_bytes(const State &s)
+static std::vector<char> all_bytes(const SequenceState &s)
 {
 	std::vector<char> out;
 	auto add = [&](const ggml_tensor *t) {
@@ -605,14 +632,14 @@ static std::vector<char> all_bytes(const State &s)
 // A state saved and taken on by a new one, as a node does with a save or a snapshot: the new one must
 // be the old one byte for byte, and save the same bytes again. The old one goes, and the graphs its
 // Runner kept of it with it.
-static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be, int n_ctx)
+static void reload(std::unique_ptr<SequenceState> &st, const Model &m, ggml_backend_t be, int n_ctx)
 {
 	std::vector<char> blob, again;
 	st->save(blob);
-	if (State::n_past_of(blob.data(), blob.size()) != st->n_past)
-		die("reload: a save says it is at %d, the state is at %d", State::n_past_of(blob.data(), blob.size()),
+	if (SequenceState::n_past_of(blob.data(), blob.size()) != st->n_past)
+		die("reload: a save says it is at %d, the state is at %d", SequenceState::n_past_of(blob.data(), blob.size()),
 		    st->n_past);
-	auto fresh = std::make_unique<State>();
+	auto fresh = std::make_unique<SequenceState>();
 	fresh->init(m, be, n_ctx);
 	if (!fresh->fits(blob.data(), blob.size()) || fresh->fits(blob.data(), blob.size() - 1))
 		die("reload: a save of %zu bytes at %d does not fit as it should", blob.size(), st->n_past);
@@ -627,16 +654,16 @@ static void reload(std::unique_ptr<State> &st, const Model &m, ggml_backend_t be
 
 // What the nodes of a run must give (runtime/): every layer split over P nodes as P threads of
 // this process, each request's prompt cut into steps as the protocol cuts it (RequestSteps:
-// pieces of 512, chunks of at most C tokens), then n generated greedily. With several
+// ubatches of 512, chunks of at most C tokens), then n generated greedily. With several
 // requests they are computed at once: each node is one Runner, which one request's
 // step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
 // node's compute side does), so the requests' steps interleave at every all-reduce. With reload, after
 // every step each node's state is saved and taken on by a new one (reload above). With yield, a step also
-// lets its node go mid-graph after every o.yield ops (Turn), on a backend of its own.
-bool gen_split(const CheckOpts &o)
+// lets its node go mid-graph after every o.yield ops (CpuTurn), on a backend of its own.
+bool gen_split(const CheckOptions &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
-	const int n_ctx = 2048;		// a node's (runtime/plan.h)
+	const int n_ctx = 2048;		// a node's (runtime/run_plan.h)
 	SplitStage sg(o, 0, false);
 	if (o.graph_cap_mib >= 0)
 		for (auto &r : sg.r)
@@ -650,22 +677,22 @@ bool gen_split(const CheckOpts &o)
 	std::vector<std::mutex> cpu(P);		// a node's Runner: one step at a time
 	std::vector<std::atomic<uint64_t>> taken(P);	// times a node's Runner was taken
 	std::atomic<uint64_t> gave{ 0 }, others{ 0 };	// let go mid-graph; and another step had it meanwhile
-	struct Yield : Exchange {
-		LocalExchange ex;
+	struct Yield : Communicator {
+		LocalCommunicator ex;
 		std::mutex &cpu;
 		std::atomic<uint64_t> &taken;
 		std::unique_lock<std::mutex> *held = nullptr;
 		Yield(LocalSum &s, int r, std::mutex &c, std::atomic<uint64_t> &t) : ex(s, r), cpu(c), taken(t) {}
-		bool sum(int il, int k, std::vector<float> &v, size_t own) override
+		bool sum(uint32_t number, std::vector<float> &v, size_t own) override
 		{
 			held->unlock();
-			const bool on = ex.sum(il, k, v, own);
+			const bool on = ex.sum(number, v, own);
 			held->lock();
 			taken++;
 			return on;
 		}
 	};
-	struct Mid : Turn {
+	struct Mid : CpuTurn {
 		int every;
 		uint64_t n = 0;
 		std::unique_lock<std::mutex> *held = nullptr;
@@ -690,13 +717,13 @@ bool gen_split(const CheckOpts &o)
 		th.emplace_back([&, c] {
 			const std::vector<int32_t> &prompt = o.prompts[c];
 			LocalSum sum(P);
-			std::vector<std::unique_ptr<State>> st;
+			std::vector<std::unique_ptr<SequenceState>> st;
 			std::vector<std::unique_ptr<Yield>> ex;
 			std::vector<std::unique_ptr<Mid>> mid;
 			for (int k = 0; k < P; k++) {
 				{
 					std::lock_guard<std::mutex> g(cpu[k]);
-					st.push_back(std::make_unique<State>());
+					st.push_back(std::make_unique<SequenceState>());
 					st[k]->init(*sg.m[k], sg.be[k], n_ctx);
 				}
 				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k], taken[k]));
@@ -707,14 +734,14 @@ bool gen_split(const CheckOpts &o)
 			std::vector<float> logits(V);
 			auto step = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr,
 					int next_T = 0) {
-				std::vector<StepOut> out(P);
+				std::vector<StepOutput> out(P);
 				std::vector<std::thread> rk;
 				for (int k = 0; k < P; k++)
 					rk.emplace_back([&, k] {
-						StepIn in{ tokens, nullptr, T, false };
+						StepInput in{ tokens, nullptr, T, false };
 						in.skip_head = !final;
 						in.again = again;
-						in.next = next;	// the next chunk's rows read ahead (Job::next)
+						in.next = next;	// the next chunk's rows read ahead (StepJob::next)
 						in.next_T = next_T;
 						in.turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
@@ -735,7 +762,7 @@ bool gen_split(const CheckOpts &o)
 						sg.head(k, out[k], logits);
 					}
 			};
-			// the steps, and whether each is followed by one of as many tokens, as a node is told (Job::again)
+			// the steps, and whether each is followed by one of as many tokens, as a node is told (StepJob::again)
 			const RequestSteps steps((int)prompt.size(), o.chunk_len);
 			const int last = steps.M() + o.n_gen - 2;
 			for (int i = 0; i < steps.M(); i++)

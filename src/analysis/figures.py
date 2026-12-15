@@ -105,7 +105,7 @@ def log2_axis(ax, ticks, fmt=lambda v: f"{v:g}"):
 
 # ---------------------------------------------------------------- diagrams (plain SVG)
 
-class Svg:
+class SvgFigure:
     def __init__(self, w, h):
         self.w, self.h, self.items = w, h, []
 
@@ -160,7 +160,7 @@ def box(svg, x, y, w, h, title, lines=(), fill=SURF, stroke=AXIS, dash=False, ti
 
 
 def fig_architecture():
-    g = Svg(900, 410)
+    g = SvgFigure(900, 410)
     g.rect(10, 10, 880, 390, fill=PLANE, stroke=AXIS)
     g.text(26, 34, "host · 4 CCDs", size=13, color=INK2)
     g.rect(26, 48, 848, 336, fill=SURF, stroke=AXIS)
@@ -205,7 +205,7 @@ def fig_hardware():
     the next node's column. Elements carry ids (col-<cpu>-<part>) for a later animation driven by
     the nodes' traces. Slot r: a thread with its own resctrl group, on CCD r mod 4."""
     CW, GAP, X0 = 22, 26, 210			# column width, gap between CCDs, left margin for the layer names
-    g = Svg(X0 + 4 * 16 * CW + 3 * GAP + 230, 760)
+    g = SvgFigure(X0 + 4 * 16 * CW + 3 * GAP + 230, 760)
     GRAY, NODE, L2C = "#efefef", BLUE_WASH, "#f4f4f4"
     P1, P2, P3 = S[3], S[0], S[1]		# load, weights, messages
     rows = {"net": 70, "netem": 104, "thread": 140, "core": 232, "l3": 300, "link": 332, "iod": 410, "ddr": 470,
@@ -665,12 +665,12 @@ def duo_model(ns):
     """ms per token the performance model gives for n nodes equivalent to a Duo 256M in stages of 16 (fitted on
     Pi 5 runs)"""
     from analysis import layouts as layoutmod
-    from analysis import speed_model as md
+    from analysis import performance_model as md
     from experiments import MODEL
     dense, exp, head = md.layer_bytes()
-    m = md.Model(dense, exp, head, md.fit(dense, exp, head))
+    m = md.PerformanceModel(dense, exp, head, md.fit(dense, exp, head))
     c = layoutmod.costs(MODEL)
-    cur = md.Current(m, c, md.read_runs(FIT_LIST)).on("duo256m")
+    cur = md.EngineCalibration(m, c, md.read_runs(FIT_LIST)).on("duo256m")
     return {n: cur.split(layoutmod.split_layout(c, n, 16)[0], 16) * 1e3 for n in ns}
 
 
@@ -729,8 +729,9 @@ def fig_fewest_nodes():
     ax.set_title("One stream on compute nodes equivalent to a Duo 256M: the fewest that hold the model are the fastest")
     ax.legend(loc="center left", fontsize=9)
     stamps = sorted(runs[k].name[-15:] for k in ["one", *ns] if k in runs)
-    fig.text(0.995, -0.07, f"runs/engine/emu*-duo256m-{stamps[0]} ... {stamps[-1]}; model: src/analysis/speed_model.py "
-             f"fitted on {FIT_LIST.name}", ha="right", va="top", fontsize=7.5, color=INK2)
+    fig.text(0.995, -0.07, f"runs/engine/emu*-duo256m-{stamps[0]} ... {stamps[-1]}; model: "
+             f"src/analysis/performance_model.py fitted on {FIT_LIST.name}", ha="right", va="top", fontsize=7.5,
+             color=INK2)
     save(fig, "fewest_nodes")
 
 

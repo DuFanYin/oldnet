@@ -1,6 +1,6 @@
 """Where an emulated run's processes go: which of the emulator's nodes (each pinned to one thread) each node process
 runs in, how many of the emulator's nodes to bring up, the threads the run itself keeps to. A node needs its thread a
-few percent of a step (its padding is slept, model/pad.h), so a stage's nodes are spread evenly over the threads
+few percent of a step (its padding is slept, model/run/pad.h), so a stage's nodes are spread evenly over the threads
 (place()); a burner on each thread, which slows the core's other thread, so never both threads of a core in --cpus
 (refusal()), by default one thread of each core of CCDS but the container's first (left to the run itself and the
 host). Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)} (emulator.cpus.topology()), so that
@@ -12,7 +12,7 @@ from emulator.stats import fmt_list
 CCDS = (0, 1, 2)        # one thread of each of their cores, but the container's first core's
 
 
-class NoRoom(Exception):
+class NoRoomError(Exception):
     """the threads cannot hold the nodes as the placement must put them"""
 
 
@@ -79,7 +79,7 @@ def place(cpu, N, S, P, clients):
     over the threads, so that no thread has many more of them than another. In each stage, the largest first,
     each node goes on the thread with the fewest of the stage's nodes, of those the one with the most of the
     emulator's nodes left. The clients' nodes are theirs (client k, process N + k, in the emulator's node
-    N + k). Returns the slots and the most nodes of one stage on a thread; NoRoom if the threads are too few."""
+    N + k). Returns the slots and the most nodes of one stage on a thread; NoRoomError if the threads are too few."""
     free = {}
     for s in reversed(range(len(cpu))):
         if not N <= s < N + clients:
@@ -93,13 +93,13 @@ def place(cpu, N, S, P, clients):
         for n in stages[g]:
             room = [t for t in free if free[t]]
             if not room:
-                raise NoRoom("no room left on the threads (--cpus)")
+                raise NoRoomError("no room left on the threads (--cpus)")
             t = min(room, key=lambda t: (on[t], -len(free[t]), t))
             slot[n] = free[t].pop()
             on[t] += 1
         most = max(most, max(on.values()))
     if None in slot or len(set(slot)) < N:
-        raise NoRoom("a node without a place, or two in one")
+        raise NoRoomError("a node without a place, or two in one")
     return slot, most
 
 

@@ -1,0 +1,541 @@
+#include "protocol/client/client.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+#include "protocol/request_steps.h"
+
+using namespace base;
+
+namespace protocol {
+
+// ---- CollectedTokens
+
+CollectedTokens::CollectedTokens(int n_gen, std::vector<int32_t> have, std::vector<uint64_t> have_at)
+	: n_gen(n_gen), out_(std::move(have)), tok_t(std::move(have_at))
+{
+	for (size_t t = 0; t < out_.size(); t++)
+		toks[(int)t] = out_[t];
+}
+
+std::vector<int> CollectedTokens::missing() const
+{
+	std::vector<int> out;
+	for (int t = (int)out_.size(); t < std::min(n_gen, (int)out_.size() + 8); t++)
+		if (!toks.count(t))
+			out.push_back(t);
+	return out;
+}
+
+void CollectedTokens::start(uint64_t t)
+{
+	tok_last = t;
+	if (tok_t.size() != out_.size())
+		tok_t.assign(out_.size(), t);
+}
+
+CollectedTokens::Came CollectedTokens::came(int k, int32_t tok, int32_t step, bool this_attempt, uint64_t now)
+{
+	if (this_attempt)
+		tok_top_ = std::max(tok_top_, step);
+	auto [it, fresh] = toks.try_emplace(k, tok);
+	if (!fresh)
+		return Came{ false, it->second, out_.size() };
+	tok_last = now;
+	const size_t from = out_.size();
+	while (toks.count((int)out_.size())) {
+		out_.push_back(toks[(int)out_.size()]);
+		tok_t.push_back(now);
+	}
+	return Came{ true, tok, from };
+}
+
+// ---- Client
+
+Client::Client(const Layout &l, const Settings &s, NodeNetwork &io, int id, uint32_t req_id, std::vector<int32_t> prompt, int n_gen,
+	       std::vector<int32_t> have, std::vector<uint64_t> have_at)
+	: lay(l), set(s), id(id), req_id(req_id), M(RequestSteps((int)prompt.size(), s.chunk_len).M()), io(io),
+	  tokens_(n_gen, std::move(have), std::move(have_at)), nodes_(l, s, req_id), dead_ends_(req_id), polls_(l, s), assignments_(l, s)
+{
+	req.prompt = std::move(prompt);
+	req.n_gen = n_gen;
+	req.chunk_len = set.chunk_len;
+}
+
+Msg Client::msg(MsgKind k) const
+{
+	Msg m = make_msg((uint16_t)k, req_id, 0, 0, 0);
+	m.h.attempt = attempt_;
+	m.h.src = id;
+	m.h.from = -1;
+	return m;
+}
+
+// a question to node n: directly, and through a few nodes heard lately when Contact::relay_due says so (the
+// relay feature, relay.cpp; as for the nodes)
+void Client::ask_to(int n, Msg &&m)
+{
+	if (nodes_.relay_due(n, now_))
+		through_others(n, m, false);
+	send(n, std::move(m), false);
+}
+
+// m to node n through a few nodes heard lately, chosen as a node chooses them (relays_to): those known to hear n
+// first, the nodes that said they heard from it within gone_ms among them (ask_neighbours)
+void Client::through_others(int n, const Msg &m, bool reliable)
+{
+	for (int r : relays_to(
+		     lay, set, id, n, now_, set.relays, [this](int x) -> const Contact & { return nodes_.contact(x); },
+		     [this](int x) { return nodes_.shard_of(x); }, [&](int x) { return nodes_.said_heard(x, n, now_); }))
+		send(r, relay_wrap(msg(K_RELAY), n, m), reliable);
+}
+
+// the way the question came (asker.via: through the node that passed it on); one that came directly also through
+// others when Contact::relay_due says so (as a node's)
+void Client::answer(const ReturnPath &asker, Msg &&m, bool reliable)
+{
+	int n = asker.src;
+	if (!asker.straight() && asker.via != n && set.relay) {
+		m = relay_wrap(msg(K_RELAY), n, m);
+		n = asker.via;
+	} else if (set.direct_both_ways && nodes_.relay_due(n, now_))
+		through_others(n, m, reliable);
+	send(n, std::move(m), reliable);
+}
+
+// any message to node n, directly (until n says it heard this client, ask_to counts from the first). It
+// says whether this client hears n, as a node's does (Transport::to): n asks this client through others too
+// when it does not.
+void Client::send(int n, Msg &&m, bool reliable)
+{
+	nodes_.sent_to(n, now_);
+	const bool hears = nodes_.hears(n, now_);
+	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears ? HEARD : 0));
+	if (reliable)
+		io.send(n, std::move(m));
+	else
+		io.datagram(n, std::move(m));
+}
+
+void Client::start(uint64_t t)
+{
+	if (!fits()) {
+		io.log("client " + std::to_string(id) + ": request " + std::to_string(req_id) + " does not fit in the nodes' " +
+		       std::to_string(set.n_ctx) + " positions: not started");
+		return;
+	}
+	now_ = t;
+	nodes_.start(t);
+	tokens_.start(t);
+	if (!req.key)
+		req.key = t;
+	on_ = true;
+	hand_in();
+	polls_.start(now_);	// the first poll at once
+}
+
+// Hand the request on: the request to the nodes of stage 0, with the tokens the client has. Only a hint: a node of
+// stage 0 that lacks the request pulls it.
+void Client::hand_in()
+{
+	Request r = req;
+	r.have = tokens_.out();
+	for (int n = 0; n < lay.N; n++)
+		if (nodes_.shard_of(n) >= 0 && lay.first_stage(nodes_.shard_of(n))) {
+			Msg m = msg(K_REQUEST);
+			m.data = pack_request(r);
+			send(n, std::move(m), true);
+		}
+}
+
+void Client::tick(uint64_t t)
+{
+	now_ = t;
+	if (on_ && polls_.period_due(now_))
+		period();
+}
+
+// the tokens it lacks, by name: from the nodes of stage 0, and the next two from the last stage's
+void Client::want()
+{
+	std::vector<ValueName> names;
+	for (int t : tokens_.missing())
+		names.push_back(ValueName{ V_TOKEN, 0, 0, M - 1 + t });
+	if (names.empty())
+		return;
+	tokens_.pulled(now_);
+	const std::vector<ValueName> two(names.begin(), names.begin() + std::min<size_t>(2, names.size()));
+	for (int n = 0; n < lay.N; n++) {
+		const int q = nodes_.shard_of(n);
+		if (q < 0 || !(lay.first_stage(q) || lay.last_stage(q)))
+			continue;
+		Msg m = msg(K_PULL);
+		m.data = pack_names(lay.first_stage(q) ? names : two);
+		ask_to(n, std::move(m));
+	}
+}
+
+void Client::message(uint64_t t, Msg &&m)
+{
+	now_ = t;
+	handle(std::move(m), -1);
+}
+
+// a message that came straight (via -1), or passed on to this client by node via
+void Client::handle(Msg &&m, int via)
+{
+	const int src = m.h.src;
+	if (!on_ || src < 0 || src >= lay.N)
+		return;
+	const ReturnPath from{ src, via };
+	const bool heard_you = (m.h.flags & HEARD) != 0;
+	m.h.flags &= (uint16_t)~HEARD;
+	nodes_.heard_from(src, now_, from, heard_you);
+	if (m.h.type == K_RELAY) {	// an answer passed on
+		Msg inner;
+		if (m.h.pos != id || !relay_unwrap(m, inner))
+			return;
+		handle(std::move(inner), src);
+		return;
+	}
+	if (m.h.type != K_RECORD && m.h.req_id != req_id)	// a record is of every request
+		return;
+	switch ((MsgKind)m.h.type) {
+	case K_RECORD:
+		record_msg(m, src);
+		return;
+	case K_VALUE:
+		token_msg(m, src);
+		return;
+	case K_PULL:
+		pull_msg(m, from);
+		return;
+	default:
+		return;
+	}
+}
+
+// A node's record, the newest: one told later in the node's life, or in a later life (an older one is a telling that
+// came late). A node whose storage was wiped tells older ones until its neighbours tell it its last incarnation
+// (docs/protocol.md, Records): meanwhile its last record before stands. A node that refuses an assignment (Assign)
+// answers with its record as it is then, as it answers a poll: it is taken alike, and the shard is decided again with
+// it (it shows why: the node has moved on, or its record changed)
+void Client::record_msg(const Msg &m, int src)
+{
+	NodeRecord rec;
+	std::vector<ValueName> names;
+	if (!unpack_record(m.data, rec, names))
+		return;
+	if (m.h.flags != REC_POLL && m.h.flags != REC_REFUSE)
+		return;
+	// when the question it answers went: the poll it echoes, or the assignment it refuses (0: not known)
+	uint64_t asked = 0;
+	if (m.h.flags == REC_REFUSE) {
+		asked = assignments_.refused(src, m.h.to);
+	} else {
+		nodes_.answered(src, m.h.step);
+		asked = polls_.sent_at(m.h.step);
+	}
+	nodes_.record_in(src, std::move(rec), asked, now_);
+}
+
+// A token, from node src: collected, those it adds logged; with every token the client says so at once, and a later
+// token that came before an earlier one has the earlier pulled
+void Client::token_msg(const Msg &m, int src)
+{
+	const ValueName n = value_name(m.h);
+	const int k = n.step - (M - 1);
+	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || m.data.size() < 4)
+		return;
+	int32_t tok;
+	memcpy(&tok, m.data.data(), 4);
+	// made in this attempt: the last stage did the step (Get)
+	const CollectedTokens::Came c = tokens_.came(k, tok, n.step, made_in_attempt(m.h) && m.h.attempt == attempt_, now_);
+	if (!c.fresh) {
+		if (c.had != tok) {
+			char buf[160];
+			snprintf(buf, sizeof(buf), "client %d: WRONG: request %u token %d: %d from node %d, had %d", id, req_id, k, tok,
+				 src, c.had);
+			io.log(buf);
+		}
+		return;
+	}
+	for (size_t i = c.from; i < tokens_.out().size(); i++) {
+		char buf[120];
+		snprintf(buf, sizeof(buf), "client %d: request %u token %zu (from node %d)", id, req_id, i, src);
+		io.log(buf);
+	}
+	// with every token it says so at once (POLL_DONE), not at the next period (unless held: the simulation's)
+	if (done() && !tokens_.done_poll() && !simulation.hold_done)
+		poll();
+	// a later token came before an earlier one: that one's push was lost
+	if (!done() && now_ - tokens_.pulled_at() > ms_ns(set.trip_ms) && tokens_.lacks_earlier())
+		want();
+}
+
+// A node of stage 0 pulls: the request, a token the client has
+void Client::pull_msg(const Msg &m, const ReturnPath &from)
+{
+	std::vector<ValueName> names;
+	if (!unpack_names(m.data, names))
+		return;
+	const std::vector<int32_t> &out = tokens_.out();
+	for (const ValueName &n : names) {
+		const int k = n.step - (M - 1);
+		if (n.kind == V_REQ) {
+			Request r = req;
+			r.have = out;
+			Msg a = msg(K_REQUEST);
+			a.data = pack_request(r);
+			answer(from, std::move(a), true);
+		} else if (n.kind == V_TOKEN && k >= 0 && k < (int)out.size()) {
+			Msg a = msg(K_VALUE);
+			set_name(a.h, n);
+			a.data.resize(4);
+			memcpy(a.data.data(), &out[k], 4);
+			answer(from, std::move(a), false);
+		}
+	}
+}
+
+// once every poll period: what the view says, the two decisions, the next poll
+void Client::period()
+{
+	View v = nodes_.view(now_);
+	// another client has started a new attempt: follow it; the records the nodes tell once the next poll has
+	// told them of it will count
+	const uint64_t top = nodes_.greatest_attempt(v);
+	if (top > attempt_) {
+		follow(top);
+		v.clear();
+	}
+	// Polling: it decides only in a period in which some node answered its latest poll. One that hears no node is the
+	// one cut off: the records it has stand for gone_ms after each node's last answer, and it would take the
+	// shards' nodes to be gone one shard after another while still counting the others there
+	bool answered = false;
+	for (int n = 0; n < lay.N && !answered; n++)
+		answered = nodes_.of(n).poll == polls_.poll_no();
+	if (answered && !v.empty()) {
+		assignments_.refresh(v);
+		for (const RememberedDeadEnds::Found &f : dead_ends_.dead_ends_seen(v, attempt_)) {
+			char buf[200];
+			snprintf(buf, sizeof(buf), "client %d: request %u: shard %d's checkpoint at step %d is at a dead end for node %d (%zu holders told)",
+				 id, req_id, f.shard, f.step, f.node, f.holders);
+			io.log(buf);
+		}
+		ShardSummary pic(lay, set, req_id, attempt_, v);
+		// the gone nodes a pending decision rests on (Assign's, Recompute's, below) are polled in every poll while it
+		// is pending, not by the backoff, and stay asked for through the periods that decide nothing: whenever the rest
+		// lets the decision go, it is on one poll
+		polls_.probes_cleared();
+		// The common checkpoint, by the checkpoints the holders that are there hold (not quiet: told, it has the nodes
+		// drop the older ones); told to the nodes, with the level below. The start: a recomputation starts from it
+		// (made again after dead_start has had its say), or from the empty state
+		common_.moves_to(polls_.common_to_tell(pic.common_checkpoint(true, dead_ends_), common_));
+		polls_.telling(common_);
+		assign(pic);
+		recompute_if_due(pic);
+	}
+	poll();
+	if (!done())
+		want();
+}
+
+// Recompute. Every judgement is on the newest records of the nodes that are there, not on the latest poll's answers
+// alone: answers are lost now and then, and the chance that every shard answers within the same period falls
+// exponentially with their number. Recompute's decision rests on the gone nodes of a shard without a usable state from
+// the moment it lacks one, while a node of it may still take a state (reachable): once none can, it is on one poll
+void Client::recompute_if_due(const ShardSummary &pic)
+{
+	const View &v = pic.view();
+	std::vector<int> lacking;
+	const int32_t hi = std::max(nodes_.last_step(v, attempt_, tokens_.tok_top()), common_.common());	// Get's bound
+	const std::vector<int> shards = pic.broken(dead_ends_, M + req.n_gen - 2, hi, simulation.blind, &lacking);
+	bool on_poll = true;
+	for (int n = 0; n < lay.N; n++)
+		if (v.gone(n)) {
+			if (std::find(lacking.begin(), lacking.end(), nodes_.shard_of(n)) != lacking.end())
+				polls_.probe(n);
+			if (std::find(shards.begin(), shards.end(), nodes_.shard_of(n)) != shards.end())
+				on_poll = on_poll && polls_.absent(n, v);
+		}
+	if (!pic.loading_decides() && !pic.all_ready())
+		return;
+	// the start would be another if a quiet holder were not there: the recomputation waits for it; so it does while a
+	// node last known on one of the shards that is gone was not polled in the latest poll (it may be back with the
+	// shard's state)
+	const bool waits = !on_poll || recompute_from(pic.common_checkpoint(true, dead_ends_)) !=
+					       recompute_from(pic.common_checkpoint(false, dead_ends_));
+	if (shards.empty() || waits || simulation.no_recompute || done() ||
+	    (!simulation.blind && now_ - tokens_.last_came() < ms_ns(set.poll_ms)) ||
+	    (simulation.on_recompute && !simulation.on_recompute(shards)))
+		return;
+	for (const auto &[q, counted] : dead_ends_.dead_start(shards, v, attempt_, common_.common())) {
+		char buf[160];
+		snprintf(buf, sizeof(buf), "client %d: request %u: the start, step %d, is at a dead end on shard %d (%zu holders said it)",
+			 id, req_id, attempt_start(attempt_), q, counted);
+		io.log(buf);
+	}
+	recompute(shards, recompute_from(pic.common_checkpoint(true, dead_ends_)));
+}
+
+void Client::follow(uint64_t top)
+{
+	char buf[120];
+	snprintf(buf, sizeof(buf), "client %d: request %u: follows attempt %llu", id, req_id, (unsigned long long)attempt_count(top));
+	io.log(buf);
+	attempt_ = top;
+	// The common checkpoint belongs to an attempt: the one told in this attempt's polls is its start (one above it
+	// would have the nodes drop the checkpoint the attempt starts from), and so is the level below; the greatest ever
+	// told rise with them. So does Get's bound.
+	common_.attempt_begins(attempt_start(top));
+	tokens_.attempt_begins(attempt_start(top));
+	polls_.telling(common_);
+}
+
+// Assign: a node to each shard without one
+void Client::assign(ShardSummary &pic)
+{
+	const View &v = pic.view();
+	for (int q = 0; q < lay.S; q++) {
+		bool all_gone;
+		const bool none = assignments_.without_node(q, pic, polls_, all_gone);
+		if (all_gone)	// a decision rests on whether they are there: polled in every poll
+			for (int n = 0; n < lay.N; n++)
+				if (nodes_.shard_of(n) == q)
+					polls_.probe(n);
+		if (!none)
+			continue;
+		std::vector<Assignments::Move> moves = assignments_.movable(q, pic, simulation.blind);
+		if (moves.empty())
+			continue;
+		const int x = moves[0].node;
+		const NodeRecord &rec = v.at(x).rec;
+		int from = -1;
+		if (!Assignments::stores(rec, q)) {
+			from = assignments_.fetch_from(x, q, v);
+			if (from < 0)
+				continue;
+		}
+		pic.without(x);
+		assignments_.assigned(x, q, rec.version, from, now_, polls_.poll_no());
+		counts_.assigns++;
+		const Contact &cx = nodes_.contact(x);
+		char buf[160];
+		snprintf(buf, sizeof(buf), "client %d: shard %d has no node: assigns node %d (on shard %d, heard %.1f s ago, by its neighbours %.1f)", id, q, x, rec.shard,
+			 cx.heard ? (now_ - cx.heard) / 1e9 : -1.0, nodes_.heard_by_neighbours(x) ? (now_ - nodes_.heard_by_neighbours(x)) / 1e9 : -1.0);
+		std::string line = buf;
+		if (from >= 0)
+			line += ", fetched from node " + std::to_string(from);
+		for (int n = 0; n < lay.N; n++)		// the shard's nodes it last knew: last heard, directly, by its neighbours
+			if (nodes_.shard_of(n) == q) {
+				const Contact &l = nodes_.contact(n);
+				snprintf(buf, sizeof(buf), "; node %d heard %.1f s ago, directly %.1f, by its neighbours %.1f", n,
+					 l.heard ? (now_ - l.heard) / 1e9 : -1.0, l.direct ? (now_ - l.direct) / 1e9 : -1.0,
+					 nodes_.heard_by_neighbours(n) ? (now_ - nodes_.heard_by_neighbours(n)) / 1e9 : -1.0);
+				line += buf;
+			}
+		io.log(line);
+		Msg m = msg(K_ASSIGN);
+		set_assign(m.h, Assignment{ q, rec.version, from });
+		m.data = pack_keep(moves[0].keep);
+		ask_to(x, std::move(m));
+	}
+}
+
+// the request's attempt goes up by one, from `start` (The start: the attempt carries it)
+void Client::recompute(const std::vector<int> &shards, int32_t start)
+{
+	attempt_ = make_attempt(attempt_count(attempt_) + 1, start);
+	common_.attempt_begins(start);	// the common checkpoint and the level below belong to an attempt (start is never
+	tokens_.attempt_begins(start);	// below the greatest level below told), and so does Get's bound
+	counts_.recomputations.push_back(Recomputation{ now_, shards, attempt_ });
+	std::string list;
+	for (size_t i = 0; i < shards.size() && i < 8; i++)
+		list += " " + std::to_string(shards[i]);
+	char buf[220];
+	snprintf(buf, sizeof(buf), "client %d: request %u is recomputed, attempt %llu from step %d: no usable state on shard%s%s",
+		 id, req_id, (unsigned long long)attempt_count(attempt_), start, list.c_str(), shards.size() > 8 ? " ..." : "");
+	io.log(buf);
+	hand_in();
+}
+
+// The start: the step a recomputation starts from, the answers making the common checkpoint `made`: that one, or the
+// empty state (-1) when it is older than the greatest level below ever told (the nodes drop what is older: Drop)
+int32_t Client::recompute_from(int32_t made) const
+{
+	return made >= polls_.floor_told() ? made : -1;
+}
+
+// Polling: the next poll, with the common checkpoint and the level below, and Get's bound (the last stage's step in
+// this attempt it knows); to a node whose record in the view has no usable state of the request in this attempt,
+// the holders of its shard's checkpoints (Tell the holders: any_holder). Once it has every token, it says so
+// (POLL_DONE): the nodes keep nothing of the request but its tokens (the evidence that the state is no longer needed
+// comes from the one who needed it, as for the checkpoints: Drop). ask_neighbours: each node is asked of the nodes the
+// client has not heard of for two poll periods that are its neighbours (on shards next to its own, as the client
+// last knew them), those not gone first, then those heard of last the longest ago; at most 64 in a poll
+void Client::poll()
+{
+	const uint32_t latest = polls_.poll_no();
+	polls_.next(now_);
+	const bool say_done = done() && !simulation.hold_done;
+	if (say_done)
+		tokens_.said_done(polls_.poll_no());
+	const std::vector<char> due = polls_.due(nodes_, now_);
+	std::vector<int> asked;
+	if (set.ask_neighbours && !say_done) {
+		const uint64_t P2 = 2 * ms_ns(set.poll_ms);
+		auto last = [&](int n) { return std::max(nodes_.contact(n).heard, nodes_.heard_by_neighbours(n)); };
+		for (int n = 0; n < lay.N; n++)
+			if (due[n] && now_ - std::max(nodes_.contact(n).heard, nodes_.since()) > P2)
+				asked.push_back(n);
+		std::stable_sort(asked.begin(), asked.end(), [&](int a, int b) {
+			return std::make_pair(nodes_.gone(a, now_), last(a)) < std::make_pair(nodes_.gone(b, now_), last(b));
+		});
+	}
+	View v(nodes_, now_);
+	int32_t last = -1;
+	if (!say_done) {
+		v = nodes_.view(now_);
+		last = nodes_.last_step(v, attempt_, tokens_.tok_top());
+	}
+	const int32_t s = attempt_start(attempt_);
+	for (int n = 0; n < lay.N; n++) {
+		if (!due[n])
+			continue;
+		Msg m = msg(K_POLL);
+		set_poll(m.h, Poll{ polls_.poll_no(), common_.common(), set.keep_level_below ? common_.below() : common_.common(), last, say_done });
+		PollData p;
+		for (int x : asked)
+			if (x != n && p.about.size() < 64 && lay.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
+				p.about.push_back(x);
+		const ViewEntry *f = v.of(n);
+		if (set.any_holder && f && f->rec.shard >= 0 && f->rec.shard < lay.S) {
+			const int q = f->rec.shard;
+			const RequestStatus *sd = said(f->rec, req_id);
+			const bool in = sd && sd->attempt == attempt_;
+			if (!in || !sd->usable) {
+				const int32_t lo = in && sd->done != NO_STATE ? std::max(s, sd->done + 1) : s;
+				p.holders = polls_.holders_for(q, lo, std::max(last, common_.common()), n, v, latest, dead_ends_);
+				if (!p.holders.empty())
+					dead_ends_.told(n, polls_.poll_no(), attempt_, q, p.holders);
+			}
+		}
+		if (!p.about.empty() || !p.holders.empty())
+			m.data = pack_poll(p);
+		ask_to(n, std::move(m));
+	}
+}
+
+bool Client::told_done() const
+{
+	if (!tokens_.done_poll())
+		return false;
+	for (int n = 0; n < lay.N; n++)
+		if (!nodes_.gone(n, now_) && nodes_.of(n).poll < tokens_.done_poll())
+			return false;
+	return true;
+}
+
+}	// namespace protocol

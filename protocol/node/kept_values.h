@@ -1,0 +1,212 @@
+// A request's values at this node as their giver: what it keeps of them (KeptValues: the values, the tokens, where each
+// value went), the nodes it promised one it has yet to make (Promises), and those its pushes do not reach, which it
+// pushes to as well for a while (LateReceivers). The rules that give (Pushing, PullServing) read them and send.
+// A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
+// counts nothing.
+#pragma once
+#include <compare>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "protocol/msg.h"
+#include "protocol/node/value_roles.h"
+#include "protocol/settings.h"
+
+struct ProtocolTest;
+
+namespace protocol {
+
+// Where a value went from this node: a node, or a stage by multicast
+struct Dest {
+	bool stage = false;
+	int32_t to = 0;		// the node, or the stage
+	static Dest node(int x) { return Dest{ false, x }; }
+	static Dest multicast(int g) { return Dest{ true, g }; }
+	auto operator<=>(const Dest &) const = default;
+};
+
+// A value a node keeps: what it is, whether this node made it and when it had it, as it was kept (what came, what this
+// node made); where it went from this node, which KeptValues writes
+struct Value {
+	std::vector<char> data;
+	int32_t pos = 0, T = 0;		// the step's position and tokens
+	bool final = false;
+	bool again = false;		// a stage's input: the step's StepJob::again, handed on
+	bool mine = false;		// made here (a sum: this node's partial sum of it was)
+	uint64_t born = 0;		// when this node had it
+
+	// when its push left this node's link up (as this node reckons; 0: not pushed)
+	uint64_t out() const { return out_; }
+	// it went to d and is on its way until it leaves this node's link up: not sent there again before
+	bool on_its_way(Dest d, uint64_t now) const
+	{
+		auto a = sent.find(d);
+		return a != sent.end() && now < a->second;
+	}
+	// this node's push of it went to d (Pushing to the late)
+	bool pushed_to(Dest d) const { return pushed.count(d) > 0; }
+
+private:
+	friend class KeptValues;
+	uint64_t out_ = 0;
+	std::map<Dest, uint64_t> sent;	// where it went, and when it leaves this node's link up
+	std::set<Dest> pushed;		// ... of them, where it was pushed
+};
+
+// A token a node keeps, for the whole request
+struct KeptToken {
+	int32_t token = NO_TOKEN;
+	bool mine = false;		// made here
+	uint64_t born = 0;		// when this node had it
+	uint64_t made = 0;		// the attempt in which the last stage is known to have done the step
+};
+
+// What the node keeps (KeptValues): the request's values whole, by name (Value: a sum stands for its partial sums), and
+// its tokens (KeptToken), each as long as Keep says (docs/protocol.md, "Keep"); of each value, where it went from this
+// node, as the rules that send it say (gone_to, push_went, push_leaves, carry_pushes). What came of a value in pieces is
+// IncomingValues' (value_wait.h).
+class KeptValues {
+public:
+	// the values, by name
+	const std::map<ValueName, Value> &all() const { return vals; }
+	bool has(const ValueName &n) const { return vals.count(n) > 0; }
+	const Value &at(const ValueName &n) const { return vals.at(n); }	// one it has
+	// value n (nullptr: none)
+	const Value *of(const ValueName &n) const
+	{
+		auto it = vals.find(n);
+		return it == vals.end() ? nullptr : &it->second;
+	}
+	// the tokens, by the step that gives each
+	const std::map<int32_t, KeptToken> &tokens() const { return ys; }
+	const KeptToken *token(int32_t i) const
+	{
+		auto it = ys.find(i);
+		return it == ys.end() ? nullptr : &it->second;
+	}
+	// the token of step i (NO_TOKEN: none)
+	int32_t token_of(int32_t i) const
+	{
+		auto it = ys.find(i);
+		return it == ys.end() ? NO_TOKEN : it->second.token;
+	}
+	// how far the last stage was when the values were last trimmed (NO_STATE: not since the state went)
+	int32_t trimmed() const { return trimmed_; }
+	// the steps a value of step `step`, of T tokens, is kept: a prompt's chunk chunks_kept, the rest steps_kept (M: the
+	// prompt's steps; not known, -1: by its tokens)
+	static int keep_of(int32_t step, int T, int32_t M, const Settings &set)
+	{
+		const bool chunk = M >= 0 ? step < M : T > 1;
+		return chunk ? set.chunks_kept : set.steps_kept;
+	}
+
+	// The token of step `step` came, or this node made it (mine), known in attempt `made` to have been done by the last
+	// stage (0: not known), in the request's attempt `attempt`: kept for the whole request. It is news when the last stage
+	// is first known to have done the step in this attempt (it says how far the last stage is): then this node had it now.
+	// wrong: another token for the step than the one kept (had).
+	struct TokenIn {
+		bool wrong = false;
+		int32_t had = NO_TOKEN;
+		bool news = false;
+	};
+	TokenIn set_token(int32_t step, int32_t token, uint64_t made, bool mine, uint64_t attempt, uint64_t now);
+	// Value n came whole in m (its bytes taken), now: kept, in place of one it had. A sum takes the place of the partial
+	// sums of the other shards it stands for, which go: they are returned (on shard `shard`)
+	std::vector<ValueName> came(const ValueName &n, Msg &&m, uint64_t now, const ValueRoles &r, int32_t shard);
+	// transfer_values: the values a whole state's giver made and kept, of the steps up to `step`, as made here now: given
+	// when pulled as their maker would (Keep), gone when trimmed as its own are; one it has already stays
+	void values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now);
+	// value n, in place of one it had
+	const Value &keep(const ValueName &n, Value &&v) { return vals[n] = std::move(v); }
+	// value n, unless it has one: then that one stays (false)
+	std::pair<const Value &, bool> try_keep(const ValueName &n, Value &&v)
+	{
+		auto [it, fresh] = vals.emplace(n, std::move(v));
+		return { it->second, fresh };
+	}
+	// value n, which it has, taken out to be used: it goes
+	Value take(const ValueName &n)
+	{
+		auto it = vals.find(n);
+		Value v = std::move(it->second);
+		vals.erase(it);
+		return v;
+	}
+	void drop(const ValueName &n) { vals.erase(n); }
+	// sum n, which it has, counts as made here from now (this node's partial sum of it is computed), unless it did
+	void made_here(const ValueName &n, uint64_t now);
+
+	// Where value n, which it has, went: to d, on its way until `until` (as this node reckons when it leaves its link up)
+	void gone_to(const ValueName &n, Dest d, uint64_t until) { vals.at(n).sent[d] = until; }
+	// ... pushed there (Value::pushed_to)
+	void push_went(const ValueName &n, Dest d, uint64_t until);
+	// ... its push leaves this node's link up at t (Value::out)
+	void push_leaves(const ValueName &n, uint64_t t) { vals.at(n).out_ = t; }
+	// Pushing to the late: sum n stands for this node's partial sum p (ValueRoles::stands_for), so where that was pushed,
+	// and when it went out, the sum was too; unless the sum was pushed itself (or p is gone)
+	void carry_pushes(const ValueName &n, const ValueName &p);
+
+	// Keep: what goes, by how far the last stage is (top) and this node's state (done: its step done; M: the prompt's
+	// steps), on shard `shard` of stage g (kept_values.cpp tells what)
+	void trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard, const ValueRoles &r, const Settings &set);
+	// the head's values of no state, by the last stage's steps alone (on a node of a stage before the last)
+	void trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set);
+	// the state goes: all values, else those of the state (ValueRoles::of_state); not trimmed since
+	void state_dropped(bool all, const ValueRoles &r);
+	// all-reduce `allreduce` of step `step` has its sum here: the other shards' partial sums of it go, and shard
+	// `shard`'s own of every other all-reduce (its own of this one stays until the next has its sum); on a node of a
+	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own)
+	void allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage);
+
+private:
+	friend struct ::ProtocolTest;
+	std::map<ValueName, Value> vals;
+	std::map<int32_t, KeptToken> ys;	// every token, by the step that gives it
+	int32_t trimmed_ = NO_STATE;
+};
+
+// The promises (Promises): the nodes that asked about a value this node makes, before it made it, while on its way to
+// it, and whether they asked for it (WANT_ASK): told when it is made. So the node that asked learns of it when it is
+// made, without asking again and again. A promise lapses when the state goes or passes the step without it; one of no
+// state (the head's partial sum of a stage before the last), once the last stage has done the step (trim_heads).
+class Promises {
+public:
+	// by value, the nodes promised it, and whether each asked for it
+	const std::map<ValueName, std::map<int, bool>> &all() const { return promised; }
+
+	// node x asked about value n (ask: for it), and this node promises it: the promises of its state's steps up to
+	// done lapse first (its state passed them without them)
+	void promise(const ValueName &n, int x, bool ask, int32_t done, const ValueRoles &r);
+	// value n is made: who was promised it, and whether each asked for it; the promises of it go
+	std::map<int, bool> take(const ValueName &n);
+	// the state goes: the promises of what it would have made (all: every one; else those of no state stay)
+	void state_dropped(bool all, const ValueRoles &r);
+	// the last stage has done the steps up to top: the promises of no state of them go
+	void trim_heads(int32_t top, const ValueRoles &r);
+
+private:
+	std::map<ValueName, std::map<int, bool>> promised;
+};
+
+// Pushing to the late (LateReceivers): the nodes and clients that waited for a value this node made long ago and had
+// none of it (the pushes do not reach them), and until when this node pushes to them too (PullServing::late weighs the
+// evidence).
+class LateReceivers {
+public:
+	// of the takers, those it pushes to as late now
+	std::vector<int> pushed_to(const std::vector<int> &takers, uint64_t now) const;
+
+	// x is shown late now: pushed to until `until`; true when it was not pushed to as late now
+	bool late(int x, uint64_t now, uint64_t until);
+	// the request is over: pushing to the late ends
+	void clear() { push_to.clear(); }
+
+private:
+	friend struct ::ProtocolTest;
+	std::map<int, uint64_t> push_to;	// by node or client, until when
+};
+
+}	// namespace protocol

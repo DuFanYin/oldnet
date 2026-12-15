@@ -14,7 +14,7 @@ hundreds of nodes).
 import argparse
 import time
 
-from emulator.harness import Test, end_on, log_noise, needs_root_and_nothing_up
+from emulator.harness import ExperimentTest, end_on, log_noise, needs_root_and_nothing_up
 from emulator.validate import cpu, isolation, memory, network, scheduling
 from emulator.validate.common import need_probes
 
@@ -50,7 +50,7 @@ def main():
     end_on("emulator.validate")
     need_probes()
     for name in list(CHECKS) if "all" in a.checks else a.checks:
-        t = Test(name, "emulator", a.quick)
+        t = ExperimentTest(name, "emulator", a.quick)
         t.log(f"### {name}{' (quick)' if a.quick else ''}: {time.strftime('%Y-%m-%d %H:%M:%S')}")
         try:
             CHECKS[name][0](t)

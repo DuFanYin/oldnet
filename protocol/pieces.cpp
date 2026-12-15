@@ -2,7 +2,11 @@
 
 #include <algorithm>
 
-std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w)
+using namespace base;
+
+namespace protocol {
+
+std::vector<Msg> pieces_of(Msg &&m, size_t max, const PullItem *w)
 {
 	if (m.data.size() <= std::max<size_t>(max, 1)) {
 		m.h.part = 0;
@@ -13,7 +17,7 @@ std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w)
 	return pieces_of(m.h, m.data, max, w);
 }
 
-std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const Want *w)
+std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const PullItem *w)
 {
 	max = std::max<size_t>(max, 1);
 	std::vector<Msg> out;
@@ -52,7 +56,7 @@ Msg parity_of(const std::vector<Msg> &ps, size_t max)
 	return p;
 }
 
-Coming::Took Coming::add(uint64_t now, int src, const Msg &piece, size_t max)
+IncomingValue::PieceOutcome IncomingValue::add(uint64_t now, int src, const Msg &piece, size_t max)
 {
 	const size_t n = piece.h.part >> 16, i = piece.h.part & 0xffff;
 	if (n < 2 || (!got.empty() && got.size() != n) ||
@@ -95,7 +99,7 @@ Coming::Took Coming::add(uint64_t now, int src, const Msg &piece, size_t max)
 	return missing == 0 ? WHOLE : NEW;
 }
 
-std::vector<char> Coming::whole() const
+std::vector<char> IncomingValue::whole() const
 {
 	std::vector<char> d;
 	d.reserve(bytes);
@@ -104,7 +108,7 @@ std::vector<char> Coming::whole() const
 	return d;
 }
 
-int Coming::passed() const
+int IncomingValue::passed() const
 {
 	if (from.empty())
 		return -1;
@@ -114,7 +118,7 @@ int Coming::passed() const
 	return p;
 }
 
-int Coming::lost() const
+int IncomingValue::lost() const
 {
 	int n = 0;
 	for (int i = 0, p = passed(); i < p; i++)
@@ -122,9 +126,9 @@ int Coming::lost() const
 	return n;
 }
 
-Want Coming::want(const Name &n, bool lost_only) const
+PullItem IncomingValue::want(const ValueName &n, bool lost_only) const
 {
-	Want w;
+	PullItem w;
 	w.name = n;
 	w.how = WANT_THESE;
 	w.count = (uint16_t)got.size();
@@ -135,7 +139,7 @@ Want Coming::want(const Name &n, bool lost_only) const
 	return w;
 }
 
-void Coming::burst(int count, int b, uint64_t now)
+void IncomingValue::burst(int count, int b, uint64_t now)
 {
 	if (asked.rounds || count <= 0 || (!got.empty() && (int)got.size() != count))
 		return;
@@ -156,7 +160,7 @@ void Coming::burst(int count, int b, uint64_t now)
 	asked.t = asked.since = now;
 }
 
-uint64_t Coming::came(int i, uint64_t now)
+uint64_t IncomingValue::came(int i, uint64_t now)
 {
 	asked.since = asked.came_t = now;
 	asked.lost_all = false;
@@ -187,7 +191,7 @@ uint64_t Coming::came(int i, uint64_t now)
 	return trip;
 }
 
-void Coming::all_lost()
+void IncomingValue::all_lost()
 {
 	for (const auto &[r, i] : asked.order)
 		if (asked.round[i] == r) {
@@ -200,7 +204,7 @@ void Coming::all_lost()
 	asked.lost_all = true;
 }
 
-int Coming::to_ask() const
+int IncomingValue::to_ask() const
 {
 	int n = 0;
 	for (int i : asked.again)
@@ -210,10 +214,10 @@ int Coming::to_ask() const
 	return n;
 }
 
-Want Coming::ask(const Name &n, int k, uint64_t now, int &lost)
+PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &lost)
 {
 	lost = 0;
-	Want w;
+	PullItem w;
 	w.name = n;
 	w.how = WANT_THESE;
 	std::vector<int> idx;
@@ -253,3 +257,5 @@ Want Coming::ask(const Name &n, int k, uint64_t now, int &lost)
 		w.pieces[(size_t)(i - idx.front()) / 8] |= (uint8_t)(1u << ((i - idx.front()) % 8));
 	return w;
 }
+
+}	// namespace protocol

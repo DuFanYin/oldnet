@@ -1,12 +1,11 @@
 // A node's link: what it is (Link: a fact of the network, not a setting) and its two ends as the node reckons them.
 //
-// D3, the two ends (docs/protocol.md, D3 On its way): what it sends leaves its link up one
-// message after another at the link's rate (a multicast once), and a checkpoint's or a whole state's pieces wait
-// behind everything else it sends (Uplink); what it takes of those in pieces it asks a window at a time, at its link
-// down's pace (Downlink). The protocol paces both ends, not the network (a second queue, a socket's priority), so that
-// they go alike in the simulation and the runtime, by the same reckoning that says what is on its way. Each is one
-// node's (NodeProtocol::up, down), its time the node's, given with each call; what goes where, and through whom, the
-// node decides.
+// On its way, the two ends (docs/protocol.md, "On its way"): what it sends leaves its link up one message after another
+// at the link's rate (a multicast once), and a checkpoint's or a whole state's pieces wait behind everything else it
+// sends (Uplink); what it takes of those in pieces it asks a window at a time, at its link down's pace (Downlink). The
+// protocol paces both ends, not the network (a second queue, a socket's priority), so that they go alike in the
+// simulation and the runtime, by the same reckoning that says what is on its way. Each is one node's (Transport::up,
+// down), its time the node's, given with each call; what goes where, and through whom, the node decides.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -21,13 +20,15 @@
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 
+namespace protocol {
+
 // A node's link, every node's alike: the network's facts, not settings. The run's plan says them (the device's port,
 // the network's packets), the simulation its links.
 struct Link {
 	// each way, Mbit/s: when what a node sent has left it (a value asked about while its pieces wait to go is on its
 	// way, for that long), the first pieces of a checkpoint or a state it sends unasked (a millisecond of it), what a
-	// taker lets be asked and not come (a trip and a millisecond of its link down, D3), and where an all-reduce goes
-	// in slices
+	// taker lets be asked and not come (a trip and a millisecond of its link down: On its way), and where an all-reduce
+	// goes in slices
 	double mbit = 100;
 	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
 	// (1200: each one IP packet of an MTU of 1500)
@@ -38,14 +39,14 @@ struct Link {
 };
 
 // a checkpoint X(q, i) or a whole state Z(q, i) a node gives, to a node: (request, its name, to whom); a message
-// passed on in the same lane (relay.cpp), its name none
-using Giving = std::tuple<uint32_t, Name, int>;
+// passed on in the same lane (Transport::relay_msg), its name none
+using BulkId = std::tuple<uint32_t, ValueName, int>;
 
 // The link up: what the node sends is on its way until it has left it, and a checkpoint's or a whole state's
 // pieces wait in `queue` to leave it behind everything else, then are on their way until they have left it
 struct Uplink {
 	explicit Uplink(const Link &l) : link(l) {}
-	struct Going {
+	struct OutgoingBulk {
 		int waiting = 0;	// its datagrams in `queue`
 		uint64_t until = 0;	// when the last of them has left the link up
 		std::map<int, int> queued;	// its pieces in `queue`, by index (how many copies: one through a relay too)
@@ -53,8 +54,8 @@ struct Uplink {
 		int top = -1;		// the highest of them that has left (or gone from `queue`)
 		uint64_t asked = 0;	// when its taker last asked for some
 	};
-	struct Queued {
-		Giving g;
+	struct QueuedPiece {
+		BulkId g;
 		int dst;		// the node it goes to (a whole one passed on: the node that passes it on)
 		Msg m;			// a piece, or the whole (a message passed on, relay_msg: g's name is none)
 		bool reliable = false;	// ... the whole, passed on by another node (or of more pieces than a value has)
@@ -69,52 +70,57 @@ struct Uplink {
 
 	// g given (again), of `count` pieces; asked by piece now (w), those of w's pieces that wait here still for g's
 	// node are not queued again: w without them (in `left`), and waiting set
-	const Want *begin(uint64_t now, const Giving &g, int count, const Want *w, Want &left, bool *waiting);
+	const PullItem *begin(uint64_t now, const BulkId &g, int count, const PullItem *w, PullItem &left, bool *waiting);
 	// one of g's to node dst (the node it goes to; a whole one passed on: the node that passes it on): a piece, its
 	// index (-1: a whole one, or a message passed on), reliably or not; behind everything but what of a pushed copy
 	// begun after g waits (push_begun)
-	void add(const Giving &g, int dst, Msg &&m, bool reliable, int piece = -1);
+	void add(const BulkId &g, int dst, Msg &&m, bool reliable, int piece = -1);
 	// What waits goes once the link is free, a millisecond of it at a time (a value made meanwhile waits behind that
 	// much at most): through `reliable`, or as datagrams to one node at once (the network may take them together).
-	// When to be woken to go on (Net::wake_at), 0: no need
+	// When to be woken to go on (NodeNetwork::wake_at), 0: no need
 	uint64_t pace(uint64_t now, const std::function<void(int, Msg &&)> &reliable,
 		      const std::function<void(int, std::vector<Msg> &&)> &datagrams);
 	void woken(uint64_t now) { wake = wake <= now ? 0 : wake; }
 	// g waits here, or has not left the link up yet
-	bool on_its_way(uint64_t now, const Giving &g) const;
+	bool on_its_way(uint64_t now, const BulkId &g) const;
 	// when g will have left the link up, as it reckons now; being read (`read`): as if it were read now, behind all
 	// that waits
-	uint64_t until(uint64_t now, const Giving &g, bool read) const;
-	const Going *going_of(const Giving &g) const;
-	const std::deque<Queued> &queued() const { return queue; }	// what waits, in the order it goes
-	// C4: what waits of a request's checkpoints older than `below` goes no more
+	uint64_t until(uint64_t now, const BulkId &g, bool read) const;
+	const OutgoingBulk *going_of(const BulkId &g) const;
+	const std::deque<QueuedPiece> &queued() const { return queue; }	// what waits, in the order it goes
+	// Drop: what waits of a request's checkpoints older than `below` goes no more
 	void unsend(uint32_t req_id, int32_t below);
-	// C1: a pushed copy begun (its pieces go behind those of the copies begun before it), and ended
-	void push_begun(const Giving &g) { push_ranks[g] = ++push_rank_last; }
-	void push_ended(const Giving &g) { push_ranks.erase(g); }
-	bool pushed(const Giving &g) const { return push_ranks.count(g) > 0; }
+	// Take and keep: a pushed copy begun (its pieces go behind those of the copies begun before it), and ended
+	void push_begun(const BulkId &g) { push_ranks[g] = ++push_rank_last; }
+	void push_ended(const BulkId &g) { push_ranks.erase(g); }
+	bool pushed(const BulkId &g) const { return push_ranks.count(g) > 0; }
 
 	// the bytes of what it gave lately (read, pushed, or a state snapped), by (request, name): kept while their
 	// pieces wait, and `after` the last has left (expire), for the pieces pulled again
-	std::shared_ptr<const std::vector<char>> bytes(uint32_t req_id, const Name &n) const;
-	void keep(uint32_t req_id, const Name &n, std::shared_ptr<const std::vector<char>> data);
-	void forget(uint32_t req_id, const Name &n) { given.erase({ req_id, n }); }
-	void forget_checkpoints(uint32_t req_id, int32_t below);	// C4: a request's older than `below`
+	std::shared_ptr<const std::vector<char>> bytes(uint32_t req_id, const ValueName &n) const;
+	void keep(uint32_t req_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data);
+	void forget(uint32_t req_id, const ValueName &n) { given.erase({ req_id, n }); }
+	void forget_checkpoints(uint32_t req_id, int32_t below);	// Drop: a request's older than `below`
 	void expire(uint64_t now, uint64_t after);
+	// the copy of a whole state n to give next (ValueName::copy): one none of whose bytes are still here (a node that
+	// asked for an earlier copy of the step may still be putting it together, and what the giver has by now may
+	// differ), counting on from the last given, 256 numbers at most
+	ValueName next_copy(uint32_t req_id, ValueName n);
 
 private:
 	const Link &link;
 	uint64_t free = 0;		// when all it sent has left the link
-	std::deque<Queued> queue;	// in the order they go: by rank, then as queued
-	std::map<Giving, Going> going;
-	// C1: the copies the node pushes that are on their way, by the order begun: the pieces of one go only when none
-	// begun before it has any waiting
-	std::map<Giving, uint64_t> push_ranks;
+	std::deque<QueuedPiece> queue;	// in the order they go: by rank, then as queued
+	std::map<BulkId, OutgoingBulk> going;
+	// Take and keep: the copies the node pushes that are on their way, by the order begun: the pieces of one go only
+	// when none begun before it has any waiting
+	std::map<BulkId, uint64_t> push_ranks;
 	uint64_t push_rank_last = 0;
-	std::map<std::pair<uint32_t, Name>, std::shared_ptr<const std::vector<char>>> given;
+	std::map<std::pair<uint32_t, ValueName>, std::shared_ptr<const std::vector<char>>> given;
 	uint64_t wake = 0;		// when it asked to be woken (0: not asked)
-	void enqueue(Queued &&l);
-	void left(const Queued &l);
+	uint8_t copy = 0;		// the last copy of a whole state given (next_copy)
+	void enqueue(QueuedPiece &&l);
+	void left(const QueuedPiece &l);
 };
 
 // The link down: what came lately, and of the checkpoints and whole states that come to the node in pieces, the
@@ -122,7 +128,7 @@ private:
 struct Downlink {
 	Downlink(const Link &l, const Settings &s) : link(l), set(s) {}
 	// a value, a checkpoint or a whole state, or a piece of one, came: the link down is not quiet until quiet_ms
-	// after it (R4)
+	// after it (Pull)
 	void came(uint64_t now) { last = now; }
 	uint64_t quiet_at() const { return last + ms_ns(set.quiet_ms); }
 	// what the node's link down takes in a trip and a millisecond more. Fewer, it would idle while the asks cross the
@@ -134,7 +140,7 @@ struct Downlink {
 	uint64_t trip_of(int x) const;
 	uint64_t last_trip(int x) const;
 	void timed(int x, uint64_t trip);
-	size_t turn = 0;	// whose batch is asked next, of those of one kind (NodeProtocol::bulk_asks)
+	size_t turn = 0;	// whose batch is asked next, of those of one kind (BulkPulling::ask_pieces)
 
 private:
 	const Link &link;
@@ -142,3 +148,5 @@ private:
 	uint64_t last = 0;
 	std::map<int, uint64_t> trips, lasts;
 };
+
+}	// namespace protocol

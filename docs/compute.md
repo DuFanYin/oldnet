@@ -1,12 +1,12 @@
 # Computing the model over the nodes
 
-This page explains how the nodes compute Qwen4-35B-A3B (Q4_K_M) together, using only CPUs and the ggml library of llama.cpp (commit `dd3417b`). It covers the model on one node (`model/`) and a node's compute side (`runtime/compute.h`). [system.md](system.md) gives the whole system; how fast it runs is in [results/speed.md](results/speed.md) and [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
+This page explains how the nodes compute Qwen4-35B-A3B (Q4_K_M) together, using only CPUs and the ggml library of llama.cpp (commit `dd3417b`). It covers the model on one node (`model/`) and a node's compute side (`runtime/node/compute.h`). [system.md](system.md) gives the whole system; how fast it runs is in [results/speed.md](results/speed.md) and [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
 
-A quick reminder of the layout: the model is cut into G **stages** of consecutive layers, and each stage's layers are split P ways into **shards**. Shard (g, k) holds slice k of every layer of stage g. Every shard also holds a slice of the output head.
+A quick reminder of the layout: the model is cut into G **stages** of consecutive layers, and each stage's layers are split P ways into **shards**. Shard (g, k) holds the k-th share of every layer of stage g. Every shard also holds a range of the output head's rows.
 
 ## Correctness
 
-The model computes exactly what llama.cpp computes for this model, on the same ggml. A few operations are written as ops of our own because they are faster that way (the fused hyper-connection ops, see [speed.md](results/speed.md#hyper-connection-ops), and the PLE layer's convolution), but they produce the same bits. The routed experts use llama.cpp's repacked CPU format (`CPU_REPACK`), the attention is QSA with its indexer (see [Long context](#long-context)), and prompts are cut into pieces of 512 tokens as llama.cpp does.
+The model computes exactly what llama.cpp computes for this model, on the same ggml. A few operations are written as ops of our own because they are faster that way (the fused hyper-connection ops, see [speed.md](results/speed.md#hyper-connection-ops), and the PLE layer's convolution), but they produce the same bits. The routed experts use llama.cpp's repacked CPU format (`CPU_REPACK`), the attention is QSA with its indexer (see [Long context](#long-context)), and prompts are cut into ubatches of 512 tokens as llama.cpp does.
 
 `experiments.model_check` checks this against llama.cpp: every saved tensor of the prompt and of the first decode steps, and the generated tokens, layer by layer.
 
@@ -14,16 +14,16 @@ There is one catch. When a layer is split, its partial results are added in a di
 
 ## Stages
 
-Each stage holds a contiguous range of layers (`shard_slice` in `model/model.h`). When it finishes a step, it hands its hidden state (32 KB per token) to the node of the same rank in the next stage.
+Each stage holds a contiguous range of layers (`shard_spec` in `model/model.h`). When it finishes a step, it hands its hidden state (32 KB per token) to the node of the same rank in the next stage.
 
 **How the layers are divided.** The two kinds of step behave differently:
 
 - A **decode step** (one new token) goes through the stages one after another. Its time is the same however the layers are divided.
 - A **prompt** is cut into chunks, and the chunks go through the stages as a pipeline: while one chunk is on stage 3, the next is on stage 2. The prompt therefore moves at the pace of its slowest stage.
 
-So the division is chosen for the prompt: among the divisions whose heaviest node fits in memory, take the one whose slowest stage handles a chunk fastest (`divide_layers` in `model/budget.h`; the runtime, `model-info` and `src/analysis/layouts.py` all use it).
+So the division is chosen for the prompt: among the divisions whose heaviest node fits in memory, take the one whose slowest stage handles a chunk fastest (`divide_layers` in `model/cost/budget.h`; the runtime, `model-info` and `src/analysis/layouts.py` all use it).
 
-**A stage's pace** is mostly its matrix products and its all-reduces. Every layer has six all-reduces, and the PLE layer one more when layers are split (`Part::allreduces`). For example, at 20 × 16 a stage of two layers took 226–259 ms per chunk, of which 84–107 ms was computing and the rest was waiting at its twelve all-reduces. With whole layers (one node per stage) there are no all-reduces, and the bytes read alone set the pace.
+**A stage's pace** is mostly its matrix products and its all-reduces. Every layer has six all-reduces, and the PLE layer one more when layers are split (`CostItem::allreduces`). For example, at 20 × 16 a stage of two layers took 226–259 ms per chunk, of which 84–107 ms was computing and the rest was waiting at its twelve all-reduces. With whole layers (one node per stage) there are no all-reduces, and the bytes read alone set the pace.
 
 When divisions are equally fast, the one that reads least per token wins, then the one with the lightest heaviest node, then the one with the most even reads. When no memory limit is given, the question becomes "what is the least memory this layout needs", and the lightest division wins.
 
@@ -62,7 +62,7 @@ The PLE layer's two products (key 17 MiB, value 4.25 MiB, read by every node of 
 
 ### The all-reduces
 
-A layer has six all-reduces (`Allreduce` in `model/runner.h`), plus one before them on the PLE layer:
+A layer has six all-reduces, plus one before them on the PLE layer (a stage's plan, `StagePlan` in `model/stage_plan.h`, lists them with their sizes):
 
 1. the attention mix's projection down;
 2. the mixer's input, put together from the nodes' shares (an all-gather);
@@ -71,27 +71,27 @@ A layer has six all-reduces (`Allreduce` in `model/runner.h`), plus one before t
 5. the FFN's input, put together like the mixer's, plus the router's logits;
 6. after the experts.
 
-A step's all-reduces are numbered in order (`allreduce_number`), at most 255, since a value's name holds the number in one byte.
+A step's all-reduces are numbered in order (`Subgraph::ar_number`), at most 255, since a value's name holds the number in one byte.
 
 **What a node sends.** A partial sum has two parts: the node's **own** bytes (its share, which the others take as they are) and the part to be **added**. The added part can be sent in P slices: slice s goes to the nodes of rank s, which add slice s of all P partial sums and send that slice of the total back (a reduce-scatter, then an all-gather). Every node adds in rank order, so every node of the stage ends the step with the same hidden state, bit for bit.
 
-Slicing costs one more network trip, so it is used only where it saves the busiest link more time than that (`scatter_ms`, [protocol.md](protocol.md)). At 14 × 16 the sums and the FFN's input go in slices; the mixer's input and the head's go whole in one trip. With 2 shards per stage nothing is sliced. Putting the shares together this way, instead of summing them among zeros, took a token from 2.04 to 1.92 s and a 128-token prompt from 12.88 to 11.68 s, and sent a third fewer bytes.
+Slicing costs one more network trip, so it is used only where it saves the busiest link more time than that (`slices_save_ms`, [protocol.md](protocol.md)). At 14 × 16 the sums and the FFN's input go in slices; the mixer's input and the head's go whole in one trip. With 2 shards per stage nothing is sliced. Putting the shares together this way, instead of summing them among zeros, took a token from 2.04 to 1.92 s and a 128-token prompt from 12.88 to 11.68 s, and sent a third fewer bytes.
 
 **On the network.** A value that goes whole is sent once to the stage's multicast address, and the switch copies it to every node. Over TCP the sender would have had to send P − 1 copies one after another. Values larger than a datagram (`datagram_max`, 1200 bytes) go in pieces of one IP packet each (`protocol/pieces.h`). A lost piece costs time, not correctness: it is pulled again by itself, at once if a later piece has arrived, otherwise after `quiet_ms`. A value pushed from one node carries a parity piece, which rebuilds any one lost piece.
 
-**Adding.** When a node has every partial sum, the step waiting at that all-reduce adds them as soon as it gets the CPU again. The adding is the step's own work, charged like the rest of it (`Exchange::finish`, `RealCompute::slice_sum`), not the protocol's.
+**Adding.** When a node has every partial sum, the step waiting at that all-reduce adds them as soon as it gets the CPU again. The adding is the step's own work, charged like the rest of it (`Communicator::finish`, `RealCompute::slice_sum`), not the protocol's.
 
 ### The PLE convolution
 
-The PLE layer has a depthwise convolution over its 8192 channels, with 4 taps 3 positions apart. llama.cpp computes it as im2col followed by a product of 4-long rows: one tiny dot product per channel and token. That took stage 0's node 31 ms of each 8-token chunk and 5.5 ms of each decode step. Our own op (`G::ple_conv`) takes 3.4 and 0.9 ms and allocates nothing. It converts inputs to BF16 with ggml's conversion and adds the four products in the same order as ggml's dot product, so its bits are llama.cpp's (`model-tests` and `model-check` check this).
+The PLE layer has a depthwise convolution over its 8192 channels, with 4 taps 3 positions apart. llama.cpp computes it as im2col followed by a product of 4-long rows: one tiny dot product per channel and token. That took stage 0's node 31 ms of each 8-token chunk and 5.5 ms of each decode step. Our own op (`ModelOps::ple_conv`) takes 3.4 and 0.9 ms and allocates nothing. It converts inputs to BF16 with ggml's conversion and adds the four products in the same order as ggml's dot product, so its bits are llama.cpp's (`model-tests` and `model-check` check this).
 
 ### Graphs
 
-With split layers, a layer runs as seven ggml graphs (`LayerGraph`), cut at the all-reduces and at the router's choice of experts. The split PLE layer runs one more graph. Run on a single shard, the seven graphs give llama.cpp's numbers bit for bit, which checks the cut. (On a single shard the PLE layer is not split: its split score rounds differently from llama.cpp's.)
+A layer runs as seven ggml graphs, cut at the all-reduces and at the router's choice of experts: the subgraphs of the stage's plan (`model/stage_plan.h`), which the node walks in order. The split PLE layer runs one more graph. On a single shard (P = 1) the same graphs run with nothing to add between them, and give llama.cpp's numbers bit for bit, which checks the cut. (On a single shard the PLE layer is not split: its split score rounds differently from llama.cpp's.)
 
-**Kept graphs.** Building a graph costs time, so a graph is kept and run again with new inputs when the next step has as many tokens (`model/runner.cpp`, `GraphCache` in `model/graph_cache.h`). The protocol tells the compute side whether that is the case (`Job::again`). Decode steps keep their graphs, and so do a prompt's chunks of equal length: a prompt of two 8-token chunks reuses the first chunk's graphs, while one of 8 and 7 tokens does not. Whatever changes between steps (positions, cache cells, tokens, experts) comes in as inputs. Between a layer's graphs only the all-reduces' values and the router's choice go through the host; the next graph reads everything else straight from the previous graph's buffer.
+**Kept graphs.** Building a graph costs time, so a graph is kept and run again with new inputs when the next step has as many tokens (`model/run/runner.cpp`, `GraphCache` in `model/run/graph_cache.h`). The protocol tells the compute side whether that is the case (`StepJob::again`). Decode steps keep their graphs, and so do a prompt's chunks of equal length: a prompt of two 8-token chunks reuses the first chunk's graphs, while one of 8 and 7 tokens does not. Whatever changes between steps (positions, cache cells, tokens, experts) comes in as inputs. Between a layer's graphs only the all-reduces' values and the router's choice go through the host; the next graph reads everything else straight from the previous graph's buffer.
 
-A request keeps the graphs of its latest shape only. A node keeps at most `graph_cap` of them (16 MiB unless the plan says otherwise, `GRAPH_CAP` in `model/runner.h`). A request's decode graphs take 1.3–2.3 MiB and a prompt's chunk graphs 5.0–7.1 MiB at 14 × 16. When the cap is reached, room is made from idle requests; a graph that still does not fit is run once and freed. A node whose graphs of one kind exceed the cap on their own (for example 2 × 2, with decode graphs up to 54 MiB) keeps none of that kind. The node's `steps:` log line reports what was kept, built, reused and evicted.
+A request keeps the graphs of its latest shape only. A node keeps at most `graph_cap` of them (16 MiB unless the plan says otherwise, `GRAPH_CAP` in `model/run/graph_cache.h`). A request's decode graphs take 1.3–2.3 MiB and a prompt's chunk graphs 5.0–7.1 MiB at 14 × 16. When the cap is reached, room is made from idle requests; a graph that still does not fit is run once and freed. A node whose graphs of one kind exceed the cap on their own (for example 2 × 2, with decode graphs up to 54 MiB) keeps none of that kind. The node's `steps:` log line reports what was kept, built, reused and evicted.
 
 ### A ggml quirk
 
@@ -101,9 +101,9 @@ ggml's repacked expert product (`CPU_REPACK` `mul_mat_id`) gives wrong results w
 
 Each request on a node has its own thread, and only one of them holds the node's CPU at a time. When a step reaches an all-reduce, it hands its partial sum to the protocol, gives up the CPU and waits; meanwhile another request's step can compute. This is what prevents deadlock: otherwise two nodes of a stage, each busy with a different request, could each wait at an all-reduce for the other.
 
-**Who goes next.** Every node uses the same order (`step_claim` in `protocol/io.h`, used by `Turns` in `runtime/turns.h` and by the simulator): steps with fewer tokens first (a decode step before a prompt chunk), then the lower request number. A step lets go of the CPU mid-graph, after its current op, when a step that goes first is waiting (`Turn` in `model/runner.h`). Because all nodes of a stage use the same order, they work on the same request at the same time, and their all-reduces are not held up.
+**Who goes next.** Every node uses the same order (`step_claim` in `protocol/io.h`, used by `CpuTurns` in `runtime/node/cpu_turns.h` and by the simulator): steps with fewer tokens first (a decode step before a prompt chunk), then the lower request number. A step lets go of the CPU mid-graph, after its current op, when a step that goes first is waiting (`Turn` in `model/run/runner.h`). Because all nodes of a stage use the same order, they work on the same request at the same time, and their all-reduces are not held up.
 
-Loading a shard goes before every step. Stage 0 limits how many requests are in their prompt at once (`n_pre`).
+Loading a shard goes before every step. Stage 0 limits how many requests are in their prompt at once (`prompts_at_once`).
 
 ## The output head
 
@@ -112,7 +112,7 @@ The output head turns the final hidden state into a score for every word of the 
 A step that needs the head (a prompt's last chunk, or a generated token) has one more all-reduce, across every shard (`HEAD_ALLREDUCE`):
 
 1. The last stage computes the head's input and sends it to every other stage. Each stage receives it from a **partner**, the last stage's shard of matching rank (`head_from`).
-2. Each shard scores the words in its rows and finds its best word and that word's score. Nodes outside the last stage do this between their own steps (`Compute::head`).
+2. Each shard scores the words in its rows and finds its best word and that word's score. Nodes outside the last stage do this between their own steps (`ComputeSide::head`).
 3. Each shard sends its best to its partner. The partners' all-reduce picks the best of all; on a tie, the lowest word number wins. This is exactly greedy sampling over all scores, so every token still equals llama.cpp's.
 
 A node of the last stage that already knows the step's token (from the client or another node) skips the head entirely.
@@ -125,11 +125,11 @@ QSA, the model's attention in 10 of its 40 layers, lets each token see 2048 posi
 
 ## A node's state
 
-A request's state on a node (`State` in `model/model.h`) is saved whole, either as a snapshot given to another node of the same shard or as a checkpoint. It can be loaded on any node with the same layers, shard and context length. Only the cache cells in use are saved. At 14 × 16, a node with an attention layer holds 268 KiB plus 1344 bytes per position used.
+A request's state on a node (`SequenceState` in `model/model.h`) is saved whole, either as a snapshot given to another node of the same shard or as a checkpoint. It can be loaded on any node with the same layers, shard and context length. Only the cache cells in use are saved. At 14 × 16, a node with an attention layer holds 268 KiB plus 1344 bytes per position used.
 
 ## Memory
 
-A node's memory is a hard limit: 200 MiB for the device we model, a Milk-V Duo 256M. So everything a node holds has a bound computed from the plan, and the node stays within it while it runs (`runtime/budget.h`). A plan whose heaviest node does not fit is refused before anything starts: `experiments.run` asks `model-info --budget` (the answer is the run's `budget.txt`), and a node whose budget does not fit refuses to start (its log's `budget` line).
+A node's memory is a hard limit: 200 MiB for the device we model, a Milk-V Duo 256M. So everything a node holds has a bound computed from the plan, and the node stays within it while it runs (`runtime/node/budget.h`). A plan whose heaviest node does not fit is refused before anything starts: `experiments.run` asks `model-info --budget` (the answer is the run's `budget.txt`), and a node whose budget does not fit refuses to start (its log's `budget` line).
 
 ### What a node holds
 
@@ -152,9 +152,9 @@ A few items need more explanation.
 
 **Chunks in flight and chunks kept.** The more chunks of a prompt are in flight, the faster a deep pipeline runs, so the budget first picks the most chunks in flight (up to the settings' 14) with which the heaviest node fits, keeping one chunk. Then it picks the most chunks kept (up to 16) that still fit. The chunks kept are also the spacing of a prompt's checkpoints ([protocol.md](protocol.md#checkpoints)). Every node computes the same budget from the plan, so all shards take their checkpoints at the same steps.
 
-**Graphs and scratch are measured, not estimated.** The budget builds every graph a step would build, exactly as the step builds it, on a model made of metadata only (`model/graph_sizes.h`: `Sizing`, `Model::describe`), and sizes each with ggml's allocator. It considers the longest context, every count of experts a token may have on the node, and every count of QSA blocks a step can complete. So the budget charges what the graphs actually take, and stays right as the graphs change. A stage of three layers at 14 × 16 needs 20.9 MiB of graphs and is charged the 16 MiB cap; a stage of two at 24 × 8 needs 14.4 MiB. The scratch holds the largest graph's buffer, one graph refused by the cap, the values carried between graphs when none is kept (`Carry`), the table rows of this chunk and the next, and the head's graph.
+**Graphs and scratch are measured, not estimated.** The budget builds every graph a step would build, exactly as the step builds it, on a model made of metadata only (`model/cost/graph_sizes.h`: `Sizing`, `Model::describe`), and sizes each with ggml's allocator. It considers the longest context, every count of experts a token may have on the node, and every count of QSA blocks a step can complete. So the budget charges what the graphs actually take, and stays right as the graphs change. A stage of three layers at 14 × 16 needs 20.9 MiB of graphs and is charged the 16 MiB cap; a stage of two at 24 × 8 needs 14.4 MiB. The scratch holds the largest graph's buffer, one graph refused by the cap, the values carried between graphs when none is kept (`CarryBuffer`), the table rows of this chunk and the next, and the head's graph.
 
-**Network.** Each piece has its own limit, whatever the network's size:
+**Network.** Each has its own limit, whatever the network's size:
 
 - at most `CONN_MAX` (32) TCP connections each way, with 32 KiB buffers. At the limit, the connection idle longest is asked to end (`ASK_END`); its peer finishes the message it has begun, so nothing is lost.
 - UDP socket buffers sized for what one chunk's step sends or receives at once, which must fit the device's socket limits (`socket_max`; 4 MiB in the OS image the device spec assumes). A plan that needs more is refused, and a node whose host does not grant the buffers refuses to start (`udp_bufs_short`).
@@ -183,11 +183,11 @@ A few items need more explanation.
 
 **Memory, against a real peak.** `pad-bench` holds the weights, the state, graphs, a step's scratch and the fixed part. Run in a cgroup of its own, its peak memory stayed under that part of the budget in all 20 runs (ten shards, with the 16 MiB graph cap and with no graph kept): by 2.1–3.1 MiB with graphs kept, by 0.9–1.8 MiB with none, except 0.1 MiB on 14 × 16's first stage with none.
 
-These runs found two things a node held that no item counted, both now fixed: the PLE convolution's temporary copies (0.92 MiB per chunk; now on the stack), and an allocator kept with each kept graph (about 13 KiB each; now a kept graph keeps only its own buffer, see `Built`). One gap remains: memory freed inside malloc's heap (5.6 MiB on 14 × 16's first stage, 3.4 MiB in use) is touched again by a step's short-lived allocations, and no item counts it. With no graph kept, it uses almost all of that stage's 0.1 MiB margin. The loading bound was not measured again (the loader did not change).
+These runs found two things a node held that no item counted, both now fixed: the PLE convolution's temporary copies (0.92 MiB per chunk; now on the stack), and an allocator kept with each kept graph (about 13 KiB each; now a kept graph keeps only its own buffer, see `BuiltGraph`). One gap remains: memory freed inside malloc's heap (5.6 MiB on 14 × 16's first stage, 3.4 MiB in use) is touched again by a step's short-lived allocations, and no item counts it. With no graph kept, it uses almost all of that stage's 0.1 MiB margin. The loading bound was not measured again (the loader did not change).
 
 ## Nodes as devices
 
-The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`model/pad.h`, `base/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `src/emulator/devices.py`); no device number is in the code.
+The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`model/run/pad.h`, `base/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `src/emulator/devices.py`); no device number is in the code.
 
 | resource | how it is charged |
 |---|---|
@@ -206,7 +206,7 @@ The kernel's work that stands in for the device's storage is not compute either:
 
 A matrix product that reads weights (`MUL_MAT`, `MUL_MAT_ID`) is not charged by its host CPU time. On the host, that time includes waiting for the host's memory, which the device's memory charge already covers, and it grows with whatever else uses the host's memory: with eight nodes started at once on one CCD, the experts' products took 2.2 times as long as alone.
 
-Instead the products are **calibrated** (`ProductCosts::measure`). For each kind of weights (type, layout, row length, experts or not), two slices of the largest matrix of that kind, both small enough to stay in a core's cache, are multiplied at every number of columns a step can have; the least of 8 runs counts. That gives a cost per byte and a fixed cost per product, at every shape. For experts every shape a step can use is measured (tokens, experts chosen per token, input rows). A product is then charged its weights' bytes times the cost per byte, plus the fixed cost at its shape.
+Instead the products are **calibrated** (`MatmulCosts::measure`). For each kind of weights (type, layout, row length, experts or not), the first rows of the largest matrix of that kind, in two sizes both small enough to stay in a core's cache, are multiplied at every number of columns a step can have; the least of 8 runs counts. That gives a cost per byte and a fixed cost per product, at every shape. For experts every shape a step can use is measured (tokens, experts chosen per token, input rows). A product is then charged its weights' bytes times the cost per byte, plus the fixed cost at its shape.
 
 The table is made once per run, before the nodes start, on a core whose other hardware thread is idle (`pad-bench --calibrate`, under half a second at 14 × 16), and every node gets the same table in its plan. A node refuses a plan whose table lacks a kind of its weights or is for shorter steps, and a product that is not in the table stops the node: nothing is guessed. So a product costs the same whenever it runs, whatever else the host is doing.
 
@@ -214,17 +214,17 @@ The other ops are charged their CPU time. Few of them grow with the host's load,
 
 ### Memory
 
-What an op reads and writes comes from the device's memory at its bandwidth, unless it is still in the core's cache (`cache_kib`, 512 KiB). The cache model (`Cache` in `model/pad.h`) keeps the address ranges the step's ops touched last, least recently used first out, and starts empty at each step. The same rule applies to every op: a product's weights, its inputs and its result; the rows that `GET_ROWS` reads and `SET_ROWS` writes. Work outside a graph, such as saving a state, is all charged as uncached.
+What an op reads and writes comes from the device's memory at its bandwidth, unless it is still in the core's cache (`cache_kib`, 512 KiB). The cache model (`DeviceCache` in `model/run/pad.h`) keeps the address ranges the step's ops touched last, least recently used first out, and starts empty at each step. The same rule applies to every op: a product's weights, its inputs and its result; the rows that `GET_ROWS` reads and `SET_ROWS` writes. Work outside a graph, such as saving a state, is all charged as uncached.
 
 ### Storage
 
 Reads and writes go one at a time. A step reads its table rows on its own thread: at 14 × 16, stage 0 reads 17 rows per token (one of the token embeddings and 16 of the n-gram table), about 8.7 ms, or about 69 ms for an 8-token chunk.
 
-During a prompt, a node is told the next chunk's tokens (`Job::next`) and reads that chunk's rows while it computes the current one (`CpuPad::storage_ahead`). So only the first chunk waits for its rows. At 20 × 16, stage 0's chunk step went from 193–210 ms to 102–115 ms with this read-ahead and the convolution op. A decode step's token is not known in advance, so its rows cannot be read ahead.
+During a prompt, a node is told the next chunk's tokens (`StepJob::next`) and reads that chunk's rows while it computes the current one (`CpuPad::storage_ahead`). So only the first chunk waits for its rows. At 20 × 16, stage 0's chunk step went from 193–210 ms to 102–115 ms with this read-ahead and the convolution op. A decode step's token is not known in advance, so its rows cannot be read ahead.
 
 ### Time
 
-The node computes at the host's full speed and keeps a running total of when each piece of work would finish on the device. Each op takes as long as its slower resource, compute or memory, as a real core overlaps the two (`CpuPad::roofline`), plus a small fixed cost per op. Before a partial sum goes out and at the end of a step, the node sleeps until the device would be done. Meanwhile a low-priority "burner" keeps the core busy so that it does not clock down ([emulator.md](emulator.md#cpu)). If the node wakes up later than it should, the delay is counted as **late** (`StepTimes::late`, in the node's `steps:` log line).
+The node computes at the host's full speed and keeps a running total of when the work it has done would finish on the device. Each op takes as long as its slower resource, compute or memory, as a real core overlaps the two (`CpuPad::roofline`), plus a small fixed cost per op. Before a partial sum goes out and at the end of a step, the node sleeps until the device would be done. Meanwhile a low-priority "burner" keeps the core busy so that it does not clock down ([emulator.md](emulator.md#cpu)). If the node wakes up later than it should, the delay is counted as **late** (`late_ns`, in the node's `steps:` log line).
 
 On 7 threads of one CCD, 240 nodes decoding were late 0.12% of their computing time. A full pipeline of a 256-token prompt, with every stage busy at once, was late 21%: the threads and the CCD's memory were overloaded.
 

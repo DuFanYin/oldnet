@@ -5,6 +5,8 @@
 
 #include <initializer_list>
 
+namespace runtime {
+
 namespace {
 
 sigset_t taken()
@@ -41,3 +43,5 @@ void process_ending()
 	const sigset_t s = taken();
 	pthread_sigmask(SIG_UNBLOCK, &s, nullptr);
 }
+
+}	// namespace runtime

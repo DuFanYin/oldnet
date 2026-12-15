@@ -11,7 +11,7 @@ Everything runs inside the `oldnet` container from the repository's root, as `uv
 | `experiments.baseline_llama` | llama.cpp's RPC backend on the same kind of nodes ([results/baseline.md](results/baseline.md)) |
 | `analysis.layouts` | layouts and a node's memory for each (`model-info --layouts`), and the first version's pipeline layouts |
 | `analysis.analyze` | the first version's runs: token rates, and where a token's time went |
-| `analysis.speed_model` | the performance model ([results/performance-model.md](results/performance-model.md)) |
+| `analysis.performance_model` | the performance model ([results/performance-model.md](results/performance-model.md)) |
 | `analysis.survival_odds` | the exact odds that the requests can still be completed when a fraction of nodes is killed at once; also draws kill sets for runs (`--draw`) |
 | `analysis.figures`, `analysis.topologies_figure` | the figures in `docs/figures/` |
 
@@ -26,7 +26,7 @@ Every option is described in the package's docstring (`src/experiments/run/__ini
 
 ### What a run does
 
-1. It lays out G stages of P shards over the nodes (`--replicas` copies of each shard, or `--nodes` in all) and writes the plan that every node and client reads (`runtime/plan.h`).
+1. It lays out G stages of P shards over the nodes (`--replicas` copies of each shard, or `--nodes` in all) and writes the plan that every node and client reads (`runtime/run_plan.h`).
 2. It checks everything before starting anything: the options, the faults, and the memory. A layout whose heaviest node does not fit the device's memory by its budget ([compute.md](compute.md#memory)), or whose sockets need more than the device allows, is refused, with the budget printed (`budget.txt`).
 3. It starts the nodes and waits until every one is ready, then starts one client per prompt, all at once (or `--start K@T`: request K at T seconds).
 4. It injects the faults, timed in seconds after the clients start, on one node or a set (`0-3,7`): `kill:I@T`; `restart:I@T`, which keeps the node's storage but empties its memory; and `stop:I@T1-T2`.
@@ -35,7 +35,7 @@ Every option is described in the package's docstring (`src/experiments/run/__ini
 
 ### When a run passes
 
-A run passes when every request got exactly the reference's tokens, no node logged `WRONG`, no node ended by itself, and every node kept to the number of chunks in flight its budget allows. The reference is the same model split the same way in one process (`model-check --gen`), with the prompt cut into the same steps and each rank using a node's thread count, since ggml adds attention's pieces in an order that depends on it.
+A run passes when every request got exactly the reference's tokens, no node logged `WRONG`, no node ended by itself, and every node kept to the number of chunks in flight its budget allows. The reference is the same model split the same way in one process (`model-check --gen`), with the prompt cut into the same steps and each rank using a node's thread count, since ggml adds up the threads' parts of attention in an order that depends on it.
 
 A run whose requests finish before one of its faults is due fails, since it did not test what it was asked to. With `--stops`, the faults are drawn so that some shard has no node left that can serve it (`analysis.survival_odds --draw ... --want infeasible`); then every request must stop at the clients' `--timeout` with fewer tokens, each one still right. `--break-sum 1` or `2` makes every node add an all-reduce's parts in reverse order, or one unit in the last place off: a deliberately broken run, to check that the check catches it.
 
@@ -52,7 +52,7 @@ A run whose requests finish before one of its faults is due fails, since it did 
 
 ### Shards, tables and storage
 
-A shard that a node's storage does not hold is fetched over the network from a node that stores it (`runtime/fetch.h`), and read as it arrives. The two tables read a few rows at a time are not fetched: a node of a stage that reads them, without its own copy, asks another node for each step's rows (`runtime/rows.h`). The storage's speed bounds the load from storage, the writing and reading back of checkpoints, and the reading of table rows.
+A shard that a node's storage does not hold is fetched over the network from a node that stores it (`runtime/node/fetch.h`), and read as it arrives. The two tables read a few rows at a time are not fetched: a node of a stage that reads them, without its own copy, asks another node for each step's rows (`runtime/node/rows.h`). The storage's speed bounds the load from storage, the writing and reading back of checkpoints, and the reading of table rows.
 
 Every process's log counts time from the same moment (the plan's `log_t0`), and so do the fault lines.
 
@@ -80,7 +80,7 @@ Its directory, `runs/runtime/<time>-<name>/`, holds:
 - **Each request:** whether the tokens are right, the time to the first token, the time per token, the longest pause and before which token, the recomputations and the shards given a new node.
 - **Memory**, from when every node is ready: each process's peak and its memory over the run; emulated, its cgroup's memory, whether it was killed for memory, and the node closest to its budget, against that budget.
 - **Network:** what the nodes sent (TCP, UDP, multicast), the values pushed and pulled, the checkpoints, and the values put together from pieces. Each node writes its counts every 10 s and when sent `SIGUSR1` (`counts net`, `counts protocol`, `counts steps`); the last ones are in `counts.tsv`.
-- **Where a step's time goes** (`StepTimes`, `runtime/compute.h`), for decode and prompt steps separately: computing, waiting at the all-reduces for the other ranks, and waiting for the CPU while another request's step uses it. The summary splits a token's time this way, stage by stage. It also gives how late the nodes woke from their charged time: above about 1%, the host's threads were too few and the times are too long. And the table-row reads, how many were read ahead, and how long a step waited for them.
+- **Where a step's time goes** (`StepCounts`, `runtime/node/compute.h`), for decode and prompt steps separately: computing, waiting at the all-reduces for the other ranks, and waiting for the CPU while another request's step uses it. The summary splits a token's time this way, stage by stage. It also gives how late the nodes woke from their charged time: above about 1%, the host's threads were too few and the times are too long. And the table-row reads, how many were read ahead, and how long a step waited for them.
 - **Shards** fetched and loaded, and how long each took; emulated, how busy each node thread and its sibling were, and how much of that was other users' work.
 
 The system's nodes charge the device's memory time themselves, so they need no bandwidth cap. (A resctrl cap would not hold anyway for nodes of split layers, which read in bursts of a few milliseconds: [results/emulator-checks.md](results/emulator-checks.md#bursts-burst).)
@@ -93,4 +93,4 @@ The system's nodes charge the device's memory time themselves, so they need no b
 
 ## Figures
 
-`docker exec oldnet uv run --group plots -m analysis.figures` draws `docs/figures/` from the runs under `runs/`, and `analysis.speed_model` draws the performance model's figures. Every figure names the runs it comes from in its footer.
+`docker exec oldnet uv run --group plots -m analysis.figures` draws `docs/figures/` from the runs under `runs/`, and `analysis.performance_model` draws the performance model's figures. Every figure names the runs it comes from in its footer.

@@ -16,10 +16,10 @@
 //       prompts are computed at once, their steps interleaving at every all-reduce
 //       --reload: after every step each node's state is saved and taken on by a new one, which must
 //       be the same byte for byte (the tokens must then be those without it)
-//       --graph-cap: the nodes' cap on the graphs they keep, in MiB (model/runner.h's GRAPH_CAP unless
+//       --graph-cap: the nodes' cap on the graphs they keep, in MiB (model/run/graph_cache.h's GRAPH_CAP unless
 //       given; 0 keeps none): the tokens must be the same
 //       --yield N: every step also lets its node go mid-graph after every N ops, as a node's step does for
-//       one to go first (model/runner.h's Turn), and another request's step may run meanwhile: the
+//       one to go first (model/run/runner.h's CpuTurn), and another request's step may run meanwhile: the
 //       tokens must be the same (a node's threads 1)
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +27,9 @@
 
 #include "base/util.h"
 #include "tools/model_check/check.h"
+
+using namespace base;
+using namespace protocol;
 
 static void usage()
 {
@@ -39,7 +42,7 @@ static void usage()
 int main(int argc, char **argv)
 {
 	std::string mode;
-	CheckOpts o;
+	CheckOptions o;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "--private") {

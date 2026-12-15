@@ -4,7 +4,7 @@
   docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
-Writes the plan (runtime/plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
+Writes the plan (runtime/run_plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
 nodes (compute-node, each logging to node<i>.log through a pipe the run writes, its storage in n<i>/),
 waits until every node says it is ready, then starts one client (client) per prompt, all at once. Faults are
 given in seconds after the clients start, of a node I or a set of them (0-3,7, as the simulation's):
@@ -23,7 +23,7 @@ plan's heaviest node. --division F1,.. divides the layers so (stages 1 to G - 1'
 division line), not as the budget does, to compare. A plan whose sockets ask more than the device's limits
 (net.core.rmem_max, wmem_max: src/emulator/devices.py; the host's own on the host) is refused too. A rank's
 thread count is part of the bits: ggml's attention for one token over 512 positions or more splits the work
-by threads, and adds the pieces in an order that depends on how many there are. With --stops the faults leave
+by threads, and adds the threads' parts in an order that depends on how many there are. With --stops the faults leave
 a shard no node can serve (analysis.survival_odds --draw ... --want infeasible): the run passes when every
 request ends at the clients' --timeout with fewer tokens than asked for, each of them the reference's.
 
@@ -37,7 +37,7 @@ hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the 
 device's memory), a burner on each thread, a stage's nodes spread evenly over the threads (place()), no rows
 more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's
 CPUs), and never both threads of a core. Checked before the nodes start; network.json says which process runs
-in which of the emulator's nodes. Emulated, the run itself (its polling, MemWatch) is pinned to the container's CPUs
+in which of the emulator's nodes. Emulated, the run itself (its polling, MemoryWatch) is pinned to the container's CPUs
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
 nodes and clients (the owner approved 512 nodes on 2026-12-11, and up to 4 clients).

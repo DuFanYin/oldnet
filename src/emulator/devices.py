@@ -27,7 +27,7 @@ The three devices of the study, from the strongest down (12-08), and the Pi 5 th
 - host: a Pi 5's bandwidth with the host's CPU, not padded (the runs before 12-08).
 
 A core's cache is one number, cache_kib: the padding keeps what a step's ops touched last, up to that many
-bytes, and an op reads the rest of what it reads and writes from the device's memory (model/pad.h, Cache). It
+bytes, and an op reads the rest of what it reads and writes from the device's memory (model/run/pad.h, DeviceCache). It
 is 512 KiB for every device, the value every measurement so far used: the devices' own caches are not known
 here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core; the Duo 256M's Cortex-A53 is not documented); the
 device's own is a change of this number only.
@@ -39,7 +39,7 @@ default is 212992 (208 KiB), far less than a node's UDP socket asks: at chunk 8,
 hidden states, and 1.1 MB for a stage's partial sums by multicast with 16 nodes a layer (runtime/net.cpp,
 udp_bufs). The image this spec assumes, for every device, sets both to 4194304 (4 MiB) in its sysctl.d, the
 value of the container and the host (12-13). For the duo256m that is what costs nothing to allow: a socket's
-buffers count in the node's 200 MiB as its budget charges them (runtime/budget.h, network), so the limit bounds
+buffers count in the node's 200 MiB as its budget charges them (runtime/node/budget.h, network), so the limit bounds
 what one socket may ask, not what a node takes; 4 MiB holds every socket of the study's layouts at chunk 8 (the
 most one asks is 1.1 MB) with room for longer chunks; and a run on the host as a user without CAP_NET_ADMIN meets
 the same limit as the device. host: the machine's own (/proc/sys/net/core), read when the plan is made. A plan
@@ -60,8 +60,8 @@ class Device:
     link: str = "1gbit"     # its network port
     memory_mib: int = 4096  # what a node may use on it (memory.max): the device's less its system's
     dilation: float = 4     # time dilation for nodes of it
-    graph_cap: float | None = None  # MiB a node keeps of its steps' graphs (model/runner.h); None: no cap
-    cache_kib: int = 512    # a core's cache, the padding's (model/pad.h, Cache)
+    graph_cap: float | None = None  # MiB a node keeps of its steps' graphs (model/run/runner.h); None: no cap
+    cache_kib: int = 512    # a core's cache, the padding's (model/run/pad.h, DeviceCache)
     storage_mbs: float = 0  # its storage's rate, MB/s (0: not emulated)
     storage_ms: float = 0   # its storage's latency: a read or write waits this long besides its bytes
     rmem_max: int | None = SOCKET_MAX   # its kernel's net.core.rmem_max, bytes; None: the machine's own
@@ -110,7 +110,7 @@ def cpu_padding(device, dilation, cpu=None):
 
 
 def padding_lines(device, dilation):
-    """The plan's lines for a node of device's CPU and memory (runtime/plan.h): pad, with the device's cache;
+    """The plan's lines for a node of device's CPU and memory (runtime/run_plan.h): pad, with the device's cache;
     none if its CPU is not emulated"""
     pad = cpu_padding(device, dilation)
     if not pad:

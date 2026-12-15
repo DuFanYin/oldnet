@@ -399,7 +399,7 @@ L 106.138125 162.608875
    </g>
   </g>
   <g id="text_24">
-   <text style="font-size: 7.5px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #666666" x="618.742125" y="349.497109" transform="rotate(-0 618.742125 349.497109)">runs/engine/emu*-duo256m-20261208-191621 ... 20261208-201453; model: analysis/speed_model.py fitted on fit-20261208-0721.txt</text>
+   <text style="font-size: 7.5px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #666666" x="618.742125" y="349.497109" transform="rotate(-0 618.742125 349.497109)">runs/engine/emu*-duo256m-20261208-191621 ... 20261208-201453; model: analysis/performance_model.py fitted on fit-20261208-0721.txt</text>
   </g>
  </g>
  <defs>

@@ -190,7 +190,7 @@ def main():
         sys.exit(f"experiments.baseline_llama: no model at {MODEL}")
     name = ("single" if a.single else "single-pi" if a.single_pi else
             f"rpc{a.nodes}-{a.split}" + ("-nodelay" if a.delay_zero else ""))
-    t = h.Test(name, "baseline")
+    t = h.ExperimentTest(name, "baseline")
     t.data.update({"llama.cpp": h.git_version(LLAMA), "model": model_tag(MODEL)})
     t.log(f"### baseline {name}: {time.strftime('%Y-%m-%d %H:%M:%S')}; -p {a.p} -n {a.n} -r {a.r}")
     try:

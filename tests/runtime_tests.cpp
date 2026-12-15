@@ -1,6 +1,6 @@
 // Unit tests of the runtime's parts that need no model: fetching a shard from a shard server
-// (fetch.h) and the tables' rows from a node that holds them (rows.h), on this host's loopback, a node's storage of checkpoints (store.h), the plan file
-// (plan.h), an all-reduce's sum and the CPU's turns (model/model.h, turns.h), the protocol's network
+// (fetch.h) and the tables' rows from a node that holds them (rows.h), on this host's loopback, a node's storage of checkpoints (disk_storage.h), the plan file
+// (run_plan.h), an all-reduce's sum and the CPU's turns (model/model.h, cpu_turns.h), the protocol's network
 // (endpoint.h, loop.h) on the loopback; and that what a node does as it loads a shard stops when it is asked
 // to end (a fetch, a checkpoint read back, the weights read: from a GGUF made here).
 //
@@ -25,18 +25,25 @@
 #include <vector>
 
 #include "base/clock.h"
+#include "base/reduce.h"
 #include "base/util.h"
 #include "gguf.h"
 #include "model/model.h"
 #include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/net.h"
-#include "runtime/fetch.h"
+#include "runtime/node/budget.h"
+#include "runtime/node/fetch.h"
 #include "runtime/log.h"
-#include "runtime/plan.h"
-#include "runtime/rows.h"
-#include "runtime/store.h"
-#include "runtime/turns.h"
+#include "runtime/run_plan.h"
+#include "runtime/node/rows.h"
+#include "runtime/node/disk_storage.h"
+#include "runtime/node/cpu_turns.h"
+
+using namespace base;
+using namespace model;
+using namespace protocol;
+using namespace runtime;
 
 namespace {
 
@@ -242,7 +249,7 @@ void test_source_stops()
 	CHECK(since(t0) < 2);
 }
 
-// the storage's checkpoints (store.h): written by a thread of their own, read from memory until then
+// the storage's checkpoints (disk_storage.h): written by a thread of their own, read from memory until then
 // a run's directory, gone with the test (declared before the stores in it)
 struct RunDir {
 	std::string d;
@@ -288,7 +295,7 @@ struct Reads {
 	int n = 0;
 	bool ok = false;
 	std::vector<char> data;
-	explicit Reads(DiskStore &s)
+	explicit Reads(DiskStorage &s)
 	{
 		s.read_done = [this](uint32_t, int, int32_t, bool k, std::vector<char> &&d) {
 			std::lock_guard<std::mutex> g(m);
@@ -298,7 +305,7 @@ struct Reads {
 			cv.notify_all();
 		};
 	}
-	bool get(DiskStore &s, uint32_t r, int q, int32_t st, std::vector<char> &got)
+	bool get(DiskStorage &s, uint32_t r, int q, int32_t st, std::vector<char> &got)
 	{
 		std::unique_lock<std::mutex> l(m);
 		const int want = n + 1;
@@ -344,7 +351,7 @@ struct Tables {
 		return v;
 	}
 	// a node holding them, at storage's pace, on a port of its own (lives as long as the test program)
-	int server(Storage storage = {})
+	int server(StorageSpec storage = {})
 	{
 		const int p = free_port();
 		(new RowServer(LO, p, paths, tab, storage))->start();
@@ -421,7 +428,7 @@ void test_rows_silent()
 void test_rows_storage()
 {
 	Tables T;
-	RemoteRows r({ { LO, T.server(Storage{ 0, 20 }) } }, T.tab, never);
+	RemoteRows r({ { LO, T.server(StorageSpec{ 0, 20 }) } }, T.tab, never);
 	bool ok = false;
 	const uint64_t t0 = now_ns();
 	CHECK(remote(r, T.tab, TAB_PLE, { 1, 2, 3, 4, 5 }, ok) == T.want(TAB_PLE, { 1, 2, 3, 4, 5 }) && ok);
@@ -434,7 +441,7 @@ void test_checkpoint_read_before_written()
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	DiskStore s(d, 0, { 1 });
+	DiskStorage s(d, 0, { 1 });
 	Reads reads(s);
 	s.hold_writer(true);				// nothing is written until it is let go
 	const std::vector<char> want = bytes(3u << 20, 'b');
@@ -464,12 +471,12 @@ void test_incarnation_kept()
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	{
-		DiskStore s(d, 0, { 1 });
+		DiskStorage s(d, 0, { 1 });
 		CHECK(s.incarnation == 1);
 		s.incarnation_kept(7);
 		CHECK(s.incarnation == 7);
 	}
-	DiskStore s(d, 0, { 1 });
+	DiskStorage s(d, 0, { 1 });
 	CHECK(s.incarnation == 8);
 }
 
@@ -478,7 +485,7 @@ void test_checkpoint_dropped_or_put_again()
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	DiskStore s(d, 0, { 1 });
+	DiskStorage s(d, 0, { 1 });
 	Reads reads(s);
 	s.hold_writer(true);
 	CHECK(s.checkpoint_put(1, 0, 2, bytes(1000, 'c')));
@@ -510,9 +517,9 @@ void test_checkpoint_bounded()
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	DiskStore s(d, 0, { 1 });
+	DiskStorage s(d, 0, { 1 });
 	Reads reads(s);
-	const size_t most = s.max_unwritten = 3u << 20;	// a node's own (runtime/budget.h)
+	const size_t most = s.max_unwritten = 3u << 20;	// a node's own (runtime/node/budget.h)
 	s.hold_writer(true);
 	CHECK(s.checkpoint_put(1, 0, 1, bytes(most / 2, 'a')));
 	CHECK(!s.checkpoint_put(1, 0, 2, bytes(most / 2 + 1, 'b')));
@@ -538,7 +545,7 @@ void test_checkpoint_written_before_the_end()
 	CHECK(!d.empty());
 	const std::vector<char> want = bytes(3u << 20, 'e');
 	{
-		DiskStore s(d, 0, { 1 });
+		DiskStorage s(d, 0, { 1 });
 		s.max_unwritten = 4u << 20;		// both may wait
 		s.hold_writer(true);
 		CHECK(s.checkpoint_put(1, 0, 1, bytes(1u << 20, 'a')));
@@ -548,10 +555,10 @@ void test_checkpoint_written_before_the_end()
 	CHECK(file_is(d + "/n0/checkpoints/1_4_5", want));
 	FILE *f = fopen((d + "/n0/checkpoints/1_4_6.tmp").c_str(), "w");	// a write a kill cut short
 	CHECK(f && fputs("half", f) >= 0 && fclose(f) == 0);
-	DiskStore again(d, 0, { 1 });			// the next incarnation finds it, and not the half
+	DiskStorage again(d, 0, { 1 });			// the next incarnation finds it, and not the half
 	CHECK(again.incarnation == 2);
 	bool found = false;
-	for (const CheckpointHeld &h : again.held)
+	for (const StoredCheckpoint &h : again.held)
 		found = found || (h.req_id == 1 && h.shard == 4 && h.step == 5);
 	CHECK(found && again.held.size() == 2);
 	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
@@ -564,7 +571,7 @@ void test_checkpoint_at_rate()
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	DiskStore s(d, 0, { 1 }, Storage{ 10, 100 });	// 10 MB/s and 100 ms: 2 MB in 0.3 s
+	DiskStorage s(d, 0, { 1 }, StorageSpec{ 10, 100 });	// 10 MB/s and 100 ms: 2 MB in 0.3 s
 	Reads reads(s);
 	const std::vector<char> want = bytes(2000000, 'r');
 	s.hold_writer(true);
@@ -592,11 +599,11 @@ void test_checkpoint_read_stops_at_the_end()
 	CHECK(!d.empty());
 	const std::vector<char> want = bytes(2000000, 'e');
 	{
-		DiskStore s(d, 0, { 1 });
+		DiskStorage s(d, 0, { 1 });
 		CHECK(s.checkpoint_put(1, 0, 1, std::vector<char>(want)));
 		s.flush();
 	}
-	auto *s = new DiskStore(d, 0, { 1 }, Storage{ 1, 0 });
+	auto *s = new DiskStorage(d, 0, { 1 }, StorageSpec{ 1, 0 });
 	CHECK(s->held.size() == 1);
 	std::atomic<int> told{ 0 };
 	s->read_done = [&](uint32_t, int, int32_t, bool, std::vector<char> &&) { told++; };
@@ -680,8 +687,8 @@ void test_load_gathers_mapped()
 		spec.want = [](const std::string &) { return true; };
 		spec.repackable = [](const std::string &) { return false; };
 		spec.is_id = [](const std::string &) { return false; };
-		spec.cut = [](const std::string &name) {
-			return name == "t1" ? Cut{ 0, { { 512, 1024 } } } : Cut{};	// t0 whole: in mmap mode, mapped
+		spec.ranges = [](const std::string &name) {
+			return name == "t1" ? TensorRanges{ 0, { { 512, 1024 } } } : TensorRanges{};	// t0 whole: in mmap mode, mapped
 		};
 		spec.private_mem = priv;
 		fflush(stdout);
@@ -744,7 +751,7 @@ void test_plan_pad()
 	const std::string dev = "cache_kib 512\n";
 	const std::string pa = plan_with("pad 21.4 21.4 0.4\n" + dev),
 			  pb = plan_with("pad 21.4 22.4 0.4\n" + dev + "storage_mbs 20\nstorage_ms 0.5\n");
-	const Plan a = read_plan(pa), b = read_plan(pb);
+	const RunPlan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
 	CHECK(a.dev.ops == 21.4 && a.dev.sw == 21.4 && a.dev.gbs == 0.4 && a.dev.cache == 512 * 1024 &&
@@ -765,7 +772,7 @@ void test_plan_pad()
 	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
 	// the device's socket limits, bytes: both, above 0
 	const std::string ps = plan_with("socket_max 4194304 212992\n");
-	const Plan c = read_plan(ps);
+	const RunPlan c = read_plan(ps);
 	unlink(ps.c_str());
 	CHECK(c.sock.rmem == 4194304 && c.sock.wmem == 212992 && c.sock.said() && !a.sock.said());
 	CHECK(plan_refused(plan_with("socket_max 4194304\n")));
@@ -779,7 +786,7 @@ void test_plan_pad()
 // it, in its order, a prefix before each; what experiments.run reads
 void test_counts_line()
 {
-	Endpoint::Counts c;
+	Endpoint::EndpointCounts c;
 	c.in_tcp = 1;
 	c.lost = 9;
 	c.lost_at_cap = 2;
@@ -793,7 +800,7 @@ void test_counts_line()
 void test_plan_network()
 {
 	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\n"), pb = plan_with("");
-	const Plan a = read_plan(pa), b = read_plan(pb);
+	const RunPlan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
 	CHECK(a.link.mbit == 2.5 && a.link.datagram_max == 1400 && b.link.mbit == 100 && b.link.datagram_max == 1200);
@@ -818,34 +825,58 @@ float word(const std::vector<char> &b, size_t i)
 	return f;
 }
 
-void test_reduce_partials()
+// an all-reduce's arithmetic (base/reduce.h)
+void test_reduce()
 {
 	std::string why;
 	// in rank order, each added to the sum so far: 1 + 1e8 rounds to 1e8, so the first word is 0; the
 	// other way round, 1
 	const std::vector<std::vector<char>> p = { floats({ 1, 2 }), floats({ 1e8f, 3 }), floats({ -1e8f, 4 }) };
-	std::vector<char> s = reduce_partials(p, 8, false, why);
+	std::vector<char> s = reduce_floats(p, 8, why);
 	CHECK(why.empty() && s.size() == 8 && word(s, 0) == 0 && word(s, 1) == 9);
-	s = reduce_partials({ p[2], p[1], p[0] }, 8, false, why);
+	s = reduce_floats({ p[2], p[1], p[0] }, 8, why);
 	CHECK(word(s, 0) == 1 && word(s, 1) == 9);
 	// each node's own first, as it is, in rank order, then the rest added: a share and a logit each; shares alone
-	s = reduce_partials({ floats({ 5, 1 }), floats({ 6, 2 }), floats({ 7, 3 }) }, 4, false, why);
+	s = reduce_floats({ floats({ 5, 1 }), floats({ 6, 2 }), floats({ 7, 3 }) }, 4, why);
 	CHECK(s == floats({ 5, 6, 7, 6 }));
-	CHECK(reduce_partials({ floats({ 5, 1 }), floats({ 6, 2 }) }, 0, false, why) == floats({ 5, 1, 6, 2 }));
+	CHECK(reduce_floats({ floats({ 5, 1 }), floats({ 6, 2 }) }, 0, why) == floats({ 5, 1, 6, 2 }));
 	// a slice: its own rank's with that node's own before it
-	CHECK(reduce_partials({ floats({ 1 }), floats({ 9, 2 }), floats({ 3 }) }, 4, false, why) == floats({ 9, 6 }));
+	CHECK(reduce_floats({ floats({ 1 }), floats({ 9, 2 }), floats({ 3 }) }, 4, why) == floats({ 9, 6 }));
 	CHECK(why.empty());
+	// in slices: slice s of what is added (whole words, as even as they go), and the P slices of the sum, each its own
+	// rank's own bytes and then that slice of the partial sums added, joined, are the sum
+	CHECK(slice_of(40, 0, 3).at == 0 && slice_of(40, 0, 3).size == 12 && slice_of(40, 1, 3).at == 12 && slice_of(40, 2, 3).at == 24 &&
+	      slice_of(40, 2, 3).size == 16 && slice_of(6, 0, 2).size == 0 && slice_of(6, 1, 2).at == 0 && slice_of(6, 1, 2).size == 4);
+	{
+		std::vector<std::vector<char>> parts;
+		for (int k = 0; k < 3; k++) {
+			std::vector<float> f = { 100.0f + (float)k };	// its own
+			for (int i = 0; i < 10; i++)
+				f.push_back(i * 0.37f + k * 1e7f - (k == 2 ? 2e7f : 0));
+			parts.emplace_back((const char *)f.data(), (const char *)(f.data() + f.size()));
+		}
+		const std::vector<char> whole = reduce_floats(parts, 40, why);
+		std::vector<std::vector<char>> sums;
+		for (int sl = 0; sl < 3; sl++) {
+			const ByteRange r = slice_of(40, sl, 3);
+			std::vector<std::vector<char>> slices;
+			for (int k = 0; k < 3; k++) {
+				std::vector<char> d;
+				if (k == sl)
+					d.assign(parts[k].begin(), parts[k].begin() + 4);
+				d.insert(d.end(), parts[k].begin() + 4 + (long)r.at, parts[k].begin() + 4 + (long)(r.at + r.size));
+				slices.push_back(std::move(d));
+			}
+			sums.push_back(reduce_floats(slices, r.size, why));
+		}
+		CHECK(whole.size() == 3 * 4 + 40 && join_slices({ &sums[0], &sums[1], &sums[2] }, 4) == whole && why.empty());
+	}
 	// the head's: the highest logit, the lowest token of equals, whatever their order; a partner's partial sum is its
 	// rows' best and then its stages' shards', one after another
-	auto best = [](int32_t token, float logit) {
-		std::vector<char> b(8);
-		memcpy(b.data(), &token, 4);
-		memcpy(b.data() + 4, &logit, 4);
-		return b;
-	};
-	s = reduce_partials({ best(7, 1), best(8, 3), best(9, 3) }, 0, true, why);
+	auto best = [](int32_t token, float logit) { return best_bytes(BestToken{ token, logit }); };
+	s = best_of({ best(7, 1), best(8, 3), best(9, 3) }, why);
 	CHECK(s == best(8, 3));
-	CHECK(reduce_partials({ best(9, 3), best(8, 3), best(7, 1) }, 0, true, why) == best(8, 3));
+	CHECK(best_of({ best(9, 3), best(8, 3), best(7, 1) }, why) == best(8, 3));
 	auto cat = [](std::vector<std::vector<char>> bs) {
 		std::vector<char> o;
 		for (const auto &b : bs)
@@ -853,16 +884,16 @@ void test_reduce_partials()
 		return o;
 	};
 	const std::vector<char> partner = cat({ best(50, 2), best(3, 4), best(9, 4) });
-	CHECK(reduce_partials({ partner, best(60, 1) }, 0, true, why) == best(3, 4));
-	CHECK(reduce_partials({ best(60, 1), partner, best(2, 4) }, 0, true, why) == best(2, 4) && why.empty());
+	CHECK(best_of({ partner, best(60, 1) }, why) == best(3, 4));
+	CHECK(best_of({ best(60, 1), partner, best(2, 4) }, why) == best(2, 4) && why.empty());
 	// fewer bytes than are added, what is added not of floats, the head's not of bests of 8 bytes: none, and why
-	CHECK(reduce_partials({ floats({ 1 }), floats({ 1, 2 }) }, 8, false, why).empty() && !why.empty());
+	CHECK(reduce_floats({ floats({ 1 }), floats({ 1, 2 }) }, 8, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({ floats({ 1, 2 }), floats({ 1, 2 }) }, 6, false, why).empty() && !why.empty());
+	CHECK(reduce_floats({ floats({ 1, 2 }), floats({ 1, 2 }) }, 6, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, 0, true, why).empty() && !why.empty());
+	CHECK(best_of({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_partials({}, 0, false, why).empty() && why.empty());
+	CHECK(reduce_floats({}, 0, why).empty() && best_of({}, why).empty() && why.empty());
 }
 
 // the CPU's turns: by claim (fewer tokens, then the lower request), equal claims in the order they were
@@ -870,9 +901,9 @@ void test_reduce_partials()
 void test_turns()
 {
 	auto order_of = [](const std::vector<uint64_t> &claims) {
-		Turns cpu;
+		CpuTurns cpu;
 		std::vector<int> order;
-		cpu.lock(Turns::claim(1, 0));
+		cpu.lock(CpuTurns::claim(1, 0));
 		std::vector<std::thread> th;
 		for (int k = 0; k < (int)claims.size(); k++) {
 			th.emplace_back([&, k] {
@@ -887,25 +918,25 @@ void test_turns()
 			t.join();
 		return order;
 	};
-	const uint64_t a = Turns::claim(1, 7);
+	const uint64_t a = CpuTurns::claim(1, 7);
 	CHECK((order_of({ a, a, a, a }) == std::vector<int>{ 0, 1, 2, 3 }));
-	CHECK((order_of({ Turns::claim(8, 1), Turns::claim(1, 9), Turns::claim(8, 0), Turns::claim(1, 9), Turns::claim(4, 5) }) ==
+	CHECK((order_of({ CpuTurns::claim(8, 1), CpuTurns::claim(1, 9), CpuTurns::claim(8, 0), CpuTurns::claim(1, 9), CpuTurns::claim(4, 5) }) ==
 	       std::vector<int>{ 1, 3, 4, 2, 0 }));
-	CHECK(Turns::claim(1, 0xffffffffu) < Turns::claim(2, 0) && Turns::claim(0, 0) < Turns::claim(1, 0));
+	CHECK(CpuTurns::claim(1, 0xffffffffu) < CpuTurns::claim(2, 0) && CpuTurns::claim(0, 0) < CpuTurns::claim(1, 0));
 
-	Turns cpu;
+	CpuTurns cpu;
 	std::vector<int> order;
-	cpu.lock(Turns::claim(8, 3));
+	cpu.lock(CpuTurns::claim(8, 3));
 	const bool alone = !cpu.outranked();
 	std::thread later([&] {			// after the holder: no matter
-		cpu.lock(Turns::claim(8, 4));
+		cpu.lock(CpuTurns::claim(8, 4));
 		order.push_back(2);
 		cpu.unlock();
 	});
 	sleep_ns(20000000);
 	const bool behind = !cpu.outranked();
 	std::thread first([&] {			// before it
-		cpu.lock(Turns::claim(1, 9));
+		cpu.lock(CpuTurns::claim(1, 9));
 		order.push_back(1);
 		cpu.unlock();
 	});
@@ -944,9 +975,9 @@ void test_shard_server_ends()
 
 // ---- the protocol's network (endpoint.h), endpoints on one loop, on the loopback
 
-Plan plan_of(const std::vector<int> &ports)
+RunPlan plan_of(const std::vector<int> &ports)
 {
-	Plan p;
+	RunPlan p;
 	for (int pt : ports)
 		p.addr.push_back({ LO, pt });
 	return p;
@@ -992,7 +1023,7 @@ void test_messages_in_order()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
-	const Plan plan = plan_of({ pa, pb });
+	const RunPlan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
@@ -1015,7 +1046,7 @@ void test_to_itself()
 {
 	Loop loop;
 	const int pa = free_port();
-	const Plan plan = plan_of({ pa });
+	const RunPlan plan = plan_of({ pa });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
 	a.start();
@@ -1025,13 +1056,13 @@ void test_to_itself()
 	CHECK(intact(got[0], 5, 10) && a.connections_out() == 0);
 }
 
-// a node's datagrams that wait for its link up (Net::wake_at): the call comes at the time asked or a little after,
+// a node's datagrams that wait for its link up (NodeNetwork::wake_at): the call comes at the time asked or a little after,
 // in a pass of the loop, which wakes for it between its ticks; each time asked, a call
 void test_wake_at()
 {
 	Loop loop;
 	const int pa = free_port();
-	const Plan plan = plan_of({ pa });
+	const RunPlan plan = plan_of({ pa });
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	a.start();
 	std::vector<uint64_t> woken;
@@ -1053,7 +1084,7 @@ void test_port_closed()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
-	const Plan plan = plan_of({ pa, pb });
+	const RunPlan plan = plan_of({ pa, pb });
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	a.start();
 	const uint64_t t0 = now_ns();
@@ -1075,7 +1106,7 @@ void test_peer_starts_late()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
-	const Plan plan = plan_of({ pa, pb });
+	const RunPlan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	std::unique_ptr<Endpoint> b;
@@ -1098,7 +1129,7 @@ void test_reset()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
-	const Plan plan = plan_of({ pa, pb });
+	const RunPlan plan = plan_of({ pa, pb });
 	std::vector<Msg> got;
 	auto deliver = [&](Msg &&m) { got.push_back(std::move(m)); };
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
@@ -1130,7 +1161,7 @@ void test_budget()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
-	const Plan plan = plan_of({ pa, pb });
+	const RunPlan plan = plan_of({ pa, pb });
 	const int lfd = listen_on(LO, pb);	// the kernel takes the connection; nobody reads
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	a.start();
@@ -1161,7 +1192,7 @@ void test_out_small()
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port(), pc = free_port();
-	const Plan plan = plan_of({ pa, pb, pc });
+	const RunPlan plan = plan_of({ pa, pb, pc });
 	const int lb = listen_on(LO, pb), lc = listen_on(LO, pc);	// the kernel takes the connections; nobody reads
 	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
 	a.start();
@@ -1183,7 +1214,7 @@ void test_out_small()
 // (a node of the plan's layout, which has one; the others are taken for clients)
 struct Many {
 	std::vector<int> ports;
-	Plan plan;
+	RunPlan plan;
 	std::vector<int> got;
 	std::vector<std::unique_ptr<Endpoint>> e;
 	Many(Loop &loop, int n) : got(n, 0)
@@ -1250,7 +1281,7 @@ void test_udp_bufs()
 	const Link link;
 	const Settings set;
 	// a partial sum a token, what a stage hands on, the head's input
-	const UdpBufs b = udp_bufs(lay, link, set, 8192, 32768, 8192);
+	const UdpBuffers b = udp_bufs(lay, link, set, 8192, 32768, 8192);
 	// a chunk's input: 8 x 32 KiB, pieces of 1200; on a partner of the head, the 16 shards' of stage 0 its best
 	CHECK(b.in == (219 + 16 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
 	CHECK(b.out == (219 + 55 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);	// that to the next stage, a partial sum
@@ -1258,7 +1289,7 @@ void test_udp_bufs()
 	// bests, 136 bytes), more than the head's input elsewhere, 7 pieces
 	CHECK(b.multicast == (15 * 55 + 15 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
 	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
-	const UdpBufs one = udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768, 8192);
+	const UdpBuffers one = udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768, 8192);
 	CHECK(one.in == (219 + 13 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
 	CHECK(one.multicast == (7 + SMALL_DATAGRAMS) * DATAGRAM_CHARGE);
 	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram
@@ -1305,7 +1336,7 @@ void test_udp_bufs()
 	const bool forced = setsockopt(probe, SOL_SOCKET, SO_RCVBUFFORCE, &half, sizeof(half)) == 0;
 	close(probe);
 	for (int k = 0; k < 3; k++) {
-		UdpBufs big = b;
+		UdpBuffers big = b;
 		(k == 0 ? big.in : k == 1 ? big.out : big.multicast) = 4 * (k == 1 ? wmem : rmem);
 		const std::string why = udp_bufs_short(big);
 		CHECK(forced ? why.empty() : why.find(k == 1 ? "net.core.wmem_max" : "net.core.rmem_max") != std::string::npos);
@@ -1317,7 +1348,7 @@ void test_udp_bufs()
 	}
 	// the budget's check of the device's limits (bufs_over): the largest receive buffer, in or multicast, and the
 	// send buffer against them, and the TCP and fetch buffers; at the limits they fit
-	UdpBufs dev = b;
+	UdpBuffers dev = b;
 	dev.max = { b.multicast / 2, b.out / 2 };
 	CHECK(bufs_over(dev).empty() && udp_bufs_short(dev).empty());
 	dev.max.rmem = b.multicast / 2 - 1;
@@ -1358,7 +1389,7 @@ void test_client_address_carried()
 {
 	Loop loop;
 	const int p0 = free_port(), p1 = free_port(), pc = free_port(), pd = free_port();
-	const Plan plan = plan_of({ p0, p1 });		// nodes 0 and 1; clients 2, 3 and 4
+	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; clients 2, 3 and 4
 	std::vector<Msg> at0, at1, at2, at3;
 	auto into = [](std::vector<Msg> &v) { return [&v](Msg &&m) { v.push_back(std::move(m)); }; };
 	Endpoint n0(plan, 0, LO, p0, loop, into(at0)), n1(plan, 1, LO, p1, loop, into(at1));
@@ -1441,7 +1472,7 @@ int main()
 		{ "plan_pad", test_plan_pad },
 		{ "plan_network", test_plan_network },
 		{ "counts_line", test_counts_line },
-		{ "reduce_partials", test_reduce_partials },
+		{ "reduce", test_reduce },
 		{ "turns", test_turns },
 		{ "shard_server_ends", test_shard_server_ends },
 		{ "messages_in_order", test_messages_in_order },

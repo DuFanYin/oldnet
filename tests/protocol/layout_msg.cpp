@@ -1,6 +1,9 @@
-// The protocol's tests (main.cpp): the layout, a request's steps, the settings by name, the
-// messages packed.
+// The protocol's tests (main.cpp): the layout, the roles of a value's name, a request's steps, the settings by
+// name, the messages packed.
 #include "tests/protocol/harness.h"
+
+using namespace base;
+using namespace protocol;
 
 void test_layout()
 {
@@ -73,6 +76,71 @@ void test_layout()
 	      two.neighbours(0, 2) && !two.neighbours(0, 3));
 }
 
+// The roles of a value's name (value_roles.h), by the rules, on 3 stages of 2 shards: stage 0 is shards 0 and 1, stage 1
+// shards 2 and 3, the last stage shards 4 and 5; shard 4 is stage 0's partner, shard 5 stage 1's. Seen from shard 2
+// (stage 1, rank 0), and from the last stage's shards.
+void test_roles()
+{
+	const Layout lay = ring_layout(3, 2, 12, 2, 0);
+	const uint8_t H = HEAD_ALLREDUCE;
+	auto A = [](uint8_t j, int q, int i, uint8_t s = 0) { return ValueName{ V_PARTIAL, j, q, i, s }; };
+	auto Sum = [](uint8_t j, int g, int i, uint8_t s = 0) { return ValueName{ V_SUM, j, g, i, s }; };
+	auto Hid = [](int g, int i) { return ValueName{ V_HIDDEN, 0, g, i }; };
+	const ValueName Y{ V_TOKEN, 0, 0, 5 }, Req{ V_REQ, 0, 0, 0 }, X{ V_CHECKPOINT, 0, 2, 5 };
+	const ValueRoles r(lay, 2), r4(lay, 4), r5(lay, 5);
+	// who makes it: a partial sum its shard; a slice of the sum the shard of its rank (a sum whole nobody: it is put
+	// together of the partial sums, or of the slices); what a stage hands on that stage; a token the last stage
+	CHECK(r.makes(2, A(0, 2, 5)) && !r.makes(3, A(0, 2, 5)) && r.makes(3, Sum(0, 1, 5, 2)) && !r.makes(2, Sum(0, 1, 5, 2)));
+	CHECK(!r.makes(2, Sum(0, 1, 5)) && r.makes(2, Hid(1, 5)) && r.makes(3, Hid(1, 5)) && !r.makes(4, Hid(1, 5)));
+	CHECK(r.makes(4, Y) && r.makes(5, Y) && !r.makes(0, Y) && !r.makes(-1, A(0, 2, 5)) && !r.makes(2, Req));
+	// the stage whose step done shows it made: of the head's partial sums, the last stage (it sums them)
+	CHECK(r.made_stage(A(0, 2, 5)) == 1 && r.made_stage(A(H, 0, 5)) == 2 && r.made_stage(Sum(0, 1, 5, 1)) == 1);
+	CHECK(r.made_stage(Hid(0, 5)) == 0 && r.made_stage(Y) == 2 && r.made_stage(Req) == -1);
+	// who pushes it here: a partial sum's shard, a slice of the sum's rank's shard; the stage before's input, its
+	// shard of this rank; the head's input, this stage's partner; nobody a token or a sum whole
+	CHECK(r.sender(A(0, 3, 5)) == 3 && r.sender(Sum(0, 1, 5, 2)) == 3 && r.sender(Sum(0, 1, 5)) == -1);
+	CHECK(r.sender(Hid(0, 5)) == 0 && r.sender(Hid(2, 5)) == 5 && r.sender(Y) == -1);
+	// the shards an all-reduce adds, in order: its stage's; the head's, the last stage's
+	CHECK(r.adders(1, 0) == (std::vector<int32_t>{ 2, 3 }) && r.adders(1, H) == (std::vector<int32_t>{ 4, 5 }) &&
+	      r.adders(0, H) == (std::vector<int32_t>{ 4, 5 }));
+	// one all-reduce's values go as one, its sum whole; the sum of a partial sum, of its slice; what a sum stands for
+	CHECK(r.group(A(0, 3, 5, 1)) == Sum(0, 1, 5) && r.group(A(H, 0, 5)) == Sum(H, 2, 5) && r.group(Hid(0, 5)) == Hid(0, 5) &&
+	      r.group(Sum(0, 1, 5, 1)) == Sum(0, 1, 5, 1));
+	CHECK(r.sum_of(A(0, 3, 5, 1)) == Sum(0, 1, 5, 1) && r.sum_of(A(H, 1, 5)) == Sum(H, 2, 5));
+	CHECK(r.stands_for(Sum(0, 1, 5, 2)) == (std::vector<ValueName>{ A(0, 2, 5, 2), A(0, 3, 5, 2) }) &&
+	      r.stands_for(Sum(H, 2, 5)) == (std::vector<ValueName>{ A(H, 4, 5), A(H, 5, 5) }));
+	// the making order: by step; a partial sum before the slice of the sum its shard makes, before the next
+	// all-reduce; what the stage hands on after its all-reduces, a stage's partial sum of the head after that; at the
+	// last stage, the head's input before its partial sum of the head. Not pushed when made: a token, a sum whole, a
+	// checkpoint
+	CHECK(r.order(A(0, 2, 5)) < r.order(Sum(0, 1, 5, 1)) && r.order(Sum(0, 1, 5, 1)) < r.order(A(1, 2, 5)) &&
+	      r.order(A(1, 2, 5)) < r.order(Hid(1, 5)) && r.order(Hid(1, 5)) < r.order(A(H, 2, 5)) &&
+	      r.order(A(H, 2, 5)) < r.order(A(0, 2, 6)));
+	CHECK(r4.order(A(3, 4, 5)) < r4.order(Hid(2, 5)) && r4.order(Hid(2, 5)) < r4.order(A(H, 4, 5)));
+	CHECK(r.order(Y) == -1 && r.order(Sum(0, 1, 5)) == -1 && r.order(X) == -1);
+	// at a dead end: a step's values a state makes; not the head's input on another stage than the last, nor the head's
+	// partial sums, nor a token
+	CHECK(r.may_dead_end(A(0, 3, 5)) && r.may_dead_end(Sum(0, 1, 5, 1)) && r.may_dead_end(Hid(1, 5)) && r4.may_dead_end(Hid(2, 5)));
+	CHECK(!r.may_dead_end(Hid(2, 5)) && !r.may_dead_end(A(H, 0, 5)) && !r4.may_dead_end(A(H, 4, 5)) && !r.may_dead_end(Y));
+	// of the state: all but, on a stage before the last, the head's input and the node's own partial sum of the head
+	CHECK(!r.of_state(Hid(2, 5)) && !r.of_state(A(H, 2, 5)) && r.of_state(A(H, 3, 5)) && r.of_state(A(0, 2, 5)));
+	CHECK(r4.of_state(Hid(2, 5)) && r4.of_state(A(H, 4, 5)) && !r.head_input(Hid(1, 5)) && !r4.head_input(Hid(2, 5)));
+	// taken here: the stage before's output, the head's input; the other shards' partial sums of this stage, of this
+	// rank's slice; this stage's sums; the tokens. At the last stage, the head's of the shards it is the partner of
+	CHECK(r.taken_here(Hid(0, 5)) && !r.taken_here(Hid(1, 5)) && r.taken_here(Hid(2, 5)) && r.taken_here(Y));
+	CHECK(r.taken_here(A(0, 3, 5)) && !r.taken_here(A(0, 2, 5)) && !r.taken_here(A(0, 0, 5)) && r.taken_here(A(0, 3, 5, 1)) &&
+	      !r.taken_here(A(0, 3, 5, 2)) && !r.taken_here(A(H, 0, 5)));
+	CHECK(r.taken_here(Sum(0, 1, 5, 2)) && !r.taken_here(Sum(0, 0, 5)) && !r.taken_here(X) && !r.taken_here(Req));
+	CHECK(r4.taken_here(A(H, 0, 5)) && !r4.taken_here(A(H, 2, 5)) && r4.taken_here(A(H, 5, 5)) && r4.taken_here(Hid(1, 5)));
+	// pushed: a partial sum and a slice of the sum to the stage; the head's partial sum to the partner; what the stage
+	// hands on to the next stage's shard of this rank; the head's input to the stages this shard is the partner of
+	auto to = [](const ValueRoles::Route &x) { return std::make_pair(x.to_shard, x.to); };
+	using R = std::pair<bool, std::vector<int32_t>>;
+	CHECK(to(r.route(A(0, 2, 5))) == R(false, { 1 }) && to(r.route(Sum(0, 1, 5, 1))) == R(false, { 1 }));
+	CHECK(to(r.route(A(H, 2, 5))) == R(true, { 5 }) && to(r.route(Hid(1, 5))) == R(true, { 4 }));
+	CHECK(to(r4.route(Hid(2, 5))) == R(false, { 0 }) && to(r5.route(Hid(2, 5))) == R(false, { 1 }));
+}
+
 static std::vector<int> lengths(const RequestSteps &d)
 {
 	std::vector<int> v;
@@ -89,7 +157,7 @@ void test_request_steps()
 	CHECK(lengths(RequestSteps(129, 64)) == (std::vector<int>{ 64, 63, 2 }));
 	CHECK(lengths(RequestSteps(1, 64)) == (std::vector<int>{ 1 }));		// unless the prompt is one
 	CHECK(lengths(RequestSteps(3, 2)) == (std::vector<int>{ 3 }));
-	// pieces of 512 first, as one node would cut it: the 513th token is a piece of its own
+	// ubatches of 512 first, as one node would cut it: the 513th token is a ubatch of its own
 	const RequestSteps d(513, 64);
 	CHECK(d.M() == 9 && d.T(7) == 64 && d.T(8) == 1 && d.pos(8) == 512);
 	// the generated tokens: one step each, after the prompt's
@@ -129,7 +197,7 @@ void test_request_steps()
 	CHECK(lengths(RequestSteps(513, 64)) == want);
 }
 
-static bool same(const Record &a, const Record &b)
+static bool same(const NodeRecord &a, const NodeRecord &b)
 {
 	if (a.shard != b.shard || a.ready != b.ready || a.version != b.version || a.counter != b.counter || a.stores != b.stores ||
 	    a.checkpoints != b.checkpoints || a.requests.size() != b.requests.size() || a.heard.size() != b.heard.size())
@@ -140,7 +208,7 @@ static bool same(const Record &a, const Record &b)
 		    a.requests[i].getting != b.requests[i].getting)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
-		const HeardOf &x = a.heard[i], &y = b.heard[i];
+		const NeighbourReport &x = a.heard[i], &y = b.heard[i];
 		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
 		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
 		    x.said.usable != y.said.usable || x.said.getting != y.said.getting)
@@ -159,35 +227,35 @@ template <class F> static bool every_prefix_fails(const std::vector<char> &d, F 
 
 void test_packing()
 {
-	Record r;
+	NodeRecord r;
 	r.shard = 7;
 	r.ready = true;
 	r.version = 3u << 20 | 5;
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
-	r.checkpoints = { CheckpointSaid{ 1, 7, 0 }, CheckpointSaid{ 1, 3, 32, false } };
-	r.requests = { Said{ 1, 4, 17, true, true }, Said{ 2, 1ULL << 40, NO_STATE, false, false, true }, Said{ 9, 1, -1, true } };
-	r.heard = { HeardOf{ 4, 120, 3, true, 2u << 20 | 1, 41, true, Said{ 1, 4, 16, false, false, true } },
-		    HeardOf{ 6, -1, -1, false, 0, 0, false, Said{} } };
+	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
+	r.requests = { RequestStatus{ 1, 4, 17, true, true }, RequestStatus{ 2, 1ULL << 40, NO_STATE, false, false, true }, RequestStatus{ 9, 1, -1, true } };
+	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, false, true } },
+		    NeighbourReport{ 6, -1, -1, false, 0, 0, false, RequestStatus{} } };
 	// a whole state's copy where an all-reduce's number would be (allreduce_or_copy)
-	const std::vector<Name> names = { Name{ V_PARTIAL, 3, 5, 12 }, Name{ V_HIDDEN, 0, 2, 12 }, Name{ V_TOKEN, 0, 0, 30 },
-					  Name{ V_REQ, 0, 0, 0 }, Name{ V_STATE, 0, 4, 9, 0, 3 } };
-	Record r2;
-	std::vector<Name> names2;
+	const std::vector<ValueName> names = { ValueName{ V_PARTIAL, 3, 5, 12 }, ValueName{ V_HIDDEN, 0, 2, 12 }, ValueName{ V_TOKEN, 0, 0, 30 },
+					  ValueName{ V_REQ, 0, 0, 0 }, ValueName{ V_STATE, 0, 4, 9, 0, 3 } };
+	NodeRecord r2;
+	std::vector<ValueName> names2;
 	const std::vector<char> d = pack_record(r, names);
 	CHECK(unpack_record(d, r2, names2) && same(r, r2) && names2 == names);
 	CHECK(every_prefix_fails(d, [](const std::vector<char> &x) {
-		Record a;
-		std::vector<Name> b;
+		NodeRecord a;
+		std::vector<ValueName> b;
 		return unpack_record(x, a, b);
 	}));
-	CHECK(unpack_record(pack_record(Record{}), r2, names2) && same(Record{}, r2) && names2.empty());
+	CHECK(unpack_record(pack_record(NodeRecord{}), r2, names2) && same(NodeRecord{}, r2) && names2.empty());
 
 	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
 	// ... with an answer's bits on its kind too
-	CHECK(unpack_names(pack_names({ Name{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9, 0, 200 } }), names2) && names2.size() == 1 &&
+	CHECK(unpack_names(pack_names({ ValueName{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9, 0, 200 } }), names2) && names2.size() == 1 &&
 	      names2[0].copy == 200 && names2[0].allreduce == 0);
-	// a client's poll: the nodes it asks of, and the holders it tells (C2); no holders, no section of them
+	// a client's poll: the nodes it asks of, and the holders it tells; no holders, no section of them
 	PollData pd{ { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } } }, pd2;
 	const std::vector<char> pp = pack_poll(pd);
 	CHECK(unpack_poll(pp, pd2) && pd2.about == pd.about && pd2.holders == pd.holders);
@@ -197,7 +265,7 @@ void test_packing()
 	for (size_t k = 1; k < pp.size(); k++)	// a cut poll is refused, but where the holders would begin
 		CHECK(unpack_poll(std::vector<char>(pp.begin(), pp.begin() + k), pd2) == (k == 16));
 	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
-		std::vector<Name> b;
+		std::vector<ValueName> b;
 		return unpack_names(x, b);
 	}));
 
@@ -226,16 +294,16 @@ void test_packing()
 		return unpack_request(x, b);
 	}));
 
-	const std::vector<Keep> keep = { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, NO_STATE } };
-	std::vector<Keep> keep2;
+	const std::vector<StayingNode> keep = { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, NO_STATE } };
+	std::vector<StayingNode> keep2;
 	CHECK(unpack_keep(pack_keep(keep), keep2) && keep2 == keep);
 	CHECK(every_prefix_fails(pack_keep(keep), [](const std::vector<char> &x) {
-		std::vector<Keep> b;
+		std::vector<StayingNode> b;
 		return unpack_keep(x, b);
 	}));
 
 	// a count that the data cannot hold is refused, not allocated
-	Writer w;
+	WireWriter w;
 	w.put<int32_t>(INT32_MAX);
 	CHECK(!unpack_names(w.d, names2) && !unpack_keep(w.d, keep2));
 	w.d.clear();
@@ -244,9 +312,9 @@ void test_packing()
 
 	// a value's name in the header, with FINAL and AGAIN beside it (an all-reduce's number up to 255); the bits a
 	// value does not use (0x1000, 0x4000) stay clear
-	std::vector<Name> in_header = names;
-	in_header.push_back(Name{ V_SUM, 255, 3, 7 });
-	for (const Name &n : in_header)
+	std::vector<ValueName> in_header = names;
+	in_header.push_back(ValueName{ V_SUM, 255, 3, 7 });
+	for (const ValueName &n : in_header)
 		for (bool final : { false, true })
 			for (bool again : { false, true }) {
 				MsgHeader h{};
@@ -254,6 +322,42 @@ void test_packing()
 				CHECK(value_name(h) == n && ((h.flags & FINAL) != 0) == final && ((h.flags & AGAIN) != 0) == again &&
 				      (h.flags & 0x5000) == 0);
 			}
+
+	// the header's fields that mean something else by kind, and where they go on the wire: a duration (1 + whole
+	// milliseconds, 0: not said), a poll's and an assignment's fields, a value's aux and aux2
+	CHECK(ms_field(0) == 1 && ms_field(41) == 42 && ms_field(INT32_MAX) == INT32_MAX && ms_field(UINT64_MAX) == INT32_MAX);
+	CHECK(ms_said(0) == -1 && ms_said(-7) == -1 && ms_said(1) == 0 && ms_said(42) == 41 && ms_said(ms_field(1000)) == 1000);
+	for (const Poll &p : { Poll{ 17, 32, 16, 40, false }, Poll{ 0, -1, -1, -1, true } }) {
+		MsgHeader h{};
+		set_poll(h, p);
+		const Poll q = poll_of(h);
+		CHECK(h.step == p.number && h.pos == p.common && h.aux == p.below && h.aux2 == (uint32_t)(p.last + 1) &&
+		      h.flags == (p.done ? POLL_DONE : 0));
+		CHECK(q.number == p.number && q.common == p.common && q.below == p.below && q.last == p.last && q.done == p.done);
+	}
+	{
+		MsgHeader h{};
+		set_assign(h, Assignment{ 5, 3ULL << 32 | 7, -1 });
+		const Assignment a = assign_of(h);
+		CHECK(h.to == 5 && h.attempt == (3ULL << 32 | 7) && h.pos == -1 && a.shard == 5 && a.version == (3ULL << 32 | 7) &&
+		      a.fetch_from == -1);
+	}
+	{
+		const ValueName n{ V_PARTIAL, 2, 3, 9 };
+		MsgHeader h{};
+		set_name(h, n);
+		set_allreduces_done(h, 2);
+		set_top(h, 8);
+		CHECK(h.aux == 2 && allreduces_done(h) == 2 && in_turn_ms(h) == -1 && h.aux2 == 9 && top_of(h) == 8);
+		set_in_turn(h, 1500);	// its first piece sent in turn: aux says when the rest will have left
+		CHECK((h.flags & IN_TURN) && h.aux == 1501 && in_turn_ms(h) == 1500 && allreduces_done(h) == 0 && value_name(h) == n);
+		set_top(h, -1);
+		CHECK(h.aux2 == 0 && top_of(h) == -1);
+		set_made_in_attempt(h, true);	// a token's
+		CHECK(h.aux2 == 1 && made_in_attempt(h));
+		set_made_in_attempt(h, false);
+		CHECK(h.aux2 == 0 && !made_in_attempt(h));
+	}
 
 	// a message inside a relay
 	Msg m = make_msg((uint16_t)K_PULL, 3, 12, 5, 0);

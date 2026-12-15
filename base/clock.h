@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <ctime>
 
+namespace base {
+
 // CPU time of the calling thread (user and system), ns
 inline uint64_t thread_cpu_ns()
 {
@@ -28,3 +30,5 @@ inline void sleep_ns(uint64_t ns)
 	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {	// a signal: sleep the rest
 	}
 }
+
+}	// namespace base

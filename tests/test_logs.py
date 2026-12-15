@@ -31,6 +31,13 @@ class Counts(unittest.TestCase):
         self.assertEqual(list(c)[:2], ["in_tcp", "in_udp"])     # in the order written
         self.assertNotIn("pushed", counts_of(STEPS))
 
+    def test_old_names(self):
+        # a run's logs from before the counts were renamed: read under today's names
+        old = PROTOCOL.replace("pushed=384", "pushed=384 pushed_rule_l=9 caught_behind=2 pre_most=1")
+        c = counts_of(old)
+        self.assertEqual((c["pushed_late"], c["catch_ups"], c["prompts_held_most"], c["pushed"]), (9, 2, 1, 384))
+        self.assertNotIn("pushed_rule_l", c)
+
     def test_not_counts(self):
         client = NET.replace("node 0", "client 8")      # a client's: not a node's
         broken = PROTOCOL.replace("pushed=384", "pushed=x")     # cut or garbled: not a counts line
@@ -142,7 +149,7 @@ class StepTimes(unittest.TestCase):
 
 
 class Siblings(unittest.TestCase):
-    """the run's record of the other thread of each node thread's core (Noise's): flagged above 10% busy"""
+    """the run's record of the other thread of each node thread's core (HostNoise's): flagged above 10% busy"""
 
     @staticmethod
     def thread(cpu, sibling_busy, sibling_nodes=False):

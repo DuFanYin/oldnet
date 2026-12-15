@@ -3,6 +3,8 @@
 #pragma once
 #include <cstdint>
 
+namespace simulator {
+
 struct Rng {
 	uint64_t s;
 	explicit Rng(uint64_t seed = 0) : s(seed) {}
@@ -15,3 +17,5 @@ struct Rng {
 	}
 	double uniform() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
 };
+
+}	// namespace simulator

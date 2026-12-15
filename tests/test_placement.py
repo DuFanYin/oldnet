@@ -9,7 +9,7 @@ from fractions import Fraction
 
 from emulator.cpus import order
 from emulator.stats import parse_list
-from experiments.run.placement import NoRoom, calibration_core, emulated_nodes, interleaved, place, runner_cpus
+from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, interleaved, place, runner_cpus
 
 
 def host64():
@@ -71,7 +71,7 @@ class Place(unittest.TestCase, Common):
 
     def test_no_room(self):
         cpu = [1, 2, 3, 1, 2, 3, 1, 2]      # 8 of the emulator's nodes for 9 node processes
-        with self.assertRaises(NoRoom):
+        with self.assertRaises(NoRoomError):
             place(cpu, 9, 3, 3, 0)
 
 

@@ -19,7 +19,7 @@ split_breakdown(), split layers: the nodes of a stage step together, so per deco
 build, compute and waiting for the other nodes' partial results, each stage's time (the mean of its nodes'
 build + compute + waiting) and the rest of the time per token (passing the state between stages, the token to
 node 0 and node 0's next step to the rest of stage 0). The time per token ends when node 0 has the token's
-last piece from the network (MSG_TOKEN, one from each node of the last stage; its own, with one stage, is not
+last message from the network (MSG_TOKEN, one from each node of the last stage; its own, with one stage, is not
 timed). allreduce_breakdown(), each all-reduce at each node: from its own partial sum being ready (its first
 send of it) to the last of the others' partial sums read, split into waiting for the slowest node (the last of
 the others to be ready, after this one) and the network (from then to that partial sum read: sending it, P - 1
@@ -109,7 +109,7 @@ def node_steps(events):
     """Every node's steps as the trace has them: (seq, step, node) -> {"start", "build", "compute"
     (EV_STEP; EV_COMPUTE before 12-08), "graphs", "wait" (EV_ALLREDUCE; split layers, and every run since
     12-08), "pad", "mem" (EV_CPU, with the CPU padded)}, ns of wall clock; "n" steps under the key (a
-    prompt's pieces share step 0: their times add up, "start" is the first's)."""
+    prompt's parts share step 0: their times add up, "start" is the first's)."""
     st = {}
     for t, b, seq, step, a, kind, node in events:
         if kind not in (EV_STEP, EV_COMPUTE, EV_ALLREDUCE, EV_CPU):
@@ -154,7 +154,7 @@ def breakdown(run):
     fac = cap_factors(summary)
     sender = {}                                 # (sent_ns, seq, step, type) -> node
     fwd_in = {}                                 # (seq, step, node) -> (recv t, sent_ns)
-    tok_in = {}                                 # (seq, step) -> (recv t, sent_ns) of the token's last piece
+    tok_in = {}                                 # (seq, step) -> (recv t, sent_ns) of the token's last message
     for t, b, seq, step, a, kind, node in events:
         if kind == EV_SEND_START:
             sender[(t, seq, step, a)] = node

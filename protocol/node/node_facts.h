@@ -1,0 +1,49 @@
+// The node as a request's things read it (NodeFacts): its number, the shard it is on and whether it is ready there
+// (Membership's), the run's layout and settings, its clock (now, and the times a decision waits for: NodeClock::reached),
+// and what it has of the others: their records (Directory) and when each was last heard from (Contacts). Made once, by
+// the node's Membership; each field follows the node (a reference), so nothing is made again for a call. The rules read
+// the node through it too, and the one order in which this node asks nodes for a thing is of these facts (ask_order).
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <utility>
+#include <vector>
+
+#include "protocol/layout.h"
+#include "protocol/node/directory.h"
+#include "protocol/node/node_clock.h"
+#include "protocol/node/transport.h"
+#include "protocol/node/value_roles.h"
+#include "protocol/order.h"
+#include "protocol/settings.h"
+
+namespace protocol {
+
+struct NodeFacts {
+	const Layout &lay;
+	const Settings &set;
+	const int id;
+	const int &shard;	// -1: none
+	const bool &ready;
+	const NodeClock &clock;
+	const Directory &directory;
+	const Contacts &contacts;
+
+	uint64_t now() const { return clock.now(); }
+	// what a value's name says, seen from its shard (value_roles.h)
+	ValueRoles roles() const { return ValueRoles(lay, shard); }
+	// The one order in which nodes are asked for a thing, one at a time (protocol/order.h): those heard directly
+	// lately first, then those that have it by evidence (has: 2, it said so or sent pieces of it; 1, by its record or
+	// its shard), then those near (in this node's domain), then those not busy (a node that pushes what its
+	// shard makes: its link up carries that), then from where this node starts for the thing (thing: name_key of the
+	// value or the checkpoint)
+	std::vector<int> ask_order(std::vector<int> v, uint64_t thing, const std::function<int(int)> &has,
+				   const std::function<bool(int)> &busy) const
+	{
+		return protocol::ask_order(std::move(v), lay.N, order_start(id, thing),
+					   [this](int x) { return x < lay.N && contacts.of(x).both_ways(set, clock.now()); }, has,
+					   [&](int x) { return lay.same_domain(id, x); }, busy);
+	}
+};
+
+}	// namespace protocol

@@ -8,6 +8,10 @@
 
 #include "base/clock.h"
 
+using namespace base;
+
+namespace runtime {
+
 namespace {
 
 std::mutex mu;
@@ -43,3 +47,5 @@ void log_line(const std::string &line)
 		left -= (size_t)w;
 	}
 }
+
+}	// namespace runtime

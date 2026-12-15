@@ -1,13 +1,13 @@
 // A process's event loop: the one thread that runs its protocol (or client) and its network. It waits, in one
 // epoll (edge-triggered), for its sockets, for its timers' times, for the functions other threads post (an
 // eventfd) and for the process's signals (a signalfd: process.h). What reads and writes the sockets are
-// coroutines (Task) that wait for one of these at a time (Loop::wait) and are resumed from a list of the ready,
+// coroutines (LoopTask) that wait for one of these at a time (Loop::wait) and are resumed from a list of the ready,
 // one after another: nothing the loop runs blocks.
 //
 // A pass: the events that came, the timers due, the functions posted, then the coroutines these made ready;
-// then the tick, if its time has come. So what came before the tick's time is handled before the tick (R2), as
-// much of it as a pass reads: a connection's reader takes at most a budget of bytes a pass, then gives the
-// others their turn (endpoint.h).
+// then the tick, if its time has come. So what came before the tick's time is handled before the tick, as much of it as
+// a pass reads: a connection's reader takes at most a budget of bytes a pass, then gives the others their turn
+// (endpoint.h).
 //
 // Edge-triggered: a coroutine waits for a socket only after the call that needs it said EAGAIN, and reads until
 // it does (or gives up its turn, to read on without waiting).
@@ -26,43 +26,45 @@
 
 #include "runtime/net.h"
 
-struct Tasks;
+namespace runtime {
+
+struct LoopTasks;
 
 // one wait of a coroutine: woken by the first of what it waits for
-struct Wait {
+struct LoopWait {
 	std::coroutine_handle<> h;	// the coroutine waiting; null before it waits and once it is gone
 	bool woken = false, timed_out = false;
 };
 
 // what one coroutine may be told (Loop::notify): it wakes the coroutine waiting on it, if one is
-struct Event {
-	std::shared_ptr<Wait> w;
+struct LoopEvent {
+	std::shared_ptr<LoopWait> w;
 };
 
 // what a wait is for: any of them wakes it
-struct Watch {
+struct LoopWatch {
 	int readable = -1;	// a socket (Loop::add) readable, hung up or in error
 	int writable = -1;	// a socket writable (a connect over), or in error
-	Event *event = nullptr;
+	LoopEvent *event = nullptr;
 	uint64_t until = 0;	// a time (now_ns): woken timed out
 	bool yield = false;	// at once, after the others ready: a turn given up
 };
 
 // co_await loop.wait(watch): false if it timed out
-struct Await {
-	std::shared_ptr<Wait> w;
+struct LoopAwait {
+	std::shared_ptr<LoopWait> w;
 	bool await_ready() const noexcept { return false; }
 	void await_suspend(std::coroutine_handle<> h) noexcept { w->h = h; }
 	bool await_resume() const noexcept { return !w->timed_out; }
-	~Await()
+	~LoopAwait()
 	{
 		if (w)
 			w->h = nullptr;
 	}
 };
 
-// a coroutine the loop runs: given to a Tasks, which owns it until it ends
-struct Task {
+// a coroutine the loop runs: given to a LoopTasks, which owns it until it ends
+struct LoopTask {
 	struct promise_type;
 	std::coroutine_handle<promise_type> h;
 };
@@ -84,8 +86,8 @@ struct Loop {
 	void on_signal(std::function<void(int)> f);	// the signals process_setup() blocked, as they come
 	void add(int fd);		// a socket coroutines wait on
 	void remove(int fd);		// before it is closed: whoever waits on it is woken
-	Await wait(const Watch &w);
-	void notify(Event &e);
+	LoopAwait wait(const LoopWatch &w);
+	void notify(LoopEvent &e);
 
 	// told of an event or tick that held the thread slow_ns or more (how long, whether a tick):
 	// while it runs, nothing else the process got is looked at
@@ -98,30 +100,30 @@ struct Loop {
 	void log_slow(const std::string &who, std::function<void(const std::string &)> log);
 
 private:
-	friend struct Tasks;
-	struct Fd {
+	friend struct LoopTasks;
+	struct LoopFd {
 		uint32_t gen = 0;	// in the epoll's data: an event of a socket closed since wakes nothing
-		std::shared_ptr<Wait> rd, wr;
+		std::shared_ptr<LoopWait> rd, wr;
 	};
-	struct Timer {
+	struct LoopTimer {
 		uint64_t t, seq;
-		std::shared_ptr<Wait> w;
-		bool operator>(const Timer &o) const { return t != o.t ? t > o.t : seq > o.seq; }
+		std::shared_ptr<LoopWait> w;
+		bool operator>(const LoopTimer &o) const { return t != o.t ? t > o.t : seq > o.seq; }
 	};
 	int ep = -1, efd = -1, sfd = -1;
-	std::unordered_map<int, Fd> fds;
+	std::unordered_map<int, LoopFd> fds;
 	uint32_t gens = 0;
 	uint64_t seq = 0;
-	std::priority_queue<Timer, std::vector<Timer>, std::greater<Timer>> timers;
+	std::priority_queue<LoopTimer, std::vector<LoopTimer>, std::greater<LoopTimer>> timers;
 	std::multimap<uint64_t, std::function<void()>> calls;	// at(): by when
-	std::vector<std::shared_ptr<Wait>> ready;
+	std::vector<std::shared_ptr<LoopWait>> ready;
 	std::mutex mu;
 	std::vector<std::function<void()>> posted;	// under mu
 	std::function<void(int)> signal_f;
 	bool stopped = false;
 
-	void wake(const std::shared_ptr<Wait> &w, bool timed_out);
-	void ready_now(const std::shared_ptr<Wait> &w);
+	void wake(const std::shared_ptr<LoopWait> &w, bool timed_out);
+	void ready_now(const std::shared_ptr<LoopWait> &w);
 	void pass(uint64_t until);
 	void held(uint64_t ns, bool tick)
 	{
@@ -131,12 +133,12 @@ private:
 };
 
 // The coroutines one owner started (Endpoint): those not ended are destroyed with it, before what they use is.
-struct Tasks {
-	explicit Tasks(Loop &l) : loop(l) {}
-	~Tasks() { clear(); }
-	Tasks(const Tasks &) = delete;
-	Tasks &operator=(const Tasks &) = delete;
-	void spawn(Task t);		// it starts in the loop's next pass
+struct LoopTasks {
+	explicit LoopTasks(Loop &l) : loop(l) {}
+	~LoopTasks() { clear(); }
+	LoopTasks(const LoopTasks &) = delete;
+	LoopTasks &operator=(const LoopTasks &) = delete;
+	void spawn(LoopTask t);		// it starts in the loop's next pass
 	void clear();			// those not ended, destroyed
 	size_t size() const { return live.size(); }
 
@@ -144,10 +146,10 @@ struct Tasks {
 	std::unordered_set<void *> live;
 };
 
-struct Task::promise_type {
-	Tasks *owner = nullptr;
-	std::shared_ptr<Wait> start;
-	Task get_return_object() { return Task{ std::coroutine_handle<promise_type>::from_promise(*this) }; }
+struct LoopTask::promise_type {
+	LoopTasks *owner = nullptr;
+	std::shared_ptr<LoopWait> start;
+	LoopTask get_return_object() { return LoopTask{ std::coroutine_handle<promise_type>::from_promise(*this) }; }
 	std::suspend_always initial_suspend() noexcept { return {}; }
 	struct Final {
 		bool await_ready() noexcept { return false; }
@@ -167,3 +169,5 @@ struct Task::promise_type {
 			start->h = nullptr;
 	}
 };
+
+}	// namespace runtime

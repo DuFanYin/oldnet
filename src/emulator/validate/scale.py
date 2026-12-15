@@ -97,7 +97,7 @@ def main():
     a = ap.parse_args()
     h.needs_root_and_nothing_up("emulator.validate.scale")
     h.end_on("emulator.validate.scale")
-    t = h.Test("scale-idle", "emulator")
+    t = h.ExperimentTest("scale-idle", "emulator")
     t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each; access switches of {a.leaf_size} nodes, "
           f"{a.spines} spines for leaf-spine")
     t.data["runs"] = []

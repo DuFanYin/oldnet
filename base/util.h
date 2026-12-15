@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <string>
 
+namespace base {
+
 [[noreturn]] inline void die(const char *fmt, ...)
 {
 	va_list ap;
@@ -38,3 +40,5 @@ inline std::string strf(const char *fmt, ...)
 	va_end(ap);
 	return s;
 }
+
+}	// namespace base

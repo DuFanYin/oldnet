@@ -7,6 +7,8 @@
 #   sims      the simulation's 13 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
 #             runs/check/<name>/sim/: with <base dir> (another check's sim/, or sim_outputs.sh's out dir), each
 #             must be the same as the base's, byte for byte (jobs names the binary: not compared)
+#   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a client
+#             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of a topology's config
@@ -106,6 +108,14 @@ if [ $built -eq 1 ]; then
 else
 	say ctest FAIL "not built"
 	say sims FAIL "not built"
+fi
+
+uv run python tests/layers.py > "$O/layers.out" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+	say layers PASS "$(tail -1 "$O/layers.out" | sed 's/^layers: //')"
+else
+	say layers FAIL "exit $rc ($O/layers.out)"
 fi
 
 uv run --group lint ruff check > "$O/ruff.out" 2>&1

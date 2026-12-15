@@ -18,7 +18,7 @@ The model is cut two ways.
 
 A run therefore has S = G × P shards, numbered q = g × P + k. The layout used most is 14 × 16, which gives 224 shards. With P = 1 nothing is split, and the stages simply form a pipeline.
 
-Besides its layers, every shard holds a slice of the **output head**, the final layer that turns the model's last hidden state into a score for each word of the vocabulary.
+Besides its layers, every shard holds a range of the rows of the **output head**, the final layer that turns the model's last hidden state into a score for each word of the vocabulary.
 
 ### Nodes
 
@@ -62,7 +62,7 @@ The C++ has four parts, each with a single concern:
 | `runtime/` | runs the protocol and the model in real processes on a real network | |
 | `simulator/` | runs a whole network in one process, with a simulated network and compute | |
 
-Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has programs that check and measure the model, and `tests/` has the tests. Includes are written from the repository's root (`"protocol/node.h"`). One `CMakeLists.txt` builds everything into `build/`, and `ctest` in `build/` runs the test programs.
+Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has programs that check and measure the model, and `tests/` has the tests. Each of the five folders is a namespace of its own (`base`, `model`, `protocol`, `runtime`, `simulator`; not nested by subfolder): a header names what it uses of another with that namespace (`protocol::Msg`), and a `.cpp` file may use the namespaces it includes (`using namespace protocol;`); `tools/` and `tests/` have none of their own, and `main()` is global. Includes are written from the repository's root (`"protocol/node/node.h"`); `tests/layers.py` checks that each folder includes only the folders under it. Each part's directory has a `CMakeLists.txt` listing its own sources and the parts it uses; the one at the root holds what they share and builds everything into `build/`. `ctest` in `build/` runs the tests.
 
 ### base/: helpers for every part (headers only)
 
@@ -70,21 +70,47 @@ Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has
 |---|---|
 | `util.h` | fatal errors (`die`) and formatted strings (`strf`) |
 | `clock.h` | the monotonic clock, a thread's CPU time, sleeping |
-| `device.h` | the device a node stands for: its CPU, memory, cache and storage speeds (`Device`, `Storage`) |
+| `device.h` | the device a node stands for: its CPU, memory, cache and storage speeds (`Device`, `StorageSpec`) |
+| `reduce.h` | an all-reduce's arithmetic, which the compute, the protocol and the simulator share: how partial sums make the sum, how the head's bests make the token, how a sum is cut into slices and put back together |
 
 ### model/: the model on one node
+
+A step goes through four layers, each a folder that uses only the ones before it: `model/` itself holds the model and what a node holds of it, `model/graph/` a step's mathematics as graphs, `model/run/` what runs a step, and `model/cost/` what it costs. `tests/layers.py` checks it, and the order of the files within each folder.
+
+#### model/: the model and a node's share
 
 | file | what |
 |---|---|
 | `gguf_model` | reads the model's GGUF files and their metadata |
-| `weights` | a node's weights: loaded, repacked, and sliced when layers are split |
+| `hparams` | the model's hyper-parameters as its GGUF gives them, checked against what the engine implements |
+| `weights` | a node's weights: loaded, repacked, and cut to the node's ranges when layers are split |
+| `model_shard` | what a node holds of the model: its layers, its rows of the output head, its share of split layers (`ShardSpec`, `ModelShard`), worked out in one place |
 | `tables` | the two tables read a few rows at a time, from the model's files or from another node |
-| `model` | the model's hyper-parameters, loading a node's slice, adding partial sums (`reduce_partials`), a request's state on the node (`State`) |
+| `model` | the weights a node holds, and a request's state on the node (`SequenceState`) |
+| `stage_plan` | a stage's step cut into graphs at its all-reduces, in the order the step runs them (`StagePlan`) |
+
+#### model/graph/: a step's mathematics
+
+| file | what |
+|---|---|
+| `inputs` | what a step's graphs read that is made on the host: the positions, the cells attention reads and its mask, QSA's inputs, the table rows a step reads, this node's experts of the router's choice |
 | `graph` | the model's operations, built on ggml (the same computation as llama.cpp) |
-| `runner` | runs one step (`Runner`). With split layers, a step is cut into graphs at each all-reduce |
-| `built.h` | one built graph with its inputs and outputs (`Built`) |
-| `graph_cache` | which graphs a `Runner` keeps for reuse between steps (`GraphCache`) |
+| `built.h` | one built graph with its inputs and outputs (`BuiltGraph`), and what builds it (`GraphBuilder`) |
+| `subgraph` | the graph of each subgraph of a stage's plan: which operations, on which inputs, giving what |
+
+#### model/run/: running a step
+
+| file | what |
+|---|---|
 | `pad` | makes a fast host behave like a slower device, by charging each operation the device's time and sleeping until it is due |
+| `row_reader` | a step's table rows, read where they are, and the next step's read ahead (`RowReader`) |
+| `graph_cache` | which graphs a `Runner` keeps for reuse between steps (`GraphCache`) |
+| `runner` | runs one step (`Runner`): walks the stage's plan, builds each subgraph's graph or runs a kept one, and does the all-reduces between them |
+
+#### model/cost/: what it costs
+
+| file | what |
+|---|---|
 | `graph_sizes` | measures how much memory each graph takes, by building it without computing anything |
 | `budget` | how much memory a node of a given layout needs, item by item, and how to divide the layers among the stages |
 
@@ -92,23 +118,53 @@ Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has
 
 [protocol.md](protocol.md) explains the rules.
 
+The protocol has two actors, the nodes and a request's client, which talk only by messages. `protocol/node/` is a node, `protocol/client/` the client, and `protocol/` itself holds what both use: a run's layout and settings, and the messages on the wire. Neither actor includes the other's files, and the shared ones include neither (`tests/layers.py` checks it).
+
+#### protocol/node/: a node
+
+A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-on-a-node-and-on-a-client)). A thing's state is private: only its own methods change it. A request's things read only what they are given and send nothing; the rules read and write them and send; the core takes the events and calls them in order, and alone calls the compute side. The files are in one line, each including only those below it (`tests/layers.py`); here from the top.
+
 | file | what |
 |---|---|
-| `node.h`, `node.cpp` | a node's protocol (`NodeProtocol`): its rules and the events it handles |
-| `client.h`, `client.cpp` | a request's client (`ClientProtocol`): polling the nodes and the two decisions |
-| `io.h` | what the protocol needs from outside: the network (`Net`), the compute (`Compute`), the storage (`Store`) |
-| `request.h` | a request as a node sees it (`RequestState`) |
-| `steps.cpp` | computing steps and their all-reduces |
-| `values.cpp` | keeping values, pulling missing ones, and handing them to whoever pulls them |
+| `node.h`, `node.cpp` | the node, the core (`Node`): the events in, the tick, a request's life. Its other files go by the kind of event: `node_records.cpp` (records, assignments, loading), `node_values.cpp` (a value that came, the values kept), `node_compute.cpp` (computing a step), `node_states.cpp` (whole states and checkpoints) |
+| `pulling.h`, `pulling.cpp` | asking for the values a request waits for, in the one order (`Pulling`) |
+| `bulk_pulling.h`, `bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a whole state's pieces a window at a time, whom a checkpoint is asked of, a whole state asked of the nodes of the shard (`BulkPulling`) |
+| `pull_serving.h`, `pull_serving.cpp` | answering a pull, and giving a whole state (`PullServing`) |
+| `pushing.h`, `pushing.cpp` | sending what the node made to those who will need it, and a checkpoint's copies to its storers (`Pushing`) |
+| `prompt_admission.h`, `prompt_admission.cpp` | how many requests stage 0 lets into their prompt at once (`PromptAdmission`) |
+| `membership.h`, `membership.cpp` | where the node is: its shard, its record and telling it, an assignment's checks, loading (`Membership`) |
+| `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: who pushes what to whom, where its state comes from, what it waits for |
+| `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the snapshot being taken (`PendingSnapshot`), the checkpoint taken and its copies (`Checkpointing`), a whole state given (`StateTransfer`), where its own state comes from (`StateRecovery`) |
+| `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
+| `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens and where each went (`KeptValues`), promises (`Promises`), receivers shown late (`LateReceivers`) |
+| `peer_progress.h`, `peer_progress.cpp` | how far the others are in a request: their records of it, the last stage's step (`PeerProgress`) |
+| `value_wait.h`, `value_wait.cpp` | what a request waits for: values coming in pieces (`IncomingValues`), the nodes asked (`AskedPeers`), the wait and its missing values (`ValueWait`, `MissingValue`) |
+| `node_facts.h` | the node's facts as a request's things and the rules read them (`NodeFacts`, made by `Membership`): its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts, and the one order |
+| `stored_checkpoints.h`, `stored_checkpoints.cpp` | the checkpoints the node's storage holds, and those being read (`StoredCheckpoints`) |
+| `transport.h`, `transport.cpp` | getting there: one message, a value in pieces, through a third node, at the pace of the node's link (`Transport`); when each node and client was heard from (`Contacts`) |
+| `directory.h`, `directory.cpp` | the other nodes' records it has, and the exchange that keeps directories alike (`Directory`) |
+| `node_log.h`, `node_log.cpp` | the node's log and counts (`NodeLog`, `NodeCounts`) |
+| `node_clock.h` | now, and the earliest time something is due (`NodeClock`) |
+| `value_roles.h`, `value_roles.cpp` | who makes each value, who pushes it to whom, and what each shard takes, from the value's name and the layout (`ValueRoles`) |
+
+#### protocol/client/: a request's client
+
+| file | what |
+|---|---|
+| `client.h`, `client.cpp` | a request's client, the core (`Client`): the events, polling, handing the request in, the two decisions, sending; the tokens it collects (`CollectedTokens`) |
+| `decisions.h`, `decisions.cpp` | the two decisions: each period's summary of the shards from its view, on which Recompute decides (`ShardSummary`), and the assignments sent (`Assignments`) |
+| `node_view.h`, `node_view.cpp` | what the client has of the nodes (`NodeView`) and a period's view of them (`View`), the dead ends it remembers (`RememberedDeadEnds`), when it polls each node (`PollSchedule`) |
+
+#### protocol/: what nodes and clients share
+
+| file | what |
+|---|---|
+| `common_checkpoint.h` | the common checkpoint and the level below it (`CommonCheckpoint`), a node's and the client's alike |
+| `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`) |
 | `order.h` | the one order in which a node picks whom to ask for something (`ask_order`) |
 | `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces and putting it back together |
-| `record.cpp` | a node's record, and how records spread |
-| `directory.h`, `directory.cpp` | what a node knows of the other nodes' records (`Directory`) |
-| `push.cpp` | which node of a shard pushes which values |
 | `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other |
-| `checkpoints.cpp` | checkpoints, so a recomputed request resumes from a saved step |
 | `link.h`, `link.cpp` | a node's network link and how full it is in each direction |
-| `admit.cpp` | how many requests stage 0 lets into their prompt at once |
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`) |
 | `request_steps.h`, `request_steps.cpp` | how a request's tokens are cut into steps |
@@ -117,42 +173,67 @@ Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has
 
 ### runtime/: the protocol in real processes
 
-These build two libraries. `runtime` holds what clients need too. `node` holds what only a node needs, and it alone links the model.
+A run has two kinds of process, as the protocol has two actors: the nodes, and a request's client. `runtime/` itself holds what both need, the library `runtime`. `runtime/node/` is a node's own: the library `node`, which alone links the model, and the `compute-node` program. `runtime/client/` is the `client` program. The client includes nothing of a node's (`tests/layers.py` checks it).
+
+#### runtime/node/: a node
 
 | file | what |
 |---|---|
 | `node.cpp` | the `compute-node` program; it stops cleanly when asked, whatever it is doing |
-| `client.cpp` | the `client` program: one request's client |
 | `budget` | a node's memory, item by item (`Budget`); a node whose budget does not fit its device does not start |
 | `compute` | the compute side: one thread per request, the all-reduces, saving and restoring states |
 | `shard` | loading the node's shard, from its storage or over the network |
-| `turns` | sharing the node's one CPU between steps (`Turns`) |
+| `cpu_turns` | sharing the node's one CPU between steps (`CpuTurns`) |
+| `disk_storage` | a node's storage: the shards it keeps and its checkpoints (`DiskStorage`) |
+| `fetch` | fetching a shard's weights from another node |
+| `rows` | asking another node for table rows, and answering such requests |
+| `mem.h` | memory allocator settings for a node with little memory |
+
+#### runtime/client/: a request's client
+
+| file | what |
+|---|---|
+| `client.cpp` | the `client` program: one request's client |
+
+#### runtime/: what every process needs
+
+| file | what |
+|---|---|
 | `endpoint` | the process's network connections, each kept within a memory budget |
 | `loop` | the single thread that runs the protocol and its network |
 | `net` | sockets: TCP, UDP, multicast |
 | `log` | the process's log, and the counters it reports |
 | `process` | what a node's or client's process does at start and at exit |
-| `store` | a node's storage: the shards it keeps and its checkpoints |
-| `fetch` | fetching a shard's weights from another node |
-| `rows` | asking another node for table rows, and answering such requests |
-| `plan` | the plan file that every node and client of a run reads |
-| `mem.h` | memory allocator settings for a node with little memory |
+| `run_plan` | the run plan that every node and client of a run reads (`RunPlan`) |
 
 ### simulator/: the protocol of a whole run in one process
 
 The simulator runs every node and client of a network in one process, in virtual time, with a simulated network and a stand-in for the model. It runs the same protocol code as the real nodes. [simulation.md](simulation.md) explains it.
 
+The simulator is in three layers, each a folder that uses only the ones before it: `simulator/` itself is the world (the hosts, their storage and compute, the network), `simulator/judge/` the judge, which reads a world and never changes it, and `simulator/runs/` what builds worlds, puts faults on them and reports. `tests/layers.py` checks it, and the order of the files within each folder.
+
 | file | what |
 |---|---|
-| `main.cpp`, `options.cpp` | the `simulate` program and its options |
-| `simulation.h`, `simulation.cpp` | one simulated run: every node, client and its storage |
 | `scheduler.h` | virtual time: one ordered queue of events |
 | `rng.h` | random draws, all from the run's seed |
-| `fake_net.h`, `fake_net.cpp` | the simulated network: links, switches, connections, and faults on them |
-| `fake_compute.cpp`, `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
+| `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
+| `fake_network.h`, `fake_network.cpp` | the simulated network: links, switches, connections, and faults on them |
+| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives) |
+| `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
+| `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
+| `world.h`, `world.cpp` | the world: every node and client on the network, the faults' operations, and what watches it |
+
+| `judge/` | what |
+|---|---|
+| `facts.h`, `facts.cpp` | the judge's facts of a world: who holds a usable state, the fixed point, the judge's times |
+| `judge.h`, `judge.cpp` | the judge as a run goes: each recomputation, each assignment, every second |
+| `invariants.cpp` | the checks at the end of a run |
+
+| `runs/` | what |
+|---|---|
+| `main.cpp`, `options.cpp`, `simulate.h` | the `simulate` program, its options, and what its parts share |
 | `faults.cpp` | the faults given to a run |
 | `run.cpp` | building a run, running it to the end, and judging it |
-| `invariants.cpp`, `judge.cpp` | the checks at the end of a run |
 | `suite.cpp` | the hand-written scenarios, each with its expected outcome |
 | `random.cpp` | runs with faults drawn at random from a seed |
 | `net_check.cpp`, `judge_check.cpp` | self-checks of the simulated network and of the judge |
@@ -176,7 +257,8 @@ The simulator runs every node and client of a network in one process, in virtual
 | `runtime_tests.cpp` | `runtime-tests`: the runtime's parts that need no model |
 | `model_tests.cpp` | `model-tests`: the model's parts that need no model file |
 | `test_*.py` | the Python unit tests |
-| `check.sh` | the whole check of a change: build, tests, the simulator's standard outputs, lint, and optionally the model and four local runs |
+| `layers.py` | checks that each folder of the C++ includes only the folders under it: the model and the protocol know nothing of each other, nor a node's protocol and a client's; within the model, the simulator, a node's protocol and a client's, each file includes only those below it |
+| `check.sh` | the whole check of a change: build, tests, the simulator's standard outputs, `layers.py`, lint, and optionally the model and four local runs |
 | `sim_outputs.sh` | produces the simulator's 13 standard outputs. A change that keeps the protocol's behaviour must leave them byte for byte the same |
 
 ### Around it

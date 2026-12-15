@@ -1,0 +1,220 @@
+// The simulation of a run (docs/simulation.md): the hosts (every node's process, its protocol, its compute side,
+// its storage, its power; the requests' clients) on a fake network (fake_network.h), in virtual time (scheduler.h); the
+// faults. One thread, the events in the scheduler's order, every random draw from the seed (a stream of
+// its own for each use, rng.h): the same seed gives the same run, event for event. What watches it as it runs (the
+// judge, simulator/judge/) is told through a Watcher, and changes nothing of it.
+//
+// A node's storage writes its checkpoints and reads them back one at a time, each its latency and its bytes at its
+// rate (WorldConfig::storage, base/device.h's StorageSpec, as the runtime charges a device's), off the node's loop.
+// Faults: a node's power off (its packets vanish), its restart (memory empty, storage as it was), a
+// node stopped (its kernel still takes its messages; it and its compute go on when it runs again), and the
+// network's (fake_network.h): a switch down, cuts.
+//
+// What the world's parts stand on: world_environment.h; a node's devices: fake_storage.h, fake_compute.h; the fake model:
+// fake_model.h.
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "protocol/client/client.h"
+#include "protocol/node/node.h"
+#include "simulator/fake_compute.h"
+#include "simulator/fake_network.h"
+#include "simulator/fake_storage.h"
+#include "simulator/world_environment.h"
+
+namespace simulator {
+
+// What watches the world as it runs (the judge, simulator/judge/judge.h): told of a recomputation, of an assignment a
+// node takes in, and every second. The world reads nothing of it: with one or without, the run is the same.
+struct Watcher {
+	// a client is about to recompute a request because of those shards: the run's k-th recomputation
+	virtual void recomputing(int client, const std::vector<int> &shards, int k) = 0;
+	// a node is about to take in an assignment (nullptr: a message passed on that is none), then (assigned) it took
+	// one, from node `by`, that moved it off shard was_on
+	virtual void assigning(int node, const protocol::Msg *assign) = 0;
+	virtual void assigned(int node, int was_on, int by) = 0;
+	virtual void second() = 0;
+
+protected:
+	~Watcher() = default;
+};
+
+// n T's made in place at once, the i-th from the arguments and i, and never added to, taken away or moved: what holds
+// a T's address keeps it. A std::vector reserved for all of them before the first, so indexed as one is.
+template <class T>
+class FixedArray {
+public:
+	template <class... A>
+	FixedArray(int n, A &...a)
+	{
+		v.reserve(n);
+		for (int i = 0; i < n; i++)
+			v.emplace_back(a..., i);
+	}
+	FixedArray(const FixedArray &) = delete;
+	FixedArray &operator=(const FixedArray &) = delete;
+	T &operator[](size_t i) { return v[i]; }
+	const T &operator[](size_t i) const { return v[i]; }
+	size_t size() const { return v.size(); }
+	typename std::vector<T>::iterator begin() { return v.begin(); }
+	typename std::vector<T>::iterator end() { return v.end(); }
+	typename std::vector<T>::const_iterator begin() const { return v.begin(); }
+	typename std::vector<T>::const_iterator end() const { return v.end(); }
+
+private:
+	std::vector<T> v;
+};
+
+struct World final : WorldEnvironment, EndpointProcesses {
+	// A node's process's way out (the protocol's NodeIo): the network's half here, the compute side's and the storage's
+	// handed to the node's devices
+	struct FakeNodeIo : protocol::NodeIo {
+		World &sim;
+		int id;
+		FakeNodeIo(World &s, int i) : sim(s), id(i) {}
+		void send(int to, protocol::Msg &&m) override { sim.net.send(id, to, std::move(m), true); }
+		void datagram(int to, protocol::Msg &&m) override { sim.net.send(id, to, std::move(m), false); }
+		void multicast(protocol::Msg &&m, int g) override;
+		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override { sim.net.send_datagrams(id, to, std::move(ms)); }
+		void multicasts(std::vector<protocol::Msg> &&ms, int g) override;
+		void wake_at(uint64_t t) override;
+		void log(const std::string &line) override { sim.log(line); }
+		void compute(protocol::StepJob &&j) override { sim.nodes[id].compute.compute(std::move(j)); }
+		void head(uint32_t req_id, int32_t step, std::vector<char> &&input) override
+		{
+			sim.nodes[id].compute.head(req_id, step, std::move(input));
+		}
+		void allreduce_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override
+		{
+			sim.nodes[id].compute.allreduce_in(req_id, state_version, step, allreduce, std::move(in));
+		}
+		void forget(uint32_t req_id) override { sim.nodes[id].compute.forget(req_id); }
+		void snapshot(uint32_t req_id, uint32_t state_version) override { sim.nodes[id].compute.snapshot(req_id, state_version); }
+		void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) override
+		{
+			sim.nodes[id].compute.restore(req_id, state_version, n_past, std::move(blob));
+		}
+		void load(int shard, int from, uint32_t load_epoch) override;	// with the source's machine and storage
+		bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d) override
+		{
+			return sim.nodes[id].store.checkpoint_put(req_id, shard, step, std::move(d));
+		}
+		void checkpoint_read(uint32_t req_id, int shard, int32_t step) override { sim.nodes[id].store.checkpoint_read(req_id, shard, step); }
+		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override { sim.nodes[id].store.checkpoint_drop(req_id, shard, step); }
+		void incarnation_kept(uint32_t v) override { sim.nodes[id].store.incarnation_kept(v); }
+	};
+	struct FakeClientIo : protocol::NodeNetwork {
+		World &sim;
+		int endpoint;
+		FakeClientIo(World &s, int e) : sim(s), endpoint(e) {}
+		void send(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), true); }
+		void datagram(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), false); }
+		void multicast(protocol::Msg &&, int) override {}
+		void log(const std::string &line) override { sim.log(line); }
+	};
+	// a node: its machine (world_environment.h), its storage and its compute side
+	struct WorldNode : Machine {
+		FakeStorage store;
+		FakeCompute compute;
+		WorldNode(WorldEnvironment &w, FakeNetwork &net, const EndpointProcesses &hosts, int i) : Machine(w, i), store(w, *this), compute(w, *this, store, net, hosts) {}
+	};
+	struct WorldClient {
+		std::unique_ptr<FakeClientIo> io;
+		std::unique_ptr<protocol::Client> c;
+		uint64_t t_start = 0;
+	};
+
+	FakeNetwork net;
+	// a stream of draws for each use, each from the seed: one more draw of one kind does not move the others. The
+	// run's start, its faults (each node's compute side: its machine's; the network has its own)
+	Rng rng_start, rng_fault;
+	using WorldNodes = FixedArray<WorldNode>;
+	WorldNodes nodes;				// made at once: the devices and the work scheduled hold their addresses
+	std::vector<WorldClient> clients;		// client i is endpoint lay.N + i
+	uint64_t delivered = 0, bytes = 0;	// messages the processes took in, and their bytes
+	uint64_t checkpoints_lost = 0;		// checkpoints lost with their process before they were written
+	uint64_t storages_wiped = 0;		// restarts with the storage wiped
+	std::map<int, uint64_t> by_kind;	// messages taken in, by kind
+	// records (K_RECORD) taken in, by why they were told (flags): how many, bytes with the header
+	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;
+	// how stale the directories are, looked at every second: of the entries the nodes that are on have of
+	// the other nodes that are on, the share older than that node's record
+	double stale_sum = 0, stale_most = 0;
+	uint64_t stale_looks = 0, stale_next = 0;
+	void look_at_directories();
+	void tally(const protocol::Msg &m);	// a message taken in, counted
+	uint64_t last_fault = 0;	// when the last fault began or ended
+
+	World(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, const NetConfig &n, const WorldConfig &h, uint64_t seed);
+	// a request's client, started at t_start; inherit: a delegate, with the tokens the user has
+	int add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit = false);
+	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);
+	uint64_t moves() const;			// nodes assigned to another shard, in all
+	uint64_t refused() const;		// assignments not taken
+
+	// the hosts, as the network asks of them (EndpointProcesses)
+	bool alive(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power != Power::off); }
+	bool running(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power == Power::up); }
+	// at the end of a run, a node that takes part: on, and not cut off from everything (a domain down for good, a
+	// cut of it alone for good: as gone as a node off)
+	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }
+	uint64_t life_of(int x) const override { return net.is_node(x) ? nodes[x].life : 1; }
+	bool there(int x) const override { return net.is_node(x) ? nodes[x].incarnation > 0 : clients[x - lay.N].c != nullptr; }
+	bool knows(int node, int client) const override { return nodes[node].clients_known.count(client) > 0; }
+	void learn(int node, int client) override { nodes[node].clients_known.insert(client); }
+	// a message the receiver's process takes in (the one way in, whatever held it): a stopped node's kernel holds
+	// it until the node runs again; an assignment is told to the watcher (Watcher::assigning, assigned)
+	void take(int to, protocol::Msg &&m) override;
+	void log(const std::string &line) override { WorldEnvironment::log(line); }
+	// the nodes a multicast of node n to stage g reaches: those on a shard of g now (they joined the stage's group)
+	// in its domain, the access switches not routing multicast (docs/emulator.md), and that are on
+	std::vector<int> group(int n, int g) const;
+	// after any fault or heal: the network follows (FakeNetwork::paths_changed); a heal is when a fault ends
+	void net_changed(bool heal = true);
+
+	// WorldConfig::mem_mb, every 100 ms: a node over goes off
+	void mem_tick();
+	std::vector<std::string> mem_over;
+	double mem_most = 0;
+
+	// faults
+	void start_node(int n);			// its protocol starts with an empty memory
+	void power_off(int n);
+	void restart(int n, bool wiped = false);	// wiped: its storage lost its incarnation and checkpoints
+	void stop(int n);
+	void resume(int n);
+	void set_domain_down(int d, bool down);	// domain d's access switch
+	void set_core(bool down);
+	int add_cut(std::set<int> a, std::set<int> b, bool oneway = false);	// b empty: a from everything else
+	void remove_cut(int id);
+	void fault() { last_fault = now; }
+	std::vector<uint64_t> deaths_at;	// by node: when it was last powered off
+	std::vector<int> shard_at_death;		// by node: the shard it was on then
+	std::vector<uint64_t> stopped_at;	// by node: when it was last stopped
+
+	// What watches the run (none: nothing is told), and every second, told it
+	Watcher *watcher = nullptr;
+	void second();
+	// A client is about to recompute a request because of those shards (Client::simulation.on_recompute). A
+	// counterfactual is this run again from its start (the same seed), stopped at its recomputation stop_at: there it
+	// is frozen (freeze: no more faults, no more recomputations, no shard load ends; no client says it has every
+	// token), and replayed says whether it had the hash the run had there (expect_hash: the counterfactual is this run
+	// again). Else the watcher is told, and the client recomputes.
+	bool recompute(int client, const std::vector<int> &shards);
+	void freeze();
+	int recompute_no = 0, stop_at = -1;
+	uint64_t expect_hash = 0;
+	bool replayed = false;
+	bool never_recompute = false;		// broken clients, to check the judge: they never recompute
+	bool hold_done = true;			// the clients do not say they have every token (until the checks at the
+						// end have looked at the nodes' states; --done-at-once: false from the start)
+};
+
+}	// namespace simulator

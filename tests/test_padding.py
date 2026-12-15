@@ -131,7 +131,7 @@ class Device(unittest.TestCase):
 
         def topo_of(cfg):
             seen.append(cfg)
-            raise lifecycle.Refused("enough")
+            raise lifecycle.RefusedError("enough")
 
         with mock.patch("emulator.lifecycle.topo_of", side_effect=topo_of), self.assertRaises(SystemExit):
             with procs.place_of(a, None, None):

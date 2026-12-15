@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <set>
 
+using namespace base;
+
+namespace protocol {
+
 uint64_t Link::ns(uint64_t bytes) const
 {
 	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (mbit * 1e6) * 1e9);
@@ -15,9 +19,9 @@ int Link::burst_pieces() const
 
 // ---- the link up
 
-const Want *Uplink::begin(uint64_t now, const Giving &g, int count, const Want *w, Want &left, bool *waiting)
+const PullItem *Uplink::begin(uint64_t now, const BulkId &g, int count, const PullItem *w, PullItem &left, bool *waiting)
 {
-	Going &o = going[g];
+	OutgoingBulk &o = going[g];
 	o.count = count;
 	if (w)
 		o.asked = now;
@@ -34,32 +38,32 @@ const Want *Uplink::begin(uint64_t now, const Giving &g, int count, const Want *
 	return &left;
 }
 
-void Uplink::add(const Giving &g, int dst, Msg &&m, bool reliable, int piece)
+void Uplink::add(const BulkId &g, int dst, Msg &&m, bool reliable, int piece)
 {
 	const auto pr = push_ranks.find(g);
-	enqueue(Queued{ g, dst, std::move(m), reliable, piece, pr != push_ranks.end() ? pr->second : 0 });
-	Going &o = going[g];
+	enqueue(QueuedPiece{ g, dst, std::move(m), reliable, piece, pr != push_ranks.end() ? pr->second : 0 });
+	OutgoingBulk &o = going[g];
 	o.waiting++;
 	if (piece >= 0)
 		o.queued[piece]++;
 }
 
-// C1: into `queue`: behind all of its rank or a lower one (a pushed copy's pieces behind everything but the copies
-// begun after it)
-void Uplink::enqueue(Queued &&l)
+// Take and keep: into `queue`: behind all of its rank or a lower one (a pushed copy's pieces behind everything but the
+// copies begun after it)
+void Uplink::enqueue(QueuedPiece &&l)
 {
 	if (queue.empty() || queue.back().rank <= l.rank) {
 		queue.push_back(std::move(l));
 		return;
 	}
-	auto at = std::upper_bound(queue.begin(), queue.end(), l.rank, [](uint64_t r, const Queued &e) { return r < e.rank; });
+	auto at = std::upper_bound(queue.begin(), queue.end(), l.rank, [](uint64_t r, const QueuedPiece &e) { return r < e.rank; });
 	queue.insert(at, std::move(l));
 }
 
 // one of `queue` has left it (sent, or dropped)
-void Uplink::left(const Queued &l)
+void Uplink::left(const QueuedPiece &l)
 {
-	Going &o = going[l.g];
+	OutgoingBulk &o = going[l.g];
 	o.waiting--;
 	if (l.piece >= 0) {
 		o.top = std::max(o.top, l.piece);
@@ -78,7 +82,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 		while (!queue.empty() && t < end) {
 			const int dst = queue.front().dst;
 			if (queue.front().reliable) {
-				Queued a = std::move(queue.front());
+				QueuedPiece a = std::move(queue.front());
 				queue.pop_front();
 				t += link.ns(a.m.data.size());
 				left(a);
@@ -87,7 +91,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 				continue;
 			}
 			std::vector<Msg> ps;
-			std::vector<Giving> gs;
+			std::vector<BulkId> gs;
 			while (!queue.empty() && t < end && queue.front().dst == dst && !queue.front().reliable) {
 				t += link.ns(queue.front().m.data.size());
 				left(queue.front());
@@ -96,7 +100,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 				queue.pop_front();
 			}
 			datagrams(dst, std::move(ps));
-			for (const Giving &g : gs)
+			for (const BulkId &g : gs)
 				going[g].until = free;
 		}
 	}
@@ -107,16 +111,16 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 	return 0;
 }
 
-bool Uplink::on_its_way(uint64_t now, const Giving &g) const
+bool Uplink::on_its_way(uint64_t now, const BulkId &g) const
 {
 	auto it = going.find(g);
 	return it != going.end() && (it->second.waiting > 0 || now < it->second.until);
 }
 
-uint64_t Uplink::until(uint64_t now, const Giving &g, bool read) const
+uint64_t Uplink::until(uint64_t now, const BulkId &g, bool read) const
 {
 	uint64_t t = std::max(free, now), last = 0;
-	for (const Queued &l : queue) {
+	for (const QueuedPiece &l : queue) {
 		t += link.ns(l.m.data.size());
 		if (l.g == g)
 			last = t;
@@ -129,7 +133,7 @@ uint64_t Uplink::until(uint64_t now, const Giving &g, bool read) const
 	return it != going.end() ? it->second.until : now;
 }
 
-const Uplink::Going *Uplink::going_of(const Giving &g) const
+const Uplink::OutgoingBulk *Uplink::going_of(const BulkId &g) const
 {
 	auto it = going.find(g);
 	return it != going.end() ? &it->second : nullptr;
@@ -137,8 +141,8 @@ const Uplink::Going *Uplink::going_of(const Giving &g) const
 
 void Uplink::unsend(uint32_t req_id, int32_t below)
 {
-	std::erase_if(queue, [&](const Queued &l) {
-		const Name &n = std::get<1>(l.g);
+	std::erase_if(queue, [&](const QueuedPiece &l) {
+		const ValueName &n = std::get<1>(l.g);
 		if (std::get<0>(l.g) != req_id || n.kind != V_CHECKPOINT || n.step >= below)
 			return false;
 		left(l);
@@ -146,13 +150,23 @@ void Uplink::unsend(uint32_t req_id, int32_t below)
 	});
 }
 
-std::shared_ptr<const std::vector<char>> Uplink::bytes(uint32_t req_id, const Name &n) const
+std::shared_ptr<const std::vector<char>> Uplink::bytes(uint32_t req_id, const ValueName &n) const
 {
 	auto it = given.find({ req_id, n });
 	return it != given.end() ? it->second : nullptr;
 }
 
-void Uplink::keep(uint32_t req_id, const Name &n, std::shared_ptr<const std::vector<char>> data)
+ValueName Uplink::next_copy(uint32_t req_id, ValueName n)
+{
+	for (int k = 0; k < 256; k++) {
+		n.copy = ++copy;
+		if (!bytes(req_id, n))
+			break;
+	}
+	return n;
+}
+
+void Uplink::keep(uint32_t req_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data)
 {
 	given[{ req_id, n }] = std::move(data);
 }
@@ -164,11 +178,11 @@ void Uplink::forget_checkpoints(uint32_t req_id, int32_t below)
 	});
 }
 
-// D3: those given are no longer on their way once they have left the link up; their bytes stay `after` more, for the
-// pieces pulled again
+// On its way: those given are no longer on their way once they have left the link up; their bytes stay `after` more,
+// for the pieces pulled again
 void Uplink::expire(uint64_t now, uint64_t after)
 {
-	std::set<std::pair<uint32_t, Name>> still;	// given lately: their bytes stay
+	std::set<std::pair<uint32_t, ValueName>> still;	// given lately: their bytes stay
 	for (const auto &[g, o] : going)
 		if (o.waiting > 0 || now < o.until + after)
 			still.insert({ std::get<0>(g), std::get<1>(g) });
@@ -201,3 +215,5 @@ void Downlink::timed(int x, uint64_t trip)
 	t->second = std::min(t->second, trip);
 	lasts[x] = trip;
 }
+
+}	// namespace protocol

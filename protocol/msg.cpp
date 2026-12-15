@@ -2,10 +2,14 @@
 
 #include <algorithm>
 
-static void put_names(Writer &w, const std::vector<Name> &names)
+using namespace base;
+
+namespace protocol {
+
+static void put_names(WireWriter &w, const std::vector<ValueName> &names)
 {
 	w.put<int32_t>((int32_t)names.size());
-	for (const Name &n : names) {
+	for (const ValueName &n : names) {
 		w.put<uint8_t>(n.kind);
 		w.put<uint8_t>(allreduce_or_copy(n));
 		w.put<uint8_t>(n.slice);
@@ -15,14 +19,14 @@ static void put_names(Writer &w, const std::vector<Name> &names)
 	}
 }
 
-static bool get_names(Reader &r, std::vector<Name> &names)
+static bool get_names(WireReader &r, std::vector<ValueName> &names)
 {
 	const int32_t k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 12 > r.left)
 		return false;
 	names.resize(k);
-	for (Name &n : names) {
-		n = Name{};	// its all-reduce or its copy, the other 0
+	for (ValueName &n : names) {
+		n = ValueName{};	// its all-reduce or its copy, the other 0
 		n.kind = r.get<uint8_t>();
 		set_allreduce_or_copy(n, r.get<uint8_t>());
 		n.slice = r.get<uint8_t>();
@@ -33,13 +37,13 @@ static bool get_names(Reader &r, std::vector<Name> &names)
 	return r.ok;
 }
 
-// a Said's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint
-static uint32_t said_bits(const Said &s)
+// a RequestStatus's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint
+static uint32_t said_bits(const RequestStatus &s)
 {
 	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u);
 }
 
-static void said_from_bits(Said &s, uint32_t b)
+static void said_from_bits(RequestStatus &s, uint32_t b)
 {
 	s.usable = b & 1;
 	s.has_input = b & 2;
@@ -47,9 +51,9 @@ static void said_from_bits(Said &s, uint32_t b)
 	s.catching = b & 8;
 }
 
-std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
+std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)
 {
-	Writer w;
+	WireWriter w;
 	w.put<int32_t>(rec.shard);
 	w.put<uint32_t>(rec.ready);
 	w.put<uint64_t>(rec.version);
@@ -58,21 +62,21 @@ std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 	for (int32_t s : rec.stores)
 		w.put<int32_t>(s);
 	w.put<int32_t>((int32_t)rec.checkpoints.size());
-	for (const CheckpointSaid &s : rec.checkpoints) {
+	for (const CheckpointEntry &s : rec.checkpoints) {
 		w.put<uint32_t>(s.req_id);
 		w.put<int32_t>(s.shard);
 		w.put<int32_t>(s.step);
 		w.put<uint8_t>(s.written);
 	}
 	w.put<int32_t>((int32_t)rec.requests.size());
-	for (const Said &s : rec.requests) {
+	for (const RequestStatus &s : rec.requests) {
 		w.put<uint32_t>(s.req_id);
 		w.put<uint64_t>(s.attempt);
 		w.put<int32_t>(s.done);
 		w.put<uint32_t>(said_bits(s));
 	}
 	w.put<int32_t>((int32_t)rec.heard.size());
-	for (const HeardOf &h : rec.heard) {
+	for (const NeighbourReport &h : rec.heard) {
 		w.put<int32_t>(h.node);
 		w.put<int32_t>(h.ago_ms);
 		w.put<int32_t>(h.shard);
@@ -88,9 +92,9 @@ std::vector<char> pack_record(const Record &rec, const std::vector<Name> &names)
 	return std::move(w.d);
 }
 
-bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &names)
+bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<ValueName> &names)
 {
-	Reader r(d);
+	WireReader r(d);
 	rec.shard = r.get<int32_t>();
 	rec.ready = r.get<uint32_t>() != 0;
 	rec.version = r.get<uint64_t>();
@@ -105,7 +109,7 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	if (!r.ok || k < 0 || (size_t)k * 13 > r.left)
 		return false;
 	rec.checkpoints.resize(k);
-	for (CheckpointSaid &s : rec.checkpoints) {
+	for (CheckpointEntry &s : rec.checkpoints) {
 		s.req_id = r.get<uint32_t>();
 		s.shard = r.get<int32_t>();
 		s.step = r.get<int32_t>();
@@ -115,7 +119,7 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	if (!r.ok || k < 0 || (size_t)k * 20 > r.left)
 		return false;
 	rec.requests.resize(k);
-	for (Said &s : rec.requests) {
+	for (RequestStatus &s : rec.requests) {
 		s.req_id = r.get<uint32_t>();
 		s.attempt = r.get<uint64_t>();
 		s.done = r.get<int32_t>();
@@ -125,7 +129,7 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 	if (!r.ok || k < 0 || (size_t)k * 48 > r.left)
 		return false;
 	rec.heard.resize(k);
-	for (HeardOf &h : rec.heard) {
+	for (NeighbourReport &h : rec.heard) {
 		h.node = r.get<int32_t>();
 		h.ago_ms = r.get<int32_t>();
 		h.shard = r.get<int32_t>();
@@ -142,7 +146,7 @@ bool unpack_record(const std::vector<char> &d, Record &rec, std::vector<Name> &n
 
 std::vector<char> pack_poll(const PollData &p)
 {
-	Writer w;
+	WireWriter w;
 	w.put<int32_t>((int32_t)p.about.size());
 	for (int n : p.about)
 		w.put<int32_t>(n);
@@ -161,7 +165,7 @@ bool unpack_poll(const std::vector<char> &d, PollData &p)
 	p = PollData{};
 	if (d.empty())
 		return true;
-	Reader r(d);
+	WireReader r(d);
 	int32_t k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
 		return false;
@@ -181,24 +185,24 @@ bool unpack_poll(const std::vector<char> &d, PollData &p)
 	return r.ok;
 }
 
-std::vector<char> pack_names(const std::vector<Name> &names)
+std::vector<char> pack_names(const std::vector<ValueName> &names)
 {
-	Writer w;
+	WireWriter w;
 	put_names(w, names);
 	return std::move(w.d);
 }
 
-bool unpack_names(const std::vector<char> &d, std::vector<Name> &names)
+bool unpack_names(const std::vector<char> &d, std::vector<ValueName> &names)
 {
-	Reader r(d);
+	WireReader r(d);
 	return get_names(r, names);
 }
 
-std::vector<char> pack_wants(const std::vector<Want> &wants)
+std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 {
-	Writer w;
+	WireWriter w;
 	w.put<int32_t>((int32_t)wants.size());
-	for (const Want &x : wants) {
+	for (const PullItem &x : wants) {
 		w.put<uint8_t>(x.name.kind);
 		w.put<uint8_t>(allreduce_or_copy(x.name));
 		w.put<uint8_t>((uint8_t)x.how);
@@ -217,15 +221,15 @@ std::vector<char> pack_wants(const std::vector<Want> &wants)
 	return std::move(w.d);
 }
 
-bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
+bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants)
 {
-	Reader r(d);
+	WireReader r(d);
 	const int32_t k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 12 > r.left)
 		return false;
 	wants.resize(k);
-	for (Want &x : wants) {
-		x = Want{};
+	for (PullItem &x : wants) {
+		x = PullItem{};
 		x.name.kind = r.get<uint8_t>();
 		set_allreduce_or_copy(x.name, r.get<uint8_t>());
 		x.how = r.get<uint8_t>();
@@ -250,7 +254,7 @@ bool unpack_wants(const std::vector<char> &d, std::vector<Want> &wants)
 
 std::vector<char> pack_request(const Request &q)
 {
-	Writer w;
+	WireWriter w;
 	w.put<uint64_t>(q.key);
 	w.put<int32_t>(q.n_gen);
 	w.put<int32_t>(q.chunk_len);
@@ -265,7 +269,7 @@ std::vector<char> pack_request(const Request &q)
 
 bool unpack_request(const std::vector<char> &d, Request &q)
 {
-	Reader r(d);
+	WireReader r(d);
 	q.key = r.get<uint64_t>();
 	q.n_gen = r.get<int32_t>();
 	q.chunk_len = r.get<int32_t>();
@@ -281,11 +285,11 @@ bool unpack_request(const std::vector<char> &d, Request &q)
 	return r.ok;
 }
 
-std::vector<char> pack_keep(const std::vector<Keep> &keep)
+std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
 {
-	Writer w;
+	WireWriter w;
 	w.put<int32_t>((int32_t)keep.size());
-	for (const Keep &k : keep) {
+	for (const StayingNode &k : keep) {
 		w.put<uint32_t>(k.req_id);
 		w.put<int32_t>(k.node);
 		w.put<uint64_t>(k.attempt);
@@ -294,14 +298,14 @@ std::vector<char> pack_keep(const std::vector<Keep> &keep)
 	return std::move(w.d);
 }
 
-bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep)
+bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
 {
-	Reader r(d);
+	WireReader r(d);
 	const int32_t n = r.get<int32_t>();
 	if (!r.ok || n < 0 || (size_t)n * 20 > r.left)
 		return false;
 	keep.resize(n);
-	for (Keep &k : keep) {
+	for (StayingNode &k : keep) {
 		k.req_id = r.get<uint32_t>();
 		k.node = r.get<int32_t>();
 		k.attempt = r.get<uint64_t>();
@@ -312,9 +316,9 @@ bool unpack_keep(const std::vector<char> &d, std::vector<Keep> &keep)
 
 std::vector<char> pack_snapshot(const Snapshot &s)
 {
-	Writer w;
+	WireWriter w;
 	size_t vb = 0;
-	for (const SnapValue &v : s.vals)
+	for (const SnapshotValue &v : s.vals)
 		vb += 28 + v.data.size();
 	w.d.reserve(20 + 8 * s.tokens.size() + vb + s.blob.size());	// the blob is most of it: once
 	w.put<int32_t>(s.M);
@@ -326,7 +330,7 @@ std::vector<char> pack_snapshot(const Snapshot &s)
 		w.put<int32_t>(tok);
 	}
 	w.put<int32_t>((int32_t)s.vals.size());
-	for (const SnapValue &v : s.vals) {
+	for (const SnapshotValue &v : s.vals) {
 		w.put<uint8_t>(v.n.kind);
 		w.put<uint8_t>(v.n.allreduce);
 		w.put<uint8_t>(v.n.slice);
@@ -343,7 +347,7 @@ std::vector<char> pack_snapshot(const Snapshot &s)
 }
 
 // the head of a snapshot: its tokens and values (into s when given), r left at the blob; false: not whole
-static bool snapshot_head(Reader &r, Snapshot *s)
+static bool snapshot_head(WireReader &r, Snapshot *s)
 {
 	const int32_t M = r.get<int32_t>(), last = r.get<int32_t>(), n_past = r.get<int32_t>();
 	const int32_t n = r.get<int32_t>();
@@ -366,7 +370,7 @@ static bool snapshot_head(Reader &r, Snapshot *s)
 	if (s)
 		s->vals.resize(v);
 	for (int32_t i = 0; i < v; i++) {
-		SnapValue x;
+		SnapshotValue x;
 		x.n.kind = r.get<uint8_t>();
 		x.n.allreduce = r.get<uint8_t>();
 		x.n.slice = r.get<uint8_t>();
@@ -392,7 +396,7 @@ static bool snapshot_head(Reader &r, Snapshot *s)
 
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s)
 {
-	Reader r(d);
+	WireReader r(d);
 	if (!snapshot_head(r, &s))
 		return false;
 	s.blob.assign(r.p, r.p + r.left);
@@ -403,7 +407,7 @@ bool unpack_snapshot(const std::vector<char> &d, Snapshot &s)
 // bytes are the compute side's); unlike unpack_snapshot, nothing is copied
 bool snapshot_whole(const std::vector<char> &d)
 {
-	Reader r(d);
+	WireReader r(d);
 	return snapshot_head(r, nullptr);
 }
 
@@ -426,3 +430,5 @@ bool unpack_inner(const std::vector<char> &d, Msg &m)
 	m.data.assign(d.begin() + sizeof(MsgHeader), d.end());
 	return true;
 }
+
+}	// namespace protocol

@@ -4,19 +4,19 @@
 //   model-info --costs <model.gguf>                 bytes each layer reads per token and stores, and the
 //                                                   model's shape (src/analysis/layouts.py lays the model out with them)
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
-//                                                   item (runtime/budget.h); exit 1 if the heaviest node does not fit
-//                                                   the plan's memory (src/experiments/run asks before a run)
-//   model-info --layout <model.gguf> G P [--division F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none]
+//                                                   item (runtime/node/budget.h); exit 1 if the heaviest node does not
+//                                                   fit the plan's memory (src/experiments/run asks before a run)
+//   model-info --layout <model.gguf> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none]
 //              [--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
 //                                                   the same for G stages of P nodes and the settings' defaults (or
 //                                                   these), the layers divided by the budget or as --division says (each
 //                                                   stage's first layer but the first's)
-//   model-info --layouts <model.gguf> [--nodes N] [--ctx N] [--memory MIB]
+//   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
 //                                                   --layout gives it: one line a stage, for src/analysis/layouts.py
-// With a memory, the chunks in flight, then the chunks kept, are what fits it (runtime/budget.h, layout_budget); with
-// the device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does
-// not fit at all.
+// With a memory, the chunks in flight, then the chunks kept, are what fits it (runtime/node/budget.h, layout_budget);
+// with the device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more
+// does not fit at all.
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -26,9 +26,14 @@
 #include "ggml.h"
 #include "model/gguf_model.h"
 #include "model/model.h"
-#include "model/runner.h"
-#include "runtime/budget.h"
-#include "runtime/plan.h"
+#include "model/run/runner.h"
+#include "runtime/node/budget.h"
+#include "runtime/run_plan.h"
+
+using namespace base;
+using namespace model;
+using namespace protocol;
+using namespace runtime;
 
 static void info(const std::string &path, int la, int lb)
 {
@@ -85,7 +90,7 @@ static void costs(const std::string &path)
 			read[il] += r;
 			if (name.find(".attn_k.") != std::string::npos || name.find(".attn_v.") != std::string::npos)
 				kvw[il] += t.nbytes;
-			else if (split_cut(hp, name, 2, 0).dim < 0) {
+			else if (split_ranges(hp, name, 2, 0).dim < 0) {
 				rep_read[il] += r;
 				rep_stored[il] += t.nbytes;
 			}
@@ -128,17 +133,17 @@ static void stage_lines(const Budget &b, int G, int P)
 {
 	die("usage: model-info --info <model> [--layers a-b]\n       model-info --costs <model>\n"
 	    "       model-info --budget <plan>\n"
-	    "       model-info --layout <model> G P [--division F1,F2,..] [--ctx N] [--store C] [--graph-cap MIB|none] "
+	    "       model-info --layout <model> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
-	    "       model-info --layouts <model> [--nodes N] [--ctx N] [--memory MIB]");
+	    "       model-info --layouts <model> [--nodes N] [--n-ctx N] [--memory MIB]");
 }
 
 int main(int argc, char **argv)
 {
-	int la = -1, lb = -1, G = 0, P = 0, ctx = 2048, store = 1, nodes = 256;
+	int la = -1, lb = -1, G = 0, P = 0, n_ctx = 2048, store = 1, nodes = 256;
 	int64_t graph_cap = -1;
 	uint64_t memory = 0;
-	SocketMax sock;
+	SocketLimits sock;
 	std::string what, path, division;
 	std::vector<std::string> sets;
 	for (int i = 1; i < argc; i++) {
@@ -161,8 +166,8 @@ int main(int argc, char **argv)
 				usage();
 		} else if (a == "--division")
 			division = next();
-		else if (a == "--ctx")
-			ctx = atoi(next());
+		else if (a == "--n-ctx")
+			n_ctx = atoi(next());
 		else if (a == "--store")
 			store = atoi(next());
 		else if (a == "--nodes")
@@ -188,10 +193,10 @@ int main(int argc, char **argv)
 	else if (what == "--costs")
 		costs(path);
 	else if (what == "--budget") {
-		const Plan p = read_plan(path);
+		const RunPlan p = read_plan(path);
 		const Budget b = plan_budget(p);
 		// the chunks in flight are the budget's line "in flight" alone: what fits, and the settings' most
-		printf("layout %d x %d, ctx %d, chunk_len %d, graph cap %s\n", p.lay.G, p.lay.P, p.set.ctx, p.set.chunk_len,
+		printf("layout %d x %d, n_ctx %d, chunk_len %d, graph cap %s\n", p.lay.G, p.lay.P, p.set.n_ctx, p.set.chunk_len,
 		       p.graph_cap == INT64_MAX ? "none" : strf("%.1f MiB", (p.graph_cap < 0 ? GRAPH_CAP : (uint64_t)p.graph_cap) / 1048576.0).c_str());
 		b.print(stdout);
 		return b.fits() ? 0 : 1;
@@ -201,7 +206,7 @@ int main(int argc, char **argv)
 		Hparams hp;
 		hp.load(g);
 		Settings set;
-		set.ctx = ctx;
+		set.n_ctx = n_ctx;
 		for (const std::string &kv : sets) {
 			const size_t eq = kv.find('=');
 			if (eq == std::string::npos || !set_setting(set, kv.substr(0, eq), kv.substr(eq + 1)))

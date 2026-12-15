@@ -4,7 +4,7 @@ of emulator.harness.up for the experiments (run as root).
 Neither is cut short by Ctrl-C, SIGTERM or SIGHUP: they are held back until it is over (emulator.signals.held),
 and then act. A bring-up that fails, whatever the error, is taken down again before the error goes on. `down`
 goes on past what it cannot remove (a node cgroup whose processes do not die), removes everything else, and
-says what is left (NotDown); active.json stays until everything is gone, so that a later `down` finds the rest.
+says what is left (NotDownError); active.json stays until everything is gone, so that a later `down` finds the rest.
 """
 import json
 import os
@@ -21,22 +21,22 @@ from emulator.stats import parse_list
 _burners = []           # the burners this process started: reaped once down has killed them
 
 
-class Refused(RuntimeError):
+class RefusedError(RuntimeError):
     """the emulator cannot come up: not root, no delegated cgroups, a bad config, or something is up already"""
 
 
-class NotDown(RuntimeError):
+class NotDownError(RuntimeError):
     """down removed all it could, and this is left"""
 
 
 def load_topo(path):
-    """a config's nodes, network and CPUs against the container's CPUs and memory (Refused if it does not fit)"""
+    """a config's nodes, network and CPUs against the container's CPUs and memory (RefusedError if it does not fit)"""
     cpus_s, mem = cgroup.limits()
     allowed = parse_list(cpus_s)
     try:
         return topomod.load(path, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
     except (topomod.ConfigError, OSError) as e:
-        raise Refused(f"{path}: {e}") from e
+        raise RefusedError(f"{path}: {e}") from e
 
 
 def topo_of(cfg):
@@ -46,7 +46,7 @@ def topo_of(cfg):
     try:
         return topomod.build(cfg, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
     except (topomod.ConfigError, OSError) as e:
-        raise Refused(f"{cfg.get('name')}: {e}") from e
+        raise RefusedError(f"{cfg.get('name')}: {e}") from e
 
 
 def up(config, log=print):
@@ -55,19 +55,19 @@ def up(config, log=print):
     runs/emulator-up/<name>/state.json). Refused before anything is made if it cannot; a failure while
     bringing up takes down what was made, then goes on. log: where its lines go."""
     if os.geteuid() != 0:
-        raise Refused("needs root: run it with docker exec -u root oldnet ...")
+        raise RefusedError("needs root: run it with docker exec -u root oldnet ...")
     if not cgroup.is_ready():
-        raise Refused("cgroup controllers are not delegated: run cginit --test 30 first")
+        raise RefusedError("cgroup controllers are not delegated: run cginit --test 30 first")
     topo = load_topo(config)
     for w in topo["warnings"]:
         log(f"warning: {w}")
     names = netns.existing()
     if names or ACTIVE.exists():
-        raise Refused(f"already up ({len(names)} namespaces{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): "
+        raise RefusedError(f"already up ({len(names)} namespaces{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): "
                       f"run down first")
     taken = rdt.existing([g["name"] for g in topo["rdt"]["groups"]]) if topo.get("rdt") else []
     if taken:
-        raise Refused(f"resctrl groups {', '.join(taken)} exist (left over, or another OldNet's on this host): "
+        raise RefusedError(f"resctrl groups {', '.join(taken)} exist (left over, or another OldNet's on this host): "
                       f"run down first if they are ours")
     launch.need()
     run_dir = runs_dir(STATE / topo["name"])
@@ -111,7 +111,7 @@ def up(config, log=print):
 def down(log=print):
     """Kill what runs in the nodes and the burners, remove the node cgroups, the resctrl groups the state names
     (every oldnet-g<k> when there is no state, and it says so) and the namespaces, by name; active.json once
-    nothing is left. Returns {what: how many removed}; NotDown, after all of that, if something is left."""
+    nothing is left. Returns {what: how many removed}; NotDownError, after all of that, if something is left."""
     with held():
         try:
             state = json.loads(ACTIVE.read_text()) if ACTIVE.exists() else None
@@ -129,7 +129,7 @@ def down(log=print):
             ACTIVE.unlink()
     log(_removed(gone))
     if left:
-        raise NotDown("not removed: " + "; ".join(left) + f" ({ACTIVE} kept: run down again)")
+        raise NotDownError("not removed: " + "; ".join(left) + f" ({ACTIVE} kept: run down again)")
     return gone
 
 

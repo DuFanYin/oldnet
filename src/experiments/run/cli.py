@@ -181,7 +181,7 @@ def options(argv=None, checking=True):
         except ValueError:
             sys.exit(f"{PROG}: --graph-cap MIB or none")
     if a.pad_spin and checking:
-        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (model/pad.h)")
+        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (model/run/pad.h)")
     if a.emulate:
         from emulator.devices import DEVICES
         if a.emulate not in DEVICES:
@@ -327,7 +327,7 @@ def model_budget(a, d, extra=(), memory=True):
 def fitting_memory(a, d):
     """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K chunks in
     flight: its budget with K chunks and their tokens' decode steps in flight (what layout_budget takes for K,
-    runtime/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
+    runtime/node/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
     two), one chunk kept (layout_budget chooses those in flight with one kept, then keeps more where they fit:
     here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more in flight
     or kept takes at least its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over
@@ -342,7 +342,7 @@ def fitting_memory(a, d):
 
 
 def check_budget(a, d):
-    """a node's memory and sockets by the plan (model-info --budget: runtime/budget.h), to d/budget.txt: a layout
+    """a node's memory and sockets by the plan (model-info --budget: runtime/node/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
     found first (fitting_memory()), and the budget must take K chunks in flight"""
@@ -393,7 +393,7 @@ def main(argv=None):
     a = options(argv)
     if a.report:
         return report_dir(a.report, a.report_to)
-    from emulator.harness import Record, end_on
+    from emulator.harness import ExperimentRecord, end_on
     end_on(PROG)
     r = Run(a)
     check_budget(a, r.dir)
@@ -401,7 +401,7 @@ def main(argv=None):
     want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin)
     for k, w in enumerate(want):     # what --report checks the run against
         (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")
-    rec = Record(r.dir, "run.log")
+    rec = ExperimentRecord(r.dir, "run.log")
     ok = False
     try:
         if a.emulate:

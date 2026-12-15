@@ -1,16 +1,20 @@
 // Unit tests of the protocol's pure parts: a request's steps, the packing of the
-// messages, and the client's two decisions (R9 assign, R10 recompute) on given records. What needs nodes
-// exchanging messages is the simulation's (simulate --suite, --random). Exits 1 on the first failure.
+// messages, and the client's two decisions (Assign, Recompute) on given records. What needs nodes exchanging messages
+// is the simulation's (simulate --suite, --random). Exits 1 on the first failure.
 //
 // The tests are by part, a file each; this is their table, run in order.
 #include <cstdio>
 
 #include "tests/protocol/harness.h"
 
+using namespace base;
+using namespace protocol;
+
 int checks = 0;
 
 // layout_msg.cpp
 void test_layout();
+void test_roles();
 void test_request_steps();
 void test_packing();
 void test_settings();
@@ -38,6 +42,7 @@ void test_state_asked_one_at_a_time();
 void test_state_in_pieces();
 void test_state_paced();
 void test_sum_kept();
+void test_sum_while_adding();
 void test_made_pulled_at_once();
 void test_request_over();
 void test_admit();
@@ -71,6 +76,7 @@ void test_common_attempt();
 void test_checkpoints_node();
 void test_checkpoint_steps();
 void test_checkpoint_asked();
+void test_checkpoint_asked_again();
 void test_checkpoint_of_dropped_state();
 void test_checkpoint_pieces();
 void test_push_copies_in_turn();
@@ -121,6 +127,7 @@ void test_head_promised();
 int main()
 {
 	test_layout();
+	test_roles();
 	test_request_steps();
 	test_packing();
 	test_directory();
@@ -141,6 +148,7 @@ int main()
 	test_state_in_pieces();
 	test_state_paced();
 	test_sum_kept();
+	test_sum_while_adding();
 	test_made_pulled_at_once();
 	test_mid_step_pulled_at_once();
 	test_checkpoints_client();
@@ -186,6 +194,7 @@ int main()
 	test_head_other_stage();
 	test_head_promised();
 	test_checkpoint_asked();
+	test_checkpoint_asked_again();
 	test_checkpoint_of_dropped_state();
 	test_checkpoint_pieces();
 	test_push_copies_in_turn();

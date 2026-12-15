@@ -8,8 +8,8 @@
 #include <memory>
 #include <string>
 
-#include "protocol/client.h"
-#include "protocol/node.h"
+#include "protocol/client/client.h"
+#include "protocol/node/node.h"
 
 extern int checks;	// CHECKs passed (main.cpp)
 
@@ -23,38 +23,120 @@ extern int checks;	// CHECKs passed (main.cpp)
 	} while (0)
 
 // The tests' settings. The tests are written for no checkpoints (checkpoint_every 0): the tests of checkpoints set
-// checkpoint_every themselves. relay_heard off: the messages the tests make up do not say whether their senders hear
+// checkpoint_every themselves. direct_both_ways off: the messages the tests make up do not say whether their senders hear
 // the node (HEARD), and a node would ask and answer them through others too (tested on its own: test_relay_heard and
 // the like). chunks_kept 1: the tests of a prompt's values and checkpoints are written for one chunk kept, a
 // checkpoint after every chunk (test_checkpoint_steps takes others)
-inline Settings settings_for_tests()
+inline protocol::Settings settings_for_tests()
 {
-	Settings set;
+	protocol::Settings set;
 	set.checkpoint_every = 0;
-	set.relay_heard = false;
+	set.direct_both_ways = false;
 	set.chunks_kept = 1;
 	return set;
 }
 
 // the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1200 bytes of data)
-inline const Link default_link;
+inline const protocol::Link default_link;
+
+// What a test sets that no event of the protocol sets as it needs it: a protocol type that a test reaches into names
+// this its friend (friend struct ::ProtocolTest), and the test goes through it here. Everything else a test reads
+// through what each type gives, and drives through the protocol's events.
+struct ProtocolTest {
+	// what node or client x's contact holds, at the node (Contacts)
+	static protocol::Contact &contact(protocol::Contacts &k, int x) { return x < k.lay.N ? k.nodes[x] : k.client[x]; }
+	// a request's wait (ValueWait): whether it is at a dead end, set as a test needs it; the answers by value; the
+	// node a value is asked for from (WANT_ASK)
+	static bool &stuck(protocol::ValueWait &w) { return w.stuck_; }
+	static const std::map<protocol::ValueName, protocol::MissingValue> &missing(const protocol::ValueWait &w) { return w.missing_; }
+	static int value_from(const protocol::ValueWait &w, const protocol::ValueName &grp) { return w.value_from.at(grp); }
+	// the nodes it asked (AskedPeers), set as a test needs them
+	static std::map<int, uint64_t> &pulled_at(protocol::AskedPeers &a) { return a.pulled_at; }
+	static std::map<int, protocol::AskedPeers::Peer> &asked(protocol::AskedPeers &a) { return a.asked; }
+	// how far the others are (PeerProgress): the last stage's step as told, set as a test needs it (lowered)
+	static int32_t &top(protocol::PeerProgress &p) { return p.top_; }
+	// pushing to the late (LateReceivers): to whom, until when
+	static std::map<int, uint64_t> &push_to(protocol::LateReceivers &l) { return l.push_to; }
+	// a request's state (ShardState) and step being computed (StepComputation), set as a test needs them
+	static bool &held(protocol::ShardState &s) { return s.held_; }
+	static int32_t &done(protocol::ShardState &s) { return s.done_; }
+	static bool &on(protocol::StepComputation &k) { return k.on_; }
+	static int32_t pulled(const protocol::ShardState &s) { return s.pulled; }	// the last step whose input it pulled whole
+	// the tokens kept (KeptValues), set as a test needs them
+	static std::map<int32_t, protocol::KeptToken> &tokens(protocol::KeptValues &k) { return k.ys; }
+	// the checkpoints a node's storage holds (StoredCheckpoints), by request, set as a test needs them
+	static std::map<uint32_t, protocol::StoredCheckpoints::Held> &stored(protocol::StoredCheckpoints &s) { return s.held; }
+	// where a request's state comes from (StateRecovery): how long it waits to ask for a whole state again; the step
+	// whose checkpoint the snapshot being taken is for (Checkpointing); set as a test needs them
+	static uint64_t &gap(protocol::StateRecovery &r) { return r.gap_; }
+	static int32_t &taking(protocol::Checkpointing &k) { return k.taking_; }
+	// a node's insides (Node), which its events reach through the core alone, set as a test needs them: its requests,
+	// to drive their things; its clock, to set the time without an event; its transport, contacts, directory and
+	// membership, and the checkpoints its storage holds; and two of the core's own steps, a catch-up begun and a state
+	// dropped (all: the head's values of no state too)
+	static std::map<uint32_t, protocol::NodeRequest> &requests(protocol::Node &n) { return n.requests_; }
+	static protocol::NodeClock &clock(protocol::Node &n) { return n.clock_; }
+	static protocol::Transport &transport(protocol::Node &n) { return n.transport_; }
+	static protocol::Contacts &contacts(protocol::Node &n) { return n.contacts_; }
+	static protocol::Directory &directory(protocol::Node &n) { return n.directory_; }
+	static protocol::Membership &membership(protocol::Node &n) { return n.membership_; }
+	static protocol::StoredCheckpoints &checkpoints(protocol::Node &n) { return n.checkpoints_; }
+	static void lag_begins(protocol::Node &n, protocol::NodeRequest &c) { n.lag_begins(c); }
+	static void drop_state(protocol::Node &n, protocol::NodeRequest &c, bool all = false) { n.drop_state(c, all); }
+	// a request's client (Client), set as a test needs it: its time, without an event; what it heard from node x and
+	// sent it, and the nodes that said they heard from node n (NodeView); the fetches it started (Assignments); and
+	// what it sends: a message of it, a question, one through others, the poll
+	static uint64_t &now(protocol::Client &c) { return c.now_; }
+	static protocol::Contact &contact(protocol::Client &c, int x) { return c.nodes_.contacts[x]; }
+	static std::map<int, uint64_t> &hearers(protocol::Client &c, int n) { return c.nodes_.hearers[n]; }
+	static std::map<int, std::pair<int, int>> &fetching(protocol::Client &c) { return c.assignments_.fetching_; }
+	static protocol::Msg msg(const protocol::Client &c, protocol::MsgKind k) { return c.msg(k); }
+	static void ask_to(protocol::Client &c, int n, protocol::Msg &&m) { c.ask_to(n, std::move(m)); }
+	static void through_others(protocol::Client &c, int n, const protocol::Msg &m, bool reliable) { c.through_others(n, m, reliable); }
+	static void poll(protocol::Client &c) { c.poll(); }
+};
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; gone_ms is four of them
+
+// what node n concludes of the records of request c, as n is in it (NodeRequest, Membership::facts): whether n, or node x
+// (its output: output), pushes by them; whether node x is catching up
+inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return c.pushes_by_record(n.id, false, -1, -1, n.membership().facts());
+}
+inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c, int x, bool output)
+{
+	return c.pushes_by_record(x, output, -1, -1, n.membership().facts());
+}
+inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c, int x)
+{
+	return c.catching_up(x, n.membership().facts());
+}
 constexpr uint64_t MS = 1000000;
+
+// the checkpoint of the shard at `step` found at a dead end (StateRecovery::dead_found), the holders that said they have
+// not (MissingValue: they answered without it) these
+inline void dead_found(protocol::StateRecovery &r, int32_t step, const std::vector<int> &said_not)
+{
+	protocol::MissingValue m;
+	for (int x : said_not)
+		m.answers[x] = protocol::NOT_YET;
+	r.dead_found(step, &m);
+}
 
 // ---- a client on given records
 
-struct Cap : Net {
-	std::vector<std::pair<int, Msg>> out;
+struct Cap : protocol::NodeNetwork {
+	std::vector<std::pair<int, protocol::Msg>> out;
 	std::vector<std::string> lines;
-	void send(int to, Msg &&m) override { out.push_back({ to, std::move(m) }); }
-	void datagram(int to, Msg &&m) override { out.push_back({ to, std::move(m) }); }
-	void multicast(Msg &&, int) override {}
+	void send(int to, protocol::Msg &&m) override { out.push_back({ to, std::move(m) }); }
+	void datagram(int to, protocol::Msg &&m) override { out.push_back({ to, std::move(m) }); }
+	void multicast(protocol::Msg &&, int) override {}
 	void log(const std::string &l) override { lines.push_back(l); }
 
-	std::vector<const std::pair<int, Msg> *> of(Kind k) const
+	std::vector<const std::pair<int, protocol::Msg> *> of(protocol::MsgKind k) const
 	{
-		std::vector<const std::pair<int, Msg> *> v;
+		std::vector<const std::pair<int, protocol::Msg> *> v;
 		for (const auto &x : out)
 			if (x.second.h.type == k)
 				v.push_back(&x);
@@ -72,66 +154,66 @@ struct Cap : Net {
 // 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
 // next. One client (endpoint 8), request 1: a prompt of one step, 4 tokens to generate. (G stages of 2 shards:
 // 4 G nodes, node n and n + 2 G on shard n, the client endpoint 4 G.)
-inline Settings scene_settings()
+inline protocol::Settings scene_settings()
 {
-	Settings set = settings_for_tests();
+	protocol::Settings set = settings_for_tests();
 	set.chunk_len = 64;	// the prompt of 20 tokens is one step
 	return set;
 }
 
 struct Scene {
-	Layout lay;
-	Settings set;
+	protocol::Layout lay;
+	protocol::Settings set;
 	Cap net;
-	ClientProtocol c;
+	protocol::Client c;
 
 	explicit Scene(int G = 2)
-		: lay(ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()), c(lay, set, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
+		: lay(protocol::ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()), c(lay, set, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
 	{
 		c.start(1 * S);
 		c.tick(1 * S);	// the first poll
 	}
 	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
 	// step's input or not
-	Record rec(int n, bool usable = true, uint64_t attempt = make_attempt(1, -1), int32_t done = -1,
+	protocol::NodeRecord rec(int n, bool usable = true, uint64_t attempt = protocol::make_attempt(1, -1), int32_t done = -1,
 		   bool has_input = false) const
 	{
-		Record r;
+		protocol::NodeRecord r;
 		r.shard = lay.home(n);
 		r.ready = true;
 		r.version = 1u << 20;
 		r.stores.assign(lay.stores[n].begin(), lay.stores[n].end());
-		r.requests = { Said{ 1, attempt, done, usable, has_input } };
+		r.requests = { protocol::RequestStatus{ 1, attempt, done, usable, has_input } };
 		return r;
 	}
-	std::map<int, Record> all(uint64_t attempt = make_attempt(1, -1)) const
+	std::map<int, protocol::NodeRecord> all(uint64_t attempt = protocol::make_attempt(1, -1)) const
 	{
-		std::map<int, Record> m;
+		std::map<int, protocol::NodeRecord> m;
 		for (int n = 0; n < lay.N; n++)
 			m[n] = rec(n, true, attempt);
 		return m;
 	}
 	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
-	void tell(uint64_t t, int n, const Record &r, uint16_t why = REC_POLL, int to = -1, uint32_t polls_late = 0)
+	void tell(uint64_t t, int n, const protocol::NodeRecord &r, uint16_t why = protocol::REC_POLL, int to = -1, uint32_t polls_late = 0)
 	{
-		Msg m = make_msg((uint16_t)K_RECORD, 0, c.poll_no - polls_late, 0, 0);
+		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, c.polls().poll_no() - polls_late, 0, 0);
 		m.h.flags = why;
 		m.h.to = to;
 		m.h.src = n;
-		m.data = pack_record(r);
+		m.data = protocol::pack_record(r);
 		c.message(t, std::move(m));
 	}
 	void token(uint64_t t, int from, int k, int32_t tok)
 	{
-		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 0);
-		set_name(m.h, Name{ V_TOKEN, 0, 0, c.M - 1 + k });
+		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_VALUE, 1, 0, 0, 0);
+		protocol::set_name(m.h, protocol::ValueName{ protocol::V_TOKEN, 0, 0, c.M - 1 + k });
 		m.h.src = from;
 		m.data.resize(4);
 		memcpy(m.data.data(), &tok, 4);
 		c.message(t, std::move(m));
 	}
 	// the nodes of `who` answer the poll that is out, then the period at t runs
-	void period(uint64_t t, const std::map<int, Record> &who)
+	void period(uint64_t t, const std::map<int, protocol::NodeRecord> &who)
 	{
 		for (const auto &[n, r] : who)
 			tell(t - S / 2, n, r);
@@ -142,21 +224,21 @@ struct Scene {
 
 // ---- a node on given messages
 
-struct FakeIo : Io {
+struct FakeIo : protocol::NodeIo {
 	std::vector<std::string> lines;
 	int loads = 0, restores = 0;
 	std::vector<std::vector<char>> blobs;	// the states restored, in order
-	std::vector<std::pair<int, Msg>> out;	// what the node sent, to whom
+	std::vector<std::pair<int, protocol::Msg>> out;	// what the node sent, to whom
 	int reliably = 0;			// ... of it, over a connection
-	void send(int to, Msg &&m) override
+	void send(int to, protocol::Msg &&m) override
 	{
 		reliably++;
 		out.emplace_back(to, std::move(m));
 	}
-	void datagram(int to, Msg &&m) override { out.emplace_back(to, std::move(m)); }
-	std::vector<Msg> mc;			// what it multicast
+	void datagram(int to, protocol::Msg &&m) override { out.emplace_back(to, std::move(m)); }
+	std::vector<protocol::Msg> mc;			// what it multicast
 	std::vector<int> mc_to;			// ... to which stage, each
-	void multicast(Msg &&m, int g) override
+	void multicast(protocol::Msg &&m, int g) override
 	{
 		mc.push_back(std::move(m));
 		mc_to.push_back(g);
@@ -167,7 +249,7 @@ struct FakeIo : Io {
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step
 	std::vector<bool> again;			// ... and whether the next step is of as many tokens
 	std::vector<bool> finals;			// ... and whether its head runs
-	void compute(Job &&j) override
+	void compute(protocol::StepJob &&j) override
 	{
 		jobs.emplace_back(j.req_id, j.step);
 		again.push_back(j.again);
@@ -190,7 +272,21 @@ struct FakeIo : Io {
 		std::vector<char> sum;
 	};
 	std::vector<Add> adds, to_give;
-	void add(uint32_t r, uint32_t v, int32_t st, uint32_t a, std::vector<std::vector<char>> &&partials) override
+	void allreduce_in(uint32_t r, uint32_t v, int32_t st, uint32_t a, protocol::AllreduceInput &&in) override
+	{
+		switch (in.what) {
+		case protocol::AllreduceInput::PARTIALS:
+			add(r, v, st, a, std::move(in.parts));
+			return;
+		case protocol::AllreduceInput::SLICE:
+			add_slice(r, v, st, a, in.slice, std::move(in.parts));
+			return;
+		case protocol::AllreduceInput::SUM:
+			sums.push_back(std::move(in.sum));
+			return;
+		}
+	}
+	void add(uint32_t r, uint32_t v, int32_t st, uint32_t a, std::vector<std::vector<char>> &&partials)
 	{
 		std::vector<char> s(8, 0);
 		for (const auto &p : partials)
@@ -200,14 +296,13 @@ struct FakeIo : Io {
 		adds.push_back(Add{ r, v, st, a, std::move(partials), s });
 		to_give.push_back(adds.back());
 	}
-	void give_sums(NodeProtocol &n, uint64_t t)
+	void give_sums(protocol::Node &n, uint64_t t)
 	{
 		for (Add &a : to_give)
-			n.sum_made(t, n.load_epoch, a.req_id, a.state_version, a.step, a.allreduce, std::move(a.sum));
+			n.sum_out(t, n.membership().load_epoch(), a.req_id, a.state_version, a.step, a.allreduce, std::move(a.sum));
 		to_give.clear();
 	}
 	std::vector<std::vector<char>> sums;	// what the compute side was given to go on
-	void sum_in(uint32_t, uint32_t, int32_t, uint32_t, std::vector<char> &&s) override { sums.push_back(std::move(s)); }
 	// a slice of the partial sums given to add: that slice of the sum (of their size, their first bytes added), given
 	// back when the test says (give_slices)
 	struct AddSlice {
@@ -218,7 +313,7 @@ struct FakeIo : Io {
 		std::vector<char> sum;
 	};
 	std::vector<AddSlice> slice_adds, slices_to_give;
-	void add_slice(uint32_t r, uint32_t v, int32_t st, uint32_t a, uint32_t sl, std::vector<std::vector<char>> &&slices) override
+	void add_slice(uint32_t r, uint32_t v, int32_t st, uint32_t a, uint32_t sl, std::vector<std::vector<char>> &&slices)
 	{
 		std::vector<char> s(slices.empty() ? 0 : slices[0].size(), 0);
 		for (const auto &p : slices)
@@ -227,12 +322,12 @@ struct FakeIo : Io {
 		slice_adds.push_back(AddSlice{ r, v, st, a, sl, std::move(slices), s });
 		slices_to_give.push_back(slice_adds.back());
 	}
-	void give_slices(NodeProtocol &n, uint64_t t)
+	void give_slices(protocol::Node &n, uint64_t t)
 	{
 		const auto give = std::move(slices_to_give);
 		slices_to_give.clear();
 		for (const AddSlice &a : give)
-			n.slice_made(t, n.load_epoch, a.req_id, a.state_version, a.step, a.allreduce, a.slice, std::vector<char>(a.sum));
+			n.sum_out(t, n.membership().load_epoch(), a.req_id, a.state_version, a.step, a.allreduce, std::vector<char>(a.sum));
 	}
 	void forget(uint32_t) override {}
 	int snapshots = 0;
@@ -255,7 +350,7 @@ struct FakeIo : Io {
 	}
 	std::vector<std::tuple<uint32_t, int, int32_t>> reads;	// asked of the storage, told by give_reads
 	void checkpoint_read(uint32_t c, int q, int32_t i) override { reads.push_back({ c, q, i }); }
-	void give_reads(NodeProtocol &n, uint64_t t)
+	void give_reads(protocol::Node &n, uint64_t t)
 	{
 		const auto rs = std::move(reads);
 		reads.clear();
@@ -277,39 +372,39 @@ struct FakeIo : Io {
 };
 
 // a client's K_REQUEST message for request `req_id`, in attempt `attempt`
-inline Msg request_msg(const Request &q, uint64_t attempt, int src, uint32_t req_id = 1)
+inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, int src, uint32_t req_id = 1)
 {
-	Msg m = make_msg((uint16_t)K_REQUEST, req_id, 0, 0, 0);
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_REQUEST, req_id, 0, 0, 0);
 	m.h.attempt = attempt;
 	m.h.src = src;
-	m.data = pack_request(q);
+	m.data = protocol::pack_request(q);
 	return m;
 }
 
 // a client's assignment of a node to `shard`, the node's record at version `version` seen
-inline Msg assign_msg(int shard, uint64_t version, int src, const std::vector<Keep> &keep)
+inline protocol::Msg assign_msg(int shard, uint64_t version, int src, const std::vector<protocol::StayingNode> &keep)
 {
-	Msg m = make_msg((uint16_t)K_ASSIGN, 0, 0, -1, 0);
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_ASSIGN, 0, 0, -1, 0);
 	m.h.to = shard;
 	m.h.attempt = version;
 	m.h.src = src;
-	m.data = pack_keep(keep);
+	m.data = protocol::pack_keep(keep);
 	return m;
 }
 
 // why a record that a node sent was told, the HEARD bit aside
-inline uint16_t why_of(const Msg &m)
+inline uint16_t why_of(const protocol::Msg &m)
 {
-	return (uint16_t)(m.h.flags & ~HEARD);
+	return (uint16_t)(m.h.flags & ~protocol::HEARD);
 }
 
 // node src's record, told for `why` (REC_*)
-inline Msg record_msg(const Record &r, int src, uint16_t why = REC_PERIODIC)
+inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::REC_PERIODIC)
 {
-	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, 0, 0, 0);
 	m.h.flags = why;
 	m.h.src = src;
-	m.data = pack_record(r);
+	m.data = protocol::pack_record(r);
 	return m;
 }
 
@@ -322,9 +417,9 @@ struct PassedOn {
 	uint64_t version;
 };
 
-inline Msg passed_on_msg(const std::vector<PassedOn> &recs, int src)
+inline protocol::Msg passed_on_msg(const std::vector<PassedOn> &recs, int src)
 {
-	Writer w;
+	protocol::WireWriter w;
 	w.put<int32_t>((int32_t)recs.size());
 	for (const PassedOn &p : recs) {
 		w.put<int32_t>(p.node);
@@ -332,8 +427,8 @@ inline Msg passed_on_msg(const std::vector<PassedOn> &recs, int src)
 		w.put<uint32_t>(p.ready);
 		w.put<uint64_t>(p.version);
 	}
-	Msg m = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
-	m.h.flags = REC_OF;
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, 0, 0, 0);
+	m.h.flags = protocol::REC_OF;
 	m.h.src = src;
 	m.data = std::move(w.d);
 	return m;

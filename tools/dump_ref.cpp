@@ -9,7 +9,7 @@
 //   -c: context size (llama.cpp's KV cache size, n_ctx); prompts longer than 512 tokens are
 //       processed 512 at a time (n_ubatch), as the engine must do too
 //   --from-step k: save the tensors of steps k..steps only (with a long prompt, step0 would hold
-//       only the last 512-token piece of the prefill, each piece overwriting the one before)
+//       only the last 512-token ubatch of the prefill, each ubatch overwriting the one before)
 //   decode with n_kv >= 512 splits the keys over the threads: a reference for nodes with one
 //   thread is made with -t 1
 //   names: tensor names or prefixes ending in '-' (default hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output)

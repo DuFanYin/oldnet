@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "build"          # what CMakeLists.txt builds: the C++, and the emulator's programs in C
+BUILD = ROOT / "build"          # what CMake builds: the C++, and the emulator's programs in C
 STATE = ROOT / "runs" / "emulator-up"  # what is up (active.json) and each config's last bring-up
 ACTIVE = STATE / "active.json"
 CG_OK = STATE / ".cg-ok"        # cginit --test: a new docker exec creates it to show docker exec still works

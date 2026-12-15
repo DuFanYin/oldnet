@@ -6,6 +6,10 @@
 #include "ggml.h"
 #include "gguf.h"
 
+using namespace base;
+
+namespace model {
+
 GgufModel::~GgufModel()
 {
 	drop_metadata();
@@ -186,3 +190,5 @@ const TensorInfo &GgufModel::get(const std::string &name) const
 		die("tensor %s not in the model", name.c_str());
 	return *t;
 }
+
+}	// namespace model

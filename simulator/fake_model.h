@@ -5,9 +5,9 @@
 //
 // A shard's state of a request is a hash, at first of the shard. A step's input (its position,
 // its tokens, what the stage before handed on) is the same on every shard of a stage. At each all-reduce a
-// shard's partial sum is a hash of its state and of the step so far, said in its own bytes (HostConfig::own_bytes: its
+// shard's partial sum is a hash of its state and of the step so far, said in its own bytes (WorldConfig::own_bytes: its
 // share, which the sum takes as it is) and in each of the P slices of the rest (as the protocol cuts it:
-// protocol/msg.h, slice_of); the sum is the partial sums' own bytes in rank order, then slice by slice a hash of that
+// base/reduce.h, slice_of); the sum is the partial sums' own bytes in rank order, then slice by slice a hash of that
 // slice of the partial sums in rank order (a value of a slice's size that says it): as a sum added word by word, the
 // sum's slice is the sum of the slices, so the sum is the same bits whether added whole or slice by slice. The step
 // takes in what each node's own bytes and each slice of the sum say.
@@ -21,7 +21,9 @@
 #include <cstring>
 #include <vector>
 
-#include "protocol/msg.h"
+#include "base/reduce.h"
+
+namespace simulator {
 
 inline uint64_t mix64(uint64_t a, uint64_t b)
 {
@@ -31,7 +33,7 @@ inline uint64_t mix64(uint64_t a, uint64_t b)
 	return z ^ (z >> 31);
 }
 
-namespace model {
+namespace fake_model {
 
 // Of a value's bytes: their number, and words sampled over the whole of them (the first 64 bytes, a
 // word every 256 after, the last), so that a value cut short, run on or changed anywhere in its
@@ -99,7 +101,7 @@ inline std::vector<char> partial_value(uint64_t h, size_t n, size_t own, int P)
 	if (own)
 		put(d, 0, own, mix64(h, OWN));
 	for (int s = 0; s < P; s++) {
-		const ByteRange sl = slice_of(n - own, s, P);
+		const base::ByteRange sl = base::slice_of(n - own, s, P);
 		put(d, own + sl.at, sl.size, mix64(h, (uint64_t)s));
 	}
 	return d;
@@ -107,7 +109,7 @@ inline std::vector<char> partial_value(uint64_t h, size_t n, size_t own, int P)
 // the digest of slice s of what is added of partial_value(h, ., ., P), n bytes, without making them
 inline uint64_t digest_of_slice(uint64_t h, size_t n, int s, int P)
 {
-	const ByteRange sl = slice_of(n, s, P);
+	const base::ByteRange sl = base::slice_of(n, s, P);
 	return digest_words(sl.size, [h, s](size_t i) { return i == 0 ? mix64(h, (uint64_t)s) : 0; });
 }
 // what slice s of the sum says, of that slice (n bytes) of each partial sum in rank order
@@ -117,6 +119,24 @@ inline uint64_t slice_sum(const std::vector<const char *> &slices, size_t n)
 	for (const char *p : slices)
 		h = mix64(h, digest(p, n));
 	return h;
+}
+// What is added of partial sums (in: each one's added bytes, in rank order), n bytes from `at` of each: a value of n
+// bytes that says slice_sum of them, put at `at` of out. add_range of each slice of what is added (slice_of) is the
+// sum's (base/reduce.h's reduce_with); add_range of a slice alone is that slice of the sum.
+inline void add_range(char *out, const std::vector<const char *> &in, size_t at, size_t n)
+{
+	std::vector<const char *> ps;
+	for (const char *p : in)
+		ps.push_back(p + at);
+	const uint64_t h = slice_sum(ps, n);
+	memcpy(out + at, &h, n < 8 ? n : 8);
+}
+inline void add_sliced(char *out, const std::vector<const char *> &in, size_t n, int P)
+{
+	for (int s = 0; s < P; s++) {
+		const base::ByteRange sl = base::slice_of(n, s, P);
+		add_range(out, in, sl.at, sl.size);
+	}
 }
 // what a sum says: what each of the P nodes' own bytes says (own each), then each of the P slices of the rest
 inline uint64_t sum_said(const std::vector<char> &sum, size_t own, int P)
@@ -131,7 +151,7 @@ inline uint64_t sum_said(const std::vector<char> &sum, size_t own, int P)
 		said((size_t)k * own, own);
 	const size_t rest = sum.size() - (size_t)P * own;
 	for (int s = 0; s < P; s++) {
-		const ByteRange sl = slice_of(rest, s, P);
+		const base::ByteRange sl = base::slice_of(rest, s, P);
 		said((size_t)P * own + sl.at, sl.size);
 	}
 	return h;
@@ -140,25 +160,14 @@ inline uint64_t hidden(uint64_t acc) { return mix64(acc, 0x41dd); }
 inline uint64_t head_input(uint64_t acc) { return mix64(acc, 0x4ead); }
 inline uint64_t next_state(uint64_t state, uint64_t acc) { return mix64(state, acc); }
 
-struct Best {
-	int32_t token;
-	float logit;
-};
 // the best token of the rows of the head shard q of S has, of the head's input (its bytes' digest)
-inline Best head(uint64_t input, int q, int S, int vocab)
+inline base::BestToken head(uint64_t input, int q, int S, int vocab)
 {
 	const uint64_t h = mix64(mix64(input, 0x7031), (uint64_t)q);
 	const int chunk = vocab / (S < 1 ? 1 : S);
-	return Best{ (int32_t)(h % (uint64_t)chunk) + q * chunk, (float)((h >> 40) & 0xffff) / 65536.0f };
+	return base::BestToken{ (int32_t)(h % (uint64_t)chunk) + q * chunk, (float)((h >> 40) & 0xffff) / 65536.0f };
 }
 
-// a partial sum of the head: the token, then its logit
-inline std::vector<char> best_bytes(const Best &b)
-{
-	std::vector<char> d(8);
-	memcpy(d.data(), &b.token, 4);
-	memcpy(d.data() + 4, &b.logit, 4);
-	return d;
-}
+}	// namespace fake_model
 
-}	// namespace model
+}	// namespace simulator

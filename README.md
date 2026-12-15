@@ -6,7 +6,7 @@ Each computer, or **node**, stands for a device like a Milk-V Duo 256M: 200 MiB 
 
 ## The two questions
 
-1. **How fast can one request go?** The model is cut into 224 pieces, called shards: 14 stages of consecutive layers, each split 16 ways. In the first measurements, 224 nodes, one per shard, generated tokens 3.5 times as fast as a single such node with enough memory for the whole model. More nodes generate tokens no faster, and take a long prompt only a few percent faster ([why 224](docs/results/fewest-nodes.md#why-224)).
+1. **How fast can one request go?** The model is cut into 224 shards: 14 stages of consecutive layers, each split 16 ways. In the first measurements, 224 nodes, one per shard, generated tokens 3.5 times as fast as a single such node with enough memory for the whole model. More nodes generate tokens no faster, and take a long prompt only a few percent faster ([why 224](docs/results/fewest-nodes.md#why-224)).
 2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more. With 512 nodes we killed 25%, 50% and 55% of them at once, chosen at random, and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25% ([surviving-kills.md](docs/results/surviving-kills.md)). The odds of surviving a given fraction of failures are computed exactly, as a curve.
 
 ## How it works

@@ -18,7 +18,11 @@
 
 #include "base/util.h"
 #include "protocol/pieces.h"
-#include "runtime/fetch.h"
+
+using namespace base;
+using namespace protocol;
+
+namespace runtime {
 
 static bool addr_of(const std::string &ip, int port, sockaddr_in &a)
 {
@@ -206,7 +210,7 @@ int connect_to(const std::string &ip, int port, int timeout_ms, const std::funct
 
 // ---------------------------------------------------------------- datagrams
 
-UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token,
+UdpBuffers udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token,
 		 uint64_t head_token)
 {
 	const size_t C = (size_t)std::max(set.chunk_len, 1), D = (size_t)std::max(link.datagram_max, 1);
@@ -219,7 +223,7 @@ UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint6
 	const int64_t served = (int64_t)lay.head_served(lay.shard(lay.G - 1, 0)).size(),
 		      head = std::max<int64_t>((lay.P - 1) * (int64_t)pieces_in(8 * (size_t)(1 + served), D),
 					       head_token ? (int64_t)pieces_in(head_token, D) : 0);
-	UdpBufs b;
+	UdpBuffers b;
 	b.in = (hand + served + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
 	b.out = (per_shard * hand + sum + SMALL_DATAGRAMS) * DATAGRAM_CHARGE;
 	b.multicast = lay.S > 1 ? ((lay.P - 1) * sum + head + SMALL_DATAGRAMS) * DATAGRAM_CHARGE : 0;
@@ -227,26 +231,12 @@ UdpBufs udp_bufs(const Layout &lay, const Link &link, const Settings &set, uint6
 }
 
 // what one buffer asks of the device's limit (the kernel doubles it): "" if it fits, else why not
-static std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
+std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
 {
 	if (limit <= 0 || asked <= limit)
 		return "";
 	return strf("%s asks %lld bytes, more than the device's net.core.%s, %lld (the plan's socket_max)", what,
 		    (long long)asked, name, (long long)limit);
-}
-
-std::string bufs_over(const UdpBufs &b)
-{
-	const SocketMax &m = b.max;
-	for (const std::string &why : { buf_over("a UDP socket's receive buffer", std::max(b.in, b.multicast) / 2, m.rmem, "rmem_max"),
-					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max"),
-					 buf_over("a TCP connection's receive buffer", TCP_BUF, m.rmem, "rmem_max"),
-					 buf_over("a TCP connection's send buffer", TCP_BUF, m.wmem, "wmem_max"),
-					 buf_over("a fetch's receive buffer", FETCH_BUF, m.rmem, "rmem_max"),
-					 buf_over("a fetch's send buffer", FETCH_BUF, m.wmem, "wmem_max") })
-		if (!why.empty())
-			return why;
-	return "";
 }
 
 // a socket's buffer: half the bytes (the kernel doubles it), forced where the process may (CAP_NET_ADMIN), but
@@ -258,7 +248,7 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
 	if (const std::string why = buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
 					     half, device_max, limit); !why.empty())
-		return why;	// the plan's budget is refused before this (runtime/budget.h)
+		return why;	// the plan's budget is refused before this (runtime/node/budget.h)
 	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
 		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
 	int got = 0;
@@ -281,7 +271,7 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 		    device_max > 0 ? strf(", the device's %lld", (long long)device_max).c_str() : "", half, limit, half);
 }
 
-std::string udp_bufs_short(const UdpBufs &b)
+std::string udp_bufs_short(const UdpBuffers &b)
 {
 	const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
@@ -293,7 +283,7 @@ std::string udp_bufs_short(const UdpBufs &b)
 	return why;
 }
 
-int udp_bind(const std::string &ip, int port, const UdpBufs &b)
+int udp_bind(const std::string &ip, int port, const UdpBuffers &b)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	sockaddr_in a = must_addr(ip, port);
@@ -359,7 +349,7 @@ std::string ipv4_text(uint32_t bits)
 	return inet_ntop(AF_INET, &a, s, sizeof(s)) ? s : "";
 }
 
-int multicast_rx(const std::string &group, int port, const std::string &if_ip, const UdpBufs &b)
+int multicast_rx(const std::string &group, int port, const std::string &if_ip, const UdpBuffers &b)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	int one = 1;
@@ -385,3 +375,5 @@ void multicast_setup(int fd, const std::string &if_ip, int ttl, bool loop)
 	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &l, sizeof(l)) != 0)
 		die("cannot send multicast from %s: %s", if_ip.c_str(), strerror(errno));
 }
+
+}	// namespace runtime

@@ -10,6 +10,8 @@ struct gguf_context;
 struct ggml_context;
 struct ggml_tensor;
 
+namespace model {
+
 struct TensorInfo {
 	int file;		// index into GgufModel::paths
 	uint64_t offset;	// absolute file offset of the data
@@ -46,3 +48,5 @@ struct GgufModel {
 	const TensorInfo *find(const std::string &name) const;
 	const TensorInfo &get(const std::string &name) const;	// dies if absent
 };
+
+}	// namespace model

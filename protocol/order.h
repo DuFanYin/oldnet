@@ -1,6 +1,6 @@
 // The one order in which an endpoint (the asker) takes others for a thing: the nodes a question to an endpoint
 // also goes through (relays_to, relay.cpp: its first `relays`; a large answer: its first), the node a value or its
-// pieces are pulled from (NodeProtocol::ask_order, values.cpp) and a checkpoint's giver (checkpoints.cpp). The same
+// pieces are pulled from (NodeFacts::ask_order) and a checkpoint's giver (BulkPulling::ask_holders). The same
 // for every asker, a node's or a client's: what differs is what each knows of the others.
 #pragma once
 #include <algorithm>
@@ -8,6 +8,8 @@
 #include <functional>
 #include <tuple>
 #include <vector>
+
+namespace protocol {
 
 // Where the asker starts among the candidates otherwise alike, for a thing (the endpoint a question goes to, or the
 // name of a value or a checkpoint pulled): a number fixed by the two, not a draw, so that one thing's questions and
@@ -43,3 +45,5 @@ inline std::vector<int> ask_order(std::vector<int> v, int N, uint64_t start, con
 		v[i] = std::get<5>(k[i]);
 	return v;
 }
+
+}	// namespace protocol

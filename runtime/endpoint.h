@@ -1,15 +1,15 @@
-// A process's network (the protocol's Net): the node or client `id` of a plan, listening for TCP and UDP on its
+// A process's network (the protocol's NodeNetwork): the node or client `id` of a plan, listening for TCP and UDP on its
 // port. All of it on the loop's thread (loop.h): what reads and writes its sockets are coroutines.
 //
 // - send: reliable and in order per peer while the connection holds: one outgoing TCP connection a peer, which
-//   goes as the simulation's (FakeNet::Conn; the times and conn_send in protocol/wire.h): made on the first message
+//   goes as the simulation's (FakeNetwork::FakeConn; the times and conn_send in protocol/wire.h): made on the first message
 //   to the peer (a refusal tried again every CONNECT_RETRY_S, given up after CONNECT_S: what it was given is
 //   lost); written as fast as the socket takes it; reset when a write fails or the peer closes it (its process
 //   gone): what it held is lost, and the next message to the peer too; then for CONNECT_S every message to the
-//   peer is lost, and the one after makes a new connection. Whoever needs a message asks again (R3, R4).
+//   peer is lost, and the one after makes a new connection. Whoever needs a message asks again (Keep, Pull).
 // - What waits to be written, to all peers together, is at most OUT_BUDGET bytes, beyond one message of at most
 //   OUT_SMALL bytes a peer with nothing waiting (a question or an answer still goes when values fill it), and
-//   any one message when nothing waits: a message that does not fit is lost (R1).
+//   any one message when nothing waits: a message that does not fit is lost.
 // - A node has at most CONN_MAX connections each way. One more to make ends the one out that has been idle longest
 //   (nothing waiting: nothing is lost; the next message to its peer makes a new one), or the message is lost
 //   if every one is busy (lost_at_cap). One more that comes in waits in the listening socket's backlog (TCP holds its sender
@@ -17,13 +17,13 @@
 //   it the other way): its peer writes whole the message it has begun, ends the connection, and sends what it
 //   has left on a new one. Nothing is lost, and the peer takes it as a sign of nothing: a connection its peer
 //   ends without asking is what says the peer's process is gone (RESET, then messages lost for CONNECT_S, as
-//   in the simulation's FakeNet::Conn). One asked that is not ended within CONNECT_S (its peer stopped) is ended.
+//   in the simulation's FakeNetwork::FakeConn). One asked that is not ended within CONNECT_S (its peer stopped) is ended.
 // - What comes in is handled as it is read, a message at a time: there is no queue between the sockets and
-//   the protocol, so a process that falls behind reads less and TCP holds its senders back (R1). A
-//   connection's reader takes at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.
+//   the protocol, so a process that falls behind reads less and TCP holds its senders back. A connection's reader takes
+//   at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.
 //   The messages being read hold at most IN_BUDGET bytes, or any one when no other is: a reader whose next
 //   message does not fit waits, and TCP holds its sender back.
-// What all of it holds at most is runtime/budget.h's network_bound.
+// What all of it holds at most is runtime/node/budget.h's network_bound.
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
 // - multicast: to a stage's group (that of the stage this node is on, which it takes part in: join_group; the last
 //   stage's, the head's partial sums; another stage's, the head's input), looped back to the host's other
@@ -42,9 +42,11 @@
 
 #include "protocol/io.h"
 #include "runtime/loop.h"
-#include "runtime/plan.h"
+#include "runtime/run_plan.h"
 
-struct Endpoint : Net {
+namespace runtime {
+
+struct Endpoint : protocol::NodeNetwork {
 	static constexpr size_t OUT_BUDGET = 4u << 20, OUT_SMALL = 16u << 10;
 	static constexpr size_t IN_BUDGET = 2u << 20;
 	static constexpr size_t READ_BUDGET = 256u << 10;
@@ -57,18 +59,18 @@ struct Endpoint : Net {
 	// datagrams. A run of 512 nodes (store 5) held at most 12 connections out and 5 in. A client's are not capped.
 	static constexpr size_t CONN_MAX = 32;
 
-	Endpoint(const Plan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(Msg &&)> deliver);
+	Endpoint(const RunPlan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(protocol::Msg &&)> deliver);
 	~Endpoint() override;
-	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/budget.h), set before start; until
-	// then those of datagrams alone (a client's)
-	UdpBufs bufs;
+	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/node/budget.h), set before start; until then
+	// those of datagrams alone (a client's)
+	UdpBuffers bufs;
 	void start();			// listening, reading
 	void join_group(int g);		// the stage whose multicast this node takes part in (-1: none)
 
-	void send(int to, Msg &&m) override;
-	void datagram(int to, Msg &&m) override;
-	void multicast(Msg &&m, int g) override;
-	void wake_at(uint64_t t) override;	// on_wake, at t (a node: NodeProtocol::woken)
+	void send(int to, protocol::Msg &&m) override;
+	void datagram(int to, protocol::Msg &&m) override;
+	void multicast(protocol::Msg &&m, int g) override;
+	void wake_at(uint64_t t) override;	// on_wake, at t (a node: Node::woken)
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;
 
@@ -77,7 +79,7 @@ struct Endpoint : Net {
 	// data: what a multicast sends once). Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
 #define ENDPOINT_COUNTS(X) \
 	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost) X(lost_at_cap)
-	struct Counts {
+	struct EndpointCounts {
 #define X(n) uint64_t n = 0;
 		ENDPOINT_COUNTS(X)
 #undef X
@@ -95,54 +97,56 @@ struct Endpoint : Net {
 
 private:
 	struct Conn {
-		ConnState st = ConnState::IDLE;
+		protocol::ConnState st = protocol::ConnState::IDLE;
 		uint64_t since = 0;	// DEAD: since when
-		std::deque<Msg> q;	// to be written, in order, the first maybe in part
+		std::deque<protocol::Msg> q;	// to be written, in order, the first maybe in part
 		size_t off = 0;		// bytes of the first written
-		Event more;		// a message queued, or end (idle)
+		LoopEvent more;		// a message queued, or end (idle)
 		uint64_t used = 0;	// when a message was last queued
 		bool end = false;	// UP and idle: to end, to make room for another (CONN_MAX)
 	};
-	struct Reader {
+	struct ConnReader {
 		uint64_t last = 0;	// when its last message was read whole (or it began)
 		bool mid = false;	// a message read in part
 		bool waiting = false;	// for IN_BUDGET's room
 		bool asked = false;	// asked to end, to make room for another (CONN_MAX)
 		uint64_t end_by = 0;	// then: ended by this time if its peer has not ended it
-		Event room;
+		LoopEvent room;
 	};
 
-	const Plan &plan;
+	const RunPlan &plan;
 	const int id;
 	const std::string ip;
 	const int port;
 	Loop &loop;
-	std::function<void(Msg &&)> deliver;
+	std::function<void(protocol::Msg &&)> deliver;
 	int lfd = -1, udp = -1, mc_rx = -1, stage = -1;
 	uint32_t mc_gen = 0;			// the multicast socket's: its reader ends when it changes
 	std::map<int, Conn> conns;		// by peer
 	size_t queued = 0;			// bytes in the peers' queues
-	std::map<int, Reader> reading;		// the connections in, by socket
+	std::map<int, ConnReader> reading;		// the connections in, by socket
 	size_t in_held = 0;			// bytes of the messages being read
 	size_t asked_in = 0;			// readers asked to end, not gone yet
-	Event slot;				// a reader gone: room for one more (the acceptor)
+	LoopEvent slot;				// a reader gone: room for one more (the acceptor)
 	uint64_t full_logged = 0;
 	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id (learn)
-	Tasks tasks;				// last: its coroutines are destroyed before what they use
+	LoopTasks tasks;				// last: its coroutines are destroyed before what they use
 
 	bool where(int to, std::string &ip_, int &port_) const;
-	void carry(Msg &m) const;
-	void learn(const Msg &m, const std::string *from_ip, int from_port);
-	void self(Msg &&m);
-	void enqueue(Conn &p, Msg &&m);
+	void carry(protocol::Msg &m) const;
+	void learn(const protocol::Msg &m, const std::string *from_ip, int from_port);
+	void self(protocol::Msg &&m);
+	void enqueue(Conn &p, protocol::Msg &&m);
 	void lose(Conn &p);
 	bool write_some(Conn &p, int fd, bool begun_only = false);
 	bool capped() const { return id < plan.lay.N; }	// CONN_MAX holds: a node, not a client
 	bool make_room(int to);
 	bool ask_end();
 	void in_room();
-	Task sender(int to, std::string ip_, int port_);
-	Task acceptor();
-	Task reader(int fd);
-	Task datagrams(int fd, bool mc, uint32_t gen);
+	LoopTask sender(int to, std::string ip_, int port_);
+	LoopTask acceptor();
+	LoopTask reader(int fd);
+	LoopTask datagrams(int fd, bool mc, uint32_t gen);
 };
+
+}	// namespace runtime

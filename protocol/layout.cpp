@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+namespace protocol {
+
 std::vector<int> Layout::neighbour_shards(int q) const
 {
 	std::vector<int> out;
@@ -99,3 +101,5 @@ std::vector<int> rows_order(const Layout &lay, int n, int g)
 	near.insert(near.end(), far.begin(), far.end());
 	return near;
 }
+
+}	// namespace protocol

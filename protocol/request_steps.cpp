@@ -2,11 +2,13 @@
 
 #include <algorithm>
 
+namespace protocol {
+
 RequestSteps::RequestSteps(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2, chunk_len_))
 {
-	const int piece = 512;
-	for (int p = 0; p < m; p += piece) {
-		const int n = std::min(piece, m - p);
+	const int ubatch = 512;
+	for (int p = 0; p < m; p += ubatch) {
+		const int n = std::min(ubatch, m - p);
 		for (int s = 0; s < n;) {
 			int t = std::min(chunk_len, n - s);
 			if (n - s - t == 1)	// would leave one token alone: it goes with this chunk's last
@@ -17,3 +19,5 @@ RequestSteps::RequestSteps(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2
 	}
 	start.push_back(m);
 }
+
+}	// namespace protocol

@@ -233,7 +233,7 @@ def main():
         sys.exit("verify: nothing is up")
     topo = json.loads(ACTIVE.read_text())["topo"]
     launch.need()
-    t = h.Test(f"topo-{topo['name']}", "emulator")
+    t = h.ExperimentTest(f"topo-{topo['name']}", "emulator")
     try:
         t.log(f"{topo['name']}: {len(topo['nodes'])} nodes, {topo['topology']}, {topo['leaves']} access switch(es), "
               f"{len(topo['switches']) - topo['leaves']} above")

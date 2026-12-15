@@ -1,10 +1,10 @@
 // A value larger than a datagram goes in pieces (MsgHeader::part), each a datagram of one IP packet with the
 // value's header, pushed and pulled alike; the receiver puts them together. A piece lost loses that piece
-// alone: whoever needs the value pulls the pieces it lacks (R4), unless its parity came (parity_of: after the
-// pieces, where a value goes from one node alone), which puts any one piece missing together. Pieces of a value
-// other than the last are of one size, Link::datagram_max, the same on every node; and a value's name decides its
-// bits, so the pieces of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces
-// are put together of one node's copy (checkpoints.cpp).
+// alone: whoever needs the value pulls the pieces it lacks (Pull), unless its parity came (parity_of: after the pieces,
+// where a value goes from one node alone), which puts any one piece missing together. Pieces of a value other than the
+// last are of one size, Link::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
+// of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces are put together of one
+// node's copy (node_states.cpp).
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -13,18 +13,20 @@
 
 #include "protocol/msg.h"
 
+namespace protocol {
+
 // m alone if its data is at most max bytes; else its pieces of max bytes, the last of the rest (none: more than
 // 65535 pieces). With w (WANT_THESE): those of its pieces that w wants.
-std::vector<Msg> pieces_of(Msg &&m, size_t max, const Want *w = nullptr);
+std::vector<Msg> pieces_of(Msg &&m, size_t max, const PullItem *w = nullptr);
 // the pieces of a message of header h and `data` (more than max bytes), as above: only the bytes of those taken
 // are copied (a checkpoint or a state given a window at a time is not copied whole for each)
-std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const Want *w = nullptr);
+std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const PullItem *w = nullptr);
 // The index of a value's parity piece (MsgHeader::part's low half; a value has at most 0xffff pieces, the last
 // 0xfffe).
 constexpr uint32_t PARITY = 0xffff;
 // The parity of a value's pieces ps (pieces_of's): of a value of one datagram, that datagram again; of one in pieces,
 // one more (index PARITY) of their bytes XORed, each padded with zeros to max, then the last piece's size (two bytes,
-// little-endian): max + 2 bytes. With it, every piece but one puts the one missing together (Coming::add), the last
+// little-endian): max + 2 bytes. With it, every piece but one puts the one missing together (IncomingValue::add), the last
 // piece with its size.
 Msg parity_of(const std::vector<Msg> &ps, size_t max);
 // how many pieces a value of `bytes` goes in
@@ -34,7 +36,7 @@ inline size_t pieces_in(size_t bytes, size_t max)
 }
 
 // a value coming in pieces, as far as they came
-struct Coming {
+struct IncomingValue {
 	std::vector<std::vector<char>> got;	// by index (empty: not yet; a piece is never empty)
 	std::vector<char> parity;		// its parity (parity_of), once it came while pieces were missing
 	int missing = 0;
@@ -43,7 +45,7 @@ struct Coming {
 	uint64_t until = 0;			// a piece said all of it would have left its sender's link up by then
 	std::map<int, int> from;		// the nodes its pieces came from (they have it): the highest index of
 						// those that came from each (its parity: the count, as it comes after the last)
-	enum Took {
+	enum PieceOutcome {
 		NEW,		// a piece it lacked
 		WHOLE,		// ... its last missing one: whole() is the value's data
 		AGAIN,		// one it had
@@ -51,24 +53,24 @@ struct Coming {
 	};
 	// a piece (part != 0) of a value in pieces of max bytes, from node src, or its parity: with the parity and every
 	// piece but one, that one is put together (WHOLE)
-	Took add(uint64_t now, int src, const Msg &piece, size_t max);
+	PieceOutcome add(uint64_t now, int src, const Msg &piece, size_t max);
 	std::vector<char> whole() const;
 	// A missing piece is lost when every node its pieces came from has passed it (a piece after it came from each):
 	// a node sends a value's pieces in order (all of them, or those it was asked for: all that were missing, or
 	// all that were lost, so a piece missing still before one of them was among them), and one node's datagrams to
 	// another keep their order on the way; a node that has not passed it may still send it. The other missing
-	// pieces may be on their way still: they are taken for lost only once nothing came for a while (R4).
+	// pieces may be on their way still: they are taken for lost only once nothing came for a while (Pull).
 	int passed() const;	// the pieces before this index every node has passed (-1: none came)
 	bool lost(int i) const { return i >= 0 && i < passed() && got[i].empty(); }
 	int lost() const;	// how many
 	// its missing pieces (only those lost, when lost_only), wanted (WANT_THESE)
-	Want want(const Name &n, bool lost_only = false) const;
+	PullItem want(const ValueName &n, bool lost_only = false) const;
 
-	// D3: a checkpoint's or a whole state's pieces come at the taker's pace (checkpoints.cpp): its giver sends the
+	// On its way: a checkpoint's or a whole state's pieces come at the taker's pace (node_states.cpp): its giver sends the
 	// first few unasked (the burst), the taker asks the rest a window at a time, in order, the way they come. A
 	// piece asked and not come is lost once one asked after it came: the giver sends what it is asked in the order
 	// asked, and a path keeps the order.
-	struct Asked {
+	struct BulkPull {
 		std::vector<uint32_t> round;	// by index: the ask it is waited for from (0: not waited for)
 		std::vector<uint8_t> asks;	// by index: how many times it was asked (the burst as one)
 		std::deque<std::pair<uint32_t, int>> order;	// (ask, index) of those asked, in the order asked
@@ -98,5 +100,7 @@ struct Coming {
 	int to_ask() const;
 	// up to k pieces to ask now, those lost first (how many: lost), then the next never asked, in order: asked (a
 	// new ask) and wanted (WANT_THESE, its bitmap from the first of them); none: count 0
-	Want ask(const Name &n, int k, uint64_t now, int &lost);
+	PullItem ask(const ValueName &n, int k, uint64_t now, int &lost);
 };
+
+}	// namespace protocol

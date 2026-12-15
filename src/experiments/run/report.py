@@ -78,7 +78,7 @@ def step_times(counts, stages, P, slept):
 
 
 def in_flight(d, logs, counts):
-    """what the nodes took in flight against the budget's (budget.txt, runtime/budget.h): every node's budget
+    """what the nodes took in flight against the budget's (budget.txt, runtime/node/budget.h): every node's budget
     lines must say the budget's chunks_in_flight and steps_in_flight, and stage 0 must not have begun a prompt's
     chunk more than chunks_in_flight steps beyond the last stage's; (lines, ok), nothing for a run whose files do
     not say"""
@@ -163,8 +163,8 @@ def report(a, d, prompts, want, seen):
                      + (f" ({tot['lost_at_cap']} at the connections' cap)" if tot.get("lost_at_cap") else ""))
         lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), to nodes under another "
                      f"switch {tot['pushed_away']} ({tot['pushed_away_bytes'] / 1e6:.1f} MB), "
-                     f"by rule L {tot['pushed_rule_l']} ({tot['pushed_rule_l_bytes'] / 1e6:.2f} MB, "
-                     f"{tot['rule_l_times']} times); answered {tot['answered']} "
+                     f"by rule L {tot['pushed_late']} ({tot['pushed_late_bytes'] / 1e6:.2f} MB, "
+                     f"{tot['shown_late']} times); answered {tot['answered']} "
                      f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "
                      f"({tot['checkpoints_pushed_bytes'] / 1e6:.1f} MB), answered {tot['checkpoints_answered']}; "
                      f"states given {tot['states_given']} ({tot['states_given_bytes'] / 1e6:.1f} MB)")
@@ -177,9 +177,9 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
                      f"pulled by piece or asked again of a checkpoint or state {tot['repaired']} "
                      f"({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to every taker "
-                     f"{tot['pushed_rule_l_all']}; a checkpoint's or state's pieces asked {tot['bulk_asks']} times")
+                     f"{tot['pushed_late_all']}; a checkpoint's or state's pieces asked {tot['bulk_asks']} times")
         lines.append(f"  asked only to say {tot['asked_say']}; pieces taken {tot['pieces_taken']}, for a value no "
-                     f"longer taken {tot['pieces_not_taken']}; caught up {tot['caught_behind']} times; told of a value "
+                     f"longer taken {tot['pieces_not_taken']}; caught up {tot['catch_ups']} times; told of a value "
                      f"made {tot['promises_kept']}; pulled as lost by what came after them {tot['lost_by_order']}")
     flight, flight_ok = in_flight(d, logs, counts)
     ok = ok and flight_ok

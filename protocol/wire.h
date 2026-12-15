@@ -1,10 +1,12 @@
 // The wire format between nodes and clients: a message is a fixed 64-byte header and `bytes` of
-// data. What the type (protocol/msg.h, Kind) and the other fields mean is the protocol's.
+// data. What the type (protocol/msg.h, MsgKind) and the other fields mean is the protocol's.
 #pragma once
 #include <cstdint>
 #include <vector>
 
 #include "protocol/settings.h"
+
+namespace protocol {
 
 struct MsgHeader {
 	uint32_t magic;
@@ -25,37 +27,37 @@ struct MsgHeader {
 	int32_t src = -1;	// the node or client that sent it
 	uint16_t flags = 0;
 	uint16_t age = 0;	// a node's: how long ago, in whole seconds rounded up, a client's message
-				// about the request got to it (NodeProtocol::msg)
+				// about the request got to it (NodeRequest::client_age)
 };
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
 constexpr uint16_t MSG_VERSION = 20;	// 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
 					// gives it the head's input and takes its shards' bests, the last
-					// stage sums its partners'), a whole state's copy named (Name::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
-					// split with one of its own (model/runner.h: allreduce_number); 18: a
+					// stage sums its partners'), a whole state's copy named (ValueName::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
+					// split with one of its own (model/stage_plan.h: Subgraph::ar_number); 18: a
 					// partial sum's own bytes first, not added (a share of a value put
 					// together), its slices of what is added after them; 17: a value's
 					// parity, a piece of index PARITY (protocol/pieces.h); 16: a
 					// checkpoint or whole state at its taker's pace (a burst unasked,
-					// the rest pulled a window at a time), a Want's bitmap from its first piece;
+					// the rest pulled a window at a time), a PullItem's bitmap from its first piece;
 					// 15: the whole state named (V_STATE) and in pieces, a K_STATE without
 					// data saying it is on its way, a snapshot's values (14: a "no"'s progress
 					// word, a record's catching-up bit, WANT_SAY, a value's pieces passed on as
 					// datagrams, checkpoints named and in pieces as values are, partial sums and
 					// sums in slices (a name's slice in the header's to, wants' and names' slice
 					// byte, IN_TURN); 13: a record says which
-					// of its checkpoints are written (CheckpointSaid::written) and whether the node
-					// pulls one (Said::getting), a poll the level below the common checkpoint, the
+					// of its checkpoints are written (CheckpointEntry::written) and whether the node
+					// pulls one (RequestStatus::getting), a poll the level below the common checkpoint, the
 					// last stage's step and the holders of a shard's checkpoints (PollData); 12: a
-					// record says whether a node holds its next step's input, Said::has_input; 11: a
+					// record says whether a node holds its next step's input, RequestStatus::has_input; 11: a
 					// client's poll asks of nodes, a record answering it tells of them,
-					// Record::heard; 10: values in pieces of a datagram, pulled by piece; 9: HEARD in
+					// NodeRecord::heard; 10: values in pieces of a datagram, pulled by piece; 9: HEARD in
 					// flags; 8: multicast messages in pieces; 7: the directory's anti-entropy by
 					// digests; 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the
 					// first of protocol/)
 
-// A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (FakeNet::Conn): one from a
+// A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (FakeNetwork::FakeConn): one from a
 // sender to a peer, made on the first message to it; a connect refused is tried again every CONNECT_RETRY_S and
 // given up after CONNECT_S, what it was given lost; for CONNECT_S after a connection failed, the messages to that
 // peer are lost, and the one after makes a new connection; one whose data is not acknowledged for TCP_TIMEOUT_S is
@@ -111,3 +113,5 @@ inline Msg make_msg(uint16_t type, uint32_t req_id, uint32_t step, int32_t pos, 
 	m.h.T = T;
 	return m;
 }
+
+}	// namespace protocol

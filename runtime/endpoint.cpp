@@ -13,6 +13,11 @@
 #include "protocol/relay.h"
 #include "runtime/log.h"
 
+using namespace base;
+using namespace protocol;
+
+namespace runtime {
+
 namespace {
 
 constexpr uint64_t MAX_MSG = 1u << 30;		// data of a message, at most: more is not a message
@@ -61,7 +66,7 @@ Heard heard(int fd)
 
 } // namespace
 
-Endpoint::Endpoint(const Plan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
+Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
 	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
 	bufs.max = p.sock;	// the device's limits, a client's too
@@ -289,9 +294,9 @@ bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 }
 
 // The connection to one peer, for its life: made (or given up), then written whenever there is something to
-// write, until it breaks or the peer ends it. The peer's state goes as FakeNet::Conn's. Asked by the peer to end it
+// write, until it breaks or the peer ends it. The peer's state goes as FakeNetwork::FakeConn's. Asked by the peer to end it
 // (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
-Task Endpoint::sender(int to, std::string ip_, int port_)
+LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 {
 	Conn &p = conns.at(to);		// a map's: stays where it is
 	Owned s(loop);
@@ -367,7 +372,7 @@ Task Endpoint::sender(int to, std::string ip_, int port_)
 
 // ---------------------------------------------------------------- receiving
 
-Task Endpoint::acceptor()
+LoopTask Endpoint::acceptor()
 {
 	for (;;) {
 		if (capped() && reading.size() >= CONN_MAX) {
@@ -408,7 +413,7 @@ Task Endpoint::acceptor()
 }
 
 // A connection from a peer: its messages handled as they are read, at most READ_BUDGET bytes a turn
-Task Endpoint::reader(int fd)
+LoopTask Endpoint::reader(int fd)
 {
 	Owned s(loop, fd);
 	struct In {		// the reader's place among the connections in, and the bytes it holds of IN_BUDGET
@@ -427,7 +432,7 @@ Task Endpoint::reader(int fd)
 			e.loop.notify(e.slot);
 		}
 	} in{ *this, fd };
-	Reader &me = reading[fd];
+	ConnReader &me = reading[fd];
 	me.last = now_ns();
 	std::vector<char> st(STAGE);
 	size_t lo = 0, hi = 0, got = 0, taken = 0;	// staged [lo, hi); of the message's data, got
@@ -517,7 +522,7 @@ Task Endpoint::reader(int fd)
 bool Endpoint::ask_end()
 {
 	int fd = -1;
-	const Reader *idle = nullptr;
+	const ConnReader *idle = nullptr;
 	for (const auto &[f, r] : reading)
 		if (!r.mid && !r.asked && (!idle || r.last < idle->last)) {
 			idle = &r;
@@ -525,7 +530,7 @@ bool Endpoint::ask_end()
 		}
 	if (!idle)
 		return false;
-	Reader &r = reading[fd];
+	ConnReader &r = reading[fd];
 	r.asked = true;
 	r.end_by = now_ns() + s_ns(CONNECT_S);
 	asked_in++;
@@ -546,7 +551,7 @@ void Endpoint::in_room()
 
 // Datagrams from the process's UDP socket, or from its stage's multicast (mc: until join_group closes the
 // socket, gen then not mc_gen any more)
-Task Endpoint::datagrams(int fd, bool mc, uint32_t gen)
+LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 {
 	Msg m;
 	std::string a;
@@ -635,3 +640,5 @@ void Endpoint::join_group(int g)
 		tasks.spawn(datagrams(mc_rx, true, mc_gen));
 	}
 }
+
+}	// namespace runtime

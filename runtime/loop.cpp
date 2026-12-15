@@ -12,6 +12,11 @@
 
 #include "base/util.h"
 
+using namespace base;
+using namespace protocol;
+
+namespace runtime {
+
 namespace {
 
 constexpr int MAX_EVENTS = 256;
@@ -68,7 +73,7 @@ void Loop::on_signal(std::function<void(int)> f)
 
 void Loop::add(int fd)
 {
-	Fd &f = fds[fd];
+	LoopFd &f = fds[fd];
 	f.gen = ++gens ? gens : ++gens;
 	epoll_event e{};
 	e.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
@@ -83,7 +88,7 @@ void Loop::remove(int fd)
 	if (it == fds.end())
 		return;
 	epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
-	const Fd f = std::move(it->second);
+	const LoopFd f = std::move(it->second);
 	fds.erase(it);
 	if (f.rd)
 		wake(f.rd, false);
@@ -91,10 +96,10 @@ void Loop::remove(int fd)
 		wake(f.wr, false);
 }
 
-Await Loop::wait(const Watch &w)
+LoopAwait Loop::wait(const LoopWatch &w)
 {
-	auto wt = std::make_shared<Wait>();
-	auto added = [&](int fd) -> Fd & {
+	auto wt = std::make_shared<LoopWait>();
+	auto added = [&](int fd) -> LoopFd & {
 		auto it = fds.find(fd);
 		if (it == fds.end())
 			die("the loop: a wait for socket %d, not added", fd);
@@ -110,16 +115,16 @@ Await Loop::wait(const Watch &w)
 		timers.push({ w.until, seq++, wt });
 	if (w.yield)
 		ready_now(wt);
-	return Await{ wt };
+	return LoopAwait{ wt };
 }
 
-void Loop::notify(Event &e)
+void Loop::notify(LoopEvent &e)
 {
 	if (e.w)
 		wake(e.w, false);
 }
 
-void Loop::wake(const std::shared_ptr<Wait> &w, bool timed_out)
+void Loop::wake(const std::shared_ptr<LoopWait> &w, bool timed_out)
 {
 	if (!w->h || w->woken)	// not waiting (any more), or woken already
 		return;
@@ -127,7 +132,7 @@ void Loop::wake(const std::shared_ptr<Wait> &w, bool timed_out)
 	ready_now(w);
 }
 
-void Loop::ready_now(const std::shared_ptr<Wait> &w)
+void Loop::ready_now(const std::shared_ptr<LoopWait> &w)
 {
 	w->woken = true;
 	ready.push_back(w);
@@ -166,7 +171,7 @@ void Loop::pass(uint64_t until)
 		auto it = fds.find(fd);
 		if (it == fds.end() || it->second.gen != gen)	// closed since
 			continue;
-		const Fd &f = it->second;
+		const LoopFd &f = it->second;
 		if (f.rd && (ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)))
 			wake(f.rd, false);
 		if (f.wr && (ev & (EPOLLOUT | EPOLLHUP | EPOLLERR)))
@@ -194,7 +199,7 @@ void Loop::pass(uint64_t until)
 	for (int s : sigs)
 		if (signal_f)
 			signal_f(s);
-	std::vector<std::shared_ptr<Wait>> now_ready;
+	std::vector<std::shared_ptr<LoopWait>> now_ready;
 	now_ready.swap(ready);
 	for (auto &w : now_ready) {
 		if (!w->h)	// gone meanwhile
@@ -244,20 +249,22 @@ void Loop::log_slow(const std::string &who, std::function<void(const std::string
 
 // ---------------------------------------------------------------- tasks
 
-void Tasks::spawn(Task t)
+void LoopTasks::spawn(LoopTask t)
 {
 	t.h.promise().owner = this;
 	live.insert(t.h.address());
-	auto w = std::make_shared<Wait>();
+	auto w = std::make_shared<LoopWait>();
 	w->h = t.h;
 	t.h.promise().start = w;
 	loop.ready_now(w);
 }
 
-void Tasks::clear()
+void LoopTasks::clear()
 {
 	const std::vector<void *> all(live.begin(), live.end());
 	live.clear();
 	for (void *a : all)
-		std::coroutine_handle<Task::promise_type>::from_address(a).destroy();
+		std::coroutine_handle<LoopTask::promise_type>::from_address(a).destroy();
 }
+
+}	// namespace runtime

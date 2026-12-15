@@ -12,8 +12,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       qemu-system-x86 virtme-ng virtiofsd busybox-static udev \
       iproute2 ethtool iperf3 iputils-ping tcpdump netcat-openbsd socat \
       bpftrace stress-ng rt-tests numactl procps util-linux strace time \
-      clang llvm libbpf-dev bpftool \
+      clang llvm libbpf-dev bpftool linux-perf clangd-21 \
     && rm -rf /var/lib/apt/lists/*
+
+# clangd-21, the version of the clang above: renames across the code by what each name refers to, not by its text,
+# through its language server (textDocument/rename, on the compile_commands.json that cmake exports).
+
+# perf (linux-perf: one package whatever the kernel) for the ubuntu user too: the host's kernel.perf_event_paranoid
+# lets only a privileged process count, and the container has SYS_ADMIN (README.md, Setup).
+RUN setcap cap_sys_admin+ep /usr/bin/perf
 
 # uv manages the repo's Python environment (pyproject.toml, uv.lock, .venv).
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /usr/local/bin/
