@@ -184,10 +184,31 @@ bool Transport::relay_msg(Msg &m, Msg &inner)
 // sends a datagram; the bytes of data sent
 size_t Transport::send_pieces(int x, const Msg &m, const PullItem *w, size_t *pieces)
 {
-	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max, w);
+	PieceRun r = PieceRun::of(m.h, m.data, (size_t)link.datagram_max);
+	r.w = w;
+	return send_run(x, r, pieces);
+}
+
+// A value's datagrams (r) to node x, as send_these sends them (from this node, saying whether it hears x), read in
+// place; the bytes of data sent (and how many datagrams: pieces)
+size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
+{
+	const uint64_t now = clock.now();
+	const uint16_t heard = hears(x) ? HEARD : 0;
+	if (x < lay.N)
+		contacts.sent_to(x, now);
+	r.h.src = id;
+	r.h.flags = (uint16_t)((r.h.flags & ~HEARD) | heard);
+	size_t bytes = 0, n = 0;
+	r.each([&](const MsgHeader &, const char *, size_t k) {
+		up.sent(now, k);
+		bytes += k;
+		n++;
+	});
 	if (pieces)
-		*pieces = ps.size();
-	return send_these(x, std::move(ps));
+		*pieces = n;
+	net.pieces_to(x, r);
+	return bytes;
 }
 
 size_t Transport::send_these(int x, std::vector<Msg> &&ps)
@@ -233,45 +254,70 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 void Transport::send_in_turn(const std::vector<InTurn> &to)
 {
 	const uint64_t now = clock.now();
-	std::vector<std::vector<Msg>> ps;
+	const size_t max = std::max<size_t>((size_t)link.datagram_max, 1);
+	std::vector<PieceRun> rs;
+	rs.reserve(to.size());
 	for (const InTurn &i : to)
-		ps.push_back(pieces_of(Msg(*i.m), (size_t)link.datagram_max));
-	std::vector<std::pair<size_t, Msg>> parities;	// the parity to each it goes to with one
-	for (size_t i = 0; i < to.size(); i++)
-		if (to[i].parity)
-			parities.emplace_back(i, parity_of(ps[i], (size_t)link.datagram_max));
+		rs.push_back(PieceRun::of(*i.h, *i.data, max));
+	// The parity to each it goes to with one: of a value in pieces, its bytes made once a value (the same pieces to
+	// every node)
+	std::vector<std::pair<const std::vector<char> *, std::vector<char>>> made;
+	made.reserve(to.size());
+	auto parity_run = [&](size_t i) {
+		PieceRun p = rs[i];
+		p.first = p.last = 0;
+		p.with_parity = true;
+		if (p.count() > 1) {
+			auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data; });
+			if (it == made.end())
+				it = made.emplace(made.end(), to[i].data, parity_bytes(*to[i].data, max));
+			p.parity = &it->second;
+		}
+		return p;
+	};
 	auto send_parities = [&] {
-		for (auto &[i, p] : parities)
-			send_these(to[i].to, std::vector<Msg>(1, std::move(p)));
+		for (size_t i = 0; i < to.size(); i++)
+			if (to[i].parity)
+				send_run(to[i].to, parity_run(i));
 	};
 	if (to.size() < 2) {
 		for (size_t i = 0; i < to.size(); i++)
-			send_these(to[i].to, std::move(ps[i]));
+			send_run(to[i].to, rs[i]);
 		send_parities();
 		return;
 	}
 	// when all of it to each will have left this node's link up: its rest, then its parity after everyone's rest
+	auto bytes_of = [&](size_t i, int k) {	// of datagram k of value i
+		const size_t s = to[i].data->size();
+		return rs[i].count() == 1 ? s : std::min(max, s - (size_t)k * max);
+	};
 	uint64_t t = std::max(up.free_at(), now);
-	for (const std::vector<Msg> &p : ps)
-		t += link.ns(p[0].data.size());
+	for (size_t i = 0; i < to.size(); i++)
+		t += link.ns(bytes_of(i, 0));
 	std::vector<uint64_t> until(to.size());
 	for (size_t i = 0; i < to.size(); i++) {
-		for (size_t k = 1; k < ps[i].size(); k++)
-			t += link.ns(ps[i][k].data.size());
+		for (int k = 1; k < rs[i].count(); k++)
+			t += link.ns(bytes_of(i, k));
 		until[i] = t;
 	}
-	for (const auto &[i, p] : parities)
-		until[i] = t += link.ns(p.data.size());
+	for (size_t i = 0; i < to.size(); i++)
+		if (to[i].parity)
+			until[i] = t += link.ns(rs[i].count() == 1 ? to[i].data->size() : max + 2);
 	for (size_t i = 0; i < to.size(); i++) {
-		std::vector<Msg> first(1, ps[i][0]);
-		if (ps[i].size() > 1) {
-			set_in_turn(first[0].h, (until[i] - now + 999999) / 1000000);
+		PieceRun f = rs[i];
+		f.last = 1;
+		if (rs[i].count() > 1) {
+			f.in_turn = true;
+			f.in_turn_ms = (until[i] - now + 999999) / 1000000;
 		}
-		send_these(to[i].to, std::move(first));
+		send_run(to[i].to, f);
 	}
 	for (size_t i = 0; i < to.size(); i++)
-		if (ps[i].size() > 1)
-			send_these(to[i].to, std::vector<Msg>(ps[i].begin() + 1, ps[i].end()));
+		if (rs[i].count() > 1) {
+			PieceRun r = rs[i];
+			r.first = 1;
+			send_run(to[i].to, r);
+		}
 	send_parities();
 }
 

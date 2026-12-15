@@ -282,7 +282,7 @@ std::vector<ValueName> NodeRequest::wanted(const StoredCheckpoints::Held *held, 
 	if (!state.held())
 		return out;
 	if (computing.on())
-		computing.missing(kept, node, out);
+		computing.missing(kept, out);
 	else
 		next_input_missing(node, out);
 	return out;

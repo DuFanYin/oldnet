@@ -12,6 +12,7 @@
 // Edge-triggered: a coroutine waits for a socket only after the call that needs it said EAGAIN, and reads until
 // it does (or gives up its turn, to read on without waiting).
 #pragma once
+#include <atomic>
 #include <coroutine>
 #include <cstdint>
 #include <functional>
@@ -116,9 +117,11 @@ private:
 	uint64_t seq = 0;
 	std::priority_queue<LoopTimer, std::vector<LoopTimer>, std::greater<LoopTimer>> timers;
 	std::multimap<uint64_t, std::function<void()>> calls;	// at(): by when
-	std::vector<std::shared_ptr<LoopWait>> ready;
+	// the ready, and those a pass resumes (swapped: neither made anew a pass)
+	std::vector<std::shared_ptr<LoopWait>> ready, resuming;
 	std::mutex mu;
-	std::vector<std::function<void()>> posted;	// under mu
+	std::vector<std::function<void()>> posted, running;	// posted: under mu; running: what a pass took of it
+	std::atomic<bool> any_posted{ false };	// posted is not empty: read without mu (set and cleared under it)
 	std::function<void(int)> signal_f;
 	bool stopped = false;
 

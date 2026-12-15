@@ -23,8 +23,9 @@ public:
 	{
 	}
 
-	// a value's message and a token's, from this node
+	// a value's message and a token's, from this node; a value's header alone (its bytes are v's, sent in place)
 	Msg value_msg(const NodeRequest &c, const ValueName &n, const Value &v) const;
+	MsgHeader value_header(const NodeRequest &c, const ValueName &n, const Value &v) const;
 	Msg token_msg(const NodeRequest &c, int32_t step, const KeptToken &t) const;
 
 	// whom this node pushes a value it made to (targets)
@@ -62,7 +63,8 @@ private:
 	void push_to_shard(NodeRequest &c, const ValueName &n, const Value &v, int q);
 	void push_to_stage(NodeRequest &c, const ValueName &n, const Value &v, int s);
 	bool near_and_away(int x, int q, int g, std::vector<int> &away) const;
-	std::vector<Msg> pushed_pieces(const NodeRequest &c, const ValueName &n, const Msg &m, int y) const;
+	PieceRun pushed_run(const NodeRequest &c, const ValueName &n, const MsgHeader &h, const std::vector<char> &data, int y,
+			    std::vector<char> &parity) const;
 	void count_push(bool by_rule_l, size_t bytes);
 
 	const NodeFacts &node;

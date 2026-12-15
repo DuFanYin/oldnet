@@ -70,6 +70,16 @@ Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_,
 	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
 	bufs.max = p.sock;	// the device's limits, a client's too
+	node_at.resize(p.addr.size());
+	for (size_t x = 0; x < p.addr.size(); x++)
+		if (!udp_addr(p.addr[x].first, p.addr[x].second, node_at[x]))
+			node_at[x] = {};
+	if (p.multicast_port > 0) {
+		group_at.resize((size_t)std::max(p.lay.G, 0));
+		for (int g = 0; g < p.lay.G; g++)
+			if (!udp_addr(multicast_group(g), p.multicast_port, group_at[(size_t)g]))
+				group_at[(size_t)g] = {};
+	}
 }
 
 Endpoint::~Endpoint()
@@ -132,6 +142,16 @@ bool Endpoint::where(int to, std::string &ip_, int &port_) const
 	return true;
 }
 
+bool Endpoint::where(int to, sockaddr_in &a) const
+{
+	if (to >= 0 && to < (int)node_at.size()) {
+		a = node_at[(size_t)to];
+		return a.sin_family == AF_INET;
+	}
+	auto it = learned.find(to);	// a client's: few datagrams
+	return it != learned.end() && udp_addr(it->second.first, it->second.second, a);
+}
+
 // A message this process passes on from a client (K_RELAY) carries where the client is, if it learnt it (learn),
 // and nothing else does: the node it goes to learns it too
 void Endpoint::carry(Msg &m) const
@@ -147,14 +167,14 @@ void Endpoint::carry(Msg &m) const
 	m.h.aux = it->second.second;
 }
 
-// A client's address, from a message that came: a datagram from the client (from_ip: where it came from; a node
+// A client's address, from a message that came: a datagram from the client (from: where it came from; a node
 // passes a client's messages on as its own, so a datagram from a node says nothing of a client), or a message a
 // node passed on from the client that carries where that node learnt it is (carry), by datagram or connection
-void Endpoint::learn(const Msg &m, const std::string *from_ip, int from_port)
+void Endpoint::learn(const Msg &m, const sockaddr_in *from)
 {
 	const int nodes = (int)plan.addr.size();
-	if (from_ip && m.h.src >= nodes)
-		learned[m.h.src] = { *from_ip, from_port };
+	if (from && m.h.src >= nodes)
+		learned[m.h.src] = { ipv4_text(from->sin_addr.s_addr), ntohs(from->sin_port) };
 	if (m.h.type == K_RELAY && m.h.aux > 0) {
 		const int c = relayed_from(m);
 		if (c >= nodes && c != id)
@@ -474,7 +494,7 @@ LoopTask Endpoint::reader(int fd)
 			in_room();
 			counts.in_tcp++;
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
-			learn(m, nullptr, 0);
+			learn(m, nullptr);
 			deliver(std::move(m));
 			m = Msg();
 		}
@@ -550,31 +570,30 @@ void Endpoint::in_room()
 }
 
 // Datagrams from the process's UDP socket, or from its stage's multicast (mc: until join_group closes the
-// socket, gen then not mc_gen any more)
+// socket, gen then not mc_gen any more), DATAGRAM_BUDGET a pass
 LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 {
-	Msg m;
-	std::string a;
-	int pt = 0;
+	UdpIn in;
+	Msg m;	// one for every datagram: what the protocol does not keep of it leaves its buffer to the next
+	sockaddr_in a{};
 	for (;;) {
 		int k = 0;
 		for (; k < DATAGRAM_BUDGET; k++) {
-			const int r = udp_recv(fd, m, a, pt);
-			if (r == 0)
+			const int got = in.recv(fd);
+			if (got == 0)
 				break;
-			if (r < 0)
+			if (got < 0 || !in.msg(m, a))	// an error, or not a message
 				continue;
 			if (mc) {
 				if (m.h.src == id)	// its own, looped back
 					continue;
 				counts.in_mc++;
 			} else {
-				learn(m, &a, pt);
+				learn(m, &a);
 				counts.in_udp++;
 			}
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 			deliver(std::move(m));
-			m = Msg();
 			if (mc && gen != mc_gen)	// closed meanwhile
 				co_return;
 		}
@@ -595,15 +614,14 @@ void Endpoint::datagram(int to, Msg &&m)
 		self(std::move(m));
 		return;
 	}
-	std::string a;
-	int pt;
-	if (!where(to, a, pt)) {
+	sockaddr_in a;
+	if (!where(to, a)) {
 		counts.lost++;
 		return;
 	}
 	counts.out_udp++;
 	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
-	udp_send(udp, a, pt, m);
+	udp_send(udp, a, m);
 }
 
 void Endpoint::wake_at(uint64_t t)
@@ -620,7 +638,48 @@ void Endpoint::multicast(Msg &&m, int g)
 	}
 	counts.out_mc++;
 	counts.out_bytes += sizeof(MsgHeader) + m.data.size();
-	udp_send(udp, multicast_group(g), plan.multicast_port, m);
+	if ((size_t)g < group_at.size() && group_at[(size_t)g].sin_family == AF_INET)
+		udp_send(udp, group_at[(size_t)g], m);
+}
+
+// Each datagram of r as datagram sends it, read in place: those that would go otherwise than as a datagram to another
+// (a message passed on, whose sender's address goes with it: carry; one too large: by TCP; to itself) are made first
+// and go as datagram sends them
+void Endpoint::pieces_to(int to, const PieceRun &r)
+{
+	bool plain = r.h.type != K_RELAY && to != id;
+	r.each([&](const MsgHeader &, const char *, size_t n) { plain = plain && sizeof(MsgHeader) + n <= MAX_DATAGRAM; });
+	if (!plain) {
+		datagrams_to(to, r.msgs());
+		return;
+	}
+	sockaddr_in a{};
+	const bool known = where(to, a);
+	r.each([&](const MsgHeader &h, const char *p, size_t n) {
+		if (!known) {
+			counts.lost++;
+			return;
+		}
+		counts.out_udp++;
+		counts.out_bytes += sizeof(MsgHeader) + n;
+		udp_send(udp, a, h, p, n);
+	});
+}
+
+// each datagram of r as multicast sends it, read in place
+void Endpoint::pieces_multicast(const PieceRun &r, int g)
+{
+	const bool known = (size_t)g < group_at.size() && group_at[(size_t)g].sin_family == AF_INET;
+	r.each([&](const MsgHeader &h, const char *p, size_t n) {
+		if (stage < 0 || g < 0 || g >= plan.lay.G || sizeof(MsgHeader) + n > MAX_DATAGRAM) {
+			counts.lost++;
+			return;
+		}
+		counts.out_mc++;
+		counts.out_bytes += sizeof(MsgHeader) + n;
+		if (known)
+			udp_send(udp, group_at[(size_t)g], h, p, n);
+	});
 }
 
 void Endpoint::join_group(int g)

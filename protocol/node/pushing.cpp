@@ -23,6 +23,14 @@ namespace protocol {
 
 Msg Pushing::value_msg(const NodeRequest &c, const ValueName &n, const Value &v) const
 {
+	Msg m;
+	m.h = value_header(c, n, v);
+	m.data = v.data;
+	return m;
+}
+
+MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const Value &v) const
+{
 	const uint64_t now = node.now();
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.client_age(now));
 	set_name(m.h, n, v.final, v.again);
@@ -34,8 +42,7 @@ Msg Pushing::value_msg(const NodeRequest &c, const ValueName &n, const Value &v)
 		set_allreduces_done(m.h, c.computing.allreduces_done());
 	m.h.pos = v.pos;
 	m.h.T = v.T;
-	m.data = v.data;
-	return m;
+	return m.h;
 }
 
 Msg Pushing::token_msg(const NodeRequest &c, int32_t step, const KeptToken &t) const
@@ -98,17 +105,17 @@ void Pushing::push_to_shard(NodeRequest &c, const ValueName &n, const Value &v, 
 	const Targets how = targets(c, n, node.directory.holders(q));
 	if (how.none())
 		return;
-	const Msg m = value_msg(c, n, v);
+	const MsgHeader h = value_header(c, n, v);
 	std::vector<int> xs;	// only to the nodes still there (a node not heard from pulls what it lacks)
 	for (int x : how.to)
 		if (node.contacts.there(x, now))
 			xs.push_back(x);
 	std::vector<Transport::InTurn> in_turn;
 	for (int x : xs)
-		in_turn.push_back({ x, &m, parity_to(c, n, x) });
+		in_turn.push_back({ x, &h, &v.data, parity_to(c, n, x) });
 	transport.send_in_turn(in_turn);
 	for (int x : xs) {
-		count_push(how.by_rule_l, m.data.size());
+		count_push(how.by_rule_l, v.data.size());
 		c.kept.push_went(n, Dest::node(x), transport.up.free_at());
 	}
 	c.kept.push_leaves(n, transport.up.free_at());
@@ -128,10 +135,11 @@ void Pushing::push_to_stage(NodeRequest &c, const ValueName &n, const Value &v, 
 	const Targets how = targets(c, n, takers);
 	if (how.none())
 		return;
-	const Msg m = value_msg(c, n, v);
+	const MsgHeader h = value_header(c, n, v);
+	std::vector<char> parity;	// its parity's bytes, made once (pushed_run)
 	auto one = [&](int x) {
-		count_push(how.by_rule_l, m.data.size());
-		transport.send_these(x, pushed_pieces(c, n, m, x));
+		count_push(how.by_rule_l, v.data.size());
+		transport.send_run(x, pushed_run(c, n, h, v.data, x, parity));
 		c.kept.push_went(n, Dest::node(x), transport.up.free_at());
 	};
 	if (!how.all) {
@@ -142,18 +150,17 @@ void Pushing::push_to_stage(NodeRequest &c, const ValueName &n, const Value &v, 
 		std::vector<int> away;
 		const bool near = !node.lay.several_domains() || near_and_away(node.id, node.shard, s, away);
 		if (near && (how.here || how.by_rule_l)) {
-			count_push(how.by_rule_l, m.data.size());
-			std::vector<Msg> ps = pushed_pieces(c, n, m, node.id);
-			for (const Msg &p : ps)
-				transport.up.sent(now, p.data.size());
-			net.multicasts(std::move(ps), s);
+			count_push(how.by_rule_l, v.data.size());
+			const PieceRun r = pushed_run(c, n, h, v.data, node.id, parity);
+			r.each([&](const MsgHeader &, const char *, size_t k) { transport.up.sent(now, k); });
+			net.pieces_multicast(r, s);
 			c.kept.push_went(n, Dest::multicast(s), transport.up.free_at());
 		}
 		for (int x : away) {
 			if (!node.contacts.there(x, now) || std::find(how.to.begin(), how.to.end(), x) == how.to.end())
 				continue;
 			counts.pushed_away++;
-			counts.pushed_away_bytes += m.data.size();
+			counts.pushed_away_bytes += v.data.size();
 			one(x);
 		}
 	}
@@ -194,7 +201,7 @@ void Pushing::push_slices(NodeRequest &c, uint32_t allreduce, int32_t step)
 	if (node.set.pushers <= 0)
 		return;
 	const int g = node.lay.stage(node.shard), k = node.lay.rank(node.shard);
-	std::vector<Msg> ms(node.lay.P);
+	std::vector<MsgHeader> hs(node.lay.P);	// each slice's header; its bytes the kept slice's, sent in place
 	std::vector<Transport::InTurn> to;
 	std::vector<int> of;	// each one's slice
 	for (int s = 0; s < node.lay.P; s++) {
@@ -204,12 +211,13 @@ void Pushing::push_slices(NodeRequest &c, uint32_t allreduce, int32_t step)
 		const Targets how = targets(c, n, node.directory.holders(node.lay.shard(g, s)));
 		if (how.none())
 			continue;
-		ms[s] = value_msg(c, n, c.kept.at(n));
+		const Value &v = c.kept.at(n);
+		hs[s] = value_header(c, n, v);
 		for (int x : how.to)
 			if (node.contacts.there(x, now)) {	// only to the nodes still there
-				to.push_back({ x, &ms[s], parity_to(c, n, x) });
+				to.push_back({ x, &hs[s], &v.data, parity_to(c, n, x) });
 				of.push_back(s);
-				count_push(how.by_rule_l, ms[s].data.size());
+				count_push(how.by_rule_l, v.data.size());
 			}
 	}
 	transport.send_in_turn(to);
@@ -317,14 +325,22 @@ bool Pushing::parity_to(const NodeRequest &c, const ValueName &n, int y) const
 	return with_parity(c, n, node.id, y);
 }
 
-// value n's message m in pieces, as pushed to node y (to the takers of this node's domain: y = this node), with its
-// parity after them where it goes so (parity_to)
-std::vector<Msg> Pushing::pushed_pieces(const NodeRequest &c, const ValueName &n, const Msg &m, int y) const
+// value n (header h, bytes data) in pieces, as pushed to node y (to the takers of this node's domain: y = this node),
+// with its parity after them where it goes so (parity_to): its bytes made into `parity` the first time they are
+// needed, kept there for the other nodes it is pushed to
+PieceRun Pushing::pushed_run(const NodeRequest &c, const ValueName &n, const MsgHeader &h, const std::vector<char> &data,
+			     int y, std::vector<char> &parity) const
 {
-	std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max);
-	if (!ps.empty() && parity_to(c, n, y))
-		ps.push_back(parity_of(ps, (size_t)link.datagram_max));
-	return ps;
+	PieceRun r = PieceRun::of(h, data, (size_t)link.datagram_max);
+	if (r.count() > 0 && parity_to(c, n, y)) {
+		r.with_parity = true;
+		if (r.count() > 1) {
+			if (parity.empty())
+				parity = parity_bytes(data, (size_t)link.datagram_max);
+			r.parity = &parity;
+		}
+	}
+	return r;
 }
 
 // The multicast that reaches node x, among the places a value went to (Value::on_its_way, pushed_to): its stage's (x on the

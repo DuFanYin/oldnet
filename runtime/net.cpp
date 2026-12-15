@@ -296,43 +296,47 @@ int udp_bind(const std::string &ip, int port, const UdpBuffers &b)
 	return fd;
 }
 
-void udp_send(int fd, const std::string &ip, int port, const Msg &m)
+bool udp_addr(const std::string &ip, int port, sockaddr_in &a)
 {
-	sockaddr_in a;
-	if (!addr_of(ip, port, a))
-		return;
-	MsgHeader h = m.h;
-	h.bytes = m.data.size();
-	iovec iov[2] = { { &h, sizeof(h) }, { (void *)m.data.data(), m.data.size() } };
+	return addr_of(ip, port, a);
+}
+
+void udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
+{
+	MsgHeader g = h;
+	g.bytes = bytes;
+	iovec iov[2] = { { &g, sizeof(g) }, { (void *)data, bytes } };
 	msghdr mh{};
-	mh.msg_name = &a;
-	mh.msg_namelen = sizeof(a);
+	mh.msg_name = (void *)&to;
+	mh.msg_namelen = sizeof(to);
 	mh.msg_iov = iov;
-	mh.msg_iovlen = m.data.empty() ? 1 : 2;
+	mh.msg_iovlen = bytes ? 2 : 1;
 	sendmsg(fd, &mh, MSG_DONTWAIT);		// lost if it cannot go now, as on a network
 }
 
-int udp_recv(int fd, Msg &m, std::string &ip, int &port)
+int UdpIn::recv(int fd)
 {
-	static thread_local std::vector<char> buf(MAX_DATAGRAM + 1);
-	sockaddr_in a{};
-	socklen_t len = sizeof(a);
+	socklen_t len = sizeof(from_);
 	ssize_t r;
 	do
-		r = recvfrom(fd, buf.data(), buf.size(), MSG_DONTWAIT, (sockaddr *)&a, &len);
+		r = recvfrom(fd, buf.get(), MAX_DATAGRAM + 1, MSG_DONTWAIT, (sockaddr *)&from_, &len);
 	while (r < 0 && errno == EINTR);
 	if (r < 0)
 		return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
-	if (r < (ssize_t)sizeof(m.h))
-		return -1;
-	memcpy(&m.h, buf.data(), sizeof(m.h));
-	if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes != (uint64_t)r - sizeof(m.h))
-		return -1;
-	m.data.assign(buf.data() + sizeof(m.h), buf.data() + r);
-	char s[INET_ADDRSTRLEN];
-	ip = inet_ntop(AF_INET, &a.sin_addr, s, sizeof(s)) ? s : "";
-	port = ntohs(a.sin_port);
+	got = (size_t)r;
 	return 1;
+}
+
+bool UdpIn::msg(Msg &m, sockaddr_in &from) const
+{
+	if (got < sizeof(m.h))
+		return false;
+	memcpy(&m.h, buf.get(), sizeof(m.h));
+	if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes != (uint64_t)got - sizeof(m.h))
+		return false;
+	m.data.assign(buf.get() + sizeof(m.h), buf.get() + got);
+	from = from_;
+	return true;
 }
 
 uint32_t ipv4_bits(const std::string &ip)

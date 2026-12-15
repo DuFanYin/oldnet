@@ -53,7 +53,7 @@ std::vector<ValueName> KeptValues::came(const ValueName &n, Msg &&m, uint64_t no
 void KeptValues::values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now)
 {
 	for (SnapshotValue &x : given) {
-		if (x.n.step > step || vals.count(x.n))
+		if (x.n.step > step || has(x.n))
 			continue;
 		Value v;
 		v.data = std::move(x.data);
@@ -69,7 +69,7 @@ void KeptValues::values_given(int32_t step, std::vector<SnapshotValue> &&given, 
 
 void KeptValues::made_here(const ValueName &n, uint64_t now)
 {
-	Value &v = vals.at(n);
+	Value &v = kept(n);
 	if (!v.mine) {
 		v.mine = true;
 		v.born = now;
@@ -78,20 +78,20 @@ void KeptValues::made_here(const ValueName &n, uint64_t now)
 
 void KeptValues::push_went(const ValueName &n, Dest d, uint64_t until)
 {
-	Value &v = vals.at(n);
+	Value &v = kept(n);
 	v.sent[d] = until;
 	v.pushed.insert(d);
 }
 
 void KeptValues::carry_pushes(const ValueName &n, const ValueName &p)
 {
-	auto own = vals.find(p);
-	if (own == vals.end())
+	const Value *own = of(p);
+	if (!own)
 		return;
-	Value &sum = vals.at(n);
+	Value &sum = kept(n);
 	if (sum.pushed.empty()) {
-		sum.pushed = own->second.pushed;
-		sum.out_ = own->second.out_;
+		sum.pushed = own->pushed;
+		sum.out_ = own->out_;
 	}
 }
 
@@ -100,17 +100,27 @@ void KeptValues::carry_pushes(const ValueName &n, const ValueName &p)
 // all-reduce's sum: the nodes it went to may still pull pieces of it after this node's step is done). What it took of a
 // step done goes: the nodes that made it keep it. The head's values of no state go by the last stage's steps alone
 // (trim_heads).
+namespace {
+
+// the last step a value of which can go when what is kept is kept `least` steps at least after `after`, and what is
+// taken goes up to `done` (int64: top - keep is never out of range here)
+int32_t last_step(int64_t after, int64_t least, int64_t done)
+{
+	return (int32_t)std::clamp<int64_t>(std::max(done, after - least), INT32_MIN, INT32_MAX);
+}
+
+} // namespace
+
+// (only the steps a value of which can go are walked: up to the later of done and top - the least a value is kept)
 void KeptValues::trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard, const ValueRoles &r, const Settings &set)
 {
 	trimmed_ = top;
-	for (auto it = vals.begin(); it != vals.end();) {
-		const ValueName &n = it->first;
-		const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g) || (n.kind == V_PARTIAL && n.at == shard);
-		if (r.of_state(n) && (made ? n.step <= top - keep_of(n.step, it->second.T, M, set) : n.step <= done))
-			it = erase(it);
-		else
-			++it;
-	}
+	erase_where(
+		[&](const ValueName &n, const Value &v) {
+			const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g) || (n.kind == V_PARTIAL && n.at == shard);
+			return r.of_state(n) && (made ? n.step <= top - keep_of(n.step, v.T, M, set) : n.step <= done);
+		},
+		last_step(top, std::min(set.chunks_kept, set.steps_kept), done));
 }
 
 // The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
@@ -118,30 +128,54 @@ void KeptValues::trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard
 // stays as long as what it made (Keep)
 void KeptValues::trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set)
 {
-	erase_where([&](const auto &kv) {
-		const ValueName &n = kv.first;
-		return !r.of_state(n) && n.step <= (r.head_input(n) ? top : top - keep_of(n.step, kv.second.T, M, set));
-	});
+	erase_where(
+		[&](const ValueName &n, const Value &v) {
+			return !r.of_state(n) && n.step <= (r.head_input(n) ? top : top - keep_of(n.step, v.T, M, set));
+		},
+		last_step(top, std::min({ set.chunks_kept, set.steps_kept, 0 }), top));
 }
 
 void KeptValues::state_dropped(bool all, const ValueRoles &r)
 {
-	erase_where([&](const auto &kv) { return all || r.of_state(kv.first); });
+	erase_where([&](const ValueName &n, const Value &) { return all || r.of_state(n); });
 	trimmed_ = NO_STATE;
 }
 
-// Only partial sums go, and the names order by kind first: they are one range of the map, walked alone (not every value
-// kept, at every all-reduce)
+// Only partial sums go, and a step's names order by kind first: of each step, they are one range, walked alone (not
+// every value kept, at every all-reduce)
 void KeptValues::allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage)
 {
 	auto of = [&](const ValueName &n) { return n.allreduce == allreduce && n.step == step; };
 	auto own_head = [&](const ValueName &n) { return ValueRoles::head_partial(n) && !last_stage; };
-	ValueName least;
-	least.kind = V_PARTIAL;
-	least.at = least.step = INT32_MIN;
-	for (auto it = vals.lower_bound(least); it != vals.end() && it->first.kind == V_PARTIAL;) {
-		const ValueName &n = it->first;
-		it = !own_head(n) && (n.at == shard ? !of(n) : of(n)) ? erase(it) : std::next(it);
+	for (auto s = steps_.begin(); s != steps_.end();) {
+		Step &t = s->second;
+		ValueName least;
+		least.kind = V_PARTIAL;
+		least.at = INT32_MIN;
+		least.step = s->first;
+		const size_t lo = (size_t)(std::lower_bound(t.names.begin(), t.names.end(), least) - t.names.begin());
+		size_t k = lo, w = lo;
+		for (; k < t.names.size() && t.names[k].kind == V_PARTIAL; k++) {
+			const ValueName &n = t.names[k];
+			if (!own_head(n) && (n.at == shard ? !of(n) : of(n))) {
+				counted_out(n, *t.vals[k]);
+				continue;
+			}
+			if (w != k) {
+				t.names[w] = t.names[k];
+				t.vals[w] = std::move(t.vals[k]);
+			}
+			w++;
+		}
+		if (w != k) {
+			for (; k < t.names.size(); k++, w++) {
+				t.names[w] = t.names[k];
+				t.vals[w] = std::move(t.vals[k]);
+			}
+			t.names.resize(w);
+			t.vals.resize(w);
+		}
+		s = t.names.empty() ? steps_.erase(s) : std::next(s);
 	}
 }
 
@@ -150,31 +184,75 @@ void KeptValues::allreduce_done(int32_t step, uint32_t allreduce, int32_t shard,
 void KeptValues::counted_in(const ValueName &n, const Value &v)
 {
 	bytes_ += v.data.size();
-	steps_[n.step]++;
+	count_++;
+	if (n.kind == V_HIDDEN)
+		hidden_.insert(std::lower_bound(hidden_.begin(), hidden_.end(), n), n);
+	if (!watched_.empty() && n.step == watched_[0].n.step && n.allreduce == watched_[0].n.allreduce)
+		for (Watched &w : watched_)
+			if (w.n == n) {
+				w.kept = true;
+				w.bytes = v.data.size();
+			}
 }
 
 void KeptValues::counted_out(const ValueName &n, const Value &v)
 {
 	bytes_ -= v.data.size();
-	auto s = steps_.find(n.step);
-	if (--s->second == 0)
-		steps_.erase(s);
+	count_--;
+	if (n.kind == V_HIDDEN)
+		hidden_.erase(std::lower_bound(hidden_.begin(), hidden_.end(), n));
+	if (!watched_.empty() && n.step == watched_[0].n.step && n.allreduce == watched_[0].n.allreduce)
+		for (Watched &w : watched_)
+			if (w.n == n) {
+				w.kept = false;
+				w.bytes = 0;
+			}
+}
+
+void KeptValues::watch(std::vector<ValueName> &&names)
+{
+	watched_.clear();
+	watched_.reserve(names.size());
+	for (const ValueName &n : names) {
+		const Value *v = of(n);
+		watched_.push_back(Watched{ n, v != nullptr, v ? v->data.size() : 0 });
+	}
 }
 
 const Value &KeptValues::put(const ValueName &n, Value &&v)
 {
-	auto [it, fresh] = vals.try_emplace(n);
-	if (!fresh)
-		counted_out(n, it->second);
-	it->second = std::move(v);
-	counted_in(n, it->second);
-	return it->second;
+	Step &t = steps_[n.step];
+	auto it = std::lower_bound(t.names.begin(), t.names.end(), n);
+	const size_t k = (size_t)(it - t.names.begin());
+	if (it != t.names.end() && *it == n) {	// in place of the one it had (where that one was)
+		counted_out(n, *t.vals[k]);
+		*t.vals[k] = std::move(v);
+	} else {
+		t.names.insert(it, n);
+		t.vals.insert(t.vals.begin() + (std::ptrdiff_t)k, std::make_unique<Value>(std::move(v)));
+	}
+	counted_in(n, *t.vals[k]);
+	return *t.vals[k];
 }
 
-KeptValues::Values::iterator KeptValues::erase(Values::iterator it)
+Value KeptValues::take(const ValueName &n)
 {
-	counted_out(it->first, it->second);
-	return vals.erase(it);
+	auto s = steps_.find(n.step);
+	Step &t = s->second;
+	const size_t k = (size_t)(std::lower_bound(t.names.begin(), t.names.end(), n) - t.names.begin());
+	Value v = std::move(*t.vals[k]);
+	counted_out(n, v);
+	t.names.erase(t.names.begin() + (std::ptrdiff_t)k);
+	t.vals.erase(t.vals.begin() + (std::ptrdiff_t)k);
+	if (t.names.empty())
+		steps_.erase(s);
+	return v;
+}
+
+void KeptValues::drop(const ValueName &n)
+{
+	if (has(n))
+		take(n);
 }
 
 // ---- Promises

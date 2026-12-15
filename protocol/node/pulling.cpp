@@ -89,9 +89,10 @@ bool Pulling::made(const NodeRequest &c, const ValueName &n) const
 				return true;
 	if (ValueRoles::of_allreduce(n) && n.step == c.peers.told_step() && n.allreduce < c.peers.told_allreduces())
 		return true;
-	for (const auto &[x, o] : c.peers.made())
-		if (c.peers.passed(x, n, node.directory, r))
-			return true;
+	if (const int64_t o = r.order(n); o >= 0)	// (PeerProgress::passed, n's place in the making order once)
+		for (const auto &[x, by] : c.peers.made())
+			if (o < by && r.makes(node.directory[x].shard, n))
+				return true;
 	if (n.kind == V_PARTIAL && n.slice && n.at >= 0 && n.at < node.lay.S) {
 		const ValueName s{ V_SUM, n.allreduce, node.lay.stage(n.at), n.step, (uint8_t)(node.lay.rank(n.at) + 1) };
 		if (c.kept.has(s) || c.incoming.has(s))
@@ -506,7 +507,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	const IncomingValue *k = c.incoming.of(t);
 	const int shown = sender_passed(c, t);	// lost by what came after it from the nodes that send it
 	auto has = [&](int x) {
-		if ((k && k->from.count(x)) || x == shown)
+		if ((k && k->came_from(x)) || x == shown)
 			return 2;
 		if (const PullReply a = c.wait.reply(n, x); a == HAS || a == COMING)
 			return 2;
@@ -534,7 +535,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	if (f && f->node >= 0) {
 		if (!node.clock.reached(f->t + q + c.asked.answer_time(f->node)))
 			return;
-		same = c.wait.last_pull_over(t, missing, k && k->from.count(f->node));
+		same = c.wait.last_pull_over(t, missing, k && k->came_from(f->node));
 	}
 	std::vector<int> can = piece_givers(c, n, k, shown);
 	std::erase_if(can, [&](int x) {

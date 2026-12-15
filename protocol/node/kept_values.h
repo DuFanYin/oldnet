@@ -4,9 +4,12 @@
 // A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
+#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <cstdlib>
 #include <set>
 #include <utility>
 #include <vector>
@@ -68,17 +71,43 @@ struct KeptToken {
 // its tokens (KeptToken), each as long as Keep says (docs/protocol.md, "Keep"); of each value, where it went from this
 // node, as the rules that send it say (gone_to, push_went, push_leaves, carry_pushes). What came of a value in pieces is
 // IncomingValues' (value_wait.h).
+//
+// The values are kept by step, as they come and go: a step's names in order, and their values (each where it was put,
+// while it is kept). A value is found by its step, then its name among the step's few; the values of the steps a trim
+// can reach are all it walks.
 class KeptValues {
 public:
-	// the values, by name
-	const std::map<ValueName, Value> &all() const { return vals; }
-	bool has(const ValueName &n) const { return vals.count(n) > 0; }
-	const Value &at(const ValueName &n) const { return vals.at(n); }	// one it has
-	// value n (nullptr: none)
+	// the values: how many; value n (nullptr: none); one it has
+	size_t size() const { return count_; }
 	const Value *of(const ValueName &n) const
 	{
-		auto it = vals.find(n);
-		return it == vals.end() ? nullptr : &it->second;
+		auto s = steps_.find(n.step);
+		if (s == steps_.end())
+			return nullptr;
+		const Step &t = s->second;
+		auto it = std::lower_bound(t.names.begin(), t.names.end(), n);
+		return it != t.names.end() && *it == n ? t.vals[(size_t)(it - t.names.begin())].get() : nullptr;
+	}
+	bool has(const ValueName &n) const { return of(n) != nullptr; }
+	const Value &at(const ValueName &n) const	// one it has
+	{
+		const Value *v = of(n);
+		if (!v)
+			std::abort();
+		return *v;
+	}
+	// each value, f(its name, it): by step, of a step by name
+	template <class F> void each(F &&f) const
+	{
+		for (const auto &[i, t] : steps_)
+			for (size_t k = 0; k < t.names.size(); k++)
+				f(t.names[k], *t.vals[k]);
+	}
+	// of what stage `at` hands on (V_HIDDEN), the value of the earliest step (nullptr: none)
+	const ValueName *first_hidden(int32_t at) const
+	{
+		auto it = std::lower_bound(hidden_.begin(), hidden_.end(), ValueName{ V_HIDDEN, 0, at, INT32_MIN });
+		return it != hidden_.end() && it->allreduce == 0 && it->at == at ? &*it : nullptr;
 	}
 	// the tokens, by the step that gives each
 	const std::map<int32_t, KeptToken> &tokens() const { return ys; }
@@ -124,38 +153,33 @@ public:
 	// value n, unless it has one: then that one stays (false)
 	std::pair<const Value &, bool> try_keep(const ValueName &n, Value &&v)
 	{
-		auto [it, fresh] = vals.emplace(n, std::move(v));
-		if (fresh)
-			counted_in(it->first, it->second);
-		return { it->second, fresh };
+		if (const Value *had = of(n))
+			return { *had, false };
+		return { put(n, std::move(v)), true };
 	}
 	// value n, which it has, taken out to be used: it goes
-	Value take(const ValueName &n)
-	{
-		auto it = vals.find(n);
-		Value v = std::move(it->second);
-		counted_out(it->first, v);
-		vals.erase(it);
-		return v;
-	}
-	void drop(const ValueName &n)
-	{
-		if (auto it = vals.find(n); it != vals.end())
-			erase(it);
-	}
+	Value take(const ValueName &n);
+	void drop(const ValueName &n);
 	// the bytes of the values it holds, and the least step of one (INT32_MAX: none): kept as values come and go (every
 	// event asks them, and a walk over the values grows with what a node keeps: Node::measure)
 	uint64_t bytes() const { return bytes_; }
 	int32_t first_step() const { return steps_.empty() ? INT32_MAX : steps_.begin()->first; }
+	// The values watched: those the step being computed gathers at an all-reduce and makes of them (StepComputation's
+	// plan; all of one step and all-reduce, a name there more than once where one segment's output is the next one's
+	// input), and of each whether it is kept and its bytes, kept as values come and go (counted_in, counted_out): the
+	// gathering reads them on every value that comes. Watched in place of those watched before (none: nothing).
+	void watch(std::vector<ValueName> &&names);
+	bool watched_kept(size_t k) const { return watched_[k].kept; }
+	size_t watched_bytes(size_t k) const { return watched_[k].bytes; }	// (kept)
 	// sum n, which it has, counts as made here from now (this node's partial sum of it is computed), unless it did
 	void made_here(const ValueName &n, uint64_t now);
 
 	// Where value n, which it has, went: to d, on its way until `until` (as this node reckons when it leaves its link up)
-	void gone_to(const ValueName &n, Dest d, uint64_t until) { vals.at(n).sent[d] = until; }
+	void gone_to(const ValueName &n, Dest d, uint64_t until) { kept(n).sent[d] = until; }
 	// ... pushed there (Value::pushed_to)
 	void push_went(const ValueName &n, Dest d, uint64_t until);
 	// ... its push leaves this node's link up at t (Value::out)
-	void push_leaves(const ValueName &n, uint64_t t) { vals.at(n).out_ = t; }
+	void push_leaves(const ValueName &n, uint64_t t) { kept(n).out_ = t; }
 	// Pushing to the late: sum n stands for this node's partial sum p (ValueRoles::stands_for), so where that was pushed,
 	// and when it went out, the sum was too; unless the sum was pushed itself (or p is gone)
 	void carry_pushes(const ValueName &n, const ValueName &p);
@@ -174,21 +198,52 @@ public:
 
 private:
 	friend struct ::ProtocolTest;
-	using Values = std::map<ValueName, Value>;
-	Values vals;
+	// a step's values: their names in order, and each value (where it was put, while it is kept)
+	struct Step {
+		std::vector<ValueName> names;
+		std::vector<std::unique_ptr<Value>> vals;
+	};
+	std::map<int32_t, Step> steps_;		// by step: those with a value
+	size_t count_ = 0;			// values
 	std::map<int32_t, KeptToken> ys;	// every token, by the step that gives it
 	int32_t trimmed_ = NO_STATE;
-	uint64_t bytes_ = 0;			// of vals' data
-	std::map<int32_t, int> steps_;		// how many of vals are of each step
-	// every value goes in and out through these, which count it (bytes_, steps_)
+	uint64_t bytes_ = 0;			// of the values' data
+	struct Watched {
+		ValueName n;
+		bool kept = false;
+		size_t bytes = 0;
+	};
+	std::vector<Watched> watched_;		// watch
+	std::vector<ValueName> hidden_;		// the names of what the stages hand on (V_HIDDEN), in name order: by
+						// stage, then step (first_hidden: across the steps, which the values
+						// are kept by)
+	Value &kept(const ValueName &n) { return const_cast<Value &>(at(n)); }	// value n, which it has, to change
+	// every value goes in and out through these, which count it (count_, bytes_), say it of the values watched and
+	// keep hidden_
 	void counted_in(const ValueName &n, const Value &v);
 	void counted_out(const ValueName &n, const Value &v);
 	const Value &put(const ValueName &n, Value &&v);
-	Values::iterator erase(Values::iterator it);
-	template <class F> void erase_where(F &&f)
+	// the values of the steps up to `last` (all: INT32_MAX) that f(name, value) says go, gone
+	template <class F> void erase_where(F &&f, int32_t last = INT32_MAX)
 	{
-		for (auto it = vals.begin(); it != vals.end();)
-			it = f(*it) ? erase(it) : std::next(it);
+		for (auto s = steps_.begin(); s != steps_.end() && s->first <= last;) {
+			Step &t = s->second;
+			size_t kept = 0;
+			for (size_t k = 0; k < t.names.size(); k++) {
+				if (f(t.names[k], *t.vals[k])) {
+					counted_out(t.names[k], *t.vals[k]);
+					continue;
+				}
+				if (kept != k) {
+					t.names[kept] = t.names[k];
+					t.vals[kept] = std::move(t.vals[k]);
+				}
+				kept++;
+			}
+			t.names.resize(kept);
+			t.vals.resize(kept);
+			s = kept ? std::next(s) : steps_.erase(s);
+		}
 	}
 };
 

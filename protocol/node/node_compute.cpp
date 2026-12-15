@@ -87,7 +87,7 @@ void Node::state_forgotten(NodeRequest &c)
 		cmp.forget(c.id);
 	c.head.ends();
 	c.state.forget();
-	c.computing.ends();
+	c.computing.ends(c.kept);
 }
 
 // A whole state, after step `step`, takes the place of the compute side's (state transfer, a checkpoint: take_state): a
@@ -121,7 +121,7 @@ void Node::advance(NodeRequest &c)
 	j.state_version = c.state.version();
 	j.step = i;
 	c.state.step_begins(i);	// caught up, if it was catching up and its input was not pulled whole
-	c.computing.begin(j);
+	c.computing.begin(j, c.kept);
 	cmp.compute(std::move(j));
 }
 
@@ -223,10 +223,12 @@ void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_
 	auto value = [&](std::vector<char> &&d) { return c.computing.value_made(std::move(d), now); };
 	if (allreduce == HEAD_ALLREDUCE && !lay.head_served(membership_.shard()).empty())	// a partner's: its rows' best, its partial sum
 		// once the shards' it is the partner of are here (gather)
-		c.computing.head_partial_out((int)allreduce, std::move(partial), StepComputation::head_partial_bytes(membership_.shard(), lay));
+		c.computing.head_partial_out((int)allreduce, std::move(partial), StepComputation::head_partial_bytes(membership_.shard(), lay), lay,
+					     membership_.shard(), membership_.roles(), c.kept);
 	else {
 		const size_t o = std::min(own, partial.size());
-		c.computing.allreduce_out((int)allreduce, partial.size(), o, allreduce_in_slices(lay, link, set, partial.size(), o));
+		c.computing.allreduce_out((int)allreduce, partial.size(), o, allreduce_in_slices(lay, link, set, partial.size(), o), lay,
+					  membership_.shard(), membership_.roles(), c.kept);
 		if (!c.computing.sliced()) {
 			const ValueName n{ V_PARTIAL, (uint8_t)allreduce, membership_.shard(), step };
 			pushing_.made_value(c, n, c.kept.keep(n, value(std::move(partial))));
@@ -261,28 +263,24 @@ bool Node::gathered(NodeRequest &c, const AllreduceSegment &s)
 	const int32_t i = c.computing.step();
 	if (!s.adds()) {
 		for (size_t k = 0; k < s.in.size(); k++) {
-			const Value *v = c.kept.of(s.in[k]);
-			if (!v)
+			if (!s.kept_in(c.kept, k))
 				return false;
-			if (v->data.size() != s.bytes[k]) {
+			if (const size_t b = s.bytes_in(c.kept, k); b != s.bytes[k]) {
 				if (s.how == AllreduceSegment::BESTS)
-					log.logf("WRONG: request %u step %d: shard %d's best of the head of %zu bytes", c.id, i, s.in[k].at,
-					     v->data.size());
+					log.logf("WRONG: request %u step %d: shard %d's best of the head of %zu bytes", c.id, i, s.in[k].at, b);
 				else
-					log.logf("WRONG: request %u step %d all-reduce %u: slice %d of the sum is %zu bytes", c.id, i, j, (int)k,
-					     v->data.size());
+					log.logf("WRONG: request %u step %d all-reduce %u: slice %d of the sum is %zu bytes", c.id, i, j, (int)k, b);
 				c.kept.drop(s.in[k]);
 				return false;
 			}
 		}
 		return true;
 	}
-	for (const ValueName &n : s.in)
-		if (!c.kept.has(n))
-			return false;
+	if (!s.all_in(c.kept))
+		return false;
 	measure();
 	for (size_t k = 0; k < s.in.size(); k++)
-		if (c.kept.at(s.in[k]).data.size() != s.bytes[k]) {
+		if (s.bytes_in(c.kept, k) != s.bytes[k]) {
 			log.logf("WRONG: request %u step %d all-reduce %u: %s do not add up", c.id, i, j,
 			     s.how == AllreduceSegment::ADD ? "the partial sums" : "the slices of the partial sums");
 			for (size_t o = 0; o < s.in.size(); o++)
@@ -310,13 +308,14 @@ void Node::gather(NodeRequest &c)
 {
 	if (!c.computing.on() || c.computing.allreduce() < 0)
 		return;
-	const AllreducePlan p = c.computing.plan(lay, membership_.shard(), membership_.roles());
+	// (the plan stays as it is until the all-reduce has its sum: summed, reduce_segment's last)
+	const AllreducePlan &p = c.computing.plan();
 	const uint32_t j = (uint32_t)c.computing.allreduce();
 	const int32_t i = c.computing.step();
 	const bool adding = c.computing.adding() == (int)j;
 	if (adding && p.segments.back().adds())
 		return;
-	if (const int32_t tok = c.kept.token_of(i); p.token && tok != NO_TOKEN && !c.kept.has(*p.segments.back().out)) {
+	if (const int32_t tok = c.kept.token_of(i); p.token && tok != NO_TOKEN && !p.segments.back().made(c.kept)) {
 		Value v;
 		v.data = best_bytes(BestToken{ tok, 0.0f });
 		v.pos = c.computing.pos();
@@ -325,7 +324,7 @@ void Node::gather(NodeRequest &c)
 	}
 	size_t at = p.first_not_made(c.kept);
 	if (at == p.segments.size()) {
-		const ValueName &sum = *p.segments.back().out;
+		const ValueName sum = *p.segments.back().out;	// (summed ends the plan)
 		summed(c, j, sum);
 		cmp.allreduce_in(c.id, c.state.version(), i, j, AllreduceInput::of_sum(std::vector<char>(c.kept.at(sum).data)));
 		return;
@@ -448,7 +447,7 @@ void Node::gone_partials(NodeRequest &c, uint32_t allreduce)
 	const int32_t i = c.computing.step();
 	c.kept.allreduce_done(i, allreduce, membership_.shard(), lay.last_stage(membership_.shard()));
 	c.incoming.allreduce_done(i, allreduce);
-	c.computing.allreduce_done((int)allreduce);
+	c.computing.allreduce_done((int)allreduce, c.kept);
 	counts_.allreduce_sums++;
 }
 
@@ -492,18 +491,16 @@ void Node::head_next(NodeRequest &c)
 {
 	if (!membership_.ready() || membership_.shard() < 0 || lay.last_stage(membership_.shard()) || c.head.step() != NO_STATE)
 		return;
-	const std::map<ValueName, Value> &kept = c.kept.all();
-	for (auto it = kept.lower_bound(ValueName{ V_HIDDEN, 0, lay.G - 1, INT32_MIN });
-	     it != kept.end() && it->first.kind == V_HIDDEN && it->first.at == lay.G - 1;) {
-		const Value &v = it->second;
+	while (const ValueName *e = c.kept.first_hidden(lay.G - 1)) {	// by step, the earliest first
+		const ValueName n = *e;
+		const Value &v = c.kept.at(n);
 		const size_t head = 8 + (size_t)std::max(v.T, 0) * 4;
 		if (v.data.size() < head) {	// logged once: it goes, to be pulled again
-			log.logf("WRONG: request %u step %d: the head's input of %zu bytes, %d tokens", c.id, it->first.step, v.data.size(), v.T);
-			const ValueName gone = (it++)->first;
-			c.kept.drop(gone);
+			log.logf("WRONG: request %u step %d: the head's input of %zu bytes, %d tokens", c.id, n.step, v.data.size(), v.T);
+			c.kept.drop(n);
 			continue;
 		}
-		c.head.begin(it->first.step);
+		c.head.begin(n.step);
 		cmp.head(c.id, c.head.step(), std::vector<char>(v.data.begin() + (long)head, v.data.end()));
 		return;
 	}
@@ -549,7 +546,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state
 	if (!cp)
 		return;
 	NodeRequest &c = *cp;
-	c.computing.ends();
+	c.computing.ends(c.kept);
 	c.state.step_done(step, c.computing.pos() + c.computing.T());
 	wait_ends(c);
 	const int g = lay.stage(membership_.shard());

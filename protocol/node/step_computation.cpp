@@ -103,12 +103,23 @@ bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &se
 size_t AllreducePlan::first_not_made(const KeptValues &kept) const
 {
 	for (size_t k = segments.size(); k-- > 0;)
-		if (segments[k].out && kept.has(*segments[k].out))
+		if (segments[k].made(kept))
 			return k + 1;
 	return 0;
 }
 
-AllreducePlan StepComputation::plan(const Layout &lay, int32_t shard, const ValueRoles &r) const
+std::vector<ValueName> AllreducePlan::watched() const
+{
+	std::vector<ValueName> w;
+	for (const AllreduceSegment &s : segments) {
+		w.insert(w.end(), s.in.begin(), s.in.end());
+		if (s.out)
+			w.push_back(*s.out);
+	}
+	return w;
+}
+
+AllreducePlan StepComputation::make_plan(const Layout &lay, int32_t shard, const ValueRoles &r) const
 {
 	const int g = lay.stage(shard), rank = lay.rank(shard);
 	const uint32_t j = (uint32_t)allreduce_;
@@ -167,7 +178,7 @@ bool StepComputation::has_input(int32_t i, const RequestShape &shape, const Kept
 	return kept.token_of(i - 1) != NO_TOKEN;
 }
 
-void StepComputation::missing(const KeptValues &kept, const NodeFacts &node, std::vector<ValueName> &out) const
+void StepComputation::missing(const KeptValues &kept, std::vector<ValueName> &out) const
 {
 	// What is missing of its plan's segments (plan) from the first not made: of each segment, but this node's own; a
 	// segment the compute side adds is skipped (the last: nothing more). The head's, the step's token too, which stands
@@ -177,7 +188,7 @@ void StepComputation::missing(const KeptValues &kept, const NodeFacts &node, std
 	// of that one is missing.
 	if (allreduce_ < 0)
 		return;
-	const AllreducePlan p = plan(node.lay, node.shard, node.roles());
+	const AllreducePlan &p = plan_;
 	const bool adding = adding_ == allreduce_;
 	for (size_t at = p.first_not_made(kept); at < p.segments.size(); at++) {
 		const AllreduceSegment &s = p.segments[at];
@@ -185,7 +196,7 @@ void StepComputation::missing(const KeptValues &kept, const NodeFacts &node, std
 			continue;
 		const size_t before = out.size();
 		for (size_t k = 0; k < s.in.size(); k++)
-			if ((int)k != s.mine && !kept.has(s.in[k]))
+			if ((int)k != s.mine && !s.kept_in(kept, k))
 				out.push_back(s.in[k]);
 		if (p.token && at + 1 == p.segments.size() && kept.token_of(step_) == NO_TOKEN)
 			out.push_back(ValueName{ V_TOKEN, 0, 0, step_ });
@@ -233,7 +244,7 @@ Value StepComputation::value_handed_on(const std::vector<char> &hidden, const Re
 	return v;
 }
 
-void StepComputation::begin(const StepJob &j)
+void StepComputation::begin(const StepJob &j, KeptValues &kept)
 {
 	on_ = true;
 	step_ = j.step;
@@ -242,33 +253,55 @@ void StepComputation::begin(const StepJob &j)
 	final_ = j.final;
 	again_ = j.again;
 	tokens_ = j.tokens;
-	allreduce_ = -1;
 	adding_ = -1;
 	allreduces_done_ = 0;
 	head_rows_.clear();
+	no_allreduce(kept);
 }
 
-void StepComputation::allreduce_out(int allreduce, size_t bytes, size_t own, bool sliced)
+void StepComputation::allreduce_out(int allreduce, size_t bytes, size_t own, bool sliced, const Layout &lay, int32_t shard,
+				    const ValueRoles &r, KeptValues &kept)
 {
 	allreduce_ = allreduce;
 	bytes_ = bytes;
 	own_ = own;
 	sliced_ = sliced;
+	planned(lay, shard, r, kept);
 }
 
-void StepComputation::head_partial_out(int allreduce, std::vector<char> &&rows, size_t bytes)
+void StepComputation::head_partial_out(int allreduce, std::vector<char> &&rows, size_t bytes, const Layout &lay, int32_t shard,
+				       const ValueRoles &r, KeptValues &kept)
 {
 	allreduce_ = allreduce;
 	head_rows_ = std::move(rows);
 	bytes_ = own_ = bytes;
 	sliced_ = false;
+	planned(lay, shard, r, kept);
 }
 
-void StepComputation::allreduce_done(int allreduce)
+void StepComputation::allreduce_done(int allreduce, KeptValues &kept)
 {
 	if (allreduce_ == allreduce)
-		allreduce_ = -1;
+		no_allreduce(kept);
 	allreduces_done_ = std::max(allreduces_done_, allreduce + 1);
+}
+
+void StepComputation::planned(const Layout &lay, int32_t shard, const ValueRoles &r, KeptValues &kept)
+{
+	plan_ = make_plan(lay, shard, r);
+	size_t at = 0;
+	for (AllreduceSegment &s : plan_.segments) {
+		s.at = at;
+		at += s.in.size() + (s.out ? 1 : 0);
+	}
+	kept.watch(plan_.watched());
+}
+
+void StepComputation::no_allreduce(KeptValues &kept)
+{
+	allreduce_ = -1;
+	plan_ = AllreducePlan{};
+	kept.watch({});
 }
 
 }	// namespace protocol

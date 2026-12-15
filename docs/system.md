@@ -163,7 +163,7 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 | `common_checkpoint.h` | the common checkpoint and the level below it (`CommonCheckpoint`), a node's and the client's alike |
 | `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`) |
 | `order.h` | the one order in which a node picks whom to ask for something (`ask_order`) |
-| `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces and putting it back together |
+| `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces (made, or described for sending from the value's bytes: `PieceRun`) and putting it back together (one buffer the pieces are copied into as they come: `IncomingValue`) |
 | `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other |
 | `link.h`, `link.cpp` | a node's network link and how full it is in each direction |
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores |

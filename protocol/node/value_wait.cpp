@@ -12,7 +12,7 @@ IncomingValues::PieceCame IncomingValues::piece(const ValueName &n, Msg &m, cons
 {
 	const bool bulk = ValueRoles::bulk(n);
 	auto [k, fresh] = coming.try_emplace(n);
-	if (bulk && !k->second.from.empty() && !k->second.from.count(m.h.src))
+	if (bulk && !k->second.from.empty() && !k->second.came_from(m.h.src))
 		return { PieceCame::OTHER_COPY };
 	if (bulk && !k->second.asked.rounds)	// its first: the burst its giver sends unasked
 		k->second.burst((int)(m.h.part >> 16), link.burst_pieces(), now);
@@ -23,7 +23,7 @@ IncomingValues::PieceCame IncomingValues::piece(const ValueName &n, Msg &m, cons
 		if ((m.h.part & 0xffff) == PARITY && k->second.lost())
 			return true;
 		for (int i = std::max(passed, 0), p = k->second.passed(); i < p; i++)
-			if (k->second.got[i].empty())
+			if (!k->second.has(i))
 				return true;
 		return false;
 	};
@@ -181,7 +181,7 @@ bool ValueWait::checkpoint_dead_end(const ValueName &n, const std::vector<int> &
 	const IncomingValue *k = incoming.of(n);
 	for (int x : there) {
 		auto a = m->answers.find(x);
-		if (a == m->answers.end() || a->second == HAS || a->second == COMING || (k && k->from.count(x)))
+		if (a == m->answers.end() || a->second == HAS || a->second == COMING || (k && k->came_from(x)))
 			return false;
 	}
 	return true;

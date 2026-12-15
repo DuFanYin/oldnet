@@ -51,6 +51,7 @@ void Loop::post(std::function<void()> f)
 	{
 		std::lock_guard<std::mutex> g(mu);
 		posted.push_back(std::move(f));
+		any_posted.store(true, std::memory_order_release);
 	}
 	const uint64_t one = 1;
 	(void)!write(efd, &one, sizeof(one));
@@ -98,15 +99,24 @@ void Loop::remove(int fd)
 
 LoopAwait Loop::wait(const LoopWatch &w)
 {
-	auto wt = std::make_shared<LoopWait>();
 	auto added = [&](int fd) -> LoopFd & {
 		auto it = fds.find(fd);
 		if (it == fds.end())
 			die("the loop: a wait for socket %d, not added", fd);
 		return it->second;
 	};
-	if (w.readable >= 0)
-		added(w.readable).rd = wt;
+	// A socket's reader waits for it again and again: its last wait, which nothing else holds any more (it was
+	// woken, and its coroutine resumed), is this one, not one made anew
+	std::shared_ptr<LoopWait> wt;
+	LoopFd *rd = w.readable >= 0 ? &added(w.readable) : nullptr;
+	if (rd && rd->rd && rd->rd.use_count() == 1) {
+		wt = rd->rd;
+		*wt = LoopWait{};
+	} else {
+		wt = std::make_shared<LoopWait>();
+	}
+	if (rd)
+		rd->rd = wt;
 	if (w.writable >= 0)
 		added(w.writable).wr = wt;
 	if (w.event)
@@ -142,7 +152,7 @@ void Loop::ready_now(const std::shared_ptr<LoopWait> &w)
 void Loop::pass(uint64_t until)
 {
 	epoll_event evs[MAX_EVENTS];
-	const uint64_t now = now_ns();
+	uint64_t now = now_ns();
 	timespec ts{ 0, 0 };
 	if (until > now)
 		ts = { (time_t)((until - now) / 1000000000ULL), (long)((until - now) % 1000000000ULL) };
@@ -177,39 +187,50 @@ void Loop::pass(uint64_t until)
 		if (f.wr && (ev & (EPOLLOUT | EPOLLHUP | EPOLLERR)))
 			wake(f.wr, false);
 	}
-	for (const uint64_t t = now_ns(); !timers.empty() && timers.top().t <= t; timers.pop())
+	// The time once, then once after each handler: how long each held the thread (held) is the time between
+	now = now_ns();
+	for (; !timers.empty() && timers.top().t <= now; timers.pop())
 		wake(timers.top().w, true);
-	for (const uint64_t t = now_ns(); !calls.empty() && calls.begin()->first <= t;) {
+	uint64_t t = now;
+	auto handled = [&] {
+		const uint64_t e = now_ns();
+		held(e - t, false);
+		t = e;
+	};
+	while (!calls.empty() && calls.begin()->first <= now) {
 		std::function<void()> f = std::move(calls.begin()->second);
 		calls.erase(calls.begin());
-		const uint64_t t0 = now_ns();
 		f();
-		held(now_ns() - t0, false);
+		handled();
 	}
-	std::vector<std::function<void()>> fs;
-	{
-		std::lock_guard<std::mutex> g(mu);
-		fs.swap(posted);
-	}
-	for (auto &f : fs) {
-		const uint64_t t = now_ns();
-		f();
-		held(now_ns() - t, false);
+	if (any_posted.load(std::memory_order_acquire)) {
+		{
+			std::lock_guard<std::mutex> g(mu);
+			running.swap(posted);
+			any_posted.store(false, std::memory_order_relaxed);
+		}
+		for (auto &f : running) {
+			f();
+			handled();
+		}
+		running.clear();
 	}
 	for (int s : sigs)
 		if (signal_f)
 			signal_f(s);
-	std::vector<std::shared_ptr<LoopWait>> now_ready;
-	now_ready.swap(ready);
-	for (auto &w : now_ready) {
-		if (!w->h)	// gone meanwhile
+	resuming.swap(ready);
+	for (auto &w : resuming) {
+		if (!w->h) {	// gone meanwhile
+			w.reset();
 			continue;
+		}
 		const std::coroutine_handle<> h = w->h;
 		w->h = nullptr;
-		const uint64_t t = now_ns();
+		w.reset();	// held now by what it waited on alone: the coroutine's next wait on it may reuse it
 		h.resume();
-		held(now_ns() - t, false);
+		handled();
 	}
+	resuming.clear();
 }
 
 void Loop::run(uint64_t every, const std::function<void()> &tick)
@@ -222,17 +243,14 @@ void Loop::run(uint64_t every, const std::function<void()> &tick)
 			until = std::min(until, timers.top().t);
 		if (!calls.empty())
 			until = std::min(until, calls.begin()->first);
-		{
-			std::lock_guard<std::mutex> g(mu);
-			if (!ready.empty() || !posted.empty())
-				until = 0;
-		}
+		if (!ready.empty() || any_posted.load(std::memory_order_acquire))
+			until = 0;
 		pass(until);
-		if (!stopped && now_ns() >= next) {
-			const uint64_t t = now_ns();
+		if (const uint64_t t = now_ns(); !stopped && t >= next) {
 			tick();
-			held(now_ns() - t, true);
-			next = now_ns() + every;
+			const uint64_t e = now_ns();
+			held(e - t, true);
+			next = e + every;
 		}
 	}
 }

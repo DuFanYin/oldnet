@@ -39,6 +39,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "protocol/io.h"
 #include "runtime/loop.h"
@@ -70,6 +71,9 @@ struct Endpoint : protocol::NodeNetwork {
 	void send(int to, protocol::Msg &&m) override;
 	void datagram(int to, protocol::Msg &&m) override;
 	void multicast(protocol::Msg &&m, int g) override;
+	// a value's datagrams (PieceRun): as datagram and multicast send them, read in place
+	void pieces_to(int to, const protocol::PieceRun &r) override;
+	void pieces_multicast(const protocol::PieceRun &r, int g) override;
 	void wake_at(uint64_t t) override;	// on_wake, at t (a node: Node::woken)
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;
@@ -130,11 +134,15 @@ private:
 	LoopEvent slot;				// a reader gone: room for one more (the acceptor)
 	uint64_t full_logged = 0;
 	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id (learn)
+	// the nodes' UDP addresses (the plan's), by id, and the stages' multicast groups (multicast_port), by stage:
+	// resolved once (sin_family 0: not an address)
+	std::vector<sockaddr_in> node_at, group_at;
 	LoopTasks tasks;				// last: its coroutines are destroyed before what they use
 
 	bool where(int to, std::string &ip_, int &port_) const;
+	bool where(int to, sockaddr_in &a) const;	// for a datagram
 	void carry(protocol::Msg &m) const;
-	void learn(const protocol::Msg &m, const std::string *from_ip, int from_port);
+	void learn(const protocol::Msg &m, const sockaddr_in *from);
 	void self(protocol::Msg &&m);
 	void enqueue(Conn &p, protocol::Msg &&m);
 	void lose(Conn &p);

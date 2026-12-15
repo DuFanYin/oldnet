@@ -1,8 +1,11 @@
 // Sockets: TCP (the protocol's connections, endpoint.h, and the shard fetches, fetch.h), UDP datagrams, to one
 // address or to a multicast group.
 #pragma once
+#include <netinet/in.h>
+
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "base/clock.h"
@@ -86,12 +89,34 @@ int connect_once(const std::string &ip, int port, int ms, const std::function<bo
 int connect_begin(const std::string &ip, int port, int &err);
 int connect_error(int fd);
 
-// UDP: a socket bound to ip:port, its buffers b's in and out; one datagram (header and data) to ip:port, lost if
-// it cannot go now; one received, with the address it came from: 1, 0 if none is there, -1 if what came is not a
-// message of this version (dropped)
+// UDP: a socket bound to ip:port, its buffers b's in and out; ip:port as a socket address, once (false: not an
+// IPv4 address); one datagram to an address, lost if it cannot go now: of header h and `bytes` bytes at data, read
+// in place (a value's piece from the value's bytes), or a message's.
 int udp_bind(const std::string &ip, int port, const UdpBuffers &b);
-void udp_send(int fd, const std::string &ip, int port, const protocol::Msg &m);
-int udp_recv(int fd, protocol::Msg &m, std::string &ip, int &port);
+bool udp_addr(const std::string &ip, int port, sockaddr_in &a);
+void udp_send(int fd, const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
+inline void udp_send(int fd, const sockaddr_in &to, const protocol::Msg &m)
+{
+	udp_send(fd, to, m.h, m.data.data(), m.data.size());
+}
+
+// Datagrams received one a call (recvfrom), each into a buffer kept (MAX_DATAGRAM + 1 bytes, touched only as far as
+// the datagrams go: one larger than MAX_DATAGRAM is not a message). recv: whether one came (1), none was there (0) or
+// there was an error (-1); msg: it as a message, with the address it came from (kept as it is: no text), true, or
+// false if it is not a message of this version (dropped). m's data keeps its buffer from one datagram to the next:
+// a datagram costs no allocation unless it is larger. (In batches, recvmmsg and sendmmsg, the kernel's time a
+// datagram was the same: item 122.)
+class UdpIn {
+public:
+	UdpIn() : buf(new char[MAX_DATAGRAM + 1]) {}
+	int recv(int fd);
+	bool msg(protocol::Msg &m, sockaddr_in &from) const;
+
+private:
+	std::unique_ptr<char[]> buf;
+	size_t got = 0;
+	sockaddr_in from_{};
+};
 
 // an IPv4 address as the 32 bits of its in_addr, as a message carries one (protocol/relay.h, relayed_from), and
 // back; 0 for a text that is not one

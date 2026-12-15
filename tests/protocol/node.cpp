@@ -614,14 +614,14 @@ void test_sum_kept()
 	CHECK(io.out.size() == 1 && value_name(io.out[0].second.h) == partial(0, 0) && io.out[0].second.data[0] == 3);
 	io.give_sums(n, ++t);
 	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce() == -1 && c.computing.adding() == -1 && c.computing.allreduces_done() == 1);
-	CHECK(c.kept.has(sum(0)) && c.kept.has(partial(0, 0)) && !c.kept.has(partial(0, 1)) && c.kept.all().size() == 2);
+	CHECK(c.kept.has(sum(0)) && c.kept.has(partial(0, 0)) && !c.kept.has(partial(0, 1)) && c.kept.size() == 2);
 	// pulled both partial sums: the sum, once
 	pull({ partial(0, 0), partial(0, 1) });
 	CHECK(io.out.size() == 1 && value_name(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
 	CHECK(n.counts().answered == 3 && n.counts().shown_late == 0);
 	// a partial sum of an all-reduce that has its sum is not taken again
 	value(partial(0, 1), { 4 });
-	CHECK(c.kept.all().size() == 2);
+	CHECK(c.kept.size() == 2);
 	// before their all-reduce: the next all-reduce's partial sum is taken whatever its size, the ones beyond while
 	// there is room (1 KB here)
 	value(partial(1, 1), std::vector<char>(4000, 1));
@@ -644,7 +644,7 @@ void test_sum_kept()
 	CHECK(c.computing.allreduce() == 3 && io.sums.size() == 3);
 	value(sum(3), { 42, 0, 0, 0, 0, 0, 0, 0 });
 	CHECK(io.sums.size() == 4 && io.sums[3][0] == 42 && c.computing.allreduce() == -1);
-	CHECK(c.kept.all().size() == 5 && c.kept.has(sum(3)) && c.kept.at(sum(3)).mine && c.kept.has(partial(3, 0)));
+	CHECK(c.kept.size() == 5 && c.kept.has(sum(3)) && c.kept.at(sum(3)).mine && c.kept.has(partial(3, 0)));
 	// the step's end: what the stage hands on is kept with the sums
 	auto done = [&](int32_t step) {
 		StepResult d;
@@ -652,7 +652,7 @@ void test_sum_kept()
 		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
 	};
 	done(0);
-	CHECK(c.state.done() == 0 && c.kept.all().size() == 6 && c.kept.has(hidden(0)) && c.computing.on() && c.computing.step() == 1);
+	CHECK(c.state.done() == 0 && c.kept.size() == 6 && c.kept.has(hidden(0)) && c.computing.on() && c.computing.step() == 1);
 	// What it made stays while a node at the front of a shard can need it: until the last stage is
 	// steps_kept steps beyond it (2 here; the prompt's chunk: chunks_kept, 1). How far the last stage
 	// is comes with every value. Its own progress drops nothing.
@@ -662,20 +662,20 @@ void test_sum_kept()
 	done(1);
 	done(2);
 	done(3);
-	CHECK(c.kept.all().size() == 10 && c.computing.on() && c.computing.step() == 4 && n.top(c) == -1);
+	CHECK(c.kept.size() == 10 && c.computing.on() && c.computing.step() == 4 && n.top(c) == -1);
 	value(partial(0, 1, 4), { 1 }, 1);		// the last stage has done step 1: the chunk (step 0) goes
 	n.tick(++t);
-	CHECK(n.top(c) == 1 && c.kept.all().size() == 6 && !c.kept.has(hidden(0)) && c.kept.has(sum(0, 1)) && c.kept.has(hidden(1)));
+	CHECK(n.top(c) == 1 && c.kept.size() == 6 && !c.kept.has(hidden(0)) && c.kept.has(sum(0, 1)) && c.kept.has(hidden(1)));
 	value(partial(1, 1, 4), { 1 }, 3);		// step 3: what was made at step 1 goes
 	n.tick(++t);
-	CHECK(c.kept.all().size() == 4 && !c.kept.has(sum(0, 1)) && !c.kept.has(hidden(1)) && c.kept.has(hidden(2)) && c.kept.has(hidden(3)));
+	CHECK(c.kept.size() == 4 && !c.kept.has(sum(0, 1)) && !c.kept.has(hidden(1)) && c.kept.has(hidden(2)) && c.kept.has(hidden(3)));
 	// pulled a partial sum of a step whose values are gone: its record, with the name
 	pull({ partial(0, 0, 1) });
 	CHECK(io.out.size() == 1 && io.out[0].second.h.type == K_RECORD && why_of(io.out[0].second) == REC_NO);
 	CHECK(n.counts().said_no == 3 && n.counts().answered == 3);
 	// a partial sum of a step done is not taken
 	value(partial(0, 1, 3), { 1 });
-	CHECK(c.kept.all().size() == 4);
+	CHECK(c.kept.size() == 4);
 	// Node 0, of the same shard, says it can go on: it pushes the partial sums, not this node. What it made
 	// pulled late by node 5 (of shard 1: it takes them), this node pushes to node 5 too for two poll periods
 	// (Pushing to the late): counted apart.
@@ -710,14 +710,23 @@ void test_kept_counts()
 	set.steps_kept = 2;
 	const ValueRoles r(lay, 0);	// on shard 0, of stage 0 (not the last), with shard 1
 	KeptValues k;
-	auto walked = [&] {
+	auto walked = [&] {	// and each value found by its name, the names in order within a step
 		uint64_t bytes = 0;
 		int32_t first = INT32_MAX;
-		for (const auto &[n, v] : k.all()) {
+		size_t n_ = 0;
+		bool found = true, ordered = true;
+		ValueName before;
+		bool any = false;
+		k.each([&](const ValueName &n, const Value &v) {
 			bytes += v.data.size();
 			first = std::min(first, n.step);
-		}
-		return k.bytes() == bytes && k.first_step() == first;
+			n_++;
+			found = found && k.of(n) == &v;
+			ordered = ordered && (!any || before.step != n.step || before < n);
+			before = n;
+			any = true;
+		});
+		return k.bytes() == bytes && k.first_step() == first && k.size() == n_ && found && ordered;
 	};
 	auto of = [](size_t bytes) {
 		Value v;
@@ -736,7 +745,7 @@ void test_kept_counts()
 		k.keep(hidden(1, s), of(50));	// the last stage's input to the head
 	}
 	k.keep(partial(HEAD_ALLREDUCE, 0, 1), of(60));	// this node's partial sum of the head
-	CHECK(walked() && k.all().size() == 21 && k.first_step() == 0);
+	CHECK(walked() && k.size() == 21 && k.first_step() == 0);
 	k.keep(hidden(0, 0), of(7));	// in place of the one it had
 	CHECK(walked() && k.at(hidden(0, 0)).data.size() == 7);
 	CHECK(!k.try_keep(hidden(0, 0), of(9)).second && walked() && k.at(hidden(0, 0)).data.size() == 7);
@@ -744,7 +753,7 @@ void test_kept_counts()
 	CHECK(k.take(hidden(1, 0)).data.size() == 50 && walked());
 	k.drop(hidden(1, 0));	// none: nothing goes
 	k.drop(partial(1, 1, 0));
-	CHECK(walked() && k.all().size() == 20);
+	CHECK(walked() && k.size() == 20);
 	// a sum that came takes the place of the other shard's partial sum
 	Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 1, 1);
 	m.data.assign(80, 2);
@@ -773,7 +782,7 @@ void test_kept_counts()
 	CHECK(walked() && !k.has(partial(HEAD_ALLREDUCE, 0, 1)) && k.first_step() == 2);
 	k.keep(hidden(1, 7), of(5));
 	k.state_dropped(false, r);	// the head's input is of no state: it stays
-	CHECK(walked() && k.all().size() == 1 && k.bytes() == 5 && k.first_step() == 7);
+	CHECK(walked() && k.size() == 1 && k.bytes() == 5 && k.first_step() == 7);
 	k.state_dropped(true, r);
 	CHECK(walked() && k.bytes() == 0 && k.first_step() == INT32_MAX);
 }
@@ -1096,7 +1105,7 @@ void test_request_over()
 	poll(3 * S, 0);
 	CHECK(!c.over && io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.size() == 1);
 	poll(4 * S, POLL_DONE);
-	CHECK(c.over && !c.state.held() && !c.computing.on() && c.kept.all().empty() && c.kept.tokens().size() == 2);
+	CHECK(c.over && !c.state.held() && !c.computing.on() && (c.kept.size() == 0) && c.kept.tokens().size() == 2);
 	CHECK(!n.checkpoints().of(1) && io.drops == 1 && io.logged("request 1 is over"));
 	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.empty() && rec.checkpoints.empty());
 	// nothing more is done for it: a later attempt, a checkpoint, a value, a state given are not taken; its ticks
@@ -1119,7 +1128,7 @@ void test_request_over()
 	v.h.src = 5;
 	v.data = std::vector<char>(8, 1);
 	n.message(5 * S + 2, std::move(v));
-	CHECK(c.kept.all().empty());
+	CHECK((c.kept.size() == 0));
 	sv.n_past = 23;
 	n.message(5 * S + 3, state_from(0, 0, r1, 3, sv));
 	CHECK(!c.state.held());
@@ -1291,11 +1300,11 @@ void test_contract()
 	io.to_give = { io.adds.back() };
 	io.give_sums(n, ++t);
 	const ValueName s0{ V_SUM, 0, 0, 0 };	// kept with its own partial sum (until the next all-reduce's sum)
-	CHECK(c.computing.allreduces_done() == 1 && c.kept.all().size() == 2 && c.kept.has(s0) && c.kept.at(s0).data[0] == 7 && c.kept.has(mine));
+	CHECK(c.computing.allreduces_done() == 1 && c.kept.size() == 2 && c.kept.has(s0) && c.kept.at(s0).data[0] == 7 && c.kept.has(mine));
 	// late answers: of the state before (state version), of the shard before (load epoch)
 	n.partial_out(++t, n.membership().load_epoch(), 1, c.state.version() - 1, 0, 1, { 1 });
 	n.partial_out(++t, n.membership().load_epoch() - 1, 1, c.state.version(), 0, 1, { 1 });
-	CHECK(c.computing.allreduce() == -1 && c.kept.all().size() == 2);
+	CHECK(c.computing.allreduce() == -1 && c.kept.size() == 2);
 	StepResult d;
 	d.hidden = { 1 };
 	n.done(++t, n.membership().load_epoch(), 1, c.state.version() - 1, 0, StepResult(d));
@@ -1333,8 +1342,7 @@ void test_contract()
 	// its values: what it made of step 0 and keeps (its partial sum and the sum among them), as it keeps them
 	{
 		size_t made = 0;
-		for (const auto &[nm, v] : c.kept.all())
-			made += v.mine && nm.step <= c.state.done();
+		c.kept.each([&](const ValueName &nm, const Value &v) { made += v.mine && nm.step <= c.state.done(); });
 		bool all_in = got.vals.size() == made, partial = false, sum = false;
 		for (const SnapshotValue &x : got.vals) {
 			all_in = all_in && c.kept.has(x.n) && c.kept.at(x.n).mine && c.kept.at(x.n).data == x.data;
@@ -1394,8 +1402,7 @@ void test_contract()
 	CHECK(io.out.size() == 2);
 	{
 		size_t made = 0;
-		for (const auto &[nm, v] : c.kept.all())
-			made += v.mine && nm.step <= c.state.done();
+		c.kept.each([&](const ValueName &nm, const Value &v) { made += v.mine && nm.step <= c.state.done(); });
 		for (const auto &[x, m] : io.out)
 			if (!m.data.empty())
 				CHECK(unpack_snapshot(m.data, got) && made >= 2 && got.vals.size() == made && got.blob == (std::vector<char>{ 9, 8 }));

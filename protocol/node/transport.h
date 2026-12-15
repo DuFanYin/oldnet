@@ -87,10 +87,12 @@ public:
 	void pace();
 	size_t send_pieces(int x, const Msg &m, const PullItem *w, size_t *pieces = nullptr);
 	size_t send_these(int x, std::vector<Msg> &&ps);
+	size_t send_run(int x, PieceRun r, size_t *pieces = nullptr);
 	size_t relay_pieces(int r, int x, const std::vector<Msg> &ps);
-	struct InTurn {		// a value sent in turn with others (send_in_turn) to a node, its parity after all
-		int to;
-		const Msg *m;
+	struct InTurn {		// a value sent in turn with others (send_in_turn) to a node, its parity after all: its
+		int to;		// header and its bytes (alive while it is sent)
+		const MsgHeader *h;
+		const std::vector<char> *data;
 		bool parity;
 	};
 	void send_in_turn(const std::vector<InTurn> &to);

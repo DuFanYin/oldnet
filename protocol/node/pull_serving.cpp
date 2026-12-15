@@ -102,26 +102,29 @@ void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName 
 	else if ((w.how == WANT_ASK && !fits) || w.how == WANT_SAY)
 		said.kind |= NAME_HAVE;
 	else {
-		Msg m = pushing.value_msg(c, vn, v);
 		counts.answered++;
 		if (src >= node.lay.N) {		// a client's: whole, reliably
+			Msg m = pushing.value_msg(c, vn, v);
 			counts.answered_bytes += m.data.size();
 			transport.answer(a.from, std::move(m), true);
 		} else {
 			// in pieces: back through the node that passed the pull on (from.via), each piece passed on as a
 			// datagram (relay_pieces); else straight to the node that pulled, and across a one-way fault
-			// (relay_due: what goes straight may not arrive) through one other node too (relay_for)
+			// (relay_due: what goes straight may not arrive) through one other node too (relay_for). Straight,
+			// its bytes read in place (send_run)
 			const PullItem *these = w.how == WANT_THESE && vn == w.name ? &w : nullptr;
-			const std::vector<Msg> ps = pieces_of(Msg(m), (size_t)link.datagram_max, these);
-			const size_t pieces = ps.size();
-			size_t bytes = 0;
-			if (!a.from.straight() && node.set.relay)
+			PieceRun run = PieceRun::of(pushing.value_header(c, vn, v), v.data, (size_t)link.datagram_max);
+			run.w = these;
+			size_t pieces = 0, bytes = 0;
+			if (!a.from.straight() && node.set.relay) {
+				const std::vector<Msg> ps = run.msgs();
+				pieces = ps.size();
 				bytes = transport.relay_pieces(a.from.via, src, ps);
-			else {
+			} else {
 				if (node.set.direct_both_ways && transport.relay_due_to(src))
 					if (const int r = transport.relay_for(src); r >= 0)
-						transport.relay_pieces(r, src, ps);
-				bytes = transport.send_these(src, std::vector<Msg>(ps));
+						transport.relay_pieces(r, src, run.msgs());
+				bytes = transport.send_run(src, run, &pieces);
 			}
 			counts.answered_bytes += bytes;
 			if (these) {

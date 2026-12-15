@@ -1230,7 +1230,7 @@ void test_checkpoint_pieces()
 	other.h.src = 0;
 	other.h.part = (other.h.part & 0xffff0000u) | (uint32_t)(b + 3);
 	in(*s, other);
-	CHECK(s->requests().at(1).incoming.of(x0)->got[b + 3].empty() && s->counts().pieces_wrong == 1);
+	CHECK(!s->requests().at(1).incoming.of(x0)->has(b + 3) && s->counts().pieces_wrong == 1);
 	// node 4 answers each ask, from its bytes; node 3 asks on as they come, piece 5 first again, until it has it
 	io.out.clear();
 	std::vector<int> fives;

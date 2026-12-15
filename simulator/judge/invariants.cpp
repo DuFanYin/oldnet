@@ -165,7 +165,7 @@ std::vector<std::string> Judge::let_go() const
 					what = "not let go";
 			} else if (c.state.held() || c.computing.on())
 				what = "let go, a state still held";
-			else if (!c.kept.all().empty())
+			else if (c.kept.size() != 0)
 				what = "let go, values still kept";
 			else if (nd.protocol->checkpoints().of(k))
 				what = "let go, checkpoints still kept";

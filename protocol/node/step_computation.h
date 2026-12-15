@@ -15,7 +15,6 @@
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/kept_values.h"
-#include "protocol/node/node_facts.h"
 #include "protocol/node/value_roles.h"
 #include "protocol/node/value_wait.h"
 #include "protocol/request_steps.h"
@@ -158,7 +157,19 @@ struct AllreduceSegment {
 	std::vector<size_t> bytes;	// each one's, of this all-reduce
 	int mine = -1;			// the one of `in` this node makes (-1: none): not waited for
 	std::optional<ValueName> out;	// what it makes, kept (SLICES: none, the sum whole goes to the compute side)
+	size_t at = 0;			// where its `in`, then its `out`, are among the values watched (AllreducePlan::watched)
 	bool adds() const { return how == ADD || how == ADD_SLICE; }	// the compute side does
+	// input k is kept, and its bytes (then); all its inputs are; its output is (KeptValues::watched_kept)
+	bool kept_in(const KeptValues &kept, size_t k) const { return kept.watched_kept(at + k); }
+	size_t bytes_in(const KeptValues &kept, size_t k) const { return kept.watched_bytes(at + k); }
+	bool all_in(const KeptValues &kept) const
+	{
+		for (size_t k = 0; k < in.size(); k++)
+			if (!kept.watched_kept(at + k))
+				return false;
+		return true;
+	}
+	bool made(const KeptValues &kept) const { return out && kept.watched_kept(at + in.size()); }
 };
 
 // An all-reduce of the step being computed, as a node gathers it (StepComputation::plan): segments, each of what the
@@ -168,6 +179,9 @@ struct AllreducePlan {
 	bool token = false;	// the head's: the step's token stands for the sum
 	// the first segment whose output is not kept, nor that of any segment after it (segments.size(): the sum is)
 	size_t first_not_made(const KeptValues &kept) const;
+	// the values it gathers and makes, as the kept values watch them (KeptValues::watch): of each segment its `in`,
+	// then its `out` (AllreduceSegment::at)
+	std::vector<ValueName> watched() const;
 };
 
 // The step being computed (StepComputation): which step, of what position and tokens, and how far its all-reduces are
@@ -200,17 +214,19 @@ public:
 	// best of the shards it is the partner of
 	const std::vector<char> &head_rows() const { return head_rows_; }
 
-	// The all-reduce being computed, as this node (on shard `shard`) gathers it, of its shape (allreduce_out): the partial
-	// sums whole or in slices, and on a partner the head's partial sum put together first. Made whenever asked, of what
-	// is here: a copy kept would be a second record of that shape.
-	AllreducePlan plan(const Layout &lay, int32_t shard, const ValueRoles &r) const;
+	// The all-reduce being computed (allreduce() >= 0), as this node gathers it, of its shape: the partial sums whole or
+	// in slices, and on a partner the head's partial sum put together first. Made where its shape is set
+	// (allreduce_out, head_partial_out), and what it gathers and makes watched by the values kept (KeptValues::watch)
+	// from then until the all-reduce has its sum or the step ends: the shape changes only there, and a node's shard and
+	// layout, which it is of too, only with its state forgotten (the step ends).
+	const AllreducePlan &plan() const { return plan_; }
 	// step i's input is here, as Node::advance takes it: on stage 0 a chunk of the prompt (the request known) or the
 	// token of step i - 1 kept; on the others what the stage before hands on of step i, kept until the step takes it
 	// (being computed, the step has it)
 	bool has_input(int32_t i, const RequestShape &shape, const KeptValues &kept, const Layout &lay, int32_t shard) const;
 	// What the step being computed waits for at its all-reduce, into out (NodeRequest::wanted; the next step's input,
 	// when none is being computed, is the request's: NodeRequest::next_input_missing)
-	void missing(const KeptValues &kept, const NodeFacts &node, std::vector<ValueName> &out) const;
+	void missing(const KeptValues &kept, std::vector<ValueName> &out) const;
 	// the steps in flight at step i (M: the prompt's steps) on a layout of G stages: stage 0 starts it once the last
 	// stage has done step i - this many
 	static int in_flight_at(int32_t i, int32_t M, const Settings &set, int G)
@@ -229,13 +245,15 @@ public:
 	// shards whose partner it is; of any other, its rows' best
 	static size_t head_partial_bytes(int32_t q, const Layout &lay) { return 8 * (1 + lay.head_served(q).size()); }
 
-	// step j.step begins
-	void begin(const StepJob &j);
+	// step j.step begins (kept: the values kept, which watch nothing then)
+	void begin(const StepJob &j, KeptValues &kept);
 	// the compute side gives this node's partial sum of all-reduce `allreduce`, of `bytes` bytes, the first `own` its own,
-	// in slices or not
-	void allreduce_out(int allreduce, size_t bytes, size_t own, bool sliced);
+	// in slices or not: its plan made, for this node on shard `shard` of layout lay (roles r), and watched by `kept`
+	void allreduce_out(int allreduce, size_t bytes, size_t own, bool sliced, const Layout &lay, int32_t shard, const ValueRoles &r,
+			   KeptValues &kept);
 	// ... on a partner, of the head's: the best of its rows; its partial sum is of `bytes` bytes, all its own
-	void head_partial_out(int allreduce, std::vector<char> &&rows, size_t bytes);
+	void head_partial_out(int allreduce, std::vector<char> &&rows, size_t bytes, const Layout &lay, int32_t shard, const ValueRoles &r,
+			      KeptValues &kept);
 	// the compute side adds all-reduce `allreduce`'s partial sums (or their slice) now
 	void adding_begins(int allreduce) { adding_ = allreduce; }
 	// ... and gave back what it added
@@ -245,17 +263,21 @@ public:
 			adding_ = -1;
 	}
 	// all-reduce `allreduce` has its sum
-	void allreduce_done(int allreduce);
+	void allreduce_done(int allreduce, KeptValues &kept);
 	// the step is no more computed: done, or its state forgotten
-	void ends()
+	void ends(KeptValues &kept)
 	{
 		on_ = false;
-		allreduce_ = -1;
 		allreduces_done_ = 0;
+		no_allreduce(kept);
 	}
 
 private:
 	friend struct ::ProtocolTest;
+	AllreducePlan make_plan(const Layout &lay, int32_t shard, const ValueRoles &r) const;
+	void planned(const Layout &lay, int32_t shard, const ValueRoles &r, KeptValues &kept);	// made, watched
+	void no_allreduce(KeptValues &kept);	// none being computed: no plan, nothing watched
+	AllreducePlan plan_;
 	bool on_ = false;
 	int32_t step_ = -1, pos_ = 0, T_ = 0;
 	bool final_ = false, again_ = false;

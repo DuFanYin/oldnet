@@ -198,7 +198,7 @@ bool Node::copy_room(const Msg &m) const
 	for (const auto &[r, c] : requests_)
 		for (const auto &[n, v] : c.incoming.all())
 			if (n.kind == V_CHECKPOINT)
-				coming += v.got.size() * most;
+				coming += (size_t)v.count * most;
 	return store.checkpoint_room(coming, (size_t)(m.h.part >> 16) * most);
 }
 
@@ -378,10 +378,13 @@ Snapshot Node::state_of(const NodeRequest &c, int32_t upto, std::vector<char> &&
 	for (const auto &[st, y] : c.kept.tokens())
 		if (st <= upto && y.token != NO_TOKEN)
 			s.tokens.push_back({ st, y.token });
-	if (values)
-		for (const auto &[n, v] : c.kept.all())
+	if (values) {	// in name order
+		c.kept.each([&](const ValueName &n, const Value &v) {
 			if (v.mine && n.step <= c.state.done())
 				s.vals.push_back(SnapshotValue{ n, v.pos, v.T, v.final, v.again, v.data });
+		});
+		std::sort(s.vals.begin(), s.vals.end(), [](const SnapshotValue &a, const SnapshotValue &b) { return a.n < b.n; });
+	}
 	s.blob = std::move(blob);
 	return s;
 }

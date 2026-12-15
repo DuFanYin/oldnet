@@ -1,6 +1,7 @@
 #include "protocol/pieces.h"
 
 #include <algorithm>
+#include <cstring>
 
 using namespace base;
 
@@ -38,6 +39,25 @@ std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, si
 	return out;
 }
 
+namespace {
+
+// d[0, n) ^= s[0, n), eight bytes at a time
+void xor_into(char *d, const char *s, size_t n)
+{
+	size_t i = 0;
+	for (; i + 8 <= n; i += 8) {
+		uint64_t a, b;
+		memcpy(&a, d + i, 8);
+		memcpy(&b, s + i, 8);
+		a ^= b;
+		memcpy(d + i, &a, 8);
+	}
+	for (; i < n; i++)
+		d[i] ^= s[i];
+}
+
+} // namespace
+
 Msg parity_of(const std::vector<Msg> &ps, size_t max)
 {
 	if (ps.size() < 2)
@@ -48,81 +68,122 @@ Msg parity_of(const std::vector<Msg> &ps, size_t max)
 	p.h.part = (uint32_t)(ps.size() << 16 | PARITY);
 	p.data.assign(max + 2, 0);
 	for (const Msg &q : ps)
-		for (size_t b = 0; b < q.data.size() && b < max; b++)
-			p.data[b] ^= q.data[b];
+		xor_into(p.data.data(), q.data.data(), std::min(q.data.size(), max));
 	const size_t last = ps.back().data.size();
 	p.data[max] = (char)(last & 0xff);
 	p.data[max + 1] = (char)(last >> 8 & 0xff);
 	return p;
 }
 
+std::vector<char> parity_bytes(const std::vector<char> &data, size_t max)
+{
+	max = std::max<size_t>(max, 1);
+	std::vector<char> p(max + 2, 0);
+	const size_t n = pieces_in(data.size(), max);
+	for (size_t i = 0; i < n; i++)
+		xor_into(p.data(), data.data() + i * max, std::min(data.size() - i * max, max));
+	const size_t last = data.size() - (n - 1) * max;
+	p[max] = (char)(last & 0xff);
+	p[max + 1] = (char)(last >> 8 & 0xff);
+	return p;
+}
+
+std::vector<Msg> PieceRun::msgs() const
+{
+	std::vector<Msg> out;
+	each([&](const MsgHeader &g, const char *p, size_t n) {
+		Msg m;
+		m.h = g;
+		m.data.assign(p, p + n);
+		out.push_back(std::move(m));
+	});
+	return out;
+}
+
 IncomingValue::PieceOutcome IncomingValue::add(uint64_t now, int src, const Msg &piece, size_t max)
 {
 	const size_t n = piece.h.part >> 16, i = piece.h.part & 0xffff;
-	if (n < 2 || (!got.empty() && got.size() != n) ||
+	if (n < 2 || (count && (size_t)count != n) ||
 	    (i == PARITY ? piece.data.size() != max + 2
 			 : i >= n || piece.data.empty() || piece.data.size() > max || (i + 1 < n && piece.data.size() != max)))
 		return WRONG;
-	if (got.empty()) {
-		got.resize(n);
-		missing = (int)n;
-	}
+	if (!count)
+		begin((int)n);
+	if (buf.empty())
+		buf.resize(n * max);
 	last = now;
-	int &h = from.try_emplace(src, (int)std::min(i, n)).first->second;
-	h = std::max(h, (int)std::min(i, n));
+	const int hi = (int)std::min(i, n);
+	auto f = std::lower_bound(from.begin(), from.end(), src, [](const std::pair<int, int> &e, int x) { return e.first < x; });
+	if (f == from.end() || f->first != src)
+		from.insert(f, { src, hi });
+	else
+		f->second = std::max(f->second, hi);
+	passed_ = INT32_MAX;
+	for (const auto &[x, h] : from)
+		passed_ = std::min(passed_, h);
+	auto put = [&](size_t k, size_t size) {	// piece k is here, of `size` bytes
+		have[k >> 6] |= 1ull << (k & 63);
+		if (k + 1 == n)
+			last_bytes = size;
+		bytes += size;
+	};
 	if (i == PARITY) {
 		if (!parity.empty() || missing == 0)
 			return AGAIN;
 		parity = piece.data;
 	} else {
-		if (!got[i].empty())
+		if (has((int)i))
 			return AGAIN;
-		got[i] = piece.data;
-		bytes += piece.data.size();
+		memcpy(buf.data() + i * max, piece.data.data(), piece.data.size());
+		put(i, piece.data.size());
 		--missing;
 	}
 	// every piece but one, and the parity: that one is the parity XOR the others (the last piece of the size the
 	// parity gives)
 	if (missing == 1 && !parity.empty()) {
-		const size_t j = (size_t)(std::find_if(got.begin(), got.end(), [](const auto &g) { return g.empty(); }) - got.begin());
+		size_t j = 0;
+		while (has((int)j))
+			j++;
 		const size_t size = j + 1 < n ? max : ((size_t)(uint8_t)parity[max] | (size_t)(uint8_t)parity[max + 1] << 8);
 		if (size == 0 || size > max)
 			return NEW;
-		std::vector<char> d(parity.begin(), parity.begin() + (std::ptrdiff_t)size);
+		char *d = buf.data() + j * max;
+		memcpy(d, parity.data(), size);
 		for (size_t k = 0; k < n; k++)
-			for (size_t b = 0; k != j && b < got[k].size() && b < size; b++)
-				d[b] ^= got[k][b];
-		got[j] = std::move(d);
-		bytes += size;
+			if (k != j)
+				xor_into(d, buf.data() + k * max, std::min(k + 1 < n ? max : last_bytes, size));
+		put(j, size);
 		missing = 0;
 	}
 	return missing == 0 ? WHOLE : NEW;
 }
 
-std::vector<char> IncomingValue::whole() const
+void IncomingValue::begin(int n)
 {
-	std::vector<char> d;
-	d.reserve(bytes);
-	for (const std::vector<char> &p : got)
-		d.insert(d.end(), p.begin(), p.end());
-	return d;
+	count = n;
+	missing = n;
+	have.assign(((size_t)n + 63) / 64, 0);
 }
 
-int IncomingValue::passed() const
+std::vector<char> IncomingValue::whole()
 {
-	if (from.empty())
-		return -1;
-	int p = INT32_MAX;
-	for (const auto &[x, h] : from)
-		p = std::min(p, h);
-	return p;
+	buf.resize(bytes);	// every piece but the last of max bytes: the value is the first `bytes` of the buffer
+	return std::move(buf);
+}
+
+bool IncomingValue::came_from(int x) const
+{
+	for (const auto &[y, h] : from)
+		if (y == x)
+			return true;
+	return false;
 }
 
 int IncomingValue::lost() const
 {
 	int n = 0;
 	for (int i = 0, p = passed(); i < p; i++)
-		n += got[i].empty();
+		n += !has(i);
 	return n;
 }
 
@@ -131,26 +192,24 @@ PullItem IncomingValue::want(const ValueName &n, bool lost_only) const
 	PullItem w;
 	w.name = n;
 	w.how = WANT_THESE;
-	w.count = (uint16_t)got.size();
-	w.pieces.assign((got.size() + 7) / 8, 0);
-	for (size_t i = 0; i < got.size(); i++)
-		if (got[i].empty() && (!lost_only || lost((int)i)))
-			w.pieces[i / 8] |= (uint8_t)(1u << (i % 8));
+	w.count = (uint16_t)count;
+	w.pieces.assign(((size_t)count + 7) / 8, 0);
+	for (int i = 0; i < count; i++)
+		if (!has(i) && (!lost_only || lost(i)))
+			w.pieces[(size_t)i / 8] |= (uint8_t)(1u << (i % 8));
 	return w;
 }
 
-void IncomingValue::burst(int count, int b, uint64_t now)
+void IncomingValue::burst(int pieces, int b, uint64_t now)
 {
-	if (asked.rounds || count <= 0 || (!got.empty() && (int)got.size() != count))
+	if (asked.rounds || pieces <= 0 || (count && count != pieces))
 		return;
-	if (got.empty()) {
-		got.resize(count);
-		missing = count;
-	}
-	asked.round.assign(count, 0);
-	asked.asks.assign(count, 0);
+	if (!count)
+		begin(pieces);
+	asked.round.assign(pieces, 0);
+	asked.asks.assign(pieces, 0);
 	asked.rounds = 1;
-	asked.next = std::min(std::max(b, 0), count);
+	asked.next = std::min(std::max(b, 0), pieces);
 	for (int i = 0; i < asked.next; i++) {
 		asked.round[i] = 1;
 		asked.asks[i] = 1;
@@ -208,9 +267,9 @@ int IncomingValue::to_ask() const
 {
 	int n = 0;
 	for (int i : asked.again)
-		n += got[i].empty() && !asked.round[i];
-	for (int i = asked.next; i < (int)got.size(); i++)
-		n += got[i].empty();
+		n += !has(i) && !asked.round[i];
+	for (int i = asked.next; i < count; i++)
+		n += !has(i);
 	return n;
 }
 
@@ -226,13 +285,13 @@ PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &lost)
 	size_t a = 0;
 	for (; a < asked.again.size() && (int)idx.size() < k; a++) {
 		const int i = asked.again[a];
-		if (got[i].empty() && !asked.round[i])
+		if (!has(i) && !asked.round[i])
 			idx.push_back(i);
 	}
 	asked.again.erase(asked.again.begin(), asked.again.begin() + (long)a);
 	lost = (int)idx.size();
-	for (; asked.next < (int)got.size() && (int)idx.size() < k; asked.next++)
-		if (got[asked.next].empty())
+	for (; asked.next < count && (int)idx.size() < k; asked.next++)
+		if (!has(asked.next))
 			idx.push_back(asked.next);
 	if (idx.empty())
 		return w;
@@ -250,7 +309,7 @@ PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &lost)
 		asked.timed = r;
 		asked.timed_t = now;
 	}
-	w.count = (uint16_t)got.size();
+	w.count = (uint16_t)count;
 	w.first = (uint16_t)idx.front();
 	w.pieces.assign((size_t)(idx.back() - idx.front()) / 8 + 1, 0);
 	for (int i : idx)

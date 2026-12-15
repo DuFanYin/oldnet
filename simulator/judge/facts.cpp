@@ -253,7 +253,7 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 		if (c.shape.has_request())
 			holders[{ REQ, 0, 0 }].push_back(x);
 		std::map<std::pair<int, int32_t>, std::set<int>> partials;	// (shard, step) -> the all-reduces held
-		for (const auto &[n, v] : c.kept.all()) {
+		c.kept.each([&](const ValueName &n, const Value &) {
 			if (n.kind == V_HIDDEN)
 				holders[{ HID, n.at, n.step }].push_back(x);
 			else if (n.kind == V_PARTIAL && n.allreduce == HEAD_ALLREDUCE && !lay.last_stage(n.at))	// the head's, of
@@ -272,7 +272,7 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 						if (!lay.last_stage(q))
 							holders[{ HEAD, q, n.step }].push_back(x);
 			}
-		}
+		});
 		for (const auto &[qi, held] : partials)
 			if ((int)held.size() >= allreduces(qi.first, qi.second))
 				holders[{ PART, qi.first, qi.second }].push_back(x);

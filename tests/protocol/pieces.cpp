@@ -1,6 +1,8 @@
 // The protocol's tests (main.cpp): values in pieces, pulled by what came of them (Pull), pushing to the late by its
 // evidence's reach, a shard's pushing shared by kind, a node made ready asking for its neighbours' records, partial
 // sums across domains, and the head over every shard.
+#include <cstring>
+
 #include "protocol/order.h"
 #include "tests/protocol/harness.h"
 
@@ -157,7 +159,7 @@ void test_pieces()
 		IncomingValue k;
 		CHECK(k.add(10, 2, ps[2], 100) == IncomingValue::NEW && k.add(11, 3, ps[0], 100) == IncomingValue::NEW);
 		CHECK(k.add(12, 3, ps[0], 100) == IncomingValue::AGAIN && k.missing == 1 && k.bytes == 150 && k.last == 12);
-		CHECK(k.from == (std::map<int, int>{ { 2, 2 }, { 3, 0 } }));
+		CHECK(k.from == (std::vector<std::pair<int, int>>{ { 2, 2 }, { 3, 0 } }));
 		const PullItem w = k.want(ValueName{ V_PARTIAL, 1, 4, 3 });
 		CHECK(w.how == WANT_THESE && w.count == 3 && w.pieces == std::vector<uint8_t>{ 2 } && !w.wants(0) && w.wants(1) && !w.wants(2));
 		const std::vector<Msg> only = pieces_of(Msg(m), 100, &w);	// the ones wanted alone
@@ -201,15 +203,60 @@ void test_pieces()
 			CHECK(k.add(5, 2, p, 100) == IncomingValue::WHOLE && k.missing == 0 && k.bytes == 250 && k.whole() == m.data);
 		}
 		IncomingValue k;
-		CHECK(k.add(1, 2, p, 100) == IncomingValue::NEW && k.lost() == 3 && k.from.at(2) == 3);
+		CHECK(k.add(1, 2, p, 100) == IncomingValue::NEW && k.lost() == 3 && k.from == (std::vector<std::pair<int, int>>{ { 2, 3 } }));
 		CHECK(k.add(2, 2, p, 100) == IncomingValue::AGAIN && k.add(3, 3, ps[2], 100) == IncomingValue::NEW && k.lost() == 2);
 		CHECK(k.add(4, 3, ps[0], 100) == IncomingValue::WHOLE && k.whole() == m.data);
 		Msg wrong = p;
 		wrong.data.resize(101);
 		IncomingValue k2;
-		CHECK(k2.add(1, 2, wrong, 100) == IncomingValue::WRONG && k2.missing == 0 && k2.got.empty());
+		CHECK(k2.add(1, 2, wrong, 100) == IncomingValue::WRONG && k2.missing == 0 && k2.count == 0);
 		const std::vector<Msg> one = pieces_of(Msg(m), 250);
 		CHECK(parity_of(one, 250).h.part == 0 && parity_of(one, 250).data == m.data);
+	}
+	{	// a value's datagrams described (PieceRun), as a NodeNetwork sends them in place: made, they are pieces_of's and
+		// parity_of's, header and bytes; a range of them, those a PullItem wants, the first saying IN_TURN
+		auto same = [](const std::vector<Msg> &a, const std::vector<Msg> &b) {
+			if (a.size() != b.size())
+				return false;
+			for (size_t i = 0; i < a.size(); i++)
+				if (memcmp(&a[i].h, &b[i].h, sizeof(MsgHeader)) != 0 || a[i].data != b[i].data)
+					return false;
+			return true;
+		};
+		PieceRun r = PieceRun::of(m.h, m.data, 100);
+		CHECK(r.count() == 3 && same(r.msgs(), ps));
+		const std::vector<char> par = parity_bytes(m.data, 100);
+		CHECK(par == parity_of(ps, 100).data);
+		r.with_parity = true;
+		r.parity = &par;
+		std::vector<Msg> all = ps;
+		all.push_back(parity_of(ps, 100));
+		CHECK(same(r.msgs(), all));
+		r.first = 1;
+		r.with_parity = false;
+		CHECK(same(r.msgs(), std::vector<Msg>(ps.begin() + 1, ps.end())));
+		PieceRun f = PieceRun::of(m.h, m.data, 100);
+		f.last = 1;
+		f.in_turn = true;
+		f.in_turn_ms = 5;
+		const std::vector<Msg> first = f.msgs();
+		CHECK(first.size() == 1 && first[0].h.part == ps[0].h.part && in_turn_ms(first[0].h) == 5 && first[0].data == ps[0].data);
+		PullItem w;
+		w.how = WANT_THESE;
+		w.count = 3;
+		w.first = 1;
+		w.pieces = { 2 };	// piece 2 alone
+		PieceRun only = PieceRun::of(m.h, m.data, 100);
+		only.w = &w;
+		CHECK(same(only.msgs(), pieces_of(Msg(m), 100, &w)) && only.msgs().size() == 1);
+		PieceRun whole = PieceRun::of(m.h, m.data, 250);	// of one datagram: it, and as its parity it again
+		whole.with_parity = true;
+		const std::vector<Msg> one = pieces_of(Msg(m), 250);
+		CHECK(whole.count() == 1 && same(whole.msgs(), std::vector<Msg>{ one[0], parity_of(one, 250) }));
+		std::vector<char> odd(1001);	// a parity of several words and a tail
+		for (size_t i = 0; i < odd.size(); i++)
+			odd[i] = (char)(i * 7 + 3);
+		CHECK(parity_bytes(odd, 96) == parity_of(pieces_of(m.h, odd, 96), 96).data);
 	}
 	{	// the wants on the wire; names alone are questions
 		PullItem a = want(ValueName{ V_HIDDEN, 0, 1, 7 }, WANT_ALL), b;
@@ -1155,7 +1202,7 @@ void test_one_asked_for_it()
 		b.io.out.clear();
 		b.n->message(t1 + 1 * MS, Msg(vs[0]));		// node 2's answer took 1 ms
 		b.n->message(t1 + 2 * MS, std::move(late));	// piece 1 missing (node 2 may send it still)
-		CHECK(c.incoming.of(h0)->from.count(0) && c.incoming.of(h0)->from.count(2));
+		CHECK(c.incoming.of(h0)->came_from(0) && c.incoming.of(h0)->came_from(2));
 		b.n->tick(t1 + 2 * MS + q - 1);
 		CHECK(pulls_of(b.io).empty());
 		b.n->tick(t1 + 2 * MS + q);	// the link quiet: piece 1 from node 2 again

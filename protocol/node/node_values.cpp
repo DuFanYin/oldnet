@@ -157,12 +157,13 @@ bool Node::takes(const NodeRequest &c, const ValueName &n, const Msg &m) const
 		       (o.step != next || o.allreduce != allreduces_done);
 	};
 	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)link.datagram_max : m.data.size();
-	for (const auto &[o, v] : c.kept.all())
+	c.kept.each([&](const ValueName &o, const Value &v) {
 		if (ahead(o, v.mine))
 			bytes += v.data.size();
+	});
 	for (const auto &[o, k2] : c.incoming.all())
 		if (ahead(o, false))
-			bytes += k2.got.size() * (size_t)link.datagram_max;
+			bytes += (size_t)k2.count * (size_t)link.datagram_max;
 	return bytes <= (size_t)set.early_partials_kb * 1024;
 }
 

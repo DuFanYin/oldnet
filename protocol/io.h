@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "protocol/msg.h"
+#include "protocol/pieces.h"
 
 namespace protocol {
 
@@ -61,6 +62,11 @@ struct NodeNetwork {
 		for (Msg &m : ms)
 			multicast(std::move(m), g);
 	}
+	// a value's datagrams described (PieceRun: its bytes read in place), to node `to` or to stage g's group: made
+	// (PieceRun::msgs) and sent as datagrams_to and multicasts send them, unless the NodeNetwork sends them as they
+	// are (the runtime does)
+	virtual void pieces_to(int to, const PieceRun &r) { datagrams_to(to, r.msgs()); }
+	virtual void pieces_multicast(const PieceRun &r, int g) { multicasts(r.msgs(), g); }
 	// Node::woken is to be called at time t (or later): a node has datagrams that go only when its link up is
 	// free, as it reckons (a checkpoint's pieces: they wait behind everything else it sends), or a decision that
 	// waits for that time (NodeClock::reached). Without it they go, and are taken, at the node's ticks alone.
