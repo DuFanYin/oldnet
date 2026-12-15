@@ -163,7 +163,7 @@ private:
 	Transport transport_;
 	Downlink down_{ link, set };	// its link down: what came on it lately, the trips of the pieces it asked (BulkPulling's)
 	StoredCheckpoints checkpoints_;	// those its storage holds
-	PromptAdmission admission_{ requests_, set, lay, directory_ };	// prompts_at_once
+	PromptAdmission admission_{ requests_, set };	// prompts_at_once
 	Pushing pushing_;
 	PullServing pull_serving;
 	BulkPulling bulk_pulling_;
@@ -221,7 +221,7 @@ private:
 	// handed on says (RequestShape)
 	void shape_in(NodeRequest &c, int32_t M, int32_t last);
 	void request_in(NodeRequest &c, const Msg &m);
-	void wait_for(NodeRequest &c);		// what it waits for (wanted), looked at; asked for when all made
+	void wait_for(NodeRequest &c);		// what it waits for (wanted), looked at; what is lost pulled, asked for when all made
 	void head_next(NodeRequest &c);
 	void state_forgotten(NodeRequest &c);
 	void state_taken(NodeRequest &c, int32_t step, int32_t n_past);
@@ -245,6 +245,7 @@ private:
 	void take_checkpoint(NodeRequest &c, int32_t step);
 	void checkpoint_ready(NodeRequest &c, std::vector<char> &&blob);
 	void checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
+	bool copy_room(const Msg &m) const;
 	// The common checkpoint, as a poll tells it, and what goes below the drop line it makes
 	void common_heard(NodeRequest &c, uint64_t attempt, int32_t common, int32_t below);
 	// this node no longer on the shard

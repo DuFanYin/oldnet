@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -53,6 +54,9 @@ struct Uplink {
 		int count = 0;		// its pieces
 		int top = -1;		// the highest of them that has left (or gone from `queue`)
 		uint64_t asked = 0;	// when its taker last asked for some
+		// given lately: its pieces wait, or the last left less than `after` ago (its bytes kept for the pieces
+		// pulled again)
+		bool lately(uint64_t now, uint64_t after) const { return waiting > 0 || now < until + after; }
 	};
 	struct QueuedPiece {
 		BulkId g;
@@ -87,6 +91,8 @@ struct Uplink {
 	// that waits
 	uint64_t until(uint64_t now, const BulkId &g, bool read) const;
 	const OutgoingBulk *going_of(const BulkId &g) const;
+	// the steps of request req's shard `shard`'s checkpoints given lately (OutgoingBulk::lately), as of now
+	std::set<int32_t> checkpoints_given(uint32_t req_id, int32_t shard, uint64_t now, uint64_t after) const;
 	const std::deque<QueuedPiece> &queued() const { return queue; }	// what waits, in the order it goes
 	// Drop: what waits of a request's checkpoints older than `below` goes no more
 	void unsend(uint32_t req_id, int32_t below);

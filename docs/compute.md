@@ -141,7 +141,7 @@ A node's memory is a hard limit: 200 MiB for the device we model, a Milk-V Duo 2
 | values in flight | what it made for the chunks in flight, their inputs arriving in pieces, the partial sums of the all-reduce under way | by `chunks_in_flight` and the values' sizes |
 | graphs | the kept graphs | measured (below), at most `graph_cap` |
 | network | socket buffers and messages being written or read | each by its own limit (below) |
-| checkpoints | checkpoints waiting to be written, one being written, one state being saved or read back | one per stored shard at a checkpoint step |
+| checkpoints | checkpoints waiting to be written and copies coming in, one being written, one state being saved or read back; a node that pushes copies to nodes off its shard, the two checkpoints it gives | one per stored shard at a checkpoint step: a copy is taken only if it fits under that cap; a pusher gives two checkpoints at most at once |
 | scratch | a step's working memory besides the kept graphs | measured (below) |
 | fixed | the rest of the process | measured: 2.5 MiB |
 | page tables | the kernel's tables for all of the above | a 512th of it, plus 72 KiB |
@@ -150,7 +150,7 @@ A few items need more explanation.
 
 **Tables.** The two tables read a few rows at a time (the token embeddings, 0.5 GiB, and the PLE n-gram table, 10.7 GiB) are not in memory: they sit in the storage of the nodes of the stage that reads them (`Layout::table_stages`). Stage 0 holds both at 14 × 16; at 24 × 8 the PLE layer's own stage holds the n-gram table. A node of such a stage without its own copy asks another node for each step's rows.
 
-**Chunks in flight and chunks kept.** The more chunks of a prompt are in flight, the faster a deep pipeline runs, so the budget first picks the most chunks in flight (up to the settings' 14) with which the heaviest node fits, keeping one chunk. Then it picks the most chunks kept (up to 16) that still fit. The chunks kept are also the spacing of a prompt's checkpoints ([protocol.md](protocol.md#checkpoints)). Every node computes the same budget from the plan, so all shards take their checkpoints at the same steps.
+**Chunks in flight and chunks kept.** The more chunks of a prompt are in flight, up to one a stage, the faster a deep pipeline runs, so the budget first picks the most chunks in flight (up to the settings': one a stage) with which the heaviest node fits, keeping one chunk. Then it picks the most chunks kept (up to 16) that still fit. The chunks kept are also the spacing of a prompt's checkpoints ([protocol.md](protocol.md#checkpoints)). Every node computes the same budget from the plan, so all shards take their checkpoints at the same steps.
 
 **Graphs and scratch are measured, not estimated.** The budget builds every graph a step would build, exactly as the step builds it, on a model made of metadata only (`model/cost/graph_sizes.h`: `Sizing`, `Model::describe`), and sizes each with ggml's allocator. It considers the longest context, every count of experts a token may have on the node, and every count of QSA blocks a step can complete. So the budget charges what the graphs actually take, and stays right as the graphs change. A stage of three layers at 14 × 16 needs 20.9 MiB of graphs and is charged the 16 MiB cap; a stage of two at 24 × 8 needs 14.4 MiB. The scratch holds the largest graph's buffer, one graph refused by the cap, the values carried between graphs when none is kept (`CarryBuffer`), the table rows of this chunk and the next, and the head's graph.
 
@@ -170,20 +170,20 @@ A few items need more explanation.
 | layout | heaviest stage | chunks in flight | chunks kept | weights | state | kept | in flight | graphs | network | checkpoints | scratch | fixed | page tables | running | loading | of 200 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 14 x 16 | layers 2-4 | 14 | 16 | 96.3 | 2.9 | 19.3 | 20.9 | 16.0 | 16.6 | 8.7 | 3.8 | 2.5 | 0.4 | 187.4 | 120.5 | fits by 12.6 |
-| 24 x 8 | layers 11-12 | 14 | 9 | 126.3 | 2.9 | 8.8 | 16.6 | 14.4 | 15.7 | 8.7 | 3.8 | 2.5 | 0.5 | 199.9 | 149.8 | fits by 0.1 |
+| 24 x 8 | layers 11-12 | 20 | 1 | 126.3 | 2.9 | 2.4 | 22.9 | 14.4 | 15.7 | 8.7 | 3.8 | 2.5 | 0.5 | 199.9 | 149.8 | fits by 0.1 |
 | 13 x 16 | layers 33-36 | 9 | 1 | 126.8 | 3.0 | 4.0 | 16.7 | 16.0 | 16.8 | 9.1 | 3.8 | 2.5 | 0.5 | 199.1 | 151.1 | fits by 0.9 |
 
-- **14 × 16** fits with all 14 chunks in flight and keeps all 16 chunks. Its heaviest node is on a stage of three layers. A node that stores five shards comes to 199.0 MiB.
-- **24 × 8** fits with 14 in flight and keeps 9; **13 × 16** fits with 9 in flight and keeps 1. A stage of four layers at 16 shards fits only 9 chunks in flight, fewer than there are stages, so stage 0 waits for the last stage before starting a chunk.
-- **The fewest nodes** that fit 200 MiB are 160 (10 × 16, 20 × 8 or 40 × 4), then 168 and 176; with stages of 16 shards and all 14 chunks in flight, 224 (14 × 16). The fewest nodes is not the fastest: see [results/fewest-nodes.md](results/fewest-nodes.md).
+- **14 × 16** fits with all 14 chunks in flight and keeps all 16 chunks. Its heaviest node is on a stage of three layers. With five shards stored on each node, it keeps 11 chunks and comes to 199.4 MiB: the checkpoints item is 26.1 MiB (five waiting to be written or coming in, two being given, two more).
+- **24 × 8** fits 20 of its 24 chunks in flight and then keeps only 1; **13 × 16** fits 9 of its 13 and keeps 1. With fewer chunks in flight than stages, stage 0 waits for the last stage before starting a chunk; with one chunk kept, a prompt takes a checkpoint after every chunk.
+- **The fewest nodes** that fit 200 MiB are 160 (10 × 16, 20 × 8 or 40 × 4), then 168 and 176; with stages of 16 shards and a chunk in flight on every stage, 224 (14 × 16). The fewest nodes is not the fastest: see [results/fewest-nodes.md](results/fewest-nodes.md).
 
 ### How the budget was checked
 
 **Graphs, to the byte.** `pad-bench --graphs` prints every graph a node kept after each step, and after the run the same graph as the budget measures it. Over seven shards of different layouts, a 496-token prompt to the end of a 512-position context and 15 decode steps, all 21418 kept graphs matched the budget's measure exactly. Nodes kept at most 5.1–8.0 MiB where the budget allows 8.5–20.7: a real request's routing uses only some of the expert counts the budget must allow for.
 
-**Memory, against a real peak.** `pad-bench` holds the weights, the state, graphs, a step's scratch and the fixed part. Run in a cgroup of its own, its peak memory stayed under that part of the budget in all 20 runs (ten shards, with the 16 MiB graph cap and with no graph kept): by 2.1–3.1 MiB with graphs kept, by 0.9–1.8 MiB with none, except 0.1 MiB on 14 × 16's first stage with none.
+**Memory, against a real peak.** `pad-bench` holds the weights, the state, graphs, a step's scratch and the fixed part. Run in a cgroup of its own, its peak memory stays under that part of the budget: over five shards of three layouts (14 × 16's first, second and last stage, a 24 × 8 and a 20 × 16 stage), with the 16 MiB graph cap and with no graph kept, by 2.2–2.7 MiB with graphs kept and by 0.9–1.4 MiB with none.
 
-These runs found two things a node held that no item counted, both now fixed: the PLE convolution's temporary copies (0.92 MiB per chunk; now on the stack), and an allocator kept with each kept graph (about 13 KiB each; now a kept graph keeps only its own buffer, see `BuiltGraph`). One gap remains: memory freed inside malloc's heap (5.6 MiB on 14 × 16's first stage, 3.4 MiB in use) is touched again by a step's short-lived allocations, and no item counts it. With no graph kept, it uses almost all of that stage's 0.1 MiB margin. The loading bound was not measured again (the loader did not change).
+These runs found two things a node held that no item counted, both now fixed: the PLE convolution's temporary copies (0.92 MiB per chunk; now on the stack), and an allocator kept with each kept graph (about 13 KiB each; now a kept graph keeps only its own buffer, see `BuiltGraph`). A step's short-lived allocations come from malloc's heap, which keeps what was freed in it (5.6 MiB on 14 × 16's first stage after loading, 3.4 MiB in use), so each page a step touches there stays resident. To keep those pages few, what a step needs again and again is made once and kept: the CPU backend's thread pool (`CpuBackend`), a step's host vectors and the buffers that carry values between subgraphs (`Runner`). A prompt step on that stage then touches about 42 pages (0.16 MiB) of the heap. No item counts them; the margin above covers them. The loading bound was not measured again (the loader did not change).
 
 ## Nodes as devices
 

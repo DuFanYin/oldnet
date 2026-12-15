@@ -29,7 +29,6 @@ bool RowReader::step(uint64_t state, const StepRows &ids, CpuPad &pad,
 		pad.point();
 		pad.wait_storage(ah.ready);
 	}
-	std::vector<char> raw;
 	for (int t = 0; t < TAB_N; t++) {
 		const TableInfo &ti = tables[t];
 		if (!ti.there)

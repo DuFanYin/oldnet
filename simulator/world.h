@@ -106,6 +106,7 @@ struct World final : WorldEnvironment, EndpointProcesses {
 		{
 			return sim.nodes[id].store.checkpoint_put(req_id, shard, step, std::move(d));
 		}
+		bool checkpoint_room(size_t coming, size_t bytes) const override { return sim.nodes[id].store.checkpoint_room(coming, bytes); }
 		void checkpoint_read(uint32_t req_id, int shard, int32_t step) override { sim.nodes[id].store.checkpoint_read(req_id, shard, step); }
 		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override { sim.nodes[id].store.checkpoint_drop(req_id, shard, step); }
 		void incarnation_kept(uint32_t v) override { sim.nodes[id].store.incarnation_kept(v); }

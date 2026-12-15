@@ -102,7 +102,7 @@ A step waiting at an all-reduce does not hold up another request's step. That is
 
 ### Pulling a missing value
 
-The node pulls exactly the pieces the evidence says are lost (a bitmap), from one node that has the value. If none arrive within `quiet_ms` plus as long as that node's last answer took, it tries the next. A whole value is pulled from the same node once more first, since the pull itself may have been lost.
+The node pulls exactly the pieces the evidence says are lost (a bitmap), from one node that has the value. It pulls them as soon as the evidence is in hand, not at its next tick: when the evidence arrives (a piece, something the sender made later, an answer), and when a wait begins with the evidence already there (a node catching up waits for values their pushers passed long ago). If none arrive within `quiet_ms` plus as long as that node's last answer took, it tries the next. A whole value is pulled from the same node once more first, since the pull itself may have been lost.
 
 Of a value of which nothing has arrived, once it has waited long enough (`quiet_ms` for a partial sum, `ask_after_ms` for an input or a token), the node asks. One node is asked to send the value (`WANT_ASK`) and the others only to say whether they have it (`WANT_SAY`), so that one copy comes. A node asked about a value it will make but has not yet made gives a **promise**: one word when the value is made, so the asker does not ask again and again. Each node is asked again only when its answer is overdue, backing off up to once a poll period.
 
@@ -180,7 +180,8 @@ A node with a usable state gives it, taken between two steps, together with ever
 Without checkpoints, a recomputed request starts again from the empty state. With them, it resumes from a step every shard has a checkpoint of, and a shard whose nodes are all gone or stuck resumes from a checkpoint on its own, without a recomputation. The node's side is in `protocol/node/node_states.cpp` (with `state_recovery.h` and `stored_checkpoints.h`), the client's in `protocol/client/` (`decisions.h`, `node_view.h` and `client.cpp`).
 
 - **When.** A checkpoint of a shard is its state after a step, with the tokens its node has. It is taken at the prompt's last step, then every `checkpoint_every` generated tokens, and within the prompt every `chunks_kept` chunks (`prompt_checkpoints`), at the same steps on every shard. Values are kept for `chunks_kept` chunks, so the newest checkpoint always has every later value still at hand, and a shard lost in a prompt redoes at most that many of its own chunks.
-- **Where.** A node of the shard takes a snapshot between two steps and keeps it, and the shard's pusher sends copies to the nodes whose storage holds the shard, so that it leaves the shard. A node keeps every checkpoint it is sent. Its storage may refuse one when too many wait to be written (`checkpoints_unwritten_max`).
+- **Where.** A node of the shard takes a snapshot between two steps and keeps it, and the shard's pusher sends copies to the nodes whose storage holds the shard, so that it leaves the shard. Its storage may refuse one when too many wait to be written (`checkpoints_unwritten_max`).
+- **How many at once.** Checkpoints can come faster than a copy travels (one after every chunk, when one chunk is kept), so copies are bounded at both ends, by the bytes each end holds, and what a node holds of them does not grow with time or with the layout's size. A pusher holds the bytes of at most two checkpoints for its copies (`CHECKPOINTS_GIVEN_MOST`): the newest's, and the one before for a storer still taking it. It counts the bytes it holds (sent lately, or being read for a copy), not what the storers ask: a storer that asks nothing may be taking the copy slowly, or may hold it already, or keep it not, and the pusher cannot tell which. A storer takes a copy only if its storage has room for it after what waits to be written and the copies already coming in (`NodeStorage::checkpoint_room`). Otherwise it drops the copy's pieces and does not ask for the rest. So, as with a slow storage, a slow link keeps fewer copies, not more memory.
 - **Holders.** Every node holding a checkpoint, written or not, is a **holder** and gives it to whoever asks (`any_holder`). In answer to a poll, a node lists the checkpoints it holds and whether its storage has written each: only a written one outlives the node's restart. The client tells a node with no usable state where the holders of its shard's checkpoints are.
 - **The common checkpoint.** The client's common checkpoint is the greatest step that every shard has a written checkpoint of, on a holder that is there and not at a dead end. A recomputation starts from it. The client also tells the **level below**: the common checkpoint it told before in this attempt (`keep_level_below`). Both only rise within an attempt.
 - **Dropping.** A node drops a request's checkpoints below the level below (the **drop line**), since the common checkpoint may still turn out to be at a dead end. It drops all of them when the request is done or expires.
@@ -265,7 +266,7 @@ The code follows the nouns of this page. It has three kinds of code:
 
 `tests/layers.py` keeps them in one line: a file includes only the files below it, so a thing reads only what is below it, and the rules and the core are on top.
 
-Three more rules keep them so. A thing's conclusions read its own state; a conclusion that reads several of a request's things is the request's own (`NodeRequest`'s). What a request's things and the rules read of the node they read through one `NodeFacts`, made once with the node, whose fields follow it. And a fact that takes work (how far the last stage is) is worked out where a conclusion uses it, not ahead for every caller. A thing or a rule holds only the references it uses, and a function makes one decision.
+Three more rules keep them so. A thing's conclusions read its own state; a conclusion that reads several of a request's things is the request's own (`NodeRequest`'s). What a request's things and the rules read of the node they read through one `NodeFacts`, made once with the node, whose fields follow it. A fact that follows from one thing's state as it changes is kept by that thing's transitions (how far the last stage is, kept by `PeerProgress` as the records come and go, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold and the least step of one, kept by `KeptValues` as values come and go, since every event measures them and a walk would grow with what a node keeps); a fact that takes work across things is worked out where a conclusion uses it, not ahead for every caller. A thing or a rule holds only the references it uses, and a function makes one decision.
 
 **A node's own things**, one each (`protocol/node/`):
 
@@ -290,7 +291,7 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | the shard's state | `ShardState` | the state the compute side holds, after which step, and whether it is catching up |
 | the step being computed | `StepComputation` | the step on the compute side and its all-reduces (`AllreducePlan`) |
 | the head's rows | `HeadRows` | on a stage before the last, the head's rows it computes for the last stage |
-| values kept | `KeptValues` | the values and tokens it made or took, where each went, and how long each stays |
+| values kept | `KeptValues` | the values and tokens it made or took, where each went, and how long each stays; the bytes they hold |
 | values coming | `IncomingValues` | values coming in pieces: what came of each, and what is lost |
 | the wait | `ValueWait` | what the request waits for (each a `MissingValue`), and a value's pieces pulled node by node (`PiecePull`) |
 | nodes asked | `AskedPeers` | whom it asked in this wait, and how they answered |
@@ -339,7 +340,7 @@ The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `s
 | `quiet_ms` | 20 | nothing awaited arrived this long: pull what is missing, ask about what has not come |
 | `ask_after_ms` | 500 | an input or a token not known to be made is asked about after this long |
 | `steps_kept`, `steps_in_flight` | 16, 16 | decode steps: values kept until the last stage is this many steps on; stage 0 at most this many ahead |
-| `chunks_kept`, `chunks_in_flight` | 16, 14 | the same for a prompt's chunks (`chunks_kept` is also the spacing of prompt checkpoints); a node takes the most that fit its memory, up to these |
+| `chunks_kept`, `chunks_in_flight` | 16, one a stage | the same for a prompt's chunks (`chunks_kept` is also the spacing of prompt checkpoints); a node takes the most that fit its memory, up to these. One chunk in flight a stage keeps every stage busy, short only of a chunk's trips between stages when the stages are equally fast |
 | `chunk_len` | 8 | tokens in a prompt chunk |
 | `early_partials_kb` | 1024 | partial sums that arrive before their all-reduce, kept up to this much |
 | `pushers` | 1 | nodes of a shard that push what they compute |

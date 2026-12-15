@@ -26,7 +26,7 @@ Msg Pushing::value_msg(const NodeRequest &c, const ValueName &n, const Value &v)
 	const uint64_t now = node.now();
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.client_age(now));
 	set_name(m.h, n, v.final, v.again);
-	set_top(m.h, c.peers.top(c.attempt, node.directory, node.lay));	// how far the last stage is in this attempt, as the sender knows
+	set_top(m.h, c.peers.top(c.attempt));	// how far the last stage is in this attempt, as the sender knows
 	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
 	// stage: made of the last stage's input, in no step of its own)
 	if (ValueRoles::of_allreduce(n) && node.roles().sum_stage(n) == node.lay.stage(node.shard) && c.computing.on() &&
@@ -364,10 +364,11 @@ bool Pushing::sent_there(const Value &v, int x) const
 // each have 1/(s k) of what the link has left after the values, and none would be whole until all are), and one whose
 // storer asks nothing holds back none of the others (one at a time, it held them all for up to gone_ms). A copy begins
 // once none on its way has pieces waiting here (the link has room: it holds the bytes of the copies it serves, no
-// more): of the checkpoint chosen (Checkpointing::next, choose), to the storer next in its round, its bytes read again if they
-// are no longer here. A copy ends as Checkpointing::review says. Called each tick and whenever the link is free, not
-// only when a checkpoint is taken: a node that becomes its shard's pusher (the one before it gone) sends those it
-// holds, though it takes none then.
+// more): of the checkpoint chosen (Checkpointing::next, choose), to the storer next in its round, while this node holds
+// the bytes of at most two checkpoints for its copies (Checkpointing::copy_begins), its bytes read again if they are no
+// longer here; the storer takes it if its storage has room (Node::copy_room). A copy ends as Checkpointing::review
+// says. Called each tick and whenever the link is free, not only when a checkpoint is taken: a node that becomes its
+// shard's pusher (the one before it gone) sends those it holds, though it takes none then.
 void Pushing::push_copies(NodeRequest &c)
 {
 	const uint64_t now = node.now();
@@ -378,14 +379,22 @@ void Pushing::push_copies(NodeRequest &c)
 		transport.up.push_ended(g);
 	if (!r.room || !(node.set.pushers > 0 && c.pushes_here(node.id, true, node)))
 		return;
-	const int32_t t = c.checkpointing.next(line, c.state, c.top(node), c.common, checkpoints.of(c.id), c.shape.M(), c.attempt, node);
+	const int32_t t = c.checkpointing.next(line, c.state, c.top(), c.common, checkpoints.of(c.id), c.shape.M(), c.attempt, node);
 	c.checkpointing.choose(t, line, [&] {
 		return c.pushed_by(node.id, ValueName{ V_CHECKPOINT, 0, node.shard, t }, node.directory.storers_off(node.shard), node);
 	});
 	if (c.checkpointing.push_left().empty())
 		return;
 	const ValueName n{ V_CHECKPOINT, 0, node.shard, c.checkpointing.push() };
-	const int x = c.checkpointing.copy_begins(now);
+	// the checkpoints whose bytes it holds for its copies: given lately (kept as StoredCheckpoints::expire keeps them),
+	// or being read for one
+	std::set<int32_t> held = transport.up.checkpoints_given(c.id, node.shard, now, ms_ns(node.set.ask_after_ms));
+	for (const Checkpointing::Copy &p : c.checkpointing.copies())
+		if (checkpoints.read_for_copy_to(c.id, node.shard, p.step, p.to))
+			held.insert(p.step);
+	const int x = c.checkpointing.copy_begins(now, held);
+	if (x < 0)
+		return;
 	transport.up.push_begun({ c.id, n, x });
 	counts.checkpoints_pushed++;
 	if (auto g = transport.up.bytes(c.id, n)) {

@@ -34,6 +34,7 @@
 #include <thread>
 #include <vector>
 
+#include "model/run/cpu_backend.h"
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
 #include "runtime/endpoint.h"
@@ -113,7 +114,7 @@ private:
 		std::thread th;
 		std::unique_ptr<model::SequenceState> st;	// its thread's
 		uint64_t claim = 0;		// on the CPU (CpuTurns) for what its thread does now
-		ggml_backend_t be = nullptr;	// its steps', with threads 1 (CpuTurn); its thread's
+		std::unique_ptr<model::CpuBackend> be;	// its steps', with threads 1 (CpuTurn); its thread's
 	};
 
 	const RunPlan &plan;
@@ -125,10 +126,7 @@ private:
 	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;
 	std::vector<std::shared_ptr<RequestThread>> dying;
 	uint64_t op_no = 0;
-	struct ComputeBackend {
-		ggml_backend_t be;
-		~ComputeBackend() { ggml_backend_free(be); }
-	} backend;
+	model::CpuBackend backend;
 	CpuTurns cpu;
 	ShardSlot slot;				// held with the CPU
 

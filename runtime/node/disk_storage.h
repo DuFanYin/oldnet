@@ -60,6 +60,7 @@ struct DiskStorage : protocol::NodeStorage {
 	bool holds(int shard) const;	// ...
 	void add_shard(int shard);	// a shard fetched (the loop's thread)
 	bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&data) override;
+	bool checkpoint_room(size_t coming, size_t bytes) const override;
 	void checkpoint_read(uint32_t req_id, int shard, int32_t step) override;
 	void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override;
 	void incarnation_kept(uint32_t v) override;	// written at once; the next start takes v + 1

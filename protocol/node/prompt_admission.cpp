@@ -39,12 +39,12 @@ static bool before(const NodeRequest &a, const NodeRequest &b)
 // while the nodes are busy with other prompts the next step can be long in coming.
 bool PromptAdmission::finished(const NodeRequest &c) const
 {
-	return !c.shape.has_request() || c.over || top(c) >= std::min(c.shape.last(), c.shape.M() - 1 + set.chunks_kept);
+	return !c.shape.has_request() || c.over || c.top() >= std::min(c.shape.last(), c.shape.M() - 1 + set.chunks_kept);
 }
 
 bool PromptAdmission::passed(const NodeRequest &c) const
 {
-	if (c.state.done() >= 0 || top(c) >= 0)
+	if (c.state.done() >= 0 || c.top() >= 0)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= 0)

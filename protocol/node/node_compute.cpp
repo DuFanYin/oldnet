@@ -91,18 +91,17 @@ void Node::state_forgotten(NodeRequest &c)
 }
 
 // A whole state, after step `step`, takes the place of the compute side's (state transfer, a checkpoint: take_state): a
-// new version, held at that step; the node catches up (lag_begins: its record says so at once)
+// new version, held at that step
 void Node::state_taken(NodeRequest &c, int32_t step, int32_t n_past)
 {
 	state_forgotten(c);
 	c.state.taken(step, n_past);
-	lag_begins(c);
 }
 
 // how far the last stage is in this attempt: the tokens it made, or its nodes' own records
 int32_t Node::top(const NodeRequest &c) const
 {
-	return c.peers.top(c.attempt, directory_, lay);
+	return c.top();
 }
 
 void Node::advance(NodeRequest &c)
@@ -133,7 +132,7 @@ bool Node::job_from_tokens(NodeRequest &c, int32_t i, StepJob &j)
 	if (!c.shape.has_request() || i > c.shape.last())
 		return false;
 	const bool chunk = i < c.shape.M();
-	if (i > top(c) + StepComputation::in_flight_at(i, c.shape.M(), set))	// the steps in flight
+	if (i > top(c) + StepComputation::in_flight_at(i, c.shape.M(), set, lay.G))	// the steps in flight
 		return false;
 	if (i == 0 && set.prompts_at_once > 0 && !admission_.admitted(c))	// prompts_at_once: requests in their prompt at once
 		return false;
@@ -629,13 +628,17 @@ void Node::lag_begins(NodeRequest &c)
 }
 
 // What it waits for, looked at whenever that may have changed: the wait counts from when it began (ValueWait::wait_for;
-// the nodes asked are as not asked: AskedPeers::wait_changed). Values known to be made of which nothing came are asked
-// about as soon as nothing more comes on the link (ask): waiting for their pushes is waiting for nothing.
+// the nodes asked are as not asked: AskedPeers::wait_changed), and what the evidence in hand shows lost of a wait that
+// begins is pulled now (Pulling::pull_lost: a node catching up waits for values their pushers passed long ago). Values
+// known to be made of which nothing came are asked about as soon as nothing more comes on the link (ask): waiting for
+// their pushes is waiting for nothing.
 void Node::wait_for(NodeRequest &c)
 {
 	const uint64_t now = clock_.now();
-	if (c.wait.wait_for(wanted(c), now, set, c.incoming))
+	if (c.wait.wait_for(wanted(c), now, set, c.incoming)) {
 		c.asked.wait_changed();
+		pulling_.pull_lost(c);
+	}
 	if (!c.wait.values().empty() && !c.wait.asked_made() && pulling_.all_made(c))
 		pulling_.ask(c);
 }

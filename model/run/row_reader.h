@@ -40,6 +40,7 @@ private:
 	const TableInfo *tables;
 	std::unique_ptr<FileRows> files;
 	RowSource &src();
+	std::vector<char> raw;	// a step's rows of one table as stored, read now: kept from step to step (its capacity)
 	// what was read ahead: for which state, its ids, its bytes as stored, and when the device's storage has them
 	struct RowsAhead {
 		bool got = false;

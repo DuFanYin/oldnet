@@ -72,8 +72,8 @@ struct ProtocolTest {
 	static int32_t &taking(protocol::Checkpointing &k) { return k.taking_; }
 	// a node's insides (Node), which its events reach through the core alone, set as a test needs them: its requests,
 	// to drive their things; its clock, to set the time without an event; its transport, contacts, directory and
-	// membership, and the checkpoints its storage holds; and two of the core's own steps, a catch-up begun and a state
-	// dropped (all: the head's values of no state too)
+	// membership, and the checkpoints its storage holds; and one of the core's own steps, a state dropped (all: the
+	// head's values of no state too)
 	static std::map<uint32_t, protocol::NodeRequest> &requests(protocol::Node &n) { return n.requests_; }
 	static protocol::NodeClock &clock(protocol::Node &n) { return n.clock_; }
 	static protocol::Transport &transport(protocol::Node &n) { return n.transport_; }
@@ -81,7 +81,6 @@ struct ProtocolTest {
 	static protocol::Directory &directory(protocol::Node &n) { return n.directory_; }
 	static protocol::Membership &membership(protocol::Node &n) { return n.membership_; }
 	static protocol::StoredCheckpoints &checkpoints(protocol::Node &n) { return n.checkpoints_; }
-	static void lag_begins(protocol::Node &n, protocol::NodeRequest &c) { n.lag_begins(c); }
 	static void drop_state(protocol::Node &n, protocol::NodeRequest &c, bool all = false) { n.drop_state(c, all); }
 	// a request's client (Client), set as a test needs it: its time, without an event; what it heard from node x and
 	// sent it, and the nodes that said they heard from node n (NodeView); the fetches it started (Assignments); and
@@ -341,12 +340,17 @@ struct FakeIo : protocol::NodeIo {
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the checkpoints
 	int drops = 0;
 	bool flash_full = false;	// a checkpoint cannot be written
+	size_t flash_room = SIZE_MAX;	// what may wait to be written, besides one (written at once: the copies coming)
 	bool checkpoint_put(uint32_t c, int q, int32_t i, std::vector<char> &&d) override
 	{
 		if (flash_full)
 			return false;
 		flash[{ c, q, i }] = std::move(d);
 		return true;
+	}
+	bool checkpoint_room(size_t coming, size_t bytes) const override
+	{
+		return !flash_full && (coming == 0 || coming + bytes <= flash_room);
 	}
 	std::vector<std::tuple<uint32_t, int, int32_t>> reads;	// asked of the storage, told by give_reads
 	void checkpoint_read(uint32_t c, int q, int32_t i) override { reads.push_back({ c, q, i }); }
@@ -405,6 +409,31 @@ inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t
 	m.h.flags = why;
 	m.h.src = src;
 	m.data = protocol::pack_record(r);
+	return m;
+}
+
+// the status of the one request in each record a node told node x for `why` (REC_*), in order
+inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x, uint16_t why = protocol::REC_PERIODIC)
+{
+	std::vector<protocol::RequestStatus> out;
+	for (const auto &[y, m] : io.out) {
+		protocol::NodeRecord r;
+		std::vector<protocol::ValueName> ns;
+		if (y == x && m.h.type == protocol::K_RECORD && why_of(m) == why && protocol::unpack_record(m.data, r, ns) &&
+		    r.requests.size() == 1)
+			out.push_back(r.requests[0]);
+	}
+	return out;
+}
+
+// node src's state of request 1 on shard q after step `step`, its copy `copy`, as state transfer sends it
+inline protocol::Msg state_from(int src, int q, uint64_t attempt, int32_t step, const protocol::Snapshot &st, uint8_t copy = 0)
+{
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_STATE, 1, (uint32_t)step, 0, 0);
+	protocol::set_name(m.h, protocol::ValueName{ protocol::V_STATE, 0, q, step, 0, copy });
+	m.h.attempt = attempt;
+	m.h.src = src;
+	m.data = protocol::pack_snapshot(st);
 	return m;
 }
 

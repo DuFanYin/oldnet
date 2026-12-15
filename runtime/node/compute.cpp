@@ -16,15 +16,8 @@ using namespace protocol;
 
 namespace runtime {
 
-static ggml_backend_t cpu_backend(int threads)
-{
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, threads);
-	return be;
-}
-
 RealCompute::RealCompute(const RunPlan &p, int id_, Loop &l, Endpoint &n, DiskStorage &d)
-	: plan(p), id(id_), loop(l), net(n), disk(d), backend{ cpu_backend(p.threads) },
+	: plan(p), id(id_), loop(l), net(n), disk(d), backend(p.threads),
 	  slot(p, id_, backend.be, cpu,
 	       { [this](const std::string &s) { logf("%s", s.c_str()); },
 		 [this](uint32_t epoch, bool ok) { later([epoch, ok](Node &k) { k.loaded(now_ns(), epoch, ok); }); },
@@ -251,16 +244,11 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 {
 	RequestThread &c = *cp;
 	struct Own {
-		ggml_backend_t &be;
-		~Own()
-		{
-			if (be)
-				ggml_backend_free(be);
-			be = nullptr;
-		}
+		std::unique_ptr<CpuBackend> &be;
+		~Own() { be.reset(); }
 	} own{ c.be };
 	if (plan.threads == 1)	// its steps let the CPU go mid-graph (CpuTurn)
-		c.be = cpu_backend(1);
+		c.be = std::make_unique<CpuBackend>(1);
 	for (;;) {
 		ComputeOp op;
 		{
@@ -541,7 +529,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			spent.cpu_waited += w;
 		}
 	} mid(cpu, spent);
-	mid.be = c.be;
+	mid.be = c.be ? c.be->be : nullptr;
 	in.skip_head = !final;
 	in.turn = c.be ? &mid : nullptr;
 	StepOutput out;

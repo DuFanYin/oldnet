@@ -75,6 +75,14 @@ bool FakeStorage::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::
 	return true;
 }
 
+bool FakeStorage::checkpoint_room(size_t coming, size_t bytes) const
+{
+	if (!w.host.storage.on())
+		return true;
+	const size_t before = unwritten_bytes + coming;
+	return before == 0 || before + bytes <= checkpoints_unwritten_max(w.lay.store, w.checkpoint_most());
+}
+
 void FakeStorage::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 {
 	const CheckpointKey k{ req_id, shard, step };

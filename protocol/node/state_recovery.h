@@ -103,8 +103,10 @@ public:
 	};
 	Reviewed review(uint32_t req, int32_t shard, int32_t line, uint64_t now, uint64_t gone, const Uplink &up,
 			const StoredCheckpoints &stored);
-	// a copy of the one chosen begins now, to the storer next in its round: that storer
-	int copy_begins(uint64_t now);
+	// a copy of the one chosen begins now, to the storer next in its round, when the steps whose checkpoints' bytes this
+	// node holds for its copies (held: given lately, Uplink::checkpoints_given, or being read for a copy) are fewer than
+	// CHECKPOINTS_GIVEN_MOST or have it among them: that storer; -1: none begins
+	int copy_begins(uint64_t now, const std::set<int32_t> &held);
 	// the request's checkpoints go out from the first
 	void from_first();
 	// this node leaves its shard, and is no longer its pusher: no copy is its any more

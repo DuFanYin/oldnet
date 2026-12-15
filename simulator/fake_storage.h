@@ -38,6 +38,7 @@ struct FakeStorage {
 
 	// what the protocol asks (protocol/io.h, NodeStorage)
 	bool checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&d);
+	bool checkpoint_room(size_t coming, size_t bytes) const;
 	void checkpoint_read(uint32_t req_id, int shard, int32_t step);
 	void checkpoint_drop(uint32_t req_id, int shard, int32_t step);
 	void incarnation_kept(uint32_t v);

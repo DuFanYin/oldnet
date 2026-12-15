@@ -47,39 +47,40 @@ class Layouts(unittest.TestCase):
                 self.assertEqual(s["tables"] > 0, s["first"] <= PLE_LAYER)
 
     def test_known(self):
-        """with the settings' 14 chunks in flight 14 x 16 and 24 x 8 fit 200 MiB, 13 x 16 does not; with what fits
-        in flight 13 x 16 does, at 9 chunks (its stage of four layers; docs/compute.md's Memory). Then the prompt's
-        chunks kept, the most up to the settings' 16 that still fit: 14 x 16 keeps 16 (187.36 MiB), 24 x 8 nine,
-        13 x 16 one. With no memory given, what a layout needs with the settings' (14 x 16: 187.36 MiB, its lightest
-        division); with 200 MiB, its fastest division that fits, here the same"""
+        """with the settings' (a chunk in flight a stage, 16 kept) 14 x 16 fits 200 MiB, 24 x 8 and 13 x 16 do not;
+        with what fits in flight 24 x 8 does at 20 of its 24 chunks and 13 x 16 at 9 of its 13 (its stage of four
+        layers; docs/compute.md's Memory). Then the prompt's chunks kept, the most up to the settings' 16 that still
+        fit: 14 x 16 keeps 16 (187.36 MiB), 24 x 8 one, 13 x 16 one. With no memory given, what a layout needs with the
+        settings' (14 x 16: 187.36 MiB, its lightest division); with 200 MiB, its fastest division that fits, here the
+        same"""
         most = {k: max(s["peak"] for s in self.lay[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
         self.assertAlmostEqual(most[14, 16], 187.36, places=2)
-        self.assertAlmostEqual(most[24, 8], 205.53, places=2)
-        self.assertAlmostEqual(most[13, 16], 227.34, places=2)
+        self.assertAlmostEqual(most[24, 8], 216.11, places=2)
+        self.assertAlmostEqual(most[13, 16], 225.74, places=2)
         self.assertEqual({self.lay[k][0]["chunks_kept"] for k in self.lay}, {16})
         fit = layouts.budgets(MODEL, memory_mib=200)
-        self.assertEqual([fit[k][0]["chunks"] for k in ((14, 16), (24, 8), (13, 16))], [14, 14, 9])
-        self.assertEqual([fit[k][0]["chunks_kept"] for k in ((14, 16), (24, 8), (13, 16))], [16, 9, 1])
+        self.assertEqual([fit[k][0]["chunks"] for k in ((14, 16), (24, 8), (13, 16))], [14, 20, 9])
+        self.assertEqual([fit[k][0]["chunks_kept"] for k in ((14, 16), (24, 8), (13, 16))], [16, 1, 1])
         self.assertAlmostEqual(max(s["peak"] for s in fit[14, 16]) / MIB, 187.36, places=2)
-        self.assertAlmostEqual(max(s["peak"] for s in fit[24, 8]) / MIB, 199.94, places=2)
+        self.assertAlmostEqual(max(s["peak"] for s in fit[24, 8]) / MIB, 199.90, places=2)
         self.assertAlmostEqual(max(s["peak"] for s in fit[13, 16]) / MIB, 199.10, places=2)
 
     def test_in_flight_fits(self):
         """with a node's memory every layout fits it, its chunks in flight cut to what fits, or does not fit even
-        with one in flight (and is refused); the fewest nodes that fit 200 MiB: 160, 10 x 16 at three chunks in flight
-        (and 20 x 8 at 11, 40 x 4 at 14); then 168, 21 x 8 at the settings' 14; then 176, 11 x 16 at 9 and 22 x 8 at
-        14"""
+        with one in flight (and is refused), never more in flight than its stages; the fewest nodes that fit 200 MiB:
+        160, 10 x 16 at three chunks in flight (and 20 x 8 at 11, 40 x 4 at 29); then 168, 21 x 8 at 18; then 176,
+        11 x 16 at 9 and 22 x 8 at 19"""
         for mem in (200, 350):
             for (G, P), st in layouts.budgets(MODEL, memory_mib=mem).items():
                 most = max(s["peak"] for s in st)
                 self.assertTrue(most <= mem * MIB or st[0]["chunks"] == st[0]["chunks_kept"] == 1, (mem, G, P))
-                self.assertLessEqual(st[0]["chunks"], 14)
+                self.assertLessEqual(st[0]["chunks"], G)
                 self.assertTrue(1 <= st[0]["chunks_kept"] <= 16, (mem, G, P))
         fit = layouts.budgets(MODEL, memory_mib=200)
         self.assertEqual(min((G * P, G) for (G, P), st in fit.items() if max(s["peak"] for s in st) <= 200 * MIB),
                          (160, 10))
         self.assertEqual([fit[k][0]["chunks"] for k in ((10, 16), (20, 8), (40, 4), (21, 8), (11, 16), (22, 8))],
-                         [3, 11, 14, 14, 9, 14])
+                         [3, 11, 29, 18, 9, 19])
 
     def test_division(self):
         """14 x 16 with 200 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an
@@ -124,27 +125,28 @@ class Refused(unittest.TestCase):
 
     def test_kept(self):
         """the prompt's chunks kept (and between its checkpoints) are what fits once the layers are divided and the
-        chunks in flight chosen with one kept: 14 x 16 storing five shards keeps the settings' 16 in 200 MiB and seven
-        in 190, its 14 in flight and division the same (2, 3 x 12, 2); the settings' fewer are taken as they are"""
-        for mem, kept, line in ((200, 16, "kept: chunks_kept 16 (the settings')"),
-                                (190, 7, "kept: chunks_kept 7: what fits (the settings' 16)")):
+        chunks in flight chosen with one kept: 14 x 16 storing five shards (a pusher's two checkpoints given counted)
+        keeps 11 in 200 MiB and two in 190, its 14 in flight and division the same (2, 3 x 12, 2); the settings'
+        fewer are taken as they are"""
+        for mem, kept, line in ((200, 11, "kept: chunks_kept 11: what fits (the settings' 16)"),
+                                (190, 2, "kept: chunks_kept 2: what fits (the settings' 16)")):
             refused, budget = self.check(14, 16, "--store", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn("in flight: chunks_in_flight 14, steps_in_flight 16 (the settings')", budget)
             self.assertIn(line, budget)
-            self.assertIn({200: "198.96 MiB of 200.00: fits by 1.04", 190: "189.31 MiB of 190.00: fits by 0.69"}[mem],
+            self.assertIn({200: "199.40 MiB of 200.00: fits by 0.60", 190: "189.74 MiB of 190.00: fits by 0.26"}[mem],
                           budget)
             self.assertEqual([ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
                              ["0-1"] + [f"{3 * g - 1}-{3 * g + 1}" for g in range(1, 13)] + ["38-39"], kept)
         refused, budget = self.check(14, 16, "--store", "5", "--set", "chunks_kept=1")
         self.assertIsNone(refused)
         self.assertIn("kept: chunks_kept 1 (the settings')", budget)
-        self.assertIn("heaviest stage 1: 182.87 MiB of 200.00: fits by 17.13 MiB", budget)
+        self.assertIn("heaviest stage 1: 188.67 MiB of 200.00: fits by 11.33 MiB", budget)
 
     def test_refused(self):
         refused, budget = self.check(9, 16)
         self.assertIn("refused before anything started", refused or "")
-        self.assertIn("in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 14, 16)", budget)
+        self.assertIn("in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 9, 16)", budget)
         self.assertIn("kept: chunks_kept 1: what fits (the settings' 16)", budget)
         self.assertIn("DOES NOT FIT by 36.65 MiB", budget)
 
@@ -155,7 +157,7 @@ class Refused(unittest.TestCase):
         refused, budget = self.check(2, 4, "--nodes", "12", "--chunk-len", "64", "--node-mem", "100000")
         why = "a UDP socket's send buffer asks 4678272 bytes, more than the device's net.core.wmem_max, 4194304"
         self.assertIn(why, refused or "")
-        self.assertIn("in flight: chunks_in_flight 14, steps_in_flight 16 (the settings')", budget)
+        self.assertIn("in flight: chunks_in_flight 2, steps_in_flight 16 (the settings')", budget)
         self.assertIn("sockets: a UDP socket asks at most 2165760 bytes to receive, 4678272 to send; DOES NOT FIT: "
                       + why, budget)
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000")
@@ -165,14 +167,14 @@ class Refused(unittest.TestCase):
 
     def test_fits_k(self):
         """--node-mem fits:K: the least memory with which K chunks fit, K taken and one chunk kept; on the host too;
-        the settings' 14 at 14 x 16"""
+        the settings' one a stage"""
         for G, P, K, device in ((14, 16, 3, ("--emulate", "duo256m")), (14, 16, 14, ("--emulate", "duo256m")),
                                 (2, 2, 1, ())):
             refused, budget = self.check(G, P, "--node-mem", f"fits:{K}", device=device)
             self.assertIsNone(refused)
-            taken = "(the settings')" if K == 14 else "what fits (the settings' 14, 16)"
+            taken = "(the settings')" if K == G else f"what fits (the settings' {G}, 16)"
             self.assertIn(f"in flight: chunks_in_flight {K}, steps_in_flight {min(16, 8 * K)}" + (
-                " " if K == 14 else ": ") + taken, budget)
+                " " if K == G else ": ") + taken, budget)
             self.assertIn("kept: chunks_kept 1: what fits (the settings' 16)", budget)
             self.assertRegex(budget, r"fits by 0\.0[0-2] MiB")
 

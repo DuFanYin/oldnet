@@ -211,8 +211,12 @@ public:
 	// What the step being computed waits for at its all-reduce, into out (NodeRequest::wanted; the next step's input,
 	// when none is being computed, is the request's: NodeRequest::next_input_missing)
 	void missing(const KeptValues &kept, const NodeFacts &node, std::vector<ValueName> &out) const;
-	// the steps in flight at step i (M: the prompt's steps): stage 0 starts it once the last stage has done step i - this many
-	static int in_flight_at(int32_t i, int32_t M, const Settings &set) { return i < M ? set.chunks_in_flight : set.steps_in_flight; }
+	// the steps in flight at step i (M: the prompt's steps) on a layout of G stages: stage 0 starts it once the last
+	// stage has done step i - this many
+	static int in_flight_at(int32_t i, int32_t M, const Settings &set, int G)
+	{
+		return i < M ? set.chunks_in_flight_for(G) : set.steps_in_flight;
+	}
 	// This node (on shard `shard`) makes such values and its state is beyond the point where it made this one: a step
 	// done; within the step being computed, an all-reduce that has its sum.
 	bool beyond(const ValueName &n, const ShardState &state, const ValueRoles &r, int32_t shard) const;

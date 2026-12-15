@@ -120,11 +120,13 @@ public:
 	// when pulled as their maker would (Keep), gone when trimmed as its own are; one it has already stays
 	void values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now);
 	// value n, in place of one it had
-	const Value &keep(const ValueName &n, Value &&v) { return vals[n] = std::move(v); }
+	const Value &keep(const ValueName &n, Value &&v) { return put(n, std::move(v)); }
 	// value n, unless it has one: then that one stays (false)
 	std::pair<const Value &, bool> try_keep(const ValueName &n, Value &&v)
 	{
 		auto [it, fresh] = vals.emplace(n, std::move(v));
+		if (fresh)
+			counted_in(it->first, it->second);
 		return { it->second, fresh };
 	}
 	// value n, which it has, taken out to be used: it goes
@@ -132,10 +134,19 @@ public:
 	{
 		auto it = vals.find(n);
 		Value v = std::move(it->second);
+		counted_out(it->first, v);
 		vals.erase(it);
 		return v;
 	}
-	void drop(const ValueName &n) { vals.erase(n); }
+	void drop(const ValueName &n)
+	{
+		if (auto it = vals.find(n); it != vals.end())
+			erase(it);
+	}
+	// the bytes of the values it holds, and the least step of one (INT32_MAX: none): kept as values come and go (every
+	// event asks them, and a walk over the values grows with what a node keeps: Node::measure)
+	uint64_t bytes() const { return bytes_; }
+	int32_t first_step() const { return steps_.empty() ? INT32_MAX : steps_.begin()->first; }
 	// sum n, which it has, counts as made here from now (this node's partial sum of it is computed), unless it did
 	void made_here(const ValueName &n, uint64_t now);
 
@@ -163,9 +174,22 @@ public:
 
 private:
 	friend struct ::ProtocolTest;
-	std::map<ValueName, Value> vals;
+	using Values = std::map<ValueName, Value>;
+	Values vals;
 	std::map<int32_t, KeptToken> ys;	// every token, by the step that gives it
 	int32_t trimmed_ = NO_STATE;
+	uint64_t bytes_ = 0;			// of vals' data
+	std::map<int32_t, int> steps_;		// how many of vals are of each step
+	// every value goes in and out through these, which count it (bytes_, steps_)
+	void counted_in(const ValueName &n, const Value &v);
+	void counted_out(const ValueName &n, const Value &v);
+	const Value &put(const ValueName &n, Value &&v);
+	Values::iterator erase(Values::iterator it);
+	template <class F> void erase_where(F &&f)
+	{
+		for (auto it = vals.begin(); it != vals.end();)
+			it = f(*it) ? erase(it) : std::next(it);
+	}
 };
 
 // The promises (Promises): the nodes that asked about a value this node makes, before it made it, while on its way to

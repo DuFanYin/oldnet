@@ -34,8 +34,10 @@
 //    the shard, its link serving the copies in the order begun, behind all else it sends, a copy begun when the link
 //    has room: of the newest a node could start from were the shard lost (Get's bound, as the pusher knows it), else
 //    the oldest, past those out or on their way; else the newest to more storers (Pushing::push_copies, Checkpointing::next);
-//    looked for each tick, so a node that becomes the pusher sends those it holds. A node keeps every checkpoint it is
-//    sent or pulls (without any_holder: while it is a giver of its shard), unless it is older than the drop line; of one
+//    the bytes of two checkpoints at most held for them at once (Checkpointing::copy_begins: "How many at once");
+//    looked for each tick, so a node that becomes the pusher sends those it holds. A node keeps every checkpoint
+//    it is sent or pulls (without any_holder: while it is a giver of its shard), unless it is older than the drop line
+//    or, a copy pushed to it, its storage has no room for it after what waits and the copies coming (copy_room); of one
 //    that comes in pieces it asks the rest of the node they came from, at its own pace (On its way; one it cannot have
 //    of that node is one copy less: a matter of budget). The storage may refuse one; one it has not written yet is lost
 //    with the process.
@@ -156,20 +158,26 @@ bool Node::keeps_checkpoint(const NodeRequest &c, int32_t q, int32_t step) const
 // while this node keeps the shard's and it is not older than the drop line (the storage takes its data, unless the node
 // starts from it); started from when it is the one pulled. Its pieces are put together as a value's are (piece_in), of
 // one node's copy: the bytes of two nodes' copies of a checkpoint may differ (the tokens each had). What is missing of
-// it is pulled from that node (BulkPulling::review_pieces).
+// it is pulled from that node (BulkPulling::review_pieces). A copy only kept is taken only if the storage has room for it
+// (copy_room): else what comes of it goes, and none of it is asked for.
 void Node::checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 {
 	const int32_t q = m.h.to, step = (int32_t)m.h.step;
 	if (q < 0 || q >= lay.S || step < 0)
 		return;
+	const ValueName n{ V_CHECKPOINT, 0, q, step };
 	const StateRecovery::Source b = membership_.best_source(c);
 	const bool restore = membership_.fetching(c) && q == membership_.shard() && !b.own && step == b.step;
 	const bool keep = keeps_checkpoint(c, q, step);
 	if (!restore && !keep) {	// what came of it goes
-		c.incoming.drop(ValueName{ V_CHECKPOINT, 0, q, step });
+		c.incoming.drop(n);
 		return;
 	}
-	if (!piece_in(c, ValueName{ V_CHECKPOINT, 0, q, step }, m, from))
+	if (!restore && m.h.part && !c.incoming.has(n) && !copy_room(m)) {
+		counts_.copies_refused += (m.h.part & 0xffff) == 0;
+		return;
+	}
+	if (!piece_in(c, n, m, from))
 		return;
 	if (keep) {
 		if (restore)
@@ -179,6 +187,19 @@ void Node::checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 	}
 	if (restore)
 		restore_checkpoint(c, step, m.data, m.h.src);
+}
+
+// The storage has room for the copy of which piece m came first: after what waits to be written and the copies coming
+// to this node, each of its pieces' count of the most a piece holds (protocol/io.h: what the storage's cap holds)
+bool Node::copy_room(const Msg &m) const
+{
+	const size_t most = (size_t)link.datagram_max;
+	size_t coming = 0;
+	for (const auto &[r, c] : requests_)
+		for (const auto &[n, v] : c.incoming.all())
+			if (n.kind == V_CHECKPOINT)
+				coming += v.got.size() * most;
+	return store.checkpoint_room(coming, (size_t)(m.h.part >> 16) * most);
 }
 
 // ---- The common checkpoint
@@ -365,13 +386,14 @@ Snapshot Node::state_of(const NodeRequest &c, int32_t upto, std::vector<char> &&
 	return s;
 }
 
-// The state after step `step` replaces whatever this node had of the request; the compute side
-// is given its blob, and the steps after it go on
+// The state after step `step` replaces whatever this node had of the request; the compute side is given its blob; once
+// what it holds is in place, the node begins to catch up, and its record, told at once (lag_begins), says what it holds
+// now: the state, its values and tokens, no wait at a dead end, no state coming; and the steps after it go on
 void Node::take_state(NodeRequest &c, int32_t step, Snapshot &&s)
 {
 	const uint64_t now = clock_.now();
-	state_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
 	wait_ends(c);
+	state_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
 	snapshot_dropped(c);
 	c.recovery.transfer_ends();
 	shape_in(c, s.M, s.last);
@@ -380,6 +402,7 @@ void Node::take_state(NodeRequest &c, int32_t step, Snapshot &&s)
 	c.kept.values_given(step, std::move(s.vals), now);
 	cmp.restore(c.id, c.state.version(), c.state.n_past(), std::move(s.blob));
 	trim(c);
+	lag_begins(c);
 	head_next(c);
 	advance(c);
 }

@@ -938,13 +938,8 @@ void test_pusher_by_evidence()
 {
 	auto told_catching = [](const FakeIo &io, int x) {	// the records this node told node x: catching up or not
 		std::vector<bool> out;
-		for (const auto &[y, m] : io.out) {
-			NodeRecord r;
-			std::vector<ValueName> ns;
-			if (y == x && m.h.type == K_RECORD && (m.h.flags & ~HEARD) == REC_PERIODIC && unpack_record(m.data, r, ns) &&
-			    r.requests.size() == 1)
-				out.push_back(r.requests[0].catching);
-		}
+		for (const RequestStatus &s : told_status(io, x))
+			out.push_back(s.catching);
 		return out;
 	};
 	{	// node 0, the lowest-numbered of shard 0, and node 4 (this node)
@@ -963,14 +958,15 @@ void test_pusher_by_evidence()
 		b.told(0, 0, true);		// caught up
 		CHECK(!catching_up(n, c, 0) && !pushes_by_record(n, c) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
 		b.io.out.clear();
-		ProtocolTest::lag_begins(n, c);		// this node: its record told at once; node 0 pushes everything of shard 0
-		CHECK(n.counts().catch_ups == 1);
+		// this node takes node 0's state: its record told at once; node 0 pushes everything of shard 0
+		n.message(++b.t, state_from(0, 0, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {}, {}, {} }));
+		CHECK(c.state.done() == 0 && n.counts().catch_ups == 1);
 		CHECK(told_catching(b.io, 0) == std::vector<bool>{ true });
 		CHECK(!pushes_by_record(n, c, 4, true) && !pushes_by_record(n, c) && pushes_by_record(n, c, 0, true) && pushes_by_record(n, c, 0, false));
 		b.io.out.clear();
-		ProtocolTest::lag_begins(n, c);		// already: nothing told again
-		CHECK(n.counts().catch_ups == 1 && told_catching(b.io, 0).empty());
-		b.told(0, 0, true, -1, true);	// both catching up: it counts for neither
+		n.message(++b.t, state_from(0, 0, make_attempt(1, -1), 1, Snapshot{ 1, 7, 2, {}, {}, {} }));	// catching up already: nothing told again
+		CHECK(c.state.done() == 1 && n.counts().catch_ups == 1 && told_catching(b.io, 0).empty());
+		b.told(0, 0, true, 1, true);	// both catching up, at one step: it counts for neither
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false));
 	}
 	{	// node 0's record not renewed for two and a half poll periods (it missed its periodic record twice: killed, cut,
@@ -1023,9 +1019,10 @@ void test_pusher_by_evidence()
 			d.token = token;
 			n.done(++b.t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
 		};
-		done(0, 7);
 		b.io.out.clear();
-		ProtocolTest::lag_begins(n, c);		// as it does when it takes a state (take_state): its record told at once
+		n.message(++b.t, state_from(2, 2, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {}, {}, {} }));	// it takes node 2's state
+		// after step 0, the one it computes: its record told at once
+		CHECK(c.state.done() == 0 && !c.computing.on());
 		CHECK(c.state.catching_up() && n.counts().catch_ups == 1 && told_catching(b.io, 2) == std::vector<bool>{ true });
 		CHECK(!pushes_by_record(n, c, 6, true) && pushes_by_record(n, c, 2, true));
 		const ValueName h1{ V_HIDDEN, 0, 0, 1 };
@@ -1863,6 +1860,32 @@ void test_lost_by_answer()
 		n.tick(n.down().quiet_at());
 		CHECK(pulled());
 	}
+}
+
+// What shows a value lost may be in hand as a wait begins: the value is pulled then, not at the next tick. Node 6
+// (shard 0) waits at all-reduce 0 for shard 1's and shard 2's partial sums. Node 1, shard 1's pusher, sends its partial
+// sum of all-reduce 1 before node 6 has made its own: node 1 passed shard 1's of all-reduce 0, which did not come. As
+// node 6 begins to wait, that is pulled whole from node 1 at once; shard 2's, which nothing shows lost, is not pulled
+// by piece; the link is not quiet.
+void test_lost_before_the_wait()
+{
+	TestBed b(6, {}, 3);
+	b.told(2, 2, true);
+	b.told(7, 1, true);
+	Node &n = *b.n;
+	const NodeRequest &c = b.c();
+	const ValueName a1{ V_PARTIAL, 0, 1, 0 }, later{ V_PARTIAL, 1, 1, 0 };
+	n.message(++b.t, value_from(later, { 5, 1 }, 1));
+	CHECK(c.computing.on() && c.wait.values().empty() && n.pulling().sender_passed(c, a1) == 1);
+	b.io.out.clear();
+	n.partial_out(++b.t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
+	CHECK(c.wait.values() == (std::vector<ValueName>{ a1, ValueName{ V_PARTIAL, 0, 2, 0 } }));
+	std::vector<std::tuple<int, ValueName, uint16_t>> by_piece;	// the pulls by piece sent (not the asks)
+	for (const auto &[x, ws] : pulls_of(b.io))
+		for (const PullItem &w : ws)
+			if (w.how == WANT_ALL || w.how == WANT_THESE)
+				by_piece.push_back({ x, w.name, w.how });
+	CHECK(by_piece == (std::vector<std::tuple<int, ValueName, uint16_t>>{ { 1, a1, WANT_ALL } }) && b.t < n.down().quiet_at());
 }
 
 // The head over every shard (HEAD_ALLREDUCE), at the last stage: its input, made before the head's all-reduce

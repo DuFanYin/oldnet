@@ -36,7 +36,7 @@ std::vector<ValueName> KeptValues::came(const ValueName &n, Msg &&m, uint64_t no
 	if (n.kind == V_SUM)
 		for (const ValueName &p : r.stands_for(n))
 			if (p.at != shard) {
-				vals.erase(p);
+				drop(p);
 				stood.push_back(p);
 			}
 	Value v;
@@ -46,7 +46,7 @@ std::vector<ValueName> KeptValues::came(const ValueName &n, Msg &&m, uint64_t no
 	v.final = (m.h.flags & FINAL) != 0;
 	v.again = (m.h.flags & AGAIN) != 0;
 	v.born = now;
-	vals[n] = std::move(v);
+	put(n, std::move(v));
 	return stood;
 }
 
@@ -63,7 +63,7 @@ void KeptValues::values_given(int32_t step, std::vector<SnapshotValue> &&given, 
 		v.again = x.again;
 		v.mine = true;
 		v.born = now;
-		vals[x.n] = std::move(v);
+		put(x.n, std::move(v));
 	}
 }
 
@@ -107,7 +107,7 @@ void KeptValues::trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard
 		const ValueName &n = it->first;
 		const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g) || (n.kind == V_PARTIAL && n.at == shard);
 		if (r.of_state(n) && (made ? n.step <= top - keep_of(n.step, it->second.T, M, set) : n.step <= done))
-			it = vals.erase(it);
+			it = erase(it);
 		else
 			++it;
 	}
@@ -118,7 +118,7 @@ void KeptValues::trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard
 // stays as long as what it made (Keep)
 void KeptValues::trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set)
 {
-	std::erase_if(vals, [&](const auto &kv) {
+	erase_where([&](const auto &kv) {
 		const ValueName &n = kv.first;
 		return !r.of_state(n) && n.step <= (r.head_input(n) ? top : top - keep_of(n.step, kv.second.T, M, set));
 	});
@@ -126,17 +126,55 @@ void KeptValues::trim_heads(int32_t top, int32_t M, const ValueRoles &r, const S
 
 void KeptValues::state_dropped(bool all, const ValueRoles &r)
 {
-	std::erase_if(vals, [&](const auto &kv) { return all || r.of_state(kv.first); });
+	erase_where([&](const auto &kv) { return all || r.of_state(kv.first); });
 	trimmed_ = NO_STATE;
 }
 
+// Only partial sums go, and the names order by kind first: they are one range of the map, walked alone (not every value
+// kept, at every all-reduce)
 void KeptValues::allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage)
 {
-	auto of = [&](const ValueName &n) { return n.kind == V_PARTIAL && n.allreduce == allreduce && n.step == step; };
+	auto of = [&](const ValueName &n) { return n.allreduce == allreduce && n.step == step; };
 	auto own_head = [&](const ValueName &n) { return ValueRoles::head_partial(n) && !last_stage; };
-	std::erase_if(vals, [&](const auto &kv) {
-		return kv.first.kind == V_PARTIAL && !own_head(kv.first) && (kv.first.at == shard ? !of(kv.first) : of(kv.first));
-	});
+	ValueName least;
+	least.kind = V_PARTIAL;
+	least.at = least.step = INT32_MIN;
+	for (auto it = vals.lower_bound(least); it != vals.end() && it->first.kind == V_PARTIAL;) {
+		const ValueName &n = it->first;
+		it = !own_head(n) && (n.at == shard ? !of(n) : of(n)) ? erase(it) : std::next(it);
+	}
+}
+
+// ---- what it holds, counted
+
+void KeptValues::counted_in(const ValueName &n, const Value &v)
+{
+	bytes_ += v.data.size();
+	steps_[n.step]++;
+}
+
+void KeptValues::counted_out(const ValueName &n, const Value &v)
+{
+	bytes_ -= v.data.size();
+	auto s = steps_.find(n.step);
+	if (--s->second == 0)
+		steps_.erase(s);
+}
+
+const Value &KeptValues::put(const ValueName &n, Value &&v)
+{
+	auto [it, fresh] = vals.try_emplace(n);
+	if (!fresh)
+		counted_out(n, it->second);
+	it->second = std::move(v);
+	counted_in(n, it->second);
+	return it->second;
+}
+
+KeptValues::Values::iterator KeptValues::erase(Values::iterator it)
+{
+	counted_out(it->first, it->second);
+	return vals.erase(it);
 }
 
 // ---- Promises

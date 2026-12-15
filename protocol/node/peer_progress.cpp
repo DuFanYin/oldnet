@@ -5,13 +5,41 @@
 
 namespace protocol {
 
-int32_t PeerProgress::top(uint64_t attempt, const Directory &directory, const Layout &lay) const
+int32_t PeerProgress::top(uint64_t attempt) const
 {
-	int32_t t = top_;
-	for (const auto &[x, p] : peers)
-		if (p.attempt == attempt && p.done != NO_STATE && directory[x].shard >= 0 && lay.last_stage(directory[x].shard))
-			t = std::max(t, p.done);
-	return t;
+	auto it = last_stage_done.find(attempt);
+	return it == last_stage_done.end() ? top_ : std::max(top_, *it->second.rbegin());
+}
+
+void PeerProgress::record_in(int x, const PeerStatus &s)
+{
+	auto [it, fresh] = peers.try_emplace(x, s);
+	if (!fresh) {
+		count_out(it->second);
+		it->second = s;
+	}
+	if (s.last_stage && s.done != NO_STATE)
+		last_stage_done[s.attempt].insert(s.done);
+}
+
+void PeerProgress::forget(int x)
+{
+	auto it = peers.find(x);
+	if (it == peers.end())
+		return;
+	count_out(it->second);
+	peers.erase(it);
+}
+
+// record s's step out of last_stage_done, if it is there
+void PeerProgress::count_out(const PeerStatus &s)
+{
+	if (!s.last_stage || s.done == NO_STATE)
+		return;
+	auto a = last_stage_done.find(s.attempt);
+	a->second.erase(a->second.find(s.done));
+	if (a->second.empty())
+		last_stage_done.erase(a);
 }
 
 bool PeerProgress::passed(int x, const ValueName &n, const Directory &directory, const ValueRoles &r) const

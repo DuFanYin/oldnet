@@ -116,6 +116,21 @@ uint64_t rows_bound(const Layout &lay, int g)
 	return b;
 }
 
+// The checkpoints item of a node (budget.h), most the largest checkpoint: what waits to be written and the copies
+// coming to it, within the storage's cap (protocol/io.h); one being written and one state made or taken whole; and, a
+// pusher with storers off its shard (a shard two nodes' storage holds: one may be off it, a home node that moved), the
+// bytes of the checkpoints it gives (CHECKPOINTS_GIVEN_MOST)
+static uint64_t checkpoints_bound(const Layout &lay, const Settings &set, uint64_t most)
+{
+	std::vector<int> storers(lay.S, 0);
+	bool off = false;
+	for (const std::set<int> &s : lay.stores)
+		for (int q : s)
+			off = off || ++storers[q] > 1;
+	const uint64_t given = set.pushers > 0 && off ? CHECKPOINTS_GIVEN_MOST : 0;
+	return checkpoints_unwritten_max(lay.store, most) + (2 + given) * most;
+}
+
 // the budget of lay, link and set on costs c, as they are set
 static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &link, const Settings &set, int n_ctx,
 			    uint64_t memory, const SocketLimits &sock, const Stages *given)
@@ -142,7 +157,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 		rows = std::max(rows, rows_bound(any, gi));
 	for (int round = 0; round < 8; round++) {
 		const uint64_t net = network_bound(std::max(most, hand), b.udp) + rows;
-		const uint64_t ckpt = checkpoints_unwritten_max(lay.store, most) + 2 * most;
+		const uint64_t ckpt = checkpoints_bound(lay, set, most);
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
@@ -175,15 +190,18 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &lay, const Link &
 		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
 		n.graphs = n.stage.graphs;
 		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp) + rows_bound(tl, gi);
-		n.checkpoints = checkpoints_unwritten_max(lay.store, b.checkpoint_most) + 2 * b.checkpoint_most;
+		n.checkpoints = checkpoints_bound(lay, set, b.checkpoint_most);
 		b.node.push_back(n);
 	}
 	return b;
 }
 
-Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &set, int64_t graph_cap,
+Budget layout_budget(const GgufModel &g, const Layout &lay, const Link &link, const Settings &asked, int64_t graph_cap,
 		     uint64_t memory, const SocketLimits &sock, const Stages *given)
 {
+	// the settings, with this layout's chunks in flight (0: one a stage)
+	Settings set = asked;
+	set.chunks_in_flight = asked.chunks_in_flight_for(lay.G);
 	const int n_ctx = set.n_ctx > 0 ? set.n_ctx : 2048;
 	ModelCosts c = model_costs(g, lay.P, lay.S, n_ctx, set.chunk_len);
 	c.graph_cap = graph_cap < 0 ? GRAPH_CAP : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;

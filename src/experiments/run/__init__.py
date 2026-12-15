@@ -39,8 +39,8 @@ more than needed; --cpus by default one thread of each core of CCD 0-2 but core 
 CPUs), and never both threads of a core. Checked before the nodes start; network.json says which process runs
 in which of the emulator's nodes. Emulated, the run itself (its polling, MemoryWatch) is pinned to the container's CPUs
 off the nodes' cores.
-At most 32 node processes on this host without the owner's approval; at most 516 processes emulated,
-nodes and clients (the owner approved 512 nodes on 2026-12-11, and up to 4 clients).
+At most 32 node processes on this host without the owner's approval; at most 644 processes emulated,
+nodes and clients (the owner approved 512 nodes on 2026-12-11, 640 on 2026-12-15, and up to 4 clients).
 --emulate takes a device emulated in real time (dilation 1: duo256m), or host (the network only).
 The run cleans up after itself however it ends: Ctrl-C, SIGTERM, SIGHUP (emulator.harness.end_on), and
 none of them cuts short the emulator's bring-up or teardown or the processes' stopping.
@@ -73,7 +73,7 @@ RUN_REF = REF / "runtime"
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
 MAX_NODES = 32
-MAX_EMULATED = 516       # processes: nodes and clients
+MAX_EMULATED = 644       # processes: nodes and clients (the owner approved 640 nodes)
 MIB = 1 << 20
 
 

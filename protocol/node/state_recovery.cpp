@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "protocol/io.h"
+
 using namespace base;
 
 namespace protocol {
@@ -41,7 +43,7 @@ int32_t Checkpointing::next(int32_t line, const ShardState &state, int32_t top, 
 {
 	int32_t hi = std::max({ attempt_start(attempt), top, common.common() });
 	if (state.done() != NO_STATE)
-		hi = std::max(hi, state.done() - StepComputation::in_flight_at(state.done(), M, node.set));
+		hi = std::max(hi, state.done() - StepComputation::in_flight_at(state.done(), M, node.set, node.lay.G));
 	int32_t past = out_;
 	for (const auto &p : copies_)
 		past = std::max(past, p.step);
@@ -91,8 +93,17 @@ Checkpointing::Reviewed Checkpointing::review(uint32_t req, int32_t shard, int32
 	return r;
 }
 
-int Checkpointing::copy_begins(uint64_t now)
+// Whatever the pace of its checkpoints (taken every chunk, they come faster than one is copied: a copy begun to every
+// storer at each would never be whole, each a share of the links, and they would pile up), the pusher holds the bytes
+// of at most CHECKPOINTS_GIVEN_MOST checkpoints for its copies (protocol/io.h): the newest's round goes on while a
+// storer slow to ask takes the one before, and no more. Counted as they are held (held: given lately, or being read for
+// a copy), not by what the storers ask: one that asks nothing of a copy may be taking it slowly, or hold it already,
+// keep it not or be out of reach, and the pusher cannot tell which (what a storer takes is its storage's cap's:
+// Node::copy_room).
+int Checkpointing::copy_begins(uint64_t now, const std::set<int32_t> &held)
 {
+	if (!held.count(push_) && (int)held.size() >= CHECKPOINTS_GIVEN_MOST)
+		return -1;
 	const int x = push_left_.front();
 	push_left_.erase(push_left_.begin());
 	copies_.push_back({ push_, x, now });

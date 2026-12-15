@@ -23,8 +23,10 @@ struct Settings {
 					// (prompt_checkpoints), as checkpoint_every's tokens are kept steps_kept steps (a
 					// compute node takes the most up to this that fit its memory, once the chunks in
 					// flight are chosen: runtime/node/budget.h)
-	int chunks_in_flight = 14;	// ... (one in flight for each of 224 shards' 14 stages; a compute node takes
-					// the most up to this that fit its memory: runtime/node/budget.h)
+	int chunks_in_flight = 0;	// ... (0: one a stage of the layout, chunks_in_flight_for: a chunk on every
+					// stage keeps a prompt's pipeline full, short only of a chunk's trips between
+					// stages when the stages are equally fast; a compute node takes the most up to this
+					// that fit its memory: runtime/node/budget.h)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int early_partials_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
 	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes; a slice of an
@@ -85,6 +87,9 @@ struct Settings {
 	double load_retry_ms = 5000;	// a node whose home shard could not be loaded loads it again after this long
 	int n_ctx = 0;			// positions a node's state holds: a longer request is not taken
 					// (0: no limit)
+
+	// a prompt's chunks in flight on a layout of G stages: chunks_in_flight, or with 0 one a stage
+	int chunks_in_flight_for(int G) const { return chunks_in_flight > 0 ? chunks_in_flight : G; }
 };
 
 // a time of the settings (milliseconds, seconds) on the protocol's clock (nanoseconds)

@@ -32,6 +32,8 @@ namespace model {
 // node's own (a kept graph's stay in its own buffer, where the next graphs read them).
 struct CarryBuffer {
 	int T = 0;
+	int most = 0;		// the tokens its buffer was made for
+	bool reused = false;	// the Runner's, given back as its step ends (Runner::carry); else the step's (sizing)
 	ggml_context *ctx = nullptr;
 	ggml_backend_buffer_t buf = nullptr;
 	ggml_tensor *v[C_N] = {};
@@ -213,19 +215,49 @@ void Runner::each_kept(const std::function<void(const GraphKey &, const BuiltGra
 
 // The values a step of T tokens carries from graph to graph when its graphs are not kept: the
 // step's own, so that another state's step may run while it waits in an all-reduce
-std::unique_ptr<CarryBuffer> Runner::carry(int T)
+static void carried_of(CarryBuffer &c, const Hparams &hp, int T)
 {
-	const Hparams &hp = m.shard.shard_hparams;
+	c.T = T;
+	c.v[C_RES] = ggml_new_tensor_3d(c.ctx, GGML_TYPE_F32, hp.n_embd, hp.hc, T);
+	c.v[C_INJ] = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, hp.hc, T);
+	c.v[C_FINJ] = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, hp.hc, T);
+}
+
+std::unique_ptr<CarryBuffer> Runner::made_carry(int T)
+{
 	auto c = std::make_unique<CarryBuffer>();
-	c->T = T;
 	ggml_init_params ip = { C_N * ggml_tensor_overhead(), nullptr, true };
 	c->ctx = ggml_init(ip);
-	c->v[C_RES] = ggml_new_tensor_3d(c->ctx, GGML_TYPE_F32, hp.n_embd, hp.hc, T);
-	c->v[C_INJ] = ggml_new_tensor_2d(c->ctx, GGML_TYPE_F32, hp.hc, T);
-	c->v[C_FINJ] = ggml_new_tensor_2d(c->ctx, GGML_TYPE_F32, hp.hc, T);
+	carried_of(*c, m.shard.shard_hparams, T);
 	c->buf = ggml_backend_alloc_ctx_tensors(c->ctx, be);
 	if (!c->buf)
 		die("cannot allocate the carried values");
+	c->most = T;
+	return c;
+}
+
+// A step ended gave its buffer back: its tensors are made again for T tokens in its metadata, and placed in its buffer
+// if it was made for as many tokens or more (a decode step's in a chunk's); else it is made anew for T. As many are
+// kept as steps carried at once (one with one stream: the budget's, scratch_bytes), each of the most tokens a step of
+// it carried
+std::unique_ptr<CarryBuffer> Runner::carry(int T)
+{
+	std::unique_ptr<CarryBuffer> c;
+	if (!carries.empty()) {
+		c = std::move(carries.back());
+		carries.pop_back();
+	}
+	if (!c || c->most < T)
+		c = made_carry(T);
+	else {
+		ggml_reset(c->ctx);
+		carried_of(*c, m.shard.shard_hparams, T);
+		ggml_tallocr at = ggml_tallocr_new(c->buf);
+		for (ggml_tensor *t : c->v)
+			if (ggml_tallocr_alloc(&at, t) != GGML_STATUS_SUCCESS)
+				die("cannot place the carried values");
+	}
+	c->reused = true;
 	return c;
 }
 
@@ -330,9 +362,23 @@ const StagePlan &Runner::plan()
 	return plan_;
 }
 
+void Runner::StepVectors::clear()
+{
+	pos.clear();
+	for (std::vector<float> &v : rows)
+		v.clear();
+	cells.clear();
+	mask.clear();
+	for (std::vector<float> *v : { &partial, &added, &shares, &wts, &lw })
+		v->clear();
+	sel.clear();
+	lid.clear();
+}
+
 // One step's inputs and shapes, what its graphs are built from (SubgraphStep: the step as its subgraphs' graphs see it), and
-// what its walk carries from one graph to the next (Runner::step)
-struct Runner::StepRun : SubgraphStep {
+// what its walk carries from one graph to the next (Runner::step). Its host vectors (StepVectors) and its CarryBuffer are
+// the Runner's, taken as it begins and given back as it ends.
+struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 	Runner &r;
 	const StepInput &in;
 	StepOutput &out;
@@ -340,21 +386,13 @@ struct Runner::StepRun : SubgraphStep {
 	const int head_flags;
 	bool keep = false;			// its graphs are kept (GraphCache::begin; not, from one the cache refused)
 	bool attends = false;			// a layer of this node has attention: graphs differ by the context
-	std::vector<int32_t> pos;		// rope positions
-	std::vector<float> rows[TAB_N];		// the tables' rows the step reads, as floats
-	std::vector<int64_t> cells;		// where this step's keys and values go
-	std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer (masked)
 	GraphInputs d;
 	QsaInputs::InputShape qs;
 
 	// what the walk carries: the carried values the next graph reads (a kept graph's outputs, else the CarryBuffer's
-	// tensors, written at the end of each graph); a partial sum (its own share first), then the value; what a
-	// partial sum adds after the share (FFN_IN's router's logits, the PLE layer's key sums); the value's shares put
-	// token by token; the router's experts of each token and their weights, and this node's of them
+	// tensors, written at the end of each graph)
 	ggml_tensor *src[C_N] = {};
 	std::unique_ptr<CarryBuffer> own;
-	std::vector<float> partial, added, shares, wts, lw;
-	std::vector<int32_t> sel, lid;
 
 	std::unique_ptr<Scratch> held;		// the scratch its graph is in, taken along (Mid, in run)
 
@@ -365,8 +403,19 @@ struct Runner::StepRun : SubgraphStep {
 		for (int il = m.shard.first; il <= m.shard.last; il++)
 			attends = attends || !hp.is_recurrent(il);
 		qs = QsaInputs::shape(hp, n_past, T);
+		if (!r.vectors.empty()) {
+			static_cast<StepVectors &>(*this) = std::move(r.vectors.back());
+			r.vectors.pop_back();
+			StepVectors::clear();
+		}
 	}
-	~StepRun() { r.give_back(*this); }
+	~StepRun()
+	{
+		r.give_back(*this);
+		r.vectors.push_back(std::move(static_cast<StepVectors &>(*this)));
+		if (own && own->reused)
+			r.carries.push_back(std::move(own));
+	}
 	StepRun(const StepRun &) = delete;
 	StepRun &operator=(const StepRun &) = delete;
 
@@ -571,7 +620,7 @@ struct Runner::SizingExecutor final : Runner::StepExecutor {
 	// its own; sized too
 	std::unique_ptr<CarryBuffer> carry(StepRun &s) override
 	{
-		auto c = r.carry(s.T);
+		auto c = r.made_carry(s.T);
 		z->carry = std::max<uint64_t>(z->carry, ggml_backend_buffer_get_size(c->buf));
 		return c;
 	}

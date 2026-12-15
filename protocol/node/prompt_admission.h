@@ -6,8 +6,6 @@
 #include <map>
 #include <optional>
 
-#include "protocol/layout.h"
-#include "protocol/node/directory.h"
 #include "protocol/node/node_request.h"
 #include "protocol/settings.h"
 
@@ -15,9 +13,8 @@ namespace protocol {
 
 class PromptAdmission {
 public:
-	PromptAdmission(const std::map<uint32_t, NodeRequest> &requests_, const Settings &set_, const Layout &lay_,
-			const Directory &directory_)
-		: requests(requests_), set(set_), lay(lay_), directory(directory_)
+	PromptAdmission(const std::map<uint32_t, NodeRequest> &requests_, const Settings &set_)
+		: requests(requests_), set(set_)
 	{
 	}
 
@@ -40,9 +37,6 @@ public:
 private:
 	const std::map<uint32_t, NodeRequest> &requests;
 	const Settings &set;
-	const Layout &lay;
-	const Directory &directory;
-	int32_t top(const NodeRequest &c) const { return c.peers.top(c.attempt, directory, lay); }
 };
 
 }	// namespace protocol

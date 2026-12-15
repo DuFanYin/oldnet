@@ -106,7 +106,7 @@ bool Pulling::made(const NodeRequest &c, const ValueName &n) const
 	const int32_t g = r.made_stage(n);
 	if (g < 0)
 		return false;
-	if (c.peers.top(c.attempt, node.directory, node.lay) >= n.step)
+	if (c.peers.top(c.attempt) >= n.step)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= n.step && node.directory[x].shard >= 0 &&
@@ -432,7 +432,7 @@ void Pulling::round(NodeRequest &c)
 			c.wait.stuck_at(now);
 			log.logf("request %u: a dead end at step %d (attempt %llu): value %d.%d%s of %d, the last stage at %d", c.id, n.step,
 			     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce,
-			     n.slice ? (" slice " + std::to_string(n.slice - 1)).c_str() : "", n.at, c.peers.top(c.attempt, node.directory, node.lay));
+			     n.slice ? (" slice " + std::to_string(n.slice - 1)).c_str() : "", n.at, c.peers.top(c.attempt));
 			break;
 		}
 	// Pull: what is missing of the values partly in, and of those a node said it has, pulled: the pieces known lost at
@@ -453,19 +453,44 @@ void Pulling::round(NodeRequest &c)
 // instead (BulkPulling::tick).
 void Pulling::pull_pieces(NodeRequest &c)
 {
-	std::set<ValueName> pulled;
-	std::map<int, std::vector<PullItem>> by;	// one pull to each node
 	std::vector<ValueName> names = c.wait.values();
 	for (const auto &[t, k] : c.incoming.all())
 		names.push_back(t);
+	pull_pieces_of(c, std::move(names), false);
+}
+
+// A wait begins (Node::wait_for): of the values it waits for, those the evidence in hand already shows lost
+// (known_lost: their senders passed them, or a piece of one is missing before one that came after it) are pulled now, as
+// pull_pieces would pull them, not at the next tick: a node catching up waits for values their pushers passed long
+// ago. Later evidence is acted on as it comes (a piece newly lost, made_by_in, answer_in) or at the tick (round: among
+// it, a record by which a node that passed a value is the one that pushes it now); the other values wait for their own
+// (a node said it has one: once every node asked has answered; the rest: once the link is quiet).
+void Pulling::pull_lost(NodeRequest &c)
+{
+	pull_pieces_of(c, c.wait.values(), true);
+}
+
+// pull_pieces of values `names`: all of them, or only those known lost now (lost_only)
+void Pulling::pull_pieces_of(NodeRequest &c, std::vector<ValueName> names, bool lost_only)
+{
+	std::set<ValueName> pulled;
+	std::map<int, std::vector<PullItem>> by;	// one pull to each node
 	for (const ValueName &n : names) {
 		if (!ValueRoles::of_allreduce(n) && n.kind != V_HIDDEN && !ValueRoles::bulk(n))
 			continue;
 		const ValueName t = c.wait.pulled_as(n, c.incoming, node.roles(), node.lay);
-		if (pulled.insert(t).second)
+		if ((!lost_only || known_lost(c, t)) && pulled.insert(t).second)
 			pieces_pull(c, n, t, by);
 	}
 	send_pulls(c, by, true);
+}
+
+// What is missing of value t is known lost: a piece of it missing before one that came after it from each node its
+// pieces came from (IncomingValue::lost), or the nodes that send it here passed it (sender_passed)
+bool Pulling::known_lost(const NodeRequest &c, const ValueName &t) const
+{
+	const IncomingValue *k = c.incoming.of(t);
+	return (k && k->lost() > 0) || sender_passed(c, t) >= 0;
 }
 
 // What is missing of value n, pulled as t: whether it is pulled now, from which node and what of it (added to by)

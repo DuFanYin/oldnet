@@ -5,17 +5,6 @@
 using namespace base;
 using namespace protocol;
 
-// node src's state of request 1 on shard q after step `step`, its copy `copy`, as state transfer sends it
-static Msg state_from(int src, int q, uint64_t attempt, int32_t step, const Snapshot &st, uint8_t copy = 0)
-{
-	Msg m = make_msg((uint16_t)K_STATE, 1, (uint32_t)step, 0, 0);
-	set_name(m.h, ValueName{ V_STATE, 0, q, step, 0, copy });
-	m.h.attempt = attempt;
-	m.h.src = src;
-	m.data = pack_snapshot(st);
-	return m;
-}
-
 // The prompt's steps and the last step are part of the request: a node learns them once, and a
 // snapshot from a node that does not know them (one that has just restarted and has not the request
 // yet) does not take them away. Found by a random run (seed 403303): the node then numbered the
@@ -215,6 +204,43 @@ void test_takes_farther_state()
 	n.message(3 * S + 500 * MS, state_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
 	CHECK(io.restores == 1 && c.state.done() == 3 && n.membership().usable(c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
+}
+
+// A node that takes a whole state begins to catch up and tells its neighbours its record at once, which says what it
+// holds once the state is in place: the state at that step, usable (it was at a dead end, and is no longer), catching
+// up, no state coming; and the other node of its shard pushes in its place. Node 4 (shard 4, the last stage of three,
+// with node 10), at a dead end, takes node 10's state after step 3.
+void test_record_after_state()
+{
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	Settings set = settings_for_tests();
+	FakeIo io;
+	Node n(lay, default_link, set, 4, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	CHECK(n.membership().shard() == 4 && lay.last_stage(4));
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	NodeRecord r;
+	r.shard = 4;
+	r.ready = true;
+	r.version = 1u << 20;
+	r.counter = 1;
+	r.requests = { RequestStatus{ 1, make_attempt(1, -1), -1, true } };
+	n.message(2 * S + 1, record_msg(r, 10));	// node 10, level with it: this node, the lower-numbered, pushes
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	CHECK(pushes_by_record(n, c) && !pushes_by_record(n, c, 10, false));
+	ProtocolTest::stuck(c.wait) = true;	// at a dead end: it would take a whole state now
+	CHECK(c.state.held() && !n.membership().usable(c));
+	io.out.clear();
+	n.message(3 * S, state_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, { { 0, 70 }, { 1, 71 }, { 2, 72 }, { 3, 73 } }, {}, {} }));
+	CHECK(io.restores == 1 && c.state.done() == 3 && n.membership().usable(c) && io.logged("one it could not go on from"));
+	CHECK(c.kept.token_of(3) == 73 && !pushes_by_record(n, c) && pushes_by_record(n, c, 10, false));
+	const std::vector<RequestStatus> told = told_status(io, 10);
+	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
+	CHECK(told[0].done == 3 && told[0].usable && told[0].catching && !told[0].getting);
 }
 
 // The whole state is asked of the nodes of the shard as a checkpoint is of its holders: one more each time (one whose
@@ -673,6 +699,83 @@ void test_sum_kept()
 	CHECK(n.counts().pushed == was.pushed + 1 && n.counts().pushed_late == was.pushed_late + 1 &&
 	      n.counts().pushed_late_bytes == was.pushed_late_bytes + 1);
 	CHECK(!io.logged("WRONG"));
+}
+
+// What a node holds of a request's values, kept as they come and go (KeptValues::bytes and first_step, which every event
+// asks: Node::measure): after each of KeptValues' transitions, what a walk over the values finds
+void test_kept_counts()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.steps_kept = 2;
+	const ValueRoles r(lay, 0);	// on shard 0, of stage 0 (not the last), with shard 1
+	KeptValues k;
+	auto walked = [&] {
+		uint64_t bytes = 0;
+		int32_t first = INT32_MAX;
+		for (const auto &[n, v] : k.all()) {
+			bytes += v.data.size();
+			first = std::min(first, n.step);
+		}
+		return k.bytes() == bytes && k.first_step() == first;
+	};
+	auto of = [](size_t bytes) {
+		Value v;
+		v.data.assign(bytes, 1);
+		return v;
+	};
+	auto partial = [](uint8_t allreduce, int shard, int32_t step) { return ValueName{ V_PARTIAL, allreduce, shard, step }; };
+	auto sum = [](uint8_t allreduce, int32_t step) { return ValueName{ V_SUM, allreduce, 0, step }; };
+	auto hidden = [](int g, int32_t step) { return ValueName{ V_HIDDEN, 0, g, step }; };
+	CHECK(walked() && k.bytes() == 0 && k.first_step() == INT32_MAX);
+	for (int32_t s = 0; s < 4; s++) {
+		k.keep(partial(0, 0, s), of(10 + s));
+		k.keep(partial(0, 1, s), of(20 + s));
+		k.keep(partial(1, 1, s), of(30));
+		k.keep(hidden(0, s), of(40));
+		k.keep(hidden(1, s), of(50));	// the last stage's input to the head
+	}
+	k.keep(partial(HEAD_ALLREDUCE, 0, 1), of(60));	// this node's partial sum of the head
+	CHECK(walked() && k.all().size() == 21 && k.first_step() == 0);
+	k.keep(hidden(0, 0), of(7));	// in place of the one it had
+	CHECK(walked() && k.at(hidden(0, 0)).data.size() == 7);
+	CHECK(!k.try_keep(hidden(0, 0), of(9)).second && walked() && k.at(hidden(0, 0)).data.size() == 7);
+	CHECK(k.try_keep(sum(1, 0), of(70)).second && walked());
+	CHECK(k.take(hidden(1, 0)).data.size() == 50 && walked());
+	k.drop(hidden(1, 0));	// none: nothing goes
+	k.drop(partial(1, 1, 0));
+	CHECK(walked() && k.all().size() == 20);
+	// a sum that came takes the place of the other shard's partial sum
+	Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 1, 1);
+	m.data.assign(80, 2);
+	const std::vector<ValueName> stood = k.came(sum(0, 1), std::move(m), 5, r, 0);
+	CHECK(walked() && stood.size() == 1 && !k.has(partial(0, 1, 1)) && k.has(partial(0, 0, 1)) && k.has(sum(0, 1)));
+	// a whole state's giver's values up to step 5: one it has stays, one past the step is not given
+	std::vector<SnapshotValue> given;
+	given.push_back(SnapshotValue{ hidden(0, 5), 0, 1, false, false, std::vector<char>(90, 3) });
+	given.push_back(SnapshotValue{ hidden(0, 1), 0, 1, false, false, std::vector<char>(91, 3) });
+	given.push_back(SnapshotValue{ hidden(0, 6), 0, 1, false, false, std::vector<char>(92, 3) });
+	k.values_given(5, std::move(given), 6);
+	CHECK(walked() && k.has(hidden(0, 5)) && !k.has(hidden(0, 6)) && k.at(hidden(0, 1)).data.size() == 40);
+	// all-reduce 0 of step 2 has its sum: the other shard's partial sum of it goes, and this shard's own of the others;
+	// the head's stays
+	k.allreduce_done(2, 0, 0, false);
+	CHECK(walked() && !k.has(partial(0, 1, 2)) && k.has(partial(0, 0, 2)) && !k.has(partial(0, 0, 1)) &&
+	      !k.has(partial(0, 0, 3)) && k.has(partial(1, 1, 3)) && k.has(partial(HEAD_ALLREDUCE, 0, 1)));
+	// the last stage at step 3, this node's done 1: what it made goes up to step 1, what it took up to step 1; the head's
+	// values of no state stay
+	k.trim(3, 1, 0, 0, 0, r, set);
+	CHECK(walked() && !k.has(hidden(0, 1)) && !k.has(sum(1, 0)) && !k.has(partial(1, 1, 1)) && k.has(hidden(1, 1)) &&
+	      k.first_step() == 1);
+	k.trim_heads(2, 0, r, set);	// the head's input up to step 2 goes; this node's partial sum of it stays
+	CHECK(walked() && !k.has(hidden(1, 2)) && k.has(partial(HEAD_ALLREDUCE, 0, 1)) && k.first_step() == 1);
+	k.trim_heads(3, 0, r, set);
+	CHECK(walked() && !k.has(partial(HEAD_ALLREDUCE, 0, 1)) && k.first_step() == 2);
+	k.keep(hidden(1, 7), of(5));
+	k.state_dropped(false, r);	// the head's input is of no state: it stays
+	CHECK(walked() && k.all().size() == 1 && k.bytes() == 5 && k.first_step() == 7);
+	k.state_dropped(true, r);
+	CHECK(walked() && k.bytes() == 0 && k.first_step() == INT32_MAX);
 }
 
 // While the compute side adds an all-reduce's partial sums whole, it goes on with the sum it makes: a sum that comes
@@ -1803,6 +1906,7 @@ void test_steps_again()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
+	set.chunks_in_flight = 4;	// the last stage tells stage 0 nothing here: all four chunks in flight
 	FakeIo io, io1;
 	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0
 	Node n1(lay, default_link, set, 6, io1);	// shard 2: stage 1, of the same rank

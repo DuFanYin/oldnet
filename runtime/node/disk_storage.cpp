@@ -197,6 +197,13 @@ bool DiskStorage::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::
 	return true;
 }
 
+bool DiskStorage::checkpoint_room(size_t coming, size_t bytes) const
+{
+	std::lock_guard<std::mutex> g(wmu);
+	const size_t before = unwritten_bytes + coming;
+	return before == 0 || before + bytes <= max_unwritten;
+}
+
 void DiskStorage::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 {
 	const std::string p = checkpoint_path(req_id, shard, step);

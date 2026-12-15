@@ -139,6 +139,23 @@ const Uplink::OutgoingBulk *Uplink::going_of(const BulkId &g) const
 	return it != going.end() ? &it->second : nullptr;
 }
 
+std::set<int32_t> Uplink::checkpoints_given(uint32_t req_id, int32_t shard, uint64_t now, uint64_t after) const
+{
+	ValueName least;
+	least.kind = V_CHECKPOINT;
+	least.at = shard;
+	least.step = INT32_MIN;
+	std::set<int32_t> out;
+	for (auto it = going.lower_bound({ req_id, least, INT32_MIN }); it != going.end(); ++it) {
+		const auto &[r, n, to] = it->first;
+		if (r != req_id || n.kind != V_CHECKPOINT || n.at != shard)
+			break;
+		if (it->second.lately(now, after))
+			out.insert(n.step);
+	}
+	return out;
+}
+
 void Uplink::unsend(uint32_t req_id, int32_t below)
 {
 	std::erase_if(queue, [&](const QueuedPiece &l) {
@@ -184,10 +201,10 @@ void Uplink::expire(uint64_t now, uint64_t after)
 {
 	std::set<std::pair<uint32_t, ValueName>> still;	// given lately: their bytes stay
 	for (const auto &[g, o] : going)
-		if (o.waiting > 0 || now < o.until + after)
+		if (o.lately(now, after))
 			still.insert({ std::get<0>(g), std::get<1>(g) });
 	std::erase_if(given, [&](const auto &g) { return !still.count(g.first); });
-	std::erase_if(going, [&](const auto &g) { return g.second.waiting <= 0 && now >= g.second.until + after; });
+	std::erase_if(going, [&](const auto &g) { return !g.second.lately(now, after); });
 }
 
 // ---- the link down

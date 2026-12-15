@@ -57,7 +57,7 @@ MAY = {
 ORDER = {
     "model": ("gguf_model", "hparams", "weights", "model_shard", "tables", "model", "stage_plan"),
     "model/graph": ("inputs", "graph", "built", "subgraph"),
-    "model/run": ("pad", "row_reader", "graph_cache", "runner"),
+    "model/run": ("cpu_backend", "pad", "row_reader", "graph_cache", "runner"),
     "model/cost": ("graph_sizes", "budget"),
     "protocol/node": ("value_roles", "node_clock", "node_log", "directory", "transport", "stored_checkpoints",
                       "node_facts",

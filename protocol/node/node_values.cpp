@@ -216,13 +216,8 @@ void Node::measure()
 	uint64_t all = 0;
 	int pre = 0;
 	for (const auto &[k, cc] : requests_) {
-		uint64_t one = 0;
-		bool in_prompt = cc.computing.on() && cc.computing.step() < cc.shape.M();
-		for (const auto &[n, v] : cc.kept.all()) {
-			one += v.data.size();
-			in_prompt |= n.step < cc.shape.M();
-		}
-		pre += in_prompt;
+		const uint64_t one = cc.kept.bytes();
+		pre += (cc.computing.on() && cc.computing.step() < cc.shape.M()) || cc.kept.first_step() < cc.shape.M();
 		counts_.held_most_request = std::max(counts_.held_most_request, one);
 		all += one;
 	}

@@ -102,10 +102,11 @@ A step goes through four layers, each a folder that uses only the ones before it
 
 | file | what |
 |---|---|
+| `cpu_backend` | the CPU backend a step computes on, with a thread pool of its own made once and kept (`CpuBackend`), so that no graph makes and frees a pool |
 | `pad` | makes a fast host behave like a slower device, by charging each operation the device's time and sleeping until it is due |
 | `row_reader` | a step's table rows, read where they are, and the next step's read ahead (`RowReader`) |
 | `graph_cache` | which graphs a `Runner` keeps for reuse between steps (`GraphCache`) |
-| `runner` | runs one step (`Runner`): walks the stage's plan, builds each subgraph's graph or runs a kept one, and does the all-reduces between them |
+| `runner` | runs one step (`Runner`): walks the stage's plan, builds each subgraph's graph or runs a kept one, and does the all-reduces between them; it keeps a step's host vectors and the buffers that carry values between subgraphs for the next step, so a step allocates little |
 
 #### model/cost/: what it costs
 

@@ -240,7 +240,8 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
 		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.usable, s.has_input, s.getting, now,
-						   membership_.usable(c) ? c.state.done() : NO_STATE, s.catching });
+						   membership_.usable(c) ? c.state.done() : NO_STATE, s.catching,
+						   e.shard >= 0 && lay.last_stage(e.shard) });
 		if (m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
 			pulling_.answer_in(c, from, rec.shard, s.usable, names, m.h.aux);	// Pull: its answer to a pull of this node's
 	}

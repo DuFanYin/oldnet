@@ -215,12 +215,31 @@ private:
 	int head_T = 0;
 	bool head_probes = false;
 
+	// A step's host vectors (StepRun's), kept from one step to the next with their capacity, emptied: a step takes a set
+	// as it begins and gives it back as it ends, so that they grow once, not every step (what a step allocates as it
+	// goes lies on the heap's pages, resident once touched)
+	struct StepVectors {
+		std::vector<int32_t> pos;		// rope positions
+		std::vector<float> rows[TAB_N];		// the tables' rows the step reads, as floats
+		std::vector<int64_t> cells;		// where this step's keys and values go
+		std::vector<ggml_fp16_t> mask;		// causal, if a layer attends without an indexer (masked)
+		// a partial sum (its own share first), then the value; what a partial sum adds after the share (FFN_IN's
+		// router's logits, the PLE layer's key sums); the value's shares put token by token; the router's experts of
+		// each token and their weights, and this node's of them
+		std::vector<float> partial, added, shares, wts, lw;
+		std::vector<int32_t> sel, lid;
+		void clear();
+	};
+	std::vector<StepVectors> vectors;			// of the steps ended, for the next to take
+	std::vector<std::unique_ptr<CarryBuffer>> carries;	// the carry buffers of the steps ended, for the next to take
+
 	struct StepRun;			// a step's inputs, shapes and what its graphs carry (runner.cpp)
 	struct StepExecutor;			// how a step's walk is carried out: computed (ComputingExecutor) or sized (SizingExecutor)
 	struct ComputingExecutor;
 	struct SizingExecutor;
 	bool walk(StepRun &s, StepExecutor &x, uint64_t t_start);	// false: the exchange said to leave the step
-	std::unique_ptr<CarryBuffer> carry(int T);
+	std::unique_ptr<CarryBuffer> made_carry(int T);	// a carry buffer made for a step of T tokens
+	std::unique_ptr<CarryBuffer> carry(int T);	// ... one a step ended gave back, its tensors of T tokens now, or made
 	BuiltGraph &graph(StepExecutor &x, StepRun &s, const GraphKey &k, const std::function<void(GraphBuilder &)> &build,
 		     std::unique_ptr<BuiltGraph> &once);
 	// b's graph of size nodes, its metadata in bytes at mem, built by build for a step of T tokens

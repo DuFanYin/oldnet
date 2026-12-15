@@ -68,6 +68,7 @@
 #include "ggml-cpu.h"
 #include "model/graph/built.h"
 #include "model/gguf_model.h"
+#include "model/run/cpu_backend.h"
 #include "model/run/graph_cache.h"
 #include "model/model.h"
 #include "model/cost/graph_sizes.h"
@@ -225,8 +226,8 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 		read += held.back()->bytes;
 	}
 	const uint64_t t1 = mono_ns();
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
+	CpuBackend cpu(1);
+	ggml_backend_t be = cpu.be;
 	SiblingLoad sib;
 	sib.start();
 	const MatmulCosts costs = MatmulCosts::measure(be, reps, cols, hp.n_used);
@@ -238,7 +239,6 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 	fprintf(stderr, "products of the %d shards of %d x %d: %zu kinds, %.1f MiB of weights read in %.2f s, measured in "
 		"%.2f s on %s: %s\n", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (mono_ns() - t1) / 1e9,
 		where.c_str(), costs.str().c_str());
-	ggml_backend_free(be);
 	return 0;
 }
 
@@ -344,8 +344,8 @@ int main(int argc, char **argv)
 	Model m;
 	m.load(model, spec, true);
 	malloc_trim(0);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
+	CpuBackend cpu(1);
+	ggml_backend_t be = cpu.be;
 	SequenceState st;
 	st.init(m, be, n_ctx);
 	Runner r(m, be);

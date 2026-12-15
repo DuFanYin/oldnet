@@ -193,7 +193,7 @@ StateRecovery::Source NodeRequest::best_source(const StoredCheckpoints::Held *he
 	const bool stuck = state.held() && wait.stuck();
 	if (!node.ready || (computing.on() && !(stuck && node.set.stuck_recovers)))
 		return b;
-	const int32_t s = attempt_start(attempt), hi = std::max({ s, top(node), common.common() });
+	const int32_t s = attempt_start(attempt), hi = std::max({ s, top(), common.common() });
 	const int32_t lo = state.held() ? std::max(s, state.done() + 1) : s;
 	if (held)
 		for (const auto &[k, c] : *held)
@@ -293,7 +293,7 @@ std::vector<ValueName> NodeRequest::wanted(const StoredCheckpoints::Held *held, 
 // has not done the step (top: it has the step's token then, and nobody waits for it)
 bool NodeRequest::takes_head_input(int32_t i, const NodeFacts &node) const
 {
-	return node.ready && head.step() != i && !kept.has(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, node.shard, i }) && top(node) < i;
+	return node.ready && head.step() != i && !kept.has(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, node.shard, i }) && top() < i;
 }
 
 // What the head's rows wait for, on a node of a stage before the last: the head's input of a step whose partial sum of
@@ -304,7 +304,7 @@ void NodeRequest::head_input_missing(const NodeFacts &node, std::vector<ValueNam
 	if (node.shard < 0 || node.lay.last_stage(node.shard))
 		return;
 	for (const auto &[n, by] : promises.all())
-		if (ValueRoles::head_partial(n) && n.at == node.shard && n.step > top(node) && head.step() != n.step && !kept.has(n) &&
+		if (ValueRoles::head_partial(n) && n.at == node.shard && n.step > top() && head.step() != n.step && !kept.has(n) &&
 		    !kept.has(ValueName{ V_HIDDEN, 0, node.lay.G - 1, n.step }))
 			out.push_back(ValueName{ V_HIDDEN, 0, node.lay.G - 1, n.step });
 }
@@ -328,10 +328,10 @@ void NodeRequest::next_input_missing(const NodeFacts &node, std::vector<ValueNam
 		// a generated token's step waits for the token before it. A step held by the steps in
 		// flight waits for the last stage to have done step i - steps_in_flight in this attempt:
 		// that step's token, made in this attempt, says so
-		const int w = StepComputation::in_flight_at(i, shape.M(), node.set);
+		const int w = StepComputation::in_flight_at(i, shape.M(), node.set, node.lay.G);
 		if (i >= shape.M() && kept.token_of(i - 1) == NO_TOKEN)
 			out.push_back(ValueName{ V_TOKEN, 0, 0, i - 1 });
-		else if (i > top(node) + w)
+		else if (i > top() + w)
 			out.push_back(ValueName{ V_TOKEN, 0, 0, i - w });
 	}
 }

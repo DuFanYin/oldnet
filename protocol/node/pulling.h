@@ -65,15 +65,18 @@ public:
 	void answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool usable, const std::vector<ValueName> &names, int32_t aux);
 	void round(NodeRequest &c);
 	void pull_pieces(NodeRequest &c);
+	void pull_lost(NodeRequest &c);
 
 	// whom to ask: the evidence of who has it (asked in the one order: NodeFacts::ask_order); a dead end
 	std::vector<int> targets(const NodeRequest &c, const ValueName &n, bool wide) const;
 	bool dead_end(const NodeRequest &c, const ValueName &n) const;
 
 private:
-	// the steps of ask and pull_pieces, and their pulls sent
+	// the steps of ask and pull_pieces (and pull_lost: of the values known lost alone), and their pulls sent
 	void whom_to_ask(NodeRequest &c, std::map<int, std::vector<PullItem>> &by, std::map<ValueName, std::vector<int>> &due);
 	void ask_one(NodeRequest &c, const ValueName &grp, std::vector<int> &xs, std::map<int, std::vector<PullItem>> &by);
+	void pull_pieces_of(NodeRequest &c, std::vector<ValueName> names, bool lost_only);
+	bool known_lost(const NodeRequest &c, const ValueName &t) const;
 	void pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t, std::map<int, std::vector<PullItem>> &by);
 	bool parity_coming(const NodeRequest &c, const ValueName &t, const IncomingValue &k) const;
 	std::vector<int> piece_givers(const NodeRequest &c, const ValueName &n, const IncomingValue *k, int shown) const;

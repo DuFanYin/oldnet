@@ -202,7 +202,7 @@ void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
 {
 	c.recovery.dead_found(n.step, c.wait.missing(n));
 	log.logf("request %u: its shard's checkpoint at step %d is at a dead end (attempt %llu), the last stage at %d",
-	     c.id, n.step, (unsigned long long)attempt_count(c.attempt), c.top(node));
+	     c.id, n.step, (unsigned long long)attempt_count(c.attempt), c.top());
 }
 
 // ---- A whole state asked for (state transfer)
@@ -259,7 +259,7 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 // its next step's values are older than what the nodes that made them keep, by what this node knows
 bool BulkPulling::behind(const NodeRequest &c) const
 {
-	return c.state.behind(c.top(node), KeptValues::keep_of(c.state.done() + 1, 1, c.shape.M(), node.set));
+	return c.state.behind(c.top(), KeptValues::keep_of(c.state.done() + 1, 1, c.shape.M(), node.set));
 }
 
 }	// namespace protocol

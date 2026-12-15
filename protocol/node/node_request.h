@@ -84,7 +84,7 @@ struct NodeRequest {
 	// ---- What follows from several of its things together, on this node (node: what it reads of the node)
 
 	// how far the last stage is in this attempt: the tokens it made, or its nodes' own records (PeerProgress::top)
-	int32_t top(const NodeFacts &node) const { return peers.top(attempt, node.directory, node.lay); }
+	int32_t top() const { return peers.top(attempt); }
 	// its state can go on: the node ready, the state held, and not at a dead end
 	bool usable(const NodeFacts &node) const { return state.usable(node.ready, wait); }
 

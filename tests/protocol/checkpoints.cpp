@@ -1642,15 +1642,17 @@ void test_push_copies_in_turn()
 
 // Take and keep: the checkpoint whose copies go next: the newest a node could start from were the shard lost now (up to
 // Get's bound as the pusher knows it), past those out or on their way; else the oldest such; else the newest to more
-// storers. Steps 0 to 4 taken while the link is busy (the copy of step 0 to st[0] waiting); the last stage at 2:
-// once the link is free, step 2 (not 1: older than the newest of use), then 3 and 4 (past the bound: the oldest
-// first), then 4 to more storers; step 1 to none
+// storers; the bytes of two checkpoints at most held for the copies at once (given lately or being read). Steps 0 to 4
+// taken while the link is busy (the copy of step 0 to st[0] waiting); the last stage at 2; the storers ask nothing:
+// once the link is free, step 2 (not 1: older than the newest of use) to st[1], then none (0 and 2 given); ask_after_ms
+// after step 0's pieces left, 3 (past the bound: the oldest first) to st[2], then 4 to st[3], and 4 to the others at
+// once, its bytes held already (3's and 4's: two) while 3's are still held; step 1 to none
 void test_push_choose()
 {
 	Pusher p(1);
 	Node &n = *p.n;
 	const std::vector<int> &st = p.st;
-	CHECK(st.size() >= 3);
+	CHECK(st.size() == 4);
 	ProtocolTest::transport(n).up.set_free_at(p.t + 5 * S);
 	for (int32_t step = 0; step <= 4; step++)
 		p.take(step);
@@ -1658,13 +1660,89 @@ void test_push_choose()
 	p.c().peers.heard_top(2);	// the last stage has done step 2
 	p.t += 5 * S;
 	p.drain();
+	CHECK(p.begun() == (std::vector<std::pair<int, int>>{ { 0, st[0] }, { 2, st[1] } }));
+	const uint64_t after = ms_ns(n.set.ask_after_ms);
+	auto until = [&](int32_t step, int x) {
+		const Uplink::OutgoingBulk *o = n.transport().up.going_of({ 1, ValueName{ V_CHECKPOINT, 0, 0, step }, x });
+		return o ? o->until : 0;
+	};
+	const uint64_t until0 = until(0, st[0]), until2 = until(2, st[1]);
+	CHECK(until0 > 0 && until2 >= until0 && until2 + after < until0 + 2 * after);
+	p.sent.clear();
+	std::vector<uint64_t> at;	// when each copy begun went
+	uint64_t until3 = 0;
+	bool two = true;
+	for (uint64_t u = p.t; u <= p.t + 3 * S; u += 25 * MS) {
+		n.tick(u);
+		p.io.give_reads(n, u);
+		if (n.transport().up.free_at() <= u)
+			n.woken(u);
+		p.look();
+		while (at.size() < p.begun().size())
+			at.push_back(u);
+		if (!until3)
+			until3 = until(3, st[2]);
+		std::set<int32_t> held = n.transport().up.checkpoints_given(1, 0, u, after);
+		for (const auto &c : p.c().checkpointing.copies())
+			if (n.checkpoints().read_for_copy_to(1, 0, c.step, c.to))
+				held.insert(c.step);
+		two = two && held.size() <= 2;
+	}
 	const std::vector<std::pair<int, int>> v = p.begun();
-	CHECK(v.size() > 4 && v[0] == std::make_pair(0, st[0]) && v[1] == std::make_pair(2, st[1]) && v[2] == std::make_pair(3, st[2]) &&
-	      v[3].first == 4);
-	for (size_t k = 4; k < v.size(); k++)
-		CHECK(v[k].first == 4);
-	CHECK(std::none_of(v.begin(), v.end(), [](const auto &e) { return e.first == 1; }));
+	CHECK(two && v == (std::vector<std::pair<int, int>>{ { 3, st[2] }, { 4, st[3] }, { 4, st[0] }, { 4, st[1] }, { 4, st[2] } }));
+	CHECK(at.size() == 5 && at[0] >= until0 + after && at[0] <= until0 + after + 50 * MS && at[4] <= at[0] + 150 * MS &&
+	      until3 > at[0] && until3 + after > at[4]);
 	CHECK(!p.io.logged("WRONG"));
+}
+
+// Take and keep: a storer takes a copy only if its storage has room for it after what waits to be written and the
+// copies coming to it. With room for one copy coming: the first's pieces taken and the rest asked; a second's not, nor
+// asked for; once the first is whole (put, written at once here), a third taken
+void test_copy_room()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Node s(lay, default_link, set, 3, io);	// stores shard 0, off it; node 4, on it, pushes
+	s.start(1 * S, 1, lay.stores[3]);
+	s.loaded(1 * S + 1, s.membership().load_epoch(), true);
+	const size_t bytes = 60000, max = (size_t)default_link.datagram_max;
+	io.flash_room = pieces_in(bytes, max) * max;
+	auto copy = [&](int32_t step) {	// node 4's copy of X(0, step), in pieces
+		Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		m.h.attempt = make_attempt(1, -1);
+		m.h.src = 4;
+		set_name(m.h, ValueName{ V_CHECKPOINT, 0, 0, step });
+		m.data.assign(bytes, (char)(1 + step));
+		return pieces_of(std::move(m), max);
+	};
+	auto asked = [&](int32_t step) {	// pulls of X(0, step) sent since the last look
+		bool any = false;
+		for (const auto &[x, m] : io.out) {
+			std::vector<PullItem> ws;
+			if (m.h.type == K_PULL && unpack_wants(m.data, ws))
+				for (const PullItem &w : ws)
+					any = any || w.name == ValueName{ V_CHECKPOINT, 0, 0, step };
+		}
+		return any;
+	};
+	const std::vector<Msg> a = copy(0), b = copy(2), d = copy(4);
+	CHECK(a.size() > 2 && a[0].h.part >> 16 == a.size());
+	uint64_t t = 3 * S;
+	s.message(t += MS, Msg(a[0]));
+	s.message(t += MS, Msg(b[0]));
+	for (int i = 0; i < 40; i++)
+		s.woken(t += 25 * MS);
+	const NodeRequest &c = s.requests().at(1);
+	CHECK(c.incoming.has(ValueName{ V_CHECKPOINT, 0, 0, 0 }) && !c.incoming.has(ValueName{ V_CHECKPOINT, 0, 0, 2 }) &&
+	      s.counts().copies_refused == 1 && asked(0) && !asked(2));
+	for (size_t i = 1; i < a.size(); i++)
+		s.message(t += MS, Msg(a[i]));
+	CHECK(!c.incoming.has(ValueName{ V_CHECKPOINT, 0, 0, 0 }) && io.flash.count({ 1, 0, 0 }) && io.flash.at({ 1, 0, 0 }).size() == bytes);
+	s.message(t += MS, Msg(d[0]));
+	CHECK(c.incoming.has(ValueName{ V_CHECKPOINT, 0, 0, 4 }) && s.counts().copies_refused == 1);
+	CHECK(!io.logged("WRONG"));
 }
 
 // Take and keep: a copy whose pieces waited behind the values is on its way until its storer has asked nothing of it

@@ -25,6 +25,8 @@
 	/* values, tokens, requests given when asked (a value in pieces: once, its bytes those of the pieces given) */ \
 	X(uint64_t, answered) X(uint64_t, answered_bytes) \
 	X(uint64_t, checkpoints_pushed) X(uint64_t, checkpoints_pushed_bytes)	/* checkpoints sent to the nodes that store */ \
+	/* copies pushed to it that this node did not take, no room in its storage (counted by their first piece) */ \
+	X(uint64_t, copies_refused) \
 	X(uint64_t, checkpoints_answered) X(uint64_t, checkpoints_answered_bytes)	/* ... and given when asked */ \
 	X(uint64_t, states_given) X(uint64_t, states_given_bytes)	/* whole states given to a node of the shard */ \
 	/* pulls of values by name (one a node sent); of the times it pulled, those at once (pulling.cpp) */ \

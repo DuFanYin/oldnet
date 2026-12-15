@@ -18,9 +18,10 @@
 //                graphs_kept)
 //   network      the sockets' buffers and the messages waiting to be written or being read, as the runtime
 //                holds them (runtime/net.h, endpoint.h, fetch.h; network_bound)
-//   checkpoints  what waits to be written (the storage's cap: checkpoints_unwritten_max, protocol/io.h), one in
-//                the page cache as it is written, and one state's bytes made or taken whole (a snapshot to
-//                give, a checkpoint read back)
+//   checkpoints  what waits to be written and the copies coming to it (the storage's cap, which holds both:
+//                checkpoints_unwritten_max, protocol/io.h), one in the page cache as it is written, one state's
+//                bytes made or taken whole (a snapshot to give, a checkpoint read back), and, a pusher with storers
+//                off its shard, the bytes of the checkpoints it gives its copies of (CHECKPOINTS_GIVEN_MOST)
 //   scratch      a step's besides the kept graphs: the Runner's scratch, one graph refused beside the cap and the
 //                step's table rows (model/cost/budget.h: scratch_bytes, by the slice's width and a chunk's tokens)
 //   fixed        the rest of the process running (measured): a node's own besides its weights once loaded,
