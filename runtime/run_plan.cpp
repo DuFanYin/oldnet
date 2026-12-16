@@ -123,6 +123,8 @@ RunPlan read_plan(const std::string &path)
 			in >> p.log_t0;
 		else if (k == "products" || k == "product")
 			p.products.push_back(line);
+		else if (k == "ops" || k == "op")
+			p.ops.push_back(line);
 		else if (k == "calibrated") {
 			std::getline(in >> std::ws, p.calibrated);
 			in.clear();

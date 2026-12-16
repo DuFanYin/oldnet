@@ -2,7 +2,8 @@
 // graph_cache.h: its bookkeeping, with graphs of given sizes and no ggml graph in them), the rows a
 // step reads of the tables (step_rows, ple_rows, on made-up hyper-parameters), how the device's time is
 // charged (CpuPad, pad.h: storage and a read of it ahead, the roofline, work outside a graph, the cache, a
-// product's calibrated compute, the products' table as a plan carries it, weights in a file mapping), the division
+// product's calibrated compute, the products' table as a plan carries it, the other ops' by their instructions and
+// their table, measuring them, weights in a file mapping), the division
 // of the layers among stages (divide_layers, budget.h, on made-up costs), and the PLE layer's convolution op against
 // llama.cpp's ops. What needs the model's weights is model-check's. Exits 1 on the first failure.
 #include <sys/wait.h>
@@ -375,6 +376,53 @@ static void busy(uint64_t ns)
 	}
 }
 
+// this thread retiring n instructions in user mode (and up to some thousands more)
+static void retire(uint64_t n)
+{
+	volatile uint64_t x = 0;
+	const uint64_t end = thread_instructions() + n;
+	while (thread_instructions() < end)
+		for (int i = 0; i < 1000; i++)
+			x = x + i;
+}
+
+// "op <kind>" and x for each of 8 tokens
+static std::string op_line(const std::string &kind, double x)
+{
+	std::string l = "op " + kind;
+	for (int T = 1; T <= 8; T++)
+		l += " " + std::to_string(x);
+	return l;
+}
+
+// a made-up table of the other ops' costs, for steps of up to 8 tokens: 1 ns an instruction outside graphs (a
+// million instructions: 1 ms of the host's), over instructions of an op alone, and the op lines given
+static OpCosts made_up_ops(const std::vector<std::string> &ops, uint64_t over = 0)
+{
+	std::vector<std::string> ls = { "ops 8 " + std::to_string(over) + " 1" };
+	ls.insert(ls.end(), ops.begin(), ops.end());
+	OpCosts t;
+	std::string why;
+	if (!t.parse(ls, why)) {
+		fprintf(stderr, "made_up_ops: %s\n", why.c_str());
+		exit(1);
+	}
+	return t;
+}
+
+// The device's CPU is charged by the instructions the host retires: this thread's are counted (the kernel lets a
+// process count its own: kernel.perf_event_paranoid 2 or less)
+static void test_instructions_counted()
+{
+	if (thread_instructions_fd() < 0)
+		fprintf(stderr, "this thread's instructions are not counted (kernel.perf_event_paranoid above 2?)\n");
+	CHECK(thread_instructions_fd() >= 0);
+	const uint64_t a = thread_instructions();
+	retire(1000000);
+	const uint64_t b = thread_instructions();
+	CHECK(b - a >= 1000000 && b - a < 1100000);
+}
+
 // A read from the device's storage: its CPU (the kernel standing for the storage) is not padded, and the
 // device waits the storage's time for it, until the step's work is due; the CPU not emulated, sleeping
 static void test_pad_storage()
@@ -382,10 +430,11 @@ static void test_pad_storage()
 	Weights w;
 	CpuPad pad(w);
 	pad.dev = duo();
+	CHECK(pad.use(made_up_ops({}), 8).empty());
 	const uint64_t want = pad.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
 	const uint64_t t0 = mono_ns();
 	pad.resume();
-	busy(1000000);
+	retire(1000000);
 	pad.point();
 	const uint64_t padded = pad.n.pad_ns;
 	CHECK(padded >= 21400000 && padded < 30000000);		// 1 ms of work and more, at 21.4
@@ -421,6 +470,7 @@ static void test_pad_storage_ahead()
 	Weights w;
 	CpuPad pad(w);
 	pad.dev = duo();
+	CHECK(pad.use(made_up_ops({}), 8).empty());
 	const uint64_t small = pad.dev.storage.ns(17, 3328), big = pad.dev.storage.ns(136, 26624);	// 14 x 16's
 	CHECK(small < 15000000 && big > 60000000);
 	const uint64_t t0 = mono_ns();
@@ -428,7 +478,7 @@ static void test_pad_storage_ahead()
 	const uint64_t r1 = pad.storage_ahead(17, 3328, 0);
 	CHECK(r1 >= t0 + small && r1 < mono_ns() + small);	// from where the work is
 	CHECK(pad.n.storage_ns == small && pad.n.ahead_ops == 17 && pad.n.storage_ops == 17);
-	busy(1000000);						// 21.4 ms and more on the device: the read done
+	retire(1000000);					// 21.4 ms and more on the device: the read done
 	pad.point();
 	pad.wait_storage(r1);
 	CHECK(pad.n.storage_wait_ns == 0);
@@ -472,25 +522,27 @@ static void test_pad_roofline()
 	CHECK(CpuPad::roofline(22400000, 0, 8000000, 0) == 22400000);		// no memory modelled
 }
 
-// Work outside a graph on bytes of memory (a state saved or loaded) is charged by the same rule: its CPU
-// padded, and its bytes, all read from the device's memory, at its bandwidth if they take longer
+// Work outside a graph on bytes of memory (a state saved or loaded) is charged by the same rule: what its
+// instructions cost the host, padded, and its bytes, all read from the device's memory, at its bandwidth if they
+// take longer
 static void test_pad_work()
 {
 	Weights w;
 	CpuPad pad(w);
 	pad.dev = duo();
+	CHECK(pad.use(made_up_ops({}), 8).empty());
 	pad.resume();
-	busy(1000000);
+	retire(1000000);
 	pad.work(8000000);					// 8 MB at 0.4 GB/s: 20 ms, under 22.4 x 1 ms
 	CHECK(pad.n.cold_ops == 1 && pad.n.cold_bytes == 8000000 && pad.n.mem_ns == 20000000);
-	CHECK(pad.n.pad_ns >= 21400000 && pad.n.bound_ns == 0);	// 1 ms of CPU and more, padded
+	CHECK(pad.n.pad_ns >= 21400000 && pad.n.bound_ns == 0);	// 1 ms of the host's and more, padded
 	pad.n = {};
-	busy(1000000);
+	retire(1000000);
 	pad.work(80000000);					// 80 MB: 200 ms, the memory the longer
 	CHECK(pad.n.cold_ops == 1 && pad.n.mem_ns == 200000000);
 	CHECK(pad.n.bound_ns + pad.n.pad_ns > 190000000 && pad.n.bound_ns + pad.n.pad_ns < 200000000);
 	pad.n = {};
-	busy(1000000);
+	retire(1000000);
 	pad.work(100000);					// less than the cache: from memory all the same
 	CHECK(pad.n.cold_ops == 1 && pad.n.mem_ns == 250000 && pad.n.pad_ns >= 21400000 && pad.n.bound_ns == 0);
 }
@@ -543,6 +595,7 @@ static void test_pad_cache_reuse()
 	CpuPad pad(w);
 	pad.dev = duo();
 	pad.calibrate(be, 4, 1);
+	CHECK(pad.use(made_up_ops({ op_line("ADD:f32:f32", 1), op_line("SCALE:f32:f32", 1) }), 4).empty());
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	for (int step = 0; step < 2; step++) {
@@ -550,7 +603,7 @@ static void test_pad_cache_reuse()
 		pad.n = {};
 		pad.resume();
 		pad.begin();
-		pad.compute(be, gf);
+		pad.compute(be, gf, 4);
 		CHECK(trace.size() == 4);
 		CHECK(trace[0].product && trace[0].bytes == ggml_nbytes(wt));
 		CHECK(trace[0].cold == ggml_nbytes(wt) + ggml_nbytes(x) + ggml_nbytes(y));	// all of it, cold
@@ -607,7 +660,7 @@ static void test_pad_product()
 		pad.begin();
 		if (i % 2)
 			memset(junk.data(), i, junk.size());	// the host's caches taken: its CPU for it grows
-		pad.compute(be, gf);
+		pad.compute(be, gf, 8);
 		CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want);
 		CHECK(trace[0].over == pad.costs.over && trace[0].device == pad.costs.over + want);
 		CHECK(pad.n.mm_bytes == ggml_nbytes(wt));
@@ -651,7 +704,7 @@ static void test_pad_product_experts()
 	pad.trace = &trace;
 	pad.resume();
 	pad.begin();
-	pad.compute(be, gf);
+	pad.compute(be, gf, 3);
 	const double per = (double)(ggml_nbytes(we) / 4);
 	const MatmulCosts &c = pad.costs;
 	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * (per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) +
@@ -773,7 +826,7 @@ static void test_pad_uses_table()
 	pad.trace = &trace;
 	pad.resume();
 	pad.begin();
-	pad.compute(be, gf);
+	pad.compute(be, gf, 3);
 	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));	// 3 columns
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want && trace[0].device == 300 + want);
 	MatmulCosts other;
@@ -789,11 +842,162 @@ static void test_pad_uses_table()
 		p.dev = duo();
 		p.use(small, 2, 8);				// the caller's steps of 2: a step of 3 is past it
 		p.resume();
-		p.compute(be, gf);
+		p.compute(be, gf, 3);
 	}));
 	pad.settle();
 	ggml_backend_free(be);
 	ggml_free(ctx);
+}
+
+// The other ops' table goes to every node as the plan's lines and comes back the same, number for number; lines that
+// are not a table are refused; a kind not in it, or a step of more tokens than it was made for, is not guessed at
+static void test_op_costs_lines()
+{
+	OpCosts t;
+	std::string why;
+	CHECK(t.parse({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op UNARY.SILU:f32:f32 0.125 0.0625" }, why));
+	CHECK(t.cols == 2 && t.over == 120 && t.sw == 0.75 && t.kinds.size() == 2);
+	CHECK(t.at("ADD:f32:f32", 2) == 0.25 && t.at("UNARY.SILU:f32:f32", 1) == 0.125);
+	OpCosts back;
+	CHECK(back.parse(t.lines(), why) && back.lines() == t.lines() && back.kinds == t.kinds && back.sw == t.sw);
+	auto refused = [&](std::vector<std::string> v) {
+		OpCosts c;
+		std::string w;
+		return !c.parse(v, w) && !w.empty();
+	};
+	CHECK(refused({ "op ADD:f32:f32 0.5 0.25", "ops 2 120 0.75" }));			// a kind before the extent
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25 1" }));		// a number too many
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5" }));			// one too few
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op ADD:f32:f32 0.5 0.25" }));	// twice
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 -1" }));			// below 0
+	CHECK(refused({ "ops 0 120 0.75" }));
+	CHECK(refused({}));
+	CHECK(dies([&] { t.at("MUL:f32:f32", 1); }));
+	CHECK(dies([&] { t.at("ADD:f32:f32", 3); }));
+}
+
+// ADD, SILU, a reshape (nothing to do) and SCALE of [4096, 8]
+static ggml_cgraph *four_ops(ggml_context *ctx, ggml_tensor **c)
+{
+	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8), *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8);
+	ggml_set_f32(a, 1);
+	ggml_set_f32(b, 2);
+	*c = ggml_add(ctx, a, b);
+	ggml_tensor *f = ggml_scale(ctx, ggml_reshape_2d(ctx, ggml_silu(ctx, *c), 8192, 4), 2);
+	ggml_cgraph *gf = ggml_new_graph(ctx);
+	ggml_build_forward_expand(gf, f);
+	return gf;
+}
+
+// Another op is charged what the instructions it retires cost the host by the table (its kind's, at the step's
+// tokens; beyond those of running an op alone), times the device's factor: not its CPU, which a busy host makes
+// more, so the same every time it runs. An op that does nothing costs running one alone (the products' table's).
+// A table for smaller steps than the node's is refused.
+static void test_pad_ops_by_instructions()
+{
+	ggml_init_params ip = { 16 << 20, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_tensor *c = nullptr;
+	ggml_cgraph *gf = four_ops(ctx, &c);
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	Weights w;
+	CpuPad pad(w);
+	pad.dev = duo();
+	pad.dev.gbs = 400;				// compute-bound
+	MatmulCosts none;
+	std::string why;
+	CHECK(none.parse({ "products 8 8 300" }, why) && pad.use(none, 8, 8).empty());
+	const OpCosts t = made_up_ops({ "op ADD:f32:f32 1 1 1 1 1 1 1 0.5", op_line("UNARY.SILU:f32:f32", 2),
+					 op_line("SCALE:f32:f32", 0.25) }, 40);
+	CHECK(!pad.use(t, 9).empty() && pad.use(t, 8).empty());
+	std::vector<OpTrace> trace;
+	pad.trace = &trace;
+	std::vector<char> junk(64 << 20);
+	std::vector<uint64_t> device, cpu;
+	for (int i = 0; i < 4; i++) {
+		trace.clear();
+		pad.resume();
+		pad.begin();
+		if (i % 2)
+			memset(junk.data(), i, junk.size());	// the host's caches taken
+		pad.compute(be, gf, 8);
+		CHECK(trace.size() == 4);
+		uint64_t sum = 0, c_sum = 0;
+		for (const OpTrace &o : trace) {
+			sum += o.device;
+			c_sum += o.cpu;
+			if (o.op == GGML_OP_RESHAPE) {
+				CHECK(o.device == 300);
+				continue;
+			}
+			const double k = o.op == GGML_OP_ADD ? 0.5 : o.op == GGML_OP_UNARY ? 2 : 0.25;
+			const double host = k * (double)(o.instr - 40);
+			CHECK(o.instr > 40 && o.compute == (uint64_t)(host + pad.dev.ops * host) && o.device == 300 + o.compute);
+		}
+		device.push_back(sum);
+		cpu.push_back(c_sum);
+		pad.settle();
+	}
+	CHECK(ggml_get_f32_1d(c, 0) == 3);
+	// the first run does some of ggml's work once (an op's first run, some thousands of instructions); from then on
+	// the same to the instruction, the host's caches taken or not
+	CHECK(std::count(device.begin() + 1, device.end(), device[1]) == 3);
+	ggml_backend_free(be);
+	ggml_free(ctx);
+}
+
+// Measuring the ops (samples set): nothing charged, nothing slept; each kind's ops at the step's tokens summed (the
+// products apart), the least instructions of an op that does nothing, and the work outside graphs
+static void test_pad_samples()
+{
+	ggml_init_params ip = { 16 << 20, nullptr, false };
+	ggml_context *ctx = ggml_init(ip);
+	ggml_tensor *c = nullptr;
+	ggml_cgraph *gf = four_ops(ctx, &c);
+	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 16);
+	ggml_set_f32(wt, 0.5f);
+	ggml_build_forward_expand(gf, ggml_mul_mat(ctx, wt, c));	// a product: not an op of the table
+	ggml_backend_t be = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(be, 1);
+	Weights w;
+	w.index["w"] = wt;
+	CpuPad pad(w);
+	pad.dev = duo();
+	OpSamples s;
+	pad.samples = &s;
+	pad.resume();
+	pad.begin();
+	pad.compute(be, gf, 8);
+	retire(100000);
+	pad.point();
+	CHECK(pad.settle() < 1000000 && pad.n.pad_ns == 0);
+	CHECK(s.ops.size() == 3 && s.ops.count({ "ADD:f32:f32", 8 }) && s.ops.count({ "UNARY.SILU:f32:f32", 8 }) &&
+	      s.ops.count({ "SCALE:f32:f32", 8 }));
+	for (const auto &[k, x] : s.ops)
+		CHECK(x.n == 1 && x.instr > 0 && x.cpu > 0);
+	CHECK(s.over > 0 && s.over < 100000);		// the reshape's
+	CHECK(s.sw.n == 1 && s.sw.instr >= 100000);
+	ggml_backend_free(be);
+	ggml_free(ctx);
+}
+
+// The table of several runs: each kind at each T its least ns an instruction over the runs, beyond running an op
+// alone (the products' CPU of it, the runs' least instructions of it); a T not seen takes the nearest T's, the lower
+// on a tie; the work outside graphs its least
+static void test_op_samples_least()
+{
+	OpSamples a, b;
+	a.over = 50;
+	b.over = 40;
+	a.ops[{ "ADD:f32:f32", 1 }] = { 2, 2 * 100 + 1000, 2 * 40 + 1000 };	// 1 ns an instruction
+	b.ops[{ "ADD:f32:f32", 1 }] = { 1, 100 + 500, 40 + 1000 };		// 0.5: the least
+	a.ops[{ "ADD:f32:f32", 3 }] = { 1, 100 + 3000, 40 + 1000 };		// 3
+	a.sw = { 3, 900, 1000 };
+	b.sw = { 1, 800, 1000 };
+	const OpCosts t = OpSamples::least({ a, b }, 5, 100);
+	CHECK(t.cols == 5 && t.over == 40 && t.sw == 0.8 && t.kinds.size() == 1);
+	CHECK(t.kinds.at("ADD:f32:f32") == std::vector<double>({ 0.5, 0.5, 3, 3, 3 }));
 }
 
 // With the CPU emulated no graph may read weights in a file mapping (its page faults would be padded as
@@ -819,8 +1023,10 @@ static void test_pad_mapped()
 			w.mapped = mapped;
 			CpuPad pad(w);
 			pad.dev = duo();
+			if (!pad.use(made_up_ops({ op_line("ADD:f32:f32", 1) }), 1).empty())
+				_exit(4);
 			pad.resume();
-			pad.compute(be, gf);
+			pad.compute(be, gf, 1);
 			_exit(ggml_get_f32_1d(c, 3) == 3 ? 0 : 3);
 		}
 		int st = 0;
@@ -1261,6 +1467,7 @@ int main()
 	test_cache_again();
 	test_ple_rows();
 	test_step_rows();
+	test_instructions_counted();
 	test_pad_storage();
 	test_pad_storage_ahead();
 	test_pad_roofline();
@@ -1272,6 +1479,10 @@ int main()
 	test_pad_costs_by_row_length();
 	test_pad_costs_lines();
 	test_pad_uses_table();
+	test_op_costs_lines();
+	test_pad_ops_by_instructions();
+	test_pad_samples();
+	test_op_samples_least();
 	test_pad_mapped();
 	test_divide_layers();
 	test_graphs_kept();

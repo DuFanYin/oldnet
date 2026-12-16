@@ -23,7 +23,8 @@ from emulator.cpus import sibling
 from emulator.signals import ENDING, held
 
 NOISY = 0.10            # runs with more CPU busy outside the nodes than this are flagged
-SIBLING_BUSY = 0.10     # and node threads whose core's other thread was busier than this (it slows their CPU work)
+SIBLING_BUSY = 0.10     # and node threads whose core's other thread was busier than this (it slows their CPU work:
+                        # with the CPU emulated, not the device's time it is charged, but its steps may end late)
 DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
 CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
 
@@ -306,7 +307,8 @@ def noise_lines(noise):
             busy = sorted((x for x in free if x["sibling_busy"] > SIBLING_BUSY), key=lambda x: -x["sibling_busy"])
             if busy:
                 out.append(f"   {n['tag']}: over {SIBLING_BUSY:.0%} on the core's other thread of {len(busy)} of "
-                           f"{len(ths)} node threads (it slows their CPU work; treat with care or rerun): " +
+                           f"{len(ths)} node threads (it slows their CPU work: emulated, their steps may end late, "
+                           f"which the report says; else treat with care or rerun): " +
                            ", ".join(f"CPU {x['cpu']} ({x['sibling']} {x['sibling_busy']:.0%})" for x in busy[:8]) +
                            (", ..." if len(busy) > 8 else ""))
     return out

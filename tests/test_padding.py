@@ -1,5 +1,5 @@
-"""experiments.run's emulated CPUs (placement.default_cpus, placement.refusal): the CPUs a run takes, what it
-refuses; the options; and the device's numbers the plan gives a node (src/emulator/devices.py).
+"""experiments.run's emulated CPUs (placement.default_cpus, cli.cpus_of): the CPUs a run takes; the options; and the
+device's numbers the plan gives a node (src/emulator/devices.py).
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
 """
@@ -12,7 +12,7 @@ from unittest import mock
 from emulator.devices import DEVICES, HOST_CORE_US, padding_lines
 from emulator.stats import parse_list
 from experiments.run import cli
-from experiments.run.placement import default_cpus, refusal
+from experiments.run.placement import default_cpus
 
 
 def host64():
@@ -32,12 +32,6 @@ class Cpus(unittest.TestCase):
         for cpus in ("0-63", "0-7,32-39"):
             got = parse_list(default_cpus(of(cpus))[0])
             self.assertEqual(len({host64()[c] for c in got}), len(got), "two threads of a core")
-            self.assertIsNone(refusal(got, of(cpus)))
-
-    def test_refuses_both_threads(self):
-        self.assertIn("both threads", refusal(parse_list("1-7,33"), of("1-7,33")))
-        self.assertIn("both threads", refusal(parse_list("0-23,32-38"), of("0-23,32-38")))
-        self.assertIsNone(refusal(parse_list("1-7"), of("1-7")))
 
 
 class Options(unittest.TestCase):
@@ -65,10 +59,10 @@ class Options(unittest.TestCase):
         self.assertEqual(a.cpus, "1-7")
         self.assertIn("default", a.cpus_why)
 
-    def test_refuses_siblings(self):
-        with self.assertRaises(SystemExit) as e:
-            self.cpus(["--cpus", "1-3,33"])
-        self.assertIn("both threads", str(e.exception))
+    def test_both_threads_given(self):
+        """both threads of a core, given: taken (the device's time is not the host's CPU)"""
+        a = self.cpus(["--cpus", "1-3,33"])
+        self.assertEqual((a.cpus, a.cpus_why), ("1-3,33", "given"))
 
     def test_given(self):
         a = self.cpus(["--cpus", "2-5"])

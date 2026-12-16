@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "base/util.h"
@@ -471,6 +472,16 @@ ggml_tensor *head_input_graph(ModelOps &g, const Model &m, ggml_tensor *res, boo
 ggml_tensor *head_rows_graph(ModelOps &g, const Model &m, ggml_tensor *input)
 {
 	return g.probe(ggml_mul_mat(g.ctx, m.output, input), "result_output");
+}
+
+// (ggml's custom op keeps its function first in the op's parameters: ggml-impl.h, ggml_custom_op_params)
+const char *custom_op_name(const ggml_tensor *t)
+{
+	if (t->op != GGML_OP_CUSTOM)
+		return nullptr;
+	ggml_custom_op_t f;
+	memcpy(&f, t->op_params, sizeof(f));
+	return f == hc_post_rows ? "hc_post" : f == hc_pre_rows ? "hc_pre" : f == ple_conv_rows ? "ple_conv" : nullptr;
 }
 
 }	// namespace model

@@ -133,4 +133,7 @@ struct ModelOps {
 ggml_tensor *head_input_graph(ModelOps &g, const Model &m, ggml_tensor *res, bool all_positions);
 ggml_tensor *head_rows_graph(ModelOps &g, const Model &m, ggml_tensor *input);
 
+// Of an op of ours on ggml (GGML_OP_CUSTOM), which: "hc_post", "hc_pre" or "ple_conv"; else null
+const char *custom_op_name(const ggml_tensor *t);
+
 }	// namespace model

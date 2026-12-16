@@ -36,6 +36,9 @@
 //   products <cols> <n_used> <ns>   with a pad line: the host's cost of the products reading weights, made once
 //   product <...>            for the run, for every node alike, before they started (model/run/pad.h, MatmulCosts:
 //                            its lines); a node whose plan has none measures its own when it loads a shard
+//   ops <cols> <over> <sw>   with a pad line: the host's cost of the other ops and of the work outside graphs, ns an
+//   op <...>                 instruction, made with the products' (model/run/pad.h, OpCosts: its lines); needed (a
+//                            node cannot measure it alone: steps of a shard of each stage)
 //   calibrated <text>        where and how they were made: the CPU, its core's other thread, the clock (a node
 //                            logs it)
 //   graph_cap <MiB>|none     the most a node keeps of its steps' graphs (model/run/runner.h, graph_cap;
@@ -83,6 +86,7 @@ struct RunPlan {
 	base::Device dev;			// pad, cache_kib, core, storage_mbs and storage_ms lines
 	std::vector<std::string> products;	// the products and product lines, as they are (a node reads them:
 						// model/run/pad.h, MatmulCosts::parse)
+	std::vector<std::string> ops;		// the ops and op lines, as they are (OpCosts::parse)
 	std::string calibrated;		// the calibrated line's text
 	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none
 	std::vector<int> division;	// the division line's first layers of stages 1 to G - 1; empty: none

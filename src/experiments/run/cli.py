@@ -18,7 +18,7 @@ from experiments import BUILD, MODEL, model_tag
 from experiments.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
 from experiments.run.measure import budget_of, in_flight_of
-from experiments.run.placement import default_cpus, refusal
+from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
 from experiments.run.report import load_seen, report, seen_from_files, write_counts
 
@@ -254,21 +254,18 @@ def switches(a):
 
 
 def cpus_of(a):
-    """a.cpus, the default unless given, checked (one thread of a core); a.cpus_why says where it came from"""
+    """a.cpus, the default unless given, checked (CPUs this host has); a.cpus_why says where it came from"""
     from emulator import cgroup
     from emulator.cpus import topology
     try:
         if a.cpus is None:
             a.cpus, a.cpus_why = default_cpus(topology(parse_list(cgroup.limits()[0])))
         cpus = parse_list(a.cpus)
-        core_of = topology(cpus)
+        topology(cpus)
     except (OSError, ValueError) as e:
         sys.exit(f"{PROG}: --cpus {a.cpus}: {e}")
     if not cpus:
         sys.exit(f"{PROG}: --cpus: no CPUs")
-    why = refusal(cpus, core_of)
-    if why:
-        sys.exit(f"{PROG}: {why}")
 
 
 def node_memory(a):

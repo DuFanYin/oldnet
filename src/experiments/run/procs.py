@@ -52,13 +52,14 @@ def pin_runner(node_cpus):
     return f"  the run itself (polling, MemoryWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
 
 
-def products(a, rec, tries=30):
-    """The products' costs (model/run/pad.h, MatmulCosts) for the plan: measured once for the run, for every node
-    alike, before any starts and before the emulator's burners do (pad-bench --calibrate: every kind of weights the
-    layout's shards hold), on one of the nodes' cores whose two threads were idle the second before
-    (calibration_core(): neither over harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and
-    looks again, and after tries it refuses the run. The plan's lines: products, product, and calibrated, which
-    says where and at what clock they were made."""
+def calibrate(a, rec, tries=30):
+    """The products' costs (model/run/pad.h, MatmulCosts) and the other ops' (OpCosts) for the plan: measured once for
+    the run, for every node alike, before any starts and before the emulator's burners do (pad-bench --calibrate:
+    every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage), on one of
+    the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
+    harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
+    refuses the run. The plan's lines: products, product, ops, op, and calibrated, which says where and at what clock
+    they were made."""
     from emulator.cpus import sibling
     from emulator.harness import SIBLING_BUSY
     from emulator.stats import CPU_FIELDS, proc_stat
@@ -104,7 +105,7 @@ def products(a, rec, tries=30):
         t1 = proc_stat()
         avg = freq(c, "cpuinfo_avg_freq") or freq(c, "scaling_cur_freq")
         if p.returncode != 0:
-            raise SystemExit(f"experiments.run: the products' costs: {' '.join(cmd)}: exit {p.returncode}\n{p.stderr}")
+            raise SystemExit(f"experiments.run: the device's costs: {' '.join(cmd)}: exit {p.returncode}\n{p.stderr}")
         during = busy(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
         if during > SIBLING_BUSY:
             seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
@@ -114,9 +115,11 @@ def products(a, rec, tries=30):
             ", locked" if lo is not None and lo == hi else ", not locked")
         made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy the "
                 f"second before, {during:.0%} meanwhile), {clock}")
-        rec.log(f"  the products' costs, for every node: {made}; {p.stderr.strip().splitlines()[-1][:200]}...")
+        for line in p.stderr.splitlines():
+            if line.startswith(("products of", "ops of")):      # what pad-bench measured, of each table
+                rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
         return [line for line in p.stdout.splitlines() if line.strip()] + [made]
-    raise SystemExit(f"experiments.run: the products' costs not measured in {tries} tries: {seen}")
+    raise SystemExit(f"experiments.run: the device's costs not measured in {tries} tries: {seen}")
 
 
 class LogWriter:
@@ -286,7 +289,7 @@ def place_of(a, d, rec):
     if a.topology != "star":
         cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
                      leaves=domains_of(slot, count, a.N, a.domain_size, len(a.prompt)))
-    costs = products(a, rec)       # before the emulator's burners are up
+    costs = calibrate(a, rec)      # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         topo = st["topo"]
         if [x["cpus"] for x in topo["nodes"]] != [x["cpus"] for x in pre["nodes"]]:

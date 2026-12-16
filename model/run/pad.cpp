@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -14,6 +15,7 @@
 #include "base/clock.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
+#include "model/graph/graph.h"
 
 using namespace base;
 
@@ -226,6 +228,146 @@ const MatmulCosts::Kind *MatmulCosts::find_kind(const Kind &o) const
 		if (k.type == o.type && k.buft == o.buft && k.k == o.k && k.experts == o.experts)
 			return &k;
 	return nullptr;
+}
+
+std::string OpCosts::kind_of(const ggml_tensor *t)
+{
+	std::string k = ggml_op_name(t->op);
+	if (t->op == GGML_OP_UNARY)
+		k += std::string(".") + ggml_unary_op_name(ggml_get_unary_op(t));
+	else if (t->op == GGML_OP_GLU)
+		k += std::string(".") + ggml_glu_op_name(ggml_get_glu_op(t));
+	else if (const char *c = custom_op_name(t))
+		k += std::string(".") + c;
+	k += std::string(":") + ggml_type_name(t->type);
+	if (t->src[0])
+		k += std::string(":") + ggml_type_name(t->src[0]->type);
+	return k;
+}
+
+double OpCosts::at(const std::string &kind, int T) const
+{
+	const auto it = kinds.find(kind);
+	if (it == kinds.end())
+		die("an op %s: the ops' costs have no such kind (measured on the steps of a shard of each stage)", kind.c_str());
+	if (T < 1 || T > (int)it->second.size())
+		die("an op %s in a step of %d tokens: its costs were measured for 1 to %zu", kind.c_str(), T, it->second.size());
+	return it->second[T - 1];
+}
+
+std::string OpCosts::str() const
+{
+	std::string s;
+	char buf[64];
+	for (const auto &[kind, v] : kinds) {
+		s += (s.empty() ? "" : "; ") + kind + ":";
+		for (double x : v) {
+			snprintf(buf, sizeof(buf), " %.3f", x);
+			s += buf;
+		}
+	}
+	snprintf(buf, sizeof(buf), "; outside graphs %.3f; an op alone %llu instructions", sw, (unsigned long long)over);
+	return "ns an instruction, by tokens from 1: " + s + buf;
+}
+
+std::vector<std::string> OpCosts::lines() const
+{
+	std::vector<std::string> out;
+	char buf[64];
+	snprintf(buf, sizeof(buf), "ops %d %llu %.17g", cols, (unsigned long long)over, sw);
+	out.push_back(buf);
+	for (const auto &[kind, v] : kinds) {
+		std::string l = "op " + kind;
+		for (double x : v) {
+			snprintf(buf, sizeof(buf), " %.17g", x);
+			l += buf;
+		}
+		out.push_back(l);
+	}
+	return out;
+}
+
+bool OpCosts::parse(const std::vector<std::string> &ls, std::string &why)
+{
+	*this = {};
+	for (size_t i = 0; i < ls.size(); i++) {
+		std::istringstream in(ls[i]);
+		std::string what, more;
+		in >> what;
+		if (what == "ops") {
+			unsigned long long o = 0;
+			if (i != 0 || !(in >> cols >> o >> sw) || in >> more || cols < 1 || sw < 0) {
+				why = "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " + ls[i];
+				return false;
+			}
+			over = o;
+			continue;
+		}
+		std::string kind;
+		if (i == 0 || what != "op" || !(in >> kind)) {
+			why = "after ops, op <kind> <numbers>: " + ls[i];
+			return false;
+		}
+		std::vector<double> v(cols);
+		bool ok = true;
+		for (double &x : v)
+			ok = ok && (in >> x) && x >= 0;
+		if (!ok || in >> more) {
+			why = "an op line without " + std::to_string(cols) + " numbers of 0 or more: " + ls[i];
+			return false;
+		}
+		if (!kinds.emplace(kind, std::move(v)).second) {
+			why = "a kind given twice: " + ls[i];
+			return false;
+		}
+	}
+	if (cols < 1) {
+		why = "no ops line";
+		return false;
+	}
+	return true;
+}
+
+OpCosts OpSamples::least(const std::vector<OpSamples> &runs, int cols, uint64_t over_cpu)
+{
+	OpCosts t;
+	t.cols = cols;
+	uint64_t over = UINT64_MAX;
+	for (const OpSamples &r : runs)
+		over = std::min(over, r.over);
+	t.over = over == UINT64_MAX ? 0 : over;
+	// ns an instruction of a sum, beyond running each op alone; < 0: no instruction beyond
+	auto ns = [](const Sum &s, uint64_t o_cpu, uint64_t o_instr) {
+		const uint64_t c = s.cpu > s.n * o_cpu ? s.cpu - s.n * o_cpu : 0;
+		const uint64_t i = s.instr > s.n * o_instr ? s.instr - s.n * o_instr : 0;
+		return i ? (double)c / (double)i : -1.0;
+	};
+	std::map<std::string, std::map<int, double>> best;
+	double sw = -1;
+	for (const OpSamples &r : runs) {
+		for (const auto &[key, s] : r.ops)
+			if (const double x = ns(s, over_cpu, t.over); x >= 0) {
+				auto [it, fresh] = best[key.first].emplace(key.second, x);
+				if (!fresh)
+					it->second = std::min(it->second, x);
+			}
+		if (const double x = ns(r.sw, 0, 0); x >= 0 && (sw < 0 || x < sw))
+			sw = x;
+	}
+	t.sw = std::max(sw, 0.0);
+	for (const auto &[kind, by_T] : best) {
+		std::vector<double> v(cols);
+		for (int T = 1; T <= cols; T++) {
+			int d = INT32_MAX;
+			for (const auto &[u, x] : by_T)	// the nearest T measured, the lower on a tie
+				if (std::abs(u - T) < d) {
+					d = std::abs(u - T);
+					v[T - 1] = x;
+				}
+		}
+		t.kinds[kind] = std::move(v);
+	}
+	return t;
 }
 
 // CPU of computing t alone, in the graph one (of one node)
@@ -456,13 +598,20 @@ void CpuPad::add(uint64_t ns)
 	n.pad_ns += ns;
 }
 
+void CpuPad::marks()
+{
+	mark = thread_instructions();
+	cpu_mark = thread_cpu_ns();
+	marked = true;
+}
+
 void CpuPad::resume()
 {
 	due = start = mono_ns();
 	waits = 0;
 	if (core)
 		core->low_from(start);
-	mark = thread_cpu_ns();
+	marks();
 }
 
 void CpuPad::begin()
@@ -472,20 +621,27 @@ void CpuPad::begin()
 
 void CpuPad::point()
 {
-	const uint64_t now = thread_cpu_ns();
-	if (on() && mark && now > mark) {
-		due += now - mark;	// the work itself, which is not on the wall clock
-		add((uint64_t)(dev.sw * (now - mark)));
+	const uint64_t i = thread_instructions(), c = thread_cpu_ns();
+	if (on() && marked && i > mark) {
+		if (samples) {
+			samples->sw.n++;
+			samples->sw.cpu += c > cpu_mark ? c - cpu_mark : 0;
+			samples->sw.instr += i - mark;
+		} else {
+			const uint64_t host = (uint64_t)(op_costs.sw * (double)(i - mark));
+			due += host;	// the work itself, at what its instructions cost the host
+			add((uint64_t)(dev.sw * (double)host));
+		}
 	}
-	mark = thread_cpu_ns();
+	marks();
 }
 
 void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 {
 	const uint64_t now = thread_cpu_ns();
-	if (mark && now > mark)
-		n.storage_cpu_ns += now - mark;
-	mark = now;
+	if (marked && now > cpu_mark)
+		n.storage_cpu_ns += now - cpu_mark;
+	marks();
 	const uint64_t ns = dev.storage.ns(ops, bytes);
 	n.storage_ops += ops;
 	n.storage_bytes += bytes;
@@ -501,16 +657,16 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 		if (until > now_w)
 			sleep_ns(until - now_w);
 		storage_free = until;
-		mark = thread_cpu_ns();
+		marks();
 	}
 }
 
 uint64_t CpuPad::storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 {
 	const uint64_t now = thread_cpu_ns();
-	if (mark && now > mark)
-		n.storage_cpu_ns += now - mark;
-	mark = now;
+	if (marked && now > cpu_mark)
+		n.storage_cpu_ns += now - cpu_mark;
+	marks();
 	const uint64_t ns = dev.storage.ns(ops, bytes);
 	n.storage_ops += ops;
 	n.storage_bytes += bytes;
@@ -538,23 +694,30 @@ void CpuPad::wait_storage(uint64_t ready)
 		n.storage_wait_ns += ready - now;
 		sleep_ns(ready - now);
 	}
-	mark = thread_cpu_ns();
+	marks();
 }
 
 void CpuPad::work(uint64_t bytes)
 {
-	const uint64_t now = thread_cpu_ns();
-	if (on() && mark && now > mark) {
-		const uint64_t cpu = now - mark;
-		cache.cap = dev.cache;
-		cache.fill(bytes);
-		if (bytes) {
-			n.cold_ops++;
-			n.cold_bytes += bytes;
+	const uint64_t i = thread_instructions(), c = thread_cpu_ns();
+	if (on() && marked && i > mark) {
+		const uint64_t cpu = c > cpu_mark ? c - cpu_mark : 0;
+		if (samples) {
+			samples->sw.n++;
+			samples->sw.cpu += cpu;
+			samples->sw.instr += i - mark;
+		} else {
+			const uint64_t host = (uint64_t)(op_costs.sw * (double)(i - mark));
+			cache.cap = dev.cache;
+			cache.fill(bytes);
+			if (bytes) {
+				n.cold_ops++;
+				n.cold_bytes += bytes;
+			}
+			charge(cpu, host + (uint64_t)(dev.sw * (double)host), 0, bytes);
 		}
-		charge(cpu, cpu + (uint64_t)(dev.sw * cpu), 0, bytes);
 	}
-	mark = thread_cpu_ns();
+	marks();
 }
 
 uint64_t CpuPad::settle()
@@ -595,7 +758,7 @@ uint64_t CpuPad::settle()
 	waits = 0;
 	if (core)
 		core->low_none();
-	mark = thread_cpu_ns();
+	marks();
 	return woke - now;
 }
 
@@ -617,14 +780,28 @@ std::string CpuPad::calibrate(ggml_backend_t be, int cols, int n_used, const std
 	SiblingLoad sib;
 	sib.start();
 	costs = MatmulCosts::measure(be, products(), cols, n_used, stop);
-	mark = thread_cpu_ns();
+	marks();
 	return sib.line();
+}
+
+std::string CpuPad::use(const OpCosts &table, int cols)
+{
+	op_costs = table;
+	marks();
+	if (!on())
+		return "";
+	if (thread_instructions_fd() < 0)
+		return "the host counts no instructions of this thread (kernel.perf_event_paranoid above 2), by which the ops "
+		       "are charged";
+	if (table.cols < cols)
+		return "steps of up to " + std::to_string(cols) + " tokens, the ops' costs up to " + std::to_string(table.cols);
+	return "";
 }
 
 std::string CpuPad::use(const MatmulCosts &table, int cols, int n_used)
 {
 	costs = table;
-	mark = thread_cpu_ns();
+	marks();
 	if (!on())
 		return "";
 	if (table.cols < cols || table.n_used < n_used)
@@ -757,7 +934,7 @@ uint64_t CpuPad::charge(uint64_t host, uint64_t compute, uint64_t over, uint64_t
 	return pad;
 }
 
-void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between)
+void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, YieldPoint *between)
 {
 	if (!on()) {
 		if (between)
@@ -778,7 +955,7 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between)
 		    "padded as compute (the CPU is emulated: the weights in the node's own memory)");
 	cache.cap = dev.cache;
 	// op by op, the same ops in the same order: the same numbers. Running one op alone costs some CPU
-	// beyond the op (the least seen on ops that do nothing), which is not padded.
+	// beyond the op (the table's, the least seen on ops that do nothing), which is not padded.
 	for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
 		if (between && i > 0 && between->wanted())
 			between->give();
@@ -786,21 +963,34 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between)
 		ggml_graph_clear(one);
 		ggml_graph_add_node(one, t);
 		const uint64_t m0 = trace && meter ? meter() : 0, due0 = due;
+		const uint64_t i0 = thread_instructions();
 		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns();
 		if (ggml_backend_graph_compute(be, one) != GGML_STATUS_SUCCESS)
 			die("compute failed");
 		const uint64_t cpu = thread_cpu_ns() - c0;
 		const uint64_t wall = mono_ns() - w0;
+		const uint64_t instr = thread_instructions() - i0;
 		OpTrace *op = nullptr;
 		if (trace) {
-			trace->push_back({ t->op, t->name, false, 0, 0, cpu, wall, 0, 0, 0, meter ? meter() - m0 : 0 });
+			trace->push_back({ t->op, t->name, false, 0, 0, cpu, wall, 0, 0, 0, meter ? meter() - m0 : 0, instr });
 			op = &trace->back();
 		}
 		const bool empty = t->op == GGML_OP_NONE || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW ||
 				   t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;	// no work, only metadata
+		const bool product = (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && weights.count(t->src[0]);
+		if (samples) {	// measured, not charged
+			if (empty)
+				samples->over = std::min(samples->over, instr);
+			else if (!product) {
+				OpSamples::Sum &s = samples->ops[{ OpCosts::kind_of(t), T }];
+				s.n++;
+				s.cpu += cpu;
+				s.instr += instr;
+			}
+			continue;
+		}
 		if (empty) {
-			op_overhead = std::min(op_overhead, cpu);
-			due += cpu;
+			due += costs.over;
 			if (op)
 				op->device = due - due0;
 			continue;
@@ -811,21 +1001,19 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between)
 			n.cold_ops++;
 			n.cold_bytes += cold;
 		}
-		const bool product = (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && weights.count(t->src[0]);
-		uint64_t over, compute;
+		const uint64_t over = costs.over;
+		uint64_t compute;
 		if (product) {
 			// calibrated: its host CPU, which carries how fast the host's memory gave it its weights, is
 			// not used
-			over = costs.over;
 			compute = product_compute(t, &bytes);
 			n.mm_bytes += bytes;
-			n.pad_ops_ns += charge(cpu > over ? cpu - over : 0, compute, over, cold);
 		} else {
-			over = std::min(cpu, op_overhead == UINT64_MAX ? 0 : op_overhead);
-			const uint64_t work = cpu - over;
-			compute = work + (uint64_t)(dev.ops * work);
-			n.pad_ops_ns += charge(work, compute, over, cold);
+			// by its instructions: its host CPU, more when the host is busy, is not used either
+			const double host = op_costs.at(OpCosts::kind_of(t), T) * (double)(instr > op_costs.over ? instr - op_costs.over : 0);
+			compute = (uint64_t)(host + dev.ops * host);
 		}
+		n.pad_ops_ns += charge(cpu > over ? cpu - over : 0, compute, over, cold);
 		if (op) {
 			op->product = product;
 			op->bytes = bytes;
@@ -835,7 +1023,7 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between)
 			op->device = due - due0;
 		}
 	}
-	mark = thread_cpu_ns();
+	marks();
 }
 
 }	// namespace model

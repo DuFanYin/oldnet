@@ -87,11 +87,13 @@ constexpr size_t GRAPH_NODES = 4096;	// a graph of a step's, at most
 struct Runner::StepClock {
 	CpuPad &pad;
 	StepTimes t;			// the step under way's (put aside while it lets the CPU go)
+	int T = 0;			// ... its tokens
 
 	explicit StepClock(CpuPad &p) : pad(p) {}
-	void begin()			// a step begins: the device's cache is empty (what ran between steps took it)
+	void begin(int T_)		// a step of T_ tokens begins: the device's cache is empty (what ran between steps took it)
 	{
 		t = {};
+		T = T_;
 		pad.n = {};
 		pad.resume();
 		pad.begin();
@@ -103,7 +105,7 @@ struct Runner::StepClock {
 	{
 		pad.point();
 		const uint64_t t1 = mono_ns();
-		pad.compute(be, gf, between);
+		pad.compute(be, gf, T, between);
 		t.build += t1 - t0;
 		t.compute += mono_ns() - t1 - away;
 		t.graphs++;
@@ -114,15 +116,17 @@ struct Runner::StepClock {
 	struct Suspension {
 		StepClock &c;
 		const StepTimes mine;
+		const int T;
 		const PadCounts padded;
 		uint64_t *away;
 		const uint64_t t0;
 		explicit Suspension(StepClock &c_, uint64_t *away_ = nullptr)
-			: c(c_), mine(c_.t), padded(c_.pad.n), away(away_), t0(mono_ns()) {}
+			: c(c_), mine(c_.t), T(c_.T), padded(c_.pad.n), away(away_), t0(mono_ns()) {}
 		~Suspension()
 		{
 			const uint64_t w = mono_ns() - t0;
 			c.t = mine;
+			c.T = T;
 			c.pad.n = padded;
 			c.pad.resume();
 			c.t.wait += w;
@@ -177,14 +181,14 @@ struct Runner::StepClock {
 		pad.work(f());
 		pad.settle();
 	}
-	// a graph outside a step (the head's rows): its inputs set, computed on be, its results read, padded as a step's
-	// work and settled before they go out
-	void alone(ggml_backend_t be, ggml_cgraph *gf, const std::function<void()> &set, const std::function<void()> &get)
+	// a graph outside a step (the head's rows, on T_ tokens' input): its inputs set, computed on be, its results read,
+	// padded as a step's work and settled before they go out
+	void alone(ggml_backend_t be, ggml_cgraph *gf, int T_, const std::function<void()> &set, const std::function<void()> &get)
 	{
 		pad.resume();
 		set();
 		pad.point();
-		pad.compute(be, gf);
+		pad.compute(be, gf, T_);
 		get();
 		pad.point();
 		pad.settle();
@@ -744,7 +748,7 @@ void Runner::step(SequenceState &st, const StepInput &in, StepOutput &out, Commu
 	ComputingExecutor live(*this);
 	SizingExecutor sized(*this, sizing);
 	StepExecutor &x = sizing ? static_cast<StepExecutor &>(sized) : static_cast<StepExecutor &>(live);
-	clock->begin();
+	clock->begin(in.T);
 	out_probes.clear();
 	cache->cap = graph_cap;
 	s.keep = x.keeps(s);
@@ -864,7 +868,7 @@ void Runner::head(const float *input, int T, std::vector<float> &logits)
 		head_probes = probes;
 	}
 	BuiltGraph &b = *head_built;
-	clock->alone(be, b.gf, [&] { ggml_backend_tensor_set(b.in[IN_CUR], input, 0, ggml_nbytes(b.in[IN_CUR])); },
+	clock->alone(be, b.gf, T, [&] { ggml_backend_tensor_set(b.in[IN_CUR], input, 0, ggml_nbytes(b.in[IN_CUR])); },
 		     [&] {
 			     get(b.outs[0], logits);
 			     keep_probes(b);

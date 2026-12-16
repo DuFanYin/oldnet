@@ -36,7 +36,8 @@ plan's pad, cache_kib, storage_mbs, storage_ms, socket_max and link_mbit lines, 
 hardware threads of --cpus shared in turn (placement.py): no bandwidth cap (the padding charges the
 device's memory), a burner on each thread, a stage's nodes spread evenly over the threads (place()), no rows
 more than needed; --cpus by default one thread of each core of CCD 0-2 but core 0 (of the container's
-CPUs), and never both threads of a core. Checked before the nodes start; network.json says which process runs
+CPUs), both threads of a core if given (the device's time charged by calibrated costs, a busy core only makes
+steps end late). Checked before the nodes start; network.json says which process runs
 in which of the emulator's nodes. Emulated, the run itself (its polling, MemoryWatch) is pinned to the container's CPUs
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 644 processes emulated,

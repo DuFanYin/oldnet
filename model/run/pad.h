@@ -2,8 +2,10 @@
 // with the device's numbers (base/device.h, from the plan), and an op taking as long as its slowest resource
 // (roofline()). Compute: a product reading weights, the device's factor (1 + ops) times what it costs the host
 // with its weights in a core's cache, measured once for a run (MatmulCosts: use()) or by the node (calibrate());
-// any other op, the factor times this thread's CPU for it; the rest of its work (building graphs, handling
-// results), 1 + sw times its CPU. Memory: the bytes an op reads and writes that are not in the device's cache
+// any other op, the factor times what the instructions it retires cost the host with its data in a core's cache
+// (OpCosts, measured once for a run); the rest of its work (building graphs, handling results), 1 + sw times what its
+// instructions cost so. Not the thread's CPU: that is more when the host is busy (the core's other thread, the
+// memory). Memory: the bytes an op reads and writes that are not in the device's cache
 // (DeviceCache) at its bandwidth. Storage: a read from the device's storage on this thread (a table's rows) waits the storage's
 // latency and its bytes at its rate; its CPU, the kernel's work standing in for the storage, is not compute.
 // With the CPU emulated, graphs run op by op, the same ops in the same order: the same numbers.
@@ -57,6 +59,7 @@ struct OpTrace {
 	uint64_t compute = 0;			// the device's compute for it
 	uint64_t device = 0;			// the device's time charged for it
 	uint64_t moved = 0;			// the meter's bytes over the op (0 without a meter)
+	uint64_t instr = 0;			// the instructions it retired on the host (base::thread_instructions)
 };
 
 // Between two ops of a graph, the step computing it may let the CPU go to another state's step and take it
@@ -134,6 +137,43 @@ struct MatmulCosts {
 				    int n_used, const std::function<bool()> &stop = {});
 };
 
+// The host's cost of the ops that are not products reading weights, and of the work outside graphs, by the
+// instructions they retire in user mode (base::thread_instructions): ns an instruction on a core whose other thread is
+// idle, the op's data in its cache (the least of several runs; its host's waits for memory are not compute: the
+// device's memory is charged apart). By kind (kind_of: the ggml op, its sub-op, the types of its result and its first
+// input) and by the tokens of the step, 1 to cols (as the products by columns). Made once for a run, before its nodes
+// start, with the products' (the plan's ops and op lines, runtime/run_plan.h: experiments.run, pad-bench
+// --calibrate), from steps of a shard of each stage (OpSamples).
+struct OpCosts {
+	int cols = 0;			// steps of 1 to cols tokens (0: no table)
+	uint64_t over = 0;		// instructions of running an op alone (the least on ops that do nothing)
+	double sw = 0;			// ns an instruction of the work outside graphs
+	std::map<std::string, std::vector<double>> kinds;	// [T - 1]: ns an instruction in a step of T tokens
+	static std::string kind_of(const ggml_tensor *t);	// e.g. "UNARY.SILU:f32:f32"
+	double at(const std::string &kind, int T) const;	// not in the table: it dies (nothing is guessed)
+	std::string str() const;	// for a log
+	// "ops <cols> <instructions of an op alone> <ns an instruction outside graphs>", then a line a kind, "op <kind>
+	// <ns an instruction at 1 token> ... <at cols>"
+	std::vector<std::string> lines() const;
+	bool parse(const std::vector<std::string> &lines, std::string &why);	// false, and why, if not one
+};
+
+// What CpuPad saw while it measured (samples set, nothing charged): of each kind of op at each step's tokens, its
+// ops, their CPU and their instructions, summed; of the work outside graphs, its CPU and instructions; the
+// least instructions of an op that does nothing. least() makes the table of several runs of the same steps.
+struct OpSamples {
+	struct Sum {
+		uint64_t n = 0, cpu = 0, instr = 0;
+	};
+	std::map<std::pair<std::string, int>, Sum> ops;
+	Sum sw;
+	uint64_t over = UINT64_MAX;
+	// Each kind at each T its least ns an instruction over the runs, beyond running an op alone (over_cpu ns of CPU:
+	// MatmulCosts::over; the runs' least instructions): steps of 1 to cols tokens; a T a kind was not seen at takes
+	// the nearest T's. Of the work outside graphs, the least too.
+	static OpCosts least(const std::vector<OpSamples> &runs, int cols, uint64_t over_cpu);
+};
+
 // How busy the other hardware thread of the core this thread runs on was between start() and line()
 // (/proc/stat, in the kernel's ticks of 10 ms)
 struct SiblingLoad {
@@ -153,6 +193,9 @@ struct CpuPad {
 	std::function<uint64_t()> meter;	// a count of bytes moved to and from memory, read around each op
 						// for the trace, if set (resctrl's mbm_total_bytes)
 	MatmulCosts costs;		// calibrate()'s, or use()'s
+	OpCosts op_costs;		// use()'s
+	// set: the ops' and the work's CPU and instructions summed into it, nothing charged (OpCosts measured)
+	OpSamples *samples = nullptr;
 	// the device's one core (none: the compute has it to itself): its work from resume() to settle() is low work there
 	// (CpuPad's device time but the storage's waits), which settle() waits the end of
 	base::SharedCore *core = nullptr;
@@ -173,14 +216,17 @@ struct CpuPad {
 	// same every time it runs.
 	std::string calibrate(ggml_backend_t be, int cols, int n_used, const std::function<bool()> &stop = {});
 	std::string use(const MatmulCosts &table, int cols, int n_used);
-	// whole, or op by op with padding; between ops, between's (if any). Whole, between is asked from ggml's
-	// abort callback on be, which is set for the compute (a CPU backend of one thread: ggml calls it after
+	// ... and the other ops' and the work's (the plan's, or measured: OpSamples): what is wrong, "" if nothing (steps of
+	// up to cols tokens; the host counting this thread's instructions)
+	std::string use(const OpCosts &table, int cols);
+	// whole, or op by op with padding, in a step of T tokens; between ops, between's (if any). Whole, between is asked
+	// from ggml's abort callback on be, which is set for the compute (a CPU backend of one thread: ggml calls it after
 	// each op and the other threads would wait in a barrier meanwhile), and never aborts. An op that reads a
 	// file mapping (weights mapped, model-check's mmap mode) would pad its page faults, the kernel reading the
 	// file, as compute: with the CPU emulated, none may (it dies)
-	void compute(ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between = nullptr);
+	void compute(ggml_backend_t be, ggml_cgraph *gf, int T, YieldPoint *between = nullptr);
 	void begin();			// a step begins: the cache is empty (what ran between steps took it)
-	void point();			// pads this thread's CPU work since the last point or graph (sw)
+	void point();			// pads this thread's work since the last point or graph (sw), by its instructions
 	// Reads of the device's storage, ops of them, bytes in all, done on this thread since the last point,
 	// in host_ns of wall clock: its CPU is not padded, and the device waits dev.storage for it (added to when
 	// the work is due; the CPU not emulated, slept now, less host_ns), after what its storage was given before
@@ -192,12 +238,12 @@ struct CpuPad {
 	uint64_t storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns);
 	// the device waits until then (a read ahead done; the CPU not emulated, slept now). Call point() before.
 	void wait_storage(uint64_t ready);
-	// The CPU since the last point was work on bytes of memory outside a graph (a state saved or loaded: what
+	// The work since the last point was on bytes of memory outside a graph (a state saved or loaded: what
 	// it reads and writes): padded as an op on them (sw), all of them read from the device's memory
 	void work(uint64_t bytes);
 	void resume();			// another thread ran meanwhile (a step that waited at an all-reduce goes
 					// on; the Runner, and so this, is shared by its requests' threads):
-					// this thread's CPU counts from now, and the work is due from now
+					// this thread's work counts from now, and the work is due from now
 	uint64_t settle();		// waits until the work so far is due (before its result goes out); the
 					// ns it waited. Until the next resume() it does no work (on the core: none)
 
@@ -205,12 +251,13 @@ private:
 	std::unordered_set<const ggml_tensor *> weights;	// products reading them are calibrated
 	bool mapped = false;			// some of them are in a file mapping
 	DeviceCache cache;
-	uint64_t mark = 0;			// this thread's CPU time at the last point
+	bool marked = false;			// since resume() (or a table taken): what this thread does counts
+	uint64_t mark = 0, cpu_mark = 0;	// its instructions and its CPU time at the last point
+	void marks();				// ... now
 	uint64_t due = 0;			// when the work so far would be done on the device
 	uint64_t start = 0;			// ... from when (resume, settle)
 	uint64_t waits = 0;			// ... of it, waiting for the device's storage (not on its core)
 	uint64_t storage_free = 0;		// when the device's storage has done the reads it was given
-	uint64_t op_overhead = UINT64_MAX;	// CPU of running one op alone, beyond the op (least seen)
 	ggml_context *one_ctx = nullptr;	// a graph of one op
 	ggml_cgraph *one = nullptr;
 	// of the weights, those a product may read: any, a vector too (the shared expert's gate is one row, and once

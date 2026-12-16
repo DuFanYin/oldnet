@@ -1,10 +1,11 @@
 """Where an emulated run's processes go: which of the emulator's nodes (each pinned to one thread) each node process
 runs in, how many of the emulator's nodes to bring up, the threads the run itself keeps to. A node needs its thread a
 few percent of a step (its padding is slept, model/run/pad.h), so a stage's nodes are spread evenly over the threads
-(place()); a burner on each thread, which slows the core's other thread, so never both threads of a core in --cpus
-(refusal()), by default one thread of each core of CCDS but the container's first (left to the run itself and the
-host). Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)} (emulator.cpus.topology()), so that
-they can be tried on any."""
+(place()); a burner on each thread, which slows the core's other thread. By default one thread of each core of CCDS
+but the container's first (left to the run itself and the host); both threads of a core if given: the device's time
+is charged by calibrated costs, not by the host's CPU (model/run/pad.h), so a busy core only makes steps end later
+than due, which the report says. Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)}
+(emulator.cpus.topology()), so that they can be tried on any."""
 from fractions import Fraction
 
 from emulator.stats import fmt_list
@@ -25,18 +26,6 @@ def default_cpus(core_of):
             mine.setdefault(core_of[c], c)
     return fmt_list(mine.values()), (f"the default: one thread of each core of CCD {fmt_list(CCDS)} but the first, "
                                      f"of the container's CPUs")
-
-
-def refusal(cpus, core_of):
-    """why the threads cpus cannot carry the nodes (core_of: their {cpu: (ccd, core)}), or None"""
-    by_core = {}
-    for c in sorted(set(cpus)):
-        by_core.setdefault(core_of[c], []).append(c)
-    both = [fmt_list(v) for v in by_core.values() if len(v) > 1]
-    if both:
-        return (f"--cpus holds both threads of {len(both)} core(s) ({'; '.join(both[:6])}): a burner or a node on a "
-                f"core's other thread slows a node's CPU work; give one thread of each core")
-    return None
 
 
 def emulated_nodes(n, threads):
@@ -111,8 +100,8 @@ def runner_cpus(allowed, nodes, core_of):
 
 
 def calibration_core(cpus, busy, sibling_of, bar):
-    """Of cpus (one thread of each of the nodes' cores), the one to measure the products' costs on before the nodes
-    start (procs.products()): the one whose core was the least busy (the busier of its two threads; busy: {cpu:
+    """Of cpus (the nodes' threads), the one to measure the device's costs on before the nodes start
+    (procs.calibrate()): the one whose core was the least busy (the busier of its two threads; busy: {cpu:
     share}), if neither of its threads was busier than bar; None if no core was so quiet"""
     quiet = [(max(busy.get(c, 0), busy.get(sibling_of.get(c), 0)), c) for c in cpus]
     quiet = [(b, c) for b, c in quiet if b <= bar]

@@ -29,6 +29,8 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	std::string why;
 	if (!plan.products.empty() && !costs.parse(plan.products, why))
 		die("the plan's products' costs: %s", why.c_str());
+	if (!plan.ops.empty() && !op_costs.parse(plan.ops, why))
+		die("the plan's ops' costs: %s", why.c_str());
 	th = std::thread([this] { run(); });
 }
 
@@ -175,6 +177,15 @@ void ShardSlot::read(const Ask &a)
 		snprintf(took, sizeof(took), " in %.2f s", (now_ns() - c0) / 1e9);
 		told = std::string("calibrated here, the plan having none,") + took + " on " + sib + ", the host's in its "
 			"cache: " + runner->pad.costs.str();
+	}
+	// the other ops' and the work's (by their instructions): the plan's, made for every node of the run
+	if (runner->pad.on()) {
+		if (op_costs.cols == 0)
+			die("node: shard %d: the plan has no ops' costs, by which the CPU is emulated (experiments.run: pad-bench "
+			    "--calibrate)", a.shard);
+		const std::string wrong = runner->pad.use(op_costs, plan.set.chunk_len);
+		if (!wrong.empty())
+			die("node: shard %d: the plan's ops' costs: %s", a.shard, wrong.c_str());
 	}
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;

@@ -77,6 +77,7 @@ private:
 	const RunPlan &plan;
 	int id;
 	model::MatmulCosts costs;		// the plan's (none: a node measures its own)
+	model::OpCosts op_costs;		// the plan's (none: a node with the CPU emulated cannot start)
 	ggml_backend_t be;
 	CpuTurns &cpu;
 	Hooks hooks;

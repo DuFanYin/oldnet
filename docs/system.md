@@ -69,7 +69,7 @@ Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has
 | file | what |
 |---|---|
 | `util.h` | fatal errors (`die`) and formatted strings (`strf`) |
-| `clock.h` | the monotonic clock, a thread's CPU time, sleeping |
+| `clock.h` | the monotonic clock, a thread's CPU time and its instructions, sleeping |
 | `device.h` | the device a node stands for: its CPU, memory, cache and storage speeds, its core's network work (`Device`, `StorageSpec`) |
 | `core.h` | the device's one core: its protocol's and kernel's network work first, the compute when none runs (`CoreTimeline`; `SharedCore` for the runtime's threads), which the runtime and the simulator share ([compute.md](compute.md#the-cores-network-work)) |
 | `reduce.h` | an all-reduce's arithmetic, which the compute, the protocol and the simulator share: how partial sums make the sum, how the head's bests make the token, how a sum is cut into slices and put back together |

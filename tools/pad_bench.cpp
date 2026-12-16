@@ -6,18 +6,20 @@
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
 //             [--pad OPS SW GBS --cache-kib KIB] [--storage MBS MS]
 //             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--n-ctx N] [--layers A-B]
-//             [--ops FILE [--meter FILE]] [--graphs FILE]
+//             [--ops FILE [--meter FILE]] [--graphs FILE] [--costs FILE]
 //   pad-bench --model M --layout G P --calibrate [--cols N]
 //
-// --calibrate: the products' costs (model/run/pad.h, MatmulCosts) of every shard of the layout, for steps of up to
-// N tokens (8 unless given), measured once on the CPU it runs on, as the plan's lines (runtime/run_plan.h) on
-// stdout: experiments.run's, made before a run's nodes start, for every node alike. Of each kind of weights the
-// layout's shards hold (their union) only the largest matrix is read. What it measured, where (the CPU, how
-// busy its core's other thread was meanwhile) and in how long go to stderr.
+// --calibrate: the products' costs (model/run/pad.h, MatmulCosts) of every shard of the layout, then the other ops'
+// (OpCosts), for steps of up to N tokens (8 unless given), measured once on the CPU it runs on, as the plan's lines
+// (runtime/run_plan.h) on stdout: experiments.run's, made before a run's nodes start, for every node alike. Of each
+// kind of weights the layout's shards hold (their union) only the largest matrix is read; the other ops are
+// measured on the steps of a shard of each stage (op_samples). What it measured, where (the CPU, how busy its core's
+// other thread was meanwhile) and in how long go to stderr.
 // --pad, --cache-kib, --storage: the device's numbers, as the plan's pad, cache_kib, storage_mbs and
 // storage_ms lines (runtime/run_plan.h; experiments.run writes them from src/emulator/devices.py).
-// The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens) go to stderr, with how busy
-// the other thread of the core it ran on was meanwhile.
+// The products' costs calibrated (CpuPad::calibrate, for steps of up to 8 tokens), and the other ops' (on the
+// shard's own steps, as --calibrate's), go to stderr, with how busy the other thread of the core it ran on was
+// meanwhile; or with --costs, the tables in FILE (--calibrate's lines), as a run's nodes take them from the plan.
 // The shard's layers are its stage's as the runtime divides them (runtime/node/budget.h), or A-B (--layers); its state
 // holds --n-ctx positions (default: the prompt's and the steps'). The model's metadata is dropped before the shard loads,
 // as a node drops it.
@@ -189,9 +191,85 @@ uint64_t fnv(const std::vector<float> &v)
 	return h;
 }
 
+constexpr int RUNS = 3;		// the ops' costs: the least of so many runs of the same steps
+
+// The ops' samples (OpSamples: CpuPad's samples set, nothing charged, nothing slept) of steps of m as a node computes
+// them, each of runs one run: from position 0 steps of 1, 2, ... cols tokens in turn, until each count has been run
+// and two of QSA's blocks are complete (a step that completes one pools it: ops of their own); after each step of a
+// token, the shard's rows of the head on its input (a decode step's). The state cleared before each run; every run
+// the same inputs (token ids, and a stand-in for a node before's hidden state), a state and a Runner of its own.
+void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &runs)
+{
+	std::vector<int> Ts;
+	int n = 0;
+	for (int k = 0; k < cols || n < 2 * m.hp.kpool; k++) {
+		Ts.push_back(k % cols + 1);
+		n += Ts.back();
+	}
+	std::vector<int32_t> tokens(n);
+	for (size_t i = 0; i < tokens.size(); i++)
+		tokens[i] = (int32_t)((i * 7919 + 13) % (uint64_t)m.hp.n_vocab);
+	std::vector<float> hidden((size_t)m.shard.shard_hparams.n_embd * m.shard.shard_hparams.hc * cols);
+	uint32_t x = 12345;
+	for (float &v : hidden) {
+		x = x * 1664525u + 1013904223u;
+		v = ((x >> 8) / 16777216.0f - 0.5f) * 0.2f;
+	}
+	SequenceState st;
+	st.init(m, be, n);
+	Runner r(m, be);
+	r.pad.dev.ops = 1;	// on: op by op
+	Wait ex;
+	ex.P = m.shard.P;
+	StepOutput out;
+	std::vector<float> logits;
+	for (OpSamples &run : runs) {
+		st.clear();
+		r.pad.samples = &run;
+		int done = 0;
+		for (int T : Ts) {
+			StepInput in;
+			in.tokens = tokens.data() + done;
+			in.hidden = m.shard.has_embd ? nullptr : hidden.data();
+			in.T = T;
+			in.again = true;	// run again in the next run
+			r.step(st, in, out, m.shard.P > 1 ? &ex : nullptr);
+			if (T == 1)
+				r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
+			done += T;
+		}
+		r.pad.samples = nullptr;
+	}
+}
+
+// --calibrate, after the products: the other ops' costs (OpCosts) for steps of up to cols tokens, on a shard of each
+// stage (its first: every rank's ops are of the same kinds), loaded as its node loads it (op_samples, RUNS runs; over_cpu
+// the products', MatmulCosts::over); the plan's lines out
+int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int cols, uint64_t over_cpu)
+{
+	const uint64_t t0 = mono_ns();
+	CpuBackend cpu(1);
+	SiblingLoad sib;
+	sib.start();
+	std::vector<OpSamples> runs(RUNS);
+	for (int g = 0; g < st.G(); g++) {
+		Model m;
+		if (!m.load(path, shard_spec(st, P, g, 0, hp.n_vocab), true))
+			die("stage %d's first shard not loaded", g);
+		op_samples(m, cpu.be, cols, runs);
+	}
+	const std::string where = sib.line();
+	const OpCosts t = OpSamples::least(runs, cols, over_cpu);
+	for (const std::string &l : t.lines())
+		printf("%s\n", l.c_str());
+	fprintf(stderr, "ops of a shard of each of the %d stages: %zu kinds, measured in %.2f s on %s: %s\n", st.G(),
+		t.kinds.size(), (mono_ns() - t0) / 1e9, where.c_str(), t.str().c_str());
+	return 0;
+}
+
 // --calibrate: every shard's kinds of weights, as their nodes would load them (Weights::placed), the largest
 // matrix of each kind read (into its node's buffer type), the kinds measured; the plan's lines out
-int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
+MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 {
 	const int G = st.G();
 	const uint64_t t0 = mono_ns();
@@ -239,7 +317,7 @@ int products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 	fprintf(stderr, "products of the %d shards of %d x %d: %zu kinds, %.1f MiB of weights read in %.2f s, measured in "
 		"%.2f s on %s: %s\n", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (mono_ns() - t1) / 1e9,
 		where.c_str(), costs.str().c_str());
-	return 0;
+	return costs;
 }
 
 } // namespace
@@ -253,7 +331,7 @@ int main(int argc, char **argv)
 	bool settle_spin = false;
 	uint64_t start_at = 0, ar_ns = 0;
 	double graph_cap_mib = -1;
-	std::string ops_path, meter_path, graphs_path;
+	std::string ops_path, meter_path, graphs_path, costs_path;
 	int n_ctx = 0, la = -1, lb = -1;
 	bool calibrate = false;
 	int cols = 8;
@@ -305,6 +383,8 @@ int main(int argc, char **argv)
 				die("--layers A-B");
 		} else if (a == "--calibrate")
 			calibrate = true;
+		else if (a == "--costs")
+			costs_path = next();
 		else if (a == "--cols")
 			cols = atoi(next());
 		else
@@ -320,6 +400,8 @@ int main(int argc, char **argv)
 		n_ctx = n_prompt + n_steps + 1;
 	ShardSpec spec;
 	Hparams hp;
+	Stages stages;
+	MatmulCosts made;	// --calibrate's
 	{	// the model's metadata, gone before the shard loads
 		GgufModel g;
 		g.open(model);
@@ -328,8 +410,9 @@ int main(int argc, char **argv)
 		set.n_ctx = n_ctx;
 		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1, 0), Link{}, set,
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
+		stages = b.stages;
 		if (calibrate)
-			return products(g, hp, b.stages, P, cols);
+			made = products(g, hp, b.stages, P, cols);
 		spec = shard_spec(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
@@ -339,6 +422,8 @@ int main(int argc, char **argv)
 		}
 	}
 	malloc_trim(0);
+	if (calibrate)
+		return ops(model, hp, stages, P, cols, made.over);
 
 	const uint64_t l0 = mono_ns();
 	Model m;
@@ -351,11 +436,49 @@ int main(int argc, char **argv)
 	Runner r(m, be);
 	r.pad.dev = dev;
 	r.pad.settle_spin = settle_spin;
-	if (dev.padded()) {
+	if (dev.padded() && !costs_path.empty()) {	// the tables a run's nodes take from the plan
+		FILE *cf = fopen(costs_path.c_str(), "r");
+		if (!cf)
+			die("cannot read %s", costs_path.c_str());
+		std::vector<std::string> mm, oo;
+		char buf[1 << 16];
+		while (fgets(buf, sizeof(buf), cf)) {
+			std::string l = buf;
+			while (!l.empty() && (l.back() == '\n' || l.back() == '\r'))
+				l.pop_back();
+			const std::string w = l.substr(0, l.find(' '));
+			if (w == "products" || w == "product")
+				mm.push_back(l);
+			else if (w == "ops" || w == "op")
+				oo.push_back(l);
+		}
+		fclose(cf);
+		MatmulCosts mc;
+		OpCosts oc;
+		std::string why;
+		if (!mc.parse(mm, why) || !oc.parse(oo, why))
+			die("%s: %s", costs_path.c_str(), why.c_str());
+		std::string wrong = r.pad.use(mc, CHUNK, hp.n_used);
+		if (wrong.empty())
+			wrong = r.pad.use(oc, CHUNK);
+		if (!wrong.empty())
+			die("%s: %s", costs_path.c_str(), wrong.c_str());
+	} else if (dev.padded()) {
 		const uint64_t c0 = mono_ns();
 		const std::string sib = r.pad.calibrate(be, 8, hp.n_used);
 		fprintf(stderr, "products calibrated in %.2f s on %s: %s\n", (mono_ns() - c0) / 1e9, sib.c_str(),
 			r.pad.costs.str().c_str());
+		const uint64_t o0 = mono_ns();	// the other ops', on the shard's own steps (as --calibrate's)
+		SiblingLoad os;
+		os.start();
+		std::vector<OpSamples> runs(RUNS);
+		op_samples(m, be, CHUNK, runs);
+		const std::string where = os.line();
+		const std::string wrong = r.pad.use(OpSamples::least(runs, CHUNK, r.pad.costs.over), CHUNK);
+		if (!wrong.empty())
+			die("the ops' costs: %s", wrong.c_str());
+		fprintf(stderr, "ops calibrated in %.2f s on %s: %s\n", (mono_ns() - o0) / 1e9, where.c_str(),
+			r.pad.op_costs.str().c_str());
 	}
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
@@ -368,7 +491,7 @@ int main(int argc, char **argv)
 		ops = fopen(ops_path.c_str(), "w");
 		if (!ops)
 			die("cannot write %s", ops_path.c_str());
-		fprintf(ops, "step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\n");
+		fprintf(ops, "step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\tinstr\n");
 		r.pad.trace = &trace;
 	}
 	FILE *graphs = nullptr;
@@ -463,10 +586,11 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];
-			fprintf(ops, "%d\t%zu\t%s\t%s\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, i,
+			fprintf(ops, "%d\t%zu\t%s\t%s\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", s, i,
 				ggml_op_name((ggml_op)o.op), o.name.c_str(), o.product, (unsigned long long)o.bytes,
 				(unsigned long long)o.cold, (unsigned long long)o.cpu, (unsigned long long)o.wall, (unsigned long long)o.over,
-				(unsigned long long)o.compute, (unsigned long long)o.device, (unsigned long long)o.moved);
+				(unsigned long long)o.compute, (unsigned long long)o.device, (unsigned long long)o.moved,
+				(unsigned long long)o.instr);
 		}
 		trace.clear();
 		if (graphs) {	// printed after the run, with what the budget measures of them
