@@ -5,6 +5,13 @@ exhaustive checker `runs/tla-ref/sysmodel_exhaust.py` (the reference). The trans
 by counting: on every configuration below, TLC's "distinct states found" equals the Python's
 `states=`.
 
+**Which rules.** The reference is the 906-line checker: its 12-11 version (893 lines) plus item
+132's kept line. It is not the current protocol. On 12-13, items 63 and 64 changed the model in
+a copy (`runs/tmp/c2/sysmodel_exhaust_b6.py`, 1377 lines), and the code implements those changes.
+Item 63 added `nbr`, `b3`, `hstage` and `need`. Item 64 added `c1`, `c2`, `far`, `c3`, `c4`, `c6`,
+`c7`, `c8min`, `uw`, `r10` and the quiet nodes. The copy never replaced the reference, so this
+translation lacks those rules. They are to be added once the checker is made current (item 42).
+
 ## What it models
 
 A tiny abstract world with no time and no messages, only the order of events (see the Python's

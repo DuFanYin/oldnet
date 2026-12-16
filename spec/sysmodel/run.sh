@@ -9,6 +9,6 @@ set -e
 cd "$(dirname "$0")"
 tag=$1; shift
 mod=${MOD:-SysModel}   # the module to check: SysModel, or SysProps for the properties
-exec nice -n 19 taskset -c 22,23,54,55 \
+exec nice -n 19 taskset -c ${TLC_CPUS:-6,7,38,39} \
   java -Xmx16g -XX:+UseParallelGC -DTLA-Library=../ideal -cp /opt/tla/tla2tools.jar tlc2.TLC \
   -workers 4 -deadlock -noGenerateSpecTE -metadir /tmp/tlc-sysmodel-$tag -config $tag.cfg "$@" $mod.tla
