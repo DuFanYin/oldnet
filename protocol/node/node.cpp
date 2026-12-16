@@ -32,7 +32,7 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 		c.id = req_id;
 		c.attempt = attempt;
 		c.t_attempt = now;
-		c.peers.attempt_begins(attempt_start(attempt));
+		c.peers.attempt_begins(attempt);
 		c.clients.last = now;
 		take_start(c);
 		return c;
@@ -86,7 +86,7 @@ void Node::new_attempt(NodeRequest &c, uint64_t attempt)
 	c.attempt = attempt;
 	c.t_attempt = now;
 	c.state.catch_up_ends();
-	c.peers.attempt_begins(attempt_start(attempt));	// the last stage is there: the attempt starts after it
+	c.peers.attempt_begins(attempt);	// the last stage is there: the attempt starts after it
 	// the common checkpoint and the level below are its start (both belong to an attempt); nothing told of the
 	// holders, nor found at a dead end, in it (Tell the holders, Get); its checkpoints go out from the first (Take and
 	// keep); a state given in the attempt before is of no use (On its way), and one asked for starts over

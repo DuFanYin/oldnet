@@ -37,10 +37,12 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 	return r.ok;
 }
 
-// a RequestStatus's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint
+// a RequestStatus's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint, 8
+// it is catching up; from bit 8 up its top + 1 (a step of up to 2^24 - 2: the record is no greater for it)
 static uint32_t said_bits(const RequestStatus &s)
 {
-	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u);
+	const uint32_t top = (uint32_t)std::clamp<int64_t>((int64_t)s.top + 1, 0, 0xffffff);
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u) | top << 8;
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
@@ -49,6 +51,7 @@ static void said_from_bits(RequestStatus &s, uint32_t b)
 	s.has_input = b & 2;
 	s.getting = b & 4;
 	s.catching = b & 8;
+	s.top = (int32_t)(b >> 8) - 1;
 }
 
 std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)

@@ -156,6 +156,47 @@ void test_start_over()
 		else
 			CHECK(s.c.counts().recomputations.empty());
 	}
+	// The line goes by the farthest the client has heard the last stage is in the attempt: what every node says it
+	// knows of it counts (RequestStatus::top), and what was heard stays when its teller leaves the view
+	// (Client::last_step). Values kept one step, the prompt one step (M = 1): the empty state is behind the line once the
+	// last stage is at step 1, not at step 0. Shard 1's nodes load it, then node 1 is ready without a state. (a) The
+	// last stage's records say step 0 throughout, but node 1 says it knows step 1: by its line it takes nothing, so
+	// the client recomputes at once. (b) Nodes 2 and 3 of the last stage said step 1 while shard 1 loaded, then went
+	// quiet past gone_ms; nodes 6 and 7 say step 0: the client still knows step 1, and recomputes at once. (c) Neither:
+	// the client waits, node 1 would take the empty state
+	for (char k : { 'a', 'b', 'c' }) {
+		Scene s;
+		s.set.chunks_kept = s.set.steps_kept = 1;
+		CHECK(s.c.M == 1);
+		auto who = s.all();
+		for (int n = 0; n < s.lay.N; n++)
+			who[n] = s.rec(n, true, make_attempt(1, -1), 0);
+		for (int n : { 1, 5 }) {
+			who[n] = s.rec(n);
+			who[n].ready = false;
+		}
+		if (k == 'b')
+			for (int n : { 2, 3 })
+				who[n] = s.rec(n, true, make_attempt(1, -1), 1);
+		for (int t = 2; t <= 3; t++)
+			s.period(t * S, who);
+		if (k == 'b')
+			for (int n : { 2, 3 })
+				who.erase(n);
+		for (int t = 4; t <= 9; t++)
+			s.period(t * S, who);
+		CHECK(s.c.counts().assigns == 0 && s.c.counts().recomputations.empty());
+		CHECK(k != 'b' || (s.c.nodes().gone(2, s.c.now()) && s.c.nodes().gone(3, s.c.now())));
+		who[1] = s.rec(1, false, make_attempt(1, -1), NO_STATE);
+		if (k == 'a')
+			who[1].requests[0].top = 1;
+		s.period(10 * S, who);
+		if (k == 'c')
+			CHECK(s.c.counts().recomputations.empty());
+		else
+			CHECK(s.c.counts().recomputations.size() == 1 && s.c.counts().recomputations[0].t == 10 * S &&
+			      s.c.counts().recomputations[0].shards == (std::vector<int>{ 1 }));
+	}
 	// the client has all its tokens: it does not recompute
 	{
 		Scene s;

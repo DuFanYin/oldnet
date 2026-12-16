@@ -2,10 +2,10 @@
 (***************************************************************************)
 (* The properties of the current protocol (step 3 of the design notes) *)
 (* and its refinement of the top-level Ideal (step 4), over SysModel.      *)
-(* SysModel stays the faithful translation of the Python; what is added    *)
-(* here is a ghost variable and the properties. Each property has a        *)
-(* deliberately broken variant, made in a .cfg by replacing one definition *)
-(* of SysModel (TLC's "Op <- Other"), so SysModel itself is not touched.   *)
+(* SysModel is the model of the code's rules; what is added here is a      *)
+(* ghost variable and the properties. Each property has a deliberately    *)
+(* broken variant, made in a .cfg by replacing one definition (TLC's       *)
+(* "Op <- Other"), so SysModel's rules themselves are not touched.         *)
 (*                                                                         *)
 (* Safety at this abstraction. The model has no bits: a value is right by *)
 (* its name (F1) as long as it is made from values that exist. So the      *)
@@ -103,8 +103,14 @@ CanSyncShort(i) ==
     IN \/ \E b \in Same : x \in nodes[b].hv
        \/ Cardinality(Ready) >= P - 1 /\ nodes[i].seat % P \in Ready
 
-\* the client counts a token as soon as a last-group node is at the step that makes it
-TokNowEarly == \E i \in Nodes : /\ nodes[i].st = "up" /\ ~nodes[i].hid
-                                /\ Grp(nodes[i].seat) = LAST
-                                /\ (nodes[i].tk > ct \/ (nodes[i].hs /\ nodes[i].x \div J >= ct))
+\* the client counts a token as soon as a last-group node is at the step that makes it (TokNow's
+\* body written out: in the swap TokNow <- TokNowEarly a reference to TokNow would be to itself)
+TokNowEarly ==
+    \E i \in Nodes :
+        LET n == nodes[i] IN
+        /\ n.st = "up" /\ Seen(i)
+        /\ \/ Grp(n.seat) = LAST /\ n.tk > ct
+           \/ Grp(n.seat) = LAST /\ n.hs /\ n.x \div J >= ct
+           \/ /\ Grp(n.seat) = 0 /\ n.hs /\ n.x >= J
+              /\ (n.x \div J - 1) + B2N(n.x % J # 0 \/ n.inp) > ct
 =============================================================================

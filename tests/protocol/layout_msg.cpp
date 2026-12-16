@@ -205,13 +205,14 @@ static bool same(const NodeRecord &a, const NodeRecord &b)
 	for (size_t i = 0; i < a.requests.size(); i++)
 		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
 		    a.requests[i].usable != b.requests[i].usable || a.requests[i].has_input != b.requests[i].has_input ||
-		    a.requests[i].getting != b.requests[i].getting)
+		    a.requests[i].getting != b.requests[i].getting || a.requests[i].catching != b.requests[i].catching ||
+		    a.requests[i].top != b.requests[i].top)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
 		const NeighbourReport &x = a.heard[i], &y = b.heard[i];
 		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
 		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
-		    x.said.usable != y.said.usable || x.said.getting != y.said.getting)
+		    x.said.usable != y.said.usable || x.said.getting != y.said.getting || x.said.top != y.said.top)
 			return false;
 	}
 	return true;
@@ -234,8 +235,10 @@ void test_packing()
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
-	r.requests = { RequestStatus{ 1, 4, 17, true, true }, RequestStatus{ 2, 1ULL << 40, NO_STATE, false, false, true }, RequestStatus{ 9, 1, -1, true } };
-	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, false, true } },
+	// what a node says it knows of the last stage (top) in the flags' word: from -1 up to 2^24 - 2
+	r.requests = { RequestStatus{ 1, 4, 17, true, true, false, false, 18 }, RequestStatus{ 2, 1ULL << 40, NO_STATE, false, false, true, true },
+		       RequestStatus{ 9, 1, -1, true, false, false, false, 0xfffffe } };
+	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, false, true, false, 17 } },
 		    NeighbourReport{ 6, -1, -1, false, 0, 0, false, RequestStatus{} } };
 	// a whole state's copy where an all-reduce's number would be (allreduce_or_copy)
 	const std::vector<ValueName> names = { ValueName{ V_PARTIAL, 3, 5, 12 }, ValueName{ V_HIDDEN, 0, 2, 12 }, ValueName{ V_TOKEN, 0, 0, 30 },

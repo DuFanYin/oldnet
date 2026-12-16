@@ -434,8 +434,31 @@ void test_kept_line()
 	// the last stage at 9: the line at 6 (values kept 4 steps), no state of a step before 5. The client tells
 	// holders of X(0, 6) and X(0, 4): the first is pulled
 	poll(make_attempt(1, -1), 9, { { 6, 5 }, { 4, 6 } });
-	CHECK(c.top() == 9 && c.kept_line(set) == 6);
+	CHECK(c.top() == 9 && c.kept_line(set) == 6 && said().top == 9);	// its record says what it knows (item 137)
 	CHECK(n.membership().best_source(c).step == 6 && !n.membership().best_source(c).own && said().getting);
+	// (PeerProgress::top, item 137: what a record of the last stage said stays in its attempt once the record is
+	// forgotten, and goes when another attempt begins, which starts at its start)
+	{
+		PeerProgress p;
+		const uint64_t a1 = make_attempt(1, -1), a2 = make_attempt(2, 3);
+		p.attempt_begins(a1);
+		PeerStatus x;
+		x.attempt = a1;
+		x.last_stage = true;
+		x.done = 7;
+		p.record_in(4, x);
+		x.done = 5;
+		p.record_in(9, x);
+		CHECK(p.top(a1) == 7);
+		p.forget(4);
+		CHECK(p.top(a1) == 7 && !p.of(4));
+		p.attempt_begins(a2);
+		CHECK(p.top(a2) == 3);
+		x.attempt = a2;
+		x.done = 4;
+		p.record_in(9, x);
+		CHECK(p.top(a2) == 4);
+	}
 	// its own X(0, 5), just at the line, once X(0, 6) is at a dead end; X(0, 4) behind it, nor the empty state
 	ProtocolTest::checkpoints(n).keep(1, 0, 5, { 1, 2 });
 	ProtocolTest::checkpoints(n).keep(1, 0, 4, { 1, 2 });

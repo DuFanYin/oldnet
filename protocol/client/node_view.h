@@ -107,8 +107,9 @@ public:
 	uint64_t greatest_attempt(const View &v) const;
 	// The holders: by step, the nodes in the view that hold a checkpoint of shard q, written or not
 	std::map<int32_t, std::set<int>> holders_of(int q, const View &v) const;
-	// Get's bound as the client knows it: the last stage's step in the attempt, by the tokens made in it that it has
-	// (the greatest: tok_top) and the records of the last stage's nodes in it
+	// The last stage's step in the attempt as this view tells it: by the tokens made in it that the client has (the
+	// greatest: tok_top), the steps the last stage's nodes in it have done, and the step every node in it says it knows
+	// (RequestStatus::top). The client keeps the greatest of the attempt (Client::last_step)
 	int32_t last_step(const View &v, uint64_t attempt, int32_t tok_top) const;
 
 private:

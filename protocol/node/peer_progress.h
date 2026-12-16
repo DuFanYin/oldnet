@@ -34,6 +34,7 @@ struct PeerStatus {
 	bool catching = false;		// it said it is catching up (RequestStatus::catching)
 	bool last_stage = false;	// it said this on a shard of the last stage (the directory's shard of it, which
 					// is the one of the record's version as long as the record is kept)
+	int32_t top = -1;		// the last stage's step in its attempt as it knew it (RequestStatus::top)
 };
 
 class PeerProgress {
@@ -47,7 +48,8 @@ public:
 	}
 	// the step the last stage has done in this attempt, as told (by the values that came, the client's polls)
 	int32_t top_told() const { return top_; }
-	// ... and by the records too: the farthest a node of the last stage said it has done in the attempt
+	// ... and by the records too: the farthest a node of the last stage said it has done in the attempt. It never goes
+	// down in an attempt: a record forgotten since (another version of its node) does not undo the step
 	int32_t top(uint64_t attempt) const;
 	// the latest step a partial sum or a sum of this stage's told of, and how many of its all-reduces have their sum at
 	// the node that sent it
@@ -68,8 +70,8 @@ public:
 		return s == state_asked.end() ? std::nullopt : std::optional<uint64_t>(s->second);
 	}
 
-	// an attempt begins, from step `start`: the last stage is there
-	void attempt_begins(int32_t start) { top_ = start; }
+	// an attempt begins, from its start: the last stage is there; what the records said of earlier attempts goes
+	void attempt_begins(uint64_t attempt);
 	// the last stage has done step `step` in this attempt, as told
 	void heard_top(int32_t step) { top_ = std::max(top_, step); }
 	// node x's record came, or the directory has another version of x's: it holds no state of the records before
@@ -90,10 +92,9 @@ public:
 private:
 	friend struct ::ProtocolTest;
 	std::map<int, PeerStatus> peers;	// their records, at the versions the directory has
-	// by attempt, the steps done that the records of nodes of the last stage say (those with one): what top reads,
-	// kept with peers by record_in and forget
-	std::map<uint64_t, std::multiset<int32_t>> last_stage_done;
-	void count_out(const PeerStatus &s);
+	// by attempt, the farthest step done that a record of a node of the last stage said (those with one): what top
+	// reads; raised by record_in, never lowered
+	std::map<uint64_t, int32_t> last_stage_done;
 	int32_t top_ = -1;
 	int32_t told_step_ = -1;
 	int told_allreduces_ = 0;

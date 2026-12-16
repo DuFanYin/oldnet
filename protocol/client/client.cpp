@@ -351,7 +351,7 @@ void Client::recompute_if_due(const ShardSummary &pic)
 	const View &v = pic.view();
 	std::vector<int> lacking;
 	// Get's bound, and the kept line (kept_from: the values the nodes still keep), by the last stage's step
-	const int32_t top = nodes_.last_step(v, attempt_, tokens_.tok_top());
+	const int32_t top = last_step(v);
 	const int32_t hi = std::max(top, common_.common()), line = kept_from(top, M, set.chunks_kept, set.steps_kept);
 	const std::vector<int> shards = pic.broken(dead_ends_, M + req.n_gen - 2, hi, line, simulation.blind, &lacking);
 	bool on_poll = true;
@@ -393,7 +393,14 @@ void Client::follow(uint64_t top)
 	// told rise with them. So does Get's bound.
 	common_.attempt_begins(attempt_start(top));
 	tokens_.attempt_begins(attempt_start(top));
+	last_step_ = attempt_start(top);
 	polls_.telling(common_);
+}
+
+int32_t Client::last_step(const View &v)
+{
+	last_step_ = std::max(last_step_, nodes_.last_step(v, attempt_, tokens_.tok_top()));
+	return last_step_;
 }
 
 // Assign: a node to each shard without one
@@ -452,6 +459,7 @@ void Client::recompute(const std::vector<int> &shards, int32_t start)
 	attempt_ = make_attempt(attempt_count(attempt_) + 1, start);
 	common_.attempt_begins(start);	// the common checkpoint and the level below belong to an attempt (start is never
 	tokens_.attempt_begins(start);	// below the greatest level below told), and so does Get's bound
+	last_step_ = start;
 	counts_.recomputations.push_back(Recomputation{ now_, shards, attempt_ });
 	std::string list;
 	for (size_t i = 0; i < shards.size() && i < 8; i++)
@@ -500,7 +508,7 @@ void Client::poll()
 	int32_t last = -1;
 	if (!say_done) {
 		v = nodes_.view(now_);
-		last = nodes_.last_step(v, attempt_, tokens_.tok_top());
+		last = last_step(v);
 	}
 	const int32_t s = attempt_start(attempt_), line = kept_from(last, M, set.chunks_kept, set.steps_kept);
 	for (int n = 0; n < lay.N; n++) {

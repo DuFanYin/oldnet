@@ -142,8 +142,10 @@ int32_t NodeView::last_step(const View &v, uint64_t attempt, int32_t tok_top) co
 	int32_t t = std::max(tok_top, attempt_start(attempt));
 	for (const auto &[n, s] : v) {
 		const RequestStatus *sd = said(s->rec, req_id);
-		if (sd && sd->attempt == attempt && sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S &&
-		    lay.last_stage(s->rec.shard))
+		if (!sd || sd->attempt != attempt)
+			continue;
+		t = std::max(t, sd->top);
+		if (sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S && lay.last_stage(s->rec.shard))
 			t = std::max(t, sd->done);
 	}
 	return t;

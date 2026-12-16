@@ -35,7 +35,7 @@ NodeRecord Membership::record(bool with_stores, uint32_t req_id, const std::vect
 		if (!c.over)
 			r.requests.push_back(RequestStatus{ k, c.attempt, c.state.held() ? c.state.done() : NO_STATE, said_usable(c),
 						   c.state.held() && c.computing.has_input(c.state.done() + 1, c.shape, c.kept, lay, shard_),
-						   fetching(c), c.state.catching_up() && !c.state.caught_up() });
+						   fetching(c), c.state.catching_up() && !c.state.caught_up(), c.top() });
 	auto rq = requests.find(req_id);
 	for (int x : about) {
 		if (x < 0 || x >= lay.N || x == id || r.heard.size() >= 64)
@@ -54,6 +54,7 @@ NodeRecord Membership::record(bool with_stores, uint32_t req_id, const std::vect
 			if (const PeerStatus *p = rq->second.peers.of(x)) {
 				h.has_said = true;
 				h.said = RequestStatus{ req_id, p->attempt, p->done, p->usable, p->has_input, p->getting };
+				h.said.top = p->top;
 			}
 		}
 		r.heard.push_back(h);

@@ -174,12 +174,18 @@ private:
 	void recompute(const std::vector<int> &shards, int32_t start);
 	int32_t recompute_from(int32_t made) const;
 	void poll();
+	// The last stage's step in this attempt as the client knows it, the view `v` taken in: Get's bound and the kept
+	// line go by it, and its polls tell it to the nodes. The greatest it has heard of in the attempt (NodeView::last_step):
+	// it never goes down while a node that told it leaves the view, and it is at least what every node in the view says
+	// it knows, so the client counts no state behind a line a node draws (Where a shard's state comes from)
+	int32_t last_step(const View &v);
 
 	NodeNetwork &io;
 	Request req;
 	bool on_ = false;
 	uint64_t now_ = 0;
 	uint64_t attempt_ = make_attempt(1, -1);
+	int32_t last_step_ = -1;	// last_step: the attempt's start when it begins
 	CollectedTokens tokens_;
 	NodeView nodes_;
 	RememberedDeadEnds dead_ends_;

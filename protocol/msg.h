@@ -321,6 +321,8 @@ struct RequestStatus {
 	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::needed)
 	bool getting = false;		// it pulls a checkpoint to take (Get): a dead end is said by its absence (RememberedDeadEnds::found)
 	bool catching = false;		// it is catching up: not the one of its shard to push (NodeRequest::catching_up)
+	int32_t top = -1;		// the last stage's step in its attempt as it knows it (NodeRequest::top): the client
+					// knows at least as much, so it counts no state the node would not take (the kept line)
 };
 
 // a checkpoint a node holds (Tell the holders)

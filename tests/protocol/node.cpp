@@ -1789,7 +1789,8 @@ void test_pusher()
 
 // What a node's record tells of a request is its progress on the shard it is on. Once its record has
 // another version (it has moved or restarted: its state is gone), that progress counts no more, on its old
-// shard or its new one; its record at the new version tells how far it is there.
+// shard or its new one; its record at the new version tells how far it is there. The step the last stage has done
+// in the attempt stays all the same (item 137): the node did it.
 void test_peer_moved()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -1822,9 +1823,10 @@ void test_peer_moved()
 	// node 1 has moved to shard 3, node 3 to this node's shard: their new records passed on by node 2
 	n.message(4 * S, passed_on_msg({ { 1, 3, true, v + 1 }, { 3, 0, true, v + 1 } }, 2));
 	CHECK(n.top(c) == 3 && !n.pulling().made(c, hidden) && pushes_by_record(n, c));
-	// node 6 has restarted: its record does not tell of the request
+	// node 6 has restarted: its record does not tell of the request, and what it said is forgotten; the last stage
+	// did step 3 all the same
 	told(5 * S, 6, 2, (uint64_t)2 << 32, {});
-	CHECK(n.top(c) == -1);
+	CHECK(!c.peers.of(6) && n.top(c) == 3 && !n.pulling().made(c, hidden));
 	// node 1's own record at its new version: through step 4 on shard 3
 	told(6 * S, 1, 3, v + 1, { RequestStatus{ 1, a, 4, true } });
 	CHECK(n.top(c) == 4 && n.pulling().made(c, hidden));
