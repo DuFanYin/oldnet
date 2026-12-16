@@ -2,7 +2,7 @@
 
 **The question.** On nodes each equivalent to a Milk-V Duo 256M, how should Qwen4-35B-A3B be laid out so that one request runs as fast as possible, and how many nodes does that take?
 
-**The answer.** 224 nodes, in 14 stages of 16. In the first measurements, 224 nodes generated tokens 3.5 times as fast as a single such node with enough memory for the whole model, and every layout with more nodes was slower. The system has improved since, and two later rounds of measurements asked again whether more nodes help. With the current system, 320 nodes (20 stages of 16) generate tokens just as fast, take a long prompt 4–7% faster and a short one 4% slower, for 43% more nodes. The layout in use stays 14 × 16 ([Why 224](#why-224)).
+**The answer.** 224 nodes, in 14 stages of 16. With the current system they generate a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model (9.31 s), and give the first token of a 7-token prompt in 4.5 s and of a 128-token prompt in 10.7 s ([The current system](#the-current-system)). Fewer nodes take a prompt slower. More nodes generate tokens no faster: 320 (20 stages of 16) take a long prompt 4–7% faster and a short one 4% slower, for 43% more nodes. Narrower stages make each node read more of each layer: 20 stages of 8 would take about a fifth longer a token ([Why 224](#why-224)). The first version of the system, measured first below, gave the same answer, at 3.5 times one node.
 
 ![seconds per token against the number of nodes](../figures/fewest_nodes.svg)
 
@@ -69,7 +69,7 @@ So the curve rose because each stage added a fixed cost while the bytes stayed t
 
 ## Why 224
 
-The current system no longer has a fixed cost per stage, so the question was asked again: with stages almost free, would more nodes be faster?
+A later version of the system no longer had a fixed cost per stage, so the question was asked again: with stages almost free, would more nodes be faster? (These two rounds ran before the device's core was charged for the network; [The current system](#the-current-system) has the numbers since.)
 
 ### With stages almost free
 
@@ -105,11 +105,27 @@ Stage 0 was then made faster (it now holds only its share of the PLE layer's lar
 
 So 320 nodes generate tokens as fast as 224, take a 7-token prompt 4% slower and a 128- or 512-token prompt 4–7% faster, for 96 more nodes and 7–12% more bytes. The layout in use stays 14 × 16. Stages are 16 shards wide because 16 is the most a layer splits, and a narrower stage makes each node read twice its share (32 × 8 above).
 
+## The current system
+
+Since those rounds, the device's model has grown, and the protocol with it. The device's one core is charged for each datagram it takes in (60.3 µs) and sends (26.4 µs) ([The core's network work](../compute.md#the-cores-network-work)); the ops other than matrix products are charged by the instructions they retire, not by the host's CPU time ([Other ops](../compute.md#other-ops)); a value of one datagram is sent once; and an all-reduce goes in slices only where that ends it sooner on its busiest node, its core's datagrams and the trips counted ([Slices](../protocol.md#slices)). With all of these, at 14 × 16, one node a shard (one run each, every token right; `runs/runtime/1216-071748-t134-p0` and `1216-073734-t123-k128`):
+
+| | 224 nodes, 14 × 16 | one node, the whole model | 224 nodes against one |
+|---|---|---|---|
+| s per token | 1.73 (1.76 after the 128-token prompt) | 9.31 | 5.4× |
+| first token, 7-token prompt | 4.49 s | 15.7 s | 3.5× |
+| first token, 128-token prompt | 10.7 s | | |
+
+The single node was timed with pad-bench, which charges a shard's steps as a node does, here with the whole model as one shard: the same device, no network.
+
+- **A decode token at 224 nodes** spends 0.78 s computing and 0.91 s at all-reduces, each stage's nodes averaged and the stages summed. More than half of the waiting is the core taking in and sending the all-reduces' datagrams: a node of a stage of three layers takes in about 510 and sends about 240 a decode step, 37 ms of its core, 0.52 s over the 14 stages ([compute.md](../compute.md#the-cores-network-work)).
+- **The single node** reads its weights at 0.4 GB/s: 7.8 s for the layers and 1.35 s for the output head a token. Its CPU's other work hides behind that reading, 0.16 s beyond it. The first version charged that work by the host's CPU time, its waits for memory included (4.2 s), and took 12.82 s.
+- **The layout still holds.** A token has the same all-reduces whatever the number of stages (six a layer), and what the core spends on one depends on the stage's width, not on how many stages there are; a stage more adds a pass between stages, about 3 ms. So 14, 20 and 40 stages of 16 decode alike, as they did before the core was charged, and a prompt's trade is the one above (20 × 16's advantage there has not been measured since). A stage of 8 shards takes half the datagrams an all-reduce, but each node reads twice its share of each layer: on two stages, a step computed 1.72 times as long at 8 shards as at 16 (pad-bench), which outweighs the core's saving, and 20 × 8 would take about a fifth longer a token. It was not run.
+
 ## The performance model
 
-The model fitted on Raspberry Pi 5 runs ([performance-model.md](performance-model.md)), moved to these nodes' bandwidth, CPU and port, predicts 3.55 s per token at 224 nodes (measured: 3.68 s) and an almost flat line to 640 (3.65 s; measured: 5.22 s). It charges the CPU per layer and misses the first version's cost per stage.
+The model fitted on Raspberry Pi 5 runs ([performance-model.md](performance-model.md)), moved to these nodes' bandwidth, CPU and port, predicts 3.55 s per token at 224 nodes (the first version measured 3.68 s) and an almost flat line to 640 (3.65 s; measured: 5.22 s). It charges the CPU per layer and misses the first version's cost per stage. It has not been moved to the current system, whose core's work per datagram it does not have.
 
 ## What the emulation leaves out
 
-- **The nodes' kernels.** The network of all nodes runs in the host's kernel, on the experiment's CPUs; other users and the kernel took up to 24–35% of a node's thread at times.
+- **The nodes' kernels.** The network of all nodes runs in the host's kernel, on the experiment's CPUs; other users and the kernel took up to 24–35% of a node's thread at times. Since the core is charged, what a device's kernel and protocol spend on each datagram is charged to it by calibrated constants, and the host's kernel only makes a node late, which each run reports.
 - **The device's numbers** come from public benchmarks, not from a device at hand. The conclusions rest on the structure (the bytes per token are fixed, at most 16 nodes per layer, a stage holds whole layers), which holds for any device; the seconds would move with the numbers.

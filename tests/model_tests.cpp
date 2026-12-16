@@ -914,7 +914,8 @@ static void test_pad_ops_by_instructions()
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	std::vector<char> junk(64 << 20);
-	std::vector<uint64_t> device, cpu;
+	std::vector<uint64_t> cpu;
+	std::vector<std::vector<uint64_t>> instr;	// each run's, op by op
 	for (int i = 0; i < 4; i++) {
 		trace.clear();
 		pad.resume();
@@ -923,9 +924,10 @@ static void test_pad_ops_by_instructions()
 			memset(junk.data(), i, junk.size());	// the host's caches taken
 		pad.compute(be, gf, 8);
 		CHECK(trace.size() == 4);
-		uint64_t sum = 0, c_sum = 0;
+		uint64_t c_sum = 0;
+		instr.emplace_back();
 		for (const OpTrace &o : trace) {
-			sum += o.device;
+			instr.back().push_back(o.instr);
 			c_sum += o.cpu;
 			if (o.op == GGML_OP_RESHAPE) {
 				CHECK(o.device == 300);
@@ -935,14 +937,21 @@ static void test_pad_ops_by_instructions()
 			const double host = k * (double)(o.instr - 40);
 			CHECK(o.instr > 40 && o.compute == (uint64_t)(host + pad.dev.ops * host) && o.device == 300 + o.compute);
 		}
-		device.push_back(sum);
 		cpu.push_back(c_sum);
 		pad.settle();
 	}
 	CHECK(ggml_get_f32_1d(c, 0) == 3);
 	// the first run does some of ggml's work once (an op's first run, some thousands of instructions); from then on
-	// the same to the instruction, the host's caches taken or not
-	CHECK(std::count(device.begin() + 1, device.end(), device[1]) == 3);
+	// each op's count the same, the host's caches taken or not, but now and then a few more (in 300 runs of this test
+	// 13 had one, up to 6 an op of 1794-55883; never fewer): what the CPU's counter gives
+	for (size_t k = 0; k < 4; k++) {
+		uint64_t lo = UINT64_MAX, hi = 0;
+		for (size_t i = 1; i < instr.size(); i++) {
+			lo = std::min(lo, instr[i][k]);
+			hi = std::max(hi, instr[i][k]);
+		}
+		CHECK(hi - lo <= 32);
+	}
 	ggml_backend_free(be);
 	ggml_free(ctx);
 }

@@ -208,10 +208,10 @@ Pulling every value would cost a round trip each time, so one node of each shard
 | value | pushed by | to |
 |---|---|---|
 | partial sums, sums, tokens | the shard's lowest-numbered candidate | the stage (by multicast), stage 0, the clients |
-| a slice of a partial sum | the two lowest-numbered candidates | the nodes of the slice's rank |
+| a slice of a partial sum, of a sum | the two lowest-numbered candidates (`slice_pushers`) | the nodes of the slice's rank; the stage |
 | what a stage hands on, checkpoints | the highest-numbered candidate | the next stage; the shard's storers |
 
-Using two different nodes keeps the stage's all-reduces from queuing behind its output on one node's link. A slice comes from two nodes because it is the last thing its sender sends in its round, so nothing after it would show its loss in time.
+Using two different nodes keeps the stage's all-reduces from queuing behind its output on one node's link. A slice comes from two nodes because it is mostly one datagram, which has no parity: from one, each slice lost is pulled, after the evidence or `quiet_ms`, and an all-reduce whose node takes in 30 slices loses one somewhere most of the time at a loss of 1%. From two, the other copy comes, and the sooner of the two. Each node of a rank then takes every slice in twice, a cost to its core that the slicing reckons (below). In the simulator at 1120 nodes (14 stages of 16 shards, five nodes a shard, 18 all-reduces a step), a decode token takes 6.3 s from two at 1% loss and about 10.4 s from one; with no loss one saves 3% (5.44 s against 5.63).
 
 The **candidates** are the shard's nodes whose latest record, heard within two and a half poll periods, says their state is usable. A node that is behind does not count while another is there, since it would push late. Multicast reaches only the sender's domain, so each domain has its own pusher (`pushes_to`). Values are pushed only to nodes that are there.
 
@@ -225,7 +225,7 @@ A value of one datagram has no parity. Sent again, it would be saved only from a
 
 ### Slices
 
-At an all-reduce, a partial sum has two parts: the node's **own** bytes, its share of a value being put together, which the others take as they are; and the part to be **added**. Where it saves time, the added part goes in P slices: slice s goes to the nodes of rank s, which add slice s of every partial sum and give the stage that slice of the sum (a reduce-scatter, then an all-gather). The slices of the sum are bit for bit the slices of the whole sum. Slicing costs one more trip, so it is used only where it saves the busiest link more than `slices_save_ms`: at 16 shards per stage, with one node a shard, the sums (the mixer's, the experts', the mixes' projections down) and the FFN's input, but not the mixer's input, the PLE layer's or the head's; at 8, the same but a decode step's projections down; at 4 or fewer, none.
+At an all-reduce, a partial sum has two parts: the node's **own** bytes, its share of a value being put together, which the others take as they are; and the part to be **added**. Where it saves time, the added part goes in P slices: slice s goes to the nodes of rank s, which add slice s of every partial sum and give the stage that slice of the sum (a reduce-scatter, then an all-gather). The slices of the sum are bit for bit the slices of the whole sum. Slicing costs one more trip, and every slice is a datagram the node's core takes in and sends however small, so it is used only where it ends the all-reduce sooner on its busiest node (a pusher): the longer of its link's busier way and its core's datagrams, at what the device's core spends on each (the plan's `core` line), plus a trip a round (`Link::delay_ms`, the plan's `link_delay_ms`: two access links, 0.4 ms), by more than `slices_save_ms` (0). Every node of the stage reckons alike. With the core charged, at 16 shards per stage and one node a shard: the sums (the mixer's, the experts') and the FFN's input in slices, and a chunk's projections down; a decode step's projections down whole (1040 bytes, one datagram a node, against two datagrams a node in slices and a trip more), and so the mixer's input, the PLE layer's and the head's. At 2 shards a stage, none (a node's links would carry as much, and a trip more).
 
 ### The output head through partners
 
@@ -350,7 +350,8 @@ The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `s
 | `chunk_len` | 8 | tokens in a prompt chunk |
 | `early_partials_kb` | 1024 | partial sums that arrive before their all-reduce, kept up to this much |
 | `pushers` | 1 | nodes of a shard that push what they compute |
-| `slices_save_ms` | 1 | slices are used only where they save the busiest link this much time (one no saving reaches: every partial sum whole) |
+| `slice_pushers` | 2 | the same for a slice of an all-reduce, at least (each slice lost from one is pulled; the second copy covers it) |
+| `slices_save_ms` | 0 | slices are used only where they end an all-reduce this much sooner on its busiest node (negative: wherever they can, to test; one no saving reaches: every partial sum whole) |
 | `trip_ms`, `trip_mbit` | 20, 25 | a value pulled whole this long after it was made, plus its bytes at this rate, shows a push did not arrive |
 | `checkpoint_every` | 16 | generated tokens between checkpoints (0: none) |
 | `prompt_checkpoints` | on | checkpoints in the prompt too, every `chunks_kept` chunks |
@@ -377,4 +378,4 @@ The features below are on by default. Each can be switched off to measure what i
 | `keep_level_below` | checkpoints are dropped only below the level below the common checkpoint |
 | `stuck_recovers` | a node that cannot go on takes a checkpoint like a node with no state |
 
-Two numbers come from the network, not from the settings (`Link` in `protocol/link.h`, from the plan): `link_mbit`, a node's link speed each way (100 when not given), and `datagram_max`, the most data bytes in one datagram (1200: one IP packet within an MTU of 1500). `experiments.run` writes them from the emulated device; `simulate` takes its links' rate from `--rate-mbit`.
+Some numbers come from the network and the device, not from the settings (`Link` in `protocol/link.h`, from the plan): `link_mbit`, a node's link speed each way (100 when not given); `datagram_max`, the most data bytes in one datagram (1200: one IP packet within an MTU of 1500); `link_delay_ms`, one way from one node to another (0.4 when not given: two access links of 0.2 ms); and what the device's core spends taking in a datagram and sending one (the `core` line's first two; none when the core is not charged). `experiments.run` writes them from the emulated device and network; `simulate` takes its links' rate from `--rate-mbit`, twice a link's delay, and its core's costs.

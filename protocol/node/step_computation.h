@@ -138,10 +138,21 @@ private:
 	int32_t pulled = NO_STATE;	// the last step whose input it pulled whole
 };
 
+// What an all-reduce puts on its busiest node (a pusher), whole or in slices: its link's bytes each way, each piece with
+// its header; the datagrams its core takes in and sends; its rounds (whole one, in slices two: the slices' sums after
+// the slices)
+struct AllreduceLoad {
+	double up = 0, down = 0;	// bytes
+	double in = 0, out = 0;		// datagrams
+	int rounds = 1;
+};
+
 // An all-reduce of partial sums of `bytes` bytes on this layout, link and settings, the first `own` of each a node's
-// own (Node::partial_out): whether it goes in slices, and the bytes it puts on a node's busiest link, whole or in slices
+// own (Node::partial_out): what it puts on its busiest node, whole or in slices; how long it takes that node (ms);
+// whether it goes in slices
+AllreduceLoad allreduce_load(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
+double allreduce_ms(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
 bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes, size_t own = 0);
-double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
 
 // A segment of an all-reduce's plan (AllreducePlan): what it is made of and what it makes. Whole: the stage's partial sums,
 // in the order they are added -> the sum (ADD). In slices: this node's rank's slice of each shard's partial sum -> that

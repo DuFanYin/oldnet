@@ -171,9 +171,9 @@ void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m
 
 // What is missing of value t (a value waited for as pulled: pulled_as) is lost, by what came after it from the
 // nodes that send it to this node: every node pieces of it came from, and every node that pushes it by the records
-// (a slice: two, NodeRequest::pushers_of; a copy from one may still come when the other's is lost), made it and has passed it,
-// none being the node it was last pulled from (its answer leaves when the pull comes), and one of them is known to
-// have. That node (which has it), or -1. Passed: something it made after t came from it (made_by), or it said
+// (a slice: Settings::slice_pushers, NodeRequest::pushers_of; a copy from one may still come when another's is
+// lost), made it and has passed it, none being the node it was last pulled from (its answer leaves when the pull
+// comes), and one of them is known to have. That node (which has it), or -1. Passed: something it made after t came from it (made_by), or it said
 // straight that it has t, none of it on its way from it (said_has): it says so only once its push of t here has left
 // its link up, and its datagrams to this node keep their order, so what came of t came before its answer.
 int Pulling::sender_passed(const NodeRequest &c, const ValueName &t) const

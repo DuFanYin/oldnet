@@ -34,6 +34,12 @@ struct Link {
 	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
 	// (1200: each one IP packet of an MTU of 1500)
 	int datagram_max = 1200;
+	// from one node to another, one way, ms: the links between them (an all-reduce's round more costs it; two access
+	// links of 0.2 ms, the emulator's and the simulation's)
+	double delay_ms = 0.4;
+	// what the node's core spends taking in a datagram and sending one, µs (base/core.h, CoreCosts; 0: not charged):
+	// an all-reduce's datagrams cost it besides their bytes on the link
+	double core_in_us = 0, core_out_us = 0;
 
 	uint64_t ns(uint64_t bytes) const;	// a message of `bytes` bytes of data on it, its header too, each way alike
 	int burst_pieces() const;		// the pieces a giver sends unasked: as many as a millisecond of it takes

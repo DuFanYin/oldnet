@@ -307,8 +307,8 @@ void Pushing::count_push(bool by_rule_l, size_t bytes)
 // goes (parity_to), the taker what to wait for (pull_pieces). Nothing after the last piece of a value from its sender
 // shows that it was lost (Pull), which would be found only once the link is quiet, and a piece lost before it costs a
 // pull and its answer: from one node, its parity (parity_of) goes after all else of the push, which shows that
-// every piece went, and puts any one piece lost together without a pull; from two (a slice, NodeRequest::pushers_of),
-// the other's is the copy. A value of one datagram has no parity (pieces.h): its loss shows by what its sender sends
+// every piece went, and puts any one piece lost together without a pull; from more (a slice,
+// NodeRequest::pushers_of), the others' are the copies. A value of one datagram has no parity (pieces.h): its loss shows by what its sender sends
 // after it.
 bool Pushing::with_parity(const NodeRequest &c, const ValueName &n, int x, int y) const
 {

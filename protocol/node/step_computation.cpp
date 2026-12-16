@@ -60,43 +60,68 @@ bool ShardState::catch_up_begins()
 
 // ---- StepComputation
 
-// What an all-reduce puts on a node's busiest link, each piece with its header (a value goes in pieces of a datagram;
-// from one node, a value in pieces with its parity: parity_to). Whole: a node's link down takes the stage's other P - 1
-// partial sums (its link up its own once: a multicast). In slices (of what is added: a partial sum after its own
-// bytes): a pusher's link up takes a slice of its partial sum for each node of each other shard (ceil(N / S) a shard
-// at most) and its slice of the sum, its own bytes before it, once (a multicast); each node's link down a slice of
-// each other shard's partial sum and each other slice of the sum, from each of the shard's nodes that push a slice
-// (two: NodeRequest::pushers_of).
-double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
+// A value goes in pieces of a datagram, each with its header; from one node, a value in pieces with its parity
+// (parity_to). Whole: the pusher sends its partial sum once (a multicast), and a node takes in the stage's other P - 1
+// partial sums. In slices (of what is added: a partial sum after its own bytes): a pusher sends a slice of its partial
+// sum to each node of each other shard (ceil(N / S) a shard at most) and its slice of the sum, its own bytes before
+// it, once (a multicast); a node takes in a slice of each other shard's partial sum and each other slice of the sum,
+// from each of the shard's nodes that push a slice (NodeRequest::pushers_of).
+AllreduceLoad allreduce_load(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
-	auto sent = [&](size_t b, int from) {	// a value of b bytes from `from` nodes
-		const size_t n = pieces_in(b, (size_t)link.datagram_max);
-		const double once = (double)b + (double)n * sizeof(MsgHeader);
-		return from * once + (from == 1 && n > 1 ? (double)(link.datagram_max + 2 + sizeof(MsgHeader)) : 0);
+	const size_t dmax = (size_t)link.datagram_max;
+	auto datagrams = [&](size_t b, int from) {	// of a value of b bytes from `from` nodes
+		const size_t n = pieces_in(b, dmax);
+		return from * (double)n + (from == 1 && n > 1 ? 1 : 0);
 	};
-	if (!slices)
-		return (P - 1) * sent(bytes, 1);
-	const int from = std::max(1, std::min(per_shard, std::max(set.pushers, 2)));
-	auto one = [&](size_t b) { return sent(b, from) / from; };	// a value from one of them
+	auto sent = [&](size_t b, int from) {		// ... their bytes
+		const size_t n = pieces_in(b, dmax);
+		const double once = (double)b + (double)n * sizeof(MsgHeader);
+		return from * once + (from == 1 && n > 1 ? (double)(dmax + 2 + sizeof(MsgHeader)) : 0);
+	};
+	AllreduceLoad l;
+	if (!slices) {
+		l.up = sent(bytes, 1);
+		l.down = (P - 1) * sent(bytes, 1);
+		l.out = datagrams(bytes, 1);
+		l.in = (P - 1) * datagrams(bytes, 1);
+		return l;
+	}
+	const int from = std::max(1, std::min(per_shard, std::max(set.pushers, set.slice_pushers)));
 	const size_t a = slice_of(bytes - own, P - 1, P).size;		// the largest slice
-	return std::max(per_shard * (P - 1) * one(a) + one(own + a), from * (P - 1) * (one(a) + one(own + a)));
+	auto one = [&](size_t b, bool bytes_of) { return (bytes_of ? sent(b, from) : datagrams(b, from)) / from; };
+	l.up = per_shard * (P - 1) * one(a, true) + one(own + a, true);
+	l.down = from * (P - 1) * (one(a, true) + one(own + a, true));
+	l.out = per_shard * (P - 1) * one(a, false) + one(own + a, false);
+	l.in = from * (P - 1) * (one(a, false) + one(own + a, false));
+	l.rounds = 2;
+	return l;
 }
 
-// An all-reduce goes in slices where they take a node's busiest link less time than the partial sums whole, by more
-// than slices_save_ms: the slices' sums go out a trip after the slices, once added. So never with P = 2 (a node's links
-// carry as much, and a trip more), nor where a pusher's link up takes more for the nodes of the other shards than
-// a node's link down saves (P = 3, three nodes a shard), nor a partial sum of a few datagrams at a small P (a decode
-// step's 8 KB with P = 3 saves 0.5 ms at 100 Mbit at most); with 16 shards a stage, every one of a partial sum. Only
+// The time an all-reduce takes its busiest node: its link's busier way or its core (what it takes in and sends, at
+// what each datagram costs it), whichever is the longer, as the core takes each datagram in as it comes; and a trip a
+// round (the link's delay one way)
+double allreduce_ms(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
+{
+	const AllreduceLoad l = allreduce_load(lay, link, set, bytes, slices, own);
+	const double link_ms = std::max(l.up, l.down) * 8 / (link.mbit * 1e3);
+	const double core_ms = (l.in * link.core_in_us + l.out * link.core_out_us) / 1e3;
+	return std::max(link_ms, core_ms) + l.rounds * link.delay_ms;
+}
+
+// An all-reduce goes in slices where they end it sooner on its busiest node than the partial sums whole, by more than
+// slices_save_ms (allreduce_ms): the slices' sums go out a trip after the slices, once added, and a slice is a datagram
+// its core takes in and sends however small. So never with P = 2 (a node's links carry as much, and a trip more), nor
+// a partial sum of a datagram or two at 16 shards a stage once the core is charged (a mix's projection down, 1040 bytes:
+// the slices take a node's core twice the datagrams); with 16 shards a stage, a decode step's 8 KB and more. Only
 // what is added word by word (after a node's own bytes: partial_out) is sliced: the head's best token, all its own,
 // goes whole, as a value put together of the nodes' shares alone. Every node of the stage has a partial sum of the
-// same size and own bytes at an all-reduce, and the same layout: they all choose alike.
+// same size and own bytes at an all-reduce, and the same layout and link: they all choose alike.
 bool allreduce_in_slices(const Layout &lay, const Link &link, const Settings &set, size_t bytes, size_t own)
 {
 	if (lay.P < 2 || own > bytes || (bytes - own) % 4 || (bytes - own) / 4 < (size_t)lay.P)
 		return false;
-	const double saved = allreduce_link_bytes(lay, link, set, bytes, false, own) - allreduce_link_bytes(lay, link, set, bytes, true, own);
-	return saved * 8 / (link.mbit * 1e3) > set.slices_save_ms;
+	return allreduce_ms(lay, link, set, bytes, false, own) - allreduce_ms(lay, link, set, bytes, true, own) > set.slices_save_ms;
 }
 
 

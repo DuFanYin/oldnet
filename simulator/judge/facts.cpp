@@ -481,9 +481,9 @@ Facts::JudgeTimes Facts::times() const
 		t.read = host.storage.ns(t.ops, t.ops * t.checkpoint);
 	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
 	// slices (allreduce_in_slices, of what is added after a node's own bytes): then a node's link down takes from each
-	// of a shard's nodes that push a slice (two, as many as the shard has) a slice of each other shard's partial sum
-	// and each other slice of the sum, its own bytes before it; a pusher's link up a slice for each node of the other
-	// shards and its slice of the sum
+	// of a shard's nodes that push a slice (slice_pushers, as many as the shard has) a slice of each other shard's
+	// partial sum and each other slice of the sum, its own bytes before it; a pusher's link up a slice for each node of
+	// the other shards and its slice of the sum
 	const int ar = sim.n_allreduces(lay.shard(lay.G - 1, 0), true);
 	auto partial = [&](int T) { return (double)host.partial_bytes * T; };
 	auto own = [&](int T) { return (double)std::min(host.own_bytes, host.partial_bytes) * T; };
@@ -492,7 +492,7 @@ Facts::JudgeTimes Facts::times() const
 	auto sliced = [&](int T) { return allreduce_in_slices(lay, link, set, (size_t)partial(T), (size_t)own(T)); };
 	auto values = [&](int T) {
 		const int P = lay.P;
-		const int copies = std::max(1, std::min(per_shard, std::max(s.pushers, 2)));
+		const int copies = std::max(1, std::min(per_shard, std::max(s.pushers, s.slice_pushers)));
 		const double a = slice(T), sum = own(T) + a;
 		return input(T) + ar * (sliced(T) ? std::max(per_shard * (P - 1) * a + sum, copies * (P - 1) * (a + sum)) : (P - 1) * partial(T));
 	};

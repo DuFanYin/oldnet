@@ -110,6 +110,11 @@ def config_file(name):
         return tomllib.load(fh)
 
 
+def access_delay_ms():
+    """an access link's delay, ms: tree32.toml's, which pi_nodes() gives each node's link unless told another"""
+    return float(config_file("tree32.toml")["network"]["access"]["delay"].removesuffix("ms"))
+
+
 def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
              cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None, spines=None,
              fabric=None, rdt=True, share=1, leaves=None):

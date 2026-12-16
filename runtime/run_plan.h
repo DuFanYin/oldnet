@@ -10,6 +10,8 @@
 //                            set_domains)
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
 //   link_mbit <x>            a node's link, each way, Mbit/s: the device's network port (Link::mbit; absent: 100)
+//   link_delay_ms <x>        from one node to another, one way, ms: the network's links between them (Link::delay_ms;
+//                            absent: 0.4); with a core line, Link's core costs are its in and out
 //   datagram_max <n>         the most bytes of data a message goes as a datagram with: the network's (Link::
 //                            datagram_max; absent: 1200, one IP packet each of an MTU of 1500)
 //   pace_link <0|1>          1: the network gives a node's link no rate of its own (a run on one host with no
@@ -27,7 +29,7 @@
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
 //   pad <ops> <sw> <GB/s>    emulating a slower device (model/run/pad.h, base/device.h): its CPU (wall ns added per ns
-//                            of a host thread's CPU: graph ops, the rest) and its memory's bandwidth
+//                            of what the work costs the host: graph ops, the rest) and its memory's bandwidth
 //   cache_kib <n>            with a pad line: a core's cache on the device; what an op reads and writes that
 //                            the step's ops before it did not leave there is read from the device's memory
 //   core <in> <out> <per_s>  with a pad line: the device's one core's high work, wall ns (base/core.h, NodeCore): a

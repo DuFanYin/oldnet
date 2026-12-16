@@ -21,8 +21,11 @@ std::unique_ptr<World> build(const SimulateOptions &o, uint64_t seed, double *la
 		host.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		host.fetch_ms = o.fetch_ms;
-	Link link;
-	link.mbit = o.net.rate_mbit;	// the protocol knows its link
+	Link link;	// the protocol knows its link: its rate, two access links' delay, its core's costs
+	link.mbit = o.net.rate_mbit;
+	link.delay_ms = 2 * o.net.delay_ms;
+	link.core_in_us = host.core_in_us;
+	link.core_out_us = host.core_out_us;
 	auto sim = std::make_unique<World>(lay, link, o.set, o.net, host, seed);
 	sim->never_recompute = o.no_recompute;
 	sim->hold_done = !o.done_at_once;

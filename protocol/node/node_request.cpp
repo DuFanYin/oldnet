@@ -108,16 +108,15 @@ bool NodeRequest::pushes_by_record(int x, bool output, int most, int domain, con
 	return (output ? after : before) < (most < 0 ? node.set.pushers : most);
 }
 
-// How many nodes of a shard push value n: Settings::pushers, and a slice (of a partial sum or of the sum) from two
-// at least. A slice is the last thing its sender sends in its round (in a decode step its one datagram): nothing
-// after it from that sender shows it lost in time (the sender's next datagram is its slice of the sum, which waits
-// for every slice of its own rank, or the next all-reduce's, a compute segment later), so a slice lost is found
-// only once the link is quiet, and a round waits on the slowest of its senders. From two nodes a slice is lost only
-// when both copies are; a node's link down takes twice the slices, still a fraction of the partial sums whole
-// (allreduce_link_bytes counts them).
+// How many nodes of a shard push value n: Settings::pushers, and a slice (of a partial sum or of the sum) from
+// Settings::slice_pushers at least. A slice is mostly one datagram, which has no parity: from one pusher each slice
+// lost is pulled, after the evidence or quiet_ms, and a node taking in 30 slices an all-reduce loses one most
+// all-reduces at a loss of 1%; from two the other copy comes, and the sooner (a round waits on its slowest sender).
+// Every node of its rank takes it in twice, which costs its core (allreduce_ms counts it). Measured at 1120 nodes,
+// 1% loss: 6.3 s a decode token from two, about 10.4 s from one; with no loss one saves 3% (docs/protocol.md, Pushing).
 int NodeRequest::pushers_of(const ValueName &n, const Settings &set)
 {
-	return n.slice && set.pushers > 0 ? std::max(set.pushers, 2) : set.pushers;
+	return n.slice && set.pushers > 0 ? std::max(set.pushers, set.slice_pushers) : set.pushers;
 }
 
 // Node x pushes value n, which its shard makes, to node y, by the records this node has: x is one of the pushers

@@ -22,7 +22,7 @@ RunPlan read_plan(const std::string &path)
 		die("cannot read the plan %s", path.c_str());
 	RunPlan p;
 	int G = 0, P = 0, N = 0, store = 1, n_ctx = 2048, datagram_max = Link{}.datagram_max;
-	double cache_kib = -1, link_mbit = Link{}.mbit;
+	double cache_kib = -1, link_mbit = Link{}.mbit, link_delay_ms = Link{}.delay_ms;
 	std::vector<int> domains;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
@@ -35,6 +35,8 @@ RunPlan read_plan(const std::string &path)
 			in >> p.model;
 		else if (k == "link_mbit")
 			in >> link_mbit;
+		else if (k == "link_delay_ms")
+			in >> link_delay_ms;
 		else if (k == "datagram_max")
 			in >> datagram_max;
 		else if (k == "pace_link") {
@@ -177,8 +179,13 @@ RunPlan read_plan(const std::string &path)
 		p.lay.set_domains(domains);
 	if (!(link_mbit > 0))
 		die("plan %s: link_mbit above 0", path.c_str());
+	if (!(link_delay_ms >= 0))
+		die("plan %s: link_delay_ms 0 or more", path.c_str());
 	p.link.mbit = link_mbit;
 	p.link.datagram_max = datagram_max;
+	p.link.delay_ms = link_delay_ms;
+	p.link.core_in_us = p.dev.core.in / 1e3;
+	p.link.core_out_us = p.dev.core.out / 1e3;
 	p.set.n_ctx = n_ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.set, n, v))

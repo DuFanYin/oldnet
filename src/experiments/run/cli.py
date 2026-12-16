@@ -283,6 +283,7 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     """the plan file's lines; place None: the nodes' addresses made up (a plan for its budget alone); memory False:
     no node's memory said (what the budget takes with no memory, fitting_memory())"""
     from emulator.devices import link_mbit, socket_max
+    from emulator.harness import access_delay_ms
     multicast = place.multicast if place else "1 0"
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"multicast {BASE_PORT - 1} {multicast}", f"storage_mbs {a.storage_mbs:g}",
@@ -290,7 +291,9 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (src/emulator/devices.py)
              f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}",
-             f"pace_link {0 if a.emulate else 1}"]     # on the host the loopback has no rate: the runtime paces
+             f"pace_link {0 if a.emulate else 1}",     # on the host the loopback has no rate: the runtime paces
+             # two access links between two nodes; on the host, the loopback's none
+             f"link_delay_ms {2 * access_delay_ms() if a.emulate else 0:g}"]
     if a.division:
         lines.append(f"division {a.division}")
     if memory and node_memory(a):

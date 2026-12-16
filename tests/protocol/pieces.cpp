@@ -1558,11 +1558,12 @@ void test_slice_maker_gone()
 	CHECK(!b.io.logged("WRONG"));
 }
 
-// Where an all-reduce goes in slices (allreduce_in_slices): where they take a node's busiest link slices_save_ms (1 ms) less
-// than the partial sums whole, at the link's rate (Link::mbit, 100), each piece with its header, each slice from two
-// nodes of its shard (as many as it has), and a value in pieces from one node with its parity (parity_to; a value of
-// one datagram has none). A decode step's partial sum is 8 KB (7 pieces, the last of 992 bytes), a chunk's of 64
-// tokens 512 KB, the head's best token 8 bytes.
+// Where an all-reduce goes in slices (allreduce_in_slices): where they end it sooner on its busiest node, a pusher
+// (allreduce_ms): the longer of its link's busier way (Link::mbit, 100; each piece with its header) and its core (the
+// datagrams it takes in and sends, at the device's 60.256 and 26.432 µs), and a trip a round (Link::delay_ms, 0.4 ms),
+// two in slices. A slice comes from two nodes of its shard (Settings::slice_pushers; as many as it has), a value in
+// pieces from one node with its parity (parity_to; a value of one datagram has none). A decode step's partial sum is
+// 8 KB (7 pieces, the last of 992 bytes), a chunk's of 64 tokens 512 KB, the head's best token 8 bytes.
 void test_slices_when()
 {
 	auto layout = [](int G, int P, int N) {
@@ -1573,30 +1574,50 @@ void test_slices_when()
 		l.N = N;
 		return l;
 	};
+	auto near = [](double x, double y) { return std::abs(x - y) < 1e-6; };
 	const size_t token = 8192, chunk = 64 * 8192;
-	const Link link;
+	Link link;	// the device's
+	link.core_in_us = 60.256;
+	link.core_out_us = 26.432;
 	const Settings set;
-	auto bytes = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return allreduce_link_bytes(l, link, set, b, slices, own); };
+	auto load = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return allreduce_load(l, link, set, b, slices, own); };
+	auto ms = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return allreduce_ms(l, link, set, b, slices, own); };
 	auto sliced = [&](const Layout &l, size_t b, size_t own = 0) { return allreduce_in_slices(l, link, set, b, own); };
-	// 14 x 16 shards, two nodes each and 64 spares (three on some shards): on a node's link down two copies of a slice
-	// of each of 15 partial sums and of each of 15 slices of the sum (a slice comes from two nodes of its shard, each
-	// once), more than a pusher's link up (a slice for each of 15 x 3 nodes and its slice of the sum), far less than
-	// 15 partial sums: every partial sum in slices, not the head's
+	// 14 x 16 shards, one node each: whole, a node takes in 15 partial sums of 7 pieces and their parity (120
+	// datagrams, 11.9 ms of its link down, 7.2 of its core) in a trip; in slices, a slice of each of 15 partial sums and
+	// each of 15 slices of the sum (30 datagrams), and sends its 15 slices and its slice of the sum, once: its core's
+	// 2.23 ms, in two trips. Every partial sum in slices, not the head's
+	Layout g = layout(14, 16, 224);
+	const AllreduceLoad gw = load(g, token, false), gs = load(g, token, true);
+	CHECK(gw.down == 15 * (8192 + 7 * 64.0 + 1202 + 64) && gw.in == 120 && gw.out == 8 && gw.rounds == 1);
+	CHECK(gs.down == 30 * (512 + 64.0) && gs.up == 16 * (512 + 64.0) && gs.in == 30 && gs.out == 16 && gs.rounds == 2);
+	CHECK(near(ms(g, token, false), gw.down * 8 / 1e5 + 0.4) && near(ms(g, token, true), (30 * 60.256 + 16 * 26.432) / 1e3 + 0.8));
+	CHECK(sliced(g, token) && sliced(g, chunk) && !sliced(g, 8));
+	// a mix's projection down (hc_lr + hc = 260 floats a token, all added): a decode step's 1040 bytes, a datagram whole
+	// (15 taken in: 1.32 ms of the link down, more than the core's 0.93), against 15 slices of at most 17 floats and
+	// 15 of the sum, 30 datagrams taken in and 16 sent: the core's 2.23 ms and a trip more. Whole; a chunk's of 8
+	// tokens in slices. With the core not charged, the slices' bytes alone: in slices
+	CHECK(near(ms(g, 1040, false), 15 * (1040 + 64.0) * 8 / 1e5 + 0.4) && !sliced(g, 1040) && sliced(g, 8 * 1040));
+	CHECK(allreduce_in_slices(g, Link{}, set, 1040));
+	// 14 x 16 shards, two nodes each and 64 spares (three on some shards): a slice from each of two nodes, a node takes
+	// in 60 and a pusher sends a slice to each of 15 x 3 nodes: still far less than 15 partial sums whole. With five
+	// nodes a shard (1120) and a slice from one of them, a node takes in half as many
 	Layout a = layout(14, 16, 512);
-	CHECK(bytes(a, token, false) == 15 * (8192 + 7 * 64.0 + 1202 + 64) && bytes(a, token, true) == 60 * (512 + 64.0));
-	CHECK(sliced(a, token) && sliced(a, chunk) && !sliced(a, 8));
-	// 2 x 8, one node each: 14 slices of an eighth, each once (a datagram, from one node: no parity), against 7
-	// partial sums, a token's 4.3 ms saved
+	const AllreduceLoad as = load(a, token, true);
+	CHECK(as.down == 60 * (512 + 64.0) && as.in == 60 && as.out == 46 && sliced(a, token) && sliced(a, chunk));
+	Settings one;
+	one.slice_pushers = 1;
+	CHECK(allreduce_load(layout(14, 16, 1120), link, one, token, true).in == 30);
+	CHECK(allreduce_load(layout(14, 16, 1120), link, set, token, true).in == 60);
+	// 2 x 8, one node each: 14 slices of an eighth (a datagram each, from one node: no parity) against 7 partial sums
 	Layout b = layout(2, 8, 16);
-	CHECK(bytes(b, token, true) == 14 * (1024 + 64.0) && sliced(b, token) && sliced(b, chunk));
-	// 2 x 4 and 3 x 3, two nodes a shard or three: none, the two copies of each slice carry as much as the partial sums
-	// whole (12 slices of a quarter against 3, 8 of a third against 2), and a trip more; one node a shard, one copy
-	// with its parity: 2 x 4's 6 slices of a quarter (2 pieces, the parity of 1202 bytes), a token's 0.73 ms saved
-	// (none), a chunk's 66 ms
-	Layout c = layout(2, 4, 12), d = layout(3, 3, 18), d3 = layout(3, 3, 22), c1 = layout(2, 4, 8);
-	CHECK(!sliced(c, token) && !sliced(c, chunk) && !sliced(d, token) && !sliced(d, chunk));
-	CHECK(!sliced(d3, token) && !sliced(d3, chunk));
-	CHECK(bytes(c1, token, true) == 6 * (2048 + 2 * 64.0 + 1202 + 64) && !sliced(c1, token) && sliced(c1, chunk));
+	CHECK(load(b, token, true).down == 14 * (1024 + 64.0) && sliced(b, token) && sliced(b, chunk) && !sliced(b, 1040));
+	// 2 x 4 and 3 x 3, two nodes a shard or three: whole, the two copies of each slice taking the link (and the core)
+	// about as much as the partial sums whole, or more, and a trip more; with one node a shard, 2 x 4's in slices (a
+	// token's 6 slices of a quarter, 2 pieces and their parity: 2.45 ms against 2.78)
+	Layout c = layout(2, 4, 12), d = layout(3, 3, 18), c1 = layout(2, 4, 8);
+	CHECK(!sliced(c, token) && !sliced(d, token) && !sliced(c, chunk) && !sliced(d, chunk));
+	CHECK(load(c1, token, true).down == 6 * (2048 + 2 * 64.0 + 1202 + 64) && sliced(c1, token) && sliced(c1, chunk));
 	// 2 x 2: none, a node's links would carry as much and a trip more; with slices_save_ms negative, every one that can
 	Layout e = layout(2, 2, 4);
 	CHECK(!sliced(e, token) && !sliced(e, chunk));
@@ -1605,29 +1626,21 @@ void test_slices_when()
 	CHECK(allreduce_in_slices(e, link, any, token) && allreduce_in_slices(e, link, any, chunk) && !allreduce_in_slices(e, link, any, 4));
 	// with own bytes first (a node's share of a value put together: partial_out), only what is added goes in slices,
 	// the own bytes once, before the slice of the sum. 14 x 16, one node a shard: a decode step's FFN input (a share of
-	// 512 bytes and 1024 to add) puts on a node's link down 15 slices of 64 bytes and 15 of the sum of 576, each a
-	// datagram (no parity), against 15 partial sums of two pieces and their parity whole: in slices, as a chunk's of 8
-	// tokens; the mixer's input, the share alone (an all-gather), goes whole, whatever slices would save
-	Layout g = layout(14, 16, 224);
-	CHECK(bytes(g, 1536, false, 512) == 15 * (1536 + 2 * 64.0 + 1202 + 64));
-	CHECK(bytes(g, 1536, true, 512) == 15 * ((64 + 64.0) + (576 + 64.0)));
+	// 512 bytes and 1024 to add) takes in 15 slices of 64 bytes and 15 of the sum of 576, each a datagram (no parity),
+	// against 15 partial sums of two pieces and their parity whole (45 datagrams, 3.5 ms of the link down): in slices,
+	// as a chunk's of 8 tokens; the mixer's input, the share alone (an all-gather), goes whole, whatever slices would save
+	CHECK(load(g, 1536, false, 512).down == 15 * (1536 + 2 * 64.0 + 1202 + 64) && load(g, 1536, false, 512).in == 45);
+	CHECK(load(g, 1536, true, 512).down == 15 * ((64 + 64.0) + (576 + 64.0)));
 	CHECK(sliced(g, 1536, 512) && sliced(g, 8 * 1536, 8 * 512));
 	CHECK(!sliced(g, 512, 512) && !allreduce_in_slices(g, link, any, 8 * 512, 8 * 512) && !allreduce_in_slices(e, link, any, 8, 8));
-	// a mix's projection down (hc_lr + hc = 260 floats a token, all added): a decode step's 1040 bytes, a datagram whole
-	// (15 on a node's link down), against 15 slices of at most 17 floats and 15 of the sum: 1.008 ms saved, just over
-	// slices_save_ms: in slices. With two nodes a shard (a slice from each), 0.69 ms: whole, in one trip; so at 2 x 8
-	// with one node a shard (7 slices of at most 33 floats, 0.40 ms)
-	CHECK(bytes(g, 1040, false) == 15 * (1040 + 64.0) && bytes(g, 1040, true) == 30 * (68 + 64.0));
-	CHECK(sliced(g, 1040) && !sliced(a, 1040) && !sliced(b, 1040) && sliced(b, 8 * 1040));
-	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.91 ms saved at 100 Mbit, 9.1 ms at 10; with
-	// a slices_save_ms no saving reaches, none
-	Layout f = layout(2, 5, 20);
-	CHECK(!sliced(f, token));
-	Link slow;
+	// a slower link: the bytes weigh more, 2 x 4 (two nodes each) a token's in slices at 10 Mbit; a longer trip, fewer:
+	// at 2 ms one way, 14 x 16's FFN input whole; with a slices_save_ms no saving reaches, none
+	Link slow = link, far = link;
 	slow.mbit = 10;
+	far.delay_ms = 2;
+	CHECK(allreduce_in_slices(c, slow, set, token) && !allreduce_in_slices(g, far, set, 1536, 512));
 	Settings whole;
 	whole.slices_save_ms = 1e9;
-	CHECK(allreduce_in_slices(f, slow, set, token));
 	CHECK(!allreduce_in_slices(a, link, whole, token) && !allreduce_in_slices(a, link, whole, chunk));
 }
 
