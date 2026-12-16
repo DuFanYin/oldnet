@@ -259,7 +259,9 @@ void Node::tick(uint64_t t)
 
 // every tick, a request's share: the head's rows given; what nobody can need any more goes; the state taken from a
 // checkpoint, or asked for whole; the request goes on and what it waits for is looked at; that pulled for by name, a
-// dead end found (Pulling)
+// dead end found (Pulling). Of no state too, and none to take: the head's input of a step whose partial sum of the
+// head it promised is waited for (its rows are of no state: head_input_missing), else the token of that step waits
+// for this node's rows until it holds a state (a shard lost: its new node, ready, has nothing to take)
 void Node::tick_request(NodeRequest &c)
 {
 	head_next(c);
@@ -267,8 +269,7 @@ void Node::tick_request(NodeRequest &c)
 	// Get: its own checkpoint, when it has no state, one that cannot go on, or one behind its own checkpoint within the
 	// bound (best_source)
 	from_checkpoint(c);
-	if (!bulk_pulling_.ask_state(c))
-		return;
+	bulk_pulling_.ask_state(c);
 	if (c.state.held())
 		advance(c);
 	wait_for(c);

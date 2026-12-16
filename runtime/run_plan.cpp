@@ -37,6 +37,11 @@ RunPlan read_plan(const std::string &path)
 			in >> link_mbit;
 		else if (k == "datagram_max")
 			in >> datagram_max;
+		else if (k == "pace_link") {
+			int on = 0;
+			in >> on;
+			p.pace_link = on != 0;
+		}
 		else if (k == "dir")
 			in >> p.dir;
 		else if (k == "layout")

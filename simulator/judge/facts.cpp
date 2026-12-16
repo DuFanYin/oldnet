@@ -97,15 +97,22 @@ int32_t Facts::step_of(uint32_t req_id, int32_t n_past) const
 	return -2;
 }
 
-// Get's bound in an attempt, from facts: the farther of its start, the common checkpoint its clients told in it, and
-// the last stage's step in it (a node of the last stage whose compute side holds a state of the attempt; a token made
-// in the attempt that a node holds)
+// Get's bound in an attempt, from facts: the farther of the last stage's step in it (last_stage_step) and the common
+// checkpoint its clients told in it
 int32_t Facts::bound(uint32_t req_id, uint64_t attempt) const
 {
-	int32_t b = attempt_start(attempt);
+	int32_t b = last_stage_step(req_id, attempt);
 	for (const auto &cl : clients)
 		if (cl.c && cl.c->req_id == req_id && cl.c->attempt() == attempt)
 			b = std::max(b, cl.c->common().common());
+	return b;
+}
+
+// The last stage's step in an attempt, from facts: its start at least; a node of the last stage whose compute side
+// holds a state of the attempt; a token made in the attempt that a node holds
+int32_t Facts::last_stage_step(uint32_t req_id, uint64_t attempt) const
+{
+	int32_t b = attempt_start(attempt);
 	for (int x = 0; x < lay.N; x++) {
 		if (!sim.running(x))
 			continue;
@@ -127,19 +134,22 @@ int32_t Facts::bound(uint32_t req_id, uint64_t attempt) const
 // Who holds a usable state of a request in an attempt, as the protocol's rules have it, from facts only.
 // A node on a shard (it runs, its shard read) holds the state its compute side holds of the attempt; or the
 // empty state, when the attempt starts from the beginning and it holds it (it heard of the attempt while
-// ready, or without a state: empty_checkpoint) or would take it on hearing of the attempt (Follow the attempt: it has
-// not the request, or has it in an older attempt). It can take its own checkpoint of the shard from the attempt's start
-// on, written or not (Get); and one that another node stores (any: any_holder; else a giver of the shard, on it or
-// storing it by the layout: The holders), holding no state or any (stuck_recovers), with the tokens it carries: of the
-// last stage only whole, with the token of every generated step up to its own. Bounded (Get): none past
-// Facts::bound; unbounded for the fixed point, whose bound rises with the last stage. Each checkpoint by its
-// holder in order, as the storage has them (written, then not yet written). Who reaches whom is not asked here.
+// ready), or without a state takes it (empty_checkpoint) where the kept line is not past it, or would take it on hearing
+// of the attempt (Follow the attempt: it has not the request, or has it in an older attempt). It can take its own
+// checkpoint of the shard from the attempt's start on, written or not (Get); and one that another node stores (any:
+// any_holder; else a giver of the shard, on it or storing it by the layout: The holders), holding no state or any
+// (stuck_recovers), with the tokens it carries: of the last stage only whole, with the token of every generated step up
+// to its own; none of a step before the one before the kept line (kept_from, by the last stage's step: the values of
+// the steps after it are gone). Bounded (Get): none past Facts::bound; unbounded for the fixed point, whose bound rises
+// with the last stage. Each checkpoint by its holder in order, as the storage has them (written, then not yet written).
+// Who reaches whom is not asked here.
 std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt, bool bounded) const
 {
 	std::vector<UsableHolders> out;
 	const Reference &ref = refs.at(req_id);
 	const RequestSteps &steps = ref.steps;
 	const int32_t start = attempt_start(attempt), hi = bounded ? bound(req_id, attempt) : INT32_MAX;
+	const int32_t line = kept_from(last_stage_step(req_id, attempt), steps.M(), set.chunks_kept, set.steps_kept);
 	auto whole = [&](int q, int32_t step, const std::vector<char> &d) {
 		if (!lay.last_stage(q) || step < steps.M() - 1)
 			return true;
@@ -152,8 +162,8 @@ std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt,
 	};
 	auto checkpoints = [&](int x, int y, int q, UsableHolders::Kind kind) {
 		auto fits = [&](const auto &key, const std::vector<char> &d) {
-			return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= start && std::get<2>(key) <= hi &&
-			       whole(q, std::get<2>(key), d);
+			return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= std::max(start, line - 1) &&
+			       std::get<2>(key) <= hi && whole(q, std::get<2>(key), d);
 		};
 		for (const auto &[key, v] : nodes[y].store.flash)
 			if (fits(key, v.first))
@@ -173,7 +183,7 @@ std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt,
 		if (it != k.requests().end() && it->second.attempt == attempt) {
 			if (st != nodes[x].compute.states.end())
 				mine = step_of(req_id, st->second.n_past);
-			else if (start < 0 && (it->second.state.held() || set.empty_checkpoint))
+			else if (start < 0 && (it->second.state.held() || (set.empty_checkpoint && line <= 0)))
 				mine = -1;
 		} else if (start < 0 && (it == k.requests().end() || it->second.attempt < attempt))
 			mine = -1;

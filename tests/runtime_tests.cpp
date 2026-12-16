@@ -802,16 +802,17 @@ void test_counts_line()
 	l.add(c, "x_");
 	l.put("y", 3);
 	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_mc=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 x_out_mc=0 "
-		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 y=3");
+		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 x_lost_at_buffer=0 x_link_held=0 x_link_wait_most_ns=0 y=3");
 }
 
 void test_plan_network()
 {
-	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\n"), pb = plan_with("");
+	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\npace_link 1\n"), pb = plan_with("");
 	const RunPlan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
 	CHECK(a.link.mbit == 2.5 && a.link.datagram_max == 1400 && b.link.mbit == 100 && b.link.datagram_max == 1200);
+	CHECK(a.pace_link && !b.pace_link);
 	CHECK(plan_refused(plan_with("link_mbit 0\n")));
 	CHECK(plan_refused(plan_with("datagram_max 0\n")));
 	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
@@ -1117,6 +1118,43 @@ void test_core_time()
 		CHECK(t[k] - t[k - 1] == (k == 3 ? 1500000u : 1000000u));	// in; after the third, its datagram's out too
 	CHECK(free_after_send == t[2] + 1500000);
 	CHECK(cb.counts.core_in == 6 && cb.counts.core_out == 1);
+}
+
+// A run with no emulated links (pace_link: endpoint.h): what an endpoint sends goes on its link up one message after
+// another at the link's rate, given the kernel as it goes on (RELEASE_EARLY early at most), a message over a
+// connection behind the datagrams before it; the datagrams waiting for the link or on it at most the send buffer's
+// room (DATAGRAM_CHARGE each), one more lost there; room again once the link has taken them
+void test_link_paced()
+{
+	Loop loop;
+	const int pa = free_port(), pb = free_port();
+	RunPlan plan = plan_of({ pa, pb });
+	plan.pace_link = true;
+	plan.link.mbit = 8;	// 1200 bytes and the header: about 1.26 ms
+	const uint64_t each = plan.link.ns(1200);
+	std::vector<uint64_t> at;
+	std::vector<int> order;
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&m) {
+		at.push_back(now_ns());
+		order.push_back((int)m.h.req_id);
+	});
+	a.bufs.out = 4 * DATAGRAM_CHARGE;
+	a.start();
+	b.start();
+	const uint64_t t0 = now_ns();
+	for (int k = 0; k < 6; k++)	// the first four fit in the send buffer, the last two are lost
+		a.datagram(1, numbered(k, 1200));
+	a.send(1, numbered(9, 1200));	// behind the four
+	CHECK(a.counts.lost == 2 && a.counts.lost_at_buffer == 2 && a.counts.link_held == 4);
+	CHECK(a.counts.link_wait_most_ns > 3 * each && a.counts.link_wait_most_ns <= 4 * each);
+	CHECK(run_until(loop, 2, [&] { return at.size() == 5; }));
+	CHECK(order == std::vector<int>({ 0, 1, 2, 3, 9 }));
+	for (size_t k = 0; k < at.size(); k++)
+		CHECK(at[k] + Endpoint::RELEASE_EARLY >= t0 + k * each);
+	a.datagram(1, numbered(10, 1200));	// the link has taken them: room again
+	CHECK(run_until(loop, 2, [&] { return at.size() == 6; }));
+	CHECK(order.back() == 10 && a.counts.lost == 2);
 }
 
 // messages of every size, some written in many pieces (3 MiB, the socket's buffer 32 KiB) and read across
@@ -1582,6 +1620,7 @@ int main()
 		{ "core_timeline", test_core_timeline },
 		{ "core_gate", test_core_gate },
 		{ "core_time", test_core_time },
+		{ "link_paced", test_link_paced },
 		{ "wake_at", test_wake_at },
 		{ "port_closed", test_port_closed },
 		{ "peer_starts_late", test_peer_starts_late },

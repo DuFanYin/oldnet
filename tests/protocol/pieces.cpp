@@ -191,7 +191,7 @@ void test_pieces()
 	}
 	{	// the parity (parity_of): the pieces' bytes XORed, then the last one's size. With every piece but one it puts
 		// that one together, the last at its size; it comes after them all (its sender passed every one), so the
-		// pieces missing then are lost. Of one datagram, the datagram again; one of another size does not fit
+		// pieces missing then are lost. A value of one datagram has none; one of another size does not fit
 		const Msg p = parity_of(ps, 100);
 		CHECK(p.h.part == (3u << 16 | PARITY) && p.h.req_id == 7 && p.data.size() == 102 && p.data[100] == 50 && p.data[101] == 0);
 		CHECK(p.data[0] == (char)(0 ^ 100 ^ 200) && p.data[60] == (char)(60 ^ 160));
@@ -211,7 +211,7 @@ void test_pieces()
 		IncomingValue k2;
 		CHECK(k2.add(1, 2, wrong, 100) == IncomingValue::WRONG && k2.missing == 0 && k2.count == 0);
 		const std::vector<Msg> one = pieces_of(Msg(m), 250);
-		CHECK(parity_of(one, 250).h.part == 0 && parity_of(one, 250).data == m.data);
+		CHECK(one.size() == 1 && parity_of(one, 250).data.empty());
 	}
 	{	// a value's datagrams described (PieceRun), as a NodeNetwork sends them in place: made, they are pieces_of's and
 		// parity_of's, header and bytes; a range of them, those a PullItem wants, the first saying IN_TURN
@@ -249,10 +249,10 @@ void test_pieces()
 		PieceRun only = PieceRun::of(m.h, m.data, 100);
 		only.w = &w;
 		CHECK(same(only.msgs(), pieces_of(Msg(m), 100, &w)) && only.msgs().size() == 1);
-		PieceRun whole = PieceRun::of(m.h, m.data, 250);	// of one datagram: it, and as its parity it again
+		PieceRun whole = PieceRun::of(m.h, m.data, 250);	// of one datagram: it alone, with no parity
 		whole.with_parity = true;
 		const std::vector<Msg> one = pieces_of(Msg(m), 250);
-		CHECK(whole.count() == 1 && same(whole.msgs(), std::vector<Msg>{ one[0], parity_of(one, 250) }));
+		CHECK(whole.count() == 1 && same(whole.msgs(), one));
 		std::vector<char> odd(1001);	// a parity of several words and a tail
 		for (size_t i = 0; i < odd.size(); i++)
 			odd[i] = (char)(i * 7 + 3);
@@ -1410,7 +1410,7 @@ void test_slices()
 		w.set.slices_save_ms = off ? 1e9 : 0;
 		const NodeRequest &cw = w.c();
 		w.n->partial_out(++w.t, w.n->membership().load_epoch(), 1, cw.state.version(), 0, 0, std::vector<char>(off ? 32 : 16, 1));
-		CHECK(!cw.computing.sliced() && w.io.mc.size() == (off ? 3u : 2u));	// in pieces of 16 bytes, the last twice
+		CHECK(!cw.computing.sliced() && w.io.mc.size() == (off ? 3u : 1u));	// in pieces of 16 bytes, two with their parity
 		for (const Msg &m : w.io.mc)
 			CHECK(value_name(m.h) == (ValueName{ V_PARTIAL, 0, 1, 0 }));
 	}
@@ -1487,13 +1487,13 @@ void test_slices_own()
 	for (int s = 0; s < 4; s++)
 		whole.insert(whole.end(), ss[s].begin() + 8, ss[s].end());
 	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing.allreduces_done() == 1);
-	// an all-gather: whole, its 16 bytes (a datagram) and their parity (a copy) to the stage
+	// an all-gather: whole, its 16 bytes (a datagram, with no parity) to the stage
 	TestBed g(1, {}, 4);
 	g.link.datagram_max = 16;
 	g.set.slices_save_ms = -1000;
 	const NodeRequest &cg = g.c();
 	g.n->partial_out(++g.t, g.n->membership().load_epoch(), 1, cg.state.version(), 0, 0, bytes(7, 16), 16);
-	CHECK(!cg.computing.sliced() && g.io.mc.size() == 2 && value_name(g.io.mc[0].h) == (ValueName{ V_PARTIAL, 0, 1, 0 }));
+	CHECK(!cg.computing.sliced() && g.io.mc.size() == 1 && value_name(g.io.mc[0].h) == (ValueName{ V_PARTIAL, 0, 1, 0 }));
 }
 
 // A slice of the sum this node's shard makes, part of which came from the shard's other node, which is then gone
@@ -1560,9 +1560,9 @@ void test_slice_maker_gone()
 
 // Where an all-reduce goes in slices (allreduce_in_slices): where they take a node's busiest link slices_save_ms (1 ms) less
 // than the partial sums whole, at the link's rate (Link::mbit, 100), each piece with its header, each slice from two
-// nodes of its shard (as many as it has), and a value from one node with its parity (parity_to). A
-// decode step's partial sum is 8 KB (7 pieces, the last of 992 bytes), a chunk's of 64 tokens 512 KB, the head's best
-// token 8 bytes.
+// nodes of its shard (as many as it has), and a value in pieces from one node with its parity (parity_to; a value of
+// one datagram has none). A decode step's partial sum is 8 KB (7 pieces, the last of 992 bytes), a chunk's of 64
+// tokens 512 KB, the head's best token 8 bytes.
 void test_slices_when()
 {
 	auto layout = [](int G, int P, int N) {
@@ -1585,10 +1585,10 @@ void test_slices_when()
 	Layout a = layout(14, 16, 512);
 	CHECK(bytes(a, token, false) == 15 * (8192 + 7 * 64.0 + 1202 + 64) && bytes(a, token, true) == 60 * (512 + 64.0));
 	CHECK(sliced(a, token) && sliced(a, chunk) && !sliced(a, 8));
-	// 2 x 8, one node each: 14 slices of an eighth, each twice (from one node), against 7 partial sums, a token's 3.0
-	// ms saved
+	// 2 x 8, one node each: 14 slices of an eighth, each once (a datagram, from one node: no parity), against 7
+	// partial sums, a token's 4.3 ms saved
 	Layout b = layout(2, 8, 16);
-	CHECK(bytes(b, token, true) == 14 * 2 * (1024 + 64.0) && sliced(b, token) && sliced(b, chunk));
+	CHECK(bytes(b, token, true) == 14 * (1024 + 64.0) && sliced(b, token) && sliced(b, chunk));
 	// 2 x 4 and 3 x 3, two nodes a shard or three: none, the two copies of each slice carry as much as the partial sums
 	// whole (12 slices of a quarter against 3, 8 of a third against 2), and a trip more; one node a shard, one copy
 	// with its parity: 2 x 4's 6 slices of a quarter (2 pieces, the parity of 1202 bytes), a token's 0.73 ms saved
@@ -1606,13 +1606,19 @@ void test_slices_when()
 	// with own bytes first (a node's share of a value put together: partial_out), only what is added goes in slices,
 	// the own bytes once, before the slice of the sum. 14 x 16, one node a shard: a decode step's FFN input (a share of
 	// 512 bytes and 1024 to add) puts on a node's link down 15 slices of 64 bytes and 15 of the sum of 576, each a
-	// datagram with its parity (a copy), against 15 partial sums of two pieces and their parity whole: in slices, as a
-	// chunk's of 8 tokens; the mixer's input, the share alone (an all-gather), goes whole, whatever slices would save
+	// datagram (no parity), against 15 partial sums of two pieces and their parity whole: in slices, as a chunk's of 8
+	// tokens; the mixer's input, the share alone (an all-gather), goes whole, whatever slices would save
 	Layout g = layout(14, 16, 224);
 	CHECK(bytes(g, 1536, false, 512) == 15 * (1536 + 2 * 64.0 + 1202 + 64));
-	CHECK(bytes(g, 1536, true, 512) == 15 * (2 * (64 + 64.0) + 2 * (576 + 64.0)));
+	CHECK(bytes(g, 1536, true, 512) == 15 * ((64 + 64.0) + (576 + 64.0)));
 	CHECK(sliced(g, 1536, 512) && sliced(g, 8 * 1536, 8 * 512));
 	CHECK(!sliced(g, 512, 512) && !allreduce_in_slices(g, link, any, 8 * 512, 8 * 512) && !allreduce_in_slices(e, link, any, 8, 8));
+	// a mix's projection down (hc_lr + hc = 260 floats a token, all added): a decode step's 1040 bytes, a datagram whole
+	// (15 on a node's link down), against 15 slices of at most 17 floats and 15 of the sum: 1.008 ms saved, just over
+	// slices_save_ms: in slices. With two nodes a shard (a slice from each), 0.69 ms: whole, in one trip; so at 2 x 8
+	// with one node a shard (7 slices of at most 33 floats, 0.40 ms)
+	CHECK(bytes(g, 1040, false) == 15 * (1040 + 64.0) && bytes(g, 1040, true) == 30 * (68 + 64.0));
+	CHECK(sliced(g, 1040) && !sliced(a, 1040) && !sliced(b, 1040) && sliced(b, 8 * 1040));
 	// a slower link saves more time: 2 x 5 (two nodes each): a token's, 0.91 ms saved at 100 Mbit, 9.1 ms at 10; with
 	// a slices_save_ms no saving reaches, none
 	Layout f = layout(2, 5, 20);
@@ -1628,8 +1634,9 @@ void test_slices_when()
 // A node asked about a value it makes and has not made yet, on its way to it (its state usable, at the step before),
 // tells the asker when it has made it (promise): the value when asked for it (WANT_ASK) and it fits a datagram (how 0),
 // else that it has it (how 1: asked only to say; how 3: larger than a datagram); nothing when its push went to the asker
-// (how 2: node 5 the pusher, node 1 not usable; the push its one datagram twice). Node 5 (shard 1) computes step 0; node 4 asks about shard 1's partial
-// sum of all-reduce 0. A question about a value of a step beyond the next is no promise.
+// (how 2: node 5 the pusher, node 1 not usable; the push its one datagram, once). Node 5 (shard 1) computes step 0;
+// node 4 asks about shard 1's partial sum of all-reduce 0. A question about a value of a step beyond the next is no
+// promise.
 void test_promise()
 {
 	for (int how : { 0, 1, 2, 3 }) {
@@ -1652,16 +1659,16 @@ void test_promise()
 		const std::vector<ValueName> said = said_to(b.io, 4);
 		const bool have = std::count(said.begin(), said.end(), ValueName{ (uint8_t)(V_PARTIAL | NAME_HAVE), 0, 1, 0 }) == 1;
 		CHECK(!c.promises.all().count(a) && n.counts().promises_kept == (how == 2 ? 0u : 1u));
-		CHECK(values == (how == 0 ? 1 : how == 2 ? 2 : 0) && have == (how == 1 || how == 3));
+		CHECK(values == (how == 0 || how == 2 ? 1 : 0) && have == (how == 1 || how == 3));
 	}
 }
 
 // A slice of an all-reduce goes from two nodes of its shard (pushers_of): node 9, the second of shard 1, pushes its
 // slices to the nodes of each other shard and multicasts its slice of the sum, as node 1 does, each one datagram once
-// (the other's is its copy: parity_to); its partial sum whole it
-// does not push. A slice of which nothing came is lost once both have passed it: node 0 (shard 0) waits for shard 1's
-// slice of rank 0; shard 1's slice of the sum from node 1 shows node 1 sent it, not node 9 (no pull), then node 9's
-// shows that both did (pulled at once). With node 9's record not usable, node 1 alone pushes it: pulled after node 1's.
+// (the other's is its copy); its partial sum whole it does not push. A slice of which nothing came is lost once both
+// have passed it: node 0 (shard 0) waits for shard 1's slice of rank 0; shard 1's slice of the sum from node 1 shows
+// node 1 sent it, not node 9 (no pull), then node 9's shows that both did (pulled at once). With node 9's record not
+// usable, node 1 alone pushes it: pulled after node 1's.
 void test_slices_two_pushers()
 {
 	auto A = [](int q, int s) { return ValueName{ V_PARTIAL, 0, q, 0, (uint8_t)(s + 1) }; };
@@ -2031,13 +2038,13 @@ void test_head_token()
 		b.io.out.clear();
 		n.done(++b.t, n.membership().load_epoch(), 1, c.state.version(), 0, std::move(dn));
 		CHECK(c.state.done() == 0 && c.kept.token_of(0) == 70);
-		// the step's token pushed to stage 0's nodes of this rank (node 0) and to the client, each with its parity (its
-		// one datagram again: this node, the only one of its shard, pushes it alone)
+		// the step's token pushed to stage 0's nodes of this rank (node 0) and to the client, each once (one datagram:
+		// no parity, though this node, the only one of its shard, pushes it alone)
 		std::multiset<int> to;
 		for (const auto &[x, m] : b.io.out)
 			if (m.h.type == K_VALUE && value_name(m.h) == tok)
 				to.insert(x);
-		CHECK((to == std::multiset<int>{ 0, 0, 8, 8 }));
+		CHECK((to == std::multiset<int>{ 0, 8 }));
 	}
 }
 
@@ -2048,8 +2055,10 @@ void test_head_token()
 // input is not taken.
 void test_head_other_stage()
 {
-	for (const bool held : { true, false }) {	// this node holds a state of the request (computing its step 0)
+	// this node holds a state of the request (computing its step 0); a prompt's chunk's values kept `kept` steps
+	for (const auto &[held, kept] : { std::pair{ true, 1 }, std::pair{ false, 1 }, std::pair{ false, 16 } }) {
 		TestBed b(4);	// shard 0, stage 0
+		b.set.chunks_kept = kept;
 		Node &n = *b.n;
 		NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 		b.told(0, 0, false);	// node 0 not usable: node 4 pushes shard 0's values
@@ -2093,26 +2102,33 @@ void test_head_other_stage()
 		CHECK(c.peers.top_told() == 1 && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 2 }) && !n.takes_head_input(c, 1));
 		n.head_made(++b.t, n.membership().load_epoch(), 1, 1, { 3, 0, 0, 0, 5, 0, 0, 0 });
 		CHECK(b.io.heads.size() == 3 && b.io.heads[2] == std::make_pair(1u, 2));
-		// a tick: of no state, the node takes the empty state (an attempt from -1); the head's values stay, its rows
-		// being computed given again
+		// a tick: of no state, the node takes the empty state (an attempt from -1) where the kept line is not past it;
+		// the head's values stay, its rows being computed given again. One chunk kept, the last stage at step 1: step
+		// 0's values are gone, and it takes nothing (Get)
 		n.tick(b.t += S);
-		CHECK(!c.kept.has(e1) && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 2 }) && c.head.step() == 2);
-		CHECK(b.io.heads.size() == (held ? 3u : 4u) && b.io.heads.back() == std::make_pair(1u, 2));
+		const bool takes = !held && kept > 1;
+		CHECK(!c.kept.has(e1) && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 2 }) && c.head.step() == 2 && c.state.held() == (held || takes));
+		CHECK(b.io.heads.size() == (takes ? 4u : 3u) && b.io.heads.back() == std::make_pair(1u, 2));
 		CHECK(!n.pulling().dead_end(c, ValueName{ V_HIDDEN, 0, 1, 3 }) && !n.pulling().dead_end(c, ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 1, 3 }));
 	}
 }
 
 // The head's partial sum of a stage before the last, pulled from a node of its shard before it has it (by a node of
 // its stage's partner): promised, of no state, and the last stage's input to the head of that step wanted, pulled at
-// once (the node that pulled made it) from the partner's nodes
+// once (the node that pulled made it) from the partner's nodes. Of no state and none to take too (one value kept, the
+// last stage at step 2: the empty state behind the kept line), as a lost shard's new node: the tick still pulls it
 void test_head_promised()
 {
-	for (const bool held : { true, false }) {
+	for (const auto &[held, behind] : { std::pair{ true, false }, std::pair{ false, false }, std::pair{ false, true } }) {
 		TestBed b(4);	// shard 0, stage 0
 		Node &n = *b.n;
 		NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 		if (!held)
 			ProtocolTest::drop_state(n, c);
+		if (behind) {
+			b.set.chunks_kept = b.set.steps_kept = 1;
+			c.peers.heard_top(2);
+		}
 		b.told(2, 2, true);
 		b.told(6, 2, true);
 		const ValueName h3{ V_PARTIAL, HEAD_ALLREDUCE, 0, 3 }, e3{ V_HIDDEN, 0, 1, 3 };
@@ -2128,7 +2144,7 @@ void test_head_promised()
 			for (const PullItem &x_w : ws)
 				if (x_w.name == e3)
 					pulled = pulled || x == 2 || x == 6;
-		CHECK(pulled);
+		CHECK(pulled && c.state.held() == !behind);
 		// its input comes: its rows computed, node 6 told of the partial sum (larger than a datagram: that this node
 		// has it), unless the push to the partner went to it
 		std::vector<char> d(14, 9);

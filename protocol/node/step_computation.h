@@ -84,9 +84,9 @@ public:
 
 	// usable: the node ready (`ready`), the state held, and not at a dead end
 	bool usable(bool ready, const ValueWait &wait) const { return ready && held_ && !wait.stuck(); }
-	// its next step's values are older than what the nodes that made them keep, by what this node knows: the last
-	// stage at step top, such a value kept `keep` steps (KeptValues::keep_of)
-	bool behind(int32_t top, int keep) const { return held_ && done_ + 1 <= top - keep; }
+	// its next step's values are older than what the nodes that made them keep, by what this node knows: its next step
+	// before the kept line `line` (kept_from)
+	bool behind(int32_t line) const { return held_ && done_ + 1 < line; }
 
 	void hold_empty() { held_ = true; }	// the empty state (what forget leaves)
 	// forgotten: a new version of the state, which holds nothing

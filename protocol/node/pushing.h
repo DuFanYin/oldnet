@@ -1,8 +1,9 @@
 // Pushing (pushing.cpp): what this node makes, sent at once to the nodes that will need it (whom: targets; to a node
-// that showed a push did not arrive, for a while: pushing to the late, LateReceivers), with its parity; the nodes
-// promised a value told when it is made (keep_promises); where each value went (KeptValues::push_went, push_leaves);
-// and, this node its shard's pusher, its checkpoints' copies to the storers off the shard (push_copies). A rule: it
-// holds no state, reads and writes a request's things, and sends. The node hands it the values it made.
+// that showed a push did not arrive, for a while: pushing to the late, LateReceivers), in pieces with their parity;
+// the nodes promised a value told when it is made (keep_promises); where each value went (KeptValues::push_went,
+// push_leaves); and, this node its shard's pusher, its checkpoints' copies to the storers off the shard
+// (push_copies). A rule: it holds no state, reads and writes a request's things, and sends. The node hands it the
+// values it made.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -46,7 +47,7 @@ public:
 	void keep_promises(NodeRequest &c, const ValueName &n, const std::function<Msg()> &msg_of, bool fits,
 			   const std::function<bool(int)> &pushed);
 
-	// its parity: whether node x pushes value n to node y with it
+	// its parity: whether node x pushes value n to node y with it, if n is in pieces (one datagram has none)
 	bool with_parity(const NodeRequest &c, const ValueName &n, int x, int y) const;
 	bool parity_to(const NodeRequest &c, const ValueName &n, int y) const;
 

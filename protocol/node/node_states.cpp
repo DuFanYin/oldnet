@@ -57,13 +57,14 @@
 //    on: stuck_recovers) takes the farthest state of its shard it can get, from the attempt's start up to the farther of
 //    the last stage's step and the common checkpoint it heard: its own checkpoints, the empty state in an attempt from
 //    -1, the checkpoint of the attempt's start or of the common checkpoint, and those the client told it holders of;
-//    its own at an equal step. One with a state takes only one farther on than it, and one whose state is usable only
-//    its own, between two steps (read from its storage, it saves the steps between). Meanwhile its record says its
-//    state usable, a stuck node's not. A pulled one is asked of its holders one at a time, the rest asked by piece of
-//    the holder it came from; when every holder that is there has said it has not, the step is at a dead end, and the
-//    next farthest is taken (one whose holders all said so is not taken again until another is known). When there is
-//    nothing to take, its record says unusable. A checkpoint is read off the node's loop and taken when read if it is
-//    still the one; a pulled one is taken when it comes if it is still the one.
+//    its own at an equal step; none behind the kept line (kept_from: the values of the steps after it are gone). One
+//    with a state takes only one farther on than it, and one whose state is usable only its own, between two steps (at
+//    the end of the step it computes; read from its storage before another step, it saves the steps between).
+//    Meanwhile its record says its state usable, a stuck node's not. A pulled one is asked of its holders one at a
+//    time, the rest asked by piece of the holder it came from; when every holder that is there has said it has not,
+//    the step is at a dead end, and the next farthest is taken (one whose holders all said so is not taken again until
+//    another is known). When there is nothing to take, its record says unusable. A checkpoint is read off the node's
+//    loop and taken when read if it is still the one; a pulled one is taken when it comes if it is still the one.
 #include "protocol/node/node.h"
 
 #include <algorithm>
@@ -79,18 +80,24 @@ namespace protocol {
 // once: through the node that passed the pull on), a pusher's copy (Take and keep), and started from if it is still the
 // one this node would start from. One that could not be read, or that is not whole, is forgotten (a pull of it is then
 // told it is not here): kept, it would be started from and pulled again and again, and the node's record would say its
-// state usable all along.
+// state usable all along. A node that holds a state and read its own checkpoint farther on computed nothing meanwhile
+// (Node::advance): not started from, it goes on.
 void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
 {
 	clock_.event_at(t);
 	const uint64_t now = clock_.now();
+	const auto r = checkpoints_.reading().find({ req_id, q, step });
+	const bool to_start = r != checkpoints_.reading().end() && r->second.start;
 	const std::optional<StoredCheckpoints::Reading> rd = checkpoints_.read_done(req_id, q, step, ok, data);
-	if (!rd)
-		return;
 	auto it = requests_.find(req_id);
 	if (it == requests_.end())
 		return;
 	NodeRequest &c = it->second;
+	if (!rd) {
+		if (to_start)
+			advance(c);
+		return;
+	}
 	if (!rd->to.empty() || !rd->push.empty()) {
 		const ValueName n{ V_CHECKPOINT, 0, q, step };
 		transport_.up.keep(c.id, n, std::make_shared<const std::vector<char>>(data));
@@ -104,9 +111,11 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t 
 	}
 	if (rd->start && q == membership_.shard()) {
 		const StateRecovery::Source b = membership_.best_source(c);
-		if (b.own && b.step == step)
-			restore_checkpoint(c, step, data, -1);
+		if (b.own && b.step == step && restore_checkpoint(c, step, data, -1))
+			return;
 	}
+	if (rd->start)
+		advance(c);
 }
 
 // ---- Take and keep
@@ -261,17 +270,22 @@ void Node::shard_left(NodeRequest &c)
 	c.checkpointing.shard_left();
 }
 
-// The request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (Take and keep)
-void Node::restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from)
+// The request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (Take and keep).
+// False: it is not one (its own is forgotten then, as one not read whole is)
+bool Node::restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from)
 {
 	Snapshot s;
-	if (!unpack_snapshot(data, s))
-		return;
+	if (!unpack_snapshot(data, s)) {
+		if (from < 0)
+			checkpoints_.forget(c.id, membership_.shard(), step);
+		return false;
+	}
 	log.logf("request %u: starts from %s checkpoint at step %d", c.id, from < 0 ? "its own" : ("node " + std::to_string(from) + "'s").c_str(),
 	     step);
 	if (from >= 0)
 		checkpoints_.keep(c.id, membership_.shard(), step, data);
 	take_state(c, step, std::move(s));
+	return true;
 }
 
 // The state goes: the snapshot being taken of it comes to nothing (Take and keep, state transfer), and nobody who asked

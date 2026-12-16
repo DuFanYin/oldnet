@@ -309,7 +309,7 @@ bool udp_addr(const std::string &ip, int port, sockaddr_in &a)
 	return addr_of(ip, port, a);
 }
 
-void udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
+int udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
 {
 	MsgHeader g = h;
 	g.bytes = bytes;
@@ -319,7 +319,7 @@ void udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *dat
 	mh.msg_namelen = sizeof(to);
 	mh.msg_iov = iov;
 	mh.msg_iovlen = bytes ? 2 : 1;
-	sendmsg(fd, &mh, MSG_DONTWAIT);		// lost if it cannot go now, as on a network
+	return sendmsg(fd, &mh, MSG_DONTWAIT) < 0 ? errno : 0;	// lost if it cannot go now, as on a network
 }
 
 int UdpIn::recv(int fd)

@@ -350,8 +350,10 @@ void Client::recompute_if_due(const ShardSummary &pic)
 {
 	const View &v = pic.view();
 	std::vector<int> lacking;
-	const int32_t hi = std::max(nodes_.last_step(v, attempt_, tokens_.tok_top()), common_.common());	// Get's bound
-	const std::vector<int> shards = pic.broken(dead_ends_, M + req.n_gen - 2, hi, simulation.blind, &lacking);
+	// Get's bound, and the kept line (kept_from: the values the nodes still keep), by the last stage's step
+	const int32_t top = nodes_.last_step(v, attempt_, tokens_.tok_top());
+	const int32_t hi = std::max(top, common_.common()), line = kept_from(top, M, set.chunks_kept, set.steps_kept);
+	const std::vector<int> shards = pic.broken(dead_ends_, M + req.n_gen - 2, hi, line, simulation.blind, &lacking);
 	bool on_poll = true;
 	for (int n = 0; n < lay.N; n++)
 		if (v.gone(n)) {
@@ -500,7 +502,7 @@ void Client::poll()
 		v = nodes_.view(now_);
 		last = nodes_.last_step(v, attempt_, tokens_.tok_top());
 	}
-	const int32_t s = attempt_start(attempt_);
+	const int32_t s = attempt_start(attempt_), line = kept_from(last, M, set.chunks_kept, set.steps_kept);
 	for (int n = 0; n < lay.N; n++) {
 		if (!due[n])
 			continue;
@@ -516,7 +518,7 @@ void Client::poll()
 			const RequestStatus *sd = said(f->rec, req_id);
 			const bool in = sd && sd->attempt == attempt_;
 			if (!in || !sd->usable) {
-				const int32_t lo = in && sd->done != NO_STATE ? std::max(s, sd->done + 1) : s;
+				const int32_t lo = std::max(in && sd->done != NO_STATE ? std::max(s, sd->done + 1) : s, line - 1);
 				p.holders = polls_.holders_for(q, lo, std::max(last, common_.common()), n, v, latest, dead_ends_);
 				if (!p.holders.empty())
 					dead_ends_.told(n, polls_.poll_no(), attempt_, q, p.holders);

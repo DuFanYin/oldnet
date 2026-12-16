@@ -181,11 +181,14 @@ bool NodeRequest::pusher_of(int x, const ValueName &n, const NodeFacts &node) co
 // Where this node takes the request's state from now: the farthest of its own checkpoints of its shard, the empty state
 // (empty_checkpoint: in an attempt from -1), the checkpoint of the attempt's start or of the common checkpoint, and
 // those its client told it holders of (any_holder), from the attempt's start up to the farther of the last stage's
-// step and the common checkpoint it heard; its own at an equal step; one found at a dead end left out. A node with a
-// usable state takes only its own farther on, between two steps: read from its storage, it saves the steps between and
-// loses nothing (it took the state it has before it heard the bound rise, say); one whose state cannot go on
+// step and the common checkpoint it heard, and none of a step before the one before the kept line; its own at an equal
+// step; one found at a dead end left out. A node with a usable state takes only its own farther on, between two steps
+// (Node::advance: at the end of the step it computes, before the next): read from its storage, it saves the steps
+// between and loses nothing (it took the state it has before it heard the bound rise, say); one whose state cannot go on
 // (stuck_recovers: in the middle of a step too) any farther on than it. A state past that bound is ahead of the rest of
-// the request: the stage after waits for outputs of the steps it skips, which nobody makes again.
+// the request: the stage after waits for outputs of the steps it skips, which nobody makes again. One before the line
+// is behind it: the values of the steps after it are gone (kept_line); taken, the shard would get it and then wait at
+// its next step for nothing. At the attempt's start the last stage is at the start, and the line not past it.
 StateRecovery::Source NodeRequest::best_source(const StoredCheckpoints::Held *held, const NodeFacts &node) const
 {
 	using Source = StateRecovery::Source;
@@ -194,7 +197,7 @@ StateRecovery::Source NodeRequest::best_source(const StoredCheckpoints::Held *he
 	if (!node.ready || (computing.on() && !(stuck && node.set.stuck_recovers)))
 		return b;
 	const int32_t s = attempt_start(attempt), hi = std::max({ s, top(), common.common() });
-	const int32_t lo = state.held() ? std::max(s, state.done() + 1) : s;
+	const int32_t lo = std::max(state.held() ? std::max(s, state.done() + 1) : s, kept_line(node.set) - 1);
 	if (held)
 		for (const auto &[k, c] : *held)
 			if (k.first == node.shard && k.second >= lo && k.second <= hi && k.second > b.step)

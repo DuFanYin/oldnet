@@ -1,10 +1,12 @@
 // A value larger than a datagram goes in pieces (MsgHeader::part), each a datagram of one IP packet with the
 // value's header, pushed and pulled alike; the receiver puts them together. A piece lost loses that piece
 // alone: whoever needs the value pulls the pieces it lacks (Pull), unless its parity came (parity_of: after the pieces,
-// where a value goes from one node alone), which puts any one piece missing together. Pieces of a value other than the
-// last are of one size, Link::datagram_max, the same on every node; and a value's name decides its bits, so the pieces
-// of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces are put together of one
-// node's copy (node_states.cpp).
+// where a value in pieces goes from one node alone), which puts any one piece missing together. A value of one
+// datagram has no parity (docs/protocol.md, Parity): sent again, it would be saved only from a loss independent of the
+// first's, and it would double what a node takes in; its loss shows by what its sender sends after it. Pieces of a
+// value other than the last are of one size, Link::datagram_max, the same on every node; and a value's name decides
+// its bits, so the pieces of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces
+// are put together of one node's copy (node_states.cpp).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -25,10 +27,10 @@ std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, si
 // The index of a value's parity piece (MsgHeader::part's low half; a value has at most 0xffff pieces, the last
 // 0xfffe).
 constexpr uint32_t PARITY = 0xffff;
-// The parity of a value's pieces ps (pieces_of's): of a value of one datagram, that datagram again; of one in pieces,
-// one more (index PARITY) of their bytes XORed, each padded with zeros to max, then the last piece's size (two bytes,
-// little-endian): max + 2 bytes. With it, every piece but one puts the one missing together (IncomingValue::add), the last
-// piece with its size.
+// The parity of the pieces ps of a value in pieces (pieces_of's, more than one): one more piece (index PARITY) of their
+// bytes XORed, each padded with zeros to max, then the last piece's size (two bytes, little-endian): max + 2 bytes.
+// With it, every piece but one puts the one missing together (IncomingValue::add), the last piece with its size. A
+// value of one datagram has none (an empty Msg).
 Msg parity_of(const std::vector<Msg> &ps, size_t max);
 // the bytes of the parity piece of a value of `data` in pieces of max bytes (more than one): parity_of's
 std::vector<char> parity_bytes(const std::vector<char> &data, size_t max);
@@ -42,8 +44,8 @@ inline size_t pieces_in(size_t bytes, size_t max)
 // (NodeNetwork::pieces_to; the runtime, its bytes read in place) or makes (msgs). The header each copies (its part
 // set: 0 for a value of one datagram, else count << 16 | index; the first piece of a value in pieces says IN_TURN when
 // in_turn), the value's bytes (alive while the run is), and which of its datagrams: those of index first to last - 1
-// (a value of one datagram: index 0, the value whole), of them those w wants when given, then its parity when
-// with_parity (of a value of one datagram: that datagram again; of one in pieces: `parity`, parity_bytes').
+// (a value of one datagram: index 0, the value whole), of them those w wants when given, then, of a value in pieces,
+// its parity when with_parity (`parity`, parity_bytes'; a value of one datagram has none).
 struct PieceRun {
 	MsgHeader h{};
 	const std::vector<char> *data = nullptr;
@@ -80,8 +82,6 @@ struct PieceRun {
 			MsgHeader g = h;
 			g.part = 0;
 			if (first <= 0 && last > 0)
-				f(g, data->data(), data->size());
-			if (with_parity)
 				f(g, data->data(), data->size());
 			return;
 		}

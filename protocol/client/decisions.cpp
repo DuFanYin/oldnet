@@ -138,11 +138,16 @@ bool ShardSummary::needed(int q, int32_t last, bool blind) const
 	return true;
 }
 
-// In an attempt from -1, the empty state while no node of q is stuck (empty_checkpoint); a checkpoint of q from the
-// attempt's start to Get's bound, farther than every state of q a ready node of q says it is stuck at, held by a node in
-// the view, not a dead end it remembers (any_holder: the same as PollSchedule::holders_for tells it; without it no
-// checkpoint counts, as no node is told where one is)
-bool ShardSummary::reachable(int q, const RememberedDeadEnds &dead_ends, int32_t hi) const
+// In an attempt from -1, the empty state while no node of q is stuck (empty_checkpoint) and the kept line is not past
+// it; a checkpoint of q from the attempt's start to Get's bound, not of a step before the one before the line, farther
+// than every state of q a ready node of q says it is stuck at, held by a node in the view, not a dead end it remembers
+// (any_holder: the same as PollSchedule::holders_for tells it; without it no checkpoint counts, as no node is told where
+// one is). The line counts once a node of q that is there is ready, which takes by it (Get); a shard whose nodes are
+// all gone by the view, its new node loading, waits for that node as before the line. Recomputing meanwhile would gain little (the
+// stages after q cannot compute without it; only those before it compute a prompt's chunks again) and would throw
+// away what may yet come: the nodes taken to be gone may be on the other side of a cut that heals during the load,
+// their states then going on, and a step whose head waits for q's rows gets them once its new node is ready.
+bool ShardSummary::reachable(int q, const RememberedDeadEnds &dead_ends, int32_t hi, int32_t line) const
 {
 	const int32_t s = attempt_start(attempt);
 	int32_t stuck = NO_STATE;
@@ -151,18 +156,23 @@ bool ShardSummary::reachable(int q, const RememberedDeadEnds &dead_ends, int32_t
 		if (x->rec.shard == q && x->rec.ready && sd && sd->attempt == attempt && sd->done != NO_STATE && !sd->usable)
 			stuck = std::max(stuck, sd->done);
 	}
-	if (set.empty_checkpoint && s < 0 && stuck == NO_STATE)
+	bool by_line = false;	// a ready node of q that is there
+	for (int n : ready_[q])
+		by_line = by_line || !v.gone(n);
+	if (set.empty_checkpoint && s < 0 && stuck == NO_STATE && (!by_line || line <= 0))
 		return true;
 	if (!set.any_holder)
 		return false;
-	const int32_t lo = stuck == NO_STATE ? s : std::max(s, stuck + 1);
+	int32_t lo = stuck == NO_STATE ? s : std::max(s, stuck + 1);
+	if (by_line)
+		lo = std::max(lo, line - 1);
 	for (const auto &[c, hs] : v.nodes().holders_of(q, v))
 		if (c >= lo && c <= hi && !dead_ends.remembered_dead(q, c, hs))
 			return true;
 	return false;
 }
 
-std::vector<int> ShardSummary::broken(const RememberedDeadEnds &dead_ends, int32_t last, int32_t hi, bool blind,
+std::vector<int> ShardSummary::broken(const RememberedDeadEnds &dead_ends, int32_t last, int32_t hi, int32_t line, bool blind,
 				      std::vector<int> *lacking) const
 {
 	std::vector<int> out;
@@ -170,7 +180,7 @@ std::vector<int> ShardSummary::broken(const RememberedDeadEnds &dead_ends, int32
 		if (without_state(q, blind) && needed(q, last, blind)) {
 			if (lacking)
 				lacking->push_back(q);
-			if (!reachable(q, dead_ends, hi))
+			if (!reachable(q, dead_ends, hi, line))
 				out.push_back(q);
 		}
 	return out;

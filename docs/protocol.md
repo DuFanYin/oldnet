@@ -77,7 +77,7 @@ Nodes and clients act on evidence. The principle: **a conclusion is drawn from w
 | conclusion | evidence |
 |---|---|
 | a piece of a value is lost | a later piece of the same value arrived; or its parity piece arrived; or something its sender made later arrived from it directly; or nothing that the node waits for has arrived for `quiet_ms` (the link is quiet). Never before the time the sender said the whole value would have left it. |
-| a value of which nothing arrived is lost | every node that pushes it to this node has moved past it, by their records |
+| a value of which nothing arrived is lost | every node that pushes it to this node has moved past it: something it made later arrived from it directly, or it said it has the value with none of it still on its way |
 | a value is late, not lost | pieces of it are still arriving, or a node said it is on its way and for how long |
 | a node has the value | it sent pieces of it, or said it has it |
 | a push did not arrive | a node pulls a whole value long after it was made (`trip_ms`, plus its bytes at `trip_mbit`), having waited for it all along |
@@ -148,7 +148,7 @@ The assignment names a node to fetch the shard from, if needed. The node checks 
 
 ### Recompute
 
-The client recomputes when, on some shard, no node has a usable state of the request in this attempt, the view has no state that a node of the shard would take (a checkpoint, or the empty state), and a step still to be made needs that shard: not once another node of its stage has done the request's last step, nor once the next stage holds that step's input on every shard. It does not wait for a shard whose new node is still loading, since that node would take the same start, and the stages that are there compute again meanwhile (without `empty_checkpoint` or `any_holder` it does wait for every shard to have a ready node). The attempt goes up by one, and every node that hears of it starts again from the attempt's start.
+The client recomputes when, on some shard, no node has a usable state of the request in this attempt, the view has no state that a node of the shard would take (a checkpoint, or the empty state, within the bound and not behind the kept line: Where a shard's state comes from), and a step still to be made needs that shard: not once another node of its stage has done the request's last step, nor once the next stage holds that step's input on every shard. It does not wait for a shard whose new node is still loading, since that node would take the same start, and the stages that are there compute again meanwhile (without `empty_checkpoint` or `any_holder` it does wait for every shard to have a ready node). The attempt goes up by one, and every node that hears of it starts again from the attempt's start.
 
 A shard is no longer needed once a node of its stage has done the request's last step with a usable state (it keeps the stage's sums and output, which stand in for the shard's), or once the next stage needs nothing more from it.
 
@@ -169,7 +169,11 @@ A node without a usable state of a request takes the farthest one it can get, fr
 | a checkpoint's holder | some node holds a checkpoint of the shard |
 | the empty state | when the attempt starts from the beginning, every node has it (`empty_checkpoint`) |
 
-It takes nothing beyond a **bound**: the farther of the last stage's step and the common checkpoint (below). A state ahead of the rest of the request would skip outputs that nobody makes again. It asks the sources one at a time in the one order, and the holders the client named first. While it is getting a state its record says so, so the client does not recompute at once. If there is nothing to take, its record says its state is unusable, and the client recomputes.
+It takes nothing beyond a **bound**: the farther of the last stage's step and the common checkpoint (below). A state ahead of the rest of the request would skip outputs that nobody makes again. Nor does it take anything behind the **kept line**: the first step whose values, and every later step's, the nodes that made them still keep while the last stage is where it is (`steps_kept` steps for a token's, `chunks_kept` for a prompt's chunk's). A state after step *c* with *c* + 1 before that line cannot go on by itself: the rest of the request has done the steps after it, and nobody makes their values again. Taking it would only cost its transfer and a wait at its next step before the client recomputes. The client counts the same line once a node of the shard is ready, so such a shard is recomputed as soon as its node says it has nothing to take. While a shard whose nodes are all gone waits for its new node to load, the client does not count the line: the nodes it takes to be gone may be on the other side of a cut that heals meanwhile, a step whose head waits for the shard's rows gets them once the new node is ready, and recomputing earlier would gain little, since the stages after the shard cannot compute without it. At an attempt's start the last stage is at the start, so the line is never past it.
+
+It asks the sources one at a time in the one order, and the holders the client named first. While it is getting a state its record says so, so the client does not recompute at once. If there is nothing to take, its record says its state is unusable, and the client recomputes.
+
+A node with a usable state takes only its own checkpoint farther on, and only between two steps: at the end of the step it computes, or at once if it is not computing. It computes nothing until it has read the checkpoint. A checkpoint that cannot be read is forgotten, and the node goes on from its own state. This happens when the node started from an earlier state before the bound rose to its own checkpoint, and it saves the steps in between.
 
 ### The whole state from a node of the same shard
 
@@ -215,15 +219,17 @@ Pushing is a hint, not a decision: if two nodes push, the same bits arrive twice
 
 ### Parity
 
-A value pushed to a node that nobody else pushes it to is followed by a parity datagram: the pieces' bytes XORed together. It shows that every piece was sent, and rebuilds any one lost piece without a pull. Without it, at 1% loss most steps of a 16-node stage would have some node waiting for its link to go quiet.
+A value in pieces pushed to a node that nobody else pushes it to is followed by a parity datagram: the pieces' bytes XORed together. It shows that every piece was sent, and rebuilds any one lost piece without a pull. Without it, at 1% loss most steps of a 16-node stage would have some node waiting for its link to go quiet.
+
+A value of one datagram has no parity. Sent again, it would be saved only from a loss independent of its first copy's, and a wired network's losses are not: they come in bursts, when a queue overflows, and a copy sent within a millisecond goes with the first. It would also double what a node takes in, and on the device a datagram taken in costs the core more than the link ([compute.md](compute.md)). Its loss shows when something its sender made later arrives from it (for a slice of a partial sum, the sender's slice of the sum), and it is pulled then.
 
 ### Slices
 
-At an all-reduce, a partial sum has two parts: the node's **own** bytes, its share of a value being put together, which the others take as they are; and the part to be **added**. Where it saves time, the added part goes in P slices: slice s goes to the nodes of rank s, which add slice s of every partial sum and give the stage that slice of the sum (a reduce-scatter, then an all-gather). The slices of the sum are bit for bit the slices of the whole sum. Slicing costs one more trip, so it is used only where it saves the busiest link more than `slices_save_ms`: at 16 shards per stage every all-reduce but the head's and the mixer's input; at 8, every one; at 4 or fewer, none.
+At an all-reduce, a partial sum has two parts: the node's **own** bytes, its share of a value being put together, which the others take as they are; and the part to be **added**. Where it saves time, the added part goes in P slices: slice s goes to the nodes of rank s, which add slice s of every partial sum and give the stage that slice of the sum (a reduce-scatter, then an all-gather). The slices of the sum are bit for bit the slices of the whole sum. Slicing costs one more trip, so it is used only where it saves the busiest link more than `slices_save_ms`: at 16 shards per stage, with one node a shard, the sums (the mixer's, the experts', the mixes' projections down) and the FFN's input, but not the mixer's input, the PLE layer's or the head's; at 8, the same but a decode step's projections down; at 4 or fewer, none.
 
 ### The output head through partners
 
-Every shard holds rows of the output head, so a step that needs the head has one more all-reduce, across every shard. Each stage g before the last has a **partner**, the last stage's shard of rank g mod P (`head_from`). The partner passes the head's input to its stages, each node scores its rows between its own steps (`ComputeSide::head`) and sends its best word and score (8 bytes) to the partner, and the last stage's all-reduce picks the best of all: the highest score, and on a tie the lowest word. This keeps every shard's neighbours few, however large the network.
+Every shard holds rows of the output head, so a step that needs the head has one more all-reduce, across every shard. Each stage g before the last has a **partner**, the last stage's shard of rank g mod P (`head_from`). The partner passes the head's input to its stages, each node scores its rows between its own steps (`ComputeSide::head`) and sends its best word and score (8 bytes) to the partner, and the last stage's all-reduce picks the best of all: the highest score, and on a tie the lowest word. This keeps every shard's neighbours few, however large the network. The rows need the shard's weights, not a state of the request: a ready node that holds no state, a lost shard's new node with none to take say, still waits for and pulls the head's input of a step whose best word it promised, so the step's token does not wait for the shard's state.
 
 ### On its way
 
@@ -233,7 +239,7 @@ Large transfers (checkpoints and whole states) must not slow down the values a s
 - Unasked, a sender sends only the first pieces. The taker asks for the rest, a window at a time, sized to what its own link can take in a round trip. Otherwise a node that stores several shards would receive every shard's copy at once, and the values it needs would wait behind them.
 - While a transfer is on its way, a question about it is answered "coming, for this much longer", so the asker does not take the sender for gone.
 
-The protocol paces both ends itself, rather than relying on the network, so that the simulator and the real system behave alike.
+The protocol paces both ends itself, rather than relying on the network, so that the simulator and the real system behave alike. What it reckons of its link up holds only if the link takes what it sends no faster than its rate: so it does on the device, in the simulator and in the emulator; on the host, where the loopback would take anything at once, the runtime paces each node's link up at that rate ([experiments.md](experiments.md#on-the-host-or-emulated)).
 
 ### Asking through a third node
 

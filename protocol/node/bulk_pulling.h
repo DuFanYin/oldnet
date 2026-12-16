@@ -52,9 +52,8 @@ public:
 	void review_pieces(NodeRequest &c, const ValueName &n);
 	void tick(std::map<uint32_t, NodeRequest> &requests);
 
-	// A whole state asked of the nodes of its shard (state transfer), every tick: false when the node holds no state and
-	// pulls no checkpoint to start from (nothing more is done for the request at this tick)
-	bool ask_state(NodeRequest &c);
+	// A whole state asked of the nodes of its shard (state transfer), every tick
+	void ask_state(NodeRequest &c);
 
 private:
 	std::vector<int> state_asked(NodeRequest &c);

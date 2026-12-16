@@ -212,14 +212,13 @@ void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
 // values of its next step have most likely gone asks too: that is a guess, so it only asks (taking a state farther on
 // loses nothing); it stays usable until it has pulled the value and found its dead end. So does one that has waited a
 // poll period while a node of its shard is farther on: when everything has stopped (a shard without a node), the nodes
-// of a shard come to hold the same state of every request, and all but one can go. False: the node holds no state and
-// pulls no checkpoint to start from (Get), and nothing more is done for the request at this tick
-bool BulkPulling::ask_state(NodeRequest &c)
+// of a shard come to hold the same state of every request, and all but one can go
+void BulkPulling::ask_state(NodeRequest &c)
 {
 	const uint64_t now = node.now();
 	if (c.state.held() && !c.wait.stuck() && !behind(c) && !c.lags(node)) {
 		c.recovery.asks_end();
-		return true;
+		return;
 	}
 	if (node.set.state_transfer && node.clock.reached(c.recovery.t_asked() + c.recovery.gap()) && !c.state_coming(node)) {
 		c.recovery.asked(now, node.set);
@@ -228,7 +227,6 @@ bool BulkPulling::ask_state(NodeRequest &c)
 		for (int x : state_asked(c))
 			transport.ask_to(x, Msg(q));
 	}
-	return c.state.held() || c.fetching(checkpoints.of(c.id), node);
 }
 
 // State transfer: a node without a usable state of a request asks the nodes of its own
@@ -259,7 +257,7 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 // its next step's values are older than what the nodes that made them keep, by what this node knows
 bool BulkPulling::behind(const NodeRequest &c) const
 {
-	return c.state.behind(c.top(), KeptValues::keep_of(c.state.done() + 1, 1, c.shape.M(), node.set));
+	return c.state.behind(c.kept_line(node.set));
 }
 
 }	// namespace protocol

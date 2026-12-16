@@ -61,7 +61,7 @@ bool ShardState::catch_up_begins()
 // ---- StepComputation
 
 // What an all-reduce puts on a node's busiest link, each piece with its header (a value goes in pieces of a datagram;
-// from one node, with its parity: parity_to). Whole: a node's link down takes the stage's other P - 1
+// from one node, a value in pieces with its parity: parity_to). Whole: a node's link down takes the stage's other P - 1
 // partial sums (its link up its own once: a multicast). In slices (of what is added: a partial sum after its own
 // bytes): a pusher's link up takes a slice of its partial sum for each node of each other shard (ceil(N / S) a shard
 // at most) and its slice of the sum, its own bytes before it, once (a multicast); each node's link down a slice of
@@ -71,9 +71,9 @@ double allreduce_link_bytes(const Layout &lay, const Link &link, const Settings 
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
 	auto sent = [&](size_t b, int from) {	// a value of b bytes from `from` nodes
-		const size_t n = pieces_in(b, (size_t)link.datagram_max), parity = n == 1 ? b : (size_t)link.datagram_max + 2;
+		const size_t n = pieces_in(b, (size_t)link.datagram_max);
 		const double once = (double)b + (double)n * sizeof(MsgHeader);
-		return from * once + (from == 1 ? (double)(parity + sizeof(MsgHeader)) : 0);
+		return from * once + (from == 1 && n > 1 ? (double)(link.datagram_max + 2 + sizeof(MsgHeader)) : 0);
 	};
 	if (!slices)
 		return (P - 1) * sent(bytes, 1);

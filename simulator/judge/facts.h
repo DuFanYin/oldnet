@@ -40,8 +40,8 @@ struct Facts {
 	// compute side's memory, or the empty state when the attempt starts from the beginning (it holds it, or would take
 	// it on hearing of the attempt: Follow the attempt); it can take its own checkpoint of the shard from the attempt's
 	// start on, written or not (Get), and another holder's (The holders: any, any_holder; else a giver of the shard),
-	// holding no state or any (stuck_recovers), up to Get's bound (bound), with the tokens it carries. Who reaches whom is
-	// asked apart.
+	// holding no state or any (stuck_recovers), up to Get's bound (bound) and not behind the kept line (kept_from, by
+	// last_stage_step), with the tokens it carries. Who reaches whom is asked apart.
 	struct UsableHolders {
 		enum Kind { MEMORY, EMPTY, OWN, GIVEN } kind;
 		int node;			// the node on the shard that holds it, or would take it
@@ -52,6 +52,7 @@ struct Facts {
 	};
 	std::vector<UsableHolders> held(uint32_t req_id, uint64_t attempt, bool bounded = true) const;
 	int32_t bound(uint32_t req_id, uint64_t attempt) const;		// Get's bound, from facts
+	int32_t last_stage_step(uint32_t req_id, uint64_t attempt) const;	// the last stage's step, from facts
 	int32_t step_of(uint32_t req_id, int32_t n_past) const;
 	// The simulation's own judge of whether a shard's chain is broken, sharing no code with the protocol.
 	// By shard, the farthest step a node on it gets to (-2: none) in the frozen run, with the steps of

@@ -112,6 +112,12 @@ void Node::advance(NodeRequest &c)
 		gather(c);
 		return;
 	}
+	// Get: its own checkpoint farther on, between two steps (best_source): read before another step is computed, and
+	// taken when read (checkpoint_read_done); unread, the node goes on from the state it has
+	if (const StateRecovery::Source b = membership_.best_source(c); b.own && b.step > c.state.done()) {
+		checkpoints_.read_to_start(c.id, membership_.shard(), b.step);
+		return;
+	}
 	const int g = lay.stage(membership_.shard());
 	const int32_t i = c.state.done() + 1;
 	StepJob j;
@@ -296,7 +302,10 @@ bool Node::gathered(NodeRequest &c, const AllreduceSegment &s)
 // compute side gives back what it added (sum_out). What this node puts together it puts together: a partner's partial
 // sum of the head (its rows' best, then each of the shards' whose partner it is, in shard order: an 8-byte best each,
 // all its own; the compute side takes the best of all), kept and pushed; the slices of the sum, the sum whole (their own
-// bytes in rank order, then what they added, one after another). Meanwhile it waits for what is missing (wait_for).
+// bytes in rank order, then what they added, one after another). Meanwhile it waits for what is missing (wait_for),
+// looked at again each time what came is handled: what was given the compute side, put together or summed is not
+// waited for any more (StepComputation::missing), and a wait left as it was would have what came after it from its
+// sender (Pulling::made_by_in) pull it.
 // The compute side adding the partial sums whole goes on with the sum it makes: nothing is given it then, a sum that
 // came meanwhile neither. Adding this node's rank's slice of them, it gives that slice of the sum back and waits for the
 // sum: the other slices of the sum are waited for meanwhile. The head's: the step's token, once this node has it (from a
@@ -308,6 +317,13 @@ void Node::gather(NodeRequest &c)
 {
 	if (!c.computing.on() || c.computing.allreduce() < 0)
 		return;
+	reduce_gathered(c);
+	wait_for(c);
+}
+
+// gather: the segments of the plan from the first not made, each whose inputs are all here (gathered) in turn
+void Node::reduce_gathered(NodeRequest &c)
+{
 	// (the plan stays as it is until the all-reduce has its sum: summed, reduce_segment's last)
 	const AllreducePlan &p = c.computing.plan();
 	const uint32_t j = (uint32_t)c.computing.allreduce();
@@ -331,19 +347,17 @@ void Node::gather(NodeRequest &c)
 	}
 	for (; at < p.segments.size(); at++) {
 		const AllreduceSegment &s = p.segments[at];
-		if ((s.adds() && adding) || !gathered(c, s)) {	// being added: meanwhile what comes after it
-			wait_for(c);
+		if ((s.adds() && adding) || !gathered(c, s))	// being added: meanwhile what comes after it
 			return;
-		}
-		if (!reduce_segment(c, s, at + 1 < p.segments.size()))
+		if (!reduce_segment(c, s))
 			return;
 	}
 }
 
 // Segment s of the all-reduce being computed, its inputs all here (gathered): the bests put together here, kept and
-// pushed (true: the next segment follows); the partial sums or their slices given to the compute side to add (more:
-// segments follow it, their inputs waited for meanwhile); the slices of the sum joined, the sum given to it
-bool Node::reduce_segment(NodeRequest &c, const AllreduceSegment &s, bool more)
+// pushed (true: the next segment follows); the partial sums or their slices given to the compute side to add (the
+// segments after it waited for meanwhile: gather); the slices of the sum joined, the sum given to it
+bool Node::reduce_segment(NodeRequest &c, const AllreduceSegment &s)
 {
 	const uint32_t j = (uint32_t)c.computing.allreduce();
 	const int32_t i = c.computing.step();
@@ -369,8 +383,6 @@ bool Node::reduce_segment(NodeRequest &c, const AllreduceSegment &s, bool more)
 		cmp.allreduce_in(c.id, c.state.version(), i, j,
 				 s.how == AllreduceSegment::ADD ? AllreduceInput::of_partials(std::move(parts))
 						      : AllreduceInput::of_slice((uint32_t)lay.rank(membership_.shard()), std::move(parts)));
-		if (more)
-			wait_for(c);
 		return false;
 	}
 	case AllreduceSegment::SLICES: {

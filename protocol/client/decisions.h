@@ -58,11 +58,12 @@ public:
 	// Recompute: a step still to be made needs shard q (last: the step that gives the last token)
 	bool needed(int q, int32_t last, bool blind) const;
 	// Recompute: the view has a state of shard q that a node of it would take (Get), up to hi (Get's bound: the farther
-	// of the last stage's step and the common checkpoint)
-	bool reachable(int q, const RememberedDeadEnds &dead_ends, int32_t hi) const;
+	// of the last stage's step and the common checkpoint), and, once a node of q that is there is ready, none of a step
+	// before the one before `line` (the kept line, kept_from)
+	bool reachable(int q, const RememberedDeadEnds &dead_ends, int32_t hi, int32_t line) const;
 	// Recompute: the shards without a usable state that a step still to be made needs (lacking), and of those the ones
 	// that the view has no state of that a node of them would take (the result)
-	std::vector<int> broken(const RememberedDeadEnds &dead_ends, int32_t last, int32_t hi, bool blind,
+	std::vector<int> broken(const RememberedDeadEnds &dead_ends, int32_t last, int32_t hi, int32_t line, bool blind,
 				std::vector<int> *lacking = nullptr) const;
 	// The common checkpoint the view makes: the greatest step every shard has a checkpoint of on a holder that is there
 	// (-1: none); fresh_only: the holders that are not quiet only

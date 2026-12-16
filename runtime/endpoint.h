@@ -37,6 +37,16 @@
 //   the kernel's stamp, stamp_arrivals) or from when the core was free, if later; a datagram sent is charged and
 //   leaves once the core has sent it (out: RELEASE_EARLY early at most; what goes later is copied and held in order;
 //   one that leaves after that is late), a message over a connection is charged as it is queued.
+// - Its link up, where the network gives it no rate of its own (the plan's pace_link: a run on one host with no
+//   emulated links, the loopback): what it sends goes on the link one message after another at the link's rate
+//   (link_mbit), from when it is ready (the core has sent it, or now), as the device's port and the simulation's link
+//   (FakeNetwork::up_free) take it, and is given the kernel as it goes on (to_link): a datagram held as one the core has
+//   not sent yet is, a message over a connection queued at once and written then. The datagrams waiting for the link or
+//   on it have the room of the UDP socket's send buffer, as the device's kernel counts it (net.h, DATAGRAM_CHARGE
+//   each); one more is lost there, as the kernel would lose it. Where the network gives the link its rate (the
+//   emulator's tc netem), the kernel does both, and a datagram it does not take is counted so too (lost_at_buffer).
+//   Its link down is not paced here: the protocol reckons its link up (protocol/link.h, Uplink), and measures the
+//   trips to its link down (Downlink), so nothing it reckons is belied by a link down faster than the device's.
 // - log: the process's log (log.h), from any thread.
 #pragma once
 #include <cstdint>
@@ -89,10 +99,12 @@ struct Endpoint : protocol::NodeNetwork {
 	std::function<void()> on_wake;
 
 	// messages by way: TCP, datagrams, multicast; in, out, and lost going out (of them, at CONN_MAX with every
-	// connection busy); bytes in and out (header and
-	// data: what a multicast sends once). Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
+	// connection busy; datagrams with no room in the send buffer); bytes in and out (header and
+	// data: what a multicast sends once); pacing the link up (pace_link), the messages that waited for it, and the
+	// longest wait, ns. Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
 #define ENDPOINT_COUNTS(X) \
-	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost) X(lost_at_cap)
+	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost) X(lost_at_cap) \
+	X(lost_at_buffer) X(link_held) X(link_wait_most_ns)
 	struct EndpointCounts {
 #define X(n) uint64_t n = 0;
 		ENDPOINT_COUNTS(X)
@@ -114,6 +126,7 @@ private:
 		protocol::ConnState st = protocol::ConnState::IDLE;
 		uint64_t since = 0;	// DEAD: since when
 		std::deque<protocol::Msg> q;	// to be written, in order, the first maybe in part
+		std::deque<uint64_t> go;	// pacing the link up: when each of q goes on it, written from then (0: at once)
 		size_t off = 0;		// bytes of the first written
 		LoopEvent more;		// a message queued, or end (idle)
 		uint64_t used = 0;	// when a message was last queued
@@ -147,7 +160,12 @@ private:
 	// the nodes' UDP addresses (the plan's), by id, and the stages' multicast groups (multicast_port), by stage:
 	// resolved once (sin_family 0: not an address)
 	std::vector<sockaddr_in> node_at, group_at;
-	// datagrams the core has not sent yet (out), in order: when it has, where to, the header and the data
+	// pacing the link up (pace_link): when all sent so far will have left it, and when each datagram in the send buffer
+	// (waiting for the link or on it) leaves it, in order
+	uint64_t link_free = 0;
+	std::deque<uint64_t> in_buffer;
+	// datagrams not to go yet (out), in order: until the core has sent them and, pacing the link, until they go on it;
+	// when, where to, the header and the data
 	struct HeldOut {
 		uint64_t at;
 		sockaddr_in to;
@@ -168,6 +186,11 @@ private:
 	// the one way a datagram leaves (datagram, multicast, the pieces'): the core charged its out, sent now or held
 	void out(const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
 	void release();				// the held datagrams due, sent
+	// when what is sent now, a datagram or a message over a connection of `bytes` bytes of data, is given the kernel:
+	// once the core has sent it (its out charged), and, pacing the link, once the link up has taken all sent before it.
+	// 0: a datagram with no room in the send buffer then, lost there
+	uint64_t to_link(size_t bytes, bool datagram);
+	void unsent(int err);			// a datagram the kernel did not take (udp_send's err, 0: it did): lost
 	void enqueue(Conn &p, protocol::Msg &&m);
 	void lose(Conn &p);
 	bool write_some(Conn &p, int fd, bool begun_only = false);

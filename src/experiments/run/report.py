@@ -205,9 +205,15 @@ def report(a, d, prompts, want, seen):
     if not tot:
         lines.append("  no node wrote its counts")
     else:
+        why = [f"{tot['lost_at_cap']} at the connections' cap" if tot.get("lost_at_cap") else "",
+               f"{tot['lost_at_buffer']} with no room in the send buffer" if tot.get("lost_at_buffer") else ""]
+        why = ", ".join(w for w in why if w)
         lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, {tot['out_udp']} udp, "
-                     f"{tot['out_mc']} multicast), dropped going out {tot['lost']}"
-                     + (f" ({tot['lost_at_cap']} at the connections' cap)" if tot.get("lost_at_cap") else ""))
+                     f"{tot['out_mc']} multicast), dropped going out {tot['lost']}" + (f" ({why})" if why else ""))
+        if "link_held" in tot and not a.emulate:    # the runtime paced the links (runtime/endpoint.h)
+            most = max(c.get("link_wait_most_ns", 0) for c in counts.values()) / 1e6
+            lines.append(f"  the nodes' links up, paced by the runtime (no emulated links): messages that waited for "
+                         f"theirs {tot['link_held']}, the longest {most:.1f} ms")
         lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), to nodes under another "
                      f"switch {tot['pushed_away']} ({tot['pushed_away_bytes'] / 1e6:.1f} MB), "
                      f"by rule L {tot['pushed_late']} ({tot['pushed_late_bytes'] / 1e6:.2f} MB, "

@@ -1952,17 +1952,12 @@ void test_steps_again()
 		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
 	}
 	CHECK(io.jobs.size() == 6 && io.again == want);
-	// what it handed on: AGAIN as it was told, each one datagram and so twice (its parity: the parity of one datagram
-	// is that datagram); given to node 6, which
-	// is told the same
-	int handed = 0, copies = 0;
+	// what it handed on: AGAIN as it was told, each one datagram, once (no parity); given to node 6, which is told
+	// the same
+	int handed = 0;
 	for (const auto &[x, m] : io.out)
 		if (x == 6 && m.h.type == K_VALUE && value_name(m.h).kind == V_HIDDEN) {
 			const int32_t step = value_name(m.h).step;
-			if (step == handed - 1) {
-				copies++;
-				continue;
-			}
 			CHECK(step == handed && ((m.h.flags & AGAIN) != 0) == want[step]);
 			handed++;
 			n1.message(++t, Msg(m));
@@ -1970,7 +1965,7 @@ void test_steps_again()
 			CHECK(c1.computing.on() && c1.computing.step() == step);
 			n1.done(++t, n1.membership().load_epoch(), 1, c1.state.version(), step, StepResult{});
 		}
-	CHECK(handed == 6 && copies == 6 && io1.again == want);
+	CHECK(handed == 6 && io1.again == want);
 	CHECK(!io.logged("WRONG") && !io1.logged("WRONG"));
 }
 

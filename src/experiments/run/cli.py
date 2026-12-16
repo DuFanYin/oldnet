@@ -292,7 +292,8 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (src/emulator/devices.py)
-             f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}"]
+             f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}",
+             f"pace_link {0 if a.emulate else 1}"]     # on the host the loopback has no rate: the runtime paces
     if a.division:
         lines.append(f"division {a.division}")
     if memory and node_memory(a):

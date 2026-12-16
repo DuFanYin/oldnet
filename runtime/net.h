@@ -91,14 +91,15 @@ int connect_error(int fd);
 
 // UDP: a socket bound to ip:port, its buffers b's in and out; ip:port as a socket address, once (false: not an
 // IPv4 address); one datagram to an address, lost if it cannot go now: of header h and `bytes` bytes at data, read
-// in place (a value's piece from the value's bytes), or a message's.
+// in place (a value's piece from the value's bytes), or a message's. udp_send: 0, or why the kernel did not take it
+// (errno: EAGAIN or ENOBUFS, no room in the socket's send buffer or the device's queue)
 int udp_bind(const std::string &ip, int port, const UdpBuffers &b);
 void stamp_arrivals(int fd);	// the kernel stamps each datagram as it reaches the UDP socket fd (UdpIn::at)
 bool udp_addr(const std::string &ip, int port, sockaddr_in &a);
-void udp_send(int fd, const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
-inline void udp_send(int fd, const sockaddr_in &to, const protocol::Msg &m)
+int udp_send(int fd, const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
+inline int udp_send(int fd, const sockaddr_in &to, const protocol::Msg &m)
 {
-	udp_send(fd, to, m.h, m.data.data(), m.data.size());
+	return udp_send(fd, to, m.h, m.data.data(), m.data.size());
 }
 
 // Datagrams received one a call (recvmsg), each into a buffer kept (MAX_DATAGRAM + 1 bytes, touched only as far as

@@ -126,6 +126,36 @@ void test_start_over()
 		else
 			CHECK(s.c.counts().recomputations.empty());
 	}
+	// Get's kept line: the last stage one past the prompt (step M), values kept one step; shard 1's nodes load it.
+	// While they do, the client waits for them as before (the empty state counts: the nodes it took to be gone may
+	// come back). Once node 1 is ready and says it has no state, the line counts: a node of shard 1 would take nothing
+	// behind it (kept_from: a state after step M - 1 at least), so with no holder, or one of X(1, M - 1), the client
+	// recomputes at once; with a holder of X(1, M) it does not
+	for (int held : { -2, -1, 0 }) {
+		Scene s;
+		s.set.chunks_kept = s.set.steps_kept = 1;
+		const int32_t M = s.c.M;
+		auto who = s.all();
+		for (int n = 0; n < s.lay.N; n++)
+			who[n] = s.rec(n, true, make_attempt(1, -1), M + 1);
+		for (int n : { 1, 5 }) {
+			who[n] = s.rec(n);
+			who[n].ready = false;
+		}
+		if (held > -2)
+			who[0].checkpoints = { CheckpointEntry{ 1, 1, M + held, true } };
+		for (int t = 2; t <= 4; t++)
+			s.period(t * S, who);
+		CHECK(s.c.counts().assigns == 0 && s.c.counts().recomputations.empty());
+		// (one period: node 1 told the holders and saying in the next it pulls nothing would be a dead end found)
+		who[1] = s.rec(1, false, make_attempt(1, -1), NO_STATE);
+		s.period(5 * S, who);
+		if (held < 0)
+			CHECK(s.c.counts().recomputations.size() == 1 && s.c.counts().recomputations[0].t == 5 * S &&
+			      s.c.counts().recomputations[0].shards == (std::vector<int>{ 1 }));
+		else
+			CHECK(s.c.counts().recomputations.empty());
+	}
 	// the client has all its tokens: it does not recompute
 	{
 		Scene s;

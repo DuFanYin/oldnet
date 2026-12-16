@@ -381,6 +381,137 @@ void test_checkpoint_sources()
 	CHECK(!io.logged("WRONG"));
 }
 
+// The kept line (kept_from): every step from it up to the last stage's step is one whose values the nodes that made
+// them still keep (KeptValues::keep_of), the step before it is not. Get takes no state behind it: of a step before the
+// one before it, by the last stage's step the node heard; the empty state neither. A new attempt brings the line back
+// to its start.
+void test_kept_line()
+{
+	for (int ck : { 1, 4, 16 })
+		for (int sk : { 1, 4, 16 })
+			for (int32_t M = 1; M <= 12; M++)
+				for (int32_t top = -1; top <= 40; top++) {
+					Settings s;
+					s.chunks_kept = ck;
+					s.steps_kept = sk;
+					const int32_t line = kept_from(top, M, ck, sk);
+					auto kept = [&](int32_t i) { return i > top - KeptValues::keep_of(i, 1, M, s); };
+					for (int32_t i = std::max(line, 0); i <= top; i++)
+						CHECK(kept(i));
+					CHECK(line <= top);
+					if (line >= 1)
+						CHECK(!kept(line - 1));
+				}
+	// the prompt's steps not known: by the longer of the two
+	CHECK(kept_from(18, 1, 16, 16) == 3 && kept_from(-1, 4, 16, 16) == -16 && kept_from(20, -1, 4, 16) == 5 &&
+	      kept_from(20, -1, 16, 4) == 5);
+
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
+	set.chunks_kept = set.steps_kept = 4;
+	FakeIo io;
+	Node n(lay, default_link, set, 4, io);	// home shard 0
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	using List = std::vector<std::pair<int32_t, int>>;
+	auto poll = [&](uint64_t attempt, int32_t last, const List &holders) {
+		Msg m = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+		m.h.attempt = attempt;
+		m.h.src = 8;
+		m.h.step = 1;
+		m.h.pos = m.h.aux = -1;
+		m.h.aux2 = (uint32_t)(last + 1);
+		m.data = pack_poll(PollData{ {}, holders });
+		n.message(++t, std::move(m));
+	};
+	auto said = [&]() { return n.membership().record(true, 1).requests.at(0); };
+	poll(make_attempt(1, -1), -1, {});
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	n.lost(++t, n.membership().load_epoch(), 1, c.state.version());
+	CHECK(n.membership().best_source(c).step == -1);
+	// the last stage at 9: the line at 6 (values kept 4 steps), no state of a step before 5. The client tells
+	// holders of X(0, 6) and X(0, 4): the first is pulled
+	poll(make_attempt(1, -1), 9, { { 6, 5 }, { 4, 6 } });
+	CHECK(c.top() == 9 && c.kept_line(set) == 6);
+	CHECK(n.membership().best_source(c).step == 6 && !n.membership().best_source(c).own && said().getting);
+	// its own X(0, 5), just at the line, once X(0, 6) is at a dead end; X(0, 4) behind it, nor the empty state
+	ProtocolTest::checkpoints(n).keep(1, 0, 5, { 1, 2 });
+	ProtocolTest::checkpoints(n).keep(1, 0, 4, { 1, 2 });
+	dead_found(c.recovery, 6, { 5 });
+	CHECK(n.membership().best_source(c).step == 5 && n.membership().best_source(c).own && said().usable);
+	ProtocolTest::checkpoints(n).forget(1, 0, 5);
+	CHECK(n.membership().best_source(c).step == NO_STATE && !n.membership().fetching(c) && !said().usable && !said().getting);
+	set.steps_kept = 16;	// kept longer: X(0, 4) goes on, and the empty state too, X(0, 4) the farther
+	CHECK(c.kept_line(set) == -6 && n.membership().best_source(c).step == 4 && n.membership().best_source(c).own);
+	set.steps_kept = 4;
+	// a new attempt from -1: the last stage at its start, the empty state taken
+	poll(make_attempt(2, -1), -1, {});
+	CHECK(c.state.held() && c.state.done() == -1 && c.kept_line(set) <= 0);
+	CHECK(!io.logged("WRONG"));
+}
+
+// Get, between two steps: a node with a usable state whose own checkpoint farther on comes within the bound while it
+// computes takes it at the end of that step. It computes nothing more until it has read it, and takes it when read; one
+// that cannot be read is forgotten, and the node goes on from the state it has.
+void test_own_farther_at_step_end()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Snapshot sv;	// X(0, 4): a prompt of one token, the tokens of steps 0 .. 4
+	sv.M = 1;
+	sv.last = 7;
+	sv.n_past = 5;
+	for (int32_t i = 0; i <= 4; i++)
+		sv.tokens.push_back({ i, 70 + i });
+	sv.blob = std::vector<char>(8, 4);
+	io.flash[{ 1, 0, 4 }] = pack_snapshot(sv);
+	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0
+	n.start(1 * S, 1, lay.stores[4], { StoredCheckpoint{ 1, 0, 4, 1 * S } });
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	q.have = { 70, 71, 72, 73, 74 };
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	uint64_t t = 2 * S;
+	auto done = [&](int32_t step) {
+		StepResult d;
+		d.hidden = { 1 };
+		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
+	};
+	CHECK(c.computing.on() && c.computing.step() == 0 && io.reads.empty());	// X(0, 4) past the bound
+	c.peers.heard_top(4);	// the last stage at 4 meanwhile
+	done(0);	// read, nothing computed meanwhile
+	CHECK(!c.computing.on() && c.state.done() == 0 && io.reads.size() == 1 && n.membership().said_usable(c));
+	n.tick(++t);
+	CHECK(!c.computing.on() && io.reads.size() == 1);
+	io.give_reads(n, ++t);
+	CHECK(c.state.done() == 4 && io.restores == 1 && c.computing.on() && c.computing.step() == 5);
+	CHECK(io.logged("request 1: starts from its own checkpoint at step 4"));
+	// one that cannot be read: forgotten, and the node goes on (step 6's input, the token of step 5, here)
+	ProtocolTest::checkpoints(n).keep(1, 0, 6, { 1, 2 });
+	c.peers.heard_top(6);
+	Msg y = make_msg((uint16_t)K_VALUE, 1, 0, 0, 0);
+	set_name(y.h, ValueName{ V_TOKEN, 0, 0, 5 });
+	y.h.attempt = c.attempt;
+	y.h.src = 6;
+	y.data.resize(4);
+	const int32_t tok = 75;
+	memcpy(y.data.data(), &tok, 4);
+	n.message(++t, std::move(y));
+	done(5);
+	CHECK(!c.computing.on() && io.reads.size() == 1);
+	io.give_reads(n, ++t);
+	CHECK(!n.checkpoints().holds(1, 0, 6) && c.state.done() == 5 && c.computing.on() && c.computing.step() == 6 && io.restores == 1);
+	CHECK(io.logged("its checkpoint of shard 0 at step 6 cannot be read whole"));
+	CHECK(!io.logged("WRONG"));
+}
+
 // The holders, Drop: a node keeps every checkpoint it is sent, of any shard, and none goes when it leaves a shard
 // (any_holder). Without it, only while the shard's nodes would pull it from it: on the shard or storing it; moved
 // off a shard it does not store, it drops that shard's checkpoints; off one it stores, it keeps them.

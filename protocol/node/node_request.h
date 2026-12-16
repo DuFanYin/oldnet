@@ -85,6 +85,9 @@ struct NodeRequest {
 
 	// how far the last stage is in this attempt: the tokens it made, or its nodes' own records (PeerProgress::top)
 	int32_t top() const { return peers.top(attempt); }
+	// the kept line, by how far the last stage is as heard (kept_from): a state of its shard after step c, c + 1 before
+	// it, cannot go on by itself
+	int32_t kept_line(const Settings &set) const { return kept_from(top(), shape.M(), set.chunks_kept, set.steps_kept); }
 	// its state can go on: the node ready, the state held, and not at a dead end
 	bool usable(const NodeFacts &node) const { return state.usable(node.ready, wait); }
 

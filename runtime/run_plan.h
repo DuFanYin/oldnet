@@ -12,6 +12,9 @@
 //   link_mbit <x>            a node's link, each way, Mbit/s: the device's network port (Link::mbit; absent: 100)
 //   datagram_max <n>         the most bytes of data a message goes as a datagram with: the network's (Link::
 //                            datagram_max; absent: 1200, one IP packet each of an MTU of 1500)
+//   pace_link <0|1>          1: the network gives a node's link no rate of its own (a run on one host with no
+//                            emulated links: the loopback), so the runtime paces what each sends at link_mbit, as the
+//                            device's port would (endpoint.h); absent or 0: the network does (the emulator's tc netem)
 //   n_ctx <n>                  the context a request's state holds (Settings::n_ctx)
 //   memory <MiB>             a node's memory: a plan whose heaviest node's budget (runtime/node/budget.h) is more is
 //                            refused before anything starts (absent: not said, nothing refused)
@@ -74,6 +77,7 @@ struct RunPlan {
 	std::string model, dir;
 	protocol::Layout lay;
 	protocol::Link link;
+	bool pace_link = false;			// the pace_link line
 	protocol::Settings set;
 	int threads = 1, break_sum = 0;
 	base::Device dev;			// pad, cache_kib, core, storage_mbs and storage_ms lines

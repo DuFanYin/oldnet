@@ -69,6 +69,8 @@ void test_checkpoints_client();
 void test_dead_start();
 void test_holders_told();
 void test_checkpoint_sources();
+void test_kept_line();
+void test_own_farther_at_step_end();
 void test_quiet_giver();
 void test_quiet();
 void test_backoff();
@@ -161,6 +163,8 @@ int main()
 	test_dead_start();
 	test_holders_told();
 	test_checkpoint_sources();
+	test_kept_line();
+	test_own_farther_at_step_end();
 	test_quiet_giver();
 	test_quiet();
 	test_backoff();

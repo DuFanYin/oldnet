@@ -2,7 +2,7 @@
 // do not have to pull. A hint, not a decision: two nodes that both push send the same bits twice; if
 // none pushes, the value is pulled by name. Left out altogether, every request still
 // completes, slower. A value larger than a datagram goes in pieces (pieces.h); to a node that it goes to from this
-// node alone, with its parity after them (parity_to).
+// node alone, with its parity after them (parity_to). A value of one datagram has no parity.
 //
 // One node of a shard pushes each value (Settings::pushers; a slice two): of those the evidence shows furthest along
 // (by the records: NodeRequest::pushes_by_record and pushes_to, which tell how).
@@ -246,13 +246,10 @@ void Pushing::push_token(NodeRequest &c, int32_t step)
 	const ValueName t{ V_TOKEN, 0, 0, step };
 	const Targets how = node.set.pushers > 0 ? targets(c, t, takers) : Targets{};
 	const Msg m = token_msg(c, step, *y);
-	for (int x : how.to) {
+	for (int x : how.to) {	// one datagram: no parity
 		count_push(how.by_rule_l, m.data.size());
 		transport.to(x, Msg(m), false);
 	}
-	for (int x : how.to)	// its parity, after all, where it goes with one: its one datagram again
-		if (parity_to(c, t, x))
-			transport.to(x, Msg(m), false);
 	keep_promises(c, t, [&] { return m; }, true,
 		      [&](int x) { return std::find(how.to.begin(), how.to.end(), x) != how.to.end(); });
 }
@@ -305,13 +302,14 @@ void Pushing::count_push(bool by_rule_l, size_t bytes)
 	}
 }
 
-// Whether node x pushes value n, which its shard makes, to node y with its parity: no other node of
+// Whether node x pushes value n, which its shard makes, to node y with its parity, if n is in pieces: no other node of
 // x's shard pushes it to y, by the records this node has (pushes_to, as y judges): the pusher judges so where it
 // goes (parity_to), the taker what to wait for (pull_pieces). Nothing after the last piece of a value from its sender
 // shows that it was lost (Pull), which would be found only once the link is quiet, and a piece lost before it costs a
 // pull and its answer: from one node, its parity (parity_of) goes after all else of the push, which shows that
-// every piece went, and puts any one piece lost together without a pull (of a value of one datagram, it is the
-// datagram again); from two (a slice, NodeRequest::pushers_of), the other's is the copy.
+// every piece went, and puts any one piece lost together without a pull; from two (a slice, NodeRequest::pushers_of),
+// the other's is the copy. A value of one datagram has no parity (pieces.h): its loss shows by what its sender sends
+// after it.
 bool Pushing::with_parity(const NodeRequest &c, const ValueName &n, int x, int y) const
 {
 	for (int z : node.directory.holders(x == node.id ? node.shard : node.directory[x].shard))
@@ -326,19 +324,17 @@ bool Pushing::parity_to(const NodeRequest &c, const ValueName &n, int y) const
 }
 
 // value n (header h, bytes data) in pieces, as pushed to node y (to the takers of this node's domain: y = this node),
-// with its parity after them where it goes so (parity_to): its bytes made into `parity` the first time they are
-// needed, kept there for the other nodes it is pushed to
+// with their parity after them where it goes so (parity_to) and is of more than one: its bytes made into `parity`
+// the first time they are needed, kept there for the other nodes it is pushed to
 PieceRun Pushing::pushed_run(const NodeRequest &c, const ValueName &n, const MsgHeader &h, const std::vector<char> &data,
 			     int y, std::vector<char> &parity) const
 {
 	PieceRun r = PieceRun::of(h, data, (size_t)link.datagram_max);
-	if (r.count() > 0 && parity_to(c, n, y)) {
+	if (r.count() > 1 && parity_to(c, n, y)) {
 		r.with_parity = true;
-		if (r.count() > 1) {
-			if (parity.empty())
-				parity = parity_bytes(data, (size_t)link.datagram_max);
-			r.parity = &parity;
-		}
+		if (parity.empty())
+			parity = parity_bytes(data, (size_t)link.datagram_max);
+		r.parity = &parity;
 	}
 	return r;
 }

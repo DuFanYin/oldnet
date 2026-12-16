@@ -268,8 +268,8 @@ void Endpoint::enqueue(Conn &p, Msg &&m)
 	const size_t b = sizeof(MsgHeader) + m.data.size();
 	counts.out_tcp++;
 	counts.out_bytes += b;
-	if (core)
-		core->sent();
+	const uint64_t go = to_link(m.data.size(), false);	// the core charged as it is queued
+	p.go.push_back(plan.pace_link ? go : 0);
 	queued += b;
 	p.q.push_back(std::move(m));
 	p.used = now_ns();
@@ -283,19 +283,28 @@ void Endpoint::lose(Conn &p)
 	for (const Msg &m : p.q)
 		queued -= sizeof(MsgHeader) + m.data.size();
 	p.q.clear();
+	p.go.clear();
 	p.off = 0;
 }
 
 // as much of the queue as the socket takes now, or with begun_only of the message begun alone, to its end (asked to
-// end: the connection carries it whole, and nothing more): false if the connection broke
+// end: the connection carries it whole, and nothing more): false if the connection broke. Pacing the link up, a
+// message not begun is written only once its time on the link has come (Conn::go, RELEASE_EARLY early at most).
 bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 {
 	constexpr int IOV = 64;
-	while (!p.q.empty() && (!begun_only || p.off > 0)) {
+	for (;;) {
+		size_t due = p.off > 0 ? 1 : 0;		// the messages to write now: the one begun, and those whose time has come
+		if (!begun_only)
+			for (const uint64_t by = now_ns() + RELEASE_EARLY; due < p.q.size() && p.go[due] <= by;)
+				due++;
+		if (due == 0)
+			break;
 		iovec iov[IOV];
 		int n = 0;
 		size_t skip = p.off;	// in the first message
-		for (auto it = p.q.begin(); it != p.q.end() && n + 2 <= IOV && (!begun_only || it == p.q.begin()); ++it) {
+		size_t i = 0;
+		for (auto it = p.q.begin(); i < due && n + 2 <= IOV; ++it, ++i) {
 			if (skip < sizeof(MsgHeader)) {
 				iov[n++] = { (char *)&it->h + skip, sizeof(MsgHeader) - skip };
 				skip = 0;
@@ -324,6 +333,7 @@ bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 			left -= rest;
 			queued -= whole;
 			p.q.pop_front();
+			p.go.pop_front();
 			p.off = 0;
 		}
 	}
@@ -367,8 +377,12 @@ LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 				h = Heard::GONE;
 				break;
 			}
+			// what is left waits for the socket, or, none of it begun, pacing the link up, for its time on the link
 			const bool idle = p.q.empty();
-			co_await loop.wait({ .readable = s.fd, .writable = idle ? -1 : s.fd, .event = idle ? &p.more : nullptr });
+			const uint64_t next = idle || p.off > 0 ? 0 : p.go.front();
+			const uint64_t later = next > now_ns() + RELEASE_EARLY ? next - RELEASE_EARLY : 0;
+			co_await loop.wait({ .readable = s.fd, .writable = idle || later ? -1 : s.fd, .event = idle ? &p.more : nullptr,
+					     .until = later });
 			if (p.end && p.q.empty()) {	// ended to make room (make_room): nothing lost, made again when needed
 				p.end = false;
 				p.st = ConnState::IDLE;
@@ -392,6 +406,7 @@ LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 				const Msg &m = p.q.front();
 				queued -= sizeof(MsgHeader) + m.data.size();
 				p.q.pop_front();
+				p.go.pop_front();
 				p.off = 0;
 				counts.lost++;
 			}
@@ -652,16 +667,24 @@ void Endpoint::datagram(int to, Msg &&m)
 
 void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
 {
-	if (core) {
-		const uint64_t now = now_ns(), at = core->sent();
+	const uint64_t at = to_link(bytes, true);
+	if (!at) {	// no room in the send buffer
+		counts.lost++;
+		counts.lost_at_buffer++;
+		return;
+	}
+	if (core || plan.pace_link) {
+		const uint64_t now = now_ns();
 		if (!held_out.empty() || at > now + RELEASE_EARLY) {	// in order, behind what is held
 			HeldOut x{ at, to, std::vector<char>(sizeof(MsgHeader) + bytes) };
 			memcpy(x.bytes.data(), &h, sizeof(MsgHeader));
 			if (bytes)
 				memcpy(x.bytes.data() + sizeof(MsgHeader), data, bytes);
 			held_bytes += x.bytes.size();
-			core->counts.core_held++;
-			core->counts.core_held_most_bytes = std::max<uint64_t>(core->counts.core_held_most_bytes, held_bytes);
+			if (core) {
+				core->counts.core_held++;
+				core->counts.core_held_most_bytes = std::max<uint64_t>(core->counts.core_held_most_bytes, held_bytes);
+			}
 			held_out.push_back(std::move(x));
 			if (!release_set) {
 				release_set = true;
@@ -669,12 +692,12 @@ void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, 
 			}
 			return;
 		}
-		if (now > at) {	// the core sent it before the loop got to it
+		if (core && now > at) {	// the core sent it before the loop got to it
 			core->counts.core_late++;
 			core->counts.core_late_ns += now - at;
 		}
 	}
-	udp_send(udp, to, h, data, bytes);
+	unsent(udp_send(udp, to, h, data, bytes));
 }
 
 void Endpoint::release()
@@ -683,13 +706,13 @@ void Endpoint::release()
 	const uint64_t now = now_ns();
 	while (!held_out.empty() && held_out.front().at <= now + RELEASE_EARLY) {
 		const HeldOut &x = held_out.front();
-		if (now > x.at) {
+		if (core && now > x.at) {
 			core->counts.core_late++;
 			core->counts.core_late_ns += now - x.at;
 		}
 		MsgHeader h;
 		memcpy(&h, x.bytes.data(), sizeof(MsgHeader));
-		udp_send(udp, x.to, h, x.bytes.data() + sizeof(MsgHeader), x.bytes.size() - sizeof(MsgHeader));
+		unsent(udp_send(udp, x.to, h, x.bytes.data() + sizeof(MsgHeader), x.bytes.size() - sizeof(MsgHeader)));
 		held_bytes -= x.bytes.size();
 		held_out.pop_front();
 	}
@@ -697,6 +720,38 @@ void Endpoint::release()
 		release_set = true;
 		loop.at(held_out.front().at - RELEASE_EARLY, [this] { release(); });
 	}
+}
+
+// Its link up, paced here (pace_link: endpoint.h): the send buffer's datagrams that have left the link by the time this
+// one is ready leave it; with no room for this one, it is lost; else it goes on the link once all before it have left
+uint64_t Endpoint::to_link(size_t bytes, bool datagram)
+{
+	const uint64_t ready = core ? core->sent() : now_ns();
+	if (!plan.pace_link)
+		return ready;
+	while (!in_buffer.empty() && in_buffer.front() <= ready)
+		in_buffer.pop_front();
+	if (datagram && (int64_t)(in_buffer.size() + 1) * DATAGRAM_CHARGE > bufs.out)
+		return 0;
+	const uint64_t go = std::max(ready, link_free);
+	link_free = go + plan.link.ns(bytes);
+	if (datagram)
+		in_buffer.push_back(link_free);
+	if (go > ready) {
+		counts.link_held++;
+		counts.link_wait_most_ns = std::max(counts.link_wait_most_ns, go - ready);
+	}
+	return go;
+}
+
+// lost; for want of room, in the send buffer (EAGAIN) or the device's queue (ENOBUFS), as the device's kernel loses it,
+// counted so too
+void Endpoint::unsent(int err)
+{
+	if (!err)
+		return;
+	counts.lost++;
+	counts.lost_at_buffer += err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS;
 }
 
 void Endpoint::wake_at(uint64_t t)

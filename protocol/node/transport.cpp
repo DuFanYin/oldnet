@@ -247,7 +247,7 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 // Values in pieces to several nodes one after another (what a stage hands on, the slices of a partial sum): the
 // first piece to each of them first, saying (IN_TURN, aux: 1 + milliseconds) when all of it to that node (the rest,
 // and its parity) will have left this node's link up, then the rest to each in turn, then the parity to each it goes
-// to with its parity (parity_to).
+// to with its parity (parity_to), of a value in pieces (one of one datagram has none).
 // A node that waits for it knows it is on its way, behind what goes before it on this node's link,
 // and does not take it for lost meanwhile: nothing else of this node's could tell it in time, as it would wait on the
 // same link (Pull).
@@ -259,25 +259,24 @@ void Transport::send_in_turn(const std::vector<InTurn> &to)
 	rs.reserve(to.size());
 	for (const InTurn &i : to)
 		rs.push_back(PieceRun::of(*i.h, *i.data, max));
-	// The parity to each it goes to with one: of a value in pieces, its bytes made once a value (the same pieces to
+	// The parity to each it goes to with one, of a value in pieces: its bytes made once a value (the same pieces to
 	// every node)
+	auto with_parity = [&](size_t i) { return to[i].parity && rs[i].count() > 1; };
 	std::vector<std::pair<const std::vector<char> *, std::vector<char>>> made;
 	made.reserve(to.size());
 	auto parity_run = [&](size_t i) {
 		PieceRun p = rs[i];
 		p.first = p.last = 0;
 		p.with_parity = true;
-		if (p.count() > 1) {
-			auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data; });
-			if (it == made.end())
-				it = made.emplace(made.end(), to[i].data, parity_bytes(*to[i].data, max));
-			p.parity = &it->second;
-		}
+		auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data; });
+		if (it == made.end())
+			it = made.emplace(made.end(), to[i].data, parity_bytes(*to[i].data, max));
+		p.parity = &it->second;
 		return p;
 	};
 	auto send_parities = [&] {
 		for (size_t i = 0; i < to.size(); i++)
-			if (to[i].parity)
+			if (with_parity(i))
 				send_run(to[i].to, parity_run(i));
 	};
 	if (to.size() < 2) {
@@ -301,8 +300,8 @@ void Transport::send_in_turn(const std::vector<InTurn> &to)
 		until[i] = t;
 	}
 	for (size_t i = 0; i < to.size(); i++)
-		if (to[i].parity)
-			until[i] = t += link.ns(rs[i].count() == 1 ? to[i].data->size() : max + 2);
+		if (with_parity(i))
+			until[i] = t += link.ns(max + 2);
 	for (size_t i = 0; i < to.size(); i++) {
 		PieceRun f = rs[i];
 		f.last = 1;

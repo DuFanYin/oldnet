@@ -250,12 +250,14 @@ int check_judge()
 	}
 	{	// who holds a usable state (Facts::held): a checkpoint stored by a node that is not a giver of its shard by the
 		// layout counts for the shard's nodes with any_holder, not without; one past Get's bound (Facts::bound)
-		// does not count, though the fixed point's (unbounded) does
+		// does not count, though the fixed point's (unbounded) does. Every value kept past the request's last step:
+		// the kept line (kept_from) not past the checkpoint, the run's first, long behind the last stage at 120 s
 		std::string got;
 		int bad_held = 0;
 		for (bool give : { true, false }) {
 			SimulateOptions a = o;
 			a.set.any_holder = give;
+			a.set.chunks_kept = a.set.steps_kept = 1000;
 			std::unique_ptr<World> sim = build(a, 1);
 			sim->run_until(s_ns(120));	// checkpoints taken, the request not done
 			const int N = sim->lay.N;

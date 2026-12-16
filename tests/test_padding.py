@@ -133,6 +133,11 @@ class Device(unittest.TestCase):
         self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))
         self.assertIn("link_mbit 1000", self.plan(["--emulate", "host"]))
         self.assertFalse([x for x in lines if x.startswith("set link_mbit") or x.startswith("set datagram_max")])
+        # emulated, tc netem gives the links their rate; on the host the loopback has none, and the runtime paces them
+        self.assertIn("pace_link 0", lines)
+        on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("pace_link 1", cli.plan_lines(on_host, Path(d)))
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it

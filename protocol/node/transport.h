@@ -93,7 +93,7 @@ public:
 		int to;		// header and its bytes (alive while it is sent)
 		const MsgHeader *h;
 		const std::vector<char> *data;
-		bool parity;
+		bool parity;	// where it goes with its parity (parity_to): of a value in pieces, sent after all
 	};
 	void send_in_turn(const std::vector<InTurn> &to);
 

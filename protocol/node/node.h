@@ -232,7 +232,8 @@ private:
 	bool job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j);
 	bool gathered(NodeRequest &c, const AllreduceSegment &s);
 	void gather(NodeRequest &c);
-	bool reduce_segment(NodeRequest &c, const AllreduceSegment &s, bool more);
+	void reduce_gathered(NodeRequest &c);
+	bool reduce_segment(NodeRequest &c, const AllreduceSegment &s);
 	void summed(NodeRequest &c, uint32_t allreduce, const ValueName &sum);
 	void summed_slices(NodeRequest &c, uint32_t allreduce);
 	void gone_partials(NodeRequest &c, uint32_t allreduce);
@@ -252,10 +253,10 @@ private:
 	void shard_left(NodeRequest &c);
 	// Drop: a request's checkpoints before a step, of every shard
 	void drop_checkpoints(uint32_t req_id, int32_t below);
-	// Get: its own checkpoint or the empty state, taken; a checkpoint as its state
+	// Get: its own checkpoint or the empty state, taken; a checkpoint as its state (false: not one)
 	void from_checkpoint(NodeRequest &c);
 	void take_empty(NodeRequest &c);
-	void restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from);
+	bool restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from);
 	// State transfer: the snapshot dropped with the state; one begun after a step; a whole state asked of this node, or
 	// given to it
 	void snapshot_dropped(NodeRequest &c);

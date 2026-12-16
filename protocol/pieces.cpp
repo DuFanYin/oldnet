@@ -61,7 +61,7 @@ void xor_into(char *d, const char *s, size_t n)
 Msg parity_of(const std::vector<Msg> &ps, size_t max)
 {
 	if (ps.size() < 2)
-		return ps.empty() ? Msg{} : ps[0];
+		return Msg{};
 	max = std::max<size_t>(max, 1);
 	Msg p;
 	p.h = ps.back().h;
