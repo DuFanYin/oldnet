@@ -1,5 +1,5 @@
-"""experiments.run's readers of the nodes' and clients' files: the counts lines, the shards' lines, mem.tsv, a
-client's out file, and a token's time from the counts.
+"""experiments.run's readers of the nodes' and requesters' files: the counts lines, the shards' lines, mem.tsv, a
+requester's out file (and an old client's), and a token's time from the counts.
 
   docker exec oldnet uv run python -m unittest discover -s tests -p 'test_*.py'
 """
@@ -39,7 +39,7 @@ class Counts(unittest.TestCase):
         self.assertNotIn("pushed_rule_l", c)
 
     def test_not_counts(self):
-        client = NET.replace("node 0", "client 8")      # a client's: not a node's
+        client = NET.replace("node 0", "client 8")      # the client endpoint's, in its node's log: not the node's
         broken = PROTOCOL.replace("pushed=384", "pushed=x")     # cut or garbled: not a counts line
         self.assertEqual(counts_of("\n".join([client, broken])), {})
         self.assertIsNone(counts_time(client))
@@ -125,16 +125,21 @@ class Memory(unittest.TestCase):
         self.assertTrue(any("reached memory.max: 1 of 1 (the most 2 times)" in x and "1.5 s" in x for x in lines))
 
 
-class Clients(unittest.TestCase):
+class Requesters(unittest.TestCase):
     def test_summary_of(self):
+        """a requester's out file has its tokens and their times; what the clients did is in the nodes' logs. An old
+        client's out file has its counts too"""
         with tempfile.TemporaryDirectory() as d:
-            out = Path(d) / "client0.out"
-            out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\nrecomputations 1 assigns 2\n")
+            out = Path(d) / "requester0.out"
+            out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\n")
             s = summary_of(out, [5, 6, 9, 8])
             self.assertEqual((s["same"], s["first_diff"], s["n"]), (False, 2, 4))
             self.assertEqual((s["first_ms"], s["pause_ms"], s["pause_at"]), (100.0, 300.0, 2))
             self.assertAlmostEqual(s["rate"], 3 / 0.5)
-            self.assertEqual((s["recomputations"], s["assigns"]), (1, 2))
+            self.assertEqual((s["recomputations"], s["assigns"]), (None, None))
+            old = Path(d) / "client0.out"
+            old.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\nrecomputations 1 assigns 2\n")
+            self.assertEqual((summary_of(old, [5, 6, 7, 8])["recomputations"], summary_of(old, [])["assigns"]), (1, 2))
             self.assertTrue(summary_of(Path(d) / "none.out", [])["same"])
 
 

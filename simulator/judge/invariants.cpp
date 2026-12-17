@@ -19,35 +19,32 @@ std::vector<std::string> Judge::verify() const
 		bad.push_back("... " + std::to_string(sim.wrong.size()) + " lines logged WRONG");
 	for (const std::string &p : problems)
 		bad.push_back(p);
-	// every request: a client has all its tokens, the reference's; every client's are the reference's
+	// every request: its requester has all its tokens, the reference's; every client's are the reference's
 	std::map<uint32_t, uint64_t> attempt;
+	auto same = [&](uint32_t k, const std::vector<int32_t> &out, const char *whose, int e) {
+		const std::vector<int32_t> &ref = refs.at(k).tokens;
+		for (size_t t = 0; t < out.size(); t++)
+			if (t >= ref.size() || out[t] != ref[t]) {
+				snprintf(buf, sizeof(buf), "request %u: %s %d's token %zu is %d, the reference's is %d", k, whose, e, t, out[t],
+					 t < ref.size() ? ref[t] : -1);
+				bad.push_back(buf);
+				return;
+			}
+	};
 	for (const auto &[k, ref] : refs) {
-		const Client *best = nullptr;
 		attempt[k] = top_attempt(k);
-		for (const World::WorldClient &cl : clients)
-			if (cl.c && cl.c->req_id == k && (!best || cl.c->tokens().out().size() > best->tokens().out().size()))
-				best = cl.c.get();
-		if (!best) {
-			bad.push_back("request " + std::to_string(k) + ": no client started");
+		const Requester *q = sim.requester_of(k);
+		if (!q || !q->on()) {
+			bad.push_back("request " + std::to_string(k) + ": no requester started");
 			continue;
 		}
-		if (!best->done()) {
-			snprintf(buf, sizeof(buf), "request %u: %zu of %d tokens", k, best->tokens().out().size(), ref.n_gen);
+		if (!q->done()) {
+			snprintf(buf, sizeof(buf), "request %u: %zu of %d tokens", k, q->tokens().out().size(), ref.n_gen);
 			bad.push_back(buf);
 		}
-		// every client's tokens, not only the one that has the most
-		for (size_t i = 0; i < clients.size(); i++) {
-			const Client *c = clients[i].c.get();
-			if (!c || c->req_id != k)
-				continue;
-			for (size_t t = 0; t < c->tokens().out().size(); t++)
-				if (t >= ref.tokens.size() || c->tokens().out()[t] != ref.tokens[t]) {
-					snprintf(buf, sizeof(buf), "request %u: client %d's token %zu is %d, the reference's is %d", k,
-						 lay.N + (int)i, t, c->tokens().out()[t], t < ref.tokens.size() ? ref.tokens[t] : -1);
-					bad.push_back(buf);
-					break;
-				}
-		}
+		same(k, q->tokens().out(), "requester", q->id);
+		for (const Client *c : sim.clients_of(k))
+			same(k, c->tokens().out(), "client", c->id);
 	}
 	// every shard has a ready node
 	std::vector<int> on(lay.S, 0);
@@ -158,8 +155,8 @@ std::vector<std::string> Judge::let_go() const
 		for (const auto &[k, c] : nd.protocol->requests()) {
 			const char *what = nullptr;
 			bool told = false;
-			for (size_t i = 0; i < clients.size() && !told; i++)
-				told = clients[i].c && clients[i].c->req_id == k && clients[i].c->done() && net.reach(lay.N + (int)i, n);
+			for (const Client *cl : sim.clients_of(k))
+				told = told || (cl->done() && net.reach(cl->id, n));
 			if (!c.over) {
 				if (told)
 					what = "not let go";

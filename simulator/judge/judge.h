@@ -31,7 +31,7 @@ struct Judge final : Facts, Watcher {
 	// ended within the time the client's picture takes to follow), or "should not" (none of these: the
 	// recomputation was not needed). And of the recomputation as a whole (shard -1), "information there": the
 	// judge's fixed point has the request finish in the attempt it ends, so what it needed was there.
-	void recomputing(int client, const std::vector<int> &shards, int k) override;
+	void recomputing(const protocol::Client &c, const std::vector<int> &shards, int k) override;
 	struct Verdict {		// of a recomputation, for each shard its client found without a usable state
 		uint64_t t;
 		int client;

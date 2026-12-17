@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "protocol/succession.h"
 #include "simulator/runs/simulate.h"
 
 using namespace base;
@@ -184,7 +185,8 @@ int check_judge()
 		check(t.decode == ta.decode && t.step == ta.step && t.pulls == ta.pulls && tc.decode < td.decode && tc.step < td.step, buf);
 	}
 	{	// one-way faults: node 0's datagrams get only to node 1, node 1's get to every node but 0, and the
-		// client's to node 2 only, node 2's not to the client. Node 0's question comes to node 1 directly and
+		// client's to node 2 only, node 2's not to the client. The client is request 1's, on its device (a cut is of
+		// devices: that device's node is cut as its client is). Node 0's question comes to node 1 directly and
 		// the answer through a node 1 hears; node 1's comes to node 0 only through a node, and the answer back
 		// that way is lost. The client's poll comes to node 2 and the answer through others; what node 2 asks
 		// the client comes through a node, and the answer back that way is lost, as are the client's polls of
@@ -197,21 +199,22 @@ int check_judge()
 			a.set.direct_both_ways = k != 1;
 			a.set.relay = k != 2;
 			std::unique_ptr<World> sim = build(a, 1);
-			sim->run_until(s_ns(2));	// every node up, the client's address had by every node
-			const int N = sim->lay.N, c = N;
+			sim->run_until(s_ns(2));	// every node up, request 1's client on its device
+			const int N = sim->lay.N, d = protocol::layout_first_client(sim->lay, 1), c = sim->lay.client_of(d);
+			const int far = d == 3 ? 4 : 3;	// a node neither 0, 1, 2 nor the client's
 			std::set<int> rest, others;
 			for (int x = 0; x < N; x++) {
 				if (x > 1)
 					rest.insert(x);
-				if (x != 2)
+				if (x != 2 && x != d)
 					others.insert(x);
 			}
 			sim->add_cut({ 0 }, rest, true);
 			sim->add_cut({ 1 }, { 0 }, true);
-			sim->add_cut({ c }, others, true);
-			sim->add_cut({ 2 }, { c }, true);
+			sim->add_cut({ d }, others, true);	// cuts are given by device
+			sim->add_cut({ 2 }, { d }, true);
 			const bool heard = k == 0;
-			bad_reach += sim->net.reach(0, 1) != heard || sim->net.reach(1, 0) || sim->net.reach(c, 2) != heard || sim->net.reach(2, c) || sim->net.reach(c, 3);
+			bad_reach += sim->net.reach(0, 1) != heard || sim->net.reach(1, 0) || sim->net.reach(c, 2) != heard || sim->net.reach(2, c) || sim->net.reach(c, far);
 			const std::vector<std::vector<uint64_t>> sets = sim->net.reach_sets();
 			for (int x = 0; x < N; x++)
 				for (int y = 0; y < N; y++)

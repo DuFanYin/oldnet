@@ -70,22 +70,22 @@ void test_record_versions()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io, io0, io5;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
-	Node before(lay, default_link, set, 0, io0);	// node 0 at its 4095th start, then at its 4096th
+	Node before(lay, default_link, set, 0, io0, io0);	// node 0 at its 4095th start, then at its 4096th
 	before.start(2 * S, 4095, lay.stores[0]);
 	before.loaded(2 * S + 1, before.membership().load_epoch(), true);
 	n.message(3 * S, record_msg(before.membership().record(false), 0));
 	CHECK(n.directory()[0].ready && n.directory().version_of(0, n.membership().version()) == before.membership().version());
-	Node after(lay, default_link, set, 0, io0);
+	Node after(lay, default_link, set, 0, io0, io0);
 	after.start(4 * S, 4096, lay.stores[0]);
 	CHECK(after.membership().version() > before.membership().version());
 	n.message(5 * S, record_msg(after.membership().record(false), 0));
 	CHECK(!n.directory()[0].ready && n.directory().version_of(0, n.membership().version()) == after.membership().version());
 	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
 	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
-	Node m(lay, default_link, set, 5, io5);
+	Node m(lay, default_link, set, 5, io5, io5);
 	m.start(6 * S, 1, lay.stores[5]);
 	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
 	v.h.flags = REC_VERSIONS;
@@ -114,7 +114,7 @@ void test_storage_wiped()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io4;
-	Node m(lay, default_link, set, 4, io4);
+	Node m(lay, default_link, set, 4, io4, io4);
 	m.start(1 * S, 1, lay.stores[4]);
 	m.loaded(1 * S + 1, m.membership().load_epoch(), true);
 	auto rec = [&](int32_t shard, bool ready, uint64_t version, uint32_t counter) {
@@ -167,7 +167,7 @@ void test_storage_wiped()
 	CHECK(told(r, a) == 1 && m.directory()[5].shard == 1);
 	// node 5's side
 	auto wiped = [&](FakeIo &io) {
-		auto n = std::make_unique<Node>(lay, default_link, set, 5, io);
+		auto n = std::make_unique<Node>(lay, default_link, set, 5, io, io);
 		n->start(1 * S, 1, lay.stores[5]);
 		n->loaded(1 * S + 1, n->membership().load_epoch(), true);
 		ProtocolTest::membership(*n).tell(REC_PERIODIC, { 4 });
@@ -231,7 +231,7 @@ void test_storage_wiped()
 	{	// in the exchange of versions: another's version of it, newer
 		FakeIo io;
 		auto n = wiped(io);
-		Node z(lay, default_link, set, 4, io4);
+		Node z(lay, default_link, set, 4, io4, io4);
 		z.start(1 * S, 1, lay.stores[4]);
 		z.message(2 * S, rec(1, true, old, 10));
 		Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
@@ -294,7 +294,7 @@ void test_directory_digest()
 	Settings set = settings_for_tests();	// 7 groups of 32 nodes, the last of 8
 	CHECK(lay.N == 200);
 	FakeIo ia, ib, ic;
-	Node a(lay, default_link, set, 0, ia), b(lay, default_link, set, 1, ib), c(lay, default_link, set, 2, ic);
+	Node a(lay, default_link, set, 0, ia, ia), b(lay, default_link, set, 1, ib, ib), c(lay, default_link, set, 2, ic, ic);
 	a.start(1 * S, 1, lay.stores[0]);
 	b.start(1 * S, 1, lay.stores[1]);
 	c.start(1 * S, 1, lay.stores[2]);

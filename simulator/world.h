@@ -1,6 +1,6 @@
-// The simulation of a run (docs/simulation.md): the hosts (every node's process, its protocol, its compute side,
-// its storage, its power; the requests' clients) on a fake network (fake_network.h), in virtual time (scheduler.h); the
-// faults. One thread, the events in the scheduler's order, every random draw from the seed (a stream of
+// The simulation of a run (docs/simulation.md): the hosts (every node's process, its protocol and the clients its device
+// holds, its compute side, its storage, its power; the requests' requesters) on a fake network (fake_network.h), in
+// virtual time (scheduler.h); the faults. One thread, the events in the scheduler's order, every random draw from the seed (a stream of
 // its own for each use, rng.h): the same seed gives the same run, event for event. What watches it as it runs (the
 // judge, simulator/judge/) is told through a Watcher, and changes nothing of it.
 //
@@ -22,8 +22,9 @@
 #include <string>
 #include <vector>
 
-#include "protocol/client/client.h"
+#include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
+#include "protocol/requester/requester.h"
 #include "simulator/fake_compute.h"
 #include "simulator/fake_network.h"
 #include "simulator/fake_storage.h"
@@ -35,7 +36,7 @@ namespace simulator {
 // node takes in, and every second. The world reads nothing of it: with one or without, the run is the same.
 struct Watcher {
 	// a client is about to recompute a request because of those shards: the run's k-th recomputation
-	virtual void recomputing(int client, const std::vector<int> &shards, int k) = 0;
+	virtual void recomputing(const protocol::Client &c, const std::vector<int> &shards, int k) = 0;
 	// a node is about to take in an assignment (nullptr: a message passed on that is none), then (assigned) it took
 	// one, from node `by`, that moved it off shard was_on
 	virtual void assigning(int node, const protocol::Msg *assign) = 0;
@@ -112,10 +113,22 @@ struct World final : WorldEnvironment, EndpointProcesses {
 		void checkpoint_drop(uint32_t req_id, int shard, int32_t step) override { sim.nodes[id].store.checkpoint_drop(req_id, shard, step); }
 		void incarnation_kept(uint32_t v) override { sim.nodes[id].store.incarnation_kept(v); }
 	};
+	// The way out of the clients a node's device holds (Machine::roles): through its machine as its node's (its core, its
+	// link), from its client endpoint (Layout::client_of)
 	struct FakeClientIo : protocol::NodeNetwork {
 		World &sim;
+		int id;
+		FakeClientIo(World &s, int i) : sim(s), id(i) {}
+		void send(int to, protocol::Msg &&m) override;
+		void datagram(int to, protocol::Msg &&m) override;
+		void multicast(protocol::Msg &&, int) override {}
+		void log(const std::string &line) override { sim.log(line); }
+	};
+	// A requester's way out: off the core switch
+	struct FakeRequesterIo : protocol::NodeNetwork {
+		World &sim;
 		int endpoint;
-		FakeClientIo(World &s, int e) : sim(s), endpoint(e) {}
+		FakeRequesterIo(World &s, int e) : sim(s), endpoint(e) {}
 		void send(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), true); }
 		void datagram(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), false); }
 		void multicast(protocol::Msg &&, int) override {}
@@ -127,10 +140,17 @@ struct World final : WorldEnvironment, EndpointProcesses {
 		FakeCompute compute;
 		WorldNode(WorldEnvironment &w, FakeNetwork &net, const EndpointProcesses &hosts, int i) : Machine(w, i), store(w, *this), compute(w, *this, store, net, hosts) {}
 	};
-	struct WorldClient {
-		std::unique_ptr<FakeClientIo> io;
-		std::unique_ptr<protocol::Client> c;
+	struct WorldRequester {
+		std::unique_ptr<FakeRequesterIo> io;
+		std::unique_ptr<protocol::Requester> r;
 		uint64_t t_start = 0;
+	};
+	// What the clients of a request did, all it had, by request (client_tally): those that ended, added as each ended
+	// (ended_clients), and those the devices hold now
+	struct ClientTally {
+		uint64_t clients = 0;			// how many it had
+		uint64_t recomputations = 0, assigns = 0;
+		uint64_t attempt = 0;			// the greatest of theirs
 	};
 
 	FakeNetwork net;
@@ -139,7 +159,8 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	Rng rng_start, rng_fault;
 	using WorldNodes = FixedArray<WorldNode>;
 	WorldNodes nodes;				// made at once: the devices and the work scheduled hold their addresses
-	std::vector<WorldClient> clients;		// client i is endpoint lay.N + i
+	std::vector<WorldRequester> requesters;		// requester i is endpoint 2N + i
+	std::map<uint32_t, ClientTally> ended_clients;
 	uint64_t delivered = 0, bytes = 0;	// messages the processes took in, and their bytes
 	uint64_t checkpoints_lost = 0;		// checkpoints lost with their process before they were written
 	uint64_t storages_wiped = 0;		// restarts with the storage wiped
@@ -155,25 +176,45 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	uint64_t last_fault = 0;	// when the last fault began or ended
 
 	World(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, const NetConfig &n, const WorldConfig &h, uint64_t seed);
-	// a request's client, started at t_start; inherit: a delegate, with the tokens the user has
-	int add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit = false);
+	// a request's requester, started at t_start
+	int add_requester(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s);
+	// The clients the devices hold now, of request req_id (any: all of them), in the order of their nodes; one of a
+	// request at client endpoint e (nullptr: none); what a request's clients did, all it had
+	std::vector<const protocol::Client *> clients_of(uint32_t req_id) const;
+	std::vector<const protocol::Client *> all_clients() const;
+	const protocol::Client *client_at(int e, uint32_t req_id) const;
+	ClientTally client_tally(uint32_t req_id) const;
+	const protocol::Requester *requester_of(uint32_t req_id) const;
 	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);
 	uint64_t moves() const;			// nodes assigned to another shard, in all
 	uint64_t refused() const;		// assignments not taken
 
-	// the hosts, as the network asks of them (EndpointProcesses)
-	bool alive(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power != Power::off); }
-	bool running(int x) const override { return !net.is_node(x) || (nodes[x].incarnation && nodes[x].power == Power::up); }
+	// the hosts, as the network asks of them (EndpointProcesses): a client endpoint's process is its device's
+	bool alive(int x) const override
+	{
+		const int n = lay.device_of(x);
+		return n < 0 || (nodes[n].incarnation && nodes[n].power != Power::off);
+	}
+	bool running(int x) const override
+	{
+		const int n = lay.device_of(x);
+		return n < 0 || (nodes[n].incarnation && nodes[n].power == Power::up);
+	}
 	// at the end of a run, a node that takes part: on, and not cut off from everything (a domain down for good, a
 	// cut of it alone for good: as gone as a node off)
 	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }
-	uint64_t life_of(int x) const override { return net.is_node(x) ? nodes[x].life : 1; }
-	bool there(int x) const override { return net.is_node(x) ? nodes[x].incarnation > 0 : clients[x - lay.N].c != nullptr; }
-	bool knows(int node, int client) const override { return nodes[node].clients_known.count(client) > 0; }
-	void learn(int node, int client) override { nodes[node].clients_known.insert(client); }
+	uint64_t life_of(int x) const override { return lay.device_of(x) >= 0 ? nodes[lay.device_of(x)].life : 1; }
+	bool there(int x) const override
+	{
+		return lay.device_of(x) >= 0 ? nodes[lay.device_of(x)].incarnation > 0 : requesters[x - 2 * lay.N].r != nullptr;
+	}
+	// a node's process has a client's address from the plan, a requester's once learnt
+	bool knows(int node, int x) const override { return lay.is_client(x) || nodes[node].requesters_known.count(x) > 0; }
+	void learn(int node, int requester) override { nodes[node].requesters_known.insert(requester); }
 	// a message the receiver's process takes in (the one way in, whatever held it): a stopped node's kernel holds
-	// it until the node runs again; a node's protocol takes it in its turn of the core (Machine::to_protocol), and
-	// takes_now does: the core charged its in, an assignment told to the watcher (Watcher::assigning, assigned)
+	// it until the node runs again; a node's protocol, or a client its device holds, takes it in its turn of the
+	// core (Machine::to_protocol), and takes_now does: the core charged its in, an assignment told to the watcher
+	// (Watcher::assigning, assigned)
 	void take(int to, protocol::Msg &&m) override;
 	void takes_now(int to, protocol::Msg &&m);
 	void log(const std::string &line) override { WorldEnvironment::log(line); }
@@ -189,7 +230,8 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	double mem_most = 0;
 
 	// faults
-	void start_node(int n);			// its protocol starts with an empty memory
+	void start_node(int n);			// its protocol starts with an empty memory, its device holding no client
+	void clients_gone(int n);		// the clients its device held go with its process (their counts kept)
 	void power_off(int n);
 	void restart(int n, bool wiped = false);	// wiped: its storage lost its incarnation and checkpoints
 	void stop(int n);
@@ -211,7 +253,7 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	// is frozen (freeze: no more faults, no more recomputations, no shard load ends; no client says it has every
 	// token), and replayed says whether it had the hash the run had there (expect_hash: the counterfactual is this run
 	// again). Else the watcher is told, and the client recomputes.
-	bool recompute(int client, const std::vector<int> &shards);
+	bool recompute(const protocol::Client &c, const std::vector<int> &shards);
 	void freeze();
 	int recompute_no = 0, stop_at = -1;
 	uint64_t expect_hash = 0;

@@ -1,8 +1,9 @@
-# runtime/: the protocol on real nodes and clients, two kinds of process. Here is what both need (sockets, the log,
-# the loop, the process, the plan, the endpoint and the node's core it charges): library runtime. node/ is a node's own (the compute side on the
-# model, its shard, its CPU's turns, its storage, fetching shards, the tables' rows across the network, its memory's
-# budget): library node and program compute-node. client/ is program client, which has no model and links no ggml
-# (tests/layers.py: it includes nothing of node/).
+# runtime/: the protocol on real nodes and requesters, two kinds of process. Here is what both need (sockets, the log,
+# the loop, the process, the plan, the endpoint and the node's core it charges): library runtime. node/ is a node's own
+# (the compute side on the model, its shard, its CPU's turns, its storage, fetching shards, the tables' rows across the
+# network, its memory's budget): library node and program compute-node, which holds the clients its device takes the
+# role of too. requester/ is program requester, which has no model and links no ggml (tests/layers.py: it includes
+# nothing of node/).
 add_library(runtime STATIC net.cpp log.cpp loop.cpp process.cpp run_plan.cpp endpoint.cpp node_core.cpp)
 target_link_libraries(runtime PUBLIC protocol pthread)
 add_library(node STATIC node/budget.cpp node/compute.cpp node/shard.cpp node/cpu_turns.cpp node/disk_storage.cpp node/fetch.cpp
@@ -11,5 +12,5 @@ target_link_libraries(node PUBLIC runtime model)
 
 add_executable(compute-node node/node.cpp)
 target_link_libraries(compute-node PRIVATE node)
-add_executable(client client/client.cpp)
-target_link_libraries(client PRIVATE runtime)
+add_executable(requester requester/requester.cpp)
+target_link_libraries(requester PRIVATE runtime)

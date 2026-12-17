@@ -1,7 +1,9 @@
-// compute-node --plan <file> --id <n>: node n of a run (run_plan.h). Its protocol (protocol/) on
-// a real network (endpoint.h), the model (compute.h) and a storage that outlives the process
-// (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM, SIGHUP: it then writes its counts,
-// ends its threads and what its storage still had to write, and exits 0). SIGUSR1: its counts, now.
+// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), and the clients its device holds while it has
+// taken their role over (protocol/device/client_roles.h). Its protocol (protocol/) on a real network (endpoint.h: two
+// endpoints, its node's and its device's client endpoint's, on one core and one link up), the model (compute.h) and a
+// storage that outlives the process (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
+// SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
+// its counts, now.
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -18,6 +20,7 @@
 
 #include "base/clock.h"
 #include "base/util.h"
+#include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
@@ -46,7 +49,7 @@ struct StallReport {
 	{
 		std::erase_if(seen, [&](const auto &e) { return !protocol.requests().count(e.first); });
 		for (const auto &[k, c] : protocol.requests()) {
-			if (t - c.clients.last > ms_ns(protocol.set.gone_ms))	// no client asks about it now
+			if (t - c.clients.last() > ms_ns(protocol.set.gone_ms))	// no client asks about it now
 				continue;
 			const int64_t at = ((int64_t)attempt_count(c.attempt) << 32) + (c.state.held() ? c.state.done() : NO_STATE);
 			auto it = seen.find(k);
@@ -159,7 +162,7 @@ int main(int argc, char **argv)
 	// their nodes hold those tables, or ask for their rows (Layout::table_stages)
 	read.lay.table_stages = plan_budget(read).table_stages;
 	const RunPlan plan = std::move(read);
-	if (id >= plan.lay.N)
+	if (!plan.lay.is_node(id))
 		die("node %d: the plan has %d nodes", id, plan.lay.N);
 	base::dilate(plan.log_t0, plan.dilation);	// before any thread, and before the clock is read for the run
 	if (plan.log_t0)
@@ -182,6 +185,15 @@ int main(int argc, char **argv)
 	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop,
 		     [&protocol](Msg &&m) { protocol->message(now_ns(), std::move(m)); });
 	net.core = core.get();
+	// its device's client endpoint (Layout::client_of): the clients it holds, on the same core and link up as its node
+	std::unique_ptr<ClientRoles> roles;
+	const int client_id = plan.lay.client_of(id);
+	Endpoint client_net(plan, client_id, plan.addr[id].first, plan.addr[id].second + CLIENT_PORT_OFFSET, loop,
+			    [&roles](Msg &&m) { roles->message(now_ns(), std::move(m)); });
+	client_net.core = core.get();
+	client_net.link_free = net.link_free;
+	net.sibling = &client_net;
+	client_net.sibling = &net;
 	DiskStorage disk(plan.dir, id, plan.lay.stores[id], plan.dev.storage);
 	const std::string me = "node " + std::to_string(id) + ": ";
 	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
@@ -225,13 +237,16 @@ int main(int argc, char **argv)
 	net.bufs = budget.udp;
 	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
 		die("node %d: %s", id, why.c_str());
-	protocol = std::make_unique<Node>(plan.lay, plan.link, set, id, net, cmp, disk);
+	roles = std::make_unique<ClientRoles>(plan.lay, set, id, client_net,
+					      [&protocol](uint64_t t, uint32_t r) { protocol->client_ended(t, r); });
+	protocol = std::make_unique<Node>(plan.lay, plan.link, set, id, net, cmp, disk, *roles);
 	net.on_wake = [&protocol, &on_core] { on_core([&protocol] { protocol->woken(now_ns()); }); };
 	cmp.protocol = protocol.get();
 	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	if (plan.break_sum)
 		net.log(me + "broken on purpose: break_sum " + std::to_string(plan.break_sum));
 	net.start();
+	client_net.start();
 	shards.start();
 	if (rows)
 		rows->start();
@@ -251,6 +266,7 @@ int main(int argc, char **argv)
 	auto counts = [&] {
 		last_counts = now_ns();
 		net.log(me + net.counts_line());
+		net.log("client " + std::to_string(client_id) + ": " + client_net.counts_line());
 		CountsLine p("protocol");
 		p.add(protocol->counts());
 		net.log(me + p.s);
@@ -270,15 +286,19 @@ int main(int argc, char **argv)
 	StallReport stalls;
 	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
+	auto tick = [&] {	// the node's, then the clients' its device holds (one turn of the core)
+		protocol->tick(now_ns());
+		roles->tick(now_ns());
+	};
 	loop.run(protocol->tick_ns(), [&] {
 		if (!core)
-			protocol->tick(now_ns());
+			tick();
 		else if (!tick_waits) {
 			tick_waits = true;
 			core->run([&] {
 				tick_waits = false;
 				core->ticked(protocol->tick_ns());
-				protocol->tick(now_ns());
+				tick();
 			});
 		}
 		if (now_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked

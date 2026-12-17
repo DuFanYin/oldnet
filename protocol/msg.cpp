@@ -38,11 +38,13 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 }
 
 // a RequestStatus's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint, 8
-// it is catching up; from bit 8 up its top + 1 (a step of up to 2^24 - 2: the record is no greater for it)
+// it is catching up, 16 the request is over there; from bit 8 up its top + 1 (a step of up to 2^24 - 2: the record is no
+// greater for it)
 static uint32_t said_bits(const RequestStatus &s)
 {
 	const uint32_t top = (uint32_t)std::clamp<int64_t>((int64_t)s.top + 1, 0, 0xffffff);
-	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u) | top << 8;
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u) |
+	       (s.over ? 16u : 0u) | top << 8;
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
@@ -51,6 +53,7 @@ static void said_from_bits(RequestStatus &s, uint32_t b)
 	s.has_input = b & 2;
 	s.getting = b & 4;
 	s.catching = b & 8;
+	s.over = b & 16;
 	s.top = (int32_t)(b >> 8) - 1;
 }
 
@@ -77,6 +80,7 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 		w.put<uint64_t>(s.attempt);
 		w.put<int32_t>(s.done);
 		w.put<uint32_t>(said_bits(s));
+		w.put<int32_t>(s.tokens);
 	}
 	w.put<int32_t>((int32_t)rec.heard.size());
 	for (const NeighbourReport &h : rec.heard) {
@@ -119,7 +123,7 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 20 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 24 > r.left)
 		return false;
 	rec.requests.resize(k);
 	for (RequestStatus &s : rec.requests) {
@@ -127,6 +131,7 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		s.attempt = r.get<uint64_t>();
 		s.done = r.get<int32_t>();
 		said_from_bits(s, r.get<uint32_t>());
+		s.tokens = r.get<int32_t>();
 	}
 	k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 48 > r.left)
@@ -150,11 +155,14 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 std::vector<char> pack_poll(const PollData &p)
 {
 	WireWriter w;
+	w.put<int32_t>(p.place);
+	w.put<int32_t>(p.tokens_from);
+	w.put<int32_t>((int32_t)p.tokens.size());
+	for (int32_t t : p.tokens)
+		w.put<int32_t>(t);
 	w.put<int32_t>((int32_t)p.about.size());
 	for (int n : p.about)
 		w.put<int32_t>(n);
-	if (p.holders.empty())
-		return std::move(w.d);
 	w.put<int32_t>((int32_t)p.holders.size());
 	for (const auto &[step, n] : p.holders) {
 		w.put<int32_t>(step);
@@ -166,17 +174,21 @@ std::vector<char> pack_poll(const PollData &p)
 bool unpack_poll(const std::vector<char> &d, PollData &p)
 {
 	p = PollData{};
-	if (d.empty())
-		return true;
 	WireReader r(d);
+	p.place = r.get<int32_t>();
+	p.tokens_from = r.get<int32_t>();
 	int32_t k = r.get<int32_t>();
+	if (!r.ok || p.tokens_from < 0 || k < 0 || (size_t)k * 4 > r.left)
+		return false;
+	p.tokens.resize(k);
+	for (int32_t &t : p.tokens)
+		t = r.get<int32_t>();
+	k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
 		return false;
 	p.about.resize(k);
 	for (int &n : p.about)
 		n = r.get<int32_t>();
-	if (!r.ok || r.left == 0)
-		return r.ok;
 	k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 8 > r.left)
 		return false;
@@ -259,13 +271,14 @@ std::vector<char> pack_request(const Request &q)
 {
 	WireWriter w;
 	w.put<uint64_t>(q.key);
+	w.put<int32_t>(q.requester);
 	w.put<int32_t>(q.n_gen);
 	w.put<int32_t>(q.chunk_len);
 	w.put<int32_t>((int32_t)q.prompt.size());
-	w.put<int32_t>((int32_t)q.have.size());
+	w.put<int32_t>((int32_t)q.tokens.size());
 	for (int32_t t : q.prompt)
 		w.put<int32_t>(t);
-	for (int32_t t : q.have)
+	for (int32_t t : q.tokens)
 		w.put<int32_t>(t);
 	return std::move(w.d);
 }
@@ -274,18 +287,41 @@ bool unpack_request(const std::vector<char> &d, Request &q)
 {
 	WireReader r(d);
 	q.key = r.get<uint64_t>();
+	q.requester = r.get<int32_t>();
 	q.n_gen = r.get<int32_t>();
 	q.chunk_len = r.get<int32_t>();
 	const int32_t m = r.get<int32_t>(), h = r.get<int32_t>();
 	if (!r.ok || m < 0 || h < 0 || ((size_t)m + (size_t)h) * 4 > r.left)
 		return false;
 	q.prompt.resize(m);
-	q.have.resize(h);
+	q.tokens.resize(h);
 	for (int32_t &t : q.prompt)
 		t = r.get<int32_t>();
-	for (int32_t &t : q.have)
+	for (int32_t &t : q.tokens)
 		t = r.get<int32_t>();
 	return r.ok;
+}
+
+bool ShardStayers::stays(int n) const
+{
+	return n == lowest || std::any_of(keep.begin(), keep.end(), [n](const StayingNode &k) { return k.node == n; });
+}
+
+ShardStayers stayers_of(const std::vector<StayingNode> &goods, const std::vector<int> &ready, const std::vector<int> &loading)
+{
+	ShardStayers out;
+	for (const StayingNode &g : goods) {
+		auto k = std::find_if(out.keep.begin(), out.keep.end(), [&](const StayingNode &x) { return x.req_id == g.req_id; });
+		if (k == out.keep.end())
+			out.keep.push_back(g);
+		else if (farther(g, *k))
+			*k = g;
+	}
+	if (out.keep.empty())
+		for (const std::vector<int> *list : { &ready, &loading })
+			if (out.lowest < 0 && !list->empty())
+				out.lowest = *std::min_element(list->begin(), list->end());
+	return out;
 }
 
 std::vector<char> pack_keep(const std::vector<StayingNode> &keep)

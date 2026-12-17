@@ -321,50 +321,33 @@ std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &p
 	return out;
 }
 
-// The nodes that can go to another shard, by shard: on each, not the node that stays for any request (with no request
-// there: not the lowest-numbered node), nor a quiet one; none of a shard where a node that stays is quiet (it would be
-// relied on as the one that stays on a record of unknown age). The node that stays for a request is the good one
-// farthest on, the lowest-numbered of those as far (farther, msg.h): a state farther on along the same chain is all
-// that the others could become. blind: a broken client (the simulation's), which moves any node, a shard's
-// lowest-numbered good one too.
+// The nodes that can go to another shard, by shard: on each, not one that stays (stayers_of, msg.h: for each request
+// the good node farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node), nor
+// a quiet one; none of a shard where a node that stays is quiet (it would be relied on as the one that stays on a record
+// of unknown age). A state farther on along the same chain is all that the others could become. blind: a broken client
+// (the simulation's), which moves any node, a shard's lowest-numbered good one too.
 std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &pic, bool blind) const
 {
 	const View &v = pic.view();
 	std::vector<Move> out;
 	for (int qq = 0; qq < lay.S; qq++) {
-		std::set<int> stay;
-		std::vector<StayingNode> kp;
+		std::vector<StayingNode> goods;
 		for (const auto &[k, g] : pic.goods())
-			if (!g[qq].empty()) {
-				StayingNode far;
-				for (int n : g[qq]) {
-					const StayingNode kn{ k, n, pic.attempts().at(k), said(v.at(n).rec, k)->done };
-					if (far.node < 0 || farther(kn, far))
-						far = kn;
-				}
-				stay.insert(far.node);
-				kp.push_back(far);
-			}
-		if (stay.empty()) {
-			int lo = -1;
-			for (int n : pic.ready(qq))
-				lo = lo < 0 ? n : std::min(lo, n);
-			if (lo < 0)
-				for (int n : pic.loading(qq))
-					lo = lo < 0 ? n : std::min(lo, n);
-			stay.insert(lo);
-		}
+			for (int n : g[qq])
+				goods.push_back(StayingNode{ k, n, pic.attempts().at(k), said(v.at(n).rec, k)->done });
+		const ShardStayers stay = stayers_of(goods, pic.ready(qq), pic.loading(qq));
 		// one that stays quiet may be gone, and another node of the shard as far on or farther than it says: none
 		// goes. One that stays and is not quiet is as far on as any that goes, by the node's guard; a quiet node
 		// that does not stay, farther on than its record says or gone, changes nothing for those that go
-		if (std::any_of(stay.begin(), stay.end(), [&](int n) { return n >= 0 && v.quiet(n); }))
+		if ((stay.lowest >= 0 && v.quiet(stay.lowest)) ||
+		    std::any_of(stay.keep.begin(), stay.keep.end(), [&](const StayingNode &k) { return v.quiet(k.node); }))
 			continue;
 		for (const auto *list : { &pic.ready(qq), &pic.loading(qq) })
 			for (int n : *list) {
 				if (v.quiet(n))
 					continue;
-				if (blind || !stay.count(n))
-					out.push_back(Move{ n, kp });
+				if (blind || !stay.stays(n))
+					out.push_back(Move{ n, stay.keep });
 			}
 	}
 	return out;

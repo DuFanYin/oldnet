@@ -45,9 +45,8 @@ std::vector<int> Pulling::targets(const NodeRequest &c, const ValueName &n, bool
 		add(wide ? node.directory.stage_holders(node.lay.G - 1) : node.directory.holders(node.lay.shard(node.lay.G - 1, k)));
 		[[fallthrough]];
 	case V_REQ:
-		for (const auto &[cl, t] : c.clients.heard)
-			if (now - t <= ms_ns(node.set.gone_ms))
-				out.push_back(cl);
+		for (int cl : c.clients.heard_within(now, ms_ns(node.set.gone_ms)))
+			out.push_back(cl);
 		break;
 	default:
 		break;
@@ -63,7 +62,7 @@ bool Pulling::dead_end(const NodeRequest &c, const ValueName &n) const
 {
 	const uint64_t now = node.now();
 	std::vector<int> v = targets(c, n, true);	// of a checkpoint, its holders
-	std::erase_if(v, [&](int x) { return x >= node.lay.N || !node.contacts.there(x, now); });
+	std::erase_if(v, [&](int x) { return !node.lay.is_node(x) || !node.contacts.there(x, now); });
 	if (n.kind == V_CHECKPOINT)	// every holder that is there has said it has not
 		return c.wait.checkpoint_dead_end(n, v, c.incoming);
 	return c.wait.dead_end(n, v, node.directory, node.roles());
@@ -160,7 +159,7 @@ void Pulling::value_came(NodeRequest &c, const ValueName &n, const Msg &m, const
 void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m)
 {
 	const ValueRoles r = node.roles();
-	if (x < 0 || x >= node.lay.N || !r.makes(node.directory[x].shard, n))
+	if (!node.lay.is_node(x) || !r.makes(node.directory[x].shard, n))
 		return;
 	int64_t o = r.order(n);
 	if (o < 0)
@@ -342,7 +341,7 @@ void Pulling::send_pulls(NodeRequest &c, const std::map<int, std::vector<PullIte
 				counts.asked_say += w.how == WANT_SAY;
 			}
 		counts.pulls++;
-		Msg m = transport.msg(K_PULL, c.id, c.attempt, c.client_age(now));
+		Msg m = transport.msg(K_PULL, c.id, c.attempt, c.clients.age(now));
 		m.h.aux = ms_field(waited);
 		m.data = pack_wants(wants);
 		if (pieces)
@@ -422,7 +421,7 @@ void Pulling::round(NodeRequest &c)
 				continue;
 			bool hope = false;
 			for (int x : targets(c, n, false)) {
-				if (x >= node.lay.N || !node.contacts.there(x, now) || !node.roles().makes(node.directory[x].shard, n) || c.asked.silent(x, node.clock, node.set))
+				if (!node.lay.is_node(x) || !node.contacts.there(x, now) || !node.roles().makes(node.directory[x].shard, n) || c.asked.silent(x, node.clock, node.set))
 					continue;
 				const PullReply a = c.wait.reply(n, x);
 				const bool gave_up = a == PASSED || a == NO_HOPE;
@@ -554,7 +553,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	}
 	std::vector<int> can = piece_givers(c, n, k, shown);
 	std::erase_if(can, [&](int x) {
-		return x == node.id || x >= node.lay.N || (f && f->tried.count(x)) || (!has(x) && !node.roles().makes(node.directory[x].shard, n));
+		return x == node.id || !node.lay.is_node(x) || (f && f->tried.count(x)) || (!has(x) && !node.roles().makes(node.directory[x].shard, n));
 	});
 	if (can.empty()) {	// every one asked: from the first again, and asked about as of everyone (ask)
 		c.wait.round_done(t);

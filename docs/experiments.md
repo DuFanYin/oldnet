@@ -1,12 +1,12 @@
 # The experiments
 
-`src/experiments/` runs the system. It starts the node processes and clients, on the host or on the emulator, injects faults, checks every token against a reference, and reports where the memory and the time went. It also checks the model on one node against llama.cpp, and runs llama.cpp's own RPC backend as a baseline. `src/analysis/` computes layouts, the performance model and the odds of surviving failures, and draws the figures.
+`src/experiments/` runs the system. It starts the node processes and the requests' requesters, on the host or on the emulator, injects faults, checks every token against a reference, and reports where the memory and the time went. It also checks the model on one node against llama.cpp, and runs llama.cpp's own RPC backend as a baseline. `src/analysis/` computes layouts, the performance model and the odds of surviving failures, and draws the figures.
 
 Everything runs inside the `oldnet` container from the repository's root, as `uv run -m experiments.<module>` or `uv run -m analysis.<module>` (emulated runs as root). See also [system.md](system.md) for the system, [emulator.md](emulator.md) for the emulator, and [simulation.md](simulation.md) for the simulator.
 
 | module | what it does |
 |---|---|
-| `experiments.run` | one run of the system's nodes and clients, checked bit for bit against a reference, on the host or on the emulator, with faults if asked |
+| `experiments.run` | one run of the system's nodes and requesters, checked bit for bit against a reference, on the host or on the emulator, with faults if asked |
 | `experiments.model_check` | builds the C++, makes llama.cpp's reference outputs, and compares the model with them |
 | `experiments.baseline_llama` | llama.cpp's RPC backend on the same kind of nodes ([results/baseline.md](results/baseline.md)) |
 | `analysis.layouts` | layouts and a node's memory for each (`model-info --layouts`), and the first version's pipeline layouts |
@@ -26,10 +26,10 @@ Every option is described in the package's docstring (`src/experiments/run/__ini
 
 ### What a run does
 
-1. It lays out G stages of P shards over the nodes (`--replicas` copies of each shard, or `--nodes` in all) and writes the plan that every node and client reads (`runtime/run_plan.h`).
+1. It lays out G stages of P shards over the nodes (`--replicas` copies of each shard and one node more, for a request's client, or `--nodes` in all, at least S + 1) and writes the plan that every process reads (`runtime/run_plan.h`).
 2. It checks everything before starting anything: the options, the faults, and the memory. A layout whose heaviest node does not fit the device's memory by its budget ([compute.md](compute.md#memory)), or whose sockets need more than the device allows, is refused, with the budget printed (`budget.txt`).
-3. It starts the nodes and waits until every one is ready, then starts one client per prompt, all at once (or `--start K@T`: request K at T seconds).
-4. It injects the faults, timed in seconds after the clients start, on one node or a set (`0-3,7`): `kill:I@T`; `restart:I@T`, which keeps the node's storage but empties its memory; and `stop:I@T1-T2`.
+3. It starts the nodes and waits until every one is ready, then starts one requester per prompt, all at once (or `--start K@T`: request K at T seconds). A request's client is a role that one of the nodes takes on ([protocol.md](protocol.md#the-clients-role)).
+4. It injects the faults, timed in seconds after the requesters start, on one node or a set (`0-3,7`): `kill:I@T`; `restart:I@T`, which keeps the node's storage but empties its memory; and `stop:I@T1-T2`.
 
 `--node-mem fits:K` gives the nodes the least memory in which K chunks of a prompt in flight still fit, to test that nodes keep to what their memory allows.
 
@@ -37,18 +37,18 @@ Every option is described in the package's docstring (`src/experiments/run/__ini
 
 A run passes when every request got exactly the reference's tokens, no node logged `WRONG`, no node ended by itself, and every node kept to the number of chunks in flight its budget allows. The reference is the same model split the same way in one process (`model-check --gen`), with the prompt cut into the same steps and each rank using a node's thread count, since ggml adds up the threads' parts of attention in an order that depends on it.
 
-A run whose requests finish before one of its faults is due fails, since it did not test what it was asked to. With `--stops`, the faults are drawn so that some shard has no node left that can serve it (`analysis.survival_odds --draw ... --want infeasible`); then every request must stop at the clients' `--timeout` with fewer tokens, each one still right. `--break-sum 1` or `2` makes every node add an all-reduce's parts in reverse order, or one unit in the last place off: a deliberately broken run, to check that the check catches it.
+A run whose requests finish before one of its faults is due fails, since it did not test what it was asked to. With `--stops`, the faults are drawn so that some shard has no node left that can serve it (`analysis.survival_odds --draw ... --want infeasible`); then every request must stop at the requesters' `--timeout` with fewer tokens, each one still right. `--break-sum 1` or `2` makes every node add an all-reduce's parts in reverse order, or one unit in the last place off: a deliberately broken run, to check that the check catches it.
 
 ### On the host, or emulated
 
 - **On the host**, every node is a plain process at the host's address. The loopback gives a link no rate of its own, so the runtime gives each node's link up the protocol's 100 Mbit itself (the plan's `pace_link`, `runtime/endpoint.h`): what a node sends goes on its link one message after another, as on the device, in the simulator and in the emulator, and the datagrams waiting for it have the room of the node's send buffer, one more lost there as the device's kernel would lose it. Its link down is not paced.
-- **With `--emulate DEVICE`**, every node and client gets its own network namespace and cgroup with the device's memory, on one switch with the device's link (`--loss` adds packet loss). Each node charges itself the device's CPU, memory and storage time ([compute.md](compute.md#nodes-as-devices)), from the device's numbers in `src/emulator/devices.py`; the storage is the Duo 256M's microSD card (20 MB/s, 0.5 ms per read or write) unless `--storage-mbs` and `--storage-ms` say otherwise. Nodes keep the device's graph cache (`--graph-cap`, 16 MiB for the Duo 256M). The device is `duo256m`, or `host` for the network alone. `--dilation D` runs the whole system D times slower than its devices when the host has too few threads for a run in real time; every time given and reported stays the device's ([emulator.md](emulator.md#time-dilation)). A run takes at most 516 processes.
+- **With `--emulate DEVICE`**, every node and requester gets its own network namespace and cgroup with the device's memory (a device's client endpoint is in its node's, at another port), on one switch with the device's link (`--loss` adds packet loss). Each node charges itself the device's CPU, memory and storage time ([compute.md](compute.md#nodes-as-devices)), from the device's numbers in `src/emulator/devices.py`; the storage is the Duo 256M's microSD card (20 MB/s, 0.5 ms per read or write) unless `--storage-mbs` and `--storage-ms` say otherwise. Nodes keep the device's graph cache (`--graph-cap`, 16 MiB for the Duo 256M). The device is `duo256m`, or `host` for the network alone. `--dilation D` runs the whole system D times slower than its devices when the host has too few threads for a run in real time; every time given and reported stays the device's ([emulator.md](emulator.md#time-dilation)). A run takes at most 516 processes.
 
 **Threads.** Emulated nodes share the hardware threads given by `--cpus`, in turn, each stage's nodes spread evenly over them, with a burner on each thread to keep its core from clocking down. By default it is one thread of each core of the first three CCDs, except the container's first core, which is left to the run itself. Both threads of a core may be given: a node's device time does not depend on the host's CPU time ([compute.md](compute.md#the-host-underneath)), so anything on a core's other thread only makes its steps end later than due, which the report counts.
 
 **Timed runs** lock the cores to one clock (`tools/freq_lock.sh`, [emulator.md](emulator.md#cpu)). The tables of the device's costs, the matrix products' and the other ops', are measured once, before the emulator is up, on the core whose two threads were least busy (`pad-bench --calibrate`); every node takes them from the plan. The run records how busy each node thread's sibling was and flags any above 10%.
 
-**Topologies.** With `--topology tree`, `leaf-spine` or `ring`, every `--domain-size` nodes in order get an access switch of their own (by default P: one stage of one replica), and the clients one more, joined as the topology joins them. Each node's domain is in the plan, and the protocol uses it to spread copies of each shard over domains ([protocol.md](protocol.md#domains)). Switches do not route multicast, so each domain's nodes get a stage's partial sums from a pusher in their own domain.
+**Topologies.** With `--topology tree`, `leaf-spine` or `ring`, every `--domain-size` nodes in order get an access switch of their own (by default P: one stage of one replica), and the requesters one more, joined as the topology joins them. Each node's domain is in the plan, and the protocol uses it to spread copies of each shard over domains ([protocol.md](protocol.md#domains)). Switches do not route multicast, so each domain's nodes get a stage's partial sums from a pusher in their own domain.
 
 ### Shards, tables and storage
 
@@ -58,7 +58,7 @@ Every process's log counts time from the same moment (the plan's `log_t0`), and 
 
 ### What a run leaves
 
-A run cleans up however it ends: Ctrl-C or a termination signal stops every node and client and takes the emulator down, and a second signal does not cut that short. The nodes' checkpoints are removed at the end, since they can be large.
+A run cleans up however it ends: Ctrl-C or a termination signal stops every node and requester and takes the emulator down, and a second signal does not cut that short. The nodes' checkpoints are removed at the end, since they can be large.
 
 Its directory, `runs/runtime/<time>-<name>/`, holds:
 
@@ -66,7 +66,7 @@ Its directory, `runs/runtime/<time>-<name>/`, holds:
 |---|---|
 | the plan, `budget.txt` | the run's plan, and a node's memory budget, stage by stage and item by item |
 | `n<i>/` | each node's log and storage |
-| the clients' files | the tokens and their times |
+| `requester<k>.out`, `requester<k>.log` | each request's tokens and their times, and its requester's log |
 | `run.log` | everything the run printed |
 | `summary.txt` | the command, the threads, the placement, the faults, then the report |
 | `seen.json` | what only the running run saw: how long the requests took, nodes that ended or were killed for memory, the CPU others used |
@@ -77,9 +77,9 @@ Its directory, `runs/runtime/<time>-<name>/`, holds:
 
 ## What a run measures
 
-- **Each request:** whether the tokens are right, the time to the first token, the time per token, the longest pause and before which token, the recomputations and the shards given a new node.
+- **Each request:** whether the tokens are right, the time to the first token, the time per token, the longest pause and before which token, the recomputations and the shards given a new node, and the nodes whose devices held its client (all three from the nodes' logs).
 - **Memory**, from when every node is ready: each process's peak and its memory over the run; emulated, its cgroup's memory, whether it was killed for memory, and the node closest to its budget, against that budget.
-- **Network:** what the nodes sent (TCP, UDP, multicast), the values pushed and pulled, the checkpoints, and the values put together from pieces. Each node writes its counts every 10 s and when sent `SIGUSR1` (`counts net`, `counts protocol`, `counts steps`); the last ones are in `counts.tsv`.
+- **Network:** what the nodes sent (TCP, UDP, multicast), the values pushed and pulled, the checkpoints, and the values put together from pieces. Each node writes its counts every 10 s and when sent `SIGUSR1` (`counts net`, `counts protocol`, `counts steps`; the device's client endpoint has a `counts net` line of its own); the last ones are in `counts.tsv`.
 - **Where a step's time goes** (`StepCounts`, `runtime/node/compute.h`), for decode and prompt steps separately: computing, waiting at the all-reduces for the other ranks, and waiting for the CPU while another request's step uses it. The summary splits a token's time this way, stage by stage. It also gives how late the nodes woke from their charged time: above about 1%, the host's threads were too few and the times are too long. And the table-row reads, how many were read ahead, and how long a step waited for them.
 - **Shards** fetched and loaded, and how long each took; emulated, how busy each node thread and its sibling were, and how much of that was other users' work.
 

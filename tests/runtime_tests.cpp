@@ -984,9 +984,11 @@ void test_shard_server_ends()
 
 // ---- the protocol's network (endpoint.h), endpoints on one loop, on the loopback
 
+// a plan of a node at each port, in order (a layout of as many: endpoint k at ports[k])
 RunPlan plan_of(const std::vector<int> &ports)
 {
 	RunPlan p;
+	p.lay.N = (int)ports.size();
 	for (int pt : ports)
 		p.addr.push_back({ LO, pt });
 	return p;
@@ -1410,8 +1412,8 @@ void test_out_small()
 	close(lc);
 }
 
-// n endpoints on loop, each counting the messages it gets (got[k]); endpoint 0 alone is capped by CONN_MAX
-// (a node of the plan's layout, which has one; the others are taken for clients)
+// n endpoints on loop, the plan's nodes, each counting the messages it gets (got[k]); the tests of CONN_MAX are of
+// endpoint 0's (each other makes one connection at most)
 struct Many {
 	std::vector<int> ports;
 	RunPlan plan;
@@ -1582,19 +1584,19 @@ void test_in_budget()
 		CHECK(intact(x, (int)x.h.req_id, big));
 }
 
-// A client's address, learnt from its datagrams and carried by what a node passes on from it (K_RELAY): a node
-// the client never reached can then send it datagrams (the tokens it pushes); a node that passes on what it
-// did not have from the client directly carries nothing
-void test_client_address_carried()
+// A requester's address, learnt from its datagrams and carried by what a node passes on from it (K_RELAY): a node the
+// requester never reached can then send it datagrams (the answers to its pulls); a node that passes on what it did not
+// have from the requester directly carries nothing
+void test_requester_address_carried()
 {
 	Loop loop;
 	const int p0 = free_port(), p1 = free_port(), pc = free_port(), pd = free_port();
-	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; clients 2, 3 and 4
-	std::vector<Msg> at0, at1, at2, at3;
+	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; client endpoints 2 and 3; requesters 4, 5 and 6
+	std::vector<Msg> at0, at1, at4, at5;
 	auto into = [](std::vector<Msg> &v) { return [&v](Msg &&m) { v.push_back(std::move(m)); }; };
 	Endpoint n0(plan, 0, LO, p0, loop, into(at0)), n1(plan, 1, LO, p1, loop, into(at1));
-	Endpoint c2(plan, 2, LO, pc, loop, into(at2)), c3(plan, 3, LO, pd, loop, into(at3));
-	for (Endpoint *e : { &n0, &n1, &c2, &c3 })
+	Endpoint r4(plan, 4, LO, pc, loop, into(at4)), r5(plan, 5, LO, pd, loop, into(at5));
+	for (Endpoint *e : { &n0, &n1, &r4, &r5 })
 		e->start();
 	auto from = [](int src, Msg m) {
 		m.h.src = src;
@@ -1605,34 +1607,62 @@ void test_client_address_carried()
 		w.data = pack_inner(inner);
 		return w;
 	};
-	n1.datagram(2, from(1, numbered(0, 10)));		// node 1 never heard client 2: lost
+	n1.datagram(4, from(1, numbered(0, 10)));		// node 1 never heard requester 4: lost
 	CHECK(n1.counts.lost == 1);
-	// client 2's question to node 1 through node 0, which it reaches: node 0 learns where client 2 is from its
+	// requester 4's question to node 1 through node 0, which it reaches: node 0 learns where requester 4 is from its
 	// datagram, and passes it on (as its own, as the protocol does) with that address
-	c2.datagram(0, passed(2, 1, from(2, numbered(1, 10))));
+	r4.datagram(0, passed(4, 1, from(4, numbered(1, 10))));
 	CHECK(run_until(loop, 2, [&] { return at0.size() == 1; }));
-	CHECK(at0[0].h.aux == 0 && relayed_from(at0[0]) == 2);
+	CHECK(at0[0].h.aux == 0 && relayed_from(at0[0]) == 4);
 	n0.datagram(1, from(0, std::move(at0[0])));
 	CHECK(run_until(loop, 2, [&] { return at1.size() == 1; }));
-	CHECK(relayed_from(at1[0]) == 2 && at1[0].h.aux == pc && at1[0].h.aux2 == ipv4_bits(LO));
-	n1.datagram(2, from(1, numbered(2, 10)));
-	CHECK(run_until(loop, 2, [&] { return at2.size() == 1; }));
-	CHECK(intact(at2[0], 2, 10) && n1.counts.lost == 1);
-	// the same over a connection, for client 3
-	c3.datagram(0, from(3, numbered(3, 10)));
+	CHECK(relayed_from(at1[0]) == 4 && at1[0].h.aux == pc && at1[0].h.aux2 == ipv4_bits(LO));
+	n1.datagram(4, from(1, numbered(2, 10)));
+	CHECK(run_until(loop, 2, [&] { return at4.size() == 1; }));
+	CHECK(intact(at4[0], 2, 10) && n1.counts.lost == 1);
+	// the same over a connection, for requester 5
+	r5.datagram(0, from(5, numbered(3, 10)));
 	CHECK(run_until(loop, 2, [&] { return at0.size() == 2; }));
-	n0.send(1, from(0, passed(3, 1, from(3, numbered(4, 10)))));
+	n0.send(1, from(0, passed(5, 1, from(5, numbered(4, 10)))));
 	CHECK(run_until(loop, 2, [&] { return at1.size() == 2; }));
 	CHECK(at1[1].h.aux == pd);
-	n1.datagram(3, from(1, numbered(5, 10)));
-	CHECK(run_until(loop, 2, [&] { return at3.size() == 1; }));
-	CHECK(intact(at3[0], 5, 10) && n1.counts.lost == 1);
-	// client 4's message, which node 0 never had from it: passed on without an address, node 1 cannot reach it
-	n0.datagram(1, from(0, passed(4, 1, from(4, numbered(6, 10)))));
+	n1.datagram(5, from(1, numbered(5, 10)));
+	CHECK(run_until(loop, 2, [&] { return at5.size() == 1; }));
+	CHECK(intact(at5[0], 5, 10) && n1.counts.lost == 1);
+	// requester 6's message, which node 0 never had from it: passed on without an address, node 1 cannot reach it
+	n0.datagram(1, from(0, passed(6, 1, from(6, numbered(6, 10)))));
 	CHECK(run_until(loop, 2, [&] { return at1.size() == 3; }));
-	CHECK(relayed_from(at1[2]) == 4 && at1[2].h.aux == 0);
-	n1.datagram(4, from(1, numbered(7, 10)));
+	CHECK(relayed_from(at1[2]) == 6 && at1[2].h.aux == 0);
+	n1.datagram(6, from(1, numbered(7, 10)));
 	CHECK(n1.counts.lost == 2);
+}
+
+// A client endpoint is at its device's node's address, its port + CLIENT_PORT_OFFSET; a requester is not in the plan.
+// A node's process has both of its device's endpoints: what one sends the other (its sibling) is handed over in the
+// process, by datagram or connection alike, nothing sent on the network
+void test_device_endpoints()
+{
+	Loop loop;
+	const int p0 = free_port(), p1 = free_port();
+	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; client endpoints 2 and 3; requesters from 4
+	std::string ip;
+	int port = 0;
+	CHECK(plan_address(plan, 3, ip, port) && ip == LO && port == p1 + CLIENT_PORT_OFFSET);
+	CHECK(plan_address(plan, 1, ip, port) && port == p1 && !plan_address(plan, 4, ip, port) && !plan_address(plan, -1, ip, port));
+	std::vector<Msg> at0, at2;
+	Endpoint n0(plan, 0, LO, p0, loop, [&](Msg &&m) { at0.push_back(std::move(m)); });
+	Endpoint c2(plan, 2, LO, p0 + CLIENT_PORT_OFFSET, loop, [&](Msg &&m) { at2.push_back(std::move(m)); });
+	n0.sibling = &c2;
+	c2.sibling = &n0;
+	c2.link_free = n0.link_free;
+	Msg a = numbered(1, 10), b = numbered(2, 10);
+	a.h.src = 0;
+	b.h.src = 2;
+	n0.datagram(2, std::move(a));
+	c2.send(0, std::move(b));
+	CHECK(run_until(loop, 2, [&] { return at0.size() == 1 && at2.size() == 1; }));
+	CHECK(intact(at2[0], 1, 10) && intact(at0[0], 2, 10));
+	CHECK(n0.counts.out_udp == 0 && c2.counts.out_tcp == 0 && n0.counts.lost == 0 && c2.counts.lost == 0);
 }
 
 struct Test {
@@ -1693,7 +1723,8 @@ int main()
 		{ "conns_in_capped", test_conns_in_capped },
 		{ "udp_bufs", test_udp_bufs },
 		{ "in_budget", test_in_budget },
-		{ "client_address_carried", test_client_address_carried },
+		{ "requester_address_carried", test_requester_address_carried },
+		{ "device_endpoints", test_device_endpoints },
 	};
 	for (const Test &t : tests) {
 		const int before = failed;

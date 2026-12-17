@@ -61,8 +61,8 @@ void Node::request_in(NodeRequest &c, const Msg &m)
 	}
 	if (t.fit == RequestShape::Fit::WRONG)
 		log.logf("WRONG: request %u: %d steps of prompt and last step %d, had %d and %d", c.id, t.M, t.last, c.shape.M(), c.shape.last());
-	for (size_t i = 0; i < t.have.size(); i++)
-		set_token(c, c.shape.M() - 1 + (int32_t)i, t.have[i], 0, false);
+	for (size_t i = 0; i < t.tokens.size(); i++)
+		set_token(c, c.shape.M() - 1 + (int32_t)i, t.tokens[i], 0, false);
 	advance(c);
 }
 

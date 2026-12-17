@@ -9,7 +9,10 @@
 #include <string>
 
 #include "protocol/client/client.h"
+#include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
+#include "protocol/requester/requester.h"
+#include "protocol/succession.h"
 
 extern int checks;	// CHECKs passed (main.cpp)
 
@@ -39,12 +42,27 @@ inline protocol::Settings settings_for_tests()
 // the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1200 bytes of data)
 inline const protocol::Link default_link;
 
+// A request's client as a node starts it (protocol/io.h, ClientStart): the request (cut in the settings' chunks), the
+// tokens the node has, the first attempt
+inline protocol::ClientStart client_start(const protocol::Settings &set, uint32_t req_id, std::vector<int32_t> prompt, int n_gen,
+					  std::vector<int32_t> tokens = {}, int requester = -1)
+{
+	protocol::ClientStart s;
+	s.req_id = req_id;
+	s.request.requester = requester;
+	s.request.prompt = std::move(prompt);
+	s.request.n_gen = n_gen;
+	s.request.chunk_len = set.chunk_len;
+	s.request.tokens = std::move(tokens);
+	return s;
+}
+
 // What a test sets that no event of the protocol sets as it needs it: a protocol type that a test reaches into names
 // this its friend (friend struct ::ProtocolTest), and the test goes through it here. Everything else a test reads
 // through what each type gives, and drives through the protocol's events.
 struct ProtocolTest {
 	// what node or client x's contact holds, at the node (Contacts)
-	static protocol::Contact &contact(protocol::Contacts &k, int x) { return x < k.lay.N ? k.nodes[x] : k.client[x]; }
+	static protocol::Contact &contact(protocol::Contacts &k, int x) { return x < k.lay.N ? k.nodes[x] : k.others_[x]; }
 	// a request's wait (ValueWait): whether it is at a dead end, set as a test needs it; the answers by value; the
 	// node a value is asked for from (WANT_ASK)
 	static bool &stuck(protocol::ValueWait &w) { return w.stuck_; }
@@ -75,6 +93,10 @@ struct ProtocolTest {
 	// membership, and the checkpoints its storage holds; and one of the core's own steps, a state dropped (all: the
 	// head's values of no state too)
 	static std::map<uint32_t, protocol::NodeRequest> &requests(protocol::Node &n) { return n.requests_; }
+	// a test's made-up client of request r, which sends what the test makes up and no polls, heard of at t as its
+	// polls every period would have it: a node that hears of no client for gone_ms takes its role over
+	// (protocol/succession.h)
+	static void client_heard(protocol::Node &n, uint32_t r, uint64_t t) { n.requests_.at(r).clients.heard_of(t); }
 	static protocol::NodeClock &clock(protocol::Node &n) { return n.clock_; }
 	static protocol::Transport &transport(protocol::Node &n) { return n.transport_; }
 	static protocol::Contacts &contacts(protocol::Node &n) { return n.contacts_; }
@@ -151,8 +173,8 @@ struct Cap : protocol::NodeNetwork {
 };
 
 // 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
-// next. One client (endpoint 8), request 1: a prompt of one step, 4 tokens to generate. (G stages of 2 shards:
-// 4 G nodes, node n and n + 2 G on shard n, the client endpoint 4 G.)
+// next. One client (endpoint 8, on node 0's device), request 1: a prompt of one step, 4 tokens to generate. (G stages
+// of 2 shards: 4 G nodes, node n and n + 2 G on shard n, the client endpoint 4 G.)
 inline protocol::Settings scene_settings()
 {
 	protocol::Settings set = settings_for_tests();
@@ -167,7 +189,8 @@ struct Scene {
 	protocol::Client c;
 
 	explicit Scene(int G = 2)
-		: lay(protocol::ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()), c(lay, set, net, 4 * G, 1, std::vector<int32_t>(20, 5), 4)
+		: lay(protocol::ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()),
+		  c(lay, set, net, 4 * G, client_start(set, 1, std::vector<int32_t>(20, 5), 4))
 	{
 		c.start(1 * S);
 		c.tick(1 * S);	// the first poll
@@ -195,7 +218,7 @@ struct Scene {
 	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
 	void tell(uint64_t t, int n, const protocol::NodeRecord &r, uint16_t why = protocol::REC_POLL, int to = -1, uint32_t polls_late = 0)
 	{
-		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, c.polls().poll_no() - polls_late, 0, 0);
+		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 1, c.polls().poll_no() - polls_late, 0, 0);
 		m.h.flags = why;
 		m.h.to = to;
 		m.h.src = n;
@@ -223,8 +246,14 @@ struct Scene {
 
 // ---- a node on given messages
 
-struct FakeIo : protocol::NodeIo {
+// a node's surroundings: its network, compute side and storage (NodeIo), and its device's clients (ClientRoleHost: the
+// clients it was asked to hold, and to hold no more)
+struct FakeIo : protocol::NodeIo, protocol::ClientRoleHost {
 	std::vector<std::string> lines;
+	std::vector<protocol::ClientStart> begun;
+	std::vector<uint32_t> ended;
+	void client_begins(uint64_t, protocol::ClientStart &&s) override { begun.push_back(std::move(s)); }
+	void client_ends(uint64_t, uint32_t r) override { ended.push_back(r); }
 	int loads = 0, restores = 0;
 	std::vector<std::vector<char>> blobs;	// the states restored, in order
 	std::vector<std::pair<int, protocol::Msg>> out;	// what the node sent, to whom
@@ -375,7 +404,7 @@ struct FakeIo : protocol::NodeIo {
 	}
 };
 
-// a client's K_REQUEST message for request `req_id`, in attempt `attempt`
+// a K_REQUEST message for request `req_id` (its requester's, or a node's), in attempt `attempt`
 inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, int src, uint32_t req_id = 1)
 {
 	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_REQUEST, req_id, 0, 0, 0);
@@ -402,10 +431,10 @@ inline uint16_t why_of(const protocol::Msg &m)
 	return (uint16_t)(m.h.flags & ~protocol::HEARD);
 }
 
-// node src's record, told for `why` (REC_*)
-inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::REC_PERIODIC)
+// node src's record, told for `why` (REC_*); one to a client names its request (req_id)
+inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::REC_PERIODIC, uint32_t req_id = 0)
 {
-	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, 0, 0, 0);
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, req_id, 0, 0, 0);
 	m.h.flags = why;
 	m.h.src = src;
 	m.data = protocol::pack_record(r);

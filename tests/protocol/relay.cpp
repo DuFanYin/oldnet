@@ -56,10 +56,10 @@ void test_link()
 	// and 10 s (7); not node 2 (heard at 5 s), node 5 (never) nor the asker (node 0 itself; the client heard
 	// nothing of it). Nothing known of them (the node has them on no shard yet): round from the asker's start
 	FakeIo io;
-	Node n(lay, default_link, set, 0, io);
+	Node n(lay, default_link, set, 0, io, io);
 	n.start(1 * S, 1, lay.stores[0]);
 	Cap net;
-	Client c(lay, set, net, lay.N, 1, { 5, 5 }, 4);
+	Client c(lay, set, net, lay.N, client_start(set, 1, { 5, 5 }, 4));
 	for (const auto &[x, h] : std::map<int, uint64_t>{ { 1, 9 * S }, { 2, 5 * S }, { 3, 10 * S }, { 4, 7 * S }, { 6, 6 * S }, { 7, 10 * S } }) {
 		ProtocolTest::contact(ProtocolTest::contacts(n), x).heard = h;
 		ProtocolTest::contact(c, x).heard = h;
@@ -139,7 +139,7 @@ void test_relay_direct()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	auto from = [&](uint64_t t, int x, int via) {	// node x hears this node (HEARD)
@@ -203,7 +203,7 @@ void test_relay_client()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	const int cl = lay.N;	// the client
@@ -247,7 +247,7 @@ void test_relay_client()
 		if (t > 2)
 			poll(t * S + 1, 2);
 	}
-	CHECK(n.contacts().clients().count(cl) && n.contacts().of(cl).direct == 2 * S && n.contacts().of(cl).heard == 6 * S + 1);
+	CHECK(n.contacts().others().count(cl) && n.contacts().of(cl).direct == 2 * S && n.contacts().of(cl).heard == 6 * S + 1);
 	CHECK(!relayed(3 * S + 2));	// heard directly a period ago
 	CHECK(relayed(6 * S + 2));	// directly four periods ago, through 2 since
 	// heard directly again: directly only
@@ -256,9 +256,9 @@ void test_relay_client()
 	// not heard of for expire_s: forgotten at the next period
 	const uint64_t later = 7 * S + (uint64_t)(set.expire_s * 1e9);
 	n.tick(later);
-	CHECK(n.contacts().clients().count(cl));
+	CHECK(n.contacts().others().count(cl));
 	n.tick(later + 2 * S);
-	CHECK(!n.contacts().clients().count(cl));
+	CHECK(!n.contacts().others().count(cl));
 }
 
 // direct_both_ways: that a node is heard directly says nothing of whether it hears this one. A node asks another through
@@ -273,7 +273,7 @@ void test_relay_heard()
 		Settings set = settings_for_tests();
 		set.direct_both_ways = on;
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);
+		Node n(lay, default_link, set, 4, io, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		auto from = [&](uint64_t t, int x, bool heard_you, int via) {	// a record of node x, through via (-1: directly)
@@ -387,7 +387,7 @@ void test_client_relay()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Client c(lay, set, io, 8, 1, { 5, 5 }, 4);
+	Client c(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4));
 	c.start(1 * S);
 	auto from = [&](uint64_t t, int x, int via) {	// a record of node x, through via (-1: directly); x hears the client
 		NodeRecord r;
@@ -450,7 +450,7 @@ void test_relay_heard_client()
 		Settings set = settings_for_tests();
 		set.direct_both_ways = on;
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);
+		Node n(lay, default_link, set, 4, io, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		const int cl = lay.N;
@@ -504,7 +504,7 @@ void test_relay_heard_client()
 	Settings set = settings_for_tests();
 	set.direct_both_ways = true;
 	FakeIo io;
-	Client c(lay, set, io, 8, 1, { 5, 5 }, 4);
+	Client c(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4));
 	c.start(1 * S);
 	NodeRecord r;
 	r.shard = lay.home(1);
@@ -535,7 +535,7 @@ void test_client_relay_heard()
 		Settings set = settings_for_tests();
 		set.direct_both_ways = on;
 		FakeIo io;
-		Client c(lay, set, io, 8, 1, { 5, 5 }, 4);
+		Client c(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4));
 		c.start(1 * S);
 		auto from = [&](uint64_t t, int x, bool heard_you) {	// a record of node x, directly
 			NodeRecord r;
@@ -592,7 +592,7 @@ void test_client_relay_heard()
 		NodeRecord r;
 		r.shard = 3;
 		r.ready = true;
-		Msg a = record_msg(r, 2, REC_POLL);
+		Msg a = record_msg(r, 2, REC_POLL, 1);
 		a.h.step = 7;
 		a.h.flags |= HEARD;
 		c.message(6 * S, std::move(a));
@@ -611,7 +611,7 @@ void test_relay_middle()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;

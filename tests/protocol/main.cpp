@@ -99,6 +99,15 @@ void test_client_relay();
 void test_relay_heard_client();
 void test_client_relay_heard();
 void test_relay_middle();
+// client_role.cpp
+void test_succession_order();
+void test_takes_over_at();
+void test_takes_client_role();
+void test_yields_client_role();
+void test_over_told();
+void test_client_roles();
+void test_requester();
+void test_request_lost();
 // pieces.cpp
 void test_pieces();
 void test_pulls_by_piece();
@@ -246,6 +255,14 @@ int main()
 	test_home_load_failed();
 	test_cannot_compute();
 	test_heard_of();
+	test_succession_order();
+	test_takes_over_at();
+	test_takes_client_role();
+	test_yields_client_role();
+	test_over_told();
+	test_client_roles();
+	test_requester();
+	test_request_lost();
 	printf("protocol-tests: %d checks passed\n", checks);
 	return 0;
 }

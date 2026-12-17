@@ -8,16 +8,18 @@ nothing of each other; runtime/ (real processes) and simulator/ (one process) ru
 model/ is in four layers, each on those before it: its root holds the model and what a node holds of it, model/graph/
 a step's mathematics, model/run/ the running of a step, model/cost/ what it costs; and the files of each are layers in
 an order (ORDER): a file includes its own header and those of the files before it in its folder.
-In protocol/, its root holds what a run's nodes and clients share (the layout, the settings, the messages on the
-wire); protocol/node/ is a node and protocol/client/ a request's client, which talk only by messages: neither
-includes the other's files, and the shared ones include neither. The files of each are layers in an order: a node's
-own things under a request's (its things, each group reading those before it, and NodeRequest that holds them), then
-the node's things that read every request, the rules (Pushing, PullServing, Pulling) and the core (Node, its node.h
-and node_*.cpp), which no rule includes; a client's view of the nodes, its two decisions, then the client itself.
-runtime/ is alike: its root holds what every
-process of a run needs (sockets, the loop, the endpoint, the plan) and uses only the protocol's shared files;
-runtime/node/ is a node's process, on the model and a node's protocol, runtime/client/ a client's, which knows
-nothing of the model nor of a node. simulator/ is in three layers: its root the world (the hosts, their devices,
+In protocol/, its root holds what a run's nodes, clients and requesters share (the layout, the settings, the messages
+on the wire, the order of succession, the tokens collected); protocol/node/ is a node, protocol/client/ a request's
+client and protocol/requester/ its requester, which talk only by messages: none includes another's files, and the
+shared ones include none. protocol/device/ is what a device holds besides its node, the clients (ClientRoles): it is
+on protocol/client/, and a node asks it only through the root's ClientRoleHost. The files of each are layers in an
+order: a node's own things under a request's (its things, each group reading those before it, and NodeRequest that
+holds them), then the node's things that read every request, the rules (Pushing, PullServing, Pulling) and the core
+(Node, its node.h and node_*.cpp), which no rule includes; a client's view of the nodes, its two decisions, then the
+client itself. runtime/ is alike: its root holds what every process of a run needs (sockets, the loop, the endpoint,
+the plan) and uses only the protocol's shared files; runtime/node/ is a node's process (its device: the node and the
+clients it holds), on the model and a node's protocol, runtime/requester/ a requester's, which knows nothing of the
+model nor of a node. simulator/ is in three layers: its root the world (the hosts, their devices,
 the network), simulator/judge/ the judge of a run, which reads a world, simulator/runs/ what builds and runs them;
 the files of each are layers in an order too. A file is in the deepest folder of MAY it is under;
 a folder includes its own files; an include that is not a file of the repository (ggml.h) is not looked at.
@@ -28,8 +30,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/graph", "model/run", "model/cost")
-PROTOCOL = ("protocol", "protocol/node", "protocol/client")
-RUNTIME = ("runtime", "runtime/node", "runtime/client")
+PROTOCOL = ("protocol", "protocol/node", "protocol/client", "protocol/requester", "protocol/device")
+RUNTIME = ("runtime", "runtime/node", "runtime/requester")
 SIMULATOR = ("simulator", "simulator/judge", "simulator/runs")
 
 # a folder -> the folders it may include besides its own
@@ -42,12 +44,14 @@ MAY = {
     "protocol": ("base",),
     "protocol/node": ("base", "protocol"),
     "protocol/client": ("base", "protocol"),
+    "protocol/requester": ("base", "protocol"),
+    "protocol/device": ("base", "protocol", "protocol/client"),
     "simulator": ("base",) + PROTOCOL,
     "simulator/judge": ("base", "simulator") + PROTOCOL,
     "simulator/runs": ("base", "simulator", "simulator/judge") + PROTOCOL,
     "runtime": ("base", "protocol"),
-    "runtime/node": ("base",) + MODEL + ("protocol", "protocol/node", "runtime"),
-    "runtime/client": ("base", "protocol", "protocol/client", "runtime"),
+    "runtime/node": ("base",) + MODEL + ("protocol", "protocol/node", "protocol/client", "protocol/device", "runtime"),
+    "runtime/requester": ("base", "protocol", "protocol/requester", "runtime"),
     "tools": ("base",) + MODEL + PROTOCOL + RUNTIME + SIMULATOR,
     "tests": ("base", "tools") + MODEL + PROTOCOL + RUNTIME + SIMULATOR,
     "src/emulator": (),
@@ -62,7 +66,7 @@ ORDER = {
     "protocol/node": ("value_roles", "node_clock", "node_log", "directory", "transport", "stored_checkpoints",
                       "node_facts",
                       "value_wait", "peer_progress", "kept_values", "step_computation", "state_recovery",
-                      "node_request", "membership", "prompt_admission",
+                      "request_clients", "node_request", "membership", "prompt_admission",
                       "pushing", "pull_serving", "bulk_pulling", "pulling",
                       "node", "node_records", "node_values", "node_compute", "node_states"),
     "protocol/client": ("node_view", "decisions", "client"),

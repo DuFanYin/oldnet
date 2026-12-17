@@ -137,7 +137,7 @@ bool StateRecovery::dead_checkpoint(int32_t step_, const NodeFacts &node) const
 	if (d == dead_.end())
 		return false;
 	for (int x : holders(ValueName{ V_CHECKPOINT, 0, node.shard, step_ }, node))
-		if (x != node.id && x < node.lay.N && node.contacts.there(x, node.now()) && !d->second.count(x))
+		if (x != node.id && node.lay.is_node(x) && node.contacts.there(x, node.now()) && !d->second.count(x))
 			return false;
 	return true;
 }

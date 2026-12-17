@@ -47,15 +47,16 @@ public:
 	// not the same (WRONG: said by the caller)
 	enum class Fit : uint8_t { NEW, SAME, WRONG };
 	Fit shape_in(int32_t M, int32_t last);
-	// The request came (its client's, or a node's), to be taken if it fits in n_ctx positions (0: any). The first time,
-	// its steps are cut and its shape learned (fit: of the request's own, M and last); again, only the tokens its sender
-	// has are of it (Request::have). Those tokens are handed back (have): set by the caller, from step M - 1 on
+	// The request came (its requester's, a client's, or a node's), to be taken if it fits in n_ctx positions (0: any).
+	// The first time, its steps are cut and its shape learned (fit: of the request's own, M and last); again, only the
+	// tokens its sender has are of it (Request::tokens). Those tokens are handed back (tokens): set by the caller, from
+	// step M - 1 on. The request kept has none (they are the node's: KeptValues)
 	struct Taken {
 		bool fits = true;		// else not taken ...
 		bool first_too_long = false;	// ... the first time it came too long (said then)
 		Fit fit = Fit::SAME;
 		int32_t M = -1, last = -1;	// the request's own, the first time
-		std::vector<int32_t> have;
+		std::vector<int32_t> tokens;
 	};
 	Taken take(Request &&r, int n_ctx);
 

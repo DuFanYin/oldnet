@@ -15,7 +15,7 @@ struct SimulateOptions {
 	int G = 14, P = 16, R = 2, spares = 0, store = 3;
 	int domain_size = 0;		// the nodes in domains (access switches) of this many in order (0: one)
 	int requests = 1, n_gen = 16, prompt = 20;
-	double stagger = 2, delegate = -1, second = -1;
+	double stagger = 2;
 	// the longest a run may take, and how long nothing happens before it is judged (0: from the run's facts,
 	// run.cpp)
 	double seconds = 0, settle = 0;
@@ -48,6 +48,7 @@ struct RunResult {
 	int prompts_held_most = 0, prompts_held_most_stage0 = 0;	// the most requests a node had in their prompt at once
 								// (at most prompts_at_once); of a node of stage 0
 	uint64_t assigns = 0, moves = 0, refused = 0, delivered = 0, hash = 0;
+	uint64_t clients = 0;		// the clients the requests had, all of them (a take-over: one more)
 	uint64_t rows_remote = 0;	// steps whose rows of the tables came from another node (FakeCompute::rows_ns)
 	double bytes = 0;		// delivered (a value's pieces are messages each)
 };

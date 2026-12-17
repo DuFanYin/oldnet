@@ -17,7 +17,7 @@ from pathlib import Path
 from emulator.signals import held
 from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
-from experiments.run import BASE_PORT, MIB, RUNS
+from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
 from experiments.run.measure import MemoryWatch, counts_time
 from experiments.run.placement import NoRoomError, calibration_core, domains_of, emulated_nodes, place, runner_cpus
 
@@ -217,7 +217,7 @@ class LocalLauncher:
 
 
 class EmulatedLauncher:
-    """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the clients
+    """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the requesters
     after the nodes) and the resctrl group of that node's thread; multicast within an access switch"""
     multicast = "1 0"
 
@@ -247,7 +247,7 @@ class EmulatedLauncher:
 
 @contextmanager
 def place_of(a, d, rec):
-    """LocalLauncher(), or the emulator brought up for the run's nodes and clients and the processes placed on its
+    """LocalLauncher(), or the emulator brought up for the run's nodes and requesters and the processes placed on its
     nodes (always brought down; the placement's lines and the emulator's go to rec)"""
     if not a.emulate:
         yield LocalLauncher()
@@ -309,7 +309,7 @@ def place_of(a, d, rec):
             rec.log(line)
         if a.topology != "star":
             rec.log(network_line(a, topo))
-        where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the clients'
+        where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the requesters'
         (d / "network.json").write_text(json.dumps(
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
@@ -322,7 +322,7 @@ def network_line(a, topo):
     fab = topo["fabric"]
     spines = f", {len(topo['switches']) - topo['leaves']} spines" if a.topology == "leaf-spine" else ""
     return (f"  network: {a.topology}, {topo['leaves']} access switches{spines}: the nodes in domains of "
-            f"{a.domain_size} in order, a switch each, the clients under one of their own; links between switches "
+            f"{a.domain_size} in order, a switch each, the requesters under one of their own; links between switches "
             f"{fab['rate']} {fab['delay']}: a partial sum reaches by multicast the nodes of its stage in its "
             f"sender's domain, the others in datagrams of their own")
 
@@ -333,7 +333,7 @@ class Run:
         self.a = a
         self.dir = new_run_dir(RUNS, "%m%d-%H%M%S" + (f"-{a.name}".replace("%", "%%") if a.name else ""))
         self.nodes = {}
-        self.clients = {}       # request (from 0) -> its client's process
+        self.requesters = {}    # request (from 0) -> its requester's process
         self.started = {}       # node -> how many times its process was started
         self.killed = set()     # processes ended by the run, not by themselves
         self.log_t0 = 0         # the plan's log_t0
@@ -420,10 +420,10 @@ class Run:
         return sorted(waiting)
 
     def stop_all(self):
-        """every node and client still running, killed (a stopped one continued first), and what they logged
+        """every node and requester still running, killed (a stopped one continued first), and what they logged
         written; not cut short by a signal"""
         with held():
-            ps = list(self.nodes.values()) + list(self.clients.values())
+            ps = list(self.nodes.values()) + list(self.requesters.values())
             for p in ps:
                 if p.poll() is None:
                     try:
@@ -457,7 +457,7 @@ class Run:
 
 
 def run(a, r, prompts, rec):
-    """The run: the nodes started, the clients once every node is ready (those of --start at their time), the
+    """The run: the nodes started, the requesters once every node is ready (those of --start at their time), the
     faults when due; every process killed at the end however it ends. What it saw, for report() (as seen.json
     keeps it); its lines go to rec."""
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
@@ -473,27 +473,30 @@ def run(a, r, prompts, rec):
         else:
             noise = nullcontext()
         with MemoryWatch(r) as mem, noise:
-            def start_client(k):
+            def start_requester(k):
+                """request k's requester: process N + k (the emulator's node it runs in), its protocol's endpoint 2N + k
+                (protocol/layout.h)"""
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
-                cid = a.N + k
-                cmd = [a.bin / "client", "--plan", r.plan, "--id", cid, "--ip", r.place.ip(cid),
-                       "--port", BASE_PORT + cid, "--req-id", k + 1, "--prompt", r.dir / f"prompt{k}.txt",
-                       "--n-gen", a.n_gen, "--out", r.dir / f"client{k}.out", "--timeout", a.timeout]
-                r.clients[k] = r.place.popen(r.logs, cid, cmd, r.dir / f"client{k}.log", "w")
+                proc = a.N + k
+                cmd = [a.bin / "requester", "--plan", r.plan, "--id", 2 * a.N + k, "--ip", r.place.ip(proc),
+                       "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--req-id", k + 1, "--prompt",
+                       r.dir / f"prompt{k}.txt", "--n-gen", a.n_gen, "--out", r.dir / f"requester{k}.out",
+                       "--timeout", a.timeout]
+                r.requesters[k] = r.place.popen(r.logs, proc, cmd, r.dir / f"requester{k}.log", "w")
 
             for k in range(len(prompts)):
                 if k not in a.start:
-                    start_client(k)
+                    start_requester(k)
             t0 = time.time()
-            rec.log(f"  the clients start at {r.log_time():.1f} s in the logs (the times below are since then)")
+            rec.log(f"  the requesters start at {r.log_time():.1f} s in the logs (the times below are since then)")
             pending = list(a.faults)
-            while len(r.clients) < len(prompts) or any(c.poll() is None for c in r.clients.values()):
+            while len(r.requesters) < len(prompts) or any(c.poll() is None for c in r.requesters.values()):
                 now = (time.time() - t0) / a.dilation     # the device's seconds, as the faults' and starts' times
 
                 for k, t in a.start.items():
-                    if k not in r.clients and now >= t:
+                    if k not in r.requesters and now >= t:
                         rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): request {k + 1} starts")
-                        start_client(k)
+                        start_requester(k)
                 due = []
                 while pending and pending[0][0] <= now:
                     due.append(pending.pop(0))

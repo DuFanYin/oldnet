@@ -69,11 +69,14 @@ Heard heard(int fd)
 Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
 	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
-	bufs.max = p.sock;	// the device's limits, a client's too
-	node_at.resize(p.addr.size());
-	for (size_t x = 0; x < p.addr.size(); x++)
-		if (!udp_addr(p.addr[x].first, p.addr[x].second, node_at[x]))
-			node_at[x] = {};
+	bufs.max = p.sock;	// the device's limits, a requester's too
+	plan_at.resize((size_t)(2 * p.lay.N));
+	for (int x = 0; x < 2 * p.lay.N; x++) {
+		std::string a;
+		int pt;
+		if (!plan_address(p, x, a, pt) || !udp_addr(a, pt, plan_at[(size_t)x]))
+			plan_at[(size_t)x] = {};
+	}
 	if (p.multicast_port > 0) {
 		group_at.resize((size_t)std::max(p.lay.G, 0));
 		for (int g = 0; g < p.lay.G; g++)
@@ -133,11 +136,8 @@ size_t Endpoint::connections_out() const
 
 bool Endpoint::where(int to, std::string &ip_, int &port_) const
 {
-	if (to >= 0 && to < (int)plan.addr.size()) {
-		ip_ = plan.addr[to].first;
-		port_ = plan.addr[to].second;
+	if (plan_address(plan, to, ip_, port_))
 		return true;
-	}
 	auto it = learned.find(to);
 	if (it == learned.end())
 		return false;
@@ -148,15 +148,15 @@ bool Endpoint::where(int to, std::string &ip_, int &port_) const
 
 bool Endpoint::where(int to, sockaddr_in &a) const
 {
-	if (to >= 0 && to < (int)node_at.size()) {
-		a = node_at[(size_t)to];
+	if (to >= 0 && to < (int)plan_at.size()) {
+		a = plan_at[(size_t)to];
 		return a.sin_family == AF_INET;
 	}
-	auto it = learned.find(to);	// a client's: few datagrams
+	auto it = learned.find(to);	// a requester's: few datagrams
 	return it != learned.end() && udp_addr(it->second.first, it->second.second, a);
 }
 
-// A message this process passes on from a client (K_RELAY) carries where the client is, if it learnt it (learn),
+// A message this process passes on from a requester (K_RELAY) carries where the requester is, if it learnt it (learn),
 // and nothing else does: the node it goes to learns it too
 void Endpoint::carry(Msg &m) const
 {
@@ -171,17 +171,16 @@ void Endpoint::carry(Msg &m) const
 	m.h.aux = it->second.second;
 }
 
-// A client's address, from a message that came: a datagram from the client (from: where it came from; a node
-// passes a client's messages on as its own, so a datagram from a node says nothing of a client), or a message a
-// node passed on from the client that carries where that node learnt it is (carry), by datagram or connection
+// A requester's address, from a message that came: a datagram from the requester (from: where it came from; a node
+// passes a requester's messages on as its own, so a datagram from a node says nothing of a requester), or a message a
+// node passed on from the requester that carries where that node learnt it is (carry), by datagram or connection
 void Endpoint::learn(const Msg &m, const sockaddr_in *from)
 {
-	const int nodes = (int)plan.addr.size();
-	if (from && m.h.src >= nodes)
+	if (from && plan.lay.is_requester(m.h.src))
 		learned[m.h.src] = { ipv4_text(from->sin_addr.s_addr), ntohs(from->sin_port) };
 	if (m.h.type == K_RELAY && m.h.aux > 0) {
 		const int c = relayed_from(m);
-		if (c >= nodes && c != id)
+		if (plan.lay.is_requester(c) && c != id)
 			learned[c] = { ipv4_text(m.h.aux2), m.h.aux };
 	}
 }
@@ -199,6 +198,14 @@ void Endpoint::self(Msg &&m)
 	});
 }
 
+void Endpoint::to_local(int to, Msg &&m)
+{
+	if (to == id)
+		self(std::move(m));
+	else
+		sibling->self(std::move(m));
+}
+
 void Endpoint::hand(Msg &&m, uint64_t at)
 {
 	if (core)
@@ -212,8 +219,8 @@ void Endpoint::hand(Msg &&m, uint64_t at)
 void Endpoint::send(int to, Msg &&m)
 {
 	carry(m);
-	if (to == id) {
-		self(std::move(m));
+	if (local(to)) {
+		to_local(to, std::move(m));
 		return;
 	}
 	Conn &p = conns[to];
@@ -457,7 +464,7 @@ LoopTask Endpoint::acceptor()
 			const uint64_t t = now_ns();
 			if (!full_logged || t - full_logged > 10000000000ULL) {
 				full_logged = t;
-				log((id < plan.lay.N ? "node " : "client ") + std::to_string(id) +
+				log((plan.lay.is_node(id) ? "node " : plan.lay.is_client(id) ? "client " : "requester ") + std::to_string(id) +
 				    ": cannot take a connection: " + strerror(errno));
 			}
 			co_await loop.wait({ .until = t + FULL_WAIT_NS });
@@ -686,8 +693,8 @@ void Endpoint::datagram(int to, Msg &&m)
 		send(to, std::move(m));
 		return;
 	}
-	if (to == id) {
-		self(std::move(m));
+	if (local(to)) {
+		to_local(to, std::move(m));
 		return;
 	}
 	sockaddr_in a;
@@ -764,10 +771,10 @@ uint64_t Endpoint::to_link(size_t bytes, bool datagram)
 		in_buffer.pop_front();
 	if (datagram && (int64_t)(in_buffer.size() + 1) * DATAGRAM_CHARGE > bufs.out)
 		return 0;
-	const uint64_t go = std::max(ready, link_free);
-	link_free = go + plan.link.ns(bytes);
+	const uint64_t go = std::max(ready, *link_free);
+	*link_free = go + plan.link.ns(bytes);
 	if (datagram)
-		in_buffer.push_back(link_free);
+		in_buffer.push_back(*link_free);
 	if (go > ready) {
 		counts.link_held++;
 		counts.link_wait_most_ns = std::max(counts.link_wait_most_ns, go - ready);
@@ -808,7 +815,7 @@ void Endpoint::multicast(Msg &&m, int g)
 // and go as datagram sends them
 void Endpoint::pieces_to(int to, const PieceRun &r)
 {
-	bool plain = r.h.type != K_RELAY && to != id;
+	bool plain = r.h.type != K_RELAY && !local(to);
 	r.each([&](const MsgHeader &, const char *, size_t n) { plain = plain && sizeof(MsgHeader) + n <= MAX_DATAGRAM; });
 	if (!plain) {
 		datagrams_to(to, r.msgs());

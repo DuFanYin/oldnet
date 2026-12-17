@@ -1,5 +1,6 @@
-// simulate: the nodes' protocols of a run in one process, the requests' clients, made-up
-// compute, a made-up network, virtual time, faults (docs/simulation.md). The same seed gives the same run.
+// simulate: the nodes' protocols of a run in one process with the clients their devices hold, the requests'
+// requesters, made-up compute, a made-up network, virtual time, faults (docs/simulation.md). The same seed gives the
+// same run.
 //
 // usage: simulate [--stages 14] [--P 16] [--replicas 2] [--spares 0] [--store 3] [--domain-size 0]
 //                     [--requests 1] [--stagger 2] [--n-gen 16] [--prompt 20] [--seed 1]
@@ -15,9 +16,6 @@
 //                                       [--tiny-states]
 //                                       [--cold] [--slow N]...
 //                     broken on purpose, to check the checks: [--hold] [--blind] [--no-recompute] [--no-pulls]
-//                     [--delegate T]  (a second client takes request 1 over at T seconds, with
-//                                      the tokens the user has)
-//                     [--second T]    (a second client of request 1 from T seconds on)
 //                     [--fault SPEC]... (faults.cpp) [--verbose] [--no-judge] [--twice] [--other-seed S]
 //                     [--done-at-once]  (the clients say they have every token at once, not after the checks)
 //        simulate --suite                     the scenarios, each with its prediction, and
@@ -28,7 +26,9 @@
 //                                                domain: nodes) lost for good at once, drawn at random (odds.cpp)
 //        simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--each]
 //                     [--oneway]  (half the cuts drawn between two sets, two thirds of those
-//                                  between nodes and a client, are one way)
+//                                  between nodes and a requester, are one way)
+//                     [--deleg]   (the node of request 1's first client cut off, for a while or
+//                                  for good: another takes the client's role over)
 //                     [--wipes]   (the restarts drawn wipe the node's storage)
 //                                                 N runs with faults and switches drawn from the seed
 //                                                 (--each: a line for every seed that has a recomputation)

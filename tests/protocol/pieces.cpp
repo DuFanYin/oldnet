@@ -87,13 +87,13 @@ struct TestBed {
 		link.datagram_max = 2;
 		if (!domains.empty())
 			lay.set_domains(domains);
-		n = std::make_unique<Node>(lay, link, set, self, io);
+		n = std::make_unique<Node>(lay, link, set, self, io, io);
 		n->start(1 * S, 1, lay.stores[self]);
 		n->loaded(1 * S + 1, n->membership().load_epoch(), true);
 		Request q;
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
-		q.have = { 70 };
+		q.tokens = { 70 };
 		n->message(++t, request_msg(q, make_attempt(1, -1), 8));
 		for (int x : { 0, 1, 5 })
 			if (x != self)
@@ -795,7 +795,7 @@ void test_ready_asks()
 	CHECK(b.io.out.empty());
 	// loaded: REC_READY to its neighbours
 	FakeIo io;
-	Node n(b.lay, b.link, b.set, 2, io);
+	Node n(b.lay, b.link, b.set, 2, io, io);
 	n.start(1 * S, 1, b.lay.stores[2]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(!io.out.empty() && why_of(io.out[0].second) == REC_READY);
@@ -918,7 +918,7 @@ void test_questions_by_progress()
 		Layout lay = ring_layout(2, 2, 8, 2, 0);
 		Settings set = settings_for_tests();
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);
+		Node n(lay, default_link, set, 4, io, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		n.message(2 * S, value_from(ValueName{ V_PARTIAL, 0, 1, 0 }, { 4, 1, 1 }, 5));
@@ -1139,7 +1139,7 @@ void test_pusher_by_evidence()
 		Settings set = settings_for_tests();
 		set.assign_guard = false;
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);
+		Node n(lay, default_link, set, 4, io, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		NodeRecord r;

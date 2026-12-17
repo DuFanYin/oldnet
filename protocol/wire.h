@@ -27,13 +27,14 @@ struct MsgHeader {
 	int32_t src = -1;	// the node or client that sent it
 	uint16_t flags = 0;
 	uint16_t age = 0;	// a node's: how long ago, in whole seconds rounded up, a client's message
-				// about the request got to it (NodeRequest::client_age)
+				// about the request got to it (RequestClients::age)
 };
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 21;	// 21: a record says the last stage's step its node knows
-					// (RequestStatus::top, in the word of its flags); 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
+constexpr uint16_t MSG_VERSION = 22;	// 22: the client is a role a node takes on: a request names its requester, a
+					// record its tokens, a poll the node's place and the tokens it lacks; 21: a record
+					// says the last stage's step its node knows (RequestStatus::top, in the word of its flags); 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
 					// gives it the head's input and takes its shards' bests, the last
 					// stage sums its partners'), a whole state's copy named (ValueName::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
 					// split with one of its own (model/stage_plan.h: Subgraph::ar_number); 18: a

@@ -6,9 +6,10 @@
 //
 // The whole of it: one data rule (a value is pulled by name, and taken from anyone who has it),
 // two decisions (assign a node to a shard no node is on; recompute a request when a shard's state chain
-// is broken), one place that makes them (the request's client, client.h), one time that judges
-// a fault (Settings::gone_ms). A node does six things (docs/protocol.md, "What a node does"):
-//   stay on one shard: its home shard when its memory is empty, another only when assigned    (membership.h)
+// is broken), one place that makes them (the request's client, client.h, a role a node takes on: succession.h), one
+// time that judges a fault (Settings::gone_ms). A node does six things (docs/protocol.md, "What a node does"):
+//   stay on one shard: its home shard when its memory is empty, another only when assigned, none while its device
+//      holds a request's client, which it takes over when it can be spared and hears of no client  (membership.h)
 //   compute: ready, holding a request's state after step i - 1 and having step i's input, it
 //      computes step i; every node of a shard computes, none is first among them        (node_compute.cpp)
 //   keep the values it made for steps_kept steps                         (kept_values.h, node_values.cpp)
@@ -69,8 +70,8 @@ namespace protocol {
 
 class Node {
 public:
-	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
-		: lay(l), link(k), set(s), id(id), net(n), cmp(c), store(st), log(id, n), directory_(l, id), contacts_(l, s),
+	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st, ClientRoleHost &h)
+		: lay(l), link(k), set(s), id(id), net(n), cmp(c), store(st), client_host(h), log(id, n), directory_(l, id), contacts_(l, s),
 		  membership_(lay, set, id, clock_, log, counts_, directory_, contacts_, transport_, checkpoints_, cmp, store, requests_),
 		  transport_(lay, link, set, id, net, clock_, contacts_, directory_, membership_.shard()),
 		  checkpoints_(store, transport_, counts_, log, clock_, set, lay, id, membership_.shard()),
@@ -80,12 +81,12 @@ public:
 		  pulling_(membership_.facts(), counts_, log, transport_, pushing_, bulk_pulling_, down_)
 	{
 	}
-	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeIo &io) : Node(l, k, s, id, io, io, io) {}
+	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeIo &io, ClientRoleHost &h) : Node(l, k, s, id, io, io, io, h) {}
 
 	// Events (from the compute side: with the load epoch it was in); each sets the time first
 	// its memory empty: incarnation counts its restarts from 1, stored: the shards its storage holds
 	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<StoredCheckpoint> &checkpointed = {});
-	void message(uint64_t t, Msg &&m);	// m.h.src: the sender (>= lay.N: a client)
+	void message(uint64_t t, Msg &&m);	// m.h.src: the sender (a node or a client: Layout::is_node)
 	void tick(uint64_t t);			// at least every tick_ns()
 	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 	void woken(uint64_t t);		// asked for (NodeNetwork::wake_at): its link up free, as it reckons, or a decision's time come
@@ -111,6 +112,7 @@ public:
 	void checkpoint_written(uint64_t t, uint32_t req_id, int32_t q, int32_t step);	// the storage wrote it
 	void loaded(uint64_t t, uint32_t load_epoch, bool ok);	// a shard load done, or not (node_records.cpp)
 	void stored(uint64_t t, int shard);			// a shard its storage now holds (node_records.cpp)
+	void client_ended(uint64_t t, uint32_t req_id);	// its device's client of the request ended by itself (ClientRoleHost)
 
 	// The run's givens
 	const Layout &lay;
@@ -150,6 +152,7 @@ private:
 	NodeNetwork &net;
 	ComputeSide &cmp;
 	NodeStorage &store;
+	ClientRoleHost &client_host;
 	NodeClock clock_;	// each event sets the time it came at
 	NodeLog log;
 	NodeCounts counts_;
@@ -174,6 +177,8 @@ private:
 	void ran(uint64_t t);
 	void handle(Msg &&m, int via);
 	NodeRequest *request_of_msg(const Msg &m);
+	void pull_request_of(NodeRequest &c, const ReturnPath &from);
+	Msg request_pull(const NodeRequest &c);
 	void poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void tick_request(NodeRequest &c);
 
@@ -183,13 +188,15 @@ private:
 	NodeRequest &request_state(uint32_t req_id, uint64_t attempt);
 	void take_start(NodeRequest &c);
 	void new_attempt(NodeRequest &c, uint64_t attempt);
-	void over(NodeRequest &c);
+	void over(NodeRequest &c, int told_by = -1);	// told_by: the node whose record said so (-1: its client)
 	void drop_state(NodeRequest &c, bool all = false);
 	void wait_ends(NodeRequest &c);
 	void waits_dropped(NodeRequest &c);
 
-	// ---- Records and assignments (node_records.cpp): taken into the directory, each request's part into its
-	// PeerProgress (learn); the directory's anti-entropy; an assignment, refused or taken (move_to)
+	// ---- Records, assignments and the client's role (node_records.cpp): taken into the directory, each request's part
+	// into its PeerProgress (learn); the directory's anti-entropy; an assignment, refused or taken (move_to); the shard
+	// left (what goes with it, and the neighbours before told after: leaving_shard, told_moved); the client's role taken
+	// over when due, and held no more
 	void record_msg(const Msg &m, const ReturnPath &from);
 	void learn(int x, int32_t shard, bool ready, uint64_t version);
 	void versions_due();
@@ -200,6 +207,12 @@ private:
 	void older_record(int src);
 	void assign_msg(const Msg &m, const ReturnPath &from);
 	void move_to(int q, int from);
+	std::vector<int> leaving_shard(int q);
+	void told_moved(std::vector<int> whom);
+	void client_role_due();
+	void take_client_role(NodeRequest &c);
+	void client_role_ends(uint32_t req_id);
+	void requests_lacked();
 
 	// ---- Values (node_values.cpp): a value that came; the values it holds of a request (KeptValues, IncomingValues),
 	// its tokens, and how long each is kept

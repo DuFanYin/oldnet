@@ -1,6 +1,7 @@
-// What the protocol asks of its surroundings (node.h): the network (NodeNetwork), the compute side (ComputeSide) and the
-// node's storage (NodeStorage), and what goes between them and the protocol. The simulation (simulator/) gives every
-// node made-up ones, the runtime (runtime/) real ones; what gives them needs no more of the protocol than this.
+// What the protocol asks of its surroundings (node.h): the network (NodeNetwork), the compute side (ComputeSide), the
+// node's storage (NodeStorage) and its device's clients (ClientRoleHost), and what goes between them and the protocol.
+// The simulation (simulator/) gives every node made-up ones, the runtime (runtime/) real ones; what gives them needs no
+// more of the protocol than this.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -38,8 +39,8 @@ struct StepResult {
 	int32_t token = NO_TOKEN;
 };
 
-// What the protocol asks of the network. Endpoints 0 .. N - 1 are nodes, the others clients. Nothing
-// sent is sure to arrive: the protocol pulls again whatever it lacks (Pull).
+// What the protocol asks of the network. The endpoints are the nodes, the clients their devices hold and the
+// requesters (Layout::is_node). Nothing sent is sure to arrive: the protocol pulls again whatever it lacks (Pull).
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
 	// in order per peer, and not lost while the connection to it lasts (TCP); what it holds when
@@ -203,6 +204,26 @@ struct StoredCheckpoint {
 	uint32_t req_id = 0;
 	int32_t shard = -1, step = -1;
 	uint64_t t = 0;
+};
+
+// A request's client as a node that takes the role over starts it (protocol/succession.h): what it rebuilds from the
+// node, which every node holds: the request with the tokens the node has, the attempt, the common checkpoint and the
+// level below as the client's polls told them
+struct ClientStart {
+	uint32_t req_id = 0;
+	Request request;
+	uint64_t attempt = 0;
+	int32_t common = -1, below = -1;
+};
+
+// What the node asks of its device beyond its own part: to hold a request's client (the node has left its shard), and
+// to hold it no more (it yields to one before it in the order). A client that ends by itself (it has every
+// token, and every node has heard so: Client::told_done) the device ends, and tells the node (Node::client_ended).
+struct ClientRoleHost {
+	virtual ~ClientRoleHost() = default;
+	// at time t, the time of the node's event
+	virtual void client_begins(uint64_t t, ClientStart &&s) = 0;
+	virtual void client_ends(uint64_t t, uint32_t req_id) = 0;
 };
 
 struct NodeIo : NodeNetwork, ComputeSide, NodeStorage {};

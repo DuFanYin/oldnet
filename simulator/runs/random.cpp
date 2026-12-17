@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "protocol/succession.h"
 #include "simulator/runs/simulate.h"
 
 using namespace base;
@@ -120,24 +121,13 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	if (!given("own-bytes") && ow.uniform() < 0.5)
 		o.host.own_bytes = 512;
 
-	int n_clients = o.requests;
-	if (base.deleg) {		// the first client cut off for a while or for good, a delegate takes over
-		const double t1 = uni(rng, 2, 25);
-		char buf[96];
-		if (rng.uniform() < 0.5)
-			snprintf(buf, sizeof(buf), "cut:0-%d|c0@%.3f-%.3f", N - 1, t1, t1 + uni(rng, 1, 30));
-		else
-			snprintf(buf, sizeof(buf), "cut:0-%d|c0@%.3f", N - 1, t1);
-		o.faults.push_back(buf);
-		o.delegate = t1 + uni(rng, 0.1, 3);
-		n_clients++;
-	}
-	// every shard has a node, and every shard a node that stores it, whichever `unknown` more nodes go
+	// every shard has a node and a node for the client's role, and every shard a node that stores it, whichever
+	// `unknown` more nodes go
 	const Layout lay = ring_layout(o.G, o.P, N, o.store, o.domain_size);
 	std::set<int> dead;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {
-		if (N - (int)d.size() - more < S)
+		if (N - (int)d.size() - more < S + 1)
 			return false;
 		for (int q = 0; q < S; q++) {
 			int stored = 0;
@@ -148,6 +138,22 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		}
 		return true;
 	};
+	// --deleg: the node that holds request 1's first client (the first in its order of those the layout spares: the
+	// nodes from S on) cut off from everything for a while or for good; another takes its role over
+	if (base.deleg && N > S + 1) {
+		const int first = layout_first_client(lay, 1);
+		const double t1 = uni(rng, 2, 25);
+		char buf[96];
+		std::set<int> d = dead;
+		d.insert(first);
+		if (rng.uniform() < 0.5 || !viable(d, 0))
+			snprintf(buf, sizeof(buf), "cut:%d@%.3f-%.3f", first, t1, t1 + uni(rng, 1, 30));
+		else {
+			snprintf(buf, sizeof(buf), "cut:%d@%.3f", first, t1);
+			dead = d;
+		}
+		o.faults.push_back(buf);
+	}
 	double t = base.prefill || base.chunks ? 0.5 : 3.0;
 	const double t0 = t;
 	// nodes killed at random, as many as cannot leave a shard without a node, or without a node that stores it, whichever they
@@ -161,7 +167,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	const int n_faults = base.longer ? 3 + pick(7) : 1 + pick(3);
 	for (int f = 0; f < n_faults; f++) {
 		t += uni(rng, 0, base.longer ? 15 : 8);
-		const int kind = pick(base.csever ? 6 : 4);	// 0, 1: kill; 2: partition; 3: severing; 4, 5: a client's
+		const int kind = pick(base.csever ? 6 : 4);	// 0, 1: kill; 2: partition; 3: severing; 4, 5: a requester's
 		if (kind <= 1) {
 			const std::vector<int> ks = sample(every, 1 + pick(N / 3));
 			std::set<int> d = dead;
@@ -184,10 +190,10 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 				dead = d;
 		} else if (kind == 2) {
 			std::string a = list(sample(every, 2 + pick(N / 2 - 1)));
-			if (n_clients > 1)	// several clients can fall on either side
-				for (int c = 0; c < n_clients; c++)
+			if (o.requests > 1)	// several requesters can fall on either side
+				for (int c = 0; c < o.requests; c++)
 					if (rng.uniform() < 0.5)
-						a += ",c" + std::to_string(c);
+						a += ",r" + std::to_string(c);
 			o.faults.push_back("cut:" + a + span(t, t + uni(rng, 0.5, 25)));
 		} else if (kind == 3) {
 			const std::vector<int> a = sample(every, 1 + pick(4));
@@ -198,8 +204,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 			const char *k = base.oneway && rng.uniform() < 0.5 ? "oneway:" : "cut:";
 			o.faults.push_back(k + list(a) + "|" + list(sample(rest, 1 + pick(6))) + span(t, t + uni(rng, 0.5, 25)));
 		} else {
-			const std::string nodes_ = list(sample(every, 1 + pick(6))), cl = "c" + std::to_string(pick(n_clients));
-			const int way = base.oneway ? pick(3) : 0;	// both ways; nodes to the client; the client to nodes
+			const std::string nodes_ = list(sample(every, 1 + pick(6))), cl = "r" + std::to_string(pick(o.requests));
+			const int way = base.oneway ? pick(3) : 0;	// both ways; nodes to the requester; the requester to nodes
 			o.faults.push_back((way == 0 ? "cut:" + nodes_ + "|" + cl : way == 1 ? "oneway:" + nodes_ + "|" + cl : "oneway:" + cl + "|" + nodes_) +
 					   span(t, t + uni(rng, 0.5, 25)));
 		}
@@ -215,7 +221,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 			o.faults.push_back(buf);
 		}
 	}
-	if (sw.uniform() < 0.25) {		// a switch down: a domain's (its nodes), or the core (the clients apart)
+	if (sw.uniform() < 0.25) {		// a switch down: a domain's (its nodes), or the core (the requesters apart)
 		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 10);
 		const bool core = domains == 1 || sw.uniform() < 0.5;
 		const int d = (int)(sw.next() % (uint64_t)domains);
@@ -243,8 +249,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 
 int random_runs(const SimulateOptions &base)
 {
-	if (base.given.count("fault") || (base.deleg && base.given.count("delegate"))) {
-		fprintf(stderr, "--random draws the faults (and --deleg the delegate) itself, seed by seed\n");
+	if (base.given.count("fault")) {
+		fprintf(stderr, "--random draws the faults itself, seed by seed\n");
 		return 2;
 	}
 	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, prompts_held_most = 0, prompts_held_most_stage0 = 0;
@@ -295,8 +301,7 @@ int random_runs(const SimulateOptions &base)
 					f += " --fault " + s;
 				for (int n : o.slow)
 					f += " --slow " + std::to_string(n);
-				printf("  seed %d: done %d, recomputations %d (%s)%s%s\n", seed, r.done, r.recomputations, describe(o).c_str(), f.c_str(),
-				       o.delegate >= 0 ? (" --delegate " + std::to_string(o.delegate)).c_str() : "");
+				printf("  seed %d: done %d, recomputations %d (%s)%s\n", seed, r.done, r.recomputations, describe(o).c_str(), f.c_str());
 				for (size_t i = 0; i < r.problems.size() && i < 4; i++)
 					printf("      PROBLEM: %s\n", r.problems[i].c_str());
 			}

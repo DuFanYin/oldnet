@@ -47,10 +47,11 @@ VARIABLES
     de,     \* the dead ends the client remembers: a set of [c, qs, hs, kind] (see Start and Found)
     fz,     \* the hidden nodes the client hears of through a neighbour: [node, seat, rdy, sv] as it
             \* last heard them itself (their checkpoints stay as they were then)
-    ckt     \* item 137: the farthest last group's progress the client has heard of in this round
+    ckt,    \* item 137: the farthest last group's progress the client has heard of in this round
             \* (Client::last_step), the views of the states before this one taken in (see Next)
+    cru     \* times the client stopped and a node took its role over (Replace), at most CR
 
-vars == <<nodes, R, ct, top, fu, ru, hu, so, sol, stale, s0, cc, cr, cc2, de, fz, ckt>>
+vars == <<nodes, R, ct, top, fu, ru, hu, so, sol, stale, s0, cc, cr, cc2, de, fz, ckt, cru>>
 
 -----------------------------------------------------------------------------
 (* Constants derived as in the Python. *)
@@ -60,7 +61,15 @@ SEATS == G * P
 Seats == 0 .. SEATS - 1
 LJ == L * J
 LAST == G - 1
-RCAP == F + RS + 2 * HB + 3
+\* The client is a role a node takes on, and when it stops another node takes it over (Replace): at
+\* most CR times. A definition, not a constant, so that every configuration without it is the
+\* model as before (CR = 0: cru stays 0, the same states); a configuration sets it with
+\* "CR <- CROne". Each take-over is a fault, like a kill: the restarts since it count from zero.
+CR == 0
+CROne == 1
+CRTwo == 2
+
+RCAP == F + RS + 2 * HB + CR + 3
 NONE == -2          \* the Python's None (a checkpoint step is >= -1: -1 is the empty state)
 
 ASSUME /\ G \in Nat \ {0} /\ P \in Nat \ {0} /\ N \in Nat \ {0}
@@ -159,6 +168,7 @@ Init ==
                   Canon(Node("up", i % SEATS, TRUE, 0, 0, FALSE, {}, 0, TRUE, FALSE, FALSE, {}, -1), 0, -1, 0)]
     /\ R = 0 /\ ct = 0 /\ top = -1 /\ fu = 0 /\ ru = 0 /\ hu = 0 /\ so = 0 /\ sol = 0
     /\ stale = {} /\ s0 = -1 /\ cc = -1 /\ cr = -1 /\ cc2 = -1 /\ de = {} /\ fz = {} /\ ckt = -1
+    /\ cru = 0
 
 -----------------------------------------------------------------------------
 (* The client's view (view_of): node -> record, for the nodes it hears of: *)
@@ -210,7 +220,7 @@ CTopK(v) == Max(ckt, CTop(v))
 
 Glob == [R |-> R, ct |-> ct, top |-> top, fu |-> fu, ru |-> ru, hu |-> hu, so |-> so,
          sol |-> sol, stale |-> stale, s0 |-> s0, cc |-> cc, cr |-> cr, cc2 |-> cc2, de |-> de,
-         fz |-> fz]
+         fz |-> fz, cru |-> cru]
 
 \* The client's stale records go when the last group's progress moves.
 StaleAfter(g) == IF g.top # top THEN {} ELSE g.stale
@@ -226,7 +236,8 @@ Emit(nl, g) ==
     /\ de' = g.de
     /\ stale' = StaleAfter(g)
     /\ fz' = {e \in g.fz : nn[e.node].hid}
-    /\ ckt' = IF g.R # R THEN g.s0 ELSE CTopK(View)
+    /\ ckt' = IF g.R # R THEN g.s0 ELSE IF g.cru # cru THEN CTop(View) ELSE CTopK(View)
+    /\ cru' = g.cru
 
 \* emit(..., may_stale=True): node i's event; besides the plain successor, one where the
 \* client still has node i's previous record (the '~' side-copy)
@@ -783,6 +794,19 @@ Start(v) ==
                                    !.stale = {}, !.s0 = s1, !.cc = Max(cc, s1), !.cr = s1,
                                    !.cc2 = s1, !.de = de2])
 
+\* replace: the client stops and a node takes its role over. The new client has only what it
+\* rebuilds from the nodes: the request and its tokens (every node holds them: ct), the attempt
+\* with its start, common checkpoint and second level (told to the nodes, which keep the greatest:
+\* R, s0, cr, cc2), and the progress its first view shows (ckt, in Emit). It has no stale records,
+\* no dead ends remembered, no floor (the highest second level the old client told), and of the
+\* nodes it hears only through a neighbour it knows that they are there, not their checkpoints
+\* (a directory's record carries none). It hears the nodes the old client heard (hid): where it
+\* sits in the network is not modelled.
+Replace ==
+    /\ cru < CR
+    /\ Emit(nodes, [Glob EXCEPT !.cru = cru + 1, !.so = 0, !.sol = 0, !.stale = {}, !.cc = -1,
+                                !.de = {}, !.fz = {[e EXCEPT !.sv = {}] : e \in fz}])
+
 -----------------------------------------------------------------------------
 
 \* (the view is computed once per state; every action on its own line, so that TLC's traces name it)
@@ -809,6 +833,7 @@ Next ==
     \/ Found(v)
     \/ \E m \in Nodes, p \in Seats : Fill(v, m, p)
     \/ Start(v)
+    \/ Replace
 
 Spec == Init /\ [][Next]_vars
 
@@ -883,15 +908,15 @@ DeSize(T) == IF T = {} THEN 0
 \* The Python split the checkpoints at the floor cc; with c4att the nodes drop below this round's
 \* second level cc2 (<= cc), and a checkpoint pushed between the two stays: split at cc2, a push is
 \* progress (it made NoCycle fail on p1-n3f1-cp012, every time on a LatePush; item 42)
-RankOf(nd, R_, ct_, top_, fu_, ru_, hu_, stale_, cc_, cr_, cc2_, de_) ==
+RankOf(nd, R_, ct_, top_, fu_, ru_, hu_, cru_, stale_, cc_, cr_, cc2_, de_) ==
     LET v == RankSum(nd, cc2_, 0)
         heard == Cardinality({nd[i].seat : i \in {i \in Nodes : nd[i].st # "gone" /\ SeenIn(nd, i)}})
-    IN <<fu_ + ru_ + hu_, -v[3], -v[11], N - v[4], heard, R_, v[5], v[6], v[7], v[8], v[9], v[10],
+    IN <<fu_ + ru_ + hu_ + cru_, -v[3], -v[11], N - v[4], heard, R_, v[5], v[6], v[7], v[8], v[9], v[10],
          ct_, top_, cc_, cr_, cc2_, v[1], -v[2], v[1] + v[2], -Cardinality(stale_), DeSize(de_)>>
 
-Rank == RankOf(nodes, R, ct, top, fu, ru, hu, stale, cc, cr, cc2, de)
+Rank == RankOf(nodes, R, ct, top, fu, ru, hu, cru, stale, cc, cr, cc2, de)
 
-RankUp == LexLess(Rank, RankOf(nodes', R', ct', top', fu', ru', hu', stale', cc', cr', cc2', de'))
+RankUp == LexLess(Rank, RankOf(nodes', R', ct', top', fu', ru', hu', cru', stale', cc', cr', cc2', de'))
 NoCycle == [][RankUp]_vars
 
 -----------------------------------------------------------------------------
@@ -943,5 +968,12 @@ OwnFarTargetAny(n, kt) ==
 \* (CTopK <- CTopNoKeep); both: the code as it was
 CTopNoSaid(v) == CTopSeen(v)
 CTopNoKeep(v) == CTop(v)
+
+\* replacelag: the new client takes the tokens from a node that holds them as of the last poll it
+\* answered, one behind the client's, not the most any node holds (Replace <- ReplaceLagging)
+ReplaceLagging ==
+    /\ cru < CR
+    /\ Emit(nodes, [Glob EXCEPT !.cru = cru + 1, !.ct = Max(ct - 1, 0), !.so = 0, !.sol = 0,
+                                !.stale = {}, !.cc = -1, !.de = {}, !.fz = {[e EXCEPT !.sv = {}] : e \in fz}])
 
 =============================================================================

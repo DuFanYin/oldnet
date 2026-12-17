@@ -41,9 +41,9 @@ RequestShape::Taken RequestShape::take(Request &&r, int n_ctx)
 		req = std::move(r);
 		has_req = true;
 	} else
-		req.have = std::move(r.have);
-	t.have = std::move(req.have);
-	req.have.clear();
+		req.tokens = std::move(r.tokens);
+	t.tokens = std::move(req.tokens);
+	req.tokens.clear();
 	return t;
 }
 

@@ -18,6 +18,7 @@ World::World(const Layout &l, const Link &k, const Settings &s, const NetConfig 
 	stopped_at.assign(lay.N, 0);
 	for (int i = 0; i < lay.N; i++) {
 		nodes[i].io = std::make_unique<FakeNodeIo>(*this, i);
+		nodes[i].client_io = std::make_unique<FakeClientIo>(*this, i);
 		nodes[i].store.shards = lay.stores[i];
 	}
 	for (int i = 0; i < lay.N; i++)		// each node starts at a time of its own within 100 ms
@@ -29,7 +30,9 @@ World::World(const Layout &l, const Link &k, const Settings &s, const NetConfig 
 		at(100000000ULL, [this] { mem_tick(); });
 }
 
-// a node's process starts: its memory empty, its storage as it is. It loads its home shard.
+// a node's process starts: its memory empty, its storage as it is, its device holding no client. It loads its home
+// shard. The clients its device will hold are made with what the world's switches say (made), and their counts kept as
+// each ends (ending)
 void World::start_node(int n)
 {
 	WorldNode &nd = nodes[n];
@@ -40,13 +43,30 @@ void World::start_node(int n)
 	nd.on_resume.clear();
 	nd.held.clear();
 	nd.core_anew();
-	nd.clients_known.clear();
+	nd.requesters_known.clear();
 	checkpoints_lost += nd.store.lose_unwritten();	// a restart loses what its storage had not written
 	if (nd.protocol) {
 		nd.moves += nd.protocol->counts().moves;
 		nd.refused += nd.protocol->counts().refused;
 	}
-	nd.protocol = std::make_unique<Node>(lay, link, set, n, *nd.io);
+	clients_gone(n);
+	nd.roles = std::make_unique<ClientRoles>(lay, set, n, *nd.client_io, [this, n](uint64_t t, uint32_t r) {
+		nodes[n].protocol->client_ended(t, r);
+	});
+	nd.roles->made = [this](Client &c) {
+		c.simulation.blind = host.blind;
+		c.simulation.hold_done = hold_done;
+		c.simulation.no_recompute = frozen || never_recompute;
+		c.simulation.on_recompute = [this, &c](const std::vector<int> &shards) { return recompute(c, shards); };
+	};
+	nd.roles->ending = [this](const Client &c) {
+		ClientTally &t = ended_clients[c.req_id];
+		t.clients++;
+		t.recomputations += c.counts().recomputations.size();
+		t.assigns += c.counts().assigns;
+		t.attempt = std::max(t.attempt, c.attempt());
+	};
+	nd.protocol = std::make_unique<Node>(lay, link, set, n, *nd.io, *nd.roles);
 	std::vector<StoredCheckpoint> checkpointed;
 	for (const auto &[k, v] : nd.store.flash)
 		checkpointed.push_back(StoredCheckpoint{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
@@ -67,6 +87,11 @@ void World::start_node(int n)
 					d.ticked = sim->now;
 					sim->mix(0x7c ^ (uint64_t)i);
 					d.protocol->tick(sim->now);
+					for (const auto &[r, c] : d.roles->clients()) {	// the world's switches, as they are now
+						c->simulation.no_recompute = sim->frozen || sim->never_recompute;
+						c->simulation.hold_done = sim->hold_done;
+					}
+					d.roles->tick(sim->now);
 				});
 			sim->at(sim->now + nd.protocol->tick_ns(), [sim, i, life] { go(sim, i, life); });
 		}
@@ -75,47 +100,96 @@ void World::start_node(int n)
 	net_changed(life > 1);
 }
 
-int World::add_client(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, bool inherit)
+int World::add_requester(uint32_t req_id, std::vector<int32_t> prompt, int n_gen, double t_start_s)
 {
-	const int i = (int)clients.size();
+	const int i = (int)requesters.size();
 	if (!refs.count(req_id))
 		refs[req_id] = reference(req_id, prompt, n_gen);
-	clients.emplace_back();
-	net.add_client();
-	clients[i].io = std::make_unique<FakeClientIo>(*this, lay.N + i);
-	clients[i].t_start = s_ns(t_start_s);
-	at(clients[i].t_start, [this, i, req_id, prompt = std::move(prompt), n_gen, inherit] {
+	requesters.emplace_back();
+	net.add_requester();
+	const int e = 2 * lay.N + i;
+	requesters[i].io = std::make_unique<FakeRequesterIo>(*this, e);
+	requesters[i].t_start = s_ns(t_start_s);
+	requesters[i].r = std::make_unique<Requester>(lay, set, *requesters[i].io, e, req_id, std::move(prompt), n_gen);
+	at(requesters[i].t_start, [this, i, e, req_id] {
 		if (frozen)
 			return;
-		std::vector<int32_t> have;
-		std::vector<uint64_t> when;
-		if (inherit)		// a delegate takes over with the tokens the user has
-			for (const WorldClient &o : clients)
-				if (o.c && o.c->req_id == req_id && o.c->tokens().out().size() > have.size()) {
-					have = o.c->tokens().out();
-					when = o.c->tokens().came_at();
-				}
-		clients[i].c = std::make_unique<Client>(lay, set, *clients[i].io, lay.N + i, req_id, prompt, n_gen, have, when);
-		log("simulation: client " + std::to_string(lay.N + i) + " starts request " + std::to_string(req_id) +
-		    (inherit ? " (with " + std::to_string(have.size()) + " tokens)" : ""));
-		Client::Simulation &d = clients[i].c->simulation;
-		d.blind = host.blind;
-		d.hold_done = hold_done;
-		d.on_recompute = [this, i](const std::vector<int> &shards) { return recompute(i, shards); };
-		clients[i].c->start(now);
+		log("simulation: requester " + std::to_string(e) + " starts request " + std::to_string(req_id));
+		requesters[i].r->start(now);
 		struct Ticker {
 			static void go(World *sim, int i)
 			{
 				sim->mix(0xc1 ^ (uint64_t)i);
-				sim->clients[i].c->simulation.no_recompute = sim->frozen || sim->never_recompute;
-				sim->clients[i].c->simulation.hold_done = sim->hold_done;
-				sim->clients[i].c->tick(sim->now);
-				sim->at(sim->now + sim->clients[i].c->tick_ns(), [sim, i] { go(sim, i); });
+				sim->requesters[i].r->tick(sim->now);
+				sim->at(sim->now + sim->requesters[i].r->tick_ns(), [sim, i] { go(sim, i); });
 			}
 		};
 		Ticker::go(this, i);
 	});
 	return i;
+}
+
+std::vector<const Client *> World::clients_of(uint32_t req_id) const
+{
+	std::vector<const Client *> out;
+	for (const WorldNode &nd : nodes)
+		if (nd.roles && nd.power != Power::off)
+			for (const auto &[r, c] : nd.roles->clients())
+				if (r == req_id)
+					out.push_back(c.get());
+	return out;
+}
+
+std::vector<const Client *> World::all_clients() const
+{
+	std::vector<const Client *> out;
+	for (const WorldNode &nd : nodes)
+		if (nd.roles && nd.power != Power::off)
+			for (const auto &[r, c] : nd.roles->clients())
+				out.push_back(c.get());
+	return out;
+}
+
+const Client *World::client_at(int e, uint32_t req_id) const
+{
+	const int n = lay.is_client(e) ? lay.device_of(e) : -1;
+	if (n < 0 || !nodes[n].roles || nodes[n].power == Power::off)
+		return nullptr;
+	auto it = nodes[n].roles->clients().find(req_id);
+	return it != nodes[n].roles->clients().end() ? it->second.get() : nullptr;
+}
+
+World::ClientTally World::client_tally(uint32_t req_id) const
+{
+	auto it = ended_clients.find(req_id);
+	ClientTally t = it != ended_clients.end() ? it->second : ClientTally{};
+	for (const Client *c : clients_of(req_id)) {
+		t.clients++;
+		t.recomputations += c->counts().recomputations.size();
+		t.assigns += c->counts().assigns;
+		t.attempt = std::max(t.attempt, c->attempt());
+	}
+	return t;
+}
+
+const Requester *World::requester_of(uint32_t req_id) const
+{
+	for (const WorldRequester &q : requesters)
+		if (q.r && q.r->req_id == req_id)
+			return q.r.get();
+	return nullptr;
+}
+
+// the clients a node's device held go with its process: their counts kept (ending)
+void World::clients_gone(int n)
+{
+	WorldNode &nd = nodes[n];
+	if (!nd.roles)
+		return;
+	for (const auto &[r, c] : nd.roles->clients())
+		if (nd.roles->ending)
+			nd.roles->ending(*c);
+	nd.roles.reset();
 }
 
 void World::run_until(uint64_t t, const std::function<bool()> &stop)
@@ -182,20 +256,21 @@ void World::tally(const Msg &m)
 	}
 }
 
-// A message the receiver's process takes in (the one way in, whatever held it).
+// A message the receiver's process takes in (the one way in, whatever held it): a requester's at once; a node's, or a
+// client's its device holds, through the device's core.
 void World::take(int to, Msg &&m)
 {
 	const int from = m.h.src;
-	if (!net.is_node(to)) {
-		WorldClient &cl = clients[to - lay.N];
+	if (lay.is_requester(to)) {
+		WorldRequester &q = requesters[to - 2 * lay.N];
 		tally(m);
 		mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ m.h.type);
-		cl.c->message(now, std::move(m));
+		q.r->message(now, std::move(m));
 		return;
 	}
-	WorldNode &nd = nodes[to];
+	WorldNode &nd = nodes[lay.device_of(to)];
 	if (nd.power == Power::stopped) {	// its kernel takes it; the process reads it when it runs again
-		nd.held.push_back(std::move(m));
+		nd.held.emplace_back(to, std::move(m));
 		return;
 	}
 	if (nd.core_free()) {
@@ -208,15 +283,19 @@ void World::take(int to, Msg &&m)
 void World::takes_now(int to, Msg &&m)
 {
 	const int from = m.h.src;
-	WorldNode &nd = nodes[to];
+	WorldNode &nd = nodes[lay.device_of(to)];
 	nd.charge(core_cost.in);
-	if (m.h.type == K_RELAY && m.h.aux) {	// the address of the client whose message it passes on (FakeNetwork::send)
+	if (m.h.type == K_RELAY && m.h.aux) {	// the address of the requester whose message it passes on (FakeNetwork::send)
 		const int c = relayed_from(m);
-		if (net.is_endpoint(c) && !net.is_node(c))
-			nd.clients_known.insert(c);
+		if (net.is_endpoint(c) && lay.is_requester(c))
+			nd.requesters_known.insert(c);
 	}
 	tally(m);
 	mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ m.h.type);
+	if (lay.is_client(to)) {
+		nd.roles->message(now, std::move(m));
+		return;
+	}
 	if (m.h.type == K_ASSIGN || m.h.type == K_RELAY) {	// watched: does it take a shard's farthest usable state away
 		const int was_on = nd.protocol->membership().shard();
 		int by = from;
@@ -276,6 +355,26 @@ void World::FakeNodeIo::datagram(int to, Msg &&m)
 		sim.net.send(id, to, std::move(m), false);
 	else
 		sim.nodes[id].later_for(t - sim.now, [this, to, m = std::move(m)]() mutable { sim.net.send(id, to, std::move(m), false); });
+}
+
+void World::FakeClientIo::send(int to, Msg &&m)
+{
+	const int e = sim.lay.client_of(id);
+	const uint64_t t = sim.nodes[id].sends(1);
+	if (t <= sim.now)
+		sim.net.send(e, to, std::move(m), true);
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, e, to, m = std::move(m)]() mutable { sim.net.send(e, to, std::move(m), true); });
+}
+
+void World::FakeClientIo::datagram(int to, Msg &&m)
+{
+	const int e = sim.lay.client_of(id);
+	const uint64_t t = sim.nodes[id].sends(1);
+	if (t <= sim.now)
+		sim.net.send(e, to, std::move(m), false);
+	else
+		sim.nodes[id].later_for(t - sim.now, [this, e, to, m = std::move(m)]() mutable { sim.net.send(e, to, std::move(m), false); });
 }
 
 void World::FakeNodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
@@ -359,12 +458,14 @@ void World::power_off(int n)
 	deaths_at[n] = now;
 	shard_at_death[n] = nd.protocol ? nd.protocol->membership().shard() : -1;
 	nd.life++;
+	clients_gone(n);
 	nd.held.clear();
 	nd.on_resume.clear();
 	nd.core_anew();
 	nd.compute.reset();
 	checkpoints_lost += nd.store.lose_unwritten();	// what its storage had not written is lost
-	net.gone(n);	// its connections go with it, and what they held
+	net.gone(n);	// its connections go with it, and what they held, its client endpoint's too
+	net.gone(lay.client_of(n));
 	fault();
 	log("simulation: node " + std::to_string(n) + " off (was on shard " + std::to_string(shard_at_death[n]) + ")");
 	net_changed();
@@ -403,10 +504,10 @@ void World::resume(int n)
 	nd.power = Power::up;
 	fault();
 	log("simulation: node " + std::to_string(n) + " runs again");
-	std::deque<Msg> h = std::move(nd.held);
+	std::deque<std::pair<int, Msg>> h = std::move(nd.held);
 	nd.held.clear();
-	for (Msg &m : h)
-		take(n, std::move(m));
+	for (auto &[to, m] : h)
+		take(to, std::move(m));
 	std::vector<std::function<void()>> r = std::move(nd.on_resume);
 	nd.on_resume.clear();
 	for (auto &fn : r)
@@ -452,7 +553,7 @@ void World::second()
 		watcher->second();
 }
 
-bool World::recompute(int i, const std::vector<int> &shards)
+bool World::recompute(const Client &c, const std::vector<int> &shards)
 {
 	const int k = recompute_no++;
 	if (k == stop_at) {	// the counterfactual: from here the faults stay as they are, nobody recomputes
@@ -461,7 +562,7 @@ bool World::recompute(int i, const std::vector<int> &shards)
 		return false;
 	}
 	if (stop_at < 0 && watcher)
-		watcher->recomputing(i, shards, k);
+		watcher->recomputing(c, shards, k);
 	return true;
 }
 
@@ -470,11 +571,12 @@ void World::freeze()
 	frozen = true;
 	// nor says it has every token (--done-at-once): the judge looks at the holders' states
 	hold_done = true;
-	for (WorldClient &cl : clients)
-		if (cl.c) {
-			cl.c->simulation.no_recompute = true;
-			cl.c->simulation.hold_done = true;
-		}
+	for (WorldNode &nd : nodes)
+		if (nd.roles)
+			for (const auto &[r, c] : nd.roles->clients()) {
+				c->simulation.no_recompute = true;
+				c->simulation.hold_done = true;
+			}
 }
 
 }	// namespace simulator

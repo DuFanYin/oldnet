@@ -1,11 +1,14 @@
 // The node's records and assignments (node.h): the records that come, taken into the directory (and what they say of
 // each request into its PeerProgress), the directory's anti-entropy (directory.h), an assignment taken or refused,
-// and a shard loaded. Membership holds what is this node's own (membership.h); the directory what it has of the
-// others; the core here hands each its part, in order, and sends.
+// the client's role taken over and held no more (succession.h), and a shard loaded. Membership holds what is this
+// node's own (membership.h); the directory what it has of the others; the core here hands each its part, in order,
+// and sends.
 #include "protocol/node/node.h"
 
 #include <algorithm>
 #include <cstring>
+
+#include "protocol/succession.h"
 
 using namespace base;
 
@@ -197,7 +200,7 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 {
 	const uint64_t now = clock_.now();
 	const int src = m.h.src;
-	if (src >= lay.N)
+	if (!lay.is_node(src))
 		return;
 	if (m.h.flags == REC_DIGEST) {
 		digest_msg(m);
@@ -237,6 +240,11 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		if (it == requests_.end())		// a record does not start a request here: its values and
 			continue;		// its client's polls do
 		NodeRequest &c = it->second;
+		if (s.over) {		// Drop, told on
+			if (!c.over)
+				over(c, src);
+			continue;
+		}
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
 		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.usable, s.has_input, s.getting, now,
@@ -259,7 +267,7 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 	unpack_keep(m.data, keep);
 	if (membership_.refuses(asked, keep)) {
 		counts_.refused++;
-		Msg a = transport_.msg(K_RECORD);
+		Msg a = transport_.msg(K_RECORD, m.h.req_id);	// to the assigning client: its request named
 		a.h.flags = REC_REFUSE;
 		a.h.to = q;
 		a.data = pack_record(membership_.next_record(true, m.h.req_id));
@@ -276,6 +284,16 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 // none (Take and keep: it is no longer its shard's pusher); the new record is told to the old neighbours too
 void Node::move_to(int q, int from)
 {
+	std::vector<int> whom = leaving_shard(q);
+	membership_.move_to(q, from);
+	told_moved(std::move(whom));
+}
+
+// This node leaves its shard for shard q (-1: none, its device holding a client): every request's state goes, and what
+// it pushes of the shard; the shard's checkpoints too unless it still gives them (Layout::gives_checkpoint). The
+// neighbours it leaves, to be told where it is now (told_moved) with those it comes to.
+std::vector<int> Node::leaving_shard(int q)
+{
 	std::vector<int> whom = directory_.neighbours(membership_.shard());
 	for (auto &[k, c] : requests_) {
 		drop_state(c, true);
@@ -283,11 +301,92 @@ void Node::move_to(int q, int from)
 	}
 	if (!set.any_holder && membership_.shard() != q && !lay.gives_checkpoint(id, q, membership_.shard()))
 		checkpoints_.drop_shard(membership_.shard());
-	membership_.move_to(q, from);
+	return whom;
+}
+
+void Node::told_moved(std::vector<int> whom)
+{
 	for (int n : directory_.neighbours(membership_.shard()))
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);
 	membership_.tell(REC_PERIODIC, whom);
+}
+
+// The requests this node knows of and lacks, every poll period (it restarted, or heard of one only from its client's
+// polls, other nodes' messages or its requester's pulls): each pulled of the clients it hears, else of the other nodes
+// of its shard. Any node may become a request's client (protocol/succession.h), so every node needs the request itself;
+// stage 0 waits for it as its next step's input too (NodeRequest::next_input_missing).
+void Node::requests_lacked()
+{
+	const uint64_t now = clock_.now();
+	for (auto &[k, c] : requests_) {
+		if (c.over || c.shape.has_request())
+			continue;
+		std::vector<int> whom = c.clients.heard_within(now, ms_ns(set.gone_ms));
+		if (whom.empty() && membership_.shard() >= 0)
+			for (int x : directory_.holders(membership_.shard()))
+				if (x != id && contacts_.there(x, now))
+					whom.push_back(x);
+		for (int x : whom)
+			transport_.ask_to(x, request_pull(c));
+	}
+}
+
+// The client's role (protocol/succession.h), every tick: a request this node has whole (it can be its client), not
+// over, whose client its device does not hold, of which it has heard no client for its time (takes_over_at, woken
+// then): taken over if this node can be spared from its shard (Membership::spare), judged once a tick
+void Node::client_role_due()
+{
+	const uint64_t round = poll_round_ns(lay, link, set);
+	int spare = -1;
+	for (auto &[k, c] : requests_) {
+		if (c.over || !c.shape.has_request() || membership_.holds_client(k) ||
+		    !clock_.reached(c.clients.takes_over_at(ms_ns(set.gone_ms), round)))
+			continue;
+		if (spare < 0)
+			spare = membership_.spare();
+		if (spare)
+			take_client_role(c);
+	}
+}
+
+// The client's role taken over: its device holds the request's client, from what this node has of the request
+// (ClientStart: every node has it), and this node leaves its shard first (as for an assignment) unless it is on none
+void Node::take_client_role(NodeRequest &c)
+{
+	const uint64_t now = clock_.now();
+	log.logf("request %u: no client heard of for %.3f s (place %d): takes the client's role over", c.id,
+		 (now - c.clients.last()) / 1e9, c.clients.place());
+	ClientStart s;
+	s.req_id = c.id;
+	s.request = c.shape.request();
+	s.request.tokens = c.tokens_in_order();
+	s.attempt = c.attempt;
+	s.common = c.common.common();
+	s.below = c.common.below();
+	if (membership_.holds_clients())
+		membership_.client_role_begins(c.id);
+	else {
+		std::vector<int> whom = leaving_shard(-1);
+		membership_.client_role_begins(c.id);
+		told_moved(std::move(whom));
+	}
+	client_host.client_begins(now, std::move(s));
+}
+
+// Its device holds the request's client no more: with none left, this node is back on the shard of its weights (ready
+// at once if they are loaded, as when a load is done: it takes the requests' states), and tells its neighbours
+void Node::client_role_ends(uint32_t req_id)
+{
+	if (membership_.client_role_ends(req_id) && !membership_.holds_clients())
+		membership_.tell(membership_.ready() ? REC_READY : REC_PERIODIC, directory_.neighbours(membership_.shard()));
+}
+
+void Node::client_ended(uint64_t t, uint32_t req_id)
+{
+	clock_.event_at(t);
+	log.logf("request %u: its client here is done", req_id);
+	client_role_ends(req_id);
 }
 
 // Stay on one shard: a load done (of the load epoch it was in), or not; a shard its storage now holds

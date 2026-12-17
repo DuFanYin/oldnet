@@ -209,4 +209,14 @@ std::string multicast_group(int g)
 	return s;
 }
 
+bool plan_address(const RunPlan &p, int e, std::string &ip, int &port)
+{
+	const int n = p.lay.device_of(e);
+	if (n < 0 || n >= (int)p.addr.size())
+		return false;
+	ip = p.addr[(size_t)n].first;
+	port = p.addr[(size_t)n].second + (p.lay.is_client(e) ? CLIENT_PORT_OFFSET : 0);
+	return true;
+}
+
 }	// namespace runtime

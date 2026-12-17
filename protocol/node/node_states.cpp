@@ -101,7 +101,7 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t 
 	if (!rd->to.empty() || !rd->push.empty()) {
 		const ValueName n{ V_CHECKPOINT, 0, q, step };
 		transport_.up.keep(c.id, n, std::make_shared<const std::vector<char>>(data));
-		const MsgHeader h = transport_.msg(K_CHECKPOINT, c.id, c.attempt, c.client_age(now)).h;
+		const MsgHeader h = transport_.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(now)).h;
 		for (const auto &[k, ws] : rd->to)
 			for (const PullItem &w : ws)
 				checkpoints_.answer(h, q, step, k, data, w);
@@ -313,7 +313,7 @@ bool Node::snapshot_after(NodeRequest &c, int32_t step)
 void Node::state_req_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 {
 	const uint64_t now = clock_.now();
-	if (!set.state_transfer || m.h.src >= lay.N || m.h.from != membership_.shard())	// not of this shard
+	if (!set.state_transfer || !lay.is_node(m.h.src) || m.h.from != membership_.shard())	// not of this shard
 		return;
 	c.peers.state_asked_by(m.h.src, now);	// it is catching up (catching_up)
 	if (!membership_.usable(c) || c.state.done() <= (int32_t)m.h.step)	// or it is as far as this node
@@ -358,7 +358,7 @@ void Node::state_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 	const uint64_t now = clock_.now();
 	const ValueName n = value_name(m.h);
 	const int32_t d = n.step;
-	if (n.kind != V_STATE || n.at != membership_.shard() || m.h.attempt != c.attempt || m.h.src >= lay.N)
+	if (n.kind != V_STATE || n.at != membership_.shard() || m.h.attempt != c.attempt || !lay.is_node(m.h.src))
 		return;
 	if (!c.takes_state(d, membership_.facts())) {	// what came of it goes
 		c.incoming.drop(n);

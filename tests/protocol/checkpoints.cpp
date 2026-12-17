@@ -307,7 +307,7 @@ void test_checkpoint_sources()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -319,7 +319,7 @@ void test_checkpoint_sources()
 		m.h.step = 1;
 		m.h.pos = m.h.aux = common;
 		m.h.aux2 = (uint32_t)(last + 1);
-		m.data = pack_poll(PollData{ {}, holders });
+		m.data = pack_poll(PollData{ -1, 0, {}, {}, holders });
 		n.message(++t, std::move(m));
 	};
 	auto said = [&]() { return n.membership().record(true, 1).requests.at(0); };
@@ -411,7 +411,7 @@ void test_kept_line()
 	set.checkpoint_every = 2;
 	set.chunks_kept = set.steps_kept = 4;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -423,7 +423,7 @@ void test_kept_line()
 		m.h.step = 1;
 		m.h.pos = m.h.aux = -1;
 		m.h.aux2 = (uint32_t)(last + 1);
-		m.data = pack_poll(PollData{ {}, holders });
+		m.data = pack_poll(PollData{ -1, 0, {}, {}, holders });
 		n.message(++t, std::move(m));
 	};
 	auto said = [&]() { return n.membership().record(true, 1).requests.at(0); };
@@ -492,13 +492,13 @@ void test_own_farther_at_step_end()
 		sv.tokens.push_back({ i, 70 + i });
 	sv.blob = std::vector<char>(8, 4);
 	io.flash[{ 1, 0, 4 }] = pack_snapshot(sv);
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0
 	n.start(1 * S, 1, lay.stores[4], { StoredCheckpoint{ 1, 0, 4, 1 * S } });
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	q.have = { 70, 71, 72, 73, 74 };
+	q.tokens = { 70, 71, 72, 73, 74 };
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	uint64_t t = 2 * S;
@@ -547,7 +547,7 @@ void test_checkpoints_leave()
 		set.assign_guard = false;
 		set.any_holder = give;
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+		Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		auto checkpoint = [&](uint64_t t, int from, int q, int32_t step) {
@@ -612,7 +612,7 @@ void test_common_attempt()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	auto checkpoint = [&](uint64_t t, int q, int32_t step, uint64_t attempt) {
@@ -666,7 +666,7 @@ void test_checkpoints_node()
 	set.any_holder = false;
 	set.pushers = 0;	// none of its checkpoints pushed (Take and keep): what it sends here is what it is asked
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	auto checkpoint = [&](uint64_t t, int from, int q, int32_t step, uint64_t attempt, uint32_t req_id = 1) {
@@ -928,7 +928,7 @@ void test_checkpoint_asked()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; the givers of shard 0's: 0 on it, 3 and 7 that store it (on shard 3)
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; the givers of shard 0's: 0 on it, 3 and 7 that store it (on shard 3)
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	const uint64_t a = make_attempt(2, 6);	// an attempt from step 6, whose checkpoint node 4 has not
@@ -1003,7 +1003,7 @@ void test_checkpoint_asked()
 	CHECK(dead && c.recovery.dead().at(6) == (std::set<int>{ 0, 3, 7 }) && !n.membership().fetching(c) && io.logged("a dead end"));
 	// no giver there (none heard): every giver asked, as before
 	FakeIo io2;
-	Node n2(lay, default_link, set, 4, io2);
+	Node n2(lay, default_link, set, 4, io2, io2);
 	n2.start(1 * S, 1, lay.stores[4]);
 	n2.loaded(1 * S + 1, n2.membership().load_epoch(), true);
 	Msg p2 = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
@@ -1034,7 +1034,7 @@ void test_checkpoint_asked_again()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	const uint64_t a = make_attempt(2, 6);
@@ -1117,13 +1117,13 @@ void test_checkpoint_of_dropped_state()
 	set.assign_guard = false;
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;		// a prompt of one token (step 0); the client has the tokens of steps 0 .. 4
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	q.have = { 70, 71, 72, 73, 74 };
+	q.tokens = { 70, 71, 72, 73, 74 };
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	const NodeRequest &c = n.requests().at(1);
 	uint64_t t = 2 * S;
@@ -1175,7 +1175,7 @@ void test_start_with_checkpoints()
 		sv.tokens.push_back({ i, 100 + i });
 	sv.blob = std::vector<char>(8, 6);
 	io.flash[{ 1, 0, 6 }] = pack_snapshot(sv);
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 2, lay.stores[4], { StoredCheckpoint{ 1, 0, 6, 1 * S } });
 	CHECK(n.checkpoints().holds(1, 0, 6) && n.membership().incarnation() == 2 && n.membership().version() == (uint64_t)2 << 32);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
@@ -1269,7 +1269,7 @@ void test_checkpoint_pieces()
 	set.assign_guard = false;
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0 (stage 0); the storers of shard 0 off it: 3 and 7
+	Node n(lay, default_link, set, 4, io, io);	// shard 0 (stage 0); the storers of shard 0 off it: 3 and 7
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -1336,7 +1336,7 @@ void test_checkpoint_pieces()
 		if (x == 3 && m.h.type == K_CHECKPOINT)
 			to3.push_back(m);
 	auto storer = [&](FakeIo &o) {
-		auto s = std::make_unique<Node>(lay, default_link, set, 3, o);
+		auto s = std::make_unique<Node>(lay, default_link, set, 3, o, o);
 		s->start(1 * S, 1, lay.stores[3]);
 		s->loaded(1 * S + 1, s->membership().load_epoch(), true);
 		return s;
@@ -1649,7 +1649,7 @@ struct Pusher {
 		set = settings_for_tests();
 		set.assign_guard = false;
 		set.checkpoint_every = every;
-		n = std::make_unique<Node>(lay, default_link, set, 4, io);
+		n = std::make_unique<Node>(lay, default_link, set, 4, io, io);
 		n->start(1 * S, 1, lay.stores[4]);
 		n->loaded(1 * S + 1, n->membership().load_epoch(), true);
 		Request q;
@@ -1858,7 +1858,7 @@ void test_copy_room()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node s(lay, default_link, set, 3, io);	// stores shard 0, off it; node 4, on it, pushes
+	Node s(lay, default_link, set, 3, io, io);	// stores shard 0, off it; node 4, on it, pushes
 	s.start(1 * S, 1, lay.stores[3]);
 	s.loaded(1 * S + 1, s.membership().load_epoch(), true);
 	const size_t bytes = 60000, max = (size_t)default_link.datagram_max;
@@ -1970,7 +1970,7 @@ void test_checkpoint_steps()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 8;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	auto steps = [&](int32_t M, int32_t last) {	// a request of M steps of prompt, its last step `last`
 		std::vector<int32_t> v;
 		for (int32_t i = -1; i <= last + 1; i++)

@@ -18,39 +18,40 @@ struct ProtocolTest;	// what the protocol's tests set that no event sets as they
 
 namespace protocol {
 
-// The node's contacts (Contacts): what it heard from each node and from each client it heard from, and sent them
-// (Contact, relay.h): the evidence that one is there, that it hears this node and this node hears it (the evidence table:
-// "a node is quiet", "a node is gone"), and through which node it was heard. A client not heard of for
-// Settings::expire_s goes. The directory has the other nodes' records; this, what came from them and went to them.
+// The node's contacts (Contacts): what it heard from each node and from each other endpoint it heard from (a client,
+// a requester), and sent them (Contact, relay.h): the evidence that one is there, that it hears this node and this node
+// hears it (the evidence table: "a node is quiet", "a node is gone"), and through which node it was heard. Another
+// endpoint not heard of for Settings::expire_s goes. The directory has the other nodes' records; this, what came from them and went to them.
 class Contacts {
 public:
 	Contacts(const Layout &lay, const Settings &set) : lay(lay), set(set), nodes(lay.N) {}
 
-	// endpoint n's (n >= lay.N: a client; one not heard from has none, a contact of nothing heard)
+	// endpoint n's (a node's, or another's: a client's or a requester's; one not heard from has none, a contact of
+	// nothing heard)
 	const Contact &of(int n) const;
 	// node n heard from within the time to find a node gone (Contact::there)
 	bool there(int n, uint64_t now) const { return nodes[n].there(set, now); }
 	// endpoint n heard from directly within the last two poll periods (Contact::hears)
 	bool hears(int n, uint64_t now) const;
-	// the clients heard from, by number
-	const std::map<int, Contact> &clients() const { return client; }
+	// the other endpoints heard from (clients, requesters), by number
+	const std::map<int, Contact> &others() const { return others_; }
 
 	// a message from from.src: through whom (from.via), whether it hears this node
 	void heard_from(const ReturnPath &from, bool heard_you, uint64_t now);
-	// a message to endpoint n, directly (of a client: one heard from)
+	// a message to endpoint n, directly (of another endpoint: one heard from)
 	void sent_to(int n, uint64_t now);
 	// does a question to endpoint n also go through others (Contact::relay_due); since: when this node started. Of a
-	// client not heard from, a contact is made, of nothing heard
+	// endpoint not heard from, a contact is made, of nothing heard
 	bool relay_due(int n, uint64_t now, uint64_t since);
-	// the clients not heard of for Settings::expire_s go
-	void expire_clients(uint64_t now);
+	// the other endpoints not heard of for Settings::expire_s go
+	void expire_others(uint64_t now);
 
 private:
 	friend struct ::ProtocolTest;
 	const Layout &lay;
 	const Settings &set;
 	std::vector<Contact> nodes;	// by node
-	std::map<int, Contact> client;	// by client
+	std::map<int, Contact> others_;	// by endpoint: the clients and requesters
 };
 
 // The node's transport (Transport): one message to an endpoint, as a datagram or reliably, saying whether this node hears
@@ -68,7 +69,7 @@ public:
 	}
 
 	// a message from this node, of request req in attempt `attempt` (0: of none), its client heard from client_age
-	// seconds ago, rounded up (the age a node passes on: NodeRequest::client_age)
+	// seconds ago, rounded up (the age a node passes on: RequestClients::age)
 	Msg msg(MsgKind k, uint32_t req = 0, uint64_t attempt = 0, uint16_t client_age = 0) const;
 
 	// On its way: its two ends as it reckons them (link.h): what it sends, and what of it waits to go behind the rest;

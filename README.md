@@ -13,7 +13,7 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 
 - **Sharding.** The model's layers are divided into stages, and each stage's layers are split across its shards. A token passes through the stages in turn; within a stage, the shards combine their partial results with all-reduces, always adding in the same order, so every node gets the same bits. Details: [compute.md](docs/compute.md).
 - **Values by name.** Everything nodes exchange has a name that fixes its bits, so a missing value can be taken from anyone who has it. Nothing needs to be agreed on beyond the nodes' own records of what they hold.
-- **Two decisions, one place.** Each request's client watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its state. Checkpoints let a recomputation resume partway. Details: [protocol.md](docs/protocol.md).
+- **Two decisions, one place.** Each request's client watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its state. Checkpoints let a recomputation resume partway. The client is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
 - **Mistakes cost time, never tokens.** A step only runs on exactly the state that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
 
 ## How it is tested
@@ -54,7 +54,7 @@ Results:
 |---|---|
 | `model/` | C++: the model on one node, on llama.cpp's ggml |
 | `protocol/` | C++: every rule of the distributed system; no I/O, no clock, no model |
-| `runtime/` | C++: the `compute-node` and `client` programs, which run the protocol on the model and a real network |
+| `runtime/` | C++: the `compute-node` and `requester` programs, which run the protocol on the model and a real network |
 | `simulator/` | C++: the `simulate` program, which runs a whole network in one process |
 | `tools/` | C++: `model-check`, `dump-ref`, `pad-bench` and `model-info`, which check and measure the model |
 | `base/` | C++: small helpers every part uses |

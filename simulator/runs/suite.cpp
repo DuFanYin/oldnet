@@ -1,6 +1,7 @@
 // simulate's scenarios (--suite).
 #include <cstdio>
 
+#include "protocol/succession.h"
 #include "simulator/runs/simulate.h"
 
 using namespace base;
@@ -10,8 +11,10 @@ namespace simulator {
 
 // The scenarios, each with what must happen, written down before the run; and the simulation's checks broken
 // on purpose, each with the problem it must report (so that a check that stops seeing what it is for is found
-// out). 22 nodes, all on their home shards: shards 0 - 3 have three nodes each (n, n + 9, n + 18), shards
-// 4 - 8 two (n, n + 9). 40 tokens generated; the faults fall at 10 s, in the middle of them. g0: the time
+// out). 22 nodes on their home shards: shards 0 - 3 have three nodes each (n, n + 9, n + 18), shards 4 - 8 two (n,
+// n + 9); but node 20 (shard 2's third) leaves its shard at the start for the client's role of requests 1 and 2, the
+// first of the nodes that can be spared in their order of succession (layout_first_client), and node 17 (shard 8's
+// second) for request 3's. 40 tokens generated; the faults fall at 10 s, in the middle of them. g0: the time
 // between two tokens with no fault, 3 x 0.26 s, and each stage's step pushed back by its nodes' cores' high work
 // meanwhile (the device's core, base/core.h): its ticks, 1.7 ms, and its messages in and out, ~4 ms (0.802 before the
 // core was charged; 0.829 s between tokens then, 0.847 since, measured 12-16 on a).
@@ -28,12 +31,13 @@ struct Scenario {
 	std::vector<uint64_t> each = {};	// the attempt of each request at the end, when they differ
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the
 					// tables stage 0 reads: Layout::holds_tables), else none does
+	int clients = -1;		// the clients the requests had, all of them (a take-over: one more; -1: not predicted)
 };
 
 int suite(const SimulateOptions &base)
 {
 	for (const char *k : { "stages", "P", "replicas", "spares", "store", "n-gen", "seconds", "fault", "requests", "stagger", "prompt",
-			       "delegate", "second", "random" })
+			       "random" })
 		if (base.given.count(k)) {
 			fprintf(stderr, "--suite sets --%s itself, scenario by scenario\n", k);
 			return 2;
@@ -68,7 +72,7 @@ int suite(const SimulateOptions &base)
 	const double lost_lo = 19, lost_hi = 28;
 	const std::string B = "4,9-17,19,21";
 	std::vector<Scenario> all = {
-		{ "a  no fault", {}, 1, g0 - 0.03, g0 + 0.05, 0, "", "done, no recomputation" },
+		{ "a  no fault", {}, 1, g0 - 0.03, g0 + 0.05, 0, "", "done, no recomputation, one client", nullptr, {}, false, 1 },
 		{ "b1 the node of a shard that pushes its output killed", { "--fault", "kill:13@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
 		  "no recomputation; a token late by one wait-then-pull (<= 0.6 s)" },
 		{ "b2 the node of a shard that pushes its partial sums killed", { "--fault", "kill:4@10" }, 1, g0 - 0.03, g0 + 0.65, 0, "",
@@ -130,18 +134,21 @@ int suite(const SimulateOptions &base)
 		  2, 9.5, 12.0, 0, "holders cannot go on", "one recomputation, from X(·, 26)" },
 		// A node takes a state with the values its giver made and keeps (transfer_values, off by default), and its
 		// giver is killed while a node of the next stage still needs what it handed on before. One shard a stage (P = 1), so what a stage hands
-		// on is held by that shard's nodes alone; 6 nodes, shard q's q and q + 3. Node 4 (shard 1) restarts at 5 s
-		// (loads of 0.2 s) and takes node 1's state; node 5 (shard 2) is stopped from 4 to 7.5 s, its shard's
-		// other node 2 killed at 7 s, node 1 at 7.2 s: node 5 then needs stage 1's outputs of the steps it
-		// missed, which node 1 made and node 4 did not. (Written as the scenario that showed it, after a run:
-		// at P = 3 every node of the stage holds the sums, which stand for a shard's partial sums, and the state's
-		// values are not needed.)
+		// on is held by that shard's nodes alone; 8 nodes, shard q's q and q + 3, and nodes 6 and 7 of shards 0 and 1;
+		// node 4 leaves shard 1 at the start for the client's role (the first in request 1's order of those the layout
+		// spares). Node 7 (shard 1) restarts at 5 s (loads of 0.2 s) and takes node 1's state; node 5 (shard 2) is
+		// stopped from 4 to 7.5 s, its shard's other node 2 killed at 7 s, node 1 at 7.2 s: node 5 then needs stage 1's
+		// outputs of the steps it missed, which node 1 made and node 7 did not. (Written as the scenario that showed it,
+		// after a run: at P = 3 every node of the stage holds the sums, which stand for a shard's partial sums, and the
+		// state's values are not needed. First written with 6 nodes and node 4 restarting, which since the client is in
+		// the network holds the client)
 		{ "c6 a node takes a state, then its giver is killed",
-		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=1", "--fault", "restart:4@5-5.5", "--fault",
+		  { "--P", "1", "--spares", "2", "--load-ms", "200", "--set", "transfer_values=1", "--fault", "restart:7@5-5.5", "--fault",
 		    "stop:5@4-7.5", "--fault", "kill:2@7", "--fault", "kill:1@7.2" },
-		  1, 1.3, 2.0, 0, "", "no recomputation: the state node 4 took carries what node 1 handed on, which it gives node 5" },
+		  1, 1.3, 2.0, 0, "", "no recomputation: the state node 7 took carries what node 1 handed on, which it gives node 5",
+		  nullptr, {}, false, 1 },
 		{ "c6o the same, a state without its values",
-		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=0", "--fault", "restart:4@5-5.5", "--fault",
+		  { "--P", "1", "--spares", "2", "--load-ms", "200", "--set", "transfer_values=0", "--fault", "restart:7@5-5.5", "--fault",
 		    "stop:5@4-7.5", "--fault", "kill:2@7", "--fault", "kill:1@7.2" },
 		  2, 8.5, 10.5, 0, "holders cannot go on", "one recomputation from -1: stage 1's outputs of node 5's missed steps are gone" },
 		// Both nodes of a shard killed as in c, with the settings' 16 chunks of the prompt kept: at 10 s the last stage
@@ -156,20 +163,28 @@ int suite(const SimulateOptions &base)
 		{ "e1 cut in halves for 3 s",
 		  { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-13" }, 1, g0 - 0.03, g0 + 2.0, 0, "",
 		  "no recomputation: both halves have every shard and go on; where the pushing node is on the other side, a wait-then-pull" },
+		// (the odd half hears of no client after gone_ms: node 21, the first of it that can be spared in the order,
+		// takes the role over, and yields it once the cut heals; written so since the client is in the network. In e1 it
+		// may too: 3 s of cut and the period before them, the client's last poll it heard up to a second before the cut:
+		// not predicted. Wrong, it costs little: the node keeps its shard's weights, and is back on it ready)
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, 1, g0 - 0.03, g0 + 2.0, 0, "",
-		  "the same" },
+		  "the same; the odd half takes a client of its own, which yields as the cut heals", nullptr, {}, false, 2 },
 		// (first written with the recomputation in the cut, "holders on the other side"; then it came as the cut healed,
 		// "just reconnected", while the new node of shard 4 took the empty state and found it at a dead end a second
 		// later; in the cut again since the kept line: the new node, ready, has nothing to take and says so at once)
 		{ "e4 the client's side lacks shard 4 for 23 s", { "--fault", "cut:" + B + "@10-33" }, 2, lost_lo, lost_hi, 1,
-		  "holders on the other side", "one assignment, one recomputation; the other side catches up after the heal" },
+		  "holders on the other side",
+		  "one assignment, one recomputation; the other side, every shard on it, takes a client of its own and goes on, "
+		  "follows attempt 2 after the heal, and its client yields",
+		  nullptr, {}, false, 2 },
 		// (first written as 8.0 - 10.5 s: wrong, a token in flight when the cut begins still arrives)
 		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 1, 8.0 - g0, 10.5, 1, "",
 		  "no recomputation: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the node assigned meanwhile takes the state whole" },
 		// (first written as 1.5 - 3.8 s, asked through a third node after two periods: before a node waiting for a value
 		// asked its own stage once the makers asked first were silent)
+		// (first written with nodes 18 - 20: node 20, of stage 0 then, holds the client since it is in the network)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
-		  { "--fault", "cut:3,12,21|0-2,9-11,18-20@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
+		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
 		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
 		// (as c: the shard lost 0.2 s later, and the token after it maybe late by a wait-then-pull through shard 0, <= 0.6
 		// s, as in b3. First written lost_hi + 0.5, when its head always waited at the fault: since the device's core
@@ -179,18 +194,18 @@ int suite(const SimulateOptions &base)
 		{ "h  9 nodes left, two of them on shard 0",
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
-		    "--fault", "kill:19@10", "--fault", "kill:20@10", "--fault", "kill:21@10" },
+		    "--fault", "kill:19@10", "--fault", "kill:21@10" },
 		  2, lost_lo - 3, lost_hi - 2, 1, "no holder",
-		  "shard 0's other node goes to shard 7, its shard fetched and read as it comes (12 s; c's read from storage, 15 s: 3 s less)" },
+		  "(node 20, the client's, lives: first written with it killed) shard 0's other node goes to shard 7, its shard fetched and read as it comes (12 s; c's read from storage, 15 s: 3 s less)" },
 		// The tables are held by the nodes that store a shard of stage 0 (homes 7, 8, 0, 1, 2: they store 3 shards
 		// from their home). Shard 0's nodes killed, and with them the others of the shards of its storers 7 and 8 and
 		// of stage 0's other shards: every node that holds the tables and is left is alone on its shard and stays,
 		// and the node assigned (the lowest-numbered that can go, of shards 3 - 6) holds none: it fetches shard 0's
 		// weights from node 7 or 8 and has each step's rows from a node that holds the tables (runtime/node/rows.h).
-		// (Written before its first run.)
+		// (Written before its first run; node 20, shard 2's third, killed too until it held the client.)
 		{ "j  shard 0 lost, the node assigned without the tables",
 		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:16@10", "--fault",
-		    "kill:17@10", "--fault", "kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10", "--fault", "kill:20@10" },
+		    "kill:17@10", "--fault", "kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10" },
 		  2, lost_lo - 3, lost_hi - 2, 1, "no holder",
 		  "as h: its weights fetched and read as they come (3 s less than c); then every step of shard 0 with its rows from another node", nullptr, {},
 		  true },
@@ -203,39 +218,59 @@ int suite(const SimulateOptions &base)
 		// 0 cut from the rest for less than gone_ms. Then a node goes, is ready at once (loads of 0.2 s) and has no
 		// state (no state transfer), and no token comes: a recomputation. (First written without the stall, in a
 		// long prompt: 45 assignments, 44 refused, no recomputation; then with relays 0 for relay off, which the
-		// judge does not read: it took nodes 4 and 13 to be reachable through a third node, "just reconnected".)
+		// judge does not read: it took nodes 4 and 13 to be reachable through a third node, "just reconnected". Stage 0
+		// cut with nodes 18 - 20 until node 20 held the client.)
 		{ "i2 the client cannot reach shard 4's nodes, their neighbours can; a stall",
 		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--fault", "cut:4,13|c@2-60", "--fault",
-		    "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
+		    "cut:0-2,9-11,18,19|3-8,12-17,21@10-13.9" },
 		  1, 4.0, 7.0, 0, "", "nothing changes but the stall: the client hears of them from their neighbours" },
 		// (first written so; then without a recomputation, while the node assigned took the empty state (Get) and found
 		// it at a dead end as the stall ended, when the tokens came again. Since the kept line the empty state is behind
 		// it, and the node says at once it has nothing: the cost of not asking the neighbours, which i2 does not pay)
 		{ "i3 the same, not asking the neighbours",
 		  { "--load-ms", "200", "--set", "relay=0", "--set", "state_transfer=0", "--set", "ask_neighbours=0", "--fault", "cut:4,13|c@2-60",
-		    "--fault", "cut:0-2,9-11,18-20|3-8,12-17,21@10-13.9" },
+		    "--fault", "cut:0-2,9-11,18,19|3-8,12-17,21@10-13.9" },
 		  2, -1, -1, 1, "holders on the other side",
 		  "taken to be gone: in the stall one assignment; its node, ready, has nothing to take: a recomputation in the stall" },
 		{ "k  two requests, no fault", { "--requests", "2", "--stagger", "0.4" }, 1, g0 - 0.03, 2 * g0 + 0.1, 0, "",
-		  "both done; they share the nodes' compute: between g0 and 2 g0 a token" },
+		  "both done; they share the nodes' compute: between g0 and 2 g0 a token; one client each", nullptr, {}, false, 2 },
 		{ "l  two requests, both nodes of a shard killed",
 		  { "--requests", "2", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 2, -1, -1, 1, "no holder",
 		  "both recompute once; one node moves" },
 		// (first written with shard 2's three nodes killed at 70 s: the requests are done by 64 s,
 		// and node 11 has gone to shard 4 at 14 s; then with every request recomputed twice: request 3, waiting
-		// its turn at stage 0, still has the values after the empty state when shard 4's new node takes it)
+		// its turn at stage 0, still has the values after the empty state when shard 4's new node takes it. Then shard 2's
+		// nodes 2 and 20 killed at 45 s; since the client is in the network node 20 holds requests 1 and 2's clients,
+		// and node 17 request 3's: shard 8, its other node 8 alone on it, is the shard lost)
 		{ "l2 three requests, two shards lost one after the other",
-		  { "--requests", "3", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:2@45", "--fault",
-		    "kill:20@45" },
+		  { "--requests", "3", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:8@45" },
 		  3, -1, -1, 2, "no holder", "requests 1 and 2 recompute twice, request 3 once; two nodes move", nullptr, { 3, 3, 2 } },
-		{ "m  a delegate takes over, nothing wrong with the system", { "--fault", "cut:0-21|c0@10-33", "--delegate", "10.2" }, 1,
-		  g0 - 0.03, g0 + 1.8, 0, "", "no recomputation, attempt 1: the delegate polls for records and pulls the tokens it lacks" },
-		{ "n  a shard lost and a delegate takes over",
-		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "cut:0-21|c0@10.5", "--delegate", "11" }, 2, lost_lo + 1,
-		  lost_hi + 2, 1, "no holder", "one recomputation, the delegate's (its own waiting starts 1 s later)" },
-		{ "o  two clients of one request, a shard lost", { "--second", "1.02", "--fault", "kill:4@10", "--fault", "kill:13@10" },
-		  2, lost_lo, lost_hi, 1, "no holder",
-		  "both decide; the attempt ends 2, not 3; one node moves (the second, of attempt 1, after the nodes took 2)" },
+		// The client's role taken over (protocol/succession.h). Node 21 (shard 3's third) is the first in request 1's
+		// order of those the client finds can be spared, and is told so in its polls: it takes the role over once it
+		// has heard of no client for gone_ms (4 s after the client's last poll it heard, 3 - 4 s after the fault), from
+		// the request and tokens it has. Meanwhile the pipeline goes on, and the requester pulls the tokens of three
+		// nodes once none has come for a poll period: a token up to a period and a pull's trip late, one more if the
+		// three lack it. (First written with a delegate client the run started, given the user's tokens.)
+		{ "m  the client's node killed: the next in the order takes the role over", { "--fault", "kill:c@10" }, 1, g0 - 0.03,
+		  g0 + 2.1, 0, "", "no recomputation, attempt 1: node 21 takes the role over and goes on with the tokens it has",
+		  nullptr, {}, false, 2 },
+		// as c, the client's node killed half a second after the shard: node 21's client begins 3.5 - 4.5 s after the
+		// fault, and has heard of no node yet: it takes nodes 4 and 13 to be gone gone_ms after it begins, where c's
+		// client did 4 - 5 s after the fault
+		{ "n  a shard lost, then the client's node killed",
+		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:c@10.5" }, 2, lost_lo + 3.5, lost_hi + 5, 1,
+		  "no holder", "one recomputation, the new client's", nullptr, {}, false, 2 },
+		// A wrong judgement: the client's node stopped longer than gone_ms looks gone. Node 21 takes the role over; when
+		// node 20 runs again, its client polls, and node 21's, after it in the order, yields: two clients for a while
+		{ "o  the client's node stopped for 6 s: two clients, one yields", { "--fault", "stop:c@10-16" }, 1, g0 - 0.03, g0 + 2.1,
+		  0, "", "no recomputation, attempt 1; node 21's client yields at 16 s and the node goes back to shard 3", nullptr, {},
+		  false, 2 },
+		// the same with a shard lost at the stop: node 21's client takes nodes 4 and 13 to be gone gone_ms after it
+		// begins (as in n) and assigns; node 20's, running again at 25 s, finds the node assigned loading, node 21's
+		// yields, and node 20's recomputes once the node is ready
+		{ "o2 the client's node stopped for 15 s, a shard lost: the decisions of two clients",
+		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "stop:c@10-25" }, 2, lost_lo + 3, lost_hi + 5, 1,
+		  "no holder", "one assignment (node 21's client), one recomputation (node 20's): attempt 2", nullptr, {}, false, 2 },
 		// (first written for chunks of 64, one in flight: five chunks, the first token after 5 x
 		// 4.45 s, 22.3 s measured; with the defaults measured on 240 nodes, rewritten after the run: 16.4 s)
 		{ "p  a prompt of 40 chunks, no fault", { "--prompt", "320" }, 1, g0 - 0.03, g0 + 0.05, 0, "",
@@ -255,16 +290,15 @@ int suite(const SimulateOptions &base)
 		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 1, g0 - 0.03, 5.0, 0, "",
 		  "no recomputation; the node asks and answers through others two periods after they last said they hear it" },
 		// what the client sends the nodes that tell it the tokens (stages 0 and 2) is lost from the start, what
-		// they send it would arrive. They never had a datagram from it, but the client asks them through stage
-		// 1's nodes, which pass its polls on with its address (relayed_from): they learn it before the first
-		// token and push it the tokens, as with no fault (predicted before the run: 0.81 s and the first token
-		// at 5.09 s, as the simulation gave when every node reached every client). Were the address not passed
-		// on, what they push the client would be lost, and each token would come with the client's next poll's
-		// answers: 1.00 s apart at most, the first at 6.00 s
-		{ "s  one way: the client's messages to stages 0 and 2 lost from the start", { "--fault", "oneway:c|0-2,6-11,15-20@0-60" },
+		// they send it arrives. Its polls reach them through stage 1's nodes, which pass them on: they hear of it
+		// (heard_from), and push it the tokens, its address being its device's (from the plan), as with no fault.
+		// (Predicted before the run: 0.81 s and the first token at 5.09 s, as the simulation gave when every node
+		// reached every client. First written while a client was a host of its own, whose address the nodes learnt
+		// from its polls passed on (relayed_from), as they now learn a requester's; node 20 among stage 0's then)
+		{ "s  one way: the client's messages to stages 0 and 2 lost from the start", { "--fault", "oneway:c|0-2,6-11,15-19@0-60" },
 		  1, g0 - 0.03, g0 + 0.05, 0, "",
-		  "no recomputation; stages 0 and 2 learn the client's address from its polls passed on through stage 1's nodes, "
-		  "and push it the tokens" },
+		  "no recomputation; stages 0 and 2 hear of the client from its polls passed on through stage 1's nodes, and push it "
+		  "the tokens" },
 	};
 	// The real number of shards, answers lost, most shards down to one node. A hundred shards lose
 	// one node and shard 5 both, with one message in twenty lost. The client sees a node in a period
@@ -287,10 +321,14 @@ int suite(const SimulateOptions &base)
 			    { "--stages", "14", "--P", "16", "--replicas", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
 			      "300", "--fault", "kill:5@12", "--fault", "kill:229@12" },
 			    2, 19.0, 47.4 + 1.5, 1, "no holder", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
-		for (int n = 324; n < 424; n++) {
-			q.args.push_back("--fault");
-			q.args.push_back("kill:" + std::to_string(n) + "@12");
-		}
+		// (node 389, shard 165's second, holds the client from the start: its shard is down to one node already, and
+		// it lives; first written with nodes 324 - 423 killed)
+		const int cl = layout_first_client(ring_layout(14, 16, 448, 3, 0), 1);
+		for (int n = 324; n < 424; n++)
+			if (n != cl) {
+				q.args.push_back("--fault");
+				q.args.push_back("kill:" + std::to_string(n) + "@12");
+			}
 		all.push_back(q);
 	}
 	// broken on purpose: each must be reported
@@ -304,9 +342,11 @@ int suite(const SimulateOptions &base)
 		  { "--blind", "--set", "empty_checkpoint=0", "--fault", "restart:4@10-11" }, 0, -1, -1,
 		  -1, "", "node 4 comes back ready and without states: a recomputation that should not have been", "could go on" },
 		// (both prompts at once: prompts_at_once 1 would put them in one order on every shard of stage 0)
+		// (the requesters cut since the client is in the network: both requests' clients are on node 20, which gives a
+		// shard the request it lacks only once it has polled it)
 		{ "x2 a broken compute side: no yielding",
-		  { "--hold", "--requests", "2", "--stagger", "0", "--set", "prompts_at_once=0", "--fault", "cut:c0|1,10,19@0-3", "--fault",
-		    "cut:c1|0,9,18@0-3" },
+		  { "--hold", "--requests", "2", "--stagger", "0", "--set", "prompts_at_once=0", "--fault", "cut:r0|1,10,19@0-3", "--fault",
+		    "cut:r1|0,9,18@0-3" },
 		  0, -1, -1,
 		  -1, "", "shard 0 begins request 1 first, shard 1 request 2: each holds what the other waits for, no progress",
 		  "no progress" },
@@ -354,14 +394,16 @@ int suite(const SimulateOptions &base)
 				miss += " a recomputation for \"" + why + "\"";
 		if ((r.rows_remote > 0) != s.rows_remote)
 			miss += " rows from another node in " + std::to_string(r.rows_remote) + " steps";
+		if (s.clients >= 0 && (int)r.clients != s.clients)
+			miss += " clients " + std::to_string(r.clients) + " (predicted " + std::to_string(s.clients) + ")";
 		if (!r.ok)
 			miss += " problems";
 		std::string why;
 		for (const auto &[k, n] : r.why)
 			why += " " + std::to_string(n) + " x \"" + k + "\"";
 		printf("%-55s %s\n", s.name, miss.empty() ? "as predicted" : ("MISSED:" + miss).c_str());
-		printf("      measured: done %d, pause %.2f s, first %.2f s, total %.2f s, recomputations %d%s, moves %llu%s\n", r.done, r.pause,
-		       r.first, r.total, r.recomputations, why.c_str(), (unsigned long long)r.moves,
+		printf("      measured: done %d, pause %.2f s, first %.2f s, total %.2f s, recomputations %d%s, moves %llu, clients %llu%s\n", r.done,
+		       r.pause, r.first, r.total, r.recomputations, why.c_str(), (unsigned long long)r.moves, (unsigned long long)r.clients,
 		       r.rows_remote ? (", rows from another node in " + std::to_string(r.rows_remote) + " steps").c_str() : "");
 		if (s.pause_lo >= 0)
 			printf("      predicted: %s; pause %.2f - %.2f s\n", s.says, s.pause_lo, s.pause_hi);

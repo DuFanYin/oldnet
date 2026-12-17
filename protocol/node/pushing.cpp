@@ -32,7 +32,7 @@ Msg Pushing::value_msg(const NodeRequest &c, const ValueName &n, const Value &v)
 MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const Value &v) const
 {
 	const uint64_t now = node.now();
-	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.client_age(now));
+	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
 	set_name(m.h, n, v.final, v.again);
 	set_top(m.h, c.peers.top(c.attempt));	// how far the last stage is in this attempt, as the sender knows
 	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
@@ -48,7 +48,7 @@ MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const 
 Msg Pushing::token_msg(const NodeRequest &c, int32_t step, const KeptToken &t) const
 {
 	const uint64_t now = node.now();
-	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.client_age(now));
+	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
 	set_name(m.h, ValueName{ V_TOKEN, 0, 0, step });
 	set_made_in_attempt(m.h, t.made && t.made == c.attempt);
 	if (t.token != NO_TOKEN) {
@@ -240,9 +240,8 @@ void Pushing::push_token(NodeRequest &c, int32_t step)
 	if (node.lay.last_stage(node.shard) && node.lay.G > 1)
 		takers = node.directory.holders(node.lay.shard(0, node.lay.rank(node.shard)));
 	if ((node.lay.last_stage(node.shard) || node.lay.first_stage(node.shard)) && y->token != NO_TOKEN)
-		for (const auto &[cl, t] : c.clients.heard)
-			if (now - t <= ms_ns(node.set.gone_ms))
-				takers.push_back(cl);
+		for (int cl : c.clients.heard_within(now, ms_ns(node.set.gone_ms)))
+			takers.push_back(cl);
 	const ValueName t{ V_TOKEN, 0, 0, step };
 	const Targets how = node.set.pushers > 0 ? targets(c, t, takers) : Targets{};
 	const Msg m = token_msg(c, step, *y);
@@ -282,7 +281,7 @@ void Pushing::keep_promises(NodeRequest &c, const ValueName &n, const std::funct
 				transport.send_pieces(x, msg_of(), nullptr);
 			continue;
 		}
-		Msg a = transport.msg(K_RECORD, c.id, c.attempt, c.client_age(now));
+		Msg a = transport.msg(K_RECORD, c.id, c.attempt, c.clients.age(now));
 		a.h.flags = REC_NO;
 		a.h.aux = ms_field(0);	// none on its way (NAME_COMING)
 		ValueName said = n;
@@ -343,7 +342,7 @@ PieceRun Pushing::pushed_run(const NodeRequest &c, const ValueName &n, const Msg
 // shard the directory has, or its home shard: early on the directory may not have it yet). None: x is no node
 std::optional<Dest> Pushing::mc_of(int x) const
 {
-	if (x < 0 || x >= node.lay.N)
+	if (!node.lay.is_node(x))
 		return std::nullopt;
 	const int32_t q = x == node.id ? node.shard : node.directory[x].shard >= 0 ? node.directory[x].shard : node.lay.home(x);
 	if (q < 0)
@@ -421,7 +420,7 @@ void Pushing::push_copies(NodeRequest &c)
 void Pushing::push_copy(const NodeRequest &c, const ValueName &n, int x, const std::vector<char> &data)
 {
 	const uint64_t now = node.now();
-	Msg m = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.client_age(now));
+	Msg m = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(now));
 	set_name(m.h, n);
 	counts.checkpoints_pushed_bytes += transport.send_given({ c.id, n, x }, -1, m.h, data, nullptr);
 }

@@ -63,6 +63,7 @@ bool Contact::relay_due(const Settings &set, uint64_t now, uint64_t since, bool 
 Msg relay_wrap(Msg &&w, int to, const Msg &m)
 {
 	w.h.pos = to;
+	w.h.req_id = m.h.req_id;	// what goes to a client names its request (ClientRoles: a device's clients told apart)
 	w.data = pack_inner(m);
 	return std::move(w);
 }

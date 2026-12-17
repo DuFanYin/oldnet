@@ -28,13 +28,45 @@ def node_log(d, i):
     return p.read_text(errors="replace") if p.exists() else ""
 
 
+def out_of(d, k):
+    """request k's output: its requester's (requester<k>.out), or, of a run from before the client was in the
+    network, its client's (client<k>.out)"""
+    d = Path(d)
+    p = d / f"requester{k}.out"
+    return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
+
+
+RECOMPUTED = re.compile(r"client \d+: request (\d+) is recomputed")
+ASSIGNED = re.compile(r"client \d+: request (\d+): shard \d+ has no node: assigns node")
+BEGINS = re.compile(r"^\s*([\d.]+) client \d+: request (\d+): begins on node (\d+)", re.M)
+
+
+def clients_did(logs):
+    """what each request's clients did, by request (from 1), from the nodes' logs (the clients their devices held:
+    protocol/device/client_roles.h): {"recomputations", "assigns", "on": the nodes that held one, in the order they
+    began}"""
+    out, began = {}, {}
+    for text in logs.values():
+        for pat, key in ((RECOMPUTED, "recomputations"), (ASSIGNED, "assigns")):
+            for m in pat.finditer(text):
+                e = out.setdefault(int(m.group(1)), {"recomputations": 0, "assigns": 0, "on": []})
+                e[key] += 1
+        for m in BEGINS.finditer(text):
+            out.setdefault(int(m.group(2)), {"recomputations": 0, "assigns": 0, "on": []})
+            began.setdefault(int(m.group(2)), []).append((float(m.group(1)), int(m.group(3))))
+    for k, b in began.items():
+        out[k]["on"] = [n for _, n in sorted(b)]
+    return out
+
+
 def summary_of(out_path, want):
-    """a client's result: its tokens against the reference, when they came"""
+    """a request's result (its requester's output, or its client's before the client was in the network): its tokens
+    against the reference, when they came; an old client's counts (None: not in it)"""
     text = out_path.read_text() if out_path.exists() else ""
     lines = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
     toks = [int(x) for x in lines.get("tokens", "").split()]
     ms = [float(x) for x in lines.get("ms", "").split()]
-    rest = lines.get("recomputations", "0 assigns 0").split()
+    rest = lines["recomputations"].split() if "recomputations" in lines else None
     same = toks == want
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
     gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
@@ -42,7 +74,7 @@ def summary_of(out_path, want):
     return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None,
             "rate": (len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
             "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None,
-            "recomputations": int(rest[0]), "assigns": int(rest[2])}
+            "recomputations": int(rest[0]) if rest else None, "assigns": int(rest[2]) if rest else None}
 
 
 def step_times(counts, stages, P, slept):
@@ -201,8 +233,12 @@ def report(a, d, prompts, want, seen):
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
+    did = clients_did(logs)
     for k in range(len(prompts)):
-        s = summary_of(d / f"client{k}.out", want[k])
+        s = summary_of(out_of(d, k), want[k])
+        c = did.get(k + 1, {"recomputations": 0, "assigns": 0, "on": []})
+        if s["recomputations"] is None:
+            s["recomputations"], s["assigns"] = c["recomputations"], c["assigns"]
         if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
             good = s["first_diff"] is None and s["n"] < len(want[k])
         else:
@@ -215,7 +251,8 @@ def report(a, d, prompts, want, seen):
         per = f"{1 / s['rate']:.2f} s a token" if s["rate"] else "-"
         lines.append(f"  request {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
-                     f"token {s['pause_at']}); recomputations {s['recomputations']}, shards assigned {s['assigns']}")
+                     f"token {s['pause_at']}); recomputations {s['recomputations']}, shards assigned {s['assigns']}" +
+                     (f", clients on node{'s' * (len(c['on']) > 1)} {', '.join(map(str, c['on']))}" if c["on"] else ""))
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
@@ -295,22 +332,24 @@ def report(a, d, prompts, want, seen):
     return ok, lines, counts
 
 
-CLIENT_LINE = re.compile(r"^\s*([\d.]+) client \d+: ", re.M)
-FIRST_TOKEN = re.compile(r"^\s*([\d.]+) client \d+: request \d+ token 0 ", re.M)
+LINE = re.compile(r"^\s*([\d.]+) (?:requester|client) \d+: ", re.M)
+FIRST_TOKEN = re.compile(r"^\s*([\d.]+) (?:requester|client) \d+: request \d+ token 0 ", re.M)
 
 
-def took_from_clients(d, n):
-    """the requests' time from the clients' logs: from the earliest start (its first token's time less
-    first_ms) to the last line of any client's log; None if they do not tell"""
+def took_from_requesters(d, n):
+    """the requests' time from the requesters' logs (of a run from before the client was in the network, the
+    clients'): from the earliest start (its first token's time less first_ms) to the last line of any of them; None
+    if they do not tell"""
     starts, ends = [], []
     for k in range(n):
-        log = Path(d) / f"client{k}.log"
+        out = out_of(d, k)
+        log = out.with_suffix(".log")
         text = log.read_text(errors="replace") if log.exists() else ""
-        times = [float(x) for x in CLIENT_LINE.findall(text)]
+        times = [float(x) for x in LINE.findall(text)]
         if times:
             ends.append(times[-1])
         m = FIRST_TOKEN.search(text)
-        first_ms = summary_of(Path(d) / f"client{k}.out", [])["first_ms"]
+        first_ms = summary_of(out, [])["first_ms"]
         if m and first_ms is not None:
             starts.append(float(m.group(1)) - first_ms / 1000)
     return max(ends) - min(starts) if starts and ends else None
@@ -318,14 +357,14 @@ def took_from_clients(d, n):
 
 def seen_from_files(d, a):
     """what run() saw, as far as a run directory without seen.json tells: the memory from mem.tsv, the requests'
-    time from the clients' logs, the restarts from the faults asked for (all taken as done); NOT_IN_FILES not"""
+    time from the requesters' logs, the restarts from the faults asked for (all taken as done); NOT_IN_FILES not"""
     d = Path(d)
     started = {}
     for _, what, i in a.faults:
         if what == "restart":
             started[i] = started.get(i, 1) + 1
     mem = d / "mem.tsv"
-    return {"took": took_from_clients(d, len(a.prompt)), "took_from": "the clients' logs",
+    return {"took": took_from_requesters(d, len(a.prompt)), "took_from": "the requesters' logs",
             "pending": [], "crashed": None, "oom": None, "unanswered": None,
             "started": sorted([i, k] for i, k in started.items()),
             "memory": memory_from_tsv(mem.read_text(), bool(a.emulate)) if mem.exists() else None,

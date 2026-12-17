@@ -32,7 +32,7 @@ $B --random 50 --first 1 --hard --oneway --allreduces 6 --each > $O/ar6.txt 2>&1
 $B --random 50 --first 5000 --chunks --oneway --allreduces 6 --each > $O/chunks.txt 2>&1
 $B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose > $O/v1.txt 2>&1
 $B --stages 3 --P 3 --replicas 2 --spares 4 --prompt 64 --n-gen 24 --requests 2 --loss 0.02 --fault restart:5@3-8 --fault cut:0-2@4-6 --set checkpoint_every=8 --verbose > $O/v2.txt 2>&1
-$B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --delegate 5 --fault cut:c0@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1
+$B --stages 3 --P 3 --replicas 2 --spares 4 --n-gen 40 --fault cut:c@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1
 $B --replicas 2 --spares 64 --store 5 --n-gen 64 --prompt 7 --loss 0.01 --step-ms 225 --load-ms 6900 --fetch-ms 11600 --fault killrand:0.25@100 --seed 1 > $O/n512-25.txt 2>&1
 $B --replicas 2 --spares 64 --store 5 --n-gen 64 --prompt 7 --loss 0.01 --step-ms 225 --load-ms 6900 --fetch-ms 11600 --fault killrand:0.5@100 --seed 2 > $O/n512-50.txt 2>&1
 JOBS

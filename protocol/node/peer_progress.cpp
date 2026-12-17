@@ -41,7 +41,7 @@ bool PeerProgress::passed(int x, const ValueName &n, const Directory &directory,
 bool PeerProgress::has(int x, const ValueName &n, uint64_t attempt, const Directory &directory, const ValueRoles &r,
 		       const Layout &lay) const
 {
-	if (x >= lay.N || directory[x].shard < 0)
+	if (!lay.is_node(x) || directory[x].shard < 0)
 		return false;
 	auto p = peers.find(x);
 	if (p == peers.end() || p->second.attempt != attempt || p->second.done == NO_STATE)

@@ -19,13 +19,11 @@ struct Facts {
 	const WorldConfig &host;
 	const FakeNetwork &net;
 	const World::WorldNodes &nodes;
-	const std::vector<World::WorldClient> &clients;
 	const std::map<uint32_t, Reference> &refs;
 	const std::vector<double> &slow;
 
 	explicit Facts(const World &s)
-		: sim(s), lay(s.lay), link(s.link), set(s.set), host(s.host), net(s.net), nodes(s.nodes), clients(s.clients),
-		  refs(s.refs), slow(s.slow)
+		: sim(s), lay(s.lay), link(s.link), set(s.set), host(s.host), net(s.net), nodes(s.nodes), refs(s.refs), slow(s.slow)
 	{
 	}
 
@@ -33,7 +31,7 @@ struct Facts {
 	int on_shard(int x) const;
 	// node x's state of the request in that attempt, if it holds one it can go on from
 	const protocol::NodeRequest *usable_state(int x, uint32_t req_id, uint64_t attempt) const;
-	uint64_t top_attempt(uint32_t req_id) const;	// the greatest attempt of its clients
+	uint64_t top_attempt(uint32_t req_id) const;	// the greatest attempt of its clients, those ended too
 
 	// Who holds a usable state of a request in an attempt (the judge's fixed point and a recomputation's verdict
 	// alike): by the protocol's rules as they stand, from facts only, a node on a shard (on_shard) holds a state in its

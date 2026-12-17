@@ -50,7 +50,7 @@ void PullServing::answer_item(NodeRequest &c, const PullItem &w, PullAnswer &a)
 		// for how long, so that the taker neither takes them for lost again nor this node for gone. So of a
 		// whole state it gave: what is missing of it, from its bytes while it has them (give_state)
 		bool waiting = false;
-		const MsgHeader h = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.client_age(node.now())).h;	// a checkpoint's
+		const MsgHeader h = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(node.now())).h;	// a checkpoint's
 		if (n.kind == V_CHECKPOINT ? checkpoints.give(h, w, a.from, &waiting) : give_state(c, w, a.from, &waiting)) {
 			if (w.how == WANT_THESE && !waiting)
 				return;
@@ -103,7 +103,7 @@ void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName 
 		said.kind |= NAME_HAVE;
 	else {
 		counts.answered++;
-		if (src >= node.lay.N) {		// a client's: whole, reliably
+		if (!node.lay.is_node(src)) {		// a client's or a requester's: whole, reliably
 			Msg m = pushing.value_msg(c, vn, v);
 			counts.answered_bytes += m.data.size();
 			transport.answer(a.from, std::move(m), true);
@@ -150,11 +150,11 @@ void PullServing::answer(const PullAnswer &a, Msg &&m, bool reliable)
 // What was pulled and not given, said no to in one record, with the names and why (to a node: a client asks again)
 void PullServing::say_not(const NodeRequest &c, const PullAnswer &a)
 {
-	if (a.nots.empty() || a.src >= node.lay.N)
+	if (a.nots.empty() || !node.lay.is_node(a.src))
 		return;
 	const uint64_t now = node.now();
 	counts.said_no += !a.nots.empty();
-	Msg m = transport.msg(K_RECORD, c.id, c.attempt, c.client_age(now));
+	Msg m = transport.msg(K_RECORD, c.id, c.attempt, c.clients.age(now));
 	m.h.flags = REC_NO;
 	m.h.aux = ms_field((a.until > now ? a.until - now : 0) / 1000000);	// NAME_COMING: how long
 	m.data = pack_record(membership.next_record(false), a.nots);
@@ -166,14 +166,8 @@ Msg PullServing::request_msg(const NodeRequest &c) const
 {
 	const uint64_t now = node.now();
 	Request r = c.shape.request();
-	r.have.clear();
-	for (int32_t s = c.shape.M() - 1;; s++) {
-		const int32_t tok = c.kept.token_of(s);
-		if (tok == NO_TOKEN)
-			break;
-		r.have.push_back(tok);
-	}
-	Msg m = transport.msg(K_REQUEST, c.id, c.attempt, c.client_age(now));
+	r.tokens = c.tokens_in_order();
+	Msg m = transport.msg(K_REQUEST, c.id, c.attempt, c.clients.age(now));
 	m.data = pack_request(r);
 	return m;
 }
@@ -189,7 +183,7 @@ void PullServing::promise(NodeRequest &c, const ValueName &n, int src, bool ask)
 {
 	// what it promises, it makes: of no state, its partial sums of the head on a stage before the last
 	const ValueRoles r = node.roles();
-	if (src >= node.lay.N || !r.makes(node.shard, n))
+	if (!node.lay.is_node(src) || !r.makes(node.shard, n))
 		return;
 	if (!r.of_state(n) ? !node.ready
 			   : !c.state.usable(node.ready, c.wait) || c.state.done() != n.step - 1 ||
@@ -221,7 +215,7 @@ void PullServing::say_state_coming(const NodeRequest &c, const ReturnPath &asker
 {
 	const uint64_t now = node.now();
 	const uint64_t until = checkpoints.given_until({ c.id, n, asker.src });
-	Msg a = transport.msg(K_STATE, c.id, c.attempt, c.client_age(now));
+	Msg a = transport.msg(K_STATE, c.id, c.attempt, c.clients.age(now));
 	set_name(a.h, n);
 	a.h.aux = ms_field((until > now ? until - now : 0) / 1000000);
 	transport.answer(asker, std::move(a), false);
@@ -240,7 +234,7 @@ bool PullServing::give_state(const NodeRequest &c, const PullItem &w, const Retu
 		return false;
 	if (w.how != WANT_THESE && checkpoints.given_coming({ c.id, n, src }))
 		return true;
-	Msg a = transport.msg(K_STATE, c.id, c.attempt, c.client_age(now));
+	Msg a = transport.msg(K_STATE, c.id, c.attempt, c.clients.age(now));
 	set_name(a.h, n);
 	counts.states_given_bytes += transport.send_given({ c.id, n, src }, from.via, a.h, *g, w.how == WANT_THESE ? &w : nullptr, waiting);
 	transport.pace();
@@ -260,7 +254,7 @@ void PullServing::give_snapshot(NodeRequest &c, std::vector<char> &&packed)
 	const ValueName n = transport.up.next_copy(c.id, ValueName{ V_STATE, 0, node.shard, c.state.done() });
 	auto data = std::make_shared<const std::vector<char>>(std::move(packed));
 	transport.up.keep(c.id, n, data);
-	Msg m = transport.msg(K_STATE, c.id, c.attempt, c.client_age(now));
+	Msg m = transport.msg(K_STATE, c.id, c.attempt, c.clients.age(now));
 	set_name(m.h, n);
 	for (const auto &[x, through] : c.transfer.asked_by()) {
 		counts.states_given++;

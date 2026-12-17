@@ -12,11 +12,20 @@ void Membership::start_home(uint32_t incarnation, const std::set<int> &stored)
 {
 	incarnation_ = incarnation;
 	shards_stored = stored;
-	shard_ = lay.home(id);
-	ready_ = false;
+	weights_ = lay.home(id);
+	loaded_ = false;
+	placed();
 	record_version = (uint64_t)incarnation_ << 32;
 	load_epoch_ = 1;
-	cmp.load(shard_, -1, load_epoch_);
+	cmp.load(weights_, -1, load_epoch_);
+}
+
+// What its record says of where it is: on the shard whose weights the compute side holds, ready once they are loaded;
+// on none while its device holds a client
+void Membership::placed()
+{
+	shard_ = holds_clients() ? -1 : weights_;
+	ready_ = !holds_clients() && loaded_;
 }
 
 NodeRecord Membership::record(bool with_stores, uint32_t req_id, const std::vector<int> &about) const
@@ -32,13 +41,20 @@ NodeRecord Membership::record(bool with_stores, uint32_t req_id, const std::vect
 		r.checkpoints = checkpoints.said(req_id);
 	}
 	for (const auto &[k, c] : requests)
-		if (!c.over)
+		if (c.over) {	// said, nothing else: the nodes its client did not reach learn it so (Drop)
+			RequestStatus s;
+			s.req_id = k;
+			s.attempt = c.attempt;
+			s.over = true;
+			r.requests.push_back(s);
+		} else
 			r.requests.push_back(RequestStatus{ k, c.attempt, c.state.held() ? c.state.done() : NO_STATE, said_usable(c),
 						   c.state.held() && c.computing.has_input(c.state.done() + 1, c.shape, c.kept, lay, shard_),
-						   fetching(c), c.state.catching_up() && !c.state.caught_up(), c.top() });
+						   fetching(c), c.state.catching_up() && !c.state.caught_up(), c.top(),
+						   c.tokens_held() });
 	auto rq = requests.find(req_id);
 	for (int x : about) {
-		if (x < 0 || x >= lay.N || x == id || r.heard.size() >= 64)
+		if (!lay.is_node(x) || x == id || r.heard.size() >= 64)
 			continue;
 		const DirectoryEntry &e = directory[x];
 		NeighbourReport h;
@@ -78,11 +94,11 @@ bool Membership::fetching(const NodeRequest &c) const
 }
 
 // this node's record told (why: REC_*), one more telling of it (counter); a poll's answer has the shards its
-// storage holds
+// storage holds, and names its request (what goes to a client does: ClientRoles)
 Msg Membership::told_record(uint16_t why, uint32_t echo, uint32_t req_id, const std::vector<int> &about)
 {
 	counter_++;
-	Msg m = transport.msg(K_RECORD);
+	Msg m = transport.msg(K_RECORD, req_id);
 	m.h.flags = why;
 	m.h.step = echo;
 	m.data = pack_record(record(why == REC_POLL, req_id, about));
@@ -136,9 +152,9 @@ void Membership::load_home_again()
 	if (!load_again || now < *load_again)
 		return;
 	load_again.reset();
-	log.logf("loads shard %d again", shard_);
+	log.logf("loads shard %d again", weights_);
 	load_epoch_++;
-	cmp.load(shard_, -1, load_epoch_);
+	cmp.load(weights_, -1, load_epoch_);
 }
 
 // The shard could not be fetched, or (loaded) cannot be computed here: back to the home shard (Stay on one shard); the
@@ -147,17 +163,23 @@ void Membership::load_home_again()
 bool Membership::load_failed()
 {
 	const uint64_t now = clock.now();
-	log.logf("could not load shard %d%s", shard_, ready_ ? " (it cannot be computed here)" : "");
-	if (shard_ != lay.home(id) && stores(lay.home(id)))
+	log.logf("could not load shard %d%s", weights_, loaded_ ? " (it cannot be computed here)" : "");
+	if (weights_ != lay.home(id) && stores(lay.home(id)))
 		return true;
-	if (shard_ == lay.home(id) && !ready_)
+	if (weights_ == lay.home(id) && !loaded_)
 		load_again = now + ms_ns(set.load_retry_ms);
 	return false;
 }
 
+// its weights loaded: ready on their shard, unless its device holds a client (then once it holds none)
 void Membership::loaded()
 {
-	ready_ = true;
+	loaded_ = true;
+	placed();
+	if (!ready_) {
+		log.logf("shard %d loaded (on no shard: its device holds a client)", weights_);
+		return;
+	}
 	record_version++;
 	log.logf("ready on shard %d", shard_);
 	tell(REC_READY, directory.neighbours(shard_));	// and their records back at once
@@ -191,12 +213,67 @@ bool Membership::refuses(const Assignment &asked, const std::vector<StayingNode>
 // to shard q: not ready, its record's version new, loading q
 void Membership::move_to(int q, int from)
 {
-	shard_ = q;
-	ready_ = false;
+	weights_ = q;
+	loaded_ = false;
+	placed();
 	record_version++;
 	load_epoch_++;
 	load_again.reset();
 	cmp.load(q, from, load_epoch_);
+}
+
+// Whether this node can be spared from its shard for a client's role: it is on none (it holds a client), or it is not
+// one that stays by the guard's rule (stayers_of, msg.h) as its own records have its shard: itself, and the nodes its
+// directory has on it that it heard from within gone_ms, each request's usable states being those their records say in
+// its attempt; and another node is on the shard. Assign's rule, with the node that stays found by this node from its
+// own records: two nodes of a shard never each leave for the other.
+bool Membership::spare() const
+{
+	if (holds_clients())
+		return true;
+	const uint64_t now = clock.now();
+	std::vector<int> ready, loading;
+	(ready_ ? ready : loading).push_back(id);
+	for (int x : directory.nodes_on(shard_))
+		if (contacts.there(x, now))
+			(directory[x].ready ? ready : loading).push_back(x);
+	if (shard_ < 0 || ready.size() + loading.size() < 2)
+		return false;
+	std::vector<StayingNode> goods;
+	for (const auto &[k, c] : requests) {
+		if (c.over)
+			continue;
+		if (usable(c))
+			goods.push_back(StayingNode{ k, id, c.attempt, c.state.done() });
+		for (int x : ready)
+			if (const PeerStatus *p = x != id ? c.peers.of(x) : nullptr; p && p->usable && p->attempt == c.attempt)
+				goods.push_back(StayingNode{ k, x, p->attempt, p->done });
+	}
+	return !stayers_of(goods, ready, loading).stays(id);
+}
+
+// The client's role taken: the first leaves the shard (on none, not ready, its record's version new); the compute side
+// keeps its weights (and goes on loading them), so that it is back on it at once when it holds no client
+void Membership::client_role_begins(uint32_t r)
+{
+	const bool first = !holds_clients();
+	if (!clients_held.insert(r).second || !first)
+		return;
+	log.logf("leaves shard %d (its weights kept)", shard_);
+	placed();
+	record_version++;
+}
+
+bool Membership::client_role_ends(uint32_t r)
+{
+	if (!clients_held.erase(r))
+		return false;
+	if (holds_clients())
+		return true;
+	placed();
+	record_version++;
+	log.logf("back on shard %d%s", shard_, ready_ ? ", ready" : " (loading it)");
+	return true;
 }
 
 }	// namespace protocol

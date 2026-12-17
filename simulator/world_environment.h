@@ -15,6 +15,7 @@
 
 #include "base/core.h"
 #include "base/device.h"
+#include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
 #include "protocol/request_steps.h"
 #include "simulator/fake_model.h"
@@ -127,22 +128,27 @@ struct WorldEnvironment : Scheduler {
 
 // A node's machine and the lives of its process: what the world's faults change (power), what its process holds that
 // a restart loses, and the one way its devices hand it work later: for the life it is in, waiting while it is stopped.
+// Its process holds its node and the clients its device holds (ClientRoles), at endpoint Layout::client_of(id): they
+// share its core, its link and its power.
 struct Machine {
 	WorldEnvironment &w;
 	const int id;
 	std::unique_ptr<protocol::NodeIo> io;
 	std::unique_ptr<protocol::Node> protocol;
+	std::unique_ptr<protocol::NodeNetwork> client_io;	// its clients' way out
+	std::unique_ptr<protocol::ClientRoles> roles;
 	Power power = Power::up;
 	uint32_t incarnation = 0;	// 0: not started yet
 	uint64_t life = 0;		// bumped at power off and at start: what was scheduled for the old life does nothing
 	uint64_t t_ready = 0;		// when it last became ready
-	std::deque<protocol::Msg> held;		// came while stopped
+	std::deque<std::pair<int, protocol::Msg>> held;	// came while stopped, with the endpoint it came to (its node's, or
+							// its clients')
 	std::vector<std::function<void()>> on_resume;	// compute that waited while stopped
 	uint64_t moves = 0, refused = 0;	// of its protocols before this one
-	// the clients whose address its process knows: a datagram from one came to it directly, or a message
+	// the requesters whose address its process knows: a datagram from one came to it directly, or a message
 	// from one that a node which knew it passed on (the address goes with it: relayed_from), the runtime's
-	// Endpoint learns a client's address so, and only so (runtime/endpoint.h); forgotten when it restarts
-	std::set<int> clients_known;
+	// Endpoint learns a requester's address so, and only so (runtime/endpoint.h); forgotten when it restarts
+	std::set<int> requesters_known;
 	Rng cb;				// its compute side's draws (WorldConfig::cb_ms, WorldConfig::forgotten_answer)
 	// Its device's one core (base/core.h): the high work its protocol and its kernel's network work are charged
 	// (WorldEnvironment::core_cost), which its compute waits behind (FakeCompute); each event of its protocol (a message, a

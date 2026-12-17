@@ -80,8 +80,9 @@ def parser():
     ap = argparse.ArgumentParser(prog=PROG, description=package.__doc__.split("\n")[0])
     ap.add_argument("--stages", "-G", type=int, default=1)
     ap.add_argument("--P", type=int, default=1, help="shards a stage")
-    ap.add_argument("--replicas", type=int, default=1, help="replicas of each shard (N = replicas * G * P)")
-    ap.add_argument("--nodes", type=int, default=0, help="N, instead of replicas")
+    ap.add_argument("--replicas", type=int, default=1, help="replicas of each shard (N = replicas * G * P + 1: one "
+                    "more for the client's role)")
+    ap.add_argument("--nodes", type=int, default=0, help="N, instead of replicas (at least G * P + 1)")
     ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
     ap.add_argument("--division", default=None, metavar="F1,..", help="the layers divided so: stages 1 to G - 1's "
                     "first layers (default: the budget's division)")
@@ -103,9 +104,9 @@ def parser():
     ap.add_argument("--storage-ms", type=float, default=None, help="a node's storage's latency: each read or write "
                     "waits this long besides its bytes (default: the emulated device's, duo256m 0.5; else 0)")
     ap.add_argument("--fetch-mbs", type=float, default=0)
-    ap.add_argument("--timeout", type=float, default=600, help="seconds the clients have")
+    ap.add_argument("--timeout", type=float, default=600, help="seconds the requesters have")
     ap.add_argument("--dilation", type=float, default=1, metavar="D", help="emulated: the run D times slower than "
-                    "its devices: every node and client keeps the device's clock, the links are D times slower, and "
+                    "its devices: every node and requester keeps the device's clock, the links are D times slower, and "
                     "every time given (--timeout, --fault, --start) and reported is the device's (docs/emulator.md, "
                     "Time dilation)")
     ap.add_argument("--break-sum", type=int, default=0,
@@ -118,7 +119,7 @@ def parser():
     ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
                     help="emulated: the switches (src/emulator/network.py): star, one access switch; tree, leaf-spine, "
                     "ring, an access switch each domain of --domain-size nodes (the switches do not route "
-                    "multicast) and one for the clients")
+                    "multicast) and one for the requesters")
     ap.add_argument("--domain-size", type=int, default=None, metavar="D", help="not a star: the nodes in domains of "
                     "D in order, an access switch each (default P: a stage of a replica)")
     ap.add_argument("--spines", type=int, default=2, help="leaf-spine: the spine switches")
@@ -137,7 +138,7 @@ def parser():
     # emulated: the device's core not charged, its protocol and kernel running free as before item 122 (to compare)
     ap.add_argument("--no-core", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--bin", type=Path, default=BUILD,
-                    help="the directory of compute-node, client, model-check, model-info")
+                    help="the directory of compute-node, requester, model-check, model-info")
     ap.add_argument("--name", default="")
     ap.add_argument("--model", type=Path, default=MODEL)
     ap.add_argument("--report", type=Path, metavar="RUN_DIR", help="run nothing: the summary's report again from "
@@ -161,7 +162,7 @@ def options(argv=None, checking=True):
     if any(not 0 <= k < len(a.prompt) for k in a.start):
         sys.exit(f"{PROG}: --start: no such request")
     S = a.stages * a.P
-    a.N = a.nodes or a.replicas * S
+    a.N = a.nodes or a.replicas * S + 1
     a.slept = True              # the padding (report_dir: a past run's, as it recorded it)
     a.cpus_why = "given"
     if any(s.split("=")[0] == "chunk_len" for s in a.set):
@@ -172,12 +173,12 @@ def options(argv=None, checking=True):
         sys.exit(f"{PROG}: --break-sum 1 with P {a.P}: two parts added the other way round give the same bits, "
                  f"nothing is broken (--break-sum 2)")
     if a.emulate and a.N + len(a.prompt) > MAX_EMULATED:
-        sys.exit(f"{PROG}: {a.N} nodes and {len(a.prompt)} clients: more than {MAX_EMULATED} processes "
+        sys.exit(f"{PROG}: {a.N} nodes and {len(a.prompt)} requesters: more than {MAX_EMULATED} processes "
                  f"needs the owner's approval")
     if not a.emulate and a.N > MAX_NODES:
         sys.exit(f"{PROG}: {a.N} node processes: more than {MAX_NODES} needs the owner's approval")
-    if a.N < S:
-        sys.exit(f"{PROG}: {a.N} nodes for {S} shards")
+    if a.N < S + 1:
+        sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S + 1} at least, one for the client's role")
     a.faults = faults(a.fault, a.N)
     node_mem(a)
     if a.graph_cap is not None and a.graph_cap != "none":
@@ -244,7 +245,7 @@ def switches(a):
         a.domain_size = a.P
     if a.domain_size < 1:
         sys.exit(f"{PROG}: --domain-size: at least 1")
-    domains = -(-a.N // a.domain_size)        # a switch each, and one for the clients
+    domains = -(-a.N // a.domain_size)        # a switch each, and one for the requesters
     if domains < 2:
         sys.exit(f"{PROG}: --topology {a.topology}: {domains} domain of {a.domain_size} nodes ({a.N} nodes): two at "
                  f"least (one: star)")

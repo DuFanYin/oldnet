@@ -42,6 +42,7 @@ struct Directory {
 
 	// The nodes other than this one, by number. q is a shard of the layout, g a stage.
 	const std::vector<int> &holders(int q) const;	// ready on shard q
+	const std::vector<int> &nodes_on(int q) const;	// on shard q, ready or not
 	std::vector<int> stage_holders(int g) const;	// ready on a shard of stage g
 	// The neighbours of shard q: the nodes on the shards it exchanges values with (Layout::neighbour_shards), those
 	// the directory has there and those whose home is there (how an empty directory starts). A node is on a

@@ -46,7 +46,13 @@ class MadeUp(unittest.TestCase):
             (d / "node0.log").write_text(counts(9.0, 0) + "   1.0 node 0: loaded shard 0 (layers 0-1, 0.10 GiB read) "
                                                           "in 2.0 s\n")
             (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1))
-            (d / "client0.out").write_text("tokens 1 2 3\nms 1000.0 1500.0 2000.0\nrecomputations 0 assigns 1\n")
+            # the client's lines in the logs of the nodes whose devices held it: node 2's, then node 1's after it
+            (d / "node2.log").write_text("   0.5 client 5: request 1: begins on node 2 with 0 tokens, attempt 1\n"
+                                         "   1.5 client 5: request 1: shard 1 has no node: assigns node 0\n")
+            (d / "node1.log").write_text((d / "node1.log").read_text() +
+                                         "   2.5 client 4: request 1: begins on node 1 with 2 tokens, attempt 1\n"
+                                         "   3.0 client 4: request 1 is recomputed, attempt 2 from step -1\n")
+            (d / "requester0.out").write_text("tokens 1 2 3\nms 1000.0 1500.0 2000.0\n")
             seen = {"took": 3.0, "pending": [[5.0, "kill", 1]], "crashed": [1], "oom": [], "unanswered": [1],
                     "started": [[0, 1], [1, 2]], "memory": None, "noise": [{"tag": "requests", "other_cpu": 0.01,
                                                                            "threads": []}]}
@@ -55,6 +61,7 @@ class MadeUp(unittest.TestCase):
         self.assertFalse(ok)
         text = "\n".join(lines)
         self.assertIn("request 1 (4 prompt tokens, p0): same; first token after 1000 ms, then 0.50 s a token", text)
+        self.assertIn("recomputations 1, shards assigned 1, clients on nodes 2, 1", text)
         self.assertIn("nodes' WRONG lines: 1 (first:    1.0 node 1: WRONG partial sum)", text)
         self.assertIn("nodes that ended by themselves: [1]", text)
         self.assertIn("nodes that did not write their counts when asked at the end (theirs below are older): 1", text)

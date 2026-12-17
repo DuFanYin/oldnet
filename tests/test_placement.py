@@ -31,21 +31,21 @@ def stages(N, S, P):
 
 
 class Common:
-    def assert_placed_once(self, slot, N, clients, total):
+    def assert_placed_once(self, slot, N, requesters, total):
         self.assertEqual(len(slot), N)
         self.assertNotIn(None, slot)
         self.assertEqual(len(set(slot)), N, "two nodes in one of the emulator's nodes")
         for s in slot:
             self.assertTrue(0 <= s < total)
-            self.assertFalse(N <= s < N + clients, "a node in a client's place")
+            self.assertFalse(N <= s < N + requesters, "a node in a requester's place")
 
 
 class Place(unittest.TestCase, Common):
-    def check(self, cpus, N, S, P, clients):
+    def check(self, cpus, N, S, P, requesters):
         core_of = host64()
-        cpu, total, _ = slots(cpus, core_of, N + clients)
-        slot, most = place(cpu, N, S, P, clients)
-        self.assert_placed_once(slot, N, clients, total)
+        cpu, total, _ = slots(cpus, core_of, N + requesters)
+        slot, most = place(cpu, N, S, P, requesters)
+        self.assert_placed_once(slot, N, requesters, total)
         worst = 0
         for g, ns in stages(N, S, P).items():
             on = {}
@@ -57,7 +57,7 @@ class Place(unittest.TestCase, Common):
         return slot, most
 
     def test_seven_threads_one_per_core(self):
-        # 240 nodes of 14 stages of 16 and a client on 7 threads: no rows more than needed
+        # 240 nodes of 14 stages of 16 and a requester on 7 threads: no rows more than needed
         cpus = parse_list("1-7")
         _, total, share = slots(cpus, host64(), 241)
         self.assertEqual(total, 245)

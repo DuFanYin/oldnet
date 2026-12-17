@@ -1,8 +1,8 @@
 // The layout of a run: the shards, the nodes, each one's domain and what it stores. No model, no addresses; a
 // node's link is Link's (link.h), the settings Settings' (settings.h).
 //
-// A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. Every node is always on
-// a shard; with its memory empty it loads its home shard, n mod S.
+// A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. A node is on a shard, or on none while it
+// holds a request's client (protocol/succession.h); with its memory empty it loads its home shard, n mod S.
 //
 // A domain is a set of nodes that fail together and that a multicast reaches: the nodes under one access switch
 // (docs/protocol.md). Each node's is a fact of the network, given (the plan's node lines, the simulation); one
@@ -29,14 +29,27 @@ struct Layout {
 	std::vector<int> table_stages{ 0 };
 	bool reads_tables(int g) const { return std::find(table_stages.begin(), table_stages.end(), g) != table_stages.end(); }
 
+	// The endpoints of a run, the one place that says what a number stands for: the nodes are 0 .. N - 1; the client
+	// node n's device holds (a request's, the role a node takes on: protocol/succession.h) is N + n; a requester (who
+	// asks a request and takes its tokens, outside the nodes) is any number from 2N on
+	bool is_node(int e) const { return e >= 0 && e < N; }
+	bool is_client(int e) const { return e >= N && e < 2 * N; }
+	bool is_requester(int e) const { return e >= 2 * N; }
+	int client_of(int n) const { return N + n; }	// the client node n's device holds
+	int device_of(int e) const { return is_node(e) ? e : is_client(e) ? e - N : -1; }	// its node (-1: a requester)
+
 	int home(int n) const { return n % S; }
 	// Each node's domain (by node), set once the shards, the nodes and `store` are, and with them what each node
 	// stores: its home shard; then, along its rank, the shards of the stages after its home's of which no home node
 	// is in its domain (a copy of each where they have none), up to `store`; short of that, the shards after its
 	// home in order (as with one domain). The stages' nodes of one domain each give the same shards their copies.
 	void set_domains(std::vector<int> by_node);
-	// node n's domain (-1: a client, or a node the layout does not place)
-	int domain_of(int n) const { return n >= 0 && n < N && n < (int)domains.size() ? domains[n] : -1; }
+	// endpoint e's domain: its device's (a client's is its node's); -1: a requester, or a node the layout does not place
+	int domain_of(int e) const
+	{
+		const int n = device_of(e);
+		return n >= 0 && n < (int)domains.size() ? domains[n] : -1;
+	}
 	bool same_domain(int a, int b) const { return domain_of(a) >= 0 && domain_of(a) == domain_of(b); }
 	bool several_domains() const { return several; }	// more than one: a multicast does not reach every node
 	// a multicast from node a reaches x: x is in a's domain (with one domain: always)

@@ -61,6 +61,17 @@ then `Gone` when the client judges the node gone), `RS` restarts (`Up`), `HB` ti
 not hear a node that is up itself (`Hide`/`Show`), and the client may hold up to `S` stale records.
 Checkpoints at the steps in `CP` (node `i` stores seats `i mod G*P` and `i+1 mod G*P`).
 
+The client is a role that a node holds, and when it stops another node takes the role over
+(`Replace`, at most `CR` times; `CR` is a definition, 0, so that every configuration without it is
+the model as before, and a configuration sets it with `CR <- CROne`). The new client has only what
+it rebuilds from the nodes: the request and its tokens (every node holds them), the attempt with
+its start, common checkpoint and second level (told to the nodes, which keep the greatest), and the
+progress its first view shows. It has no stale records, no dead ends remembered, no floor, and of a
+node it hears only through a neighbour it knows that it is there, not its checkpoints. A take-over
+is a fault like a kill: the restarts since it count from zero, and the rank counts it with the
+other faults. Where the new client sits in the network, and which node takes the role, are not
+modelled here (`spec/succession/` checks that).
+
 Each Python `emit(...)` site is one action. Like the Python, every successor is put in canonical
 form: `Canon` is the Python `canon()`, and every action assigns `nodes'` through `Emit`/`EmitMay`.
 
@@ -263,6 +274,13 @@ the world's 26841150 states.
 | `props-p1-n3f1-cp01` | `p1-n3f1-cp01` | every property holds, `Live` and `IdealLive` too (before item 137: violated at a stall state, as they must be where Z2 is; 1801801 states seen) | 3519984 | 26 min 25 s (8 workers) |
 | `safety-p1-n3f1-cp01` | `p1-n3f1-cp01` | the safety part over every state (`SpecP`: `Safe`, the checks with `NoZ2` now, `NoCycle`, `IdealSafe`): all hold | 3519984 | 4 min 31 s (lane B) |
 | `props-A-n5f1-cp1` | `A-n5f1-cp1` | every property holds, `Live` and `IdealLive` too (the final temporal check 1 min 40 s; depth 64) | 19642266 | 2 h 03 min (18 workers) |
+| `client-safety-p1-n3f1-cp01` | `p1-n3f1-cp01` with one take-over (`CR <- CROne`) | the safety part (`SpecP`): `Safe`, the checks, `NoCycle`, `IdealSafe`: all hold | 8304923 | 27 min 30 s (8 workers) |
+| `client-props-p1-n3f1-cp01` | the same | every property holds, `Live` and `IdealLive` too | 8304923 | 1 h 08 min (8 workers) |
+
+With `CR` at its default 0 the model is the one before the take-over was added: `p1-n3f1-cp01` has
+3273813 states, as above. The take-over's first run found the rank written without it (`NoCycle`
+violated in 62 states: a take-over clears `cc` and the rank fell); a take-over is now a fault in
+the rank's first term, and `NoCycle` holds.
 
 **Deliberately broken variants.** Each swaps one definition in its cfg (`Op <- Broken`, the broken
 definitions are at the end of `SysModel.tla` and `SysProps.tla`) and must be caught. All were run
@@ -287,6 +305,7 @@ that world: it changes nothing reachable there.
 | `cp_fetchbad` | `FetchingCounts <- FetchingCountsBad` | `brk-fetchbad` (`p1-n3f1j2l2-cp0`) | **not caught**: the same states (112479); before item 137 also the same in `p1-n3f1r1-cp1` and `p1-n3f1-cp01`, and nothing in `A-n5f1-cp1`'s first 3.3M states (stopped) |
 | `c4attbad` | `StartFloor <- NoFloor` | `brk-c4attbad` (`p1-n3f1-cp012`) | **not caught**: 26844006 states, 2856 more than the correct rules', none failing a check, `NoCycle` included (34 min 42 s, lane B). Before item 137, without `NoCycle`: not caught, the same states, in `p1-n3f1-cp012` and `p1-n3f1-cp01` |
 | `cp_noback` | `StartFloor <- NoFloor`, `QuietFloor <- NoFloor` | `brk-noback` (`p1-n3f1-cp012`) | **not caught**: 26844006 states, the same as `brk-c4attbad`'s, none failing a check (35 min 05 s, lane B). Before item 137, without `NoCycle`: not caught, the same states, in `p1-n3f1-cp012` and `p1-n3f1-cp01` |
+| (the take-over) | `Replace <- ReplaceLagging`: the new client's tokens from a node one poll behind | `brk-replacelag` (`p1-n3f1-cp01` with one take-over, MOD=SysProps) | `IdealSafe` violated, 8-state trace (4 s) |
 | `needchainbad` | `GroupHolds <- GroupHoldsAny` | `brk-needchainbad` (`A-n5f1-cp1`) | `NoZ2` violated, 27-state trace, after 3005626 states (9 min 23 s, 12 workers); before item 137 stopped after one minute, not decided |
 | item 137, the code before it | `CTop <- CTopNoSaid`, `CTopK <- CTopNoKeep` | `brk-137old` (`p1-n3f1-cp01`) | `NoZ2` violated, 16-state trace (13 s) |
 | item 137, the nodes' progress not counted | `CTop <- CTopNoSaid` | `brk-137nosaid` (`p1-n3f1-cp01`), `-n4f2` (`p1-n4f2-cp1`), `-h1` (`p1-n3f1h1-cp1`), `-s1` (`p1-n3f1s1-cp1`) | **not caught**: the same states in all four (3273813, 23715904, 501263, 552872) |

@@ -84,8 +84,6 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--no-pulls") o.net.no_pulls = true;
 		else if (a == "--done-at-once") o.done_at_once = true;
 		// the run
-		else if (a == "--delegate") o.delegate = num();
-		else if (a == "--second") o.second = num();
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--verbose") o.verbose = true;
 		else if (a == "--judge") o.judge = true;

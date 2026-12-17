@@ -1,5 +1,5 @@
 // The plan of a run (src/experiments/run/ writes it): the layout, a node's link and the settings, the model, where
-// each node listens, and the device it emulates. Every node and client of the run reads the same file.
+// each node listens, and the device it emulates. Every node and requester of the run reads the same file.
 //
 //   model <gguf>             the model; every shard is read from it
 //   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (disk_storage.h)
@@ -66,7 +66,9 @@
 //                            process keeps the device's clock, d times slower than the host's from log_t0
 //                            (base/clock.h, RunClock; needs log_t0; absent: 1, the host's clock)
 //
-// A client has an id >= N and is not in the plan: nodes learn its address from its datagrams.
+// The endpoints (protocol/layout.h): node n listens where its node line says; the client endpoint of its device
+// (Layout::client_of, N + n) at the same address, its port + CLIENT_PORT_OFFSET (plan_address); a requester (2N on) is
+// not in the plan: nodes learn its address from its datagrams (endpoint.h).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -106,6 +108,14 @@ struct RunPlan {
 };
 
 RunPlan read_plan(const std::string &path);
+
+// A client endpoint's port, its node's + this (TCP and UDP; after the shard server's, FETCH_PORT_OFFSET, and the rows',
+// ROWS_PORT_OFFSET: runtime/node/)
+constexpr int CLIENT_PORT_OFFSET = 3000;
+
+// endpoint e's address as the plan gives it: a node's, or the client endpoint of a node's device; false: a requester's
+// (learnt) or no endpoint
+bool plan_address(const RunPlan &p, int e, std::string &ip, int &port);
 
 // stage g's multicast address
 std::string multicast_group(int g);

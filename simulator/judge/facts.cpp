@@ -78,11 +78,7 @@ const NodeRequest *Facts::usable_state(int x, uint32_t req_id, uint64_t attempt)
 
 uint64_t Facts::top_attempt(uint32_t req_id) const
 {
-	uint64_t top = 0;
-	for (const World::WorldClient &cl : clients)
-		if (cl.c && cl.c->req_id == req_id)
-			top = std::max(top, cl.c->attempt());
-	return top;
+	return sim.client_tally(req_id).attempt;
 }
 
 // the step after which a compute side's state of the request is, by its position (-1: the empty state; -2: none)
@@ -102,9 +98,9 @@ int32_t Facts::step_of(uint32_t req_id, int32_t n_past) const
 int32_t Facts::bound(uint32_t req_id, uint64_t attempt) const
 {
 	int32_t b = last_stage_step(req_id, attempt);
-	for (const auto &cl : clients)
-		if (cl.c && cl.c->req_id == req_id && cl.c->attempt() == attempt)
-			b = std::max(b, cl.c->common().common());
+	for (const Client *c : sim.clients_of(req_id))
+		if (c->attempt() == attempt)
+			b = std::max(b, c->common().common());
 	return b;
 }
 
@@ -212,16 +208,15 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 	// who reaches whom, both running (FakeNetwork::reach_sets)
 	const std::vector<std::vector<uint64_t>> reach_bits = net.reach_sets();
 	auto reach_ = [&](int a, int b) { return sim.running(a) && sim.running(b) && (reach_bits[a][b / 64] >> (b % 64) & 1); };
-	// the clients of the request: what they have, and the nodes that reach one of them (a node of stage 0
-	// asks its client for the request and its tokens)
+	// the clients of the request the devices hold: what they have, and the nodes that reach one of them (a node of
+	// stage 0 asks its client for the request and its tokens)
 	std::vector<char> reaches_client(N, 0);
 	size_t client_tokens = 0;
-	for (size_t i = 0; i < clients.size(); i++)
-		if (clients[i].c && clients[i].c->req_id == req_id) {
-			client_tokens = std::max(client_tokens, clients[i].c->tokens().out().size());
-			for (int x = 0; x < N; x++)
-				reaches_client[x] = reaches_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && net.reach(x, lay.N + (int)i));
-		}
+	for (const Client *c : sim.clients_of(req_id)) {
+		client_tokens = std::max(client_tokens, c->tokens().out().size());
+		for (int x = 0; x < N; x++)
+			reaches_client[x] = reaches_client[x] || (on(x) >= 0 && lay.first_stage(on(x)) && net.reach(x, c->id));
+	}
 	auto client_reached = [&](int x) { return reaches_client[x] != 0; };
 	// the rows of the tables stage g reads, for node x: none read, held, or from a node that holds them
 	// (runtime/node/rows.h: a connection, no relay)

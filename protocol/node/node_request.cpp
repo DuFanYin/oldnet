@@ -7,6 +7,25 @@ using namespace base;
 
 namespace protocol {
 
+int32_t NodeRequest::tokens_held() const
+{
+	if (shape.M() < 1)
+		return 0;
+	int32_t k = 0;
+	const std::map<int32_t, KeptToken> &ys = kept.tokens();
+	for (auto it = ys.lower_bound(shape.M() - 1); it != ys.end() && it->first == shape.M() - 1 + k; ++it)
+		k++;
+	return k;
+}
+
+std::vector<int32_t> NodeRequest::tokens_in_order() const
+{
+	std::vector<int32_t> out;
+	for (int32_t k = 0, n = tokens_held(); k < n; k++)
+		out.push_back(kept.token_of(shape.M() - 1 + k));
+	return out;
+}
+
 // ---- Who pushes
 //
 // Pushing, by the records: one node of a shard pushes each value (Settings::pushers; a slice two: pushers_of): of
@@ -185,7 +204,7 @@ bool NodeRequest::pushes_here(int x, bool output, const NodeFacts &node) const
 
 bool NodeRequest::pusher_of(int x, const ValueName &n, const NodeFacts &node) const
 {
-	return x >= 0 && x < node.lay.N && node.directory[x].shard >= 0 && node.roles().makes(node.directory[x].shard, n) &&
+	return node.lay.is_node(x) && node.directory[x].shard >= 0 && node.roles().makes(node.directory[x].shard, n) &&
 	       pushes_to(x, n, node.id, node);
 }
 

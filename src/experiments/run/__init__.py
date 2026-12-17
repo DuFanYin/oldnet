@@ -4,14 +4,15 @@
   docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
-Writes the plan (runtime/run_plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P
-nodes (compute-node, each logging to node<i>.log through a pipe the run writes, its storage in n<i>/),
-waits until every node says it is ready, then starts one client (client) per prompt, all at once. Faults are
-given in seconds after the clients start, of a node I or a set of them (0-3,7, as the simulation's):
+Writes the plan (runtime/run_plan.h) to runs/runtime/<stamp>-<name>/, starts the N = replicas * G * P + 1
+nodes (compute-node, each logging to node<i>.log through a pipe the run writes, its storage in n<i>/; the one more
+takes a request's client role: protocol/succession.h), waits until every node says it is ready, then starts one
+requester (requester) per prompt, all at once. Faults are given in seconds after the requesters start, of a node I or
+a set of them (0-3,7, as the simulation's):
   kill:I@T      node I killed (SIGKILL)
   restart:I@T   node I started again: its storage is kept (a new incarnation, memory empty)
   stop:I@T1-T2  node I stopped (SIGSTOP) from T1, continued (SIGCONT) at T2
-When the clients end, every node is asked for its counts (SIGUSR1; the run waits until each has written
+When the requesters end, every node is asked for its counts (SIGUSR1; the run waits until each has written
 them, and names those that did not) and killed. A run passes when every request got the tokens of the
 same model split over P ranks of one process (model-check --gen: every layer split as the nodes split it,
 the prompt cut into the same steps, each rank with a node's threads, runs/ref/runtime/, made again for another
@@ -25,10 +26,11 @@ division line), not as the budget does, to compare. A plan whose sockets ask mor
 thread count is part of the bits: ggml's attention for one token over 512 positions or more splits the work
 by threads, and adds the threads' parts in an order that depends on how many there are. With --stops the faults leave
 a shard no node can serve (analysis.survival_odds --draw ... --want infeasible): the run passes when every
-request ends at the clients' --timeout with fewer tokens than asked for, each of them the reference's.
+request ends at the requesters' --timeout with fewer tokens than asked for, each of them the reference's. What the
+requests' clients did (recomputations, shards assigned, take-overs) is read from the nodes' logs.
 
 Where the processes run: on this host as they are (every node at this host's address), or with
---emulate DEVICE on the emulator (src/emulator/, docs/emulator.md; needs root): every node and client in a
+--emulate DEVICE on the emulator (src/emulator/, docs/emulator.md; needs root): every node and requester in a
 network namespace and cgroup of its own with the device's memory (--node-mem), on one switch (or as
 --topology puts them: placement.domains_of()) with the
 device's link (100 Mbit for duo256m; --loss), its CPU, memory and storage charged as the device's (the
@@ -41,7 +43,8 @@ steps end late). Checked before the nodes start; network.json says which process
 in which of the emulator's nodes. Emulated, the run itself (its polling, MemoryWatch) is pinned to the container's CPUs
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 644 processes emulated,
-nodes and clients (the owner approved 512 nodes on 2026-12-11, 640 on 2026-12-15, and up to 4 clients).
+nodes and requesters (the owner approved 512 nodes on 2026-12-11, 640 on 2026-12-15, and up to 4 requesters, then
+clients).
 --emulate takes a device (duo256m), or host (the network only). --dilation D runs the system D times slower than its
 devices, every process on the device's clock and the links D times slower (docs/emulator.md, Time dilation): every
 time given and reported is the device's.
@@ -75,8 +78,10 @@ REF = ROOT / "runs" / "ref"
 RUN_REF = REF / "runtime"
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
+REQUESTER_PORT_OFFSET = 4000    # requester k at BASE_PORT + this + k: after a node's port + 1000, 2000, 3000 (its shard
+                                # server, its rows, its client endpoint: runtime/)
 MAX_NODES = 32
-MAX_EMULATED = 1124      # processes: nodes and clients (the owner approved 1120 nodes, 12-17)
+MAX_EMULATED = 1124      # processes: nodes and requesters (the owner approved 1120 nodes, 12-17)
 MIB = 1 << 20
 
 

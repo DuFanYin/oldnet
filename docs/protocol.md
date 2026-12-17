@@ -1,17 +1,17 @@
 # The protocol
 
-This page explains how the nodes and the clients keep a request going while nodes die, pause, come back, or are cut off from the network. Every rule is in `protocol/`: a node's in `protocol/node/`, a client's in `protocol/client/` ([What is on a node, and on a client](#what-is-on-a-node-and-on-a-client)). The same code runs in the simulator ([simulation.md](simulation.md)) and in the real processes ([system.md](system.md#code)). What failures cost on 240 nodes is in [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
+This page explains how the nodes keep a request going while nodes die, pause, come back, or are cut off from the network, the request's client among them: the client is a role that one node's device takes on. Every rule is in `protocol/`: a node's in `protocol/node/`, a client's in `protocol/client/`, a device's clients in `protocol/device/`, a requester's in `protocol/requester/` ([What is on a node, and on a client](#what-is-on-a-node-and-on-a-client)). The same code runs in the simulator ([simulation.md](simulation.md)) and in the real processes ([system.md](system.md#code)). What failures cost on 240 nodes is in [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
 
 The whole protocol rests on four things:
 
 - **One data rule:** every value has a name, and a value can be taken from anyone who has it.
 - **Two decisions:** *assign* a node to a shard that has none, and *recompute* a request when some shard has lost its state.
-- **One decision maker:** the request's client makes both decisions.
-- **One timeout:** a node not heard of for `gone_ms` is taken to be gone.
+- **One decision maker:** the request's client makes both decisions. It is a role, not a machine of its own: a node's device holds it, and when that device fails, another node takes it over ([The client's role](#the-clients-role)).
+- **One timeout:** a node, or a request's client, not heard of for `gone_ms` is taken to be gone.
 
 Everything else on this page makes recovery faster. None of it is needed for the tokens to be right.
 
-The page is in four parts: what guarantees the tokens; the structure (what each party holds, the values, and the evidence a node or client acts on); what nodes and clients do; and the mechanisms that make it fast.
+The page is in four parts: what guarantees the tokens; the structure (what each party holds, the values, and the evidence a node or client acts on); what nodes and clients do, and which node holds a request's client; and the mechanisms that make it fast.
 
 ## What keeps tokens right
 
@@ -27,19 +27,21 @@ So a mistake in any other rule costs time, never a wrong token. Every run of the
 
 ## What each party holds
 
-**A node** is always on exactly one shard: its home shard when its memory is empty, another only when a client assigns it. It holds:
+**A node** is on one shard: its home shard when its memory is empty, another only when a client assigns it; on none while its device holds a request's client. It holds:
 
 - the shard's weights, loaded from its storage or fetched from a node that stores it;
 - its **storage**, which outlives the process: a few shards, and checkpoints;
-- for each request: its state, the values it made or took, the tokens it has, and the request's attempt number;
+- for each request: the request itself, its state, the values it made or took, the tokens it has, and the request's attempt number;
 - its **record**, which tells the others what it is doing;
 - its **directory**, what it knows of the others' records.
 
-**A client** holds the request, the tokens it has collected, and its **view** of the nodes: each node's newest record and when it last heard of it.
+**A client** holds the request, the tokens it has collected, and its **view** of the nodes: each node's newest record and when it last heard of it. Everything it needs to begin, every node has, so any node can become it.
+
+**A requester**, outside the nodes, sends the request and takes the tokens. It decides nothing, and whether the request is answered does not depend on it.
 
 ## Records and the directory
 
-**A node's record** is written by the node alone. It says which shard the node is on, whether it is ready, and, for each request, its attempt, its last step done, whether its state is usable, and the step it knows the last stage has done. It carries a **version** that grows with every change and every restart: 64 bits, with the node's incarnation (kept in its storage) in the high half and the changes since in the low half. Every decision is made from records; there is nothing else to agree on.
+**A node's record** is written by the node alone. It says which shard the node is on (none while its device holds a client), whether it is ready, and, for each request, its attempt, its last step done, whether its state is usable, the step it knows the last stage has done, and how many of the request's tokens it has. A request that is over is listed as over and nothing else, so that the end of a request spreads with the records, also to nodes its client does not reach. It carries a **version** that grows with every change and every restart: 64 bits, with the node's incarnation (kept in its storage) in the high half and the changes since in the low half. Every decision is made from records; there is nothing else to agree on.
 
 **Neighbours.** Every poll period a node tells its record to its **neighbours**, the nodes of the shards it exchanges values with: its own stage, the same rank in the stages before and after (the last stage and stage 0 count as adjacent), and its partner for the output head. It also tells it to anyone who asks. A node that becomes ready tells its neighbours at once (`REC_READY`), and they answer at once with their records, so the nodes that push to it learn of it within a round trip.
 
@@ -89,14 +91,15 @@ Nodes and clients act on evidence. The principle: **a conclusion is drawn from w
 
 ## What a node does
 
-A node does six things. Each is stated once, for every row of the value table.
+A node does seven things. Each is stated once, for every row of the value table.
 
-- **Stay on one shard.** A node is always on one shard: its home shard when its memory is empty, another only when assigned.
+- **Stay on one shard.** A node is on one shard: its home shard when its memory is empty, another only when assigned; on none while its device holds a client.
 - **Compute.** A ready node that holds a request's state after step i − 1 and has step i's input computes step i. Every node of the shard does so; none waits for another. Stage 0's input is the step's tokens; every other stage's input is what the stage before hands on. Stage 0 starts step i only once the last stage has done step i − `steps_in_flight` (`chunks_in_flight` for a prompt's chunks).
 - **Keep.** A node keeps what it made until the kept-until column says it may go, and what it took until it has used it.
 - **Tell.** A node tells its record every poll period to its neighbours, and to anyone who asks.
 - **Pull.** A node missing a value it needs pulls it by name (below). A node asked for a value gives it, or what stands in for it; if it has neither, it answers with its record.
 - **Follow the attempt.** A request has an **attempt** number, carried by every message about it. A node that sees a greater attempt takes it and computes the request again from that attempt's start: the empty state, or the checkpoint the attempt starts from. Tokens are kept, since a token does not depend on the attempt it was made in.
+- **Take the client's role.** A node that has heard of no client of a request for long enough, and can be spared from its shard, takes the request's client role over; it yields it to a client before it in the request's order ([The client's role](#the-clients-role)).
 
 A step waiting at an all-reduce does not hold up another request's step. That is what keeps several requests from waiting on each other in a circle.
 
@@ -126,7 +129,7 @@ Things that need one copy (a value's pieces, a checkpoint, a whole state) are as
 
 ## Attempts and the client's two decisions
 
-The client hands the request to stage 0 and pulls the tokens it lacks by name. Everything else it does serves the two decisions.
+The requester sends the request to every node ([The requester](#the-requester)). The client takes the tokens the last stage pushes it, pulls those it lacks by name, and hands them on to the requester. Everything else it does serves the two decisions.
 
 ### Polling and the view
 
@@ -135,6 +138,7 @@ Every poll period the client polls every node for its record. From the answers i
 - **Back-off.** A gone node is polled only every 2, 4, 8 … periods, up to `backoff_max`; every period again once anyone hears of it, or while a pending decision depends on it.
 - **Quiet nodes.** A node not heard of for two poll periods is **quiet**. A decision that would undo something (an assignment, a fetch, a recomputation) uses only recent evidence, so what depends on a quiet node waits until it is heard of again or is gone. Otherwise a recomputation could start from a checkpoint that only a quiet node holds, and that nobody can get once it is gone.
 - **Only when something was heard.** The client decides only in a period in which some node answered its latest poll. A client that hears nobody is the one cut off.
+- **What a poll carries.** Each poll tells the node its place in the request's order of succession ([The client's role](#the-clients-role)), and carries the tokens from the first that the node's record says it lacks. So every node has the request's tokens up to its last poll.
 - **Asking the neighbours** (`ask_neighbours`). Of a node it has not heard from for two poll periods, the client asks the node's neighbours. A neighbour that heard from it within `gone_ms` keeps it there. So a cut between the client and a few nodes costs neither an assignment nor a recomputation while those nodes keep working. The answers are dated from the poll they answer, not from when they arrive.
 
 ### Assign
@@ -142,6 +146,7 @@ Every poll period the client polls every node for its record. From the answers i
 A shard with no node on it (none ready, none loading it, every node last seen on it gone) is given a node. Which node:
 
 - never the node **farthest on** for some request on its own shard: that node stays where it is, so the shard's progress is not lost;
+- never a node whose device holds a client: its record has it on no shard;
 - preferably one whose storage holds the shard; then one in a domain where the shard has no node; then one in the domain holding most of the shard's stage; then the lowest-numbered.
 
 The assignment names a node to fetch the shard from, if needed. The node checks before it leaves (`assign_guard`): it refuses if its record has changed since, or if it holds a state that the node named to stay is not farther on than. Its refusal carries its current record, and the client decides again with it. So the farthest node of a shard never leaves, whatever several clients believe at once. A lost assignment shows in the node's later answers, and the shard is decided again.
@@ -155,8 +160,50 @@ A shard is no longer needed once a node of its stage has done the request's last
 ### The rest of a request's life
 
 - A client that sees a greater attempt of its request than its own, because another client took the request over, follows it.
-- A request no client asked about for `expire_s` is dropped.
-- A client that has every token says so in its polls (`POLL_DONE`). The nodes then let the request's state, values and checkpoints go, and keep only its tokens until it expires.
+- A request no client asked about for `expire_s` is dropped. A requester's messages do not count.
+- A client that has every token says so in its polls (`POLL_DONE`). The nodes then let the request's state, values and checkpoints go, and keep only its tokens until it expires. A node's record lists the request as over, so the nodes the client does not reach learn it from their neighbours. Once every node not gone has answered since, the client is done, and its node goes back to its shard.
+
+## The client's role
+
+A request's client is a role, not a machine of its own. It holds nothing that the nodes lack: every node has the request and its tokens, its attempt, and the common checkpoint and the level below as the client told them; the view is made again every period; and what a client remembers beyond that (the dead ends, the assignments under way) costs time when lost, never a wrong token. So any node can become a request's client. It leaves its shard, keeping the shard's weights in memory, and its device holds the client beside its node. Who holds the role is decided in `protocol/succession.h`; the node's side is in `protocol/node/` (`node_records.cpp`, `node.cpp`, `membership.cpp`), the device's in `protocol/device/`.
+
+### Endpoints
+
+A device has two endpoints: its node, n, and the client endpoint, N + n (`Layout::client_of`). One device may hold the clients of several requests, all at its client endpoint: every message to a client endpoint names its request, and the device gives it to that request's client alone. A requester is an endpoint from 2N on (`Layout::is_requester`). A client endpoint's address is its device's; a requester's is learnt from what it sends.
+
+### The order of succession
+
+Each request puts the N nodes in one order, fixed by the request's number (`succession_before`), the same on every node and client. Different requests have different orders, so their clients fall on different devices.
+
+A node can be **spared** for the role when leaving its shard loses nothing (`Membership::spare`): it is on no shard, or by the guard's own rule another node of its shard stays. Of the nodes its own records have on the shard and that it heard from within `gone_ms`, the one farthest on stays for each request (the lowest-numbered of those as far; with no request there, the lowest-numbered), and every other can be spared. Each node judges on its own records, so two nodes cannot each count on the other to stay.
+
+A node's **place** is how many nodes that can be spared come before it in the order. The client tells each node its place in every poll, as its view has the nodes (`succession_places`). A node told no place yet takes it from the layout (`layout_place`): every node on its home shard, none holding a state, so the lowest-numbered node of each shard stays and the nodes from S on can be spared. At a request's start that is what its client would tell.
+
+### Taking the role over
+
+A node that has a request whole and not over takes its client role over when it can be spared and has heard of no client of the request (directly, or through other nodes) for `gone_ms` plus its place times a **poll round** (`RequestClients::takes_over_at`). A request that came from its requester and of which no client has been heard has no client to be judged gone: its node at place 0 takes the role at once, and the others wait their places only.
+
+A poll round (`poll_round_ns`) is how long a node waits for each node before it. The one before acts on its tick, and its first poll goes to the N nodes one after another through its device's core and up its link, then a link's delay on. So by a node's time, the first poll of any node before it that took the role has reached it. The round follows from the layout, the link and the settings; it is not set.
+
+Taking the role over, the node leaves its shard as for an assignment: its states go, and its storage and the shard's weights stay. Its record has it on no shard, so no client assigns it. Its device makes the client from what the node has (`ClientStart`: the request and its tokens, the attempt, the common checkpoint and the level below). The client polls at once and decides as any client does: on a view, and only in a period in which a node answered its latest poll.
+
+When the client's node and a shard's last node fail together, the role is taken over first (after about `gone_ms`), and the new client then assigns the shard.
+
+### Two clients: yielding
+
+A judgement by time can be wrong: a client cut off or stopped for `gone_ms` is still there when another takes over. Two clients of one request are safe: a node leaves its shard only for one farther on than itself, whatever several clients believe, and a client that sees a greater attempt follows it. The two meet when one polls the other's node. A node whose device holds the client and that hears a poll from a client before it in the order **yields**: its client ends, and the node goes back to its shard. Its weights are still in memory, so it is ready at once, as when a load ends. A poll from a client after it in the order changes nothing, so the role settles on one client and never swings back.
+
+A node whose device holds no client any more, because its clients yielded or were done, is back on the shard of its weights: ready if they are loaded, loading them if not.
+
+### The requester
+
+The requester (`protocol/requester/`) is the one who asks, outside the nodes. It sends the request to every node, reliably: any node may become its client, and stage 0 computes from it. It takes the tokens the client hands on, and pulls those it lacks by name from the client it last heard from and from a few nodes, since every node has them. It decides nothing: its messages keep no request alive, and whether the request is answered does not depend on it.
+
+A node that knows of a request but lacks the request itself (it restarted, or was cut off when the request came) pulls it every poll period, of the clients it hears, else of the other nodes of its shard (`Node::requests_lacked`). If the request is lost on its way to every node, the requester's own pulls of the tokens bring it back: a node asked for the tokens of a request it does not know learns of it, not as the request's start, and pulls the request of the requester (`Node::pull_request_of`).
+
+### What it takes
+
+A request goes on while every shard can have a node and one more node can hold its client: at least S + 1 nodes, with every shard stored by one of them. With S + 1 nodes some node can always be spared: the S shards need one node each, and the one more is on no shard, or on a shard with another node, one of which can be spared.
 
 ## Where a shard's state comes from
 
@@ -262,7 +309,7 @@ Two rules follow (`protocol/layout.h`):
 
 ### Requests in their prompt at once
 
-A prompt's chunk is the most a node holds for a request. Stage 0 starts a request's first step only while fewer than `prompts_at_once` earlier requests are in their prompt, in an order every node shares: when the client began the request, then the request's number. A node that started a later request and then finds an earlier one waiting gives the later one back, if no node has started it yet.
+A prompt's chunk is the most a node holds for a request. Stage 0 starts a request's first step only while fewer than `prompts_at_once` earlier requests are in their prompt, in an order every node shares: when the requester sent the request, then the request's number. A node that started a later request and then finds an earlier one waiting gives the later one back, if no node has started it yet.
 
 ## What is on a node, and on a client
 
@@ -280,7 +327,7 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 
 | thing | code | what it is |
 |---|---|---|
-| membership | `Membership` | the node's shard, whether it is ready, its incarnation, its record and its telling; loading a shard |
+| membership | `Membership` | the node's shard (none while its device holds a client) and whether it is ready; the shard whose weights it has and whether they are loaded; the clients its device holds; its incarnation, its record and its telling; loading a shard; whether it can be spared for a client's role |
 | directory | `Directory` | the others' records it has, and the exchange that keeps every node's directory alike |
 | contacts | `Contacts` | when each node and client was last heard from, and sent to |
 | transport | `Transport` | a message on its way: whole, in pieces, through a third node, at the pace of the node's link |
@@ -304,6 +351,7 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | the wait | `ValueWait` | what the request waits for (each a `MissingValue`), and a value's pieces pulled node by node (`PiecePull`) |
 | nodes asked | `AskedPeers` | whom it asked in this wait, and how they answered |
 | how far the others are | `PeerProgress` | the others' records of the request, and how far the last stage is |
+| its clients | `RequestClients` | when a client of the request was last heard of, here or through other nodes (the age a node's messages pass on, and the request's expiry), and the clients heard here; the node's place in the order of succession, and when it takes the client's role over |
 | promises | `Promises` | the nodes told they will hear when a value is made |
 | receivers shown late | `LateReceivers` | the nodes a push did not reach, pushed to as late |
 | the common checkpoint | `CommonCheckpoint` | the common checkpoint and the level below it, as the client tells them (the client keeps its own) |
@@ -320,20 +368,25 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | serving pulls | `PullServing` | answers a pull: the value or its pieces, the node's record, a promise; gives a whole state |
 | pulling | `Pulling` | asks for the values a request waits for, in the one order |
 | pulling in bulk | `BulkPulling` | asks for a checkpoint's or a whole state's pieces a window at a time, at the node's pace; whom a checkpoint is asked of; asks the nodes of its shard for a whole state |
-| the node | `Node` | the core (`node.h`); its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp`, `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
+| the node | `Node` | the core (`node.h`); its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
 
 **A client's things** (`protocol/client/`):
 
 | thing | code | what it is |
 |---|---|---|
-| the client | `Client` | the core: polls, hands the request in, collects the tokens, makes the two decisions, sends |
-| the tokens collected | `CollectedTokens` | the tokens by number, and when each came |
+| the client | `Client` | the core: polls, collects the tokens and hands them on to the requester, makes the two decisions, sends |
 | the nodes | `NodeView` | each node's newest record (`ViewEntry`) and when it was last heard of |
 | the view | `View` | a period's view: the newest records of the nodes that are there, and when it was taken, as of which a node is gone or quiet |
 | polling | `PollSchedule` | when each node is polled, and the common checkpoint and the holders the polls tell |
 | dead ends remembered | `RememberedDeadEnds` | the starts and checkpoints found at a dead end, and the holders counted then |
 | the shard summary | `ShardSummary` | each period's summary of the shards from its view, on which Recompute decides, and the common checkpoint |
 | assignments | `Assignments` | the assignments sent and the fetches started, and whom to send where |
+
+**A device's clients** (`protocol/device/`): `ClientRoles`, the clients a device holds beside its node. It makes one when its node takes a role over, gives each the messages to the client endpoint of its request, and ends one when it is done or when its node yields. The node asks it only through `ClientRoleHost` (`protocol/io.h`), so a node's code and a client's still include nothing of each other.
+
+**A requester** (`protocol/requester/`): `Requester`, which sends the request to every node, takes the tokens, and pulls those it lacks.
+
+**Shared** (`protocol/`): who holds a request's client (`succession.h`: the order, the places, the poll round), and the tokens collected, the client's and the requester's (`CollectedTokens`: the tokens by number, and when each came).
 
 "On its way" is not a thing of its own: the sender's side is its link up (and a checkpoint being read), the taker's is where the taker waits for it (the missing value, the value coming, the state it recovers).
 
@@ -344,7 +397,7 @@ The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `s
 | setting | default | what |
 |---|---|---|
 | `poll_ms` | 1000 | the poll period: a node tells its record, a client polls |
-| `gone_ms` | 4000 | not heard of this long: gone |
+| `gone_ms` | 4000 | not heard of this long: gone (a request's client: taken over) |
 | `quiet_ms` | 20 | nothing awaited arrived this long: pull what is missing, ask about what has not come |
 | `ask_after_ms` | 500 | an input or a token not known to be made is asked about after this long |
 | `steps_kept`, `steps_in_flight` | 16, 16 | decode steps: values kept until the last stage is this many steps on; stage 0 at most this many ahead |

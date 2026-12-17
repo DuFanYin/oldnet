@@ -22,21 +22,24 @@ Besides its layers, every shard holds a range of the rows of the **output head**
 
 ### Nodes
 
-A node always works on exactly one shard.
+A node works on one shard, or on none while its device holds a request's client.
 
 - **Home shard.** At the start, node n works on shard n mod S, its home shard. It only moves to another shard when a client assigns it there.
 - **Replicas.** Several nodes can work on the same shard. These are the shard's replicas, and all of them compute every step. None of them leads. If one fails, the others carry on.
 - **Storage.** Each node has storage that survives the process. It holds a few shards (the home shard and c − 1 others, spread over different parts of the network: [domains](protocol.md#domains)), plus **checkpoints**: saved copies of requests' states. A node loads a shard from its storage, or fetches it over the network from a node that stores it.
 - **Tables.** Two large tables (the token embeddings and the PLE layer's n-gram table) are read only a few rows at a time. They are kept by the nodes of the stage that reads them. A node of that stage without its own copy asks another node for the rows each step needs.
 
-### Clients
+### Clients and requesters
 
 Each request has a **client**. The client:
 
-1. hands the request to stage 0;
-2. pulls the generated tokens as they come;
-3. regularly polls every node for its **record**, which says what the node is doing and what it holds;
-4. makes the protocol's two decisions. If no node is working on some shard, the client **assigns** one. If some shard has lost the request's state, the client has the request **recomputed**.
+1. takes the generated tokens as they come, and hands them on to the request's requester;
+2. regularly polls every node for its **record**, which says what the node is doing and what it holds; its polls carry the tokens to every node;
+3. makes the protocol's two decisions. If no node is working on some shard, the client **assigns** one. If some shard has lost the request's state, the client has the request **recomputed**.
+
+The client is a role, not a computer of its own. One node's device holds it beside its node, which leaves its shard for it. If that device fails, the next node in the request's order of succession takes the role over ([protocol.md](protocol.md#the-clients-role)): every node has what a client needs to begin, the request and its tokens. A run of S shards therefore needs at least S + 1 nodes.
+
+Each request also has a **requester**, outside the nodes: it sends the request to every node and takes the tokens. It decides nothing.
 
 ### A token's way
 
@@ -45,7 +48,7 @@ Each step takes some tokens: a chunk of the prompt, or the one token generated j
 1. Stage 0's nodes take the step's tokens.
 2. Within a stage, each node computes its part of each layer. Because a layer is split across the P shards, the parts must be combined. This is an **all-reduce**: every shard sends its **partial sum**, and every node adds the P partial sums in the same order, by rank. Every node of the stage then holds exactly the same hidden state, bit for bit. A layer needs six all-reduces. The PLE layer, which mixes in the n-gram table, needs one more. With P = 1 there are none.
 3. The stage hands its hidden state to every node of the next stage.
-4. After the last stage, the output head picks the next token. The last stage sends the head's input to every shard. Every shard scores the words in its slice of the head and reports its best word to a partner on the last stage. One more all-reduce, among the last stage's shards, picks the best word of all. That word is the step's token: the client pulls it, and stage 0 takes it for the next step.
+4. After the last stage, the output head picks the next token. The last stage sends the head's input to every shard. Every shard scores the words in its slice of the head and reports its best word to a partner on the last stage. One more all-reduce, among the last stage's shards, picks the best word of all. That word is the step's token: the client takes it and hands it on to the requester, and stage 0 takes it for the next step.
 
 ### Values by name
 
@@ -120,7 +123,7 @@ A step goes through four layers, each a folder that uses only the ones before it
 
 [protocol.md](protocol.md) explains the rules.
 
-The protocol has two actors, the nodes and a request's client, which talk only by messages. `protocol/node/` is a node, `protocol/client/` the client, and `protocol/` itself holds what both use: a run's layout and settings, and the messages on the wire. Neither actor includes the other's files, and the shared ones include neither (`tests/layers.py` checks it).
+The protocol has three actors, the nodes, a request's client and its requester, which talk only by messages. `protocol/node/` is a node, `protocol/client/` the client, `protocol/requester/` the requester, and `protocol/` itself holds what they share: a run's layout and settings, the messages on the wire, who holds a request's client, and the tokens collected. None of the actors includes another's files, and the shared ones include none of theirs. `protocol/device/` is what a device holds beside its node, the clients: it is on `protocol/client/`, and a node asks it only through `ClientRoleHost` (`protocol/io.h`). `tests/layers.py` checks all of it.
 
 #### protocol/node/: a node
 
@@ -128,14 +131,15 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 
 | file | what |
 |---|---|
-| `node.h`, `node.cpp` | the node, the core (`Node`): the events in, the tick, a request's life. Its other files go by the kind of event: `node_records.cpp` (records, assignments, loading), `node_values.cpp` (a value that came, the values kept), `node_compute.cpp` (computing a step), `node_states.cpp` (whole states and checkpoints) |
+| `node.h`, `node.cpp` | the node, the core (`Node`): the events in, the tick, a request's life. Its other files go by the kind of event: `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp` (a value that came, the values kept), `node_compute.cpp` (computing a step), `node_states.cpp` (whole states and checkpoints) |
 | `pulling.h`, `pulling.cpp` | asking for the values a request waits for, in the one order (`Pulling`) |
 | `bulk_pulling.h`, `bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a whole state's pieces a window at a time, whom a checkpoint is asked of, a whole state asked of the nodes of the shard (`BulkPulling`) |
 | `pull_serving.h`, `pull_serving.cpp` | answering a pull, and giving a whole state (`PullServing`) |
 | `pushing.h`, `pushing.cpp` | sending what the node made to those who will need it, and a checkpoint's copies to its storers (`Pushing`) |
 | `prompt_admission.h`, `prompt_admission.cpp` | how many requests stage 0 lets into their prompt at once (`PromptAdmission`) |
-| `membership.h`, `membership.cpp` | where the node is: its shard, its record and telling it, an assignment's checks, loading (`Membership`) |
+| `membership.h`, `membership.cpp` | where the node is: its shard (none while its device holds a client) and the shard whose weights it has, its record and telling it, an assignment's checks, loading, whether it can be spared for a client's role (`Membership`) |
 | `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: who pushes what to whom, where its state comes from, what it waits for |
+| `request_clients.h` | a request's clients as a node knows them (`RequestClients`): when one was last heard of, the age the node's messages pass on, the request's expiry, the clients heard here; the node's place in the order of succession, and when it takes the role over |
 | `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the snapshot being taken (`PendingSnapshot`), the checkpoint taken and its copies (`Checkpointing`), a whole state given (`StateTransfer`), where its own state comes from (`StateRecovery`) |
 | `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
 | `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens and where each went (`KeptValues`), promises (`Promises`), receivers shown late (`LateReceivers`) |
@@ -153,21 +157,35 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 
 | file | what |
 |---|---|
-| `client.h`, `client.cpp` | a request's client, the core (`Client`): the events, polling, handing the request in, the two decisions, sending; the tokens it collects (`CollectedTokens`) |
+| `client.h`, `client.cpp` | a request's client, the core (`Client`): the events, polling (each poll with the node's place and the tokens it lacks), the two decisions, handing the tokens on to the requester, sending |
 | `decisions.h`, `decisions.cpp` | the two decisions: each period's summary of the shards from its view, on which Recompute decides (`ShardSummary`), and the assignments sent (`Assignments`) |
 | `node_view.h`, `node_view.cpp` | what the client has of the nodes (`NodeView`) and a period's view of them (`View`), the dead ends it remembers (`RememberedDeadEnds`), when it polls each node (`PollSchedule`) |
 
-#### protocol/: what nodes and clients share
+#### protocol/requester/: a request's requester
+
+| file | what |
+|---|---|
+| `requester.h`, `requester.cpp` | the requester (`Requester`): sends the request to every node, takes the tokens, pulls those it lacks by name |
+
+#### protocol/device/: the clients a device holds
+
+| file | what |
+|---|---|
+| `client_roles.h`, `client_roles.cpp` | the clients a device holds beside its node (`ClientRoles`): made when the node takes a role over, given the messages to the client endpoint by request, ended when done or when the node yields |
+
+#### protocol/: what the actors share
 
 | file | what |
 |---|---|
 | `common_checkpoint.h` | the common checkpoint and the level below it (`CommonCheckpoint`), a node's and the client's alike |
-| `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`) |
+| `succession.h`, `succession.cpp` | who holds a request's client: the order of succession, a node's place, the poll round |
+| `collected_tokens.h`, `collected_tokens.cpp` | the tokens collected, by number, and when each came (`CollectedTokens`), the client's and the requester's |
+| `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`), the device that holds clients (`ClientRoleHost`) |
 | `order.h` | the one order in which a node picks whom to ask for something (`ask_order`) |
 | `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces (made, or described for sending from the value's bytes: `PieceRun`) and putting it back together (one buffer the pieces are copied into as they come: `IncomingValue`) |
 | `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other |
 | `link.h`, `link.cpp` | a node's network link and how full it is in each direction |
-| `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores |
+| `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores; what an endpoint's number stands for (a node, a device's client endpoint, or a requester) |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`) |
 | `request_steps.h`, `request_steps.cpp` | how a request's tokens are cut into steps |
 | `msg.h`, `msg.cpp` | the messages and the values' names |
@@ -175,13 +193,13 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 
 ### runtime/: the protocol in real processes
 
-A run has two kinds of process, as the protocol has two actors: the nodes, and a request's client. `runtime/` itself holds what both need, the library `runtime`. `runtime/node/` is a node's own: the library `node`, which alone links the model, and the `compute-node` program. `runtime/client/` is the `client` program. The client includes nothing of a node's (`tests/layers.py` checks it).
+A run has two kinds of process: a device's, which runs its node and the clients the device holds, and a request's requester. `runtime/` itself holds what both need, the library `runtime`. `runtime/node/` is a device's own: the library `node`, which alone links the model, and the `compute-node` program. `runtime/requester/` is the `requester` program. The requester includes nothing of a node's (`tests/layers.py` checks it).
 
 #### runtime/node/: a node
 
 | file | what |
 |---|---|
-| `node.cpp` | the `compute-node` program; it stops cleanly when asked, whatever it is doing |
+| `node.cpp` | the `compute-node` program: a device's node and the clients it holds (`ClientRoles`), at two endpoints that share its core and its link; it stops cleanly when asked, whatever it is doing |
 | `budget` | a node's memory, item by item (`Budget`); a node whose budget does not fit its device does not start |
 | `compute` | the compute side: one thread per request, the all-reduces, saving and restoring states |
 | `shard` | loading the node's shard, from its storage or over the network |
@@ -191,27 +209,27 @@ A run has two kinds of process, as the protocol has two actors: the nodes, and a
 | `rows` | asking another node for table rows, and answering such requests |
 | `mem.h` | memory allocator settings for a node with little memory |
 
-#### runtime/client/: a request's client
+#### runtime/requester/: a request's requester
 
 | file | what |
 |---|---|
-| `client.cpp` | the `client` program: one request's client |
+| `requester.cpp` | the `requester` program: one request's requester; it ends once it has every token |
 
 #### runtime/: what every process needs
 
 | file | what |
 |---|---|
-| `endpoint` | the process's network connections, each kept within a memory budget |
+| `endpoint` | the process's network connections, each kept within a memory budget; a device's two endpoints hand their messages to each other within the process |
 | `node_core` | a node's one core as its loop uses it: its network work charged, the protocol's events each in its turn (`NodeCore`) |
 | `loop` | the single thread that runs the protocol and its network |
 | `net` | sockets: TCP, UDP, multicast |
 | `log` | the process's log, and the counters it reports |
-| `process` | what a node's or client's process does at start and at exit |
-| `run_plan` | the run plan that every node and client of a run reads (`RunPlan`) |
+| `process` | what a device's or a requester's process does at start and at exit |
+| `run_plan` | the run plan that every process of a run reads (`RunPlan`), and where each endpoint is (`plan_address`) |
 
 ### simulator/: the protocol of a whole run in one process
 
-The simulator runs every node and client of a network in one process, in virtual time, with a simulated network and a stand-in for the model. It runs the same protocol code as the real nodes. [simulation.md](simulation.md) explains it.
+The simulator runs every device of a network (its node and the clients it holds) and every requester in one process, in virtual time, with a simulated network and a stand-in for the model. It runs the same protocol code as the real nodes. [simulation.md](simulation.md) explains it.
 
 The simulator is in three layers, each a folder that uses only the ones before it: `simulator/` itself is the world (the hosts, their storage and compute, the network), `simulator/judge/` the judge, which reads a world and never changes it, and `simulator/runs/` what builds worlds, puts faults on them and reports. `tests/layers.py` checks it, and the order of the files within each folder.
 
@@ -224,7 +242,7 @@ The simulator is in three layers, each a folder that uses only the ones before i
 | `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
 | `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
 | `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
-| `world.h`, `world.cpp` | the world: every node and client on the network, the faults' operations, and what watches it |
+| `world.h`, `world.cpp` | the world: every device and requester on the network, the faults' operations, and what watches it |
 
 | `judge/` | what |
 |---|---|
@@ -260,7 +278,7 @@ The simulator is in three layers, each a folder that uses only the ones before i
 | `runtime_tests.cpp` | `runtime-tests`: the runtime's parts that need no model |
 | `model_tests.cpp` | `model-tests`: the model's parts that need no model file |
 | `test_*.py` | the Python unit tests |
-| `layers.py` | checks that each folder of the C++ includes only the folders under it: the model and the protocol know nothing of each other, nor a node's protocol and a client's; within the model, the simulator, a node's protocol and a client's, each file includes only those below it |
+| `layers.py` | checks that each folder of the C++ includes only the folders under it: the model and the protocol know nothing of each other, nor a node's protocol, a client's and a requester's; within the model, the simulator, a node's protocol and a client's, each file includes only those below it |
 | `check.sh` | the whole check of a change: build, tests, the simulator's standard outputs, `layers.py`, lint, and optionally the model and four local runs |
 | `sim_outputs.sh` | produces the simulator's 13 standard outputs. A change that keeps the protocol's behaviour must leave them byte for byte the same |
 

@@ -53,7 +53,7 @@ std::vector<int> BulkPulling::checkpoint_asked(NodeRequest &c, const ValueName &
 	std::vector<int> can;
 	bool coming = false;
 	for (int x : holders) {
-		if (x == node.id || x >= node.lay.N || !node.contacts.there(x, now) || said(x) == 1)
+		if (x == node.id || !node.lay.is_node(x) || !node.contacts.there(x, now) || said(x) == 1)
 			continue;
 		can.push_back(x);
 		coming = coming || said(x) == 2;
@@ -133,7 +133,7 @@ void BulkPulling::ask_pieces(std::map<uint32_t, NodeRequest> &requests)
 		counts.repaired += (uint64_t)lost;
 		counts.repaired_bytes += (uint64_t)lost * (uint64_t)link.datagram_max;
 		counts.bulk_asks++;
-		Msg m = transport.msg(K_PULL, t.c->id, t.c->attempt, t.c->client_age(now));
+		Msg m = transport.msg(K_PULL, t.c->id, t.c->attempt, t.c->clients.age(now));
 		m.h.aux = ms_field(0);
 		m.data = pack_wants({ w });
 		// the way its pieces come: straight, or through the node that passes them on (the giver answers the way
@@ -222,7 +222,7 @@ void BulkPulling::ask_state(NodeRequest &c)
 	}
 	if (node.set.state_transfer && node.clock.reached(c.recovery.t_asked() + c.recovery.gap()) && !c.state_coming(node)) {
 		c.recovery.asked(now, node.set);
-		Msg q = transport.msg(K_STATE_REQ, c.id, c.attempt, c.client_age(now));
+		Msg q = transport.msg(K_STATE_REQ, c.id, c.attempt, c.clients.age(now));
 		q.h.step = (uint32_t)(c.state.held() ? c.state.done() : NO_STATE);	// only a state farther on is of use
 		for (int x : state_asked(c))
 			transport.ask_to(x, Msg(q));
@@ -241,7 +241,7 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 {
 	std::vector<int> can;
 	for (int x : node.directory.holders(node.shard))
-		if (x != node.id && x < node.lay.N)
+		if (x != node.id && node.lay.is_node(x))
 			can.push_back(x);
 	auto farther = [&](int x) {
 		const PeerStatus *p = c.peers.of(x);

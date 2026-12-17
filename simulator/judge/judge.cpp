@@ -16,12 +16,11 @@ Judge::Judge(const World &sim, bool judge_, std::function<std::unique_ptr<World>
 {
 }
 
-void Judge::recomputing(int i, const std::vector<int> &shards, int k)
+void Judge::recomputing(const Client &c, const std::vector<int> &shards, int k)
 {
 	if (!rebuild)
 		return;
-	const Client &c = *clients[i].c;
-	const int endpoint = lay.N + i;
+	const int endpoint = c.id;
 	const uint32_t req_id = c.req_id;
 	const int32_t last = refs.at(req_id).last();
 	// who holds a usable state of the request in this attempt (Facts::held, as the judge has it); the
@@ -206,13 +205,15 @@ void Judge::second()
 	if (!judge || sim.frozen || sim.stop_at >= 0)
 		return;
 	const JudgeTimes tm = times();
-	std::set<uint32_t> seen;
-	for (size_t i = 0; i < clients.size(); i++) {
-		const Client *c = clients[i].c.get();
-		if (!c || c->done() || !seen.insert(c->req_id).second)
+	// each request a client holds now (while none does, one is taking its role over: nothing is judged until one does)
+	for (const auto &[req_id, ref] : refs) {
+		const std::vector<const Client *> cs = sim.clients_of(req_id);
+		const Requester *rq = sim.requester_of(req_id);
+		if (cs.empty() || !rq || std::any_of(cs.begin(), cs.end(), [](const Client *c) { return c->done(); }))
 			continue;
-		const int32_t last = refs.at(c->req_id).last();
-		const ChainReach fp = fixed_point(c->req_id, c->attempt());
+		const uint64_t attempt = top_attempt(req_id);
+		const int32_t last = ref.last();
+		const ChainReach fp = fixed_point(req_id, attempt);
 		bool whole = true;
 		int64_t progress = -1;
 		for (int q = 0; q < lay.S; q++) {
@@ -220,27 +221,28 @@ void Judge::second()
 			if (lay.last_stage(q))
 				progress = std::max<int64_t>(progress, fp.from[q]);
 		}
-		RequestWatch &w = watch[c->req_id];
-		if (c->attempt() != w.attempt) {
+		RequestWatch &w = watch[req_id];
+		if (attempt != w.attempt) {
 			w = RequestWatch{};
-			w.attempt = c->attempt();
+			w.attempt = attempt;
 			w.moved_at = sim.now;
 		}
 		// with prompts_at_once a request not yet given its first token may wait while one before it (by key,
 		// then id) is unfinished; the first of them all never may, so all go on in turn
 		bool may_wait = false;
-		for (size_t j = 0; j < clients.size() && set.prompts_at_once > 0 && c->tokens().out().empty() && !may_wait; j++) {
-			const Client *o = clients[j].c.get();
-			may_wait = o && !o->done() && o->req_id != c->req_id &&
-				   (o->request().key != c->request().key ? o->request().key < c->request().key : o->req_id < c->req_id);
+		for (size_t j = 0; j < sim.requesters.size() && set.prompts_at_once > 0 && rq->tokens().out().empty() && !may_wait; j++) {
+			const Requester *o = sim.requesters[j].r.get();
+			may_wait = o && o->on() && !o->done() && o->req_id != req_id &&
+				   (o->request().key != rq->request().key ? o->request().key < rq->request().key : o->req_id < req_id);
 		}
 		if (progress != w.progress || may_wait) {
 			w.progress = progress;
 			w.moved_at = sim.now;
 		}
 		bool reaches = false;
-		for (int x = 0; x < lay.N && !reaches; x++)
-			reaches = net.reachable(lay.N + (int)i, x);
+		for (const Client *c : cs)
+			for (int x = 0; x < lay.N && !reaches; x++)
+				reaches = x != c->node && net.reachable(c->id, x);
 		char buf[200];
 		if (whole && (w.broken_since || !w.whole_since))
 			w.whole_since = sim.now;
@@ -258,7 +260,7 @@ void Judge::second()
 				if (fp.to[q] != last)
 					short_of += " " + std::to_string(q) + ":" + std::to_string(fp.from[q]) + "->" + std::to_string(fp.to[q]);
 			snprintf(buf, sizeof(buf), "at %.3f request %u: its chain broken for %.0f s (the simulation's judge), no recomputation;%s",
-				 sim.now / 1e9, c->req_id, (sim.now - since) / 1e9, short_of.c_str());
+				 sim.now / 1e9, req_id, (sim.now - since) / 1e9, short_of.c_str());
 			stalls.push_back(buf);
 			sim.note(buf);
 			w.told = true;
@@ -266,7 +268,7 @@ void Judge::second()
 		if (whole && progress < last && sim.now - std::max(w.moved_at, w.whole_since) >= tm.go_on && sim.now - sim.last_fault >= tm.go_on &&
 		    !w.told) {
 			snprintf(buf, sizeof(buf), "at %.3f request %u: its chain whole (the simulation's judge), no progress for %.0f s",
-				 sim.now / 1e9, c->req_id, (sim.now - std::max(w.moved_at, w.whole_since)) / 1e9);
+				 sim.now / 1e9, req_id, (sim.now - std::max(w.moved_at, w.whole_since)) / 1e9);
 			stalls.push_back(buf);
 			sim.note(buf);
 			w.told = true;

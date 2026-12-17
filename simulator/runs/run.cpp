@@ -10,7 +10,7 @@ using namespace protocol;
 
 namespace simulator {
 
-// The simulation of a run: its nodes, its clients, its faults on the queue (run attaches the judge). All of it
+// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the judge). All of it
 // here: a counterfactual is this function again with the same seed, and must be the same run up to the moment it
 // stops at.
 std::unique_ptr<World> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
@@ -39,11 +39,7 @@ std::unique_ptr<World> build(const SimulateOptions &o, uint64_t seed, double *la
 		std::vector<int32_t> prompt(o.prompt);
 		for (int i = 0; i < o.prompt; i++)
 			prompt[i] = (int32_t)(mix64(1000 + k, i) % (uint64_t)o.host.vocab);
-		sim->add_client(k + 1, prompt, o.n_gen, 1.0 + k * o.stagger);
-		if (k == 0 && o.delegate >= 0)
-			sim->add_client(1, prompt, o.n_gen, o.delegate, true);
-		if (k == 0 && o.second >= 0)
-			sim->add_client(1, prompt, o.n_gen, o.second, false);
+		sim->add_requester(k + 1, prompt, o.n_gen, 1.0 + k * o.stagger);
 	}
 	double last = 0;
 	for (const std::string &f : o.faults)
@@ -61,8 +57,8 @@ static uint64_t longest(const World &sim, double last, uint64_t settle)
 {
 	const Facts::JudgeTimes tm = Facts(sim).times();
 	uint64_t t = s_ns(last);
-	for (const auto &cl : sim.clients)
-		t = std::max(t, cl.t_start);
+	for (const auto &q : sim.requesters)
+		t = std::max(t, q.t_start);
 	return t + tm.broken + tm.go_on + tm.pass + settle;
 }
 
@@ -81,10 +77,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	Judge judge(sim, o.judge, [o, seed] { return build(o, seed); });
 	sim.watcher = &judge;
 	auto request_done = [&](uint32_t k) {
-		for (const auto &cl : sim.clients)
-			if (cl.c && cl.c->req_id == k && cl.c->done())
-				return true;
-		return false;
+		const Requester *q = sim.requester_of(k);
+		return q && q->done();
 	};
 	const Facts::JudgeTimes tm = judge.times();
 	const uint64_t settle = o.settle > 0 ? s_ns(o.settle) : tm.go_on;
@@ -143,31 +137,20 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.refused = sim.refused();
 	for (const auto &v : judge.verdicts)
 		r.why[v.why]++;
-	// what the user saw of each request: each token when the first of its clients had it (a delegate that takes
-	// over, or a second client, is the user's as much as the first: which of two had the last token first, by a
-	// millisecond, does not say whose pauses the user saw); its tokens, those of the client that had them all first
+	// what the user saw of each request: each token when its requester had it, from when it sent the request; what its
+	// clients did, all it had (World::client_tally)
 	for (const auto &[k, ref] : sim.refs) {
-		const Client *best = nullptr;
-		uint64_t t0 = UINT64_MAX;
-		std::vector<uint64_t> seen;
-		for (const auto &cl : sim.clients)
-			if (cl.c && cl.c->req_id == k) {
-				for (size_t t = 0; t < cl.c->tokens().came_at().size(); t++)
-					if (t < seen.size())
-						seen[t] = std::min(seen[t], cl.c->tokens().came_at()[t]);
-					else
-						seen.push_back(cl.c->tokens().came_at()[t]);
-				t0 = std::min(t0, cl.t_start);
-				r.recomputations += (int)cl.c->counts().recomputations.size();
-				r.assigns += cl.c->counts().assigns;
-				r.attempts[k] = std::max(r.attempts[k], cl.c->attempt());
-				if (!best || (cl.c->done() && (!best->done() || cl.c->tokens().came_at().back() < best->tokens().came_at().back())) ||
-				    (!best->done() && !cl.c->done() && cl.c->tokens().out().size() > best->tokens().out().size()))
-					best = cl.c.get();
-			}
-		if (!best)
+		const World::ClientTally ct = sim.client_tally(k);
+		r.recomputations += (int)ct.recomputations;
+		r.assigns += ct.assigns;
+		r.clients += ct.clients;
+		r.attempts[k] = ct.attempt;
+		const Requester *q = sim.requester_of(k);
+		if (!q || !q->on())
 			continue;
-		r.tokens[k] = best->tokens().out();
+		r.tokens[k] = q->tokens().out();
+		const std::vector<uint64_t> &seen = q->tokens().came_at();
+		const uint64_t t0 = q->started();
 		if (!seen.empty()) {
 			r.first = std::max(r.first, (seen[0] - t0) / 1e9);
 			r.total = std::max(r.total, (seen.back() - t0) / 1e9);
@@ -225,15 +208,19 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		bool tables = true;
 		for (int g : sim.lay.table_stages)
 			tables = tables && held_by[g];
-		// anything wrong, whether or not the run completed: a line logged WRONG, a token a client
+		// anything wrong, whether or not the run completed: a line logged WRONG, a token a requester or a client
 		// has that is not the reference's
 		int wrong = (int)sim.wrong.size();
-		for (const auto &cl : sim.clients)
-			if (cl.c) {
-				const auto &ref = sim.refs.at(cl.c->req_id).tokens;
-				for (size_t i = 0; i < cl.c->tokens().out().size(); i++)
-					wrong += i >= ref.size() || cl.c->tokens().out()[i] != ref[i];
-			}
+		auto count_wrong = [&](uint32_t k, const std::vector<int32_t> &out) {
+			const auto &ref = sim.refs.at(k).tokens;
+			for (size_t i = 0; i < out.size(); i++)
+				wrong += i >= ref.size() || out[i] != ref[i];
+		};
+		for (const auto &q : sim.requesters)
+			if (q.r)
+				count_wrong(q.r->req_id, q.r->tokens().out());
+		for (const Client *c : sim.all_clients())
+			count_wrong(c->req_id, c->tokens().out());
 		// the most bytes of values a node's protocol kept at one time: of all its requests, of one
 		uint64_t held = 0, held1 = 0;
 		NodeCounts cs;	// what the protocols at the end sent of values and pulled (node.h)
@@ -289,8 +276,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		}
 		if (sim.rows_remote || sim.rows_none)	// steps of stage 0 whose rows came from another node, or from none
 			storage += " rows_remote=" + std::to_string(sim.rows_remote) + " rows_none=" + std::to_string(sim.rows_none);
-		if (sim.net.to_unknown_client)	// what nodes could not send a client whose address they had not learnt
-			storage += " to_unknown_client=" + std::to_string(sim.net.to_unknown_client);
+		if (sim.net.to_unknown)	// what nodes could not send a requester whose address they had not learnt
+			storage += " to_unknown=" + std::to_string(sim.net.to_unknown);
 		if (sim.storages_wiped) {
 			uint64_t told = 0;
 			for (int n = 0; n < sim.lay.N; n++)
@@ -300,12 +287,12 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				   " told_older=" + std::to_string(told);
 		}
 		printf("simulation-result: ok=%d seed=%llu nodes=%d shards=%d requests=%d done=%d t_end=%.3f first=%.3f total=%.3f pause=%.3f "
-		       "recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
+		       "clients=%llu recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f prompts_held_most=%d prompts_held_most_stage0=%d "
 		       "forgotten_answers=%llu mem_mb=%.1f pushed=%llu pushed_late=%llu answered=%llu pulls=%llu said_no=%llu asked=%llu "
 		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f allreduce_in_kb=%.2f%s%s%s%s\n",
 		       r.ok, (unsigned long long)seed, sim.lay.N, sim.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
-		       r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
+		       (unsigned long long)r.clients, r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)sim.delivered, (unsigned long long)sim.net.dropped, sim.bytes / 1e6, (unsigned long long)sim.events(),
 		       (unsigned long long)sim.hash, alive, unstored, alive >= sim.lay.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
 		       r.prompts_held_most, r.prompts_held_most_stage0, (unsigned long long)sim.forgotten_answers, sim.mem_most, (unsigned long long)cs.pushed,

@@ -1,5 +1,7 @@
-// A process's network (the protocol's NodeNetwork): the node or client `id` of a plan, listening for TCP and UDP on its
-// port. All of it on the loop's thread (loop.h): what reads and writes its sockets are coroutines.
+// A process's network (the protocol's NodeNetwork): the endpoint `id` of a plan (a node, the client endpoint of a node's
+// device, or a requester: protocol/layout.h), listening for TCP and UDP on its port. All of it on the loop's thread
+// (loop.h): what reads and writes its sockets are coroutines. A node's process has two, its node's and its device's
+// client endpoint's (sibling): one core, one link up.
 //
 // - send: reliable and in order per peer while the connection holds: one outgoing TCP connection a peer, which
 //   goes as the simulation's (FakeNetwork::FakeConn; the times and conn_send in protocol/wire.h): made on the first message
@@ -31,10 +33,13 @@
 //   protocol sends a value larger than a datagram in pieces of one: protocol/pieces.h). What comes to the UDP socket
 //   and to the multicast's is handed as one queue, in the order it came (the kernel's stamps): a node's datagrams
 //   to another keep the order they were sent in, as the protocol takes them (datagrams).
-// - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
-//   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
-//   relayed_from). So a node the client cannot reach can still send it what it pushes.
-// - A node's core (core, node_core.h; a client has none): a message is read only once the core is free (the next
+// - The nodes' and their client endpoints' addresses are the plan's (plan_address). A requester (2N on) is not in the
+//   plan: its address is learnt from its datagrams, and from a message a node passes on from it (K_RELAY), which
+//   carries where that node learnt the requester is (carry, learn; relay.h, relayed_from). So a node the requester
+//   cannot reach can still answer it.
+// - What goes to the device's other endpoint (sibling) is handed over in the process, as what goes to itself: the
+//   device's two endpoints are one process, as the simulation hands it back (simulator/fake_network.h).
+// - A node's core (core, node_core.h; a requester has none; a node's two endpoints share it): a message is read only once the core is free (the next
 //   stays in its socket, or a message read whole from a connection waits), and charged from when it came (a datagram:
 //   the kernel's stamp, stamp_arrivals) or from when the core was free, if later; a datagram sent is charged and
 //   leaves once the core has sent it (out: RELEASE_EARLY early at most; what goes later is copied and held in order;
@@ -42,7 +47,8 @@
 // - Its link up, where the network gives it no rate of its own (the plan's pace_link: a run on one host with no
 //   emulated links, the loopback): what it sends goes on the link one message after another at the link's rate
 //   (link_mbit), from when it is ready (the core has sent it, or now), as the device's port and the simulation's link
-//   (FakeNetwork::up_free) take it, and is given the kernel as it goes on (to_link): a datagram held as one the core has
+//   (FakeNetwork::up_free) take it, and is given the kernel as it goes on (to_link; the device's two endpoints share the
+//   link: link_free): a datagram held as one the core has
 //   not sent yet is, a message over a connection queued at once and written then. The datagrams waiting for the link or
 //   on it have the room of the UDP socket's send buffer, as the device's kernel counts it (net.h, DATAGRAM_CHARGE
 //   each); one more is lost there, as the kernel would lose it. Where the network gives the link its rate (the
@@ -55,6 +61,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -83,10 +90,15 @@ struct Endpoint : protocol::NodeNetwork {
 
 	Endpoint(const RunPlan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(protocol::Msg &&)> deliver);
 	~Endpoint() override;
-	NodeCore *core = nullptr;	// a node's, set before start (none: nothing charged, nothing waits)
+	NodeCore *core = nullptr;	// a node's device's, set before start (none: nothing charged, nothing waits)
 	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/node/budget.h), set before start; until then
-	// those of datagrams alone (a client's)
+	// those of datagrams alone (a requester's, a client endpoint's)
 	UdpBuffers bufs;
+	// its device's other endpoint, set before start (a node's and its client endpoint's, each the other's)
+	Endpoint *sibling = nullptr;
+	// pacing the link up (pace_link): when all sent so far will have left it; the device's endpoints share it (set
+	// before start)
+	std::shared_ptr<uint64_t> link_free = std::make_shared<uint64_t>(0);
 	void start();			// listening, reading
 	void join_group(int g);		// the stage whose multicast this node takes part in (-1: none)
 
@@ -160,13 +172,12 @@ private:
 	size_t asked_in = 0;			// readers asked to end, not gone yet
 	LoopEvent slot;				// a reader gone: room for one more (the acceptor)
 	uint64_t full_logged = 0;
-	std::map<int, std::pair<std::string, int>> learned;	// clients' addresses, by id (learn)
-	// the nodes' UDP addresses (the plan's), by id, and the stages' multicast groups (multicast_port), by stage:
-	// resolved once (sin_family 0: not an address)
-	std::vector<sockaddr_in> node_at, group_at;
-	// pacing the link up (pace_link): when all sent so far will have left it, and when each datagram in the send buffer
-	// (waiting for the link or on it) leaves it, in order
-	uint64_t link_free = 0;
+	std::map<int, std::pair<std::string, int>> learned;	// requesters' addresses, by id (learn)
+	// the nodes' and their client endpoints' UDP addresses (the plan's), by id, and the stages' multicast groups
+	// (multicast_port), by stage: resolved once (sin_family 0: not an address)
+	std::vector<sockaddr_in> plan_at, group_at;
+	// pacing the link up (pace_link): when each datagram in the send buffer (waiting for the link or on it) leaves it,
+	// in order
 	std::deque<uint64_t> in_buffer;
 	// datagrams not to go yet (out), in order: until the core has sent them and, pacing the link, until they go on it;
 	// when, where to, the header and the data
@@ -185,6 +196,9 @@ private:
 	void carry(protocol::Msg &m) const;
 	void learn(const protocol::Msg &m, const sockaddr_in *from);
 	void self(protocol::Msg &&m);
+	// to itself or its device's other endpoint: handed over in the process (self)
+	bool local(int to) const { return to == id || (sibling && to == sibling->id); }
+	void to_local(int to, protocol::Msg &&m);
 	bool core_free() const { return !core || core->free(); }
 	void hand(protocol::Msg &&m, uint64_t at);	// to the protocol (deliver), the core charged its in from at (0: now)
 	// the one way a datagram leaves (datagram, multicast, the pieces'): the core charged its out, sent now or held
@@ -198,7 +212,7 @@ private:
 	void enqueue(Conn &p, protocol::Msg &&m);
 	void lose(Conn &p);
 	bool write_some(Conn &p, int fd, bool begun_only = false);
-	bool capped() const { return id < plan.lay.N; }	// CONN_MAX holds: a node, not a client
+	bool capped() const { return plan.lay.is_node(id); }	// CONN_MAX holds: a node, not a client endpoint or a requester
 	bool make_room(int to);
 	bool ask_end();
 	void in_room();

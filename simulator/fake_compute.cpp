@@ -506,6 +506,7 @@ void FakeCompute::restore(uint32_t req_id, uint32_t, int32_t n_past, std::vector
 // replaces it, when the node is gone, or when its source is up again after a restart (the new process does not serve
 // it). In a counterfactual (WorldEnvironment::frozen) none ends: the judge's run is frozen with the nodes on the shards they
 // are on, and one whose load ended would be one it does not have.
+// the shard goes, every state and step with it; a load being read or fetched comes to nothing (load_no moves on)
 void FakeCompute::load(int q, int from, uint32_t epoch, const Machine *src, const FakeStorage *src_store)
 {
 	for (const auto &[k, r] : steps)

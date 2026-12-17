@@ -7,11 +7,14 @@
 //   access switch down: its nodes reach none, nor one another; no T2: for good), core@T1-T2, killrand:F@T (a fraction F of the nodes, drawn then from those not off),
 //   corrupt:NODES@T (the nodes' states changed: the checks must say so), wipe:NODES@T1-T2 (as restart, its storage
 //   wiped: its incarnation and checkpoints gone, its shards there again)
-//   SET: nodes and ranges of nodes, "c" for every client, "cI" for client I: 0-15,40,c. NODES: a SET of nodes only
-//   (each one the same at once: kill:0-3,7@60). A SPEC whose nodes or set do not parse is refused, not cut short.
+//   SET: nodes and ranges of nodes (a node's number is its device: its client too), "c" for the node of each request's
+//   first client (layout_first_client: the one the layout spares first in the request's order), "cI" for request
+//   I + 1's, "r" for every requester, "rI" for requester I: 0-15,40,c. NODES: a SET of nodes only, "c" and "cI" among
+//   them (each one the same at once: kill:0-3,7@60). A SPEC whose nodes or set do not parse is refused, not cut short.
 #include <cstdio>
 #include <cstdlib>
 
+#include "protocol/succession.h"
 #include "simulator/runs/simulate.h"
 
 using namespace base;
@@ -30,11 +33,11 @@ static bool parse_set(const World &sim, const std::string &s, std::set<int> &out
 		// each item whole: "3x" is not node 3, and "5-3" is no range
 		const int len = (int)item.size();
 		int a, b, k = -1;
-		if (item == "c")
-			for (size_t c = 0; c < sim.clients.size(); c++)
-				out.insert(sim.lay.N + (int)c);
-		else if (item[0] == 'c' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.insert(sim.lay.N + a);
+		if (item == "c" || item == "r")
+			for (size_t c = 0; c < sim.requesters.size(); c++)
+				out.insert(item == "r" ? 2 * sim.lay.N + (int)c : layout_first_client(sim.lay, (uint32_t)c + 1));
+		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
+			out.insert(item[0] == 'r' ? 2 * sim.lay.N + a : layout_first_client(sim.lay, (uint32_t)a + 1));
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.insert(x);

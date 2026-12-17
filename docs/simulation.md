@@ -1,6 +1,6 @@
 # The simulation
 
-`simulate` (`simulator/`) runs the protocol of a whole network in one process: every node's `Node` and every request's `Client` from `protocol/`, on a simulated network, with a stand-in for the model, in virtual time. It is single-threaded, with one queue of events ordered by time, and every random draw comes from the seed, so the same seed gives the same run, event for event. Hundreds of nodes run for minutes of virtual time in seconds of real time. So the rules can be tried on hundreds of seeds and on faults no test bench can make. This is known as deterministic simulation testing.
+`simulate` (`simulator/`) runs the protocol of a whole network in one process: every node's `Node`, the clients its device holds (`ClientRoles`, `Client`) and every request's `Requester` from `protocol/`, on a simulated network, with a stand-in for the model, in virtual time. It is single-threaded, with one queue of events ordered by time, and every random draw comes from the seed, so the same seed gives the same run, event for event. Hundreds of nodes run for minutes of virtual time in seconds of real time. So the rules can be tried on hundreds of seeds and on faults no test bench can make. This is known as deterministic simulation testing.
 
 **What is real:** the rules. Every line of `protocol/` is the same code the real nodes run.
 
@@ -10,10 +10,10 @@
   - **TCP connections** behave as in the real system: in order while they hold, losing what they hold when they break. With `--loss`, each segment is lost at that chance and resent as TCP does (after three later segments arrive, or after the retransmission timeout, 200 ms, doubled for each repeated loss), and the messages behind it wait.
   - **Datagrams** can be lost, duplicated or delayed, and otherwise arrive in the order they were sent along one path. A value's pieces are lost one by one, but travel through the simulation in bundles of up to 60000 bytes, to save events.
   - **Multicast** reaches only the nodes under the sender's access switch, since no switch routes it.
-  - **Clients' addresses.** A node can reach a client only after it has learnt the client's address, from a datagram of the client's or from a message passed on by another node, as in the real system.
+  - **Requesters' addresses.** A node can reach a requester only after it has learnt the requester's address, from a datagram of the requester's or from a message passed on by another node, as in the real system. A device's client endpoint is known from the plan.
   - **Shards** fetched from other nodes travel over the links they cross.
 - **The compute side.** A node has one CPU. A step is its all-reduces plus stretches of compute between them (`--step-ms` for a decode step). A step waiting at an all-reduce gives the CPU to another request's step, in the same order as the real system (fewer tokens first, then the lower request number). A node of a stage before the last computes its rows of the output head as a stretch of its own (12 ms). Answers reach the protocol a little later (`--cb-ms`).
-- **A node's one core.** The device's protocol and its kernel's network work share the core with the compute, as in the real system ([compute.md](compute.md#the-cores-network-work)): a message the protocol takes in costs 60.3 µs of the core, a datagram it sends 26.4 µs, a second of its life 6.7 ms (`--core-us in,out,per_s`; `0,0,0` charges nothing). That work runs first come, first served and before the compute, which is pushed back by it (`Machine::core`, `base/core.h`); each event of a node's protocol (a message, a tick, a wake, an answer) begins once the work before it is done; what a node sends goes to the network once its core has sent its first datagram, and the link paces the rest. Clients are not charged.
+- **A node's one core.** The device's protocol and its kernel's network work share the core with the compute, as in the real system ([compute.md](compute.md#the-cores-network-work)): a message the protocol takes in costs 60.3 µs of the core, a datagram it sends 26.4 µs, a second of its life 6.7 ms (`--core-us in,out,per_s`; `0,0,0` charges nothing). That work runs first come, first served and before the compute, which is pushed back by it (`Machine::core`, `base/core.h`); each event of a node's protocol (a message, a tick, a wake, an answer) begins once the work before it is done; what a node sends goes to the network once its core has sent its first datagram, and the link paces the rest. The clients a device holds share its core and its link with its node, as in the real system; requesters are not charged.
 - **The model.** Everything a step produces is a hash of what went in. So any node computing a shard's step gives the same bits, a state that missed anything gives different bits, and the tokens never depend on timing.
 
 ## One run
@@ -30,7 +30,6 @@ docker exec oldnet ./build/simulate --stages 3 --P 3 --replicas 2 --spares 4 --n
 | requests | `--requests`, `--stagger` (seconds between them), `--prompt` (tokens), `--n-gen` |
 | network | `--loss`, `--jitter`, `--dup P` (duplicated datagrams), `--late P` and `--late-s` (late datagrams), `--rate-mbit` (a node's link each way, default 100) |
 | compute side | `--step-ms`, `--allreduces` (per step), `--own-bytes` (the part of a partial sum that is the node's own share), `--cb-ms`, `--late-cb P`, `--mem-mb` (a node over this much memory goes off), `--mem-gbs` (the device's memory bandwidth, default 0.4), `--load-ms`, `--fetch-ms`, `--storage-mbs` (default 20) and `--storage-ms` (default 0), `--core-us in,out,per_s` (a node's core, above), `--slow N` (node N computes slower), `--cold` (every node starts with empty memory), `--tiny-states` |
-| clients | `--delegate T` (a second client takes request 1 over at T seconds), `--second T` (a second client of request 1 from T seconds on) |
 | the run | `--seed`, `--seconds` (the longest the run goes on; by default derived from the run's faults and the judge's times), `--settle`, `--verbose` (every node's log, in virtual time), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--no-judge`, `--done-at-once` |
 
 Faults (`--fault`, any number of them):
@@ -48,7 +47,7 @@ Faults (`--fault`, any number of them):
 | `corrupt:NODES@T` | the nodes' states are changed: the checks must catch it |
 | `wipe:NODES@T1-T2` | like `restart`, with their storage wiped: their incarnations and checkpoints are gone |
 
-A SET is a list of nodes and ranges, `c` for every client, `cI` for client I: `0-15,40,c`. NODES is a SET of nodes only, all hit at once: `kill:0-3,7@60`. A fault whose nodes or set do not parse is refused, and the run with it.
+A SET is a list of nodes and ranges, `c` for the node of each request's first client (the first node the layout spares in the request's order: `layout_first_client`), `cI` for request I + 1's, `r` for every requester, `rI` for requester I: `0-15,40,c`. A node's number stands for its device, the clients it holds included. NODES is a SET of nodes only (`c` among them), all hit at once: `kill:0-3,7@60`. A fault whose nodes or set do not parse is refused, and the run with it.
 
 ### When a run passes
 
@@ -66,7 +65,7 @@ A run prints what its nodes did (`counts:`), its messages by kind (`messages:`),
 
 | field | what |
 |---|---|
-| `ok`, `pause`, `recomputations`, `assigns` | whether it passed, the longest pause between two tokens, the recomputations and the assignments |
+| `ok`, `pause`, `recomputations`, `assigns`, `clients` | whether it passed, the longest pause between two tokens, the recomputations, the assignments, and the clients the requests had in all |
 | `fetches_cut`, `checkpoints_lost`, `checkpoints_refused`, `read_back_s` | fetches stopped, checkpoints lost before they were written or refused by the storage, time spent reading checkpoints back |
 | `taken`, `not_taken`, `asked_say`, `promised`, `by_order`, `catch_ups` | how values were pulled and asked for |
 | `checkpoints_mb`, `states_mb`, `repaired_mb`, `bulk_asks` | megabytes of checkpoints and whole states sent, and of pieces sent again |
@@ -93,14 +92,14 @@ The judge (`simulator/judge/`) shares no code with the protocol. It reads only f
 docker exec oldnet ./build/simulate --suite
 ```
 
-Forty-six scenarios, on 3 stages of 3 shards with two nodes each and 4 spare nodes (two on 3 stages of one shard). Each states its prediction before it runs: whether it finishes, how many recomputations, and the longest pause between two tokens. Unless a scenario says otherwise, it runs without checkpoints and keeps one chunk of the prompt, so a lost shard is computed again from the start.
+Forty-six scenarios, on 3 stages of 3 shards with two nodes each and 4 spare nodes (two on 3 stages of one shard). Each states its prediction before it runs: whether it finishes, how many recomputations, the longest pause between two tokens, and in some how many clients the request had. Unless a scenario says otherwise, it runs without checkpoints and keeps one chunk of the prompt, so a lost shard is computed again from the start.
 
 Forty-one test the protocol:
 
 - a node killed; both nodes of a shard killed, without checkpoints and with them, in each place a shard can resume from (a storer's checkpoint, the empty state, a checkpoint in the prompt, the level below the common checkpoint, a farther checkpoint for a node stuck in a step);
 - a node that took over a state whose giver is then killed, and gives on what the giver made;
 - the network cut in halves; a client cut off from a shard (with questions passed on through other nodes; without, hearing of the shard's nodes from their neighbours; and with that switched off, taking them to be gone);
-- a delegate client taking over; two clients of one request; a fault in a long prompt; messages lost one way, a node's or a client's.
+- the client's node killed, alone or after a shard is lost, and the next node in the order taking the role over; the client's node stopped, so that two clients are there until one yields, alone and with a shard lost; several requests, whose clients may share a device; a fault in a long prompt; messages lost one way, a node's or a client's.
 
 Many come with a twin that switches the feature off and must recompute.
 
@@ -136,7 +135,7 @@ The prediction, written before any run: every request finishes; no recomputation
 | `--hard` | 5% loss, jitter, two slow nodes, and half the killed nodes come back |
 | `--long` | 160 tokens and 3–9 faults per run |
 | `--csever` | cuts between a client and nodes too |
-| `--deleg` | the first client cut off for a while or for good, and a delegate takes over |
+| `--deleg` | the node of request 1's first client cut off, for a while or for good: another takes the client's role over |
 | `--prefill` | a 256-token prompt, faults from 0.5 s |
 | `--chunks` | a 256-token prompt in chunks of 64, faults from 0.5 s; half the seeds lose 0.5–3% of packets |
 | `--oneway` | half the cuts between two sets go one way only |

@@ -2,65 +2,33 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "protocol/request_steps.h"
+#include "protocol/succession.h"
 
 using namespace base;
 
 namespace protocol {
 
-// ---- CollectedTokens
-
-CollectedTokens::CollectedTokens(int n_gen, std::vector<int32_t> have, std::vector<uint64_t> have_at)
-	: n_gen(n_gen), out_(std::move(have)), tok_t(std::move(have_at))
-{
-	for (size_t t = 0; t < out_.size(); t++)
-		toks[(int)t] = out_[t];
-}
-
-std::vector<int> CollectedTokens::missing() const
-{
-	std::vector<int> out;
-	for (int t = (int)out_.size(); t < std::min(n_gen, (int)out_.size() + 8); t++)
-		if (!toks.count(t))
-			out.push_back(t);
-	return out;
-}
-
-void CollectedTokens::start(uint64_t t)
-{
-	tok_last = t;
-	if (tok_t.size() != out_.size())
-		tok_t.assign(out_.size(), t);
-}
-
-CollectedTokens::Came CollectedTokens::came(int k, int32_t tok, int32_t step, bool this_attempt, uint64_t now)
-{
-	if (this_attempt)
-		tok_top_ = std::max(tok_top_, step);
-	auto [it, fresh] = toks.try_emplace(k, tok);
-	if (!fresh)
-		return Came{ false, it->second, out_.size() };
-	tok_last = now;
-	const size_t from = out_.size();
-	while (toks.count((int)out_.size())) {
-		out_.push_back(toks[(int)out_.size()]);
-		tok_t.push_back(now);
-	}
-	return Came{ true, tok, from };
-}
-
 // ---- Client
 
-Client::Client(const Layout &l, const Settings &s, NodeNetwork &io, int id, uint32_t req_id, std::vector<int32_t> prompt, int n_gen,
-	       std::vector<int32_t> have, std::vector<uint64_t> have_at)
-	: lay(l), set(s), id(id), req_id(req_id), M(RequestSteps((int)prompt.size(), s.chunk_len).M()), io(io),
-	  tokens_(n_gen, std::move(have), std::move(have_at)), nodes_(l, s, req_id), dead_ends_(req_id), polls_(l, s), assignments_(l, s)
+// From what its node has of the request (ClientStart): the request and its tokens, the attempt, and the common checkpoint
+// and the level below that the polls of the attempt told, which it tells from the start (the floor of a start: The start)
+Client::Client(const Layout &l, const Settings &s, NodeNetwork &io, int id, ClientStart &&start)
+	: lay(l), set(s), id(id), node(l.device_of(id)), req_id(start.req_id),
+	  M(RequestSteps((int)start.request.prompt.size(), start.request.chunk_len).M()), io(io),
+	  tokens_(start.request.n_gen, std::move(start.request.tokens)), places_(l.N, -1), nodes_(l, s, req_id), dead_ends_(req_id),
+	  polls_(l, s), assignments_(l, s)
 {
-	req.prompt = std::move(prompt);
-	req.n_gen = n_gen;
-	req.chunk_len = set.chunk_len;
+	req = std::move(start.request);
+	if (start.attempt)
+		attempt_ = start.attempt;
+	last_step_ = tok_top_ = attempt_start(attempt_);
+	common_.attempt_begins(attempt_start(attempt_));
+	common_.heard(start.common, start.below);
+	polls_.telling(common_);
 }
 
 Msg Client::msg(MsgKind k) const
@@ -128,25 +96,23 @@ void Client::start(uint64_t t)
 	now_ = t;
 	nodes_.start(t);
 	tokens_.start(t);
-	if (!req.key)
-		req.key = t;
 	on_ = true;
-	hand_in();
 	polls_.start(now_);	// the first poll at once
 }
 
-// Hand the request on: the request to the nodes of stage 0, with the tokens the client has. Only a hint: a node of
-// stage 0 that lacks the request pulls it.
-void Client::hand_in()
+// The tokens it has in order, from out()[from] to out()[to - 1], handed on to the requester: as they come, and those it
+// pulls (lost on the way)
+void Client::hand_on(size_t from, size_t to)
 {
-	Request r = req;
-	r.have = tokens_.out();
-	for (int n = 0; n < lay.N; n++)
-		if (nodes_.shard_of(n) >= 0 && lay.first_stage(nodes_.shard_of(n))) {
-			Msg m = msg(K_REQUEST);
-			m.data = pack_request(r);
-			send(n, std::move(m), true);
-		}
+	if (!lay.is_requester(req.requester))
+		return;
+	for (size_t i = from; i < std::min(to, tokens_.out().size()); i++) {
+		Msg m = msg(K_VALUE);
+		set_name(m.h, ValueName{ V_TOKEN, 0, 0, M - 1 + (int32_t)i });
+		m.data.resize(4);
+		memcpy(m.data.data(), &tokens_.out()[i], 4);
+		io.datagram(req.requester, std::move(m));
+	}
 }
 
 void Client::tick(uint64_t t)
@@ -186,7 +152,15 @@ void Client::message(uint64_t t, Msg &&m)
 void Client::handle(Msg &&m, int via)
 {
 	const int src = m.h.src;
-	if (!on_ || src < 0 || src >= lay.N)
+	if (on_ && src == req.requester && m.h.type == K_PULL && m.h.req_id == req_id) {	// the requester lacks tokens
+		std::vector<ValueName> names;
+		if (unpack_names(m.data, names))
+			for (const ValueName &n : names)
+				if (n.kind == V_TOKEN && n.step >= M - 1)
+					hand_on(n.step - (M - 1), n.step - (M - 1) + 1);
+		return;
+	}
+	if (!on_ || !lay.is_node(src))
 		return;
 	const ReturnPath from{ src, via };
 	const bool heard_you = (m.h.flags & HEARD) != 0;
@@ -199,7 +173,7 @@ void Client::handle(Msg &&m, int via)
 		handle(std::move(inner), src);
 		return;
 	}
-	if (m.h.type != K_RECORD && m.h.req_id != req_id)	// a record is of every request
+	if (m.h.req_id != req_id)	// what goes to a client names its request (a record too)
 		return;
 	switch ((MsgKind)m.h.type) {
 	case K_RECORD:
@@ -229,6 +203,8 @@ void Client::record_msg(const Msg &m, int src)
 		return;
 	if (m.h.flags != REC_POLL && m.h.flags != REC_REFUSE)
 		return;
+	// the requests over at the node (Drop, told on): its own is not while it polls, and of the others it says nothing
+	std::erase_if(rec.requests, [](const RequestStatus &s) { return s.over; });
 	// when the question it answers went: the poll it echoes, or the assignment it refuses (0: not known)
 	uint64_t asked = 0;
 	if (m.h.flags == REC_REFUSE) {
@@ -250,8 +226,10 @@ void Client::token_msg(const Msg &m, int src)
 		return;
 	int32_t tok;
 	memcpy(&tok, m.data.data(), 4);
-	// made in this attempt: the last stage did the step (Get)
-	const CollectedTokens::Came c = tokens_.came(k, tok, n.step, made_in_attempt(m.h) && m.h.attempt == attempt_, now_);
+	// made in this attempt: the last stage did the step (Get's bound)
+	if (made_in_attempt(m.h) && m.h.attempt == attempt_)
+		tok_top_ = std::max(tok_top_, n.step);
+	const CollectedTokens::Came c = tokens_.came(k, tok, now_);
 	if (!c.fresh) {
 		if (c.had != tok) {
 			char buf[160];
@@ -266,8 +244,9 @@ void Client::token_msg(const Msg &m, int src)
 		snprintf(buf, sizeof(buf), "client %d: request %u token %zu (from node %d)", id, req_id, i, src);
 		io.log(buf);
 	}
+	hand_on(c.from, tokens_.out().size());
 	// with every token it says so at once (POLL_DONE), not at the next period (unless held: the simulation's)
-	if (done() && !tokens_.done_poll() && !simulation.hold_done)
+	if (done() && !done_poll_ && !simulation.hold_done)
 		poll();
 	// a later token came before an earlier one: that one's push was lost
 	if (!done() && now_ - tokens_.pulled_at() > ms_ns(set.trip_ms) && tokens_.lacks_earlier())
@@ -285,7 +264,7 @@ void Client::pull_msg(const Msg &m, const ReturnPath &from)
 		const int k = n.step - (M - 1);
 		if (n.kind == V_REQ) {
 			Request r = req;
-			r.have = out;
+			r.tokens = out;
 			Msg a = msg(K_REQUEST);
 			a.data = pack_request(r);
 			answer(from, std::move(a), true);
@@ -325,6 +304,11 @@ void Client::period()
 			io.log(buf);
 		}
 		ShardSummary pic(lay, set, req_id, attempt_, v);
+		// each node's place in the order of succession, among those that can be spared as the view has them
+		std::vector<char> spare(lay.N, 0);
+		for (const Assignments::Move &mv : assignments_.possible_moves(pic, false))
+			spare[mv.node] = 1;
+		places_ = succession_places(req_id, spare);
 		// the gone nodes a pending decision rests on (Assign's, Recompute's, below) are polled in every poll while it
 		// is pending, not by the backoff, and stay asked for through the periods that decide nothing: whenever the rest
 		// lets the decision go, it is on one poll
@@ -392,14 +376,13 @@ void Client::follow(uint64_t top)
 	// would have the nodes drop the checkpoint the attempt starts from), and so is the level below; the greatest ever
 	// told rise with them. So does Get's bound.
 	common_.attempt_begins(attempt_start(top));
-	tokens_.attempt_begins(attempt_start(top));
-	last_step_ = attempt_start(top);
+	tok_top_ = last_step_ = attempt_start(top);
 	polls_.telling(common_);
 }
 
 int32_t Client::last_step(const View &v)
 {
-	last_step_ = std::max(last_step_, nodes_.last_step(v, attempt_, tokens_.tok_top()));
+	last_step_ = std::max(last_step_, nodes_.last_step(v, attempt_, tok_top_));
 	return last_step_;
 }
 
@@ -432,7 +415,7 @@ void Client::assign(ShardSummary &pic)
 		counts_.assigns++;
 		const Contact &cx = nodes_.contact(x);
 		char buf[160];
-		snprintf(buf, sizeof(buf), "client %d: shard %d has no node: assigns node %d (on shard %d, heard %.1f s ago, by its neighbours %.1f)", id, q, x, rec.shard,
+		snprintf(buf, sizeof(buf), "client %d: request %u: shard %d has no node: assigns node %d (on shard %d, heard %.1f s ago, by its neighbours %.1f)", id, req_id, q, x, rec.shard,
 			 cx.heard ? (now_ - cx.heard) / 1e9 : -1.0, nodes_.heard_by_neighbours(x) ? (now_ - nodes_.heard_by_neighbours(x)) / 1e9 : -1.0);
 		std::string line = buf;
 		if (from >= 0)
@@ -458,8 +441,7 @@ void Client::recompute(const std::vector<int> &shards, int32_t start)
 {
 	attempt_ = make_attempt(attempt_count(attempt_) + 1, start);
 	common_.attempt_begins(start);	// the common checkpoint and the level below belong to an attempt (start is never
-	tokens_.attempt_begins(start);	// below the greatest level below told), and so does Get's bound
-	last_step_ = start;
+	tok_top_ = last_step_ = start;	// below the greatest level below told), and so does Get's bound
 	counts_.recomputations.push_back(Recomputation{ now_, shards, attempt_ });
 	std::string list;
 	for (size_t i = 0; i < shards.size() && i < 8; i++)
@@ -468,7 +450,6 @@ void Client::recompute(const std::vector<int> &shards, int32_t start)
 	snprintf(buf, sizeof(buf), "client %d: request %u is recomputed, attempt %llu from step %d: no usable state on shard%s%s",
 		 id, req_id, (unsigned long long)attempt_count(attempt_), start, list.c_str(), shards.size() > 8 ? " ..." : "");
 	io.log(buf);
-	hand_in();
 }
 
 // The start: the step a recomputation starts from, the answers making the common checkpoint `made`: that one, or the
@@ -490,8 +471,8 @@ void Client::poll()
 	const uint32_t latest = polls_.poll_no();
 	polls_.next(now_);
 	const bool say_done = done() && !simulation.hold_done;
-	if (say_done)
-		tokens_.said_done(polls_.poll_no());
+	if (say_done && !done_poll_)
+		done_poll_ = polls_.poll_no();
 	const std::vector<char> due = polls_.due(nodes_, now_);
 	std::vector<int> asked;
 	if (set.ask_neighbours && !say_done) {
@@ -517,10 +498,17 @@ void Client::poll()
 		Msg m = msg(K_POLL);
 		set_poll(m.h, Poll{ polls_.poll_no(), common_.common(), set.keep_level_below ? common_.below() : common_.common(), last, say_done });
 		PollData p;
+		p.place = places_[n];
+		const ViewEntry *f = v.of(n);
+		if (!say_done) {	// the tokens from the first its record says it lacks, as many as a poll carries
+			const RequestStatus *sd = f ? said(f->rec, req_id) : nullptr;
+			p.tokens_from = std::min<int32_t>(sd ? std::max(sd->tokens, 0) : 0, (int32_t)tokens_.out().size());
+			for (size_t i = p.tokens_from; i < tokens_.out().size() && p.tokens.size() < POLL_TOKENS_MOST; i++)
+				p.tokens.push_back(tokens_.out()[i]);
+		}
 		for (int x : asked)
 			if (x != n && p.about.size() < 64 && lay.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
 				p.about.push_back(x);
-		const ViewEntry *f = v.of(n);
 		if (set.any_holder && f && f->rec.shard >= 0 && f->rec.shard < lay.S) {
 			const int q = f->rec.shard;
 			const RequestStatus *sd = said(f->rec, req_id);
@@ -532,18 +520,17 @@ void Client::poll()
 					dead_ends_.told(n, polls_.poll_no(), attempt_, q, p.holders);
 			}
 		}
-		if (!p.about.empty() || !p.holders.empty())
-			m.data = pack_poll(p);
+		m.data = pack_poll(p);
 		ask_to(n, std::move(m));
 	}
 }
 
 bool Client::told_done() const
 {
-	if (!tokens_.done_poll())
+	if (!done_poll_)
 		return false;
 	for (int n = 0; n < lay.N; n++)
-		if (!nodes_.gone(n, now_) && nodes_.of(n).poll < tokens_.done_poll())
+		if (!nodes_.gone(n, now_) && nodes_.of(n).poll < done_poll_)
 			return false;
 	return true;
 }

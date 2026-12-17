@@ -10,8 +10,10 @@ void test_layout()
 	const Layout lay = ring_layout(3, 4, 29, 2, 8);	// 12 shards, 29 nodes, in domains of 8
 	CHECK(lay.S == 12 && lay.N == 29 && lay.G == 3 && lay.P == 4);
 	CHECK(lay.home(0) == 0 && lay.home(13) == 1 && lay.home(28) == 4);
-	CHECK(lay.domain_of(7) == 0 && lay.domain_of(8) == 1 && lay.domain_of(28) == 3 && lay.domain_of(29) == -1);
-	CHECK(lay.several_domains() && lay.same_domain(8, 15) && !lay.same_domain(7, 8) && !lay.same_domain(29, 29));
+	// a client endpoint (N + n) is in its device's domain; a requester (2N on) in none
+	CHECK(lay.domain_of(7) == 0 && lay.domain_of(8) == 1 && lay.domain_of(28) == 3 && lay.domain_of(29) == 0 && lay.domain_of(57) == 3 &&
+	      lay.domain_of(58) == -1);
+	CHECK(lay.several_domains() && lay.same_domain(8, 15) && !lay.same_domain(7, 8) && lay.same_domain(29, 0) && !lay.same_domain(58, 58));
 	CHECK(lay.homes_in(1, 0) == 4 && lay.homes_in(1, 2) == 4 && lay.homes_in(1, 1) == 0);
 	// what a node stores: with one domain its home shard and the next (the shards wrap around)
 	const Layout one = ring_layout(3, 4, 29, 2, 0);
@@ -258,15 +260,17 @@ void test_packing()
 	// ... with an answer's bits on its kind too
 	CHECK(unpack_names(pack_names({ ValueName{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9, 0, 200 } }), names2) && names2.size() == 1 &&
 	      names2[0].copy == 200 && names2[0].allreduce == 0);
-	// a client's poll: the nodes it asks of, and the holders it tells; no holders, no section of them
-	PollData pd{ { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } } }, pd2;
+	// a client's poll: the node's place in the order of succession, the tokens from the first it lacks, the nodes it
+	// asks of, and the holders it tells; each section counted, none left out
+	PollData pd{ 2, 5, { 70, 71 }, { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } } }, pd2;
 	const std::vector<char> pp = pack_poll(pd);
-	CHECK(unpack_poll(pp, pd2) && pd2.about == pd.about && pd2.holders == pd.holders);
-	CHECK(unpack_poll(pack_poll(PollData{ { 3 }, {} }), pd2) && pd2.about == std::vector<int>{ 3 } && pd2.holders.empty());
-	CHECK(unpack_poll(pack_poll(PollData{ {}, { { -1, 4 } } }), pd2) && pd2.about.empty() && pd2.holders.size() == 1);
-	CHECK(pack_poll(PollData{ { 3, 0, 447 }, {} }).size() == 16 && unpack_poll({}, pd2) && pd2.about.empty());
-	for (size_t k = 1; k < pp.size(); k++)	// a cut poll is refused, but where the holders would begin
-		CHECK(unpack_poll(std::vector<char>(pp.begin(), pp.begin() + k), pd2) == (k == 16));
+	CHECK(unpack_poll(pp, pd2) && pd2.place == 2 && pd2.tokens_from == 5 && pd2.tokens == pd.tokens && pd2.about == pd.about &&
+	      pd2.holders == pd.holders);
+	CHECK(unpack_poll(pack_poll(PollData{ -1, 0, {}, { 3 }, {} }), pd2) && pd2.place == -1 && pd2.tokens.empty() &&
+	      pd2.about == std::vector<int>{ 3 } && pd2.holders.empty());
+	CHECK(pack_poll(PollData{}).size() == 20 && !unpack_poll({}, pd2));
+	for (size_t k = 0; k < pp.size(); k++)	// a cut poll is refused
+		CHECK(!unpack_poll(std::vector<char>(pp.begin(), pp.begin() + k), pd2));
 	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
 		std::vector<ValueName> b;
 		return unpack_names(x, b);
@@ -290,8 +294,8 @@ void test_packing()
 	q.n_gen = 16;
 	q.chunk_len = 32;
 	q.prompt = { 5, 6, 7, 8, 9 };
-	q.have = { 100, 101 };
-	CHECK(unpack_request(pack_request(q), q2) && q2.n_gen == 16 && q2.chunk_len == 32 && q2.prompt == q.prompt && q2.have == q.have);
+	q.tokens = { 100, 101 };
+	CHECK(unpack_request(pack_request(q), q2) && q2.n_gen == 16 && q2.chunk_len == 32 && q2.prompt == q.prompt && q2.tokens == q.tokens);
 	CHECK(every_prefix_fails(pack_request(q), [](const std::vector<char> &x) {
 		Request b;
 		return unpack_request(x, b);

@@ -1,11 +1,11 @@
 ------------------------------ MODULE Ideal ------------------------------
-(* What the client of one request may ever observe, with no mechanism in *)
-(* it: the tokens it collects are, in order, the tokens of the request    *)
-(* computed in one place, and it collects all of them.                    *)
+(* What the requester of one request may ever observe, with no mechanism  *)
+(* in it: the tokens it gets are, in order, the tokens of the request     *)
+(* computed in one place, and it gets all of them.                        *)
 (*                                                                        *)
-(* `delivered` is how many tokens the client has. Every token it has is   *)
-(* the reference token of its step, so the only state is the count; a     *)
-(* specification whose client could hold a wrong token cannot refine      *)
+(* `delivered` is how many tokens the requester has. Every token it has   *)
+(* is the reference token of its step, so the only state is the count; a  *)
+(* specification whose requester could get a wrong token cannot refine    *)
 (* this one, because its `good` flag (below) would be FALSE somewhere.    *)
 (*                                                                        *)
 (* Liveness is conditional: the request is answered if, from some point   *)
@@ -16,7 +16,7 @@ EXTENDS Naturals
 
 CONSTANT L            \* tokens the request asks for
 
-VARIABLES delivered,  \* tokens the client holds
+VARIABLES delivered,  \* tokens the requester holds
           good        \* every token it holds equals the reference
 
 vars == <<delivered, good>>

@@ -1,6 +1,7 @@
-// Where a node is (Stay on one shard, Tell; membership.cpp): its record, written by this node alone: the shard it is
-// on, whether it is ready there, a version that grows with every change of either (and with a restart), how many
-// times it was told, and for each request its attempt, the last step done and whether its state is usable. Every
+// Where a node is (Stay on one shard, the client's role, Tell; membership.cpp): its record, written by this node alone:
+// the shard it is on (none while its device holds a request's client), whether it is ready there, a version that
+// grows with every change of either (and with a restart), how many times it was told, and for each request its
+// attempt, the last step done, whether its state is usable and the tokens it holds. Every
 // definition of the model is a function of records; there is nothing else to agree on. Its record is told to its
 // neighbours every poll period and to whoever asks; what this node has of the others' records is its directory
 // (directory.h).
@@ -43,10 +44,13 @@ public:
 	{
 	}
 
-	// where it is: its shard, whether ready on it, the compute side's load of it (a load starts a new epoch). The
-	// shard by reference: Transport says it in what it sends, StoredCheckpoints whose checkpoints it keeps
+	// where it is: its shard (none while its device holds a client), whether ready on it, the compute side's load of
+	// it (a load starts a new epoch). The shard by reference: Transport says it in what it sends, StoredCheckpoints
+	// whose checkpoints it keeps. The shard whose weights the compute side holds or loads: its shard but while its device
+	// holds a client, when it keeps them, to be back on it ready at once
 	const int &shard() const { return shard_; }
 	bool ready() const { return ready_; }
+	int weights() const { return weights_; }
 	uint32_t load_epoch() const { return load_epoch_; }
 	uint32_t incarnation() const { return incarnation_; }	// a restart: + 1
 	uint64_t version() const { return record_version; }	// of its record: incarnation << 32 | changes of shard or readiness
@@ -101,8 +105,19 @@ public:
 	bool refuses(const Assignment &asked, const std::vector<StayingNode> &keep) const;
 	void move_to(int q, int from);
 
+	// The client's role (protocol/succession.h): the requests whose client this node's device holds, while it is on no
+	// shard. Whether it can be spared from its shard; it takes request r's client role over (it leaves its shard, its
+	// weights kept); it holds it no more (true: it held it; with none left it is back on the shard of its weights, ready if
+	// they are loaded)
+	bool holds_client(uint32_t r) const { return clients_held.count(r) != 0; }
+	bool holds_clients() const { return !clients_held.empty(); }
+	bool spare() const;
+	void client_role_begins(uint32_t r);
+	bool client_role_ends(uint32_t r);
+
 private:
 	Msg told_record(uint16_t why, uint32_t echo, uint32_t req_id, const std::vector<int> &about);
+	void placed();
 
 	const Layout &lay;
 	const Settings &set;
@@ -117,13 +132,16 @@ private:
 	ComputeSide &cmp;		// a shard loaded
 	NodeStorage &store;		// its incarnation kept
 	const std::map<uint32_t, NodeRequest> &requests;	// each said in its record
-	int shard_ = -1;
+	int shard_ = -1;		// what its record says: placed()
 	bool ready_ = false;
+	int weights_ = -1;		// the shard the compute side holds or loads
+	bool loaded_ = false;		// ... and has loaded
 	uint32_t load_epoch_ = 0;
 	uint32_t incarnation_ = 1;
 	uint64_t record_version = 0;
 	uint32_t counter_ = 0;
 	std::set<int> shards_stored;
+	std::set<uint32_t> clients_held;	// the requests whose client its device holds
 	std::optional<uint64_t> load_again;	// when its home shard, which could not be loaded, is loaded again
 	uint64_t last_said = 0;		// when it last told its record every poll period
 	const NodeFacts facts_{ lay, set, id, shard_, ready_, clock, directory, contacts };

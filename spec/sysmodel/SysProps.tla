@@ -84,8 +84,9 @@ Live == <>[]Feasible => <>Finished
 (*   bounded: the rounds stay within F + RS + 2 HB + 3: NoRcap.           *)
 
 -----------------------------------------------------------------------------
-(* Refinement of Ideal: the client's tokens are Ideal's delivered ones,   *)
-(* and they are right while every one of them was made.                   *)
+(* Refinement of Ideal: the client's tokens are Ideal's delivered ones    *)
+(* (it hands them on to the requester in order, a take-over too), and     *)
+(* they are right while every one of them was made.                       *)
 
 I == INSTANCE Ideal WITH delivered <- ct, good <- SafeTokens
 

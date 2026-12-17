@@ -76,7 +76,7 @@ enum ValueKind : uint8_t {
 			// of it (shard q's own bytes before it when s is q's rank), goes to the nodes of the
 			// stage's shard of rank s, which add slice s of every shard's partial sum and give the
 			// stage that slice of the sum, their own bytes before it (V_SUM)
-	V_REQ,		// the request itself (pulled by a node of stage 0 that lacks it)
+	V_REQ,		// the request itself (pulled by a node that lacks it: any node may become its client)
 	V_SUM,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i: their own bytes in
 			// rank order, then the rest added in rank order; at = g. It stands for each of the
 			// partial sums: a node that has the sum gives it when a partial sum is pulled. Of partial
@@ -323,6 +323,10 @@ struct RequestStatus {
 	bool catching = false;		// it is catching up: not the one of its shard to push (NodeRequest::catching_up)
 	int32_t top = -1;		// the last stage's step in its attempt as it knows it (NodeRequest::top): the client
 					// knows at least as much, so it counts no state the node would not take (the kept line)
+	int32_t tokens = 0;		// the generated tokens it holds, in order from the first: its client's polls carry
+					// it those after (PollData::tokens)
+	bool over = false;		// the request is over at the node (its client had every token: Drop), nothing else
+					// said: told on, so that the nodes its client did not reach learn it too
 };
 
 // a checkpoint a node holds (Tell the holders)
@@ -358,11 +362,13 @@ struct NodeRecord {
 	std::vector<NeighbourReport> heard;	// told to clients only: of the nodes its poll asked of
 };
 
+// A request: what its requester asks, which it sends every node, and the tokens generated so far that the sender has
 struct Request {
-	uint64_t key = 0;		// when the client began the request, by its clock; with the
+	uint64_t key = 0;		// when the requester began the request, by its clock; with the
 					// request's number, the order every node takes requests in (prompt_admission.cpp)
+	int32_t requester = -1;		// its endpoint (Layout::is_requester): the client hands it the tokens
 	int32_t n_gen = 0, chunk_len = 64;
-	std::vector<int32_t> prompt, have;	// have: the tokens generated so far that the sender has
+	std::vector<int32_t> prompt, tokens;
 };
 
 // ---- packing (plain little-endian structs, as the rest of the wire)
@@ -419,9 +425,16 @@ struct PullItem {
 };
 std::vector<char> pack_wants(const std::vector<PullItem> &wants);
 bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants);
-// A poll's data: the nodes it asks of (int32 how many, then int32 each), then the holders it tells of its shard's
-// checkpoints (int32 how many, then int32 step and int32 node each), when there are any
+// A poll's data: the node's place in the request's order of succession (int32, -1: not told: protocol/succession.h);
+// the tokens the client has from the first the node's record says it lacks (int32 its number, int32 how many, then
+// int32 each); the nodes it asks of (int32 how many, then int32 each); the holders it tells of its shard's checkpoints
+// (int32 how many, then int32 step and int32 node each)
+// A poll carries at most this many tokens (512 bytes): a node that lacks more has the rest in the polls after
+constexpr size_t POLL_TOKENS_MOST = 128;
 struct PollData {
+	int32_t place = -1;
+	int32_t tokens_from = 0;
+	std::vector<int32_t> tokens;
 	std::vector<int> about;
 	std::vector<std::pair<int32_t, int>> holders;	// (step, node), the farthest step first
 };
@@ -450,6 +463,17 @@ inline bool farther(const StayingNode &a, const StayingNode &b)
 		return a.done > b.done;
 	return a.node < b.node;
 }
+// Assign's guard, who stays on a shard, one rule for the client that assigns (Assignments::possible_moves) and for a
+// node that would take a client's role over (Membership::spare): for each request some of the shard's nodes hold a usable
+// state of (goods: one for each such node and request), the farthest of those (farther), which is what an assignment
+// tells the leaving node it leaves its state to (keep); with none, the lowest-numbered of the shard's ready nodes, or
+// of its loading ones when none is ready (lowest). Every other node of the shard can leave it.
+struct ShardStayers {
+	std::vector<StayingNode> keep;
+	int lowest = -1;
+	bool stays(int n) const;
+};
+ShardStayers stayers_of(const std::vector<StayingNode> &goods, const std::vector<int> &ready, const std::vector<int> &loading);
 std::vector<char> pack_keep(const std::vector<StayingNode> &keep);
 bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep);
 // A whole state (a checkpoint, a snapshot): what a request's state after a step is made of, with

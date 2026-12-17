@@ -26,21 +26,21 @@ def nodes(count):
 
 
 class Domains(unittest.TestCase):
-    def check(self, slot, count, N, D, clients):
-        sw = domains_of(slot, count, N, D, clients)
+    def check(self, slot, count, N, D, requesters):
+        sw = domains_of(slot, count, N, D, requesters)
         self.assertEqual(len(sw), count)
         self.assertNotIn(None, sw)
         domains = -(-N // D)
-        switches = domains + (1 if clients else 0)
+        switches = domains + (1 if requesters else 0)
         self.assertEqual(sorted(set(sw)), list(range(switches)), "every switch has a node, no other")
         for n in range(N):
             self.assertEqual(sw[slot[n]], n // D, f"node {n} not under its domain's switch")
-        for c in range(N, N + clients):
-            self.assertEqual(sw[c], domains, "a client not under the clients' switch")
+        for c in range(N, N + requesters):
+            self.assertEqual(sw[c], domains, "a requester not under the requesters' switch")
         return sw
 
     def test_a_stage_of_a_replica(self):
-        # 4 stages of 2, 2 replicas and a spare, 2 clients: one of the emulator's nodes a process
+        # 4 stages of 2, 2 replicas and a spare, 2 requesters: one of the emulator's nodes a process
         self.check(list(range(17)), 19, 17, 2, 2)
 
     def test_a_replica(self):
@@ -58,7 +58,7 @@ class Domains(unittest.TestCase):
         self.assertLessEqual(max(idle) - min(idle), 1, "the idle nodes not spread evenly")
 
     def test_network_of_them(self):
-        sw = domains_of(list(range(17)), 19, 17, 4, 2)     # 5 domains and the clients' switch
+        sw = domains_of(list(range(17)), 19, 17, 4, 2)     # 5 domains and the requesters' switch
         for topology in ("tree", "leaf-spine", "ring"):
             ns = nodes(19)
             net = network.build(topology, ns, None, 2, LINK, LINK, lambda x: x, sw)
@@ -98,7 +98,8 @@ class Options(unittest.TestCase):
 
     def test_domains(self):
         self.assertEqual(cli.options(self.ARGS + ["--topology", "tree"], checking=False).domain_size, 2)   # P
-        a = cli.options(self.ARGS + ["--topology", "ring", "--domain-size", "8"], checking=False)    # 2, the clients'
+        # 3 domains of the 17 nodes, and the requesters' switch
+        a = cli.options(self.ARGS + ["--topology", "ring", "--domain-size", "8"], checking=False)
         self.assertEqual(a.domain_size, 8)
 
     def test_fabric(self):
@@ -110,7 +111,7 @@ class Options(unittest.TestCase):
             cli.options(args, checking=False)
 
     def test_refused(self):
-        self.refused(self.ARGS + ["--topology", "tree", "--domain-size", "16"])    # 16 nodes: one domain
+        self.refused(self.ARGS + ["--topology", "tree", "--domain-size", "17"])    # 17 nodes: one domain
         self.refused(self.ARGS + ["--topology", "tree", "--domain-size", "0"])
         self.refused(self.ARGS + ["--domain-size", "2"])                           # a star
         self.refused(self.ARGS + ["--topology", "tree", "--spines", "3"])          # not leaf-spine

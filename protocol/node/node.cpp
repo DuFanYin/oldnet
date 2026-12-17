@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "protocol/succession.h"
+
 using namespace base;
 
 namespace protocol {
@@ -33,7 +35,7 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 		c.attempt = attempt;
 		c.t_attempt = now;
 		c.peers.attempt_begins(attempt);
-		c.clients.last = now;
+		c.clients = RequestClients(now, layout_place(lay, req_id, id));
 		take_start(c);
 		return c;
 	}
@@ -70,9 +72,12 @@ void Node::drop_state(NodeRequest &c, bool all)
 // attempt's start step. Tokens are kept: a token does not depend on the attempt it was made in.
 // A client has every token of the request (POLL_DONE): its state, values and checkpoints go, its tokens stay (other
 // clients of it may pull them) until it expires (Settings::expire_s), and nothing more is done for it
-void Node::over(NodeRequest &c)
+void Node::over(NodeRequest &c, int told_by)
 {
-	log.logf("request %u is over: its client has every token", c.id);
+	if (told_by >= 0)
+		log.logf("request %u is over: its client has every token (node %d says so)", c.id, told_by);
+	else
+		log.logf("request %u is over: its client has every token", c.id);
 	drop_state(c, true);
 	drop_checkpoints(c.id, INT32_MAX);	// Drop: a request's, once its client has every token
 	c.late.clear();	// pushing to the late ends
@@ -145,6 +150,8 @@ void Node::handle(Msg &&m, int via)
 	if (!r)
 		return;
 	NodeRequest &c = *r;
+	if (lay.is_requester(src) && m.h.type != K_REQUEST && !c.over && !c.shape.has_request())
+		pull_request_of(c, from);
 	switch ((MsgKind)m.h.type) {
 	case K_REQUEST:
 		request_in(c, m);
@@ -173,31 +180,60 @@ void Node::handle(Msg &&m, int via)
 }
 
 // The request message m is of, as it lives on this node. A request lives on a node while a client's message reached
-// it, itself or through other nodes, within Settings::expire_s. Nodes pass that age on; they cannot make it newer.
-// nullptr: m is of a request expired, or over and m is not a pull (its tokens are answered) nor a poll
+// it, itself or through other nodes, within Settings::expire_s (from when it came, before any client). Nodes pass that
+// age on; they cannot make it newer. Its requester's messages make it no newer either: the request, which begins it
+// here, and its pulls of the tokens, which are answered while it lives and make it known where it is not (the request
+// lost on its way: pull_request_of). nullptr: m is of a request expired, not known and of another node's or a
+// client's, or over and m is not a pull (its tokens are answered) nor a poll
 NodeRequest *Node::request_of_msg(const Msg &m)
 {
 	const uint64_t now = clock_.now();
 	const int src = m.h.src;
+	const bool known = requests_.count(m.h.req_id) != 0;
+	if (lay.is_requester(src) && !known && m.h.type != K_REQUEST && m.h.type != K_PULL)
+		return nullptr;
 	uint64_t seen = now;
-	if (src < lay.N) {
+	if (lay.is_node(src)) {
 		const uint64_t age = (uint64_t)m.h.age * 1000000000ULL;
 		if (age >= s_ns(set.expire_s))
 			return nullptr;
 		seen = age > now ? 0 : now - age;
 	}
-	const bool known = requests_.count(m.h.req_id) != 0;
 	NodeRequest &c = request_state(m.h.req_id, m.h.attempt);
 	if (c.over && m.h.type != K_POLL && m.h.type != K_PULL)
 		return nullptr;
-	c.clients.last = known ? std::max(c.clients.last, seen) : seen;
-	if (src >= lay.N)
-		c.clients.heard[src] = now;
+	if (!known)	// its clients as m tells of them: at the request's start, if the request came from its requester
+		c.clients = RequestClients(seen, layout_place(lay, c.id, id), lay.is_requester(src) && m.h.type == K_REQUEST);
+	else if (!lay.is_requester(src))
+		c.clients.heard_of(seen);
+	if (lay.is_client(src))
+		c.clients.heard_from(src, now);
 	return &c;
 }
 
+// A request this node lacks, its requester asking for its tokens: the request pulled of the requester, which has it.
+// The requester asks while no token comes (protocol/requester), so a request lost on its way to every node is in the
+// network again within a poll period or two; a node that lacks it pulls it of the others too (requests_lacked).
+void Node::pull_request_of(NodeRequest &c, const ReturnPath &from)
+{
+	transport_.answer(from, request_pull(c), false);
+}
+
+// a pull of request c itself (V_REQ): of its requester (pull_request_of), of its clients or its shard's nodes
+// (requests_lacked)
+Msg Node::request_pull(const NodeRequest &c)
+{
+	Msg m = transport_.msg(K_PULL, c.id, c.attempt, c.clients.age(clock_.now()));
+	PullItem w;
+	w.name = ValueName{ V_REQ, 0, 0, 0 };
+	m.data = pack_wants({ w });
+	return m;
+}
+
 // A client's poll of request c: the request over, or what the client says of it (its common checkpoint, the last
-// stage's step it knows, its shard's holders); answered the way it came (Membership::answer_poll)
+// stage's step it knows, its shard's holders, this node's place in the order of succession, the tokens it lacks);
+// answered the way it came (Membership::answer_poll). A client before this node's own in the order polls: this node's
+// client yields to it (protocol/succession.h)
 void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 {
 	const Poll poll = poll_of(m.h);
@@ -212,6 +248,16 @@ void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 			c.peers.heard_top(poll.last);
 		if (m.h.attempt == c.attempt && !p.holders.empty())
 			c.recovery.holders_told(p.holders, lay.N);
+		c.clients.placed(p.place);
+		if (c.shape.M() >= 1)
+			for (size_t i = 0; i < p.tokens.size(); i++)
+				set_token(c, c.shape.M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false);
+	}
+	if (lay.is_client(from.src) && membership_.holds_client(c.id) && succession_before(c.id, lay.device_of(from.src), id)) {
+		log.logf("request %u: the client on node %d, before this one in the order, polls: this one yields", c.id,
+			 lay.device_of(from.src));
+		client_host.client_ends(clock_.now(), c.id);
+		client_role_ends(c.id);
 	}
 	membership_.answer_poll(from, poll.number, c.id, p.about);
 }
@@ -229,9 +275,10 @@ void Node::tick(uint64_t t)
 			if (c.state.caught_up())
 				c.state.catch_up_ends();
 		versions_due();
+		requests_lacked();	// the requests it knows of and lacks, pulled (node_records.cpp)
 		// a request no client asked about for a long time goes, its checkpoints with it (Drop)
 		for (auto it = requests_.begin(); it != requests_.end();) {
-			if (now - it->second.clients.last > s_ns(set.expire_s)) {
+			if (it->second.clients.expired(now, s_ns(set.expire_s))) {
 				drop_state(it->second, true);
 				drop_checkpoints(it->first, INT32_MAX);
 				it = requests_.erase(it);
@@ -239,10 +286,11 @@ void Node::tick(uint64_t t)
 				++it;
 		}
 		checkpoints_.expire([&](uint32_t r) { return requests_.count(r) > 0; });	// Drop: of requests not known here
-		contacts_.expire_clients(now);
+		contacts_.expire_others(now);
 	}
 	membership_.load_home_again();
 	clock_.tick_begins();
+	client_role_due();	// the client's role, taken over when due (node_records.cpp)
 	transport_.pace();	// On its way: what waits for its link up (node_states.cpp), when nothing wakes it for that
 	for (auto &[r, c] : requests_)	// ... the copies a pusher sends of its shard's checkpoints (Take and keep)
 		pushing_.push_copies(c);

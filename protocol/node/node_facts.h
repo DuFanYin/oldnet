@@ -41,7 +41,7 @@ struct NodeFacts {
 				   const std::function<bool(int)> &busy) const
 	{
 		return protocol::ask_order(std::move(v), lay.N, order_start(id, thing),
-					   [this](int x) { return x < lay.N && contacts.of(x).both_ways(set, clock.now()); }, has,
+					   [this](int x) { return lay.is_node(x) && contacts.of(x).both_ways(set, clock.now()); }, has,
 					   [&](int x) { return lay.same_domain(id, x); }, busy);
 	}
 };

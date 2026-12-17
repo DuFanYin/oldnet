@@ -82,31 +82,32 @@ bool FakeNetwork::reachable(int a, int b) const
 
 bool FakeNetwork::cut_off(int e) const
 {
-	for (int x = 0; x < lay.N + clients; x++)
-		if (x != e && (path(e, x) || path(x, e)))
+	for (int x = 0; x < endpoints(); x++)
+		if (device(x) != device(e) && (path(e, x) || path(x, e)))
 			return false;
 	return true;
 }
 
 bool FakeNetwork::path(int a, int b) const
 {
+	if (device(a) == device(b))	// a device's two endpoints: within the device
+		return true;
 	const int la = lay.domain_of(a), lb = lay.domain_of(b);
 	if (domains_down.count(la) || domains_down.count(lb))
 		return false;
 	if (la != lb && core_down)
 		return false;
+	const int da = device(a), db = device(b);	// a cut is of devices: a node's number stands for its client too
 	for (const auto &[k, c] : cuts) {
-		const bool aa = c.a.count(a), ab = c.a.count(b);
-		if (c.oneway ? aa && c.b.count(b) : c.b.empty() ? aa != ab : ((aa && c.b.count(b)) || (ab && c.b.count(a))))
+		const bool aa = c.a.count(da), ab = c.a.count(db);
+		if (c.oneway ? aa && c.b.count(db) : c.b.empty() ? aa != ab : ((aa && c.b.count(db)) || (ab && c.b.count(da))))
 			return false;
 	}
 	return true;
 }
 
-// A node sends a datagram to a client only once it has the client's address (FakeNetwork::send): from what of the
-// client's came to it, directly or passed on by a node that had it. The client asks every node every period,
-// directly and, when it does not hear it, through nodes it hears: a node that has not had the address has it
-// once one of these comes
+// A node sends a datagram to a requester only once it has the requester's address (FakeNetwork::send): from what of
+// the requester's came to it, directly or passed on by a node that had it; a client's it has from the plan
 bool FakeNetwork::datagram(int a, int b) const
 {
 	if (!reachable(a, b))
@@ -214,7 +215,7 @@ uint64_t FakeNetwork::to_switch(int a, int b, size_t n, uint64_t t0)
 	const uint64_t delay = (uint64_t)(cfg.delay_ms * 1e6);
 	uint64_t t = mc_out;
 	if (!t) {
-		uint64_t &up = up_free[a];
+		uint64_t &up = up_free[device(a)];
 		t = std::max(t0, up) + ser;	// out of the sender's link up
 		up = t;
 	}
@@ -229,7 +230,7 @@ void FakeNetwork::via_switch(uint64_t t, std::function<void(uint64_t)> fn)
 uint64_t FakeNetwork::down(int b, size_t n, uint64_t t)
 {
 	const uint64_t ser = (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
-	uint64_t &busy = down_free[b];
+	uint64_t &busy = down_free[device(b)];
 	busy = std::max(t, busy) + ser;		// out of the receiver's link down
 	return busy + (uint64_t)(cfg.delay_ms * 1e6);
 }
@@ -264,13 +265,13 @@ bool FakeNetwork::may_send(int from, int to, const Msg &m)
 	if (m.h.src != from) {		// a runtime sends the header as it is: the receiver takes its word
 		char buf[160];
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d says it is from %d",
-			 is_node(from) ? "node" : "client", from, m.h.type, to, m.h.src);
+			 is_node(from) ? "node" : lay.is_client(from) ? "client" : "requester", from, m.h.type, to, m.h.src);
 		hosts.log(buf);
 	}
 	if (!is_endpoint(to)) {		// nothing sends to an endpoint that is not
 		char buf[160];
 		snprintf(buf, sizeof(buf), "%s %d: WRONG: a message of kind %d to endpoint %d, which there is not",
-			 is_node(from) ? "node" : "client", from, m.h.type, to);
+			 is_node(from) ? "node" : lay.is_client(from) ? "client" : "requester", from, m.h.type, to);
 		hosts.log(buf);
 		return false;
 	}
@@ -285,23 +286,24 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 {
 	if (!may_send(from, to, m))
 		return;
-	// a message a node passes on from a client carries the client's address if the node knows it, as the
-	// runtime's (relayed_from): only that it does, the simulation having no addresses
+	// a message a node passes on from another endpoint carries its address if the node knows it, as the runtime's
+	// (relayed_from): only that it does, the simulation having no addresses
 	if (m.h.type == K_RELAY) {
 		const int c = relayed_from(m);
 		m.h.aux = is_node(from) && !is_node(c) && hosts.knows(from, c) ? 1 : 0;
 		m.h.aux2 = 0;
 	}
-	if (to == from) {		// handed back (the runtime posts it to its own loop)
+	if (to == from || device(to) == device(from)) {	// handed back (the runtime posts it to its own loop), or within
+							// a device
 		scheduler.at(scheduler.now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
 		return;
 	}
-	// a node knows a client's address only from the client's datagrams and what other nodes pass on from it
-	// (WorldNode::clients_known): it cannot send one to a client it never had one from in its life, nor make a
+	// a node knows a requester's address only from the requester's datagrams and what other nodes pass on from it
+	// (Machine::requesters_known): it cannot send one to a requester it never had one from in its life, nor make a
 	// connection to it
 	const bool unknown = is_node(from) && !is_node(to) && !hosts.knows(from, to);
 	if (unknown && !reliable) {
-		to_unknown_client++;
+		to_unknown++;
 		dropped++;
 		return;
 	}
@@ -316,7 +318,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	auto it = conns.find(k);
 	const ConnSend what = it == conns.end() ? ConnSend::CONNECT : conn_send(it->second.st, it->second.since, scheduler.now, cfg.connect_s);
 	if (what == ConnSend::CONNECT && unknown) {
-		to_unknown_client++;
+		to_unknown++;
 		dropped++;
 		return;
 	}
@@ -513,11 +515,11 @@ void FakeNetwork::reset(FakeConn &c)
 	c.pumping = false;
 }
 
-// A datagram that came: a node takes the address of the client it is from (a stopped node's kernel takes it, and
+// A datagram that came: a node takes the address of the requester it is from (a stopped node's kernel takes it, and
 // its process reads it before anything else when it runs again)
 void FakeNetwork::datagram_in(int from, int to, Msg &&m)
 {
-	if (is_node(to) && !is_node(from))
+	if (is_node(to) && lay.is_requester(from))
 		hosts.learn(to, from);
 	hand(to, std::move(m));
 }
@@ -534,25 +536,27 @@ void FakeNetwork::hand(int to, Msg &&m)
 
 uint64_t FakeNetwork::changed(int a, int b) const
 {
-	const size_t E = lay.N + clients;
-	return talk_changed.size() == E * E ? talk_changed[a * E + b] : 0;
+	const size_t E = talkers();
+	return talk_changed.size() == E * E ? talk_changed[talk_index(a) * E + talk_index(b)] : 0;
 }
 
 bool FakeNetwork::talks(int a, int b) const
 {
-	const size_t E = lay.N + clients;
-	return talk.size() == E * E && talk[a * E + b];
+	const size_t E = talkers();
+	return talk.size() == E * E && talk[talk_index(a) * E + talk_index(b)];
 }
 
 // who talks to whom once every node has started: from here a change is a fault or a heal
 void FakeNetwork::init_talk()
 {
-	const size_t E = lay.N + clients;
+	const size_t E = talkers();
 	talk.assign(E * E, 0);
 	talk_changed.assign(E * E, 0);
 	for (size_t a = 0; a < E; a++)
-		for (size_t b = 0; b < E; b++)
-			talk[a * E + b] = a != b && hosts.running((int)a) && hosts.running((int)b) && conn((int)a, (int)b);
+		for (size_t b = 0; b < E; b++) {
+			const int x = talker((int)a), y = talker((int)b);
+			talk[a * E + b] = a != b && hosts.running(x) && hosts.running(y) && conn(x, y);
+		}
 }
 
 // After anything that changes who reaches whom: connections being made are made; broken ones wait
@@ -582,11 +586,12 @@ bool FakeNetwork::paths_changed(bool heal)
 		reflow();
 	if (talk.empty())	// not yet: every node starting is no heal
 		return false;
-	const size_t E = lay.N + clients;
+	const size_t E = talkers();
 	bool healed = false;
 	for (size_t a = 0; a < E; a++)
 		for (size_t b = a + 1; b < E; b++) {
-			const char t = hosts.running((int)a) && hosts.running((int)b) && conn((int)a, (int)b);
+			const int x = talker((int)a), y = talker((int)b);
+			const char t = hosts.running(x) && hosts.running(y) && conn(x, y);
 			if (t != talk[a * E + b]) {
 				talk[a * E + b] = talk[b * E + a] = t;
 				talk_changed[a * E + b] = talk_changed[b * E + a] = scheduler.now;
@@ -689,7 +694,7 @@ void FakeNetwork::wanted_changed()
 
 void FakeNetwork::multicast(int from, const std::vector<int> &group, Msg &&m)
 {
-	uint64_t &up = up_free[from];		// the switch copies it: it leaves the sender's link up once
+	uint64_t &up = up_free[device(from)];	// the switch copies it: it leaves the sender's link up once
 	up = std::max(scheduler.now, up) + (uint64_t)((sizeof(MsgHeader) + m.data.size()) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
 	mc_out = up;
 	for (int n : group)
@@ -703,7 +708,7 @@ void FakeNetwork::multicasts(int from, const std::vector<int> &group, std::vecto
 	for (size_t i = 0; i < ms.size();) {
 		size_t bytes;
 		const std::vector<Msg> b = next_bundle(ms, i, bytes);
-		uint64_t &up = up_free[from];		// the switch copies it: it leaves the sender's link up once
+		uint64_t &up = up_free[device(from)];	// the switch copies it: it leaves the sender's link up once
 		up = std::max(scheduler.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
 		mc_out = up;
 		for (int n : group)

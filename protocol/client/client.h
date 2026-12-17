@@ -1,8 +1,14 @@
-// A request's client (Polling, Hand the request on, Assign, Recompute): the one place where the two decisions are made.
+// A request's client (Polling, Assign, Recompute, the tokens handed on): the one place where the two decisions are made.
 // Like a node's protocol it does no I/O and reads no clock. Its things: what it knows of the nodes and how it asks them
-// (node_view.h), the two decisions (decisions.h), the tokens it collects (CollectedTokens, below) and the common
-// checkpoint (common_checkpoint.h, the nodes' type too). Client is the client itself: it takes the events, decides in
-// its period in their order, and alone sends and logs.
+// (node_view.h), the two decisions (decisions.h), the tokens it collects (CollectedTokens) and the common checkpoint
+// (common_checkpoint.h, the nodes' type too). Client is the client itself: it takes the events, decides in its period in
+// their order, and alone sends and logs.
+//
+// It is a role a node takes on (protocol/succession.h): it begins from what that node has of the request (ClientStart:
+// the request and its tokens, the attempt, the common checkpoint and the level below, which every node holds), and its
+// device ends it when its node yields to a client before it in the order, or once it is done (told_done). It does not
+// know whether it is the only one: a client that sees a greater attempt of its request than its own (another client's
+// doing) follows it, and two clients' assignments are kept safe by the nodes' guard.
 //
 //   Polling: every poll period it polls every node for its record. What it has of each node is one view: the node's
 //       newest record (one told later in the node's life or in a later life replaces it, never an older one)
@@ -14,13 +20,14 @@
 //       there, and only in a period in which some node answered its latest poll (one that hears no node is the one cut
 //       off). A node not heard of for two poll periods is quiet: a decision that rests on what it says waits until it
 //       is heard of again or gone; it still counts as a shard's ready node for Recompute. A node gone is polled, and
-//       asked of, every 2, 4, 8 ... periods up to backoff_max, every period again once anyone hears it
-//   Hand the request on: it hands the request to the nodes of stage 0 and pulls the tokens it lacks by name
+//       asked of, every 2, 4, 8 ... periods up to backoff_max, every period again once anyone hears it. Each poll
+//       tells the node its place in the order of succession, as the client's view has the nodes that can be spared
+//       (succession_places), and carries it the tokens from the first its record says it lacks
+//   The tokens: those the last stage pushes it, each handed on to the requester as it comes in order; those it lacks
+//       pulled by name
 //   Tell the holders: in its poll to a node whose record has no usable state of the request in this attempt, it tells
 //       the holders it counts of the node's shard's checkpoints (any_holder), and the last stage's step in this
 //       attempt it knows (Get's bound)
-// A client that sees a greater attempt of its request than its own (another client's doing: a
-// delegate) follows it.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -29,6 +36,7 @@
 
 #include "protocol/client/decisions.h"
 #include "protocol/client/node_view.h"
+#include "protocol/collected_tokens.h"
 #include "protocol/common_checkpoint.h"
 #include "protocol/io.h"
 #include "protocol/layout.h"
@@ -37,54 +45,6 @@
 struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (tests/protocol/harness.h)
 
 namespace protocol {
-
-// The tokens it collects (Hand the request on, POLL_DONE): by number (0: the first generated), those in order from the
-// first and when each came; Get's bound as its tokens tell it (tok_top: the greatest step whose token it has, made in
-// this attempt); the first poll that said it has every token. A token, once it has it, never changes.
-class CollectedTokens {
-public:
-	struct Came {		// what a token that came did
-		bool fresh;	// it is new; if not, the one it had:
-		int32_t had;
-		size_t from;	// how many it had in order before: out()[from ...] came in order with it
-	};
-
-	// n_gen: the tokens to generate; have: the generated ones the user already has (a delegate's taking over), have_at:
-	// when the user got each (none: when the client starts)
-	CollectedTokens(int n_gen, std::vector<int32_t> have, std::vector<uint64_t> have_at);
-
-	const std::vector<int32_t> &out() const { return out_; }	// those in order from the first
-	const std::vector<uint64_t> &came_at() const { return tok_t; }	// when each came
-	uint64_t last_came() const { return tok_last; }
-	uint64_t pulled_at() const { return t_want; }	// when it last pulled those it lacks
-	int32_t tok_top() const { return tok_top_; }
-	uint32_t done_poll() const { return done_poll_; }	// the first poll that said it has every token (0: none yet)
-	bool done() const { return (int)out_.size() >= n_gen; }
-	// it lacks a token earlier than one it has: that one's push was lost
-	bool lacks_earlier() const { return !toks.empty() && toks.rbegin()->first > (int)out_.size(); }
-	// the tokens it lacks next, by number: of the next 8, those it has not
-	std::vector<int> missing() const;
-
-	void start(uint64_t t);	// the client starts: the tokens it has came then, unless it was told when
-	// token k came, `tok`, of step `step`; this_attempt: made in this attempt (the last stage did the step: Get's bound)
-	Came came(int k, int32_t tok, int32_t step, bool this_attempt, uint64_t now);
-	void pulled(uint64_t now) { t_want = now; }
-	void attempt_begins(int32_t start) { tok_top_ = start; }
-	void said_done(uint32_t poll)	// poll `poll` says it has every token
-	{
-		if (!done_poll_)
-			done_poll_ = poll;
-	}
-
-private:
-	const int n_gen;
-	std::map<int, int32_t> toks;
-	std::vector<int32_t> out_;
-	std::vector<uint64_t> tok_t;
-	uint64_t tok_last = 0, t_want = 0;
-	int32_t tok_top_ = -1;
-	uint32_t done_poll_ = 0;
-};
 
 class Client {
 public:
@@ -99,10 +59,8 @@ public:
 		uint64_t assigns = 0;
 	};
 
-	// have: the generated tokens the user already has (a delegate's taking over), have_at: when the user got each (none:
-	// when the client starts)
-	Client(const Layout &l, const Settings &s, NodeNetwork &io, int id, uint32_t req_id, std::vector<int32_t> prompt, int n_gen,
-	       std::vector<int32_t> have = {}, std::vector<uint64_t> have_at = {});
+	// id: its endpoint (Layout::client_of its node)
+	Client(const Layout &l, const Settings &s, NodeNetwork &io, int id, ClientStart &&start);
 	// Events
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);
@@ -112,7 +70,8 @@ public:
 	// The run's givens and the request's
 	const Layout &lay;
 	const Settings &set;
-	const int id;			// its endpoint (>= lay.N)
+	const int id;			// its endpoint (Layout::is_client)
+	const int node;			// the node whose device holds it
 	const uint32_t req_id;
 	const int M;			// the prompt's steps
 
@@ -123,6 +82,8 @@ public:
 	uint64_t now() const { return now_; }
 	uint64_t started() const { return nodes_.since(); }
 	const CollectedTokens &tokens() const { return tokens_; }
+	uint32_t done_poll() const { return done_poll_; }	// the first poll that said it has every token (0: none yet)
+	const std::vector<int32_t> &places() const { return places_; }	// by node, as its polls tell them (-1: none)
 	const NodeView &nodes() const { return nodes_; }
 	const RememberedDeadEnds &dead_ends() const { return dead_ends_; }
 	const PollSchedule &polls() const { return polls_; }
@@ -159,13 +120,13 @@ private:
 	void answer(const ReturnPath &asker, Msg &&m, bool reliable);
 
 	// What it does: a message as it came (via: the node that passed it on, -1: none), a record, a token or a pull; the
-	// request handed to stage 0; the period's decisions in their order; the tokens it lacks pulled; a greater attempt
-	// followed; Assign; Recompute when it is due, and the step it starts from; the poll
+	// tokens handed on to the requester; the period's decisions in their order; the tokens it lacks pulled; a greater
+	// attempt followed; Assign; Recompute when it is due, and the step it starts from; the poll
 	void handle(Msg &&m, int via);
 	void record_msg(const Msg &m, int src);
 	void token_msg(const Msg &m, int src);
 	void pull_msg(const Msg &m, const ReturnPath &from);
-	void hand_in();
+	void hand_on(size_t from, size_t to);
 	void period();
 	void want();
 	void follow(uint64_t top);
@@ -187,6 +148,10 @@ private:
 	uint64_t attempt_ = make_attempt(1, -1);
 	int32_t last_step_ = -1;	// last_step: the attempt's start when it begins
 	CollectedTokens tokens_;
+	int32_t tok_top_ = -1;		// Get's bound as its tokens tell it: the greatest step whose token it has, made in
+					// this attempt (the attempt's start when it begins)
+	uint32_t done_poll_ = 0;
+	std::vector<int32_t> places_;	// by node: its place in the order of succession, told in the polls (-1: none)
 	NodeView nodes_;
 	RememberedDeadEnds dead_ends_;
 	PollSchedule polls_;

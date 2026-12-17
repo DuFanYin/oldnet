@@ -8,14 +8,12 @@ using namespace protocol;
 void test_client_polls()
 {
 	Scene s;
-	// the first poll: every node is polled for its record, the request goes to the nodes of stage 0
-	CHECK(s.net.of(K_POLL).size() == 8 && s.c.polls().poll_no() == 1);
-	std::set<int> to;
-	for (const auto *x : s.net.of(K_REQUEST))
-		to.insert(x->first);
-	CHECK(to == (std::set<int>{ 0, 1, 4, 5 }));
+	// the first poll: every node is polled for its record; the request is not sent (its requester sent it to every
+	// node), each poll telling its node its place in the order of succession and the tokens it lacks (none yet)
+	CHECK(s.net.of(K_POLL).size() == 8 && s.c.polls().poll_no() == 1 && s.net.of(K_REQUEST).empty());
+	PollData pd;
+	CHECK(unpack_poll(s.net.of(K_POLL)[0]->second.data, pd) && pd.tokens.empty());
 	Request q;
-	CHECK(unpack_request(s.net.of(K_REQUEST)[0]->second.data, q) && q.n_gen == 4 && q.prompt.size() == 20 && q.have.empty());
 	// nothing wrong: no decision
 	s.period(2 * S, s.all());
 	CHECK(s.c.counts().assigns == 0 && s.c.counts().recomputations.empty() && attempt_count(s.c.attempt()) == 1);
@@ -38,7 +36,7 @@ void test_client_polls()
 	a.data = pack_names({ ValueName{ V_REQ, 0, 0, 0 }, ValueName{ V_TOKEN, 0, 0, 1 }, ValueName{ V_TOKEN, 0, 0, 3 } });
 	s.c.message(2 * S + 5, std::move(a));
 	CHECK(s.net.of(K_REQUEST).size() == 1 && s.net.of(K_REQUEST)[0]->first == 4);
-	CHECK(unpack_request(s.net.of(K_REQUEST)[0]->second.data, q) && q.have == (std::vector<int32_t>{ 70, 71 }));
+	CHECK(unpack_request(s.net.of(K_REQUEST)[0]->second.data, q) && q.tokens == (std::vector<int32_t>{ 70, 71 }));
 	CHECK(s.net.of(K_VALUE).size() == 1 && value_name(s.net.of(K_VALUE)[0]->second.h) == (ValueName{ V_TOKEN, 0, 0, 1 }));
 }
 
@@ -52,7 +50,7 @@ void test_start_over()
 		who[6] = s.rec(6, false);
 		s.period(2 * S, who);
 		CHECK(s.c.counts().recomputations.size() == 1 && s.c.counts().recomputations[0].shards == (std::vector<int>{ 2 }) && attempt_count(s.c.attempt()) == 2);
-		CHECK(s.net.of(K_REQUEST).size() == 4 && s.net.of(K_REQUEST)[0]->second.h.attempt == make_attempt(2, -1));
+		CHECK(s.net.of(K_REQUEST).empty() && s.net.of(K_POLL).size() == 8 && s.net.of(K_POLL)[0]->second.h.attempt == make_attempt(2, -1));
 		// records that are still of the old attempt say nothing about the new one
 		s.period(3 * S, who);
 		CHECK(s.c.counts().recomputations.size() == 1);
@@ -432,7 +430,7 @@ void test_assign_domains()
 	Settings set = settings_for_tests();
 	set.chunk_len = 64;
 	Cap net;
-	Client c(lay, set, net, 12, 1, std::vector<int32_t>(20, 5), 4);
+	Client c(lay, set, net, 12, client_start(set, 1, std::vector<int32_t>(20, 5), 4));
 	c.start(1 * S);
 	std::vector<ViewEntry> ans(lay.N);
 	View fresh(c.nodes(), c.now());
@@ -1038,10 +1036,10 @@ void test_client_done()
 				f.insert(m.h.flags);
 		return f;
 	};
-	Client a(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+	Client a(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
 	a.start(1 * S);
 	CHECK(!a.done() && flags(a) == (std::set<uint16_t>{ 0 }));
-	Client b(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71, 72, 73 });
+	Client b(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4, { 70, 71, 72, 73 }));
 	b.start(1 * S);
 	CHECK(b.done() && flags(b) == (std::set<uint16_t>{ POLL_DONE }));
 	b.simulation.hold_done = true;
@@ -1050,7 +1048,7 @@ void test_client_done()
 	CHECK(flags(b) == (std::set<uint16_t>{ POLL_DONE }));
 	// with its last token it says so at once (not held), and has told it once every node not gone answered since
 	for (bool held : { false, true }) {
-		Client c(lay, set, io, 8, 1, { 5, 5 }, 4, { 70, 71 });
+		Client c(lay, set, io, 8, client_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
 		c.start(1 * S);
 		c.simulation.hold_done = held;
 		auto token = [&](uint64_t t, int k) {
@@ -1070,9 +1068,9 @@ void test_client_done()
 			return k;
 		};
 		token(1 * S + 1, 2);
-		CHECK(!c.done() && polls_done() == 0 && c.tokens().done_poll() == 0);
+		CHECK(!c.done() && polls_done() == 0 && c.done_poll() == 0);
 		token(1 * S + 2, 3);
-		CHECK(c.done() && polls_done() == (held ? 0 : lay.N) && c.tokens().done_poll() == (held ? 0 : c.polls().poll_no()) && !c.told_done());
+		CHECK(c.done() && polls_done() == (held ? 0 : lay.N) && c.done_poll() == (held ? 0 : c.polls().poll_no()) && !c.told_done());
 		if (held)
 			continue;
 		auto answer = [&](uint64_t t, int x, uint32_t poll) {
@@ -1080,14 +1078,14 @@ void test_client_done()
 			r.shard = lay.home(x);
 			r.ready = true;
 			r.version = 1u << 20;
-			Msg m = record_msg(r, x, REC_POLL);
+			Msg m = record_msg(r, x, REC_POLL, 1);
 			m.h.step = poll;
 			c.message(t, std::move(m));
 		};
 		for (int x = 0; x < lay.N; x++)
-			answer(1 * S + 3, x, x == 5 ? c.tokens().done_poll() - 1 : c.tokens().done_poll());	// node 5 answers an earlier poll
+			answer(1 * S + 3, x, x == 5 ? c.done_poll() - 1 : c.done_poll());	// node 5 answers an earlier poll
 		CHECK(!c.told_done());
-		answer(1 * S + 4, 5, c.tokens().done_poll());
+		answer(1 * S + 4, 5, c.done_poll());
 		CHECK(c.told_done());
 	}
 }

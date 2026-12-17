@@ -52,7 +52,7 @@ void NodeView::record_in(int n, NodeRecord &&rec, uint64_t asked, uint64_t now)
 void NodeView::heard_of(int r, const NeighbourReport &h, uint64_t asked, uint64_t now)
 {
 	const int x = h.node;
-	if (!set.ask_neighbours || x < 0 || x >= lay.N || x == r)
+	if (!set.ask_neighbours || !lay.is_node(x) || x == r)
 		return;
 	if (asked && h.ago_ms >= 0 && ms_ns(h.ago_ms) <= asked) {
 		const uint64_t t = asked - ms_ns(h.ago_ms);

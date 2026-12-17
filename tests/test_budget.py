@@ -116,39 +116,41 @@ class Refused(unittest.TestCase):
         return refused, budget
 
     def test_fits(self):
+        """14 x 16 on its 225 nodes (one for the client's role): two at most a shard, so a socket's buffers hold
+        what goes to two"""
         refused, budget = self.check(14, 16)
         self.assertIsNone(refused)
         self.assertIn("in flight: chunks_in_flight 14, steps_in_flight 16 (the settings')", budget)
         self.assertIn("kept: chunks_kept 16 (the settings')", budget)
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 20.89 MiB", budget)
-        self.assertIn("heaviest stage 1: 187.36 MiB of 200.00: fits by 12.64 MiB", budget)
+        self.assertIn("heaviest stage 1: 193.65 MiB of 200.00: fits by 6.35 MiB", budget)
 
     def test_kept(self):
         """the prompt's chunks kept (and between its checkpoints) are what fits once the layers are divided and the
         chunks in flight chosen with one kept: 14 x 16 storing five shards (a pusher's two checkpoints given counted)
-        keeps 11 in 200 MiB and two in 190, its 14 in flight and division the same (2, 3 x 12, 2); the settings'
+        keeps 11 in 200 MiB and one in 190, its 14 in flight and division the same (2, 3 x 12, 2); the settings'
         fewer are taken as they are"""
         for mem, kept, line in ((200, 11, "kept: chunks_kept 11: what fits (the settings' 16)"),
-                                (190, 2, "kept: chunks_kept 2: what fits (the settings' 16)")):
+                                (190, 1, "kept: chunks_kept 1: what fits (the settings' 16)")):
             refused, budget = self.check(14, 16, "--store", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn("in flight: chunks_in_flight 14, steps_in_flight 16 (the settings')", budget)
             self.assertIn(line, budget)
-            self.assertIn({200: "199.40 MiB of 200.00: fits by 0.60", 190: "189.74 MiB of 190.00: fits by 0.26"}[mem],
+            self.assertIn({200: "199.88 MiB of 200.00: fits by 0.12", 190: "189.15 MiB of 190.00: fits by 0.85"}[mem],
                           budget)
             self.assertEqual([ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
                              ["0-1"] + [f"{3 * g - 1}-{3 * g + 1}" for g in range(1, 13)] + ["38-39"], kept)
         refused, budget = self.check(14, 16, "--store", "5", "--set", "chunks_kept=1")
         self.assertIsNone(refused)
         self.assertIn("kept: chunks_kept 1 (the settings')", budget)
-        self.assertIn("heaviest stage 1: 188.67 MiB of 200.00: fits by 11.33 MiB", budget)
+        self.assertIn("heaviest stage 1: 189.15 MiB of 200.00: fits by 10.85 MiB", budget)
 
     def test_refused(self):
         refused, budget = self.check(9, 16)
         self.assertIn("refused before anything started", refused or "")
         self.assertIn("in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 9, 16)", budget)
         self.assertIn("kept: chunks_kept 1: what fits (the settings' 16)", budget)
-        self.assertIn("DOES NOT FIT by 36.65 MiB", budget)
+        self.assertIn("DOES NOT FIT by 48.46 MiB", budget)
 
     def test_sockets(self):
         """a plan whose sockets ask more than the device's limits (net.core.wmem_max, 4 MiB on the duo256m) is

@@ -1,5 +1,6 @@
 // The simulation's fake network (docs/simulation.md): nodes on access switches (one switch: a star; more: a tree
-// through a core switch); the clients hang off the core switch. A message takes the links' delays and its bytes'
+// through a core switch), each device's client endpoint beside its node (its link, its switch); the requesters hang
+// off the core switch. A message takes the links' delays and its bytes'
 // serialisation on every link it crosses (2 on one switch, 4 across the core), and it waits on its sender's
 // link up behind the messages sent before it, and on its receiver's link down behind those that reached the
 // receiver's access switch before it (a switch serves a port in the order packets come: the link down is
@@ -12,11 +13,13 @@
 // delivers it when the path heals, unless the path stays broken for the connection timeout; one to a
 // process that has since restarted is reset; reset, what it held is lost, and the next message too
 // (its write fails). Datagrams (UDP) are dropped while there is no path, and lost at random, an IP
-// packet at `loss`. A message to oneself is handed back. A node sends a client only once its process has had a
-// datagram from it, or a message of it another node passed on, with the client's address as that node knew it
-// (the runtime learns a client's address so); a connection made before goes on. Its faults: a switch down, and
-// cuts: two sets of endpoints that cannot reach each other while both reach the rest (a
-// partition is a set cut from everything else). The hosts on it (EndpointProcesses) say whether a process is there.
+// packet at `loss`. A message to oneself, or between a device's two endpoints, is handed back. A node sends a
+// requester only once its process has had a datagram from it, or a message of it another node passed on, with the
+// requester's address as that node knew it (the runtime learns a requester's address so; a client's it has from the
+// plan); a connection made before goes on. Its faults: a switch down, and cuts: two sets of devices (a node's
+// number stands for its device, its client endpoint too) and requesters that cannot reach each other while both reach
+// the rest (a partition is a set cut from everything else). The hosts on it (EndpointProcesses) say whether a process
+// is there.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -61,16 +64,16 @@ struct NetConfig {
 	bool no_pulls = false;		// a broken network, to check the checks: no pull from a node reaches a node
 };
 
-// What the network asks of the hosts on it: whether an endpoint's process is there, runs, which of its lives it
-// is in, whether a node's process has a client's address (it learns one from a datagram of the client's); the one
-// way into a process; the run's log
+// What the network asks of the hosts on it: whether an endpoint's process is there (a client endpoint's: its device's),
+// runs, which of its lives it is in, whether a node's process has an endpoint's address (a requester's it learns from a
+// datagram of the requester's); the one way into a process; the run's log
 struct EndpointProcesses {
-	virtual bool alive(int x) const = 0;		// its process is (a client's: always)
+	virtual bool alive(int x) const = 0;		// its process is (a requester's: always)
 	virtual bool running(int x) const = 0;		// ... and runs
 	virtual uint64_t life_of(int x) const = 0;	// bumped when a node's process goes and when it starts
-	virtual bool there(int x) const = 0;		// a process to take a connection: a node started, a client begun
-	virtual bool knows(int node, int client) const = 0;
-	virtual void learn(int node, int client) = 0;
+	virtual bool there(int x) const = 0;		// a process to take a connection: a node started, a requester begun
+	virtual bool knows(int node, int x) const = 0;
+	virtual void learn(int node, int requester) = 0;
 	virtual void take(int to, protocol::Msg &&m) = 0;		// a message the receiver's process takes in (or its kernel holds)
 	virtual void log(const std::string &line) = 0;
 
@@ -82,10 +85,13 @@ struct FakeNetwork {
 	FakeNetwork(const protocol::Layout &lay, const protocol::Settings &set, const NetConfig &cfg, Scheduler &scheduler, EndpointProcesses &hosts, uint64_t seed);
 	const NetConfig cfg;
 
-	// the endpoints: the nodes, then the clients (client i is endpoint lay.N + i)
-	void add_client() { clients++; }
-	bool is_node(int e) const { return e >= 0 && e < lay.N; }
-	bool is_endpoint(int e) const { return e >= 0 && e < lay.N + clients; }
+	// the endpoints (Layout::is_node): the nodes, the clients their devices hold, then the requesters (requester i is
+	// endpoint 2N + i); the device of each but a requester (its own), whose link and switch it has
+	void add_requester() { requesters++; }
+	bool is_node(int e) const { return lay.is_node(e); }
+	bool is_endpoint(int e) const { return e >= 0 && e < 2 * lay.N + requesters; }
+	int endpoints() const { return 2 * lay.N + requesters; }
+	int device(int e) const { return lay.is_requester(e) ? e : lay.device_of(e); }
 
 	// what is sent
 	void send(int from, int to, protocol::Msg &&m, bool reliable);
@@ -135,9 +141,9 @@ struct FakeNetwork {
 	uint64_t changed(int a, int b) const;
 	std::vector<uint64_t> heals;	// when two endpoints that could not talk came to (a fault ended)
 
-	// messages lost, on the way or for no process to take them; messages a node could not send a client (it does
+	// messages lost, on the way or for no process to take them; messages a node could not send a requester (it does
 	// not know its address); fetches stopped (their load replaced, their source a new process)
-	uint64_t dropped = 0, to_unknown_client = 0, fetches_cut = 0;
+	uint64_t dropped = 0, to_unknown = 0, fetches_cut = 0;
 
 private:
 	const protocol::Layout &lay;
@@ -145,7 +151,7 @@ private:
 	Scheduler &scheduler;
 	EndpointProcesses &hosts;
 	const uint64_t seed;
-	int clients = 0;
+	int requesters = 0;
 	// a stream of draws for each sending endpoint, from the seed: one more draw of one endpoint's does not move the
 	// others'. Connections' losses (tcp_repair) draw from a stream of their own, and only with loss: a run without
 	// loss is as before, and one with loss draws its datagrams' fates as before.
@@ -197,17 +203,22 @@ private:
 	bool core_down = false;
 	std::map<int, NetCut> cuts;
 	int cut_no = 0;
-	std::map<int, uint64_t> up_free, down_free;	// by endpoint: when its link is free
+	std::map<int, uint64_t> up_free, down_free;	// by device: when its link is free
 	// by (sender, receiver): when its last datagram arrives (but those late or doubled on purpose): one path's
 	// queues keep the order its datagrams were sent in, jitter or not
 	std::map<std::pair<int, int>, uint64_t> path_last;
 	uint64_t mc_out = 0;		// a multicast being sent: when it left the sender's link up (once for all)
-	std::vector<char> talk;		// who talks to whom, E x E
+	// who talks to whom, D x D over the devices (talk_index: the nodes, then the requesters; a client endpoint talks as
+	// its device does)
+	std::vector<char> talk;
 	std::vector<uint64_t> talk_changed;
+	int talkers() const { return lay.N + requesters; }
+	int talk_index(int e) const { return lay.is_requester(e) ? lay.N + (e - 2 * lay.N) : lay.device_of(e); }
+	int talker(int i) const { return i < lay.N ? i : 2 * lay.N + (i - lay.N); }
 
 	bool path(int a, int b) const;		// the network from a to b works (power aside)
-	// a's datagrams get to b: both on, a path from a to b, and from a node to a client once the node has
-	// (or is sure to have) the client's address
+	// a's datagrams get to b: both on, a path from a to b, and from a node to a requester once the node has
+	// (or is sure to have) the requester's address
 	bool datagram(int a, int b) const;
 	bool relaying() const { return set.relay && set.relays > 0; }
 	// c, a running node x hears, passes on x's datagrams to y

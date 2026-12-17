@@ -37,18 +37,18 @@ def emulated_nodes(n, threads):
     return rows * threads, Fraction(1, rows)
 
 
-def domains_of(slot, count, N, domain_size, clients):
+def domains_of(slot, count, N, domain_size, requesters):
     """Each of the emulator's count nodes' access switch, for a topology of several (--topology): node process n
     (in the emulator's node slot[n]) in domain n // domain_size, a switch a domain (the protocol's domains, the
     plan's node lines: protocol/layout.h; a replica's nodes are S in order, so domains of S or fewer put a
-    shard's nodes under as many switches, and of a multiple of P a replica's stage under one); the clients (in
+    shard's nodes under as many switches, and of a multiple of P a replica's stage under one); the requesters (in
     the emulator's nodes N, N + 1, ...) under a switch of their own, in no domain; the emulator's nodes no
     process has over the nodes' switches in turn."""
     domains = -(-N // domain_size)
     out = [None] * count
     for n in range(N):
         out[slot[n]] = n // domain_size
-    for c in range(N, N + clients):
+    for c in range(N, N + requesters):
         out[c] = domains
     rest = [s for s in range(count) if out[s] is None]
     for i, s in enumerate(rest):
@@ -61,17 +61,17 @@ def interleaved(spread, count):
     return [spread[s % len(spread)] for s in range(count)]
 
 
-def place(cpu, N, S, P, clients):
+def place(cpu, N, S, P, requesters):
     """Which of the emulator's nodes each node process runs in (cpu[s] the thread of the emulator's node s): a
     node's thread is busy only a few percent of a step (about 2% of a decode step, as pad-bench measures it), so
     the nodes of a stage, which compute at once, need not have a thread or a core each; they are spread evenly
     over the threads, so that no thread has many more of them than another. In each stage, the largest first,
     each node goes on the thread with the fewest of the stage's nodes, of those the one with the most of the
-    emulator's nodes left. The clients' nodes are theirs (client k, process N + k, in the emulator's node
+    emulator's nodes left. The requesters' nodes are theirs (requester k, process N + k, in the emulator's node
     N + k). Returns the slots and the most nodes of one stage on a thread; NoRoomError if the threads are too few."""
     free = {}
     for s in reversed(range(len(cpu))):
-        if not N <= s < N + clients:
+        if not N <= s < N + requesters:
             free.setdefault(cpu[s], []).append(s)
     stages = {}
     for n in range(N):

@@ -35,7 +35,7 @@ void Directory::place(int n, bool in)
 
 bool Directory::learn(int n, int32_t shard, bool ready, uint64_t version)
 {
-	if (n < 0 || n >= lay.N || n == self || version <= entries[n].version)
+	if (!lay.is_node(n) || n == self || version <= entries[n].version)
 		return false;
 	DirectoryEntry &e = entries[n];
 	if (e.shard != shard || e.ready != ready) {
@@ -62,6 +62,12 @@ const std::vector<int> &Directory::holders(int q) const
 {
 	static const std::vector<int> none;
 	return q >= 0 && q < lay.S ? ready_on[q] : none;
+}
+
+const std::vector<int> &Directory::nodes_on(int q) const
+{
+	static const std::vector<int> none;
+	return q >= 0 && q < lay.S ? on[q] : none;
 }
 
 std::vector<int> Directory::by_number(std::vector<int> &&v) const

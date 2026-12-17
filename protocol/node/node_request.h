@@ -21,6 +21,7 @@
 #include "protocol/node/kept_values.h"
 #include "protocol/node/node_facts.h"
 #include "protocol/node/peer_progress.h"
+#include "protocol/node/request_clients.h"
 #include "protocol/node/stored_checkpoints.h"
 #include "protocol/node/state_recovery.h"
 #include "protocol/node/step_computation.h"
@@ -62,18 +63,8 @@ struct NodeRequest {
 	PendingSnapshot snapshot;
 	// the whole state given to the nodes of its shard that asked (state transfer)
 	StateTransfer transfer;
-	// its clients
-	struct Clients {
-		std::map<int, uint64_t> heard;	// the clients heard of it, and when
-		uint64_t last = 0;		// when a client's message about it last got to this node, itself or
-						// through other nodes
-	} clients;
-	// how long ago, in seconds and rounded up, a client's message about it last got to this node, itself or through
-	// others (what a message from this node says of it: only a client makes it newer)
-	uint16_t client_age(uint64_t now) const
-	{
-		return (uint16_t)std::min<uint64_t>(65535, (now - clients.last + 999999999ULL) / 1000000000ULL);
-	}
+	// its clients: when one was last heard of, and those heard here (the age a message from this node says)
+	RequestClients clients;
 	// its checkpoints: the common checkpoint and the level below; this node's taken and the copies it pushes; where its
 	// state comes from when it has none (and the whole state it asks for)
 	CommonCheckpoint common;
@@ -90,6 +81,10 @@ struct NodeRequest {
 	int32_t kept_line(const Settings &set) const { return kept_from(top(), shape.M(), set.chunks_kept, set.steps_kept); }
 	// its state can go on: the node ready, the state held, and not at a dead end
 	bool usable(const NodeFacts &node) const { return state.usable(node.ready, wait); }
+	// how many generated tokens it holds, in order from the first (none while the prompt's steps are not known): what
+	// its record says (RequestStatus::tokens); those tokens (a client it starts has them: ClientStart)
+	int32_t tokens_held() const;
+	std::vector<int32_t> tokens_in_order() const;
 
 	// Who pushes what a shard makes, by the records and this node's own state (docs/protocol.md, "Pushing"; why each is
 	// so: node_request.cpp). Node x is catching up; x pushes what its shard makes (output: what the stage hands on and

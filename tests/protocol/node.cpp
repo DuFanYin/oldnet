@@ -15,7 +15,7 @@ void test_shape_learned_once()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().ready() && n.membership().shard() == 0);
@@ -23,7 +23,7 @@ void test_shape_learned_once()
 		Request q;
 		q.n_gen = 8;
 		q.prompt.assign(20, 5);
-		q.have = std::move(have);
+		q.tokens = std::move(have);
 		Msg m = request_msg(q, attempt, 8);
 		n.message(t, std::move(m));
 	};
@@ -56,7 +56,7 @@ void test_leaves_for_farther()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -85,7 +85,7 @@ void test_leaves_for_farther()
 	// as far and a lower number; a later attempt
 	for (const StayingNode &k : { StayingNode{ 1, 0, make_attempt(2, -1), -1 }, StayingNode{ 1, 7, make_attempt(3, -1), NO_STATE + 1 } }) {
 		FakeIo io2;
-		Node m(lay, default_link, set, 4, io2);
+		Node m(lay, default_link, set, 4, io2, io2);
 		m.start(1 * S, 1, lay.stores[4]);
 		m.loaded(1 * S + 1, m.membership().load_epoch(), true);
 		Msg r2 = request_msg(q, make_attempt(2, -1), 8);
@@ -115,7 +115,7 @@ void test_farther_alike()
 			done[on[i]] = k % 3 - 1;
 		// the client: its view, and the picture it makes
 		Cap net;
-		Client cl(lay, set, net, lay.N, 1, q.prompt, q.n_gen);
+		Client cl(lay, set, net, lay.N, client_start(set, 1, q.prompt, q.n_gen));
 		std::map<int, ViewEntry> answers;
 		View fresh(cl.nodes(), cl.now());
 		for (int n : on) {
@@ -140,13 +140,13 @@ void test_farther_alike()
 		};
 		for (const Assignments::Move &mv : moves) {
 			FakeIo io;
-			Node x(lay, default_link, set, mv.node, io);
+			Node x(lay, default_link, set, mv.node, io, io);
 			as_said(x);
 			x.message(3 * S, assign_msg(1, x.membership().version(), lay.N, mv.keep));
 			CHECK(x.membership().shard() == 1);
 		}
 		FakeIo io;
-		Node x(lay, default_link, set, stays, io);
+		Node x(lay, default_link, set, stays, io, io);
 		as_said(x);
 		for (int n : on)
 			if (n != stays) {
@@ -163,7 +163,7 @@ void test_takes_farther_state()
 	Layout lay = ring_layout(3, 2, 12, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);	// shard 2 (stage 1 of three), with node 2
+	Node n(lay, default_link, set, 8, io, io);	// shard 2 (stage 1 of three), with node 2
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -215,7 +215,7 @@ void test_record_after_state()
 	Layout lay = ring_layout(3, 2, 12, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().shard() == 4 && lay.last_stage(4));
@@ -252,7 +252,7 @@ void test_state_asked_one_at_a_time()
 	Settings set = settings_for_tests();
 	set.empty_checkpoint = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);
+	Node n(lay, default_link, set, 8, io, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().shard() == 0);
@@ -317,7 +317,7 @@ void test_state_in_pieces()
 	set.empty_checkpoint = false;
 	set.transfer_values = true;
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);
+	Node n(lay, default_link, set, 8, io, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -441,7 +441,7 @@ void test_state_paced()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -554,13 +554,13 @@ void test_sum_kept()
 	set.early_partials_kb = 1;
 	set.slices_save_ms = 1e9;	// partial sums whole, whatever their size: no saving reaches it (test_slices: in slices)
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;		// a prompt of one token (step 0); the client has the tokens of steps 0 .. 4
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	q.have = { 70, 71, 72, 73, 74 };
+	q.tokens = { 70, 71, 72, 73, 74 };
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n.message(2 * S, std::move(rq));
 	const NodeRequest &c = n.requests().at(1);
@@ -798,13 +798,13 @@ void test_sum_while_adding()
 	set.assign_guard = false;
 	set.slices_save_ms = 1e9;	// partial sums whole
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	q.have = { 70, 71, 72, 73, 74 };
+	q.tokens = { 70, 71, 72, 73, 74 };
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n.message(2 * S, std::move(rq));
 	const NodeRequest &c = n.requests().at(1);
@@ -839,7 +839,7 @@ void test_made_pulled_at_once()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);
+	Node n(lay, default_link, set, 8, io, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -938,7 +938,7 @@ void test_made_pulled_at_once()
 	Settings set2 = settings_for_tests();
 	set2.assign_guard = false;
 	FakeIo io2;
-	Node n2(lay2, default_link, set2, 4, io2);
+	Node n2(lay2, default_link, set2, 4, io2, io2);
 	n2.start(1 * S, 1, lay2.stores[4]);
 	n2.loaded(1 * S + 1, n2.membership().load_epoch(), true);
 	t = 2 * S;
@@ -1069,7 +1069,7 @@ void test_made_by_own_pushers()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);
+	Node n(lay, default_link, set, 8, io, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -1132,13 +1132,13 @@ void test_request_over()
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0, of stage 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0, of stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(20, 5);
-	q.have = { 70, 71 };
+	q.tokens = { 70, 71 };
 	const uint64_t r1 = make_attempt(1, -1);
 	n.message(2 * S, request_msg(q, r1, 8));
 	const NodeRequest &c = n.requests().at(1);
@@ -1174,7 +1174,9 @@ void test_request_over()
 	poll(4 * S, POLL_DONE);
 	CHECK(c.over && !c.state.held() && !c.computing.on() && (c.kept.size() == 0) && c.kept.tokens().size() == 2);
 	CHECK(!n.checkpoints().of(1) && io.drops == 1 && io.logged("request 1 is over"));
-	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.empty() && rec.checkpoints.empty());
+	// its record says it is over, nothing else of it (told on: Drop)
+	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.size() == 1 && rec.requests[0].over &&
+	      rec.checkpoints.empty());
 	// nothing more is done for it: a later attempt, a checkpoint, a value, a state given are not taken; its ticks
 	// ask nobody for anything (a node without its state asks for one: state transfer)
 	const size_t jobs = io.jobs.size();
@@ -1236,7 +1238,7 @@ void test_admit()
 	Settings set = settings_for_tests();
 	set.prompts_at_once = 1;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0, stage 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0, stage 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().ready() && n.membership().shard() == 0 && lay.stage(0) == 0 && lay.last_stage(2));
@@ -1317,7 +1319,7 @@ void test_contract()
 	set.n_ctx = 40;
 	set.transfer_values = true;	// the whole state given carries its values (turned off below to compare)
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -1509,10 +1511,10 @@ void test_contract()
 	CHECK(n.checkpoints().holds(1, 0, 3));
 	// the client does not start a request that does not fit
 	FakeIo cio;
-	Client big(lay, set, cio, 8, 2, std::vector<int32_t>(40, 5), 2);
+	Client big(lay, set, cio, 8, client_start(set, 2, std::vector<int32_t>(40, 5), 2));
 	big.start(1 * S);
 	CHECK(!big.on() && cio.logged("does not fit"));
-	Client fits(lay, set, cio, 8, 3, std::vector<int32_t>(39, 5), 2);
+	Client fits(lay, set, cio, 8, client_start(set, 3, std::vector<int32_t>(39, 5), 2));
 	fits.start(1 * S);
 	CHECK(fits.on());
 }
@@ -1526,7 +1528,7 @@ void test_mid_step_pulled_at_once()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 8, io);
+	Node n(lay, default_link, set, 8, io, io);
 	n.start(1 * S, 1, lay.stores[8]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -1624,7 +1626,7 @@ void test_dead_end()
 		Settings set = settings_for_tests();
 		set.assign_guard = false;
 		FakeIo io;
-		Node n(lay, default_link, set, 4, io);
+		Node n(lay, default_link, set, 4, io, io);
 		n.start(1 * S, 1, lay.stores[4]);
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		uint64_t t = 2 * S;
@@ -1665,6 +1667,7 @@ void test_dead_end()
 		auto run = [&](uint64_t until) {
 			for (; t < until; t += n.tick_ns()) {
 				io.out.clear();
+				ProtocolTest::client_heard(n, 1, t);
 				n.tick(t);
 				for (size_t i = 0; i < io.out.size(); i++) {
 					const int x = io.out[i].first;
@@ -1709,7 +1712,7 @@ void test_silent()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	NodeRequest c;
 	const uint64_t t = 10 * S, q = ms_ns(set.quiet_ms);
 	ProtocolTest::clock(n).event_at(t);
@@ -1738,7 +1741,7 @@ void test_old_attempt_values()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -1776,7 +1779,7 @@ void test_expiry()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -1784,7 +1787,7 @@ void test_expiry()
 	q.prompt.assign(1, 5);
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	n.tick(12 * S);
-	CHECK(n.requests().count(1) && n.requests().at(1).client_age(n.clock().now()) == 10);
+	CHECK(n.requests().count(1) && n.requests().at(1).clients.age(n.clock().now()) == 10);
 	// a node heard from the client 100 s before its message: the request lives until 802 s
 	auto from_node = [&](uint64_t t, uint32_t req_id, uint16_t age) {
 		Msg m = make_msg((uint16_t)K_PULL, req_id, 0, 0, 0);
@@ -1797,7 +1800,7 @@ void test_expiry()
 	from_node(302 * S, 1, 100);
 	from_node(400 * S, 1, 390);	// older than what the node has: nothing changes
 	n.tick(700 * S);
-	CHECK(n.requests().count(1) && n.requests().at(1).client_age(n.clock().now()) == 498);
+	CHECK(n.requests().count(1) && n.requests().at(1).clients.age(n.clock().now()) == 498);
 	n.tick(801 * S);
 	CHECK(n.requests().count(1));
 	n.tick(803 * S);
@@ -1817,7 +1820,7 @@ void test_pusher()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0; node 0 is on shard 0 too
+	Node n(lay, default_link, set, 4, io, io);	// shard 0; node 0 is on shard 0 too
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -1843,8 +1846,10 @@ void test_pusher()
 	told(5 * S, make_attempt(1, -1), true);
 	CHECK(pushes_by_record(n, c));		// ... in this attempt
 	told(6 * S, make_attempt(2, -1), true);
+	ProtocolTest::client_heard(n, 1, 6 * S);
 	n.tick(6 * S + 1);
 	CHECK(!pushes_by_record(n, c));
+	ProtocolTest::client_heard(n, 1, 11 * S);
 	n.tick(11 * S);
 	CHECK(pushes_by_record(n, c));		// silent for gone_ms: not there
 	told(12 * S, make_attempt(2, -1), true);
@@ -1864,7 +1869,7 @@ void test_peer_moved()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// shard 0
+	Node n(lay, default_link, set, 4, io, io);	// shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Request q;
@@ -1908,7 +1913,7 @@ void test_wrong_input_dropped()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 6, io);	// shard 2: stage 1
+	Node n(lay, default_link, set, 6, io, io);	// shard 2: stage 1
 	n.start(1 * S, 1, lay.stores[6]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
@@ -1941,7 +1946,7 @@ void test_has_input()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 6, io);	// shard 2: stage 1
+	Node n(lay, default_link, set, 6, io, io);	// shard 2: stage 1
 	n.start(1 * S, 1, lay.stores[6]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	auto give = [&](uint64_t t, int32_t step) {
@@ -1985,8 +1990,8 @@ void test_steps_again()
 	set.assign_guard = false;
 	set.chunks_in_flight = 4;	// the last stage tells stage 0 nothing here: all four chunks in flight
 	FakeIo io, io1;
-	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0
-	Node n1(lay, default_link, set, 6, io1);	// shard 2: stage 1, of the same rank
+	Node n(lay, default_link, set, 4, io, io);	// shard 0: stage 0
+	Node n1(lay, default_link, set, 6, io1, io1);	// shard 2: stage 1, of the same rank
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	n1.start(1 * S, 1, lay.stores[6]);
@@ -2045,7 +2050,7 @@ void test_start_at_zero()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);
+	Node n(lay, default_link, set, 4, io, io);
 	n.start(0, 1, lay.stores[4]);
 	n.loaded(1, n.membership().load_epoch(), true);
 	NodeRecord r;
@@ -2068,7 +2073,7 @@ void test_load_failed()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	Msg a = assign_msg(2, n.membership().version(), 8, {});
@@ -2095,7 +2100,7 @@ void test_cannot_compute()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	n.message(2 * S, assign_msg(1, n.membership().version(), 8, {}));
@@ -2117,7 +2122,7 @@ void test_home_load_failed()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io);	// home shard 0
+	Node n(lay, default_link, set, 4, io, io);	// home shard 0
 	n.start(1 * S, 1, lay.stores[4]);
 	CHECK(io.loads == 1);
 	n.loaded(2 * S, n.membership().load_epoch(), false);
@@ -2139,7 +2144,7 @@ void test_home_load_failed()
 	CHECK(io.loads == 3);
 	// assigned to another shard meanwhile: it loads that one, not its home shard again
 	FakeIo io2;
-	Node m(lay, default_link, set, 4, io2);
+	Node m(lay, default_link, set, 4, io2, io2);
 	m.start(1 * S, 1, lay.stores[4]);
 	m.loaded(2 * S, m.membership().load_epoch(), false);
 	m.message(3 * S, assign_msg(1, m.membership().version(), 8, {}));
@@ -2157,7 +2162,7 @@ void test_heard_of()
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(lay, default_link, set, 2, io);
+	Node n(lay, default_link, set, 2, io, io);
 	n.start(1 * S, 1, lay.stores[2]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	auto poll = [&](uint64_t t, const std::vector<int> &about) {
@@ -2166,7 +2171,7 @@ void test_heard_of()
 		m.h.step = 5;
 		m.h.attempt = make_attempt(1, -1);
 		if (!about.empty())
-			m.data = pack_poll(PollData{ about, {} });
+			m.data = pack_poll(PollData{ -1, 0, {}, about, {} });
 		io.out.clear();
 		n.message(t, std::move(m));
 		NodeRecord r;
