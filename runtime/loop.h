@@ -45,6 +45,7 @@ struct LoopEvent {
 // what a wait is for: any of them wakes it
 struct LoopWatch {
 	int readable = -1;	// a socket (Loop::add) readable, hung up or in error
+	int readable_too = -1;	// another socket so (one reader's two sockets: the first of them wakes it)
 	int writable = -1;	// a socket writable (a connect over), or in error
 	LoopEvent *event = nullptr;
 	uint64_t until = 0;	// a time (now_ns): woken timed out

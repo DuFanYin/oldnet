@@ -98,13 +98,15 @@ void Endpoint::start()
 	lfd = listen_on(ip, port);
 	loop.add(lfd);
 	udp = udp_bind(ip, port, bufs);
-	if (core)	// what comes is charged from when it came (hand)
+	// what comes is charged from when it came (hand), and handed in the order it came, the multicast's with it
+	// (datagrams)
+	if (core || plan.multicast_port > 0)
 		stamp_arrivals(udp);
 	loop.add(udp);
 	if (plan.multicast_port > 0)
 		multicast_setup(udp, ip, plan.multicast_ttl, plan.multicast_loop);
 	tasks.spawn(acceptor());
-	tasks.spawn(datagrams(udp, false, 0));
+	tasks.spawn(datagrams());
 }
 
 void Endpoint::log(const std::string &line)
@@ -603,26 +605,61 @@ void Endpoint::in_room()
 			loop.notify(r.room);
 }
 
-// Datagrams from the process's UDP socket, or from its stage's multicast (mc: until join_group closes the
-// socket, gen then not mc_gen any more), DATAGRAM_BUDGET a pass; each read once the core is free (the next stays in the
-// socket meanwhile)
-LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
+// Datagrams from the process's UDP socket and from its stage's multicast (mc_rx, since join_group), DATAGRAM_BUDGET a
+// pass, each read once the core is free (the next stays in its socket meanwhile), handed in the order they reached
+// this host (their kernel stamps: stamp_arrivals). A node's datagrams to another come in the order it sent them, and
+// what came after a value from its sender shows it lost (protocol/node/pulling.cpp, made_by_in); a device hands what
+// comes to its core in that order, as the simulator does. Here a node's datagrams come in two sockets (its partial
+// sums' slices to this node, its slice of their sum to the stage): read one socket after the other, a later one was
+// taken before an earlier one still in the other socket, and that one pulled as lost. So the first datagram of each
+// socket is read (held: out of its socket, a datagram more than its buffer) and the earlier of the two handed. A
+// socket found empty is not read again for one held that came before then: none that comes after is earlier.
+LoopTask Endpoint::datagrams()
 {
-	UdpIn in;
+	struct Socket {
+		UdpIn in;
+		bool held = false;	// its first datagram read, not handed yet
+		uint64_t empty_at = 0;	// when it was last found empty (0: not since it was opened)
+	};
+	Socket of[2];	// the UDP socket's, the multicast's
+	uint32_t gen = mc_gen;
 	Msg m;	// one for every datagram: what the protocol does not keep of it leaves its buffer to the next
 	sockaddr_in a{};
 	for (;;) {
 		int k = 0;
 		bool busy = false;
 		for (; k < DATAGRAM_BUDGET; k++) {
+			if (gen != mc_gen) {	// another multicast socket: what was read of the last is lost with it
+				of[1].held = false;
+				of[1].empty_at = 0;
+				gen = mc_gen;
+			}
 			if ((busy = !core_free()))
 				break;
-			const int got = in.recv(fd);
-			if (got == 0)
+			const int fds[2] = { udp, mc_rx };
+			bool failed = false;
+			for (int i = 0; i < 2; i++) {
+				Socket &s = of[i];
+				const Socket &o = of[1 - i];
+				if (fds[i] < 0 || s.held || (o.held && o.in.at < s.empty_at))
+					continue;
+				const uint64_t t = now_ns();
+				const int got = s.in.recv(fds[i]);
+				s.held = got > 0;
+				if (got == 0)
+					s.empty_at = t;
+				failed = failed || got < 0;
+			}
+			const int i = of[0].held && (!of[1].held || of[0].in.at <= of[1].in.at) ? 0 : of[1].held ? 1 : -1;
+			if (i < 0) {
+				if (failed)	// an error: read again
+					continue;
 				break;
-			if (got < 0 || !in.msg(m, a))	// an error, or not a message
+			}
+			of[i].held = false;
+			if (!of[i].in.msg(m, a))	// not a message
 				continue;
-			if (mc) {
+			if (i == 1) {
 				if (m.h.src == id)	// its own, looped back
 					continue;
 				counts.in_mc++;
@@ -631,16 +668,14 @@ LoopTask Endpoint::datagrams(int fd, bool mc, uint32_t gen)
 				counts.in_udp++;
 			}
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
-			hand(std::move(m), in.at);
-			if (mc && gen != mc_gen)	// closed meanwhile
-				co_return;
+			hand(std::move(m), of[i].in.at);
 		}
 		if (busy)
 			co_await loop.wait({ .until = std::max<uint64_t>(core->free_at(), 1) });
+		else if (k == DATAGRAM_BUDGET)
+			co_await loop.wait({ .yield = true });
 		else
-			co_await loop.wait({ .readable = k < DATAGRAM_BUDGET ? fd : -1, .yield = k == DATAGRAM_BUDGET });
-		if (mc && gen != mc_gen)
-			co_return;
+			co_await loop.wait({ .readable = udp, .readable_too = mc_rx, .event = &group_joined });
 	}
 }
 
@@ -692,10 +727,8 @@ void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, 
 			}
 			return;
 		}
-		if (core && now > at) {	// the core sent it before the loop got to it
-			core->counts.core_late++;
-			core->counts.core_late_ns += now - at;
-		}
+		if (core && now > at)	// the core sent it before the loop got to it
+			core->left_late(at, now);
 	}
 	unsent(udp_send(udp, to, h, data, bytes));
 }
@@ -706,10 +739,8 @@ void Endpoint::release()
 	const uint64_t now = now_ns();
 	while (!held_out.empty() && held_out.front().at <= now + RELEASE_EARLY) {
 		const HeldOut &x = held_out.front();
-		if (core && now > x.at) {
-			core->counts.core_late++;
-			core->counts.core_late_ns += now - x.at;
-		}
+		if (core && now > x.at)
+			core->left_late(x.at, now);
 		MsgHeader h;
 		memcpy(&h, x.bytes.data(), sizeof(MsgHeader));
 		unsent(udp_send(udp, x.to, h, x.bytes.data() + sizeof(MsgHeader), x.bytes.size() - sizeof(MsgHeader)));
@@ -825,11 +856,10 @@ void Endpoint::join_group(int g)
 	stage = g;
 	if (g >= 0) {
 		mc_rx = multicast_rx(multicast_group(g), plan.multicast_port, ip, bufs);
-		if (core)
-			stamp_arrivals(mc_rx);
+		stamp_arrivals(mc_rx);	// handed in the order it came, with what comes to the UDP socket (datagrams)
 		loop.add(mc_rx);
-		tasks.spawn(datagrams(mc_rx, true, mc_gen));
 	}
+	loop.notify(group_joined);
 }
 
 }	// namespace runtime

@@ -80,18 +80,33 @@ bool Pulling::dead_end(const NodeRequest &c, const ValueName &n) const
 // that a node making it has passed (made_by): it made it before what came from it. The head's input of a step whose
 // partial sum of the head a node asked this one for: the node that asked made it (it is of the stage's partner, in
 // its head's all-reduce).
+// "Its pushes are behind it" holds of the nodes that push it here. With one domain, or of a value that goes one by
+// one, the same nodes push it to every taker. In several domains a value that goes by multicast is pushed to each
+// domain by the shard's pusher there (NodeRequest::pushes_to): another domain's copy makes the same value and does
+// not push it here, and it may be ahead of this domain's by any number of all-reduces. Of such a value only what
+// shows that a node pushing it here made it counts: its own progress (made_by, which has the all-reduces it said it
+// had done), its record's step, its asking for this node's partial sum of the head. Not what tells of no node (the
+// all-reduces a node of the stage said it had done, as one number; the last stage's step): taken from another
+// domain, it would have every node of a domain behind ask for every such value as soon as it waits for it, before
+// its own domain's push came, from the domain ahead, whose answers tell of the next all-reduce done, and so on.
+// Without it such a value is asked for after its wait (ValueWait::wait_of).
 bool Pulling::made(const NodeRequest &c, const ValueName &n) const
 {
 	const ValueRoles r = node.roles();
+	const bool by_pushers = node.lay.several_domains() && r.multicast(n);	// only its pushers' evidence counts
+	auto counts = [&](int x) { return !by_pushers || c.pusher_of(x, n, node); };
 	if (r.head_input(n))
 		for (const auto &[p, by] : c.promises.all())
 			if (ValueRoles::head_partial(p) && p.step == n.step)
-				return true;
-	if (ValueRoles::of_allreduce(n) && n.step == c.peers.told_step() && n.allreduce < c.peers.told_allreduces())
+				for (const auto &[x, ask] : by)
+					if (counts(x))
+						return true;
+	if (!by_pushers && ValueRoles::of_allreduce(n) && n.step == c.peers.told_step() &&
+	    n.allreduce < c.peers.told_allreduces())
 		return true;
 	if (const int64_t o = r.order(n); o >= 0)	// (PeerProgress::passed, n's place in the making order once)
 		for (const auto &[x, by] : c.peers.made())
-			if (o < by && r.makes(node.directory[x].shard, n))
+			if (o < by && r.makes(node.directory[x].shard, n) && counts(x))
 				return true;
 	if (n.kind == V_PARTIAL && n.slice && n.at >= 0 && n.at < node.lay.S) {
 		const ValueName s{ V_SUM, n.allreduce, node.lay.stage(n.at), n.step, (uint8_t)(node.lay.rank(n.at) + 1) };
@@ -107,11 +122,11 @@ bool Pulling::made(const NodeRequest &c, const ValueName &n) const
 	const int32_t g = r.made_stage(n);
 	if (g < 0)
 		return false;
-	if (c.peers.top(c.attempt) >= n.step)
+	if (!by_pushers && c.peers.top(c.attempt) >= n.step)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= n.step && node.directory[x].shard >= 0 &&
-		    node.lay.stage(node.directory[x].shard) >= g)
+		    node.lay.stage(node.directory[x].shard) >= g && counts(x))
 			return true;
 	return false;
 }

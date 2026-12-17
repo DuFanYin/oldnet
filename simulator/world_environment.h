@@ -38,9 +38,10 @@ struct WorldConfig {
 					// its last position mixed and normed, n_embd floats)
 	double head_ms = 12;		// a shard's rows of the head on it, on a node of another stage (the real model's at 224
 					// shards: 2.3 MiB of rows, about a twentieth of what a decode step reads)
-	double mem_gbs = 0.4;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
+	double mem_gbs = 0.5;		// the device's memory bandwidth, GB/s (bytes a ns): a snapshot of a request's
 					// state takes twice its bytes at it, as the runtime charges one (Runner::outside;
-					// the compute nodes' spec, as src/emulator/devices.py has it). A restore is not charged
+					// the compute nodes' spec, as src/emulator/devices.py has it; tests/test_padding.py
+					// checks it). A restore is not charged
 	double cb_ms = 1;		// a compute side's answer reaches the protocol up to this long after it is
 					// made, at random (the runtime posts it to the node's loop)
 	bool warm = true;		// the run starts with every node's home shard already read
@@ -71,8 +72,9 @@ struct WorldConfig {
 	double row_embd_bytes = 2176, row_ple_bytes = 72;
 	// The device's one core (base/core.h, Machine::core), what its protocol's and kernel's network work takes, us of the
 	// device: a message the protocol takes in, a datagram it sends, a second of the node's life (its ticks). The
-	// duo256m's: src/emulator/devices.py's HOST_CORE_US x 22.4 (tests/test_padding.py checks it); all 0: none charged
-	double core_in_us = 60.256, core_out_us = 26.432, core_per_s_us = 6720;
+	// duo256m's: src/emulator/devices.py's HOST_CORE_US x HOST_REF_GHZ / 0.25 GHz (tests/test_padding.py checks it); all 0:
+	// none charged
+	double core_in_us = 59.046576, core_out_us = 25.901472, core_per_s_us = 6585.12;
 };
 
 enum class Power { up, stopped, off };

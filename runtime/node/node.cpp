@@ -2,8 +2,10 @@
 // a real network (endpoint.h), the model (compute.h) and a storage that outlives the process
 // (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM, SIGHUP: it then writes its counts,
 // ends its threads and what its storage still had to write, and exits 0). SIGUSR1: its counts, now.
+#include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <csignal>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <string>
 
+#include "base/clock.h"
 #include "base/util.h"
 #include "protocol/node/node.h"
 #include "runtime/node/budget.h"
@@ -61,6 +64,52 @@ struct StallReport {
 				 protocol.describe_wait(c).c_str());
 			net.log(buf);
 		}
+	}
+};
+
+// Its memory at its most, by what holds it: each time its resident memory has grown a MiB past what it last told, what
+// the budget's items that change as it runs hold now (budget.h): the values kept and those coming in pieces, the kept
+// graphs, the datagrams held to go later, and what malloc has in use and free in its heap. A node over its memory is
+// killed (memory.max): its last such line is its memory just before.
+struct MemoryHigh {
+	int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+	uint64_t told = 0;	// resident bytes when it last told
+
+	void check(const Node &protocol, RealCompute &cmp, Endpoint &net, const std::string &me)
+	{
+		char b[128];
+		const ssize_t r = fd >= 0 ? pread(fd, b, sizeof(b) - 1, 0) : -1;
+		if (r <= 0)
+			return;
+		b[r] = 0;
+		unsigned long size = 0, resident = 0, shared = 0;
+		if (sscanf(b, "%lu %lu %lu", &size, &resident, &shared) != 3)
+			return;
+		const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), res = resident * page;
+		if (res < told + (1u << 20))
+			return;
+		told = res;
+		uint64_t kept = 0, pieces = 0;
+		for (const auto &[k, c] : protocol.requests()) {
+			kept += c.kept.bytes();
+			for (const auto &[n, v] : c.incoming.all())
+				pieces += v.buf.capacity() + v.parity.capacity() + v.have.capacity() * sizeof(uint64_t);
+		}
+		auto mib = [](uint64_t x) { return x / 1048576.0; };
+		char s[400];
+#if defined(__GLIBC__)
+		const struct mallinfo2 m = mallinfo2();
+		snprintf(s, sizeof(s),
+			 "memory at its most: resident %.2f MiB (shared %.2f): values kept %.2f, in pieces %.2f, graphs kept "
+			 "%.2f, datagrams held %.2f; malloc in use %.2f (mapped %.2f), free in its heap %.2f",
+			 mib(res), mib(shared * page), mib(kept), mib(pieces), mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()),
+			 mib(m.uordblks + m.hblkhd), mib(m.hblkhd), mib(m.fordblks));
+#else
+		snprintf(s, sizeof(s), "memory at its most: resident %.2f MiB (shared %.2f): values kept %.2f, in pieces %.2f, "
+			 "graphs kept %.2f, datagrams held %.2f", mib(res), mib(shared * page), mib(kept), mib(pieces),
+			 mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()));
+#endif
+		net.log(me + s);
 	}
 };
 
@@ -112,6 +161,7 @@ int main(int argc, char **argv)
 	const RunPlan plan = std::move(read);
 	if (id >= plan.lay.N)
 		die("node %d: the plan has %d nodes", id, plan.lay.N);
+	base::dilate(plan.log_t0, plan.dilation);	// before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
 	Loop loop;
@@ -218,6 +268,7 @@ int main(int argc, char **argv)
 		net.log(me + cmp.counts_line());
 	};
 	StallReport stalls;
+	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
 	loop.run(protocol->tick_ns(), [&] {
 		if (!core)
@@ -238,6 +289,7 @@ int main(int argc, char **argv)
 			last_stalls = now_ns();
 			stalls.check(*protocol, last_stalls, net);
 		}
+		memory.check(*protocol, cmp, net, me);
 	});
 	process_ending();
 	net.log(me + "asked to end (" + strsignal(ended_by) + ")");

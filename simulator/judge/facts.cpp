@@ -574,10 +574,11 @@ Facts::JudgeTimes Facts::times() const
 			behind_values = std::max(behind_values, pushed(T) / compute(T));
 		most = std::max(most, pushed(T));
 	}
-	// a node's state carries the values its giver keeps (transfer_values): of the steps kept, each all-reduce's sum, its own
-	// latest partial sum and what its stage hands on (chunks_kept of the prompt's chunks, steps_kept tokens)
-	const double kept = std::max((double)s.chunks_kept * ((ar + 1) * partial(Tm) + input(Tm)),
-				     (double)s.steps_kept * ((ar + 1) * partial(1) + input(1)));
+	// a node's state carries the values its giver keeps, with transfer_values: of the steps kept, each all-reduce's sum,
+	// its own latest partial sum and what its stage hands on (chunks_kept of the prompt's chunks, steps_kept tokens)
+	const double kept = !s.transfer_values ? 0
+					       : std::max((double)s.chunks_kept * ((ar + 1) * partial(Tm) + input(Tm)),
+							  (double)s.steps_kept * ((ar + 1) * partial(1) + input(1)));
 	const uint64_t read_in = cross((double)t.checkpoint, (int)gives * per_shard),
 		       node_in = cross((double)t.checkpoint + kept, (int)gives * per_shard);
 	t.get_read = t.read + read_in + (uint64_t)((double)read_in * behind_values);

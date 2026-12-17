@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 
+#include "base/clock.h"
 #include "base/util.h"
 #include "runtime/net.h"
 
@@ -67,7 +68,7 @@ void RowServer::run()
 		std::vector<pollfd> q{ { lfd, POLLIN, 0 } };
 		for (const int fd : conns)
 			q.push_back({ fd, POLLIN, 0 });
-		if (poll(q.data(), q.size(), GIVE_UP_MS) <= 0 || stopping)
+		if (poll(q.data(), q.size(), host_ms(GIVE_UP_MS)) <= 0 || stopping)
 			continue;
 		std::vector<int> keep;
 		for (size_t i = 1; i < q.size(); i++)

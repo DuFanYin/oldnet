@@ -10,7 +10,8 @@
 
 namespace runtime {
 
-void log_since(uint64_t t0);		// the origin, a CLOCK_MONOTONIC time in ns
+void log_since(uint64_t t0);		// the origin, a time of the device's clock in ns (base/clock.h: the
+					// run's origin, which it reads as the host's)
 void log_line(const std::string &line);
 
 // A counts line: "counts", its kind, then name=value for each count, in the order given, each a whole number.

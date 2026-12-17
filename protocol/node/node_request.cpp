@@ -11,9 +11,19 @@ namespace protocol {
 //
 // Pushing, by the records: one node of a shard pushes each value (Settings::pushers; a slice two: pushers_of): of
 // those the evidence shows furthest along, its partial sums (their slices, its slices of the sums) the lowest-numbered,
-// what its stage hands on the highest-numbered (pushes_by_record). In several domains (Layout) a value goes to the
-// takers of each domain from the shard's pusher in that domain (a multicast reaches its domain only), and from the
-// shard's pusher where the shard has none: the one rule (pushes_to) by which the pushers push and the takers wait.
+// what its stage hands on the highest-numbered (pushes_by_record). In several domains (Layout) a value that goes by
+// multicast (ValueRoles::multicast) goes to the takers of each domain from the shard's pusher in that domain (a
+// multicast reaches its domain only), and from the shard's pusher where the shard has none; a value that goes to its
+// takers one by one comes from the shard's pushers as with one domain. Each domain's own pusher saves the multicast's
+// copies to the other domains; a value sent one by one costs its sender as much from any domain, and from a pusher
+// in each domain it would make each domain a pipeline of its own (stage g's copy there feeding stage g + 1's there),
+// at its own pace, while how far the last stage is (top) is one for the request: the domains behind the fastest
+// would be fed and trimmed by it. So what crosses from a stage to the next, a token, a checkpoint, has one pusher,
+// and every copy of the next stage takes the same. So too a partial sum's slices, which go one by one to the nodes of
+// their rank's shard: from the shard's two pushers to every copy of the rank, in whatever domain, as with one domain;
+// from a pusher in each domain to its own domain's copy alone, each domain's copies would make an all-reduce of
+// their own, with no second copy of a slice against its loss, and the domains' all-reduces would drift apart with
+// nothing to hold them together. This is the one rule (pushes_to) by which the pushers push and the takers wait.
 
 // Node x is catching up: it took a state, and has not begun a step since whose input came other than pulled whole,
 // or has and its record has not said so yet. This node knows it of itself at once; of another node by its latest
@@ -119,16 +129,16 @@ int NodeRequest::pushers_of(const ValueName &n, const Settings &set)
 	return n.slice && set.pushers > 0 ? std::max(set.pushers, set.slice_pushers) : set.pushers;
 }
 
-// Node x pushes value n, which its shard makes, to node y, by the records this node has: x is one of the pushers
-// of the shard in y's domain (pushes_by_record, of the shard's nodes there), or the shard has none there and x is
-// one of its pushers. With one domain: x is one of the shard's pushers. The pushers push by it, and the takers wait
-// by it for a push (pusher_of); x pushes to the takers of its own domain whenever it pushes to any (a shard's pusher
-// is one of its domain's).
+// Node x pushes value n, which its shard makes, to node y, by the records this node has: of a value that goes by
+// multicast, x is one of the pushers of the shard in y's domain (pushes_by_record, of the shard's nodes there), or the
+// shard has none there and x is one of its pushers. With one domain, or of a value that goes one by one: x is one of
+// the shard's pushers. The pushers push by it, and the takers wait by it for a push (pusher_of); x pushes to the takers
+// of its own domain whenever it pushes to any (a shard's pusher is one of its domain's).
 bool NodeRequest::pushes_to(int x, const ValueName &n, int y, const NodeFacts &node) const
 {
 	const bool output = ValueRoles::output(n);
 	const int most = pushers_of(n, node.set);
-	if (!node.lay.several_domains())
+	if (!node.lay.several_domains() || !node.roles().multicast(n))
 		return pushes_by_record(x, output, most, -1, node);
 	const int d = node.lay.domain_of(y);
 	if (node.lay.domain_of(x) == d)
@@ -148,7 +158,7 @@ bool NodeRequest::pushes_to(int x, const ValueName &n, int y, const NodeFacts &n
 // of the takers, those node x pushes value n to (pushes_to: the same for every taker of a domain)
 std::vector<int> NodeRequest::pushed_by(int x, const ValueName &n, const std::vector<int> &takers, const NodeFacts &node) const
 {
-	if (!node.lay.several_domains())
+	if (!node.lay.several_domains() || !node.roles().multicast(n))
 		return pushes_by_record(x, ValueRoles::output(n), pushers_of(n, node.set), -1, node) ? takers : std::vector<int>{};
 	std::map<int, bool> by;	// by domain
 	std::vector<int> out;
@@ -163,10 +173,14 @@ std::vector<int> NodeRequest::pushed_by(int x, const ValueName &n, const std::ve
 }
 
 // node x pushes what its shard makes (output: what the stage hands on, the checkpoints), to the takers of its domain
-// at least: a node that is busy so, its link up carrying that
+// at least: a node that is busy so, its link up carrying that. In several domains as pushes_to has it for what
+// goes by multicast: by its domain's nodes an all-reduce's values and what the last stage hands on, else by all its
+// shard's. (Of the node, not of a value: a partial sum's slices, which go one by one, are not told apart here.)
 bool NodeRequest::pushes_here(int x, bool output, const NodeFacts &node) const
 {
-	return pushes_by_record(x, output, -1, node.lay.several_domains() ? node.lay.domain_of(x) : -1, node);
+	const int32_t q = x == node.id ? node.shard : node.directory[x].shard;
+	const bool multicast = !output || (q >= 0 && node.lay.last_stage(q));
+	return pushes_by_record(x, output, -1, node.lay.several_domains() && multicast ? node.lay.domain_of(x) : -1, node);
 }
 
 bool NodeRequest::pusher_of(int x, const ValueName &n, const NodeFacts &node) const

@@ -1120,6 +1120,25 @@ void test_core_time()
 	CHECK(cb.counts.core_in == 6 && cb.counts.core_out == 1);
 }
 
+// The loop behind the core (NodeCore::left_late): each datagram late by its own span, the time behind their union. A
+// burst that left late together counts its span once; a span apart from the one before counts whole; one that
+// begins inside the counted time counts only what is past it
+void test_core_behind()
+{
+	Loop loop;
+	NodeCore c(loop, CoreCosts{ 1000, 1000, 0 });
+	for (int k = 0; k < 5; k++)		// sent at 100..104, all left at 200
+		c.left_late(100 + k, 200);
+	CHECK(c.counts.core_late == 5 && c.counts.core_late_ns == 100 + 99 + 98 + 97 + 96);
+	CHECK(c.counts.core_behind_ns == 100);
+	c.left_late(300, 310);			// apart: whole
+	CHECK(c.counts.core_behind_ns == 110);
+	c.left_late(305, 330);			// from inside what is counted: only 310..330
+	CHECK(c.counts.core_behind_ns == 130);
+	c.left_late(320, 330);			// within it: nothing more
+	CHECK(c.counts.core_behind_ns == 130 && c.counts.core_late == 8);
+}
+
 // A run with no emulated links (pace_link: endpoint.h): what an endpoint sends goes on its link up one message after
 // another at the link's rate, given the kernel as it goes on (RELEASE_EARLY early at most), a message over a
 // connection behind the datagrams before it; the datagrams waiting for the link or on it at most the send buffer's
@@ -1216,6 +1235,47 @@ void test_wake_at()
 	a.wake_at(t0 + 20000000);
 	loop.run(10000000000ULL, [] {});	// a tick each 10 s: not what wakes it
 	CHECK(woken.size() == 2 && woken[0] >= t0 + 20000000 && woken[1] >= t0 + 60000000 && since(t0) < 2);
+}
+
+// A dilated run's clock (base/clock.h, RunClock), d = 2: the device's runs half as fast as the host's from the run's
+// origin; a wait of the device's time takes twice as long on the host, a sleep and the loop's alike; the plan's
+// dilation line needs log_t0
+void test_dilated_clock()
+{
+	struct Undilate {
+		~Undilate() { dilate(0, 1); }
+	} undo;
+	const uint64_t h0 = host_ns();
+	dilate(h0, 2);
+	CHECK(device_at(h0) == h0 && host_at(h0 + 1000000) == h0 + 2000000 && device_at(h0 + 2000000) == h0 + 1000000);
+	CHECK(host_span(10000000) == 20000000 && device_span(20000000) == 10000000);
+	CHECK(host_ms(200) == 400 && host_ms(-1) == -1 && host_ms(0) == 0);
+	uint64_t s0 = host_ns(), d0 = now_ns();
+	sleep_ns(20000000);	// the device's 20 ms: the host's 40
+	CHECK(host_ns() - s0 >= 40000000 && now_ns() - d0 >= 20000000 && host_ns() - s0 < 1000000000);
+	Loop loop;
+	const int pa = free_port();
+	const RunPlan plan = plan_of({ pa });
+	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	a.start();
+	uint64_t woke = 0;
+	a.on_wake = [&] {
+		woke = host_ns();
+		loop.stop();
+	};
+	s0 = host_ns();
+	d0 = now_ns();
+	a.wake_at(d0 + 20000000);
+	loop.run(10000000000ULL, [] {});
+	CHECK(woke >= s0 + 40000000 && woke < s0 + 1000000000);
+	dilate(0, 1);
+	const std::string p = plan_with("log_t0 5\ndilation 2\n");
+	const RunPlan r = read_plan(p);
+	unlink(p.c_str());
+	CHECK(r.dilation == 2 && r.log_t0 == 5);
+	CHECK(plan_refused(plan_with("dilation 2\n")));		// no origin
+	CHECK(plan_refused(plan_with("log_t0 5\ndilation 0.5\n")));
+	CHECK(!plan_refused(plan_with("dilation 1\n")));
 }
 
 // nobody listens: the connect given up after CONNECT_S, the message lost; for CONNECT_S after, the messages to
@@ -1620,8 +1680,10 @@ int main()
 		{ "core_timeline", test_core_timeline },
 		{ "core_gate", test_core_gate },
 		{ "core_time", test_core_time },
+		{ "core_behind", test_core_behind },
 		{ "link_paced", test_link_paced },
 		{ "wake_at", test_wake_at },
+		{ "dilated_clock", test_dilated_clock },
 		{ "port_closed", test_port_closed },
 		{ "peer_starts_late", test_peer_starts_late },
 		{ "reset", test_reset },

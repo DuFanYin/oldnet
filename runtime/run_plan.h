@@ -62,6 +62,9 @@
 //                            none: none, one domain)
 //   log_t0 <ns>              the logs' times are since this CLOCK_MONOTONIC time: one origin for
 //                            every process of a run on one host (absent: since each one started)
+//   dilation <d>             the run is d times slower than its devices (docs/emulator.md, Time dilation): every
+//                            process keeps the device's clock, d times slower than the host's from log_t0
+//                            (base/clock.h, RunClock; needs log_t0; absent: 1, the host's clock)
 //
 // A client has an id >= N and is not in the plan: nodes learn its address from its datagrams.
 #pragma once
@@ -98,6 +101,7 @@ struct RunPlan {
 	bool multicast_loop = false;
 	double fetch_mbs = 0;
 	uint64_t log_t0 = 0;
+	double dilation = 1;
 	std::vector<std::pair<std::string, int>> addr;	// by node: ip, port
 };
 

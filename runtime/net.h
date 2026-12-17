@@ -16,7 +16,7 @@
 
 namespace runtime {
 
-inline uint64_t now_ns() { return base::mono_ns(); }	// CLOCK_MONOTONIC, ns: the runtime's name for base/'s clock
+inline uint64_t now_ns() { return base::device_ns(); }	// the device's clock, ns: the runtime's name for base/'s
 
 constexpr size_t MAX_DATAGRAM = 65000;		// header and data of one datagram, at most
 constexpr int TCP_TIMEOUT_MS = (int)(protocol::TCP_TIMEOUT_S * 1000);	// a connection whose data is not acknowledged

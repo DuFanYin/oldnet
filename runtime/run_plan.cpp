@@ -123,6 +123,8 @@ RunPlan read_plan(const std::string &path)
 			in >> p.fetch_mbs;
 		else if (k == "log_t0")
 			in >> p.log_t0;
+		else if (k == "dilation")
+			in >> p.dilation;
 		else if (k == "products" || k == "product")
 			p.products.push_back(line);
 		else if (k == "ops" || k == "op")
@@ -172,6 +174,8 @@ RunPlan read_plan(const std::string &path)
 		die("plan %s: a core line needs a pad line (the device's compute waits behind its core's high work)", path.c_str());
 	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
 		die("plan %s: storage_mbs and storage_ms 0 or more", path.c_str());
+	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
+		die("plan %s: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path.c_str());
 	p.lay = ring_layout(G, P, N, store, 0);
 	if (std::count(domains.begin(), domains.end(), -1) != 0 && std::count(domains.begin(), domains.end(), -1) != N)
 		die("plan %s: a domain on every node line or on none", path.c_str());

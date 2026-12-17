@@ -128,8 +128,8 @@ int suite(const SimulateOptions &base)
 		  { "--set", "checkpoint_every=8", "--set", "any_holder=0", "--set", "stuck_recovers=0", "--allreduces", "6", "--fault",
 		    "stop:13@10-30", "--fault", "kill:4@29" },
 		  2, 9.5, 12.0, 0, "holders cannot go on", "one recomputation, from X(·, 26)" },
-		// A node takes a state (with the values its giver made and keeps), and its giver is killed while a node
-		// of the next stage still needs what it handed on before. One shard a stage (P = 1), so what a stage hands
+		// A node takes a state with the values its giver made and keeps (transfer_values, off by default), and its
+		// giver is killed while a node of the next stage still needs what it handed on before. One shard a stage (P = 1), so what a stage hands
 		// on is held by that shard's nodes alone; 6 nodes, shard q's q and q + 3. Node 4 (shard 1) restarts at 5 s
 		// (loads of 0.2 s) and takes node 1's state; node 5 (shard 2) is stopped from 4 to 7.5 s, its shard's
 		// other node 2 killed at 7 s, node 1 at 7.2 s: node 5 then needs stage 1's outputs of the steps it
@@ -137,8 +137,8 @@ int suite(const SimulateOptions &base)
 		// at P = 3 every node of the stage holds the sums, which stand for a shard's partial sums, and the state's
 		// values are not needed.)
 		{ "c6 a node takes a state, then its giver is killed",
-		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--fault", "restart:4@5-5.5", "--fault", "stop:5@4-7.5", "--fault",
-		    "kill:2@7", "--fault", "kill:1@7.2" },
+		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=1", "--fault", "restart:4@5-5.5", "--fault",
+		    "stop:5@4-7.5", "--fault", "kill:2@7", "--fault", "kill:1@7.2" },
 		  1, 1.3, 2.0, 0, "", "no recomputation: the state node 4 took carries what node 1 handed on, which it gives node 5" },
 		{ "c6o the same, a state without its values",
 		  { "--P", "1", "--spares", "0", "--load-ms", "200", "--set", "transfer_values=0", "--fault", "restart:4@5-5.5", "--fault",

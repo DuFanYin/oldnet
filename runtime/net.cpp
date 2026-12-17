@@ -17,6 +17,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "base/clock.h"
 #include "base/util.h"
 #include "protocol/pieces.h"
 
@@ -42,10 +43,12 @@ static sockaddr_in must_addr(const std::string &ip, int port)
 }
 
 // small messages must not wait for Nagle; a peer that acknowledges nothing for TCP_TIMEOUT_MS closes the
-// connection (also through keepalives when nothing is being sent)
+// connection (also through keepalives when nothing is being sent). The kernel keeps these times: the device's, as
+// the host waits them (base/clock.h)
 void tune(int fd)
 {
-	int one = 1, buf = TCP_BUF, tmo = TCP_TIMEOUT_MS, idle = 5, intvl = 2, cnt = 10;
+	int one = 1, buf = TCP_BUF, tmo = host_ms(TCP_TIMEOUT_MS), idle = (host_ms(5000) + 999) / 1000,
+	    intvl = (host_ms(2000) + 999) / 1000, cnt = 10;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &buf, sizeof(buf)) != 0)	// root; else best effort
 		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
@@ -110,7 +113,7 @@ int connect_once(const std::string &ip, int port, int ms, const std::function<bo
 		return -1;
 	for (int waited = 0; err == EINPROGRESS;) {
 		pollfd q = { fd, POLLOUT, 0 };
-		const int r = poll(&q, 1, GIVE_UP_MS);
+		const int r = poll(&q, 1, host_ms(GIVE_UP_MS));
 		if (r > 0)
 			err = connect_error(fd);
 		else if (r < 0 && errno != EINTR)
@@ -147,7 +150,7 @@ bool recv_all(int fd, void *p, size_t n, int ms, const std::function<bool()> &gi
 	while (n) {
 		pollfd q = { fd, POLLIN, 0 };
 		int waited = 0, r0;
-		while ((r0 = poll(&q, 1, std::min(GIVE_UP_MS, ms - waited))) == 0 || (r0 < 0 && errno == EINTR)) {
+		while ((r0 = poll(&q, 1, host_ms(std::min(GIVE_UP_MS, ms - waited)))) == 0 || (r0 < 0 && errno == EINTR)) {
 			waited += r0 == 0 ? std::min(GIVE_UP_MS, ms - waited) : 0;
 			if (waited >= ms || give_up())
 				return false;
@@ -187,7 +190,7 @@ int connect_to(const std::string &ip, int port, int timeout_ms, const std::funct
 				const uint64_t now = now_ns();
 				const int left = now < end ? (int)((end - now) / 1000000) + 1 : 1;
 				pollfd p = { fd, POLLOUT, 0 };
-				const int n = poll(&p, 1, give_up ? std::min(left, ASK_MS) : left);
+				const int n = poll(&p, 1, host_ms(give_up ? std::min(left, ASK_MS) : left));
 				if (n == 1) {
 					socklen_t len = sizeof(err);
 					getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
@@ -205,7 +208,7 @@ int connect_to(const std::string &ip, int port, int timeout_ms, const std::funct
 		close(fd);
 		if (now_ns() > end || given_up())
 			return -1;
-		usleep((useconds_t)(CONNECT_RETRY_S * 1e6));
+		sleep_ns((uint64_t)(CONNECT_RETRY_S * 1e9));
 	}
 }
 
@@ -343,13 +346,13 @@ int UdpIn::recv(int fd)
 	at = 0;
 	for (cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
 		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
-			timespec stamp, real, mono;
+			timespec stamp, real;
 			memcpy(&stamp, CMSG_DATA(c), sizeof(stamp));
 			clock_gettime(CLOCK_REALTIME, &real);
-			clock_gettime(CLOCK_MONOTONIC, &mono);
+			const int64_t mono = (int64_t)host_ns();
 			auto ns = [](const timespec &t) { return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec; };
 			const int64_t ago = std::max<int64_t>(0, ns(real) - ns(stamp));	// before now; a stamp not yet: now
-			at = (uint64_t)std::max<int64_t>(1, ns(mono) - ago);
+			at = device_at((uint64_t)std::max<int64_t>(1, mono - ago));	// the host's time, on the device's clock
 		}
 	return 1;
 }

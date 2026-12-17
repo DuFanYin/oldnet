@@ -234,7 +234,7 @@ struct CpuPad {
 	void storage(uint64_t ops, uint64_t bytes, uint64_t host_ns);
 	// ... a read ahead of the work that wants it (a prompt's next chunk's table rows): the device's compute goes on
 	// meanwhile, its storage doing the read once it has done what it was given before. Returns when the storage
-	// has it (CLOCK_MONOTONIC ns), for wait_storage before it is used.
+	// has it (the device's clock, ns), for wait_storage before it is used.
 	uint64_t storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns);
 	// the device waits until then (a read ahead done; the CPU not emulated, slept now). Call point() before.
 	void wait_storage(uint64_t ready);

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "base/clock.h"
 #include "base/util.h"
 #include "protocol/client/client.h"
 #include "runtime/endpoint.h"
@@ -79,6 +80,7 @@ int main(int argc, char **argv)
 	const RunPlan plan = read_plan(plan_path);
 	if (id < plan.lay.N)
 		die("a client's id is at least the number of nodes, %d", plan.lay.N);
+	base::dilate(plan.log_t0, plan.dilation);	// before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
 	std::vector<int32_t> prompt;

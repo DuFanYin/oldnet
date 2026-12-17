@@ -42,9 +42,9 @@ bool RowReader::step(uint64_t state, const StepRows &ids, CpuPad &pad,
 					return false;
 			} else {
 				pad.point();
-				const uint64_t w0 = mono_ns();
+				const uint64_t w0 = device_ns();
 				const bool got = read();
-				pad.storage(n, raw.size(), mono_ns() - w0);
+				pad.storage(n, raw.size(), device_ns() - w0);
 				if (!got)
 					return false;
 			}
@@ -69,7 +69,7 @@ void RowReader::ahead(uint64_t state, const StepRows &ids, CpuPad &pad)
 {
 	ah.ids = ids;
 	pad.point();
-	const uint64_t w0 = mono_ns();
+	const uint64_t w0 = device_ns();
 	bool got = true;
 	uint64_t ops = 0, size = 0;
 	for (int t = 0; t < TAB_N; t++) {
@@ -82,7 +82,7 @@ void RowReader::ahead(uint64_t state, const StepRows &ids, CpuPad &pad)
 		ops += n;
 		size += ah.raw[t].size();
 	}
-	ah.ready = pad.storage_ahead(ops, size, mono_ns() - w0);
+	ah.ready = pad.storage_ahead(ops, size, device_ns() - w0);
 	ah.state = state;
 	ah.got = got;	// if not, the next step reads its own
 }

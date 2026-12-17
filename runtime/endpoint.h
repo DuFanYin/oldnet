@@ -28,7 +28,9 @@
 // - multicast: to a stage's group (that of the stage this node is on, which it takes part in: join_group; the last
 //   stage's, the head's partial sums; another stage's, the head's input), looped back to the host's other
 //   processes when the plan says so; the copy of its own that comes back is dropped. One too large for a datagram is lost (the
-//   protocol sends a value larger than a datagram in pieces of one: protocol/pieces.h).
+//   protocol sends a value larger than a datagram in pieces of one: protocol/pieces.h). What comes to the UDP socket
+//   and to the multicast's is handed as one queue, in the order it came (the kernel's stamps): a node's datagrams
+//   to another keep the order they were sent in, as the protocol takes them (datagrams).
 // - A client (id >= N) is not in the plan: its address is learnt from its datagrams, and from a message a node
 //   passes on from it (K_RELAY), which carries where that node learnt the client is (carry, learn; relay.h,
 //   relayed_from). So a node the client cannot reach can still send it what it pushes.
@@ -68,7 +70,7 @@ struct Endpoint : protocol::NodeNetwork {
 	static constexpr size_t IN_BUDGET = 2u << 20;
 	static constexpr size_t READ_BUDGET = 256u << 10;
 	static constexpr size_t STAGE = 16u << 10;	// a reader's buffer: small messages, many a read
-	static constexpr int DATAGRAM_BUDGET = 256;	// datagrams a socket gives a pass, at most
+	static constexpr int DATAGRAM_BUDGET = 256;	// datagrams the UDP sockets give a pass, at most
 	static constexpr unsigned char ASK_END = 0xe5;	// on a connection in, to its peer: end it (CONN_MAX)
 	// A node's connections each way, at most, whatever the network's size. TCP carries a message too large for a
 	// datagram that does not go in pieces, what goes to a client whole, and what a node passes on across a one-way
@@ -120,6 +122,7 @@ struct Endpoint : protocol::NodeNetwork {
 	size_t connections_out() const;		// up or being made
 	size_t connections_in() const { return reading.size(); }	// those asked to end too
 	size_t queued_bytes() const { return queued; }
+	size_t held_out_bytes() const { return held_bytes; }	// datagrams held to go later (out)
 
 private:
 	struct Conn {
@@ -148,7 +151,8 @@ private:
 	Loop &loop;
 	std::function<void(protocol::Msg &&)> deliver;
 	int lfd = -1, udp = -1, mc_rx = -1, stage = -1;
-	uint32_t mc_gen = 0;			// the multicast socket's: its reader ends when it changes
+	uint32_t mc_gen = 0;			// the multicast socket's: what its reader holds of it is lost when it changes
+	LoopEvent group_joined;			// the datagrams' reader told of another multicast socket (join_group)
 	std::map<int, Conn> conns;		// by peer
 	size_t queued = 0;			// bytes in the peers' queues
 	std::map<int, ConnReader> reading;		// the connections in, by socket
@@ -201,7 +205,7 @@ private:
 	LoopTask sender(int to, std::string ip_, int port_);
 	LoopTask acceptor();
 	LoopTask reader(int fd);
-	LoopTask datagrams(int fd, bool mc, uint32_t gen);
+	LoopTask datagrams();
 };
 
 }	// namespace runtime

@@ -104,6 +104,10 @@ def parser():
                     "waits this long besides its bytes (default: the emulated device's, duo256m 0.5; else 0)")
     ap.add_argument("--fetch-mbs", type=float, default=0)
     ap.add_argument("--timeout", type=float, default=600, help="seconds the clients have")
+    ap.add_argument("--dilation", type=float, default=1, metavar="D", help="emulated: the run D times slower than "
+                    "its devices: every node and client keeps the device's clock, the links are D times slower, and "
+                    "every time given (--timeout, --fault, --start) and reported is the device's (docs/emulator.md, "
+                    "Time dilation)")
     ap.add_argument("--break-sum", type=int, default=0,
                     help="a broken run: 1 partial sums added in the reverse order (P > 2), 2 sums one ulp off")
     ap.add_argument("--emulate", default="", metavar="DEVICE",
@@ -194,15 +198,17 @@ def options(argv=None, checking=True):
             a.storage_mbs = DEVICES[a.emulate].storage_mbs
         if a.storage_ms is None:
             a.storage_ms = DEVICES[a.emulate].storage_ms
-        if DEVICES[a.emulate].dilation != 1 and a.emulate != "host":
-            sys.exit(f"{PROG}: --emulate {a.emulate}: its nodes are emulated in dilated time; "
-                     f"{PROG} runs in real time (duo256m, or host: the network only)")
+        if a.emulate != "host" and a.dilation < DEVICES[a.emulate].dilation:
+            sys.exit(f"{PROG}: --emulate {a.emulate}: its nodes are emulated in dilated time: --dilation "
+                     f"{DEVICES[a.emulate].dilation:g} or more")
         if checking:
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
             cpus_of(a)
-    elif a.loss or a.cpus or a.topology != "star":
-        sys.exit(f"{PROG}: --loss, --cpus and --topology are the emulator's (--emulate)")
+    elif a.loss or a.cpus or a.topology != "star" or a.dilation != 1:
+        sys.exit(f"{PROG}: --loss, --cpus, --topology and --dilation are the emulator's (--emulate)")
+    if not a.dilation >= 1:
+        sys.exit(f"{PROG}: --dilation 1 or more")
     a.storage_mbs = a.storage_mbs or 0.0
     a.storage_ms = a.storage_ms or 0.0
     if a.storage_mbs < 0 or a.storage_ms < 0:
@@ -296,6 +302,8 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"link_delay_ms {2 * access_delay_ms() if a.emulate else 0:g}"]
     if a.division:
         lines.append(f"division {a.division}")
+    if log_t0 and a.dilation != 1:      # the run's plan (the budget's has no origin, and needs no clock)
+        lines.append(f"dilation {a.dilation:g}")
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     if place:
@@ -410,6 +418,9 @@ def main(argv=None):
         if a.emulate:
             rec.log(f"  the nodes' CPUs: {a.cpus} ({a.cpus_why}); storage "
                     f"{a.storage_mbs:g} MB/s and {a.storage_ms:g} ms a read or write")
+            if a.dilation != 1:
+                rec.log(f"  time dilated {a.dilation:g} times: every process keeps the device's clock, the links are "
+                        f"{a.dilation:g} times slower; every time below is the device's")
             rec.log(pin_runner(parse_list(a.cpus)))
         with place_of(a, r.dir, rec) as place:
             r.place = place

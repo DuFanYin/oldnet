@@ -98,7 +98,13 @@ At the speed of a Raspberry Pi 5 (10 GB/s), 15 nodes would draw 150 GB/s, nearly
 
 - Choose f so that the caps fit: 15 groups at 10 ÷ f GB/s stay under 50 GB/s for f ≥ 3. The baseline uses 4.
 - The host handles f times fewer packets per second for the same emulated load, so the network emulation's own cost shrinks too.
-- Dilation speeds up compute as well: work limited by the CPU rather than memory runs faster in emulated time than on the real machines. The system's own nodes avoid this by charging their CPU time themselves, and run with dilation 1.
+- Dilation speeds up compute as well: work limited by the CPU rather than memory runs faster in emulated time than on the real machines. The system's own nodes avoid this by charging their CPU time themselves.
+
+**The system's nodes, dilated.** `experiments.run --dilation f` runs the system f times slower than its devices, so that a host too small for a run in real time can still run it: 1120 nodes with a long prompt need about five times the host's threads. The emulator dilates the links as above. Every node and client keeps the device's clock: its clock runs f times slower than the host's `CLOCK_MONOTONIC`, from the run's origin (the plan's `log_t0` and `dilation` lines; `base/clock.h`, `RunClock`). So every time a process reads, waits for or logs is the device's. This covers the protocol's settings, its timers, the core's and the padding's charges, the storage's rate and the clients' timeout. None of them knows of f. A time is converted only where it crosses into the host's kernel: a wait's length (×f), an absolute deadline, a time the kernel stamped on a datagram, and the TCP timeouts and keepalives a socket is given. The work a node charges is measured on the host (its instructions and CPU time), and a step of the device's takes what it charges on the device's clock. The host has f times as long to do it, so fewer steps end late. The run's own times (faults, `--start`, `--timeout`, the summary) are the device's too.
+
+Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/node_core.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `src/experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
+
+Not covered: the kernel's own timers. TCP retransmits after at least 200 ms of the host's time, which is 200 ÷ f ms of the device's, and the scheduler's slices are the host's. `mem.tsv`'s times are the memory watch's own, the host's.
 
 ## Configuration
 
@@ -143,13 +149,13 @@ The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it
 
 | profile | cpu | memory | device |
 |---|---|---|---|
-| `duo256m` | 0.25 | 200M | a Milk-V Duo 256M, on its Arm core (0.4 GB/s) |
+| `duo256m` | 0.25 | 200M | the study's compute node: a core of 0.25 GHz, 0.5 GB/s, 2 MiB of cache; close to a Milk-V Duo 256M on its Arm core |
 | `zero2w` | 0.25 | 350M | a Raspberry Pi Zero 2 W (1.5 GB/s) |
 | `pi4` | 0.25 | 900M | a Raspberry Pi 4 with 1 GB (4 GB/s) |
 | `pi5` | 0.5 | 1G | a Raspberry Pi 5 (10 GB/s) |
 | `laptop` | 1 | 2G | a laptop (20 GB/s) |
 
-`src/emulator/devices.py` also gives each device's CPU speed relative to one host thread, its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W and the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks.
+`src/emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W and the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks.
 
 `check` and `up` refuse a configuration whose nodes need more CPUs or memory than the container has.
 

@@ -871,6 +871,44 @@ void test_push_by_domain()
 	}
 }
 
+// What goes one by one has the shard's pushers whatever the domains (node_request.cpp, pushes_to): the same 8 nodes,
+// a domain a replica. What stage 0's shard 0 hands on is pushed by its highest-numbered candidate, node 4 (domain 1),
+// to shard 2's nodes in both domains (nodes 2 and 6), not by node 0 to domain 0's: else each domain would be a
+// pipeline of its own. Node 2 (domain 0) waits for node 4's. Node 4 not usable: node 0 pushes to both. Which values go
+// by multicast (ValueRoles::multicast), and so by each domain's pusher: the all-reduces', and the last stage's output.
+void test_push_one_by_one_across_domains()
+{
+	const ValueName h0{ V_HIDDEN, 0, 0, 0 };
+	const std::vector<int> takers{ 2, 6 };
+	for (const bool four : { true, false }) {	// node 4 usable
+		TestBed b(0, { 0, 0, 0, 0, 1, 1, 1, 1 });
+		b.told(4, 0, four);
+		const NodeFacts &f = b.n->membership().facts();
+		CHECK(b.c().pushed_by(0, h0, takers, f) == (four ? std::vector<int>{} : takers));
+		CHECK(b.c().pushed_by(4, h0, takers, f) == (four ? takers : std::vector<int>{}));
+	}
+	{
+		TestBed b(2, { 0, 0, 0, 0, 1, 1, 1, 1 });
+		b.told(4, 0, true);
+		const NodeFacts &f = b.n->membership().facts();
+		CHECK(b.c().pusher_of(4, h0, f) && !b.c().pusher_of(0, h0, f));
+	}
+	TestBed b(0, { 0, 0, 0, 0, 1, 1, 1, 1 });
+	const ValueRoles r(b.lay, 0);
+	CHECK(!r.multicast(h0) && r.multicast(ValueName{ V_HIDDEN, 0, 1, 0 }));	// stage 1 is the last
+	CHECK(r.multicast(ValueName{ V_PARTIAL, 0, 0, 0 }) && !r.multicast(ValueName{ V_PARTIAL, 0, 0, 0, 1 }) &&
+	      r.multicast(ValueName{ V_SUM, 0, 0, 0 }) && r.multicast(ValueName{ V_SUM, 0, 0, 0, 1 }));
+	// shard 0's slice of rank 1 goes one by one, to shard 1's nodes 1 and 5: from both its nodes (Settings::
+	// slice_pushers) to both, whatever the domains (each to its own domain's alone, before)
+	b.told(4, 0, true);
+	const NodeFacts &f = b.n->membership().facts();
+	const ValueName s1{ V_PARTIAL, 0, 0, 0, 2 };
+	CHECK(b.c().pushed_by(0, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }) &&
+	      b.c().pushed_by(4, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }));
+	CHECK(!r.multicast(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 0, 0 }) && r.multicast(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 2, 0 }));
+	CHECK(!r.multicast(ValueName{ V_TOKEN, 0, 0, 0 }) && !r.multicast(ValueName{ V_CHECKPOINT, 0, 0, 0 }));
+}
+
 // Questions by progress. A question with nobody to ask is none: a client heard of after it is asked at once (a
 // node of stage 0 that knows of a request by a value of it, before any client of it is heard). Nothing of a value
 // came while pieces of its all-reduce still come: not asked about until nothing has come for quiet_ms.

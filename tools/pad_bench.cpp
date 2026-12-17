@@ -247,7 +247,7 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 // the products', MatmulCosts::over); the plan's lines out
 int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int cols, uint64_t over_cpu)
 {
-	const uint64_t t0 = mono_ns();
+	const uint64_t t0 = device_ns();
 	CpuBackend cpu(1);
 	SiblingLoad sib;
 	sib.start();
@@ -263,7 +263,7 @@ int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int
 	for (const std::string &l : t.lines())
 		printf("%s\n", l.c_str());
 	fprintf(stderr, "ops of a shard of each of the %d stages: %zu kinds, measured in %.2f s on %s: %s\n", st.G(),
-		t.kinds.size(), (mono_ns() - t0) / 1e9, where.c_str(), t.str().c_str());
+		t.kinds.size(), (device_ns() - t0) / 1e9, where.c_str(), t.str().c_str());
 	return 0;
 }
 
@@ -272,7 +272,7 @@ int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int
 MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
 {
 	const int G = st.G();
-	const uint64_t t0 = mono_ns();
+	const uint64_t t0 = device_ns();
 	struct Rep {
 		int shard = -1;
 		std::string name;
@@ -303,7 +303,7 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 			reps.push_back(t);
 		read += held.back()->bytes;
 	}
-	const uint64_t t1 = mono_ns();
+	const uint64_t t1 = device_ns();
 	CpuBackend cpu(1);
 	ggml_backend_t be = cpu.be;
 	SiblingLoad sib;
@@ -315,7 +315,7 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 	for (const std::string &l : costs.lines())
 		printf("%s\n", l.c_str());
 	fprintf(stderr, "products of the %d shards of %d x %d: %zu kinds, %.1f MiB of weights read in %.2f s, measured in "
-		"%.2f s on %s: %s\n", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (mono_ns() - t1) / 1e9,
+		"%.2f s on %s: %s\n", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (device_ns() - t1) / 1e9,
 		where.c_str(), costs.str().c_str());
 	return costs;
 }
@@ -425,7 +425,7 @@ int main(int argc, char **argv)
 	if (calibrate)
 		return ops(model, hp, stages, P, cols, made.over);
 
-	const uint64_t l0 = mono_ns();
+	const uint64_t l0 = device_ns();
 	Model m;
 	m.load(model, spec, true);
 	malloc_trim(0);
@@ -464,11 +464,11 @@ int main(int argc, char **argv)
 		if (!wrong.empty())
 			die("%s: %s", costs_path.c_str(), wrong.c_str());
 	} else if (dev.padded()) {
-		const uint64_t c0 = mono_ns();
+		const uint64_t c0 = device_ns();
 		const std::string sib = r.pad.calibrate(be, 8, hp.n_used);
-		fprintf(stderr, "products calibrated in %.2f s on %s: %s\n", (mono_ns() - c0) / 1e9, sib.c_str(),
+		fprintf(stderr, "products calibrated in %.2f s on %s: %s\n", (device_ns() - c0) / 1e9, sib.c_str(),
 			r.pad.costs.str().c_str());
-		const uint64_t o0 = mono_ns();	// the other ops', on the shard's own steps (as --calibrate's)
+		const uint64_t o0 = device_ns();	// the other ops', on the shard's own steps (as --calibrate's)
 		SiblingLoad os;
 		os.start();
 		std::vector<OpSamples> runs(RUNS);
@@ -477,7 +477,7 @@ int main(int argc, char **argv)
 		const std::string wrong = r.pad.use(OpSamples::least(runs, CHUNK, r.pad.costs.over), CHUNK);
 		if (!wrong.empty())
 			die("the ops' costs: %s", wrong.c_str());
-		fprintf(stderr, "ops calibrated in %.2f s on %s: %s\n", (mono_ns() - o0) / 1e9, where.c_str(),
+		fprintf(stderr, "ops calibrated in %.2f s on %s: %s\n", (device_ns() - o0) / 1e9, where.c_str(),
 			r.pad.op_costs.str().c_str());
 	}
 	if (graph_cap_mib >= 0)
@@ -516,7 +516,7 @@ int main(int argc, char **argv)
 		"shard %d (layers %d-%d, rank %d of %d, head rows %lld-%lld): %.3f GiB, and %.3f GiB of tables read by rows, "
 		"loaded in %.1f s\n",
 		shard, spec.first, spec.last, spec.rank, spec.P, (long long)spec.head_lo, (long long)spec.head_hi,
-		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (mono_ns() - l0) / 1e9);
+		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (device_ns() - l0) / 1e9);
 
 	// the same inputs every run: token ids, and the hidden state of a node before
 	const int E = m.shard.shard_hparams.n_embd, HC = m.shard.shard_hparams.hc;
@@ -531,7 +531,7 @@ int main(int argc, char **argv)
 	}
 
 	if (start_at) {
-		const uint64_t now = mono_ns();
+		const uint64_t now = device_ns();
 		if (start_at > now)
 			sleep_ns(start_at - now);
 		else
@@ -559,16 +559,16 @@ int main(int argc, char **argv)
 			in.next = tokens.data() + done + T;
 			in.next_T = len(done + T);
 		}
-		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
+		const uint64_t w0 = device_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
 		r.step(st, in, out, spec.P > 1 ? &ex : nullptr);
-		const uint64_t wall = mono_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
+		const uint64_t wall = device_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
 		const PadCounts n = r.pad.n;
 		const GraphStats gs = r.graph_stats();
 		uint64_t head_ns = 0;	// the rows on the step's head input (the last stage's), or a stand-in of as many floats
 		if (T == 1) {
-			const uint64_t h0 = mono_ns();
+			const uint64_t h0 = device_ns();
 			r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
-			head_ns = mono_ns() - h0;
+			head_ns = device_ns() - h0;
 		}
 		const struct mallinfo2 mi = mallinfo2();
 		printf("%d\t%d\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%016llx\t%zu\t%zu\t%llu\t%llu\t"

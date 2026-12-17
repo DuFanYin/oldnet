@@ -79,6 +79,11 @@ struct RealCompute : protocol::ComputeSide {
 	// their counts line (runtime/log.h): the decode steps' (decode_), the prompt's (prompt_), and the graphs the
 	// shard's Runner keeps, since the shard was loaded (graphs_, model/run/graph_cache.h)
 	std::string counts_line() const;
+	size_t graphs_kept_bytes() const	// the graphs the Runner keeps, as the last step or forget left them
+	{
+		std::lock_guard<std::mutex> l(graphs_mu);
+		return graphs.bytes;
+	}
 	const Budget &budget() const { return slot.budget; }	// a node's memory in the plan's layout
 	// the model's tables and its files: what this node serves when it holds the tables (rows.h)
 	const model::TableInfo *tables() const { return slot.tables; }

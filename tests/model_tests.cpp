@@ -432,7 +432,7 @@ static void test_pad_storage()
 	pad.dev = duo();
 	CHECK(pad.use(made_up_ops({}), 8).empty());
 	const uint64_t want = pad.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
-	const uint64_t t0 = mono_ns();
+	const uint64_t t0 = device_ns();
 	pad.resume();
 	retire(1000000);
 	pad.point();
@@ -445,21 +445,21 @@ static void test_pad_storage()
 	CHECK(pad.n.storage_ops == 17 && pad.n.storage_bytes == 3328 && pad.n.storage_ns == want);
 	CHECK(pad.n.storage_cpu_ns >= 1000000);
 	pad.settle();
-	const uint64_t took = mono_ns() - t0;
+	const uint64_t took = device_ns() - t0;
 	CHECK(took >= padded + 1000000 + want);			// the work, its padding and the storage
 	CHECK(took < padded + 1000000 + want + 15000000);	// and not the read's CPU padded too
 
 	pad.dev = Device{};					// not emulated, the storage still waited for
 	pad.dev.storage = StorageSpec{ 20, 0.5 };
 	pad.resume();
-	uint64_t t = mono_ns();
+	uint64_t t = device_ns();
 	pad.point();
 	pad.storage(17, 3328, 0);
-	CHECK(mono_ns() - t >= want);
-	t = mono_ns();
+	CHECK(device_ns() - t >= want);
+	t = device_ns();
 	pad.point();
 	pad.storage(17, 3328, want);				// what the host took of it, not again
-	CHECK(mono_ns() - t < want / 2);
+	CHECK(device_ns() - t < want / 2);
 }
 
 // A read ahead of the work that wants it (a prompt's next chunk's rows): the device's compute goes on meanwhile and
@@ -473,10 +473,10 @@ static void test_pad_storage_ahead()
 	CHECK(pad.use(made_up_ops({}), 8).empty());
 	const uint64_t small = pad.dev.storage.ns(17, 3328), big = pad.dev.storage.ns(136, 26624);	// 14 x 16's
 	CHECK(small < 15000000 && big > 60000000);
-	const uint64_t t0 = mono_ns();
+	const uint64_t t0 = device_ns();
 	pad.resume();
 	const uint64_t r1 = pad.storage_ahead(17, 3328, 0);
-	CHECK(r1 >= t0 + small && r1 < mono_ns() + small);	// from where the work is
+	CHECK(r1 >= t0 + small && r1 < device_ns() + small);	// from where the work is
 	CHECK(pad.n.storage_ns == small && pad.n.ahead_ops == 17 && pad.n.storage_ops == 17);
 	retire(1000000);					// 21.4 ms and more on the device: the read done
 	pad.point();
@@ -494,18 +494,18 @@ static void test_pad_storage_ahead()
 	pad.wait_storage(r3);					// done before the read after it
 	CHECK(pad.n.storage_wait_ns == waited);
 	pad.settle();
-	CHECK(mono_ns() - t0 >= 21400000 + 2 * big + small);
+	CHECK(device_ns() - t0 >= 21400000 + 2 * big + small);
 
 	pad.dev = Device{};					// not emulated: slept where it is used
 	pad.dev.storage = StorageSpec{ 20, 0.5 };
 	pad.n = {};
 	pad.resume();
-	const uint64_t t = mono_ns();
+	const uint64_t t = device_ns();
 	const uint64_t r4 = pad.storage_ahead(17, 3328, 0);
-	CHECK(mono_ns() - t < small / 2);
+	CHECK(device_ns() - t < small / 2);
 	pad.point();
 	pad.wait_storage(r4);
-	CHECK(mono_ns() - t >= small && pad.n.storage_wait_ns > 0);
+	CHECK(device_ns() - t >= small && pad.n.storage_wait_ns > 0);
 }
 
 // One rule for every op: on the device it takes as long as its slowest resource, its compute or its memory

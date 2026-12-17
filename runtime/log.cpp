@@ -15,7 +15,7 @@ namespace runtime {
 namespace {
 
 std::mutex mu;
-uint64_t t0 = mono_ns();
+uint64_t t0 = device_ns();
 
 } // namespace
 
@@ -29,7 +29,7 @@ void log_line(const std::string &line)
 {
 	std::lock_guard<std::mutex> g(mu);
 	char head[32];
-	const int n = snprintf(head, sizeof(head), "%10.3f ", (double)(int64_t)(mono_ns() - t0) / 1e9);
+	const int n = snprintf(head, sizeof(head), "%10.3f ", (double)(int64_t)(device_ns() - t0) / 1e9);
 	std::string s;
 	s.reserve((size_t)n + line.size() + 1);
 	s.append(head, (size_t)n);

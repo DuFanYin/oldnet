@@ -12,7 +12,7 @@ from pathlib import Path
 
 from experiments.run import RUNS, cli
 from experiments.run.measure import counts_of
-from experiments.run.report import core_lines, report
+from experiments.run.report import core_lines, device_time, report
 
 RUNS_TRIED = ("1213-135340-c30",)
 # a node's counts lines: two as a node wrote them, the steps' made up
@@ -113,6 +113,27 @@ class Regenerated(unittest.TestCase):
         for name in RUNS_TRIED:
             with self.subTest(run=name):
                 self.check(name)
+
+    def test_device_time(self):
+        """the device's time held only with both the padding woken late and the loops behind within 1%; nothing
+        for nodes that charge no core (runs before core_behind_ns too)"""
+        def node(behind_s, late_s, compute_s=10.0):
+            return {"core_behind_ns": behind_s * 1e9, "prompt_late_ns": late_s * 1e9,
+                    "prompt_compute_ns": compute_s * 1e9}
+
+        held = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True)
+        self.assertIn("0.60% of the 50.0 s of requests", held[0])
+        self.assertIn("the most a node 0.80% (node 1); nodes over 1%: 0", held[0])
+        self.assertTrue(held[1].startswith("  the device's time: held (padding woken late 0.50%"))
+        loops = device_time({0: node(0.2, 0.05), 1: node(1.0, 0.05)}, 50.0, True)
+        self.assertIn("NOT held", loops[1])
+        self.assertIn("nodes over 1%: 1", loops[0])
+        woke = device_time({0: node(0.1, 0.3), 1: node(0.1, 0.0)}, 50.0, True)
+        self.assertIn("NOT held (padding woken late 1.50%", woke[1])
+        edge = device_time({0: node(0.5, 0.2), 1: node(0.5, 0.0)}, 50.0, True)    # 1.00% of each: still held
+        self.assertTrue(edge[1].startswith("  the device's time: held"))
+        self.assertEqual(device_time({0: {"prompt_compute_ns": 1e9}}, 50.0, True), [])
+        self.assertEqual(device_time({0: node(0.1, 0.0)}, None, True), [])
 
 
 if __name__ == "__main__":

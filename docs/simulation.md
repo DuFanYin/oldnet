@@ -37,18 +37,18 @@ Faults (`--fault`, any number of them):
 
 | fault | what |
 |---|---|
-| `kill:N@T` | node N's power goes off at T seconds; what it had in memory is gone |
-| `restart:N@T1-T2` | off at T1; its process starts again at T2, with its storage |
-| `stop:N@T1-T2` | node N stops, then runs again |
+| `kill:NODES@T` | the nodes' power goes off at T seconds; what they had in memory is gone |
+| `restart:NODES@T1-T2` | off at T1; their processes start again at T2, with their storage |
+| `stop:NODES@T1-T2` | the nodes stop, then run again |
 | `cut:SET@T1-T2` | SET is cut off from everything else (no T2: for good) |
 | `cut:SET\|SET@T1-T2` | the two sets are cut off from each other; both still reach the rest |
 | `oneway:SET\|SET@T1-T2` | what the first set sends the second is lost |
 | `domain:D@T1-T2`, `core@T1-T2` | domain D's access switch, or the core switch, goes down (`domain:D@T`: for good) |
 | `killrand:F@T` | a fraction F of the nodes, drawn from those still on |
-| `corrupt:N@T` | node N's states are changed: the checks must catch it |
-| `wipe:N@T1-T2` | like `restart`, with its storage wiped: its incarnation and checkpoints are gone |
+| `corrupt:NODES@T` | the nodes' states are changed: the checks must catch it |
+| `wipe:NODES@T1-T2` | like `restart`, with their storage wiped: their incarnations and checkpoints are gone |
 
-A SET is a list of nodes and ranges, `c` for every client, `cI` for client I: `0-15,40,c`.
+A SET is a list of nodes and ranges, `c` for every client, `cI` for client I: `0-15,40,c`. NODES is a SET of nodes only, all hit at once: `kill:0-3,7@60`. A fault whose nodes or set do not parse is refused, and the run with it.
 
 ### When a run passes
 

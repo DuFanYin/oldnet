@@ -41,9 +41,12 @@ struct Settings {
 					// (and after the node began to wait for it): the push did not reach that node (Pushing to the late)
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
-	bool transfer_values = true;	// a whole state given carries the values its giver made and keeps (of
+	bool transfer_values = false;	// a whole state given carries the values its giver made and keeps (of
 					// its steps up to the state's), which the node that takes it gives as their
-					// maker would (false: the state alone, to compare)
+					// maker would: a second holder of them (its giver killed, a node that
+					// missed them needs nothing computed again: suite's c6). Off, the state
+					// alone: they cost up to twice a node's values kept at once, on giver
+					// and taker, outside its memory budget (nodes were killed at its limit)
 	bool relay = true;
 	int relays = 4;			// nodes a question is also sent through, to a node not heard from (a
 					// large answer: one, Transport::relay_for)

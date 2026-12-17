@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "base/clock.h"
 #include "base/util.h"
 
 using namespace base;
@@ -105,11 +106,13 @@ LoopAwait Loop::wait(const LoopWatch &w)
 			die("the loop: a wait for socket %d, not added", fd);
 		return it->second;
 	};
-	// A socket's reader waits for it again and again: its last wait, which nothing else holds any more (it was
-	// woken, and its coroutine resumed), is this one, not one made anew
+	// A socket's reader waits for it again and again: its last wait, which nothing but what this wait is for holds any
+	// more (it was woken, and its coroutine resumed), is this one, not one made anew
 	std::shared_ptr<LoopWait> wt;
 	LoopFd *rd = w.readable >= 0 ? &added(w.readable) : nullptr;
-	if (rd && rd->rd && rd->rd.use_count() == 1) {
+	LoopFd *too = w.readable_too >= 0 ? &added(w.readable_too) : nullptr;
+	if (rd && rd->rd &&
+	    rd->rd.use_count() == 1 + (too && too->rd == rd->rd) + (w.event && w.event->w == rd->rd)) {
 		wt = rd->rd;
 		*wt = LoopWait{};
 	} else {
@@ -117,6 +120,8 @@ LoopAwait Loop::wait(const LoopWatch &w)
 	}
 	if (rd)
 		rd->rd = wt;
+	if (too)
+		too->rd = wt;
 	if (w.writable >= 0)
 		added(w.writable).wr = wt;
 	if (w.event)
@@ -154,8 +159,10 @@ void Loop::pass(uint64_t until)
 	epoll_event evs[MAX_EVENTS];
 	uint64_t now = now_ns();
 	timespec ts{ 0, 0 };
-	if (until > now)
-		ts = { (time_t)((until - now) / 1000000000ULL), (long)((until - now) % 1000000000ULL) };
+	if (until > now) {
+		const uint64_t h = base::host_span(until - now);	// the device's time, as the kernel waits it
+		ts = { (time_t)(h / 1000000000ULL), (long)(h % 1000000000ULL) };
+	}
 	int n = epoll_pwait2(ep, evs, MAX_EVENTS, &ts, nullptr);
 	if (n < 0) {
 		if (errno != EINTR)

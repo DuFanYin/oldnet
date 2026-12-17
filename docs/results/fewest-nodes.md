@@ -1,6 +1,6 @@
 # The fastest layout for one stream
 
-**The question.** On nodes each equivalent to a Milk-V Duo 256M, how should Qwen4-35B-A3B be laid out so that one request runs as fast as possible, and how many nodes does that take?
+**The question.** On compute nodes performing close to a Milk-V Duo 256M, how should Qwen4-35B-A3B be laid out so that one request runs as fast as possible, and how many nodes does that take?
 
 **The answer.** 224 nodes, in 14 stages of 16. With the current system they generate a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model (9.31 s), and give the first token of a 7-token prompt in 4.5 s and of a 128-token prompt in 10.7 s ([The current system](#the-current-system)). Fewer nodes take a prompt slower. More nodes generate tokens no faster: 320 (20 stages of 16) take a long prompt 4–7% faster and a short one 4% slower, for 43% more nodes. Narrower stages make each node read more of each layer: 20 stages of 8 would take about a fifth longer a token ([Why 224](#why-224)). The first version of the system, measured first below, gave the same answer, at 3.5 times one node.
 
@@ -8,7 +8,7 @@
 
 ## Setup
 
-- **Nodes:** each equivalent to a Milk-V Duo 256M on its Arm core ([emulator.md](../emulator.md)): 200 MiB of memory (a node that needs more is killed), a CPU 22.4 times slower than a host thread, 0.4 GB/s of memory bandwidth, and a 100 Mbit port with 0.2 ms of delay, all on one switch.
+- **Nodes:** compute nodes ([emulator.md](../emulator.md)) of 200 MiB of memory (a node that needs more is killed), a CPU 22.4 times slower than a host thread, 0.4 GB/s of memory bandwidth, and a 100 Mbit port with 0.2 ms of delay, all on one switch; close to a Milk-V Duo 256M on its Arm core. (The spec of that time; the current one is in [compute.md](../compute.md#nodes-as-devices).)
 - **Layouts:** each layer split 16 ways, the most it splits (QSA has 16 query heads, Gated DeltaNet 16 key heads), with each stage a range of whole layers. 640 nodes, 40 stages of one layer each, is the most a layout without copies can use; any more nodes can only be copies or spares, which compute nothing for one request.
 - **Runs:** one request, the first reference prompt, 32 generated tokens, every token checked bit for bit against the same split computed in one process. The single node is checked against llama.cpp. Time per token is the mean over the decoding. Each layout was run two or three times.
 - **The system** is the first version, which already split layers but in which each stage cost a fixed time besides its layers (see [Where the time goes](#where-the-time-goes)).

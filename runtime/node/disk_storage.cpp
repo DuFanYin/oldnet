@@ -122,7 +122,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 			if (stat((dir + "/checkpoints/" + e->d_name).c_str(), &sb) != 0)
 				continue;
 			const uint64_t put = (uint64_t)sb.st_mtim.tv_sec * 1000000000ULL + sb.st_mtim.tv_nsec;
-			const uint64_t age = wall_ns > put ? wall_ns - put : 0;
+			const uint64_t age = device_span(wall_ns > put ? wall_ns - put : 0);	// the host's, as the device's
 			held.push_back(StoredCheckpoint{ c, q, st, now > age ? now - age : 0 });
 		}
 		closedir(d);
@@ -240,7 +240,7 @@ bool DiskStorage::read_at_rate(uint64_t t0, size_t bytes)
 		return true;
 	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
 	std::unique_lock<std::mutex> l(wmu);
-	return !wcv.wait_for(l, std::chrono::nanoseconds(want > took ? want - took : 0), [&] { return stop; });
+	return !wcv.wait_for(l, std::chrono::nanoseconds(host_span(want > took ? want - took : 0)), [&] { return stop; });
 }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it

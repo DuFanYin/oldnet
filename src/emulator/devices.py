@@ -1,7 +1,7 @@
 """The machines a node can stand for: their memory bandwidth, which resctrl caps (divided by the time
-dilation) or the padding charges, how much slower than one of the host's threads their CPU is, which the
-runtime pads its CPU work to (docs/compute.md), a core's cache, their storage, their network port and the
-memory a node gets on them. From public numbers, as none of them is at hand. Every number the runtime
+dilation) or the padding charges, their core's clock as a host core's (a Zen 5 core of the host at that many
+GHz), which the runtime pads its CPU work to (docs/compute.md), a core's cache, their storage, their network
+port and the memory a node gets on them. From public numbers, as none of them is at hand. Every number the runtime
 charges a node's time by comes from here, through the run's plan (padding_lines(), experiments.run): a
 change of the device is a change of numbers here. Its one core's network work too (HOST_CORE_US, below).
 
@@ -15,8 +15,10 @@ The three devices of the study, from the strongest down (12-08), and the Pi 5 th
   a USB 2.0 adapter, 100 Mbit (94 Mbit/s measured on the CM0, the same chip).
 - duo256m, a Milk-V Duo 256M booted on its Arm core: 1 x Cortex-A53 at 1 GHz, 256 MB in the package.
   One core of the Zero 2 W's kind and clock; decoding bound by that core, about 0.4 GB/s (its memory
-  copies at 1.4 GB/s, sbc-bench on the Duo S); 100 Mbit Ethernet. Its cap needs dilation 1: resctrl
-  caps in steps of 1/8 GB/s, and 0.4 / 4 would be 0.125, a quarter too fast. Its storage, a microSD card:
+  copies at 1.4 GB/s, sbc-bench on the Duo S); 100 Mbit Ethernet. The compute node of the study is given
+  in absolute numbers (item 44, the owner 12-12, 12-17): a host core at 0.25 GHz (the estimate above, 22.4
+  times slower than a host thread at its 5.49 GHz, is 0.245) and 0.5 GB/s, a whole number of resctrl's
+  steps of 1/8 GB/s at dilation 1, 2 and 4; its performance is close to the Duo 256M's. Its storage, a microSD card:
   20 MB/s, and 0.5 ms a read or write besides its bytes (a card of the SD Association's application
   performance class A1 does at least 1500 random reads of 4 KiB a second, 0.67 ms each, of which 0.2 ms is
   the 4 KiB at 20 MB/s).
@@ -27,20 +29,28 @@ The three devices of the study, from the strongest down (12-08), and the Pi 5 th
 - host: a Pi 5's bandwidth with the host's CPU, not padded (the runs before 12-08).
 
 A core's cache is one number, cache_kib: the padding keeps what a step's ops touched last, up to that many
-bytes, and an op reads the rest of what it reads and writes from the device's memory (model/run/pad.h, DeviceCache). It
-is 512 KiB for every device, the value every measurement so far used: the devices' own caches are not known
-here (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core; the Duo 256M's Cortex-A53 is not documented); the
-device's own is a change of this number only.
+bytes, and an op reads the rest of what it reads and writes from the device's memory (model/run/pad.h, DeviceCache).
+The compute node's is 2 MiB (item 44, the owner 12-17), the L3 the emulator's resctrl gives a node that runs (one way
+of its CCD's 16), so the padding and the host's cache agree; the other devices keep the 512 KiB every measurement
+before 12-17 used (a Pi 5 has 2 MB of L3 and 512 KB of L2 a core).
+
+A core's clock is a host core's at that many GHz (ghz: graph ops, the rest). A node's CPU work takes the host's clock
+over it times what it takes a host thread: the run's host clock, the one its cores are locked at (tools/freq_lock.sh;
+host_clock()), so the charge is the same however the host runs. Unlocked, a run takes the host's highest clock,
+HOST_REF_GHZ, the reference every ratio before item 44 was estimated against, and its device time is then a
+relative one: the cores hold less than that when busy (5.03 GHz with the experiment's 16 threads busy, 12-17).
 
 A node's one core also does its protocol's and its kernel's network work, which the compute waits behind (base/core.h;
 docs/compute.md): HOST_CORE_US, what that work takes a host thread, measured on the runtime of 12-16 (item 122,
+unlocked; taken as at HOST_REF_GHZ, so its device cost does not move with the run's host clock,
 runs/tmp/t122m): the protocol's main thread 1.33-1.42 us of user CPU a datagram either way over a run of long0:128,
 split by its profile's phases into p_in 1.6 a message it takes in and p_out 0.7 a datagram it sends, and 0.3 ms a
 second of its life (per_s: its ticks and timers); the kernel, on plain veth between two namespaces, 0.54 us receiving
-a datagram and 0.55 reading it (k_in), 0.48 sending one (k_out). The device takes cpu[1] times as long, single-threaded
-work, the kernel's taken alike (cpu[1] is the compute's: that this code is as many times slower is assumed): on the
-duo256m 60.3 us a message in, 26.4 us a datagram out, 6.7 ms a second. A node of long0:128 takes 1727 datagrams a
-second and sends 880: 134 ms a second of such work against 116 of compute, as the runtime measured (1.11-1.15). The
+a datagram and 0.55 reading it (k_in), 0.48 sending one (k_out). The device takes HOST_REF_GHZ / ghz[1] times as long,
+single-threaded work, the kernel's taken alike (ghz[1] is the compute's: that this code is as fast is assumed): on the
+duo256m 59.0 us a message in, 25.9 us a datagram out, 6.6 ms a second. A node of long0:128 took 1727 datagrams a
+second and sent 880: 134 ms a second of such work against 116 of compute, as the runtime measured (1.11-1.15), at
+the 0.245 GHz before item 44. The
 plan's core line (core_costs()); the simulator's WorldConfig has the duo256m's (tests/test_padding.py checks them
 against these). A run with the core not charged (experiments.run --no-core) is measured as p_in, p_out and per_s were:
 its report sets the loops' user CPU against them (experiments.run.report, core_lines).
@@ -64,6 +74,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SOCKET_MAX = 4194304    # bytes: net.core.rmem_max and wmem_max of the OS image the spec assumes
+HOST_REF_GHZ = 5.4876   # GHz: the host's highest clock (cpuinfo_max_freq), what every ratio before item 44 was against
 # a node's protocol's and kernel's network work, us of a host thread (the docstring): a message in, a datagram out, a
 # second of its life
 HOST_CORE_US = {"p_in": 1.6, "p_out": 0.7, "per_s": 300, "k_in": 1.09, "k_out": 0.48}
@@ -72,7 +83,7 @@ HOST_CORE_US = {"p_in": 1.6, "p_out": 0.7, "per_s": 300, "k_in": 1.09, "k_out": 
 @dataclass(frozen=True)
 class Device:
     mem_bw: float           # GB/s: what decoding reads weights at (the memory, or the CPU where it is slower)
-    cpu: tuple | None       # times slower than a host thread: (graph ops, the rest); None: not emulated
+    ghz: tuple | None       # its core as a host core's clock, GHz: (graph ops, the rest); None: not emulated
     link: str = "1gbit"     # its network port
     memory_mib: int = 4096  # what a node may use on it (memory.max): the device's less its system's
     dilation: float = 4     # time dilation for nodes of it
@@ -84,11 +95,23 @@ class Device:
     wmem_max: int | None = SOCKET_MAX   # its kernel's net.core.wmem_max, bytes; None: the machine's own
 
 
+    @property
+    def cpu(self):
+        """times slower than a host thread at HOST_REF_GHZ: (graph ops, the rest); None: not emulated"""
+        return tuple(HOST_REF_GHZ / g for g in self.ghz) if self.ghz else None
+
+
+def at_ref(*ratios):
+    """a core given as times slower than a host thread at HOST_REF_GHZ, as its clock (the devices estimated so)"""
+    return tuple(HOST_REF_GHZ / r for r in ratios)
+
+
 DEVICES = {
-    "pi4": Device(4, (4.62, 10.44), "1gbit", 900),
-    "zero2w": Device(1.5, (9.3, 22.4), "100mbit", 350),
-    "duo256m": Device(0.4, (22.4, 22.4), "100mbit", 200, dilation=1, graph_cap=16, storage_mbs=20, storage_ms=0.5),
-    "pi5": Device(10, (2.1, 4.35)),
+    "pi4": Device(4, at_ref(4.62, 10.44), "1gbit", 900),
+    "zero2w": Device(1.5, at_ref(9.3, 22.4), "100mbit", 350),
+    "duo256m": Device(0.5, (0.25, 0.25), "100mbit", 200, dilation=1, graph_cap=16, cache_kib=2048, storage_mbs=20,
+                      storage_ms=0.5),
+    "pi5": Device(10, at_ref(2.1, 4.35)),
     "laptop": Device(20, None),
     "host": Device(10, None, rmem_max=None, wmem_max=None),
 }
@@ -112,34 +135,55 @@ def link_mbit(device):
     return rate_bps(DEVICES[device].link) / 1e6
 
 
-def cpu_padding(device, dilation, cpu=None):
+def host_clock(cpus=None, sys_dir="/sys"):
+    """(GHz, locked): the clock the run's host cores hold: the one every CPU of cpus (default this process's) is
+    locked at (scaling_min_freq = scaling_max_freq, tools/freq_lock.sh), or, if any is not locked or they differ,
+    HOST_REF_GHZ and False"""
+    import os
+    freqs = set()
+    for c in sorted(cpus if cpus is not None else os.sched_getaffinity(0)):
+        d = Path(sys_dir) / f"devices/system/cpu/cpu{c}/cpufreq"
+        try:
+            lo, hi = (int((d / f).read_text()) for f in ("scaling_min_freq", "scaling_max_freq"))
+        except (OSError, ValueError):
+            return HOST_REF_GHZ, False
+        if lo != hi:
+            return HOST_REF_GHZ, False
+        freqs.add(hi)
+    if len(freqs) != 1:
+        return HOST_REF_GHZ, False
+    return freqs.pop() / 1e6, True
+
+
+def cpu_padding(device, dilation, host_ghz=HOST_REF_GHZ):
     """The numbers of the runtime's plan file's pad line for a node of device ("pad <ops> <sw> <GB/s>"): wall
-    time to add per ns of CPU so that CPU work takes cpu (default the device's) times a host thread's
-    time in emulated time (wall / dilation), cpu * dilation - 1, for graph ops and the rest; and the
-    bandwidth in wall-clock GB/s, for the bytes an op reads and writes that are not in the cache. None if the
-    CPU is not emulated."""
+    time to add per ns of CPU so that CPU work takes host_ghz / ghz times a host thread's time in emulated time
+    (wall / dilation), ratio * dilation - 1, for graph ops and the rest; and the bandwidth in wall-clock GB/s,
+    for the bytes an op reads and writes that are not in the cache. host_ghz is the clock the run's host cores
+    hold (host_clock()). None if the CPU is not emulated."""
     d = DEVICES[device]
-    cpu = cpu or d.cpu
-    if not cpu:
+    if not d.ghz:
         return None
-    return (*(max(0.0, r * dilation - 1) for r in cpu), d.mem_bw / dilation)
+    return (*(max(0.0, host_ghz / g * dilation - 1) for g in d.ghz), d.mem_bw / dilation)
 
 
 def core_costs(device, dilation):
     """The numbers of the plan's core line for a node of device ("core <in> <out> <per_s>"): wall ns its one core takes
-    for a message the protocol takes in, a datagram it sends and a second of its life, HOST_CORE_US times cpu[1] (the
-    device's single-threaded work) times the dilation. None if its CPU is not emulated."""
-    cpu = DEVICES[device].cpu
-    if not cpu:
+    for a message the protocol takes in, a datagram it sends and a second of its life, HOST_CORE_US times
+    HOST_REF_GHZ / ghz[1] (the device's single-threaded work; HOST_CORE_US is as at HOST_REF_GHZ whatever the run's
+    host clock) times the dilation. None if its CPU is not emulated."""
+    ghz = DEVICES[device].ghz
+    if not ghz:
         return None
-    h, f = HOST_CORE_US, cpu[1] * dilation * 1e3
+    h, f = HOST_CORE_US, HOST_REF_GHZ / ghz[1] * dilation * 1e3
     return (h["p_in"] + h["k_in"]) * f, (h["p_out"] + h["k_out"]) * f, h["per_s"] * f
 
 
-def padding_lines(device, dilation, core=True):
+def padding_lines(device, dilation, core=True, host_ghz=HOST_REF_GHZ):
     """The plan's lines for a node of device's CPU and memory (runtime/run_plan.h): pad, with the device's cache, and
-    its core's (core false: its protocol and kernel run free, as before item 122); none if its CPU is not emulated"""
-    pad = cpu_padding(device, dilation)
+    its core's (core false: its protocol and kernel run free, as before item 122); none if its CPU is not emulated.
+    host_ghz: the clock the run's host cores hold (host_clock())"""
+    pad = cpu_padding(device, dilation, host_ghz)
     if not pad:
         return []
     lines = ["pad " + " ".join(f"{x:g}" for x in pad), f"cache_kib {DEVICES[device].cache_kib}"]

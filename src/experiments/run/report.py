@@ -64,18 +64,50 @@ def step_times(counts, stages, P, slept):
             out.append(f"  a {kind} token's time, each stage's nodes averaged, summed over {n_stages} stages: "
                        f"computing {comp:.2f} s, at all-reduces {allreduce:.2f} s, then for the CPU (another "
                        f"request's step on it) {cpu:.2f} s (the rest of the token's time: between steps)")
-    def both(c, what):     # decode's and the prompt's, s
-        return (c.get(f"decode_{what}", 0) + c.get(f"prompt_{what}", 0)) / 1e9
-
-    late = {i: both(c, "late_ns") / both(c, "compute_ns") for i, c in counts.items() if both(c, "compute_ns") > 0}
+    late, total, comp = woken_late(counts)
     if slept and late:
-        comp = sum(both(c, "compute_ns") for c in counts.values())
-        total = sum(both(c, "late_ns") for c in counts.values())
         worst = max(late, key=late.get)
         out.append(f"  padding slept, woken after the work was due: {total:.2f} s of {comp:.1f} s computing "
                    f"({total / comp:.2%}); the most a node {late[worst]:.2%} (node {worst}); nodes over 1%: "
                    f"{sum(1 for v in late.values() if v > 0.01)}")
     return out
+
+
+def woken_late(counts):
+    """the padding woken after the work was due against the computing, decode's and the prompt's: by node (of those
+    that computed), and over all the nodes, s late and s computing"""
+    def both(c, what):     # decode's and the prompt's, s
+        return (c.get(f"decode_{what}", 0) + c.get(f"prompt_{what}", 0)) / 1e9
+
+    late = {i: both(c, "late_ns") / both(c, "compute_ns") for i, c in counts.items() if both(c, "compute_ns") > 0}
+    return (late, sum(both(c, "late_ns") for c in counts.values()),
+            sum(both(c, "compute_ns") for c in counts.values()))
+
+
+HELD = 0.01     # the host's lateness a run's device time bears, of each kind (device_time)
+
+
+def device_time(counts, took, slept):
+    """Whether the run kept the device's time (docs/emulator.md, "The system's nodes, dilated"): the host kept up with
+    each node's compute (its padding woken late, against its computing) and with its network work (its loop behind its
+    core, runtime/node_core.h: the union of the spans from when the core sent a datagram to when it left, against the
+    requests' time; the few datagrams before the requests count too), both on the device's clock, each within HELD
+    over the nodes. Over it the run's times are not the device's, and it is run again at a larger dilation. Nothing for
+    a run whose nodes charge no core."""
+    nodes = {i: c for i, c in counts.items() if "core_behind_ns" in c}
+    if not nodes or not took:
+        return []
+    behind = {i: c["core_behind_ns"] / 1e9 / took for i, c in nodes.items()}
+    worst = max(behind, key=behind.get)
+    loops = sum(behind.values()) / len(behind)
+    late, total, comp = woken_late(counts)
+    woke = total / comp if slept and comp else 0.0
+    held = woke <= HELD and loops <= HELD
+    return [f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on average; "
+            f"the most a node {behind[worst]:.2%} (node {worst}); nodes over 1%: "
+            f"{sum(1 for v in behind.values() if v > 0.01)}",
+            f"  the device's time: {'held' if held else 'NOT held'} (padding woken late {woke:.2%}, loops behind "
+            f"{loops:.2%}: each within {HELD:.0%}" + (")" if held else "; run it again at a larger --dilation)")]
 
 
 def core_lines(counts, logs, device):
@@ -239,6 +271,7 @@ def report(a, d, prompts, want, seen):
     lines += flight
     lines += step_times(counts, a.stages, a.P, a.slept)
     lines += core_lines(counts, logs, a.emulate)
+    lines += device_time(counts, seen.get("took"), a.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}
     for i in range(a.N):

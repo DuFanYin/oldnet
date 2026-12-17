@@ -98,16 +98,16 @@ struct Runner::StepClock {
 		pad.resume();
 		pad.begin();
 	}
-	void setup(uint64_t t_start) { t.build += mono_ns() - t_start; }	// the step's own, from t_start on
+	void setup(uint64_t t_start) { t.build += device_ns() - t_start; }	// the step's own, from t_start on
 	// a graph computed on be, its build (or lookup) begun at t0: the building and the host's work since the graph
 	// before padded first; between (if any) asked between its ops, away the time it let the CPU go (not compute)
 	void graph(uint64_t t0, ggml_backend_t be, ggml_cgraph *gf, YieldPoint *between, const uint64_t &away)
 	{
 		pad.point();
-		const uint64_t t1 = mono_ns();
+		const uint64_t t1 = device_ns();
 		pad.compute(be, gf, T, between);
 		t.build += t1 - t0;
-		t.compute += mono_ns() - t1 - away;
+		t.compute += device_ns() - t1 - away;
 		t.graphs++;
 	}
 	// The step lets the CPU go (another state's step may use the Runner meanwhile, and so this clock and the pad): its
@@ -121,10 +121,10 @@ struct Runner::StepClock {
 		uint64_t *away;
 		const uint64_t t0;
 		explicit Suspension(StepClock &c_, uint64_t *away_ = nullptr)
-			: c(c_), mine(c_.t), T(c_.T), padded(c_.pad.n), away(away_), t0(mono_ns()) {}
+			: c(c_), mine(c_.t), T(c_.T), padded(c_.pad.n), away(away_), t0(device_ns()) {}
 		~Suspension()
 		{
-			const uint64_t w = mono_ns() - t0;
+			const uint64_t w = device_ns() - t0;
 			c.t = mine;
 			c.T = T;
 			c.pad.n = padded;
@@ -140,10 +140,10 @@ struct Runner::StepClock {
 	// what it made goes out). Returns what wait returns
 	bool let_go(const std::function<bool()> &wait)
 	{
-		const uint64_t t0 = mono_ns();
+		const uint64_t t0 = device_ns();
 		pad.point();
 		const uint64_t slept = pad.settle();
-		t.build += mono_ns() - t0 - slept;
+		t.build += device_ns() - t0 - slept;
 		t.compute += slept;
 		Suspension a(*this);
 		return wait();
@@ -164,10 +164,10 @@ struct Runner::StepClock {
 	// device counted of it
 	void end()
 	{
-		const uint64_t tp = mono_ns();
+		const uint64_t tp = device_ns();
 		pad.point();
 		const uint64_t slept = pad.settle();
-		t.build += mono_ns() - tp - slept;
+		t.build += device_ns() - tp - slept;
 		t.compute += slept;
 		t.late_ns = pad.n.late_ns;
 		t.storage_ops = pad.n.storage_ops;
@@ -731,7 +731,7 @@ void Runner::outside(const std::function<uint64_t()> &f)
 
 void Runner::step(SequenceState &st, const StepInput &in, StepOutput &out, Communicator *ex)
 {
-	const uint64_t t_start = mono_ns();
+	const uint64_t t_start = device_ns();
 	if (in.T <= 0 || in.T > UBATCH)
 		die("a step of %d tokens: 1 to %d", in.T, UBATCH);
 	if (!m.shard.has_layers())
@@ -788,7 +788,7 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 			s.partial.assign((size_t)s.E * s.T, 0.0f);
 		else {
 			std::unique_ptr<BuiltGraph> once;	// a graph not kept: done with once its outputs are read
-			const uint64_t t0 = mono_ns();
+			const uint64_t t0 = device_ns();
 			BuiltGraph &b = graph(x, s, s.key(p.place, p.kind == SubgraphKind::EXPERTS ? mx : 0, s.flags(p)),
 					 [&](GraphBuilder &bd) {
 						 bd.from = s.src;	// where the values the graphs before it carry are

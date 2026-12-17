@@ -2,7 +2,7 @@
 
 OldNet runs a 35-billion-parameter language model, Qwen4-35B-A3B, on hundreds of tiny computers, none of which can hold more than a sliver of it. The computers can crash, pause, come back, or lose their network, and the model keeps answering. Every token it produces is exactly the same, bit for bit, as the token one big machine would produce.
 
-Each computer, or **node**, stands for a device like a Milk-V Duo 256M: 200 MiB of memory, one slow CPU core, a 100 Mbit network port, and a microSD card for storage. The whole model is about a hundred times larger than one node's memory.
+Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz), 0.5 GB/s of memory bandwidth, a 100 Mbit network port, and a microSD card for storage: about a Milk-V Duo 256M. The whole model is about a hundred times larger than one node's memory.
 
 ## The two questions
 

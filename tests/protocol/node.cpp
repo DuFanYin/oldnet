@@ -308,13 +308,14 @@ void test_state_asked_one_at_a_time()
 
 // The whole state goes as a checkpoint goes (On its way): word from its giver that it is on its way holds the asker's
 // asks to the shard's other nodes until then; its pieces are put together of the giver's copy, what is lost of them
-// pulled by piece from the giver; whole, it is taken with the values it carries (transfer_values), which the node then
-// gives when pulled as their maker would. Node 8 on shard 0, with nodes 0 and 4.
+// pulled by piece from the giver; whole, it is taken with the values it carries (transfer_values, on here), which the
+// node then gives when pulled as their maker would. Node 8 on shard 0, with nodes 0 and 4.
 void test_state_in_pieces()
 {
 	Layout lay = ring_layout(2, 2, 12, 2, 0);
 	Settings set = settings_for_tests();
 	set.empty_checkpoint = false;
+	set.transfer_values = true;
 	FakeIo io;
 	Node n(lay, default_link, set, 8, io);
 	n.start(1 * S, 1, lay.stores[8]);
@@ -1056,6 +1057,72 @@ void test_made_pulled_at_once()
 	CHECK(!io2.logged("WRONG"));
 }
 
+// In several domains a value that goes by multicast is known made by what shows that a node pushing it here made it,
+// and only so: another domain's copy of its shard, or a node of a later stage, having done the step is no evidence
+// (they push it to their own domains), and it is not pulled at once; its pusher here having done it is. Node 8 on
+// shard 2 (stage 1 of three, with shard 3), one replica a domain: nodes 0-5 in domain 0, 6-11 in domain 1; shard
+// 3's partial sum is made by node 3 (domain 0) and node 9 (domain 1, its pusher here).
+void test_made_by_own_pushers()
+{
+	Layout lay = ring_layout(3, 2, 12, 2, 0);
+	lay.set_domains({ 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1 });
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Node n(lay, default_link, set, 8, io);
+	n.start(1 * S, 1, lay.stores[8]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	uint32_t counter = 0;
+	auto told = [&](int x, int shard, int32_t done) {
+		NodeRecord r;
+		r.shard = shard;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
+		n.message(++t, record_msg(r, x));
+	};
+	auto pulled = [&](ValueName nm) {
+		std::set<int> to;
+		for (const auto &[x, m] : io.out) {
+			std::vector<ValueName> names;
+			if (m.h.type == K_PULL && unpack_names(m.data, names) && std::count(names.begin(), names.end(), nm))
+				to.insert(x);
+		}
+		return to;
+	};
+	for (int x : { 0, 3, 9, 4, 10 })
+		told(x, x % lay.S, -1);
+	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
+	w.put<int32_t>(1);
+	w.put<int32_t>(7);
+	w.put<int32_t>(5);
+	w.put<int32_t>(0);
+	Msg h = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+	set_name(h.h, ValueName{ V_HIDDEN, 0, 0, 0 });
+	h.h.attempt = make_attempt(1, -1);
+	h.h.src = 0;
+	h.h.T = 1;
+	h.data = w.d;
+	n.message(++t, std::move(h));
+	const NodeRequest &c = n.requests().at(1);
+	CHECK(c.computing.on() && c.computing.step() == 0);
+	const ValueName other{ V_PARTIAL, 0, 3, 0 };
+	CHECK(lay.several_domains() && n.membership().roles().multicast(other));
+	io.out.clear();
+	n.partial_out(++t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3 });
+	told(3, 3, 2);	// the other domain's copy
+	told(4, 4, 2);	// a later stage, either domain
+	told(10, 4, 2);
+	n.tick(t += 5 * MS);
+	CHECK(pulled(other).empty() && n.counts().pulls == 0 && n.counts().pulls_at_once == 0);
+	told(9, 3, 2);	// its pusher here
+	n.tick(t += 5 * MS);
+	CHECK(pulled(other).count(9) && n.counts().pulls_at_once == 1);
+	CHECK(!io.logged("WRONG"));
+}
+
 // POLL_DONE: a client's poll that says it has every token: the node lets the request go (its state, values and
 // checkpoints), says nothing more of it in its record, keeps its tokens and answers a pull of one, and does
 // nothing more for it (a later attempt, its ticks)
@@ -1248,6 +1315,7 @@ void test_contract()
 	Settings set = settings_for_tests();
 	set.assign_guard = false;
 	set.n_ctx = 40;
+	set.transfer_values = true;	// the whole state given carries its values (turned off below to compare)
 	FakeIo io;
 	Node n(lay, default_link, set, 4, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
 	n.start(1 * S, 1, lay.stores[4]);

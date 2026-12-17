@@ -23,7 +23,7 @@ Three facts make a wrong token impossible, whatever else goes wrong:
 
 So a mistake in any other rule costs time, never a wrong token. Every run of the simulator and of the real system is checked bit for bit against the same request computed in one place.
 
-**The one exception today.** A checkpoint, or a whole state given to another node, carries along the tokens its packer has, and a whole state also the values its giver still keeps. Two copies of the same shard and step can therefore differ in what they carry. Each copy gets a name of its own (`ValueName::copy`), and pieces of different copies are never put together.
+**The one exception today.** A checkpoint, or a whole state given to another node, carries along the tokens its packer has, and with `transfer_values` a whole state also the values its giver still keeps. Two copies of the same shard and step can therefore differ in what they carry. Each copy gets a name of its own (`ValueName::copy`), and pieces of different copies are never put together.
 
 ## What each party holds
 
@@ -104,7 +104,7 @@ A step waiting at an all-reduce does not hold up another request's step. That is
 
 The node pulls exactly the pieces the evidence says are lost (a bitmap), from one node that has the value. It pulls them as soon as the evidence is in hand, not at its next tick: when the evidence arrives (a piece, something the sender made later, an answer), and when a wait begins with the evidence already there (a node catching up waits for values their pushers passed long ago). If none arrive within `quiet_ms` plus as long as that node's last answer took, it tries the next. A whole value is pulled from the same node once more first, since the pull itself may have been lost.
 
-Of a value of which nothing has arrived, once it has waited long enough (`quiet_ms` for a partial sum, `ask_after_ms` for an input or a token), the node asks. One node is asked to send the value (`WANT_ASK`) and the others only to say whether they have it (`WANT_SAY`), so that one copy comes. A node asked about a value it will make but has not yet made gives a **promise**: one word when the value is made, so the asker does not ask again and again. Each node is asked again only when its answer is overdue, backing off up to once a poll period.
+Of a value of which nothing has arrived, once it has waited long enough (`quiet_ms` for a partial sum, `ask_after_ms` for an input or a token), the node asks; sooner, as soon as nothing of its all-reduce is arriving, once the value is known to have been made, since its push is then behind it (`Pulling::made`: the last stage, or a node making it or of a later stage, has done its step; a node of the stage has its all-reduce's sum; its maker has sent something it made later). That holds of the nodes that push it to this node. In several domains another domain's copy of a shard makes the same values and does not push what goes by multicast here, and it may be any number of all-reduces ahead, so of such a value only what shows that a node pushing it here made it counts: otherwise every node of a domain behind would ask for every such value as soon as it waited for it, and the answers from the domain ahead, telling of the next all-reduce done, would keep it so. One node is asked to send the value (`WANT_ASK`) and the others only to say whether they have it (`WANT_SAY`), so that one copy comes. A node asked about a value it will make but has not yet made gives a **promise**: one word when the value is made, so the asker does not ask again and again. Each node is asked again only when its answer is overdue, backing off up to once a poll period.
 
 A value a node says it has is pulled from it, whatever the value's pusher says: the pusher's "not yet" shows only that the value is not lost. So a slow pusher costs a copy, not the stage's pace.
 
@@ -177,7 +177,9 @@ A node with a usable state takes only its own checkpoint farther on, and only be
 
 ### The whole state from a node of the same shard
 
-A node with a usable state gives it, taken between two steps, together with every token it has and the values it made that it still keeps (`transfer_values`), so the new node can give those values to others too. So a node assigned to a shard, or restarted with empty memory, catches up without a recomputation as long as one node of its shard still has the request. Each copy is packed fresh and named by its number among the giver's copies (`ValueName::copy`).
+A node with a usable state gives it, taken between two steps, together with every token it has. So a node assigned to a shard, or restarted with empty memory, catches up without a recomputation as long as one node of its shard still has the request. The values the giver made stay with it, and are pulled from it by name like any value. Each copy is packed fresh and named by its number among the giver's copies (`ValueName::copy`).
+
+With `transfer_values` the state also carries the values its giver made and still keeps, and the new node gives them to others as their maker would. It is then a second holder of them: if the giver is killed, a node that missed those values still finds them, and nothing is computed again (the simulator's scenario c6 against c6o). It is off by default. The values can be as large as everything a node keeps, and both sides hold whole copies of them at once, outside a node's memory budget. With them on, nodes on a host that could not keep up were killed at their memory's limit.
 
 ### Checkpoints
 
@@ -213,7 +215,7 @@ Pulling every value would cost a round trip each time, so one node of each shard
 
 Using two different nodes keeps the stage's all-reduces from queuing behind its output on one node's link. A slice comes from two nodes because it is mostly one datagram, which has no parity: from one, each slice lost is pulled, after the evidence or `quiet_ms`, and an all-reduce whose node takes in 30 slices loses one somewhere most of the time at a loss of 1%. From two, the other copy comes, and the sooner of the two. Each node of a rank then takes every slice in twice, a cost to its core that the slicing reckons (below). In the simulator at 1120 nodes (14 stages of 16 shards, five nodes a shard, 18 all-reduces a step), a decode token takes 6.3 s from two at 1% loss and about 10.4 s from one; with no loss one saves 3% (5.44 s against 5.63).
 
-The **candidates** are the shard's nodes whose latest record, heard within two and a half poll periods, says their state is usable. A node that is behind does not count while another is there, since it would push late. Multicast reaches only the sender's domain, so each domain has its own pusher (`pushes_to`). Values are pushed only to nodes that are there.
+The **candidates** are the shard's nodes whose latest record, heard within two and a half poll periods, says their state is usable. A node that is behind does not count while another is there, since it would push late. Multicast reaches only the sender's domain, so what goes by multicast (an all-reduce's partial sums whole and its sum, the last stage's output to the head) has a pusher in each domain (`pushes_to`). What goes to its takers one by one (a partial sum's slices, what a stage hands on, the head's partial sums to partners, tokens, checkpoints) has the shard's pushers as with one domain: it costs its sender as much from any domain, and a pusher in each domain would make each domain a pipeline of its own, at its own pace, fed and trimmed by how far the fastest one's last stage is; of the slices, each domain's copies would make an all-reduce of their own, with no second copy of a slice, and the domains' all-reduces would drift apart. Values are pushed only to nodes that are there.
 
 Pushing is a hint, not a decision: if two nodes push, the same bits arrive twice; if none does, the value is pulled. The other nodes of the shard compute everything too, and push only where the evidence shows pushes are not arriving (**pushing to the late**): to a node that showed a push did not arrive, a node pushes too, for the next two poll periods. When most of a value's takers show it, the node pushes like the pusher.
 
@@ -254,7 +256,7 @@ A **domain** is a set of nodes that fail together and that one multicast reaches
 Two rules follow (`protocol/layout.h`):
 
 - **Copies go into as many domains as they can.** A shard's nodes, its stored copies and its checkpoints are spread over domains, so that losing one domain for good takes no shard with it. A node's storage holds its home shard, then shards of later stages that have no home node in its domain, up to `store` shards. Checkpoints follow the stored shards, and so do the tables (kept by the stage that reads them, `Layout::table_stages`). When assigning a node, a client prefers one in a domain where the shard has no node yet.
-- **Near means the same domain.** A node asks nodes of its own domain first, fetches shards from them, asks them for table rows, and is pushed values by a pusher in its own domain.
+- **Near means the same domain.** A node asks nodes of its own domain first, fetches shards from them, asks them for table rows, and is pushed what goes by multicast by a pusher in its own domain.
 
 `simulate --odds` computes the odds that a layout survives losing some of its domains for good ([simulation.md](simulation.md)).
 
@@ -337,7 +339,7 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 
 ## Settings
 
-The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `set <name> <value>` in the plan file, or `--set name=value` to `experiments.run` and `simulate`. The defaults were measured on 240 compute nodes, each equivalent to a Milk-V Duo 256M: 224 shards of 200 MiB nodes on 100 Mbit links ([results/runtime-240-nodes.md](results/runtime-240-nodes.md#the-settings)).
+The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `set <name> <value>` in the plan file, or `--set name=value` to `experiments.run` and `simulate`. The defaults were measured on 240 compute nodes of 200 MiB on 100 Mbit links, each with one slow core (as estimated then, 22.4 times slower than a host thread), performing close to a Milk-V Duo 256M: 224 shards ([results/runtime-240-nodes.md](results/runtime-240-nodes.md#the-settings)).
 
 | setting | default | what |
 |---|---|---|
@@ -357,7 +359,7 @@ The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `s
 | `prompt_checkpoints` | on | checkpoints in the prompt too, every `chunks_kept` chunks |
 | `prompts_at_once` | 1 | requests stage 0 has in their prompt at once (0: no limit) |
 | `expire_s` | 600 | a request no client asked about this long is dropped |
-| `transfer_values` | on | a whole state given carries the values its giver still keeps |
+| `transfer_values` | off | a whole state given carries the values its giver still keeps |
 | `backoff_max` | 16 | a gone node is polled every 2, 4, 8 … periods up to this many (0: every period) |
 | `relays` | 4 | nodes a question is also sent through (a large answer: one) |
 | `tick_ms` | 25 | the protocol is ticked at least this often |

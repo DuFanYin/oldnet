@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <future>
 
+#include "base/clock.h"
 #include "base/util.h"
 #include "runtime/net.h"
 #include "runtime/node/fetch.h"
@@ -74,7 +75,7 @@ void ShardSlot::logf(const char *fmt, ...)
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t no)
 {
 	std::unique_lock<std::mutex> g(mu);
-	return !cv.wait_for(g, std::chrono::nanoseconds(ns), [&] { return stopping || stale(no); });
+	return !cv.wait_for(g, std::chrono::nanoseconds(host_span(ns)), [&] { return stopping || stale(no); });
 }
 
 // the reading thread: the newest load asked, one at a time

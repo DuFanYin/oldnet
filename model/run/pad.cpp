@@ -536,7 +536,7 @@ void SiblingLoad::start()
 	}
 	busy = total = 0;
 	ticks(sibling, busy, total);
-	t0 = mono_ns();
+	t0 = host_ns();		// the host's CPU's ticks, over the host's time
 }
 
 // a CPU's ticks busy and in all so far (/proc/stat's line of it: user nice system idle iowait irq softirq steal)
@@ -573,7 +573,7 @@ std::string SiblingLoad::line() const
 	b = b > busy ? b - busy : 0;
 	t = t > total ? t - total : 0;
 	snprintf(buf, sizeof(buf), "CPU %d, its core's other thread CPU %d %.0f%% busy (%llu of %llu ticks) over %.2f s",
-		 cpu, sibling, t ? 100.0 * b / t : 0.0, (unsigned long long)b, (unsigned long long)t, (mono_ns() - t0) / 1e9);
+		 cpu, sibling, t ? 100.0 * b / t : 0.0, (unsigned long long)b, (unsigned long long)t, (host_ns() - t0) / 1e9);
 	return buf;
 }
 
@@ -607,7 +607,7 @@ void CpuPad::marks()
 
 void CpuPad::resume()
 {
-	due = start = mono_ns();
+	due = start = device_ns();
 	waits = 0;
 	if (core)
 		core->low_from(start);
@@ -652,7 +652,7 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 		storage_free = due;
 		waits += due - before;
 	} else {
-		const uint64_t now_w = mono_ns();
+		const uint64_t now_w = device_ns();
 		const uint64_t until = std::max(now_w, storage_free) + (ns > host_ns ? ns - host_ns : 0);
 		if (until > now_w)
 			sleep_ns(until - now_w);
@@ -675,7 +675,7 @@ uint64_t CpuPad::storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 	if (on())	// from where the device's work is, its compute going on
 		storage_free = std::max(due, storage_free) + ns;
 	else		// the host read it in host_ns, just now
-		storage_free = std::max(mono_ns() - host_ns, storage_free) + ns;
+		storage_free = std::max(device_ns() - host_ns, storage_free) + ns;
 	return storage_free;
 }
 
@@ -689,7 +689,7 @@ void CpuPad::wait_storage(uint64_t ready)
 		}
 		return;
 	}
-	const uint64_t now = mono_ns();
+	const uint64_t now = device_ns();
 	if (ready > now) {
 		n.storage_wait_ns += ready - now;
 		sleep_ns(ready - now);
@@ -732,15 +732,16 @@ uint64_t CpuPad::settle()
 	// when the work is done: with the core, its compute since start (the storage's waits put after it) pushed back by
 	// the high work charged meanwhile; looked at again once woken, as more may have been charged since
 	auto done = [&] { return core && start ? core->low_end(start, due - start - waits) + waits : due; };
-	const uint64_t now = mono_ns();
+	const uint64_t now = device_ns();
 	uint64_t until = done();
 	for (;;) {
-		const uint64_t t = mono_ns();
+		const uint64_t t = device_ns();
 		if (until > t && settle_spin) {
-			while (mono_ns() < until) {
+			while (device_ns() < until) {
 			}
 		} else if (until > t) {
-			timespec ts = { (time_t)(until / 1000000000ull), (long)(until % 1000000000ull) };
+			const uint64_t h = host_at(until);	// the deadline on the host's clock, which the kernel keeps
+			timespec ts = { (time_t)(h / 1000000000ull), (long)(h % 1000000000ull) };
 			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
 			}
 		}
@@ -749,7 +750,7 @@ uint64_t CpuPad::settle()
 			break;
 		until = again;
 	}
-	const uint64_t woke = mono_ns();
+	const uint64_t woke = device_ns();
 	if (woke > now)
 		n.slept_ns += std::min(woke, std::max(until, now)) - now;
 	if (woke > until)
@@ -964,11 +965,11 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, YieldPoint *betw
 		ggml_graph_add_node(one, t);
 		const uint64_t m0 = trace && meter ? meter() : 0, due0 = due;
 		const uint64_t i0 = thread_instructions();
-		const uint64_t w0 = mono_ns(), c0 = thread_cpu_ns();
+		const uint64_t w0 = device_ns(), c0 = thread_cpu_ns();
 		if (ggml_backend_graph_compute(be, one) != GGML_STATUS_SUCCESS)
 			die("compute failed");
 		const uint64_t cpu = thread_cpu_ns() - c0;
-		const uint64_t wall = mono_ns() - w0;
+		const uint64_t wall = device_ns() - w0;
 		const uint64_t instr = thread_instructions() - i0;
 		OpTrace *op = nullptr;
 		if (trace) {

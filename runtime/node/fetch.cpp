@@ -55,7 +55,7 @@ void ShardServer::start()
 		uint64_t told = 0;
 		for (;;) {
 			pollfd q = { lfd, POLLIN, 0 };
-			const bool ready = poll(&q, 1, GIVE_UP_MS) == 1;	// the destructor's shutdown too
+			const bool ready = poll(&q, 1, host_ms(GIVE_UP_MS)) == 1;	// the destructor's shutdown too
 			if (stopping) {
 				for (const int fd : waiting)
 					close(fd);
@@ -176,7 +176,7 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 			break;
 		}
 		pollfd q = { fd, POLLIN, 0 };
-		const int r = poll(&q, 1, GIVE_UP_MS);
+		const int r = poll(&q, 1, host_ms(GIVE_UP_MS));
 		if (r < 0 && errno == EINTR)
 			continue;
 		if (r == 0) {

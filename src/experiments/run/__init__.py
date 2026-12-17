@@ -42,7 +42,9 @@ in which of the emulator's nodes. Emulated, the run itself (its polling, MemoryW
 off the nodes' cores.
 At most 32 node processes on this host without the owner's approval; at most 644 processes emulated,
 nodes and clients (the owner approved 512 nodes on 2026-12-11, 640 on 2026-12-15, and up to 4 clients).
---emulate takes a device emulated in real time (dilation 1: duo256m), or host (the network only).
+--emulate takes a device (duo256m), or host (the network only). --dilation D runs the system D times slower than its
+devices, every process on the device's clock and the links D times slower (docs/emulator.md, Time dilation): every
+time given and reported is the device's.
 The run cleans up after itself however it ends: Ctrl-C, SIGTERM, SIGHUP (emulator.harness.end_on), and
 none of them cuts short the emulator's bring-up or teardown or the processes' stopping.
 
@@ -74,7 +76,7 @@ RUN_REF = REF / "runtime"
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
 MAX_NODES = 32
-MAX_EMULATED = 644       # processes: nodes and clients (the owner approved 640 nodes)
+MAX_EMULATED = 1124      # processes: nodes and clients (the owner approved 1120 nodes, 12-17)
 MIB = 1 << 20
 
 

@@ -75,6 +75,21 @@ public:
 		std::vector<int32_t> to;	// the shard, or the stages
 	};
 	Route route(const ValueName &n) const;
+	// value n goes to its takers by multicast (to stages, route()), whichever node makes it: an all-reduce's partial
+	// sums whole and its sum, whole or in slices, but a partial sum of the head of a stage before the last (to its
+	// partner, in turn); what the last stage hands on (the head's input, to the stages). The rest goes to its takers
+	// one by one: a partial sum's slices (each to the nodes of its rank's shard, Pushing::push_slices), what a stage
+	// before the last hands on, the head's partial sums to partners, tokens, checkpoints, states
+	bool multicast(const ValueName &n) const
+	{
+		if (n.kind == V_HIDDEN)
+			return n.at == lay.G - 1;
+		if (head_partial(n))
+			return n.at >= 0 && n.at < lay.S && lay.last_stage(n.at);
+		if (n.kind == V_PARTIAL && n.slice)
+			return false;
+		return of_allreduce(n);
+	}
 
 private:
 	const Layout &lay;

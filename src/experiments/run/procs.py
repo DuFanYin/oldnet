@@ -254,23 +254,32 @@ def place_of(a, d, rec):
         return
     from emulator import harness as h
     from emulator import lifecycle
-    from emulator.devices import DEVICES, padding_lines
+    from emulator.devices import DEVICES, host_clock, padding_lines
     dev = DEVICES[a.emulate]
     n = a.N + len(a.prompt)
     S = a.stages * a.P
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
     def config(**network):
-        cfg = h.pi_nodes(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M", 1,
-                         placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
+        cfg = h.pi_nodes(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
+                         a.dilation, placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
                          loss=a.loss, rate=dev.link, rdt=False, share=share, **network)
         cfg["emulation"]["burn"] = True
         return cfg
 
-    # the processes placed on the emulator's nodes by their threads, before it is up (the network does not
-    # change where its nodes run): a topology of several switches puts each stage's under one (domains_of())
+    def switched(slot):
+        """the config with the run's switches, node process n in the emulator's node slot[n]"""
+        if a.topology == "star":
+            return config()
+        return config(topology=a.topology, spines=a.spines, fabric=a.fabric,
+                      leaves=domains_of(slot, count, a.N, a.domain_size, len(a.prompt)))
+
+    # the processes placed on the emulator's nodes by their threads, before it is up: the network does not
+    # change where its nodes run, so this asks for the run's switches with process n in node n (a star's one
+    # switch would refuse more nodes than a bridge takes); a topology of several switches puts each stage's
+    # under one (domains_of())
     try:
-        pre = lifecycle.topo_of(config())
+        pre = lifecycle.topo_of(switched(list(range(a.N))))
     except lifecycle.RefusedError as e:
         raise SystemExit(f"experiments.run: the emulator: {e}") from e
     burners = len(pre.get("burn", []))
@@ -285,10 +294,12 @@ def place_of(a, d, rec):
         slot = list(range(a.N))
     lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
              f"{burners} threads"]
-    cfg = config()
-    if a.topology != "star":
-        cfg = config(topology=a.topology, spines=a.spines, fabric=a.fabric,
-                     leaves=domains_of(slot, count, a.N, a.domain_size, len(a.prompt)))
+    ghz, locked = host_clock(parse_list(a.cpus))
+    if dev.ghz:
+        lines.append(f"  device: {a.emulate}, a core of {dev.ghz[1]:g} GHz, {dev.mem_bw:g} GB/s; the host's cores "
+                     + (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
+                        f"not locked, taken at {ghz:g} GHz: the device's time is relative (tools/freq_lock.sh)"))
+    cfg = switched(slot)
     costs = calibrate(a, rec)      # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         topo = st["topo"]
@@ -303,7 +314,7 @@ def place_of(a, d, rec):
             {"topology": topo["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
                                                      for s, x in enumerate(topo["nodes"])]}, indent=1))
-        yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core) + costs, slot)
+        yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
 
 
 def network_line(a, topo):
@@ -331,8 +342,8 @@ class Run:
         self.logs = LogWriter()  # every process's log, through a pipe
 
     def log_time(self):
-        """now, as the processes' logs count it"""
-        return (time.monotonic_ns() - self.log_t0) / 1e9
+        """now, as the processes' logs count it: the device's seconds (the host's / the dilation)"""
+        return (time.monotonic_ns() - self.log_t0) / 1e9 / self.a.dilation
 
     def start_node(self, i):
         old = self.nodes.get(i)
@@ -368,6 +379,9 @@ class Run:
             return ""
 
     def wait_ready(self, timeout=900):
+        """the device's seconds until every node is ready (timeout too)"""
+        f = self.a.dilation
+        timeout *= f
         t0 = time.time()
         while True:
             ready = [i for i in range(self.a.N) if "ready on shard" in self.node_log(i)]
@@ -376,16 +390,17 @@ class Run:
                 raise SystemExit(f"experiments.run: node(s) {dead} ended before being ready (see {self.dir})\n" +
                                  "\n".join(self.how_ended(i) for i in dead))
             if len(ready) == self.a.N:
-                return time.time() - t0
+                return (time.time() - t0) / f
             if time.time() - t0 > timeout:
-                raise SystemExit(f"experiments.run: {self.a.N - len(ready)} node(s) not ready after {timeout} s "
+                raise SystemExit(f"experiments.run: {self.a.N - len(ready)} node(s) not ready after {timeout / f:g} s "
                                  f"(see {self.dir})")
             time.sleep(0.5)
 
     def ask_counts(self, wait=5.0):
         """every node still running asked for its counts now (SIGUSR1: its loop writes them within a tick); waits
         until each has written its counts lines since, at most wait s. Returns the nodes that did not (their counts
-        in the summary are older ones)."""
+        in the summary are older ones). wait: the device's seconds."""
+        wait *= self.a.dilation
         t_ask = self.log_time()
         asked = []
         for i, p in self.nodes.items():
@@ -473,7 +488,8 @@ def run(a, r, prompts, rec):
             rec.log(f"  the clients start at {r.log_time():.1f} s in the logs (the times below are since then)")
             pending = list(a.faults)
             while len(r.clients) < len(prompts) or any(c.poll() is None for c in r.clients.values()):
-                now = time.time() - t0
+                now = (time.time() - t0) / a.dilation     # the device's seconds, as the faults' and starts' times
+
                 for k, t in a.start.items():
                     if k not in r.clients and now >= t:
                         rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): request {k + 1} starts")
@@ -491,7 +507,7 @@ def run(a, r, prompts, rec):
                     else:
                         r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
                 time.sleep(0.05)
-            took = time.time() - t0
+            took = (time.time() - t0) / a.dilation
         unanswered = r.ask_counts()
         crashed = r.ended_by_themselves()
         oom = r.oom_killed() if a.emulate else []
