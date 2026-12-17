@@ -91,6 +91,8 @@ struct Reference {			// a request computed in one place
 
 // What every part of the world reads, and the counts the devices keep, each naming its writer: the scheduler's time; the run's record (every event handled mixed into the hash, the lines logged); the
 // run's configuration; the requests as computed in one place; and what follows from the configuration alone.
+struct Machine;
+
 struct WorldEnvironment : Scheduler {
 	protocol::Layout lay;
 	protocol::Link link;		// a node's (the network's rate)
@@ -109,6 +111,10 @@ struct WorldEnvironment : Scheduler {
 	std::vector<std::string> wrong;		// lines logged as WRONG
 	std::map<std::string, int> counts;	// by what the protocols and clients logged (shown, not checked)
 	void log(const std::string &line);	// a protocol's or client's line, or the simulation's event
+	// after each event of a node's process, its node and device taken in (Machine::to_protocol): the world checks them
+	// (World::after_event)
+	virtual void after_event(Machine &) {}
+	virtual ~WorldEnvironment() = default;
 	void note(const std::string &line) const;	// the simulation's judging: not an event (not in the hash)
 	void mix(uint64_t x);
 	// the compute sides': steps whose rows of the tables came from another node, and those whose rows none gave

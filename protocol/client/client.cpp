@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 #include <string>
 
 #include "protocol/request_steps.h"
@@ -59,17 +58,13 @@ void Client::through_others(int n, const Msg &m, bool reliable)
 		send(r, relay_wrap(msg(K_RELAY), n, m), reliable);
 }
 
-// the way the question came (asker.via: through the node that passed it on); one that came directly also through
-// others when Contact::relay_due says so (as a node's)
+// An answer to a node's question, as a node's goes (answer_way, relay.h)
 void Client::answer(const ReturnPath &asker, Msg &&m, bool reliable)
 {
-	int n = asker.src;
-	if (!asker.straight() && asker.via != n && set.relay) {
-		m = relay_wrap(msg(K_RELAY), n, m);
-		n = asker.via;
-	} else if (set.direct_both_ways && nodes_.relay_due(n, now_))
-		through_others(n, m, reliable);
-	send(n, std::move(m), reliable);
+	const AnswerWay w = answer_way(asker, set, [this](int n) { return nodes_.relay_due(n, now_); });
+	if (w.others)
+		through_others(asker.src, m, reliable);
+	send(w.to, w.wrapped ? relay_wrap(msg(K_RELAY), asker.src, m) : std::move(m), reliable);
 }
 
 // any message to node n, directly (until n says it heard this client, ask_to counts from the first). It
@@ -78,8 +73,7 @@ void Client::answer(const ReturnPath &asker, Msg &&m, bool reliable)
 void Client::send(int n, Msg &&m, bool reliable)
 {
 	nodes_.sent_to(n, now_);
-	const bool hears = nodes_.hears(n, now_);
-	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears ? HEARD : 0));
+	set_heard(m.h, nodes_.hears(n, now_));
 	if (reliable)
 		io.send(n, std::move(m));
 	else
@@ -109,8 +103,7 @@ void Client::hand_on(size_t from, size_t to)
 	for (size_t i = from; i < std::min(to, tokens_.out().size()); i++) {
 		Msg m = msg(K_VALUE);
 		set_name(m.h, ValueName{ V_TOKEN, 0, 0, M - 1 + (int32_t)i });
-		m.data.resize(4);
-		memcpy(m.data.data(), &tokens_.out()[i], 4);
+		m.data = pack_token(tokens_.out()[i]);
 		io.datagram(req.requester, std::move(m));
 	}
 }
@@ -163,12 +156,11 @@ void Client::handle(Msg &&m, int via)
 	if (!on_ || !lay.is_node(src))
 		return;
 	const ReturnPath from{ src, via };
-	const bool heard_you = (m.h.flags & HEARD) != 0;
-	m.h.flags &= (uint16_t)~HEARD;
+	const bool heard_you = take_heard(m.h);
 	nodes_.heard_from(src, now_, from, heard_you);
 	if (m.h.type == K_RELAY) {	// an answer passed on
 		Msg inner;
-		if (m.h.pos != id || !relay_unwrap(m, inner))
+		if (relay_to(m.h) != id || !relay_unwrap(m, inner))
 			return;
 		handle(std::move(inner), src);
 		return;
@@ -201,17 +193,18 @@ void Client::record_msg(const Msg &m, int src)
 	std::vector<ValueName> names;
 	if (!unpack_record(m.data, rec, names))
 		return;
-	if (m.h.flags != REC_POLL && m.h.flags != REC_REFUSE)
+	const uint16_t why = why_of(m.h);
+	if (why != REC_POLL && why != REC_REFUSE)
 		return;
 	// the requests over at the node (Drop, told on): its own is not while it polls, and of the others it says nothing
 	std::erase_if(rec.requests, [](const RequestStatus &s) { return s.over; });
 	// when the question it answers went: the poll it echoes, or the assignment it refuses (0: not known)
 	uint64_t asked = 0;
-	if (m.h.flags == REC_REFUSE) {
-		asked = assignments_.refused(src, m.h.to);
+	if (why == REC_REFUSE) {
+		asked = assignments_.refused(src, refused_of(m.h));
 	} else {
-		nodes_.answered(src, m.h.step);
-		asked = polls_.sent_at(m.h.step);
+		nodes_.answered(src, echo_of(m.h));
+		asked = polls_.sent_at(echo_of(m.h));
 	}
 	nodes_.record_in(src, std::move(rec), asked, now_);
 }
@@ -222,10 +215,9 @@ void Client::token_msg(const Msg &m, int src)
 {
 	const ValueName n = value_name(m.h);
 	const int k = n.step - (M - 1);
-	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || m.data.size() < 4)
+	const int32_t tok = token_in(m.data);
+	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || tok == NO_TOKEN)
 		return;
-	int32_t tok;
-	memcpy(&tok, m.data.data(), 4);
 	// made in this attempt: the last stage did the step (Get's bound)
 	if (made_in_attempt(m.h) && m.h.attempt == attempt_)
 		tok_top_ = std::max(tok_top_, n.step);
@@ -271,8 +263,7 @@ void Client::pull_msg(const Msg &m, const ReturnPath &from)
 		} else if (n.kind == V_TOKEN && k >= 0 && k < (int)out.size()) {
 			Msg a = msg(K_VALUE);
 			set_name(a.h, n);
-			a.data.resize(4);
-			memcpy(a.data.data(), &out[k], 4);
+			a.data = pack_token(out[k]);
 			answer(from, std::move(a), false);
 		}
 	}
@@ -429,6 +420,9 @@ void Client::assign(ShardSummary &pic)
 				line += buf;
 			}
 		io.log(line);
+		if (io.tracing())
+			io.trace("assign req=" + std::to_string(req_id) + " shard=" + std::to_string(q) + " node=" + std::to_string(x) +
+				 " from=" + std::to_string(from));
 		Msg m = msg(K_ASSIGN);
 		set_assign(m.h, Assignment{ q, rec.version, from });
 		m.data = pack_keep(moves[0].keep);
@@ -450,6 +444,9 @@ void Client::recompute(const std::vector<int> &shards, int32_t start)
 	snprintf(buf, sizeof(buf), "client %d: request %u is recomputed, attempt %llu from step %d: no usable state on shard%s%s",
 		 id, req_id, (unsigned long long)attempt_count(attempt_), start, list.c_str(), shards.size() > 8 ? " ..." : "");
 	io.log(buf);
+	if (io.tracing())
+		io.trace("recompute req=" + std::to_string(req_id) + " attempt=" + std::to_string(attempt_) + " start=" +
+			 std::to_string(start) + " shards=" + std::to_string(shards.size()));
 }
 
 // The start: the step a recomputation starts from, the answers making the common checkpoint `made`: that one, or the
@@ -465,7 +462,8 @@ int32_t Client::recompute_from(int32_t made) const
 // (POLL_DONE): the nodes keep nothing of the request but its tokens (the evidence that the state is no longer needed
 // comes from the one who needed it, as for the checkpoints: Drop). ask_neighbours: each node is asked of the nodes the
 // client has not heard of for two poll periods that are its neighbours (on shards next to its own, as the client
-// last knew them), those not gone first, then those heard of last the longest ago; at most 64 in a poll
+// last knew them), those not gone first, then those heard of last the longest ago (to_ask_of); at most ABOUT_MOST in a
+// poll
 void Client::poll()
 {
 	const uint32_t latest = polls_.poll_no();
@@ -474,17 +472,7 @@ void Client::poll()
 	if (say_done && !done_poll_)
 		done_poll_ = polls_.poll_no();
 	const std::vector<char> due = polls_.due(nodes_, now_);
-	std::vector<int> asked;
-	if (set.ask_neighbours && !say_done) {
-		const uint64_t P2 = 2 * ms_ns(set.poll_ms);
-		auto last = [&](int n) { return std::max(nodes_.contact(n).heard, nodes_.heard_by_neighbours(n)); };
-		for (int n = 0; n < lay.N; n++)
-			if (due[n] && now_ - std::max(nodes_.contact(n).heard, nodes_.since()) > P2)
-				asked.push_back(n);
-		std::stable_sort(asked.begin(), asked.end(), [&](int a, int b) {
-			return std::make_pair(nodes_.gone(a, now_), last(a)) < std::make_pair(nodes_.gone(b, now_), last(b));
-		});
-	}
+	const std::vector<int> asked = set.ask_neighbours && !say_done ? to_ask_of(due) : std::vector<int>{};
 	View v(nodes_, now_);
 	int32_t last = -1;
 	if (!say_done) {
@@ -507,7 +495,7 @@ void Client::poll()
 				p.tokens.push_back(tokens_.out()[i]);
 		}
 		for (int x : asked)
-			if (x != n && p.about.size() < 64 && lay.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
+			if (x != n && p.about.size() < ABOUT_MOST && lay.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
 				p.about.push_back(x);
 		if (set.any_holder && f && f->rec.shard >= 0 && f->rec.shard < lay.S) {
 			const int q = f->rec.shard;
@@ -523,6 +511,22 @@ void Client::poll()
 		m.data = pack_poll(p);
 		ask_to(n, std::move(m));
 	}
+}
+
+// The nodes polled now (due) the client has not heard of for two poll periods, to ask their neighbours of: those not
+// gone first, then those heard of last the longest ago, directly or through their neighbours
+std::vector<int> Client::to_ask_of(const std::vector<char> &due) const
+{
+	const uint64_t P2 = 2 * ms_ns(set.poll_ms);
+	auto last = [&](int n) { return std::max(nodes_.contact(n).heard, nodes_.heard_by_neighbours(n)); };
+	std::vector<int> asked;
+	for (int n = 0; n < lay.N; n++)
+		if (due[n] && now_ - std::max(nodes_.contact(n).heard, nodes_.since()) > P2)
+			asked.push_back(n);
+	std::stable_sort(asked.begin(), asked.end(), [&](int a, int b) {
+		return std::make_pair(nodes_.gone(a, now_), last(a)) < std::make_pair(nodes_.gone(b, now_), last(b));
+	});
+	return asked;
 }
 
 bool Client::told_done() const

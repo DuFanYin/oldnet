@@ -6,7 +6,6 @@
 #include "protocol/node/node.h"
 
 #include <algorithm>
-#include <cstring>
 
 #include "protocol/succession.h"
 
@@ -21,31 +20,29 @@ void Node::versions_due()
 		return;
 	const int n = directory_.digest_to();
 	Msg m = transport_.msg(K_RECORD);
-	m.h.flags = REC_DIGEST;
-	WireWriter w;
+	set_why(m.h, REC_DIGEST);
+	std::vector<uint64_t> digests;
 	for (int g = 0; g < directory_.groups(); g++)
-		w.put<uint64_t>(directory_.digest(g, membership_.version()));
-	m.data = std::move(w.d);
+		digests.push_back(directory_.digest(g, membership_.version()));
+	m.data = pack_digest(digests);
 	transport_.to(n, std::move(m), false);
 }
 
 // Told another node's digest: this node's versions of the groups whose digests differ go back
 void Node::digest_msg(const Msg &m)
 {
-	WireReader r(m.data);
+	std::vector<uint64_t> theirs;
+	if (!unpack_digest(m.data, directory_.groups(), theirs))
+		return;
 	std::vector<int> differ;
-	for (int g = 0; g < directory_.groups(); g++) {
-		const uint64_t theirs = r.get<uint64_t>();
-		if (!r.ok)
-			return;
-		if (theirs != directory_.digest(g, membership_.version()))
+	for (int g = 0; g < directory_.groups(); g++)
+		if (theirs[g] != directory_.digest(g, membership_.version()))
 			differ.push_back(g);
-	}
 	if (differ.empty())
 		return;
 	Msg a = transport_.msg(K_RECORD);
-	a.h.flags = REC_VERSIONS;
-	a.data = directory_.versions(directory_.answered(differ, link.datagram_max), membership_.version());
+	set_why(a.h, REC_VERSIONS);
+	a.data = pack_versions(directory_.versions(directory_.answered(differ, link.datagram_max), membership_.version()));
 	transport_.to(m.h.src, std::move(a), false);
 }
 
@@ -54,49 +51,41 @@ void Node::digest_msg(const Msg &m)
 // too (REC_VERSIONS2), unless they were themselves an answer.
 void Node::versions_msg(const Msg &m)
 {
-	WireReader r(m.data);
-	WireWriter w;
-	int k = 0;
+	std::vector<GroupVersions> gs;
+	if (!unpack_versions(m.data, lay.N, gs))
+		return;
+	const size_t room = records_of_room(link.datagram_max);
+	std::vector<RecordOf> newer_here;
 	std::vector<int> older;
 	uint64_t seen = 0;
-	w.put<int32_t>(0);
-	const int32_t n = r.get<int32_t>();
-	for (int i = 0; i < n && r.ok; i++) {
-		const int32_t g = r.get<int32_t>();
-		if (!r.ok || g < 0 || g >= directory_.groups())
-			return;
+	for (const GroupVersions &g : gs) {
 		bool newer = false;
-		for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++) {
-			const uint64_t theirs = r.get<uint64_t>(), mine = directory_.version_of(x, membership_.version());
-			if (!r.ok)
-				return;
+		for (size_t i = 0; i < g.versions.size(); i++) {
+			const int x = g.group * DIGEST_GROUP + (int)i;
+			const uint64_t theirs = g.versions[i], mine = directory_.version_of(x, membership_.version());
 			if (x == id && theirs > mine)	// a record of an earlier life of this node
 				seen = std::max(seen, theirs);
 			newer = newer || theirs > mine;
-			if (mine <= theirs || w.d.size() + 20 > (size_t)link.datagram_max)
+			if (mine <= theirs || newer_here.size() >= room)
 				continue;
-			w.put<int32_t>(x);
-			w.put<int32_t>(x == id ? membership_.shard() : directory_[x].shard);
-			w.put<uint32_t>(x == id ? membership_.ready() : directory_[x].ready);
-			w.put<uint64_t>(mine);
-			k++;
+			newer_here.push_back(x == id ? RecordOf{ x, membership_.shard(), membership_.ready(), mine }
+						     : RecordOf{ x, directory_[x].shard, directory_[x].ready, mine });
 		}
 		if (newer)
-			older.push_back(g);
+			older.push_back(g.group);
 	}
 	if (seen)
-		membership_.learnt_self(seen);
-	if (k) {
-		memcpy(w.d.data(), &k, 4);
+		learnt_self(seen);
+	if (!newer_here.empty()) {
 		Msg a = transport_.msg(K_RECORD);
-		a.h.flags = REC_OF;
-		a.data = std::move(w.d);
+		set_why(a.h, REC_OF);
+		a.data = pack_records_of(newer_here);
 		transport_.to(m.h.src, std::move(a), false);
 	}
-	if (!older.empty() && m.h.flags == REC_VERSIONS) {
+	if (!older.empty() && why_of(m.h) == REC_VERSIONS) {
 		Msg a = transport_.msg(K_RECORD);
-		a.h.flags = REC_VERSIONS2;
-		a.data = directory_.versions(Directory::fitting(older, 0, link.datagram_max), membership_.version());
+		set_why(a.h, REC_VERSIONS2);
+		a.data = pack_versions(directory_.versions(Directory::fitting(older, 0, link.datagram_max), membership_.version()));
 		transport_.to(m.h.src, std::move(a), false);
 	}
 }
@@ -107,30 +96,24 @@ void Node::versions_msg(const Msg &m)
 // not know (records_of_msg), which then push to it
 void Node::ready_answer(int x, int32_t q)
 {
-	membership_.tell(REC_PERIODIC, { x });
+	own_record_.tell(REC_PERIODIC, { x });
 	if (q < 0 || q >= lay.S)
 		return;
-	WireWriter w;
-	w.put<int32_t>(0);
-	int k = 0;
+	const size_t room = records_of_room(link.datagram_max);
+	std::vector<RecordOf> rs;
 	for (int y : directory_.neighbours(q)) {
 		if (y == x || !directory_[y].version || !directory_[y].ready)
 			continue;
-		if (w.d.size() + 20 > (size_t)link.datagram_max)
+		if (rs.size() >= room)
 			break;
-		w.put<int32_t>(y);
-		w.put<int32_t>(directory_[y].shard);
-		w.put<uint32_t>(directory_[y].ready);
-		w.put<uint64_t>(directory_[y].version);
-		k++;
+		rs.push_back(RecordOf{ y, directory_[y].shard, directory_[y].ready, directory_[y].version });
 	}
-	if (!k)
+	if (rs.empty())
 		return;
-	memcpy(w.d.data(), &k, 4);
 	Msg a = transport_.msg(K_RECORD);
-	a.h.flags = REC_OF;
-	a.h.step = 1;
-	a.data = std::move(w.d);
+	set_why(a.h, REC_OF);
+	set_answers_ready(a.h);
+	a.data = pack_records_of(rs);
 	transport_.to(x, std::move(a), false);
 }
 
@@ -138,30 +121,27 @@ void Node::ready_answer(int x, int32_t q)
 // (step 1): those it did not have on its neighbouring shards are told its record
 void Node::records_of_msg(const Msg &m)
 {
-	WireReader r(m.data);
-	const int32_t k = r.get<int32_t>();
 	uint64_t seen = 0;
-	for (int i = 0; i < k && r.left >= 20; i++) {
-		const int32_t x = r.get<int32_t>(), s = r.get<int32_t>();
-		const bool rd = r.get<uint32_t>() != 0;
-		const uint64_t v = r.get<uint64_t>();
+	for (const RecordOf &o : unpack_records_of(m.data)) {
+		const int32_t x = o.node, s = o.shard;
+		const bool rd = o.ready;
+		const uint64_t v = o.version;
 		if (x != id) {
 			const bool fresh = directory_[x].version == 0;
 			learn(x, s, rd, v);
-			if (fresh && m.h.step == 1 && membership_.ready() && rd && s >= 0 && s < lay.S) {
+			if (fresh && answers_ready(m.h) && membership_.ready() && rd && s >= 0 && s < lay.S) {
 				const std::vector<int> nb = directory_.neighbours(membership_.shard());
 				if (std::find(nb.begin(), nb.end(), x) != nb.end())
-					membership_.tell(REC_PERIODIC, { x });
+					own_record_.tell(REC_PERIODIC, { x });
 			}
 			continue;
 		}
 		// this node's own record, as another node has it
-		const uint64_t told = m.h.attempt;	// in answer to an older record: its counter + 1
-		if (membership_.earlier_life(v, s, rd, told))
+		if (own_record_.earlier_life(v, s, rd, counter_here(m.h)))
 			seen = std::max(seen, v);
 	}
 	if (seen)
-		membership_.learnt_self(seen);
+		learnt_self(seen);
 }
 
 // A node whose record here is newer than the one it told, or of its version but not the same, is told the
@@ -173,16 +153,10 @@ void Node::older_record(int src)
 		return;
 	const DirectoryEntry &e = directory_[src];
 	counts_.told_older++;
-	WireWriter w;
-	w.put<int32_t>(1);
-	w.put<int32_t>(src);
-	w.put<int32_t>(e.shard);
-	w.put<uint32_t>(e.ready);
-	w.put<uint64_t>(e.version);
 	Msg a = transport_.msg(K_RECORD);
-	a.h.flags = REC_OF;
-	a.h.attempt = (uint64_t)e.counter + 1;
-	a.data = std::move(w.d);
+	set_why(a.h, REC_OF);
+	set_counter_here(a.h, e.counter);
+	a.data = pack_records_of({ RecordOf{ src, e.shard, e.ready, e.version } });
 	transport_.to(src, std::move(a), false);
 }
 
@@ -196,24 +170,53 @@ void Node::learn(int x, int32_t shard, bool ready, uint64_t version)
 			c.peers.forget(x);
 }
 
+// A record of an earlier life of this node is newer than its own (OwnRecord::earlier_life): it takes the incarnation
+// after (Membership::learnt_self), and tells its neighbours
+void Node::learnt_self(uint64_t seen)
+{
+	membership_.learnt_self(seen);
+	own_record_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
+}
+
+std::vector<StayingNode> Node::usable_states(bool peers) const
+{
+	std::vector<StayingNode> out;
+	for (const auto &[k, c] : requests_) {
+		if (c.over)
+			continue;
+		if (c.usable(membership_.facts()))
+			out.push_back(StayingNode{ k, id, c.attempt, c.state.done() });
+		if (peers)
+			for (const auto &[x, p] : c.peers.all())
+				if (x != id && p.usable && p.attempt == c.attempt)
+					out.push_back(StayingNode{ k, x, p.attempt, p.done });
+	}
+	return out;
+}
+
+// A K_RECORD from a node, by why it is told: the anti-entropy's three (a digest, versions, others' records), or the
+// sender's own record (record_in)
 void Node::record_msg(const Msg &m, const ReturnPath &from)
+{
+	if (!lay.is_node(m.h.src))
+		return;
+	const uint16_t why = why_of(m.h);
+	if (why == REC_DIGEST)
+		digest_msg(m);
+	else if (why == REC_VERSIONS || why == REC_VERSIONS2)
+		versions_msg(m);
+	else if (why == REC_OF)
+		records_of_msg(m);
+	else
+		record_in(m, from, why);
+}
+
+// The sender's own record (why: REC_PERIODIC, REC_READY, REC_NO): into the directory, and each request's part into its
+// PeerProgress; a "no" is its answer to a pull of this node's too
+void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 {
 	const uint64_t now = clock_.now();
 	const int src = m.h.src;
-	if (!lay.is_node(src))
-		return;
-	if (m.h.flags == REC_DIGEST) {
-		digest_msg(m);
-		return;
-	}
-	if (m.h.flags == REC_VERSIONS || m.h.flags == REC_VERSIONS2) {
-		versions_msg(m);
-		return;
-	}
-	if (m.h.flags == REC_OF) {
-		records_of_msg(m);
-		return;
-	}
 	NodeRecord rec;
 	std::vector<ValueName> names;
 	if (!unpack_record(m.data, rec, names))
@@ -233,7 +236,7 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		return;
 	}
 	directory_.taken(src, now);
-	if (m.h.flags == REC_READY)
+	if (why == REC_READY)
 		ready_answer(src, rec.shard);
 	for (const RequestStatus &s : rec.requests) {
 		auto it = requests_.find(s.req_id);
@@ -248,10 +251,10 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		if (s.attempt > c.attempt)
 			new_attempt(c, s.attempt);
 		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.usable, s.has_input, s.getting, now,
-						   membership_.usable(c) ? c.state.done() : NO_STATE, s.catching,
+						   c.usable(membership_.facts()) ? c.state.done() : NO_STATE, s.catching,
 						   e.shard >= 0 && lay.last_stage(e.shard), s.top });
-		if (m.h.flags == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
-			pulling_.answer_in(c, from, rec.shard, s.usable, names, m.h.aux);	// Pull: its answer to a pull of this node's
+		if (why == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
+			pulling_.answer_in(c, from, rec.shard, s.usable, names, coming_ms(m.h));	// Pull: its answer to a pull of this node's
 	}
 }
 
@@ -265,12 +268,12 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 		return;
 	std::vector<StayingNode> keep;
 	unpack_keep(m.data, keep);
-	if (membership_.refuses(asked, keep)) {
+	if (membership_.refuses(asked, keep, usable_states(false))) {
 		counts_.refused++;
 		Msg a = transport_.msg(K_RECORD, m.h.req_id);	// to the assigning client: its request named
-		a.h.flags = REC_REFUSE;
-		a.h.to = q;
-		a.data = pack_record(membership_.next_record(true, m.h.req_id));
+		set_why(a.h, REC_REFUSE);
+		set_refused(a.h, q);
+		a.data = pack_record(own_record_.next_record(true, m.h.req_id));
 		transport_.answer(from, std::move(a), false);
 		return;
 	}
@@ -309,7 +312,7 @@ void Node::told_moved(std::vector<int> whom)
 	for (int n : directory_.neighbours(membership_.shard()))
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);
-	membership_.tell(REC_PERIODIC, whom);
+	own_record_.tell(REC_PERIODIC, whom);
 }
 
 // The requests this node knows of and lacks, every poll period (it restarted, or heard of one only from its client's
@@ -344,7 +347,7 @@ void Node::client_role_due()
 		    !clock_.reached(c.clients.takes_over_at(ms_ns(set.gone_ms), round)))
 			continue;
 		if (spare < 0)
-			spare = membership_.spare();
+			spare = membership_.spare(usable_states(true));
 		if (spare)
 			take_client_role(c);
 	}
@@ -357,6 +360,7 @@ void Node::take_client_role(NodeRequest &c)
 	const uint64_t now = clock_.now();
 	log.logf("request %u: no client heard of for %.3f s (place %d): takes the client's role over", c.id,
 		 (now - c.clients.last()) / 1e9, c.clients.place());
+	log.tracef("client-role req=%u why=take place=%d", c.id, c.clients.place());
 	ClientStart s;
 	s.req_id = c.id;
 	s.request = c.shape.request();
@@ -379,13 +383,14 @@ void Node::take_client_role(NodeRequest &c)
 void Node::client_role_ends(uint32_t req_id)
 {
 	if (membership_.client_role_ends(req_id) && !membership_.holds_clients())
-		membership_.tell(membership_.ready() ? REC_READY : REC_PERIODIC, directory_.neighbours(membership_.shard()));
+		own_record_.tell(membership_.ready() ? REC_READY : REC_PERIODIC, directory_.neighbours(membership_.shard()));
 }
 
 void Node::client_ended(uint64_t t, uint32_t req_id)
 {
 	clock_.event_at(t);
 	log.logf("request %u: its client here is done", req_id);
+	log.tracef("client-role req=%u why=done", req_id);
 	client_role_ends(req_id);
 }
 
@@ -401,6 +406,8 @@ void Node::loaded(uint64_t t, uint32_t load_epoch, bool ok)
 		return;
 	}
 	membership_.loaded();
+	if (membership_.ready())
+		own_record_.tell(REC_READY, directory_.neighbours(membership_.shard()));	// and their records back at once
 }
 
 void Node::stored(uint64_t t, int shard)

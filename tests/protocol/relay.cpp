@@ -131,6 +131,39 @@ void test_link()
 	CHECK(by_client(3) == std::vector<int>{ 6 });
 }
 
+// How an answer goes (answer_way), a node's and a client's alike: back through the node that passed the question on;
+// one to a question that came straight (or through the asker itself, or with relay off) straight, and through others too
+// only with direct_both_ways, when the asker's contact says so, which is asked only then (asking counts as relaying)
+void test_answer_way()
+{
+	Settings set;
+	set.relay = true;
+	set.direct_both_ways = false;
+	int asked = 0;
+	auto due = [&](bool says) {
+		return [&asked, says](int) {
+			asked++;
+			return says;
+		};
+	};
+	AnswerWay w = answer_way(ReturnPath{ 5, 2 }, set, due(true));
+	CHECK(w.to == 2 && w.wrapped && !w.others && asked == 0);
+	w = answer_way(ReturnPath{ 5, -1 }, set, due(true));
+	CHECK(w.to == 5 && !w.wrapped && !w.others && asked == 0);
+	w = answer_way(ReturnPath{ 5, 5 }, set, due(true));
+	CHECK(w.to == 5 && !w.wrapped && asked == 0);
+	set.direct_both_ways = true;
+	w = answer_way(ReturnPath{ 5, -1 }, set, due(true));
+	CHECK(w.to == 5 && !w.wrapped && w.others && asked == 1);
+	w = answer_way(ReturnPath{ 5, -1 }, set, due(false));
+	CHECK(w.to == 5 && !w.others && asked == 2);
+	w = answer_way(ReturnPath{ 5, 2 }, set, due(true));
+	CHECK(w.to == 2 && w.wrapped && !w.others && asked == 2);
+	set.relay = false;	// relay off: straight back, even to a question that came through a node
+	w = answer_way(ReturnPath{ 5, 2 }, set, due(true));
+	CHECK(w.to == 5 && !w.wrapped && w.others && asked == 3);
+}
+
 // A node asks a node through others when it has not heard from it directly for two poll periods; what others
 // passed on from it does not count (it says the other hears them, not that it hears this node). One not heard
 // from at all for gone_ms is asked through others every four periods only.

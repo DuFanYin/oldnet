@@ -30,7 +30,7 @@ docker exec oldnet ./build/simulate --stages 3 --P 3 --replicas 2 --spares 4 --n
 | requests | `--requests`, `--stagger` (seconds between them), `--prompt` (tokens), `--n-gen` |
 | network | `--loss`, `--jitter`, `--dup P` (duplicated datagrams), `--late P` and `--late-s` (late datagrams), `--rate-mbit` (a node's link each way, default 100) |
 | compute side | `--step-ms`, `--allreduces` (per step), `--own-bytes` (the part of a partial sum that is the node's own share), `--cb-ms`, `--late-cb P`, `--mem-mb` (a node over this much memory goes off), `--mem-gbs` (the device's memory bandwidth, default 0.4), `--load-ms`, `--fetch-ms`, `--storage-mbs` (default 20) and `--storage-ms` (default 0), `--core-us in,out,per_s` (a node's core, above), `--slow N` (node N computes slower), `--cold` (every node starts with empty memory), `--tiny-states` |
-| the run | `--seed`, `--seconds` (the longest the run goes on; by default derived from the run's faults and the judge's times), `--settle`, `--verbose` (every node's log, in virtual time), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--no-judge`, `--done-at-once` |
+| the run | `--seed`, `--seconds` (the longest the run goes on; by default derived from the run's faults and the judge's times), `--settle`, `--verbose` (every node's log, in virtual time), `--trace FILE` (every transition of the nodes' and clients' state, one line each, appended to FILE: see below), `--no-checks` (the nodes' invariants not checked), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--no-judge`, `--done-at-once` |
 
 Faults (`--fault`, any number of them):
 
@@ -55,6 +55,7 @@ A run passes when all of these hold:
 
 - every request gets its tokens, and they are those of the request computed in one place;
 - nothing logged `WRONG` (the compute side checks that the protocol keeps to its contract);
+- no node broke an invariant: after each event a node's process takes in, the simulation checks the node (`protocol/node/node_checks.h`: where it is, a request's life and state on it) and that its device holds the clients the node holds the role of;
 - every shard ends with a ready node, and every ready node holds every request's final state, bit for bit;
 - there was no recomputation that was not needed, and no assignment that took away a shard's last usable state;
 - no node has a record of another newer than that node's own, and no node learnt its incarnation from others unless its storage was wiped;
@@ -72,6 +73,8 @@ A run prints what its nodes did (`counts:`), its messages by kind (`messages:`),
 | `wiped`, `learnt`, `told_older` | wiped storages, and the incarnations relearnt |
 
 A run that did not finish says where each request is waiting.
+
+The trace (`--trace FILE`) is for following a run step by step. Each line is a time in seconds, an endpoint, a kind and its fields as `key=value`. The kinds are `place` (where a node is: its weights' phase, the clients it holds, its shard, ready), `request` (a request known on a node, a new attempt, over, expired), `state` (a request's state taken, forgotten, started empty, a step done), `dead-end`, `client-role` (taken over, yielded, done), and a client's `assign` and `recompute`. Tracing changes nothing in the run.
 
 ### The judge
 

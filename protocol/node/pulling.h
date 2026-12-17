@@ -62,7 +62,7 @@ public:
 	int sender_passed(const NodeRequest &c, const ValueName &t) const;
 	PullStage stage_of(const NodeRequest &c, const ValueName &n) const;
 	void ask(NodeRequest &c);
-	void answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool usable, const std::vector<ValueName> &names, int32_t aux);
+	void answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool usable, const std::vector<ValueName> &names, int32_t coming);
 	void round(NodeRequest &c);
 	void pull_pieces(NodeRequest &c);
 	void pull_lost(NodeRequest &c);
@@ -72,6 +72,14 @@ public:
 	bool dead_end(const NodeRequest &c, const ValueName &n) const;
 
 private:
+	// the evidence that a value is made (made)
+	bool counts_for(const NodeRequest &c, const ValueName &n, bool by_pushers, int x) const;
+	bool head_input_asked(const NodeRequest &c, const ValueName &n, bool by_pushers) const;
+	bool allreduce_told(const NodeRequest &c, const ValueName &n) const;
+	bool passed_by_maker(const NodeRequest &c, const ValueName &n, bool by_pushers) const;
+	bool sum_slice_here(const NodeRequest &c, const ValueName &n) const;
+	bool input_told_of(const NodeRequest &c, const ValueName &n) const;
+	bool done_by_records(const NodeRequest &c, const ValueName &n, bool by_pushers) const;
 	// the steps of ask and pull_pieces (and pull_lost: of the values known lost alone), and their pulls sent
 	void whom_to_ask(NodeRequest &c, std::map<int, std::vector<PullItem>> &by, std::map<ValueName, std::vector<int>> &due);
 	void ask_one(NodeRequest &c, const ValueName &grp, std::vector<int> &xs, std::map<int, std::vector<PullItem>> &by);

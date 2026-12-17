@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "protocol/node/pushers.h"
+
 using namespace base;
 
 namespace protocol {
@@ -19,7 +21,7 @@ void PullServing::pull_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 	std::vector<PullItem> wants;
 	if (!unpack_wants(m.data, wants))
 		return;
-	PullAnswer a{ from, m.h.src, ms_said(m.h.aux), {}, {}, transport.up.free_at() };
+	PullAnswer a{ from, m.h.src, waited_ms(m.h), {}, {}, transport.up.free_at() };
 	for (const PullItem &w : wants)
 		answer_item(c, w, a);
 	say_not(c, a);
@@ -32,7 +34,7 @@ void PullServing::answer_item(NodeRequest &c, const PullItem &w, PullAnswer &a)
 	if (n.kind == V_TOKEN) {
 		if (const KeptToken *y = c.kept.token(n.step)) {
 			if (y->mine)
-				late(c, a.src, y->born, 4, a.waited, c.pushes_to(node.id, n, a.src, node));
+				late(c, a.src, y->born, sizeof(int32_t), a.waited, pushes_to(c, node.id, n, a.src, node));	// a token: its 4 bytes
 			answer(a, pushing.token_msg(c, n.step, *y), false);
 			return;
 		}
@@ -42,47 +44,59 @@ void PullServing::answer_item(NodeRequest &c, const PullItem &w, PullAnswer &a)
 			return;
 		}
 	} else if (ValueRoles::bulk(n)) {
-		// a checkpoint it has goes later (read, then behind what else it sends): on its way, as a value not yet off
-		// its link up. So the node pulling it, which may not have heard of this node (it does not store the node's
-		// shard: it is not a neighbour), does not take it for gone nor that checkpoint for a dead end.
-		// Pieces asked by piece (a window, or those lost): they come, nothing said; but those asked again that
-		// wait here still (this node's link up is busy with what goes before them): said to be on their way, and
-		// for how long, so that the taker neither takes them for lost again nor this node for gone. So of a
-		// whole state it gave: what is missing of it, from its bytes while it has them (give_state)
-		bool waiting = false;
-		const MsgHeader h = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(node.now())).h;	// a checkpoint's
-		if (n.kind == V_CHECKPOINT ? checkpoints.give(h, w, a.from, &waiting) : give_state(c, w, a.from, &waiting)) {
-			if (w.how == WANT_THESE && !waiting)
-				return;
-			a.nots.push_back(n);
-			a.nots.back().kind |= NAME_COMING;
-			a.until = std::max(a.until, checkpoints.given_until({ c.id, n, a.src }));
+		if (answer_bulk(c, w, a))
 			return;
-		}
-	} else {
-		// a partial sum whose all-reduce's sum this node has: wanted by piece, its pieces (the node that
-		// pulls has the rest of it), when this node has it still (its own: summed); wanted whole or asked
-		// about, the sum, once for all of the all-reduce's partial sums wanted
-		const bool partial = n.kind == V_PARTIAL && n.at >= 0 && n.at < node.lay.S;
-		const ValueName s = partial ? node.roles().sum_of(n) : n;
-		const bool by_sum = partial && (w.how != WANT_THESE || !c.kept.has(n)) && c.kept.has(s);
-		if (c.kept.has(n) && !by_sum) {	// a slice of the sum: made here, this node's rank's
-			give_value(c, w, n, n.kind != V_SUM || !n.slice || n.slice == node.lay.rank(node.shard) + 1, a);
-			return;
-		}
-		if (partial && c.kept.has(s)) {
-			if (a.sums.insert(s).second)
-				give_value(c, w, s, n.at == node.shard, a);
-			else if (const Value &v = c.kept.at(s); n.at == node.shard && v.mine && w.how == WANT_ALL)
-				late(c, a.src, std::max(v.born, v.out()), v.data.size(), a.waited, pushing.sent_there(v, a.src));
-			return;
-		}
-	}
+	} else if (answer_kept(c, w, a))
+		return;
 	a.nots.push_back(n);
 	if (c.computing.beyond(n, c.state, node.roles(), node.shard))
 		a.nots.back().kind |= NAME_BEYOND;
 	else if (w.how != WANT_THESE)	// on its way to it: tells the node when it has made it
 		promise(c, n, a.src, w.how == WANT_ASK);
+}
+
+// A checkpoint or a whole state pulled, w: true if answered. A checkpoint it has goes later (read, then behind what else
+// it sends): on its way, as a value not yet off its link up. So the node pulling it, which may not have heard of this
+// node (it does not store the node's shard: it is not a neighbour), does not take it for gone nor that checkpoint for a
+// dead end. Pieces asked by piece (a window, or those lost): they come, nothing said; but those asked again that wait
+// here still (this node's link up is busy with what goes before them): said to be on their way, and for how long, so
+// that the taker neither takes them for lost again nor this node for gone. So of a whole state it gave: what is missing
+// of it, from its bytes while it has them (give_state)
+bool PullServing::answer_bulk(NodeRequest &c, const PullItem &w, PullAnswer &a)
+{
+	const ValueName &n = w.name;
+	bool waiting = false;
+	const MsgHeader h = transport.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(node.now())).h;	// a checkpoint's
+	if (!(n.kind == V_CHECKPOINT ? checkpoints.give(h, w, a.from, &waiting) : give_state(c, w, a.from, &waiting)))
+		return false;
+	if (w.how == WANT_THESE && !waiting)
+		return true;
+	a.nots.push_back(n);
+	a.nots.back().kind |= NAME_COMING;
+	a.until = std::max(a.until, checkpoints.given_until({ c.id, n, a.src }));
+	return true;
+}
+
+// Any other value pulled, w, that this node keeps: true if answered. A partial sum whose all-reduce's sum this node has:
+// wanted by piece, its pieces (the node that pulls has the rest of it), when this node has it still (its own: summed);
+// wanted whole or asked about, the sum, once for all of the all-reduce's partial sums wanted
+bool PullServing::answer_kept(NodeRequest &c, const PullItem &w, PullAnswer &a)
+{
+	const ValueName &n = w.name;
+	const bool partial = n.kind == V_PARTIAL && n.at >= 0 && n.at < node.lay.S;
+	const ValueName s = partial ? node.roles().sum_of(n) : n;
+	const bool by_sum = partial && (w.how != WANT_THESE || !c.kept.has(n)) && c.kept.has(s);
+	if (c.kept.has(n) && !by_sum) {	// a slice of the sum: made here, this node's rank's
+		give_value(c, w, n, n.kind != V_SUM || !n.slice || n.slice == node.lay.rank(node.shard) + 1, a);
+		return true;
+	}
+	if (!partial || !c.kept.has(s))
+		return false;
+	if (a.sums.insert(s).second)
+		give_value(c, w, s, n.at == node.shard, a);
+	else if (const Value &v = c.kept.at(s); n.at == node.shard && v.mine && w.how == WANT_ALL)
+		late(c, a.src, std::max(v.born, v.out()), v.data.size(), a.waited, pushing.sent_there(v, a.src));
+	return true;
 }
 
 // The value vn this node has, as w wants it. Of one it made (made_here), pulled by a node that had none of it: evidence
@@ -155,9 +169,9 @@ void PullServing::say_not(const NodeRequest &c, const PullAnswer &a)
 	const uint64_t now = node.now();
 	counts.said_no += !a.nots.empty();
 	Msg m = transport.msg(K_RECORD, c.id, c.attempt, c.clients.age(now));
-	m.h.flags = REC_NO;
-	m.h.aux = ms_field((a.until > now ? a.until - now : 0) / 1000000);	// NAME_COMING: how long
-	m.data = pack_record(membership.next_record(false), a.nots);
+	set_why(m.h, REC_NO);
+	set_coming(m.h, (a.until > now ? a.until - now : 0) / 1000000);	// NAME_COMING: how long
+	m.data = pack_record(own.next_record(false), a.nots);
 	transport.answer(a.from, std::move(m), false);
 }
 
@@ -217,7 +231,7 @@ void PullServing::say_state_coming(const NodeRequest &c, const ReturnPath &asker
 	const uint64_t until = checkpoints.given_until({ c.id, n, asker.src });
 	Msg a = transport.msg(K_STATE, c.id, c.attempt, c.clients.age(now));
 	set_name(a.h, n);
-	a.h.aux = ms_field((until > now ? until - now : 0) / 1000000);
+	set_coming(a.h, (until > now ? until - now : 0) / 1000000);
 	transport.answer(asker, std::move(a), false);
 }
 

@@ -144,9 +144,22 @@ constexpr uint16_t HEARD = 0x4000;
 static_assert(((FINAL | AGAIN | IN_TURN | HEARD) & 0xfff) == 0 && (FINAL & AGAIN) == 0 && ((FINAL | AGAIN) & IN_TURN) == 0 &&
 		      ((FINAL | AGAIN | IN_TURN) & HEARD) == 0,
 	      "a value's flags and HEARD: one bit each");
-inline void set_name(MsgHeader &h, const ValueName &n, bool final = false, bool again = false)
+inline void set_heard(MsgHeader &h, bool heard)
 {
-	h.flags = (uint16_t)(n.kind | allreduce_or_copy(n) << 4 | (final ? FINAL : 0) | (again ? AGAIN : 0));
+	h.flags = (uint16_t)((h.flags & ~HEARD) | (heard ? HEARD : 0));
+}
+// whether the sender said it heard the receiver, taken off the flags (where a message arrives)
+inline bool take_heard(MsgHeader &h)
+{
+	const bool heard = (h.flags & HEARD) != 0;
+	h.flags &= (uint16_t)~HEARD;
+	return heard;
+}
+
+// a value's name alone (a token, the request, a checkpoint, a whole state: no step's position, FINAL nor AGAIN)
+inline void set_name(MsgHeader &h, const ValueName &n)
+{
+	h.flags = (uint16_t)(n.kind | allreduce_or_copy(n) << 4);
 	h.to = n.at < 0 ? n.at : (int32_t)((uint32_t)(n.at & 0xffffff) | (uint32_t)n.slice << 24);
 	h.step = (uint32_t)n.step;
 }
@@ -155,6 +168,25 @@ inline ValueName value_name(const MsgHeader &h)
 	ValueName n{ (uint8_t)(h.flags & 0xf), 0, h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step, (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
 	set_allreduce_or_copy(n, (uint8_t)((h.flags >> 4) & 0xff));
 	return n;
+}
+
+// A value's header besides its name: of the step that makes it, the position of the step's first token (pos), its
+// tokens (T), FINAL and AGAIN (above). What a step makes has them (Value: a stage's input, a partial sum, a sum); a
+// token, the request, a checkpoint and a whole state none (0, false).
+struct ValueStep {
+	int32_t pos = 0, T = 0;
+	bool final = false, again = false;
+};
+inline void set_value(MsgHeader &h, const ValueName &n, const ValueStep &s)
+{
+	set_name(h, n);
+	h.flags |= (uint16_t)((s.final ? FINAL : 0) | (s.again ? AGAIN : 0));
+	h.pos = s.pos;
+	h.T = s.T;
+}
+inline ValueStep value_step(const MsgHeader &h)
+{
+	return ValueStep{ h.pos, h.T, (h.flags & FINAL) != 0, (h.flags & AGAIN) != 0 };
 }
 
 // A duration in a header field (aux: how long a pull waited, how long what a "no" says NAME_COMING or a whole state is
@@ -167,6 +199,25 @@ inline int32_t ms_field(uint64_t ms)
 inline int32_t ms_said(int32_t field)	// -1: not said
 {
 	return field > 0 ? field - 1 : -1;
+}
+// A pull's (K_PULL): how long the sender has waited for what it pulls
+inline void set_waited(MsgHeader &h, uint64_t ms)
+{
+	h.aux = ms_field(ms);
+}
+inline int32_t waited_ms(const MsgHeader &h)	// -1: not said
+{
+	return ms_said(h.aux);
+}
+// A "no"'s (REC_NO) and a whole state's said to be on its way (K_STATE without data): how long until what the sender
+// said is on its way (NAME_COMING; the whole state) will have left its link up
+inline void set_coming(MsgHeader &h, uint64_t ms)
+{
+	h.aux = ms_field(ms);
+}
+inline int32_t coming_ms(const MsgHeader &h)	// -1: not said
+{
+	return ms_said(h.aux);
 }
 
 // A value's aux: of the first piece of a value sent in turn (IN_TURN), 1 + the milliseconds until all of it will have
@@ -258,6 +309,78 @@ constexpr uint16_t REC_READY = 8;	// told when the node became ready on its shar
 					// sender's neighbouring shards (REC_OF)
 constexpr int DIGEST_GROUP = 32;
 
+// A record's header, by why it is told: the why (flags, without HEARD)
+inline void set_why(MsgHeader &h, uint16_t why)
+{
+	h.flags = why;
+}
+inline uint16_t why_of(const MsgHeader &h)
+{
+	return (uint16_t)(h.flags & ~HEARD);
+}
+// REC_POLL: the number of the poll it answers (step)
+inline void set_echo(MsgHeader &h, uint32_t poll)
+{
+	h.step = poll;
+}
+inline uint32_t echo_of(const MsgHeader &h)
+{
+	return h.step;
+}
+// REC_REFUSE: the shard the assignment not taken named (to)
+inline void set_refused(MsgHeader &h, int32_t shard)
+{
+	h.to = shard;
+}
+inline int32_t refused_of(const MsgHeader &h)
+{
+	return h.to;
+}
+// REC_OF in answer to a record older than the one the sender has (Node::older_record): the counter of the one it has, in
+// attempt as 1 + it (a REC_OF is of no request)
+inline void set_counter_here(MsgHeader &h, uint32_t counter)
+{
+	h.attempt = (uint64_t)counter + 1;
+}
+inline int64_t counter_here(const MsgHeader &h)	// -1: not such an answer
+{
+	return h.attempt ? (int64_t)std::min<uint64_t>(h.attempt - 1, INT64_MAX) : -1;
+}
+// REC_OF in answer to a REC_READY (Node::ready_answer): step = 1
+inline void set_answers_ready(MsgHeader &h)
+{
+	h.step = 1;
+}
+inline bool answers_ready(const MsgHeader &h)
+{
+	return h.step == 1;
+}
+
+// The anti-entropy's data (directory.h). A REC_OF's: other nodes' records as the sender has them, int32 how many, then
+// 20 bytes each: int32 the node, int32 its shard, uint32 ready, uint64 the version. Read as far as the data goes.
+struct RecordOf {
+	int32_t node = -1, shard = -1;
+	bool ready = false;
+	uint64_t version = 0;
+};
+inline size_t records_of_room(int datagram_max)	// how many go in a datagram
+{
+	return datagram_max < 4 ? 0 : (size_t)(datagram_max - 4) / 20;
+}
+std::vector<char> pack_records_of(const std::vector<RecordOf> &rs);
+std::vector<RecordOf> unpack_records_of(const std::vector<char> &d);
+// A REC_DIGEST's: uint64 a digest by group of DIGEST_GROUP nodes. False: fewer than `groups`.
+std::vector<char> pack_digest(const std::vector<uint64_t> &digests);
+bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t> &digests);
+// A REC_VERSIONS's (REC_VERSIONS2's): int32 how many groups, then each: int32 the group, then uint64 a version by node of
+// it, of the N nodes. False: a group that is none, or fewer versions than said.
+struct GroupVersions {
+	int32_t group = 0;
+	std::vector<uint64_t> versions;
+};
+std::vector<char> pack_versions(const std::vector<GroupVersions> &gs);
+bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs);
+
 // A poll's header (K_POLL; its data: PollData): the poll's number, carried back by the answer (a record, REC_POLL:
 // step); the client's common checkpoint and the level below it; the last stage's step in the poll's attempt the client
 // knows (Get's bound; -1: not said); whether the client has every token
@@ -303,6 +426,42 @@ inline Assignment assign_of(const MsgHeader &h)
 
 constexpr int32_t NO_STATE = INT32_MIN;
 
+// An ask for the whole state's (K_STATE_REQ): the last step of the state the asker has (NO_STATE: none), in step
+inline void set_asker_done(MsgHeader &h, int32_t done)
+{
+	h.step = (uint32_t)done;
+}
+inline int32_t asker_done(const MsgHeader &h)
+{
+	return (int32_t)h.step;
+}
+
+// A K_RELAY's: the endpoint to pass the message inside on to (pos)
+inline void set_relay_to(MsgHeader &h, int32_t n)
+{
+	h.pos = n;
+}
+inline int32_t relay_to(const MsgHeader &h)
+{
+	return h.pos;
+}
+// ... and where the client is whose message it carries, as the network of the node that passes it on learnt it (relay.h,
+// relayed_from): the network's, which the protocol leaves alone. A runtime's: a port (aux; 0: none) and an IPv4
+// address (aux2); the simulation's: port 1 when the network knows the client's place, 0 not.
+struct Carried {
+	int32_t port = 0;
+	uint32_t ipv4 = 0;
+};
+inline void set_carried(MsgHeader &h, const Carried &c)
+{
+	h.aux = c.port;
+	h.aux2 = c.ipv4;
+}
+inline Carried carried_of(const MsgHeader &h)
+{
+	return Carried{ h.aux, h.aux2 };
+}
+
 // A request's attempt: how many times it was started (from 1), and the step it starts from this
 // time (its start: -1 is the empty state; a checkpoint's step otherwise). Attempts are ordered as
 // numbers: by the count, then by the start, so two clients that recompute at the same time from
@@ -312,6 +471,30 @@ inline uint64_t attempt_count(uint64_t r) { return r >> 32; }
 inline int32_t attempt_start(uint64_t r) { return (int32_t)(uint32_t)r - 1; }	// a request's last step done, of a node without its state
 constexpr int32_t NO_TOKEN = -1;
 
+// A token's data (V_TOKEN): the token, int32; none when the step gives none (NO_TOKEN)
+inline std::vector<char> pack_token(int32_t tok)
+{
+	std::vector<char> d;
+	if (tok != NO_TOKEN) {
+		d.resize(4);
+		memcpy(d.data(), &tok, 4);
+	}
+	return d;
+}
+inline int32_t token_in(const std::vector<char> &d)
+{
+	int32_t tok = NO_TOKEN;
+	if (d.size() >= 4)
+		memcpy(&tok, d.data(), 4);
+	return tok;
+}
+// A stage's input's data (V_HIDDEN): int32 the prompt's steps (M), int32 the last step, int32 x T the step's tokens (T:
+// the header's, value_step), then the bytes
+std::vector<char> pack_hidden(int32_t M, int32_t last, const std::vector<int32_t> &tokens, const std::vector<char> &bytes);
+bool hidden_shape(const std::vector<char> &d, int32_t &M, int32_t &last);	// false: too short
+// its T tokens and, unless bytes is null, its bytes; false, nothing set: too short
+bool hidden_of(const std::vector<char> &d, int32_t T, std::vector<int32_t> &tokens, std::vector<char> *bytes);
+
 // a request's part of a record
 struct RequestStatus {
 	uint32_t req_id = 0;
@@ -320,7 +503,7 @@ struct RequestStatus {
 	bool usable = false;		// its state can go on (the model's definition)
 	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::needed)
 	bool getting = false;		// it pulls a checkpoint to take (Get): a dead end is said by its absence (RememberedDeadEnds::found)
-	bool catching = false;		// it is catching up: not the one of its shard to push (NodeRequest::catching_up)
+	bool catching = false;		// it is catching up: not the one of its shard to push (catching_up, pushers.h)
 	int32_t top = -1;		// the last stage's step in its attempt as it knows it (NodeRequest::top): the client
 					// knows at least as much, so it counts no state the node would not take (the kept line)
 	int32_t tokens = 0;		// the generated tokens it holds, in order from the first: its client's polls carry
@@ -431,6 +614,9 @@ bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants);
 // (int32 how many, then int32 step and int32 node each)
 // A poll carries at most this many tokens (512 bytes): a node that lacks more has the rest in the polls after
 constexpr size_t POLL_TOKENS_MOST = 128;
+// A poll asks of at most this many nodes (PollData::about), and the record that answers it tells of as many
+// (NodeRecord::heard)
+constexpr size_t ABOUT_MOST = 64;
 struct PollData {
 	int32_t place = -1;
 	int32_t tokens_from = 0;

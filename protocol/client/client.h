@@ -135,6 +135,7 @@ private:
 	void recompute(const std::vector<int> &shards, int32_t start);
 	int32_t recompute_from(int32_t made) const;
 	void poll();
+	std::vector<int> to_ask_of(const std::vector<char> &due) const;
 	// The last stage's step in this attempt as the client knows it, the view `v` taken in: Get's bound and the kept
 	// line go by it, and its polls tell it to the nodes. The greatest it has heard of in the attempt (NodeView::last_step):
 	// it never goes down while a node that told it leaves the view, and it is at least what every node in the view says

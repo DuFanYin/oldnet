@@ -1,5 +1,5 @@
 // A node's directory (Tell): what it has of the other nodes' records, as far as nodes use them (the shard each is on,
-// whether it is ready, the record's version); what it heard from each is its contacts (Contacts, transport.h). Used
+// whether it is ready, the record's version); what it heard from each is its contacts (Contacts, contacts.h). Used
 // only to decide whom to ask and whom to tell; nothing in it is agreed on.
 //
 // The nodes ready on a shard are asked for on every tick, for every request: they are kept in a list by
@@ -57,7 +57,7 @@ struct Directory {
 	int groups() const { return (lay.N + DIGEST_GROUP - 1) / DIGEST_GROUP; }
 	uint64_t version_of(int x, uint64_t own) const { return x == self ? own : entries[x].version; }	// of node x's record, as here
 	uint64_t digest(int g, uint64_t own) const;			// of the versions it has of group g's nodes
-	std::vector<char> versions(const std::vector<int> &gs, uint64_t own) const;	// of groups gs' nodes (REC_VERSIONS)
+	std::vector<GroupVersions> versions(const std::vector<int> &gs, uint64_t own) const;	// of groups gs' nodes (REC_VERSIONS)
 	int digest_to();		// the node told its digest this poll period (at least two nodes)
 	// of the groups whose digests differ, those one datagram's REC_VERSIONS holds, from the k-th on (so that, when
 	// more differ than fit, the next answer starts elsewhere); answered: from where the last answer to a digest ended

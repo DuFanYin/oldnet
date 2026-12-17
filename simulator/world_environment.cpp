@@ -145,6 +145,7 @@ void Machine::to_protocol(std::function<void()> fn)
 {
 	if (core_free()) {
 		fn();
+		w.after_event(*this);
 		return;
 	}
 	for_core.push_back(std::move(fn));
@@ -167,6 +168,7 @@ void Machine::drain_core()
 			std::function<void()> fn = std::move(for_core.front());
 			for_core.pop_front();
 			fn();
+			w.after_event(*this);
 		}
 		drain_core();
 	});

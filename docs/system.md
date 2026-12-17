@@ -65,7 +65,7 @@ The C++ has four parts, each with a single concern:
 | `runtime/` | runs the protocol and the model in real processes on a real network | |
 | `simulator/` | runs a whole network in one process, with a simulated network and compute | |
 
-Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has programs that check and measure the model, and `tests/` has the tests. Each of the five folders is a namespace of its own (`base`, `model`, `protocol`, `runtime`, `simulator`; not nested by subfolder): a header names what it uses of another with that namespace (`protocol::Msg`), and a `.cpp` file may use the namespaces it includes (`using namespace protocol;`); `tools/` and `tests/` have none of their own, and `main()` is global. Includes are written from the repository's root (`"protocol/node/node.h"`); `tests/layers.py` checks that each folder includes only the folders under it. Each part's directory has a `CMakeLists.txt` listing its own sources and the parts it uses; the one at the root holds what they share and builds everything into `build/`. `ctest` in `build/` runs the tests.
+Under them, `base/` has a few helpers every part uses. Beside them, `tools/` has programs that check and measure the model, and `tests/` has the tests. Each of the five folders is a namespace of its own (`base`, `model`, `protocol`, `runtime`, `simulator`; not nested by subfolder): a header names what it uses of another with that namespace (`protocol::Msg`), and a `.cpp` file may use the namespaces it includes (`using namespace protocol;`); `tools/` and `tests/` have none of their own, and `main()` is global. Includes are written from the repository's root (`"protocol/node/node.h"`); `tests/layers.py` checks that each folder includes only the folders under it, and that a header field whose meaning depends on the kind of message is read only through `protocol/msg.h`. Each part's directory has a `CMakeLists.txt` listing its own sources and the parts it uses; the one at the root holds what they share and builds everything into `build/`. `ctest` in `build/` runs the tests.
 
 ### base/: helpers for every part (headers only)
 
@@ -127,29 +127,33 @@ The protocol has three actors, the nodes, a request's client and its requester, 
 
 #### protocol/node/: a node
 
-A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-on-a-node-and-on-a-client)). A thing's state is private: only its own methods change it. A request's things read only what they are given and send nothing; the rules read and write them and send; the core takes the events and calls them in order, and alone calls the compute side. The files are in one line, each including only those below it (`tests/layers.py`); here from the top.
+A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-on-a-node-and-on-a-client)). A thing's state is private: only its own methods change it. A request's things read only what they are given and send nothing; the rules read and write them and send; the core takes the events and calls them in order, and alone calls the compute side. The files are in one line, each including only those below it (`tests/layers.py`, which groups them by what of the protocol each is); here from the top.
 
 | file | what |
 |---|---|
+| `node_checks.h`, `node_checks.cpp` | the node's invariants (`NodeChecks`), checked after every event by the simulation and the tests |
 | `node.h`, `node.cpp` | the node, the core (`Node`): the events in, the tick, a request's life. Its other files go by the kind of event: `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp` (a value that came, the values kept), `node_compute.cpp` (computing a step), `node_states.cpp` (whole states and checkpoints) |
 | `pulling.h`, `pulling.cpp` | asking for the values a request waits for, in the one order (`Pulling`) |
 | `bulk_pulling.h`, `bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a whole state's pieces a window at a time, whom a checkpoint is asked of, a whole state asked of the nodes of the shard (`BulkPulling`) |
 | `pull_serving.h`, `pull_serving.cpp` | answering a pull, and giving a whole state (`PullServing`) |
 | `pushing.h`, `pushing.cpp` | sending what the node made to those who will need it, and a checkpoint's copies to its storers (`Pushing`) |
 | `prompt_admission.h`, `prompt_admission.cpp` | how many requests stage 0 lets into their prompt at once (`PromptAdmission`) |
-| `membership.h`, `membership.cpp` | where the node is: its shard (none while its device holds a client) and the shard whose weights it has, its record and telling it, an assignment's checks, loading, whether it can be spared for a client's role (`Membership`) |
-| `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: who pushes what to whom, where its state comes from, what it waits for |
+| `own_record.h`, `own_record.cpp` | the node's own record, from where it is and each request, and telling it (`OwnRecord`) |
+| `pushers.h`, `pushers.cpp` | who pushes what a shard makes to whom, and whether a node is catching up, by the records (`pushes_by_record` and the rest) |
+| `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: where its state comes from, what it waits for |
 | `request_clients.h` | a request's clients as a node knows them (`RequestClients`): when one was last heard of, the age the node's messages pass on, the request's expiry, the clients heard here; the node's place in the order of succession, and when it takes the role over |
-| `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the snapshot being taken (`PendingSnapshot`), the checkpoint taken and its copies (`Checkpointing`), a whole state given (`StateTransfer`), where its own state comes from (`StateRecovery`) |
-| `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
+| `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the checkpoint taken and its copies (`Checkpointing`), a whole state given (`StateTransfer`), where its own state comes from (`StateRecovery`) |
+| `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state and the snapshot being taken of it (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
 | `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens and where each went (`KeptValues`), promises (`Promises`), receivers shown late (`LateReceivers`) |
 | `peer_progress.h`, `peer_progress.cpp` | how far the others are in a request: their records of it, the last stage's step (`PeerProgress`) |
 | `value_wait.h`, `value_wait.cpp` | what a request waits for: values coming in pieces (`IncomingValues`), the nodes asked (`AskedPeers`), the wait and its missing values (`ValueWait`, `MissingValue`) |
+| `membership.h`, `membership.cpp` | where the node is: its shard (none while its device holds a client) and the shard whose weights it has, an assignment's checks, loading, whether it can be spared for a client's role (`Membership`) |
 | `node_facts.h` | the node's facts as a request's things and the rules read them (`NodeFacts`, made by `Membership`): its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts, and the one order |
 | `stored_checkpoints.h`, `stored_checkpoints.cpp` | the checkpoints the node's storage holds, and those being read (`StoredCheckpoints`) |
-| `transport.h`, `transport.cpp` | getting there: one message, a value in pieces, through a third node, at the pace of the node's link (`Transport`); when each node and client was heard from (`Contacts`) |
+| `transport.h`, `transport.cpp` | getting there: one message, a value in pieces, through a third node, at the pace of the node's link (`Transport`) |
+| `contacts.h`, `contacts.cpp` | when each node and client was heard from, and sent to, and through whom (`Contacts`) |
 | `directory.h`, `directory.cpp` | the other nodes' records it has, and the exchange that keeps directories alike (`Directory`) |
-| `node_log.h`, `node_log.cpp` | the node's log and counts (`NodeLog`, `NodeCounts`) |
+| `node_log.h`, `node_log.cpp` | the node's log and counts (`NodeLog`, `NodeCounts`), and the trace of its transitions when its driver asks for one |
 | `node_clock.h` | now, and the earliest time something is due (`NodeClock`) |
 | `value_roles.h`, `value_roles.cpp` | who makes each value, who pushes it to whom, and what each shard takes, from the value's name and the layout (`ValueRoles`) |
 
@@ -183,12 +187,12 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 | `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`), the device that holds clients (`ClientRoleHost`) |
 | `order.h` | the one order in which a node picks whom to ask for something (`ask_order`) |
 | `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces (made, or described for sending from the value's bytes: `PieceRun`) and putting it back together (one buffer the pieces are copied into as they come: `IncomingValue`) |
-| `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other |
+| `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other, and how an answer goes back (`answer_way`), a node's and a client's alike |
 | `link.h`, `link.cpp` | a node's network link and how full it is in each direction |
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores; what an endpoint's number stands for (a node, a device's client endpoint, or a requester) |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`) |
 | `request_steps.h`, `request_steps.cpp` | how a request's tokens are cut into steps |
-| `msg.h`, `msg.cpp` | the messages and the values' names |
+| `msg.h`, `msg.cpp` | the messages and the values' names; what each kind of message means by a header field, read and written only through the views here (`tests/layers.py` checks that nothing else in the protocol, the runtime or the simulator does), and the packing of each kind's data |
 | `wire.h` | the wire format and the TCP connection's behaviour, shared by the runtime and the simulator |
 
 ### runtime/: the protocol in real processes

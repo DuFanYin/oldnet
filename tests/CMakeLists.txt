@@ -1,7 +1,8 @@
 # tests/: ctest's tests, the unit tests and the simulation's scenarios (a few minutes)
 
 add_executable(protocol-tests protocol/main.cpp protocol/layout_msg.cpp protocol/directory.cpp protocol/client.cpp
-               protocol/node.cpp protocol/checkpoints.cpp protocol/relay.cpp protocol/pieces.cpp protocol/client_role.cpp)
+               protocol/node.cpp protocol/checkpoints.cpp protocol/relay.cpp protocol/pieces.cpp protocol/client_role.cpp
+               protocol/node_checks.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 

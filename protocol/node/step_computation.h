@@ -78,7 +78,7 @@ public:
 	int32_t done() const { return done_; }		// the last step done (-1: the empty state)
 	int32_t n_past() const { return n_past_; }	// the position after it
 	uint32_t version() const { return version_; }
-	// catching up (NodeRequest::catching_up): it took a state, and has not begun a step since whose input it did not
+	// catching up (catching_up, pushers.h): it took a state, and has not begun a step since whose input it did not
 	// pull whole; caught_up: it has, and its record has not said so yet (the next record it tells its neighbours does)
 	bool catching_up() const { return catching; }
 	bool caught_up() const { return caught; }
@@ -129,6 +129,13 @@ public:
 		pulled = NO_STATE;
 	}
 
+	// The snapshot of it being taken by the compute side, for a checkpoint or for a whole state asked for: one at a time,
+	// between two steps; the request goes on once it is in, or has come to nothing (the state went). Forgetting the state
+	// does not end it: what the compute side gives back of it does.
+	bool snapshot_pending() const { return snapshot_; }
+	void snapshot_begins() { snapshot_ = true; }
+	void snapshot_ends() { snapshot_ = false; }
+
 private:
 	friend struct ::ProtocolTest;
 	bool held_ = false;
@@ -137,6 +144,7 @@ private:
 	uint32_t version_ = 0;
 	bool catching = false, caught = false;
 	int32_t pulled = NO_STATE;	// the last step whose input it pulled whole
+	bool snapshot_ = false;
 };
 
 // What an all-reduce puts on its busiest node (a pusher), whole or in slices: its link's bytes each way, each piece with

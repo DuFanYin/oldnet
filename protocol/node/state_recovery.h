@@ -1,6 +1,6 @@
 // A request's state across faults, at this node (docs/protocol.md, "Checkpoints", and state transfer): what this node
 // saves and gives of it, so that a node without a usable state can get one, and how it gets one itself. A snapshot the
-// compute side takes (PendingSnapshot) is a checkpoint (Checkpointing) or a whole state for the nodes of the shard that
+// compute side takes (ShardState::snapshot_pending) is a checkpoint (Checkpointing) or a whole state for the nodes of the shard that
 // asked for it (StateTransfer, the giver's side); a node without a usable state takes the farthest it can get
 // (StateRecovery). The checkpoints its storage holds are the node's (StoredCheckpoints), and the common checkpoint the
 // client's and the node's alike (CommonCheckpoint); the core puts them all to work (node_states.cpp).
@@ -26,19 +26,6 @@
 struct ProtocolTest;
 
 namespace protocol {
-
-// The snapshot being taken by the compute side (PendingSnapshot): one at a time, between two steps, for a checkpoint
-// or for a whole state asked for; the request goes on once it is in.
-class PendingSnapshot {
-public:
-	bool pending() const { return pending_; }
-	void begins() { pending_ = true; }
-	// in, or come to nothing (the state went)
-	void ends() { pending_ = false; }
-
-private:
-	bool pending_ = false;
-};
 
 // Checkpointing, as a node of the request's shard (Checkpointing; "Checkpoints": The checkpoint, Take and keep): the
 // step whose checkpoint the snapshot being taken is for; and, this node its shard's pusher, its checkpoints' copies to

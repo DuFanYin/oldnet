@@ -1,6 +1,7 @@
 // Unit tests of the protocol's pure parts: a request's steps, the packing of the
 // messages, and the client's two decisions (Assign, Recompute) on given records. What needs nodes exchanging messages
-// is the simulation's (simulate --suite, --random). Exits 1 on the first failure.
+// is the simulation's (simulate --suite, --random). A CHECK that fails is said at once and the tests run on; at the end
+// how many failed, and exit 1 if any did.
 //
 // The tests are by part, a file each; this is their table, run in order.
 #include <cstdio>
@@ -11,6 +12,7 @@ using namespace base;
 using namespace protocol;
 
 int checks = 0;
+int failures = 0;
 
 // layout_msg.cpp
 void test_layout();
@@ -93,6 +95,7 @@ void test_start_with_checkpoints();
 // relay.cpp
 void test_link();
 void test_relay_direct();
+void test_answer_way();
 void test_relay_client();
 void test_relay_heard();
 void test_client_relay();
@@ -108,6 +111,8 @@ void test_over_told();
 void test_client_roles();
 void test_requester();
 void test_request_lost();
+// node_checks.cpp
+void test_node_checks();
 // pieces.cpp
 void test_pieces();
 void test_pulls_by_piece();
@@ -228,6 +233,7 @@ int main()
 	test_push_new_pusher();
 	test_common_attempt();
 	test_relay_direct();
+	test_answer_way();
 	test_relay_heard();
 	test_relay_client();
 	test_relay_heard_client();
@@ -263,6 +269,11 @@ int main()
 	test_client_roles();
 	test_requester();
 	test_request_lost();
+	test_node_checks();
+	if (failures) {
+		printf("protocol-tests: %d of %d checks failed\n", failures, checks);
+		return 1;
+	}
 	printf("protocol-tests: %d checks passed\n", checks);
 	return 0;
 }

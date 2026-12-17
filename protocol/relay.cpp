@@ -59,10 +59,17 @@ bool Contact::relay_due(const Settings &set, uint64_t now, uint64_t since, bool 
 	return true;
 }
 
+AnswerWay answer_way(const ReturnPath &asker, const Settings &set, const std::function<bool(int)> &relay_due)
+{
+	if (!asker.straight() && asker.via != asker.src && set.relay)
+		return AnswerWay{ asker.via, true, false };
+	return AnswerWay{ asker.src, false, set.direct_both_ways && relay_due(asker.src) };
+}
+
 // m to be passed on to endpoint `to`, in w: a K_RELAY of the endpoint that sends it
 Msg relay_wrap(Msg &&w, int to, const Msg &m)
 {
-	w.h.pos = to;
+	set_relay_to(w.h, to);
 	w.h.req_id = m.h.req_id;	// what goes to a client names its request (ClientRoles: a device's clients told apart)
 	w.data = pack_inner(m);
 	return std::move(w);

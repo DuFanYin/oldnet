@@ -73,6 +73,11 @@ struct NodeNetwork {
 	// waits for that time (NodeClock::reached). Without it they go, and are taken, at the node's ticks alone.
 	virtual void wake_at(uint64_t /*t*/) {}
 	virtual void log(const std::string &line) = 0;
+	// The trace: one line for each transition of the protocol's state (where a node is, a request's life on it, its
+	// state, a dead end, the client's role, a client's decisions), for whoever follows a run step by step and checks
+	// it against the specification. Nothing is decided by it, and nothing is made for it unless tracing() says so.
+	virtual bool tracing() const { return false; }
+	virtual void trace(const std::string & /*line*/) {}
 };
 
 // What the protocol gives a step waiting at an all-reduce (ComputeSide::allreduce_in), the sum made as base/reduce.h says:

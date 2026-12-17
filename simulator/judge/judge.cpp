@@ -140,7 +140,7 @@ void Judge::assigned(int node, int was_on, int by)
 void Judge::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t, int>> &last_of) const
 {
 	const Node &me = *nodes[node].protocol;
-	if (m.h.to == me.membership().shard())
+	if (assign_of(m.h).shard == me.membership().shard())
 		return;
 	for (const auto &[k, c] : me.requests()) {
 		uint64_t top = 0;

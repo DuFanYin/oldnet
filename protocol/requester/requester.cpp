@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 #include <string>
 
 #include "protocol/order.h"
@@ -77,14 +76,13 @@ void Requester::token_msg(const Msg &m, int src)
 {
 	const ValueName n = value_name(m.h);
 	const int k = n.step - (M - 1);
-	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || m.data.size() < 4)
+	const int32_t tok = token_in(m.data);
+	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || tok == NO_TOKEN)
 		return;
 	if (lay.is_client(src)) {
 		client_ = src;
 		client_heard = now_;
 	}
-	int32_t tok;
-	memcpy(&tok, m.data.data(), 4);
 	const CollectedTokens::Came c = tokens_.came(k, tok, now_);
 	char buf[160];
 	if (!c.fresh) {

@@ -19,6 +19,11 @@ std::vector<std::string> Judge::verify() const
 		bad.push_back("... " + std::to_string(sim.wrong.size()) + " lines logged WRONG");
 	for (const std::string &p : problems)
 		bad.push_back(p);
+	// every node's invariants, after each event (World::after_event)
+	for (size_t i = 0; i < sim.broken.size() && i < 5; i++)
+		bad.push_back(sim.broken[i]);
+	if (sim.n_broken > 5)
+		bad.push_back("... " + std::to_string(sim.n_broken) + " invariants broken");
 	// every request: its requester has all its tokens, the reference's; every client's are the reference's
 	std::map<uint32_t, uint64_t> attempt;
 	auto same = [&](uint32_t k, const std::vector<int32_t> &out, const char *whose, int e) {

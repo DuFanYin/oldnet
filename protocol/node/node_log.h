@@ -74,6 +74,9 @@ public:
 	NodeLog(int id, NodeNetwork &net) : id(id), net(net) {}
 	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	void vlogf(const char *fmt, va_list ap);
+	// a trace line (NodeNetwork::trace), made only while the network traces: its kind, then its fields as key=value
+	bool tracing() const { return net.tracing(); }
+	void tracef(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 private:
 	const int id;

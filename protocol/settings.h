@@ -30,7 +30,7 @@ struct Settings {
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int early_partials_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
 	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes)
-	int slice_pushers = 2;		// ... a slice of an all-reduce, at least (NodeRequest::pushers_of)
+	int slice_pushers = 2;		// ... a slice of an all-reduce, at least (pushers_of, pushers.h)
 	// an all-reduce goes in slices where they save time: a slice of each partial sum to each shard of the stage,
 	// which adds its slice of all and gives the stage that (V_PARTIAL), where a node's all-reduce ends this much
 	// sooner than with the partial sums whole: its link's bytes, its core's datagrams, a trip more for the slices'

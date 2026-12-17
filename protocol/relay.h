@@ -78,6 +78,19 @@ std::vector<int> relays_to(const Layout &lay, const Settings &set, int self, int
 			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears = {});
 
+// How an answer to a question goes, the same for a node's (Transport::answer) and a client's (Client::answer): the way its
+// question came, through the node that passed it on (wrapped: a K_RELAY to `to`, which passes it on to the asker);
+// one to a question that came directly goes directly, and also through others (`others`) when relay_due(asker) says
+// so with direct_both_ways, as a question would: across a one-way fault the asker's question comes directly, the
+// answer does not go back directly, and a copy of the question that came through others may not be answered (what was
+// sent for the first is on its way). relay_due is asked only then (asking it counts as relaying: Contact::relay_due).
+struct AnswerWay {
+	int to = -1;
+	bool wrapped = false;
+	bool others = false;
+};
+AnswerWay answer_way(const ReturnPath &asker, const Settings &set, const std::function<bool(int)> &relay_due);
+
 // its messages
 Msg relay_wrap(Msg &&w, int to, const Msg &m);
 bool relay_unwrap(const Msg &w, Msg &inner);

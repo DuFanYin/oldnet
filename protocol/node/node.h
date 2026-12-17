@@ -15,7 +15,7 @@
 //   keep the values it made for steps_kept steps                         (kept_values.h, node_values.cpp)
 //   pull: lacking a value for a while, it pulls it by name; pulled from, it gives the value or its
 //      record                                                                   (pulling.h, pull_serving.h)
-//   tell its record every poll period to its neighbours, and to whoever asks                (membership.h)
+//   tell its record every poll period to its neighbours, and to whoever asks                (own_record.h)
 //   follow the attempt: it takes a greater attempt of a request, starting from the attempt's start: the
 //      empty state, or the checkpoint of that step (a request's life, node.cpp; where a state comes from:
 //      node_states.cpp)
@@ -29,10 +29,11 @@
 //
 // A node is three kinds of code. Its things each hold their own state, which only their own methods write, and
 // conclude from it: the node's own (its clock, log and counts, its directory, contacts and transport, the checkpoints
-// its storage holds, its membership, how many prompts it holds at once) and each request's (NodeRequest,
-// node_request.h: what it waits for and was given, what it keeps, how far the others are, its steps, its state across
-// faults), which are pure: they read what they are given and send nothing. The rules Pushing, PullServing and Pulling
-// hold no state: they read and write a request's things and send. The core, Node, below, is the node itself: it takes
+// its storage holds, where it is: Membership, how many prompts it holds at once, its own record) and each request's
+// (NodeRequest, node_request.h: what it waits for and was given, what it keeps, how far the others are, its steps, its
+// state across faults, and who pushes it: pushers.h), which are pure: they read what they are given and send nothing.
+// The rules Pushing, PullServing, BulkPulling and Pulling hold no state: they read and write a request's things and
+// send. The core, Node, below, is the node itself: it takes
 // the events and orders each one's calls, holds a request's life and the processes that run across a request's
 // things (a value taken, a step begun and done, a state taken, a snapshot made), and alone calls the compute side.
 // Its files go by the kind of event: node.cpp (events in, the tick, a request's life), node_records.cpp (records
@@ -56,6 +57,7 @@
 #include "protocol/node/node_log.h"
 #include "protocol/node/bulk_pulling.h"
 #include "protocol/node/node_request.h"
+#include "protocol/node/own_record.h"
 #include "protocol/node/prompt_admission.h"
 #include "protocol/node/pull_serving.h"
 #include "protocol/node/pulling.h"
@@ -72,11 +74,12 @@ class Node {
 public:
 	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st, ClientRoleHost &h)
 		: lay(l), link(k), set(s), id(id), net(n), cmp(c), store(st), client_host(h), log(id, n), directory_(l, id), contacts_(l, s),
-		  membership_(lay, set, id, clock_, log, counts_, directory_, contacts_, transport_, checkpoints_, cmp, store, requests_),
+		  membership_(lay, set, id, clock_, log, counts_, directory_, contacts_, cmp, store),
 		  transport_(lay, link, set, id, net, clock_, contacts_, directory_, membership_.shard()),
 		  checkpoints_(store, transport_, counts_, log, clock_, set, lay, id, membership_.shard()),
-		  pushing_(membership_.facts(), link, net, counts_, transport_, checkpoints_, membership_),
-		  pull_serving(membership_.facts(), link, counts_, transport_, checkpoints_, membership_, pushing_),
+		  own_record_(lay, set, id, clock_, membership_, directory_, contacts_, checkpoints_, transport_, requests_),
+		  pushing_(membership_.facts(), link, net, counts_, transport_, checkpoints_, own_record_),
+		  pull_serving(membership_.facts(), link, counts_, transport_, checkpoints_, own_record_, pushing_),
 		  bulk_pulling_(membership_.facts(), link, counts_, log, transport_, checkpoints_, down_),
 		  pulling_(membership_.facts(), counts_, log, transport_, pushing_, bulk_pulling_, down_)
 	{
@@ -124,6 +127,7 @@ public:
 	// by its own methods, which the core and the rules alone call; a test sets what no event sets through ProtocolTest)
 	const std::map<uint32_t, NodeRequest> &requests() const { return requests_; }
 	const Membership &membership() const { return membership_; }
+	const OwnRecord &own_record() const { return own_record_; }
 	const NodeCounts &counts() const { return counts_; }
 	const Directory &directory() const { return directory_; }
 	const StoredCheckpoints &checkpoints() const { return checkpoints_; }
@@ -162,10 +166,11 @@ private:
 	Directory directory_;
 	Contacts contacts_;	// what this node heard from each node and client, and sent it (Transport's)
 	std::map<uint32_t, NodeRequest> requests_;	// a request's things are written by their own methods (node_request.h)
-	Membership membership_;	// where it is: its shard, readiness, load; its record
+	Membership membership_;	// where it is: its shard, readiness, load
 	Transport transport_;
 	Downlink down_{ link, set };	// its link down: what came on it lately, the trips of the pieces it asked (BulkPulling's)
 	StoredCheckpoints checkpoints_;	// those its storage holds
+	OwnRecord own_record_;	// what it says of itself, told
 	PromptAdmission admission_{ requests_, set };	// prompts_at_once
 	Pushing pushing_;
 	PullServing pull_serving;
@@ -194,11 +199,16 @@ private:
 	void waits_dropped(NodeRequest &c);
 
 	// ---- Records, assignments and the client's role (node_records.cpp): taken into the directory, each request's part
-	// into its PeerProgress (learn); the directory's anti-entropy; an assignment, refused or taken (move_to); the shard
-	// left (what goes with it, and the neighbours before told after: leaving_shard, told_moved); the client's role taken
-	// over when due, and held no more
+	// into its PeerProgress (learn); an earlier life of this node learnt from them, and its neighbours told; the
+	// directory's anti-entropy; an assignment, refused or taken (move_to); the shard left (what goes with it, and the
+	// neighbours before told after: leaving_shard, told_moved); the client's role taken over when due, and held no more.
+	// The usable states it knows of each request, for Membership's guard and spare: its own (peers: and its peers' in the
+	// request's attempt)
 	void record_msg(const Msg &m, const ReturnPath &from);
+	void record_in(const Msg &m, const ReturnPath &from, uint16_t why);
 	void learn(int x, int32_t shard, bool ready, uint64_t version);
+	void learnt_self(uint64_t seen);
+	std::vector<StayingNode> usable_states(bool peers) const;
 	void versions_due();
 	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
@@ -220,6 +230,7 @@ private:
 	void keep_value(NodeRequest &c, const ValueName &n, Msg &&m);
 	bool piece_in(NodeRequest &c, const ValueName &n, Msg &m, const ReturnPath &from);
 	bool takes(const NodeRequest &c, const ValueName &n, const Msg &m) const;
+	bool early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const;
 	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine);
 	void values_dropped(NodeRequest &c, bool all);
 	void trim_due(NodeRequest &c);

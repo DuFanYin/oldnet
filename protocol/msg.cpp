@@ -470,4 +470,119 @@ bool unpack_inner(const std::vector<char> &d, Msg &m)
 	return true;
 }
 
+std::vector<char> pack_hidden(int32_t M, int32_t last, const std::vector<int32_t> &tokens, const std::vector<char> &bytes)
+{
+	WireWriter w;
+	w.put<int32_t>(M);
+	w.put<int32_t>(last);
+	for (int32_t tok : tokens)
+		w.put<int32_t>(tok);
+	w.d.insert(w.d.end(), bytes.begin(), bytes.end());
+	return std::move(w.d);
+}
+
+bool hidden_shape(const std::vector<char> &d, int32_t &M, int32_t &last)
+{
+	if (d.size() < 8)
+		return false;
+	memcpy(&M, d.data(), 4);
+	memcpy(&last, d.data() + 4, 4);
+	return true;
+}
+
+bool hidden_of(const std::vector<char> &d, int32_t T, std::vector<int32_t> &tokens, std::vector<char> *bytes)
+{
+	if (T < 0 || d.size() < 8 + (size_t)T * 4)
+		return false;
+	const size_t head = 8 + (size_t)T * 4;
+	tokens.resize(T);
+	if (T)
+		memcpy(tokens.data(), d.data() + 8, (size_t)T * 4);
+	if (bytes)
+		bytes->assign(d.begin() + (ptrdiff_t)head, d.end());
+	return true;
+}
+
+std::vector<char> pack_records_of(const std::vector<RecordOf> &rs)
+{
+	WireWriter w;
+	w.put<int32_t>((int32_t)rs.size());
+	for (const RecordOf &r : rs) {
+		w.put<int32_t>(r.node);
+		w.put<int32_t>(r.shard);
+		w.put<uint32_t>(r.ready);
+		w.put<uint64_t>(r.version);
+	}
+	return std::move(w.d);
+}
+
+std::vector<RecordOf> unpack_records_of(const std::vector<char> &d)
+{
+	WireReader r(d);
+	const int32_t k = r.get<int32_t>();
+	std::vector<RecordOf> rs;
+	for (int i = 0; i < k && r.left >= 20; i++) {
+		RecordOf x;
+		x.node = r.get<int32_t>();
+		x.shard = r.get<int32_t>();
+		x.ready = r.get<uint32_t>() != 0;
+		x.version = r.get<uint64_t>();
+		rs.push_back(x);
+	}
+	return rs;
+}
+
+std::vector<char> pack_digest(const std::vector<uint64_t> &digests)
+{
+	WireWriter w;
+	for (uint64_t g : digests)
+		w.put<uint64_t>(g);
+	return std::move(w.d);
+}
+
+bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t> &digests)
+{
+	WireReader r(d);
+	digests.clear();
+	for (int g = 0; g < groups; g++) {
+		digests.push_back(r.get<uint64_t>());
+		if (!r.ok)
+			return false;
+	}
+	return true;
+}
+
+std::vector<char> pack_versions(const std::vector<GroupVersions> &gs)
+{
+	WireWriter w;
+	w.put<int32_t>((int32_t)gs.size());
+	for (const GroupVersions &g : gs) {
+		w.put<int32_t>(g.group);
+		for (uint64_t v : g.versions)
+			w.put<uint64_t>(v);
+	}
+	return std::move(w.d);
+}
+
+bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs)
+{
+	WireReader r(d);
+	gs.clear();
+	const int groups = (N + DIGEST_GROUP - 1) / DIGEST_GROUP;
+	const int32_t n = r.get<int32_t>();
+	for (int i = 0; i < n && r.ok; i++) {
+		GroupVersions g;
+		g.group = r.get<int32_t>();
+		if (!r.ok || g.group < 0 || g.group >= groups)
+			return false;
+		for (int x = g.group * DIGEST_GROUP; x < std::min(N, (g.group + 1) * DIGEST_GROUP); x++) {
+			g.versions.push_back(r.get<uint64_t>());
+			if (!r.ok)
+				return false;
+		}
+		gs.push_back(std::move(g));
+	}
+	return true;
+}
+
 }	// namespace protocol

@@ -86,6 +86,8 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		// the run
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--verbose") o.verbose = true;
+		else if (a == "--no-checks") o.checks = false;
+		else if (a == "--trace" && i + 1 < args.size()) o.trace = args[++i];
 		else if (a == "--judge") o.judge = true;
 		else if (a == "--no-judge") o.judge = false;
 		else if (a == "--twice") o.twice = true;

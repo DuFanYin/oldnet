@@ -74,6 +74,14 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		return r;
 	}
 	sim.verbose = o.verbose && print;
+	sim.checks = o.checks;
+	std::unique_ptr<FILE, int (*)(FILE *)> trace(nullptr, fclose);
+	if (!o.trace.empty() && print) {
+		trace.reset(fopen(o.trace.c_str(), "a"));
+		sim.trace_file = trace.get();
+		if (trace)
+			fprintf(trace.get(), "# seed %llu\n", (unsigned long long)seed);
+	}
 	Judge judge(sim, o.judge, [o, seed] { return build(o, seed); });
 	sim.watcher = &judge;
 	auto request_done = [&](uint32_t k) {
@@ -109,10 +117,10 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			const DirectoryEntry &e = sim.nodes[y].protocol->directory()[x];
 			const Node &p = *sim.nodes[x].protocol;
 			if (e.version > p.membership().version() ||
-			    (e.version == p.membership().version() && (e.shard != p.membership().shard() || e.ready != p.membership().ready() || e.counter > p.membership().counter()))) {
+			    (e.version == p.membership().version() && (e.shard != p.membership().shard() || e.ready != p.membership().ready() || e.counter > p.own_record().counter()))) {
 				char b[200];
 				snprintf(b, sizeof(b), "node %d has a record of node %d of an earlier life (%llx, told %u times; its own %llx, %u)",
-					 y, x, (unsigned long long)e.version, e.counter, (unsigned long long)p.membership().version(), p.membership().counter());
+					 y, x, (unsigned long long)e.version, e.counter, (unsigned long long)p.membership().version(), p.own_record().counter());
 				r.problems.push_back(b);
 				k++;
 			}

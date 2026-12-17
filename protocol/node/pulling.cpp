@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "protocol/node/node_request.h"
+#include "protocol/node/pushers.h"
 #include "protocol/order.h"
 #include "protocol/relay.h"
 
@@ -68,64 +69,99 @@ bool Pulling::dead_end(const NodeRequest &c, const ValueName &n) const
 	return c.wait.dead_end(n, v, node.directory, node.roles());
 }
 
-// A value that has been made in this attempt already, as this node knows: the last stage has
-// done its step, or the record of a node of the stage that makes it, or of a later stage, says that
-// node has done the step (a token: the last stage makes it). Its pushes are behind it. A partial sum
-// of an all-reduce that a node of this stage, computing that step, said has its sum: its pushes are behind
-// it too (they missed a node that comes to the front of a step that stopped half done, or one its
-// pusher did not know of yet: each all-reduce before is waited for otherwise); so is each slice of its sum. A
-// slice of shard q's partial sum whose all-reduce's slice of the sum that q's nodes make is here (or coming): they had
-// it. And this stage's input of a step whose all-reduce a node of this stage told of: that node had it. And a value
-// that a node making it has passed (made_by): it made it before what came from it. The head's input of a step whose
-// partial sum of the head a node asked this one for: the node that asked made it (it is of the stage's partner, in
-// its head's all-reduce).
+// A value that has been made in this attempt already, as this node knows: its pushes are behind it. The evidence, each
+// below: a node asked this one for its partial sum of the head (head_input_asked); a node of this stage said the
+// all-reduce has its sum (allreduce_told); a node making it passed it (passed_by_maker); the slice of the sum is here
+// (sum_slice_here); a node of this stage told of the step's all-reduce (input_told_of); the last stage, or a node of the
+// stage that makes it or of a later one, has done the step (done_by_records).
 // "Its pushes are behind it" holds of the nodes that push it here. With one domain, or of a value that goes one by
 // one, the same nodes push it to every taker. In several domains a value that goes by multicast is pushed to each
-// domain by the shard's pusher there (NodeRequest::pushes_to): another domain's copy makes the same value and does
+// domain by the shard's pusher there (pushes_to, pushers.h): another domain's copy makes the same value and does
 // not push it here, and it may be ahead of this domain's by any number of all-reduces. Of such a value only what
-// shows that a node pushing it here made it counts: its own progress (made_by, which has the all-reduces it said it
-// had done), its record's step, its asking for this node's partial sum of the head. Not what tells of no node (the
-// all-reduces a node of the stage said it had done, as one number; the last stage's step): taken from another
-// domain, it would have every node of a domain behind ask for every such value as soon as it waits for it, before
-// its own domain's push came, from the domain ahead, whose answers tell of the next all-reduce done, and so on.
-// Without it such a value is asked for after its wait (ValueWait::wait_of).
+// shows that a node pushing it here made it counts (by_pushers: counts_for): its own progress (made_by, which has the
+// all-reduces it said it had done), its record's step, its asking for this node's partial sum of the head. Not what
+// tells of no node (the all-reduces a node of the stage said it had done, as one number; the last stage's step):
+// taken from another domain, it would have every node of a domain behind ask for every such value as soon as it waits
+// for it, before its own domain's push came, from the domain ahead, whose answers tell of the next all-reduce done,
+// and so on. Without it such a value is asked for after its wait (ValueWait::wait_of).
 bool Pulling::made(const NodeRequest &c, const ValueName &n) const
 {
+	const bool by_pushers = node.lay.several_domains() && node.roles().multicast(n);
+	return head_input_asked(c, n, by_pushers) || (!by_pushers && allreduce_told(c, n)) || passed_by_maker(c, n, by_pushers) ||
+	       sum_slice_here(c, n) || input_told_of(c, n) || done_by_records(c, n, by_pushers);
+}
+
+// node x's evidence counts of value n: of one only its pushers' count (by_pushers), only if x pushes it here
+bool Pulling::counts_for(const NodeRequest &c, const ValueName &n, bool by_pushers, int x) const
+{
+	return !by_pushers || pusher_of(c, x, n, node);
+}
+
+// The head's input of a step whose partial sum of the head a node asked this one for: the node that asked made it (it
+// is of the stage's partner, in its head's all-reduce)
+bool Pulling::head_input_asked(const NodeRequest &c, const ValueName &n, bool by_pushers) const
+{
+	if (!node.roles().head_input(n))
+		return false;
+	for (const auto &[p, by] : c.promises.all())
+		if (ValueRoles::head_partial(p) && p.step == n.step)
+			for (const auto &[x, ask] : by)
+				if (counts_for(c, n, by_pushers, x))
+					return true;
+	return false;
+}
+
+// A partial sum of an all-reduce that a node of this stage, computing that step, said has its sum (so each slice of its
+// sum): its pushes are behind it too. They missed a node that comes to the front of a step that stopped half done, or
+// one its pusher did not know of yet: each all-reduce before is waited for otherwise.
+bool Pulling::allreduce_told(const NodeRequest &c, const ValueName &n) const
+{
+	return ValueRoles::of_allreduce(n) && n.step == c.peers.told_step() && n.allreduce < c.peers.told_allreduces();
+}
+
+// A value that a node making it has passed (made_by: n's place in the making order once, PeerProgress::passed): it made
+// it before what came from it
+bool Pulling::passed_by_maker(const NodeRequest &c, const ValueName &n, bool by_pushers) const
+{
 	const ValueRoles r = node.roles();
-	const bool by_pushers = node.lay.several_domains() && r.multicast(n);	// only its pushers' evidence counts
-	auto counts = [&](int x) { return !by_pushers || c.pusher_of(x, n, node); };
-	if (r.head_input(n))
-		for (const auto &[p, by] : c.promises.all())
-			if (ValueRoles::head_partial(p) && p.step == n.step)
-				for (const auto &[x, ask] : by)
-					if (counts(x))
-						return true;
-	if (!by_pushers && ValueRoles::of_allreduce(n) && n.step == c.peers.told_step() &&
-	    n.allreduce < c.peers.told_allreduces())
-		return true;
-	if (const int64_t o = r.order(n); o >= 0)	// (PeerProgress::passed, n's place in the making order once)
+	if (const int64_t o = r.order(n); o >= 0)
 		for (const auto &[x, by] : c.peers.made())
-			if (o < by && r.makes(node.directory[x].shard, n) && counts(x))
+			if (o < by && r.makes(node.directory[x].shard, n) && counts_for(c, n, by_pushers, x))
 				return true;
-	if (n.kind == V_PARTIAL && n.slice && n.at >= 0 && n.at < node.lay.S) {
-		const ValueName s{ V_SUM, n.allreduce, node.lay.stage(n.at), n.step, (uint8_t)(node.lay.rank(n.at) + 1) };
-		if (c.kept.has(s) || c.incoming.has(s))
-			return true;
-	}
-	// a node of this stage told of an all-reduce of step s: it had the stage's input of step s (at stage 0, the
-	// token of step s - 1)
+	return false;
+}
+
+// A slice of shard q's partial sum whose all-reduce's slice of the sum that q's nodes make is here (or coming): they had
+// it
+bool Pulling::sum_slice_here(const NodeRequest &c, const ValueName &n) const
+{
+	if (n.kind != V_PARTIAL || !n.slice || n.at < 0 || n.at >= node.lay.S)
+		return false;
+	const ValueName s{ V_SUM, n.allreduce, node.lay.stage(n.at), n.step, (uint8_t)(node.lay.rank(n.at) + 1) };
+	return c.kept.has(s) || c.incoming.has(s);
+}
+
+// This stage's input of a step whose all-reduce a node of this stage told of: that node had it (at stage 0, the token of
+// the step before)
+bool Pulling::input_told_of(const NodeRequest &c, const ValueName &n) const
+{
 	const int32_t g0 = node.shard >= 0 ? node.lay.stage(node.shard) : -1;
-	if ((n.kind == V_TOKEN && g0 == 0 && n.step < c.peers.told_step()) ||
-	    (n.kind == V_HIDDEN && g0 > 0 && n.at == g0 - 1 && n.step <= c.peers.told_step()))
-		return true;
-	const int32_t g = r.made_stage(n);
+	return (n.kind == V_TOKEN && g0 == 0 && n.step < c.peers.told_step()) ||
+	       (n.kind == V_HIDDEN && g0 > 0 && n.at == g0 - 1 && n.step <= c.peers.told_step());
+}
+
+// The last stage has done its step, or the record of a node of the stage that makes it, or of a later stage, says that
+// node has done the step (a token: the last stage makes it)
+bool Pulling::done_by_records(const NodeRequest &c, const ValueName &n, bool by_pushers) const
+{
+	const int32_t g = node.roles().made_stage(n);
 	if (g < 0)
 		return false;
 	if (!by_pushers && c.peers.top(c.attempt) >= n.step)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= n.step && node.directory[x].shard >= 0 &&
-		    node.lay.stage(node.directory[x].shard) >= g && counts(x))
+		    node.lay.stage(node.directory[x].shard) >= g && counts_for(c, n, by_pushers, x))
 			return true;
 	return false;
 }
@@ -185,7 +221,7 @@ void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m
 
 // What is missing of value t (a value waited for as pulled: pulled_as) is lost, by what came after it from the
 // nodes that send it to this node: every node pieces of it came from, and every node that pushes it by the records
-// (a slice: Settings::slice_pushers, NodeRequest::pushers_of; a copy from one may still come when another's is
+// (a slice: Settings::slice_pushers, pushers_of; a copy from one may still come when another's is
 // lost), made it and has passed it, none being the node it was last pulled from (its answer leaves when the pull
 // comes), and one of them is known to have. That node (which has it), or -1. Passed: something it made after t came from it (made_by), or it said
 // straight that it has t, none of it on its way from it (said_has): it says so only once its push of t here has left
@@ -206,7 +242,7 @@ int Pulling::sender_passed(const NodeRequest &c, const ValueName &t) const
 	}
 	if (const int32_t q = node.roles().sender(t); q >= 0) {
 		for (int x : node.directory.holders(q))
-			if (c.pusher_of(x, t, node)) {
+			if (pusher_of(c, x, t, node)) {
 				if (!sent_all(x))
 					return -1;
 				if (by < 0)
@@ -316,7 +352,7 @@ void Pulling::ask_one(NodeRequest &c, const ValueName &grp, std::vector<int> &xs
 			if (!c.asked.pulled(x))
 				answering.push_back(x);
 		one = node.ask_order(answering.empty() ? std::move(xs) : std::move(answering), name_key(grp), has,
-				[&](int x) { return c.pushes_here(x, grp.kind == V_HIDDEN, node); }).front();
+				[&](int x) { return pushes_here(c, x, grp.kind == V_HIDDEN, node); }).front();
 		c.wait.ask_for(grp, one);
 	}
 	for (auto &[x, wants] : by)
@@ -342,7 +378,7 @@ void Pulling::send_pulls(NodeRequest &c, const std::map<int, std::vector<PullIte
 			}
 		counts.pulls++;
 		Msg m = transport.msg(K_PULL, c.id, c.attempt, c.clients.age(now));
-		m.h.aux = ms_field(waited);
+		set_waited(m.h, waited);
 		m.data = pack_wants(wants);
 		if (pieces)
 			c.asked.pulled_now(x, now);
@@ -357,7 +393,7 @@ void Pulling::send_pulls(NodeRequest &c, const std::map<int, std::vector<PullIte
 // or has no usable state, or neither (it has not got there, or it only takes the value as input too). A node that has
 // the value and does not give it now says so: it has it (the pieces are pulled from one node that has it), or it is on
 // its way from it (aux: 1 + the milliseconds it is on its way from there at most).
-void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool usable, const std::vector<ValueName> &names, int32_t aux)
+void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool usable, const std::vector<ValueName> &names, int32_t coming)
 {
 	const uint64_t now = node.now();
 	const int src = from.src;
@@ -371,9 +407,9 @@ void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool 
 			continue;
 		PullReply a = NOT_YET;
 		uint64_t until = 0;
-		if (bits & NAME_COMING) {	// aux: 1 + the milliseconds it is on its way from there at most
+		if (bits & NAME_COMING) {	// coming: the milliseconds it is on its way from there at most (-1: not said)
 			a = COMING;
-			until = now + (uint64_t)std::max(ms_said(aux), 0) * 1000000 + ms_ns(node.set.quiet_ms);
+			until = now + (uint64_t)std::max(coming, 0) * 1000000 + ms_ns(node.set.quiet_ms);
 			// On its way: of what comes in pieces from that node, the pieces asked wait on its link up (node_states.cpp)
 			if (ValueRoles::bulk(n))
 				c.incoming.giver_told(n, src, until);
@@ -445,6 +481,8 @@ void Pulling::round(NodeRequest &c)
 			if (c.wait.stuck() || !dead_end(c, n))
 				continue;
 			c.wait.stuck_at(now);
+			log.tracef("dead-end req=%u step=%d kind=%d allreduce=%d slice=%d at=%d attempt=%llu", c.id, n.step, n.kind,
+				   n.allreduce, n.slice, n.at, (unsigned long long)c.attempt);
 			log.logf("request %u: a dead end at step %d (attempt %llu): value %d.%d%s of %d, the last stage at %d", c.id, n.step,
 			     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce,
 			     n.slice ? (" slice " + std::to_string(n.slice - 1)).c_str() : "", n.at, c.peers.top(c.attempt));
@@ -560,7 +598,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 		return;
 	}
 	const std::vector<int> order =
-		node.ask_order(std::move(can), name_key(t), has, [&](int x) { return c.pushes_here(x, n.kind == V_HIDDEN, node); });
+		node.ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes_here(c, x, n.kind == V_HIDDEN, node); });
 	PullItem w;
 	if (k)
 		w = k->want(t, !rest);

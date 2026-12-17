@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "protocol/node/node_request.h"
+#include "protocol/node/pushers.h"
 #include "protocol/relay.h"
 
 using namespace base;
@@ -22,7 +23,7 @@ BulkPulling::Holders BulkPulling::ask_holders(const NodeRequest &c, std::vector<
 						const std::function<bool(int)> &again) const
 {
 	Holders h;
-	for (int x : node.ask_order(std::move(can), key, has, [&](int x) { return c.pushes_here(x, true, node); }))
+	for (int x : node.ask_order(std::move(can), key, has, [&](int x) { return pushes_here(c, x, true, node); }))
 		if (tried.count(x) || again(x))
 			h.ask.push_back(x);
 		else if (!enough) {
@@ -134,7 +135,7 @@ void BulkPulling::ask_pieces(std::map<uint32_t, NodeRequest> &requests)
 		counts.repaired_bytes += (uint64_t)lost * (uint64_t)link.datagram_max;
 		counts.bulk_asks++;
 		Msg m = transport.msg(K_PULL, t.c->id, t.c->attempt, t.c->clients.age(now));
-		m.h.aux = ms_field(0);
+		set_waited(m.h, 0);
 		m.data = pack_wants({ w });
 		// the way its pieces come: straight, or through the node that passes them on (the giver answers the way
 		// the ask came): one copy of the ask and of its answer
@@ -201,6 +202,7 @@ void BulkPulling::tick(std::map<uint32_t, NodeRequest> &requests)
 void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
 {
 	c.recovery.dead_found(n.step, c.wait.missing(n));
+	log.tracef("dead-end req=%u checkpoint=%d shard=%d attempt=%llu", c.id, n.step, n.at, (unsigned long long)c.attempt);
 	log.logf("request %u: its shard's checkpoint at step %d is at a dead end (attempt %llu), the last stage at %d",
 	     c.id, n.step, (unsigned long long)attempt_count(c.attempt), c.top());
 }
@@ -223,7 +225,7 @@ void BulkPulling::ask_state(NodeRequest &c)
 	if (node.set.state_transfer && node.clock.reached(c.recovery.t_asked() + c.recovery.gap()) && !c.state_coming(node)) {
 		c.recovery.asked(now, node.set);
 		Msg q = transport.msg(K_STATE_REQ, c.id, c.attempt, c.clients.age(now));
-		q.h.step = (uint32_t)(c.state.held() ? c.state.done() : NO_STATE);	// only a state farther on is of use
+		set_asker_done(q.h, c.state.held() ? c.state.done() : NO_STATE);	// only a state farther on is of use
 		for (int x : state_asked(c))
 			transport.ask_to(x, Msg(q));
 	}

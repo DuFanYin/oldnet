@@ -290,8 +290,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	// (relayed_from): only that it does, the simulation having no addresses
 	if (m.h.type == K_RELAY) {
 		const int c = relayed_from(m);
-		m.h.aux = is_node(from) && !is_node(c) && hosts.knows(from, c) ? 1 : 0;
-		m.h.aux2 = 0;
+		set_carried(m.h, Carried{ is_node(from) && !is_node(c) && hosts.knows(from, c) ? 1 : 0, 0 });
 	}
 	if (to == from || device(to) == device(from)) {	// handed back (the runtime posts it to its own loop), or within
 							// a device

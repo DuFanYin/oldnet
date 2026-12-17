@@ -2,7 +2,7 @@
 // step the last stage has done as told, what came from them straight (how far each has made: made_by; of this stage,
 // the all-reduces told), and who asked this node for a state. What is concluded of them alone is here: the last
 // stage's step, whether a node has made or has a value. Who pushes what a shard makes reads this node's own state of
-// the request too, and is the request's (NodeRequest::pushes_by_record and the rest).
+// the request too, and is the request's (pushes_by_record and the rest: pushers.h).
 // A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
@@ -83,7 +83,7 @@ public:
 	// what came straight from node x shows it has made every value before point o of the making order: the point
 	// it had shown before (-1: none), if o is beyond it; else nothing
 	std::optional<int64_t> made_by(int x, int64_t o);
-	// node x asked this node for a state, now: it is catching up (NodeRequest::catching_up) until a record of it taken
+	// node x asked this node for a state, now: it is catching up (catching_up, pushers.h) until a record of it taken
 	// later says otherwise
 	void state_asked_by(int x, uint64_t now) { state_asked[x] = now; }
 	// the state goes: what it heard of how far the others are in this state's steps

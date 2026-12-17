@@ -11,17 +11,19 @@
 #include "protocol/client/client.h"
 #include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
+#include "protocol/node/pushers.h"
 #include "protocol/requester/requester.h"
 #include "protocol/succession.h"
 
-extern int checks;	// CHECKs passed (main.cpp)
+extern int checks;	// CHECKs run (main.cpp)
+extern int failures;	// ... of them failed: each said as it fails, the tests run on, and main says how many at the end
 
 #define CHECK(c)                                                                     \
 	do {                                                                         \
 		checks++;                                                            \
 		if (!(c)) {                                                          \
+			failures++;                                                  \
 			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); \
-			exit(1);                                                     \
 		}                                                                    \
 	} while (0)
 
@@ -102,6 +104,19 @@ struct ProtocolTest {
 	static protocol::Contacts &contacts(protocol::Node &n) { return n.contacts_; }
 	static protocol::Directory &directory(protocol::Node &n) { return n.directory_; }
 	static protocol::Membership &membership(protocol::Node &n) { return n.membership_; }
+	static protocol::OwnRecord &own_record(protocol::Node &n) { return n.own_record_; }
+	// where it is (Membership), set as a test needs it, against what its events would make: to break its invariants
+	// (NodeChecks)
+	static protocol::Membership::Weights &phase(protocol::Membership &m) { return m.phase_; }
+	static int &weights(protocol::Membership &m) { return m.weights_; }
+	static int &shard(protocol::Membership &m) { return m.shard_; }
+	static bool &ready(protocol::Membership &m) { return m.ready_; }
+	static std::set<uint32_t> &clients(protocol::Membership &m) { return m.clients_held; }
+	// ... and of a request: the step being computed (StepComputation), catching up (ShardState)
+	static bool &computing(protocol::StepComputation &s) { return s.on_; }
+	static int32_t &computing_step(protocol::StepComputation &s) { return s.step_; }
+	static bool &catching(protocol::ShardState &s) { return s.catching; }
+	static bool &caught(protocol::ShardState &s) { return s.caught; }
 	static protocol::StoredCheckpoints &checkpoints(protocol::Node &n) { return n.checkpoints_; }
 	static void drop_state(protocol::Node &n, protocol::NodeRequest &c, bool all = false) { n.drop_state(c, all); }
 	// a request's client (Client), set as a test needs it: its time, without an event; what it heard from node x and
@@ -119,19 +134,33 @@ struct ProtocolTest {
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; gone_ms is four of them
 
-// what node n concludes of the records of request c, as n is in it (NodeRequest, Membership::facts): whether n, or node x
+// what node n concludes of the records of request c, as n is in it (pushers.h, Membership::facts): whether n, or node x
 // (its output: output), pushes by them; whether node x is catching up
 inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return c.pushes_by_record(n.id, false, -1, -1, n.membership().facts());
+	return protocol::pushes_by_record(c, n.id, false, -1, -1, n.membership().facts());
 }
 inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c, int x, bool output)
 {
-	return c.pushes_by_record(x, output, -1, -1, n.membership().facts());
+	return protocol::pushes_by_record(c, x, output, -1, -1, n.membership().facts());
 }
 inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c, int x)
 {
-	return c.catching_up(x, n.membership().facts());
+	return protocol::catching_up(c, x, n.membership().facts());
+}
+// ... and of its own state of c: whether it is usable; where n takes it from now, of the checkpoints its storage holds;
+// whether n pulls a checkpoint to take (NodeRequest::best_source, fetching)
+inline bool usable(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return c.usable(n.membership().facts());
+}
+inline protocol::StateRecovery::Source best_source(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return c.best_source(n.checkpoints().of(c.id), n.membership().facts());
+}
+inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return c.fetching(n.checkpoints().of(c.id), n.membership().facts());
 }
 constexpr uint64_t MS = 1000000;
 
@@ -218,9 +247,10 @@ struct Scene {
 	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
 	void tell(uint64_t t, int n, const protocol::NodeRecord &r, uint16_t why = protocol::REC_POLL, int to = -1, uint32_t polls_late = 0)
 	{
-		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 1, c.polls().poll_no() - polls_late, 0, 0);
-		m.h.flags = why;
-		m.h.to = to;
+		protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 1, 0, 0, 0);
+		protocol::set_why(m.h, why);
+		protocol::set_echo(m.h, c.polls().poll_no() - polls_late);
+		protocol::set_refused(m.h, to);
 		m.h.src = n;
 		m.data = protocol::pack_record(r);
 		c.message(t, std::move(m));
@@ -417,9 +447,8 @@ inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, i
 // a client's assignment of a node to `shard`, the node's record at version `version` seen
 inline protocol::Msg assign_msg(int shard, uint64_t version, int src, const std::vector<protocol::StayingNode> &keep)
 {
-	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_ASSIGN, 0, 0, -1, 0);
-	m.h.to = shard;
-	m.h.attempt = version;
+	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_ASSIGN, 0, 0, 0, 0);
+	protocol::set_assign(m.h, protocol::Assignment{ shard, version, -1 });
 	m.h.src = src;
 	m.data = protocol::pack_keep(keep);
 	return m;
@@ -428,14 +457,14 @@ inline protocol::Msg assign_msg(int shard, uint64_t version, int src, const std:
 // why a record that a node sent was told, the HEARD bit aside
 inline uint16_t why_of(const protocol::Msg &m)
 {
-	return (uint16_t)(m.h.flags & ~protocol::HEARD);
+	return protocol::why_of(m.h);
 }
 
 // node src's record, told for `why` (REC_*); one to a client names its request (req_id)
 inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::REC_PERIODIC, uint32_t req_id = 0)
 {
 	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, req_id, 0, 0, 0);
-	m.h.flags = why;
+	protocol::set_why(m.h, why);
 	m.h.src = src;
 	m.data = protocol::pack_record(r);
 	return m;
@@ -468,26 +497,11 @@ inline protocol::Msg state_from(int src, int q, uint64_t attempt, int32_t step, 
 
 // other nodes' records passed on by node src (REC_OF): for each, the node, its shard, whether it is
 // ready and the record's version
-struct PassedOn {
-	int node;
-	int32_t shard;
-	bool ready;
-	uint64_t version;
-};
-
-inline protocol::Msg passed_on_msg(const std::vector<PassedOn> &recs, int src)
+inline protocol::Msg passed_on_msg(const std::vector<protocol::RecordOf> &recs, int src)
 {
-	protocol::WireWriter w;
-	w.put<int32_t>((int32_t)recs.size());
-	for (const PassedOn &p : recs) {
-		w.put<int32_t>(p.node);
-		w.put<int32_t>(p.shard);
-		w.put<uint32_t>(p.ready);
-		w.put<uint64_t>(p.version);
-	}
 	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_RECORD, 0, 0, 0, 0);
-	m.h.flags = protocol::REC_OF;
+	protocol::set_why(m.h, protocol::REC_OF);
 	m.h.src = src;
-	m.data = std::move(w.d);
+	m.data = protocol::pack_records_of(recs);
 	return m;
 }

@@ -152,16 +152,16 @@ uint64_t Directory::digest(int g, uint64_t own) const
 	return d;
 }
 
-std::vector<char> Directory::versions(const std::vector<int> &gs, uint64_t own) const
+std::vector<GroupVersions> Directory::versions(const std::vector<int> &gs, uint64_t own) const
 {
-	WireWriter w;
-	w.put<int32_t>((int32_t)gs.size());
+	std::vector<GroupVersions> out;
 	for (int g : gs) {
-		w.put<int32_t>(g);
+		GroupVersions v{ g, {} };
 		for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++)
-			w.put<uint64_t>(version_of(x, own));
+			v.versions.push_back(version_of(x, own));
+		out.push_back(std::move(v));
 	}
-	return std::move(w.d);
+	return out;
 }
 
 int Directory::digest_to()

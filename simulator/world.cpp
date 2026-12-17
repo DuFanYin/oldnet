@@ -67,10 +67,12 @@ void World::start_node(int n)
 		t.attempt = std::max(t.attempt, c.attempt());
 	};
 	nd.protocol = std::make_unique<Node>(lay, link, set, n, *nd.io, *nd.roles);
+	nd.invariants.restart();
 	std::vector<StoredCheckpoint> checkpointed;
 	for (const auto &[k, v] : nd.store.flash)
 		checkpointed.push_back(StoredCheckpoint{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
 	nd.protocol->start(now, nd.incarnation, nd.store.shards, checkpointed);
+	after_event(nd);
 	// a tick in its turn of the core, which is charged the node's life since the last (two ticks at most: none while
 	// it was stopped)
 	struct Ticker {
@@ -250,7 +252,7 @@ void World::tally(const Msg &m)
 	by_kind[m.h.type]++;
 	bytes += m.data.size();
 	if (m.h.type == K_RECORD) {
-		auto &r = records[m.h.flags & ~HEARD];
+		auto &r = records[why_of(m.h)];
 		r.first++;
 		r.second += sizeof(MsgHeader) + m.data.size();
 	}
@@ -285,7 +287,7 @@ void World::takes_now(int to, Msg &&m)
 	const int from = m.h.src;
 	WorldNode &nd = nodes[lay.device_of(to)];
 	nd.charge(core_cost.in);
-	if (m.h.type == K_RELAY && m.h.aux) {	// the address of the requester whose message it passes on (FakeNetwork::send)
+	if (m.h.type == K_RELAY && carried_of(m.h).port) {	// the address of the requester whose message it passes on (FakeNetwork::send)
 		const int c = relayed_from(m);
 		if (net.is_endpoint(c) && lay.is_requester(c))
 			nd.requesters_known.insert(c);
@@ -303,7 +305,7 @@ void World::takes_now(int to, Msg &&m)
 		const Msg *assign = nullptr;
 		if (m.h.type == K_ASSIGN)
 			assign = &m;
-		else if (m.h.pos == to && unpack_inner(m.data, inner) && inner.h.type == K_ASSIGN) {
+		else if (relay_to(m.h) == to && unpack_inner(m.data, inner) && inner.h.type == K_ASSIGN) {
 			assign = &inner;
 			by = inner.h.src;
 		}
@@ -577,6 +579,38 @@ void World::freeze()
 				c->simulation.no_recompute = true;
 				c->simulation.hold_done = true;
 			}
+}
+
+// After each event of node n's process: its node's invariants, and its device holding the clients its node holds the
+// role of, no more and no fewer
+void World::after_event(Machine &m)
+{
+	if (!checks || !m.protocol)
+		return;
+	WorldNode &nd = nodes[m.id];
+	std::vector<std::string> bad = nd.invariants.check(*m.protocol);
+	const std::set<uint32_t> &roles = m.protocol->membership().clients();
+	bool same = m.roles && m.roles->clients().size() == roles.size();
+	if (same)
+		for (const auto &[r, c] : m.roles->clients())
+			same = same && roles.count(r) > 0;
+	if (!same)
+		bad.push_back("node " + std::to_string(m.id) + ": invariant: its device holds " +
+			      std::to_string(m.roles ? m.roles->clients().size() : 0) + " clients, not those of the " +
+			      std::to_string(roles.size()) + " requests its node holds the client's role of");
+	for (std::string &b : bad) {
+		n_broken++;
+		if (broken.size() < 20) {
+			char t[32];
+			snprintf(t, sizeof(t), "%.3f ", now / 1e9);
+			broken.push_back(t + b);
+		}
+	}
+}
+
+void World::trace(int endpoint, const std::string &line)
+{
+	fprintf(trace_file, "%.6f %d %s\n", now / 1e9, endpoint, line.c_str());
 }
 
 }	// namespace simulator

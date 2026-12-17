@@ -321,13 +321,25 @@ The code follows the nouns of this page. It has three kinds of code:
 
 `tests/layers.py` keeps them in one line: a file includes only the files below it, so a thing reads only what is below it, and the rules and the core are on top.
 
+What the code does is seven things, and that line groups a node's files by them (`ORDER` in `tests/layers.py`, a comment to each group):
+
+1. **Names**: what a value is, who makes it, who takes it, what stands for it; the messages (`msg.h`, `ValueRoles`, the layout).
+2. **A value's life on a node**: wanted, coming, kept, dropped; a dead end (`ValueWait`, `IncomingValues`, `KeptValues`, `StoredCheckpoints`, `Pulling`, `PullServing`).
+3. **Getting there**: who pushes, pieces and parity, the link's pace, asking through a third node (`Transport`, `pushers.h`, `Pushing`, `BulkPulling`, `relay.h`). A push is a hint: what is right depends on none of it, only on what gets there.
+4. **The state chain**: a shard's state after step i - 1 and step i's input make step i; where a state comes from; checkpoints (`ShardState`, `StepComputation`, `StateRecovery`, `Checkpointing`, `StateTransfer`).
+5. **Evidence**: a node's own record, the others' records, who heard whom, how far each is (`OwnRecord`, `Directory`, `Contacts`, `PeerProgress`).
+6. **Where a node is**: its shard, and who holds a request's client (`Membership`, `RequestClients`, `succession.h`).
+7. **Decisions**: the client's view, Assign, Recompute (`protocol/client/`).
+
+The dependencies go one way: names at the bottom; evidence uses names; where a node is uses evidence; getting there uses evidence (whom to ask, through whom); a value's life uses evidence and getting there; the state chain uses values; the decisions reach the nodes only by messages.
+
 Three more rules keep them so. A thing's conclusions read its own state; a conclusion that reads several of a request's things is the request's own (`NodeRequest`'s). What a request's things and the rules read of the node they read through one `NodeFacts`, made once with the node, whose fields follow it. A fact that follows from one thing's state as it changes is kept by that thing's transitions (how far the last stage is, kept by `PeerProgress` as the records come, never lower in an attempt when one goes, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold and the least step of one, kept by `KeptValues` as values come and go, since every event measures them and a walk would grow with what a node keeps; the plan of the all-reduce being computed, made by `StepComputation` where the all-reduce's shape is set, and which of the values it gathers are kept and their bytes, kept by `KeptValues` as values come and go for the names the plan gives it when it is made (`StepComputation`'s transitions are given the values kept), since every value that comes reads them; how far each sender of a value coming in pieces has passed, kept by `IncomingValue` as its pieces come); a fact that takes work across things is worked out where a conclusion uses it, not ahead for every caller. A thing or a rule holds only the references it uses, and a function makes one decision.
 
 **A node's own things**, one each (`protocol/node/`):
 
 | thing | code | what it is |
 |---|---|---|
-| membership | `Membership` | the node's shard (none while its device holds a client) and whether it is ready; the shard whose weights it has and whether they are loaded; the clients its device holds; its incarnation, its record and its telling; loading a shard; whether it can be spared for a client's role |
+| membership | `Membership` | where the node is: its shard (none while its device holds a client) and whether it is ready; the shard whose weights it has and their phase (loading, loaded, or a home shard that failed to load waiting to load again); the clients its device holds; its incarnation; loading a shard; an assignment's checks; whether it can be spared for a client's role. It reads no request: the core hands it the usable states its checks need |
 | directory | `Directory` | the others' records it has, and the exchange that keeps every node's directory alike |
 | contacts | `Contacts` | when each node and client was last heard from, and sent to |
 | transport | `Transport` | a message on its way: whole, in pieces, through a third node, at the pace of the node's link |
@@ -337,13 +349,14 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | log and counts | `NodeLog`, `NodeCounts` | what the node writes and what it counts |
 | prompts at once | `PromptAdmission` | how many requests stage 0 lets into their prompt at once |
 | a value's roles | `ValueRoles` | who makes each value, who pushes it to whom, what each shard takes: from the value's name and the layout |
+| its own record | `OwnRecord` | what the node says of itself, from where it is and from each request, and its telling: every poll period to its neighbours, to a node that became ready, in answer to a client's poll; a "no" to a pull carries it too. Above a request's things (it reads each request), below the rules (which say "no" with it) |
 
-**A request's things on a node**, one each per request. `NodeRequest` holds them, and draws the conclusions that read several of them: who pushes what to whom and whether a node is catching up, where the state comes from (`best_source`, `fetching`, `takes_state`), and what the request waits for (`wanted`).
+**A request's things on a node**, one each per request. `NodeRequest` holds them, and draws the conclusions that read several of them: where the state comes from (`best_source`, `fetching`, `takes_state`), and what the request waits for (`wanted`). Who pushes what to whom, and whether a node is catching up, read a request's things too, but are of getting there, not of what the request needs: they are functions of their own (`pushers.h`: `pushes_by_record`, `pushes_to`, `pushed_by`, `pusher_of`, `catching_up`), which only what is changed for speed changes.
 
 | thing | code | what it is |
 |---|---|---|
 | the request's shape | `RequestShape` | the request, and how it is cut into steps: the prompt's steps and the last step |
-| the shard's state | `ShardState` | the state the compute side holds, after which step, and whether it is catching up |
+| the shard's state | `ShardState` | the state the compute side holds, after which step, whether it is catching up, and the snapshot of it being taken (one at a time, for a checkpoint or for a whole state) |
 | the step being computed | `StepComputation` | the step on the compute side and its all-reduces (`AllreducePlan`) |
 | the head's rows | `HeadRows` | on a stage before the last, the head's rows it computes for the last stage |
 | values kept | `KeptValues` | the values and tokens it made or took, where each went, and how long each stays; the bytes they hold |
@@ -358,7 +371,6 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | recovering a state | `StateRecovery` | where its state comes from: the holders it was told of, the dead ends, the whole state it asked for |
 | checkpointing | `Checkpointing` | the checkpoint being taken, and the copies pushed to its storers |
 | state transfer | `StateTransfer` | a whole state it gives to a node of its shard |
-| the snapshot being taken | `PendingSnapshot` | one at a time, for a checkpoint or for a whole state |
 
 **The rules and the core:**
 
@@ -369,6 +381,7 @@ Three more rules keep them so. A thing's conclusions read its own state; a concl
 | pulling | `Pulling` | asks for the values a request waits for, in the one order |
 | pulling in bulk | `BulkPulling` | asks for a checkpoint's or a whole state's pieces a window at a time, at the node's pace; whom a checkpoint is asked of; asks the nodes of its shard for a whole state |
 | the node | `Node` | the core (`node.h`); its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
+| the node's invariants | `NodeChecks` | what must hold of a node after every event, checked by whoever drives it (the simulation, the tests); it reads the node and decides nothing |
 
 **A client's things** (`protocol/client/`):
 

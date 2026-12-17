@@ -59,8 +59,6 @@ struct NodeRequest {
 	ValueWait wait;
 	AskedPeers asked;
 	IncomingValues incoming;
-	// the snapshot being taken, for a checkpoint or for a whole state asked for
-	PendingSnapshot snapshot;
 	// the whole state given to the nodes of its shard that asked (state transfer)
 	StateTransfer transfer;
 	// its clients: when one was last heard of, and those heard here (the age a message from this node says)
@@ -85,19 +83,6 @@ struct NodeRequest {
 	// its record says (RequestStatus::tokens); those tokens (a client it starts has them: ClientStart)
 	int32_t tokens_held() const;
 	std::vector<int32_t> tokens_in_order() const;
-
-	// Who pushes what a shard makes, by the records and this node's own state (docs/protocol.md, "Pushing"; why each is
-	// so: node_request.cpp). Node x is catching up; x pushes what its shard makes (output: what the stage hands on and
-	// the checkpoints), one of at most `most` (-1: Settings::pushers), of the shard's nodes in `domain` (-1: all); how
-	// many nodes of a shard push value n; x pushes n to node y; of the takers, those x pushes n to; x pushes what its
-	// shard makes to the takers of its own domain at least (its link up busy so); x pushes n to this node.
-	bool catching_up(int x, const NodeFacts &node) const;
-	bool pushes_by_record(int x, bool output, int most, int domain, const NodeFacts &node) const;
-	static int pushers_of(const ValueName &n, const Settings &set);
-	bool pushes_to(int x, const ValueName &n, int y, const NodeFacts &node) const;
-	std::vector<int> pushed_by(int x, const ValueName &n, const std::vector<int> &takers, const NodeFacts &node) const;
-	bool pushes_here(int x, bool output, const NodeFacts &node) const;
-	bool pusher_of(int x, const ValueName &n, const NodeFacts &node) const;
 
 	// Where its state comes from (Get, state transfer; held: the checkpoints the node's storage holds of the request).
 	// Where it takes its state from now (StateRecovery::Source); whether it pulls a checkpoint to take (one whose state

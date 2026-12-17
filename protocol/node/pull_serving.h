@@ -16,8 +16,8 @@ namespace protocol {
 class PullServing {
 public:
 	PullServing(const NodeFacts &node, const Link &link, NodeCounts &counts, Transport &transport, StoredCheckpoints &checkpoints,
-		    Membership &membership, Pushing &pushing)
-		: node(node), link(link), counts(counts), transport(transport), checkpoints(checkpoints), membership(membership),
+		    OwnRecord &own, Pushing &pushing)
+		: node(node), link(link), counts(counts), transport(transport), checkpoints(checkpoints), own(own),
 		  pushing(pushing)
 	{
 	}
@@ -46,6 +46,8 @@ private:
 		uint64_t until;
 	};
 	void answer_item(NodeRequest &c, const PullItem &w, PullAnswer &a);
+	bool answer_bulk(NodeRequest &c, const PullItem &w, PullAnswer &a);
+	bool answer_kept(NodeRequest &c, const PullItem &w, PullAnswer &a);
 	void give_value(NodeRequest &c, const PullItem &w, const ValueName &vn, bool made_here, PullAnswer &a);
 	void answer(const PullAnswer &a, Msg &&m, bool reliable);
 	void say_not(const NodeRequest &c, const PullAnswer &a);
@@ -55,7 +57,7 @@ private:
 	NodeCounts &counts;
 	Transport &transport;
 	StoredCheckpoints &checkpoints;
-	Membership &membership;		// a record to say no with (next_record)
+	OwnRecord &own;			// a record to say no with (next_record)
 	Pushing &pushing;
 };
 

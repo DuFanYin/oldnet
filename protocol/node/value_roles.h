@@ -31,7 +31,7 @@ public:
 	// a partial sum of the head's all-reduce, of any shard
 	static bool head_partial(const ValueName &n) { return n.kind == V_PARTIAL && n.allreduce == HEAD_ALLREDUCE; }
 	// what a stage hands on and a checkpoint: pushed by its shard's highest-numbered candidate (the rest by the
-	// lowest-numbered: NodeRequest::pushes_by_record)
+	// lowest-numbered: pushes_by_record, pushers.h)
 	static bool output(const ValueName &n) { return n.kind == V_HIDDEN || n.kind == V_CHECKPOINT; }
 
 	// the last stage's input to the head, as a node of a stage before the last takes it

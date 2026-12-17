@@ -65,7 +65,7 @@ bool ShardState::catch_up_begins()
 // partial sums. In slices (of what is added: a partial sum after its own bytes): a pusher sends a slice of its partial
 // sum to each node of each other shard (ceil(N / S) a shard at most) and its slice of the sum, its own bytes before
 // it, once (a multicast); a node takes in a slice of each other shard's partial sum and each other slice of the sum,
-// from each of the shard's nodes that push a slice (NodeRequest::pushers_of).
+// from each of the shard's nodes that push a slice (pushers_of, pushers.h).
 AllreduceLoad allreduce_load(const Layout &lay, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
 {
 	const int P = lay.P, per_shard = (lay.N + lay.S - 1) / lay.S;
@@ -252,14 +252,8 @@ Value StepComputation::value_made(std::vector<char> &&d, uint64_t now) const
 
 Value StepComputation::value_handed_on(const std::vector<char> &hidden, const RequestShape &shape, uint64_t now) const
 {
-	WireWriter w;
-	w.put<int32_t>(shape.M());
-	w.put<int32_t>(shape.last());
-	for (int32_t tok : tokens_)
-		w.put<int32_t>(tok);
-	w.d.insert(w.d.end(), hidden.begin(), hidden.end());
 	Value v;
-	v.data = std::move(w.d);
+	v.data = pack_hidden(shape.M(), shape.last(), tokens_, hidden);
 	v.pos = pos_;
 	v.T = T_;
 	v.final = final_;

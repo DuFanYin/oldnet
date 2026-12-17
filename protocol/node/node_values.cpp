@@ -12,7 +12,6 @@
 #include "protocol/node/node.h"
 
 #include <algorithm>
-#include <cstring>
 
 using namespace base;
 
@@ -22,10 +21,7 @@ void Node::value_in(NodeRequest &c, Msg &&m, const ReturnPath &from)
 {
 	const ValueName n = value_name(m.h);
 	if (n.kind == V_TOKEN) {
-		int32_t tok = NO_TOKEN;
-		if (m.data.size() >= 4)
-			memcpy(&tok, m.data.data(), 4);
-		set_token(c, n.step, tok, made_in_attempt(m.h) ? m.h.attempt : 0, false);
+		set_token(c, n.step, token_in(m.data), made_in_attempt(m.h) ? m.h.attempt : 0, false);
 		advance(c);
 		return;
 	}
@@ -47,12 +43,9 @@ void Node::value_in(NodeRequest &c, Msg &&m, const ReturnPath &from)
 	}
 	if (!piece_in(c, n, m, from))
 		return;
-	if (n.kind == V_HIDDEN && m.data.size() >= 8) {	// what a stage hands on says the request's shape
-		int32_t M, last;
-		memcpy(&M, m.data.data(), 4);
-		memcpy(&last, m.data.data() + 4, 4);
+	int32_t M, last;
+	if (n.kind == V_HIDDEN && hidden_shape(m.data, M, last))	// what a stage hands on says the request's shape
 		shape_in(c, M, last);
-	}
 	keep_value(c, n, std::move(m));
 	head_next(c);
 	advance(c);
@@ -131,7 +124,7 @@ bool Node::takes(const NodeRequest &c, const ValueName &n, const Msg &m) const
 		return !c.kept.has(n) && takes_head_input(c, n.step);
 	if (!c.state.held() || c.kept.has(n))
 		return false;
-	const int k = KeptValues::keep_of(n.step, m.h.T, c.shape.M(), set);
+	const int k = KeptValues::keep_of(n.step, value_step(m.h).T, c.shape.M(), set);
 	if (n.step <= c.state.done() || n.step > c.state.done() + k + 1)	// of a step done, nothing is taken
 		return false;
 	if (n.kind == V_HIDDEN)
@@ -146,12 +139,17 @@ bool Node::takes(const NodeRequest &c, const ValueName &n, const Msg &m) const
 		return false;
 	if (n.kind == V_PARTIAL && c.computing.on() && n.step == c.computing.step() && (int)n.allreduce == c.computing.adding())
 		return false;
-	// A partial sum (a slice of one, of the sum) that came before its all-reduce is kept only while there is room:
-	// the next all-reduce's always; of the all-reduces beyond, Settings::early_partials_kb in all, those coming in pieces at
-	// their whole size, a value let in for its first piece. What is not kept is pulled by name when its
-	// all-reduce comes.
-	if ((n.step == next && n.allreduce == allreduces_done) || c.incoming.has(n))
+	if ((n.step == next && n.allreduce == allreduces_done) || c.incoming.has(n))	// the next all-reduce's
 		return true;
+	return early_room(c, m, next, allreduces_done);
+}
+
+// A partial sum (a slice of one, of the sum) that came before its all-reduce, m, is kept only while there is room: the
+// next all-reduce's always (takes; next: the step computed or to be, allreduces_done: its all-reduces that have their
+// sum); of the all-reduces beyond, Settings::early_partials_kb in all, those coming in pieces at their whole size, a
+// value let in for its first piece. What is not kept is pulled by name when its all-reduce comes.
+bool Node::early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const
+{
 	auto ahead = [&](const ValueName &o, bool mine) {	// a slice of a sum this node used is its own
 		return ((o.kind == V_PARTIAL && o.at != membership_.shard()) || (o.kind == V_SUM && o.slice && !mine)) &&
 		       (o.step != next || o.allreduce != allreduces_done);

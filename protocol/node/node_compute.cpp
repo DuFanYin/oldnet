@@ -29,7 +29,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 
 using namespace base;
 
@@ -88,6 +87,7 @@ void Node::state_forgotten(NodeRequest &c)
 	c.head.ends();
 	c.state.forget();
 	c.computing.ends(c.kept);
+	log.tracef("state req=%u why=forgotten version=%u", c.id, c.state.version());
 }
 
 // A whole state, after step `step`, takes the place of the compute side's (state transfer, a checkpoint: take_state): a
@@ -96,6 +96,7 @@ void Node::state_taken(NodeRequest &c, int32_t step, int32_t n_past)
 {
 	state_forgotten(c);
 	c.state.taken(step, n_past);
+	log.tracef("state req=%u why=taken step=%d n_past=%d", c.id, step, n_past);
 }
 
 // how far the last stage is in this attempt: the tokens it made, or its nodes' own records
@@ -106,7 +107,7 @@ int32_t Node::top(const NodeRequest &c) const
 
 void Node::advance(NodeRequest &c)
 {
-	if (!membership_.ready() || !c.state.held() || c.snapshot.pending())
+	if (!membership_.ready() || !c.state.held() || c.state.snapshot_pending())
 		return;
 	if (c.computing.on()) {
 		gather(c);
@@ -114,7 +115,7 @@ void Node::advance(NodeRequest &c)
 	}
 	// Get: its own checkpoint farther on, between two steps (best_source): read before another step is computed, and
 	// taken when read (checkpoint_read_done); unread, the node goes on from the state it has
-	if (const StateRecovery::Source b = membership_.best_source(c); b.own && b.step > c.state.done()) {
+	if (const StateRecovery::Source b = c.best_source(checkpoints_.of(c.id), membership_.facts()); b.own && b.step > c.state.done()) {
 		checkpoints_.read_to_start(c.id, membership_.shard(), b.step);
 		return;
 	}
@@ -173,8 +174,7 @@ bool Node::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j)
 		return false;
 	}
 	const Value v = c.kept.take(ValueName{ V_HIDDEN, 0, g - 1, i });	// used: the nodes that made it keep it
-	const size_t head = 8 + (size_t)v.T * 4;
-	if (v.data.size() < head || v.pos != c.state.n_past()) {	// logged once: gone, to be pulled again
+	if (v.pos != c.state.n_past() || !hidden_of(v.data, v.T, j.tokens, &j.hidden)) {	// logged once: gone, to be pulled again
 		log.logf("WRONG: request %u step %d: input at %d, the state at %d", c.id, i, v.pos, c.state.n_past());
 		wait_for(c);
 		return false;
@@ -185,16 +185,11 @@ bool Node::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j)
 	// without the head: its token is the one it has (done), and the head would wait for every shard's rows
 	j.final = v.final && !(g == lay.G - 1 && c.kept.token_of(i) != NO_TOKEN);
 	j.again = v.again;
-	j.tokens.resize(v.T);
-	memcpy(j.tokens.data(), v.data.data() + 8, (size_t)v.T * 4);
-	j.hidden.assign(v.data.begin() + head, v.data.end());
 	// a prompt's next chunk whose input is here already: its tokens (a stage with the PLE layer reads its rows ahead)
 	if (i + 1 < c.shape.M()) {
 		const Value *nx = c.kept.of(ValueName{ V_HIDDEN, 0, g - 1, i + 1 });
-		if (nx && nx->T > 0 && nx->data.size() >= 8 + (size_t)nx->T * 4) {
-			j.next.resize(nx->T);
-			memcpy(j.next.data(), nx->data.data() + 8, (size_t)nx->T * 4);
-		}
+		if (nx && nx->T > 0)
+			hidden_of(nx->data, nx->T, j.next, nullptr);
 	}
 	return true;
 }
@@ -560,6 +555,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state
 	NodeRequest &c = *cp;
 	c.computing.ends(c.kept);
 	c.state.step_done(step, c.computing.pos() + c.computing.T());
+	log.tracef("state req=%u why=step-done step=%d attempt=%llu", c.id, step, (unsigned long long)c.attempt);
 	wait_ends(c);
 	const int g = lay.stage(membership_.shard());
 	if (g < lay.G - 1) {		// what this stage hands on: the same bits on every shard of it
@@ -633,7 +629,7 @@ void Node::lag_begins(NodeRequest &c)
 	if (!c.state.catch_up_begins())
 		return;
 	counts_.catch_ups++;
-	membership_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
+	own_record_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
 }
 
 // What it waits for, looked at whenever that may have changed: the wait counts from when it began (ValueWait::wait_for;

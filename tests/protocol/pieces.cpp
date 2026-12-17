@@ -867,7 +867,7 @@ void test_push_by_domain()
 	for (const bool four : { true, false }) {	// node 4 usable
 		TestBed b(5, { 0, 0, 0, 0, 1, 1, 1, 1 });
 		b.told(4, 0, four);
-		CHECK(b.c().pusher_of(4, a0, b.n->membership().facts()) == four && b.c().pusher_of(0, a0, b.n->membership().facts()) == !four);
+		CHECK(pusher_of(b.c(), 4, a0, b.n->membership().facts()) == four && pusher_of(b.c(), 0, a0, b.n->membership().facts()) == !four);
 	}
 }
 
@@ -884,14 +884,14 @@ void test_push_one_by_one_across_domains()
 		TestBed b(0, { 0, 0, 0, 0, 1, 1, 1, 1 });
 		b.told(4, 0, four);
 		const NodeFacts &f = b.n->membership().facts();
-		CHECK(b.c().pushed_by(0, h0, takers, f) == (four ? std::vector<int>{} : takers));
-		CHECK(b.c().pushed_by(4, h0, takers, f) == (four ? takers : std::vector<int>{}));
+		CHECK(pushed_by(b.c(), 0, h0, takers, f) == (four ? std::vector<int>{} : takers));
+		CHECK(pushed_by(b.c(), 4, h0, takers, f) == (four ? takers : std::vector<int>{}));
 	}
 	{
 		TestBed b(2, { 0, 0, 0, 0, 1, 1, 1, 1 });
 		b.told(4, 0, true);
 		const NodeFacts &f = b.n->membership().facts();
-		CHECK(b.c().pusher_of(4, h0, f) && !b.c().pusher_of(0, h0, f));
+		CHECK(pusher_of(b.c(), 4, h0, f) && !pusher_of(b.c(), 0, h0, f));
 	}
 	TestBed b(0, { 0, 0, 0, 0, 1, 1, 1, 1 });
 	const ValueRoles r(b.lay, 0);
@@ -903,8 +903,8 @@ void test_push_one_by_one_across_domains()
 	b.told(4, 0, true);
 	const NodeFacts &f = b.n->membership().facts();
 	const ValueName s1{ V_PARTIAL, 0, 0, 0, 2 };
-	CHECK(b.c().pushed_by(0, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }) &&
-	      b.c().pushed_by(4, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }));
+	CHECK(pushed_by(b.c(), 0, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }) &&
+	      pushed_by(b.c(), 4, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }));
 	CHECK(!r.multicast(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 0, 0 }) && r.multicast(ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 2, 0 }));
 	CHECK(!r.multicast(ValueName{ V_TOKEN, 0, 0, 0 }) && !r.multicast(ValueName{ V_CHECKPOINT, 0, 0, 0 }));
 }
@@ -1392,7 +1392,7 @@ void test_slices()
 		ProtocolTest::top(c.peers) = 2;
 		c.recovery.holders_told({ { 2, 9 } }, n.lay.N);
 		ProtocolTest::stuck(c.wait) = true;
-		CHECK(n.membership().fetching(c) && n.wanted(c) == (std::vector<ValueName>{ ValueName{ V_CHECKPOINT, 0, 1, 2 }, S(0), S(2), S(3) }));
+		CHECK(fetching(n, c) && n.wanted(c) == (std::vector<ValueName>{ ValueName{ V_CHECKPOINT, 0, 1, 2 }, S(0), S(2), S(3) }));
 		ProtocolTest::top(c.peers) = top;
 		c.recovery.holders_told({}, n.lay.N);
 		ProtocolTest::stuck(c.wait) = false;
@@ -1735,7 +1735,7 @@ void test_slices_two_pushers()
 			b.told(x, x % 8, true);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
-		CHECK(NodeRequest::pushers_of(A(1, 0), n.set) == 2 && NodeRequest::pushers_of(Sl(1), n.set) == 2 && NodeRequest::pushers_of(ValueName{ V_PARTIAL, 0, 1, 0 }, n.set) == 1);
+		CHECK(pushers_of(A(1, 0), n.set) == 2 && pushers_of(Sl(1), n.set) == 2 && pushers_of(ValueName{ V_PARTIAL, 0, 1, 0 }, n.set) == 1);
 		b.io.out.clear();
 		n.partial_out(++b.t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, std::vector<char>(p));
 		CHECK(c.computing.sliced());
@@ -1925,7 +1925,7 @@ void test_lost_by_answer()
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 }, later{ V_PARTIAL, 1, 1, 0 };
-		CHECK(c.pusher_of(1, a1, n.membership().facts()) && !c.pusher_of(5, a1, n.membership().facts()));
+		CHECK(pusher_of(c, 1, a1, n.membership().facts()) && !pusher_of(c, 5, a1, n.membership().facts()));
 		uint64_t t = b.t + 1;
 		n.partial_out(t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
 		b.io.out.clear();

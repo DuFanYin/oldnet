@@ -39,12 +39,13 @@ std::vector<ValueName> KeptValues::came(const ValueName &n, Msg &&m, uint64_t no
 				drop(p);
 				stood.push_back(p);
 			}
+	const ValueStep s = value_step(m.h);
 	Value v;
 	v.data = std::move(m.data);
-	v.pos = m.h.pos;
-	v.T = m.h.T;
-	v.final = (m.h.flags & FINAL) != 0;
-	v.again = (m.h.flags & AGAIN) != 0;
+	v.pos = s.pos;
+	v.T = s.T;
+	v.final = s.final;
+	v.again = s.again;
 	v.born = now;
 	put(n, std::move(v));
 	return stood;

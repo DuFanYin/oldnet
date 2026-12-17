@@ -14,6 +14,7 @@
 // fake_model.h.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <map>
@@ -24,6 +25,7 @@
 
 #include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
+#include "protocol/node/node_checks.h"
 #include "protocol/requester/requester.h"
 #include "simulator/fake_compute.h"
 #include "simulator/fake_network.h"
@@ -88,6 +90,8 @@ struct World final : WorldEnvironment, EndpointProcesses {
 		void multicasts(std::vector<protocol::Msg> &&ms, int g) override;
 		void wake_at(uint64_t t) override;
 		void log(const std::string &line) override { sim.log(line); }
+		bool tracing() const override { return sim.trace_file != nullptr; }
+		void trace(const std::string &line) override { sim.trace(id, line); }
 		void compute(protocol::StepJob &&j) override { sim.nodes[id].compute.compute(std::move(j)); }
 		void head(uint32_t req_id, int32_t step, std::vector<char> &&input) override
 		{
@@ -123,6 +127,8 @@ struct World final : WorldEnvironment, EndpointProcesses {
 		void datagram(int to, protocol::Msg &&m) override;
 		void multicast(protocol::Msg &&, int) override {}
 		void log(const std::string &line) override { sim.log(line); }
+		bool tracing() const override { return sim.trace_file != nullptr; }
+		void trace(const std::string &line) override { sim.trace(sim.lay.client_of(id), line); }
 	};
 	// A requester's way out: off the core switch
 	struct FakeRequesterIo : protocol::NodeNetwork {
@@ -138,6 +144,7 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	struct WorldNode : Machine {
 		FakeStorage store;
 		FakeCompute compute;
+		protocol::NodeChecks invariants;	// its protocol's, in this life
 		WorldNode(WorldEnvironment &w, FakeNetwork &net, const EndpointProcesses &hosts, int i) : Machine(w, i), store(w, *this), compute(w, *this, store, net, hosts) {}
 	};
 	struct WorldRequester {
@@ -218,6 +225,15 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	void take(int to, protocol::Msg &&m) override;
 	void takes_now(int to, protocol::Msg &&m);
 	void log(const std::string &line) override { WorldEnvironment::log(line); }
+	// The nodes' invariants (protocol/node/node_checks.h), checked after each event of a node's process: its node's, and
+	// that its device holds the clients its node holds the role of; what broke them (the first few, and how many). The
+	// trace (--trace): each protocol's and client's transitions, with the time and the endpoint
+	bool checks = true;
+	std::vector<std::string> broken;
+	uint64_t n_broken = 0;
+	FILE *trace_file = nullptr;
+	void after_event(Machine &m) override;
+	void trace(int endpoint, const std::string &line);
 	// the nodes a multicast of node n to stage g reaches: those on a shard of g now (they joined the stage's group)
 	// in its domain, the access switches not routing multicast (docs/emulator.md), and that are on
 	std::vector<int> group(int n, int g) const;

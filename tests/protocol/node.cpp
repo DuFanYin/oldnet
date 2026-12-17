@@ -172,7 +172,7 @@ void test_takes_farther_state()
 	Msg rq = request_msg(q, make_attempt(1, -1), 12);
 	n.message(2 * S, std::move(rq));
 	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.state.held() && c.state.done() == -1 && n.membership().usable(c));	// it waits for stage 0's hidden state of step 0
+	CHECK(c.state.held() && c.state.done() == -1 && usable(n, c));	// it waits for stage 0's hidden state of step 0
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int32_t done) {
 		NodeRecord r;
@@ -200,9 +200,9 @@ void test_takes_farther_state()
 	CHECK(asked() == 0 && !c.lags(n.membership().facts()));
 	told(3 * S + 300 * MS, 3);
 	n.tick(3 * S + 400 * MS);
-	CHECK(asked() == 1 && c.lags(n.membership().facts()) && n.membership().usable(c));
+	CHECK(asked() == 1 && c.lags(n.membership().facts()) && usable(n, c));
 	n.message(3 * S + 500 * MS, state_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
-	CHECK(io.restores == 1 && c.state.done() == 3 && n.membership().usable(c) && io.logged("one less far"));
+	CHECK(io.restores == 1 && c.state.done() == 3 && usable(n, c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -233,10 +233,10 @@ void test_record_after_state()
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	CHECK(pushes_by_record(n, c) && !pushes_by_record(n, c, 10, false));
 	ProtocolTest::stuck(c.wait) = true;	// at a dead end: it would take a whole state now
-	CHECK(c.state.held() && !n.membership().usable(c));
+	CHECK(c.state.held() && !usable(n, c));
 	io.out.clear();
 	n.message(3 * S, state_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, { { 0, 70 }, { 1, 71 }, { 2, 72 }, { 3, 73 } }, {}, {} }));
-	CHECK(io.restores == 1 && c.state.done() == 3 && n.membership().usable(c) && io.logged("one it could not go on from"));
+	CHECK(io.restores == 1 && c.state.done() == 3 && usable(n, c) && io.logged("one it could not go on from"));
 	CHECK(c.kept.token_of(3) == 73 && !pushes_by_record(n, c) && pushes_by_record(n, c, 10, false));
 	const std::vector<RequestStatus> told = told_status(io, 10);
 	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
@@ -449,7 +449,7 @@ void test_state_paced()
 	q.prompt.assign(1, 5);
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
-	CHECK(c.state.held() && n.membership().usable(c) && c.computing.on());
+	CHECK(c.state.held() && usable(n, c) && c.computing.on());
 	ProtocolTest::on(c.computing) = false;	// between steps (how it got there is not what this test is about)
 	uint64_t t = 3 * S;
 	auto ask = [&](uint64_t at, int x, int32_t has) {
@@ -1393,13 +1393,13 @@ void test_contract()
 		n.message(at, std::move(rq));
 	};
 	ask0(++t);
-	CHECK(c.transfer.asked_by().count(0) && io.snapshots == 1 && c.snapshot.pending());
+	CHECK(c.transfer.asked_by().count(0) && io.snapshots == 1 && c.state.snapshot_pending());
 	io.out.clear();
 	n.snapshot_ready(++t, n.membership().load_epoch(), 1, c.state.version() - 1, c.state.n_past(), { 9 });	// late: nothing
-	CHECK(io.out.empty() && c.snapshot.pending());
+	CHECK(io.out.empty() && c.state.snapshot_pending());
 	n.snapshot_ready(++t, n.membership().load_epoch(), 1, c.state.version(), c.state.n_past(), { 9, 8 });
 	// On its way: word to node 0 that Z(0, 0) is on its way, at once; the state behind what else this node sent before
-	CHECK(!c.snapshot.pending() && c.transfer.asked_by().empty() && io.out.size() == 1 && io.out[0].first == 0 &&
+	CHECK(!c.state.snapshot_pending() && c.transfer.asked_by().empty() && io.out.size() == 1 && io.out[0].first == 0 &&
 	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty() && io.out[0].second.h.aux >= 1 &&
 	      value_name(io.out[0].second.h) == (ValueName{ V_STATE, 0, 0, 0, 0, 1 }) && n.transport().up.queued().size() == 1);
 	for (int i = 0; i < 4 && !n.transport().up.queued().empty(); i++)
@@ -1428,16 +1428,16 @@ void test_contract()
 	const uint64_t left = n.transport().up.going_of(g0)->until;
 	io.out.clear();
 	ask0(left - 1);
-	CHECK(c.transfer.asked_by().empty() && io.snapshots == 1 && !c.snapshot.pending() && io.out.size() == 1 &&
+	CHECK(c.transfer.asked_by().empty() && io.snapshots == 1 && !c.state.snapshot_pending() && io.out.size() == 1 &&
 	      io.out[0].second.h.type == K_STATE && io.out[0].second.data.empty());
 	io.out.clear();
 	t = left;
 	ask0(t);
-	CHECK(c.transfer.asked_by().count(0) && io.snapshots == 2 && c.snapshot.pending());
+	CHECK(c.transfer.asked_by().count(0) && io.snapshots == 2 && c.state.snapshot_pending());
 	n.snapshot_ready(++t, n.membership().load_epoch(), 1, c.state.version(), c.state.n_past(), { 9, 8 });
 	for (int i = 0; i < 4 && !n.transport().up.queued().empty(); i++)
 		n.woken(io.wakes.back());
-	CHECK(!c.snapshot.pending() && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
+	CHECK(!c.state.snapshot_pending() && io.out.size() == 2 && io.out[0].second.h.type == K_STATE && io.out[1].second.h.type == K_STATE);
 	// a copy of its own, the first's bytes still here (for its pieces pulled again)
 	CHECK(value_name(io.out[0].second.h) == (ValueName{ V_STATE, 0, 0, 0, 0, 2 }) && value_name(io.out[1].second.h) == value_name(io.out[0].second.h) &&
 	      n.transport().up.bytes(1, std::get<1>(g0)) && n.transport().up.bytes(1, value_name(io.out[0].second.h)));
@@ -1688,18 +1688,18 @@ void test_dead_end()
 		run(6 * S);
 		if (silent) {	// node 5 is there (its records come) and has said nothing of the value: no dead end
 			CHECK(c.wait.reply(want, 1) == NO_HOPE && !c.wait.reply(want, 5));
-			CHECK(c.wait.wide() && !c.wait.stuck() && n.membership().usable(c) && !io.logged("a dead end"));
+			CHECK(c.wait.wide() && !c.wait.stuck() && usable(n, c) && !io.logged("a dead end"));
 			continue;
 		}
 		CHECK(c.wait.reply(want, 1) == NO_HOPE && c.wait.reply(want, 5) == NOT_YET && c.wait.reply(want, 0) == NOT_YET);
-		CHECK(!c.wait.wide() && !c.wait.stuck() && n.membership().usable(c));	// node 5 can still make it
+		CHECK(!c.wait.wide() && !c.wait.stuck() && usable(n, c));	// node 5 can still make it
 		says[5] = beyond ? 2 : 1;
 		run(12 * S);
 		CHECK(c.wait.reply(want, 5) == (beyond ? PASSED : NO_HOPE) && c.wait.wide());	// no hope near by: everyone is pulled from
 		if (beyond)
-			CHECK(c.wait.stuck() && !n.membership().usable(c) && io.logged("a dead end at step 0"));
+			CHECK(c.wait.stuck() && !usable(n, c) && io.logged("a dead end at step 0"));
 		else
-			CHECK(!c.wait.stuck() && n.membership().usable(c) && !io.logged("a dead end"));
+			CHECK(!c.wait.stuck() && usable(n, c) && !io.logged("a dead end"));
 		CHECK(!io.logged("WRONG"));
 	}
 }
@@ -1965,7 +1965,7 @@ void test_has_input()
 		n.message(t, std::move(m));
 	};
 	auto said = [&]() -> RequestStatus {
-		const NodeRecord r = n.membership().record(false, 1);
+		const NodeRecord r = n.own_record().record(false, 1);
 		return r.requests.size() == 1 ? r.requests[0] : RequestStatus{};
 	};
 	give(2 * S, 1);

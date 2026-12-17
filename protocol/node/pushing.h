@@ -10,7 +10,7 @@
 #include <optional>
 #include <vector>
 
-#include "protocol/node/membership.h"
+#include "protocol/node/own_record.h"
 #include "protocol/node/stored_checkpoints.h"
 #include "protocol/node/transport.h"
 
@@ -19,8 +19,8 @@ namespace protocol {
 class Pushing {
 public:
 	Pushing(const NodeFacts &node, const Link &link, NodeNetwork &net, NodeCounts &counts, Transport &transport,
-		StoredCheckpoints &checkpoints, Membership &membership)
-		: node(node), link(link), net(net), counts(counts), transport(transport), checkpoints(checkpoints), membership(membership)
+		StoredCheckpoints &checkpoints, OwnRecord &own)
+		: node(node), link(link), net(net), counts(counts), transport(transport), checkpoints(checkpoints), own(own)
 	{
 	}
 
@@ -74,7 +74,7 @@ private:
 	NodeCounts &counts;
 	Transport &transport;
 	StoredCheckpoints &checkpoints;
-	Membership &membership;		// a record to say no with (next_record)
+	OwnRecord &own;			// a record to say no with (next_record)
 };
 
 }	// namespace protocol

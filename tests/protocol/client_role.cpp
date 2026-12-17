@@ -132,7 +132,7 @@ void test_takes_client_role()
 	CHECK(m.holds_client(1) && m.shard() == -1 && !m.ready() && m.weights() == s.lay.home(s.x) && s.io.loads == 1);
 	CHECK(s.io.logged("takes the client's role over") && s.io.logged("leaves shard"));
 	// its record says so: on no shard
-	CHECK(m.record(false).shard == -1 && !m.record(false).ready);
+	CHECK(s.n->own_record().record(false).shard == -1 && !s.n->own_record().record(false).ready);
 }
 
 // The second of the layout's order waits gone_ms and a round at the request's start; a poll from a client after it in
@@ -202,7 +202,7 @@ void test_over_told()
 	x.requests = { st };
 	n.message(3 * S, record_msg(x, 1));
 	CHECK(n.requests().at(1).over && io.logged("request 1 is over: its client has every token (node 1 says so)"));
-	const NodeRecord mine = n.membership().record(false);
+	const NodeRecord mine = n.own_record().record(false);
 	CHECK(mine.requests.size() == 1 && mine.requests[0].req_id == 1 && mine.requests[0].over && mine.requests[0].done == NO_STATE &&
 	      !mine.requests[0].usable);
 	NodeRecord back;

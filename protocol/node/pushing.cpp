@@ -5,7 +5,7 @@
 // node alone, with its parity after them (parity_to). A value of one datagram has no parity.
 //
 // One node of a shard pushes each value (Settings::pushers; a slice two): of those the evidence shows furthest along
-// (by the records: NodeRequest::pushes_by_record and pushes_to, which tell how).
+// (by the records: pushes_by_record and pushes_to, pushers.h, which tell how).
 // Pushing is what costs when every node of a shard computes: each more pusher is as many more partial sums
 // on every link of the stage. The others compute all the same and push
 // only where shown that the pushes are not arriving (Pushing to the late; rule_l in the names of its counts): a node
@@ -15,7 +15,8 @@
 #include "protocol/node/pushing.h"
 
 #include <algorithm>
-#include <cstring>
+
+#include "protocol/node/pushers.h"
 
 using namespace base;
 
@@ -33,15 +34,13 @@ MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const 
 {
 	const uint64_t now = node.now();
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
-	set_name(m.h, n, v.final, v.again);
+	set_value(m.h, n, ValueStep{ v.pos, v.T, v.final, v.again });
 	set_top(m.h, c.peers.top(c.attempt));	// how far the last stage is in this attempt, as the sender knows
 	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
 	// stage: made of the last stage's input, in no step of its own)
 	if (ValueRoles::of_allreduce(n) && node.roles().sum_stage(n) == node.lay.stage(node.shard) && c.computing.on() &&
 	    c.computing.step() == n.step)
 		set_allreduces_done(m.h, c.computing.allreduces_done());
-	m.h.pos = v.pos;
-	m.h.T = v.T;
 	return m.h;
 }
 
@@ -51,10 +50,7 @@ Msg Pushing::token_msg(const NodeRequest &c, int32_t step, const KeptToken &t) c
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
 	set_name(m.h, ValueName{ V_TOKEN, 0, 0, step });
 	set_made_in_attempt(m.h, t.made && t.made == c.attempt);
-	if (t.token != NO_TOKEN) {
-		m.data.resize(4);
-		memcpy(m.data.data(), &t.token, 4);
-	}
+	m.data = pack_token(t.token);
 	return m;
 }
 
@@ -67,8 +63,8 @@ Pushing::Targets Pushing::targets(const NodeRequest &c, const ValueName &n, cons
 {
 	const uint64_t now = node.now();
 	Targets p;
-	p.here = c.pushes_to(node.id, n, node.id, node);
-	std::vector<int> mine = c.pushed_by(node.id, n, takers, node);
+	p.here = pushes_to(c, node.id, n, node.id, node);
+	std::vector<int> mine = pushed_by(c, node.id, n, takers, node);
 	p.by_rule_l = !p.here && mine.empty();
 	std::vector<int> shown = c.late.pushed_to(takers, now);	// to the late
 	p.all = !p.by_rule_l || (!takers.empty() && 2 * shown.size() > takers.size());
@@ -282,11 +278,11 @@ void Pushing::keep_promises(NodeRequest &c, const ValueName &n, const std::funct
 			continue;
 		}
 		Msg a = transport.msg(K_RECORD, c.id, c.attempt, c.clients.age(now));
-		a.h.flags = REC_NO;
-		a.h.aux = ms_field(0);	// none on its way (NAME_COMING)
+		set_why(a.h, REC_NO);
+		set_coming(a.h, 0);	// none on its way (NAME_COMING)
 		ValueName said = n;
 		said.kind |= NAME_HAVE;
-		a.data = pack_record(membership.next_record(false), { said });
+		a.data = pack_record(own.next_record(false), { said });
 		transport.answer(ReturnPath{ x }, std::move(a), false);
 	}
 }
@@ -307,12 +303,12 @@ void Pushing::count_push(bool by_rule_l, size_t bytes)
 // shows that it was lost (Pull), which would be found only once the link is quiet, and a piece lost before it costs a
 // pull and its answer: from one node, its parity (parity_of) goes after all else of the push, which shows that
 // every piece went, and puts any one piece lost together without a pull; from more (a slice,
-// NodeRequest::pushers_of), the others' are the copies. A value of one datagram has no parity (pieces.h): its loss shows by what its sender sends
+// pushers_of), the others' are the copies. A value of one datagram has no parity (pieces.h): its loss shows by what its sender sends
 // after it.
 bool Pushing::with_parity(const NodeRequest &c, const ValueName &n, int x, int y) const
 {
 	for (int z : node.directory.holders(x == node.id ? node.shard : node.directory[x].shard))
-		if (z != x && c.pushes_to(z, n, y, node))
+		if (z != x && pushes_to(c, z, n, y, node))
 			return false;
 	return true;
 }
@@ -388,11 +384,11 @@ void Pushing::push_copies(NodeRequest &c)
 		c.checkpointing.review(c.id, node.shard, line, now, ms_ns(node.set.gone_ms), transport.up, checkpoints);
 	for (const BulkId &g : r.ended)
 		transport.up.push_ended(g);
-	if (!r.room || !(node.set.pushers > 0 && c.pushes_here(node.id, true, node)))
+	if (!r.room || !(node.set.pushers > 0 && pushes_here(c, node.id, true, node)))
 		return;
 	const int32_t t = c.checkpointing.next(line, c.state, c.top(), c.common, checkpoints.of(c.id), c.shape.M(), c.attempt, node);
 	c.checkpointing.choose(t, line, [&] {
-		return c.pushed_by(node.id, ValueName{ V_CHECKPOINT, 0, node.shard, t }, node.directory.storers_off(node.shard), node);
+		return pushed_by(c, node.id, ValueName{ V_CHECKPOINT, 0, node.shard, t }, node.directory.storers_off(node.shard), node);
 	});
 	if (c.checkpointing.push_left().empty())
 		return;

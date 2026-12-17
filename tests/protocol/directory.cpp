@@ -76,12 +76,12 @@ void test_record_versions()
 	Node before(lay, default_link, set, 0, io0, io0);	// node 0 at its 4095th start, then at its 4096th
 	before.start(2 * S, 4095, lay.stores[0]);
 	before.loaded(2 * S + 1, before.membership().load_epoch(), true);
-	n.message(3 * S, record_msg(before.membership().record(false), 0));
+	n.message(3 * S, record_msg(before.own_record().record(false), 0));
 	CHECK(n.directory()[0].ready && n.directory().version_of(0, n.membership().version()) == before.membership().version());
 	Node after(lay, default_link, set, 0, io0, io0);
 	after.start(4 * S, 4096, lay.stores[0]);
 	CHECK(after.membership().version() > before.membership().version());
-	n.message(5 * S, record_msg(after.membership().record(false), 0));
+	n.message(5 * S, record_msg(after.own_record().record(false), 0));
 	CHECK(!n.directory()[0].ready && n.directory().version_of(0, n.membership().version()) == after.membership().version());
 	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
 	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
@@ -90,7 +90,7 @@ void test_record_versions()
 	Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
 	v.h.flags = REC_VERSIONS;
 	v.h.src = 4;
-	v.data = n.directory().versions({ 0 }, n.membership().version());
+	v.data = pack_versions(n.directory().versions({ 0 }, n.membership().version()));
 	m.message(7 * S, std::move(v));
 	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && why_of(io5.out[0].second) == REC_OF &&
 	      io5.out[1].first == 4 && why_of(io5.out[1].second) == REC_VERSIONS2);
@@ -170,8 +170,8 @@ void test_storage_wiped()
 		auto n = std::make_unique<Node>(lay, default_link, set, 5, io, io);
 		n->start(1 * S, 1, lay.stores[5]);
 		n->loaded(1 * S + 1, n->membership().load_epoch(), true);
-		ProtocolTest::membership(*n).tell(REC_PERIODIC, { 4 });
-		ProtocolTest::membership(*n).tell(REC_PERIODIC, { 4 });
+		ProtocolTest::own_record(*n).tell(REC_PERIODIC, { 4 });
+		ProtocolTest::own_record(*n).tell(REC_PERIODIC, { 4 });
 		io.out.clear();
 		return n;
 	};
@@ -198,11 +198,11 @@ void test_storage_wiped()
 	{	// a newer one (passed on, no counter)
 		FakeIo io;
 		auto n = wiped(io);
-		CHECK(n->membership().version() == (1ull << 32 | 1) && n->membership().counter() >= 2);
+		CHECK(n->membership().version() == (1ull << 32 | 1) && n->own_record().counter() >= 2);
 		n->message(4 * S, of(1, true, old, 0));
 		CHECK(n->membership().incarnation() == 4 && n->membership().version() == 4ull << 32 && io.incarnation == 4 && said(io) > 0);
 		CHECK(io.logged("earlier life") && n->counts().incarnations_learnt == 1);
-		NodeRecord t = n->membership().record(false);
+		NodeRecord t = n->own_record().record(false);
 		CHECK(t.version > old);
 		io.out.clear();
 		n->message(5 * S, of(1, true, old, 0));	// learnt once
@@ -212,7 +212,7 @@ void test_storage_wiped()
 		FakeIo io;
 		auto n = wiped(io);
 		const uint64_t v = n->membership().version();
-		const uint32_t c = n->membership().counter();	// told as often as this life told it (attempt: counter + 1), or less
+		const uint32_t c = n->own_record().counter();	// told as often as this life told it (attempt: counter + 1), or less
 		n->message(4 * S, of(1, true, v, c + 1));
 		n->message(4 * S, of(1, true, v, 1));
 		n->message(4 * S, of(1, true, v, 0));
@@ -237,7 +237,7 @@ void test_storage_wiped()
 		Msg v = make_msg((uint16_t)K_RECORD, 0, 0, 0, 0);
 		v.h.flags = REC_VERSIONS;
 		v.h.src = 4;
-		v.data = z.directory().versions({ 0 }, z.membership().version());
+		v.data = pack_versions(z.directory().versions({ 0 }, z.membership().version()));
 		n->message(4 * S, std::move(v));
 		CHECK(n->membership().incarnation() == 4 && io.incarnation == 4);
 		// its versions back carry the new one
@@ -318,7 +318,7 @@ void test_directory_digest()
 	// c has the records of every node: all of b's groups differ from c's; an answer holds 4 (a datagram of
 	// 1200 bytes), each answer starting one group further on (b has answered once already, a's digest: from
 	// group 1, then from group 2)
-	std::vector<PassedOn> all;
+	std::vector<RecordOf> all;
 	for (int x = 3; x < lay.N; x++)
 		all.push_back({ x, lay.home(x), true, ((uint64_t)1 << 32) + 1 });
 	c.message(6 * S, passed_on_msg(all, 3));

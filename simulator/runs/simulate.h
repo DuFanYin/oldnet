@@ -28,6 +28,8 @@ struct SimulateOptions {
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false, judge = true, no_recompute = false, check_net = false;
 	bool check_judge = false, odds = false;
+	bool checks = true;		// the nodes' invariants checked after each event (--no-checks: not)
+	std::string trace;		// the file the protocols' and clients' transitions go to (--trace; none: not traced)
 	bool done_at_once = false;	// the clients say they have every token at once, not after the checks at the end
 	int random = 0, first = 0;
 	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;

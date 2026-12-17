@@ -35,7 +35,7 @@ struct NetBench : EndpointProcesses {
 	bool there(int) const override { return true; }
 	bool knows(int, int) const override { return false; }
 	void learn(int, int) override {}
-	void take(int to, Msg &&m) override { got.push_back({ to, m.h.step, scheduler.now }); }
+	void take(int to, Msg &&m) override { got.push_back({ to, m.h.req_id, scheduler.now }); }
 	void log(const std::string &) override {}
 	void run_until(uint64_t t)
 	{
@@ -53,7 +53,7 @@ struct NetBench : EndpointProcesses {
 	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes, bool reliable)
 	{
 		scheduler.at(t, [this, from, to, tag, bytes, reliable] {
-			Msg m = make_msg(0, 1, tag, 0, 0);
+			Msg m = make_msg(0, tag, 0, 0, 0);
 			m.h.src = from;
 			m.data.resize(bytes);
 			net.send(from, to, std::move(m), reliable);
@@ -65,7 +65,7 @@ struct NetBench : EndpointProcesses {
 		scheduler.at(t, [this, from, to, first, count, bytes] {
 			std::vector<Msg> ms;
 			for (int i = 0; i < count; i++) {
-				Msg m = make_msg(0, 1, first + i, 0, 0);
+				Msg m = make_msg(0, first + i, 0, 0, 0);
 				m.h.src = from;
 				m.data.resize(bytes);
 				ms.push_back(std::move(m));

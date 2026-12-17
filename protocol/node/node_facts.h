@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "protocol/layout.h"
+#include "protocol/node/contacts.h"
 #include "protocol/node/directory.h"
 #include "protocol/node/node_clock.h"
-#include "protocol/node/transport.h"
 #include "protocol/node/value_roles.h"
 #include "protocol/order.h"
 #include "protocol/settings.h"

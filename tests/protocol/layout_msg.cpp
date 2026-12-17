@@ -317,17 +317,22 @@ void test_packing()
 	w.put<int32_t>(-1);
 	CHECK(!unpack_names(w.d, names2) && !unpack_keep(w.d, keep2));
 
-	// a value's name in the header, with FINAL and AGAIN beside it (an all-reduce's number up to 255); the bits a
-	// value does not use (0x1000, 0x4000) stay clear
+	// a value's name in the header, with its step's position and tokens, FINAL and AGAIN beside it (an all-reduce's
+	// number up to 255); the bits a value does not use (0x1000, 0x4000) stay clear; a name alone has none of them
 	std::vector<ValueName> in_header = names;
 	in_header.push_back(ValueName{ V_SUM, 255, 3, 7 });
 	for (const ValueName &n : in_header)
 		for (bool final : { false, true })
 			for (bool again : { false, true }) {
 				MsgHeader h{};
-				set_name(h, n, final, again);
+				set_value(h, n, ValueStep{ 96, 32, final, again });
+				const ValueStep s = value_step(h);
 				CHECK(value_name(h) == n && ((h.flags & FINAL) != 0) == final && ((h.flags & AGAIN) != 0) == again &&
-				      (h.flags & 0x5000) == 0);
+				      (h.flags & 0x5000) == 0 && h.pos == 96 && h.T == 32 && s.pos == 96 && s.T == 32 && s.final == final &&
+				      s.again == again);
+				MsgHeader g{};
+				set_name(g, n);
+				CHECK(value_name(g) == n && (g.flags & (FINAL | AGAIN)) == 0 && value_step(g).pos == 0 && value_step(g).T == 0);
 			}
 
 	// the header's fields that mean something else by kind, and where they go on the wire: a duration (1 + whole
@@ -364,6 +369,90 @@ void test_packing()
 		CHECK(h.aux2 == 1 && made_in_attempt(h));
 		set_made_in_attempt(h, false);
 		CHECK(h.aux2 == 0 && !made_in_attempt(h));
+	}
+
+	// each kind's other fields, through its views, where they go on the wire: HEARD, a record's why and what goes with it,
+	// a pull's wait, a state's or a "no"'s time on its way, an ask for the whole state, a relay's target and the
+	// address the network carries
+	{
+		MsgHeader h{};
+		h.flags = REC_NO;
+		set_heard(h, true);
+		CHECK(h.flags == (REC_NO | HEARD) && why_of(h) == REC_NO);
+		CHECK(take_heard(h) && h.flags == REC_NO && !take_heard(h) && h.flags == REC_NO);
+		set_heard(h, false);
+		CHECK(h.flags == REC_NO);
+	}
+	{
+		MsgHeader h{};
+		set_why(h, REC_POLL);
+		set_echo(h, 77);
+		CHECK(h.flags == REC_POLL && h.step == 77 && why_of(h) == REC_POLL && echo_of(h) == 77);
+		MsgHeader r{};
+		set_why(r, REC_REFUSE);
+		set_refused(r, 6);
+		CHECK(r.flags == REC_REFUSE && r.to == 6 && refused_of(r) == 6);
+		MsgHeader o{};
+		set_why(o, REC_OF);
+		CHECK(counter_here(o) == -1 && !answers_ready(o));
+		set_counter_here(o, 41);
+		set_answers_ready(o);
+		CHECK(o.attempt == 42 && counter_here(o) == 41 && o.step == 1 && answers_ready(o));
+		o.attempt = UINT64_MAX;	// as many as it can say
+		CHECK(counter_here(o) == INT64_MAX);
+	}
+	{
+		MsgHeader h{};
+		CHECK(waited_ms(h) == -1 && coming_ms(h) == -1);
+		set_waited(h, 250);
+		CHECK(h.aux == 251 && waited_ms(h) == 250);
+		set_coming(h, 0);
+		CHECK(h.aux == 1 && coming_ms(h) == 0);
+		set_asker_done(h, NO_STATE);
+		CHECK(h.step == (uint32_t)NO_STATE && asker_done(h) == NO_STATE);
+		set_asker_done(h, 12);
+		CHECK(h.step == 12 && asker_done(h) == 12);
+		set_relay_to(h, 9);
+		set_carried(h, Carried{ 4242, 0x0100007f });
+		CHECK(h.pos == 9 && relay_to(h) == 9 && h.aux == 4242 && h.aux2 == 0x0100007f && carried_of(h).port == 4242 &&
+		      carried_of(h).ipv4 == 0x0100007f);
+	}
+	// a token's data, a stage's input's
+	CHECK(token_in(pack_token(73)) == 73 && pack_token(73).size() == 4 && pack_token(NO_TOKEN).empty() &&
+	      token_in({}) == NO_TOKEN && token_in(std::vector<char>(3)) == NO_TOKEN);
+	{
+		const std::vector<char> bytes{ 1, 2, 3 };
+		const std::vector<char> d = pack_hidden(5, 20, { 7, 8 }, bytes);
+		int32_t M = 0, last = 0;
+		std::vector<int32_t> toks;
+		std::vector<char> got;
+		CHECK(d.size() == 8 + 2 * 4 + 3 && hidden_shape(d, M, last) && M == 5 && last == 20);
+		CHECK(hidden_of(d, 2, toks, &got) && toks == (std::vector<int32_t>{ 7, 8 }) && got == bytes);
+		toks = { 1 };
+		CHECK(!hidden_of(d, 5, toks, nullptr) && toks == (std::vector<int32_t>{ 1 }) && !hidden_of(d, -1, toks, nullptr));
+		CHECK(!hidden_shape(std::vector<char>(7), M, last));
+	}
+	// the anti-entropy's data: others' records (read as far as the data goes), digests, versions by group
+	{
+		const std::vector<RecordOf> rs{ RecordOf{ 3, 1, true, 5ULL << 32 | 2 }, RecordOf{ 4, -1, false, 9 } };
+		std::vector<char> d = pack_records_of(rs);
+		CHECK(d.size() == 4 + 2 * 20 && records_of_room(4 + 2 * 20) == 2 && records_of_room(4 + 2 * 20 - 1) == 1 &&
+		      records_of_room(3) == 0);
+		std::vector<RecordOf> back = unpack_records_of(d);
+		CHECK(back.size() == 2 && back[0].node == 3 && back[0].shard == 1 && back[0].ready && back[0].version == (5ULL << 32 | 2) &&
+		      back[1].node == 4 && back[1].shard == -1 && !back[1].ready && back[1].version == 9);
+		d.resize(d.size() - 1);	// the last one cut short: the first alone
+		CHECK(unpack_records_of(d).size() == 1 && unpack_records_of({}).empty());
+		std::vector<uint64_t> dg;
+		CHECK(unpack_digest(pack_digest({ 1, 2, 3 }), 3, dg) && dg == (std::vector<uint64_t>{ 1, 2, 3 }) &&
+		      !unpack_digest(pack_digest({ 1, 2 }), 3, dg));
+		// 40 nodes: groups 0 (32 nodes) and 1 (8 nodes)
+		std::vector<GroupVersions> gs{ GroupVersions{ 1, std::vector<uint64_t>(8, 6) } }, gb;
+		std::vector<char> v = pack_versions(gs);
+		CHECK(v.size() == 4 + 4 + 8 * 8 && unpack_versions(v, 40, gb) && gb.size() == 1 && gb[0].group == 1 && gb[0].versions == gs[0].versions);
+		CHECK(!unpack_versions(v, 32, gb));	// no group 1 of 32 nodes
+		v.resize(v.size() - 8);
+		CHECK(!unpack_versions(v, 40, gb));	// a version short
 	}
 
 	// a message inside a relay

@@ -21,4 +21,16 @@ void NodeLog::logf(const char *fmt, ...)
 	va_end(ap);
 }
 
+void NodeLog::tracef(const char *fmt, ...)
+{
+	if (!net.tracing())
+		return;
+	char buf[512];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	net.trace(buf);
+}
+
 }	// namespace protocol

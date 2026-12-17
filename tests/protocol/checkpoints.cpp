@@ -322,57 +322,57 @@ void test_checkpoint_sources()
 		m.data = pack_poll(PollData{ -1, 0, {}, {}, holders });
 		n.message(++t, std::move(m));
 	};
-	auto said = [&]() { return n.membership().record(true, 1).requests.at(0); };
+	auto said = [&]() { return n.own_record().record(true, 1).requests.at(0); };
 	poll(make_attempt(1, -1), -1, -1, {});
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	CHECK(c.state.held() && c.state.done() == -1);
 	// the empty state, in an attempt from -1: its own; without empty_checkpoint, nothing
 	n.lost(++t, n.membership().load_epoch(), 1, c.state.version());
-	CHECK(n.membership().best_source(c).step == -1 && n.membership().best_source(c).own && said().usable && !said().getting);
+	CHECK(best_source(n, c).step == -1 && best_source(n, c).own && said().usable && !said().getting);
 	set.empty_checkpoint = false;
-	CHECK(n.membership().best_source(c).step == NO_STATE && !said().usable);
+	CHECK(best_source(n, c).step == NO_STATE && !said().usable);
 	set.empty_checkpoint = true;
 	// an attempt from 4: the client tells holders of X(0, 8) (nodes 5, 6) and X(0, 6) (node 1), the last stage at 9
 	poll(make_attempt(2, 4), 4, 9, { { 8, 5 }, { 8, 6 }, { 6, 1 } });
 	CHECK(c.peers.top_told() == 9 && c.recovery.told().at(8) == (std::vector<int>{ 5, 6 }));
-	CHECK(n.membership().best_source(c).step == 8 && !n.membership().best_source(c).own && n.membership().fetching(c) && said().usable && said().getting);
+	CHECK(best_source(n, c).step == 8 && !best_source(n, c).own && fetching(n, c) && said().usable && said().getting);
 	const std::vector<int> h8 = c.recovery.holders(ValueName{ V_CHECKPOINT, 0, 0, 8 }, n.membership().facts());	// pulled from them too
 	CHECK(std::count(h8.begin(), h8.end(), 5) == 1 && std::count(h8.begin(), h8.end(), 6) == 1);
 	set.any_holder = false;	// without the list: the attempt's start, by the directory's holders
-	CHECK(n.membership().best_source(c).step == 4);
+	CHECK(best_source(n, c).step == 4);
 	set.any_holder = true;
 	// a step found at a dead end gives way to the next farthest: X(0, 6), then the start, then nothing
 	dead_found(c.recovery, 8, { 5, 6 });
-	CHECK(n.membership().best_source(c).step == 6);
+	CHECK(best_source(n, c).step == 6);
 	dead_found(c.recovery, 6, { 1 });
-	CHECK(n.membership().best_source(c).step == 4);
+	CHECK(best_source(n, c).step == 4);
 	dead_found(c.recovery, 4, { 0, 3, 7 });
-	CHECK(n.membership().best_source(c).step == NO_STATE && !n.membership().fetching(c) && !said().usable && !said().getting);
+	CHECK(best_source(n, c).step == NO_STATE && !fetching(n, c) && !said().usable && !said().getting);
 	// one of its own, kept: said written once its storage has written it; taken (its own first), written or not
 	ProtocolTest::checkpoints(n).keep(1, 0, 6, { 1, 2 });
-	CHECK(n.membership().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, false } }));
+	CHECK(n.own_record().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, false } }));
 	n.checkpoint_written(++t, 1, 0, 6);
-	CHECK(n.membership().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, true } }));
+	CHECK(n.own_record().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, true } }));
 	ProtocolTest::checkpoints(n).keep(1, 0, 8, { 1, 2 });
-	CHECK(n.membership().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, true }, { 1, 0, 8, false } }));
-	CHECK(n.membership().best_source(c).step == 8 && n.membership().best_source(c).own && said().usable && !said().getting);
+	CHECK(n.own_record().record(true, 1).checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6, true }, { 1, 0, 8, false } }));
+	CHECK(best_source(n, c).step == 8 && best_source(n, c).own && said().usable && !said().getting);
 	// a state at 6 that cannot go on, in the middle of a step: its own X(0, 8) (stuck_recovers), said usable as one it
 	// reads itself; its own at 6 is not farther; without stuck_recovers nothing while it computes
 	ProtocolTest::held(c.state) = true;
 	ProtocolTest::done(c.state) = 6;
 	ProtocolTest::stuck(c.wait) = true;
 	ProtocolTest::on(c.computing) = true;
-	CHECK(n.membership().best_source(c).step == 8 && n.membership().best_source(c).own && said().usable && !said().getting);
+	CHECK(best_source(n, c).step == 8 && best_source(n, c).own && said().usable && !said().getting);
 	set.stuck_recovers = false;
-	CHECK(n.membership().best_source(c).step == NO_STATE);
+	CHECK(best_source(n, c).step == NO_STATE);
 	set.stuck_recovers = true;
 	ProtocolTest::done(c.state) = 8;	// past every checkpoint it can get: nothing
-	CHECK(n.membership().best_source(c).step == NO_STATE && !said().getting);
+	CHECK(best_source(n, c).step == NO_STATE && !said().getting);
 	ProtocolTest::checkpoints(n).keep(1, 0, 10, { 1, 2 });	// its own past the bound (the last stage at 9): not taken
-	CHECK(n.membership().best_source(c).step == NO_STATE && !said().getting);
+	CHECK(best_source(n, c).step == NO_STATE && !said().getting);
 	c.recovery.holders_told({ { 8, 5 }, { 8, 6 }, { 6, 1 }, { 9, 5 } }, lay.N);	// one told farther on, within the bound:
 	// pulled; its state said not usable
-	CHECK(n.membership().best_source(c).step == 9 && n.membership().fetching(c) && !said().usable && said().getting);
+	CHECK(best_source(n, c).step == 9 && fetching(n, c) && !said().usable && said().getting);
 	c.recovery.holders_told({ { 8, 5 }, { 8, 6 }, { 6, 1 } }, lay.N);
 	ProtocolTest::on(c.computing) = ProtocolTest::stuck(c.wait) = false;
 	// a new attempt: the list, the dead steps and the client's bound go
@@ -426,16 +426,16 @@ void test_kept_line()
 		m.data = pack_poll(PollData{ -1, 0, {}, {}, holders });
 		n.message(++t, std::move(m));
 	};
-	auto said = [&]() { return n.membership().record(true, 1).requests.at(0); };
+	auto said = [&]() { return n.own_record().record(true, 1).requests.at(0); };
 	poll(make_attempt(1, -1), -1, {});
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	n.lost(++t, n.membership().load_epoch(), 1, c.state.version());
-	CHECK(n.membership().best_source(c).step == -1);
+	CHECK(best_source(n, c).step == -1);
 	// the last stage at 9: the line at 6 (values kept 4 steps), no state of a step before 5. The client tells
 	// holders of X(0, 6) and X(0, 4): the first is pulled
 	poll(make_attempt(1, -1), 9, { { 6, 5 }, { 4, 6 } });
 	CHECK(c.top() == 9 && c.kept_line(set) == 6 && said().top == 9);	// its record says what it knows (item 137)
-	CHECK(n.membership().best_source(c).step == 6 && !n.membership().best_source(c).own && said().getting);
+	CHECK(best_source(n, c).step == 6 && !best_source(n, c).own && said().getting);
 	// (PeerProgress::top, item 137: what a record of the last stage said stays in its attempt once the record is
 	// forgotten, and goes when another attempt begins, which starts at its start)
 	{
@@ -463,11 +463,11 @@ void test_kept_line()
 	ProtocolTest::checkpoints(n).keep(1, 0, 5, { 1, 2 });
 	ProtocolTest::checkpoints(n).keep(1, 0, 4, { 1, 2 });
 	dead_found(c.recovery, 6, { 5 });
-	CHECK(n.membership().best_source(c).step == 5 && n.membership().best_source(c).own && said().usable);
+	CHECK(best_source(n, c).step == 5 && best_source(n, c).own && said().usable);
 	ProtocolTest::checkpoints(n).forget(1, 0, 5);
-	CHECK(n.membership().best_source(c).step == NO_STATE && !n.membership().fetching(c) && !said().usable && !said().getting);
+	CHECK(best_source(n, c).step == NO_STATE && !fetching(n, c) && !said().usable && !said().getting);
 	set.steps_kept = 16;	// kept longer: X(0, 4) goes on, and the empty state too, X(0, 4) the farther
-	CHECK(c.kept_line(set) == -6 && n.membership().best_source(c).step == 4 && n.membership().best_source(c).own);
+	CHECK(c.kept_line(set) == -6 && best_source(n, c).step == 4 && best_source(n, c).own);
 	set.steps_kept = 4;
 	// a new attempt from -1: the last stage at its start, the empty state taken
 	poll(make_attempt(2, -1), -1, {});
@@ -510,7 +510,7 @@ void test_own_farther_at_step_end()
 	CHECK(c.computing.on() && c.computing.step() == 0 && io.reads.empty());	// X(0, 4) past the bound
 	c.peers.heard_top(4);	// the last stage at 4 meanwhile
 	done(0);	// read, nothing computed meanwhile
-	CHECK(!c.computing.on() && c.state.done() == 0 && io.reads.size() == 1 && n.membership().said_usable(c));
+	CHECK(!c.computing.on() && c.state.done() == 0 && io.reads.size() == 1 && n.own_record().said_usable(c));
 	n.tick(++t);
 	CHECK(!c.computing.on() && io.reads.size() == 1);
 	io.give_reads(n, ++t);
@@ -795,7 +795,7 @@ void test_checkpoints_node()
 	// an attempt from step 4: its own checkpoint, read off the loop; usable meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
 	const NodeRequest &c = n.requests().at(1);
-	CHECK(!c.state.held() && n.membership().said_usable(c) && io.reads.size() == 1 && io.restores == 1);
+	CHECK(!c.state.held() && n.own_record().said_usable(c) && io.reads.size() == 1 && io.restores == 1);
 	bool pulls_it = false;				// it has it: it does not pull it from the others
 	for (uint64_t t = 5 * S + 1; t < 6 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -809,7 +809,7 @@ void test_checkpoints_node()
 	CHECK(c.peers.top_told() == 4 && io.logged("starts from its own checkpoint at step 4"));
 	// an attempt from step 6, which it has not: it pulls it, and its record says usable meanwhile
 	poll(6 * S, make_attempt(3, 6), 4);
-	CHECK(!c.state.held() && n.membership().fetching(c) && n.membership().said_usable(c));
+	CHECK(!c.state.held() && fetching(n, c) && n.own_record().said_usable(c));
 	std::map<int, std::vector<uint64_t>> pulled;
 	for (uint64_t t = 6 * S; t < 7 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -828,7 +828,7 @@ void test_checkpoints_node()
 	CHECK(c.state.held() && c.state.done() == 6 && io.restores == 3 && n.checkpoints().holds(1, 0, 6) && io.logged("starts from node 0's checkpoint at step 6"));
 	// an attempt from step 8: node 0, the only one heard from, has not got it: a dead end
 	poll(8 * S, make_attempt(4, 8), 4);
-	CHECK(n.membership().said_usable(c) && !c.state.held());
+	CHECK(n.own_record().said_usable(c) && !c.state.held());
 	Msg no = make_msg((uint16_t)K_RECORD, 1, 0, 0, 0);
 	no.h.flags = REC_NO;
 	no.h.src = 0;
@@ -848,7 +848,7 @@ void test_checkpoints_node()
 		}
 		dead = c.recovery.dead().count(8) != 0;
 	}
-	CHECK(dead && !c.wait.stuck() && !n.membership().said_usable(c) && !n.membership().fetching(c) && io.logged("at step 8 is at a dead end"));
+	CHECK(dead && !c.wait.stuck() && !n.own_record().said_usable(c) && !fetching(n, c) && io.logged("at step 8 is at a dead end"));
 	// a checkpoint that cannot be read: forgotten, and nothing sent when that is found
 	io.flash.erase({ 1, 0, 6 });
 	io.out.clear();
@@ -874,7 +874,7 @@ void test_checkpoints_node()
 	// checkpoint is on its way from it (NAME_COMING): no dead end while it is there. Heard no more, it is gone and
 	// the dead end comes.
 	poll(13 * S, make_attempt(5, 10), 4);
-	CHECK(!c.state.held() && n.membership().fetching(c) && n.membership().said_usable(c) && !n.contacts().there(3, n.clock().now()));
+	CHECK(!c.state.held() && fetching(n, c) && n.own_record().said_usable(c) && !n.contacts().there(3, n.clock().now()));
 	const uint64_t t0 = 15 * S, half = ms_ns(set.ask_after_ms) / 2;
 	for (uint64_t t = 13 * S; t < t0; t += n.tick_ns())
 		n.tick(t);
@@ -891,7 +891,7 @@ void test_checkpoints_node()
 		n.tick(t);
 		early = early || c.recovery.dead().count(10);
 	}
-	CHECK(!early && n.contacts().there(0, n.clock().now()) && n.membership().said_usable(c));	// the answers have not settled
+	CHECK(!early && n.contacts().there(0, n.clock().now()) && n.own_record().said_usable(c));	// the answers have not settled
 	NodeRecord r3 = r0;
 	r3.shard = 3;
 	Msg rec3 = make_msg((uint16_t)K_RECORD, 1, 0, 0, 0);
@@ -905,14 +905,14 @@ void test_checkpoints_node()
 		n.tick(t);
 		early = early || c.recovery.dead().count(10);
 	}
-	CHECK(!early && n.contacts().there(3, n.clock().now()) && n.membership().said_usable(c));
+	CHECK(!early && n.contacts().there(3, n.clock().now()) && n.own_record().said_usable(c));
 	dead = false;
 	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + ms_ns(set.gone_ms) + 2 * S && !dead; t += n.tick_ns()) {
 		no0(t);
 		n.tick(t);
 		dead = c.recovery.dead().count(10) != 0;
 	}
-	CHECK(dead && !n.contacts().there(3, n.clock().now()) && !n.membership().said_usable(c));
+	CHECK(dead && !n.contacts().there(3, n.clock().now()) && !n.own_record().said_usable(c));
 }
 
 // A state dropped while the snapshot for a checkpoint was being taken (here: a new attempt): that
@@ -939,7 +939,7 @@ void test_checkpoint_asked()
 	p.h.pos = -1;
 	n.message(2 * S, std::move(p));
 	const NodeRequest &c = n.requests().at(1);
-	CHECK(n.membership().fetching(c));
+	CHECK(fetching(n, c));
 	uint64_t counter = 0;
 	auto tell = [&](uint64_t t, int x, int32_t q, const std::vector<ValueName> &no = {}) {	// x's record (and its "no")
 		NodeRecord r;
@@ -1000,7 +1000,7 @@ void test_checkpoint_asked()
 				tell(t, x, x == 0 ? 0 : 3);
 		dead = c.recovery.dead().count(6) != 0;
 	}
-	CHECK(dead && c.recovery.dead().at(6) == (std::set<int>{ 0, 3, 7 }) && !n.membership().fetching(c) && io.logged("a dead end"));
+	CHECK(dead && c.recovery.dead().at(6) == (std::set<int>{ 0, 3, 7 }) && !fetching(n, c) && io.logged("a dead end"));
 	// no giver there (none heard): every giver asked, as before
 	FakeIo io2;
 	Node n2(lay, default_link, set, 4, io2, io2);
@@ -1045,7 +1045,7 @@ void test_checkpoint_asked_again()
 	p.h.pos = -1;
 	n.message(2 * S, std::move(p));
 	const NodeRequest &c = n.requests().at(1);
-	CHECK(n.membership().fetching(c));
+	CHECK(fetching(n, c));
 	uint64_t counter = 0;
 	auto tell = [&](uint64_t t, int x, int32_t q, const std::vector<ValueName> &no = {}) {	// x's record (and its "no")
 		NodeRecord r;
@@ -1107,7 +1107,7 @@ void test_checkpoint_asked_again()
 		if (dropped)
 			again = s;
 	}
-	CHECK(dropped && again == (std::set<int>{ 0 }) && n.membership().fetching(c));
+	CHECK(dropped && again == (std::set<int>{ 0 }) && fetching(n, c));
 }
 
 void test_checkpoint_of_dropped_state()
@@ -1147,15 +1147,15 @@ void test_checkpoint_of_dropped_state()
 	CHECK(io.flash.count({ 1, 0, 0 }) && c.computing.on() && c.computing.step() == 1);
 	done(1);
 	done(2);	// the next checkpoint's snapshot is being taken ...
-	CHECK(io.snapshots == 2 && c.snapshot.pending() && c.checkpointing.taking() == 2);
+	CHECK(io.snapshots == 2 && c.state.snapshot_pending() && c.checkpointing.taking() == 2);
 	poll(make_attempt(2, -1), -1);	// ... when another attempt, from the empty state, drops the state
-	CHECK(c.attempt == make_attempt(2, -1) && !c.snapshot.pending() && c.computing.on() && c.computing.step() == 0);
+	CHECK(c.attempt == make_attempt(2, -1) && !c.state.snapshot_pending() && c.computing.on() && c.computing.step() == 0);
 	poll(make_attempt(2, -1), 4);	// the common checkpoint of this attempt and the level below: step 4
 	CHECK(c.common.common() == 4 && io.flash.empty());
 	done(0);
 	done(1);
 	done(2);	// older than the common checkpoint: no checkpoint
-	CHECK(io.snapshots == 2 && !c.snapshot.pending() && c.computing.on() && c.computing.step() == 3);
+	CHECK(io.snapshots == 2 && !c.state.snapshot_pending() && c.computing.on() && c.computing.step() == 3);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -1217,9 +1217,9 @@ void test_start_with_checkpoints()
 	NodeRequest &w = ProtocolTest::requests(n).at(1);
 	w.peers.heard_top(6);			// the last stage is at step 6
 	n.lost(4 * S, n.membership().load_epoch(), 1, w.state.version());
-	CHECK(!w.state.held() && !n.membership().fetching(w) && n.membership().said_usable(w));
+	CHECK(!w.state.held() && !fetching(n, w) && n.own_record().said_usable(w));
 	n.tick(4 * S + 1);
-	CHECK(io.reads.size() == 1 && n.membership().said_usable(w));
+	CHECK(io.reads.size() == 1 && n.own_record().said_usable(w));
 	io.give_reads(n, 4 * S + 2);
 	CHECK(w.state.held() && w.state.done() == 6 && io.restores == 2);
 }
@@ -1317,7 +1317,7 @@ void test_checkpoint_pieces()
 	CHECK(io.reads.empty() && io.out.size() == 1 && io.out[0].first == 3 && why_of(io.out[0].second) == REC_NO &&
 	      unpack_record(io.out[0].second.data, r, names) && names == (std::vector<ValueName>{ ValueName{ (uint8_t)(V_CHECKPOINT | NAME_COMING), 0, 0, 0 } }) &&
 	      io.out[0].second.h.aux == (int32_t)((until - t - 1) / MS + 1));
-	ProtocolTest::membership(n).tell(REC_PERIODIC, { 5 });	// what it sends meanwhile goes at once, ahead of the pieces
+	ProtocolTest::own_record(n).tell(REC_PERIODIC, { 5 });	// what it sends meanwhile goes at once, ahead of the pieces
 	CHECK(io.out.size() == 2 && io.out[1].first == 5 && io.out[1].second.h.type == K_RECORD && pieces(3).empty());
 	const uint64_t free1 = n.transport().up.free_at();
 	n.woken(free1);		// the link free: a millisecond of the pieces, to 3 first

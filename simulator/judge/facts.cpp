@@ -73,7 +73,7 @@ const NodeRequest *Facts::usable_state(int x, uint32_t req_id, uint64_t attempt)
 	if (!sim.alive(x))
 		return nullptr;
 	auto it = nodes[x].protocol->requests().find(req_id);
-	return it != nodes[x].protocol->requests().end() && it->second.attempt == attempt && nodes[x].protocol->membership().usable(it->second) ? &it->second : nullptr;
+	return it != nodes[x].protocol->requests().end() && it->second.attempt == attempt && it->second.usable(nodes[x].protocol->membership().facts()) ? &it->second : nullptr;
 }
 
 uint64_t Facts::top_attempt(uint32_t req_id) const

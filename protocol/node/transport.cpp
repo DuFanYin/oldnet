@@ -15,54 +15,6 @@ using namespace base;
 
 namespace protocol {
 
-// ---- Contacts
-
-const Contact &Contacts::of(int n) const
-{
-	static const Contact none;
-	if (lay.is_node(n))
-		return nodes[n];
-	auto it = others_.find(n);
-	return it != others_.end() ? it->second : none;
-}
-
-bool Contacts::hears(int n, uint64_t now) const
-{
-	if (lay.is_node(n))
-		return nodes[n].hears(set, now);
-	auto it = others_.find(n);
-	return it != others_.end() && it->second.hears(set, now);
-}
-
-void Contacts::heard_from(const ReturnPath &from, bool heard_you, uint64_t now)
-{
-	if (lay.is_node(from.src))
-		nodes[from.src].heard_from(now, from.straight(), heard_you, from.via);
-	else
-		others_[from.src].heard_from(now, from.straight(), heard_you, from.via);
-}
-
-void Contacts::sent_to(int n, uint64_t now)
-{
-	if (lay.is_node(n))
-		nodes[n].sent_to(now);
-	else if (auto it = others_.find(n); it != others_.end())
-		it->second.sent_to(now);
-}
-
-bool Contacts::relay_due(int n, uint64_t now, uint64_t since)
-{
-	Contact &l = lay.is_node(n) ? nodes[n] : others_[n];
-	return l.relay_due(set, now, since, l.there(set, now));
-}
-
-void Contacts::expire_others(uint64_t now)
-{
-	std::erase_if(others_, [&](const auto &e) { return now - e.second.heard > s_ns(set.expire_s); });
-}
-
-// ---- Transport
-
 Msg Transport::msg(MsgKind k, uint32_t req, uint64_t attempt, uint16_t client_age) const
 {
 	Msg m = make_msg((uint16_t)k, req, 0, 0, 0);
@@ -85,7 +37,7 @@ void Transport::to(int n, Msg &&m, bool reliable)
 	if (n == id || n < 0)
 		return;
 	m.h.src = id;
-	m.h.flags = (uint16_t)((m.h.flags & ~HEARD) | (hears(n) ? HEARD : 0));
+	set_heard(m.h, hears(n));
 	contacts.sent_to(n, now);
 	up.sent(now, m.data.size());
 	// a K_RELAY of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
@@ -141,21 +93,14 @@ void Transport::ask_to(int n, Msg &&m)
 	to(n, std::move(m), false);
 }
 
-// An answer to a question goes the way the question came (asker.via: through the node that passed it on). One to a
-// question that came directly also goes through others when relay_due says so, as a question would: across a
-// one-way fault the asker's question comes directly, the answer does not go back directly, and a copy of the
-// question that came through others may not be answered (what was sent for the first is on its way)
+// An answer to a question: the way the question came, or directly and through others too (answer_way, relay.h)
 void Transport::answer(const ReturnPath &asker, Msg &&m, bool reliable)
 {
-	const int n = asker.src, through = asker.via;
-	if (through < 0 || through == n || !set.relay) {
-		if (set.direct_both_ways && relay_due_to(n))
-			for (int r : relays(n, set.relays))
-				to(r, relay_wrap(msg(K_RELAY), n, m), reliable);
-		to(n, std::move(m), reliable);
-		return;
-	}
-	to(through, relay_wrap(msg(K_RELAY), n, m), reliable);
+	const AnswerWay w = answer_way(asker, set, [this](int n) { return relay_due_to(n); });
+	if (w.others)
+		for (int r : relays(asker.src, set.relays))
+			to(r, relay_wrap(msg(K_RELAY), asker.src, m), reliable);
+	to(w.to, w.wrapped ? relay_wrap(msg(K_RELAY), asker.src, m) : std::move(m), reliable);
 }
 
 // a message to pass on (it leaves as this node's: Transport::to), or one passed on to this node: true, inner the
@@ -166,15 +111,15 @@ bool Transport::relay_msg(Msg &m, Msg &inner)
 {
 	if (!set.relay)
 		return false;
-	if (m.h.pos != id) {
+	const int dst = relay_to(m.h);
+	if (dst != id) {
 		const uint16_t k = relayed_kind(m);
 		if (k == K_CHECKPOINT || k == K_STATE) {
-			const int dst = m.h.pos;
 			up.add(BulkId{ m.h.req_id, ValueName{}, dst }, dst, std::move(m), true);
 			pace();
 			return false;
 		}
-		to(m.h.pos, std::move(m), false);
+		to(dst, std::move(m), false);
 		return false;
 	}
 	return relay_unwrap(m, inner);
@@ -194,11 +139,11 @@ size_t Transport::send_pieces(int x, const Msg &m, const PullItem *w, size_t *pi
 size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
 {
 	const uint64_t now = clock.now();
-	const uint16_t heard = hears(x) ? HEARD : 0;
+	const bool heard = hears(x);
 	if (lay.is_node(x))
 		contacts.sent_to(x, now);
 	r.h.src = id;
-	r.h.flags = (uint16_t)((r.h.flags & ~HEARD) | heard);
+	set_heard(r.h, heard);
 	size_t bytes = 0, n = 0;
 	r.each([&](const MsgHeader &, const char *, size_t k) {
 		up.sent(now, k);
@@ -214,13 +159,13 @@ size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
 size_t Transport::send_these(int x, std::vector<Msg> &&ps)
 {
 	const uint64_t now = clock.now();
-	const uint16_t heard = hears(x) ? HEARD : 0;
+	const bool heard = hears(x);
 	if (lay.is_node(x))
 		contacts.sent_to(x, now);
 	size_t bytes = 0;
 	for (Msg &p : ps) {
 		p.h.src = id;
-		p.h.flags = (uint16_t)((p.h.flags & ~HEARD) | heard);
+		set_heard(p.h, heard);
 		up.sent(now, p.data.size());
 		bytes += p.data.size();
 	}
@@ -233,11 +178,11 @@ size_t Transport::send_these(int x, std::vector<Msg> &&ps)
 // straight is (Pull). The bytes of data sent.
 size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 {
-	const uint16_t heard = hears(x) ? HEARD : 0;
+	const bool heard = hears(x);
 	size_t bytes = 0;
 	for (Msg p : ps) {
 		p.h.src = id;
-		p.h.flags = (uint16_t)((p.h.flags & ~HEARD) | heard);
+		set_heard(p.h, heard);
 		bytes += p.data.size();
 		to(r, relay_wrap(msg(K_RELAY), x, p), false);
 	}

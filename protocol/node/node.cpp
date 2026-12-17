@@ -36,6 +36,7 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 		c.t_attempt = now;
 		c.peers.attempt_begins(attempt);
 		c.clients = RequestClients(now, layout_place(lay, req_id, id));
+		log.tracef("request req=%u why=known attempt=%llu", req_id, (unsigned long long)attempt);
 		take_start(c);
 		return c;
 	}
@@ -48,9 +49,10 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 // of the start's step, its own or one it pulls (Get)
 void Node::take_start(NodeRequest &c)
 {
-	if (membership_.ready() && c.peers.top_told() < 0)
+	if (membership_.ready() && c.peers.top_told() < 0) {
 		c.state.hold_empty();
-	else
+		log.tracef("state req=%u why=empty", c.id);
+	} else
 		from_checkpoint(c);
 }
 
@@ -82,6 +84,7 @@ void Node::over(NodeRequest &c, int told_by)
 	drop_checkpoints(c.id, INT32_MAX);	// Drop: a request's, once its client has every token
 	c.late.clear();	// pushing to the late ends
 	c.over = true;
+	log.tracef("request req=%u why=over", c.id);
 }
 
 void Node::new_attempt(NodeRequest &c, uint64_t attempt)
@@ -90,6 +93,7 @@ void Node::new_attempt(NodeRequest &c, uint64_t attempt)
 	drop_state(c, true);
 	c.attempt = attempt;
 	c.t_attempt = now;
+	log.tracef("request req=%u why=attempt attempt=%llu", c.id, (unsigned long long)attempt);
 	c.state.catch_up_ends();
 	c.peers.attempt_begins(attempt);	// the last stage is there: the attempt starts after it
 	// the common checkpoint and the level below are its start (both belong to an attempt); nothing told of the
@@ -125,8 +129,7 @@ void Node::handle(Msg &&m, int via)
 		return;
 	ran(now);
 	const ReturnPath from{ src, via };
-	const bool heard_you = (m.h.flags & HEARD) != 0;
-	m.h.flags &= (uint16_t)~HEARD;
+	const bool heard_you = take_heard(m.h);
 	contacts_.heard_from(from, heard_you, now);
 	if (m.h.type == K_VALUE || m.h.type == K_CHECKPOINT || (m.h.type == K_STATE && !m.data.empty()))	// a value, a
 		down_.came(now);	// checkpoint or a whole state, or a piece of one: this node's link is not quiet (Pull)
@@ -232,7 +235,7 @@ Msg Node::request_pull(const NodeRequest &c)
 
 // A client's poll of request c: the request over, or what the client says of it (its common checkpoint, the last
 // stage's step it knows, its shard's holders, this node's place in the order of succession, the tokens it lacks);
-// answered the way it came (Membership::answer_poll). A client before this node's own in the order polls: this node's
+// answered the way it came (OwnRecord::answer_poll). A client before this node's own in the order polls: this node's
 // client yields to it (protocol/succession.h)
 void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 {
@@ -256,10 +259,11 @@ void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 	if (lay.is_client(from.src) && membership_.holds_client(c.id) && succession_before(c.id, lay.device_of(from.src), id)) {
 		log.logf("request %u: the client on node %d, before this one in the order, polls: this one yields", c.id,
 			 lay.device_of(from.src));
+		log.tracef("client-role req=%u why=yield to=%d", c.id, lay.device_of(from.src));
 		client_host.client_ends(clock_.now(), c.id);
 		client_role_ends(c.id);
 	}
-	membership_.answer_poll(from, poll.number, c.id, p.about);
+	own_record_.answer_poll(from, poll.number, c.id, p.about);
 }
 
 void Node::tick(uint64_t t)
@@ -269,8 +273,8 @@ void Node::tick(uint64_t t)
 	if (!clock_.started())
 		return;
 	ran(t);
-	if (membership_.tells_now()) {	// Tell, every poll period
-		membership_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
+	if (own_record_.tells_now()) {	// Tell, every poll period
+		own_record_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
 		for (auto &[k, c] : requests_)	// a node caught up: its record has said so now
 			if (c.state.caught_up())
 				c.state.catch_up_ends();
@@ -279,6 +283,7 @@ void Node::tick(uint64_t t)
 		// a request no client asked about for a long time goes, its checkpoints with it (Drop)
 		for (auto it = requests_.begin(); it != requests_.end();) {
 			if (it->second.clients.expired(now, s_ns(set.expire_s))) {
+				log.tracef("request req=%u why=expired", it->first);
 				drop_state(it->second, true);
 				drop_checkpoints(it->first, INT32_MAX);
 				it = requests_.erase(it);
