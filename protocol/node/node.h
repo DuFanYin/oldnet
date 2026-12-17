@@ -52,7 +52,11 @@
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/directory.h"
+#include "protocol/node/drop_rule.h"
+#include "protocol/node/evidence.h"
+#include "protocol/node/hold_rule.h"
 #include "protocol/node/membership.h"
+#include "protocol/node/need.h"
 #include "protocol/node/node_clock.h"
 #include "protocol/node/node_log.h"
 #include "protocol/node/bulk_pulling.h"
@@ -187,9 +191,9 @@ private:
 	void poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void tick_request(NodeRequest &c);
 
-	// A request's life: a request as this node has it (a greater attempt taken); its attempt's start taken; a new
-	// attempt; over (its client has every token); its state dropped (all: the head's values of no state too); what it
-	// waits for ended, and dropped with the state
+	// A request's life: a request as this node has it (a greater attempt taken); its start, where the hold rule says
+	// (take_start); a new attempt; over (its client has every token); its state dropped (all: the head's values of no
+	// state too); what it waits for ended, and dropped with the state
 	NodeRequest &request_state(uint32_t req_id, uint64_t attempt);
 	void take_start(NodeRequest &c);
 	void new_attempt(NodeRequest &c, uint64_t attempt);
@@ -199,7 +203,7 @@ private:
 	void waits_dropped(NodeRequest &c);
 
 	// ---- Records, assignments and the client's role (node_records.cpp): taken into the directory, each request's part
-	// into its PeerProgress (learn); an earlier life of this node learnt from them, and its neighbours told; the
+	// into its PeerRecords (learn); an earlier life of this node learnt from them, and its neighbours told; the
 	// directory's anti-entropy; an assignment, refused or taken (move_to); the shard left (what goes with it, and the
 	// neighbours before told after: leaving_shard, told_moved); the client's role taken over when due, and held no more.
 	// The usable states it knows of each request, for Membership's guard and spare: its own (peers: and its peers' in the
@@ -223,9 +227,17 @@ private:
 	void take_client_role(NodeRequest &c);
 	void client_role_ends(uint32_t req_id);
 	void requests_lacked();
+	// The rules, asked (docs/protocol.md): what this node's evidence says of the request (Evidence: its records, the
+	// others' records, what the client's polls told on); the hold rule, its conclusions kept in the request
+	// (StateRecovery: whether its shard must start over and its start state, the state source, the outputs of its
+	// stage to pull), asked every tick and when the state or the evidence changes; whether step i is allowed now
+	// (StepTowardMustMakeOrFront, and NoShardMustStartOver)
+	Evidence build_evidence(const NodeRequest &c) const;
+	void conclude_recovery(NodeRequest &c);
+	bool step_allowed(const NodeRequest &c, int32_t i) const;
 
 	// ---- Values (node_values.cpp): a value that came; the values it holds of a request (KeptValues, IncomingValues),
-	// its tokens, and how long each is kept
+	// its tokens, and which are kept (the drop rule: drop_unneeded_values)
 	void value_in(NodeRequest &c, Msg &&m, const ReturnPath &from);
 	void keep_value(NodeRequest &c, const ValueName &n, Msg &&m);
 	bool piece_in(NodeRequest &c, const ValueName &n, Msg &m, const ReturnPath &from);
@@ -233,9 +245,7 @@ private:
 	bool early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const;
 	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine);
 	void values_dropped(NodeRequest &c, bool all);
-	void trim_due(NodeRequest &c);
-	void trim(NodeRequest &c);
-	void trim_heads(NodeRequest &c);
+	void drop_unneeded_values(NodeRequest &c);
 	void measure();
 
 	// ---- Computing (node_compute.cpp): when a step begins (the node ready, holding the state after the step before

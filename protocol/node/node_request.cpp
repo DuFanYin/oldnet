@@ -28,51 +28,9 @@ std::vector<int32_t> NodeRequest::tokens_in_order() const
 
 // ---- Where its state comes from
 
-// Where this node takes the request's state from now: the farthest of its own checkpoints of its shard, the empty state
-// (empty_checkpoint: in an attempt from -1), the checkpoint of the attempt's start or of the common checkpoint, and
-// those its client told it holders of (any_holder), from the attempt's start up to the farther of the last stage's
-// step and the common checkpoint it heard, and none of a step before the one before the kept line; its own at an equal
-// step; one found at a dead end left out. A node with a usable state takes only its own farther on, between two steps
-// (Node::advance: at the end of the step it computes, before the next): read from its storage, it saves the steps
-// between and loses nothing (it took the state it has before it heard the bound rise, say); one whose state cannot go on
-// (stuck_recovers: in the middle of a step too) any farther on than it. A state past that bound is ahead of the rest of
-// the request: the stage after waits for outputs of the steps it skips, which nobody makes again. One before the line
-// is behind it: the values of the steps after it are gone (kept_line); taken, the shard would get it and then wait at
-// its next step for nothing. At the attempt's start the last stage is at the start, and the line not past it.
-StateRecovery::Source NodeRequest::best_source(const StoredCheckpoints::Held *held, const NodeFacts &node) const
+bool NodeRequest::fetching(const NodeFacts &node) const
 {
-	using Source = StateRecovery::Source;
-	Source b;
-	const bool stuck = state.held() && wait.stuck();
-	if (!node.ready || (computing.on() && !(stuck && node.set.stuck_recovers)))
-		return b;
-	const int32_t s = attempt_start(attempt), hi = std::max({ s, top(), common.common() });
-	const int32_t lo = std::max(state.held() ? std::max(s, state.done() + 1) : s, kept_line(node.set) - 1);
-	if (held)
-		for (const auto &[k, c] : *held)
-			if (k.first == node.shard && k.second >= lo && k.second <= hi && k.second > b.step)
-				b = Source{ k.second, true };
-	if (node.set.empty_checkpoint && lo <= -1 && b.step == NO_STATE)
-		b = Source{ -1, true };
-	if (state.held() && !(stuck && node.set.stuck_recovers))	// its own alone
-		return b;
-	auto pulled = [&](int32_t t) {
-		if (t >= 0 && t >= lo && t <= hi && t > b.step && !recovery.dead_checkpoint(t, node))
-			b = Source{ t, false };
-	};
-	pulled(std::max(s, common.common()));
-	if (node.set.any_holder)
-		for (const auto &[t, x] : recovery.told())
-			pulled(t);
-	return b;
-}
-
-bool NodeRequest::fetching(const StoredCheckpoints::Held *held, const NodeFacts &node) const
-{
-	if (!node.ready || (state.held() && !wait.stuck()))
-		return false;
-	const StateRecovery::Source b = best_source(held, node);
-	return b.step != NO_STATE && !b.own;
+	return node.ready && recovery.state_source().kind == StateSource::PULLED_CHECKPOINT;
 }
 
 // Pieces whose giver is gone, or said it has them not, or sent none and answered no pull for gone_ms, go
@@ -80,8 +38,8 @@ bool NodeRequest::fetching(const StoredCheckpoints::Held *held, const NodeFacts 
 bool NodeRequest::state_coming(const NodeFacts &node) const
 {
 	const uint64_t now = node.now();
-	if (recovery.coming_from() >= 0 && now < recovery.coming_until() && node.contacts.there(recovery.coming_from(), now) &&
-	    takes_state(recovery.coming_step(), node))
+	if (transfer.coming_from() >= 0 && now < transfer.coming_until() && node.contacts.there(transfer.coming_from(), now) &&
+	    takes_state(transfer.coming_step(), node))
 		return true;
 	for (const auto &[n, k] : incoming.all())
 		if (n.kind == V_STATE && takes_state(n.step, node))
@@ -91,19 +49,16 @@ bool NodeRequest::state_coming(const NodeFacts &node) const
 	return false;
 }
 
-// As its state: a whole state of its shard it takes, or the checkpoint it pulls to take (fetching, best_source); as a
-// copy it keeps: one its storage keeps (StoredCheckpoints::keeps), not older than the drop line
+// As its state: a whole state of its shard it takes, or the checkpoint it pulls to take (fetching); as a copy it keeps:
+// one its storage keeps (StoredCheckpoints::keeps), not older than the drop line
 int NodeRequest::bulk_class(const ValueName &n, const StoredCheckpoints &stored, const NodeFacts &node) const
 {
 	if (n.kind == V_STATE)
 		return n.at == node.shard && takes_state(n.step, node) ? 0 : -1;
 	if (n.kind != V_CHECKPOINT)
 		return -1;
-	if (n.at == node.shard && node.ready && !(state.held() && !wait.stuck())) {	// it may pull one to take
-		const StateRecovery::Source b = best_source(stored.of(id), node);
-		if (b.step != NO_STATE && !b.own && n.step == b.step)
-			return 0;
-	}
+	if (n.at == node.shard && fetching(node) && n.step == recovery.state_source().step)
+		return 0;
 	return stored.keeps(id, n.at, n.step, common.drop_line(node.set.keep_level_below)) ? 1 : -1;
 }
 
@@ -114,26 +69,26 @@ bool NodeRequest::lags(const NodeFacts &node) const
 	const uint64_t now = node.now();
 	for (const auto &[x, p] : peers.all())
 		if (x != node.id && node.directory[x].shard == node.shard && node.directory[x].ready && node.contacts.there(x, now) &&
-		    p.attempt == attempt && p.usable && p.done > state.done())
+		    p.done != NO_STATE && p.done > state.done())
 			return true;
 	return false;
 }
 
 // ---- What it waits for
 
-std::vector<ValueName> NodeRequest::wanted(const StoredCheckpoints::Held *held, const NodeFacts &node) const
+std::vector<ValueName> NodeRequest::wanted(const NodeFacts &node) const
 {
 	std::vector<ValueName> out;
-	if (node.ready && !(state.held() && !wait.stuck())) {	// the checkpoint it pulls to take (fetching), if one
-		const StateRecovery::Source b = best_source(held, node);
-		if (b.step != NO_STATE && !b.own)
-			out.push_back(ValueName{ V_CHECKPOINT, 0, node.shard, b.step });
-	}
+	if (fetching(node))	// the checkpoint it pulls to take
+		out.push_back(ValueName{ V_CHECKPOINT, 0, node.shard, recovery.state_source().step });
 	if (!node.ready)
 		return out;
 	head_input_missing(node, out);	// before the last stage, the head's input: of no state
 	if (!state.held())
 		return out;
+	for (int32_t k : recovery.outputs_to_pull())	// the outputs of its stage to pull (PullOutput)
+		if (!kept.has(ValueName{ V_HIDDEN, 0, node.lay.stage(node.shard), k }))
+			out.push_back(ValueName{ V_HIDDEN, 0, node.lay.stage(node.shard), k });
 	if (computing.on())
 		computing.missing(kept, out);
 	else

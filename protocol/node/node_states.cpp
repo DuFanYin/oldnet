@@ -82,8 +82,9 @@ namespace protocol {
 // once: through the node that passed the pull on), a pusher's copy (Take and keep), and started from if it is still the
 // one this node would start from. One that could not be read, or that is not whole, is forgotten (a pull of it is then
 // told it is not here): kept, it would be started from and pulled again and again, and the node's record would say its
-// state usable all along. A node that holds a state and read its own checkpoint farther on computed nothing meanwhile
-// (Node::advance): not started from, it goes on.
+// state usable all along. A node that holds a state and read its own checkpoint computed nothing meanwhile: one farther
+// on, read between two steps (Node::advance), or its shard's start, its shard to start over (no step is made then: the
+// hold rule's NoShardMustStartOver). Not started from, it goes on.
 void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
 {
 	clock_.event_at(t);
@@ -95,9 +96,12 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t 
 	if (it == requests_.end())
 		return;
 	NodeRequest &c = it->second;
-	if (!rd) {
-		if (to_start)
+	if (!rd) {	// unread, and forgotten: where it takes its state from is asked again
+		if (to_start) {
+			conclude_recovery(c);
+			from_checkpoint(c);
 			advance(c);
+		}
 		return;
 	}
 	if (!rd->to.empty() || !rd->push.empty()) {
@@ -112,8 +116,8 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t 
 		transport_.pace();
 	}
 	if (rd->start && q == membership_.shard()) {
-		const StateRecovery::Source b = c.best_source(checkpoints_.of(c.id), membership_.facts());
-		if (b.own && b.step == step && restore_checkpoint(c, step, data, -1))
+		const StateSource &b = c.recovery.state_source();
+		if (b.kind == StateSource::OWN_CHECKPOINT && b.step == step && restore_checkpoint(c, step, data, -1))
 			return;
 	}
 	if (rd->start)
@@ -178,8 +182,7 @@ void Node::checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 	if (got.slice || q < 0 || q >= lay.S || step < 0)
 		return;
 	const ValueName n{ V_CHECKPOINT, 0, q, step };
-	const StateRecovery::Source b = c.best_source(checkpoints_.of(c.id), membership_.facts());
-	const bool restore = c.fetching(checkpoints_.of(c.id), membership_.facts()) && q == membership_.shard() && !b.own && step == b.step;
+	const bool restore = c.fetching(membership_.facts()) && q == membership_.shard() && step == c.recovery.state_source().step;
 	const bool keep = keeps_checkpoint(c, q, step);
 	if (!restore && !keep) {	// what came of it goes
 		c.incoming.drop(n);
@@ -242,12 +245,96 @@ void Node::drop_checkpoints(uint32_t req_id, int32_t below)
 
 // ---- Get
 
-// Its own checkpoint is read from the storage off the loop, and taken when read if it is still the one (its state, the
-// attempt, its shard can change meanwhile); the empty state is taken at once
+// The hold rule, asked (hold_rule.h), on what this node's evidence says (build_evidence) and what is needed (Need):
+// whether its shard must start over (must_start_over) and the start state of the earliest step it must make; the state
+// source: that start state when its shard must start over (the model's StartOver), else its shard's front when it may
+// catch up (CatchUp, no shard starting over: NoShardMustStartOver) and has no state or lags (it waits for its next
+// step's input while a node of its shard is farther on); and the outputs of its stage to pull: those of its own
+// state's steps it has not that are needed, at every stage (what a stage hands on stands for its sum, the head's input
+// at the last: need.cpp; with one stage there is none to pull) (the model's PullOutput; when every node there says it
+// has not, the step must be made again, StateRecovery::outputs_held_by_none). A state source (StateSource): its own
+// checkpoint (the empty state among them), a holder's checkpoint, pulled, or the state a node of its shard holds,
+// given whole (state transfer). A node with no state concludes nothing until it has heard where the request is: a
+// client's poll since it came to its shard, a record of a node of its shard, or the request from its requester at its
+// start. An evidence that is empty would put its shard's front at the empty state: computing from there would make
+// again what was made, and its record, saying its shard must start over from there, would stop the others
+// (NoShardMustStartOver). Kept in the request (StateRecovery::concluded).
+void Node::conclude_recovery(NodeRequest &c)
+{
+	const uint64_t now = clock_.now();
+	if (c.over || !membership_.ready() || membership_.shard() < 0) {
+		c.recovery.concluded({}, false, NO_STATE, {});
+		return;
+	}
+	const Evidence ev = build_evidence(c);
+	const int g = lay.stage(ev.shard);
+	for (int32_t k : std::vector<int32_t>(c.recovery.outputs_held_by_none().begin(), c.recovery.outputs_held_by_none().end()))
+		if (k <= ev.common || c.kept.has(ValueName{ V_HIDDEN, 0, g, k }))
+			c.recovery.output_held_again(k);
+	bool heard = c.state.held() || c.peers.poll_heard() || c.clients.heard_requester_only();
+	for (const auto &[x, p] : c.peers.all())
+		heard = heard || (x != id && directory_[x].shard == ev.shard && directory_[x].ready && contacts_.there(x, now));
+	if (!heard) {
+		c.recovery.concluded({}, false, NO_STATE, {});
+		return;
+	}
+	const Need need(ev);
+	const bool shard_must_start_over = must_start_over(ev, need);
+	const int32_t j = need.first_make(0);
+	const int32_t start_state = j == NO_STATE ? NO_STATE : ev.start_state_of(j);
+	auto state_source_of = [&](int32_t step) {
+		const StoredCheckpoints::Held *held = checkpoints_.of(c.id);
+		if (step == -1 || (step >= 0 && held && held->count({ ev.shard, step })))
+			return StateSource{ step, StateSource::OWN_CHECKPOINT };
+		if (step >= 0 && set.state_transfer && step != ev.mine && ev.memory.count(step))
+			return StateSource{ step, StateSource::STATE_TRANSFER };
+		if (step >= 0 && ev.storage.count(step))
+			return StateSource{ step, StateSource::PULLED_CHECKPOINT };
+		return StateSource{};
+	};
+	// the farthest state up to step f it can take, past its own: f itself where it can be had (from another node's
+	// memory only with state transfer; without, the farthest in storage, the steps after it computed again)
+	auto farthest_state_source_at_or_before = [&](int32_t f) {
+		std::set<int32_t> can = ev.storage;
+		can.insert(-1);
+		if (set.state_transfer)
+			can.insert(ev.memory.begin(), ev.memory.end());
+		for (auto it = can.upper_bound(f); it != can.begin();) {
+			const int32_t s = *--it;
+			if (ev.mine != NO_STATE && s <= ev.mine)
+				break;
+			if (const StateSource b = state_source_of(s); b.step != NO_STATE)
+				return b;
+		}
+		return StateSource{};
+	};
+	// it takes its shard's front, where the rule lets it, when it has no state, when what it takes is its own checkpoint
+	// (read from its own storage: nobody else spends anything, and it saves the steps between), or when it waits for
+	// its next step's input and a node of its shard is farther on (NodeRequest::lags)
+	StateSource from;
+	if (shard_must_start_over)
+		from = state_source_of(start_state);
+	else if (catch_up(ev, need) && no_shard_must_start_over(ev, need))
+		if (const StateSource f = farthest_state_source_at_or_before(ev.front[(size_t)ev.shard]);
+		    f.step != NO_STATE &&
+		    (!c.state.held() || f.kind == StateSource::OWN_CHECKPOINT || c.lags(membership_.facts())))
+			from = f;
+	std::vector<int32_t> outputs_to_pull;
+	if (lay.G > 1 && c.state.held())
+		for (int32_t k = std::max(ev.common + 1, 0); k <= ev.mine; k++)
+			if (need.needed_sum(k) && !c.recovery.outputs_held_by_none().count(k) &&
+			    !c.kept.has(ValueName{ V_HIDDEN, 0, g, k }))
+				outputs_to_pull.push_back(k);
+	c.recovery.concluded(from, shard_must_start_over, start_state, std::move(outputs_to_pull));
+}
+
+// Where the hold rule says, a node with no state, or one whose shard must start over (its state is past the start): its
+// own checkpoint is read from the storage off the loop, and taken when read if it is still the one (its state, its
+// shard can change meanwhile); the empty state is taken at once
 void Node::from_checkpoint(NodeRequest &c)
 {
-	const StateRecovery::Source b = c.best_source(checkpoints_.of(c.id), membership_.facts());
-	if (!b.own)
+	const StateSource b = c.recovery.state_source();
+	if (b.kind != StateSource::OWN_CHECKPOINT || (c.state.held() && !c.recovery.must_start_over()))	// one catching up reads it between two steps (advance)
 		return;
 	if (b.step < 0)
 		take_empty(c);
@@ -255,8 +342,8 @@ void Node::from_checkpoint(NodeRequest &c)
 		checkpoints_.read_to_start(c.id, membership_.shard(), b.step);
 }
 
-// The empty state (empty_checkpoint), in an attempt from -1: the request computed from its first step, as by a node
-// that heard of the attempt ready (Follow the attempt)
+// The empty state, where the hold rule says: the request computed from its first step, the values this node has staying
+// (drop_state)
 void Node::take_empty(NodeRequest &c)
 {
 	log.logf("request %u: starts from the empty state", c.id);
@@ -266,12 +353,15 @@ void Node::take_empty(NodeRequest &c)
 	advance(c);
 }
 
-// This node leaves its shard, and is no longer its pusher: the copies on their way go on as answers to pulls, if asked
+// This node leaves its shard, and is no longer its pusher: the copies on their way go on as answers to pulls, if asked;
+// what it knew of where the shard's state is, and what the client's polls told it, are of the shard it leaves
 void Node::shard_left(NodeRequest &c)
 {
 	for (const auto &p : c.checkpointing.copies())
 		transport_.up.push_ended({ c.id, ValueName{ V_CHECKPOINT, 0, membership_.shard(), p.step }, p.to });
 	c.checkpointing.shard_left();
+	c.recovery.shard_left();
+	c.peers.shard_left();
 }
 
 // The request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (Take and keep).
@@ -319,7 +409,7 @@ void Node::state_req_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 	const uint64_t now = clock_.now();
 	if (!set.state_transfer || !lay.is_node(m.h.src) || m.h.from != membership_.shard())	// not of this shard
 		return;
-	c.peers.state_asked_by(m.h.src, now);	// it is catching up (catching_up)
+	c.arrivals.state_asked_by(m.h.src, now);	// it is catching up (catching_up)
 	if (!c.usable(membership_.facts()) || c.state.done() <= asker_done(m.h))	// or it is as far as this node
 		return;
 	// A state given to it and still of use is on its way: not given again, it is told so
@@ -369,7 +459,7 @@ void Node::state_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 		return;
 	}
 	if (m.data.empty() && !m.h.part) {	// on its way from m.h.src, until then (and quiet_ms after)
-		c.recovery.on_its_way(m.h.src, d, now + (uint64_t)std::max(coming_ms(m.h), 0) * 1000000 + ms_ns(set.quiet_ms));
+		c.transfer.on_its_way(m.h.src, d, now + (uint64_t)std::max(coming_ms(m.h), 0) * 1000000 + ms_ns(set.quiet_ms));
 		return;
 	}
 	if (!piece_in(c, n, m, from))
@@ -387,14 +477,14 @@ void Node::state_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 // steps would have left on the node taking it (Keep), whatever other nodes hold. Leaving out those another node there
 // holds by its record trusts a record up to gone_ms old: a node of the stage killed a moment before counts as a
 // holder, and its stage's sums go with the giver
-Snapshot Node::state_of(const NodeRequest &c, int32_t upto, std::vector<char> &&blob, bool values) const
+Snapshot Node::state_of(const NodeRequest &c, int32_t farthest_state_source_at_or_before, std::vector<char> &&blob, bool values) const
 {
 	Snapshot s;
 	s.M = c.shape.M();
 	s.last = c.shape.last();
 	s.n_past = c.state.n_past();
 	for (const auto &[st, y] : c.kept.tokens())
-		if (st <= upto && y.token != NO_TOKEN)
+		if (st <= farthest_state_source_at_or_before && y.token != NO_TOKEN)
 			s.tokens.push_back({ st, y.token });
 	if (values) {	// in name order
 		c.kept.each([&](const ValueName &n, const Value &v) {
@@ -416,13 +506,14 @@ void Node::take_state(NodeRequest &c, int32_t step, Snapshot &&s)
 	wait_ends(c);
 	state_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
 	snapshot_dropped(c);
-	c.recovery.transfer_ends();
+	c.transfer.transfer_ends();
 	shape_in(c, s.M, s.last);
 	for (const auto &[st, tok] : s.tokens)
 		set_token(c, st, tok, 0, false);
 	c.kept.values_given(step, std::move(s.vals), now);
 	cmp.restore(c.id, c.state.version(), c.state.n_past(), std::move(s.blob));
-	trim(c);
+	drop_unneeded_values(c);
+	conclude_recovery(c);
 	lag_begins(c);
 	head_next(c);
 	advance(c);

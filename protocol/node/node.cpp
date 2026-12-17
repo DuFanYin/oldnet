@@ -22,9 +22,8 @@ void Node::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, 
 	membership_.start_home(incarnation, stored);
 }
 
-// A request as this node has it; a greater attempt is taken (Follow the attempt). A node that first hears of a request
-// while ready starts from the empty state (from a checkpoint, when the attempt starts from one); one that is loading
-// its shard has none.
+// A request as this node has it; a greater attempt is taken (Follow the attempt). One it first hears of holds no state
+// yet: it takes its start once it knows who told it of the request (request_of_msg).
 NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 {
 	const uint64_t now = clock_.now();
@@ -37,7 +36,6 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 		c.peers.attempt_begins(attempt);
 		c.clients = RequestClients(now, layout_place(lay, req_id, id));
 		log.tracef("request req=%u why=known attempt=%llu", req_id, (unsigned long long)attempt);
-		take_start(c);
 		return c;
 	}
 	if (attempt > it->second.attempt && !it->second.over)
@@ -45,26 +43,26 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 	return it->second;
 }
 
-// Follow the attempt: the attempt's start: the empty state, of a node ready in an attempt from -1; else the checkpoint
-// of the start's step, its own or one it pulls (Get)
+// Its start, where the hold rule says (conclude_recovery, Get): at once if it is its own (the empty state of a request
+// at its start), else pulled or given in the ticks after
 void Node::take_start(NodeRequest &c)
 {
-	if (membership_.ready() && c.peers.top_told() < 0) {
-		c.state.hold_empty();
-		log.tracef("state req=%u why=empty", c.id);
-	} else
-		from_checkpoint(c);
+	conclude_recovery(c);
+	from_checkpoint(c);
 }
 
-// The state goes, and what this node had of it. The head's values of no state (ValueRoles::of_state) stay, the head's rows
-// being computed given again (head_next), unless all goes: the request's attempt or this node's shard changes, or the
-// request is over.
+// The state goes, and what this node computes of it; the head's rows being computed are given again (head_next). The
+// request's values stay, and what it promised of them: a value is the same whichever state it is made of, and the drop
+// rule says when it goes (drop_unneeded_values). Unless all goes: this node's shard changes, or the request is over or
+// forgotten.
 void Node::drop_state(NodeRequest &c, bool all)
 {
 	state_forgotten(c);
 	snapshot_dropped(c);
-	values_dropped(c, all);
-	c.promises.state_dropped(all, membership_.roles());
+	if (all) {
+		values_dropped(c, true);
+		c.promises.state_dropped(true, membership_.roles());
+	}
 	waits_dropped(c);
 	if (!all)
 		head_next(c);
@@ -211,6 +209,8 @@ NodeRequest *Node::request_of_msg(const Msg &m)
 		c.clients.heard_of(seen);
 	if (lay.is_client(src))
 		c.clients.heard_from(src, now);
+	if (!known)
+		take_start(c);
 	return &c;
 }
 
@@ -233,8 +233,9 @@ Msg Node::request_pull(const NodeRequest &c)
 	return m;
 }
 
-// A client's poll of request c: the request over, or what the client says of it (its common checkpoint, the last
-// stage's step it knows, its shard's holders, this node's place in the order of succession, the tokens it lacks);
+// A client's poll of request c: the request over, or what the client says of it (its common checkpoint, the tokens it
+// has collected, its shard's holders, what it tells on of the records, this node's place in the order of succession,
+// the tokens it lacks);
 // answered the way it came (OwnRecord::answer_poll). A client before this node's own in the order polls: this node's
 // client yields to it (protocol/succession.h)
 void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
@@ -246,15 +247,17 @@ void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 	if (!unpack_poll(m.data, p))
 		p = PollData{};
 	if (!c.over) {
-		common_heard(c, m.h.attempt, poll.common, poll.below);	// the client's common checkpoint
-		if (m.h.attempt == c.attempt && poll.last != -1)	// Get's bound: the last stage's step the client knows
-			c.peers.heard_top(poll.last);
-		if (m.h.attempt == c.attempt && !p.holders.empty())
+		common_heard(c, m.h.attempt, poll.common, poll.common);	// the client's common checkpoint
+		if (c.shape.M() >= 1 && poll.collected > c.shape.M() - 1)	// the last stage made the tokens collected
+			c.peers.heard_top(poll.collected - 1);
+		c.peers.poll_heard(std::move(p.stages), std::move(p.shards_must_start_over), poll.collected);
+		if (!p.holders.empty())
 			c.recovery.holders_told(p.holders, lay.N);
 		c.clients.placed(p.place);
 		if (c.shape.M() >= 1)
 			for (size_t i = 0; i < p.tokens.size(); i++)
 				set_token(c, c.shape.M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false);
+		conclude_recovery(c);	// what the hold rule says now, on what the client told
 	}
 	if (lay.is_client(from.src) && membership_.holds_client(c.id) && succession_before(c.id, lay.device_of(from.src), id)) {
 		log.logf("request %u: the client on node %d, before this one in the order, polls: this one yields", c.id,
@@ -310,17 +313,18 @@ void Node::tick(uint64_t t)
 	clock_.wake_for_due(net);
 }
 
-// every tick, a request's share: the head's rows given; what nobody can need any more goes; the state taken from a
-// checkpoint, or asked for whole; the request goes on and what it waits for is looked at; that pulled for by name, a
-// dead end found (Pulling). Of no state too, and none to take: the head's input of a step whose partial sum of the
-// head it promised is waited for (its rows are of no state: head_input_missing), else the token of that step waits
-// for this node's rows until it holds a state (a shard lost: its new node, ready, has nothing to take)
+// every tick, a request's share: the head's rows given; the drop rule (drop_unneeded_values) and the hold rule
+// (conclude_recovery) asked; the state taken from a checkpoint, or asked for whole; the request goes on and what it
+// waits for is looked at; that pulled for by name, a step no node there has found (Pulling). Of no state too, and none
+// to take: the head's input of a step whose partial sum of the head it promised is waited for (its rows are of no
+// state: head_input_missing), else the token of that step waits for this node's rows until it holds a state (a shard
+// lost: its new node, ready, has nothing to take)
 void Node::tick_request(NodeRequest &c)
 {
 	head_next(c);
-	trim_due(c);
-	// Get: its own checkpoint, when it has no state, one that cannot go on, or one behind its own checkpoint within the
-	// bound (best_source)
+	drop_unneeded_values(c);
+	conclude_recovery(c);
+	// Get: its own checkpoint or the empty state, where the hold rule says
 	from_checkpoint(c);
 	bulk_pulling_.ask_state(c);
 	if (c.state.held())
@@ -358,7 +362,7 @@ void Node::wait_ends(NodeRequest &c)
 // the state goes: what it waited for, and what it heard of how far the others are in this state's steps
 void Node::waits_dropped(NodeRequest &c)
 {
-	c.peers.state_dropped();
+	c.arrivals.state_dropped();
 	wait_ends(c);
 }
 

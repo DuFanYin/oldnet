@@ -140,12 +140,14 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 | `prompt_admission.h`, `prompt_admission.cpp` | how many requests stage 0 lets into their prompt at once (`PromptAdmission`) |
 | `own_record.h`, `own_record.cpp` | the node's own record, from where it is and each request, and telling it (`OwnRecord`) |
 | `pushers.h`, `pushers.cpp` | who pushes what a shard makes to whom, and whether a node is catching up, by the records (`pushes_by_record` and the rest) |
+| `evidence.h`, `need.h`, `need.cpp`, `hold_rule.h`, `drop_rule.h` | the integrated model's rules on what a node's evidence says of a request (`Evidence`): what is needed (`Need`), what a node holds and makes (`must_start_over`, `no_shard_must_start_over`, `step_toward_must_make_or_front`, `catch_up`), what it drops (`must_keep`, `cache_keeps`, `storage_keeps_checkpoint`). Pure: they include only the names and the values kept (`tests/layers.py`, `RULES`); tested against the model's definitions written out (`tests/protocol/rules.cpp`). The node reads them: it builds its evidence (`Node::build_evidence`), concludes where its state comes from (`Node::conclude_recovery`), steps only where they allow (`Node::step_allowed`), and drops what is not needed (`Node::drop_unneeded_values`) |
 | `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: where its state comes from, what it waits for |
 | `request_clients.h` | a request's clients as a node knows them (`RequestClients`): when one was last heard of, the age the node's messages pass on, the request's expiry, the clients heard here; the node's place in the order of succession, and when it takes the role over |
-| `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the checkpoint taken and its copies (`Checkpointing`), a whole state given (`StateTransfer`), where its own state comes from (`StateRecovery`) |
+| `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the checkpoint taken and its copies (`Checkpointing`), a whole state given and asked for, both sides (`StateTransfer`), where its own state comes from (`StateRecovery`) |
 | `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state and the snapshot being taken of it (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
-| `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens and where each went (`KeptValues`), promises (`Promises`), receivers shown late (`LateReceivers`) |
-| `peer_progress.h`, `peer_progress.cpp` | how far the others are in a request: their records of it, the last stage's step (`PeerProgress`) |
+| `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens (`KeptValues`) and where each value went (`ValueDestinations`), promises (`Promises`), receivers shown late (`LateReceivers`) |
+| `peer_records.h`, `peer_records.cpp` | the others' records of a request, and the last stage's step (`PeerRecords`) |
+| `peer_arrivals.h`, `peer_arrivals.cpp` | what came straight from the others in a request: how far each has made, this stage's all-reduces told, who asked for a state (`PeerArrivals`) |
 | `value_wait.h`, `value_wait.cpp` | what a request waits for: values coming in pieces (`IncomingValues`), the nodes asked (`AskedPeers`), the wait and its missing values (`ValueWait`, `MissingValue`) |
 | `membership.h`, `membership.cpp` | where the node is: its shard (none while its device holds a client) and the shard whose weights it has, an assignment's checks, loading, whether it can be spared for a client's role (`Membership`) |
 | `node_facts.h` | the node's facts as a request's things and the rules read them (`NodeFacts`, made by `Membership`): its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts, and the one order |
@@ -243,15 +245,15 @@ The simulator is in three layers, each a folder that uses only the ones before i
 | `rng.h` | random draws, all from the run's seed |
 | `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
 | `fake_network.h`, `fake_network.cpp` | the simulated network: links, switches, connections, and faults on them |
-| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
+| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, what watches the run (`Watcher`), and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
 | `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
 | `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
-| `world.h`, `world.cpp` | the world: every device and requester on the network, the faults' operations, and what watches it |
+| `world.h`, `world.cpp` | the world: every device and requester on the network, the faults' operations |
 
 | `judge/` | what |
 |---|---|
 | `facts.h`, `facts.cpp` | the judge's facts of a world: who holds a usable state, the fixed point, the judge's times |
-| `judge.h`, `judge.cpp` | the judge as a run goes: each recomputation, each assignment, every second |
+| `judge.h`, `judge.cpp` | the judge as a run goes: each recomputation, each assignment, each step a node makes (two faults apart none is made twice: the model's `NoRedo`; a run says `redo` when one is), every second |
 | `invariants.cpp` | the checks at the end of a run |
 
 | `runs/` | what |

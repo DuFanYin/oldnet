@@ -91,7 +91,7 @@ class Device(unittest.TestCase):
     """the device's numbers a node is charged by come from src/emulator/devices.py through the plan's lines"""
 
     def test_lines(self):
-        """a 0.25 GHz core, 0.5 GB/s and 2 MiB of cache (item 44): the pad is the host's clock over the device's, less
+        """a 0.25 GHz core, 0.5 GB/s and 2 MiB of cache: the pad is the host's clock over the device's, less
         the host's own; the core's network work does not move with the host's clock (HOST_CORE_US is as at
         HOST_REF_GHZ)"""
         self.assertEqual(padding_lines("duo256m", 1),

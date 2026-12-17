@@ -107,7 +107,7 @@ inline int udp_send(int fd, const sockaddr_in &to, const protocol::Msg &m)
 // there was an error (-1); msg: it as a message, with the address it came from (kept as it is: no text), true, or
 // false if it is not a message of this version (dropped). m's data keeps its buffer from one datagram to the next:
 // a datagram costs no allocation unless it is larger. (In batches, recvmmsg and sendmmsg, the kernel's time a
-// datagram was the same: item 122.) at: when it reached its socket, on now_ns()'s clock, if the socket has the kernel
+// datagram was the same.) at: when it reached its socket, on now_ns()'s clock, if the socket has the kernel
 // stamp what comes (stamp_arrivals: its stamp is the real-time clock's, taken back to the monotonic one); else 0.
 class UdpIn {
 public:

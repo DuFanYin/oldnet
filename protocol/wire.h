@@ -32,7 +32,13 @@ struct MsgHeader {
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
 constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 22;	// 22: the client is a role a node takes on: a request names its requester, a
+constexpr uint16_t MSG_VERSION = 23;	// 23: what the hold rule needs: a record says the start its node's shard must
+					// make from and whether it must start over (RequestStatus::start_state, must_start_over), no
+					// longer its
+					// attempt, whether its state is usable, whether it pulls one, the last stage's step,
+					// whether it holds its next step's input; a poll carries the tokens collected (aux)
+					// and tells on each stage's fronts and the shards that must start over (PollData::
+					// stages, due); the nodes an assignment keeps say no attempt; 22: the client is a role a node takes on: a request names its requester, a
 					// record its tokens, a poll the node's place and the tokens it lacks; 21: a record
 					// says the last stage's step its node knows (RequestStatus::top, in the word of its flags); 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
 					// gives it the head's input and takes its shards' bests, the last

@@ -103,14 +103,12 @@ public:
 
 	// Polling: the view, the newest record of each node that is there
 	View view(uint64_t now) const;
-	// the greatest attempt of the request the view tells of (0: none)
-	uint64_t greatest_attempt(const View &v) const;
 	// The holders: by step, the nodes in the view that hold a checkpoint of shard q, written or not
 	std::map<int32_t, std::set<int>> holders_of(int q, const View &v) const;
-	// The last stage's step in the attempt as this view tells it: by the tokens made in it that the client has (the
-	// greatest: tok_top), the steps the last stage's nodes in it have done, and the step every node in it says it knows
-	// (RequestStatus::top). The client keeps the greatest of the attempt (Client::last_step)
-	int32_t last_step(const View &v, uint64_t attempt, int32_t tok_top) const;
+	// What the client tells on in its polls (PollData): of each stage, the least step its shards use the values after
+	// and its farthest front; the shards that must start over (node_view.cpp tells how)
+	void compute_stage_fronts_and_shards_must_start_over(const View &v, std::vector<StageFronts> &stages,
+							     std::vector<int32_t> &shards_must_start_over) const;
 
 private:
 	friend struct ::ProtocolTest;
@@ -130,50 +128,6 @@ private:
 
 inline bool View::gone(int n) const { return nodes_->gone(n, now_); }
 inline bool View::quiet(int n) const { return nodes_->quiet(n, now_); }
-
-// The dead ends it found (The start; Tell the holders): a recomputation's start found at a dead end (starts), and a
-// checkpoint a node it told the holders of found at one (found), each with the holders counted then: not counted again
-// (the common checkpoint, Tell the holders, Recompute) until a holder not among them says it has it. And what it told
-// each node of the holders (listed), the evidence the node's later record is read against.
-class RememberedDeadEnds {
-public:
-	struct Listed {		// the holders of its shard's checkpoints the client told a node last
-		uint32_t poll;	// the poll that told it
-		uint64_t attempt;
-		int shard;
-		std::map<int32_t, std::set<int>> holders;	// by step
-	};
-	struct Found {		// a checkpoint found at a dead end for a node told its holders
-		int shard;
-		int32_t step;
-		int node;
-		size_t holders;	// how many it was told
-	};
-
-	explicit RememberedDeadEnds(uint32_t req_id) : req_id(req_id) {}
-
-	// by step, by shard at a dead end there, the holders counted as having its checkpoint then
-	const std::map<int32_t, std::map<int, std::set<int>>> &starts() const { return starts_; }
-	// by shard and step, the holders told then
-	const std::map<std::pair<int, int32_t>, std::set<int>> &found() const { return found_; }
-	const std::map<int, Listed> &listed() const { return listed_; }	// by node
-
-	// X(q, step) is a dead end it remembers, and none of `holders` is one it was not found at then
-	bool remembered_dead(int q, int32_t step, const std::set<int> &holders) const;
-	// a recomputation of the attempt (from common, the common checkpoint told since its start) is due for these shards: those
-	// whose start is at a dead end, each with how many holders it counted then
-	std::vector<std::pair<int, size_t>> dead_start(const std::vector<int> &shards, const View &v, uint64_t attempt, int32_t common);
-	// the nodes told the holders whose records in the view now say they found none (in the attempt): the dead ends found
-	std::vector<Found> dead_ends_seen(const View &v, uint64_t attempt);
-	// poll `poll` of the attempt tells node n of shard q these holders, (step, node)
-	void told(int n, uint32_t poll, uint64_t attempt, int q, const std::vector<std::pair<int32_t, int>> &holders);
-
-private:
-	const uint32_t req_id;
-	std::map<int32_t, std::map<int, std::set<int>>> starts_;
-	std::map<std::pair<int, int32_t>, std::set<int>> found_;
-	std::map<int, Listed> listed_;
-};
 
 // When it polls each node (Polling): every poll period, a node gone every 2, 4, 8 ... periods up to backoff_max, every
 // period again once anyone hears it, and in every poll while a pending decision rests on whether it is there (probe);
@@ -215,11 +169,9 @@ public:
 	// The common checkpoint told from now on in this attempt, the answers making `made`: it only rises, and none older than
 	// the greatest level below ever told is told (without keep_level_below: the greatest ever told)
 	int32_t common_to_tell(int32_t made, const CommonCheckpoint &c) const { return made > c.common() && made >= floor_told() ? made : c.common(); }
-	// Tell the holders: those to tell node `self` of shard q, whose state, if any, is at lo - 1: of the steps from lo to
-	// hi (Get's bound: the farther of the last stage's step and the common checkpoint) not dead ends it remembers, the
-	// farthest held by another node and the next lower, 8 each, those that answered poll `latest` first
-	std::vector<std::pair<int32_t, int>> holders_for(int q, int32_t lo, int32_t hi, int self, const View &v, uint32_t latest,
-							 const RememberedDeadEnds &dead_ends) const;
+	// Tell the holders: those to tell node `self` of shard q: of each step from lo on (the common checkpoint: the older
+	// go), the farthest first, those held by another node, 8 each, those that answered poll `latest` first
+	std::vector<std::pair<int32_t, int>> holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const;
 
 private:
 	const Layout &lay;

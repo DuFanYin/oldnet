@@ -19,38 +19,49 @@ void test_shape_learned_once()
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().ready() && n.membership().shard() == 0);
-	auto request = [&](uint64_t t, uint64_t attempt, std::vector<int32_t> have) {
+	auto request = [&](uint64_t t, std::vector<int32_t> have) {
 		Request q;
 		q.n_gen = 8;
 		q.prompt.assign(20, 5);
 		q.tokens = std::move(have);
-		Msg m = request_msg(q, attempt, 8);
-		n.message(t, std::move(m));
+		start_request(n, t, q);
 	};
-	request(2 * S, make_attempt(1, -1), {});
+	request(2 * S, {});
 	CHECK(n.requests().count(1) && n.requests().at(1).shape.has_request() && n.requests().at(1).shape.M() == 1 && n.requests().at(1).shape.last() == 7);
 	// assigned to shard 1: every state goes, the request is still known
 	Msg a = assign_msg(1, n.membership().version(), 8, {});
 	n.message(3 * S, std::move(a));
 	n.loaded(3 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().ready() && n.membership().shard() == 1 && io.loads == 2 && !n.requests().at(1).state.held() && n.requests().at(1).shape.M() == 1);
-	// the empty state from a node of shard 1 that knows neither number
-	n.message(4 * S, state_from(1, 1, make_attempt(1, -1), -1, Snapshot{ -1, -1, 0, {}, {}, {} }));
-	CHECK(io.restores == 1 && n.requests().at(1).state.held() && n.requests().at(1).state.done() == -1);
+	// node 1, on shard 1, holds the state after step 0 (its record says): this node takes it, from a node that knows
+	// neither number
+	NodeRecord one;
+	one.shard = 1;
+	one.ready = true;
+	one.version = 1u << 20;
+	one.counter = 1;
+	one.requests = { RequestStatus{ 1, 0 } };
+	n.message(4 * S, record_msg(one, 1));
+	n.message(4 * S + 1, state_from(1, 1, make_attempt(1, -1), 0, Snapshot{ -1, -1, 1, { { 0, 70 } }, {}, {} }));
+	CHECK(io.restores == 1 && n.requests().at(1).state.held() && n.requests().at(1).state.done() == 0);
 	CHECK(n.requests().at(1).shape.M() == 1 && n.requests().at(1).shape.last() == 7);
-	// the client recomputes with three tokens: they are the tokens of steps 0, 1, 2
-	request(5 * S, make_attempt(2, -1), { 70, 71, 72 });
+	// the request again, with three tokens: they are the tokens of steps 0, 1, 2
+	request(5 * S, { 70, 71, 72 });
 	const auto &ys = n.requests().at(1).kept.tokens();
 	CHECK(ys.size() == 3 && ys.count(0) && ys.at(0).token == 70 && ys.at(1).token == 71 && ys.at(2).token == 72);
 	CHECK(!io.logged("WRONG"));
-	// two who know and do not agree: said aloud, and the node keeps what it had
-	ProtocolTest::stuck(ProtocolTest::requests(n).at(1).wait) = true;	// it would take a state now
-	n.message(6 * S, state_from(1, 1, make_attempt(2, -1), 5, Snapshot{ 3, 9, 0, {}, {}, {} }));
+	// two who know and do not agree: said aloud, and the node keeps what it had. Its state lost, node 1's record says
+	// step 5: it would take node 1's state now
+	ProtocolTest::drop_state(n, ProtocolTest::requests(n).at(1));
+	one.counter++;
+	one.requests = { RequestStatus{ 1, 5 } };
+	n.message(6 * S, record_msg(one, 1));
+	n.message(6 * S + 1, state_from(1, 1, make_attempt(1, -1), 5, Snapshot{ 3, 9, 0, {}, {}, {} }));
 	CHECK(io.logged("WRONG") && n.requests().at(1).shape.M() == 1 && n.requests().at(1).shape.last() == 7);
 }
 
-// Assign, the node's side: a node with a usable state leaves its shard only for a node that is farther on than it is
-// now: a later attempt; in the same attempt more steps done; as many and a lower number.
+// Assign, the node's side: a node that holds a state leaves its shard only for a node that is farther on than it is
+// now: a later state; as far and a lower number.
 void test_leaves_for_farther()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -62,9 +73,8 @@ void test_leaves_for_farther()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(20, 5);
-	Msg r = request_msg(q, make_attempt(2, -1), 8);
-	n.message(2 * S, std::move(r));
-	CHECK(n.membership().ready() && n.membership().shard() == 0 && n.requests().at(1).state.held() && n.requests().at(1).state.done() == -1 && n.requests().at(1).attempt == make_attempt(2, -1));
+	start_request(n, 2 * S, q);
+	CHECK(n.membership().ready() && n.membership().shard() == 0 && n.requests().at(1).state.held() && n.requests().at(1).state.done() == -1);
 	uint64_t t = 3 * S;
 	auto assign_ = [&](std::vector<StayingNode> keep) {
 		Msg a = assign_msg(1, n.membership().version(), 8, keep);
@@ -72,24 +82,21 @@ void test_leaves_for_farther()
 	};
 	assign_({});				// nobody is said to stay
 	CHECK(n.membership().shard() == 0 && n.counts().refused == 1);
-	assign_({ { 1, 7, make_attempt(2, -1), -1 } });		// as far, a higher number
+	assign_({ { 1, 7, -1 } });		// as far, a higher number
 	CHECK(n.membership().shard() == 0 && n.counts().refused == 2);
-	assign_({ { 1, 0, make_attempt(1, -1), 30 } });		// an earlier attempt
+	assign_({ { 1, 4, 30 } });		// itself
 	CHECK(n.membership().shard() == 0 && n.counts().refused == 3);
-	assign_({ { 1, 4, make_attempt(2, -1), 30 } });		// itself
+	assign_({ { 7, 0, 30 } });		// another request's
 	CHECK(n.membership().shard() == 0 && n.counts().refused == 4);
-	assign_({ { 7, 0, make_attempt(2, -1), 30 } });		// another request's
-	CHECK(n.membership().shard() == 0 && n.counts().refused == 5);
-	assign_({ { 1, 7, make_attempt(2, -1), 0 } });		// farther on
-	CHECK(n.membership().shard() == 1 && n.counts().refused == 5 && !n.requests().at(1).state.held());
-	// as far and a lower number; a later attempt
-	for (const StayingNode &k : { StayingNode{ 1, 0, make_attempt(2, -1), -1 }, StayingNode{ 1, 7, make_attempt(3, -1), NO_STATE + 1 } }) {
+	assign_({ { 1, 7, 0 } });		// farther on
+	CHECK(n.membership().shard() == 1 && n.counts().refused == 4 && !n.requests().at(1).state.held());
+	// as far and a lower number
+	for (const StayingNode &k : { StayingNode{ 1, 0, -1 } }) {
 		FakeIo io2;
 		Node m(lay, default_link, set, 4, io2, io2);
 		m.start(1 * S, 1, lay.stores[4]);
 		m.loaded(1 * S + 1, m.membership().load_epoch(), true);
-		Msg r2 = request_msg(q, make_attempt(2, -1), 8);
-		m.message(2 * S, std::move(r2));
+		start_request(m, 2 * S, q);
 		Msg a = assign_msg(1, m.membership().version(), 8, { k });
 		m.message(3 * S, std::move(a));
 		CHECK(m.membership().shard() == 1 && m.counts().refused == 0);
@@ -97,15 +104,14 @@ void test_leaves_for_farther()
 }
 
 // Assign's one order (farther, msg.h), the client's side and the node's on the same records: of a shard's nodes with a
-// usable state the client keeps the one farthest on and may move the others (Assignments::movable); each node it
+// state the client keeps the one farthest on and may move the others (Assignments::movable); each node it
 // moves takes the assignment, and the one it keeps takes none that names another of them as the one that stays.
-// Shard 0's four nodes, their states at every way of steps -1, 0 and 1 of one attempt.
+// Shard 0's four nodes, their states at every way of steps -1, 0 and 1.
 void test_farther_alike()
 {
 	Layout lay = ring_layout(2, 2, 16, 2, 0);
 	Settings set = settings_for_tests();
 	const std::vector<int> on = { 0, 4, 8, 12 };	// shard 0's nodes
-	const uint64_t attempt = make_attempt(2, -1);
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(20, 5);
@@ -121,10 +127,10 @@ void test_farther_alike()
 		for (int n : on) {
 			answers[n].rec.shard = 0;
 			answers[n].rec.ready = true;
-			answers[n].rec.requests = { RequestStatus{ 1, attempt, done[n], true } };
+			answers[n].rec.requests = { RequestStatus{ 1, done[n] } };
 			fresh.add(n, answers[n]);
 		}
-		const ShardSummary pic(lay, set, 1, attempt, fresh);	// shard 0's four nodes ready, each with a usable state
+		const ShardSummary pic(lay, set, 1, fresh);	// shard 0's four nodes ready, each with a state
 		const std::vector<Assignments::Move> moves = cl.assignments().movable(1, pic, cl.simulation.blind);
 		CHECK(moves.size() == 3);
 		int stays = -1;
@@ -135,7 +141,7 @@ void test_farther_alike()
 		auto as_said = [&](Node &x) {
 			x.start(1 * S, 1, lay.stores[x.id]);
 			x.loaded(1 * S + 1, x.membership().load_epoch(), true);
-			x.message(2 * S, request_msg(q, attempt, lay.N));
+			start_request(x, 2 * S, q);
 			ProtocolTest::done(ProtocolTest::requests(x).at(1).state) = done[x.id];
 		};
 		for (const Assignments::Move &mv : moves) {
@@ -150,14 +156,14 @@ void test_farther_alike()
 		as_said(x);
 		for (int n : on)
 			if (n != stays) {
-				x.message(3 * S + n, assign_msg(1, x.membership().version(), lay.N, { StayingNode{ 1, n, attempt, done[n] } }));
+				x.message(3 * S + n, assign_msg(1, x.membership().version(), lay.N, { StayingNode{ 1, n, done[n] } }));
 				CHECK(x.membership().shard() == 0);
 			}
 	}
 }
 
 // State transfer's second hint: a node that has waited a poll period while a node of its shard is
-// farther on asks for that node's state and takes it; its own state stays usable all along.
+// farther on asks for that node's state and takes it; it keeps its own state all along.
 void test_takes_farther_state()
 {
 	Layout lay = ring_layout(3, 2, 12, 2, 0);
@@ -169,8 +175,7 @@ void test_takes_farther_state()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	Msg rq = request_msg(q, make_attempt(1, -1), 12);
-	n.message(2 * S, std::move(rq));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.state.held() && c.state.done() == -1 && usable(n, c));	// it waits for stage 0's hidden state of step 0
 	uint32_t counter = 0;
@@ -180,7 +185,7 @@ void test_takes_farther_state()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
+		r.requests = { RequestStatus{ 1, done } };
 		Msg m = record_msg(r, 2);
 		n.message(t, std::move(m));
 	};
@@ -207,9 +212,8 @@ void test_takes_farther_state()
 }
 
 // A node that takes a whole state begins to catch up and tells its neighbours its record at once, which says what it
-// holds once the state is in place: the state at that step, usable (it was at a dead end, and is no longer), catching
-// up, no state coming; and the other node of its shard pushes in its place. Node 4 (shard 4, the last stage of three,
-// with node 10), at a dead end, takes node 10's state after step 3.
+// holds once the state is in place: the state at that step, catching up; and the other node of its shard pushes in
+// its place. Node 4 (shard 4, the last stage of three, with node 10), its state lost, takes node 10's state after step 3.
 void test_record_after_state()
 {
 	Layout lay = ring_layout(3, 2, 12, 2, 0);
@@ -222,25 +226,28 @@ void test_record_after_state()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	start_request(n, 2 * S, q);
 	NodeRecord r;
 	r.shard = 4;
 	r.ready = true;
 	r.version = 1u << 20;
 	r.counter = 1;
-	r.requests = { RequestStatus{ 1, make_attempt(1, -1), -1, true } };
+	r.requests = { RequestStatus{ 1, -1 } };
 	n.message(2 * S + 1, record_msg(r, 10));	// node 10, level with it: this node, the lower-numbered, pushes
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
-	CHECK(pushes_by_record(n, c) && !pushes_by_record(n, c, 10, false));
-	ProtocolTest::stuck(c.wait) = true;	// at a dead end: it would take a whole state now
-	CHECK(c.state.held() && !usable(n, c));
+	CHECK(c.state.held() && pushes_by_record(n, c) && !pushes_by_record(n, c, 10, false));
+	ProtocolTest::drop_state(n, c);	// its state lost (a fault)
+	r.counter++;
+	r.requests = { RequestStatus{ 1, 3 } };
+	n.message(2 * S + 2, record_msg(r, 10));	// node 10 has done step 3: its state is the one to take
+	CHECK(!c.state.held() && c.recovery.state_source().kind == StateSource::STATE_TRANSFER && c.recovery.state_source().step == 3);
 	io.out.clear();
 	n.message(3 * S, state_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, { { 0, 70 }, { 1, 71 }, { 2, 72 }, { 3, 73 } }, {}, {} }));
-	CHECK(io.restores == 1 && c.state.done() == 3 && usable(n, c) && io.logged("one it could not go on from"));
+	CHECK(io.restores == 1 && c.state.done() == 3 && io.logged("(had none)"));
 	CHECK(c.kept.token_of(3) == 73 && !pushes_by_record(n, c) && pushes_by_record(n, c, 10, false));
 	const std::vector<RequestStatus> told = told_status(io, 10);
 	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
-	CHECK(told[0].done == 3 && told[0].usable && told[0].catching && !told[0].getting);
+	CHECK(!told.empty() && told[0].done == 3 && told[0].catching);
 }
 
 // The whole state is asked of the nodes of the shard as a checkpoint is of its holders: one more each time (one whose
@@ -259,7 +266,7 @@ void test_state_asked_one_at_a_time()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	start_request(n, 2 * S, q);
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int x, int32_t done, bool usable) {
@@ -268,11 +275,11 @@ void test_state_asked_one_at_a_time()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, usable } };
+		r.requests = { RequestStatus{ 1, usable ? done : NO_STATE } };
 		n.message(t, record_msg(r, x));
 	};
 	told(2 * S + 10 * MS, 0, -1, false);
-	told(2 * S + 20 * MS, 4, 3, true);	// node 4 has a usable state, node 0 none
+	told(2 * S + 20 * MS, 4, 3, true);	// node 4 has a state, node 0 none
 	n.lost(2 * S + 30 * MS, n.membership().load_epoch(), 1, c.state.version());
 	CHECK(!c.state.held());
 	auto asked = [&]() {
@@ -296,13 +303,7 @@ void test_state_asked_one_at_a_time()
 	n.tick(t0 + 1500 * MS);
 	CHECK(asked() == (std::set<int>{ 0, 4 }));
 	n.message(t0 + 1600 * MS, state_from(4, 0, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {}, {}, {} }));
-	CHECK(c.state.held() && c.state.done() == 3 && c.recovery.tried().empty() && c.recovery.gap() == 0);
-	// a new attempt: a state given in the one before is of no use (On its way forgets it), one asked for starts over
-	c.transfer.gave(0, ValueName{ V_STATE, 0, 0, 3 });
-	c.recovery.tries(4);
-	ProtocolTest::gap(c.recovery) = S;
-	n.message(t0 + 1700 * MS, request_msg(q, make_attempt(2, -1), 12));
-	CHECK(c.attempt == make_attempt(2, -1) && c.transfer.given().empty() && c.recovery.tried().empty() && c.recovery.gap() == 0);
+	CHECK(c.state.held() && c.state.done() == 3 && c.transfer.tried().empty() && c.transfer.gap() == 0);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -323,7 +324,7 @@ void test_state_in_pieces()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int x, int32_t done, bool usable) {
@@ -332,7 +333,7 @@ void test_state_in_pieces()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, usable } };
+		r.requests = { RequestStatus{ 1, usable ? done : NO_STATE } };
 		n.message(t, record_msg(r, x));
 	};
 	told(2 * S + 10 * MS, 0, -1, false);
@@ -355,7 +356,7 @@ void test_state_in_pieces()
 	w.data.clear();
 	w.h.aux = 3001;
 	n.message(t + 10 * MS, std::move(w));
-	CHECK(c.recovery.coming_from() == 4 && c.recovery.coming_step() == 3 && c.state_coming(n.membership().facts()));
+	CHECK(c.transfer.coming_from() == 4 && c.transfer.coming_step() == 3 && c.state_coming(n.membership().facts()));
 	io.out.clear();
 	for (uint64_t d : { 500, 1500, 2500 })
 		n.tick(t + d * MS);
@@ -388,7 +389,7 @@ void test_state_in_pieces()
 	r4.ready = true;
 	r4.version = 1u << 20;
 	r4.counter = ++counter;
-	r4.requests = { RequestStatus{ 1, make_attempt(1, -1), 3, true } };
+	r4.requests = { RequestStatus{ 1, 3 } };
 	Msg no = record_msg(r4, 4, REC_NO);
 	no.h.req_id = 1;
 	no.h.attempt = make_attempt(1, -1);
@@ -410,7 +411,7 @@ void test_state_in_pieces()
 	n.message(t + 50 * MS, Msg(ps[1]));
 	CHECK(c.state.held() && c.state.done() == 3 && c.state.n_past() == 4 && io.restores == 1 && !c.incoming.has(z1));
 	CHECK(io.blobs.size() == 1 && io.blobs[0] == st.blob && !c.kept.tokens().count(1));
-	CHECK(c.kept.tokens().count(0) && c.kept.tokens().at(0).token == 70 && c.recovery.coming_from() < 0 && !c.state_coming(n.membership().facts()));
+	CHECK(c.kept.tokens().count(0) && c.kept.tokens().at(0).token == 70 && c.transfer.coming_from() < 0 && !c.state_coming(n.membership().facts()));
 	const ValueName a3{ V_PARTIAL, 0, 0, 3 };
 	CHECK(c.kept.has(a3) && c.kept.at(a3).mine && c.kept.at(a3).data == (std::vector<char>{ 1, 2, 3 }));
 	// pulled by node 5 (shard 1, its stage's other shard), as its maker would give it
@@ -447,7 +448,7 @@ void test_state_paced()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	start_request(n, 2 * S, q);
 	NodeRequest &c = ProtocolTest::requests(n).at(1);
 	CHECK(c.state.held() && usable(n, c) && c.computing.on());
 	ProtocolTest::on(c.computing) = false;	// between steps (how it got there is not what this test is about)
@@ -561,8 +562,7 @@ void test_sum_kept()
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	q.tokens = { 70, 71, 72, 73, 74 };
-	Msg rq = request_msg(q, make_attempt(1, -1), 8);
-	n.message(2 * S, std::move(rq));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.computing.on() && c.computing.step() == 0);
 	uint64_t t = 2 * S;
@@ -655,8 +655,8 @@ void test_sum_kept()
 	done(0);
 	CHECK(c.state.done() == 0 && c.kept.size() == 6 && c.kept.has(hidden(0)) && c.computing.on() && c.computing.step() == 1);
 	// What it made stays while a node at the front of a shard can need it: until the last stage is
-	// steps_kept steps beyond it (2 here; the prompt's chunk: chunks_kept, 1). How far the last stage
-	// is comes with every value. Its own progress drops nothing.
+	// steps_kept steps beyond it (2 here; the prompt's chunk: chunks_kept, 1), the other shard of its stage past it
+	// too. How far the last stage is comes with every value. Its own progress drops nothing.
 	n.partial_out(++t, n.membership().load_epoch(), 1, c.state.version(), 1, 0, { 1 });
 	value(partial(0, 1, 1), { 1 });
 	io.give_sums(n, ++t);
@@ -664,6 +664,15 @@ void test_sum_kept()
 	done(2);
 	done(3);
 	CHECK(c.kept.size() == 10 && c.computing.on() && c.computing.step() == 4 && n.top(c) == -1);
+	{	// node 5, of shard 1, at step 3 too (its record): the other shard of its stage needs none of it
+		NodeRecord r;
+		r.shard = 1;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = 1;
+		r.requests = { RequestStatus{ 1, 3 } };
+		n.message(++t, record_msg(r, 5));
+	}
 	value(partial(0, 1, 4), { 1 }, 1);		// the last stage has done step 1: the chunk (step 0) goes
 	n.tick(++t);
 	CHECK(n.top(c) == 1 && c.kept.size() == 6 && !c.kept.has(hidden(0)) && c.kept.has(sum(0, 1)) && c.kept.has(hidden(1)));
@@ -686,8 +695,8 @@ void test_sum_kept()
 		r.shard = x % 4;
 		r.ready = true;
 		r.version = 1u << 20;
-		r.counter = 1;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), 3, true } };
+		r.counter = x == 5 ? 2 : 1;
+		r.requests = { RequestStatus{ 1, 3 } };
 		n.message(++t, record_msg(r, x));
 	}
 	const NodeCounts was = n.counts();
@@ -707,8 +716,6 @@ void test_sum_kept()
 void test_kept_counts()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
-	Settings set = settings_for_tests();
-	set.steps_kept = 2;
 	const ValueRoles r(lay, 0);	// on shard 0, of stage 0 (not the last), with shard 1
 	KeptValues k;
 	auto walked = [&] {	// and each value found by its name, the names in order within a step
@@ -772,14 +779,15 @@ void test_kept_counts()
 	k.allreduce_done(2, 0, 0, false);
 	CHECK(walked() && !k.has(partial(0, 1, 2)) && k.has(partial(0, 0, 2)) && !k.has(partial(0, 0, 1)) &&
 	      !k.has(partial(0, 0, 3)) && k.has(partial(1, 1, 3)) && k.has(partial(HEAD_ALLREDUCE, 0, 1)));
-	// the last stage at step 3, this node's done 1: what it made goes up to step 1, what it took up to step 1; the head's
-	// values of no state stay
-	k.trim(3, 1, 0, 0, 0, r, set);
+	// what the drop rule lets go (Node::settle): what this node made and took up to step 1, the head's values not
+	auto head = [](const ValueName &n) { return (n.kind == V_HIDDEN && n.at == 1) || n.allreduce == HEAD_ALLREDUCE; };
+	k.drop_matching([&](const ValueName &n, const Value &) { return !head(n); }, 1);
 	CHECK(walked() && !k.has(hidden(0, 1)) && !k.has(sum(1, 0)) && !k.has(partial(1, 1, 1)) && k.has(hidden(1, 1)) &&
 	      k.first_step() == 1);
-	k.trim_heads(2, 0, r, set);	// the head's input up to step 2 goes; this node's partial sum of it stays
+	// the head's input up to step 2; this node's partial sum of it stays
+	k.drop_matching([&](const ValueName &n, const Value &) { return n.kind == V_HIDDEN && n.at == 1; }, 2);
 	CHECK(walked() && !k.has(hidden(1, 2)) && k.has(partial(HEAD_ALLREDUCE, 0, 1)) && k.first_step() == 1);
-	k.trim_heads(3, 0, r, set);
+	k.drop_matching([&](const ValueName &n, const Value &) { return head(n); }, 3);
 	CHECK(walked() && !k.has(partial(HEAD_ALLREDUCE, 0, 1)) && k.first_step() == 2);
 	k.keep(hidden(1, 7), of(5));
 	k.state_dropped(false, r);	// the head's input is of no state: it stays
@@ -805,8 +813,7 @@ void test_sum_while_adding()
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	q.tokens = { 70, 71, 72, 73, 74 };
-	Msg rq = request_msg(q, make_attempt(1, -1), 8);
-	n.message(2 * S, std::move(rq));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.computing.on() && c.computing.step() == 0);
 	uint64_t t = 2 * S;
@@ -850,7 +857,7 @@ void test_made_pulled_at_once()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
+		r.requests = { RequestStatus{ 1, done } };
 		Msg m = record_msg(r, x);
 		n.message(++t, std::move(m));
 	};
@@ -887,6 +894,10 @@ void test_made_pulled_at_once()
 		d.hidden = { 1 };
 		n.done(++t, n.membership().load_epoch(), 1, n.requests().at(1).state.version(), step, std::move(d));
 	};
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	start_request(n, t, q);
 	told(0, 0, -1);
 	told(3, 3, -1);
 	hidden_in(0);
@@ -948,7 +959,7 @@ void test_made_pulled_at_once()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done_, true } };
+		r.requests = { RequestStatus{ 1, done_ } };
 		Msg m = record_msg(r, x);
 		n2.message(++t, std::move(m));
 	};
@@ -967,11 +978,7 @@ void test_made_pulled_at_once()
 		n2.done(++t, n2.membership().load_epoch(), 1, n2.requests().at(1).state.version(), step, std::move(d));
 	};
 	told2(2, 2, -1);
-	Request q;		// a prompt of one token (step 0), then a token a step
-	q.n_gen = 8;
-	q.prompt.assign(1, 5);
-	Msg rq = request_msg(q, make_attempt(1, -1), 8);
-	n2.message(++t, std::move(rq));
+	start_request(n2, ++t, q);	// a prompt of one token (step 0), then a token a step
 	const NodeRequest &c2 = n2.requests().at(1);
 	CHECK(c2.computing.on() && c2.computing.step() == 0);
 	io2.out.clear();
@@ -1037,7 +1044,7 @@ void test_made_pulled_at_once()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done_, true } };
+		r.requests = { RequestStatus{ 1, done_ } };
 		Msg m = record_msg(r, x, REC_NO);
 		m.h.req_id = 1;
 		m.data = pack_record(r, { nm });
@@ -1080,7 +1087,7 @@ void test_made_by_own_pushers()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
+		r.requests = { RequestStatus{ 1, done } };
 		n.message(++t, record_msg(r, x));
 	};
 	auto pulled = [&](ValueName nm) {
@@ -1092,6 +1099,10 @@ void test_made_by_own_pushers()
 		}
 		return to;
 	};
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	start_request(n, t, q);
 	for (int x : { 0, 3, 9, 4, 10 })
 		told(x, x % lay.S, -1);
 	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
@@ -1125,7 +1136,7 @@ void test_made_by_own_pushers()
 
 // POLL_DONE: a client's poll that says it has every token: the node lets the request go (its state, values and
 // checkpoints), says nothing more of it in its record, keeps its tokens and answers a pull of one, and does
-// nothing more for it (a later attempt, its ticks)
+// nothing more for it (the request again, its ticks)
 void test_request_over()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -1140,7 +1151,7 @@ void test_request_over()
 	q.prompt.assign(20, 5);
 	q.tokens = { 70, 71 };
 	const uint64_t r1 = make_attempt(1, -1);
-	n.message(2 * S, request_msg(q, r1, 8));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.state.held() && c.computing.on() && c.kept.tokens().size() == 2 && io.jobs.size() == 1);
 	Snapshot sv;
@@ -1177,12 +1188,12 @@ void test_request_over()
 	// its record says it is over, nothing else of it (told on: Drop)
 	CHECK(io.out.size() == 1 && unpack_record(io.out[0].second.data, rec, names) && rec.requests.size() == 1 && rec.requests[0].over &&
 	      rec.checkpoints.empty());
-	// nothing more is done for it: a later attempt, a checkpoint, a value, a state given are not taken; its ticks
+	// nothing more is done for it: the request again, a checkpoint, a value, a state given are not taken; its ticks
 	// ask nobody for anything (a node without its state asks for one: state transfer)
 	const size_t jobs = io.jobs.size();
 	io.out.clear();
-	n.message(5 * S, request_msg(q, make_attempt(2, -1), 8));
-	CHECK(c.attempt == r1 && !c.state.held() && io.jobs.size() == jobs);
+	n.message(5 * S, request_msg(q, r1, 2 * lay.N));
+	CHECK(!c.state.held() && io.jobs.size() == jobs);
 	Msg cp2 = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
 	cp2.h.attempt = r1;
 	cp2.h.src = 0;
@@ -1242,14 +1253,12 @@ void test_admit()
 	n.start(1 * S, 1, lay.stores[4]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 	CHECK(n.membership().ready() && n.membership().shard() == 0 && lay.stage(0) == 0 && lay.last_stage(2));
-	const uint64_t r1 = make_attempt(1, -1);
 	auto request = [&](uint64_t t, uint32_t req_id, uint64_t key) {
 		Request q;
 		q.key = key;
 		q.n_gen = 8;
 		q.prompt.assign(20, 5);
-		Msg m = request_msg(q, r1, 8, req_id);
-		n.message(t, std::move(m));
+		start_request(n, t, q, req_id);
 	};
 	std::map<int, uint32_t> counter;
 	auto record = [&](uint64_t t, int from, int32_t shard, uint32_t req_id, int32_t done) {
@@ -1258,7 +1267,7 @@ void test_admit()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter[from];
-		r.requests = { RequestStatus{ req_id, r1, done, true } };
+		r.requests = { RequestStatus{ req_id, done } };
 		Msg m = record_msg(r, from);
 		n.message(t, std::move(m));
 	};
@@ -1327,8 +1336,7 @@ void test_contract()
 		Request q;
 		q.n_gen = n_gen;
 		q.prompt.assign(m, 5);
-		Msg rq = request_msg(q, make_attempt(1, -1), 8);
-		n.message(++t, std::move(rq));
+		start_request(n, ++t, q);
 	};
 	// 36 prompt tokens and 6 to generate need 41 positions: not taken, said once
 	request(36, 6);
@@ -1458,7 +1466,6 @@ void test_contract()
 	// in this attempt and keeps the sum): the node taking the state is to hold what computing the step would have
 	// left on it
 	PeerStatus five;
-	five.attempt = c.attempt;
 	five.done = 0;
 	c.peers.record_in(5, five);
 	ProtocolTest::directory(n).learn(5, lay.home(5), true, 1);
@@ -1478,8 +1485,8 @@ void test_contract()
 				CHECK(unpack_snapshot(m.data, got) && made >= 2 && got.vals.size() == made && got.blob == (std::vector<char>{ 9, 8 }));
 	}
 	c.peers.forget(5);
-	// the compute side lost the state: as if it had none (a late word of it, nothing). In an attempt from -1 it
-	// takes the empty state (Get); without empty_checkpoint it has none
+	// the compute side lost the state: as if it had none (a late word of it, nothing). Nothing farther known of its
+	// shard, it takes the empty state (Get); node 0, on shard 0 too, farther on, it asks for its state
 	n.lost(++t, n.membership().load_epoch(), 1, c.state.version() - 1);
 	CHECK(c.state.held());
 	const uint32_t g = c.state.version();
@@ -1487,17 +1494,17 @@ void test_contract()
 	CHECK(!c.state.held() && c.state.version() == g + 1 && io.logged("lost its state"));
 	n.tick(++t);
 	CHECK(c.state.held() && c.state.done() == -1 && io.logged("starts from the empty state"));
-	set.empty_checkpoint = false;
-	n.lost(++t, n.membership().load_epoch(), 1, c.state.version());
-	CHECK(!c.state.held() && !c.computing.on());
-	NodeRecord r0;		// node 0 is ready on shard 0
+	NodeRecord r0;		// node 0 is ready on shard 0, and has done step 2
 	r0.shard = 0;
 	r0.ready = true;
 	r0.version = r0.counter = 1;
+	r0.requests = { RequestStatus{ 1, 2 } };
 	Msg rm = record_msg(r0, 0, 0);
 	n.message(++t, std::move(rm));
+	n.lost(++t, n.membership().load_epoch(), 1, c.state.version());
+	CHECK(!c.state.held() && !c.computing.on());
 	io.out.clear();
-	n.tick(t + 600 * MS);	// it asks its shard for the whole state
+	n.tick(t + 600 * MS);	// it asks node 0 for its state
 	bool asked = false;
 	for (const auto &[x, m] : io.out)
 		asked = asked || (m.h.type == K_STATE_REQ && x == 0);
@@ -1539,7 +1546,7 @@ void test_mid_step_pulled_at_once()
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
+		r.requests = { RequestStatus{ 1, done } };
 		n.message(++t, record_msg(r, x));
 	};
 	auto value = [&](ValueName nm, std::vector<char> d, int32_t allreduces = 0, int from = 3) {
@@ -1564,6 +1571,10 @@ void test_mid_step_pulled_at_once()
 	};
 	auto partial = [](uint8_t allreduce) { return ValueName{ V_PARTIAL, allreduce, 3, 0 }; };
 	auto sum = [](uint8_t allreduce) { return ValueName{ V_SUM, allreduce, 1, 0 }; };
+	Request r;
+	r.n_gen = 8;
+	r.prompt.assign(1, 5);
+	start_request(n, t, r);
 	told(0, 0, -1);
 	told(3, 3, -1);
 	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
@@ -1583,7 +1594,7 @@ void test_mid_step_pulled_at_once()
 	n.tick(t += ms_ns(set.quiet_ms) + 30 * MS);
 	CHECK(pulled(partial(0)) == std::set<int>{ 3 });
 	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-	CHECK(io.sums.size() == 1 && c.computing.allreduces_done() == 1 && c.peers.told_step() == 0 && c.peers.told_allreduces() == 3);
+	CHECK(io.sums.size() == 1 && c.computing.allreduces_done() == 1 && c.arrivals.told_step() == 0 && c.arrivals.told_allreduces() == 3);
 	// all-reduces 1 and 2: pulled at once, as its partial sum goes out
 	for (uint8_t s = 1; s <= 2; s++) {
 		io.out.clear();
@@ -1612,12 +1623,12 @@ void test_mid_step_pulled_at_once()
 	CHECK(!io.logged("WRONG"));
 }
 
-// Pull: a node that does not give a value pulled from it answers with its record and what its "no" means.
-// The value is at a dead end when every node there that can have it has answered, each that makes
-// such values has no usable state or is beyond it, and one is beyond it; with none beyond, it is
-// not (a shard without a usable state: the client's to recompute). Node 4 on shard 0 waits at all-reduce 0
-// of step 0 for shard 1's partial sum; node 0 is on shard 0 too, nodes 1 and 5 on shard 1. A maker near by that
-// answers no pull (silent) is not relied on: everyone is pulled from, but its silence makes no dead end.
+// Pull: a node that does not give a value pulled from it answers with its record and what its "no" means (it has no
+// state, or is beyond it). Once no maker near by can give it, everyone is pulled from; the node waits, and concludes
+// nothing of its own: the shard that makes the value is the one to make it again, as its own nodes' evidence says
+// (the hold rule). Node 4 on shard 0 waits at all-reduce 0 of step 0 for shard 1's partial sum; node 0 is on shard 0
+// too, nodes 1 and 5 on shard 1. A maker near by that answers no pull (silent) is not relied on: everyone is pulled
+// from.
 void test_dead_end()
 {
 	for (int mode = 0; mode < 3; mode++) {
@@ -1632,7 +1643,7 @@ void test_dead_end()
 		uint64_t t = 2 * S;
 		const ValueName want{ V_PARTIAL, 0, 1, 0 };
 		std::map<int, uint32_t> counter;
-		// how each node answers: 0 not yet, 1 no usable state, 2 beyond it
+		// how each node answers: 0 not yet, 1 no state, 2 beyond it
 		std::map<int, int> says{ { 0, 0 }, { 1, 1 }, { 5, 0 } };
 		auto told = [&](int x, bool no) {
 			NodeRecord r;
@@ -1640,7 +1651,7 @@ void test_dead_end()
 			r.ready = true;
 			r.version = 1u << 20;
 			r.counter = ++counter[x];
-			r.requests = { RequestStatus{ 1, make_attempt(1, -1), says[x] == 1 ? NO_STATE : says[x] == 2 ? 2 : -1, says[x] != 1 } };
+			r.requests = { RequestStatus{ 1, says[x] == 1 ? NO_STATE : says[x] == 2 ? 2 : -1 } };
 			std::vector<ValueName> names;
 			if (no) {
 				names.push_back(want);
@@ -1657,7 +1668,7 @@ void test_dead_end()
 		Request q;
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
-		n.message(++t, request_msg(q, make_attempt(1, -1), 8));
+		start_request(n, ++t, q);
 		const NodeRequest &c = n.requests().at(1);
 		CHECK(c.computing.on() && c.computing.step() == 0);
 		n.partial_out(++t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3 });
@@ -1696,10 +1707,7 @@ void test_dead_end()
 		says[5] = beyond ? 2 : 1;
 		run(12 * S);
 		CHECK(c.wait.reply(want, 5) == (beyond ? PASSED : NO_HOPE) && c.wait.wide());	// no hope near by: everyone is pulled from
-		if (beyond)
-			CHECK(c.wait.stuck() && !usable(n, c) && io.logged("a dead end at step 0"));
-		else
-			CHECK(!c.wait.stuck() && usable(n, c) && !io.logged("a dead end"));
+		CHECK(c.state.held() && c.computing.allreduce() == 0 && !io.logged("a dead end"));
 		CHECK(!io.logged("WRONG"));
 	}
 }
@@ -1748,7 +1756,7 @@ void test_old_attempt_values()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(++t, request_msg(q, make_attempt(2, -1), 8));
+	n.message(++t, request_msg(q, make_attempt(2, -1), 2 * lay.N));
 	const NodeRequest &c = n.requests().at(1);
 	n.partial_out(++t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3 });
 	CHECK(c.computing.on() && c.computing.step() == 0 && c.computing.allreduce() == 0);
@@ -1785,7 +1793,7 @@ void test_expiry()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
+	start_request(n, 2 * S, q);
 	n.tick(12 * S);
 	CHECK(n.requests().count(1) && n.requests().at(1).clients.age(n.clock().now()) == 10);
 	// a node heard from the client 100 s before its message: the request lives until 802 s
@@ -1813,7 +1821,7 @@ void test_expiry()
 }
 
 // The nodes of a shard that push what they compute: the `pushers` lowest numbered of those there
-// whose records say a usable state in this attempt; any node while its pushes are not arriving
+// whose records say a state; any node while its pushes are not arriving
 void test_pusher()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -1826,33 +1834,31 @@ void test_pusher()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(2, -1), 8));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	uint32_t counter = 0;
-	auto told = [&](uint64_t t, uint64_t attempt, bool usable) {
+	auto told = [&](uint64_t t, bool usable) {
 		NodeRecord r;
 		r.shard = 0;
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, attempt, usable ? -1 : NO_STATE, usable } };
+		r.requests = { RequestStatus{ 1, usable ? -1 : NO_STATE } };
 		n.message(t, record_msg(r, 0));
 	};
 	CHECK(pushes_by_record(n, c));		// nobody before it
-	told(3 * S, make_attempt(2, -1), true);
+	told(3 * S, true);
 	CHECK(!pushes_by_record(n, c));
-	told(4 * S, make_attempt(2, -1), false);
-	CHECK(pushes_by_record(n, c));		// node 0 cannot go on
-	told(5 * S, make_attempt(1, -1), true);
-	CHECK(pushes_by_record(n, c));		// ... in this attempt
-	told(6 * S, make_attempt(2, -1), true);
+	told(4 * S, false);
+	CHECK(pushes_by_record(n, c));		// node 0 has no state
+	told(6 * S, true);
 	ProtocolTest::client_heard(n, 1, 6 * S);
 	n.tick(6 * S + 1);
 	CHECK(!pushes_by_record(n, c));
 	ProtocolTest::client_heard(n, 1, 11 * S);
 	n.tick(11 * S);
 	CHECK(pushes_by_record(n, c));		// silent for gone_ms: not there
-	told(12 * S, make_attempt(2, -1), true);
+	told(12 * S, true);
 	CHECK(!pushes_by_record(n, c));
 	set.pushers = 2;
 	CHECK(pushes_by_record(n, c));
@@ -1863,7 +1869,7 @@ void test_pusher()
 // What a node's record tells of a request is its progress on the shard it is on. Once its record has
 // another version (it has moved or restarted: its state is gone), that progress counts no more, on its old
 // shard or its new one; its record at the new version tells how far it is there. The step the last stage has done
-// in the attempt stays all the same (item 137): the node did it.
+// stays all the same: the node did it.
 void test_peer_moved()
 {
 	Layout lay = ring_layout(2, 2, 8, 2, 0);
@@ -1875,8 +1881,7 @@ void test_peer_moved()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	const uint64_t a = make_attempt(1, -1);
-	n.message(2 * S, request_msg(q, a, 8));
+	start_request(n, 2 * S, q);
 	const NodeRequest &c = n.requests().at(1);
 	auto told = [&](uint64_t t, int x, int32_t on, uint64_t version, const std::vector<RequestStatus> &said) {
 		NodeRecord r;
@@ -1888,9 +1893,9 @@ void test_peer_moved()
 		n.message(t, record_msg(r, x));
 	};
 	const uint64_t v = (uint64_t)1 << 32;
-	told(3 * S, 1, 1, v, { RequestStatus{ 1, a, 5, true } });	// node 1 on shard 1, through step 5
-	told(3 * S, 3, 1, v, { RequestStatus{ 1, a, 2, true } });	// node 3 on shard 1 too
-	told(3 * S, 6, 2, v, { RequestStatus{ 1, a, 3, true } });	// node 6 on shard 2, through step 3
+	told(3 * S, 1, 1, v, { RequestStatus{ 1, 5 } });	// node 1 on shard 1, through step 5
+	told(3 * S, 3, 1, v, { RequestStatus{ 1, 2 } });	// node 3 on shard 1 too
+	told(3 * S, 6, 2, v, { RequestStatus{ 1, 3 } });	// node 6 on shard 2, through step 3
 	const ValueName hidden{ V_HIDDEN, 0, 1, 4 };			// stage 1's output of step 4
 	CHECK(n.top(c) == 3 && !n.pulling().made(c, hidden) && pushes_by_record(n, c));
 	// node 1 has moved to shard 3, node 3 to this node's shard: their new records passed on by node 2
@@ -1901,7 +1906,7 @@ void test_peer_moved()
 	told(5 * S, 6, 2, (uint64_t)2 << 32, {});
 	CHECK(!c.peers.of(6) && n.top(c) == 3 && !n.pulling().made(c, hidden));
 	// node 1's own record at its new version: through step 4 on shard 3
-	told(6 * S, 1, 3, v + 1, { RequestStatus{ 1, a, 4, true } });
+	told(6 * S, 1, 3, v + 1, { RequestStatus{ 1, 4 } });
 	CHECK(n.top(c) == 4 && n.pulling().made(c, hidden));
 }
 
@@ -1916,6 +1921,10 @@ void test_wrong_input_dropped()
 	Node n(lay, default_link, set, 6, io, io);	// shard 2: stage 1
 	n.start(1 * S, 1, lay.stores[6]);
 	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	start_request(n, 2 * S, q);
 	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
 	w.put<int32_t>(1);
 	w.put<int32_t>(7);
@@ -1936,45 +1945,6 @@ void test_wrong_input_dropped()
 		wrong += l.find("WRONG") != std::string::npos;
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(wrong == 1 && !c.kept.has(ValueName{ V_HIDDEN, 0, 0, 0 }) && !c.computing.on() && io.jobs.empty());
-}
-
-// Recompute (ShardSummary::needed): a node's record says whether it holds its next step's input (RequestStatus::has_input), as
-// advance() takes it. Node 6 (stage 1) is given stage 0's output of step 1: at -1, its next step is 0, whose input it
-// does not hold. Then step 0's: it computes step 0, and so holds that input (taken by the step)
-void test_has_input()
-{
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
-	Settings set = settings_for_tests();
-	FakeIo io;
-	Node n(lay, default_link, set, 6, io, io);	// shard 2: stage 1
-	n.start(1 * S, 1, lay.stores[6]);
-	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
-	auto give = [&](uint64_t t, int32_t step) {
-		WireWriter w;	// stage 0's output of a step: M, last, the token, the bytes
-		w.put<int32_t>(1);
-		w.put<int32_t>(7);
-		w.put<int32_t>(5);
-		w.put<int32_t>(0);
-		Msg m = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
-		set_name(m.h, ValueName{ V_HIDDEN, 0, 0, step });
-		m.h.attempt = make_attempt(1, -1);
-		m.h.src = 0;
-		m.h.pos = step;
-		m.h.T = 1;
-		m.data = w.d;
-		n.message(t, std::move(m));
-	};
-	auto said = [&]() -> RequestStatus {
-		const NodeRecord r = n.own_record().record(false, 1);
-		return r.requests.size() == 1 ? r.requests[0] : RequestStatus{};
-	};
-	give(2 * S, 1);
-	n.tick(2 * S + 1);
-	CHECK(said().done == -1 && said().usable && !said().has_input && !n.requests().at(1).computing.on());
-	give(3 * S, 0);
-	n.tick(3 * S + 1);
-	CHECK(n.requests().at(1).computing.on() && n.requests().at(1).computing.step() == 0);
-	CHECK(said().done == -1 && said().has_input);
 }
 
 // The compute side is told whether the request's next step is of as many tokens (StepJob::again), so that it
@@ -2007,7 +1977,8 @@ void test_steps_again()
 	q.n_gen = 3;
 	q.chunk_len = 8;
 	q.prompt.assign(25, 5);
-	n.message(++t, request_msg(q, make_attempt(1, -1), 8));
+	start_request(n, ++t, q);
+	start_request(n1, ++t, q);
 	for (int32_t step = 0; step < 6; step++) {
 		const NodeRequest &c = n.requests().at(1);
 		if (step >= 4) {	// a generated token's step: the token of the step before, from the last stage
@@ -2042,6 +2013,351 @@ void test_steps_again()
 		}
 	CHECK(handed == 6 && io1.again == want);
 	CHECK(!io.logged("WRONG") && !io1.logged("WRONG"));
+}
+
+// A node with no state takes none before it has heard where the request is (Node::hold): known only by a value of the
+// stage before, and by the request its client gave it in answer to a pull, its evidence is empty, and would put its
+// shard's front at the empty state (computing from there would make again what was made). Its client's poll tells it
+// where the request is: the common checkpoint at step 4, which node 2 holds of its shard, the tokens of steps 0 to 4
+// collected, the first stage at step 5. Its shard must make step 5 (the last stage's), from step 4's state, in no
+// memory: it must start over (Due), from the checkpoint, which it pulls of node 2. Node 6 is on shard 2, of the last
+// stage.
+void test_nothing_concluded_before_heard()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Node n(lay, default_link, set, 6, io, io);
+	n.start(1 * S, 1, lay.stores[6]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	WireWriter w;	// stage 0's output of step 5: M, last, the token, the bytes
+	w.put<int32_t>(1);
+	w.put<int32_t>(7);
+	w.put<int32_t>(5);
+	w.put<int32_t>(0);
+	Msg h = make_msg((uint16_t)K_VALUE, 1, 0, 0, 1);
+	set_name(h.h, ValueName{ V_HIDDEN, 0, 0, 5 });
+	h.h.attempt = make_attempt(1, -1);
+	h.h.src = 0;
+	h.h.T = 1;
+	h.data = w.d;
+	n.message(++t, std::move(h));
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(20, 5);
+	n.message(++t, request_msg(q, make_attempt(1, -1), lay.N));	// its client's answer to its pull of the request
+	for (int k = 0; k < 30; k++)
+		n.tick(t += 100 * MS);
+	const NodeRequest &c = n.requests().at(1);
+	CHECK(c.shape.has_request() && c.shape.last() == 7);
+	CHECK(!c.state.held());
+	CHECK(!c.recovery.must_start_over());
+	CHECK(c.recovery.state_source().step == NO_STATE && io.jobs.empty() && io.reads.empty() && io.restores == 0);
+	Msg p = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+	p.h.attempt = make_attempt(1, -1);
+	p.h.src = lay.N;
+	set_poll(p.h, Poll{ 2, 4, 5, false });
+	PollData pd;
+	pd.holders = { { 4, 2 } };
+	pd.stages = { { 5, 5 }, { 4, 4 } };
+	p.data = pack_poll(pd);
+	io.out.clear();
+	n.message(++t, std::move(p));
+	CHECK(c.recovery.must_start_over() && c.recovery.start_state() == 4 && c.recovery.state_source().step == 4 && c.recovery.state_source().kind == StateSource::PULLED_CHECKPOINT &&
+	      fetching(n, c) && !c.state.held());
+	const ValueName x4{ V_CHECKPOINT, 0, 2, 4 };
+	bool pulled = false;
+	for (int k = 0; k < 30 && !pulled; k++) {
+		n.tick(t += 100 * MS);
+		for (const auto &[x, m] : io.out) {
+			std::vector<ValueName> names;
+			pulled = pulled || (x == 2 && m.h.type == K_PULL && unpack_names(m.data, names) && names == std::vector<ValueName>{ x4 });
+		}
+	}
+	CHECK(pulled && io.jobs.empty() && !c.state.held());
+	CHECK(!io.logged("WRONG"));
+}
+
+// A node does not step while another shard must start over (the hold rule's NoShardMustStartOver): the steps it would
+// make come before what that shard makes again. Node 4 (shard 0, of stage 0) computes step 0 of a prompt of four
+// chunks; node 5's record says shard 1, the other shard of its stage, must start over from the empty state: step 1
+// waits until a record of node 5 says it no longer must.
+void test_no_step_while_a_shard_must_start_over()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	set.chunks_in_flight = 4;
+	FakeIo io;
+	Node n(lay, default_link, set, 4, io, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	Request q;
+	q.n_gen = 3;
+	q.chunk_len = 8;
+	q.prompt.assign(25, 5);
+	start_request(n, ++t, q);
+	const NodeRequest &c = n.requests().at(1);
+	CHECK(c.computing.on() && c.computing.step() == 0);
+	uint32_t counter = 0;
+	auto told = [&](bool due) {	// node 5's record: with no state, its shard to start over from the empty state; or at step 0
+		NodeRecord r;
+		r.shard = 1;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { due ? RequestStatus{ 1, NO_STATE, -1, true } : RequestStatus{ 1, 0 } };
+		n.message(++t, record_msg(r, 5));
+	};
+	told(true);
+	StepResult d;
+	d.hidden = { 1 };
+	n.done(++t, n.membership().load_epoch(), 1, c.state.version(), 0, std::move(d));
+	for (int k = 0; k < 10; k++) {
+		ProtocolTest::client_heard(n, 1, t);
+		n.tick(t += 100 * MS);
+	}
+	CHECK(c.state.done() == 0 && !c.computing.on() && io.jobs.size() == 1);
+	told(false);
+	n.tick(t += 100 * MS);
+	CHECK(c.computing.on() && c.computing.step() == 1 && io.jobs.size() == 2);
+	CHECK(!io.logged("WRONG"));
+}
+
+// Its stage's output that is needed and that no node there has (every node there that can have it asked, none has it:
+// StateRecovery::absent) a node makes again. Its shard must make the step (MustMake), from the newest state before it
+// that can be had (the empty state: there is no checkpoint), not in its memory: it must start over (Due). It takes that
+// state, the values it has staying, and makes the steps up to the one it lacks; the step after, whose output it has, it
+// does not make again. Node 4 (shard 0, of stage 0) made steps 0 to 2 of a prompt of three chunks, and lost its output
+// of step 1; node 6 (shard 2, of stage 1), which takes it, has it not either.
+void test_start_over_when_outputs_held_by_none()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	set.chunks_in_flight = 4;
+	FakeIo io;
+	Node n(lay, default_link, set, 4, io, io);
+	n.start(1 * S, 1, lay.stores[4]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	const ValueName out1{ V_HIDDEN, 0, 0, 1 };
+	uint32_t counter = 0;
+	auto told = [&](bool no) {	// node 6's record, with no state; or its answer to a pull of out1: it has it not
+		NodeRecord r;
+		r.shard = 2;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { RequestStatus{ 1, NO_STATE } };
+		Msg m = record_msg(r, 6, no ? REC_NO : REC_PERIODIC);
+		m.h.req_id = 1;
+		m.data = pack_record(r, no ? std::vector<ValueName>{ out1 } : std::vector<ValueName>{});
+		n.message(t, std::move(m));
+	};
+	told(false);
+	Request q;
+	q.n_gen = 1;
+	q.chunk_len = 8;
+	q.prompt.assign(24, 5);
+	start_request(n, ++t, q);
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	auto done = [&](int32_t step) {
+		CHECK(c.computing.on() && c.computing.step() == step);
+		StepResult d;
+		d.hidden = { 1 };
+		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
+	};
+	for (int32_t step = 0; step < 3; step++)
+		done(step);
+	CHECK(c.state.done() == 2 && c.kept.has(out1) && io.jobs.size() == 3 && c.recovery.outputs_to_pull().empty());
+	c.kept.drop_matching([&](const ValueName &v, const Value &) { return v == out1; }, 1);
+	auto tick = [&] {	// node 6 tells its record every second, and answers a pull of out1 at once
+		io.out.clear();
+		ProtocolTest::client_heard(n, 1, t);
+		n.tick(t);
+		for (const auto &[x, m] : std::vector<std::pair<int, Msg>>(io.out)) {
+			std::vector<ValueName> names;
+			if (x == 6 && m.h.type == K_PULL && unpack_names(m.data, names) && std::count(names.begin(), names.end(), out1))
+				told(true);
+		}
+		if (t % S < 100 * MS)
+			told(false);
+		t += 100 * MS;
+	};
+	tick();
+	CHECK(c.recovery.outputs_to_pull() == std::vector<int32_t>{ 1 } && c.recovery.outputs_held_by_none().empty() && c.state.done() == 2);
+	for (int k = 0; k < 100 && c.recovery.outputs_held_by_none().empty(); k++)
+		tick();
+	CHECK(c.recovery.outputs_held_by_none() == std::set<int32_t>{ 1 });
+	CHECK(io.logged("no node there has its stage's output of step 1"));
+	CHECK(c.state.done() == 2 && io.jobs.size() == 3);
+	tick();
+	CHECK(c.recovery.must_start_over() && c.recovery.start_state() == -1 && c.state.held() && c.computing.on() && c.computing.step() == 0);
+	CHECK(io.jobs.size() == 4 && c.kept.has(ValueName{ V_HIDDEN, 0, 0, 0 }) && c.kept.has(ValueName{ V_HIDDEN, 0, 0, 2 }));
+	done(0);
+	done(1);
+	tick();
+	CHECK(c.recovery.outputs_held_by_none().empty() && !c.recovery.must_start_over() && c.state.done() == 1 && !c.computing.on() && io.jobs.size() == 5);
+	CHECK(c.kept.has(out1) && c.kept.has(ValueName{ V_HIDDEN, 0, 0, 2 }));
+	CHECK(!io.logged("WRONG"));
+}
+
+// A node of the last stage holds what it made of the steps whose tokens are collected, as any stage does: told that a
+// shard of its stage uses the values after the empty state (a poll made of records a period old says so), it finds
+// those steps held (it has done them, and keeps what it made while it is needed), and goes on; it does not start over.
+// That none holds a value is concluded only once the nodes that can have it were asked. Node 2 (shard 2, of the last
+// stage) makes steps 0 and 1 of a prompt of three chunks (they give no token: the tokens collected are those before
+// step 2); the poll says its stage's least step used after is the empty state.
+void test_last_stage_holds_steps_before_collected()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Node n(lay, default_link, set, 2, io, io);
+	n.start(1 * S, 1, lay.stores[2]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	Request q;
+	q.n_gen = 4;
+	q.chunk_len = 8;
+	q.prompt.assign(24, 5);
+	start_request(n, ++t, q);
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	auto input = [&](int32_t step) {	// stage 0's output of the step: M, last, the chunk's tokens, the bytes (none)
+		WireWriter w;
+		w.put<int32_t>(3);
+		w.put<int32_t>(5);
+		for (int k = 0; k < 8; k++)
+			w.put<int32_t>(5);
+		Msg h = make_msg((uint16_t)K_VALUE, 1, (uint32_t)step, 8 * step, 8);
+		set_name(h.h, ValueName{ V_HIDDEN, 0, 0, step });
+		h.h.attempt = make_attempt(1, -1);
+		h.h.src = 0;
+		h.h.T = 8;
+		h.data = w.d;
+		n.message(++t, std::move(h));
+	};
+	auto done = [&](int32_t step) {	// the head's input it hands on, then the step done
+		CHECK(c.computing.on() && c.computing.step() == step);
+		n.hidden_out(++t, n.membership().load_epoch(), 1, c.state.version(), step, { 1 });
+		StepResult d;
+		d.hidden = { 1 };
+		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
+	};
+	for (int32_t step = 0; step < 2; step++) {
+		input(step);
+		done(step);
+	}
+	CHECK(c.state.done() == 1 && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 0 }) && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 1 }));
+	Msg p = make_msg((uint16_t)K_POLL, 1, 0, 0, 0);
+	p.h.attempt = make_attempt(1, -1);
+	p.h.src = lay.N;
+	set_poll(p.h, Poll{ 1, -1, 2, false });
+	PollData pd;
+	pd.stages = { { 1, 2 }, { -1, 1 } };
+	p.data = pack_poll(pd);
+	n.message(++t, std::move(p));
+	for (int k = 0; k < 20; k++) {
+		ProtocolTest::client_heard(n, 1, t);
+		n.tick(t += 100 * MS);
+	}
+	CHECK(!c.recovery.must_start_over() && c.recovery.outputs_to_pull().empty());
+	CHECK(c.state.done() == 1 && !io.logged("starts from the empty state"));
+	CHECK(!io.logged("WRONG"));
+}
+
+// ... and once a shard of its stage uses a step whose output it no longer holds, and every node of the stage there says
+// it has not either, its shard must make the step again, from the empty state (no checkpoint), in no memory: it must
+// start over, the values it has staying. Node 2 made steps 0 and 1 and lost its output of step 0; node 3 (shard 3, of
+// the last stage), new on its shard, holds the empty state and must make its steps from it, and has not that output.
+void test_last_stage_starts_over_when_outputs_held_by_none()
+{
+	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Settings set = settings_for_tests();
+	set.assign_guard = false;
+	FakeIo io;
+	Node n(lay, default_link, set, 2, io, io);
+	n.start(1 * S, 1, lay.stores[2]);
+	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	uint64_t t = 2 * S;
+	const ValueName out0{ V_HIDDEN, 0, 1, 0 }, out1{ V_HIDDEN, 0, 1, 1 };
+	uint32_t counter = 0;
+	auto told = [&](bool no) {	// node 3's record: it holds the empty state, and must make its steps from it; or its
+					// answer to a pull of out0: it has it not
+		NodeRecord r;
+		r.shard = 3;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { RequestStatus{ 1, -1, -1 } };
+		Msg m = record_msg(r, 3, no ? REC_NO : REC_PERIODIC);
+		m.h.req_id = 1;
+		m.data = pack_record(r, no ? std::vector<ValueName>{ out0 } : std::vector<ValueName>{});
+		n.message(t, std::move(m));
+	};
+	Request q;
+	q.n_gen = 4;
+	q.chunk_len = 8;
+	q.prompt.assign(24, 5);
+	start_request(n, ++t, q);
+	told(false);	// a record does not start a request: told once the request is here
+	NodeRequest &c = ProtocolTest::requests(n).at(1);
+	auto input = [&](int32_t step) {	// stage 0's output of the step: M, last, the chunk's tokens, the bytes (none)
+		WireWriter w;
+		w.put<int32_t>(3);
+		w.put<int32_t>(5);
+		for (int k = 0; k < 8; k++)
+			w.put<int32_t>(5);
+		Msg h = make_msg((uint16_t)K_VALUE, 1, (uint32_t)step, 8 * step, 8);
+		set_name(h.h, ValueName{ V_HIDDEN, 0, 0, step });
+		h.h.attempt = make_attempt(1, -1);
+		h.h.src = 0;
+		h.h.T = 8;
+		h.data = w.d;
+		n.message(++t, std::move(h));
+	};
+	auto done = [&](int32_t step) {
+		CHECK(c.computing.on() && c.computing.step() == step);
+		n.hidden_out(++t, n.membership().load_epoch(), 1, c.state.version(), step, { 1 });
+		StepResult d;
+		d.hidden = { 1 };
+		n.done(++t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
+	};
+	for (int32_t step = 0; step < 2; step++) {
+		input(step);
+		done(step);
+	}
+	CHECK(c.state.done() == 1 && c.kept.has(out0) && c.kept.has(out1) && c.recovery.outputs_to_pull().empty());
+	c.kept.drop_matching([&](const ValueName &v, const Value &) { return v == out0; }, 0);
+	auto tick = [&] {	// node 3 tells its record every second, and answers a pull of out0 at once
+		io.out.clear();
+		ProtocolTest::client_heard(n, 1, t);
+		n.tick(t);
+		for (const auto &[x, m] : std::vector<std::pair<int, Msg>>(io.out)) {
+			std::vector<ValueName> names;
+			if (x == 3 && m.h.type == K_PULL && unpack_names(m.data, names) && std::count(names.begin(), names.end(), out0))
+				told(true);
+		}
+		if (t % S < 100 * MS)
+			told(false);
+		t += 100 * MS;
+	};
+	tick();
+	CHECK(c.recovery.outputs_to_pull() == std::vector<int32_t>{ 0 } && c.recovery.outputs_held_by_none().empty());
+	CHECK(c.state.done() == 1 && !c.recovery.must_start_over());
+	for (int k = 0; k < 100 && c.recovery.outputs_held_by_none().empty(); k++)
+		tick();
+	CHECK(c.recovery.outputs_held_by_none() == std::set<int32_t>{ 0 });
+	CHECK(io.logged("no node there has its stage's output of step 0"));
+	tick();
+	CHECK(c.recovery.must_start_over() && c.recovery.start_state() == -1);
+	CHECK(c.state.held() && c.state.done() == -1 && c.kept.has(out1));
+	CHECK(!io.logged("WRONG"));
 }
 
 // A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
@@ -2171,7 +2487,7 @@ void test_heard_of()
 		m.h.step = 5;
 		m.h.attempt = make_attempt(1, -1);
 		if (!about.empty())
-			m.data = pack_poll(PollData{ -1, 0, {}, about, {} });
+			m.data = pack_poll(PollData{ -1, 0, {}, about, {}, {}, {} });
 		io.out.clear();
 		n.message(t, std::move(m));
 		NodeRecord r;
@@ -2191,13 +2507,13 @@ void test_heard_of()
 	r3.ready = true;
 	r3.version = (uint64_t)3 << 32 | 2;
 	r3.counter = 7;
-	r3.requests = { RequestStatus{ 1, make_attempt(1, -1), 4, true } };
+	r3.requests = { RequestStatus{ 1, 4 } };
 	n.message(2 * S + 100 * MS, record_msg(r3, 3));
 	const NodeRecord r = poll(2 * S + 400 * MS, { 3, 5, 2, 99, -1 });
 	CHECK(r.heard.size() == 2);
 	const NeighbourReport &h = r.heard[0];
 	CHECK(h.node == 3 && h.ago_ms == 300 && h.shard == 3 && h.ready && h.version == r3.version && h.counter == 7);
-	CHECK(h.has_said && h.said.attempt == make_attempt(1, -1) && h.said.done == 4 && h.said.usable);
+	CHECK(h.has_said && h.said.done == 4);
 	CHECK(r.heard[1].node == 5 && r.heard[1].ago_ms == -1 && r.heard[1].version == 0 && !r.heard[1].has_said);
 	// a node that has not run for two poll periods (its last tick at 3 s, then nothing until 10 s) handles what waited
 	// for it as if it had just come: for gone_ms it says it heard from nobody, then again how long ago it did

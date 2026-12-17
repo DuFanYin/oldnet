@@ -95,7 +95,7 @@ bool PullServing::answer_kept(NodeRequest &c, const PullItem &w, PullAnswer &a)
 	if (a.sums.insert(s).second)
 		give_value(c, w, s, n.at == node.shard, a);
 	else if (const Value &v = c.kept.at(s); n.at == node.shard && v.mine && w.how == WANT_ALL)
-		late(c, a.src, std::max(v.born, v.out()), v.data.size(), a.waited, pushing.sent_there(v, a.src));
+		late(c, a.src, std::max(v.born, v.dest.out()), v.data.size(), a.waited, pushing.sent_there(v, a.src));
 	return true;
 }
 
@@ -110,7 +110,7 @@ void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName 
 	const bool fits = v.data.size() <= (size_t)link.datagram_max;
 	const bool head_in = vn.kind == V_HIDDEN && vn.at == node.lay.G - 1 && node.lay.last_stage(node.shard);
 	if (made_here && v.mine && (w.how == WANT_ALL || (w.how == WANT_ASK && fits)))
-		late(c, src, std::max(v.born, v.out()), v.data.size(), head_in ? -1 : a.waited, pushing.sent_there(v, src));
+		late(c, src, std::max(v.born, v.dest.out()), v.data.size(), head_in ? -1 : a.waited, pushing.sent_there(v, src));
 	if (pushing.in_flight(v, src))
 		said.kind |= NAME_COMING;
 	else if ((w.how == WANT_ASK && !fits) || w.how == WANT_SAY)

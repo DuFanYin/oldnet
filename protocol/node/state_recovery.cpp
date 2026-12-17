@@ -160,7 +160,14 @@ void StateRecovery::attempt_begins()
 {
 	told_.clear();
 	dead_.clear();
-	transfer_ends();
+}
+
+void StateRecovery::shard_left()
+{
+	told_.clear();
+	dead_.clear();
+	concluded(StateSource{}, false, NO_STATE, {});
+	outputs_held_by_none_.clear();
 }
 
 void StateRecovery::holders_told(const std::vector<std::pair<int32_t, int>> &holders, int N)
@@ -179,20 +186,20 @@ void StateRecovery::dead_found(int32_t step_, const MissingValue *m)
 			no.insert(x);
 }
 
-void StateRecovery::asked(uint64_t now, const Settings &set)
+void StateTransfer::asks(uint64_t now, const Settings &set)
 {
 	t_asked_ = now;
 	gap_ = std::min<uint64_t>(ms_ns(set.poll_ms), std::max<uint64_t>(ms_ns(set.ask_after_ms), gap_ * 2));
 }
 
-void StateRecovery::on_its_way(int x, int32_t step_, uint64_t until_)
+void StateTransfer::on_its_way(int x, int32_t step_, uint64_t until_)
 {
 	from = x;
 	step = step_;
 	until = until_;
 }
 
-void StateRecovery::transfer_ends()
+void StateTransfer::transfer_ends()
 {
 	gap_ = 0;
 	tried_.clear();

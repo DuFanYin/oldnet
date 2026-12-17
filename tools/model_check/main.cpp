@@ -9,7 +9,7 @@
 //   --split P: every layer split over P nodes, as P threads of this process (with --ref, also
 //       --routes-out <file>: every step's routing, the router's experts of each token and layer)
 //   model-check --gen <file> --model <model.gguf> --split P --prompt <file> [--prompt <file> ...]
-//               [--chunk-len C] [--n-gen n] [-t N] [--reload] [--graph-cap MIB] [--yield N]
+//               [--chunk-len C] [--n-gen n] [-t N] [--reload] [--graph-cap MIB] [--yield N] [--hashes]
 //               (C: the protocol's chunk_len unless given)
 //       the tokens a run of nodes must give (runtime/): each prompt (token ids) cut into steps
 //       as the protocol cuts it, chunks of at most C tokens, then n generated; several
@@ -21,6 +21,8 @@
 //       --yield N: every step also lets its node go mid-graph after every N ops, as a node's step does for
 //       one to go first (model/run/runner.h's CpuTurn), and another request's step may run meanwhile: the
 //       tokens must be the same (a node's threads 1)
+//       --hashes: each generated token printed with a hash of the logits it is chosen from, whose bits follow
+//       from every bit before them: two runs of a prompt cut into steps differently compare bit for bit
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -36,7 +38,7 @@ static void usage()
 	die("usage: model-check --ref <dir> --model <model> [-t N] [--private] [--split P [--routes-out file]]\n"
 	    "       model-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
 	    "       model-check --gen <file> --model <model> --split P --prompt <file>... [--chunk-len C] [--n-gen n] [-t N]\n"
-	    "                   [--reload] [--graph-cap MIB] [--yield N]");
+	    "                   [--reload] [--graph-cap MIB] [--yield N] [--hashes]");
 }
 
 int main(int argc, char **argv)
@@ -51,6 +53,10 @@ int main(int argc, char **argv)
 		}
 		if (a == "--reload") {
 			o.reload = true;
+			continue;
+		}
+		if (a == "--hashes") {
+			o.hashes = true;
 			continue;
 		}
 		if (i + 1 >= argc)

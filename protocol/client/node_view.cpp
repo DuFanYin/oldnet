@@ -112,15 +112,6 @@ View NodeView::view(uint64_t now) const
 	return v;
 }
 
-uint64_t NodeView::greatest_attempt(const View &v) const
-{
-	uint64_t top = 0;
-	for (const auto &[n, s] : v)
-		if (const RequestStatus *sd = said(s->rec, req_id))
-			top = std::max(top, sd->attempt);
-	return top;
-}
-
 // The holders: by step, the nodes in the view on a shard (ready or loading it) that say they hold shard q's checkpoint
 // at it, written or not: any (any_holder), or a giver of q (Layout::gives_checkpoint). X(q, -1) is not held: every
 // node has it
@@ -136,110 +127,40 @@ std::map<int32_t, std::set<int>> NodeView::holders_of(int q, const View &v) cons
 	return out;
 }
 
-// at least the attempt's start
-int32_t NodeView::last_step(const View &v, uint64_t attempt, int32_t tok_top) const
+// What the records of the nodes in view v say of each shard: its front, the farthest of the states its ready nodes hold
+// and of the checkpoints of it written in a storage (the empty state at least); its start state, the least its nodes
+// say; whether one says it must start over. Of each stage, the least step its shards use the values after (used_after:
+// the lower of a shard's front and start state) and the farthest front of its shards, and the shards that must start
+// over (PollData).
+void NodeView::compute_stage_fronts_and_shards_must_start_over(const View &v, std::vector<StageFronts> &stages,
+								 std::vector<int32_t> &shards_must_start_over) const
 {
-	int32_t t = std::max(tok_top, attempt_start(attempt));
+	std::vector<int32_t> front((size_t)lay.S, -1), start((size_t)lay.S, NO_STATE);
+	std::vector<char> starting((size_t)lay.S, 0);
 	for (const auto &[n, s] : v) {
+		for (const CheckpointEntry &c : s->rec.checkpoints)
+			if (c.req_id == req_id && c.written && c.shard >= 0 && c.shard < lay.S)
+				front[(size_t)c.shard] = std::max(front[(size_t)c.shard], c.step);
 		const RequestStatus *sd = said(s->rec, req_id);
-		if (!sd || sd->attempt != attempt)
+		if (!sd || s->rec.shard < 0 || s->rec.shard >= lay.S || !s->rec.ready)
 			continue;
-		t = std::max(t, sd->top);
-		if (sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S && lay.last_stage(s->rec.shard))
-			t = std::max(t, sd->done);
+		const size_t q = (size_t)s->rec.shard;
+		if (sd->done != NO_STATE)
+			front[q] = std::max(front[q], sd->done);
+		if (sd->start_state != NO_STATE && (start[q] == NO_STATE || sd->start_state < start[q]))
+			start[q] = sd->start_state;
+		starting[q] = starting[q] || sd->must_start_over;
 	}
-	return t;
-}
-
-// ---- RememberedDeadEnds
-
-// X(q, step) was found at a dead end (starts: as a recomputation's start, at the holders counted then; found: by a node
-// told its holders, at those told), and no holder of `holders` is one it was not found at
-bool RememberedDeadEnds::remembered_dead(int q, int32_t step, const std::set<int> &holders) const
-{
-	auto none_new = [&](const std::set<int> &then) {
-		return std::none_of(holders.begin(), holders.end(), [&](int n) { return !then.count(n); });
-	};
-	if (auto d = starts_.find(step); d != starts_.end()) {
-		auto e = d->second.find(q);
-		if (e != d->second.end() && none_new(e->second))
-			return true;
+	stages.assign((size_t)lay.G, StageFronts{ INT32_MAX, -1 });
+	shards_must_start_over.clear();
+	for (int q = 0; q < lay.S; q++) {
+		StageFronts &f = stages[(size_t)lay.stage(q)];
+		const int32_t used_after = start[(size_t)q] == NO_STATE ? front[(size_t)q] : std::min(front[(size_t)q], start[(size_t)q]);
+		f.used_after = std::min(f.used_after, used_after);
+		f.farthest_front = std::max(f.farthest_front, front[(size_t)q]);
+		if (starting[(size_t)q])
+			shards_must_start_over.push_back(q);
 	}
-	auto d = found_.find({ q, step });
-	return d != found_.end() && none_new(d->second);
-}
-
-// The start (starts): a recomputation is due and the attempt started from a checkpoint (the common one told since is its
-// start, so that is the one its nodes take: Get). On a shard without a usable state a ready node of this attempt says it
-// has no state, and not that its state is usable: it could not get the start's checkpoint from any holder (Get: a dead
-// end). The step is remembered with the holders that say they have the shard's checkpoint now, those the common
-// checkpoint is counted on (holders_of): no recomputation starts from it again until one not among them says it has it
-// (ShardSummary::common_checkpoint). Without it, the common checkpoint the same holders make is the same step, and the
-// next attempt finds the same dead end.
-std::vector<std::pair<int, size_t>> RememberedDeadEnds::dead_start(const std::vector<int> &shards, const View &v, uint64_t attempt,
-								   int32_t common)
-{
-	std::vector<std::pair<int, size_t>> out;
-	const int32_t s = attempt_start(attempt);
-	if (s < 0 || common != s)
-		return out;
-	for (int q : shards) {
-		bool dead = false;
-		for (const auto &[n, x] : v) {
-			const RequestStatus *sd = said(x->rec, req_id);
-			dead = dead || (x->rec.shard == q && x->rec.ready && sd && sd->attempt == attempt && sd->done == NO_STATE && !sd->usable);
-		}
-		if (!dead)
-			continue;
-		std::set<int> &counted = starts_[s][q];
-		const std::map<int32_t, std::set<int>> h = v.nodes().holders_of(q, v);
-		if (auto f = h.find(s); f != h.end())
-			counted.insert(f->second.begin(), f->second.end());
-		out.emplace_back(q, counted.size());
-	}
-	return out;
-}
-
-// The start (found): a node it told holders of its shard's checkpoints (Tell the holders) says, in a record that answers
-// that poll or a later one, in this attempt and ready on that shard, that its state is not usable and that it pulls
-// none: every holder it knows of each step farther than its state has said it has not (Get). Each such step is
-// remembered with the holders told
-std::vector<RememberedDeadEnds::Found> RememberedDeadEnds::dead_ends_seen(const View &v, uint64_t attempt)
-{
-	std::vector<Found> out;
-	for (auto it = listed_.begin(); it != listed_.end();) {
-		const int n = it->first;
-		const Listed &l = it->second;
-		const ViewEntry *f = v.of(n);
-		if (l.attempt != attempt || !f) {
-			it = listed_.erase(it);
-			continue;
-		}
-		const NodeRecord &r = f->rec;
-		const RequestStatus *sd = said(r, req_id);
-		if (v.nodes().of(n).poll < l.poll || !sd || sd->attempt != attempt || r.shard != l.shard || !r.ready || sd->usable ||
-		    sd->getting) {
-			++it;
-			continue;
-		}
-		for (const auto &[c, hs] : l.holders) {
-			if (sd->done != NO_STATE && c <= sd->done)
-				continue;
-			std::set<int> &d = found_[{ l.shard, c }];
-			d.insert(hs.begin(), hs.end());
-			out.push_back(Found{ l.shard, c, n, hs.size() });
-		}
-		it = listed_.erase(it);
-	}
-	return out;
-}
-
-void RememberedDeadEnds::told(int n, uint32_t poll, uint64_t attempt, int q, const std::vector<std::pair<int32_t, int>> &holders)
-{
-	Listed &l = listed_[n];
-	l = Listed{ poll, attempt, q, {} };
-	for (const auto &[c, x] : holders)
-		l.holders[c].insert(x);
 }
 
 // ---- PollSchedule
@@ -299,16 +220,14 @@ void PollSchedule::telling(const CommonCheckpoint &c)
 	told_below_ = std::max(told_below_, c.below());
 }
 
-std::vector<std::pair<int32_t, int>> PollSchedule::holders_for(int q, int32_t lo, int32_t hi, int self, const View &v, uint32_t latest,
-							       const RememberedDeadEnds &dead_ends) const
+std::vector<std::pair<int32_t, int>> PollSchedule::holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const
 {
 	const NodeView &nodes = v.nodes();
 	std::vector<std::pair<int32_t, int>> out;
 	const std::map<int32_t, std::set<int>> h = nodes.holders_of(q, v);
-	int steps = 0;
-	for (auto it = h.rbegin(); it != h.rend() && steps < 2; ++it) {
+	for (auto it = h.rbegin(); it != h.rend(); ++it) {
 		const auto &[c, hs] = *it;
-		if (c < lo || c > hi || dead_ends.remembered_dead(q, c, hs))
+		if (c < lo)
 			continue;
 		std::vector<int> xs;
 		for (int x : hs)
@@ -321,7 +240,6 @@ std::vector<std::pair<int32_t, int>> PollSchedule::holders_for(int q, int32_t lo
 			xs.resize(8);
 		for (int x : xs)
 			out.emplace_back(c, x);
-		steps++;
 	}
 	return out;
 }

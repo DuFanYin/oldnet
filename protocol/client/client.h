@@ -1,14 +1,15 @@
-// A request's client (Polling, Assign, Recompute, the tokens handed on): the one place where the two decisions are made.
-// Like a node's protocol it does no I/O and reads no clock. Its things: what it knows of the nodes and how it asks them
-// (node_view.h), the two decisions (decisions.h), the tokens it collects (CollectedTokens) and the common checkpoint
+// A request's client (Polling, Assign, the common checkpoint, what the records say told on, the tokens handed on). Like
+// a node's protocol it does no I/O and reads no clock. Its things: what it knows of the nodes and how it asks them
+// (node_view.h), its decision (decisions.h), the tokens it collects (CollectedTokens) and the common checkpoint
 // (common_checkpoint.h, the nodes' type too). Client is the client itself: it takes the events, decides in its period in
-// their order, and alone sends and logs.
+// their order, and alone sends and logs. It decides nothing of where a shard's state comes from: each node does that
+// itself (the hold rule, protocol/node/hold_rule.h); the client tells the nodes what the records say that their
+// neighbours do not hear.
 //
 // It is a role a node takes on (protocol/succession.h): it begins from what that node has of the request (ClientStart:
-// the request and its tokens, the attempt, the common checkpoint and the level below, which every node holds), and its
-// device ends it when its node yields to a client before it in the order, or once it is done (told_done). It does not
-// know whether it is the only one: a client that sees a greater attempt of its request than its own (another client's
-// doing) follows it, and two clients' assignments are kept safe by the nodes' guard.
+// the request and its tokens, the common checkpoint, which every node holds), and its device ends it when its node
+// yields to a client before it in the order, or once it is done (told_done). It does not know whether it is the only
+// one: two clients' assignments are kept safe by the nodes' guard.
 //
 //   Polling: every poll period it polls every node for its record. What it has of each node is one view: the node's
 //       newest record (one told later in the node's life or in a later life replaces it, never an older one)
@@ -16,18 +17,20 @@
 //       there while heard of within gone_ms. Of a node it has not heard from for two poll periods it asks the
 //       node's neighbours in its polls (ask_neighbours): one that heard from it within gone_ms keeps it there,
 //       its questions go through those first, and the record they have of it is taken when newer. Every decision
-//       (Assign, Recompute, the common checkpoint, the start) is made on the newest records of the nodes that are
-//       there, and only in a period in which some node answered its latest poll (one that hears no node is the one cut
-//       off). A node not heard of for two poll periods is quiet: a decision that rests on what it says waits until it
-//       is heard of again or gone; it still counts as a shard's ready node for Recompute. A node gone is polled, and
-//       asked of, every 2, 4, 8 ... periods up to backoff_max, every period again once anyone hears it. Each poll
-//       tells the node its place in the order of succession, as the client's view has the nodes that can be spared
-//       (succession_places), and carries it the tokens from the first its record says it lacks
+//       (Assign, the common checkpoint) is made on the newest records of the nodes that are there, and only in a
+//       period in which some node answered its latest poll (one that hears no node is the one cut off). A node not
+//       heard of for two poll periods is quiet: a decision that rests on what it says waits until it is heard of again
+//       or gone. A node gone is polled, and asked of, every 2, 4, 8 ... periods up to backoff_max, every period again
+//       once anyone hears it. Each poll tells the node its place in the order of succession, as the client's view has
+//       the nodes that can be spared (succession_places), carries it the tokens from the first its record says it
+//       lacks, and tells it the steps whose tokens the client has collected
 //   The tokens: those the last stage pushes it, each handed on to the requester as it comes in order; those it lacks
 //       pulled by name
-//   Tell the holders: in its poll to a node whose record has no usable state of the request in this attempt, it tells
-//       the holders it counts of the node's shard's checkpoints (any_holder), and the last stage's step in this
-//       attempt it knows (Get's bound)
+//   Tell the holders: in its poll to a node it tells the holders it counts of the node's shard's checkpoints from the
+//       common checkpoint on (any_holder)
+//   Told on: in every poll, what the records of every node say that a node's neighbours do not hear: each stage's
+//       least step its shards use the values after and farthest front (StageFronts), the shards that must start over
+//       (NodeView::compute_stage_fronts_and_shards_must_start_over)
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -85,7 +88,6 @@ public:
 	uint32_t done_poll() const { return done_poll_; }	// the first poll that said it has every token (0: none yet)
 	const std::vector<int32_t> &places() const { return places_; }	// by node, as its polls tell them (-1: none)
 	const NodeView &nodes() const { return nodes_; }
-	const RememberedDeadEnds &dead_ends() const { return dead_ends_; }
 	const PollSchedule &polls() const { return polls_; }
 	const Assignments &assignments() const { return assignments_; }
 	const CommonCheckpoint &common() const { return common_; }	// the one it tells the nodes in this attempt
@@ -131,30 +133,20 @@ private:
 	void want();
 	void follow(uint64_t top);
 	void assign(ShardSummary &pic);
-	void recompute_if_due(const ShardSummary &pic);
-	void recompute(const std::vector<int> &shards, int32_t start);
-	int32_t recompute_from(int32_t made) const;
 	void poll();
 	std::vector<int> to_ask_of(const std::vector<char> &due) const;
-	// The last stage's step in this attempt as the client knows it, the view `v` taken in: Get's bound and the kept
-	// line go by it, and its polls tell it to the nodes. The greatest it has heard of in the attempt (NodeView::last_step):
-	// it never goes down while a node that told it leaves the view, and it is at least what every node in the view says
-	// it knows, so the client counts no state behind a line a node draws (Where a shard's state comes from)
-	int32_t last_step(const View &v);
 
 	NodeNetwork &io;
 	Request req;
 	bool on_ = false;
 	uint64_t now_ = 0;
 	uint64_t attempt_ = make_attempt(1, -1);
-	int32_t last_step_ = -1;	// last_step: the attempt's start when it begins
 	CollectedTokens tokens_;
 	int32_t tok_top_ = -1;		// Get's bound as its tokens tell it: the greatest step whose token it has, made in
 					// this attempt (the attempt's start when it begins)
 	uint32_t done_poll_ = 0;
 	std::vector<int32_t> places_;	// by node: its place in the order of succession, told in the polls (-1: none)
 	NodeView nodes_;
-	RememberedDeadEnds dead_ends_;
 	PollSchedule polls_;
 	Assignments assignments_;
 	CommonCheckpoint common_;	// a recomputation sets it to the attempt's start; the level below (keep_level_below): the

@@ -35,7 +35,7 @@ MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const 
 	const uint64_t now = node.now();
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
 	set_value(m.h, n, ValueStep{ v.pos, v.T, v.final, v.again });
-	set_top(m.h, c.peers.top(c.attempt));	// how far the last stage is in this attempt, as the sender knows
+	set_top(m.h, c.peers.top());	// how far the last stage is in this attempt, as the sender knows
 	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
 	// stage: made of the last stage's input, in no step of its own)
 	if (ValueRoles::of_allreduce(n) && node.roles().sum_stage(n) == node.lay.stage(node.shard) && c.computing.on() &&
@@ -334,7 +334,7 @@ PieceRun Pushing::pushed_run(const NodeRequest &c, const ValueName &n, const Msg
 	return r;
 }
 
-// The multicast that reaches node x, among the places a value went to (Value::on_its_way, pushed_to): its stage's (x on the
+// The multicast that reaches node x, among the places a value went to (ValueDestinations::on_its_way, pushed_to): its stage's (x on the
 // shard the directory has, or its home shard: early on the directory may not have it yet). None: x is no node
 std::optional<Dest> Pushing::mc_of(int x) const
 {
@@ -351,17 +351,17 @@ std::optional<Dest> Pushing::mc_of(int x) const
 bool Pushing::in_flight(const Value &v, int x) const
 {
 	const uint64_t now = node.now();
-	if (v.on_its_way(Dest::node(x), now))
+	if (v.dest.on_its_way(Dest::node(x), now))
 		return true;
 	const std::optional<Dest> m = mc_of(x);	// the multicast to its stage
-	return m && v.on_its_way(*m, now) && node.lay.multicast_reaches(node.id, x);
+	return m && v.dest.on_its_way(*m, now) && node.lay.multicast_reaches(node.id, x);
 }
 
 // this node's push of the value went to x (by itself, or the multicast to its stage), not an answer to it
 bool Pushing::sent_there(const Value &v, int x) const
 {
 	const std::optional<Dest> m = mc_of(x);
-	return v.pushed_to(Dest::node(x)) || (m && v.pushed_to(*m) && node.lay.multicast_reaches(node.id, x));
+	return v.dest.pushed_to(Dest::node(x)) || (m && v.dest.pushed_to(*m) && node.lay.multicast_reaches(node.id, x));
 }
 
 // A pusher's checkpoints go to the storers off its shard so that one whole copy is out of the shard as soon as its link

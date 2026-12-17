@@ -22,6 +22,7 @@ struct CheckOptions {
 	double graph_cap_mib = -1;	// gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
 					// below 0 its default
 	int yield = 0;			// gen_split: every step lets its node go mid-graph after every this many ops
+	bool hashes = false;		// gen_split: each generated token printed with its logits' hash
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode

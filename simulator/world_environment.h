@@ -89,6 +89,24 @@ struct Reference {			// a request computed in one place
 	int32_t last() const { return steps.M() + n_gen - 2; }
 };
 
+// What watches the world as it runs (the judge, simulator/judge/judge.h): told of a recomputation, of an assignment a
+// node takes in, of each step a node's compute side makes, and every second. The world reads nothing of it: with one
+// or without, the run is the same.
+struct Watcher {
+	// a client is about to recompute a request because of those shards: the run's k-th recomputation
+	virtual void recomputing(const protocol::Client &c, const std::vector<int> &shards, int k) = 0;
+	// a node is about to take in an assignment (nullptr: a message passed on that is none), then (assigned) it took
+	// one, from node `by`, that moved it off shard was_on
+	virtual void assigning(int node, const protocol::Msg *assign) = 0;
+	virtual void assigned(int node, int was_on, int by) = 0;
+	// node's compute side, on shard `shard`, made the state of request req_id after step `step`
+	virtual void made(int node, int shard, uint32_t req_id, int32_t step) = 0;
+	virtual void second() = 0;
+
+protected:
+	~Watcher() = default;
+};
+
 // What every part of the world reads, and the counts the devices keep, each naming its writer: the scheduler's time; the run's record (every event handled mixed into the hash, the lines logged); the
 // run's configuration; the requests as computed in one place; and what follows from the configuration alone.
 struct Machine;
@@ -103,6 +121,7 @@ struct WorldEnvironment : Scheduler {
 	base::CoreCosts core_cost;		// a node's core's, ns (WorldConfig::core_in_us and the rest)
 	std::map<uint32_t, Reference> refs;	// by request (the world's, as a client of it is added)
 	uint64_t serial = 0;			// numbers the compute sides' steps, stretches and loads
+	Watcher *watcher = nullptr;	// what watches the run (none: nothing is told)
 	bool frozen = false;	// a counterfactual: no more faults, no more recomputations, no shard load
 				// ends (the nodes stay on their shards as the judge's frozen run has them); the world's
 	// the record: the lines logged, each mixed into the hash

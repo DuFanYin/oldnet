@@ -29,11 +29,11 @@ enum MsgKind : uint16_t {		// MsgHeader::type
 				// milliseconds the sender has waited for them (0: not said)
 	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
-				// back by the answer (a record, REC_POLL); pos = its common checkpoint, aux = the
-				// level below it; aux2 = 1 + the last stage's step in the poll's attempt it knows (Get's bound; 0: not
-				// said); flags: POLL_DONE once it has every token; data (pack_poll):
-				// the nodes it asks of, told in the answer's NeighbourReport, and to a node without a usable
-				// state of the request the holders of its shard's checkpoints the client counts (Tell the holders)
+				// back by the answer (a record, REC_POLL); pos = its common checkpoint, aux = the steps
+				// whose tokens it has collected are those before it (Poll); flags: POLL_DONE once it has
+				// every token; data (pack_poll): the nodes it asks of, told in the answer's NeighbourReport,
+				// the holders of the node's shard's checkpoints the client counts (Tell the holders), and
+				// what it tells on of the records (StageFronts, the shards that must start over)
 	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
 				// the client saw (an assignment is of no request: the field holds the 64-bit
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
@@ -382,27 +382,25 @@ std::vector<char> pack_versions(const std::vector<GroupVersions> &gs);
 bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs);
 
 // A poll's header (K_POLL; its data: PollData): the poll's number, carried back by the answer (a record, REC_POLL:
-// step); the client's common checkpoint and the level below it; the last stage's step in the poll's attempt the client
-// knows (Get's bound; -1: not said); whether the client has every token
+// step); the client's common checkpoint; the steps whose tokens the client has collected are those before `collected`
+// (the prompt's steps before its last give none: from M - 1 on, one a step); whether the client has every token
 struct Poll {
 	uint32_t number = 0;	// step
 	int32_t common = -1;	// pos
-	int32_t below = -1;	// aux
-	int32_t last = -1;	// aux2 = 1 + last
+	int32_t collected = 0;	// aux
 	bool done = false;	// flags = POLL_DONE
 };
 inline void set_poll(MsgHeader &h, const Poll &p)
 {
 	h.step = p.number;
 	h.pos = p.common;
-	h.aux = p.below;
-	h.aux2 = (uint32_t)(p.last + 1);
+	h.aux = p.collected;
 	if (p.done)
 		h.flags = POLL_DONE;
 }
 inline Poll poll_of(const MsgHeader &h)
 {
-	return Poll{ h.step, h.pos, h.aux, (int32_t)h.aux2 - 1, (h.flags & POLL_DONE) != 0 };
+	return Poll{ h.step, h.pos, h.aux, (h.flags & POLL_DONE) != 0 };
 }
 
 // An assignment's header (K_ASSIGN; its data: pack_keep): the shard to load; the version of the node's record the client
@@ -498,14 +496,12 @@ bool hidden_of(const std::vector<char> &d, int32_t T, std::vector<int32_t> &toke
 // a request's part of a record
 struct RequestStatus {
 	uint32_t req_id = 0;
-	uint64_t attempt = 0;
-	int32_t done = NO_STATE;	// the last step done (-1: the empty state)
-	bool usable = false;		// its state can go on (the model's definition)
-	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::needed)
-	bool getting = false;		// it pulls a checkpoint to take (Get): a dead end is said by its absence (RememberedDeadEnds::found)
+	int32_t done = NO_STATE;	// the step of the state it holds (-1: the empty state; NO_STATE: none)
+	// the start state of the earliest step its shard must make, as it works it out (NO_STATE: none), and whether its
+	// shard must start over (hold_rule.h: must_start_over)
+	int32_t start_state = NO_STATE;
+	bool must_start_over = false;
 	bool catching = false;		// it is catching up: not the one of its shard to push (catching_up, pushers.h)
-	int32_t top = -1;		// the last stage's step in its attempt as it knows it (NodeRequest::top): the client
-					// knows at least as much, so it counts no state the node would not take (the kept line)
 	int32_t tokens = 0;		// the generated tokens it holds, in order from the first: its client's polls carry
 					// it those after (PollData::tokens)
 	bool over = false;		// the request is over at the node (its client had every token: Drop), nothing else
@@ -617,40 +613,48 @@ constexpr size_t POLL_TOKENS_MOST = 128;
 // A poll asks of at most this many nodes (PollData::about), and the record that answers it tells of as many
 // (NodeRecord::heard)
 constexpr size_t ABOUT_MOST = 64;
+// What the client tells on of the nodes' records, which the neighbours do not hear (docs/protocol.md): of each stage,
+// the least step its shards use the values after (used_after: the lower of a shard's front and its start state) and
+// its farthest front; the shards that must start over (int32 how many stages, then int32 each two; int32 how many
+// shards, then int32 each)
+struct StageFronts {
+	int32_t used_after = -1;
+	int32_t farthest_front = -1;
+	bool operator==(const StageFronts &) const = default;
+};
 struct PollData {
 	int32_t place = -1;
 	int32_t tokens_from = 0;
 	std::vector<int32_t> tokens;
 	std::vector<int> about;
 	std::vector<std::pair<int32_t, int>> holders;	// (step, node), the farthest step first
+	std::vector<StageFronts> stages;	// by stage (none: not told)
+	std::vector<int32_t> shards_must_start_over;
 };
 std::vector<char> pack_poll(const PollData &p);
 bool unpack_poll(const std::vector<char> &d, PollData &p);
 std::vector<char> pack_request(const Request &r);
 bool unpack_request(const std::vector<char> &d, Request &r);
 // In an assignment, by request: the node that stays on the shard the assigned node leaves, and
-// how far that node's state is as its record said (its attempt, the last step it has done).
+// how far that node's state is as its record said (the step of the state it holds).
 struct StayingNode {
 	uint32_t req_id = 0;
 	int32_t node = -1;
-	uint64_t attempt = 0;
 	int32_t done = NO_STATE;
 	bool operator==(const StayingNode &) const = default;
 };
-// Assign's one order of how far nodes' states of a request are: a is farther on than b: a later attempt; in the same
-// attempt more steps done; as many and a lower node number. The client keeps on a shard the farthest of its good
-// nodes (Assignments::movable), and a node leaves its shard only for one farther on than itself
-// (Membership::refuses): both by this one order, so the farthest node of a shard never leaves.
+// Assign's one order of how far nodes' states of a request are (the model's Rank): a is farther on than b: a later
+// state; as far and a lower node number. The client keeps on a shard the farthest of the nodes that hold a state
+// (Assignments::movable), and a node leaves its shard only for one farther on than itself (Membership::refuses): both by
+// this one order, so the farthest node of a shard never leaves.
 inline bool farther(const StayingNode &a, const StayingNode &b)
 {
-	if (a.attempt != b.attempt)
-		return a.attempt > b.attempt;
 	if (a.done != b.done)
 		return a.done > b.done;
 	return a.node < b.node;
 }
 // Assign's guard, who stays on a shard, one rule for the client that assigns (Assignments::possible_moves) and for a
-// node that would take a client's role over (Membership::spare): for each request some of the shard's nodes hold a usable
+// node that would take a client's role over (Membership::spare): for each request some of the shard's nodes hold a
 // state of (goods: one for each such node and request), the farthest of those (farther), which is what an assignment
 // tells the leaving node it leaves its state to (keep); with none, the lowest-numbered of the shard's ready nodes, or
 // of its loading ones when none is ready (lowest). Every other node of the shard can leave it.

@@ -17,7 +17,8 @@
 #             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
 #             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
 #             die and so do those that would go to it holding the tables, so a node without them goes, and a
-#             node's log must say it read the tables' rows from the nodes that hold them
+#             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
+#             five that live on are one a shard and one for the client's role, which a node takes on)
 ulimit -c 0
 set -u
 model=0 local=0 P=6 args=()
@@ -169,8 +170,8 @@ if [ $local -eq 1 ]; then
 	local_run local-a "" --replicas 2 --node-mem fits:1
 	local_run local-b "" --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
 	local_run local-c "" --nodes 9 --fault kill:1@2 --storage-mbs 200
-	local_run local-d "the tables' rows read from the nodes that hold them" --nodes 8 --store 2 \
-		--fault kill:0@2 --fault kill:4@2 --fault kill:5@2 --fault kill:7@2
+	local_run local-d "the tables' rows read from the nodes that hold them" --nodes 11 --store 2 \
+		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
 fi
 
 exit $failed

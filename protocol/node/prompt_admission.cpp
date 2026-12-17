@@ -47,7 +47,7 @@ bool PromptAdmission::passed(const NodeRequest &c) const
 	if (c.state.done() >= 0 || c.top() >= 0)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
-		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= 0)
+		if (p.done != NO_STATE && p.done >= 0)
 			return true;
 	return false;
 }

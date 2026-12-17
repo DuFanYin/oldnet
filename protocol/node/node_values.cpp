@@ -65,7 +65,7 @@ void Node::set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made,
 	}
 }
 
-// Value n, whole, kept until it is used or for steps_kept steps (Keep, trim): a sum takes the place of the partial sums
+// Value n, whole, kept while the drop rule keeps it (drop_unneeded_values): a sum takes the place of the partial sums
 // it stands for (a slice of it, for that slice of them), which go
 void Node::keep_value(NodeRequest &c, const ValueName &n, Msg &&m)
 {
@@ -165,24 +165,31 @@ bool Node::early_room(const NodeRequest &c, const Msg &m, int32_t next, int allr
 	return bytes <= (size_t)set.early_partials_kb * 1024;
 }
 
-// Keep, every tick: what nobody can need any more goes, once the last stage has gone on; without a state, the head's
-// values of no state go by the last stage's steps alone
-void Node::trim_due(NodeRequest &c)
-{
-	if (c.state.held() && top(c) != c.kept.trimmed())
-		trim(c);
-	else if (!c.state.held())
-		trim_heads(c);
-}
-
-// Keep: what goes of the values kept (KeptValues::trim) and of those coming in pieces, of the steps done (a checkpoint
-// coming in pieces stays: it is of no step of this node's); the head's values of no state (trim_heads)
-void Node::trim(NodeRequest &c)
+// The drop rule (drop_rule.h), applied (the model's DropUnneededValues): of the values this node holds, those it must
+// keep (must_keep: needed, or a partial sum of the step it is in the middle of) or the cache keeps (cache_keeps: what
+// it made, steps_kept steps after the last stage's front) stay, the rest go. What comes in pieces of the steps done
+// goes (a checkpoint coming stays: it is of no step of this node's), and on a node of a stage before the last the
+// head's input coming and the promises of the head's partial sums of the steps the last stage has done (it has their
+// tokens).
+void Node::drop_unneeded_values(NodeRequest &c)
 {
 	const ValueRoles r = membership_.roles();
-	c.kept.trim(top(c), c.state.done(), c.shape.M(), lay.stage(membership_.shard()), membership_.shard(), r, set);
-	c.incoming.trim(c.state.done(), r);
-	trim_heads(c);
+	const Evidence ev = build_evidence(c);
+	const Need need(ev);
+	const int32_t M = c.shape.M();
+	c.kept.drop_matching([&](const ValueName &n, const Value &v) {
+		const int h = n.kind == V_PARTIAL && n.at >= 0 && n.at < lay.S ? lay.stage(n.at) : -1;
+		const bool sum_here = h >= 0 && n.allreduce != HEAD_ALLREDUCE &&
+				      (c.kept.has(ValueName{ V_SUM, n.allreduce, h, n.step }) ||
+				       (n.slice && c.kept.has(ValueName{ V_SUM, n.allreduce, h, n.step, n.slice })));
+		return !must_keep(ev, need, n, sum_here) && !cache_keeps(ev, n, v.mine, v.T, M, set);
+	});
+	if (c.state.held())
+		c.incoming.trim(c.state.done(), r);
+	if (membership_.shard() >= 0 && !lay.last_stage(membership_.shard())) {
+		c.incoming.trim_heads(top(c), r);
+		c.promises.trim_heads(top(c), r);
+	}
 }
 
 // The state goes: what this node had of it (all: everything, but the checkpoints coming, which are of no attempt;
@@ -192,20 +199,6 @@ void Node::values_dropped(NodeRequest &c, bool all)
 	const ValueRoles r = membership_.roles();
 	c.kept.state_dropped(all, r);
 	c.incoming.state_dropped(all, r);
-}
-
-// The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
-// the head goes once the last stage has done its step (it has the token then), as do the promises of that step's
-// partial sum of the head; this node's partial sum of the head stays as long as what it made (Keep)
-void Node::trim_heads(NodeRequest &c)
-{
-	if (membership_.shard() < 0 || lay.last_stage(membership_.shard()))
-		return;
-	const int32_t top_ = top(c);
-	const ValueRoles r = membership_.roles();
-	c.kept.trim_heads(top_, c.shape.M(), r, set);
-	c.incoming.trim_heads(top_, r);
-	c.promises.trim_heads(top_, r);
 }
 
 // the bytes of values this node has, at their most: at a step's end, and when an all-reduce's partial sums are

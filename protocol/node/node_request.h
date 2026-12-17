@@ -1,6 +1,6 @@
 // A request as a node has it (NodeRequest, Node::requests): its state on the compute side, the step
 // being computed, what the node knows of the request, the values and tokens it keeps (KeptValues), what it heard
-// of the other nodes (PeerProgress), what it waits for (ValueWait) and the nodes it asked (AskedPeers), what comes in pieces
+// of the other nodes (PeerRecords, PeerArrivals), what it waits for (ValueWait) and the nodes it asked (AskedPeers), what comes in pieces
 // (IncomingValues), the state given and asked for, its clients, its checkpoints.
 // Each of a request's things is a class whose state only its own methods write. A thing concludes from its own state,
 // reading at most one or two of the request's things below it, those its concept is about, given as they are; and of
@@ -20,7 +20,8 @@
 #include "protocol/msg.h"
 #include "protocol/node/kept_values.h"
 #include "protocol/node/node_facts.h"
-#include "protocol/node/peer_progress.h"
+#include "protocol/node/peer_arrivals.h"
+#include "protocol/node/peer_records.h"
 #include "protocol/node/request_clients.h"
 #include "protocol/node/stored_checkpoints.h"
 #include "protocol/node/state_recovery.h"
@@ -52,8 +53,9 @@ struct NodeRequest {
 	KeptValues kept;
 	Promises promises;	// told when a value asked about is made
 	LateReceivers late;	// pushed to as late
-	// how far the other nodes are, as heard
-	PeerProgress peers;
+	// the other nodes' records of it (evidence), and what came straight from them (getting there)
+	PeerRecords peers;
+	PeerArrivals arrivals;
 	// waiting for values, and pulling them (Pull): what it waits for and what it learned of it, the nodes it asked, and
 	// what comes in pieces
 	ValueWait wait;
@@ -72,8 +74,8 @@ struct NodeRequest {
 
 	// ---- What follows from several of its things together, on this node (node: what it reads of the node)
 
-	// how far the last stage is in this attempt: the tokens it made, or its nodes' own records (PeerProgress::top)
-	int32_t top() const { return peers.top(attempt); }
+	// how far the last stage is: the tokens it made, or its nodes' own records (PeerRecords::top)
+	int32_t top() const { return peers.top(); }
 	// the kept line, by how far the last stage is as heard (kept_from): a state of its shard after step c, c + 1 before
 	// it, cannot go on by itself
 	int32_t kept_line(const Settings &set) const { return kept_from(top(), shape.M(), set.chunks_kept, set.steps_kept); }
@@ -84,29 +86,28 @@ struct NodeRequest {
 	int32_t tokens_held() const;
 	std::vector<int32_t> tokens_in_order() const;
 
-	// Where its state comes from (Get, state transfer; held: the checkpoints the node's storage holds of the request).
-	// Where it takes its state from now (StateRecovery::Source); whether it pulls a checkpoint to take (one whose state
-	// is not usable: none, or one that cannot go on); whether it takes a whole state after step `step` of its shard (it
-	// has none, or one less far); whether a state a node said is on its way to it, or whose pieces come, from a node that
-	// is there, is one it would still take (it asks no other meanwhile); what it takes of checkpoint or whole state n
-	// coming in pieces (as its state: 0; as a copy it keeps: 1; not: -1); whether it lags (another hint: it has waited a
-	// poll period for what its next step needs, and the record of a node of its own shard, there and ready, says that one
-	// is farther on in this attempt).
-	StateRecovery::Source best_source(const StoredCheckpoints::Held *held, const NodeFacts &node) const;
-	bool fetching(const StoredCheckpoints::Held *held, const NodeFacts &node) const;
+	// Where its state comes from (Get, state transfer), by where the hold rule last said it takes it from
+	// (StateRecovery::state_source): whether it pulls a checkpoint to take; whether it takes a whole state after step `step` of
+	// its shard (it catches up to a state a node of its shard holds, and has none or one less far); whether a state a
+	// node said is on its way to it, or whose pieces come, from a node that is there, is one it would still take (it asks
+	// no other meanwhile); what it takes of checkpoint or whole state n coming in pieces (as its state: 0; as a copy it
+	// keeps: 1; not: -1); whether it lags (it has waited a poll period for what its next step needs, and the record of a
+	// node of its own shard, there and ready, says that one is farther on: the hold rule's CatchUp is taken then).
+	bool fetching(const NodeFacts &node) const;
 	bool takes_state(int32_t step, const NodeFacts &node) const
 	{
-		return node.set.state_transfer && node.ready && (!state.held() || step > state.done());
+		return node.set.state_transfer && node.ready && recovery.state_source().kind == StateSource::STATE_TRANSFER && (!state.held() || step > state.done());
 	}
 	bool state_coming(const NodeFacts &node) const;
 	int bulk_class(const ValueName &n, const StoredCheckpoints &stored, const NodeFacts &node) const;
 	bool lags(const NodeFacts &node) const;
 
 	// What it waits for now (Node::wanted): the checkpoint it pulls to take; on a node of a stage before the last, the
-	// head's input of a step whose partial sum of the head it promised (head_input_missing); the step being computed's
-	// all-reduce (StepComputation::missing), or the next step's input (next_input_missing). The head's input of step i
-	// is taken, on a node of a stage before the last, while its rows of it are to be computed (takes_head_input).
-	std::vector<ValueName> wanted(const StoredCheckpoints::Held *held, const NodeFacts &node) const;
+	// head's input of a step whose partial sum of the head it promised (head_input_missing); its stage's output it lacks
+	// that is needed (StateRecovery::outputs_to_pull); the step being computed's all-reduce (StepComputation::missing),
+	// or the next step's input (next_input_missing). The head's input of step i is taken, on a node of a stage before the
+	// last, while its rows of it are to be computed (takes_head_input).
+	std::vector<ValueName> wanted(const NodeFacts &node) const;
 	bool takes_head_input(int32_t i, const NodeFacts &node) const;
 	void head_input_missing(const NodeFacts &node, std::vector<ValueName> &out) const;
 	void next_input_missing(const NodeFacts &node, std::vector<ValueName> &out) const;

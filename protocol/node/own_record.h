@@ -1,7 +1,7 @@
 // This node's record (Tell; own_record.cpp), written by this node alone: where it is (Membership: its shard, whether it is
-// ready there, the version, the shards its storage holds), how many times it was told, and for each request its attempt,
-// the last step done, whether its state is usable, the tokens it holds and the rest a request's part says
-// (RequestStatus). Every definition of the model is a function of records; there is nothing else to agree on. Told to
+// ready there, the version, the shards its storage holds), how many times it was told, and for each request the step of
+// the state it holds, whether its shard must start over and from where (the hold rule's conclusions), the tokens it
+// holds and the rest a request's part says (RequestStatus). Every definition of the model is a function of records; there is nothing else to agree on. Told to
 // its neighbours every poll period, to the nodes that become ready or ask, and in answer to a client's poll (with the
 // holders of the request's checkpoints, and what this node has of the nodes the poll asked of); a "no" to a pull says it
 // too (the rules). What this node has of the others' records is its directory (directory.h).
@@ -43,11 +43,6 @@ public:
 	// (NeighbourReport; at most ABOUT_MOST). Told now: one more of its records (next_record).
 	NodeRecord record(bool with_stores, uint32_t req_id = 0, const std::vector<int> &about = {}) const;
 	NodeRecord next_record(bool with_stores, uint32_t req_id = 0) { counter_++; return record(with_stores, req_id); }
-	// Get: a node that pulls a checkpoint to start from says its state is usable until it has it or finds every one it
-	// could take at a dead end (else the client would recompute again at once), unless its state cannot go on (the
-	// client counts what it was told of: Recompute); so does one that has its own checkpoint to start from, while its
-	// storage reads it, as it will once started from it
-	bool said_usable(const NodeRequest &c) const;
 
 	// Tell: its record, to whom (why: REC_*); a client's poll answered, the way it came; every poll period (tells_now:
 	// the period is over, and it tells it now)
@@ -63,8 +58,6 @@ public:
 	bool earlier_life(uint64_t v, int32_t s, bool rd, int64_t counter) const;
 
 private:
-	// whether it pulls a checkpoint to take (Get: its record says it is getting one)
-	bool fetching(const NodeRequest &c) const;
 	Msg told_record(uint16_t why, uint32_t echo, uint32_t req_id, const std::vector<int> &about);
 
 	const Layout &lay;

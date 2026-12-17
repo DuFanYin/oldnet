@@ -79,7 +79,7 @@ void KeptValues::made_here(const ValueName &n, uint64_t now)
 
 void KeptValues::push_went(const ValueName &n, Dest d, uint64_t until)
 {
-	Value &v = kept(n);
+	ValueDestinations &v = kept(n).dest;
 	v.sent[d] = until;
 	v.pushed.insert(d);
 }
@@ -90,56 +90,15 @@ void KeptValues::carry_pushes(const ValueName &n, const ValueName &p)
 	if (!own)
 		return;
 	Value &sum = kept(n);
-	if (sum.pushed.empty()) {
-		sum.pushed = own->pushed;
-		sum.out_ = own->out_;
+	if (sum.dest.pushed.empty()) {
+		sum.dest.pushed = own->dest.pushed;
+		sum.dest.out_ = own->dest.out_;
 	}
-}
-
-// Keep: what this node made stays for steps_kept steps (a prompt's chunks: chunks_kept) after the last stage's: each
-// all-reduce's sum, what its stage hands on, and its own latest partial sum (allreduce_done drops it at the next
-// all-reduce's sum: the nodes it went to may still pull pieces of it after this node's step is done). What it took of a
-// step done goes: the nodes that made it keep it. The head's values of no state go by the last stage's steps alone
-// (trim_heads).
-namespace {
-
-// the last step a value of which can go when what is kept is kept `least` steps at least after `after`, and what is
-// taken goes up to `done` (int64: top - keep is never out of range here)
-int32_t last_step(int64_t after, int64_t least, int64_t done)
-{
-	return (int32_t)std::clamp<int64_t>(std::max(done, after - least), INT32_MIN, INT32_MAX);
-}
-
-} // namespace
-
-// (only the steps a value of which can go are walked: up to the later of done and top - the least a value is kept)
-void KeptValues::trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard, const ValueRoles &r, const Settings &set)
-{
-	trimmed_ = top;
-	erase_where(
-		[&](const ValueName &n, const Value &v) {
-			const bool made = n.kind == V_SUM || (n.kind == V_HIDDEN && n.at == g) || (n.kind == V_PARTIAL && n.at == shard);
-			return r.of_state(n) && (made ? n.step <= top - keep_of(n.step, v.T, M, set) : n.step <= done);
-		},
-		last_step(top, std::min(set.chunks_kept, set.steps_kept), done));
-}
-
-// The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
-// the head goes once the last stage has done its step (it has the token then); this node's partial sum of the head
-// stays as long as what it made (Keep)
-void KeptValues::trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set)
-{
-	erase_where(
-		[&](const ValueName &n, const Value &v) {
-			return !r.of_state(n) && n.step <= (r.head_input(n) ? top : top - keep_of(n.step, v.T, M, set));
-		},
-		last_step(top, std::min({ set.chunks_kept, set.steps_kept, 0 }), top));
 }
 
 void KeptValues::state_dropped(bool all, const ValueRoles &r)
 {
-	erase_where([&](const ValueName &n, const Value &) { return all || r.of_state(n); });
-	trimmed_ = NO_STATE;
+	drop_matching([&](const ValueName &n, const Value &) { return all || r.of_state(n); });
 }
 
 // Only partial sums go, and a step's names order by kind first: of each step, they are one range, walked alone (not

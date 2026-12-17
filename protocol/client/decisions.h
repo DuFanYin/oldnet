@@ -1,22 +1,13 @@
-// A request's client's two decisions (Assign, Recompute; docs/protocol.md): the shards as each period's view shows
-// them and Recompute's judgement on it (ShardSummary), and Assign's choices and what it sent (Assignments). Like the
-// view (node_view.h), each holds its own state, which only its methods write, reads what it is given and sends nothing;
-// the client (client.h) decides on them in its period, sends and logs. Assignments reads the summary.
+// A request's client's decision (Assign; docs/protocol.md): the shards as each period's view shows them
+// (ShardSummary), and Assign's choices and what it sent (Assignments). Like the view (node_view.h), each holds its own
+// state, which only its methods write, reads what it is given and sends nothing; the client (client.h) decides on them
+// in its period, sends and logs. Assignments reads the summary. The nodes decide the rest themselves (the hold rule):
+// the client only tells on what the records say (NodeView::compute_stage_fronts_and_shards_must_start_over) and the
+// common checkpoint.
 //
 //   Assign: a shard with no node on it (none ready, none loading it, every node last seen on it not there) is given a
-//       node that is not the one that stays on its shard for any request: of the shard's good nodes the one farthest
-//       on, the lowest-numbered of those as far; with no request there, the lowest-numbered node
-//   Recompute: on some shard no node has a usable state of the request in this attempt, by the nodes' own records or
-//       their silence, and the view has no state of it a node of it would take (any_holder: a checkpoint within Get's
-//       bounds, farther than every state of the shard a node is stuck at, held by a node there, not a dead end it
-//       remembers; in an attempt from -1 the empty state, while no node of the shard is stuck), while a step still to
-//       be made needs that shard (its stage has not done the last step, and it is the last stage or the next stage,
-//       needed itself, does not hold the last step's input on every shard), whether or not every shard has a ready node
-//       (without empty_checkpoint or any_holder, only once every shard has one): the request's attempt goes up by
-//       one, and every node that hears of it computes from the attempt's start again: the common checkpoint (the
-//       greatest step every shard has a checkpoint of on a holder that is there, written by its storage, none found at
-//       a dead end since: RememberedDeadEnds), or the empty state when that is older than the greatest level below
-//       it has told (The start)
+//       node that is not the one that stays on its shard for any request: of the shard's nodes that hold a state the
+//       one farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node
 #pragma once
 #include <cstdint>
 #include <map>
@@ -31,52 +22,31 @@ struct ProtocolTest;	// what the protocol's tests set that no event sets as they
 
 namespace protocol {
 
-// The shards as a period's view shows them (the picture): the nodes ready on each and loading it, the requests' attempts,
-// and on each shard the ready nodes whose record says their state of a request is usable in its attempt. Drawn anew every
-// period; Recompute's judgement is made on it and on the view.
+// The shards as a period's view shows them (the picture): the nodes ready on each and loading it, and on each shard the
+// ready nodes whose record says they hold a state of a request. Drawn anew every period.
 class ShardSummary {
 public:
-	// the picture of view v, the client's request (req_id) in its attempt; it holds v, which outlives it unchanged
-	ShardSummary(const Layout &l, const Settings &s, uint32_t req_id, uint64_t attempt, const View &v);
+	// the picture of view v, the client's request (req_id); it holds v, which outlives it unchanged
+	ShardSummary(const Layout &l, const Settings &s, uint32_t req_id, const View &v);
 
 	const View &view() const { return v; }
 
 	const std::vector<int> &ready(int q) const { return ready_[q]; }
 	const std::vector<int> &loading(int q) const { return loading_[q]; }
-	// by request: the greatest attempt heard (this one's: the client's own)
-	const std::map<uint32_t, uint64_t> &attempts() const { return attempts_; }
-	// by request and shard: the ready nodes whose record says their state is usable in that attempt
+	// by request and shard: the ready nodes whose record says they hold a state of it
 	const std::map<uint32_t, std::vector<std::vector<int>>> &goods() const { return goods_; }
 	void without(int n);	// node n left out (assigned)
 
-	// Recompute decides while a shard's new node loads (empty_checkpoint and any_holder); without that, once every shard
-	// has a ready node (all_ready)
-	bool loading_decides() const;
-	bool all_ready() const;
-	// Recompute: on shard q no node has a usable state of the request in this attempt, by the view or the nodes' silence
-	bool without_state(int q, bool blind) const;
-	// Recompute: a step still to be made needs shard q (last: the step that gives the last token)
-	bool needed(int q, int32_t last, bool blind) const;
-	// Recompute: the view has a state of shard q that a node of it would take (Get), up to hi (Get's bound: the farther
-	// of the last stage's step and the common checkpoint), and, once a node of q that is there is ready, none of a step
-	// before the one before `line` (the kept line, kept_from)
-	bool reachable(int q, const RememberedDeadEnds &dead_ends, int32_t hi, int32_t line) const;
-	// Recompute: the shards without a usable state that a step still to be made needs (lacking), and of those the ones
-	// that the view has no state of that a node of them would take (the result)
-	std::vector<int> broken(const RememberedDeadEnds &dead_ends, int32_t last, int32_t hi, int32_t line, bool blind,
-				std::vector<int> *lacking = nullptr) const;
 	// The common checkpoint the view makes: the greatest step every shard has a checkpoint of on a holder that is there
 	// (-1: none); fresh_only: the holders that are not quiet only
-	int32_t common_checkpoint(bool fresh_only, const RememberedDeadEnds &dead_ends) const;
+	int32_t common_checkpoint(bool fresh_only) const;
 
 private:
 	const Layout &lay;
 	const Settings &set;
 	const uint32_t req_id;
-	const uint64_t attempt;
 	const View &v;		// the view it is the picture of
 	std::vector<std::vector<int>> ready_, loading_;	// by shard
-	std::map<uint32_t, uint64_t> attempts_;
 	std::map<uint32_t, std::vector<std::vector<int>>> goods_;
 };
 

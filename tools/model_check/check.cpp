@@ -771,6 +771,13 @@ bool gen_split(const CheckOptions &o)
 			for (int g = 0; g < o.n_gen; g++) {
 				const int32_t t = greedy(logits.data(), V);
 				gen[c].push_back(t);
+				if (o.hashes) {	// FNV-1a over the logits' bytes
+					uint64_t h = 1469598103934665603ULL;
+					const unsigned char *b = (const unsigned char *)logits.data();
+					for (size_t k = 0; k < (size_t)V * sizeof(float); k++)
+						h = (h ^ b[k]) * 1099511628211ULL;
+					printf("request %d token %d: %d, logits %016llx\n", c, g, t, (unsigned long long)h);
+				}
 				if (g + 1 < o.n_gen)
 					step(&t, 1, true, g + 2 < o.n_gen);
 			}

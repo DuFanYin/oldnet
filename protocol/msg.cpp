@@ -37,24 +37,17 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 	return r.ok;
 }
 
-// a RequestStatus's flags in one word: 1 its state usable, 2 it holds its next step's input, 4 it pulls a checkpoint, 8
-// it is catching up, 16 the request is over there; from bit 8 up its top + 1 (a step of up to 2^24 - 2: the record is no
-// greater for it)
+// a RequestStatus's flags in one word: 1 its shard must start over, 8 it is catching up, 16 the request is over there
 static uint32_t said_bits(const RequestStatus &s)
 {
-	const uint32_t top = (uint32_t)std::clamp<int64_t>((int64_t)s.top + 1, 0, 0xffffff);
-	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.getting ? 4u : 0u) | (s.catching ? 8u : 0u) |
-	       (s.over ? 16u : 0u) | top << 8;
+	return (s.must_start_over ? 1u : 0u) | (s.catching ? 8u : 0u) | (s.over ? 16u : 0u);
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
 {
-	s.usable = b & 1;
-	s.has_input = b & 2;
-	s.getting = b & 4;
+	s.must_start_over = b & 1;
 	s.catching = b & 8;
 	s.over = b & 16;
-	s.top = (int32_t)(b >> 8) - 1;
 }
 
 std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)
@@ -77,8 +70,8 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 	w.put<int32_t>((int32_t)rec.requests.size());
 	for (const RequestStatus &s : rec.requests) {
 		w.put<uint32_t>(s.req_id);
-		w.put<uint64_t>(s.attempt);
 		w.put<int32_t>(s.done);
+		w.put<int32_t>(s.start_state);
 		w.put<uint32_t>(said_bits(s));
 		w.put<int32_t>(s.tokens);
 	}
@@ -91,8 +84,8 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 		w.put<uint64_t>(h.version);
 		w.put<uint32_t>(h.counter);
 		w.put<uint32_t>(h.has_said);
-		w.put<uint64_t>(h.said.attempt);
 		w.put<int32_t>(h.said.done);
+		w.put<int32_t>(h.said.start_state);
 		w.put<uint32_t>(said_bits(h.said));
 	}
 	put_names(w, names);
@@ -123,18 +116,18 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 24 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 20 > r.left)
 		return false;
 	rec.requests.resize(k);
 	for (RequestStatus &s : rec.requests) {
 		s.req_id = r.get<uint32_t>();
-		s.attempt = r.get<uint64_t>();
 		s.done = r.get<int32_t>();
+		s.start_state = r.get<int32_t>();
 		said_from_bits(s, r.get<uint32_t>());
 		s.tokens = r.get<int32_t>();
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 48 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 44 > r.left)
 		return false;
 	rec.heard.resize(k);
 	for (NeighbourReport &h : rec.heard) {
@@ -145,8 +138,8 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		h.version = r.get<uint64_t>();
 		h.counter = r.get<uint32_t>();
 		h.has_said = r.get<uint32_t>() != 0;
-		h.said.attempt = r.get<uint64_t>();
 		h.said.done = r.get<int32_t>();
+		h.said.start_state = r.get<int32_t>();
 		said_from_bits(h.said, r.get<uint32_t>());
 	}
 	return get_names(r, names);
@@ -168,6 +161,14 @@ std::vector<char> pack_poll(const PollData &p)
 		w.put<int32_t>(step);
 		w.put<int32_t>(n);
 	}
+	w.put<int32_t>((int32_t)p.stages.size());
+	for (const StageFronts &f : p.stages) {
+		w.put<int32_t>(f.used_after);
+		w.put<int32_t>(f.farthest_front);
+	}
+	w.put<int32_t>((int32_t)p.shards_must_start_over.size());
+	for (int32_t q : p.shards_must_start_over)
+		w.put<int32_t>(q);
 	return std::move(w.d);
 }
 
@@ -197,6 +198,20 @@ bool unpack_poll(const std::vector<char> &d, PollData &p)
 		step = r.get<int32_t>();
 		n = r.get<int32_t>();
 	}
+	k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 8 > r.left)
+		return false;
+	p.stages.resize(k);
+	for (StageFronts &f : p.stages) {
+		f.used_after = r.get<int32_t>();
+		f.farthest_front = r.get<int32_t>();
+	}
+	k = r.get<int32_t>();
+	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
+		return false;
+	p.shards_must_start_over.resize(k);
+	for (int32_t &q : p.shards_must_start_over)
+		q = r.get<int32_t>();
 	return r.ok;
 }
 
@@ -331,7 +346,6 @@ std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
 	for (const StayingNode &k : keep) {
 		w.put<uint32_t>(k.req_id);
 		w.put<int32_t>(k.node);
-		w.put<uint64_t>(k.attempt);
 		w.put<int32_t>(k.done);
 	}
 	return std::move(w.d);
@@ -341,13 +355,12 @@ bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
 {
 	WireReader r(d);
 	const int32_t n = r.get<int32_t>();
-	if (!r.ok || n < 0 || (size_t)n * 20 > r.left)
+	if (!r.ok || n < 0 || (size_t)n * 12 > r.left)
 		return false;
 	keep.resize(n);
 	for (StayingNode &k : keep) {
 		k.req_id = r.get<uint32_t>();
 		k.node = r.get<int32_t>();
-		k.attempt = r.get<uint64_t>();
 		k.done = r.get<int32_t>();
 	}
 	return r.ok;

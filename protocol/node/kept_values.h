@@ -31,16 +31,10 @@ struct Dest {
 	auto operator<=>(const Dest &) const = default;
 };
 
-// A value a node keeps: what it is, whether this node made it and when it had it, as it was kept (what came, what this
-// node made); where it went from this node, which KeptValues writes
-struct Value {
-	std::vector<char> data;
-	int32_t pos = 0, T = 0;		// the step's position and tokens
-	bool final = false;
-	bool again = false;		// a stage's input: the step's StepJob::again, handed on
-	bool mine = false;		// made here (a sum: this node's partial sum of it was)
-	uint64_t born = 0;		// when this node had it
-
+// Where a value a node keeps went from this node (ValueDestinations): getting there's, which the rules that send it
+// (Pushing, PullServing) write through KeptValues (gone_to, push_went, push_leaves, carry_pushes) and read. It is the
+// kept value's: it goes with the value, and a value kept in place of another starts with none.
+struct ValueDestinations {
 	// when its push left this node's link up (as this node reckons; 0: not pushed)
 	uint64_t out() const { return out_; }
 	// it went to d and is on its way until it leaves this node's link up: not sent there again before
@@ -57,6 +51,18 @@ private:
 	uint64_t out_ = 0;
 	std::map<Dest, uint64_t> sent;	// where it went, and when it leaves this node's link up
 	std::set<Dest> pushed;		// ... of them, where it was pushed
+};
+
+// A value a node keeps: what it is, whether this node made it and when it had it, as it was kept (what came, what this
+// node made); and where it went from this node (dest)
+struct Value {
+	std::vector<char> data;
+	int32_t pos = 0, T = 0;		// the step's position and tokens
+	bool final = false;
+	bool again = false;		// a stage's input: the step's StepJob::again, handed on
+	bool mine = false;		// made here (a sum: this node's partial sum of it was)
+	uint64_t born = 0;		// when this node had it
+	ValueDestinations dest;
 };
 
 // A token a node keeps, for the whole request
@@ -122,8 +128,6 @@ public:
 		auto it = ys.find(i);
 		return it == ys.end() ? NO_TOKEN : it->second.token;
 	}
-	// how far the last stage was when the values were last trimmed (NO_STATE: not since the state went)
-	int32_t trimmed() const { return trimmed_; }
 	// the steps a value of step `step`, of T tokens, is kept: a prompt's chunk chunks_kept, the rest steps_kept (M: the
 	// prompt's steps; not known, -1: by its tokens)
 	static int keep_of(int32_t step, int T, int32_t M, const Settings &set)
@@ -146,7 +150,8 @@ public:
 	// sums of the other shards it stands for, which go: they are returned (on shard `shard`)
 	std::vector<ValueName> came(const ValueName &n, Msg &&m, uint64_t now, const ValueRoles &r, int32_t shard);
 	// transfer_values: the values a whole state's giver made and kept, of the steps up to `step`, as made here now: given
-	// when pulled as their maker would (Keep), gone when trimmed as its own are; one it has already stays
+	// when pulled as their maker would (Keep), dropped as its own are (Node::drop_unneeded_values); one it has already
+	// stays
 	void values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now);
 	// value n, in place of one it had
 	const Value &keep(const ValueName &n, Value &&v) { return put(n, std::move(v)); }
@@ -175,56 +180,18 @@ public:
 	void made_here(const ValueName &n, uint64_t now);
 
 	// Where value n, which it has, went: to d, on its way until `until` (as this node reckons when it leaves its link up)
-	void gone_to(const ValueName &n, Dest d, uint64_t until) { kept(n).sent[d] = until; }
-	// ... pushed there (Value::pushed_to)
+	void gone_to(const ValueName &n, Dest d, uint64_t until) { kept(n).dest.sent[d] = until; }
+	// ... pushed there (ValueDestinations::pushed_to)
 	void push_went(const ValueName &n, Dest d, uint64_t until);
-	// ... its push leaves this node's link up at t (Value::out)
-	void push_leaves(const ValueName &n, uint64_t t) { kept(n).out_ = t; }
+	// ... its push leaves this node's link up at t (ValueDestinations::out)
+	void push_leaves(const ValueName &n, uint64_t t) { kept(n).dest.out_ = t; }
 	// Pushing to the late: sum n stands for this node's partial sum p (ValueRoles::stands_for), so where that was pushed,
 	// and when it went out, the sum was too; unless the sum was pushed itself (or p is gone)
 	void carry_pushes(const ValueName &n, const ValueName &p);
 
-	// Keep: what goes, by how far the last stage is (top) and this node's state (done: its step done; M: the prompt's
-	// steps), on shard `shard` of stage g (kept_values.cpp tells what)
-	void trim(int32_t top, int32_t done, int32_t M, int g, int32_t shard, const ValueRoles &r, const Settings &set);
-	// the head's values of no state, by the last stage's steps alone (on a node of a stage before the last)
-	void trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set);
-	// the state goes: all values, else those of the state (ValueRoles::of_state); not trimmed since
-	void state_dropped(bool all, const ValueRoles &r);
-	// all-reduce `allreduce` of step `step` has its sum here: the other shards' partial sums of it go, and shard
-	// `shard`'s own of every other all-reduce (its own of this one stays until the next has its sum); on a node of a
-	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own)
-	void allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage);
-
-private:
-	friend struct ::ProtocolTest;
-	// a step's values: their names in order, and each value (where it was put, while it is kept)
-	struct Step {
-		std::vector<ValueName> names;
-		std::vector<std::unique_ptr<Value>> vals;
-	};
-	std::map<int32_t, Step> steps_;		// by step: those with a value
-	size_t count_ = 0;			// values
-	std::map<int32_t, KeptToken> ys;	// every token, by the step that gives it
-	int32_t trimmed_ = NO_STATE;
-	uint64_t bytes_ = 0;			// of the values' data
-	struct Watched {
-		ValueName n;
-		bool kept = false;
-		size_t bytes = 0;
-	};
-	std::vector<Watched> watched_;		// watch
-	std::vector<ValueName> hidden_;		// the names of what the stages hand on (V_HIDDEN), in name order: by
-						// stage, then step (first_hidden: across the steps, which the values
-						// are kept by)
-	Value &kept(const ValueName &n) { return const_cast<Value &>(at(n)); }	// value n, which it has, to change
-	// every value goes in and out through these, which count it (count_, bytes_), say it of the values watched and
-	// keep hidden_
-	void counted_in(const ValueName &n, const Value &v);
-	void counted_out(const ValueName &n, const Value &v);
-	const Value &put(const ValueName &n, Value &&v);
-	// the values of the steps up to `last` (all: INT32_MAX) that f(name, value) says go, gone
-	template <class F> void erase_where(F &&f, int32_t last = INT32_MAX)
+	// Keep: the values of the steps up to `last` (all: INT32_MAX) that f(name, value) says go, gone (the drop rule:
+	// Node::drop_unneeded_values)
+	template <class F> void drop_matching(F &&f, int32_t last = INT32_MAX)
 	{
 		for (auto s = steps_.begin(); s != steps_.end() && s->first <= last;) {
 			Step &t = s->second;
@@ -245,6 +212,39 @@ private:
 			s = kept ? std::next(s) : steps_.erase(s);
 		}
 	}
+	// the state goes: all values, else those of the state (ValueRoles::of_state)
+	void state_dropped(bool all, const ValueRoles &r);
+	// all-reduce `allreduce` of step `step` has its sum here: the other shards' partial sums of it go, and shard
+	// `shard`'s own of every other all-reduce (its own of this one stays until the next has its sum); on a node of a
+	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own)
+	void allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage);
+
+private:
+	friend struct ::ProtocolTest;
+	// a step's values: their names in order, and each value (where it was put, while it is kept)
+	struct Step {
+		std::vector<ValueName> names;
+		std::vector<std::unique_ptr<Value>> vals;
+	};
+	std::map<int32_t, Step> steps_;		// by step: those with a value
+	size_t count_ = 0;			// values
+	std::map<int32_t, KeptToken> ys;	// every token, by the step that gives it
+	uint64_t bytes_ = 0;			// of the values' data
+	struct Watched {
+		ValueName n;
+		bool kept = false;
+		size_t bytes = 0;
+	};
+	std::vector<Watched> watched_;		// watch
+	std::vector<ValueName> hidden_;		// the names of what the stages hand on (V_HIDDEN), in name order: by
+						// stage, then step (first_hidden: across the steps, which the values
+						// are kept by)
+	Value &kept(const ValueName &n) { return const_cast<Value &>(at(n)); }	// value n, which it has, to change
+	// every value goes in and out through these, which count it (count_, bytes_), say it of the values watched and
+	// keep hidden_
+	void counted_in(const ValueName &n, const Value &v);
+	void counted_out(const ValueName &n, const Value &v);
+	const Value &put(const ValueName &n, Value &&v);
 };
 
 // The promises (Promises): the nodes that asked about a value this node makes, before it made it, while on its way to

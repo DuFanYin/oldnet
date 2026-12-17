@@ -61,7 +61,7 @@ struct Facts {
 	ChainReach fixed_point(uint32_t req_id, uint64_t attempt) const;
 	// The judge's times, from the run's facts (facts.cpp): within `go_on` a chain that can go on goes a step
 	// further (a counterfactual runs this long; a node ready this long is where its shard's best is; a run
-	// with nothing done this long has settled), within `broken` a broken one is recomputed. Their parts:
+	// with nothing done this long has settled), within `broken` a broken one is started over. Their parts:
 	// `find`, the protocol's periods to find a node gone, ask around it and ask again; `get`, a state had by
 	// a node without one, from a checkpoint (`read`: its storage's work before it is read, and its read) or
 	// from a node of its shard, and its bytes over the links; `pulls`, a step's values pulled; `step`, a step

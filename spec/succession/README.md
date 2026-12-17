@@ -50,4 +50,4 @@ Each broken variant fails `Settles`:
 docker exec -w $PWD oldnet ./run.sh s-n4
 ```
 
-`run.sh` runs TLC at `nice 19` on the CPUs in `TLC_CPUS` (default `0,1`).
+`run.sh` runs TLC at `nice 19` on the CPUs in `TLC_CPUS` (default `8-15,40-47`, one whole CCD).

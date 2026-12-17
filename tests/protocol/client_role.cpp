@@ -67,7 +67,7 @@ void test_takes_over_at()
 namespace {
 
 // node x of a layout, loaded at 1 s, request 1 from its requester; its shard's other node (home(x): nodes 0 - 3 are on
-// shards 0 - 3) heard when the test says, its record saying the request's empty state usable: as far on as node x,
+// shards 0 - 3) heard when the test says, its record saying it holds the request's empty state: as far on as node x,
 // and before it (lower-numbered), it stays by the guard's rule, and node x can be spared
 struct RoleScene {
 	Layout lay = ring_layout(2, 2, 10, 2, 0);		// S = 4: nodes 4 - 9 can be spared by the layout
@@ -90,7 +90,7 @@ struct RoleScene {
 		r.requester = requester;
 		r.n_gen = 4;
 		r.prompt.assign(20, 5);
-		mate.requests = { RequestStatus{ 1, make_attempt(1, -1), -1, true } };
+		mate.requests = { RequestStatus{ 1, -1 } };
 	}
 	void mate_heard(uint64_t t)
 	{
@@ -197,14 +197,12 @@ void test_over_told()
 	x.counter = 1;
 	RequestStatus st;
 	st.req_id = 1;
-	st.attempt = make_attempt(1, -1);
 	st.over = true;
 	x.requests = { st };
 	n.message(3 * S, record_msg(x, 1));
 	CHECK(n.requests().at(1).over && io.logged("request 1 is over: its client has every token (node 1 says so)"));
 	const NodeRecord mine = n.own_record().record(false);
-	CHECK(mine.requests.size() == 1 && mine.requests[0].req_id == 1 && mine.requests[0].over && mine.requests[0].done == NO_STATE &&
-	      !mine.requests[0].usable);
+	CHECK(mine.requests.size() == 1 && mine.requests[0].req_id == 1 && mine.requests[0].over && mine.requests[0].done == NO_STATE);
 	NodeRecord back;
 	std::vector<ValueName> ns;
 	CHECK(unpack_record(pack_record(mine), back, ns) && back.requests.size() == 1 && back.requests[0].over);

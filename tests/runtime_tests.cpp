@@ -611,7 +611,9 @@ void test_checkpoint_read_stops_at_the_end()
 	usleep(200000);					// reading
 	const uint64_t t0 = now_ns();
 	delete s;
-	CHECK(since(t0) < 0.3);
+	// what the end cuts short is the wait for the rate, 1.8 s more; the file's read itself is not, and takes what the
+	// host's disk takes (its cache dropped when it was written: 130 ms for 2 MB on a shared host, more at times)
+	CHECK(since(t0) < 1.0);
 	CHECK(told == 0);
 	CHECK(file_is(d + "/n0/checkpoints/1_0_1", want));
 }

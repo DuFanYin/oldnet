@@ -254,7 +254,8 @@ int random_runs(const SimulateOptions &base)
 		return 2;
 	}
 	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, prompts_held_most = 0, prompts_held_most_stage0 = 0;
-	uint64_t refused = 0, delivered = 0, moves = 0;
+	uint64_t refused = 0, delivered = 0, moves = 0, redo = 0;
+	int redo_runs = 0;
 	double bytes = 0;
 	std::map<std::string, int> why, on;
 	std::vector<double> pauses, firsts;
@@ -287,10 +288,14 @@ int random_runs(const SimulateOptions &base)
 			pauses.push_back(r.pause);
 			firsts.push_back(r.first);
 		}
-		if (base.each && (r.recomputations || r.pause >= 10)) {	// which seeds have which recomputations, long pauses
-			std::string w;
+		redo += r.redo;
+		redo_runs += r.redo > 0;
+		if (base.each && (r.recomputations || r.pause >= 10 || r.redo)) {	// which seeds have which recomputations, long
+			std::string w;							// pauses, steps made again
 			for (const auto &[k, n] : r.why)
 				w += " " + std::to_string(n) + " x \"" + k + "\"";
+			if (r.redo)
+				w += "; steps made again " + std::to_string(r.redo);
 			printf("  seed %d: pause %.1f s, recomputations %d, their shards:%s\n", seed, r.pause, r.recomputations, w.c_str());
 		}
 		if (!r.ok) {
@@ -317,6 +322,8 @@ int random_runs(const SimulateOptions &base)
 	printf("random faults, seeds %d - %d: %d of %d with a problem (not done, a recomputation or an assignment that should not have "
 	       "been, a node left behind)\n", base.first, base.first + base.random - 1, bad, total);
 	printf("  recomputations %d, their shards:%s\n", recomputations, w.empty() ? " none" : w.c_str());
+	if (redo)	// the model's NoRedo (Judge::made)
+		printf("  steps a node made again with no fault in between %llu, in %d runs\n", (unsigned long long)redo, redo_runs);
 	if (!pauses.empty()) {
 		printf("  longest pause: median %.1f s, nine in ten under %.1f s, the most %.1f s\n", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());

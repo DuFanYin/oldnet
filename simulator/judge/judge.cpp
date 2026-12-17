@@ -1,5 +1,6 @@
 // The judge as the run goes (judge.h): each recomputation's verdict, each assignment that takes a shard's farthest
-// usable state away, and every second, a chain broken without a recomputation or whole without progress.
+// usable state away, each step made again with no fault in between, and every second, a chain broken and no shard
+// started over, or whole without progress.
 #include "simulator/judge/judge.h"
 
 #include <algorithm>
@@ -133,6 +134,27 @@ void Judge::assigned(int node, int was_on, int by)
 	after_assign(node, was_on, by, last_of);
 }
 
+// A fault since the last step made: what was made before it may be made again (the model's Fault), and so may what is
+// made before the protocol can know of it
+void Judge::made(int node, int shard, uint32_t req_id, int32_t step)
+{
+	if (sim.last_fault != made_since) {
+		made_.clear();
+		made_since = sim.last_fault;
+	}
+	if (!find)
+		find = times().find;
+	if (sim.last_fault && sim.now < sim.last_fault + find)
+		return;
+	if (made_[{ node, req_id, shard }].insert(step).second) {
+		steps_made_first_time[req_id]++;
+		return;
+	}
+	redo++;
+	if (redone.size() < 8)
+		redone.push_back(Redo{ sim.now, node, shard, req_id, step });
+}
+
 // The requests of which `node` alone has its shard's farthest usable state (in the request's
 // top attempt), each with how many steps behind it the best usable state left on the shard is (-1: none
 // is left). A state farther on is all that one less far could become; a state less far may be one
@@ -194,12 +216,15 @@ void Judge::after_assign(int node, int was_on, int by, const std::vector<std::pa
 }
 
 // Every second (the judge's times are seconds and more: a second later says the same). A request whose
-// chain the fixed point cannot take to its last step on every shard is broken: its client must recompute
-// it within JudgeTimes::broken, counted from when the last fault began or ended, or a node last loaded a shard
-// it is short of, unless it reaches no node.
-// One whose chain is whole must go on: its progress (the farthest step of the last stage's shards)
-// must move within JudgeTimes::go_on of when it moved or the chain became whole, unless a fault began or ended
-// in that time, or it is at the request's last step (nothing is left to do).
+// chain the fixed point cannot take to its last step on every shard is broken: its shards must start over (the
+// fixed point takes a node's state back to an earlier one only once the node has: the empty state, a checkpoint)
+// within JudgeTimes::broken, counted from when the last fault began or ended, or a node last loaded a shard it is
+// short of, unless its client reaches no node.
+// One whose chain is whole must go on: a node makes a step it had not made since the last fault, or the last stage
+// goes further, within JudgeTimes::go_on of when one did or the chain became whole, unless a fault began or ended in
+// that time, or the last stage is at the request's last step (nothing is left to do). A shard that starts over makes
+// its steps again up to where the last stage is before the last stage goes on; that no step is made twice with no
+// fault in between (made: the model's NoRedo) bounds this progress.
 void Judge::second()
 {
 	if (!judge || sim.frozen || sim.stop_at >= 0)
@@ -235,8 +260,9 @@ void Judge::second()
 			may_wait = o && o->on() && !o->done() && o->req_id != req_id &&
 				   (o->request().key != rq->request().key ? o->request().key < rq->request().key : o->req_id < req_id);
 		}
-		if (progress != w.progress || may_wait) {
+		if (progress != w.progress || steps_made_first_time[req_id] != w.steps_made_first_time || may_wait) {
 			w.progress = progress;
+			w.steps_made_first_time = steps_made_first_time[req_id];
 			w.moved_at = sim.now;
 		}
 		bool reaches = false;
@@ -259,7 +285,7 @@ void Judge::second()
 			for (int q = 0; q < lay.S; q++)
 				if (fp.to[q] != last)
 					short_of += " " + std::to_string(q) + ":" + std::to_string(fp.from[q]) + "->" + std::to_string(fp.to[q]);
-			snprintf(buf, sizeof(buf), "at %.3f request %u: its chain broken for %.0f s (the simulation's judge), no recomputation;%s",
+			snprintf(buf, sizeof(buf), "at %.3f request %u: its chain broken for %.0f s (the simulation's judge), no shard started over;%s",
 				 sim.now / 1e9, req_id, (sim.now - since) / 1e9, short_of.c_str());
 			stalls.push_back(buf);
 			sim.note(buf);

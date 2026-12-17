@@ -198,7 +198,7 @@ void BulkPulling::tick(std::map<uint32_t, NodeRequest> &requests)
 }
 
 // This shard's checkpoint n is at a dead end: remembered with the holders that said they have not, and the next
-// farthest is taken (best_source)
+// farthest is taken (Node::conclude_recovery, StateRecovery::state_source)
 void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
 {
 	c.recovery.dead_found(n.step, c.wait.missing(n));
@@ -209,21 +209,17 @@ void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
 
 // ---- A whole state asked for (state transfer)
 
-// State transfer, every tick. A state that cannot go on is kept and said to be so, until a node of the same shard
-// gives its own, whole, or a greater attempt comes (Follow the attempt). A state so far behind the last stage that the
-// values of its next step have most likely gone asks too: that is a guess, so it only asks (taking a state farther on
-// loses nothing); it stays usable until it has pulled the value and found its dead end. So does one that has waited a
-// poll period while a node of its shard is farther on: when everything has stopped (a shard without a node), the nodes
-// of a shard come to hold the same state of every request, and all but one can go
+// State transfer, every tick: asked while the hold rule says this node catches up to a state a node of its shard holds
+// (its state source is state transfer: it has none, or it lags)
 void BulkPulling::ask_state(NodeRequest &c)
 {
 	const uint64_t now = node.now();
-	if (c.state.held() && !c.wait.stuck() && !behind(c) && !c.lags(node)) {
-		c.recovery.asks_end();
+	if (c.recovery.state_source().kind != StateSource::STATE_TRANSFER) {
+		c.transfer.asking_ends();
 		return;
 	}
-	if (node.set.state_transfer && node.clock.reached(c.recovery.t_asked() + c.recovery.gap()) && !c.state_coming(node)) {
-		c.recovery.asked(now, node.set);
+	if (node.set.state_transfer && node.clock.reached(c.transfer.t_asked() + c.transfer.gap()) && !c.state_coming(node)) {
+		c.transfer.asks(now, node.set);
 		Msg q = transport.msg(K_STATE_REQ, c.id, c.attempt, c.clients.age(now));
 		set_asker_done(q.h, c.state.held() ? c.state.done() : NO_STATE);	// only a state farther on is of use
 		for (int x : state_asked(c))
@@ -231,8 +227,8 @@ void BulkPulling::ask_state(NodeRequest &c)
 	}
 }
 
-// State transfer: a node without a usable state of a request asks the nodes of its own
-// shard for theirs; one whose state is usable gives it whole, taken between two steps. It asks
+// State transfer: a node that catches up asks the nodes of its own shard for their state; one that holds a state
+// farther on gives it whole, taken between two steps. It asks
 // them as a checkpoint is asked of its holders (ask_holders): those whose record says they are
 // farther on first, one more each time, those asked before again (a question or its answer may be
 // lost). One copy comes, not one from each node of the shard: a state is large, and a second copy
@@ -247,12 +243,12 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 			can.push_back(x);
 	auto farther = [&](int x) {
 		const PeerStatus *p = c.peers.of(x);
-		return p && p->attempt == c.attempt && p->usable && (!c.state.held() || p->done > c.state.done());
+		return p && p->done != NO_STATE && (!c.state.held() || p->done > c.state.done());
 	};
-	const Holders h = ask_holders(c, std::move(can), c.id, [&](int x) { return farther(x) ? 1 : 0; }, c.recovery.tried(),
+	const Holders h = ask_holders(c, std::move(can), c.id, [&](int x) { return farther(x) ? 1 : 0; }, c.transfer.tried(),
 				      false, [](int) { return false; });
 	if (h.added >= 0)
-		c.recovery.tries(h.added);
+		c.transfer.tries(h.added);
 	return h.ask;
 }
 

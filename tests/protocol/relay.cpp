@@ -650,7 +650,7 @@ void test_relay_middle()
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
-	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
+	start_request(n, 2 * S, q);
 	Msg pull = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
 	pull.h.attempt = make_attempt(1, -1);
 	pull.h.src = 0;

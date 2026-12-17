@@ -73,8 +73,8 @@ struct ProtocolTest {
 	// the nodes it asked (AskedPeers), set as a test needs them
 	static std::map<int, uint64_t> &pulled_at(protocol::AskedPeers &a) { return a.pulled_at; }
 	static std::map<int, protocol::AskedPeers::Peer> &asked(protocol::AskedPeers &a) { return a.asked; }
-	// how far the others are (PeerProgress): the last stage's step as told, set as a test needs it (lowered)
-	static int32_t &top(protocol::PeerProgress &p) { return p.top_; }
+	// the others' records (PeerRecords): the last stage's step as told, set as a test needs it (lowered)
+	static int32_t &top(protocol::PeerRecords &p) { return p.top_; }
 	// pushing to the late (LateReceivers): to whom, until when
 	static std::map<int, uint64_t> &push_to(protocol::LateReceivers &l) { return l.push_to; }
 	// a request's state (ShardState) and step being computed (StepComputation), set as a test needs them
@@ -86,9 +86,9 @@ struct ProtocolTest {
 	static std::map<int32_t, protocol::KeptToken> &tokens(protocol::KeptValues &k) { return k.ys; }
 	// the checkpoints a node's storage holds (StoredCheckpoints), by request, set as a test needs them
 	static std::map<uint32_t, protocol::StoredCheckpoints::Held> &stored(protocol::StoredCheckpoints &s) { return s.held; }
-	// where a request's state comes from (StateRecovery): how long it waits to ask for a whole state again; the step
-	// whose checkpoint the snapshot being taken is for (Checkpointing); set as a test needs them
-	static uint64_t &gap(protocol::StateRecovery &r) { return r.gap_; }
+	// state transfer at the taker (StateTransfer): how long it waits to ask for a whole state again; the step whose
+	// checkpoint the snapshot being taken is for (Checkpointing); set as a test needs them
+	static uint64_t &gap(protocol::StateTransfer &r) { return r.gap_; }
 	static int32_t &taking(protocol::Checkpointing &k) { return k.taking_; }
 	// a node's insides (Node), which its events reach through the core alone, set as a test needs them: its requests,
 	// to drive their things; its clock, to set the time without an event; its transport, contacts, directory and
@@ -148,19 +148,15 @@ inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c,
 {
 	return protocol::catching_up(c, x, n.membership().facts());
 }
-// ... and of its own state of c: whether it is usable; where n takes it from now, of the checkpoints its storage holds;
-// whether n pulls a checkpoint to take (NodeRequest::best_source, fetching)
+// ... and of its own state of c: whether it is usable; whether n pulls a checkpoint to take (NodeRequest::fetching).
+// Where n takes it from, as the hold rule last said, is c.recovery.state_source()
 inline bool usable(const protocol::Node &n, const protocol::NodeRequest &c)
 {
 	return c.usable(n.membership().facts());
 }
-inline protocol::StateRecovery::Source best_source(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return c.best_source(n.checkpoints().of(c.id), n.membership().facts());
-}
 inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return c.fetching(n.checkpoints().of(c.id), n.membership().facts());
+	return c.fetching(n.membership().facts());
 }
 constexpr uint64_t MS = 1000000;
 
@@ -226,22 +222,21 @@ struct Scene {
 	}
 	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
 	// step's input or not
-	protocol::NodeRecord rec(int n, bool usable = true, uint64_t attempt = protocol::make_attempt(1, -1), int32_t done = -1,
-		   bool has_input = false) const
+	protocol::NodeRecord rec(int n, int32_t done = -1) const
 	{
 		protocol::NodeRecord r;
 		r.shard = lay.home(n);
 		r.ready = true;
 		r.version = 1u << 20;
 		r.stores.assign(lay.stores[n].begin(), lay.stores[n].end());
-		r.requests = { protocol::RequestStatus{ 1, attempt, done, usable, has_input } };
+		r.requests = { protocol::RequestStatus{ 1, done } };
 		return r;
 	}
-	std::map<int, protocol::NodeRecord> all(uint64_t attempt = protocol::make_attempt(1, -1)) const
+	std::map<int, protocol::NodeRecord> all() const
 	{
 		std::map<int, protocol::NodeRecord> m;
 		for (int n = 0; n < lay.N; n++)
-			m[n] = rec(n, true, attempt);
+			m[n] = rec(n);
 		return m;
 	}
 	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
@@ -442,6 +437,18 @@ inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, i
 	m.h.src = src;
 	m.data = protocol::pack_request(q);
 	return m;
+}
+
+// A request's start, as a node sees it (but the one that takes its client's role): the request from its requester, and
+// at once its client's first poll, from node 0's device
+inline void start_request(protocol::Node &n, uint64_t t, const protocol::Request &q, uint32_t req_id = 1)
+{
+	n.message(t, request_msg(q, protocol::make_attempt(1, -1), 2 * n.lay.N, req_id));
+	protocol::Msg p = protocol::make_msg((uint16_t)protocol::K_POLL, req_id, 0, 0, 0);
+	p.h.attempt = protocol::make_attempt(1, -1);
+	p.h.src = n.lay.N;
+	protocol::set_poll(p.h, protocol::Poll{ 1, -1, 0, false });
+	n.message(t, std::move(p));
 }
 
 // a client's assignment of a node to `shard`, the node's record at version `version` seen
