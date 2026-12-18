@@ -35,7 +35,7 @@ MsgHeader Pushing::value_header(const NodeRequest &c, const ValueName &n, const 
 	const uint64_t now = node.now();
 	Msg m = transport.msg(K_VALUE, c.id, c.attempt, c.clients.age(now));
 	set_value(m.h, n, ValueStep{ v.pos, v.T, v.final, v.again });
-	set_top(m.h, c.peers.top());	// how far the last stage is in this attempt, as the sender knows
+	set_top(m.h, c.peers.top(c.attempt));	// how far the last stage is in this attempt, as the sender knows
 	// how far this node is in that step, of its stage's all-reduces (not of the head's partial sum of a node of another
 	// stage: made of the last stage's input, in no step of its own)
 	if (ValueRoles::of_allreduce(n) && node.roles().sum_stage(n) == node.lay.stage(node.shard) && c.computing.on() &&
@@ -379,15 +379,15 @@ bool Pushing::sent_there(const Value &v, int x) const
 void Pushing::push_copies(NodeRequest &c)
 {
 	const uint64_t now = node.now();
-	const int32_t line = c.common.drop_line(node.set.keep_level_below);
+	const CheckpointsKept kept = c.checkpoints_kept();
 	const Checkpointing::Reviewed r =
-		c.checkpointing.review(c.id, node.shard, line, now, ms_ns(node.set.gone_ms), transport.up, checkpoints);
+		c.checkpointing.review(c.id, node.shard, kept, now, ms_ns(node.set.gone_ms), transport.up, checkpoints);
 	for (const BulkId &g : r.ended)
 		transport.up.push_ended(g);
 	if (!r.room || !(node.set.pushers > 0 && pushes_here(c, node.id, true, node)))
 		return;
-	const int32_t t = c.checkpointing.next(line, c.state, c.top(), c.common, checkpoints.of(c.id), c.shape.M(), c.attempt, node);
-	c.checkpointing.choose(t, line, [&] {
+	const int32_t t = c.checkpointing.next(kept, c.state, c.top(), checkpoints.of(c.id), c.shape.M(), node);
+	c.checkpointing.choose(t, kept, [&] {
 		return pushed_by(c, node.id, ValueName{ V_CHECKPOINT, 0, node.shard, t }, node.directory.storers_off(node.shard), node);
 	});
 	if (c.checkpointing.push_left().empty())

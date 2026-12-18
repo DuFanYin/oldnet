@@ -55,11 +55,9 @@ struct Layout {
 	// a multicast from node a reaches x: x is in a's domain (with one domain: always)
 	bool multicast_reaches(int a, int x) const { return !several || same_domain(a, x); }
 	int homes_in(int d, int g) const;	// the nodes in domain d whose home shard is on stage g
-	// whether node n, on shard `on`, is a giver of shard q's checkpoints (The holders, node_states.cpp): on it, or storing
-	// it by the layout. A node pulls a checkpoint from the givers its directory has, and those its client told it of
-	// (StateRecovery::holders). Without any_holder (Settings) a client counts only the checkpoints these say
-	// they have (ShardSummary::common_checkpoint), and a node keeps a checkpoint only while it is one of them
-	// (StoredCheckpoints::keeps_checkpoints_of, move_to)
+	// whether node n, on shard `on`, is a giver of shard q's checkpoints by the layout (The holders, node_states.cpp): on
+	// it, or storing it. Any node that holds a checkpoint gives it; these are where a node looks first: it pulls a
+	// checkpoint from the givers its directory has, and those its client told it of (StateRecovery::holders)
 	bool gives_checkpoint(int n, int on, int q) const
 	{
 		return on == q || (n >= 0 && n < (int)stores.size() && stores[n].count(q));

@@ -12,7 +12,7 @@
 //      holds a request's client, which it takes over when it can be spared and hears of no client  (membership.h)
 //   compute: ready, holding a request's state after step i - 1 and having step i's input, it
 //      computes step i; every node of a shard computes, none is first among them        (node_compute.cpp)
-//   keep the values it made for steps_kept steps                         (kept_values.h, node_values.cpp)
+//   keep the values it made until every shard's front is steps_kept past them (kept_values.h, node_values.cpp)
 //   pull: lacking a value for a while, it pulls it by name; pulled from, it gives the value or its
 //      record                                                                   (pulling.h, pull_serving.h)
 //   tell its record every poll period to its neighbours, and to whoever asks                (own_record.h)
@@ -52,11 +52,7 @@
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/directory.h"
-#include "protocol/node/drop_rule.h"
-#include "protocol/node/evidence.h"
-#include "protocol/node/hold_rule.h"
 #include "protocol/node/membership.h"
-#include "protocol/node/need.h"
 #include "protocol/node/node_clock.h"
 #include "protocol/node/node_log.h"
 #include "protocol/node/bulk_pulling.h"
@@ -191,14 +187,14 @@ private:
 	void poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void tick_request(NodeRequest &c);
 
-	// A request's life: a request as this node has it (a greater attempt taken); its start, where the hold rule says
-	// (take_start); a new attempt; over (its client has every token); its state dropped (all: the head's values of no
-	// state too); what it waits for ended, and dropped with the state
+	// A request's life: a request as this node has it (a greater attempt taken); its attempt's start taken; a new
+	// attempt (its state and values go, its tokens stay); over (its client has every token); its state dropped (the
+	// values stay); what it waits for ended, and dropped with the state
 	NodeRequest &request_state(uint32_t req_id, uint64_t attempt);
 	void take_start(NodeRequest &c);
 	void new_attempt(NodeRequest &c, uint64_t attempt);
 	void over(NodeRequest &c, int told_by = -1);	// told_by: the node whose record said so (-1: its client)
-	void drop_state(NodeRequest &c, bool all = false);
+	void drop_state(NodeRequest &c);
 	void wait_ends(NodeRequest &c);
 	void waits_dropped(NodeRequest &c);
 
@@ -221,31 +217,23 @@ private:
 	void older_record(int src);
 	void assign_msg(const Msg &m, const ReturnPath &from);
 	void move_to(int q, int from);
-	std::vector<int> leaving_shard(int q);
+	std::vector<int> leaving_shard();
 	void told_moved(std::vector<int> whom);
 	void client_role_due();
 	void take_client_role(NodeRequest &c);
 	void client_role_ends(uint32_t req_id);
 	void requests_lacked();
-	// The rules, asked (docs/protocol.md): what this node's evidence says of the request (Evidence: its records, the
-	// others' records, what the client's polls told on); the hold rule, its conclusions kept in the request
-	// (StateRecovery: whether its shard must start over and its start state, the state source, the outputs of its
-	// stage to pull), asked every tick and when the state or the evidence changes; whether step i is allowed now
-	// (StepTowardMustMakeOrFront, and NoShardMustStartOver)
-	Evidence build_evidence(const NodeRequest &c) const;
-	void conclude_recovery(NodeRequest &c);
-	bool step_allowed(const NodeRequest &c, int32_t i) const;
 
 	// ---- Values (node_values.cpp): a value that came; the values it holds of a request (KeptValues, IncomingValues),
-	// its tokens, and which are kept (the drop rule: drop_unneeded_values)
+	// its tokens, and how long each is kept
 	void value_in(NodeRequest &c, Msg &&m, const ReturnPath &from);
 	void keep_value(NodeRequest &c, const ValueName &n, Msg &&m);
 	bool piece_in(NodeRequest &c, const ValueName &n, Msg &m, const ReturnPath &from);
 	bool takes(const NodeRequest &c, const ValueName &n, const Msg &m) const;
 	bool early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const;
 	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine);
-	void values_dropped(NodeRequest &c, bool all);
-	void drop_unneeded_values(NodeRequest &c);
+	void trim(NodeRequest &c);
+	void trim_heads(NodeRequest &c);
 	void measure();
 
 	// ---- Computing (node_compute.cpp): when a step begins (the node ready, holding the state after the step before
@@ -281,15 +269,13 @@ private:
 	void checkpoint_ready(NodeRequest &c, std::vector<char> &&blob);
 	void checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
 	bool copy_room(const Msg &m) const;
-	// The common checkpoint, as a poll tells it, and what goes below the drop line it makes
-	void common_heard(NodeRequest &c, uint64_t attempt, int32_t common, int32_t below);
+	// The common checkpoint, as a poll tells it, and what a recomputation can no longer start from goes
+	void common_heard(NodeRequest &c, int32_t common);
 	// this node no longer on the shard
 	void shard_left(NodeRequest &c);
-	// Drop: a request's checkpoints before a step, of every shard
-	void drop_checkpoints(uint32_t req_id, int32_t below);
-	// Get: its own checkpoint or the empty state, taken; a checkpoint as its state (false: not one)
-	void from_checkpoint(NodeRequest &c);
-	void take_empty(NodeRequest &c);
+	// Drop: a request's checkpoints of the steps it no longer keeps, of every shard
+	void drop_checkpoints(uint32_t req_id, const CheckpointsKept &kept);
+	// Get: a checkpoint as its state (false: not one)
 	bool restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from);
 	// State transfer: the snapshot dropped with the state; one begun after a step; a whole state asked of this node, or
 	// given to it
@@ -297,9 +283,8 @@ private:
 	bool snapshot_after(NodeRequest &c, int32_t step);
 	void state_req_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void state_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
-	// a whole state: its own or another node's checkpoint, or a node of its shard's (state transfer: with the
-	// values it made that it keeps, transfer_values)
-	Snapshot state_of(const NodeRequest &c, int32_t upto, std::vector<char> &&blob, bool values = false) const;
+	// a whole state: its own or another node's checkpoint, or a node of its shard's (state transfer): the state alone
+	Snapshot state_of(const NodeRequest &c, std::vector<char> &&blob) const;
 	void take_state(NodeRequest &c, int32_t step, Snapshot &&s);
 };
 

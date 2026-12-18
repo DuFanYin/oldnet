@@ -1,142 +1,219 @@
 # spec/integrated/
 
-`Integrated.tla` is the integrated model of the protocol (`the design notes`, item
-125), first layer. It covers one request with values, what is needed, the two rules and the
-client's three acts. It includes faults and a memory that holds at most `M` states per node.
+`Integrated.tla` is the integrated model of the protocol: one request, as a graph of named values, with
+faults, the client's two decisions and the window of kept values, in one model with no exceptions. Every
+bit of a value is fixed by its name, so a value can be taken from anyone who has it, and made again on any
+node.
 
-The model has none of these:
-- rounds;
-- dead ends;
-- a restart decision;
-- a kept line;
-- the ten hardening rules as rules of their own.
+A shard that has lost its state cannot go on by itself: under tensor parallelism its next step needs its
+stage's all-reduces, and nobody keeps them for long. So the request is **recomputed**: the client starts a
+new attempt, and every node starts again from the attempt's start, the common checkpoint or the empty
+state. With one request at a time the stages after the lost shard would wait for it anyway, so the whole
+request starts again. Everything else (the window, catching up from a node of the same shard,
+checkpoints) makes a recomputation rarer or shorter. A node that follows a new attempt drops its values but
+the tokens: every shard's front is at the start then, and each value after it is made again.
 
-A value that is missing is made again by its group, from the newest state the group can get. At
-worst that is the empty state, which everyone has; the client keeps every token.
+## What it models
 
-## What this layer models
+**Values.** `S(q, i)` is the state of shard `q` after step `i` (`S(q, -1)` is the empty state); a node
+holds one state. `Part(q, i)` is shard `q`'s partial sum of step `i`. `Sum(g, i)` is the sum of stage
+`g`'s parts: what step `i` hands on, and on the last stage the token `T(i)`. The input of step `i` of
+stage `g` is the request (`g = 0, i = 0`), `T(i - 1)` (`g = 0`) or `Sum(g - 1, i)`. With one shard a
+stage there is no all-reduce and `Part` never appears. Storage holds checkpoints `<<q, c>>`, which
+survive a stop but not a wipe.
 
-- **Shards.** One shard per group (`P = 1`) and one sync per step.
-- **Values.** `S(g, i)` is a state and `H(g, i)` is what step `i` of group `g` hands on (for the
-  last group, the token `T(i)`). A node holds:
-  - states of its group in memory (`sts`, at most `M`);
-  - outputs in memory (`outs`);
-  - checkpoints in storage (`sto`, which survive a stop).
-- **Knowledge.** Every node and the client know the same thing. It is stale in one way only:
-  a stopped node that is not yet judged gone is still believed to hold what it held. This is the
-  "just gone" window.
-- **Not yet in this layer.** Connectivity (who hears whom, one-way cuts, relays) and several
-  shards per group are the next layers.
+**Evidence.** The model's evidence is the world's, stale in the ways the real one is: a node that has
+stopped is **believed** to hold what it held until it is judged gone; a node that is up may be judged gone
+by mistake and heard again later; a node hears of a new attempt some time after it starts.
 
-### What is needed
+**The rules**, each one definition:
 
-- The tokens the client lacks.
-- The checkpoints from the frontier on.
-- Each group's front, its newest state anywhere.
-- `H(g, i)`, while either holds:
-  - the next group's front is before step `i`;
-  - a step `j >= i` of the next group must be made again, and it can only start from a state
-    before step `i`.
+| concept | definition |
+|---|---|
+| a shard's front | the farthest step a believed node of it works from in the attempt; the attempt's start for a shard no believed node serves (`ShardFront`) |
+| a shard will make step `i` | its front is before `i` (`WillMake`) |
+| the window | the greatest least of the shards' fronts the client told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a front back (`Window`, `told`). A value of step `i` is kept while `i > Window - K`, on every node, whichever shard it is on now (`InWindow`, `Keeps`) |
+| a dead end | no believed node holds the value and the shard that makes it will not make it; stage 0's input of step `i` never is once `T(i - 1)` is collected (`PartDeadEnd`, `SumDeadEnd`, `InputDeadEnd`, `TokenCollected`) |
+| a node can go on | it works from before the earliest step its shard must make, it has its state or the attempt's start is in storage, and neither the next step's input nor its sum is at a dead end (`NodeCanGoOn`); a node with no state asks of the start and of the first step from it while it gets its shard's weights |
+| a shard is stuck | it must make a step (its stage's output of that step is still to be used, and nobody holds it), believed nodes serve it, all of them follow the attempt, and none of them can go on (`Stuck`) |
 
-  The second case is the need going back along the dependencies.
+**A node** computes a step in two halves when there is an all-reduce (`Half`, `Finish`), follows a greater
+attempt by dropping its state and its values but the tokens and taking the attempt's start (`Follow`,
+`TakeStart`), takes the whole state of a node of its shard farther on (`CatchUp`), and writes checkpoints to
+storage (`Save`). It keeps its values when it leaves its shard: values go only with the window, with a new
+attempt, with a fault, or with the request.
 
-### The two rules
+**The client** collects tokens (`Tok`), moves the common checkpoint up to a step every shard has in
+storage and whose token is collected (`Advance`), assigns a node to a shard no believed node serves
+(`Fill`, with the guard `LeaveOK`), and recomputes when a shard is stuck (`Recompute`): from the common
+checkpoint if every shard has it in storage, else from the empty state. It tells the nodes the least of the
+shards' fronts, and keeps the greatest it told in the attempt (`told`), which is the window. With `ROLE = TRUE` the client is a
+role a node takes on (`TakeOver`, `EarlyTakeOver`, `Yield`, `PullReq`).
 
-**Rule 1: a node makes its group's needed values held.**
+**Faults**: a stop (`Stop`), the only timeout (`Gone`: a stopped node is judged gone), a restart with an
+empty memory on the home shard (`Restart`), a storage wipe (`Wipe`), and a misjudgement (`Hide`: a node
+that is up is judged gone, then heard again by `Show`).
 
-- **Compute** a step from the state it holds. This is allowed on the way to a wanted step of its
-  group, or to catch up to the front. Earlier steps go first: a node does not compute while an
-  earlier step of its group is wanted.
-- **CatchUp**: a node behind the front takes the front state.
-- **Rebuild**: when no node can compute the earliest wanted step, a node takes the newest state
-  before it that it can get. If its memory is full, it first drops its newest state, which can
-  always be made again.
-- **PullOut**: a node pulls its group's needed outputs from another node.
+## Constants
 
-**Rule 2: drop only what is not needed, or what someone ranked before you holds.**
+| constant | meaning |
+|---|---|
+| `G`, `P`, `N` | stages, shards a stage, nodes (node `n`'s home shard is `n % (G * P)`) |
+| `L` | steps (tokens) of the request |
+| `K` | the window, in steps |
+| `CP` | the steps a checkpoint is taken at |
+| `F`, `RS`, `WP`, `HB` | at most so many stops, restarts, wipes and misjudgements |
+| `ROLE`, `MJ` | the client a role; at most `MJ` take-overs while a client is there (two clients) |
 
-- `Settle` drops at once whatever is plainly not needed.
-- A node may leave its group only if it holds nothing, or if a node of the same group ranks
-  before it and holds every output it holds. Nodes rank by farther state, then lower id.
-- An older state kept for making an earlier value goes once the node itself holds a nearer one.
-
-### The client
-
-- `Tok`: takes the next token.
-- `Advance`: moves the frontier to a checkpoint that some believed node stores for every group.
-- `Fill`: assigns a node to a group that has no believed node.
-
-### Properties
+## Properties
 
 | property | what it says |
 |---|---|
-| `NoStall` | no end state short of tokens in a feasible world |
-| `Live` | if the world stays feasible from some time on, every token arrives |
-| `NoRedo` | after the last fault, no node makes the same value twice. This is the integrated model's form of "at most one restart after the last fault". |
-| `NoMove` | an assignment never moves the farthest state of a group whose believed nodes are all up (the guard) |
+| `NoStall` | no end state short of the tokens in a feasible world (one node up a shard, one more for a client that is a role) |
+| `Live` | if the world stays feasible from some time on, every token arrives (under `FairSpec`) |
+| `AtMostOneRecomputeAfterLastFault` | after the last fault, at most one attempt starts: a fault costs at most one recomputation |
+| `NoMove` | leaving a shard never moves the farthest state of a shard whose believed nodes are all up |
+| `NothingLeft` | once every token is collected, no node that is up keeps anything of the request |
 | `IdealSafe`, `IdealLive` | the refinement of `../ideal/Ideal.tla`, with `delivered <- ct` |
+
+## Configurations
+
+Each `.cfg` is one world. The correct ones check `NoStall`, `AtMostOneRecomputeAfterLastFault`, `NoMove`,
+`NothingLeft` and `IdealSafe`; the `-live` ones check `Live` and `IdealLive` under `FairSpec`.
+
+| cfg | world |
+|---|---|
+| `i-g2n3` | two stages, 3 nodes, 3 steps, window 1, a checkpoint at step 1, one stop, one restart |
+| `s-g1p2n3` | one stage of two shards, otherwise as `i-g2n3` |
+| `g3n4` | three stages, 4 nodes, otherwise as `i-g2n3` |
+| `g2p2n5` | two stages of two shards, 5 nodes, 2 steps, a checkpoint at step 0, one stop, one restart |
+| `c-g2n3` | `i-g2n3` with checkpoints at steps 0 and 1: the common checkpoint moves within an attempt |
+| `w-g2n3` | `i-g2n3` with one storage wipe |
+| `h-g2n3` | `i-g2n3` with one misjudgement |
+| `k-g2n3` | `i-g2n3` with 4 steps and a window of 2 |
+| `f-g2n4` | two stages, 4 nodes, two stops, one restart |
+| `r-g2n4` | two stages, 4 nodes, the client a role, one misjudged take-over, one stop, one restart |
+
+Each rule has a broken variant, swapped in by its `.cfg` (`Op <- Other`), that must be caught:
+
+| cfg | swapped in | what it breaks |
+|---|---|---|
+| `brk-dead-end-unmade` | `PartDeadEnd <- PartDeadEndIgnoringFront` | a part nobody holds is a dead end even while its shard will make it |
+| `brk-window-own-shard` | `Keeps <- KeepsByOwnShard` | a node drops a value once its own shard's front is past it, not every shard's |
+| `brk-stuck-unheard` | `Stuck <- StuckCountingUnheard` | a shard counts as stuck while some of its nodes have not heard of the attempt |
+| `brk-common-always` | `Recompute <- RecomputeFromCommonAlways` | a new attempt starts from the common checkpoint whether or not every shard has it in storage |
+| `brk-follow-keeping` | `Follow <- FollowKeepingState` | a node that hears of a new attempt keeps its state (it drops its values as `Follow` does) |
+| `brk-leave` | `LeaveOK <- LeaveUnchecked` | a node leaves its shard without the guard |
+| `brk-fill-dropping` | `Fill <- FillDroppingValues` | a node assigned to another shard drops its values, also in the current attempt |
+| `brk-window-across-attempts` | `Recompute <- RecomputeKeepingTold` | the window does not start again with a new attempt |
+| `brk-drop-no-start` | `DropValues <- DropValuesNoStart` | storage keeps the common checkpoint and later ones, not the attempt's start |
+| `brk-yield-never` | `Yield <- YieldNever` | a client never yields |
+| `brk-no-gone` | `FairSpecNoGone` | the only timeout never fires |
+
+Catching up has no broken variant: it only saves time. A node that never catches up waits behind its
+shard's front, and the shard goes on from the front's nodes; if they are lost, the shard is stuck and
+recomputed, as after any fault, and a fault may come before a node has caught up anyway. So no property
+here can tell (TLC checks every state of `i-g2n3` with catching up left out and finds no violation). The time it
+saves is checked by the simulator: a node restarted beside a node of its shard takes that node's state, and
+when that node is killed later the shard goes on with no recomputation (scenario b4; without whole states,
+b4o recomputes once).
+
+Dropping a node's values when it follows a new attempt has no broken variant either: keeping them is also
+correct (TLC checks `i-g2n3` and `s-g1p2n3` with them kept and finds no violation). Dropping them saves
+memory, and states: `i-g2n3` has 69% fewer, `s-g1p2n3` 36%.
 
 ## Running
 
 ```
-docker exec -w $PWD oldnet ./run.sh <tag>
+docker exec -w $PWD oldnet ./run.sh <cfg>
 ```
 
-`run.sh` runs TLC at `nice 19` on `TLC_CPUS` (default `6,7,38,39`, agreed with the main session
-on 12-16) with 4 workers.
-
-## What writing it down found
-
-The first runs found four places where `integrated-model-v2.md` was not exact. They are fixed in
-the spec and are to go into the next draft of the design:
-
-1. **Need goes back along the dependencies.** The next group's front is not enough. When a step
-   of the next group must be made again from a state before step `i`, `H(g, i)` is needed.
-   Without this, a value that is about to be asked for is dropped and made twice (`NoRedo`), or
-   never made (`NoStall`, the variant `brk-frontonly`).
-2. **Making a value means computing the steps on the way.** A node holding only an older state
-   may compute the steps between it and the wanted step, not only the wanted step itself.
-3. **Earlier steps first applies to computing forward.** Choosing which state to drop when memory
-   is full does not cover it. Without it, a node computes ahead, then drops that work to make an
-   earlier value (`NoRedo`, the variant `brk-anyorder`).
-4. **Every node of a group holds the group's needed outputs.** Without this, two equally far
-   nodes hold different outputs. Then neither may leave, and an empty group is never filled
-   (`NoStall`, the variant `brk-nopull`).
-5. **A node computes a step again when it lacks the output, even if it has the state.** For
-   example, `H(g, i)` was lost while `S(g, i)` is still held.
-6. **Relying on others has an order, and leaving protects only the farthest state.** A node keeps
-   an older state it holds to make an earlier value again until it holds a nearer one itself. It
-   does not rely on another node's nearer state, because that node may leave with it (`NoRedo`
-   with `M = 2`). On leaving, only the farthest state and the outputs are protected. An older
-   state can be made again from an earlier one. Protecting it as well left an empty group
-   unfilled for ever: the group's next step waited for a token that only the empty group could
-   make (`NoStall` with `M = 2`).
-7. **Catching up starts from the node's newest state.** A node does not catch up from an older
-   state it kept for making an earlier value, or it computes the same steps twice (`NoRedo` with
-   `M = 2`).
+`run.sh` runs TLC at `nice 19`, pinned to the CPUs in `TLC_CPUS` (a `taskset` list; the container must
+have them), with one worker a CPU. Deadlock checking is off: a finished request has no successors.
 
 ## Results
 
-All runs are with `G = 2`, `N = 3`, `L = 3`, `CP = {1}`, one stop and one restart. The correct
-configurations check `NoStall NoRedo NoMove` and `IdealSafe`; no violation.
+TLC with 48 workers (three CCDs). On this version, the correct configurations checked whole find no violation:
 
-| cfg | memory `M` | distinct states | TLC time |
+| cfg | distinct states | depth | TLC time |
 |---|---:|---:|---:|
-| `i-g2n3-m1` | 1 | 2645184 | 6 min 34 s |
-| `i-g2n3-m2` | 2 | 2682483 | 14 min 25 s |
+| `i-g2n3` | 1822258 | 38 | 2 min |
+| `s-g1p2n3` | 4457388 | 41 | 6 min |
 
-The broken variants run with `M = 1`, and each is caught:
+and each broken variant is caught:
 
-| cfg | swapped in | caught by |
-|---|---|---|
-| `brk-frontonly` | `NeededOut <- NeededOutFrontOnly`: need only by the next group's front | `NoStall` |
-| `brk-anyorder` | `Compute <- ComputeAnyOrder`: not earlier steps first | `NoRedo` |
-| `brk-nopull` | `PullOut <- NoPullOut`: the group's outputs are not pulled | `NoStall` |
-| `brk-leave` | `LeaveOK <- LeaveUnchecked`: leaving unchecked | `NoMove` |
+| cfg | caught by | distinct states |
+|---|---|---:|
+| `brk-dead-end-unmade` | `AtMostOneRecomputeAfterLastFault` | 690 |
+| `brk-window-own-shard` | `AtMostOneRecomputeAfterLastFault` | 57412 |
+| `brk-stuck-unheard` | `AtMostOneRecomputeAfterLastFault` | 11339 |
+| `brk-common-always` | `AtMostOneRecomputeAfterLastFault` | 164217 |
+| `brk-follow-keeping` | `AtMostOneRecomputeAfterLastFault` | 19516 |
+| `brk-leave` | `NoMove` | 640 |
+| `brk-fill-dropping` | `AtMostOneRecomputeAfterLastFault` | 319603 |
+| `brk-window-across-attempts` | `AtMostOneRecomputeAfterLastFault` | 58925 |
+| `brk-drop-no-start` | `AtMostOneRecomputeAfterLastFault` | 6445420 |
+| `brk-yield-never` | `NoStall` | 1405 |
+| `brk-no-gone` | `Live` | 13191 |
 
-**Not run yet:**
-- the liveness check (`i-g2n3-m1-live.cfg`: `Live`, `IdealLive` under `FairSpec`) on the
-  current spec;
-- three groups, where the middle group both consumes and produces;
-- more stops;
-- connectivity and several shards per group.
+The other worlds were checked on the version before this one, in which a node kept its values when it followed
+a new attempt, the window could go back after a fault, and a collected token stood in for the last stage's sum
+of its step. Checked whole, with no violation:
+
+| cfg | distinct states | depth | TLC time |
+|---|---:|---:|---:|
+| `w-g2n3` | 16315403 | 42 | 6 min |
+| `k-g2n3` | 48748903 | 47 | 20 min |
+| `i-g2n3-live` | 6441603 | 40 | 33 min |
+| `s-g1p2n3-live` | 2575106 | 35 | 12 min |
+
+Stopped at a time cap or when their metadata reached 40 GB, with no violation: every state up to the depth below
+was checked (breadth first).
+
+| cfg | distinct states | depth reached | TLC time |
+|---|---:|---:|---:|
+| `c-g2n3` | 479819027 | 33 | 2 h 28 min |
+| `g2p2n5` | 228288698 | 20 | 1 h 48 min |
+| `h-g2n3` | 100375694 | 28 | 20 min |
+| `g3n4` | 78614566 | 23 | 16 min |
+
+`f-g2n4`, `r-g2n4`, `r-g2n4-live` and `g2p2n5-live` were not run.
+
+A broken recomputation shows as one more recomputation, not as a stall: a shard that cannot have its start
+is stuck again, and the client recomputes again (`brk-common-always`).
+
+## What writing it down found
+
+Each fix is a definition, not a case. All but the last were counterexamples of TLC; the last, and the
+second half of the fourth, came from reading the code against the model:
+
+1. **An empty shard will make its values.** A shard with no believed node is given one, which works from
+   the attempt's start. So whether a shard will make a step is decided by its front, and the front of a
+   shard with no node is the attempt's start.
+2. **The common checkpoint never passes a token not yet collected.** An attempt from step `c` makes the
+   tokens after `c`, and stage 0 takes `T(c)` as its input: every token up to `c` must have been
+   delivered (`Advance` needs `c < ct`).
+3. **A shard must make a step only while its output is still to be used**: on the last stage, a token not
+   yet collected; on any other, a shard of the next stage will make the step. A shard is not "no longer
+   needed" because some node of its stage has done the last step.
+4. **A collected token is held for good**, as stage 0's input of the next step: the client and the
+   requester have it. It does not stand in for the last stage's sum of its step: a shard of the last
+   stage that makes the step again needs its stage's sums, which only the window keeps (with one shard a
+   stage the two are the same).
+5. **Stuck is judged on each node's own working state**: its state, or with none the attempt's start if
+   it can have it. "The shard could go on from the start" was a node's property written as a shard's.
+6. **The window is measured by the slowest shard**, on every node. Measured by the last stage, it dropped
+   values a shard still needed after a recomputation, when another shard of its stage went ahead on values
+   kept from the attempt before (`brk-window-own-shard` is the same mistake, measured by the node's own
+   shard).
+7. **Values are the request's, not a shard's.** A node that leaves its shard (assigned, or for the
+   client's role) keeps them; only the window, a new attempt and faults take them away. Dropping them left a value that
+   a node had skipped by catching up only on the node that was moved (`brk-fill-dropping`).
+8. **"Will make" and the window use the same front.** A node behind its shard's front, or one that has
+   not heard of the attempt yet, takes the front's whole state and does not make the steps in between
+   again. Counted as making them again, it made a value nobody would use look still needed, and the shard
+   that had made it stuck.
+9. **The window is what the client told.** A node takes only a greater window than the one it has, so the
+   window does not go back in an attempt when a fault takes a shard's front back; it starts again at a new
+   attempt. Kept from the attempt before, it is past the new attempt's first steps, and each of their
+   values is dropped as soon as it is made (`brk-window-across-attempts`).

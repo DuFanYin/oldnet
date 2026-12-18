@@ -13,20 +13,13 @@
 // i: some node it reaches holds them, or some node on that shard that it reaches does the step too
 // (the largest such set of nodes: those that lack a shard are taken out until none does). What a node
 // does it then holds. A node takes the state of a node of its own shard that it reaches and that is
-// farther on (state transfer), or a checkpoint of its shard farther on than its state (Get), from the attempt's start
-// up to the farther of the common checkpoint told and the last stage's step in the attempt (as the last stage goes on,
-// so does the bound): its own, or one that a node it reaches stores (any node:
-// any_holder; without it a giver of the shard, on it or storing it by the layout: The holders), whatever state it has
-// (stuck_recovers; without it only a node without a state). A checkpoint carries the tokens its taker had (on the last
-// stage the token of every generated step up to its own, or it is not taken whole; on the middle stages usually none),
-// as its bytes say; the others are got as any token is. A node that has not the request, or has it in an older attempt,
-// or has it in the attempt without a state (empty_checkpoint), starts from the empty state when the attempt starts from
-// the beginning. Repeated until nothing changes. By when the protocol must have done what it can: Facts::times,
-// from the run's facts.
+// farther on (state transfer); with no state of the attempt, the attempt's start (Get): the empty state when the attempt
+// starts from the beginning, else its shard's checkpoint of the start, its own or one any node it reaches stores. A
+// state is the state alone: the tokens are got as any token is (the client has them). Repeated until nothing changes.
+// By when the protocol must have done what it can: Facts::times, from the run's facts.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <set>
 
 #include "simulator/judge/facts.h"
@@ -41,26 +34,6 @@ namespace {
 // the token of step i, the request, shard q's partial sum of the head of step i (q of a stage before the last)
 enum Kind { PART, HID, TOK, REQ, HEAD };
 using Item = std::tuple<int, int, int32_t>;
-
-// the steps whose tokens a checkpoint carries, from its bytes as the protocol packs a snapshot
-// (protocol/msg.cpp: M, last, n_past and the number of tokens, int32 each, then a step and a token for each)
-std::vector<int32_t> carried_tokens(const std::vector<char> &d)
-{
-	std::vector<int32_t> steps;
-	int32_t head[4];
-	if (d.size() < sizeof(head))
-		return steps;
-	memcpy(head, d.data(), sizeof(head));
-	if (head[3] < 0 || (d.size() - sizeof(head)) / 8 < (size_t)head[3])
-		return steps;
-	for (int32_t j = 0; j < head[3]; j++) {
-		int32_t st[2];
-		memcpy(st, d.data() + sizeof(head) + 8 * (size_t)j, sizeof(st));
-		if (st[1] != NO_TOKEN)
-			steps.push_back(st[0]);
-	}
-	return steps;
-}
 }
 
 int Facts::on_shard(int x) const
@@ -93,80 +66,24 @@ int32_t Facts::step_of(uint32_t req_id, int32_t n_past) const
 	return -2;
 }
 
-// Get's bound in an attempt, from facts: the farther of the last stage's step in it (last_stage_step) and the common
-// checkpoint its clients told in it
-int32_t Facts::bound(uint32_t req_id, uint64_t attempt) const
-{
-	int32_t b = last_stage_step(req_id, attempt);
-	for (const Client *c : sim.clients_of(req_id))
-		if (c->attempt() == attempt)
-			b = std::max(b, c->common().common());
-	return b;
-}
-
-// The last stage's step in an attempt, from facts: its start at least; a node of the last stage whose compute side
-// holds a state of the attempt; a token made in the attempt that a node holds
-int32_t Facts::last_stage_step(uint32_t req_id, uint64_t attempt) const
-{
-	int32_t b = attempt_start(attempt);
-	for (int x = 0; x < lay.N; x++) {
-		if (!sim.running(x))
-			continue;
-		const Node &k = *nodes[x].protocol;
-		auto it = k.requests().find(req_id);
-		if (it == k.requests().end() || it->second.attempt != attempt)
-			continue;
-		for (const auto &[i, y] : it->second.kept.tokens())
-			if (y.token != NO_TOKEN && y.made == attempt)
-				b = std::max(b, i);
-		const int q = on_shard(x);
-		auto st = nodes[x].compute.states.find(req_id);
-		if (q >= 0 && lay.last_stage(q) && st != nodes[x].compute.states.end())
-			b = std::max(b, step_of(req_id, st->second.n_past));
-	}
-	return b;
-}
-
 // Who holds a usable state of a request in an attempt, as the protocol's rules have it, from facts only.
-// A node on a shard (it runs, its shard read) holds the state its compute side holds of the attempt; or the
-// empty state, when the attempt starts from the beginning and it holds it (it heard of the attempt while
-// ready), or without a state takes it (empty_checkpoint) where the kept line is not past it, or would take it on hearing
-// of the attempt (Follow the attempt: it has not the request, or has it in an older attempt). It can take its own
-// checkpoint of the shard from the attempt's start on, written or not (Get); and one that another node stores (any:
-// any_holder; else a giver of the shard, on it or storing it by the layout: The holders), holding no state or any
-// (stuck_recovers), with the tokens it carries: of the last stage only whole, with the token of every generated step up
-// to its own; none of a step before the one before the kept line (kept_from, by the last stage's step: the values of
-// the steps after it are gone). Bounded (Get): none past Facts::bound; unbounded for the fixed point, whose bound rises
-// with the last stage. Each checkpoint by its holder in order, as the storage has them (written, then not yet written).
-// Who reaches whom is not asked here.
-std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt, bool bounded) const
+// A node on a shard (it runs, its shard read) holds the state its compute side holds of the attempt. With none of the
+// attempt (it has not the request, has it in an older attempt, or has no state of it), it takes the attempt's start
+// (Follow the attempt, The start): the empty state when the attempt starts from the beginning; else its shard's
+// checkpoint of the start (Get), its own, or one that any other node that runs stores. Each checkpoint by its holder
+// in order, as the storage has them (written, then not yet written). Who reaches whom is not asked here.
+std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt) const
 {
 	std::vector<UsableHolders> out;
-	const Reference &ref = refs.at(req_id);
-	const RequestSteps &steps = ref.steps;
-	const int32_t start = attempt_start(attempt), hi = bounded ? bound(req_id, attempt) : INT32_MAX;
-	const int32_t line = kept_from(last_stage_step(req_id, attempt), steps.M(), set.chunks_kept, set.steps_kept);
-	auto whole = [&](int q, int32_t step, const std::vector<char> &d) {
-		if (!lay.last_stage(q) || step < steps.M() - 1)
-			return true;
-		const std::vector<int32_t> c = carried_tokens(d);
-		const std::set<int32_t> has(c.begin(), c.end());
-		for (int32_t i = steps.M() - 1; i <= step; i++)
-			if (!has.count(i))
-				return false;
-		return true;
-	};
+	const int32_t start = attempt_start(attempt);
 	auto checkpoints = [&](int x, int y, int q, UsableHolders::Kind kind) {
-		auto fits = [&](const auto &key, const std::vector<char> &d) {
-			return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) >= std::max(start, line - 1) &&
-			       std::get<2>(key) <= hi && whole(q, std::get<2>(key), d);
-		};
+		auto fits = [&](const auto &key) { return std::get<0>(key) == req_id && std::get<1>(key) == q && std::get<2>(key) == start; };
 		for (const auto &[key, v] : nodes[y].store.flash)
-			if (fits(key, v.first))
-				out.push_back(UsableHolders{ kind, x, y, q, std::get<2>(key), &v.first });
+			if (fits(key))
+				out.push_back(UsableHolders{ kind, x, y, q, start });
 		for (const auto &[key, v] : nodes[y].store.unwritten)
-			if (fits(key, v.data))
-				out.push_back(UsableHolders{ kind, x, y, q, std::get<2>(key), &v.data });
+			if (fits(key))
+				out.push_back(UsableHolders{ kind, x, y, q, start });
 	};
 	for (int x = 0; x < lay.N; x++) {
 		const int q = on_shard(x);
@@ -175,24 +92,17 @@ std::vector<Facts::UsableHolders> Facts::held(uint32_t req_id, uint64_t attempt,
 		const Node &k = *nodes[x].protocol;
 		auto it = k.requests().find(req_id);
 		auto st = nodes[x].compute.states.find(req_id);
-		int32_t mine = -2;
-		if (it != k.requests().end() && it->second.attempt == attempt) {
-			if (st != nodes[x].compute.states.end())
-				mine = step_of(req_id, st->second.n_past);
-			else if (start < 0 && (it->second.state.held() || (set.empty_checkpoint && line <= 0)))
-				mine = -1;
-		} else if (start < 0 && (it == k.requests().end() || it->second.attempt < attempt))
-			mine = -1;
+		const int32_t mine = it != k.requests().end() && it->second.attempt == attempt && st != nodes[x].compute.states.end()
+					     ? step_of(req_id, st->second.n_past)
+					     : -2;
 		if (mine >= -1)
-			out.push_back(UsableHolders{ st != nodes[x].compute.states.end() && it != k.requests().end() && it->second.attempt == attempt ? UsableHolders::MEMORY : UsableHolders::EMPTY,
-					    x, -1, q, mine, nullptr });
-		for (int y = 0; y < lay.N; y++) {
-			if (y == x)
-				checkpoints(x, x, q, UsableHolders::OWN);
-			else if ((mine < -1 || set.stuck_recovers) && sim.running(y) &&
-				 (set.any_holder || lay.gives_checkpoint(y, nodes[y].compute.shard, q)))
-				checkpoints(x, y, q, UsableHolders::GIVEN);
-		}
+			out.push_back(UsableHolders{ UsableHolders::MEMORY, x, -1, q, mine });
+		else if (start < 0)
+			out.push_back(UsableHolders{ UsableHolders::EMPTY, x, -1, q, -1 });
+		else
+			for (int y = 0; y < lay.N; y++)
+				if (y == x || sim.running(y))
+					checkpoints(x, y, q, y == x ? UsableHolders::OWN : UsableHolders::GIVEN);
 	}
 	return out;
 }
@@ -230,10 +140,8 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 	};
 	auto allreduces = [&](int q, int32_t i) { return sim.n_allreduces(q, steps.final(i)); };
 
-	// the states held (Facts::held): each node's own to begin with, and the checkpoints it can take, by holder;
-	// Get's bound as the facts have it now (the farthest held counts within it), rising with the last stage's steps
-	const std::vector<UsableHolders> hs = held(req_id, attempt, false);
-	const int32_t bound0 = bound(req_id, attempt);
+	// the states held (Facts::held): each node's own to begin with, and the checkpoints it can take, by holder
+	const std::vector<UsableHolders> hs = held(req_id, attempt);
 	std::vector<int32_t> done(N, -2);
 	std::vector<std::vector<const UsableHolders *>> takes(N);
 	ChainReach out;
@@ -243,8 +151,7 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 			done[h.node] = h.step;
 		else
 			takes[h.node].push_back(&h);
-		if (h.kind == UsableHolders::MEMORY || h.kind == UsableHolders::EMPTY || h.step <= bound0)
-			out.best[h.shard] = std::max(out.best[h.shard], h.step);
+		out.best[h.shard] = std::max(out.best[h.shard], h.step);
 	}
 	std::map<Item, std::vector<int>> holders;
 	for (int x = 0; x < N; x++) {
@@ -305,11 +212,7 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 
 	for (bool changed = true; changed;) {
 		changed = false;
-		int32_t hi = bound0;
-		for (int x = 0; x < N; x++)
-			if (on(x) >= 0 && lay.last_stage(on(x)))
-				hi = std::max(hi, done[x]);
-		// a farther state of its own shard, or a checkpoint within the bound
+		// a farther state of its own shard, or with none the start's checkpoint
 		for (int x = 0; x < N; x++) {
 			const int q = on(x);
 			if (q < 0)
@@ -325,11 +228,7 @@ Facts::ChainReach Facts::fixed_point(uint32_t req_id, uint64_t attempt) const
 				if (set.state_transfer && on(y) == q)
 					best = std::max(best, done[y]);
 				for (size_t j = t0; j < t; j++)
-					if (takes[x][j]->step > best && takes[x][j]->step <= hi) {
-						best = takes[x][j]->step;
-						for (int32_t i : carried_tokens(*takes[x][j]->data))
-							give(x, { TOK, 0, i });
-					}
+					best = std::max(best, takes[x][j]->step);
 			}
 			if (best > done[x]) {
 				done[x] = best;
@@ -419,13 +318,12 @@ Facts::JudgeTimes Facts::times() const
 {
 	const Settings &s = set;
 	JudgeTimes t;
-	// sizes: a checkpoint is at most a request's state at its last step with every token it can carry (16 bytes, 8 a
-	// token, the state's bytes); a state sent whole is a checkpoint less its tokens. A step has a token (decoding) or a
-	// chunk of the prompt, at most Tm
+	// sizes: a checkpoint, as a state sent whole, is at most a request's state at its last step (12 bytes, the state's
+	// bytes: Snapshot). A step has a token (decoding) or a chunk of the prompt, at most Tm
 	int requests = 0, Tm = 1;
 	for (const auto &[k, r] : refs) {
 		const int32_t last = r.last();
-		t.checkpoint = std::max(t.checkpoint, 16 + 8 * (size_t)(last + 1) + sim.state_bytes(r.steps.pos(last) + r.steps.T(last)));
+		t.checkpoint = std::max(t.checkpoint, 12 + sim.state_bytes(r.steps.pos(last) + r.steps.T(last)));
 		for (int32_t i = 0; i < r.steps.M(); i++)
 			Tm = std::max(Tm, r.steps.T(i));
 		requests++;
@@ -457,17 +355,15 @@ Facts::JudgeTimes Facts::times() const
 	t.find = ms_ns(s.gone_ms + 2 * s.poll_ms) + t.tries * ms_ns(s.poll_ms + s.ask_after_ms + s.trip_ms);
 	// read: a storage does one thing at a time. It ends what it is doing (a write, of a checkpoint at most),
 	// then the reads asked before (one a request for each shard it gives checkpoints of, The holders: those it stores
-	// by the layout and the one it is on; with any_holder, also every shard its storage holds a checkpoint of now,
-	// wherever it got it), then this one; each its latency and its bytes at its rate. No checkpoints, none read
+	// by the layout, the one it is on, and every shard its storage holds a checkpoint of now, wherever it got it), then
+	// this one; each its latency and its bytes at its rate. No checkpoints, none read
 	size_t gives = 1;
 	for (int n = 0; n < lay.N; n++) {
 		std::set<int> qs(lay.stores[n].begin(), lay.stores[n].end());
-		if (s.any_holder) {
-			for (const auto &[key, v] : nodes[n].store.flash)
-				qs.insert(std::get<1>(key));
-			for (const auto &[key, v] : nodes[n].store.unwritten)
-				qs.insert(std::get<1>(key));
-		}
+		for (const auto &[key, v] : nodes[n].store.flash)
+			qs.insert(std::get<1>(key));
+		for (const auto &[key, v] : nodes[n].store.unwritten)
+			qs.insert(std::get<1>(key));
 		gives = std::max(gives, qs.size() + 1);
 	}
 	t.ops = 1 + requests * (int)gives;
@@ -569,15 +465,9 @@ Facts::JudgeTimes Facts::times() const
 			behind_values = std::max(behind_values, pushed(T) / compute(T));
 		most = std::max(most, pushed(T));
 	}
-	// a node's state carries the values its giver keeps, with transfer_values: of the steps kept, each all-reduce's sum,
-	// its own latest partial sum and what its stage hands on (chunks_kept of the prompt's chunks, steps_kept tokens)
-	const double kept = !s.transfer_values ? 0
-					       : std::max((double)s.chunks_kept * ((ar + 1) * partial(Tm) + input(Tm)),
-							  (double)s.steps_kept * ((ar + 1) * partial(1) + input(1)));
-	const uint64_t read_in = cross((double)t.checkpoint, (int)gives * per_shard),
-		       node_in = cross((double)t.checkpoint + kept, (int)gives * per_shard);
-	t.get_read = t.read + read_in + (uint64_t)((double)read_in * behind_values);
-	t.get_node = t.snapshot + node_in + (uint64_t)((double)node_in * behind_values);
+	const uint64_t in = cross((double)t.checkpoint, (int)gives * per_shard);
+	t.get_read = t.read + in + (uint64_t)((double)in * behind_values);
+	t.get_node = t.snapshot + in + (uint64_t)((double)in * behind_values);
 	t.get = std::max(t.get_read, t.get_node) + s_ns(most) + ms_ns(host.cb_ms);
 	// go_on: found, got, a step's values pulled (those sent while a fault lasted; asked again as a question
 	// is), and the steps computed again before the last stage is further on: those since the state got (at
@@ -612,9 +502,9 @@ Facts::JudgeTimes Facts::times() const
 	t.picture = ms_ns(s.poll_ms) + t.tick + 4 * t.trip;
 	// pass: a request computed once from its start: its prompt's chunks through every stage, each a step
 	// behind the one before, then each token through every stage, and behind each of its checkpoints' copies
-	// (in the prompt after every chunks_kept chunks, at its last step and every checkpoint_every tokens after)
+	// (in the prompt after every checkpoint_every chunks, at its last step and every checkpoint_every tokens after)
 	for (const auto &[k, r] : refs) {
-		const uint64_t in_prompt = s.prompt_checkpoints ? (uint64_t)((r.steps.M() - 1) / std::max(s.chunks_kept, 1)) : 0;
+		const uint64_t in_prompt = s.prompt_checkpoints && s.checkpoint_every > 0 ? (uint64_t)((r.steps.M() - 1) / s.checkpoint_every) : 0;
 		const uint64_t checkpoints = s.checkpoint_every > 0 ? in_prompt + 1 + (uint64_t)(r.n_gen / s.checkpoint_every) : 0;
 		t.pass = std::max(t.pass, (uint64_t)(r.steps.M() + lay.G) * t.step + (uint64_t)r.n_gen * (uint64_t)lay.G * t.decode +
 						  checkpoints * behind(copies));

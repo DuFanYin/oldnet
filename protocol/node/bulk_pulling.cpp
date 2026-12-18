@@ -46,7 +46,7 @@ BulkPulling::Holders BulkPulling::ask_holders(const NodeRequest &c, std::vector<
 std::vector<int> BulkPulling::checkpoint_asked(NodeRequest &c, const ValueName &n)
 {
 	const uint64_t now = node.now();
-	const std::vector<int> holders = c.recovery.holders(n, node);
+	const std::vector<int> holders = c.recovery.holders(n, node, attempt_start(c.attempt));
 	auto said = [&](int x) {
 		const PullReply a = c.wait.reply(n, x);
 		return !a ? 0 : a == HAS || a == COMING ? 2 : 1;
@@ -64,7 +64,7 @@ std::vector<int> BulkPulling::checkpoint_asked(NodeRequest &c, const ValueName &
 	const PiecePull *f = c.wait.piece_pull(n);
 	const std::set<int> none;
 	const std::set<int> &tried = f ? f->tried : none;
-	auto told = [&](int x) { return node.set.any_holder && c.recovery.told_holder(n.step, x); };
+	auto told = [&](int x) { return c.recovery.told_holder(x); };
 	auto waited_for = [&](int x) {	// asked, and not yet late twice in a row (a pull or its answer lost: once more first)
 		return !c.asked.ask_due(x, node.clock, node.set) || (c.asked.pulled(x) && c.asked.unanswered(x) == 0);
 	};
@@ -197,24 +197,17 @@ void BulkPulling::tick(std::map<uint32_t, NodeRequest> &requests)
 	ask_pieces(requests);
 }
 
-// This shard's checkpoint n is at a dead end: remembered with the holders that said they have not, and the next
-// farthest is taken (Node::conclude_recovery, StateRecovery::state_source)
-void BulkPulling::checkpoint_dead_found(NodeRequest &c, const ValueName &n)
-{
-	c.recovery.dead_found(n.step, c.wait.missing(n));
-	log.tracef("dead-end req=%u checkpoint=%d shard=%d attempt=%llu", c.id, n.step, n.at, (unsigned long long)c.attempt);
-	log.logf("request %u: its shard's checkpoint at step %d is at a dead end (attempt %llu), the last stage at %d",
-	     c.id, n.step, (unsigned long long)attempt_count(c.attempt), c.top());
-}
-
 // ---- A whole state asked for (state transfer)
 
-// State transfer, every tick: asked while the hold rule says this node catches up to a state a node of its shard holds
-// (its state source is state transfer: it has none, or it lags)
+// State transfer, every tick: a node without a state asks; so does one whose state cannot go on (it is kept and said to
+// be so, until a node of the same shard gives its own, whole, or a greater attempt comes: Follow the attempt), and one
+// that has waited a poll period while a node of its shard is farther on (lags: a hint; taking a state farther on loses
+// nothing). When everything has stopped (a shard without a node), the nodes of a shard come to hold the same state of
+// every request, and all but one can go
 void BulkPulling::ask_state(NodeRequest &c)
 {
 	const uint64_t now = node.now();
-	if (c.recovery.state_source().kind != StateSource::STATE_TRANSFER) {
+	if (c.state.held() && !c.wait.stuck() && !c.lags(node)) {
 		c.transfer.asking_ends();
 		return;
 	}
@@ -227,8 +220,8 @@ void BulkPulling::ask_state(NodeRequest &c)
 	}
 }
 
-// State transfer: a node that catches up asks the nodes of its own shard for their state; one that holds a state
-// farther on gives it whole, taken between two steps. It asks
+// State transfer: a node without a usable state of a request asks the nodes of its own
+// shard for theirs; one whose state is usable gives it whole, taken between two steps. It asks
 // them as a checkpoint is asked of its holders (ask_holders): those whose record says they are
 // farther on first, one more each time, those asked before again (a question or its answer may be
 // lost). One copy comes, not one from each node of the shard: a state is large, and a second copy
@@ -243,7 +236,7 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 			can.push_back(x);
 	auto farther = [&](int x) {
 		const PeerStatus *p = c.peers.of(x);
-		return p && p->done != NO_STATE && (!c.state.held() || p->done > c.state.done());
+		return p && p->attempt == c.attempt && p->usable && (!c.state.held() || p->done > c.state.done());
 	};
 	const Holders h = ask_holders(c, std::move(can), c.id, [&](int x) { return farther(x) ? 1 : 0; }, c.transfer.tried(),
 				      false, [](int) { return false; });
@@ -252,10 +245,5 @@ std::vector<int> BulkPulling::state_asked(NodeRequest &c)
 	return h.ask;
 }
 
-// its next step's values are older than what the nodes that made them keep, by what this node knows
-bool BulkPulling::behind(const NodeRequest &c) const
-{
-	return c.state.behind(c.kept_line(node.set));
-}
 
 }	// namespace protocol

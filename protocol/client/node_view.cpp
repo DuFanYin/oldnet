@@ -112,60 +112,41 @@ View NodeView::view(uint64_t now) const
 	return v;
 }
 
-// The holders: by step, the nodes in the view on a shard (ready or loading it) that say they hold shard q's checkpoint
-// at it, written or not: any (any_holder), or a giver of q (Layout::gives_checkpoint). X(q, -1) is not held: every
-// node has it
-std::map<int32_t, std::set<int>> NodeView::holders_of(int q, const View &v) const
+uint64_t NodeView::greatest_attempt(const View &v) const
 {
-	std::map<int32_t, std::set<int>> out;
+	uint64_t top = 0;
 	for (const auto &[n, s] : v)
-		if (s->rec.shard >= 0 && s->rec.shard < lay.S)
-			for (const CheckpointEntry &c : s->rec.checkpoints)
-				if (c.req_id == req_id && c.shard == q && c.step >= 0 &&
-				    (set.any_holder || lay.gives_checkpoint(n, s->rec.shard, q)))
-					out[c.step].insert(n);
-	return out;
+		if (const RequestStatus *sd = said(s->rec, req_id))
+			top = std::max(top, sd->attempt);
+	return top;
 }
 
-// What the records of the nodes in view v say of each shard: its front, the farthest of the states its ready nodes hold
-// and of the checkpoints of it written in a storage (the empty state at least); its start state, the least its nodes
-// say; whether one says it must start over. Of each stage, the least step its shards use the values after (used_after:
-// the lower of a shard's front and start state) and the farthest front of its shards, and the shards that must start
-// over (PollData).
-void NodeView::compute_stage_fronts_and_shards_must_start_over(const View &v, std::vector<StageFronts> &stages,
-								 std::vector<int32_t> &shards_must_start_over) const
+int32_t NodeView::last_step(const View &v, uint64_t attempt, int32_t tok_top) const
 {
-	std::vector<int32_t> front((size_t)lay.S, -1), start((size_t)lay.S, NO_STATE);
-	std::vector<char> starting((size_t)lay.S, 0);
+	int32_t t = std::max(tok_top, attempt_start(attempt));
 	for (const auto &[n, s] : v) {
-		for (const CheckpointEntry &c : s->rec.checkpoints)
-			if (c.req_id == req_id && c.written && c.shard >= 0 && c.shard < lay.S)
-				front[(size_t)c.shard] = std::max(front[(size_t)c.shard], c.step);
 		const RequestStatus *sd = said(s->rec, req_id);
-		if (!sd || s->rec.shard < 0 || s->rec.shard >= lay.S || !s->rec.ready)
-			continue;
-		const size_t q = (size_t)s->rec.shard;
-		if (sd->done != NO_STATE)
-			front[q] = std::max(front[q], sd->done);
-		if (sd->start_state != NO_STATE && (start[q] == NO_STATE || sd->start_state < start[q]))
-			start[q] = sd->start_state;
-		starting[q] = starting[q] || sd->must_start_over;
+		if (sd && sd->attempt == attempt && sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S &&
+		    lay.last_stage(s->rec.shard))
+			t = std::max(t, sd->done);
 	}
-	stages.assign((size_t)lay.G, StageFronts{ INT32_MAX, -1 });
-	shards_must_start_over.clear();
-	for (int q = 0; q < lay.S; q++) {
-		StageFronts &f = stages[(size_t)lay.stage(q)];
-		const int32_t used_after = start[(size_t)q] == NO_STATE ? front[(size_t)q] : std::min(front[(size_t)q], start[(size_t)q]);
-		f.used_after = std::min(f.used_after, used_after);
-		f.farthest_front = std::max(f.farthest_front, front[(size_t)q]);
-		if (starting[(size_t)q])
-			shards_must_start_over.push_back(q);
+	return t;
+}
+
+int32_t NodeView::least_front(const View &v, uint64_t attempt) const
+{
+	std::vector<int32_t> front(lay.S, attempt_start(attempt));
+	for (const auto &[n, s] : v) {
+		const RequestStatus *sd = said(s->rec, req_id);
+		if (sd && sd->attempt == attempt && sd->done != NO_STATE && s->rec.shard >= 0 && s->rec.shard < lay.S)
+			front[s->rec.shard] = std::max(front[s->rec.shard], sd->done);
 	}
+	return *std::min_element(front.begin(), front.end());
 }
 
 // ---- PollSchedule
 
-PollSchedule::PollSchedule(const Layout &l, const Settings &s) : lay(l), set(s)
+PollSchedule::PollSchedule(const Layout &l, const Settings &s, uint32_t req_id) : lay(l), set(s), req_id(req_id)
 {
 	poll_gap.assign(lay.N, 1);
 	poll_due.assign(lay.N, 0);
@@ -214,33 +195,17 @@ std::vector<char> PollSchedule::due(const NodeView &nodes, uint64_t now)
 	return d;
 }
 
-void PollSchedule::telling(const CommonCheckpoint &c)
+std::vector<int> PollSchedule::holders_for(int q, int32_t step, int self, const View &v, uint32_t latest) const
 {
-	told_ = std::max(told_, c.common());
-	told_below_ = std::max(told_below_, c.below());
-}
-
-std::vector<std::pair<int32_t, int>> PollSchedule::holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const
-{
-	const NodeView &nodes = v.nodes();
-	std::vector<std::pair<int32_t, int>> out;
-	const std::map<int32_t, std::set<int>> h = nodes.holders_of(q, v);
-	for (auto it = h.rbegin(); it != h.rend(); ++it) {
-		const auto &[c, hs] = *it;
-		if (c < lo)
-			continue;
-		std::vector<int> xs;
-		for (int x : hs)
-			if (x != self)
-				xs.push_back(x);
-		if (xs.empty())
-			continue;
-		std::stable_sort(xs.begin(), xs.end(), [&](int a, int b) { return (nodes.of(a).poll == latest) > (nodes.of(b).poll == latest); });
-		if (xs.size() > 8)
-			xs.resize(8);
-		for (int x : xs)
-			out.emplace_back(c, x);
-	}
+	std::vector<int> out;
+	for (const auto &[n, s] : v)
+		if (n != self && s->rec.shard >= 0 && s->rec.shard < lay.S &&
+		    std::any_of(s->rec.checkpoints.begin(), s->rec.checkpoints.end(),
+				[&](const CheckpointEntry &c) { return c.req_id == req_id && c.shard == q && c.step == step; }))
+			out.push_back(n);
+	std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return (v.nodes().of(a).poll == latest) > (v.nodes().of(b).poll == latest); });
+	if (out.size() > HOLDERS_MOST)
+		out.resize(HOLDERS_MOST);
 	return out;
 }
 

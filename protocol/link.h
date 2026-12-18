@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/common_checkpoint.h"
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 
@@ -100,8 +101,8 @@ struct Uplink {
 	// the steps of request req's shard `shard`'s checkpoints given lately (OutgoingBulk::lately), as of now
 	std::set<int32_t> checkpoints_given(uint32_t req_id, int32_t shard, uint64_t now, uint64_t after) const;
 	const std::deque<QueuedPiece> &queued() const { return queue; }	// what waits, in the order it goes
-	// Drop: what waits of a request's checkpoints older than `below` goes no more
-	void unsend(uint32_t req_id, int32_t below);
+	// Drop: what waits of a request's checkpoints it no longer keeps goes no more
+	void unsend(uint32_t req_id, const CheckpointsKept &kept);
 	// Take and keep: a pushed copy begun (its pieces go behind those of the copies begun before it), and ended
 	void push_begun(const BulkId &g) { push_ranks[g] = ++push_rank_last; }
 	void push_ended(const BulkId &g) { push_ranks.erase(g); }
@@ -112,12 +113,8 @@ struct Uplink {
 	std::shared_ptr<const std::vector<char>> bytes(uint32_t req_id, const ValueName &n) const;
 	void keep(uint32_t req_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data);
 	void forget(uint32_t req_id, const ValueName &n) { given.erase({ req_id, n }); }
-	void forget_checkpoints(uint32_t req_id, int32_t below);	// Drop: a request's older than `below`
+	void forget_checkpoints(uint32_t req_id, const CheckpointsKept &kept);	// Drop: a request's it no longer keeps
 	void expire(uint64_t now, uint64_t after);
-	// the copy of a whole state n to give next (ValueName::copy): one none of whose bytes are still here (a node that
-	// asked for an earlier copy of the step may still be putting it together, and what the giver has by now may
-	// differ), counting on from the last given, 256 numbers at most
-	ValueName next_copy(uint32_t req_id, ValueName n);
 
 private:
 	const Link &link;
@@ -130,7 +127,6 @@ private:
 	uint64_t push_rank_last = 0;
 	std::map<std::pair<uint32_t, ValueName>, std::shared_ptr<const std::vector<char>>> given;
 	uint64_t wake = 0;		// when it asked to be woken (0: not asked)
-	uint8_t copy = 0;		// the last copy of a whole state given (next_copy)
 	void enqueue(QueuedPiece &&l);
 	void left(const QueuedPiece &l);
 };

@@ -11,7 +11,7 @@ static void put_names(WireWriter &w, const std::vector<ValueName> &names)
 	w.put<int32_t>((int32_t)names.size());
 	for (const ValueName &n : names) {
 		w.put<uint8_t>(n.kind);
-		w.put<uint8_t>(allreduce_or_copy(n));
+		w.put<uint8_t>(n.allreduce);
 		w.put<uint8_t>(n.slice);
 		w.put<uint8_t>(0);
 		w.put<int32_t>(n.at);
@@ -26,9 +26,9 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 		return false;
 	names.resize(k);
 	for (ValueName &n : names) {
-		n = ValueName{};	// its all-reduce or its copy, the other 0
+		n = ValueName{};
 		n.kind = r.get<uint8_t>();
-		set_allreduce_or_copy(n, r.get<uint8_t>());
+		n.allreduce = r.get<uint8_t>();
 		n.slice = r.get<uint8_t>();
 		r.get<uint8_t>();
 		n.at = r.get<int32_t>();
@@ -37,17 +37,19 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 	return r.ok;
 }
 
-// a RequestStatus's flags in one word: 1 its shard must start over, 8 it is catching up, 16 the request is over there
+// a RequestStatus's flags in one word: 1 it can go on, 2 it holds its next step's input, 4 it is catching up, 8 the
+// request is over there
 static uint32_t said_bits(const RequestStatus &s)
 {
-	return (s.must_start_over ? 1u : 0u) | (s.catching ? 8u : 0u) | (s.over ? 16u : 0u);
+	return (s.usable ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.catching ? 4u : 0u) | (s.over ? 8u : 0u);
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
 {
-	s.must_start_over = b & 1;
-	s.catching = b & 8;
-	s.over = b & 16;
+	s.usable = b & 1;
+	s.has_input = b & 2;
+	s.catching = b & 4;
+	s.over = b & 8;
 }
 
 std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)
@@ -70,10 +72,13 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 	w.put<int32_t>((int32_t)rec.requests.size());
 	for (const RequestStatus &s : rec.requests) {
 		w.put<uint32_t>(s.req_id);
+		w.put<uint64_t>(s.attempt);
 		w.put<int32_t>(s.done);
-		w.put<int32_t>(s.start_state);
 		w.put<uint32_t>(said_bits(s));
 		w.put<int32_t>(s.tokens);
+		w.put<int32_t>((int32_t)s.kept_stages.size());
+		for (int32_t g : s.kept_stages)
+			w.put<int32_t>(g);
 	}
 	w.put<int32_t>((int32_t)rec.heard.size());
 	for (const NeighbourReport &h : rec.heard) {
@@ -84,8 +89,8 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 		w.put<uint64_t>(h.version);
 		w.put<uint32_t>(h.counter);
 		w.put<uint32_t>(h.has_said);
+		w.put<uint64_t>(h.said.attempt);
 		w.put<int32_t>(h.said.done);
-		w.put<int32_t>(h.said.start_state);
 		w.put<uint32_t>(said_bits(h.said));
 	}
 	put_names(w, names);
@@ -116,18 +121,24 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 20 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 28 > r.left)
 		return false;
 	rec.requests.resize(k);
 	for (RequestStatus &s : rec.requests) {
 		s.req_id = r.get<uint32_t>();
+		s.attempt = r.get<uint64_t>();
 		s.done = r.get<int32_t>();
-		s.start_state = r.get<int32_t>();
 		said_from_bits(s, r.get<uint32_t>());
 		s.tokens = r.get<int32_t>();
+		const int32_t g = r.get<int32_t>();
+		if (!r.ok || g < 0 || (size_t)g * 4 > r.left)
+			return false;
+		s.kept_stages.resize(g);
+		for (int32_t &x : s.kept_stages)
+			x = r.get<int32_t>();
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 44 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 48 > r.left)
 		return false;
 	rec.heard.resize(k);
 	for (NeighbourReport &h : rec.heard) {
@@ -138,8 +149,8 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 		h.version = r.get<uint64_t>();
 		h.counter = r.get<uint32_t>();
 		h.has_said = r.get<uint32_t>() != 0;
+		h.said.attempt = r.get<uint64_t>();
 		h.said.done = r.get<int32_t>();
-		h.said.start_state = r.get<int32_t>();
 		said_from_bits(h.said, r.get<uint32_t>());
 	}
 	return get_names(r, names);
@@ -157,18 +168,8 @@ std::vector<char> pack_poll(const PollData &p)
 	for (int n : p.about)
 		w.put<int32_t>(n);
 	w.put<int32_t>((int32_t)p.holders.size());
-	for (const auto &[step, n] : p.holders) {
-		w.put<int32_t>(step);
+	for (int n : p.holders)
 		w.put<int32_t>(n);
-	}
-	w.put<int32_t>((int32_t)p.stages.size());
-	for (const StageFronts &f : p.stages) {
-		w.put<int32_t>(f.used_after);
-		w.put<int32_t>(f.farthest_front);
-	}
-	w.put<int32_t>((int32_t)p.shards_must_start_over.size());
-	for (int32_t q : p.shards_must_start_over)
-		w.put<int32_t>(q);
 	return std::move(w.d);
 }
 
@@ -191,27 +192,11 @@ bool unpack_poll(const std::vector<char> &d, PollData &p)
 	for (int &n : p.about)
 		n = r.get<int32_t>();
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 8 > r.left)
-		return false;
-	p.holders.resize(k);
-	for (auto &[step, n] : p.holders) {
-		step = r.get<int32_t>();
-		n = r.get<int32_t>();
-	}
-	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 8 > r.left)
-		return false;
-	p.stages.resize(k);
-	for (StageFronts &f : p.stages) {
-		f.used_after = r.get<int32_t>();
-		f.farthest_front = r.get<int32_t>();
-	}
-	k = r.get<int32_t>();
 	if (!r.ok || k < 0 || (size_t)k * 4 > r.left)
 		return false;
-	p.shards_must_start_over.resize(k);
-	for (int32_t &q : p.shards_must_start_over)
-		q = r.get<int32_t>();
+	p.holders.resize(k);
+	for (int &n : p.holders)
+		n = r.get<int32_t>();
 	return r.ok;
 }
 
@@ -234,7 +219,7 @@ std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 	w.put<int32_t>((int32_t)wants.size());
 	for (const PullItem &x : wants) {
 		w.put<uint8_t>(x.name.kind);
-		w.put<uint8_t>(allreduce_or_copy(x.name));
+		w.put<uint8_t>(x.name.allreduce);
 		w.put<uint8_t>((uint8_t)x.how);
 		w.put<uint8_t>(x.name.slice);
 		w.put<int32_t>(x.name.at);
@@ -261,7 +246,7 @@ bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants)
 	for (PullItem &x : wants) {
 		x = PullItem{};
 		x.name.kind = r.get<uint8_t>();
-		set_allreduce_or_copy(x.name, r.get<uint8_t>());
+		x.name.allreduce = r.get<uint8_t>();
 		x.how = r.get<uint8_t>();
 		x.name.slice = r.get<uint8_t>();
 		x.name.at = r.get<int32_t>();
@@ -346,6 +331,7 @@ std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
 	for (const StayingNode &k : keep) {
 		w.put<uint32_t>(k.req_id);
 		w.put<int32_t>(k.node);
+		w.put<uint64_t>(k.attempt);
 		w.put<int32_t>(k.done);
 	}
 	return std::move(w.d);
@@ -355,12 +341,13 @@ bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
 {
 	WireReader r(d);
 	const int32_t n = r.get<int32_t>();
-	if (!r.ok || n < 0 || (size_t)n * 12 > r.left)
+	if (!r.ok || n < 0 || (size_t)n * 20 > r.left)
 		return false;
 	keep.resize(n);
 	for (StayingNode &k : keep) {
 		k.req_id = r.get<uint32_t>();
 		k.node = r.get<int32_t>();
+		k.attempt = r.get<uint64_t>();
 		k.done = r.get<int32_t>();
 	}
 	return r.ok;
@@ -369,98 +356,31 @@ bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
 std::vector<char> pack_snapshot(const Snapshot &s)
 {
 	WireWriter w;
-	size_t vb = 0;
-	for (const SnapshotValue &v : s.vals)
-		vb += 28 + v.data.size();
-	w.d.reserve(20 + 8 * s.tokens.size() + vb + s.blob.size());	// the blob is most of it: once
+	w.d.reserve(12 + s.blob.size());	// the blob is most of it: once
 	w.put<int32_t>(s.M);
 	w.put<int32_t>(s.last);
 	w.put<int32_t>(s.n_past);
-	w.put<int32_t>((int32_t)s.tokens.size());
-	for (const auto &[st, tok] : s.tokens) {
-		w.put<int32_t>(st);
-		w.put<int32_t>(tok);
-	}
-	w.put<int32_t>((int32_t)s.vals.size());
-	for (const SnapshotValue &v : s.vals) {
-		w.put<uint8_t>(v.n.kind);
-		w.put<uint8_t>(v.n.allreduce);
-		w.put<uint8_t>(v.n.slice);
-		w.put<uint8_t>((uint8_t)((v.final ? 1 : 0) | (v.again ? 2 : 0)));
-		w.put<int32_t>(v.n.at);
-		w.put<int32_t>(v.n.step);
-		w.put<int32_t>(v.pos);
-		w.put<int32_t>(v.T);
-		w.put<uint32_t>((uint32_t)v.data.size());
-		w.d.insert(w.d.end(), v.data.begin(), v.data.end());
-	}
 	w.d.insert(w.d.end(), s.blob.begin(), s.blob.end());
 	return std::move(w.d);
-}
-
-// the head of a snapshot: its tokens and values (into s when given), r left at the blob; false: not whole
-static bool snapshot_head(WireReader &r, Snapshot *s)
-{
-	const int32_t M = r.get<int32_t>(), last = r.get<int32_t>(), n_past = r.get<int32_t>();
-	const int32_t n = r.get<int32_t>();
-	if (!r.ok || n < 0 || (size_t)n * 8 > r.left)
-		return false;
-	if (s) {
-		s->M = M;
-		s->last = last;
-		s->n_past = n_past;
-		s->tokens.resize(n);
-	}
-	for (int32_t i = 0; i < n; i++) {
-		const int32_t st = r.get<int32_t>(), tok = r.get<int32_t>();
-		if (s)
-			s->tokens[i] = { st, tok };
-	}
-	const int32_t v = r.get<int32_t>();
-	if (!r.ok || v < 0 || (size_t)v * 28 > r.left)
-		return false;
-	if (s)
-		s->vals.resize(v);
-	for (int32_t i = 0; i < v; i++) {
-		SnapshotValue x;
-		x.n.kind = r.get<uint8_t>();
-		x.n.allreduce = r.get<uint8_t>();
-		x.n.slice = r.get<uint8_t>();
-		const uint8_t f = r.get<uint8_t>();
-		x.final = f & 1;
-		x.again = f & 2;
-		x.n.at = r.get<int32_t>();
-		x.n.step = r.get<int32_t>();
-		x.pos = r.get<int32_t>();
-		x.T = r.get<int32_t>();
-		const uint32_t b = r.get<uint32_t>();
-		if (!r.ok || b > r.left)
-			return false;
-		if (s) {
-			x.data.assign(r.p, r.p + b);
-			s->vals[i] = std::move(x);
-		}
-		r.p += b;
-		r.left -= b;
-	}
-	return r.ok;
 }
 
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s)
 {
 	WireReader r(d);
-	if (!snapshot_head(r, &s))
+	s.M = r.get<int32_t>();
+	s.last = r.get<int32_t>();
+	s.n_past = r.get<int32_t>();
+	if (!r.ok)
 		return false;
 	s.blob.assign(r.p, r.p + r.left);
 	return true;
 }
 
-// whether d is a whole snapshot as far as this side can tell: its head (tokens, values) is there (the state's
-// bytes are the compute side's); unlike unpack_snapshot, nothing is copied
+// whether d is a whole snapshot as far as this side can tell: its head is there (the state's bytes are the compute
+// side's)
 bool snapshot_whole(const std::vector<char> &d)
 {
-	WireReader r(d);
-	return snapshot_head(r, nullptr);
+	return d.size() >= 12;
 }
 
 std::vector<char> pack_inner(const Msg &m)

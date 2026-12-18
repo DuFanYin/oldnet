@@ -4,7 +4,7 @@
 
 The client is a role that a node takes on. It is not a program outside the network. Every node holds the request and its tokens, so any node can become the client. The nodes are in one order, fixed by the request's name. A node takes the role over when two things hold: it can be spared from its shard, and it hears no client. A client that hears another client earlier in the order yields: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second client for a while, and two clients are safe (the guard keeps the farthest node of a shard where it is, and a client follows the greatest attempt it sees).
 
-This module checks only that the role settles. What the protocol does while one client stops and another takes over is checked in `../sysmodel` (its `Replace` action).
+This module checks only that the role settles. What the protocol does while one client stops and another takes over is checked in `../integrated` (its `TakeOver`, `EarlyTakeOver` and `Yield` actions, in the world `r-g2n4`).
 
 ## The model
 

@@ -1,15 +1,14 @@
-// A request's client (Polling, Assign, the common checkpoint, what the records say told on, the tokens handed on). Like
-// a node's protocol it does no I/O and reads no clock. Its things: what it knows of the nodes and how it asks them
-// (node_view.h), its decision (decisions.h), the tokens it collects (CollectedTokens) and the common checkpoint
-// (common_checkpoint.h, the nodes' type too). Client is the client itself: it takes the events, decides in its period in
-// their order, and alone sends and logs. It decides nothing of where a shard's state comes from: each node does that
-// itself (the hold rule, protocol/node/hold_rule.h); the client tells the nodes what the records say that their
-// neighbours do not hear.
+// A request's client (Polling, Assign, Recompute, the tokens handed on): the one place where the two decisions are made.
+// Like a node's protocol it does no I/O and reads no clock. Its things: what it knows of the nodes and how it asks them
+// (node_view.h), the two decisions (decisions.h), the tokens it collects (CollectedTokens) and the common checkpoint it
+// tells. Client is the client itself: it takes the events, decides in its period in their order, and alone sends and
+// logs.
 //
 // It is a role a node takes on (protocol/succession.h): it begins from what that node has of the request (ClientStart:
-// the request and its tokens, the common checkpoint, which every node holds), and its device ends it when its node
-// yields to a client before it in the order, or once it is done (told_done). It does not know whether it is the only
-// one: two clients' assignments are kept safe by the nodes' guard.
+// the request and its tokens, the attempt, the common checkpoint, which every node holds), and its
+// device ends it when its node yields to a client before it in the order, or once it is done (told_done). It does not
+// know whether it is the only one: a client that sees a greater attempt of its request than its own (another client's
+// doing) follows it, and two clients' assignments are kept safe by the nodes' guard.
 //
 //   Polling: every poll period it polls every node for its record. What it has of each node is one view: the node's
 //       newest record (one told later in the node's life or in a later life replaces it, never an older one)
@@ -17,20 +16,19 @@
 //       there while heard of within gone_ms. Of a node it has not heard from for two poll periods it asks the
 //       node's neighbours in its polls (ask_neighbours): one that heard from it within gone_ms keeps it there,
 //       its questions go through those first, and the record they have of it is taken when newer. Every decision
-//       (Assign, the common checkpoint) is made on the newest records of the nodes that are there, and only in a
-//       period in which some node answered its latest poll (one that hears no node is the one cut off). A node not
-//       heard of for two poll periods is quiet: a decision that rests on what it says waits until it is heard of again
-//       or gone. A node gone is polled, and asked of, every 2, 4, 8 ... periods up to backoff_max, every period again
-//       once anyone hears it. Each poll tells the node its place in the order of succession, as the client's view has
-//       the nodes that can be spared (succession_places), carries it the tokens from the first its record says it
-//       lacks, and tells it the steps whose tokens the client has collected
+//       (Assign, Recompute, the common checkpoint, the start) is made on the newest records of the nodes that are
+//       there, and only in a period in which some node answered its latest poll (one that hears no node is the one cut
+//       off). A node not heard of for two poll periods is quiet: a decision that rests on what it says waits until it
+//       is heard of again or gone. A node gone is polled, and
+//       asked of, every 2, 4, 8 ... periods up to backoff_max, every period again once anyone hears it. Each poll
+//       tells the node its place in the order of succession, as the client's view has the nodes that can be spared
+//       (succession_places), and carries it the tokens from the first its record says it lacks
 //   The tokens: those the last stage pushes it, each handed on to the requester as it comes in order; those it lacks
 //       pulled by name
-//   Tell the holders: in its poll to a node it tells the holders it counts of the node's shard's checkpoints from the
-//       common checkpoint on (any_holder)
-//   Told on: in every poll, what the records of every node say that a node's neighbours do not hear: each stage's
-//       least step its shards use the values after and farthest front (StageFronts), the shards that must start over
-//       (NodeView::compute_stage_fronts_and_shards_must_start_over)
+//   Tell the holders: in its poll to a node whose record has no state of the request in this attempt, it tells the
+//       nodes whose records say they hold the node's shard's checkpoint at the attempt's start (Get)
+//   The window: every poll tells the least of the shards' fronts in this attempt, as its view has them, and the last
+//       stage's step in this attempt it knows (Keep)
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -40,7 +38,6 @@
 #include "protocol/client/decisions.h"
 #include "protocol/client/node_view.h"
 #include "protocol/collected_tokens.h"
-#include "protocol/common_checkpoint.h"
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
@@ -53,7 +50,7 @@ class Client {
 public:
 	struct Recomputation {
 		uint64_t t;
-		std::vector<int> shards;	// the shards without a usable state
+		std::vector<int> shards;	// the shards stuck
 		uint64_t attempt;		// the new attempt
 	};
 	// what it did, for the simulation and the runtime's output: nothing is decided by them
@@ -90,7 +87,7 @@ public:
 	const NodeView &nodes() const { return nodes_; }
 	const PollSchedule &polls() const { return polls_; }
 	const Assignments &assignments() const { return assignments_; }
-	const CommonCheckpoint &common() const { return common_; }	// the one it tells the nodes in this attempt
+	int32_t common() const { return common_; }	// the common checkpoint it tells the nodes
 	const Counts &counts() const { return counts_; }
 	bool done() const { return tokens_.done(); }
 	// it has said it has every token (POLL_DONE), and every node not gone has answered since
@@ -106,7 +103,8 @@ public:
 					// has no usable state, whatever the others have and whether or not tokens
 					// are still coming; and it assigns any node to a shard, a shard's
 					// lowest-numbered good one too
-		std::function<bool(const std::vector<int> &)> on_recompute;	// before the attempt goes up; false: not now
+		// before the attempt goes up, with the attempt it begins; false: not now
+		std::function<bool(const std::vector<int> &, uint64_t)> on_recompute;
 		bool hold_done = false;	// its polls do not say it has every token (POLL_DONE) until this is false again
 	} simulation;
 
@@ -123,7 +121,7 @@ private:
 
 	// What it does: a message as it came (via: the node that passed it on, -1: none), a record, a token or a pull; the
 	// tokens handed on to the requester; the period's decisions in their order; the tokens it lacks pulled; a greater
-	// attempt followed; Assign; Recompute when it is due, and the step it starts from; the poll
+	// attempt followed; Assign; Recompute when it is due, from its start; the poll
 	void handle(Msg &&m, int via);
 	void record_msg(const Msg &m, int src);
 	void token_msg(const Msg &m, int src);
@@ -133,6 +131,8 @@ private:
 	void want();
 	void follow(uint64_t top);
 	void assign(ShardSummary &pic);
+	void recompute_if_due(const ShardSummary &pic);
+	void recompute(const std::vector<int> &shards, uint64_t attempt);
 	void poll();
 	std::vector<int> to_ask_of(const std::vector<char> &due) const;
 
@@ -142,16 +142,15 @@ private:
 	uint64_t now_ = 0;
 	uint64_t attempt_ = make_attempt(1, -1);
 	CollectedTokens tokens_;
-	int32_t tok_top_ = -1;		// Get's bound as its tokens tell it: the greatest step whose token it has, made in
-					// this attempt (the attempt's start when it begins)
+	int32_t tok_top_ = -1;		// the last stage's step as its tokens tell it: the greatest step whose token it has,
+					// made in this attempt (the attempt's start when it begins)
 	uint32_t done_poll_ = 0;
 	std::vector<int32_t> places_;	// by node: its place in the order of succession, told in the polls (-1: none)
 	NodeView nodes_;
 	PollSchedule polls_;
 	Assignments assignments_;
-	CommonCheckpoint common_;	// a recomputation sets it to the attempt's start; the level below (keep_level_below): the
-					// common checkpoint told before it in this attempt (at first the start): the nodes drop
-					// what is older (Drop)
+	int32_t common_ = -1;		// the common checkpoint: it only rises, a recomputation or another attempt followed
+					// leaves it; the nodes drop the checkpoints older than it but their attempt's start (Drop)
 	Counts counts_;
 };
 

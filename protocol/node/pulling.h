@@ -72,6 +72,7 @@ public:
 	bool dead_end(const NodeRequest &c, const ValueName &n) const;
 
 private:
+	bool value_dead_end(const NodeRequest &c, const ValueName &n) const;
 	// the evidence that a value is made (made)
 	bool counts_for(const NodeRequest &c, const ValueName &n, bool by_pushers, int x) const;
 	bool head_input_asked(const NodeRequest &c, const ValueName &n, bool by_pushers) const;

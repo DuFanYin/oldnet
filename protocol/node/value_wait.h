@@ -70,12 +70,12 @@ public:
 	// What goes, as what it is of goes. Of values: those of the state's steps up to done (a checkpoint stays: of no
 	// step of the node's)
 	void trim(int32_t done, const ValueRoles &r);
-	// the state goes: all (the checkpoints stay: of no attempt), else what is of the state (ValueRoles::of_state)
-	void state_dropped(bool all, const ValueRoles &r);
+	// the request is over: every value coming goes (the checkpoints go by themselves: Node::drop_checkpoints)
+	void drop_values();
 	// the head's input of the steps up to top, the last stage's (it has the token)
 	void trim_heads(int32_t top, const ValueRoles &r);
-	// the checkpoints of steps before `below`
-	void drop_checkpoints_below(int32_t below);
+	// the checkpoints of the steps the request no longer keeps
+	void drop_checkpoints(const CheckpointsKept &kept);
 	// a sum came: the partial sum p it stands for
 	void stood_for(const ValueName &p) { coming.erase(p); }
 	// all-reduce `allreduce` of step `step` has its sum: its partial sums and sums coming
@@ -164,8 +164,9 @@ private:
 
 enum PullReply : uint8_t {	// of a node that did not give a value pulled from it, as it says itself
 	NOT_YET = 1,		// it can still make it, or was never to make it
-	PASSED,			// it makes such values, its state is usable and beyond that value: not kept
-	NO_HOPE,		// it makes such values and has no usable state
+	PASSED,			// it makes such values and its state is beyond that value (usable or not): not kept, and
+				// not made again in this attempt
+	NO_HOPE,		// it makes such values and has no usable state, not beyond that value
 	HAS,			// it has it (NAME_HAVE): its pieces are pulled from one node that has it
 	COMING,			// ... and it is on its way from it (NAME_COMING)
 };
@@ -275,9 +276,9 @@ public:
 	{
 		return t_wide && clock.reached(std::max(t_wide, t_no) + wait);
 	}
-	// Value n is at a dead end: of the nodes that make it and can be pulled from, those with a usable state are all
-	// beyond it (at least one), and every other node that can be has answered too, none with the value. Then nobody
-	// has it and nobody will compute it again. Only a value that can be (ValueRoles::may_dead_end). there: the nodes
+	// Value n is at a dead end: every node that can have it and can be pulled from has answered, none with the value,
+	// and one at least of those that make it is beyond it. Then nobody has it, and its shard's front is past it: nobody
+	// makes it again in this attempt (a node of the shard behind the front takes the front's whole state). Only a value that can be (ValueRoles::may_dead_end). there: the nodes
 	// that can have it (Pulling::targets) that are there
 	bool dead_end(const ValueName &n, const std::vector<int> &there, const Directory &directory, const ValueRoles &r) const;
 	// Get: the checkpoint n pulled is at a dead end: every holder that is there (there) has said it has not (one that

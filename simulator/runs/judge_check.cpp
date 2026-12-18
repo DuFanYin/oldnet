@@ -5,10 +5,10 @@
 // links take a checkpoint's bytes and the copies ahead of it longer. The other checks' times: a datagram's trip,
 // its four links and the bursts ahead of it; a client's picture after a heal and of a node it assigns, the
 // protocol's periods, ticks and trips; a request computed once; all-reduces in slices where they save time. Then
-// runs: the largest checkpoint a run's storage holds is within the judge's; a checkpoint a node not a giver of its
-// shard stores counts for the shard's nodes as any_holder says, and one past Get's bound only for the fixed point
-// (Facts::held); a counterfactual (WorldEnvironment::frozen) ends no shard load; and across one-way faults a question
-// and its answer get where the relay settings let them (FakeNetwork::reach).
+// runs: the largest checkpoint a run's storage holds is within the judge's; in an attempt from a checkpoint, the
+// checkpoint of the start that any node stores counts for the shard's nodes without a state, and one of another step
+// does not (Facts::held); a counterfactual (WorldEnvironment::frozen) ends no shard load; and across one-way faults a
+// question and its answer get where the relay settings let them (FakeNetwork::reach).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -161,10 +161,10 @@ int check_judge()
 		      buf);
 		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
 		// through every stage; behind its 21 checkpoints' copies on two links (none in the prompt before its last
-		// step: chunks_kept 16; with 1, two more)
+		// step: one every checkpoint_every chunks, 8)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
 		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
-		const uint64_t ckpts = (M - 1) / o.set.chunks_kept + 1 + o.n_gen / o.set.checkpoint_every;
+		const uint64_t ckpts = (M - 1) / o.set.checkpoint_every + 1 + o.n_gen / o.set.checkpoint_every;
 		snprintf(buf, sizeof(buf), "a request computed once: %.1f s (%d chunks, %d tokens, %d stages), %llu checkpoints' copies %.2f s each",
 			 t.pass / 1e9, M, o.n_gen, o.G, (unsigned long long)ckpts, 2 * copies / (o.net.rate_mbit * 1e6));
 		check(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +
@@ -251,69 +251,55 @@ int check_judge()
 		snprintf(buf, sizeof(buf), "a run's largest checkpoint, %zu bytes, within the judge's %zu and over 90%% of it", largest, t.checkpoint);
 		check(largest <= t.checkpoint && largest > t.checkpoint * 0.9, buf);
 	}
-	{	// who holds a usable state (Facts::held): a checkpoint stored by a node that is not a giver of its shard by the
-		// layout counts for the shard's nodes with any_holder, not without; one past Get's bound (Facts::bound)
-		// does not count, though the fixed point's (unbounded) does. Every value kept past the request's last step:
-		// the kept line (kept_from) not past the checkpoint, the run's first, long behind the last stage at 120 s
-		std::string got;
-		int bad_held = 0;
-		for (bool give : { true, false }) {
-			SimulateOptions a = o;
-			a.set.any_holder = give;
-			a.set.chunks_kept = a.set.steps_kept = 1000;
-			std::unique_ptr<World> sim = build(a, 1);
-			sim->run_until(s_ns(120));	// checkpoints taken, the request not done
-			const int N = sim->lay.N;
-			const Facts f(*sim);
-			int x = -1, y = -1;
-			const CheckpointKey *key = nullptr;
-			for (int n = 0; n < N && !key; n++)
-				for (const auto &[k, f] : sim->nodes[n].store.flash)
-					if (std::get<0>(k) == 1 && !sim->lay.last_stage(std::get<1>(k)) && std::get<2>(k) >= 0) {
-						key = &k;
-						break;
-					}
-			if (!key) {
-				bad_held++;
-				got += "no checkpoint written; ";
-				continue;
-			}
+	{	// who holds a usable state (Facts::held): in an attempt from a checkpoint, a node of the shard with no state of
+		// the attempt takes the start's checkpoint from any node that runs, a giver of its shard by the layout or not,
+		// and none of another step
+		std::string got = "no checkpoint written";
+		bool ok = false;
+		std::unique_ptr<World> sim = build(o, 1);
+		sim->run_until(s_ns(120));	// checkpoints taken, the request not done
+		const int N = sim->lay.N;
+		const Facts f(*sim);
+		const CheckpointKey *key = nullptr;
+		for (int n = 0; n < N && !key; n++)
+			for (const auto &[k, c] : sim->nodes[n].store.flash)
+				if (std::get<0>(k) == 1 && !sim->lay.last_stage(std::get<1>(k)) && std::get<2>(k) >= 0) {
+					key = &k;
+					break;
+				}
+		if (key) {
 			const int q = std::get<1>(*key);
+			const int32_t step = std::get<2>(*key), other = step + 8;
+			int x = -1, y = -1;
 			for (int n = 0; n < N; n++)
 				if (f.on_shard(n) == q && x < 0)
 					x = n;
 				else if (sim->running(n) && f.on_shard(n) >= 0 && !sim->lay.gives_checkpoint(n, f.on_shard(n), q) && y < 0)
 					y = n;
-			auto r = sim->nodes[x].protocol->requests().find(1);
-			if (x < 0 || y < 0 || r == sim->nodes[x].protocol->requests().end()) {
-				bad_held++;
-				got += "no node to try; ";
-				continue;
+			auto r = x >= 0 ? sim->nodes[x].protocol->requests().find(1) : sim->nodes[0].protocol->requests().end();
+			got = "no node to try";
+			if (y >= 0 && x >= 0 && r != sim->nodes[x].protocol->requests().end()) {
+				const uint64_t attempt = make_attempt(attempt_count(r->second.attempt) + 1, step);
+				std::vector<char> bytes;
+				for (int n = 0; n < N && bytes.empty(); n++)
+					if (auto c = sim->nodes[n].store.flash.find(*key); c != sim->nodes[n].store.flash.end())
+						bytes = c->second.first;
+				sim->nodes[y].store.flash[CheckpointKey{ 1, q, step }] = { bytes, 0 };
+				sim->nodes[y].store.flash[CheckpointKey{ 1, q, other }] = { bytes, 0 };
+				auto has = [&](int32_t at) {
+					for (const Facts::UsableHolders &h : f.held(1, attempt))
+						if (h.kind == Facts::UsableHolders::GIVEN && h.node == x && h.from == y && h.step == at)
+							return true;
+					return false;
+				};
+				const bool start = has(step), past = has(other);
+				ok = start && !past;
+				got = "in an attempt from step " + std::to_string(step) + ", node " + std::to_string(y) + "'s X(" + std::to_string(q) + ", " +
+				      std::to_string(step) + ") " + (start ? "counts" : "does not") + " for node " + std::to_string(x) + ", its X(" +
+				      std::to_string(q) + ", " + std::to_string(other) + ") " + (past ? "counts" : "does not");
 			}
-			const uint64_t attempt = r->second.attempt;
-			const int32_t step = std::get<2>(*key), past = f.bound(1, attempt) + 8;
-			std::vector<char> bytes;
-			for (int n = 0; n < N; n++)
-				if (auto f = sim->nodes[n].store.flash.find(*key); f != sim->nodes[n].store.flash.end()) {
-					bytes = f->second.first;
-					break;
-				}
-			const CheckpointKey at{ 1, q, step }, beyond{ 1, q, past };
-			sim->nodes[y].store.flash[at] = { bytes, 0 };
-			sim->nodes[y].store.flash[beyond] = { bytes, 0 };
-			auto has = [&](bool bounded, int32_t s) {
-				for (const Facts::UsableHolders &h : f.held(1, attempt, bounded))
-					if (h.kind == Facts::UsableHolders::GIVEN && h.node == x && h.from == y && h.step == s)
-						return true;
-				return false;
-			};
-			const bool off = has(true, step), past_b = has(true, past), past_u = has(false, past);
-			bad_held += off != give || past_b || past_u != give;
-			got += std::string(give ? "any_holder" : "without it") + ": node " + std::to_string(y) + "'s X(" + std::to_string(q) + ", " +
-			       std::to_string(step) + ") " + (off ? "counts" : "does not") + ", past the bound " + (past_b ? "counts" : "does not") +
-			       ", unbounded " + (past_u ? "counts" : "does not") + (give ? "; " : "");
 		}
-		check(bad_held == 0, "who holds a usable state: " + got);
+		check(ok, "who holds a usable state: " + got);
 	}
 	{	// a counterfactual: the loads begun end in none (every node's home shard, read at once
 		// at the start), in the run itself in all

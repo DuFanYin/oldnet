@@ -35,7 +35,7 @@ Each request has a **client**. The client:
 
 1. takes the generated tokens as they come, and hands them on to the request's requester;
 2. regularly polls every node for its **record**, which says what the node is doing and what it holds; its polls carry the tokens to every node;
-3. makes the protocol's two decisions. If no node is working on some shard, the client **assigns** one. If some shard has lost the request's state, the client has the request **recomputed**.
+3. makes the protocol's two decisions. If no node is working on some shard, the client **assigns** one. If no node of some shard can go on, the client has the request **recomputed**.
 
 The client is a role, not a computer of its own. One node's device holds it beside its node, which leaves its shard for it. If that device fails, the next node in the request's order of succession takes the role over ([protocol.md](protocol.md#the-clients-role)): every node has what a client needs to begin, the request and its tokens. A run of S shards therefore needs at least S + 1 nodes.
 
@@ -140,13 +140,12 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 | `prompt_admission.h`, `prompt_admission.cpp` | how many requests stage 0 lets into their prompt at once (`PromptAdmission`) |
 | `own_record.h`, `own_record.cpp` | the node's own record, from where it is and each request, and telling it (`OwnRecord`) |
 | `pushers.h`, `pushers.cpp` | who pushes what a shard makes to whom, and whether a node is catching up, by the records (`pushes_by_record` and the rest) |
-| `evidence.h`, `need.h`, `need.cpp`, `hold_rule.h`, `drop_rule.h` | the integrated model's rules on what a node's evidence says of a request (`Evidence`): what is needed (`Need`), what a node holds and makes (`must_start_over`, `no_shard_must_start_over`, `step_toward_must_make_or_front`, `catch_up`), what it drops (`must_keep`, `cache_keeps`, `storage_keeps_checkpoint`). Pure: they include only the names and the values kept (`tests/layers.py`, `RULES`); tested against the model's definitions written out (`tests/protocol/rules.cpp`). The node reads them: it builds its evidence (`Node::build_evidence`), concludes where its state comes from (`Node::conclude_recovery`), steps only where they allow (`Node::step_allowed`), and drops what is not needed (`Node::drop_unneeded_values`) |
 | `node_request.h`, `node_request.cpp` | a request on a node (`NodeRequest`): its things, its attempt, its clients, and the conclusions that read several of its things: where its state comes from, what it waits for |
 | `request_clients.h` | a request's clients as a node knows them (`RequestClients`): when one was last heard of, the age the node's messages pass on, the request's expiry, the clients heard here; the node's place in the order of succession, and when it takes the role over |
 | `state_recovery.h`, `state_recovery.cpp` | a request's state across faults: the checkpoint taken and its copies (`Checkpointing`), a whole state given and asked for, both sides (`StateTransfer`), where its own state comes from (`StateRecovery`) |
 | `step_computation.h`, `step_computation.cpp` | a request's steps: its shape (`RequestShape`), the shard's state and the snapshot being taken of it (`ShardState`), the step being computed and its all-reduces (`StepComputation`, `AllreducePlan`), the head's rows (`HeadRows`) |
 | `kept_values.h`, `kept_values.cpp` | what it keeps of a request: its values and tokens (`KeptValues`) and where each value went (`ValueDestinations`), promises (`Promises`), receivers shown late (`LateReceivers`) |
-| `peer_records.h`, `peer_records.cpp` | the others' records of a request, and the last stage's step (`PeerRecords`) |
+| `peer_records.h`, `peer_records.cpp` | the others' records of a request, the last stage's step, and the least of the shards' fronts (`PeerRecords`) |
 | `peer_arrivals.h`, `peer_arrivals.cpp` | what came straight from the others in a request: how far each has made, this stage's all-reduces told, who asked for a state (`PeerArrivals`) |
 | `value_wait.h`, `value_wait.cpp` | what a request waits for: values coming in pieces (`IncomingValues`), the nodes asked (`AskedPeers`), the wait and its missing values (`ValueWait`, `MissingValue`) |
 | `membership.h`, `membership.cpp` | where the node is: its shard (none while its device holds a client) and the shard whose weights it has, an assignment's checks, loading, whether it can be spared for a client's role (`Membership`) |
@@ -165,7 +164,7 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 |---|---|
 | `client.h`, `client.cpp` | a request's client, the core (`Client`): the events, polling (each poll with the node's place and the tokens it lacks), the two decisions, handing the tokens on to the requester, sending |
 | `decisions.h`, `decisions.cpp` | the two decisions: each period's summary of the shards from its view, on which Recompute decides (`ShardSummary`), and the assignments sent (`Assignments`) |
-| `node_view.h`, `node_view.cpp` | what the client has of the nodes (`NodeView`) and a period's view of them (`View`), the dead ends it remembers (`RememberedDeadEnds`), when it polls each node (`PollSchedule`) |
+| `node_view.h`, `node_view.cpp` | what the client has of the nodes (`NodeView`) and a period's view of them (`View`), when it polls each node and the holders its polls tell (`PollSchedule`) |
 
 #### protocol/requester/: a request's requester
 
@@ -183,7 +182,7 @@ A node is its things, four rules and a core ([protocol.md](protocol.md#what-is-o
 
 | file | what |
 |---|---|
-| `common_checkpoint.h` | the common checkpoint and the level below it (`CommonCheckpoint`), a node's and the client's alike |
+| `common_checkpoint.h` | the checkpoints a recomputation may start from (`CheckpointsKept`: the common checkpoint and after it, and the attempt's start), a node's and the client's alike |
 | `succession.h`, `succession.cpp` | who holds a request's client: the order of succession, a node's place, the poll round |
 | `collected_tokens.h`, `collected_tokens.cpp` | the tokens collected, by number, and when each came (`CollectedTokens`), the client's and the requester's |
 | `io.h` | what the protocol needs from outside: the network (`NodeNetwork`), the compute (`ComputeSide`), the storage (`NodeStorage`), the device that holds clients (`ClientRoleHost`) |
@@ -245,15 +244,15 @@ The simulator is in three layers, each a folder that uses only the ones before i
 | `rng.h` | random draws, all from the run's seed |
 | `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
 | `fake_network.h`, `fake_network.cpp` | the simulated network: links, switches, connections, and faults on them |
-| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, what watches the run (`Watcher`), and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
+| `world_environment.h`, `world_environment.cpp` | what the world's parts stand on: the run's time, record, configuration and reference requests, and a node's machine (its power, its process's lives, its one core and the protocol's events in their turns of it) |
 | `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
 | `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
-| `world.h`, `world.cpp` | the world: every device and requester on the network, the faults' operations |
+| `world.h`, `world.cpp` | the world: every device and requester on the network, the faults' operations, and what watches it |
 
 | `judge/` | what |
 |---|---|
 | `facts.h`, `facts.cpp` | the judge's facts of a world: who holds a usable state, the fixed point, the judge's times |
-| `judge.h`, `judge.cpp` | the judge as a run goes: each recomputation, each assignment, each step a node makes (two faults apart none is made twice: the model's `NoRedo`; a run says `redo` when one is), every second |
+| `judge.h`, `judge.cpp` | the judge as a run goes: each recomputation, each assignment, every second |
 | `invariants.cpp` | the checks at the end of a run |
 
 | `runs/` | what |

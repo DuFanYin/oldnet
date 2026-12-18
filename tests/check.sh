@@ -18,7 +18,8 @@
 #             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
 #             die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
-#             five that live on are one a shard and one for the client's role, which a node takes on)
+#             five that live on are one a shard and one for the client's role, which a node takes on; so one request:
+#             two requests' orders put their clients on two devices, and five nodes are then one short)
 ulimit -c 0
 set -u
 model=0 local=0 P=6 args=()
@@ -145,16 +146,17 @@ if [ $model -eq 1 ]; then
 	fi
 fi
 
-# a run passes when it exits 0 and says PASS: every request got the reference's tokens; and when the second
-# argument is not empty, a node's log says it (what the run is there to show)
+# local_run <step> <says> <prompts> <run's arguments>: a run of the prompts (a request each) passes when it exits 0
+# and says PASS: every request got the reference's tokens; and when `says` is not empty, a node's log says it (what
+# the run is there to show)
 local_run() {
-	local step=$1 says=$2
-	shift 2
+	local step=$1 says=$2 prompts=$3
+	shift 3
 	if [ $built -ne 1 ]; then
 		say "$step" FAIL "not built"
 		return
 	fi
-	uv run -m experiments.run --stages 2 --P 2 --prompt p0 --prompt long0:150 --n-gen 32 "$@" > "$O/$step.out" 2>&1
+	uv run -m experiments.run --stages 2 --P 2 $prompts --n-gen 32 "$@" > "$O/$step.out" 2>&1
 	local rc=$?
 	local dir
 	dir=$(sed -n 's/^PASS: \([^ ]*\).*/\1/p' "$O/$step.out" | head -1)
@@ -167,10 +169,11 @@ local_run() {
 	fi
 }
 if [ $local -eq 1 ]; then
-	local_run local-a "" --replicas 2 --node-mem fits:1
-	local_run local-b "" --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
-	local_run local-c "" --nodes 9 --fault kill:1@2 --storage-mbs 200
-	local_run local-d "the tables' rows read from the nodes that hold them" --nodes 11 --store 2 \
+	two="--prompt p0 --prompt long0:150"
+	local_run local-a "" "$two" --replicas 2 --node-mem fits:1
+	local_run local-b "" "$two" --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
+	local_run local-c "" "$two" --nodes 9 --fault kill:1@2 --storage-mbs 200
+	local_run local-d "the tables' rows read from the nodes that hold them" "--prompt p0" --nodes 11 --store 2 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
 fi
 

@@ -66,9 +66,9 @@ void IncomingValues::trim(int32_t done, const ValueRoles &r)
 	std::erase_if(coming, [&](const auto &k) { return k.first.kind != V_CHECKPOINT && r.of_state(k.first) && k.first.step <= done; });
 }
 
-void IncomingValues::state_dropped(bool all, const ValueRoles &r)
+void IncomingValues::drop_values()
 {
-	std::erase_if(coming, [&](const auto &k) { return k.first.kind != V_CHECKPOINT && (all || r.of_state(k.first)); });
+	std::erase_if(coming, [&](const auto &k) { return k.first.kind != V_CHECKPOINT; });
 }
 
 void IncomingValues::trim_heads(int32_t top, const ValueRoles &r)
@@ -76,9 +76,9 @@ void IncomingValues::trim_heads(int32_t top, const ValueRoles &r)
 	std::erase_if(coming, [&](const auto &k) { return r.head_input(k.first) && k.first.step <= top; });
 }
 
-void IncomingValues::drop_checkpoints_below(int32_t below)
+void IncomingValues::drop_checkpoints(const CheckpointsKept &kept)
 {
-	std::erase_if(coming, [&](const auto &k) { return k.first.kind == V_CHECKPOINT && k.first.step < below; });
+	std::erase_if(coming, [&](const auto &k) { return k.first.kind == V_CHECKPOINT && !kept.keeps(k.first.step); });
 }
 
 void IncomingValues::allreduce_done(int32_t step, uint32_t allreduce)
@@ -163,12 +163,7 @@ bool ValueWait::dead_end(const ValueName &n, const std::vector<int> &there, cons
 		auto a = m->answers.find(x);
 		if (a == m->answers.end() || a->second == HAS || a->second == COMING)
 			return false;
-		if (!r.makes(directory[x].shard, n))
-			continue;
-		if (a->second == PASSED)
-			passed = true;
-		else if (a->second != NO_HOPE)
-			return false;
+		passed = passed || (a->second == PASSED && r.makes(directory[x].shard, n));
 	}
 	return passed;
 }

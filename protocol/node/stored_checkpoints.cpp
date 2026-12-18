@@ -124,15 +124,15 @@ void StoredCheckpoints::forget(uint32_t req, int32_t q, int32_t step)
 		held.erase(it);
 }
 
-void StoredCheckpoints::drop_below(uint32_t req, int32_t below)
+void StoredCheckpoints::drop(uint32_t req, const CheckpointsKept &kept)
 {
-	transport.up.unsend(req, below);
-	transport.up.forget_checkpoints(req, below);
+	transport.up.unsend(req, kept);
+	transport.up.forget_checkpoints(req, kept);
 	auto it = held.find(req);
 	if (it == held.end())
 		return;
 	for (auto s = it->second.begin(); s != it->second.end();) {
-		if (s->first.second < below) {
+		if (!kept.keeps(s->first.second)) {
 			store.checkpoint_drop(req, s->first.first, s->first.second);
 			s = it->second.erase(s);
 		} else
@@ -140,20 +140,6 @@ void StoredCheckpoints::drop_below(uint32_t req, int32_t below)
 	}
 	if (it->second.empty())
 		held.erase(it);
-}
-
-void StoredCheckpoints::drop_shard(int32_t q)
-{
-	for (auto it = held.begin(); it != held.end();) {
-		for (auto s = it->second.begin(); s != it->second.end();) {
-			if (s->first.first == q) {
-				store.checkpoint_drop(it->first, q, s->first.second);
-				s = it->second.erase(s);
-			} else
-				++s;
-		}
-		it = it->second.empty() ? held.erase(it) : std::next(it);
-	}
 }
 
 void StoredCheckpoints::expire(const std::function<bool(uint32_t)> &known)

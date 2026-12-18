@@ -1,11 +1,11 @@
 // Who holds a request's client (docs/protocol.md, "The client's role"). The client is a role a node takes on: the node
 // leaves its shard and its device holds the client (endpoint Layout::client_of), whose state is only what it rebuilds
-// from the nodes (the request and its tokens, the attempt, the common checkpoint and the level below: every node holds
-// them). The nodes are in one order for each request, fixed by its number (succession_before). A node that can be
-// spared from its shard (Membership::spare: another node of it stays, by the guard's rule, stayers_of) and hears
-// of no client takes the role over once it has waited its place among such nodes times a poll round
-// (RequestClients::takes_over_at), so that by then the first poll of one before it has reached it; a client that
-// hears of one before it in the order yields (Node::poll_msg). A wrong judgement makes two clients for a while, which is
+// from the nodes (the request and its tokens, the attempt, the common checkpoint: every node holds them). The nodes are
+// in one order for each request, fixed by its number (succession_before). A node that can be spared from its shard
+// (Membership::spare: another node of it stays, by the guard's rule, stayers_of) and hears of no client takes the role
+// over once it has waited its place among such nodes times a poll round (RequestClients::takes_over_at), so that by
+// then the first poll of one before it has reached it; a client that hears of one before it in the order yields
+// (Node::poll_msg). A wrong judgement makes two clients for a while, which is
 // safe: a node leaves its shard only for one farther on than itself, and a client follows the greatest attempt it sees.
 // Shared by the node, which takes the role over and yields it, and the client, which tells each node its place.
 #pragma once

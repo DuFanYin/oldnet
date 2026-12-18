@@ -255,17 +255,13 @@ bool PullServing::give_state(const NodeRequest &c, const PullItem &w, const Retu
 	return true;
 }
 
-// A whole state asked for, Z(q, i) with every token it has and the values it made (transfer_values), packed once
-// (data): in pieces behind everything else this node sends, to each node that asked, the way its ask came; each told at
-// once that it is on its way, and until when. A copy of its own (ValueName::copy): what the node has by now may differ
-// from what an earlier copy of the step carries (the tokens and the head's rows it has made since), and a node that
-// asked for that one may still be putting it together. Its number is one none of this step's copies whose bytes are
-// still here has; one whose bytes are gone is no longer given, and its pieces go at its takers when nothing more of them
-// comes (BulkPulling::review_pieces) long before 256 more copies are packed (Uplink::next_copy)
+// A whole state asked for, Z(q, i), the state alone, packed once (data): in pieces behind everything else this node
+// sends, to each node that asked, the way its ask came; each told at once that it is on its way, and until when. Packed
+// again of the same step, it is the same bytes: its pieces make one with an earlier copy's of this node
 void PullServing::give_snapshot(NodeRequest &c, std::vector<char> &&packed)
 {
 	const uint64_t now = node.now();
-	const ValueName n = transport.up.next_copy(c.id, ValueName{ V_STATE, 0, node.shard, c.state.done() });
+	const ValueName n{ V_STATE, 0, node.shard, c.state.done() };
 	auto data = std::make_shared<const std::vector<char>>(std::move(packed));
 	transport.up.keep(c.id, n, data);
 	Msg m = transport.msg(K_STATE, c.id, c.attempt, c.clients.age(now));

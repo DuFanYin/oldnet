@@ -5,7 +5,7 @@ TLA+ specifications of the protocol.
 ## Layout
 
 - `ideal/Ideal.tla`: the top-level specification. It says only what the requester of a request may observe: its tokens, in order, each equal to the reference token, and (given a world that stays feasible) all of them. Every specification of the protocol is to refine it.
-- `sysmodel/`: the current protocol at the abstraction of the exhaustive checker (no time and no messages, only the order of events), translated from that checker so that both explore the same states. `sysmodel/SysProps.tla` adds the properties (safety, liveness under a feasible world) and the refinement of `Ideal`, each with a broken variant that is caught.
+- `integrated/Integrated.tla`: the protocol, one request as a graph of named values, with faults, the client's two decisions (assign, recompute) and the window of kept values, in one model with no exceptions (no time and no messages, only the order of events). It checks safety, liveness under a feasible world and the refinement of `Ideal`, and each rule has a broken variant that is caught ([integrated/README.md](integrated/README.md)).
 - `succession/Succession.tla`: which node holds the client's role. A node takes the role over when it no longer hears a client and none before it in the request's order holds it, and a client yields to one before it; with a network that cuts and heals, and nodes that stop, there is in the end one client exactly, once the world stays feasible (a client node and a full set of compute nodes up). Each rule has a broken variant that is caught.
 - `toy/PullOne.tla`: a toy to try the tools on.
 

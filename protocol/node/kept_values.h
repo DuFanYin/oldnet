@@ -128,13 +128,6 @@ public:
 		auto it = ys.find(i);
 		return it == ys.end() ? NO_TOKEN : it->second.token;
 	}
-	// the steps a value of step `step`, of T tokens, is kept: a prompt's chunk chunks_kept, the rest steps_kept (M: the
-	// prompt's steps; not known, -1: by its tokens)
-	static int keep_of(int32_t step, int T, int32_t M, const Settings &set)
-	{
-		const bool chunk = M >= 0 ? step < M : T > 1;
-		return chunk ? set.chunks_kept : set.steps_kept;
-	}
 
 	// The token of step `step` came, or this node made it (mine), known in attempt `made` to have been done by the last
 	// stage (0: not known), in the request's attempt `attempt`: kept for the whole request. It is news when the last stage
@@ -149,10 +142,6 @@ public:
 	// Value n came whole in m (its bytes taken), now: kept, in place of one it had. A sum takes the place of the partial
 	// sums of the other shards it stands for, which go: they are returned (on shard `shard`)
 	std::vector<ValueName> came(const ValueName &n, Msg &&m, uint64_t now, const ValueRoles &r, int32_t shard);
-	// transfer_values: the values a whole state's giver made and kept, of the steps up to `step`, as made here now: given
-	// when pulled as their maker would (Keep), dropped as its own are (Node::drop_unneeded_values); one it has already
-	// stays
-	void values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now);
 	// value n, in place of one it had
 	const Value &keep(const ValueName &n, Value &&v) { return put(n, std::move(v)); }
 	// value n, unless it has one: then that one stays (false)
@@ -168,6 +157,10 @@ public:
 	// the bytes of the values it holds, and the least step of one (INT32_MAX: none): kept as values come and go (every
 	// event asks them, and a walk over the values grows with what a node keeps: Node::measure)
 	uint64_t bytes() const { return bytes_; }
+	// of the values it made and holds (a sum: every node of its stage makes it), but the head's partial sums and sums,
+	// each kind and `at` (a stage's, or a partial sum's shard) with how many: kept as values come and go (the node's
+	// record says the stages they are of, OwnRecord::kept_stages)
+	const std::map<std::pair<uint8_t, int32_t>, size_t> &made_of() const { return made_of_; }
 	int32_t first_step() const { return steps_.empty() ? INT32_MAX : steps_.begin()->first; }
 	// The values watched: those the step being computed gathers at an all-reduce and makes of them (StepComputation's
 	// plan; all of one step and all-reduce, a name there more than once where one segment's output is the next one's
@@ -189,31 +182,13 @@ public:
 	// and when it went out, the sum was too; unless the sum was pushed itself (or p is gone)
 	void carry_pushes(const ValueName &n, const ValueName &p);
 
-	// Keep: the values of the steps up to `last` (all: INT32_MAX) that f(name, value) says go, gone (the drop rule:
-	// Node::drop_unneeded_values)
-	template <class F> void drop_matching(F &&f, int32_t last = INT32_MAX)
-	{
-		for (auto s = steps_.begin(); s != steps_.end() && s->first <= last;) {
-			Step &t = s->second;
-			size_t kept = 0;
-			for (size_t k = 0; k < t.names.size(); k++) {
-				if (f(t.names[k], *t.vals[k])) {
-					counted_out(t.names[k], *t.vals[k]);
-					continue;
-				}
-				if (kept != k) {
-					t.names[kept] = t.names[k];
-					t.vals[kept] = std::move(t.vals[k]);
-				}
-				kept++;
-			}
-			t.names.resize(kept);
-			t.vals.resize(kept);
-			s = kept ? std::next(s) : steps_.erase(s);
-		}
-	}
-	// the state goes: all values, else those of the state (ValueRoles::of_state)
-	void state_dropped(bool all, const ValueRoles &r);
+	// Keep (the window): what goes, by the least of the shards' fronts (least_front) and the step this node works from
+	// (done: its state's, or with none the start's it takes; M: the prompt's steps) (kept_values.cpp tells what)
+	void trim(int32_t least_front, int32_t done, int32_t M, const ValueRoles &r, const Settings &set);
+	// the head's values of no state, by the last stage's steps alone (on a node of a stage before the last)
+	void trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set);
+	// every value goes (its tokens stay): a new attempt, or the request over
+	void drop_values();
 	// all-reduce `allreduce` of step `step` has its sum here: the other shards' partial sums of it go, and shard
 	// `shard`'s own of every other all-reduce (its own of this one stays until the next has its sum); on a node of a
 	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own)
@@ -239,12 +214,35 @@ private:
 	std::vector<ValueName> hidden_;		// the names of what the stages hand on (V_HIDDEN), in name order: by
 						// stage, then step (first_hidden: across the steps, which the values
 						// are kept by)
+	std::map<std::pair<uint8_t, int32_t>, size_t> made_of_;	// made_of
 	Value &kept(const ValueName &n) { return const_cast<Value &>(at(n)); }	// value n, which it has, to change
-	// every value goes in and out through these, which count it (count_, bytes_), say it of the values watched and
-	// keep hidden_
+	// every value goes in and out through these, which count it (count_, bytes_, made_of_), say it of the values
+	// watched and keep hidden_
 	void counted_in(const ValueName &n, const Value &v);
 	void counted_out(const ValueName &n, const Value &v);
 	const Value &put(const ValueName &n, Value &&v);
+	// the values of the steps up to `last` (all: INT32_MAX) that f(name, value) says go, gone
+	template <class F> void erase_where(F &&f, int32_t last = INT32_MAX)
+	{
+		for (auto s = steps_.begin(); s != steps_.end() && s->first <= last;) {
+			Step &t = s->second;
+			size_t kept = 0;
+			for (size_t k = 0; k < t.names.size(); k++) {
+				if (f(t.names[k], *t.vals[k])) {
+					counted_out(t.names[k], *t.vals[k]);
+					continue;
+				}
+				if (kept != k) {
+					t.names[kept] = t.names[k];
+					t.vals[kept] = std::move(t.vals[k]);
+				}
+				kept++;
+			}
+			t.names.resize(kept);
+			t.vals.resize(kept);
+			s = kept ? std::next(s) : steps_.erase(s);
+		}
+	}
 };
 
 // The promises (Promises): the nodes that asked about a value this node makes, before it made it, while on its way to

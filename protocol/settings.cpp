@@ -49,9 +49,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		}
 	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "assign_guard", &s.assign_guard },
 			    B{ "direct_both_ways", &s.direct_both_ways }, B{ "ask_neighbours", &s.ask_neighbours },
-			    B{ "empty_checkpoint", &s.empty_checkpoint }, B{ "any_holder", &s.any_holder },
-			    B{ "keep_level_below", &s.keep_level_below }, B{ "stuck_recovers", &s.stuck_recovers },
-			    B{ "transfer_values", &s.transfer_values }, B{ "prompt_checkpoints", &s.prompt_checkpoints } })
+			    B{ "prompt_checkpoints", &s.prompt_checkpoints } })
 		if (name == d.n) {
 			if (!sw)
 				return false;
@@ -59,15 +57,6 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			return true;
 		}
 	return false;
-}
-
-// any_holder has Recompute count what a node whose state cannot go on would take (stuck_recovers): without it the client
-// would count a state no node takes
-const char *settings_conflict(const Settings &s)
-{
-	if (s.any_holder && !s.stuck_recovers)
-		return "any_holder needs stuck_recovers";
-	return nullptr;
 }
 
 }	// namespace protocol

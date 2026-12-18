@@ -87,8 +87,6 @@ ORDER = {
         # a request's things: a value's life (waited for, how far the others are, kept), the state chain, its clients
         "value_wait", "peer_arrivals", "peer_records", "kept_values", "step_computation", "state_recovery",
         "request_clients", "node_request",
-        # the rules: what the evidence says, what is needed, what a node holds and makes, what it drops (RULES)
-        "evidence", "need", "hold_rule", "drop_rule",
         # what reads every part of a request: getting there (who pushes), evidence (the node's own record)
         "pushers", "own_record", "prompt_admission",
         # the rules: getting there (pushing), a value's life (serving pulls, pulling)
@@ -103,11 +101,6 @@ ORDER = {
     "simulator/runs": ("simulate", "options", "faults", "run", "suite", "random", "odds", "net_check", "judge_check",
                        "main"),
 }
-
-# The rules of protocol/node are pure: they read what they are given (the evidence, the values kept, the names of
-# values) and include nothing that acts (transport, the compute side, storage, the core): those include them
-RULES = ("evidence", "need", "hold_rule", "drop_rule")
-RULES_READ = RULES + ("value_roles", "kept_values")
 
 
 def folder(path):
@@ -147,9 +140,6 @@ def main():
                     bad.append(f"{src}:{k}: {mine}/ includes {m.group(1)} ({to}/)")
                 elif to == mine and mine in ORDER and (why := misplaced(src, mine, m.group(1))):
                     bad.append(f"{src}:{k}: {why}")
-                elif (mine == "protocol/node" and to == mine and Path(src).stem in RULES
-                      and Path(m.group(1)).stem not in RULES_READ):
-                    bad.append(f"{src}:{k}: a rule includes {m.group(1)}, which acts (RULES)")
     raw = wire_fields()
     for b in bad + raw:
         print(b)

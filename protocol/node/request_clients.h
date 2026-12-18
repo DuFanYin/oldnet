@@ -19,8 +19,8 @@ public:
 	// a request this node knows from now on: its clients last heard of `since` (now, or what the message that told
 	// of it says); at the request's start if it came from its requester (no client can have begun: start); its place
 	// in the request's order of succession as the layout gives it (layout_place), until a client tells it one
-	explicit RequestClients(uint64_t since = 0, int32_t place = 0, bool from_requester = false)
-		: last_(since), place_(place), heard_requester_only_(from_requester)
+	explicit RequestClients(uint64_t since = 0, int32_t place = 0, bool start = false)
+		: last_(since), place_(place), start_(start)
 	{
 	}
 
@@ -28,7 +28,7 @@ public:
 	void heard_from(int client, uint64_t now)
 	{
 		heard_[client] = now;
-		heard_requester_only_ = false;
+		start_ = false;
 	}
 	// a message says a client was heard of at `seen` (by this node, or by the node that passed it on): never older
 	void heard_of(uint64_t seen) { last_ = std::max(last_, seen); }
@@ -40,8 +40,6 @@ public:
 	}
 
 	uint64_t last() const { return last_; }
-	// the request came from its requester, and no client of it has been heard here since: it is at its start
-	bool heard_requester_only() const { return heard_requester_only_; }
 	// how long ago, in seconds and rounded up, a client was last heard of: what a message from this node says of the
 	// request (MsgHeader::age)
 	uint16_t age(uint64_t now) const
@@ -57,7 +55,7 @@ public:
 	// (round_ns). A node cut off from the client but hearing of it through others (heard_of) never does.
 	uint64_t takes_over_at(uint64_t gone_ns, uint64_t round_ns) const
 	{
-		return last_ + (heard_requester_only_ && place_ == 0 ? 0 : gone_ns) + (uint64_t)place_ * round_ns;
+		return last_ + (start_ && place_ == 0 ? 0 : gone_ns) + (uint64_t)place_ * round_ns;
 	}
 	// the clients this node heard itself within `within` of now, by number
 	std::vector<int> heard_within(uint64_t now, uint64_t within) const
@@ -73,7 +71,7 @@ private:
 	uint64_t last_;
 	std::map<int, uint64_t> heard_;
 	int32_t place_;
-	bool heard_requester_only_;
+	bool start_;
 };
 
 }	// namespace protocol

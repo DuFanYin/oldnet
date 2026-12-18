@@ -53,7 +53,6 @@ struct RunResult {
 	uint64_t clients = 0;		// the clients the requests had, all of them (a take-over: one more)
 	uint64_t rows_remote = 0;	// steps whose rows of the tables came from another node (FakeCompute::rows_ns)
 	double bytes = 0;		// delivered (a value's pieces are messages each)
-	uint64_t redo = 0;		// steps a node made again with no fault in between (Judge::made: the model's NoRedo)
 };
 
 bool parse(SimulateOptions &o, const std::vector<std::string> &args);			// options.cpp

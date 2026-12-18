@@ -1,18 +1,14 @@
 // What a request's client knows of the nodes and how it asks them (Polling and the view; docs/protocol.md): what it has
-// of each node (NodeView), the dead ends it found in their records (RememberedDeadEnds), and when it polls each node and
-// what its polls told (PollSchedule). Like a request's things on a node (node_request.h), each holds its own state,
-// which only its methods write, reads what it is given and sends nothing; the client (client.h) calls them, sends and
-// logs. Each reads only those before it here.
+// of each node (NodeView), and when it polls each node and whom its polls tell of (PollSchedule). Like a request's
+// things on a node (node_request.h), each holds its own state, which only its methods write, reads what it is given and
+// sends nothing; the client (client.h) calls them, sends and logs. Each reads only those before it here.
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
-#include <set>
-#include <utility>
 #include <vector>
 
-#include "protocol/common_checkpoint.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
 #include "protocol/relay.h"
@@ -103,12 +99,15 @@ public:
 
 	// Polling: the view, the newest record of each node that is there
 	View view(uint64_t now) const;
-	// The holders: by step, the nodes in the view that hold a checkpoint of shard q, written or not
-	std::map<int32_t, std::set<int>> holders_of(int q, const View &v) const;
-	// What the client tells on in its polls (PollData): of each stage, the least step its shards use the values after
-	// and its farthest front; the shards that must start over (node_view.cpp tells how)
-	void compute_stage_fronts_and_shards_must_start_over(const View &v, std::vector<StageFronts> &stages,
-							     std::vector<int32_t> &shards_must_start_over) const;
+	// the greatest attempt of the request the view tells of (0: none)
+	uint64_t greatest_attempt(const View &v) const;
+	// The last stage's step in the attempt as this view tells it: by the tokens made in it that the client has (the
+	// greatest: tok_top) and the steps the last stage's nodes in it have done; at least the attempt's start
+	int32_t last_step(const View &v, uint64_t attempt, int32_t tok_top) const;
+	// The window (Keep): the least of the shards' fronts in the attempt as this view tells them. A shard's front is the
+	// farthest step a node of it in the view (ready or loading it) has done in the attempt, and the attempt's start for
+	// one without such a node: a node with no state, or of an older attempt, works from the start, which it takes
+	int32_t least_front(const View &v, uint64_t attempt) const;
 
 private:
 	friend struct ::ProtocolTest;
@@ -131,12 +130,12 @@ inline bool View::quiet(int n) const { return nodes_->quiet(n, now_); }
 
 // When it polls each node (Polling): every poll period, a node gone every 2, 4, 8 ... periods up to backoff_max, every
 // period again once anyone hears it, and in every poll while a pending decision rests on whether it is there (probe);
-// when each of the latest polls went; and the lines its polls told (the common checkpoint, the level below).
+// when each of the latest polls went; and whom its polls tell a node of (Tell the holders).
 class PollSchedule {
 public:
 	static constexpr uint32_t POLLS_KEPT = 64;
 
-	PollSchedule(const Layout &l, const Settings &s);
+	PollSchedule(const Layout &l, const Settings &s, uint32_t req_id);
 
 	uint32_t poll_no() const { return poll_no_; }	// the latest poll's number (0: none yet)
 	// when poll p went, while it is among the latest POLLS_KEPT (0: not known)
@@ -159,23 +158,15 @@ public:
 	void probes_cleared() { std::fill(probe_now.begin(), probe_now.end(), 0); }
 	void probe(int n) { probe_now[n] = 1; }
 
-	// The lines told: the greatest common checkpoint it has ever told, and the greatest level below: older checkpoints may
-	// be gone, so it neither starts from (The start) nor tells one older (without keep_level_below: told)
-	int32_t told() const { return told_; }
-	int32_t told_below() const { return told_below_; }
-	int32_t floor_told() const { return set.keep_level_below ? told_below_ : told_; }
-	// the common checkpoint and the level below its polls tell from now on
-	void telling(const CommonCheckpoint &c);
-	// The common checkpoint told from now on in this attempt, the answers making `made`: it only rises, and none older than
-	// the greatest level below ever told is told (without keep_level_below: the greatest ever told)
-	int32_t common_to_tell(int32_t made, const CommonCheckpoint &c) const { return made > c.common() && made >= floor_told() ? made : c.common(); }
-	// Tell the holders: those to tell node `self` of shard q: of each step from lo on (the common checkpoint: the older
-	// go), the farthest first, those held by another node, 8 each, those that answered poll `latest` first
-	std::vector<std::pair<int32_t, int>> holders_for(int q, int32_t lo, int self, const View &v, uint32_t latest) const;
+	// Tell the holders: those to tell node `self` of shard q, with no state of the attempt: the other nodes in view v
+	// whose records say they hold q's checkpoint at `step` (the attempt's start), written or not, those that answered
+	// poll `latest` first, HOLDERS_MOST at most
+	std::vector<int> holders_for(int q, int32_t step, int self, const View &v, uint32_t latest) const;
 
 private:
 	const Layout &lay;
 	const Settings &set;
+	const uint32_t req_id;
 	uint32_t poll_no_ = 0;
 	std::array<uint64_t, POLLS_KEPT> polled{};	// when each of the latest POLLS_KEPT polls went, by number mod POLLS_KEPT
 	uint64_t t_poll = 0;				// when the latest poll period began
@@ -183,8 +174,6 @@ private:
 							// poll it is next polled in (backoff_max)
 	std::vector<uint32_t> last_probe;		// by node: the latest poll it was polled (and asked of) in
 	std::vector<char> probe_now;			// by node: a pending decision rests on whether it is there
-	int32_t told_ = -1;
-	int32_t told_below_ = -1;
 };
 
 }	// namespace protocol

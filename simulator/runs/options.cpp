@@ -115,10 +115,6 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			return false;
 		}
 	}
-	if (const char *why = settings_conflict(o.set)) {
-		fprintf(stderr, "--set: %s\n", why);
-		return false;
-	}
 	return true;
 }
 

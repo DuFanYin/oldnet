@@ -70,7 +70,7 @@ PullItem want(const ValueName &n, uint16_t how)
 
 // 2 stages of P shards (2 unless said), 4P nodes (node x on shard x mod 2P), the node under test node 4 (shard 0,
 // stage 0, when P is 2), values in pieces of 2 bytes; request 1 begun (node 4 computes its step 0), then nodes 0, 1
-// and 5 told ready, holding request 1's empty state
+// and 5 told ready, with request 1 usable at step -1
 struct TestBed {
 	Layout lay;
 	Link link;
@@ -94,19 +94,19 @@ struct TestBed {
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
 		q.tokens = { 70 };
-		start_request(*n, ++t, q);
+		n->message(++t, request_msg(q, make_attempt(1, -1), 8));
 		for (int x : { 0, 1, 5 })
 			if (x != self)
-				told(x, x % lay.S);
+				told(x, x % lay.S, true);
 	}
-	void told(int x, int shard, int32_t done = -1, bool catching = false)
+	void told(int x, int shard, bool usable, int32_t done = -1, bool catching = false)
 	{
 		NodeRecord r;
 		r.shard = shard;
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		RequestStatus said{ 1, done };
+		RequestStatus said{ 1, make_attempt(1, -1), done, usable };
 		said.catching = catching;
 		r.requests.push_back(said);
 		n->message(++t, record_msg(r, x));
@@ -121,7 +121,7 @@ struct TestBed {
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter;
-		r.requests.push_back(RequestStatus{ 1, -1 });
+		r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
 		std::vector<ValueName> ns = names;
 		for (ValueName &nm : ns)
 			nm.kind |= bits;
@@ -269,7 +269,7 @@ void test_pieces()
 		CHECK(got[1].how == WANT_THESE && got[1].count == 11 && got[1].pieces == b.pieces && got[1].wants(0) && got[1].wants(7) &&
 		      got[1].wants(10) && !got[1].wants(1) && !got[1].wants(11));
 		CHECK(unpack_wants(pack_names({ a.name }), got) && got.size() == 1 && got[0].how == WANT_ASK && got[0].name == a.name);
-		b.name = ValueName{ V_STATE, 0, 3, 7, 0, 5 };	// a whole state's copy
+		b.name = ValueName{ V_STATE, 0, 3, 7 };	// a whole state
 		CHECK(unpack_wants(pack_wants({ b }), got) && got.size() == 1 && got[0].name == b.name);
 		std::vector<char> bad = pack_wants({ a });
 		bad[6] = WANT_SAY;
@@ -344,7 +344,7 @@ void test_pieces()
 		const NodeRequest &c = b.c();
 		CHECK(c.computing.on() && c.computing.step() == 0);
 		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
-		// node 0 pushes shard 0's partial sums (the lowest-numbered with a state): node 4 does not
+		// node 0 pushes shard 0's partial sums (the lowest-numbered usable): node 4 does not
 		CHECK(b.io.mc.empty() && b.n->counts().pushed == 0);
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
 		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1 }, 5), 2);
@@ -367,7 +367,7 @@ void test_pieces()
 	{	// node 0, the pusher: its partial sum multicast, in pieces, their parity after them: nothing
 		// after the last would show it lost; the parity is their bytes XORed, then the last one's size
 		TestBed b(0);
-		b.told(4, 0);
+		b.told(4, 0, true);
 		const NodeRequest &c = b.c();
 		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
 		CHECK(b.io.mc.size() == 3 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 } &&
@@ -436,7 +436,7 @@ void test_pulls_by_piece()
 	}
 	{	// nothing came: asked about once the link is quiet; one says it has it, one that it is on its way
 		TestBed b;
-		b.told(1, 1);
+		b.told(1, 1, true);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
 		const uint64_t t0 = b.t + 1;
@@ -508,10 +508,10 @@ void test_pulls_by_piece()
 }
 
 // A value partly in that no node can give the rest of: its pieces are pulled from every node that can have it, none
-// of them coming; then it is asked about as a value of which nothing came, of everyone, and their answers show that
-// nobody can give it (shard 1's nodes both beyond it, node 0 without it): their records then tell what the hold rule
-// needs (the shard that makes it is to make it again). Pulled by piece round and round alone, never asked about, the
-// answers would never come (a node stopped in the middle of an all-reduce, run again once its stage has gone on).
+// of them coming; then it is asked about as a value of which nothing came, of everyone, and their answers show it at
+// a dead end (shard 1's nodes both beyond it, node 0 without it): the state cannot go on. Pulled by piece round and
+// round alone, never asked about, it would be waited for for ever (a node stopped in the middle of an all-reduce, run
+// again once its stage has gone on).
 void test_dead_end_partly_in()
 {
 	const ValueName a1{ V_PARTIAL, 0, 1, 0 };
@@ -524,7 +524,7 @@ void test_dead_end_partly_in()
 	b.io.out.clear();
 	bool asked = false;
 	const uint64_t t0 = b.t;
-	for (uint64_t t = t0 + MS; t < t0 + 3 * S && !asked; t += 5 * MS) {
+	for (uint64_t t = t0 + MS; t < t0 + 3 * S && !c.wait.stuck(); t += 5 * MS) {
 		b.n->tick(t);
 		const auto p = pulls_of(b.io);
 		b.io.out.clear();
@@ -535,6 +535,7 @@ void test_dead_end_partly_in()
 		}
 	}
 	CHECK(asked);			// asked about, not only pulled by piece
+	CHECK(c.wait.stuck());		// at a dead end
 	CHECK(c.incoming.has(a1));
 }
 
@@ -549,8 +550,8 @@ void test_push_in_turn()
 	{
 		TestBed b;	// node 4 pushes what shard 0 hands on (the highest-numbered of nodes 0 and 4)
 		b.link.mbit = 1;	// a piece's time on the link: about half a millisecond
-		b.told(2, 2);
-		b.told(6, 2);
+		b.told(2, 2, true);
+		b.told(6, 2, true);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
 		StepResult d;
@@ -604,7 +605,7 @@ void test_pull_grouped()
 	const uint64_t q = 20 * MS;
 	TestBed b(6, {}, 3);
 	for (int x : { 2, 7, 8 })
-		b.told(x, x % 6);
+		b.told(x, x % 6, true);
 	const NodeRequest &c = b.c();
 	CHECK(c.computing.on() && c.computing.step() == 0);
 	const ValueName a1{ V_PARTIAL, 0, 1, 0 }, a2{ V_PARTIAL, 0, 2, 0 };
@@ -674,7 +675,7 @@ void test_give_by_piece()
 void test_rule_l_reach()
 {
 	TestBed b;
-	b.told(0, 0);
+	b.told(0, 0, true);
 	NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 	const ValueName a0{ V_PARTIAL, 0, 0, 0 };
 	b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
@@ -711,40 +712,40 @@ void test_rule_l_reach()
 	CHECK(b.io.mc.size() == 2 && b.n->counts().pushed_late_all == 1);
 }
 
-// A shard's pushing shared by kind: of its nodes with a state by the records, the lowest-numbered pushes its partial sums
+// A shard's pushing shared by kind: of its usable nodes by the records, the lowest-numbered pushes its partial sums
 // and tokens, the highest-numbered what its stage hands on and its checkpoints; one alone, everything; one more than
 // a step short of the farthest does not count
 void test_push_by_kind()
 {
-	TestBed b;	// nodes 0, 1 and 5 told with a state
+	TestBed b;	// nodes 0, 1 and 5 told usable
 	NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 	Node &n = *b.n;
 	CHECK(!pushes_by_record(n, c, 4, false) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
 	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
 	CHECK(!pushes_by_record(n, c));
-	b.told(5, 1, 3);
-	b.told(1, 1, 1);	// node 1, told after node 5, more than a step short of it (catching up): node 5 pushes
+	b.told(5, 1, true, 3);
+	b.told(1, 1, true, 1);	// node 1, told after node 5, more than a step short of it (catching up): node 5 pushes
 				// everything of shard 1
 	CHECK(!pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, false) && pushes_by_record(n, c, 5, true));
-	b.told(5, 1, 6);	// node 5 told later: node 1 may have gone on since its record, which is not taken as behind
+	b.told(5, 1, true, 6);	// node 5 told later: node 1 may have gone on since its record, which is not taken as behind
 	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
-	b.told(1, 1, 5);	// a step short, as records are when the nodes go together: the kinds shared still
+	b.told(1, 1, true, 5);	// a step short, as records are when the nodes go together: the kinds shared still
 	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
 	// of this node's shard: node 0 told the step this node had then; this node three steps farther since, node 0
 	// counts all the same (the records of nodes that go together are short of what they have done since)
 	ProtocolTest::done(c.state) = 5;
-	b.told(0, 0, 5);
+	b.told(0, 0, true, 5);
 	ProtocolTest::done(c.state) = 8;
 	CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
-	b.told(0, 0, 6);	// told when this node was two farther: node 0 behind, node 4 pushes everything of shard 0
+	b.told(0, 0, true, 6);	// told when this node was two farther: node 0 behind, node 4 pushes everything of shard 0
 	CHECK(pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && !pushes_by_record(n, c, 0, false));
-	b.told(0, 0, 10);	// told two farther than this node: node 4 behind, node 0 pushes everything
+	b.told(0, 0, true, 10);	// told two farther than this node: node 4 behind, node 0 pushes everything
 	CHECK(!pushes_by_record(n, c) && !pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && pushes_by_record(n, c, 0, true));
 	ProtocolTest::done(c.state) = 9;	// a step short now: the kinds shared again
 	CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true));
-	b.told(0, 0, NO_STATE);	// node 0 without a state: node 4 pushes everything of shard 0
+	b.told(0, 0, false);	// node 0's state not usable: node 4 pushes everything of shard 0
 	CHECK(pushes_by_record(n, c, 4, false) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c));
-	b.told(5, 1, NO_STATE);	// shard 1: node 1 alone
+	b.told(5, 1, false);	// shard 1: node 1 alone
 	CHECK(pushes_by_record(n, c, 1, false) && pushes_by_record(n, c, 1, true));
 }
 
@@ -804,16 +805,16 @@ void test_ready_asks()
 // sender's domain, and the same pieces go to each node of the stage in another that the shard has no pusher in; a
 // multicast still on its way is said to be coming only to the nodes of the stage in the sender's domain. 2 stages of 2
 // shards, 8 nodes: node 4 (shard 0, stage 0) in domain 1 with stage 1's nodes, stage 0's others in domain 0;
-// node 0 told without a state, so that node 4 pushes shard 0's partial sums.
+// node 0 told not usable, so that node 4 pushes shard 0's partial sums.
 void test_push_across_domains()
 {
 	for (const bool three : { false, true }) {	// node 3 (domain 1) on shard 1 too
 		TestBed b(4, { 0, 0, 1, 1, 1, 0, 1, 1 });
 		Node &n = *b.n;
 		CHECK(b.lay.several_domains());
-		b.told(0, 0, NO_STATE);
+		b.told(0, 0, false);
 		if (three)
-			b.told(3, 1);
+			b.told(3, 1, true);
 		const NodeRequest &c = b.c();
 		CHECK(c.computing.on() && c.computing.step() == 0);
 		b.io.out.clear();
@@ -845,15 +846,15 @@ void test_push_across_domains()
 // Each domain its pusher (pushing.cpp, pushes_to): 2 stages of 2 shards, 8 nodes, a domain a replica (nodes 0-3,
 // 4-7). Node 4 on shard 0, the lowest of its shard in domain 1 though not of the shard (node 0 is): it multicasts
 // shard 0's partial sums in domain 1 and sends node 1 none (domain 0: node 0 pushes there). Node 0 told not
-// without a state: node 4 is the shard's pusher too, and node 1 gets a copy. The takers wait by the same rule: node 5
-// (domain 1) for node 4's push while node 4 has a state, else for node 0's.
+// usable: node 4 is the shard's pusher too, and node 1 gets a copy. The takers wait by the same rule: node 5
+// (domain 1) for node 4's push while node 4 is usable, else for node 0's.
 void test_push_by_domain()
 {
-	for (const bool zero : { true, false }) {	// node 0 with a state
+	for (const bool zero : { true, false }) {	// node 0 usable
 		TestBed b(4, { 0, 0, 0, 0, 1, 1, 1, 1 });
 		Node &n = *b.n;
 		if (!zero)
-			b.told(0, 0, NO_STATE);
+			b.told(0, 0, false);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
 		n.partial_out(++b.t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
@@ -863,9 +864,9 @@ void test_push_by_domain()
 		CHECK(n.counts().pushed_away == (zero ? 0u : 1u));
 	}
 	const ValueName a0{ V_PARTIAL, 0, 0, 0 };
-	for (const bool four : { true, false }) {	// node 4 with a state
+	for (const bool four : { true, false }) {	// node 4 usable
 		TestBed b(5, { 0, 0, 0, 0, 1, 1, 1, 1 });
-		b.told(4, 0, four ? -1 : NO_STATE);
+		b.told(4, 0, four);
 		CHECK(pusher_of(b.c(), 4, a0, b.n->membership().facts()) == four && pusher_of(b.c(), 0, a0, b.n->membership().facts()) == !four);
 	}
 }
@@ -873,22 +874,22 @@ void test_push_by_domain()
 // What goes one by one has the shard's pushers whatever the domains (node_request.cpp, pushes_to): the same 8 nodes,
 // a domain a replica. What stage 0's shard 0 hands on is pushed by its highest-numbered candidate, node 4 (domain 1),
 // to shard 2's nodes in both domains (nodes 2 and 6), not by node 0 to domain 0's: else each domain would be a
-// pipeline of its own. Node 2 (domain 0) waits for node 4's. Node 4 without a state: node 0 pushes to both. Which values go
+// pipeline of its own. Node 2 (domain 0) waits for node 4's. Node 4 not usable: node 0 pushes to both. Which values go
 // by multicast (ValueRoles::multicast), and so by each domain's pusher: the all-reduces', and the last stage's output.
 void test_push_one_by_one_across_domains()
 {
 	const ValueName h0{ V_HIDDEN, 0, 0, 0 };
 	const std::vector<int> takers{ 2, 6 };
-	for (const bool four : { true, false }) {	// node 4 with a state
+	for (const bool four : { true, false }) {	// node 4 usable
 		TestBed b(0, { 0, 0, 0, 0, 1, 1, 1, 1 });
-		b.told(4, 0, four ? -1 : NO_STATE);
+		b.told(4, 0, four);
 		const NodeFacts &f = b.n->membership().facts();
 		CHECK(pushed_by(b.c(), 0, h0, takers, f) == (four ? std::vector<int>{} : takers));
 		CHECK(pushed_by(b.c(), 4, h0, takers, f) == (four ? takers : std::vector<int>{}));
 	}
 	{
 		TestBed b(2, { 0, 0, 0, 0, 1, 1, 1, 1 });
-		b.told(4, 0);
+		b.told(4, 0, true);
 		const NodeFacts &f = b.n->membership().facts();
 		CHECK(pusher_of(b.c(), 4, h0, f) && !pusher_of(b.c(), 0, h0, f));
 	}
@@ -899,7 +900,7 @@ void test_push_one_by_one_across_domains()
 	      r.multicast(ValueName{ V_SUM, 0, 0, 0 }) && r.multicast(ValueName{ V_SUM, 0, 0, 0, 1 }));
 	// shard 0's slice of rank 1 goes one by one, to shard 1's nodes 1 and 5: from both its nodes (Settings::
 	// slice_pushers) to both, whatever the domains (each to its own domain's alone, before)
-	b.told(4, 0);
+	b.told(4, 0, true);
 	const NodeFacts &f = b.n->membership().facts();
 	const ValueName s1{ V_PARTIAL, 0, 0, 0, 2 };
 	CHECK(pushed_by(b.c(), 0, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }) &&
@@ -922,7 +923,6 @@ void test_questions_by_progress()
 		n.loaded(1 * S + 1, n.membership().load_epoch(), true);
 		n.message(2 * S, value_from(ValueName{ V_PARTIAL, 0, 1, 0 }, { 4, 1, 1 }, 5));
 		NodeRequest &c = ProtocolTest::requests(n).at(1);
-		c.state.hold_empty();	// the empty state, before anything of the request is heard but that value
 		const ValueName req{ V_REQ, 0, 0, 0 };
 		uint64_t t = 2 * S;
 		for (; t < 2 * S + ms_ns(set.ask_after_ms) + S + 100 * MS; t += n.tick_ns())
@@ -938,7 +938,7 @@ void test_questions_by_progress()
 	}
 	{
 		TestBed b(6, {}, 3);	// stage 0: shards 0 (node 6), 1, 2
-		b.told(2, 2);
+		b.told(2, 2, true);
 		const NodeRequest &c = b.c();
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 }, a2{ V_PARTIAL, 0, 2, 0 };
 		b.io.out.clear();
@@ -1014,11 +1014,11 @@ void test_slow_pusher()
 	}
 }
 
-// Who pushes a step's value: of the shard's nodes with a state, those not behind by the evidence. A node catching up (it took
+// Who pushes a step's value: of the shard's usable nodes, those not behind by the evidence. A node catching up (it took
 // a state) is behind: of itself at once, of another by its state request and its record's bit, until a record of it
 // taken later says otherwise. An input pulled whole neither begins catching up nor ends it. One that begins to catch
-// up tells its record at once; one that caught up counts itself behind until its next record has said so. At the
-// request's start a node ready on the shard counts before its record of the request has come, for two poll periods.
+// up tells its record at once; one that caught up counts itself behind until its next record has said so. At an
+// attempt's start a node ready on the shard counts before its record of the attempt has come, for two poll periods.
 void test_pusher_by_evidence()
 {
 	auto told_catching = [](const FakeIo &io, int x) {	// the records this node told node x: catching up or not
@@ -1038,20 +1038,20 @@ void test_pusher_by_evidence()
 		q.h.attempt = make_attempt(1, -1);
 		n.message(++b.t, std::move(q));
 		CHECK(catching_up(n, c, 0) && pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && !pushes_by_record(n, c, 0, false));
-		b.told(0, 0, -1, true);	// its record says so
+		b.told(0, 0, true, -1, true);	// its record says so
 		CHECK(catching_up(n, c, 0) && pushes_by_record(n, c) && !pushes_by_record(n, c, 0, false));
-		b.told(0, 0);		// caught up
+		b.told(0, 0, true);		// caught up
 		CHECK(!catching_up(n, c, 0) && !pushes_by_record(n, c) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
-		// this node, its state lost (a fault), takes node 0's state after step 0, as node 0's record says it holds:
-		// its record told at once; node 0 pushes everything of shard 0
-		ProtocolTest::drop_state(n, c);
-		b.told(0, 0, 0);
 		b.io.out.clear();
-		n.message(++b.t, state_from(0, 0, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {}, {}, {} }));
+		// this node takes node 0's state: its record told at once; node 0 pushes everything of shard 0
+		n.message(++b.t, state_from(0, 0, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {} }));
 		CHECK(c.state.done() == 0 && n.counts().catch_ups == 1);
 		CHECK(told_catching(b.io, 0) == std::vector<bool>{ true });
 		CHECK(!pushes_by_record(n, c, 4, true) && !pushes_by_record(n, c) && pushes_by_record(n, c, 0, true) && pushes_by_record(n, c, 0, false));
-		b.told(0, 0, 0, true);	// both catching up, at one step: it counts for neither
+		b.io.out.clear();
+		n.message(++b.t, state_from(0, 0, make_attempt(1, -1), 1, Snapshot{ 1, 7, 2, {} }));	// catching up already: nothing told again
+		CHECK(c.state.done() == 1 && n.counts().catch_ups == 1 && told_catching(b.io, 0).empty());
+		b.told(0, 0, true, 1, true);	// both catching up, at one step: it counts for neither
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false));
 	}
 	{	// node 0's record not renewed for two and a half poll periods (it missed its periodic record twice: killed, cut,
@@ -1059,14 +1059,14 @@ void test_pusher_by_evidence()
 		TestBed b;
 		const NodeRequest &c = b.c();
 		Node &n = *b.n;
-		b.told(0, 0);
+		b.told(0, 0, true);
 		const uint64_t t0 = b.t, p = ms_ns(b.set.poll_ms);
 		n.tick(t0 + 5 * p / 2);
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 0, false) && n.contacts().there(0, n.clock().now()));
 		n.tick(t0 + 5 * p / 2 + 1);
 		CHECK(pushes_by_record(n, c) && !pushes_by_record(n, c, 0, false) && n.contacts().there(0, n.clock().now()));
 		b.t = t0 + 5 * p / 2 + 2;
-		b.told(0, 0);
+		b.told(0, 0, true);
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 0, false));
 	}
 	{	// node 6 (shard 2, stage 1) pulls step 0's input whole from node 2, the other node of its shard: not catching
@@ -1076,7 +1076,7 @@ void test_pusher_by_evidence()
 		TestBed b(6);
 		NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 		Node &n = *b.n;
-		b.told(2, 2);
+		b.told(2, 2, true);
 		CHECK(pushes_by_record(n, c, 6, true) && !pushes_by_record(n, c, 2, true));
 		auto hidden = [&](int32_t step, int32_t pos, int src) {
 			std::vector<char> d(14, 1);
@@ -1104,10 +1104,9 @@ void test_pusher_by_evidence()
 			d.token = token;
 			n.done(++b.t, n.membership().load_epoch(), 1, c.state.version(), step, std::move(d));
 		};
-		ProtocolTest::drop_state(n, c);	// its state lost (a fault): it takes node 2's, after step 0, as node 2's record says
-		b.told(2, 2, 0);
 		b.io.out.clear();
-		n.message(++b.t, state_from(2, 2, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {}, {}, {} }));	// its record told at once
+		n.message(++b.t, state_from(2, 2, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {} }));	// it takes node 2's state
+		// after step 0, the one it computes: its record told at once
 		CHECK(c.state.done() == 0 && !c.computing.on());
 		CHECK(c.state.catching_up() && n.counts().catch_ups == 1 && told_catching(b.io, 2) == std::vector<bool>{ true });
 		CHECK(!pushes_by_record(n, c, 6, true) && pushes_by_record(n, c, 2, true));
@@ -1126,7 +1125,7 @@ void test_pusher_by_evidence()
 		n.tick(b.t + 2 * S);		// its next record: still catching up
 		CHECK(told_catching(b.io, 2) == std::vector<bool>{ true } && c.state.catching_up());
 		b.t += 2 * S;
-		b.told(2, 2, 1);		// node 2's record renewed, level with this node
+		b.told(2, 2, true, 1);		// node 2's record renewed, level with this node
 		for (const Msg &v : pieces_of(hidden(2, 2, 0), 2))	// step 2's input, pushed
 			n.message(++b.t, Msg(v));
 		done(1, 8);
@@ -1135,7 +1134,7 @@ void test_pusher_by_evidence()
 		n.tick(b.t + 2 * S);		// its next record: caught up
 		CHECK(told_catching(b.io, 2) == std::vector<bool>{ false } && !c.state.catching_up() && pushes_by_record(n, c, 6, true) && !pushes_by_record(n, c, 2, true));
 	}
-	{	// the request's start: node 0 ready on shard 0 (the load's record), none of its records of the request yet
+	{	// an attempt's start: node 0 ready on shard 0 (the load's record), none of its records of the attempt yet
 		Layout lay = ring_layout(2, 2, 8, 2, 0);
 		Settings set = settings_for_tests();
 		set.assign_guard = false;
@@ -1152,11 +1151,11 @@ void test_pusher_by_evidence()
 		Request q;
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
-		start_request(n, 2 * S + 1, q);
+		n.message(2 * S + 1, request_msg(q, make_attempt(1, -1), 8));
 		const NodeRequest &c = n.requests().at(1);
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false));
 		r.counter = 2;
-		n.message(3 * S, record_msg(r, 0));	// still none of the request: node 0 still counts
+		n.message(3 * S, record_msg(r, 0));	// still none of the attempt: node 0 still counts
 		n.tick(4 * S);
 		CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 0, false));
 		n.tick(4 * S + 1);		// two poll periods: it does not take part
@@ -1172,7 +1171,7 @@ void test_one_asked_for_it()
 	const uint64_t q = 20 * MS;
 	for (bool answers : { true, false }) {
 		TestBed b;
-		b.told(1, 1);
+		b.told(1, 1, true);
 		const NodeRequest &c = b.c();
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
 		const uint64_t t0 = b.t + 1;
@@ -1201,7 +1200,7 @@ void test_one_asked_for_it()
 	{	// the one asked for it did not answer the question before (asked again, overdue): no evidence that its answer
 		// comes, and what another node says it has is pulled from that one at once
 		TestBed b;
-		b.told(1, 1);
+		b.told(1, 1, true);
 		const NodeRequest &c = b.c();
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
 		const uint64_t t0 = b.t + 1;
@@ -1226,8 +1225,8 @@ void test_one_asked_for_it()
 		// from node 2, though node 0 comes first in ask_order
 		TestBed b(6);
 		const NodeRequest &c = b.c();
-		b.told(2, 2);
-		b.told(4, 0);	// node 4 pushes shard 0's output, not node 0: node 0 comes before node 2 in ask_order
+		b.told(2, 2, true);
+		b.told(4, 0, true);	// node 4 pushes shard 0's output, not node 0: node 0 comes before node 2 in ask_order
 		const ValueName h0{ V_HIDDEN, 0, 0, 0 };
 		b.io.out.clear();
 		b.said(2, { h0 }, NAME_HAVE, 1);	// pulled at once: no other answer is awaited
@@ -1279,7 +1278,7 @@ void test_answer_one_relay()
 		b.n->message(++b.t, pull_from({ want(a1, WANT_ASK) }, 4, 0));	// node 5 sends to node 4: not heard back
 		b.t += 3 * S;
 		for (int x : { 0, 1 })
-			b.told(x, x);
+			b.told(x, x, true);
 		if (passed) {	// node 1 passes on to node 5 a record of node 4's
 			NodeRecord r;
 			r.shard = 0;
@@ -1346,7 +1345,7 @@ void test_slices()
 	b.link.datagram_max = 8;
 	b.set.slices_save_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
-		b.told(x, x % 8);
+		b.told(x, x % 8, true);
 	Node &n = *b.n;
 	NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 	CHECK(c.computing.on() && c.computing.step() == 0);
@@ -1387,6 +1386,12 @@ void test_slices()
 	CHECK(b.io.slice_adds[0].slices == (std::vector<std::vector<char>>{ sl[0], slice(1), sl[2], sl[3] }));
 	// while it is added, it waits for the other slices of the sum
 	CHECK(c.computing.adding() == 0 && c.wait.values() == (std::vector<ValueName>{ S(0), S(2), S(3) }) && b.io.adds.empty());
+	{	// a state at a dead end there stays at it, waiting for the same (wait_for), and takes nothing: the client
+		// recomputes the request (Recompute)
+		ProtocolTest::stuck(c.wait) = true;
+		CHECK(!fetching(n, c) && n.wanted(c) == (std::vector<ValueName>{ S(0), S(2), S(3) }));
+		ProtocolTest::stuck(c.wait) = false;
+	}
 	b.io.out.clear();
 	b.io.give_slices(n, ++b.t);
 	const std::vector<char> s1 = b.io.slice_adds[0].sum;
@@ -1461,7 +1466,7 @@ void test_slices_own()
 	b.link.datagram_max = 16;
 	b.set.slices_save_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
-		b.told(x, x % 8);
+		b.told(x, x % 8, true);
 	Node &n = *b.n;
 	const NodeRequest &c = b.c();
 	auto A = [](int q, int s) { return ValueName{ V_PARTIAL, 0, q, 0, (uint8_t)(s + 1) }; };
@@ -1536,7 +1541,7 @@ void test_slice_maker_gone()
 	b.link.datagram_max = 2;
 	b.set.slices_save_ms = -1000;
 	for (int x : { 2, 3, 8, 9, 10, 11 })
-		b.told(x, x % 8);
+		b.told(x, x % 8, true);
 	Node &n = *b.n;
 	const NodeRequest &c = b.c();
 	auto A = [](int q, int s) { return ValueName{ V_PARTIAL, 0, q, 0, (uint8_t)(s + 1) }; };
@@ -1672,10 +1677,10 @@ void test_slices_when()
 	CHECK(!allreduce_in_slices(a, link, whole, token) && !allreduce_in_slices(a, link, whole, chunk));
 }
 
-// A node asked about a value it makes and has not made yet, on its way to it (its state at the step before),
+// A node asked about a value it makes and has not made yet, on its way to it (its state usable, at the step before),
 // tells the asker when it has made it (promise): the value when asked for it (WANT_ASK) and it fits a datagram (how 0),
 // else that it has it (how 1: asked only to say; how 3: larger than a datagram); nothing when its push went to the asker
-// (how 2: node 5 the pusher, node 1 without a state; the push its one datagram, once). Node 5 (shard 1) computes step 0;
+// (how 2: node 5 the pusher, node 1 not usable; the push its one datagram, once). Node 5 (shard 1) computes step 0;
 // node 4 asks about shard 1's partial sum of all-reduce 0. A question about a value of a step beyond the next is no
 // promise.
 void test_promise()
@@ -1683,7 +1688,7 @@ void test_promise()
 	for (int how : { 0, 1, 2, 3 }) {
 		TestBed b(5);
 		if (how == 2)
-			b.told(1, 1, NO_STATE);
+			b.told(1, 1, false);
 		const NodeRequest &c = b.c();
 		Node &n = *b.n;
 		const ValueName a{ V_PARTIAL, 0, 1, 0 }, far{ V_PARTIAL, 0, 1, 1 };
@@ -1708,8 +1713,8 @@ void test_promise()
 // slices to the nodes of each other shard and multicasts its slice of the sum, as node 1 does, each one datagram once
 // (the other's is its copy); its partial sum whole it does not push. A slice of which nothing came is lost once both
 // have passed it: node 0 (shard 0) waits for shard 1's slice of rank 0; shard 1's slice of the sum from node 1 shows
-// node 1 sent it, not node 9 (no pull), then node 9's shows that both did (pulled at once). With node 9's record saying
-// no state, node 1 alone pushes it: pulled after node 1's.
+// node 1 sent it, not node 9 (no pull), then node 9's shows that both did (pulled at once). With node 9's record not
+// usable, node 1 alone pushes it: pulled after node 1's.
 void test_slices_two_pushers()
 {
 	auto A = [](int q, int s) { return ValueName{ V_PARTIAL, 0, q, 0, (uint8_t)(s + 1) }; };
@@ -1722,7 +1727,7 @@ void test_slices_two_pushers()
 		b.link.datagram_max = 8;
 		b.set.slices_save_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
-			b.told(x, x % 8);
+			b.told(x, x % 8, true);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		CHECK(pushers_of(A(1, 0), n.set) == 2 && pushers_of(Sl(1), n.set) == 2 && pushers_of(ValueName{ V_PARTIAL, 0, 1, 0 }, n.set) == 1);
@@ -1743,7 +1748,7 @@ void test_slices_two_pushers()
 		TestBed b(9, {}, 4);
 		b.link.datagram_max = 8;
 		for (int x : { 2, 3, 8, 10, 11 })
-			b.told(x, x % 8);
+			b.told(x, x % 8, true);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
 		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
@@ -1754,8 +1759,8 @@ void test_slices_two_pushers()
 		b.link.datagram_max = 8;
 		b.set.slices_save_ms = -1000;
 		for (int x : { 2, 3, 8, 10, 11 })
-			b.told(x, x % 8);
-		b.told(9, 1, nine ? -1 : NO_STATE);
+			b.told(x, x % 8, true);
+		b.told(9, 1, nine);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		uint64_t t = b.t + 1;
@@ -1790,7 +1795,7 @@ void test_parity_awaited()
 	const ValueName a2{ V_PARTIAL, 0, 2, 0 };
 	for (int how : { 0, 1, 2, 3 }) {
 		TestBed b(6, {}, 3);
-		b.told(2, 2);
+		b.told(2, 2, true);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		uint64_t t = b.t + 1;
@@ -1845,8 +1850,8 @@ void test_lost_by_order()
 {
 	for (int how : { 0, 1, 2 }) {
 		TestBed b(6, {}, 3);
-		b.told(2, 2);
-		b.told(7, 1);
+		b.told(2, 2, true);
+		b.told(7, 1, true);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		const ValueName a1{ V_PARTIAL, 0, 1, 0 }, a2{ V_PARTIAL, 0, 2, 0 }, later{ V_PARTIAL, 1, 1, 0 };
@@ -1965,8 +1970,8 @@ void test_lost_by_answer()
 void test_lost_before_the_wait()
 {
 	TestBed b(6, {}, 3);
-	b.told(2, 2);
-	b.told(7, 1);
+	b.told(2, 2, true);
+	b.told(7, 1, true);
 	Node &n = *b.n;
 	const NodeRequest &c = b.c();
 	const ValueName a1{ V_PARTIAL, 0, 1, 0 }, later{ V_PARTIAL, 1, 1, 0 };
@@ -2096,15 +2101,14 @@ void test_head_token()
 // input is not taken.
 void test_head_other_stage()
 {
-	// this node holds a state of the request (computing its step 0); a prompt's chunk's values kept `kept` steps
-	for (const auto &[held, kept] : { std::pair{ true, 1 }, std::pair{ false, 1 }, std::pair{ false, 16 } }) {
+	// this node holds a state of the request (computing its step 0), or none
+	for (const bool held : { true, false }) {
 		TestBed b(4);	// shard 0, stage 0
-		b.set.chunks_kept = kept;
 		Node &n = *b.n;
 		NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
-		b.told(0, 0, NO_STATE);	// node 0 without a state: node 4 pushes shard 0's values
-		b.told(2, 2);	// stage 0's partner, shard 2
-		b.told(6, 2);
+		b.told(0, 0, false);	// node 0 not usable: node 4 pushes shard 0's values
+		b.told(2, 2, true);	// stage 0's partner, shard 2
+		b.told(6, 2, true);
 		if (!held)
 			ProtocolTest::drop_state(n, c);
 		CHECK(c.state.held() == held);
@@ -2143,20 +2147,20 @@ void test_head_other_stage()
 		CHECK(c.peers.top_told() == 1 && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 2 }) && !n.takes_head_input(c, 1));
 		n.head_made(++b.t, n.membership().load_epoch(), 1, 1, { 3, 0, 0, 0, 5, 0, 0, 0 });
 		CHECK(b.io.heads.size() == 3 && b.io.heads[2] == std::make_pair(1u, 2));
-		// a tick: of no state, the node takes the empty state, the start of step 2, which its shard must make (the last
-		// stage at step 1, no node of shard 0 holding a state: Get); the head's values stay, its rows being computed
-		// given again
+		// a tick: of no state, the node takes the attempt's start, the empty state (an attempt from -1), whatever the
+		// window still keeps (Get); the head's values stay, and its rows being computed are not given again: they are of
+		// no state
 		n.tick(b.t += S);
 		CHECK(!c.kept.has(e1) && c.kept.has(ValueName{ V_HIDDEN, 0, 1, 2 }) && c.head.step() == 2 && c.state.held());
-		CHECK(b.io.heads.size() == (held ? 3u : 4u) && b.io.heads.back() == std::make_pair(1u, 2));
+		CHECK(b.io.heads.size() == 3u && b.io.heads.back() == std::make_pair(1u, 2));
 		CHECK(!n.pulling().dead_end(c, ValueName{ V_HIDDEN, 0, 1, 3 }) && !n.pulling().dead_end(c, ValueName{ V_PARTIAL, HEAD_ALLREDUCE, 1, 3 }));
 	}
 }
 
 // The head's partial sum of a stage before the last, pulled from a node of its shard before it has it (by a node of
-// its stage's partner): promised, with a state or none (the empty state then taken at the tick, its shard's start),
-// and the last stage's input to the head of that step wanted, pulled at once (the node that pulled made it) from the
-// partner's nodes
+// its stage's partner): promised, of no state, and the last stage's input to the head of that step wanted, pulled at
+// once (the node that pulled made it) from the partner's nodes. Of no state too: its rows are of no state, and the tick
+// pulls it as it takes the attempt's start
 void test_head_promised()
 {
 	for (const bool held : { true, false }) {
@@ -2165,8 +2169,8 @@ void test_head_promised()
 		NodeRequest &c = ProtocolTest::requests(*b.n).at(1);
 		if (!held)
 			ProtocolTest::drop_state(n, c);
-		b.told(2, 2);
-		b.told(6, 2);
+		b.told(2, 2, true);
+		b.told(6, 2, true);
 		const ValueName h3{ V_PARTIAL, HEAD_ALLREDUCE, 0, 3 }, e3{ V_HIDDEN, 0, 1, 3 };
 		b.io.out.clear();
 		n.message(++b.t, pull_from({ want(h3, WANT_ALL) }, 6, 0));

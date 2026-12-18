@@ -130,7 +130,7 @@ void Node::records_of_msg(const Msg &m)
 			const bool fresh = directory_[x].version == 0;
 			learn(x, s, rd, v);
 			if (fresh && answers_ready(m.h) && membership_.ready() && rd && s >= 0 && s < lay.S) {
-				const std::vector<int> nb = directory_.neighbours(membership_.shard());
+				const std::vector<int> nb = own_record_.neighbours();
 				if (std::find(nb.begin(), nb.end(), x) != nb.end())
 					own_record_.tell(REC_PERIODIC, { x });
 			}
@@ -175,7 +175,7 @@ void Node::learn(int x, int32_t shard, bool ready, uint64_t version)
 void Node::learnt_self(uint64_t seen)
 {
 	membership_.learnt_self(seen);
-	own_record_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
+	own_record_.tell(REC_PERIODIC, own_record_.neighbours());
 }
 
 std::vector<StayingNode> Node::usable_states(bool peers) const
@@ -185,11 +185,11 @@ std::vector<StayingNode> Node::usable_states(bool peers) const
 		if (c.over)
 			continue;
 		if (c.usable(membership_.facts()))
-			out.push_back(StayingNode{ k, id, c.state.done() });
+			out.push_back(StayingNode{ k, id, c.attempt, c.state.done() });
 		if (peers)
 			for (const auto &[x, p] : c.peers.all())
-				if (x != id && p.done != NO_STATE)
-					out.push_back(StayingNode{ k, x, p.done });
+				if (x != id && p.usable && p.attempt == c.attempt)
+					out.push_back(StayingNode{ k, x, p.attempt, p.done });
 	}
 	return out;
 }
@@ -248,12 +248,13 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 				over(c, src);
 			continue;
 		}
-		c.peers.record_in(src, PeerStatus{ s.done, s.start_state, s.must_start_over, now,
-						   c.state.held() ? c.state.done() : NO_STATE, s.catching,
-						   e.shard >= 0 && lay.last_stage(e.shard) });
-		if (why == REC_NO && m.h.req_id == s.req_id)
-			pulling_.answer_in(c, from, rec.shard, s.done != NO_STATE, names, coming_ms(m.h));	// Pull: its answer to a pull of this node's
-		conclude_recovery(c);	// what the hold rule says now, on what this record says
+		if (s.attempt > c.attempt)
+			new_attempt(c, s.attempt);
+		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.usable, s.has_input, now,
+						   c.usable(membership_.facts()) ? c.state.done() : NO_STATE, s.catching,
+						   e.shard >= 0 && lay.last_stage(e.shard), s.kept_stages });
+		if (why == REC_NO && m.h.req_id == s.req_id && s.attempt == c.attempt)
+			pulling_.answer_in(c, from, rec.shard, s.usable, names, coming_ms(m.h));	// Pull: its answer to a pull of this node's
 	}
 }
 
@@ -281,34 +282,32 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 	move_to(q, membership_.stores(q) ? -1 : asked.fetch_from);
 }
 
-// to another shard: every state goes; the checkpoints it holds stay (Drop: any_holder; without it those of the shard
-// left go unless the node stores it by the layout: it is no longer a giver of it), their copies still to push go to
-// none (Take and keep: it is no longer its shard's pusher); the new record is told to the old neighbours too
+// to another shard: every state goes; the values and the checkpoints it holds stay (a value is taken from anyone who
+// has it), their copies still to push go to none (Take and keep: it is no longer its shard's pusher); the new record
+// is told to the old neighbours too
 void Node::move_to(int q, int from)
 {
-	std::vector<int> whom = leaving_shard(q);
+	std::vector<int> whom = leaving_shard();
 	membership_.move_to(q, from);
 	told_moved(std::move(whom));
 }
 
-// This node leaves its shard for shard q (-1: none, its device holding a client): every request's state goes, and what
-// it pushes of the shard; the shard's checkpoints too unless it still gives them (Layout::gives_checkpoint). The
-// neighbours it leaves, to be told where it is now (told_moved) with those it comes to.
-std::vector<int> Node::leaving_shard(int q)
+// This node leaves its shard (for another, or for none, its device holding a client): every request's state goes, and
+// what it pushes of the shard; its values and checkpoints stay. The neighbours it leaves, to be told where it is now
+// (told_moved) with those it comes to.
+std::vector<int> Node::leaving_shard()
 {
-	std::vector<int> whom = directory_.neighbours(membership_.shard());
+	std::vector<int> whom = own_record_.neighbours();
 	for (auto &[k, c] : requests_) {
-		drop_state(c, true);
+		drop_state(c);
 		shard_left(c);
 	}
-	if (!set.any_holder && membership_.shard() != q && !lay.gives_checkpoint(id, q, membership_.shard()))
-		checkpoints_.drop_shard(membership_.shard());
 	return whom;
 }
 
 void Node::told_moved(std::vector<int> whom)
 {
-	for (int n : directory_.neighbours(membership_.shard()))
+	for (int n : own_record_.neighbours())
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);
 	own_record_.tell(REC_PERIODIC, whom);
@@ -365,11 +364,11 @@ void Node::take_client_role(NodeRequest &c)
 	s.request = c.shape.request();
 	s.request.tokens = c.tokens_in_order();
 	s.attempt = c.attempt;
-	s.common = s.below = c.common.common();
+	s.common = c.common;
 	if (membership_.holds_clients())
 		membership_.client_role_begins(c.id);
 	else {
-		std::vector<int> whom = leaving_shard(-1);
+		std::vector<int> whom = leaving_shard();
 		membership_.client_role_begins(c.id);
 		told_moved(std::move(whom));
 	}
@@ -381,7 +380,7 @@ void Node::take_client_role(NodeRequest &c)
 void Node::client_role_ends(uint32_t req_id)
 {
 	if (membership_.client_role_ends(req_id) && !membership_.holds_clients())
-		own_record_.tell(membership_.ready() ? REC_READY : REC_PERIODIC, directory_.neighbours(membership_.shard()));
+		own_record_.tell(membership_.ready() ? REC_READY : REC_PERIODIC, own_record_.neighbours());
 }
 
 void Node::client_ended(uint64_t t, uint32_t req_id)
@@ -405,131 +404,13 @@ void Node::loaded(uint64_t t, uint32_t load_epoch, bool ok)
 	}
 	membership_.loaded();
 	if (membership_.ready())
-		own_record_.tell(REC_READY, directory_.neighbours(membership_.shard()));	// and their records back at once
+		own_record_.tell(REC_READY, own_record_.neighbours());	// and their records back at once
 }
 
 void Node::stored(uint64_t t, int shard)
 {
 	clock_.event_at(t);
 	membership_.stored(shard);
-}
-
-// ---- The rules: what the evidence says
-
-// What this node's evidence says of request c (Evidence: the model's world as this node has it). Of its own shard: the
-// states in the memory of the nodes on it that are there (its own, and those their records say), the checkpoints of it
-// its storage holds and those the client told it holders of (one every holder there said it has not left out), and its
-// front the farthest of those. Of the other shards: their front, their start state and whether they must start over,
-// by the records of the nodes on them it has (its neighbours') and by what the client's polls told on of every stage
-// (a stage's used_after and farthest front stand for its shards': all the rules read of another stage), the lower
-// start state and the farther front of the two. Of its stage's output (what it hands on with its all-reduce sums: one
-// value of the model, need.cpp), a step is held (sums) when this node holds it, or a node of the stage that is there
-// has done it (it keeps it while it is needed), unless every node there said it has not
-// (StateRecovery::outputs_held_by_none): that none holds a value is concluded only once they were asked, at every
-// stage. Of its shard's partial sums alike. At the last stage the tokens it has stand for the steps whose tokens are
-// not collected yet (those of the steps before are the client's, and say nothing of the stage's sums). Of the steps
-// the common checkpoint covers none is needed, and none is looked at. A node not ready holds nothing (on no shard).
-Evidence Node::build_evidence(const NodeRequest &c) const
-{
-	const uint64_t now = clock_.now();
-	Evidence ev;
-	ev.G = lay.G;
-	ev.P = lay.P;
-	if (c.shape.last() >= 0)
-		ev.steps = c.shape.last() + 1;
-	ev.collected = std::max(c.peers.collected(), c.shape.M() >= 1 ? c.shape.M() - 1 : 0);
-	ev.ended = c.over;
-	ev.common = c.common.common();
-	ev.front.assign((size_t)lay.S, -1);
-	ev.start_state.assign((size_t)lay.S, NO_STATE);
-	ev.must_start_over.assign((size_t)lay.S, false);
-	ev.shard = membership_.ready() ? membership_.shard() : -1;
-	if (c.state.held())
-		ev.mine = c.state.done();
-	auto lower = [](int32_t &a, int32_t b) {
-		if (b != NO_STATE && (a == NO_STATE || b < a))
-			a = b;
-	};
-	const std::vector<StageFronts> &told = c.peers.stages();
-	for (int g = 0; g < lay.G && g < (int)told.size(); g++) {
-		const int used_after_rank = ev.shard >= 0 && lay.P > 1 && ev.shard == lay.shard(g, 0) ? 1 : 0;	// not on its own shard
-		for (int r = 0; r < lay.P; r++) {
-			ev.front[(size_t)lay.shard(g, r)] = told[(size_t)g].farthest_front;
-			if (r == used_after_rank)
-				lower(ev.start_state[(size_t)lay.shard(g, r)], told[(size_t)g].used_after);
-		}
-	}
-	for (int32_t q : c.peers.shards_must_start_over())
-		if (q >= 0 && q < lay.S)
-			ev.must_start_over[(size_t)q] = true;
-	const int g = ev.shard >= 0 ? lay.stage(ev.shard) : -1;
-	int32_t stage_done = ev.mine == NO_STATE ? -1 : ev.mine, shard_done = stage_done;
-	for (const auto &[x, p] : c.peers.all()) {
-		const DirectoryEntry &e = directory_[x];
-		if (x == id || e.shard < 0 || e.shard >= lay.S || !e.ready || !contacts_.there(x, now))
-			continue;
-		const size_t q = (size_t)e.shard;
-		if (p.done != NO_STATE) {
-			ev.front[q] = std::max(ev.front[q], p.done);
-			if (e.shard == ev.shard) {
-				ev.memory.insert(p.done);
-				shard_done = std::max(shard_done, p.done);
-			}
-			if (lay.stage(e.shard) == g)
-				stage_done = std::max(stage_done, p.done);
-		}
-		lower(ev.start_state[q], p.start_state);
-		ev.must_start_over[q] = ev.must_start_over[q] || p.must_start_over;
-	}
-	// what the last stage has done, as heard from anything (its records, the values that say it, the tokens the client
-	// collected): as far as its shards have been; and every shard's storage holds the common checkpoint
-	if (const int32_t top = c.peers.top(); top >= 0)
-		for (int r = 0; r < lay.P; r++)
-			ev.front[(size_t)lay.shard(lay.G - 1, r)] = std::max(ev.front[(size_t)lay.shard(lay.G - 1, r)], top);
-	for (int32_t &f : ev.front)
-		f = std::max(f, ev.common);
-	if (ev.shard < 0)
-		return ev;
-	const size_t own = (size_t)ev.shard;
-	if (ev.mine != NO_STATE)
-		ev.memory.insert(ev.mine);
-	if (const StoredCheckpoints::Held *held = checkpoints_.of(c.id))
-		for (const auto &[k, x] : *held)
-			if (k.first == ev.shard)
-				ev.storage.insert(k.second);
-	for (const auto &[t, xs] : c.recovery.told())
-		if (t >= 0 && !c.recovery.dead_checkpoint(t, membership_.facts()))
-			ev.storage.insert(t);
-	ev.front[own] = -1;	// its own shard's as it knows it (Need works out its start and whether it must start over)
-	for (const std::set<int32_t> *in : { &ev.memory, &ev.storage })
-		if (!in->empty())
-			ev.front[own] = std::max(ev.front[own], *in->rbegin());
-	ev.start_state[own] = NO_STATE;
-	ev.must_start_over[own] = false;
-	const bool last = g == lay.G - 1;
-	const int32_t lo = std::max(ev.common + 1, 0);
-	const std::set<int32_t> &held_by_none = c.recovery.outputs_held_by_none();
-	for (int32_t k = lo; k <= stage_done; k++)
-		if (!held_by_none.count(k))
-			ev.sums.insert(k);
-	if (last) {
-		for (auto it = c.kept.tokens().lower_bound(std::max(lo, ev.collected)); it != c.kept.tokens().end(); ++it)
-			if (it->second.token != NO_TOKEN)
-				ev.sums.insert(it->first);
-	}
-	if (lay.P > 1)
-		for (int32_t k = lo; k <= shard_done; k++)
-			if (!held_by_none.count(k))
-				ev.parts.insert(k);
-	c.kept.each([&](const ValueName &n, const Value &) {
-		if (n.step < lo)
-			return;
-		if (n.kind == V_HIDDEN && n.at == g)
-			ev.sums.insert(n.step);
-		else if (lay.P > 1 && n.kind == V_PARTIAL && n.allreduce != HEAD_ALLREDUCE && n.at == ev.shard)
-			ev.parts.insert(n.step);
-	});
-	return ev;
 }
 
 }	// namespace protocol

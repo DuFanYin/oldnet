@@ -35,22 +35,17 @@ struct Facts {
 
 	// Who holds a usable state of a request in an attempt (the judge's fixed point and a recomputation's verdict
 	// alike): by the protocol's rules as they stand, from facts only, a node on a shard (on_shard) holds a state in its
-	// compute side's memory, or the empty state when the attempt starts from the beginning (it holds it, or would take
-	// it on hearing of the attempt: Follow the attempt); it can take its own checkpoint of the shard from the attempt's
-	// start on, written or not (Get), and another holder's (The holders: any, any_holder; else a giver of the shard),
-	// holding no state or any (stuck_recovers), up to Get's bound (bound) and not behind the kept line (kept_from, by
-	// last_stage_step), with the tokens it carries. Who reaches whom is asked apart.
+	// compute side's memory; with none of the attempt, the empty state when the attempt starts from the beginning (it
+	// holds it, or takes it: Follow the attempt, The start), else its shard's checkpoint of the attempt's start, written
+	// or not (Get): its own, or any other node's that runs. Who reaches whom is asked apart.
 	struct UsableHolders {
 		enum Kind { MEMORY, EMPTY, OWN, GIVEN } kind;
 		int node;			// the node on the shard that holds it, or would take it
 		int from;			// whose storage the checkpoint is in (OWN: the node's own), -1: none
 		int shard;
 		int32_t step;			// the state after this step (-1: the empty state)
-		const std::vector<char> *data;	// the checkpoint's bytes
 	};
-	std::vector<UsableHolders> held(uint32_t req_id, uint64_t attempt, bool bounded = true) const;
-	int32_t bound(uint32_t req_id, uint64_t attempt) const;		// Get's bound, from facts
-	int32_t last_stage_step(uint32_t req_id, uint64_t attempt) const;	// the last stage's step, from facts
+	std::vector<UsableHolders> held(uint32_t req_id, uint64_t attempt) const;
 	int32_t step_of(uint32_t req_id, int32_t n_past) const;
 	// The simulation's own judge of whether a shard's chain is broken, sharing no code with the protocol.
 	// By shard, the farthest step a node on it gets to (-2: none) in the frozen run, with the steps of
@@ -61,7 +56,7 @@ struct Facts {
 	ChainReach fixed_point(uint32_t req_id, uint64_t attempt) const;
 	// The judge's times, from the run's facts (facts.cpp): within `go_on` a chain that can go on goes a step
 	// further (a counterfactual runs this long; a node ready this long is where its shard's best is; a run
-	// with nothing done this long has settled), within `broken` a broken one is started over. Their parts:
+	// with nothing done this long has settled), within `broken` a broken one is recomputed. Their parts:
 	// `find`, the protocol's periods to find a node gone, ask around it and ask again; `get`, a state had by
 	// a node without one, from a checkpoint (`read`: its storage's work before it is read, and its read) or
 	// from a node of its shard, and its bytes over the links; `pulls`, a step's values pulled; `step`, a step

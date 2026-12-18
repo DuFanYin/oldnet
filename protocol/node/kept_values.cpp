@@ -51,23 +51,6 @@ std::vector<ValueName> KeptValues::came(const ValueName &n, Msg &&m, uint64_t no
 	return stood;
 }
 
-void KeptValues::values_given(int32_t step, std::vector<SnapshotValue> &&given, uint64_t now)
-{
-	for (SnapshotValue &x : given) {
-		if (x.n.step > step || has(x.n))
-			continue;
-		Value v;
-		v.data = std::move(x.data);
-		v.pos = x.pos;
-		v.T = x.T;
-		v.final = x.final;
-		v.again = x.again;
-		v.mine = true;
-		v.born = now;
-		put(x.n, std::move(v));
-	}
-}
-
 void KeptValues::made_here(const ValueName &n, uint64_t now)
 {
 	Value &v = kept(n);
@@ -96,9 +79,51 @@ void KeptValues::carry_pushes(const ValueName &n, const ValueName &p)
 	}
 }
 
-void KeptValues::state_dropped(bool all, const ValueRoles &r)
+// Keep (the window): a value stays until every shard's front is steps_kept steps (a prompt's chunks: chunks_kept) past
+// it, on every node, on a shard or not, whichever shard it was made or taken on: a value is the request's, of no shard,
+// attempt or state. Of what this node made: each all-reduce's sum, what its stage hands on, and its own latest partial
+// sum (allreduce_done drops it at the next all-reduce's sum: the nodes it went to may still pull pieces of it after this
+// node's step is done). What it took goes sooner, once the step it works from is past it (its state's, or with none the
+// start's it takes): the nodes that made it keep it.
+// The head's values of no state go by the last stage's steps alone (trim_heads).
+namespace {
+
+// the last step a value of which can go when what is kept is kept `least` steps at least after `after`, and what is
+// taken goes up to `done` (int64: top - keep is never out of range here)
+int32_t last_step(int64_t after, int64_t least, int64_t done)
 {
-	drop_matching([&](const ValueName &n, const Value &) { return all || r.of_state(n); });
+	return (int32_t)std::clamp<int64_t>(std::max(done, after - least), INT32_MIN, INT32_MAX);
+}
+
+} // namespace
+
+// (only the steps a value of which can go are walked: up to the later of done and least_front - the least a value is
+// kept). A sum is made by every node of its stage (it adds the partial sums): kept as made, whoever added it.
+void KeptValues::trim(int32_t least_front, int32_t done, int32_t M, const ValueRoles &r, const Settings &set)
+{
+	erase_where(
+		[&](const ValueName &n, const Value &v) {
+			const bool made = v.mine || n.kind == V_SUM;
+			return r.of_state(n) && (n.step <= least_front - set.kept_of(n.step, v.T, M) || (!made && n.step <= done));
+		},
+		last_step(least_front, std::min(set.chunks_kept, set.steps_kept), done));
+}
+
+// The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
+// the head goes once the last stage has done its step (it has the token then); this node's partial sum of the head
+// stays as long as what it made (Keep)
+void KeptValues::trim_heads(int32_t top, int32_t M, const ValueRoles &r, const Settings &set)
+{
+	erase_where(
+		[&](const ValueName &n, const Value &v) {
+			return !r.of_state(n) && n.step <= (r.head_input(n) ? top : top - set.kept_of(n.step, v.T, M));
+		},
+		last_step(top, std::min({ set.chunks_kept, set.steps_kept, 0 }), top));
+}
+
+void KeptValues::drop_values()
+{
+	erase_where([](const ValueName &, const Value &) { return true; });
 }
 
 // Only partial sums go, and a step's names order by kind first: of each step, they are one range, walked alone (not
@@ -145,6 +170,8 @@ void KeptValues::counted_in(const ValueName &n, const Value &v)
 {
 	bytes_ += v.data.size();
 	count_++;
+	if ((v.mine || n.kind == V_SUM) && n.allreduce != HEAD_ALLREDUCE)
+		made_of_[{ n.kind, n.at }]++;
 	if (n.kind == V_HIDDEN)
 		hidden_.insert(std::lower_bound(hidden_.begin(), hidden_.end(), n), n);
 	if (!watched_.empty() && n.step == watched_[0].n.step && n.allreduce == watched_[0].n.allreduce)
@@ -159,6 +186,11 @@ void KeptValues::counted_out(const ValueName &n, const Value &v)
 {
 	bytes_ -= v.data.size();
 	count_--;
+	if ((v.mine || n.kind == V_SUM) && n.allreduce != HEAD_ALLREDUCE) {
+		auto it = made_of_.find({ n.kind, n.at });
+		if (--it->second == 0)
+			made_of_.erase(it);
+	}
 	if (n.kind == V_HIDDEN)
 		hidden_.erase(std::lower_bound(hidden_.begin(), hidden_.end(), n));
 	if (!watched_.empty() && n.step == watched_[0].n.step && n.allreduce == watched_[0].n.allreduce)

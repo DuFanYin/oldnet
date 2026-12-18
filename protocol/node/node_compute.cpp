@@ -75,7 +75,7 @@ bool Node::takes_head_input(const NodeRequest &c, int32_t i) const
 // the values this request waits for now
 std::vector<ValueName> Node::wanted(const NodeRequest &c) const
 {
-	return c.wanted(membership_.facts());
+	return c.wanted(checkpoints_.of(c.id), membership_.facts());
 }
 
 // The compute side's state of the request goes, and the step or the head's rows it computes with it: a new version of
@@ -113,13 +113,6 @@ void Node::advance(NodeRequest &c)
 		gather(c);
 		return;
 	}
-	// Get: its own checkpoint farther on, where the hold rule says it catches up to (conclude_recovery), between two
-	// steps: read before another step is computed, and taken when read (checkpoint_read_done); unread, the node goes on
-	// from the state it has
-	if (const StateSource &b = c.recovery.state_source(); b.kind == StateSource::OWN_CHECKPOINT && b.step > c.state.done()) {
-		checkpoints_.read_to_start(c.id, membership_.shard(), b.step);
-		return;
-	}
 	const int g = lay.stage(membership_.shard());
 	const int32_t i = c.state.done() + 1;
 	StepJob j;
@@ -133,19 +126,8 @@ void Node::advance(NodeRequest &c)
 	cmp.compute(std::move(j));
 }
 
-// Whether this node may work on step i now, by the hold rule (hold_rule.h) on what its evidence says: on the way to a
-// step its shard must make, or catching up to its shard's front (StepTowardMustMakeOrFront), and no shard must start
-// over first (NoShardMustStartOver). Asked once the step's input is here.
-bool Node::step_allowed(const NodeRequest &c, int32_t i) const
-{
-	const Evidence ev = build_evidence(c);
-	const Need need(ev);
-	return protocol::step_toward_must_make_or_front(ev, need, i) && no_shard_must_start_over(ev, need);
-}
-
 // Step i at the first stage, as its job j: a chunk of the prompt (while the steps in flight allow, and the request is
-// admitted to its prompt: prompts_at_once), or the token generated last, when the hold rule lets it (step_allowed).
-// False: not now
+// admitted to its prompt: prompts_at_once), or the token generated last. False: not now
 bool Node::job_from_tokens(NodeRequest &c, int32_t i, StepJob &j)
 {
 	if (!c.shape.has_request() || i > c.shape.last())
@@ -154,12 +136,6 @@ bool Node::job_from_tokens(NodeRequest &c, int32_t i, StepJob &j)
 	if (i > top(c) + StepComputation::in_flight_at(i, c.shape.M(), set, lay.G))	// the steps in flight
 		return false;
 	if (i == 0 && set.prompts_at_once > 0 && !admission_.admitted(c))	// prompts_at_once: requests in their prompt at once
-		return false;
-	if (!chunk && !c.computing.has_input(i, c.shape, c.kept, lay, membership_.shard())) {
-		wait_for(c);
-		return false;
-	}
-	if (!step_allowed(c, i))
 		return false;
 	j.pos = c.shape.pos(i);
 	j.T = c.shape.T(i);
@@ -172,22 +148,25 @@ bool Node::job_from_tokens(NodeRequest &c, int32_t i, StepJob &j)
 			j.next.assign(c.shape.prompt().begin() + at, c.shape.prompt().begin() + at + c.shape.T(i + 1));
 		}
 		counts_.chunks_ahead_most = std::max(counts_.chunks_ahead_most, i - top(c));
-	} else
+	} else {
+		if (!c.computing.has_input(i, c.shape, c.kept, lay, membership_.shard())) {
+			wait_for(c);
+			return false;
+		}
 		j.tokens = { c.kept.token_of(i - 1) };
+	}
 	return true;
 }
 
 // Step i at stage g after the first, as its job j: from its input, what stage g - 1 handed on (taken: the nodes that
-// made it keep it), and the tokens of the prompt's next chunk if its input is here already, when the hold rule lets it
-// (step_allowed). False: its input is not here, or not of this state (waited for), or not now
+// made it keep it), and the tokens of the prompt's next chunk if its input is here already. False: its input is not
+// here, or not of this state (waited for)
 bool Node::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j)
 {
 	if (!c.computing.has_input(i, c.shape, c.kept, lay, membership_.shard())) {
 		wait_for(c);
 		return false;
 	}
-	if (!step_allowed(c, i))
-		return false;
 	const Value v = c.kept.take(ValueName{ V_HIDDEN, 0, g - 1, i });	// used: the nodes that made it keep it
 	if (v.pos != c.state.n_past() || !hidden_of(v.data, v.T, j.tokens, &j.hidden)) {	// logged once: gone, to be pulled again
 		log.logf("WRONG: request %u step %d: input at %d, the state at %d", c.id, i, v.pos, c.state.n_past());
@@ -463,7 +442,7 @@ void Node::summed(NodeRequest &c, uint32_t allreduce, const ValueName &sum)
 
 // The all-reduce has its sum: the others' partial sums of it (or their slices) go, and what was coming of it, the
 // step goes on. This node's own stays until it has the sum of its next all-reduce (its slices too); its partial sum
-// of the head, on a stage before the last, until the drop rule drops it (settle; made of no step of its own).
+// of the head, on a stage before the last, until trimmed (made of no step of its own).
 void Node::gone_partials(NodeRequest &c, uint32_t allreduce)
 {
 	const int32_t i = c.computing.step();
@@ -580,8 +559,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state
 			// head, its token known, the one it has)
 		set_token(c, step, d.has_token ? d.token : c.kept.token_of(step), c.attempt, true);
 	measure();
-	drop_unneeded_values(c);
-	conclude_recovery(c);
+	trim(c);
 	if (!snapshot_after(c, step))	// a checkpoint, a state asked for while the step ran: after the snapshot
 		advance(c);
 }
@@ -645,7 +623,7 @@ void Node::lag_begins(NodeRequest &c)
 	if (!c.state.catch_up_begins())
 		return;
 	counts_.catch_ups++;
-	own_record_.tell(REC_PERIODIC, directory_.neighbours(membership_.shard()));
+	own_record_.tell(REC_PERIODIC, own_record_.neighbours());
 }
 
 // What it waits for, looked at whenever that may have changed: the wait counts from when it began (ValueWait::wait_for;

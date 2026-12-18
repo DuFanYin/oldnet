@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/common_checkpoint.h"
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/link.h"
@@ -71,15 +72,6 @@ public:
 		auto rd = reading_.find({ req, q, step });
 		return rd != reading_.end() && rd->second.push.count(x);
 	}
-	// Whether this node keeps a checkpoint of shard q sent to it: any (any_holder), else while it is a giver of q (on q,
-	// or storing q by the layout; a shard it fetched since does not count)
-	bool keeps_checkpoints_of(int32_t q) const { return set.any_holder || lay.gives_checkpoint(id, shard, q); }
-	// Whether it would keep checkpoint X(q, step) of request req, were it sent it: it keeps shard q's checkpoints, the
-	// checkpoint is not older than the drop line (`line`), and it has it not
-	bool keeps(uint32_t req, int32_t q, int32_t step, int32_t line) const
-	{
-		return step >= line && keeps_checkpoints_of(q) && !holds(req, q, step);
-	}
 	// Tell the holders: those it holds of request req, said in answer to its client's poll (one its storage has not
 	// written yet too, said as such)
 	std::vector<CheckpointEntry> said(uint32_t req) const;
@@ -123,12 +115,9 @@ public:
 
 	// Drop: one checkpoint, here and in the storage
 	void forget(uint32_t req, int32_t q, int32_t step);
-	// request req's checkpoints of steps before `below`, of every shard (INT32_MAX: all of them), and what of them waits
-	// to be sent (On its way)
-	void drop_below(uint32_t req, int32_t below);
-	// the checkpoints of shard q, of every request, once this node is no longer a giver of q (it left q and does not store
-	// it by the layout). One being read still goes, when read, to the nodes that pulled it meanwhile.
-	void drop_shard(int32_t q);
+	// request req's checkpoints of the steps it no longer keeps (kept), of every shard, and what of them waits to be
+	// sent (On its way)
+	void drop(uint32_t req, const CheckpointsKept &kept);
 	// Those of a request that has gone, or that this node does not know (known: it restarted), go after
 	// Settings::expire_s from when they were put. Those given are no longer on their way once they have left the link up;
 	// their bytes stay ask_after_ms more, for the pieces pulled again.

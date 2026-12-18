@@ -156,11 +156,11 @@ std::set<int32_t> Uplink::checkpoints_given(uint32_t req_id, int32_t shard, uint
 	return out;
 }
 
-void Uplink::unsend(uint32_t req_id, int32_t below)
+void Uplink::unsend(uint32_t req_id, const CheckpointsKept &kept)
 {
 	std::erase_if(queue, [&](const QueuedPiece &l) {
 		const ValueName &n = std::get<1>(l.g);
-		if (std::get<0>(l.g) != req_id || n.kind != V_CHECKPOINT || n.step >= below)
+		if (std::get<0>(l.g) != req_id || n.kind != V_CHECKPOINT || kept.keeps(n.step))
 			return false;
 		left(l);
 		return true;
@@ -173,25 +173,15 @@ std::shared_ptr<const std::vector<char>> Uplink::bytes(uint32_t req_id, const Va
 	return it != given.end() ? it->second : nullptr;
 }
 
-ValueName Uplink::next_copy(uint32_t req_id, ValueName n)
-{
-	for (int k = 0; k < 256; k++) {
-		n.copy = ++copy;
-		if (!bytes(req_id, n))
-			break;
-	}
-	return n;
-}
-
 void Uplink::keep(uint32_t req_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data)
 {
 	given[{ req_id, n }] = std::move(data);
 }
 
-void Uplink::forget_checkpoints(uint32_t req_id, int32_t below)
+void Uplink::forget_checkpoints(uint32_t req_id, const CheckpointsKept &kept)
 {
 	std::erase_if(given, [&](const auto &g) {
-		return g.first.first == req_id && g.first.second.kind == V_CHECKPOINT && g.first.second.step < below;
+		return g.first.first == req_id && g.first.second.kind == V_CHECKPOINT && !kept.keeps(g.first.second.step);
 	});
 }
 

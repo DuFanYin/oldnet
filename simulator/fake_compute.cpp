@@ -380,8 +380,6 @@ void FakeCompute::finish(uint32_t req_id)
 			 req_id, r.job.step, shard);
 		w.log(buf);
 	}
-	if (w.watcher)
-		w.watcher->made(m.id, shard, req_id, r.job.step);
 	StepResult d;
 	if (!w.lay.last_stage(shard))
 		d.hidden = fake_model::bytes(fake_model::hidden(r.acc), w.host.hidden_bytes * r.job.T);

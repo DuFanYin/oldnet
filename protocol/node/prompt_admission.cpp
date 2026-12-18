@@ -20,8 +20,10 @@
 // holding its place. So a request heard to be through step 0 (a record of this attempt says a
 // node has done step 0, or the last stage is beyond it) is taken up again whatever (a) and (b) say,
 // and is never given back. That can make a node hold more than prompts_at_once: one more for each that it gave
-// back and came back so; while it holds more, giving one back would make no room, and it waits for
-// those (they are through step 0, so they go on). The tests: test_admit (tests/protocol/node.cpp).
+// back and came back so; and one more for each request recomputed from a checkpoint within its prompt after it was
+// through it, whose new attempt starts beyond step 0, so that it is through step 0 at once and goes on. While it holds
+// more, giving one back would make no room, and it waits for those (they are through step 0, so they go on). The
+// tests: test_admit (tests/protocol/node.cpp).
 #include "protocol/node/prompt_admission.h"
 
 #include <algorithm>
@@ -34,9 +36,9 @@ static bool before(const NodeRequest &a, const NodeRequest &b)
 }
 
 // Through its prompt: the last stage is far enough on in this attempt that the values of the prompt's
-// last chunk go (they are kept chunks_kept steps), or has done the request's last step. Not when it
-// has done the prompt's last step: those values are the most a node keeps of a request, and
-// while the nodes are busy with other prompts the next step can be long in coming.
+// last chunk go (they are kept until every shard's front is chunks_kept steps past them), or has done the
+// request's last step. Not when it has done the prompt's last step: those values are the most a node keeps
+// of a request, and while the nodes are busy with other prompts the next step can be long in coming.
 bool PromptAdmission::finished(const NodeRequest &c) const
 {
 	return !c.shape.has_request() || c.over || c.top() >= std::min(c.shape.last(), c.shape.M() - 1 + set.chunks_kept);
@@ -47,7 +49,7 @@ bool PromptAdmission::passed(const NodeRequest &c) const
 	if (c.state.done() >= 0 || c.top() >= 0)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
-		if (p.done != NO_STATE && p.done >= 0)
+		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= 0)
 			return true;
 	return false;
 }

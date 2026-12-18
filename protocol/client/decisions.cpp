@@ -10,9 +10,10 @@ namespace protocol {
 
 // ---- ShardSummary
 
-// the shards' nodes by the view; for each request the view tells of, on each shard the ready nodes whose record says
-// they hold a state of it
-ShardSummary::ShardSummary(const Layout &l, const Settings &s, uint32_t req_id, const View &v) : lay(l), set(s), req_id(req_id), v(v)
+// the shards' nodes by the view, and the requests' attempts; a request's attempt: on each shard the nodes whose record
+// says their state is usable
+ShardSummary::ShardSummary(const Layout &l, uint32_t req_id, uint64_t attempt, const View &v)
+	: lay(l), req_id(req_id), attempt(attempt), v(v)
 {
 	ready_.resize(lay.S);
 	loading_.resize(lay.S);
@@ -21,16 +22,20 @@ ShardSummary::ShardSummary(const Layout &l, const Settings &s, uint32_t req_id, 
 			continue;
 		(x->rec.ready ? ready_ : loading_)[x->rec.shard].push_back(n);
 		for (const RequestStatus &sd : x->rec.requests)
-			goods_[sd.req_id].resize(lay.S);
+			attempts_[sd.req_id] = std::max(attempts_[sd.req_id], sd.attempt);
 	}
-	goods_[req_id].resize(lay.S);
-	for (auto &[k, g] : goods_)
-		for (int q = 0; q < lay.S; q++)
+	attempts_[req_id] = attempt;
+	for (const auto &[k, rho] : attempts_) {
+		std::vector<std::vector<int>> &g = goods_[k];
+		g.resize(lay.S);
+		for (int q = 0; q < lay.S; q++) {
 			for (int n : ready_[q]) {
 				const RequestStatus *sd = said(v.at(n).rec, k);
-				if (sd && sd->done != NO_STATE)
+				if (sd && sd->attempt == rho && sd->usable)
 					g[q].push_back(n);
 			}
+		}
+	}
 }
 
 void ShardSummary::without(int n)
@@ -43,28 +48,94 @@ void ShardSummary::without(int n)
 	}
 }
 
-// By the node's newest record, one its storage has written (it outlives a restart). Any holder (any_holder); without it
-// only a giver of the shard (Layout::gives_checkpoint): one on the shard, or storing it by the layout, as one that left
-// the shard dropped it.
-int32_t ShardSummary::common_checkpoint(bool fresh_only) const
+// The shard's nodes are those last known on it that are not gone. Each says for itself whether it can go on
+// (RequestStatus::usable): its state's next step is not at a dead end, or with no state it can have the attempt's start
+// (a node loading the shard can: it takes the start once ready). One whose record the view has not (not heard of yet,
+// or left out: assigned), or that has not heard of this attempt, is yet to say; a quiet one says what is of an age the
+// client cannot bound: the shard waits for each to say, or to be gone. A shard none of whose nodes is there is Assign's:
+// its new node takes the start.
+bool ShardSummary::stuck(int q, int32_t last, bool blind) const
 {
-	int32_t now_common = -1;
-	if (set.checkpoint_every <= 0)
-		return now_common;
-	std::vector<std::map<int32_t, std::set<int>>> at(lay.S);	// by shard, by step: the holders that have it
+	auto cannot = [&](int n) {
+		const ViewEntry *f = v.of(n);
+		const RequestStatus *sd = f ? said(f->rec, req_id) : nullptr;
+		return sd && f->rec.shard == q && sd->attempt == attempt && !sd->usable;
+	};
+	if (blind)
+		return std::any_of(ready_[q].begin(), ready_[q].end(), cannot);
+	bool some = false;
+	for (int n = 0; n < lay.N; n++)
+		if (v.nodes().shard_of(n) == q && !v.gone(n)) {
+			if (v.quiet(n) || !cannot(n))
+				return false;
+			some = true;
+		}
+	return some && needed(q, last);
+}
+
+// A step still to be made needs shard q's stage g when no node of g that is there has done the request's last step in
+// this attempt with a usable state, and g is the last stage or the next stage needs what g hands on of the last step: it
+// is needed itself, and some shard of it has no node there with a usable state that holds the last step's input or is
+// past it. A node of g that has done the last step keeps the stage's sums and what it hands on of the steps the window
+// has (Keep: the last step's until the request is over); they stand for q's partial sums and what q would hand on (a sum is given
+// for a partial sum pulled; what a stage hands on is pulled from any node of it), so the request is done without q. Of
+// the last stage: a node that has done the last step has the last token. Once every shard of the next stage holds the
+// last step's input, nothing g makes is asked for again. The records of the nodes there count, a quiet one's too: what
+// it says it has holds a recomputation back until it is gone
+bool ShardSummary::needed(int q, int32_t last) const
+{
+	std::vector<char> done(lay.G, 0), holds(lay.S, 0);	// a stage past the last step; a shard holding its input
+	for (const auto &[n, s] : v) {
+		const int qq = s->rec.shard;
+		if (qq < 0 || qq >= lay.S || !s->rec.ready)
+			continue;
+		const RequestStatus *sd = said(s->rec, req_id);
+		if (!sd || sd->attempt != attempt || !sd->usable || sd->done == NO_STATE)
+			continue;
+		if (sd->done >= last)
+			done[lay.stage(qq)] = holds[qq] = 1;
+		else if (sd->done == last - 1 && sd->has_input)
+			holds[qq] = 1;
+	}
+	bool next_needs = true;		// the stage after g needs g's output: none after the last stage
+	for (int g = lay.G - 1; g >= lay.stage(q); g--) {
+		const bool needs = !done[g] && next_needs;
+		if (g == lay.stage(q))
+			return needs;
+		bool all_hold = true;
+		for (int qq = g * lay.P; qq < (g + 1) * lay.P; qq++)
+			all_hold = all_hold && holds[qq];
+		next_needs = needs && !all_hold;
+	}
+	return true;
+}
+
+// By the node's newest record, one its storage has written (it outlives a restart), of any holder
+std::vector<std::set<int32_t>> ShardSummary::written(bool fresh_only) const
+{
+	std::vector<std::set<int32_t>> out(lay.S);
 	for (const auto &[n, s] : v)
 		for (const CheckpointEntry &c : s->rec.checkpoints)
-			if (c.req_id == req_id && c.shard >= 0 && c.shard < lay.S && c.written &&
-			    (set.any_holder || lay.gives_checkpoint(n, s->rec.shard, c.shard)) && !(fresh_only && v.quiet(n)))
-				at[c.shard][c.step].insert(n);
-	for (const auto &[st, g0] : at[0]) {
-		bool all = true;
-		for (int q = 0; q < lay.S && all; q++)
-			all = at[q].count(st) > 0;
-		if (all)
-			now_common = std::max(now_common, st);
-	}
-	return now_common;
+			if (c.req_id == req_id && c.shard >= 0 && c.shard < lay.S && c.written && !(fresh_only && v.quiet(n)))
+				out[c.shard].insert(c.step);
+	return out;
+}
+
+int32_t ShardSummary::common_checkpoint(int32_t upto, bool fresh_only) const
+{
+	const std::vector<std::set<int32_t>> w = written(fresh_only);
+	for (auto it = w[0].rbegin(); it != w[0].rend(); ++it)
+		if (*it <= upto && std::all_of(w.begin(), w.end(), [&](const std::set<int32_t> &steps) { return steps.count(*it); }))
+			return *it;
+	return -1;
+}
+
+bool ShardSummary::stored(int32_t step, bool fresh_only) const
+{
+	if (step < 0)
+		return true;
+	const std::vector<std::set<int32_t>> w = written(fresh_only);
+	return std::all_of(w.begin(), w.end(), [&](const std::set<int32_t> &steps) { return steps.count(step); });
 }
 
 // ---- Assignments
@@ -189,7 +260,7 @@ std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &p
 		std::vector<StayingNode> goods;
 		for (const auto &[k, g] : pic.goods())
 			for (int n : g[qq])
-				goods.push_back(StayingNode{ k, n, said(v.at(n).rec, k)->done });
+				goods.push_back(StayingNode{ k, n, pic.attempts().at(k), said(v.at(n).rec, k)->done });
 		const ShardStayers stay = stayers_of(goods, pic.ready(qq), pic.loading(qq));
 		// one that stays quiet may be gone, and another node of the shard as far on or farther than it says: none
 		// goes. One that stays and is not quiet is as far on as any that goes, by the node's guard; a quiet node

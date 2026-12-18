@@ -30,8 +30,7 @@ extern int failures;	// ... of them failed: each said as it fails, the tests run
 // The tests' settings. The tests are written for no checkpoints (checkpoint_every 0): the tests of checkpoints set
 // checkpoint_every themselves. direct_both_ways off: the messages the tests make up do not say whether their senders hear
 // the node (HEARD), and a node would ask and answer them through others too (tested on its own: test_relay_heard and
-// the like). chunks_kept 1: the tests of a prompt's values and checkpoints are written for one chunk kept, a
-// checkpoint after every chunk (test_checkpoint_steps takes others)
+// the like). chunks_kept 1: the tests of a prompt's values are written for one chunk kept
 inline protocol::Settings settings_for_tests()
 {
 	protocol::Settings set;
@@ -118,7 +117,7 @@ struct ProtocolTest {
 	static bool &catching(protocol::ShardState &s) { return s.catching; }
 	static bool &caught(protocol::ShardState &s) { return s.caught; }
 	static protocol::StoredCheckpoints &checkpoints(protocol::Node &n) { return n.checkpoints_; }
-	static void drop_state(protocol::Node &n, protocol::NodeRequest &c, bool all = false) { n.drop_state(c, all); }
+	static void drop_state(protocol::Node &n, protocol::NodeRequest &c) { n.drop_state(c); }
 	// a request's client (Client), set as a test needs it: its time, without an event; what it heard from node x and
 	// sent it, and the nodes that said they heard from node n (NodeView); the fetches it started (Assignments); and
 	// what it sends: a message of it, a question, one through others, the poll
@@ -148,27 +147,21 @@ inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c,
 {
 	return protocol::catching_up(c, x, n.membership().facts());
 }
-// ... and of its own state of c: whether it is usable; whether n pulls a checkpoint to take (NodeRequest::fetching).
-// Where n takes it from, as the hold rule last said, is c.recovery.state_source()
+// ... and of its own state of c: whether it is usable; where n takes it from, with none, of the checkpoints its storage
+// holds; whether n pulls a checkpoint to take (NodeRequest::start_source, fetching)
 inline bool usable(const protocol::Node &n, const protocol::NodeRequest &c)
 {
 	return c.usable(n.membership().facts());
 }
+inline protocol::StateRecovery::Source start_source(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return c.start_source(n.checkpoints().of(c.id), n.membership().facts());
+}
 inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return c.fetching(n.membership().facts());
+	return c.fetching(n.checkpoints().of(c.id), n.membership().facts());
 }
 constexpr uint64_t MS = 1000000;
-
-// the checkpoint of the shard at `step` found at a dead end (StateRecovery::dead_found), the holders that said they have
-// not (MissingValue: they answered without it) these
-inline void dead_found(protocol::StateRecovery &r, int32_t step, const std::vector<int> &said_not)
-{
-	protocol::MissingValue m;
-	for (int x : said_not)
-		m.answers[x] = protocol::NOT_YET;
-	r.dead_found(step, &m);
-}
 
 // ---- a client on given records
 
@@ -213,30 +206,32 @@ struct Scene {
 	Cap net;
 	protocol::Client c;
 
-	explicit Scene(int G = 2)
+	// G stages of two shards, two nodes each; request 1 of a prompt of one step and n_gen tokens (step k gives token k)
+	explicit Scene(int G = 2, int n_gen = 4)
 		: lay(protocol::ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()),
-		  c(lay, set, net, 4 * G, client_start(set, 1, std::vector<int32_t>(20, 5), 4))
+		  c(lay, set, net, 4 * G, client_start(set, 1, std::vector<int32_t>(20, 5), n_gen))
 	{
 		c.start(1 * S);
 		c.tick(1 * S);	// the first poll
 	}
 	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
 	// step's input or not
-	protocol::NodeRecord rec(int n, int32_t done = -1) const
+	protocol::NodeRecord rec(int n, bool usable = true, uint64_t attempt = protocol::make_attempt(1, -1), int32_t done = -1,
+		   bool has_input = false) const
 	{
 		protocol::NodeRecord r;
 		r.shard = lay.home(n);
 		r.ready = true;
 		r.version = 1u << 20;
 		r.stores.assign(lay.stores[n].begin(), lay.stores[n].end());
-		r.requests = { protocol::RequestStatus{ 1, done } };
+		r.requests = { protocol::RequestStatus{ 1, attempt, done, usable, has_input } };
 		return r;
 	}
-	std::map<int, protocol::NodeRecord> all() const
+	std::map<int, protocol::NodeRecord> all(uint64_t attempt = protocol::make_attempt(1, -1)) const
 	{
 		std::map<int, protocol::NodeRecord> m;
 		for (int n = 0; n < lay.N; n++)
-			m[n] = rec(n);
+			m[n] = rec(n, true, attempt);
 		return m;
 	}
 	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
@@ -249,6 +244,12 @@ struct Scene {
 		m.h.src = n;
 		m.data = protocol::pack_record(r);
 		c.message(t, std::move(m));
+	}
+	// the tokens from the first the client lacks to k - 1, from node `from`, at t
+	void tokens(uint64_t t, int k, int from = 3)
+	{
+		for (int i = (int)c.tokens().out().size(); i < k; i++)
+			token(t, from, i, 7);
 	}
 	void token(uint64_t t, int from, int k, int32_t tok)
 	{
@@ -439,18 +440,6 @@ inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, i
 	return m;
 }
 
-// A request's start, as a node sees it (but the one that takes its client's role): the request from its requester, and
-// at once its client's first poll, from node 0's device
-inline void start_request(protocol::Node &n, uint64_t t, const protocol::Request &q, uint32_t req_id = 1)
-{
-	n.message(t, request_msg(q, protocol::make_attempt(1, -1), 2 * n.lay.N, req_id));
-	protocol::Msg p = protocol::make_msg((uint16_t)protocol::K_POLL, req_id, 0, 0, 0);
-	p.h.attempt = protocol::make_attempt(1, -1);
-	p.h.src = n.lay.N;
-	protocol::set_poll(p.h, protocol::Poll{ 1, -1, 0, false });
-	n.message(t, std::move(p));
-}
-
 // a client's assignment of a node to `shard`, the node's record at version `version` seen
 inline protocol::Msg assign_msg(int shard, uint64_t version, int src, const std::vector<protocol::StayingNode> &keep)
 {
@@ -491,11 +480,11 @@ inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x,
 	return out;
 }
 
-// node src's state of request 1 on shard q after step `step`, its copy `copy`, as state transfer sends it
-inline protocol::Msg state_from(int src, int q, uint64_t attempt, int32_t step, const protocol::Snapshot &st, uint8_t copy = 0)
+// node src's state of request 1 on shard q after step `step`, as state transfer sends it
+inline protocol::Msg state_from(int src, int q, uint64_t attempt, int32_t step, const protocol::Snapshot &st)
 {
 	protocol::Msg m = protocol::make_msg((uint16_t)protocol::K_STATE, 1, (uint32_t)step, 0, 0);
-	protocol::set_name(m.h, protocol::ValueName{ protocol::V_STATE, 0, q, step, 0, copy });
+	protocol::set_name(m.h, protocol::ValueName{ protocol::V_STATE, 0, q, step, 0 });
 	m.h.attempt = attempt;
 	m.h.src = src;
 	m.data = protocol::pack_snapshot(st);

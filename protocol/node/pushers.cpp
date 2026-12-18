@@ -32,10 +32,11 @@ bool catching_up(const NodeRequest &c, int x, const NodeFacts &node)
 	if (x == node.id)
 		return c.state.catching_up();
 	const PeerStatus *p = c.peers.of(x);
-	if (p && p->catching)
+	const bool rec = p && p->attempt == c.attempt;
+	if (rec && p->catching)
 		return true;
 	const std::optional<uint64_t> s = c.arrivals.state_asked_at(x);
-	return s && (!p || p->at <= *s);
+	return s && (!rec || p->at <= *s);
 }
 
 // Node x pushes what its shard makes, by the evidence this node has (of itself: its own state): an all-reduce's
@@ -59,11 +60,11 @@ bool catching_up(const NodeRequest &c, int x, const NodeFacts &node)
 //   pusher makes a node pull every input whole, level with the others or ahead; a pusher gone makes every taker
 //   pull it). Behind by less than a step is not judged otherwise.
 // No message more when nothing fails: what tells of a node catching up goes only after a fault.
-// Node y's record of the request (none of this node)
+// Node y's record in the request's attempt (none of this node)
 static const PeerStatus *record_of(const NodeRequest &c, int y, const NodeFacts &node)
 {
 	const PeerStatus *p = c.peers.of(y);
-	return y != node.id ? p : nullptr;
+	return y != node.id && p && p->attempt == c.attempt ? p : nullptr;
 }
 
 // Node a is more than a step short of node b, as of one time (behind, above): this node's own step now with any
@@ -109,7 +110,7 @@ bool pushes_by_record(const NodeRequest &c, int x, bool output, int most, int do
 	const bool young = now - c.t_attempt < records_due_ns(node.set);
 	auto candidate = [&](int y) {	// its record usable and renewed, or none yet at the start
 		const PeerStatus *p = record_of(c, y, node);
-		return p ? p->done != NO_STATE && now - p->at <= renewed_ns(node.set) : young && node.contacts.there(y, now);
+		return p ? p->usable && now - p->at <= renewed_ns(node.set) : young && node.contacts.there(y, now);
 	};
 	if (x != node.id && !candidate(x))	// not a candidate itself
 		return false;

@@ -17,12 +17,11 @@ struct Settings {
 	double ask_after_ms = 500;	// a stage's input, a token, not begun to come and not known to be made: asked
 					// about after this long
 	double gone_ms = 4000;		// silent this long: not there. The one time that judges a fault
-	int steps_kept = 16;		// decode steps: a value made is kept until the last stage is this many on
+	int steps_kept = 16;		// decode steps (the window): a value made is kept until every shard's front is this
+					// many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
-	int chunks_kept = 16;		// the same for a prompt's chunks, which are also the chunks between its checkpoints
-					// (prompt_checkpoints), as checkpoint_every's tokens are kept steps_kept steps (a
-					// compute node takes the most up to this that fit its memory, once the chunks in
-					// flight are chosen: runtime/node/budget.h)
+	int chunks_kept = 16;		// the same for a prompt's chunks (a compute node takes the most up to this that fit
+					// its memory, once the chunks in flight are chosen: runtime/node/budget.h)
 	int chunks_in_flight = 0;	// ... (0: one a stage of the layout, chunks_in_flight_for: a chunk on every
 					// stage keeps a prompt's pipeline full, short only of a chunk's trips between
 					// stages when the stages are equally fast; a compute node takes the most up to this
@@ -41,24 +40,16 @@ struct Settings {
 					// (and after the node began to wait for it): the push did not reach that node (Pushing to the late)
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
-	bool transfer_values = false;	// a whole state given carries the values its giver made and keeps (of
-					// its steps up to the state's), which the node that takes it gives as their
-					// maker would: a second holder of them (its giver killed, a node that
-					// missed them needs nothing computed again: suite's c6). Off, the state
-					// alone: they cost up to twice a node's values kept at once, on giver
-					// and taker, outside its memory budget (nodes were killed at its limit)
 	bool relay = true;
 	int relays = 4;			// nodes a question is also sent through, to a node not heard from (a
 					// large answer: one, Transport::relay_for)
 	bool assign_guard = true;		// Assign's node side: a node checks an assignment before it leaves its shard
 					// (false, an experiment: it takes any)
 	int checkpoint_every = 16;		// a checkpoint of every shard's state at the prompt's last step
-					// and every this many generated tokens after it (0: no checkpoints). At
-					// most steps_kept: a shard that loses all its nodes then goes on from a
-					// checkpoint instead of recomputing
-	bool prompt_checkpoints = true;	// with checkpoints, one in the prompt too, after every chunks_kept
-					// chunks: a shard that loses all its nodes in the prompt goes on from it
-					// (false: none before the prompt's last step, to show what it buys)
+					// and every this many generated tokens after it (0: no checkpoints): a
+					// recomputation starts from the latest every shard has
+	bool prompt_checkpoints = true;	// with checkpoints, one in the prompt too, after every checkpoint_every
+					// chunks (false: none before the prompt's last step, to show what it buys)
 	int prompts_at_once = 1;			// requests a node of stage 0 has in their prompt at once
 					// (prompt_admission.cpp; 0: no limit)
 	// a node reaches another directly only if it heard it directly and the other said lately that it heard this
@@ -72,18 +63,6 @@ struct Settings {
 	// a pending decision rests on it: 16 at most finds a node that comes back within 16 periods, about as long as
 	// it takes to load its home shard before it can do anything (Stay on one shard)
 	int backoff_max = 16;
-	// the checkpoints' rules (docs/protocol.md, "Checkpoints"). False: each left out, to compare:
-	// empty_checkpoint (Take and keep): the empty state is a checkpoint every node holds, taken in an attempt from -1
-	//   by a node without a state, or with one that cannot go on, ready or loading when it heard of the attempt;
-	// any_holder (The holders, Tell the holders): a checkpoint is pulled from, and counted on, any node that holds
-	//   it, whatever shard it is on: a node keeps every checkpoint it is sent or pulls, none goes when it leaves a
-	//   shard, and the client tells a node without a usable state the holders it counts of its shard's checkpoints (a
-	//   holder off the layout is known to the node by that alone); the node takes the farthest it can get (Get), and
-	//   Recompute counts what such a node would take. It needs stuck_recovers;
-	// keep_level_below (The common checkpoint, Drop): the client tells, with the common checkpoint, the one it told before in
-	//   the attempt: the nodes drop what is older than that, and a recomputation starts from no older one;
-	// stuck_recovers (Get): a node whose state cannot go on takes a farther state, in the middle of a step too
-	bool empty_checkpoint = true, any_holder = true, keep_level_below = true, stuck_recovers = true;
 	double trip_mbit = 25;		// a value's bytes at this rate are added to trip_ms
 	// the protocol's clock
 	double tick_ms = 25;		// the protocol is ticked at least this often
@@ -93,6 +72,9 @@ struct Settings {
 
 	// a prompt's chunks in flight on a layout of G stages: chunks_in_flight, or with 0 one a stage
 	int chunks_in_flight_for(int G) const { return chunks_in_flight > 0 ? chunks_in_flight : G; }
+	// the window of a value of step `step`, of T tokens: the steps every shard's front must be past it before it goes, a
+	// prompt's chunk chunks_kept, the rest steps_kept (M: the prompt's steps; not known, -1: by its tokens)
+	int kept_of(int32_t step, int T, int32_t M) const { return (M >= 0 ? step < M : T > 1) ? chunks_kept : steps_kept; }
 };
 
 // a time of the settings (milliseconds, seconds) on the protocol's clock (nanoseconds)
@@ -103,7 +85,5 @@ inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 // or a value that is not one: a number for a number (whole for a count), 1, true, on, 0, false or off
 // for a switch
 bool set_setting(Settings &s, const std::string &name, const std::string &value);
-// why the settings cannot go together (nullptr: they can): one switch that needs another off
-const char *settings_conflict(const Settings &s);
 
 }	// namespace protocol

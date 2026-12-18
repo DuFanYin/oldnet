@@ -212,13 +212,13 @@ struct StoredCheckpoint {
 };
 
 // A request's client as a node that takes the role over starts it (protocol/succession.h): what it rebuilds from the
-// node, which every node holds: the request with the tokens the node has, the attempt, the common checkpoint and the
-// level below as the client's polls told them
+// node, which every node holds: the request with the tokens the node has, the attempt, and the common checkpoint as
+// the client's polls told it
 struct ClientStart {
 	uint32_t req_id = 0;
 	Request request;
 	uint64_t attempt = 0;
-	int32_t common = -1, below = -1;
+	int32_t common = -1;
 };
 
 // What the node asks of its device beyond its own part: to hold a request's client (the node has left its shard), and

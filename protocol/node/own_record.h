@@ -1,7 +1,7 @@
 // This node's record (Tell; own_record.cpp), written by this node alone: where it is (Membership: its shard, whether it is
-// ready there, the version, the shards its storage holds), how many times it was told, and for each request the step of
-// the state it holds, whether its shard must start over and from where (the hold rule's conclusions), the tokens it
-// holds and the rest a request's part says (RequestStatus). Every definition of the model is a function of records; there is nothing else to agree on. Told to
+// ready there, the version, the shards its storage holds), how many times it was told, and for each request its attempt,
+// the last step done, whether its state is usable, the tokens it holds and the rest a request's part says
+// (RequestStatus). Every definition of the model is a function of records; there is nothing else to agree on. Told to
 // its neighbours every poll period, to the nodes that become ready or ask, and in answer to a client's poll (with the
 // holders of the request's checkpoints, and what this node has of the nodes the poll asked of); a "no" to a pull says it
 // too (the rules). What this node has of the others' records is its directory (directory.h).
@@ -43,7 +43,19 @@ public:
 	// (NeighbourReport; at most ABOUT_MOST). Told now: one more of its records (next_record).
 	NodeRecord record(bool with_stores, uint32_t req_id = 0, const std::vector<int> &about = {}) const;
 	NodeRecord next_record(bool with_stores, uint32_t req_id = 0) { counter_++; return record(with_stores, req_id); }
+	// It can go on (RequestStatus::usable; the integrated model's NodeCanGoOn): its state's next step is not at a dead
+	// end; or, with no state, loading its shard, what the first step from the attempt's start needs is not
+	// (NodeRequest::first_step_missing), and ready, the start's checkpoint it pulls is not (every holder there has
+	// said it has not: Get)
+	bool said_usable(const NodeRequest &c) const;
+	// The stages it made values of c on that it keeps (RequestStatus::kept_stages), but the head's (its input, its
+	// partial sums and sums: a dead end does not wait for them). What it took of another node's making, that node keeps
+	std::vector<int32_t> kept_stages(const NodeRequest &c) const;
 
+	// Tell: whom it tells its record every poll period, and on news of itself: its shard's neighbours (Directory::
+	// neighbours); and, of the values it keeps of a stage its shard is not of (made on a shard it left), the nodes of
+	// that stage and of the next, which may pull them: they hear of it, and ask it
+	std::vector<int> neighbours() const;
 	// Tell: its record, to whom (why: REC_*); a client's poll answered, the way it came; every poll period (tells_now:
 	// the period is over, and it tells it now)
 	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t req_id = 0,

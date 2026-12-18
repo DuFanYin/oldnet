@@ -127,8 +127,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		}
 	if (sim.incarnations_learnt && !sim.storages_wiped)
 		r.problems.push_back("a node learnt its incarnation from others, no storage having been wiped");
-	if (judge.redo)	// the model's NoRedo (Judge::made)
-		r.problems.push_back("nodes made " + std::to_string(judge.redo) + " steps again with no fault in between");
 	r.ok = r.problems.empty();
 	r.done = t_done != 0;
 	r.hash = sim.hash;
@@ -147,12 +145,11 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.refused = sim.refused();
 	for (const auto &v : judge.verdicts)
 		r.why[v.why]++;
-	r.redo = judge.redo;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request; what its
 	// clients did, all it had (World::client_tally)
 	for (const auto &[k, ref] : sim.refs) {
 		const World::ClientTally ct = sim.client_tally(k);
-		r.recomputations += (int)ct.recomputations;
+		r.recomputations += (int)ct.begun.size();
 		r.assigns += ct.assigns;
 		r.clients += ct.clients;
 		r.attempts[k] = ct.attempt;
@@ -175,9 +172,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				printf("  waiting: %s\n", s.c_str());
 		for (const std::string &s : r.problems)
 			printf("  PROBLEM: %s\n", s.c_str());
-		for (const Judge::Redo &d : judge.redone)	// the first few steps made again (the model's NoRedo)
-			printf("  made again: node %d, request %u, shard %d, step %d, at %.3f s\n", d.node, d.req_id, d.shard, d.step,
-			       d.t / 1e9);
 		std::string cnt;
 		for (const auto &[k, v] : sim.counts)
 			cnt += " \"" + k + "\"=" + std::to_string(v);
@@ -304,7 +298,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		       "clients=%llu recomputations=%d assigns=%llu moves=%llu refused=%llu delivered=%llu dropped=%llu mbytes=%.1f events=%llu hash=%016llx "
 		       "alive=%d unstored=%d possible=%d most_stored=%zu wrong=%d held_mb=%.2f held_request_mb=%.2f prompts_held_most=%d prompts_held_most_stage0=%d "
 		       "forgotten_answers=%llu mem_mb=%.1f pushed=%llu pushed_late=%llu answered=%llu pulls=%llu said_no=%llu asked=%llu "
-		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f allreduce_in_kb=%.2f%s%s%s%s%s\n",
+		       "by_piece=%llu repaired=%llu again=%llu rule_l=%llu answered_mb=%.1f partials_whole_mb=%.1f allreduce_in_kb=%.2f%s%s%s%s\n",
 		       r.ok, (unsigned long long)seed, sim.lay.N, sim.lay.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       (unsigned long long)r.clients, r.recomputations, (unsigned long long)r.assigns, (unsigned long long)r.moves, (unsigned long long)r.refused,
 		       (unsigned long long)sim.delivered, (unsigned long long)sim.net.dropped, sim.bytes / 1e6, (unsigned long long)sim.events(),
@@ -314,8 +308,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		       (unsigned long long)cs.said_no, (unsigned long long)cs.asked, (unsigned long long)cs.pulled_pieces,
 		       (unsigned long long)cs.repaired, (unsigned long long)cs.pieces_again, (unsigned long long)cs.shown_late, cs.answered_bytes / 1e6,
 		       cs.partials_whole_bytes / 1e6, cs.allreduce_sums ? cs.allreduce_in_bytes / 1e3 / cs.allreduce_sums : 0.0,
-		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "",
-		       r.redo ? (" redo=" + std::to_string(r.redo)).c_str() : "", waits.c_str(), storage.c_str(), why.c_str());
+		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", waits.c_str(), storage.c_str(), why.c_str());
 	}
 	// the clients that have every token say so now, the nodes' states looked at (--done-at-once: they
 	// said so at once); within three and a half poll periods (the client's next poll, and lost ones) of

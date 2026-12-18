@@ -34,6 +34,22 @@
 
 namespace simulator {
 
+// What watches the world as it runs (the judge, simulator/judge/judge.h): told of a recomputation, of an assignment a
+// node takes in, and every second. The world reads nothing of it: with one or without, the run is the same.
+struct Watcher {
+	// a client is about to recompute a request because of those shards, beginning `attempt`: the run's k-th
+	// recomputation by a client
+	virtual void recomputing(const protocol::Client &c, const std::vector<int> &shards, int k, uint64_t attempt) = 0;
+	// a node is about to take in an assignment (nullptr: a message passed on that is none), then (assigned) it took
+	// one, from node `by`, that moved it off shard was_on
+	virtual void assigning(int node, const protocol::Msg *assign) = 0;
+	virtual void assigned(int node, int was_on, int by) = 0;
+	virtual void second() = 0;
+
+protected:
+	~Watcher() = default;
+};
+
 // n T's made in place at once, the i-th from the arguments and i, and never added to, taken away or moved: what holds
 // a T's address keeps it. A std::vector reserved for all of them before the first, so indexed as one is.
 template <class T>
@@ -141,7 +157,9 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	// (ended_clients), and those the devices hold now
 	struct ClientTally {
 		uint64_t clients = 0;			// how many it had
-		uint64_t recomputations = 0, assigns = 0;
+		std::set<uint64_t> begun;		// the attempts they began, a recomputation each (two clients that
+						// begin the same attempt make one)
+		uint64_t assigns = 0;
 		uint64_t attempt = 0;			// the greatest of theirs
 	};
 
@@ -246,14 +264,15 @@ struct World final : WorldEnvironment, EndpointProcesses {
 	std::vector<int> shard_at_death;		// by node: the shard it was on then
 	std::vector<uint64_t> stopped_at;	// by node: when it was last stopped
 
-	// every second, the watcher told (WorldEnvironment::watcher)
+	// What watches the run (none: nothing is told), and every second, told it
+	Watcher *watcher = nullptr;
 	void second();
 	// A client is about to recompute a request because of those shards (Client::simulation.on_recompute). A
 	// counterfactual is this run again from its start (the same seed), stopped at its recomputation stop_at: there it
 	// is frozen (freeze: no more faults, no more recomputations, no shard load ends; no client says it has every
 	// token), and replayed says whether it had the hash the run had there (expect_hash: the counterfactual is this run
 	// again). Else the watcher is told, and the client recomputes.
-	bool recompute(const protocol::Client &c, const std::vector<int> &shards);
+	bool recompute(const protocol::Client &c, const std::vector<int> &shards, uint64_t attempt);
 	void freeze();
 	int recompute_no = 0, stop_at = -1;
 	uint64_t expect_hash = 0;

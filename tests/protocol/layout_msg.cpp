@@ -205,16 +205,17 @@ static bool same(const NodeRecord &a, const NodeRecord &b)
 	    a.checkpoints != b.checkpoints || a.requests.size() != b.requests.size() || a.heard.size() != b.heard.size())
 		return false;
 	for (size_t i = 0; i < a.requests.size(); i++)
-		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].done != b.requests[i].done ||
-		    a.requests[i].start_state != b.requests[i].start_state || a.requests[i].must_start_over != b.requests[i].must_start_over ||
-		    a.requests[i].catching != b.requests[i].catching ||
-		    a.requests[i].tokens != b.requests[i].tokens || a.requests[i].over != b.requests[i].over)
+		if (a.requests[i].req_id != b.requests[i].req_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
+		    a.requests[i].usable != b.requests[i].usable || a.requests[i].has_input != b.requests[i].has_input ||
+		    a.requests[i].catching != b.requests[i].catching || a.requests[i].tokens != b.requests[i].tokens ||
+		    a.requests[i].over != b.requests[i].over || a.requests[i].kept_stages != b.requests[i].kept_stages)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
 		const NeighbourReport &x = a.heard[i], &y = b.heard[i];
 		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
-		    x.counter != y.counter || x.has_said != y.has_said || x.said.done != y.said.done || x.said.start_state != y.said.start_state ||
-		    x.said.must_start_over != y.said.must_start_over || x.said.catching != y.said.catching)
+		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
+		    x.said.usable != y.said.usable || x.said.has_input != y.said.has_input || x.said.catching != y.said.catching ||
+		    x.said.over != y.said.over)
 			return false;
 	}
 	return true;
@@ -237,14 +238,13 @@ void test_packing()
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
-	// the state's step and the start its shard must make from, NO_STATE or not; the flags each alone
-	r.requests = { RequestStatus{ 1, 17, 12, true, false, 5 }, RequestStatus{ 2, NO_STATE, NO_STATE, false, true, 0, true },
-		       RequestStatus{ 9, -1, -1, false, false, 1 << 20 } };
-	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 16, NO_STATE, true, true } },
+	r.requests = { RequestStatus{ 1, 4, 17, true, true, false, 18, false, { 2, 3 } },
+		       RequestStatus{ 2, 1ULL << 40, NO_STATE, false, false, true, 0, true },
+		       RequestStatus{ 9, 1, -1, true, false, false, 0x7fffffff, false, { 0 } } };
+	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, true, true, 0, false } },
 		    NeighbourReport{ 6, -1, -1, false, 0, 0, false, RequestStatus{} } };
-	// a whole state's copy where an all-reduce's number would be (allreduce_or_copy)
 	const std::vector<ValueName> names = { ValueName{ V_PARTIAL, 3, 5, 12 }, ValueName{ V_HIDDEN, 0, 2, 12 }, ValueName{ V_TOKEN, 0, 0, 30 },
-					  ValueName{ V_REQ, 0, 0, 0 }, ValueName{ V_STATE, 0, 4, 9, 0, 3 } };
+					  ValueName{ V_REQ, 0, 0, 0 }, ValueName{ V_STATE, 0, 4, 9 } };
 	NodeRecord r2;
 	std::vector<ValueName> names2;
 	const std::vector<char> d = pack_record(r, names);
@@ -258,18 +258,17 @@ void test_packing()
 
 	CHECK(unpack_names(pack_names(names), names2) && names2 == names);
 	// ... with an answer's bits on its kind too
-	CHECK(unpack_names(pack_names({ ValueName{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9, 0, 200 } }), names2) && names2.size() == 1 &&
-	      names2[0].copy == 200 && names2[0].allreduce == 0);
-	// a client's poll: the node's place in the order of succession, the tokens from the first it lacks, the nodes it asks
-	// of, and the holders it tells; each section counted, none left out and what it tells on of the records: each stage's
-	// used_after and farthest front, the shards that must start over
-	PollData pd{ 2, 5, { 70, 71 }, { 3, 0, 447 }, { { 16, 5 }, { 16, 9 }, { 8, 2 } }, { { -1, 3 }, { 7, 9 } }, { 4, 0 } }, pd2;
+	CHECK(unpack_names(pack_names({ ValueName{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9 } }), names2) && names2.size() == 1 &&
+	      names2[0] == (ValueName{ (uint8_t)(V_STATE | NAME_COMING), 0, 4, 9 }));
+	// a client's poll: the node's place in the order of succession, the tokens from the first it lacks, the nodes it
+	// asks of, and the holders it tells; each section counted, none left out
+	PollData pd{ 2, 5, { 70, 71 }, { 3, 0, 447 }, { 5, 9, 2 } }, pd2;
 	const std::vector<char> pp = pack_poll(pd);
 	CHECK(unpack_poll(pp, pd2) && pd2.place == 2 && pd2.tokens_from == 5 && pd2.tokens == pd.tokens && pd2.about == pd.about &&
-	      pd2.holders == pd.holders && pd2.stages == pd.stages && pd2.shards_must_start_over == pd.shards_must_start_over);
-	CHECK(unpack_poll(pack_poll(PollData{ -1, 0, {}, { 3 }, {}, {}, {} }), pd2) && pd2.place == -1 && pd2.tokens.empty() &&
-	      pd2.about == std::vector<int>{ 3 } && pd2.holders.empty() && pd2.stages.empty() && pd2.shards_must_start_over.empty());
-	CHECK(pack_poll(PollData{}).size() == 28 && !unpack_poll({}, pd2));
+	      pd2.holders == pd.holders);
+	CHECK(unpack_poll(pack_poll(PollData{ -1, 0, {}, { 3 }, {} }), pd2) && pd2.place == -1 && pd2.tokens.empty() &&
+	      pd2.about == std::vector<int>{ 3 } && pd2.holders.empty());
+	CHECK(pack_poll(PollData{}).size() == 20 && !unpack_poll({}, pd2));
 	for (size_t k = 0; k < pp.size(); k++)	// a cut poll is refused
 		CHECK(!unpack_poll(std::vector<char>(pp.begin(), pp.begin() + k), pd2));
 	CHECK(every_prefix_fails(pack_names(names), [](const std::vector<char> &x) {
@@ -277,16 +276,15 @@ void test_packing()
 		return unpack_names(x, b);
 	}));
 
-	// a checkpoint: the tokens up to its step and the compute side's bytes (whatever is left is those)
+	// a checkpoint: the request's steps, the position, and the compute side's bytes (whatever is left is those)
 	Snapshot sv, sv2;
 	sv.M = 2;
 	sv.last = 40;
 	sv.n_past = 70;
-	sv.tokens = { { 1, 11 }, { 2, 12 } };
 	sv.blob = { 'a', 'b', 'c' };
 	const std::vector<char> sd = pack_snapshot(sv);
-	CHECK(unpack_snapshot(sd, sv2) && sv2.M == 2 && sv2.last == 40 && sv2.n_past == 70 && sv2.tokens == sv.tokens && sv2.blob == sv.blob);
-	for (size_t k = 0; k < 16 + 2 * 8; k++)
+	CHECK(sd.size() == 15 && unpack_snapshot(sd, sv2) && sv2.M == 2 && sv2.last == 40 && sv2.n_past == 70 && sv2.blob == sv.blob);
+	for (size_t k = 0; k < 12; k++)
 		CHECK(!unpack_snapshot(std::vector<char>(sd.begin(), sd.begin() + k), sv2));
 	CHECK(attempt_count(make_attempt(3, 8)) == 3 && attempt_start(make_attempt(3, 8)) == 8 && attempt_start(make_attempt(1, -1)) == -1);
 	CHECK(make_attempt(2, -1) < make_attempt(2, 0) && make_attempt(2, 100) < make_attempt(3, -1));
@@ -302,7 +300,7 @@ void test_packing()
 		return unpack_request(x, b);
 	}));
 
-	const std::vector<StayingNode> keep = { { 1, 4, 17 }, { 7, -1, NO_STATE } };
+	const std::vector<StayingNode> keep = { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, NO_STATE } };
 	std::vector<StayingNode> keep2;
 	CHECK(unpack_keep(pack_keep(keep), keep2) && keep2 == keep);
 	CHECK(every_prefix_fails(pack_keep(keep), [](const std::vector<char> &x) {
@@ -340,12 +338,13 @@ void test_packing()
 	// milliseconds, 0: not said), a poll's and an assignment's fields, a value's aux and aux2
 	CHECK(ms_field(0) == 1 && ms_field(41) == 42 && ms_field(INT32_MAX) == INT32_MAX && ms_field(UINT64_MAX) == INT32_MAX);
 	CHECK(ms_said(0) == -1 && ms_said(-7) == -1 && ms_said(1) == 0 && ms_said(42) == 41 && ms_said(ms_field(1000)) == 1000);
-	for (const Poll &p : { Poll{ 17, 32, 40, false }, Poll{ 0, -1, 0, true } }) {
+	for (const Poll &p : { Poll{ 17, 32, 16, 40, false }, Poll{ 0, -1, -1, -1, true } }) {
 		MsgHeader h{};
 		set_poll(h, p);
 		const Poll q = poll_of(h);
-		CHECK(h.step == p.number && h.pos == p.common && h.aux == p.collected && h.flags == (p.done ? POLL_DONE : 0));
-		CHECK(q.number == p.number && q.common == p.common && q.collected == p.collected && q.done == p.done);
+		CHECK(h.step == p.number && h.pos == p.common && h.aux == p.least_front && h.aux2 == (uint32_t)(p.last + 1) &&
+		      h.flags == (p.done ? POLL_DONE : 0));
+		CHECK(q.number == p.number && q.common == p.common && q.least_front == p.least_front && q.last == p.last && q.done == p.done);
 	}
 	{
 		MsgHeader h{};

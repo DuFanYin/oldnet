@@ -2,8 +2,8 @@
 // value"). Whom from, by the evidence of who has it: what came straight from its maker, the records, the answers to
 // pulls. Its pieces from one node at a time in the one order (order.h), those lost by a bitmap; of what has not come,
 // one node asked to send it and the others only to say whether they have it; every node that can have it, once none
-// of its makers gives hope; its own stage's output that no node there has, made again (the hold rule). A checkpoint it
-// waits for is asked of its holders, and its pieces pulled, as what is of a whole state's size is (BulkPulling).
+// of its makers gives hope; a dead end, said in the record so that the client recomputes. A checkpoint it waits for is
+// asked of its holders, and its pieces pulled, as what is of a whole state's size is (BulkPulling).
 #include "protocol/node/pulling.h"
 
 #include <algorithm>
@@ -19,15 +19,16 @@ namespace protocol {
 
 // Whom to pull a value from. First: the nodes that make it on the shard it comes to this node from (sender; the
 // head's input, its stage's partner), the nodes of this node's own shard, a token's clients. Wide: every node of the
-// stage that makes it and of the stage that takes it (of its own stage's output, the next stage's; of the head's
-// partial sum of a shard of another stage, the nodes of that shard; of its input, every node of the last stage: they
-// make the same bits).
+// stage that makes it and of the stage that takes it (of the head's partial sum of a shard of another stage, the
+// nodes of that shard; of its input, every node of the last stage: they make the same bits), and every node whose
+// record says it keeps values it made on the stage that makes it (on a shard it left too, until the window lets
+// them go).
 std::vector<int> Pulling::targets(const NodeRequest &c, const ValueName &n, bool wide) const
 {
 	const uint64_t now = node.now();
 	const int g = node.lay.stage(node.shard), k = node.lay.rank(node.shard);
 	if (n.kind == V_CHECKPOINT)	// the holders, first or wide
-		return c.recovery.holders(n, node);
+		return c.recovery.holders(n, node, attempt_start(c.attempt));
 	std::vector<int> out = wide ? node.directory.stage_holders(g) : node.directory.holders(node.shard);
 	auto add = [&](const std::vector<int> &v) { out.insert(out.end(), v.begin(), v.end()); };
 	const int32_t from = node.roles().sender(n);
@@ -38,11 +39,9 @@ std::vector<int> Pulling::targets(const NodeRequest &c, const ValueName &n, bool
 			add(node.directory.holders(from));
 		break;
 	case V_HIDDEN:
-		if (wide) {
+		if (wide)
 			add(node.directory.stage_holders(n.at));
-			if (n.at == g && g + 1 < node.lay.G)
-				add(node.directory.stage_holders(g + 1));
-		} else if (from >= 0)
+		else if (from >= 0)
 			add(node.directory.holders(from));
 		break;
 	case V_TOKEN:
@@ -55,19 +54,38 @@ std::vector<int> Pulling::targets(const NodeRequest &c, const ValueName &n, bool
 	default:
 		break;
 	}
+	if (wide && node.roles().may_dead_end(n))
+		for (const auto &[x, p] : c.peers.all())
+			if (std::binary_search(p.kept_stages.begin(), p.kept_stages.end(), node.roles().made_stage(n)))
+				out.push_back(x);
 	std::sort(out.begin(), out.end());
 	out.erase(std::unique(out.begin(), out.end()), out.end());
 	return out;
 }
 
-// No node there has value n: every node that can have it (targets: of a checkpoint, its holders) that is there has
-// said it has not, and none of it came from them (ValueWait::checkpoint_dead_end)
+// A value is at a dead end (ValueWait::dead_end; a checkpoint, ValueWait::checkpoint_dead_end), by the answers of the
+// nodes that can have it (targets) that are there. A partial sum waited for whole and as its slice of this node's
+// rank (a node with no state, which cannot tell whether its all-reduce goes in slices: NodeRequest::first_step_missing)
+// is at one only if both are: of the two, the one the all-reduce does not go as is never held.
 bool Pulling::dead_end(const NodeRequest &c, const ValueName &n) const
 {
+	if (!value_dead_end(c, n))
+		return false;
+	if (n.kind != V_PARTIAL || node.shard < 0)
+		return true;
+	ValueName other = n;
+	other.slice = n.slice ? 0 : (uint8_t)(node.lay.rank(node.shard) + 1);
+	return !c.wait.waits_for(other) || value_dead_end(c, other);
+}
+
+bool Pulling::value_dead_end(const NodeRequest &c, const ValueName &n) const
+{
 	const uint64_t now = node.now();
-	std::vector<int> v = targets(c, n, true);
+	std::vector<int> v = targets(c, n, true);	// of a checkpoint, its holders
 	std::erase_if(v, [&](int x) { return !node.lay.is_node(x) || !node.contacts.there(x, now); });
-	return c.wait.checkpoint_dead_end(n, v, c.incoming);
+	if (n.kind == V_CHECKPOINT)	// every holder that is there has said it has not
+		return c.wait.checkpoint_dead_end(n, v, c.incoming);
+	return c.wait.dead_end(n, v, node.directory, node.roles());
 }
 
 // A value that has been made in this attempt already, as this node knows: its pushes are behind it. The evidence, each
@@ -158,10 +176,10 @@ bool Pulling::done_by_records(const NodeRequest &c, const ValueName &n, bool by_
 	const int32_t g = node.roles().made_stage(n);
 	if (g < 0)
 		return false;
-	if (!by_pushers && c.peers.top() >= n.step)
+	if (!by_pushers && c.peers.top(c.attempt) >= n.step)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
-		if (p.done != NO_STATE && p.done >= n.step && node.directory[x].shard >= 0 &&
+		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= n.step && node.directory[x].shard >= 0 &&
 		    node.lay.stage(node.directory[x].shard) >= g && counts_for(c, n, by_pushers, x))
 			return true;
 	return false;
@@ -339,7 +357,7 @@ void Pulling::ask_one(NodeRequest &c, const ValueName &grp, std::vector<int> &xs
 			if (r.group(n) == grp) {
 				if (const PullReply a = c.wait.reply(n, x); a == HAS || a == COMING)
 					h = 2;
-				if (c.peers.has(x, n, node.directory, r, node.lay))
+				if (c.peers.has(x, n, c.attempt, node.directory, r, node.lay))
 					h = std::max(h, 1);
 			}
 		return h;
@@ -418,7 +436,7 @@ void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool 
 		else if (bits & NAME_HAVE)
 			a = HAS;
 		else if (node.roles().makes(q, n))
-			a = !usable ? NO_HOPE : (bits & NAME_BEYOND) ? PASSED : NOT_YET;
+			a = (bits & NAME_BEYOND) ? PASSED : !usable ? NO_HOPE : NOT_YET;
 		c.wait.answer(n, src, a, from.straight(), until, now);
 	}
 	// a value waited for that a node says it has, and every answer to this node's pulls in: its pieces are pulled
@@ -469,25 +487,20 @@ void Pulling::round(NodeRequest &c)
 				break;
 			}
 		}
-	// that no node there has it is looked for once everyone who can have it has had the time to answer
-	// (ValueWait::answers_settled). A checkpoint so is remembered with the holders that said they have not, and the hold
-	// rule takes it no more (StateRecovery::dead_checkpoint); its stage's outputs to pull
-	// (StateRecovery::outputs_to_pull), the step must be made again (StateRecovery::outputs_held_by_none: the hold rule
-	// says so). What it waits for of another stage, it waits for: the nodes of that stage find it so themselves.
+	// a dead end is looked for once everyone who can have the value has had the time to answer
+	// (ValueWait::answers_settled): a value of the step, the state cannot go on; the start's checkpoint, of a node
+	// without a state, it cannot have the start (Get). Its record says so, and its client recomputes.
 	if (c.wait.answers_settled(node.clock, wait))
 		for (const ValueName &n : c.wait.values()) {
-			if (n.kind == V_CHECKPOINT) {
-				if (!c.recovery.dead_checkpoint(n.step, node) && dead_end(c, n))
-					bulk.checkpoint_dead_found(c, n);
+			if (c.wait.stuck() || !dead_end(c, n))
 				continue;
-			}
-			if (n.kind != V_HIDDEN || node.shard < 0 || n.at != node.lay.stage(node.shard) || c.recovery.outputs_held_by_none().count(n.step) ||
-			    !dead_end(c, n))
-				continue;
-			c.recovery.output_found_held_by_none(n.step);
-			log.tracef("absent req=%u step=%d at=%d", c.id, n.step, n.at);
-			log.logf("request %u: no node there has its stage's output of step %d: it is made again (the last stage at %d)",
-				 c.id, n.step, c.peers.top());
+			c.wait.stuck_at(now);
+			log.tracef("dead-end req=%u step=%d kind=%d allreduce=%d slice=%d at=%d attempt=%llu", c.id, n.step, n.kind,
+				   n.allreduce, n.slice, n.at, (unsigned long long)c.attempt);
+			log.logf("request %u: a dead end at step %d (attempt %llu): value %d.%d%s of %d, the last stage at %d", c.id, n.step,
+			     (unsigned long long)attempt_count(c.attempt), n.kind, n.allreduce,
+			     n.slice ? (" slice " + std::to_string(n.slice - 1)).c_str() : "", n.at, c.peers.top(c.attempt));
+			break;
 		}
 	// Pull: what is missing of the values partly in, and of those a node said it has, pulled: the pieces known lost at
 	// once, the rest once the link is quiet (pull_pieces); the others asked about once nothing more comes of what it
@@ -564,7 +577,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 			return 2;
 		if (const PullReply a = c.wait.reply(n, x); a == HAS || a == COMING)
 			return 2;
-		return c.peers.has(x, n, node.directory, node.roles(), node.lay) ? 1 : 0;
+		return c.peers.has(x, n, c.attempt, node.directory, node.roles(), node.lay) ? 1 : 0;
 	};
 	// nothing of it came, a node has it, and the node it was asked for from has not answered yet (it gives it if
 	// it fits a datagram): waited for. Not so for its pusher's "not yet": that shows the value is not lost, not

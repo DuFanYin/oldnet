@@ -57,12 +57,13 @@ void World::start_node(int n)
 		c.simulation.blind = host.blind;
 		c.simulation.hold_done = hold_done;
 		c.simulation.no_recompute = frozen || never_recompute;
-		c.simulation.on_recompute = [this, &c](const std::vector<int> &shards) { return recompute(c, shards); };
+		c.simulation.on_recompute = [this, &c](const std::vector<int> &shards, uint64_t attempt) { return recompute(c, shards, attempt); };
 	};
 	nd.roles->ending = [this](const Client &c) {
 		ClientTally &t = ended_clients[c.req_id];
 		t.clients++;
-		t.recomputations += c.counts().recomputations.size();
+		for (const Client::Recomputation &x : c.counts().recomputations)
+			t.begun.insert(x.attempt);
 		t.assigns += c.counts().assigns;
 		t.attempt = std::max(t.attempt, c.attempt());
 	};
@@ -167,7 +168,8 @@ World::ClientTally World::client_tally(uint32_t req_id) const
 	ClientTally t = it != ended_clients.end() ? it->second : ClientTally{};
 	for (const Client *c : clients_of(req_id)) {
 		t.clients++;
-		t.recomputations += c->counts().recomputations.size();
+		for (const Client::Recomputation &x : c->counts().recomputations)
+			t.begun.insert(x.attempt);
 		t.assigns += c->counts().assigns;
 		t.attempt = std::max(t.attempt, c->attempt());
 	}
@@ -555,7 +557,7 @@ void World::second()
 		watcher->second();
 }
 
-bool World::recompute(const Client &c, const std::vector<int> &shards)
+bool World::recompute(const Client &c, const std::vector<int> &shards, uint64_t attempt)
 {
 	const int k = recompute_no++;
 	if (k == stop_at) {	// the counterfactual: from here the faults stay as they are, nobody recomputes
@@ -564,7 +566,7 @@ bool World::recompute(const Client &c, const std::vector<int> &shards)
 		return false;
 	}
 	if (stop_at < 0 && watcher)
-		watcher->recomputing(c, shards, k);
+		watcher->recomputing(c, shards, k, attempt);
 	return true;
 }
 

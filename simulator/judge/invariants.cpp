@@ -19,6 +19,14 @@ std::vector<std::string> Judge::verify() const
 		bad.push_back("... " + std::to_string(sim.wrong.size()) + " lines logged WRONG");
 	for (const std::string &p : problems)
 		bad.push_back(p);
+	// AtMostOneRecomputeAfterLastFault
+	for (size_t i = 0; i < again.size() && i < 5; i++) {
+		snprintf(buf, sizeof(buf), "request %u: recomputed again at %.3f (attempt %llu), the last fault at %.3f", again[i].req_id,
+			 again[i].t / 1e9, (unsigned long long)again[i].attempt, again[i].fault / 1e9);
+		bad.push_back(buf);
+	}
+	if (again.size() > 5)
+		bad.push_back("... " + std::to_string(again.size()) + " recomputations again");
 	// every node's invariants, after each event (World::after_event)
 	for (size_t i = 0; i < sim.broken.size() && i < 5; i++)
 		bad.push_back(sim.broken[i]);

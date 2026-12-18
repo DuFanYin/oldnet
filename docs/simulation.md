@@ -57,7 +57,7 @@ A run passes when all of these hold:
 - nothing logged `WRONG` (the compute side checks that the protocol keeps to its contract);
 - no node broke an invariant: after each event a node's process takes in, the simulation checks the node (`protocol/node/node_checks.h`: where it is, a request's life and state on it) and that its device holds the clients the node holds the role of;
 - every shard ends with a ready node, and every ready node holds every request's final state, bit for bit;
-- there was no recomputation that was not needed, and no assignment that took away a shard's last usable state;
+- there was no recomputation that was not needed, no second recomputation of a request since the last fault (a node stopped or taken to be gone, a cut, a restart, a client taking the role over), and no assignment that took away a shard's last usable state;
 - no node has a record of another newer than that node's own, and no node learnt its incarnation from others unless its storage was wiped;
 - once a client has every token, every node it can reach lets the request go within three and a half poll periods, keeping only the tokens;
 - the simulation's own judge agrees (below).
@@ -80,10 +80,11 @@ The trace (`--trace FILE`) is for following a run step by step. Each line is a t
 
 The judge (`simulator/judge/`) shares no code with the protocol. It reads only facts (who holds what, who can reach whom) and decides independently whether the protocol did the right thing: no shard's chain of states may break without a recomputation, and no unbroken chain may stall.
 
-- **What a node may start from.** The judge takes a checkpoint as the protocol may: from the attempt's start up to the farther of the common checkpoint and the last stage's step; the node's own or one held by any node it can reach; with the tokens it carries. A node with no state in an attempt that starts from the beginning starts from the empty state.
+- **What a node may start from.** The judge takes a state as the protocol may: a node with no state takes the attempt's start, the empty state in an attempt from the beginning, else the checkpoint of the start's step, its own or one held by any node it can reach; a node takes a farther state of its shard from a node it can reach (`state_transfer`).
 - **Who holds a usable state** has one definition (`Facts::held`), used both by the judge and by the check of whether a recomputation was needed.
 - **Who can reach whom** (`FakeNetwork::reach`) is what the network and the relay settings allow, each way: a question directly or through a node the asker hears, and the answer back the way it came, or through a node the answerer hears, so that a question and its answer get there and back even across a one-way fault.
-- **A recomputation was not needed** if the request could have finished in its attempt without it. A recomputation needed only because the information was there but out of the client's reach is shown as such ("information there"), not as a problem.
+- **A recomputation was not needed** if the request could have finished in its attempt without it. A recomputation needed only because the information was there but out of the client's reach is shown as such ("information there"), not as a problem; so is one whose shard's farthest states are on nodes the client does not reach ("holders on the other side").
+- **At most one recomputation after the last fault.** A fault is the simulation's (a node killed, stopped, restarted, cut off), a client taking a node to be gone (`gone_ms` after it last heard of it, from its neighbours too), or a second client of the request beginning. After the last one, a request is recomputed at most once. A recomputation is an attempt begun: two clients that begin the same attempt (the same count and start) make one, and the run's count of recomputations counts it once too.
 
 **The judge's times** are not fixed numbers. Each is the longest a legitimate path can take, computed from the run's facts (`Facts::times`): the protocol's periods, the links' rates and delays, the bursts that may be queued ahead, the storage's speed, the compute side's speed, and a node's core (a crossing's first datagram out and last in; a step pushed back by its values' datagrams and its ticks). An unbroken chain must move within the time to find a node gone, ask around it, get a state (from a checkpoint or from a node of the same shard), pull a step's values, and recompute what was kept. A broken chain must be recomputed within the time to find the shard gone, load it on a node, and get the checkpoint the nodes wait for. So the times hold at any speed: at 0.02 MB/s of storage, a chain of a 160-token run has 176 s to move; at the default 20 MB/s, 19 s. A run settles, and is judged, once nothing has happened for that long.
 
@@ -95,23 +96,23 @@ The judge (`simulator/judge/`) shares no code with the protocol. It reads only f
 docker exec oldnet ./build/simulate --suite
 ```
 
-Forty-six scenarios, on 3 stages of 3 shards with two nodes each and 4 spare nodes (two on 3 stages of one shard). Each states its prediction before it runs: whether it finishes, how many recomputations, the longest pause between two tokens, and in some how many clients the request had. Unless a scenario says otherwise, it runs without checkpoints and keeps one chunk of the prompt, so a lost shard is computed again from the start.
+Forty-five scenarios, on 3 stages of 3 shards with two nodes each and 4 spare nodes (one on 3 stages of one shard). Each states its prediction before it runs: whether it finishes, how many recomputations, the longest pause between two tokens, and in some how many clients the request had. Unless a scenario says otherwise, it runs without checkpoints and keeps one chunk of the prompt, so a lost shard is computed again from the start.
 
-Forty-one test the protocol:
+Forty test the protocol:
 
-- a node killed; both nodes of a shard killed, without checkpoints and with them, in each place a shard can resume from (a storer's checkpoint, the empty state, a checkpoint in the prompt, the level below the common checkpoint, a farther checkpoint for a node stuck in a step);
-- a node that took over a state whose giver is then killed, and gives on what the giver made;
+- a node killed; a node restarted that takes the state of its shard's other node, which is then killed (without whole states, recomputed); both nodes of a shard killed, without checkpoints and with them: recomputed from the common checkpoint, from one in the prompt, or from the start when the common checkpoint went with its only holders; going on from the empty state while every value after it is kept; a node stuck in a step, its shard's other node killed;
+- a node that took over a state whose giver is then killed, while a node of the next stage still needs what the giver handed on;
 - the network cut in halves; a client cut off from a shard (with questions passed on through other nodes; without, hearing of the shard's nodes from their neighbours; and with that switched off, taking them to be gone);
 - the client's node killed, alone or after a shard is lost, and the next node in the order taking the role over; the client's node stopped, so that two clients are there until one yields, alone and with a shard lost; several requests, whose clients may share a device; a fault in a long prompt; messages lost one way, a node's or a client's.
 
-Many come with a twin that switches the feature off and must recompute.
+Some come with a twin that switches a feature off and must recompute, or pays otherwise.
 
 Five break something on purpose, and each must be reported: clients that recompute too soon or never, a compute side that never yields, a node's states changed, and a network where no pull arrives (`--no-pulls`).
 
 `ctest` runs the scenarios as `simulation-suite`. Two more ctest targets:
 
 - `simulation-net` (`simulate --check-net`) checks the simulated links on messages sent by hand, with no protocol running: ordering at switches, ordering on connections, the timing of pieces and bundles, the share of pieces that get through at 5% loss, and TCP's repair of lost segments.
-- `simulation-any-holder` is one run in which a node holds the only checkpoint of a shard it does not normally store. Once the shard's nodes are gone, the client tells the new node about that holder, and it resumes from the checkpoint without a recomputation. `simulation-any-holder-off` is the same run with `any_holder` off: the checkpoint is at a dead end, the client recomputes from the start, and the judge must find that recomputation needed.
+- `simulation-any-holder` is one run in which a node holds the only checkpoint of a shard it does not normally store, the common checkpoint. Once the shard's nodes are gone, the new node finds the empty state at a dead end, the client recomputes from the common checkpoint and tells the new node about that holder, and the new node pulls the checkpoint from it.
 
 ## The odds a layout survives
 
