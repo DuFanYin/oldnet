@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "simulator/judge/facts.h"
-#include "simulator/world.h"
+#include "simulator/world/world.h"
 
 namespace simulator {
 

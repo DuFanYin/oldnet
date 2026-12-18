@@ -252,7 +252,7 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
 	if (const std::string why = buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
 					     half, device_max, limit); !why.empty())
-		return why;	// the plan's budget is refused before this (runtime/node/budget.h)
+		return why;	// the plan's budget is refused before this (layout/node_budget.h)
 	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
 		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
 	int got = 0;

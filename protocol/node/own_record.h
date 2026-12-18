@@ -12,7 +12,7 @@
 #include <map>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/msg.h"
 #include "protocol/node/contacts.h"
 #include "protocol/node/directory.h"

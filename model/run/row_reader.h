@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "model/graph/inputs.h"
+#include "model/step/inputs.h"
 #include "model/tables.h"
 
 namespace model {
@@ -22,7 +22,7 @@ struct CpuPad;
 // (CpuPad::storage_ahead): the state whose next step they are for takes them if they are its rows, once the storage
 // has them, and reads its own if not; another state's steps leave them (decode steps of other requests between a
 // prompt's chunks), but one that reads ahead itself, which takes their place. One at a time: a node has one prompt's
-// chunks under way at a time (prompts_at_once 1), so one is all it holds (model/cost/budget.h, scratch_bytes).
+// chunks under way at a time (prompts_at_once 1), so one is all it holds (layout/layer_costs.h, scratch_bytes).
 struct RowReader {
 	RowSource *source = nullptr;
 

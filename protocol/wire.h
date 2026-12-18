@@ -43,7 +43,7 @@ constexpr uint16_t MSG_VERSION = 24;	// 24: a state is the state alone (a checkp
 					// says the last stage's step its node knows (RequestStatus::top, in the word of its flags); 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
 					// gives it the head's input and takes its shards' bests, the last
 					// stage sums its partners'), a whole state's copy named (ValueName::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
-					// split with one of its own (model/stage_plan.h: Subgraph::ar_number); 18: a
+					// split with one of its own (model/step/stage_plan.h: Subgraph::ar_number); 18: a
 					// partial sum's own bytes first, not added (a share of a value put
 					// together), its slices of what is added after them; 17: a value's
 					// parity, a piece of index PARITY (protocol/pieces.h); 16: a

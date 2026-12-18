@@ -1,6 +1,6 @@
 // The graphs a Runner keeps to run again, and which ones it keeps (docs/compute.md). The
 // policy is bookkeeping alone: it reads a kept graph's bytes (BuiltGraph::bytes, which the Runner sets), never
-// the graph, so tests/model_tests.cpp checks it with sizes and no model.
+// the graph, so model/model_tests.cpp checks it with sizes and no model.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +8,7 @@
 #include <memory>
 #include <tuple>
 
-#include "model/graph/built.h"
+#include "model/step/built.h"
 #include "model/model.h"
 
 namespace model {

@@ -124,7 +124,7 @@ uv run --group lint ruff check > "$O/ruff.out" 2>&1
 rc=$?
 by_rc ruff $rc "$O/ruff.out"
 
-uv run -m unittest discover -s tests > "$O/pytests.out" 2>&1
+uv run -m unittest discover -p 'test_*.py' > "$O/pytests.out" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
 	say pytests PASS "$(grep -E '^Ran ' "$O/pytests.out")"
@@ -132,7 +132,7 @@ else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
 
-uv run -m emulator check src/emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
+uv run -m emulator check emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
 rc=$?
 by_rc emucheck $rc "$O/emucheck.out"
 

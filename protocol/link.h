@@ -38,7 +38,7 @@ struct Link {
 	// from one node to another, one way, ms: the links between them (an all-reduce's round more costs it; two access
 	// links of 0.2 ms, the emulator's and the simulation's)
 	double delay_ms = 0.4;
-	// what the node's core spends taking in a datagram and sending one, µs (base/core.h, CoreCosts; 0: not charged):
+	// what the node's core spends taking in a datagram and sending one, µs (device/core.h, CoreCosts; 0: not charged):
 	// an all-reduce's datagrams cost it besides their bytes on the link
 	double core_in_us = 0, core_out_us = 0;
 

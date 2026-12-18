@@ -12,7 +12,7 @@
 
 #include "protocol/client/client.h"
 #include "protocol/io.h"
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 

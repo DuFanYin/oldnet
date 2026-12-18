@@ -15,7 +15,7 @@
 
 #include "protocol/common_checkpoint.h"
 #include "protocol/io.h"
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/node_clock.h"

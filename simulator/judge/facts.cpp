@@ -434,7 +434,7 @@ Facts::JudgeTimes Facts::times() const
 		return ar * (sliced(T) ? per_shard * (lay.P - 1) * slice(T) + to_stage * (own(T) + slice(T)) : partial(T) * to_stage) +
 		       input(T) * per_shard;
 	};
-	// a step's compute waits behind the high work its core is charged meanwhile (base/core.h), at most: every datagram of
+	// a step's compute waits behind the high work its core is charged meanwhile (device/core.h), at most: every datagram of
 	// its values in, every one it pushes out, and the node's ticks for as long as it computes
 	auto core_of = [&](int T) {
 		return (uint64_t)(std::ceil(values(T) / link.datagram_max) * (double)core.in + std::ceil(pushes(T) / link.datagram_max) * (double)core.out +

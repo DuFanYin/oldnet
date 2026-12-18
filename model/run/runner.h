@@ -10,9 +10,9 @@
 #include "ggml-backend.h"
 #include "model/model.h"
 #include "model/run/graph_cache.h"
-#include "model/run/pad.h"
+#include "device/pad.h"
 #include "model/run/row_reader.h"
-#include "model/stage_plan.h"
+#include "model/step/stage_plan.h"
 
 namespace model {
 
@@ -58,7 +58,7 @@ struct StepInput {
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting their inputs, reading
 // results back and the host's work between graphs; compute: computing them, and sleeping until the step's work is due
-// on the device (model/run/pad.h), that of its building too. wait: in Communicator::sum, for table rows that come from
+// on the device (device/pad.h), that of its building too. wait: in Communicator::sum, for table rows that come from
 // elsewhere (RowSource::waits), and for the CPU mid-graph (CpuTurn::give). Each named once: STEP_TIMES_COUNTED those a node
 // counts as they are, under the same names (runtime/node/compute.h's counts line), STEP_TIMES all of them.
 #define STEP_TIMES_COUNTED(X) \
@@ -84,9 +84,9 @@ struct StepOutput {
 	StepTimes times;
 };
 
-// A split layer's all-reduce (model/stage_plan.h): every node of the layer gives its partial result and gets back the
+// A split layer's all-reduce (model/step/stage_plan.h): every node of the layer gives its partial result and gets back the
 // value of all of them, the same on every node: their own shares in rank order 0..P-1, then the rest added in rank
-// order (base/reduce.h). number: which of the step's all-reduces (Subgraph::ar_number). sum returns false if the step is
+// order (protocol/reduce.h). number: which of the step's all-reduces (Subgraph::ar_number). sum returns false if the step is
 // to be left (the state it was computed on is given up).
 //
 // A step may yield in sum (and mid-graph: CpuTurn): another thread may run another state's step on the
@@ -128,7 +128,7 @@ struct SizedGraph {
 	uint64_t meta = 0, buffer = 0;
 };
 
-// A Runner set to size graphs (Runner::sizing; model/cost/graph_sizes.h): on a Model and a SequenceState with no data
+// A Runner set to size graphs (Runner::sizing; layout/graph_sizes.h): on a Model and a SequenceState with no data
 // (Model::describe; SequenceState::init with no backend) a step builds every graph a step builds, as it builds them, and
 // sizes each with ggml's allocator as the step's would allocate it, computing nothing: no input set, no result
 // read, no all-reduce (the exchange is not called), no table rows read, the state's graphs not kept. A key built
@@ -164,7 +164,7 @@ struct Runner {
 	// return) beyond a core's cache at the device's bandwidth, and settled before what it made goes out
 	void outside(const std::function<uint64_t()> &f);
 
-	// One step: the stage's plan (model/stage_plan.h) walked, every layer seven graphs, its six all-reduces through ex
+	// One step: the stage's plan (model/step/stage_plan.h) walked, every layer seven graphs, its six all-reduces through ex
 	// between them, and the PLE layer with P > 1 one graph and all-reduce more before them (runner.cpp). Without an
 	// exchange (one node a layer, P 1) a partial sum is the value. On the last layer's node it gives the head's
 	// input (unless skip_head), which its rows of the head take as every node's do (head). Not for a state whose

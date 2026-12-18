@@ -11,7 +11,7 @@
 #include <set>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/node/directory.h"
 #include "protocol/node/value_roles.h"
 

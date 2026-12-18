@@ -1,11 +1,11 @@
-// The plan of a run (src/experiments/run/ writes it): the layout, a node's link and the settings, the model, where
+// The plan of a run (experiments/run/ writes it): the layout, a node's link and the settings, the model, where
 // each node listens, and the device it emulates. Every node and requester of the run reads the same file.
 //
 //   model <gguf>             the model; every shard is read from it
 //   dir <path>               the run's directory: a node's storage is <dir>/n<id>/ (disk_storage.h)
 //   layout <G> <P> <N>       G stages of P shards, N nodes (node n's home shard is n mod G*P)
 //   division <F1,..>         the layers divided so: stages 1 to G - 1's first layers, rising (absent: the
-//                            budget's division, model/cost/budget.h divide_layers; another one, to compare)
+//                            budget's division, layout/layer_costs.h divide_layers; another one, to compare)
 //   store <c>                shards a node's storage holds at first: its home shard and c - 1 more (Layout::
 //                            set_domains)
 //   set <name> <value>       a setting of the protocol (protocol/settings.h, Settings)
@@ -18,7 +18,7 @@
 //                            emulated links: the loopback), so the runtime paces what each sends at link_mbit, as the
 //                            device's port would (endpoint.h); absent or 0: the network does (the emulator's tc netem)
 //   n_ctx <n>                  the context a request's state holds (Settings::n_ctx)
-//   memory <MiB>             a node's memory: a plan whose heaviest node's budget (runtime/node/budget.h) is more is
+//   memory <MiB>             a node's memory: a plan whose heaviest node's budget (layout/node_budget.h) is more is
 //                            refused before anything starts (absent: not said, nothing refused)
 //   socket_max <rmem> <wmem> the device's limits on what one socket may ask for its buffers, bytes: its OS
 //                            image's net.core.rmem_max and wmem_max (runtime/net.h, SocketLimits): a plan whose
@@ -28,18 +28,18 @@
 //                            reverse order (the same sum unless P > 2), 2 every number of the sum one
 //                            unit in the last place up
 //   threads <n>              compute threads of a node
-//   pad <ops> <sw> <GB/s>    emulating a slower device (model/run/pad.h, base/device.h): its CPU (wall ns added per ns
+//   pad <ops> <sw> <GB/s>    emulating a slower device (device/pad.h, device/device.h): its CPU (wall ns added per ns
 //                            of what the work costs the host: graph ops, the rest) and its memory's bandwidth
 //   cache_kib <n>            with a pad line: a core's cache on the device; what an op reads and writes that
 //                            the step's ops before it did not leave there is read from the device's memory
-//   core <in> <out> <per_s>  with a pad line: the device's one core's high work, wall ns (base/core.h, NodeCore): a
+//   core <in> <out> <per_s>  with a pad line: the device's one core's high work, wall ns (device/core.h, NodeCore): a
 //                            message the protocol takes in, a datagram it sends, a second of its ticks; the protocol's
 //                            events wait for it, and the compute is pushed back by it (absent: none charged)
 //   products <cols> <n_used> <ns>   with a pad line: the host's cost of the products reading weights, made once
-//   product <...>            for the run, for every node alike, before they started (model/run/pad.h, MatmulCosts:
+//   product <...>            for the run, for every node alike, before they started (device/pad.h, MatmulCosts:
 //                            its lines); a node whose plan has none measures its own when it loads a shard
 //   ops <cols> <over> <sw>   with a pad line: the host's cost of the other ops and of the work outside graphs, ns an
-//   op <...>                 instruction, made with the products' (model/run/pad.h, OpCosts: its lines); needed (a
+//   op <...>                 instruction, made with the products' (device/pad.h, OpCosts: its lines); needed (a
 //                            node cannot measure it alone: steps of a shard of each stage)
 //   calibrated <text>        where and how they were made: the CPU, its core's other thread, the clock (a node
 //                            logs it)
@@ -66,7 +66,7 @@
 //                            process keeps the device's clock, d times slower than the host's from log_t0
 //                            (base/clock.h, RunClock; needs log_t0; absent: 1, the host's clock)
 //
-// The endpoints (protocol/layout.h): node n listens where its node line says; the client endpoint of its device
+// The endpoints (layout/layout.h): node n listens where its node line says; the client endpoint of its device
 // (Layout::client_of, N + n) at the same address, its port + CLIENT_PORT_OFFSET (plan_address); a requester (2N on) is
 // not in the plan: nodes learn its address from its datagrams (endpoint.h).
 #pragma once
@@ -75,8 +75,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/device.h"
-#include "protocol/layout.h"
+#include "device/device.h"
+#include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/settings.h"
 #include "runtime/net.h"
@@ -92,7 +92,7 @@ struct RunPlan {
 	int threads = 1, break_sum = 0;
 	base::Device dev;			// pad, cache_kib, core, storage_mbs and storage_ms lines
 	std::vector<std::string> products;	// the products and product lines, as they are (a node reads them:
-						// model/run/pad.h, MatmulCosts::parse)
+						// device/pad.h, MatmulCosts::parse)
 	std::vector<std::string> ops;		// the ops and op lines, as they are (OpCosts::parse)
 	std::string calibrated;		// the calibrated line's text
 	int64_t graph_cap = -1;		// bytes (graph_cap line); below 0: the Runner's own; INT64_MAX: none

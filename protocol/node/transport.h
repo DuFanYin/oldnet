@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "protocol/io.h"
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/contacts.h"
@@ -15,7 +15,7 @@
 #include "protocol/relay.h"
 #include "protocol/settings.h"
 
-struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (tests/protocol/harness.h)
+struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (protocol/test_harness.h)
 
 namespace protocol {
 

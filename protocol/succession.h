@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/settings.h"
 

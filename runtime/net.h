@@ -9,7 +9,7 @@
 #include <string>
 
 #include "base/clock.h"
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/settings.h"
 #include "protocol/wire.h"
@@ -22,7 +22,7 @@ constexpr size_t MAX_DATAGRAM = 65000;		// header and data of one datagram, at m
 constexpr int TCP_TIMEOUT_MS = (int)(protocol::TCP_TIMEOUT_S * 1000);	// a connection whose data is not acknowledged
 								// this long is closed (TCP_USER_TIMEOUT)
 // A TCP socket's buffers, each way: the kernel doubles them, and charges what they hold to the process's memory
-// (runtime/node/budget.h counts them). A connection carries messages one way (one a peer each way), so it holds at most
+// (layout/node_budget.h counts them). A connection carries messages one way (one a peer each way), so it holds at most
 // twice this. Doubled, it is more than a link's bandwidth-delay product (100 Mbit x 2 ms is 25 KB); what does not fit
 // waits in the endpoint's queue, which is counted once (endpoint.h, OUT_BUDGET), not in both.
 constexpr int TCP_BUF = 32 << 10;
@@ -34,8 +34,8 @@ constexpr int TCP_BUF = 32 << 10;
 // questions, answers); a datagram that does not fit is lost there, and its piece pulled as any lost.
 constexpr int64_t DATAGRAM_CHARGE = 2304, SMALL_DATAGRAMS = 128;
 // The device's limits on what one socket may ask for its buffers, receiving and sending: its OS image's
-// net.core.rmem_max and wmem_max (the plan's socket_max line, from src/emulator/devices.py). A fact of the device, as
-// its memory is: the budget's buffers must fit them, or the plan is refused (runtime/node/budget.h). 0: not said.
+// net.core.rmem_max and wmem_max (the plan's socket_max line, from emulator/devices.py). A fact of the device, as
+// its memory is: the budget's buffers must fit them, or the plan is refused (layout/node_budget.h). 0: not said.
 struct SocketLimits {
 	int64_t rmem = 0, wmem = 0;
 	bool said() const { return rmem > 0 || wmem > 0; }
@@ -44,25 +44,25 @@ struct UdpBuffers {
 	int64_t in = 0, out = 0, multicast = 0;	// bytes as the kernel counts them (twice what it is asked)
 	SocketLimits max;				// the device's: no buffer is asked, or forced, beyond them
 };
-// in: a chunk's input from the stage before, and on a partner of the head (protocol/layout.h, head_from) its
+// in: a chunk's input from the stage before, and on a partner of the head (layout/layout.h, head_from) its
 // stages' shards' best of their rows, a datagram each; out: what the stage hands on, to each node of this rank in
 // the next stage, and a partial sum; multicast (more than one shard): the other P - 1 shards' partial sums of one
 // all-reduce, and the head's (protocol/msg.h, HEAD_ALLREDUCE): on the last stage the other P - 1 partners' (each
 // its rows' best and its stages' shards', 8 bytes each), on another stage the head's input from its partner.
 // sum_token, hand_token, head_token: the largest partial sum a
-// token, what a stage hands on a token, the head's input (model/cost/budget.h, ModelCosts: partial_most_token,
+// token, what a stage hands on a token, the head's input (layout/layer_costs.h, ModelCosts: partial_most_token,
 // hand_token, embd_token); 0: the values' sizes not known (a client: what it takes is datagrams alone)
 UdpBuffers udp_bufs(const protocol::Layout &lay, const protocol::Link &link, const protocol::Settings &set, uint64_t sum_token, uint64_t hand_token,
 		 uint64_t head_token);
 // What a socket's buffer, `what`, asks of the device's limit on it: asked bytes (half what the kernel counts) against
 // limit, its net.core.<name> (0: not said). "" if it fits, else why not. A node's budget checks every buffer its
-// sockets take (runtime/node/budget.h, bufs_over); a UDP socket's is checked again as it is made (udp_bufs_short,
+// sockets take (layout/node_budget.h, bufs_over); a UDP socket's is checked again as it is made (udp_bufs_short,
 // udp_bind).
 std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name);
 // Whether the host gives a UDP socket the buffers of b (in, out; multicast another socket's in): the kernel caps a
 // size at the host's net.core.rmem_max (wmem_max) unless the process may force it (CAP_NET_ADMIN: root in the
 // container). A node forces a buffer only to what its budget gives it, which the plan has checked against the
-// device's limits (runtime/node/budget.h, bufs_over): never beyond the device's limit, whatever the host would
+// device's limits (layout/node_budget.h, bufs_over): never beyond the device's limit, whatever the host would
 // allow. "" if the host gives each, else why not: the host does not meet the device's spec, and the node does not
 // start (runtime/node/node.cpp); udp_bind and multicast_rx end the process too.
 std::string udp_bufs_short(const UdpBuffers &b);

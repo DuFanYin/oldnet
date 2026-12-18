@@ -1,5 +1,5 @@
 // A process's network (the protocol's NodeNetwork): the endpoint `id` of a plan (a node, the client endpoint of a node's
-// device, or a requester: protocol/layout.h), listening for TCP and UDP on its port. All of it on the loop's thread
+// device, or a requester: layout/layout.h), listening for TCP and UDP on its port. All of it on the loop's thread
 // (loop.h): what reads and writes its sockets are coroutines. A node's process has two, its node's and its device's
 // client endpoint's (sibling): one core, one link up.
 //
@@ -25,7 +25,7 @@
 //   at most READ_BUDGET bytes a pass of the loop, then gives the others their turn.
 //   The messages being read hold at most IN_BUDGET bytes, or any one when no other is: a reader whose next
 //   message does not fit waits, and TCP holds its sender back.
-// What all of it holds at most is runtime/node/budget.h's network_bound.
+// What all of it holds at most is layout/node_budget.h's network_bound.
 // - datagram: UDP from this process's own port; one too large for a datagram goes by TCP.
 // - multicast: to a stage's group (that of the stage this node is on, which it takes part in: join_group; the last
 //   stage's, the head's partial sums; another stage's, the head's input), looped back to the host's other
@@ -38,7 +38,7 @@
 //   carries where that node learnt the requester is (carry, learn; relay.h, relayed_from). So a node the requester
 //   cannot reach can still answer it.
 // - What goes to the device's other endpoint (sibling) is handed over in the process, as what goes to itself: the
-//   device's two endpoints are one process, as the simulation hands it back (simulator/fake_network.h).
+//   device's two endpoints are one process, as the simulation hands it back (simulator/world/fake_network.h).
 // - A node's core (core, node_core.h; a requester has none; a node's two endpoints share it): a message is read only once the core is free (the next
 //   stays in its socket, or a message read whole from a connection waits), and charged from when it came (a datagram:
 //   the kernel's stamp, stamp_arrivals) or from when the core was free, if later; a datagram sent is charged and
@@ -91,7 +91,7 @@ struct Endpoint : protocol::NodeNetwork {
 	Endpoint(const RunPlan &p, int id, const std::string &ip, int port, Loop &loop, std::function<void(protocol::Msg &&)> deliver);
 	~Endpoint() override;
 	NodeCore *core = nullptr;	// a node's device's, set before start (none: nothing charged, nothing waits)
-	// the UDP sockets' buffers (net.h): a node's are its budget's (runtime/node/budget.h), set before start; until then
+	// the UDP sockets' buffers (net.h): a node's are its budget's (layout/node_budget.h), set before start; until then
 	// those of datagrams alone (a requester's, a client endpoint's)
 	UdpBuffers bufs;
 	// its device's other endpoint, set before start (a node's and its client endpoint's, each the other's)

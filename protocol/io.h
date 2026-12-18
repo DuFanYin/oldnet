@@ -80,7 +80,7 @@ struct NodeNetwork {
 	virtual void trace(const std::string & /*line*/) {}
 };
 
-// What the protocol gives a step waiting at an all-reduce (ComputeSide::allreduce_in), the sum made as base/reduce.h says:
+// What the protocol gives a step waiting at an all-reduce (ComputeSide::allreduce_in), the sum made as protocol/reduce.h says:
 // the same bits on every node, whatever its state
 struct AllreduceInput {
 	enum Kind : uint8_t {
@@ -174,7 +174,7 @@ inline uint64_t step_claim(int T, uint32_t req_id)
 // That is a checkpoint step's: one of each shard the node stores (Take and keep: its own shard's, and the others'
 // pushed to it), store of the layout's largest checkpoint, checkpoint_most (one when it stores none). A node that has
 // come to store more shards (up to store_cap) keeps fewer copies while its storage is behind. The runtime takes
-// checkpoint_most from the model (runtime/node/budget.h), the simulation from its states' size.
+// checkpoint_most from the model (layout/node_budget.h), the simulation from its states' size.
 inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
 {
 	return (size_t)(store > 1 ? store : 1) * checkpoint_most;

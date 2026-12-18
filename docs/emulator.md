@@ -15,7 +15,7 @@ A node is a set of processes that share:
 - optionally (`[emulation] rdt`), a resctrl group that caps its memory bandwidth and its share of L3 (see below);
 - a scheduler time slice, set before the program starts.
 
-`src/emulator/launch.c` enters all of these and then runs the program, so the program's children inherit them. Everything that runs in a node goes through it.
+`emulator/launch.c` enters all of these and then runs the program, so the program's children inherit them. Everything that runs in a node goes through it.
 
 All nodes share the host's clock, so times read on different nodes can be compared directly, with no clock synchronization.
 
@@ -23,7 +23,7 @@ All nodes share the host's clock, so times read on different nodes can be compar
 
 ![The four topologies, 32 nodes, 4 per access switch](figures/topologies.svg)
 
-`src/emulator/network.py` turns a configuration into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph <config>` prints it. There are four topologies, all built from the same parts:
+`emulator/network.py` turns a configuration into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph <config>` prints it. There are four topologies, all built from the same parts:
 
 | topology | switches | links between switches |
 |---|---|---|
@@ -53,20 +53,20 @@ How it is built:
 
 The emulator itself does not slow the CPU: a node computes at the host's speed. Instead, the system's nodes charge themselves the time the device would take, and sleep until then ([compute.md](compute.md#nodes-as-devices)). Sleeping keeps sub-millisecond timing intact, which a CPU quota, running in slices of at least 1 ms, would not.
 
-A sleeping node leaves its core idle, and an idle core clocks down, which would slow the node when it wakes. So with `[emulation] burn`, a **burner** runs on each of the nodes' CPUs: a tight loop at the lowest scheduling priority (`src/emulator/burn.c`), which keeps the core busy and gives the thread back to a node at once. On one measured step, the charged time was 14.2 ms with the core left idle, 8.0 ms with the node spinning, and 7.6 ms with a burner (when the CPU was charged by its time). Even a burner slows the core's other hardware thread: a node there is not charged more, but it is more likely to finish late.
+A sleeping node leaves its core idle, and an idle core clocks down, which would slow the node when it wakes. So with `[emulation] burn`, a **burner** runs on each of the nodes' CPUs: a tight loop at the lowest scheduling priority (`emulator/burn.c`), which keeps the core busy and gives the thread back to a node at once. On one measured step, the charged time was 14.2 ms with the core left idle, 8.0 ms with the node spinning, and 7.6 ms with a burner (when the CPU was charged by its time). Even a burner slows the core's other hardware thread: a node there is not charged more, but it is more likely to finish late.
 
 ### The clock and the other hardware thread
 
-A node's matrix products are charged from a table measured once per run on an idle core, and its other ops and work by the instructions they retire, at costs measured with that table ([compute.md](compute.md#other-ops)). So what a node is charged depends on neither its core's clock nor its core's other thread; they decide only whether the host keeps up, and a node that does not wakes late. (When the ops were charged as a multiple of the host's CPU time, a prompt step was charged 23–25% more with every other thread busy, and no more with them idle.) Each run records, for each node thread, how busy its core's other thread was, and flags any above 10% (`noise_lines` in `src/emulator/harness.py`).
+A node's matrix products are charged from a table measured once per run on an idle core, and its other ops and work by the instructions they retire, at costs measured with that table ([compute.md](compute.md#other-ops)). So what a node is charged depends on neither its core's clock nor its core's other thread; they decide only whether the host keeps up, and a node that does not wakes late. (When the ops were charged as a multiple of the host's CPU time, a prompt step was charged 23–25% more with every other thread busy, and no more with them idle.) Each run records, for each node thread, how busy its core's other thread was, and flags any above 10% (`noise_lines` in `emulator/harness.py`).
 
-The clock also follows the host's load. For a timed run, the experiment's cores are locked to one clock with `tools/freq_lock.sh`, run on the host as root (the container cannot change the clock). It keeps a record of what it changed and puts it back however it ends:
+The clock also follows the host's load. For a timed run, the experiment's cores are locked to one clock with `emulator/freq_lock.sh`, run on the host as root (the container cannot change the clock). It keeps a record of what it changed and puts it back however it ends:
 
 ```bash
-tools/freq_lock.sh check                              # locks left from before (exit 1 if any)
-sudo tools/freq_lock.sh --dry-run lock 1-23 KHZ       # what it would write, nothing written
-sudo tools/freq_lock.sh lock 1-23 KHZ -- docker exec -u root oldnet uv run -m experiments.run ...
-sudo tools/freq_lock.sh lock 1-23 KHZ                 # or held until Ctrl-C, with the run in another shell
-sudo tools/freq_lock.sh restore                       # undo a lock whose script was killed outright
+emulator/freq_lock.sh check                              # locks left from before (exit 1 if any)
+sudo emulator/freq_lock.sh --dry-run lock 1-23 KHZ       # what it would write, nothing written
+sudo emulator/freq_lock.sh lock 1-23 KHZ -- docker exec -u root oldnet uv run -m experiments.run ...
+sudo emulator/freq_lock.sh lock 1-23 KHZ                 # or held until Ctrl-C, with the run in another shell
+sudo emulator/freq_lock.sh restore                       # undo a lock whose script was killed outright
 ```
 
 Each CPU given, and its core's other thread, is held at the given clock in kHz. Choose the clock from what the cores sustain with all of them busy.
@@ -102,7 +102,7 @@ At the speed of a Raspberry Pi 5 (10 GB/s), 15 nodes would draw 150 GB/s, nearly
 
 **The system's nodes, dilated.** `experiments.run --dilation f` runs the system f times slower than its devices, so that a host too small for a run in real time can still run it: 1120 nodes with a long prompt need about five times the host's threads. The emulator dilates the links as above. Every node and requester keeps the device's clock: its clock runs f times slower than the host's `CLOCK_MONOTONIC`, from the run's origin (the plan's `log_t0` and `dilation` lines; `base/clock.h`, `RunClock`). So every time a process reads, waits for or logs is the device's. This covers the protocol's settings, its timers, the core's and the padding's charges, the storage's rate and the clients' timeout. None of them knows of f. A time is converted only where it crosses into the host's kernel: a wait's length (×f), an absolute deadline, a time the kernel stamped on a datagram, and the TCP timeouts and keepalives a socket is given. The work a node charges is measured on the host (its instructions and CPU time), and a step of the device's takes what it charges on the device's clock. The host has f times as long to do it, so fewer steps end late. The run's own times (faults, `--start`, `--timeout`, the summary) are the device's too.
 
-Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/node_core.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `src/experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
+Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/node_core.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
 
 Not covered: the kernel's own timers. TCP retransmits after at least 200 ms of the host's time, which is 200 ÷ f ms of the device's, and the scheduler's slices are the host's. `mem.tsv`'s times are the memory watch's own, the host's.
 
@@ -121,7 +121,7 @@ head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
 [profiles]                 # optional extra profiles
-mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in src/emulator/devices.py
+mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in emulator/devices.py
 
 [network]
 impl = "netem"
@@ -145,7 +145,7 @@ l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
 burn = false               # a burner on each of the nodes' CPUs, for nodes that charge their own time (needs pin); default false
 ```
 
-The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it stands for, from `src/emulator/devices.py`):
+The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it stands for, from `emulator/devices.py`):
 
 | profile | cpu | memory | device |
 |---|---|---|---|
@@ -155,13 +155,13 @@ The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it
 | `pi5` | 0.5 | 1G | a Raspberry Pi 5 (10 GB/s) |
 | `laptop` | 1 | 2G | a laptop (20 GB/s) |
 
-`src/emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W and the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks.
+`emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W and the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks.
 
 `check` and `up` refuse a configuration whose nodes need more CPUs or memory than the container has.
 
 ## Commands
 
-Run as root in the container, from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring networks up and down within their own process, through `src/emulator/harness.py`. Bringing a network up or down is never cut short by Ctrl-C or a termination signal: the signal waits until it is done, and experiments always take their network down on the way out.
+Run as root in the container, from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring networks up and down within their own process, through `emulator/harness.py`. Bringing a network up or down is never cut short by Ctrl-C or a termination signal: the signal waits until it is done, and experiments always take their network down on the way out.
 
 | command | what it does |
 |---|---|

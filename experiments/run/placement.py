@@ -1,0 +1,108 @@
+"""Where an emulated run's processes go: which of the emulator's nodes (each pinned to one thread) each node process
+runs in, how many of the emulator's nodes to bring up, the threads the run itself keeps to. A node needs its thread a
+few percent of a step (its padding is slept, device/pad.h), so a stage's nodes are spread evenly over the threads
+(place()); a burner on each thread, which slows the core's other thread. By default one thread of each core of CCDS
+but the container's first (left to the run itself and the host); both threads of a core if given: the device's time
+is charged by calibrated costs, not by the host's CPU (device/pad.h), so a busy core only makes steps end later
+than due, which the report says. Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)}
+(emulator.cpus.topology()), so that they can be tried on any."""
+from fractions import Fraction
+
+from emulator.stats import fmt_list
+
+CCDS = (0, 1, 2)        # one thread of each of their cores, but the container's first core's
+
+
+class NoRoomError(Exception):
+    """the threads cannot hold the nodes as the placement must put them"""
+
+
+def default_cpus(core_of):
+    """--cpus when not given, and why: core_of is the container's CPUs' {cpu: (ccd, core)}"""
+    first = core_of[min(core_of)] if core_of else None
+    mine = {}
+    for c in sorted(core_of):
+        if core_of[c][0] in CCDS and core_of[c] != first:
+            mine.setdefault(core_of[c], c)
+    return fmt_list(mine.values()), (f"the default: one thread of each core of CCD {fmt_list(CCDS)} but the first, "
+                                     f"of the container's CPUs")
+
+
+def emulated_nodes(n, threads):
+    """the emulator's nodes for n processes on that many threads, and the share of a thread each: as many
+    as there are, or with more processes than threads the fewest whole rows of the threads"""
+    if n <= threads:
+        return n, Fraction(1)
+    rows = -(-n // threads)
+    return rows * threads, Fraction(1, rows)
+
+
+def domains_of(slot, count, N, domain_size, requesters):
+    """Each of the emulator's count nodes' access switch, for a topology of several (--topology): node process n
+    (in the emulator's node slot[n]) in domain n // domain_size, a switch a domain (the protocol's domains, the
+    plan's node lines: layout/layout.h; a replica's nodes are S in order, so domains of S or fewer put a
+    shard's nodes under as many switches, and of a multiple of P a replica's stage under one); the requesters (in
+    the emulator's nodes N, N + 1, ...) under a switch of their own, in no domain; the emulator's nodes no
+    process has over the nodes' switches in turn."""
+    domains = -(-N // domain_size)
+    out = [None] * count
+    for n in range(N):
+        out[slot[n]] = n // domain_size
+    for c in range(N, N + requesters):
+        out[c] = domains
+    rest = [s for s in range(count) if out[s] is None]
+    for i, s in enumerate(rest):
+        out[s] = i % domains
+    return out
+
+
+def interleaved(spread, count):
+    """the CPU of each of count emulator nodes placed interleave (node s on thread s mod T of the spread order)"""
+    return [spread[s % len(spread)] for s in range(count)]
+
+
+def place(cpu, N, S, P, requesters):
+    """Which of the emulator's nodes each node process runs in (cpu[s] the thread of the emulator's node s): a
+    node's thread is busy only a few percent of a step (about 2% of a decode step, as pad-bench measures it), so
+    the nodes of a stage, which compute at once, need not have a thread or a core each; they are spread evenly
+    over the threads, so that no thread has many more of them than another. In each stage, the largest first,
+    each node goes on the thread with the fewest of the stage's nodes, of those the one with the most of the
+    emulator's nodes left. The requesters' nodes are theirs (requester k, process N + k, in the emulator's node
+    N + k). Returns the slots and the most nodes of one stage on a thread; NoRoomError if the threads are too few."""
+    free = {}
+    for s in reversed(range(len(cpu))):
+        if not N <= s < N + requesters:
+            free.setdefault(cpu[s], []).append(s)
+    stages = {}
+    for n in range(N):
+        stages.setdefault((n % S) // P, []).append(n)
+    slot, most = [None] * N, 0
+    for g in sorted(stages, key=lambda g: (-len(stages[g]), g)):
+        on = dict.fromkeys(free, 0)
+        for n in stages[g]:
+            room = [t for t in free if free[t]]
+            if not room:
+                raise NoRoomError("no room left on the threads (--cpus)")
+            t = min(room, key=lambda t: (on[t], -len(free[t]), t))
+            slot[n] = free[t].pop()
+            on[t] += 1
+        most = max(most, max(on.values()))
+    if None in slot or len(set(slot)) < N:
+        raise NoRoomError("a node without a place, or two in one")
+    return slot, most
+
+
+def runner_cpus(allowed, nodes, core_of):
+    """the CPUs of allowed (the container's) off the nodes' cores: neither a node's thread nor its other thread
+    (core_of: {cpu: (ccd, core)} of both sets)"""
+    taken = {core_of[c] for c in nodes}
+    return sorted(c for c in allowed if core_of[c] not in taken)
+
+
+def calibration_core(cpus, busy, sibling_of, bar):
+    """Of cpus (the nodes' threads), the one to measure the device's costs on before the nodes start
+    (procs.calibrate()): the one whose core was the least busy (the busier of its two threads; busy: {cpu:
+    share}), if neither of its threads was busier than bar; None if no core was so quiet"""
+    quiet = [(max(busy.get(c, 0), busy.get(sibling_of.get(c), 0)), c) for c in cpus]
+    quiet = [(b, c) for b, c in quiet if b <= bar]
+    return min(quiet)[1] if quiet else None

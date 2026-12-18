@@ -18,9 +18,9 @@
 #include <utility>
 #include <vector>
 
-#include "base/device.h"
+#include "device/device.h"
 #include "model/tables.h"
-#include "protocol/layout.h"
+#include "layout/layout.h"
 
 namespace runtime {
 
@@ -28,7 +28,7 @@ constexpr int ROWS_PORT_OFFSET = 2000;
 constexpr int ROWS_SERVED = 2;		// connections a node serves at once; one more is closed at once
 constexpr uint64_t ROWS_ASK_MOST = 128 << 10;	// the bytes of rows one question may ask for
 constexpr uint32_t ROWS_IDS_MOST = 4096;	// ... the rows
-// A connection's socket buffers, each way (doubled by the kernel, charged to the node's memory: runtime/node/budget.h):
+// A connection's socket buffers, each way (doubled by the kernel, charged to the node's memory: layout/node_budget.h):
 // a question's answer goes through them at the link's rate (100 Mbit x 2 ms is 25 KB)
 constexpr int ROWS_BUF = 16 << 10;
 constexpr int ROWS_WAIT_MS = 5000;	// an answer not under way this long: the node asked is taken as gone
@@ -43,7 +43,7 @@ struct RowServer {
 		  base::StorageSpec storage);
 	~RowServer();
 	void start();
-	// what it holds besides its sockets' buffers, at most: one question's rows and their answer (runtime/node/budget.h)
+	// what it holds besides its sockets' buffers, at most: one question's rows and their answer (layout/node_budget.h)
 	static uint64_t buffer_most() { return ROWS_ASK_MOST + 8 + ROWS_IDS_MOST * sizeof(int32_t); }
 
 private:

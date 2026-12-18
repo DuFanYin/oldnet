@@ -11,7 +11,7 @@
 #include <cstring>
 #include <vector>
 
-#include "base/reduce.h"
+#include "protocol/reduce.h"
 #include "protocol/wire.h"
 
 namespace protocol {
@@ -94,7 +94,7 @@ enum ValueKind : uint8_t {
 // stage's shard of rank k is the partner of the stages g with g mod P = k: it gives them the head's input, and each
 // of their shards gives it its best; it puts them after its own, and the last stage sums its shards' (the best
 // taken: the highest logit, of equals the lowest token). A stage's own all-reduces are numbered from 0 in the step's
-// order, below it (model/stage_plan.h: Subgraph::ar_number)
+// order, below it (model/step/stage_plan.h: Subgraph::ar_number)
 constexpr uint8_t HEAD_ALLREDUCE = 255;
 
 // slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind)

@@ -1,6 +1,6 @@
 // The tables a step reads a few rows of: the token embeddings (a row a token, on the node with layer 0) and the PLE
 // n-gram table (ple_heads rows a token, on the node with the PLE layer; 11 GiB). They are not weights a node holds:
-// the rows a step reads are known before it computes (step_rows, model/graph/inputs.h), are read from a RowSource as
+// the rows a step reads are known before it computes (step_rows, model/step/inputs.h), are read from a RowSource as
 // they are stored (a Runner's reader: model/run/row_reader.h), and made the floats get_rows would make of them
 // (row_to_float: the type's to_float, the function ggml's get_rows uses: the same bits).
 #pragma once

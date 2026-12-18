@@ -53,15 +53,16 @@ Results:
 | path | what |
 |---|---|
 | `model/` | C++: the model on one node, on llama.cpp's ggml |
+| `layout/` | C++: how the model is cut across the nodes and what each node holds; `model-info` |
+| `device/` | C++: the small computer a node stands for, and how a node is charged its time; `pad-bench` |
 | `protocol/` | C++: every rule of the distributed system; no I/O, no clock, no model |
 | `runtime/` | C++: the `compute-node` and `requester` programs, which run the protocol on the model and a real network |
 | `simulator/` | C++: the `simulate` program, which runs a whole network in one process |
-| `tools/` | C++: `model-check`, `dump-ref`, `pad-bench` and `model-info`, which check and measure the model |
+| `emulator/` | Python: the emulator, its topologies and devices, and its own checks (`validate/`) |
+| `experiments/` | Python: runs of the system, the model against llama.cpp (with the C++ `model-check` and `dump-ref`), the llama.cpp baseline |
+| `analysis/` | Python: layouts, the performance model, the odds of surviving, the figures |
 | `base/` | C++: small helpers every part uses |
-| `tests/` | the tests, and `check.sh`, which runs every check of a change |
-| `src/emulator/` | Python: the emulator, its topologies and devices, and its own checks (`validate/`) |
-| `src/experiments/` | Python: runs of the system, the model against llama.cpp, the llama.cpp baseline |
-| `src/analysis/` | Python: layouts, the performance model, the odds of surviving, the figures |
+| `tests/` | the whole system's checks, and `check.sh`, which runs every check of a change; each part's unit tests are beside its code |
 | `docs/` | the documentation, `results/` and `figures/` |
 | `third_party/llama.cpp` | not tracked: llama.cpp at commit `dd3417b`, whose ggml the C++ builds on |
 | `models/` | not tracked: the model's GGUF files |
@@ -102,7 +103,7 @@ A few things worth knowing:
 - **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `models/`.
 - **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`); building and everything else run as the default `ubuntu` user.
 - **Never signal PID 1** inside the container (`docker-init`): the container would exit.
-- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages under `src/`; run them from the repository's root as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
+- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
 
 ## Use
 
@@ -110,8 +111,8 @@ The emulator on its own:
 
 ```bash
 docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
-docker exec -u root oldnet uv run -m emulator check src/emulator/topologies/tree32.toml
-docker exec -u root oldnet uv run -m emulator up src/emulator/topologies/tree32.toml
+docker exec -u root oldnet uv run -m emulator check emulator/topologies/tree32.toml
+docker exec -u root oldnet uv run -m emulator up emulator/topologies/tree32.toml
 docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
 docker exec -u root oldnet uv run -m emulator down
 ```

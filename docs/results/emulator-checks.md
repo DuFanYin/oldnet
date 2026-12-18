@@ -1,8 +1,8 @@
 # Emulator results: how faithful the emulation is
 
-Measurements of the emulator described in [emulator.md](../emulator.md), at 8-32 nodes, 2026-12-07. The container ran on CCD 0 of a Threadripper PRO 9975WX (16 threads, 32 MB L3). Raw output is under `runs/` (not tracked); the paths below name it. Every run comes from the emulator's checks (`python -m emulator.validate <check>`, [src/emulator/validate/](../../src/emulator/validate)); each section names its check. The runs predate the checks' names: they sit under `runs/stage0/` as `cgroup`, `v1`-`v5`, `rdt`, `burst`, `calib` and `dilation`. All nodes start together at one `CLOCK_MONOTONIC` time.
+Measurements of the emulator described in [emulator.md](../emulator.md), at 8-32 nodes, 2026-12-07. The container ran on CCD 0 of a Threadripper PRO 9975WX (16 threads, 32 MB L3). Raw output is under `runs/` (not tracked); the paths below name it. Every run comes from the emulator's checks (`python -m emulator.validate <check>`, [emulator/validate/](../../emulator/validate)); each section names its check. The runs predate the checks' names: they sit under `runs/stage0/` as `cgroup`, `v1`-`v5`, `rdt`, `burst`, `calib` and `dilation`. All nodes start together at one `CLOCK_MONOTONIC` time.
 
-The probes the checks run in the nodes (`src/emulator/validate/probes/`):
+The probes the checks run in the nodes (`emulator/validate/probes/`):
 
 - `matvec`: Q4_0 × Q8_0 matrix-vector products in ggml's layout, AVX2 (bit-identical to a scalar version), about 23 GB/s of weights on one thread.
 - `scheduling`: pauses of a spinning task, and wake-up delay of a task sleeping to 1 ms deadlines.
@@ -15,7 +15,7 @@ The container's cpuset confines OldNet, not the rest of the host: other users' p
 
 ## Functional checks (`isolation`)
 
-- Placement: in `src/emulator/topologies/tree32.toml` (32 pi5 nodes, 0.5 CPU and 1 GiB each, two per thread) every node runs in its own cgroup under `/nodes/` on the CPU listed in `hosts.tsv`, and sees one CPU (`runs/stage0/cgroup-20261207-092910/`).
+- Placement: in `emulator/topologies/tree32.toml` (32 pi5 nodes, 0.5 CPU and 1 GiB each, two per thread) every node runs in its own cgroup under `/nodes/` on the CPU listed in `hosts.tsv`, and sees one CPU (`runs/stage0/cgroup-20261207-092910/`).
 - Memory: a node allocating 1.5 GiB over a 1 GiB `memory.max` is OOM-killed (exit 137); no other node's `oom_kill` moves, and the other nodes keep running.
   - With `memory.high` at 90% as well, the same node was not killed: it sat in `mem_cgroup_handle_over_high` in D state for over 4 minutes at about 94% PSI full, with 13476 `high` events and no `max` or `oom`. Without swap its anonymous memory cannot be reclaimed, so the throttling never ends. The emulator therefore sets no `memory.high`.
 - Slice: the slice `launch -s` sets is the one the process runs with (`se.slice`: 300 us, 1000 us; 2800 us by default). Two busy tasks sharing a CPU are switched only on the 1 ms tick (HZ=1000, HRTICK off):
@@ -103,7 +103,7 @@ The x axis is the total working set of the nodes running at once (32 nodes on 16
 
 ## Network (`network`)
 
-`src/emulator/topologies/tree32.toml` without dilation: access links 1 Gbit, 0.2 ms; fabric links (then called uplinks) 10 Gbit, 0.3 ms (`runs/stage0/v5-20261207-094340/`).
+`emulator/topologies/tree32.toml` without dilation: access links 1 Gbit, 0.2 ms; fabric links (then called uplinks) 10 Gbit, 0.3 ms (`runs/stage0/v5-20261207-094340/`).
 
 - Ping, 50 per pair, one pair at a time: under one access switch 0.812-0.891 ms on average (0.8 configured); across access switches 2.014-2.035 ms (2.0); no loss. One pair peaked at 4.0 ms while other users held 27% of the CPUs.
 - iperf3, 16 TCP flows at once: 954-955 Mbit/s each under one access switch, 952-954 across access switches (TCP limit over 1 Gbit about 956).
@@ -122,9 +122,9 @@ The x axis is the total working set of the nodes running at once (32 nodes on 16
 
 ## Time dilation (`calib`, `dilation`)
 
-Calibration (`calib`): all 32 nodes of `src/emulator/topologies/tree32.toml` streaming at once get 1.75-1.76 GB/s each in three runs with 1-4% host noise (`runs/stage0/calib-20261207-101841/`, `-101856/`, `-101910/`), so f = 10 ÷ 1.76 = 5.7, which the config uses. A Q4 matvec over 64 MB per node gets the same, 1.73 GB/s of weights. An earlier run under 14% noise gave 1.71 GB/s (f = 5.86); the validation below used f = 6.
+Calibration (`calib`): all 32 nodes of `emulator/topologies/tree32.toml` streaming at once get 1.75-1.76 GB/s each in three runs with 1-4% host noise (`runs/stage0/calib-20261207-101841/`, `-101856/`, `-101910/`), so f = 10 ÷ 1.76 = 5.7, which the config uses. A Q4 matvec over 64 MB per node gets the same, 1.73 GB/s of weights. An earlier run under 14% noise gave 1.71 GB/s (f = 5.86); the validation below used f = 6.
 
-Validation (`runs/stage0/dilation-20261207-095135/`): the `network` checks on `src/emulator/topologies/tree32.toml` with f = 6, all times divided by 6.
+Validation (`runs/stage0/dilation-20261207-095135/`): the `network` checks on `emulator/topologies/tree32.toml` with f = 6, all times divided by 6.
 
 | load per node | one switch p50 / p99 | across p50 / p99 | network CPU, f = 1 → 6 |
 |---|---|---|---|

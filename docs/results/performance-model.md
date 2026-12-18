@@ -114,7 +114,7 @@ with n_kv the cache padded to 256 positions and n_pool the blocks padded to 64. 
 
 ## What the model leaves out
 
-- The fitted bandwidths belong to this host. The head node's 10.38 GB/s is above resctrl's 10 GB/s cap (its limits are approximate), and the head reads faster than layers (Q8_0 rows against Q4_K experts) because of how this CPU runs those kernels; `src/analysis/layouts.py` uses that ratio (1.19) to place the head.
+- The fitted bandwidths belong to this host. The head node's 10.38 GB/s is above resctrl's 10 GB/s cap (its limits are approximate), and the head reads faster than layers (Q8_0 rows against Q4_K experts) because of how this CPU runs those kernels; `analysis/layouts.py` uses that ratio (1.19) to place the head.
 - Compute: batching multiplies the arithmetic per byte read. The emulated nodes compute at the host's speed and a Pi 5 core is slower, so the batched bounds are optimistic.
 - Routing is taken as uniform. Real routing is skewed: fewer distinct experts per batch (better for batching), uneven load on expert nodes (worse for them).
 - Split layers: no overlap of the all-reduces and compute; experts routed uniformly (real routing is skewed, so the busiest node holds more); the slowest node's jitter fitted at P = 8 only.

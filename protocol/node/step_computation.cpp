@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-#include "base/reduce.h"
+#include "protocol/reduce.h"
 #include "protocol/pieces.h"
 
 using namespace base;

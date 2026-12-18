@@ -7,13 +7,14 @@ requires-python = ">=3.14"
 # Orchestration uses the standard library only.
 dependencies = []
 
-# The three packages under src/, installed editable into .venv: uv run -m <package> from anywhere
+# The three packages at the repository's root, installed editable into .venv: uv run -m <package> from anywhere
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = ["analysis", "emulator", "experiments"]
+module-root = ""
 
 [tool.uv]
 # Use the container's own Python, never a downloaded one.

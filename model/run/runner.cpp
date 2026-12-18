@@ -18,10 +18,10 @@
 #include "base/clock.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
-#include "model/graph/built.h"
-#include "model/graph/graph.h"
-#include "model/graph/inputs.h"
-#include "model/graph/subgraph.h"
+#include "model/step/built.h"
+#include "model/step/graph.h"
+#include "model/step/inputs.h"
+#include "model/step/subgraph.h"
 #include "model/run/graph_cache.h"
 
 using namespace base;

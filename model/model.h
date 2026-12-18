@@ -12,7 +12,7 @@
 #include "ggml.h"
 #include "model/gguf_model.h"
 #include "model/hparams.h"
-#include "model/model_shard.h"
+#include "layout/model_shard.h"
 #include "model/tables.h"
 #include "model/weights.h"
 
@@ -52,7 +52,7 @@ struct Model {
 	// read is of no use: the Model is to go)
 	bool load(const std::string &path, const ShardSpec &spec, bool private_mem, std::function<bool()> stop = {});
 	// The shard (spec) of model src (opened) as load() would hold it, its weights with no data (Weights::describe): a
-	// Runner on it builds graphs to size them, computing none (model/cost/graph_sizes.h). Its g stays unopened.
+	// Runner on it builds graphs to size them, computing none (layout/graph_sizes.h). Its g stays unopened.
 	void describe(const GgufModel &src, const ShardSpec &spec);
 	uint64_t table_bytes() const { return tables[TAB_EMBD].bytes() + tables[TAB_PLE].bytes(); }
 
@@ -63,7 +63,7 @@ private:
 struct SequenceState;
 
 // A state's tensors of layer il on a node (hl: its share of the heads, ModelShard::shard_hparams) of n_cells cells, made in
-// ctx (no data): SequenceState::init makes them so, and model/cost/budget.h counts a state's bytes by them
+// ctx (no data): SequenceState::init makes them so, and layout/layer_costs.h counts a state's bytes by them
 struct LayerState {
 	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr, *idx_pool = nullptr,
 		    *ple_hist = nullptr;

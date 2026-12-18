@@ -19,7 +19,7 @@
 namespace runtime {
 
 constexpr int FETCH_PORT_OFFSET = 1000;
-// A fetch's socket buffers, each way (doubled by the kernel, charged to the node's memory: runtime/node/budget.h):
+// A fetch's socket buffers, each way (doubled by the kernel, charged to the node's memory: layout/node_budget.h):
 // more than the link's bandwidth-delay product (100 Mbit x 2 ms is 25 KB). What every connection had, 8 MB,
 // came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200.
 constexpr int FETCH_BUF = 64 << 10;

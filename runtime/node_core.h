@@ -1,4 +1,4 @@
-// A node's one core (base/core.h; docs/compute.md, Nodes as devices) as its loop's thread uses it: the protocol's and
+// A node's one core (device/core.h; docs/compute.md, Nodes as devices) as its loop's thread uses it: the protocol's and
 // the kernel's network work charged to it as high work, and the protocol's events each in its turn of it.
 // - What is charged: a message the protocol takes in, in (Endpoint: the next stays in its socket until the core is free,
 //   as on the device its kernel queues it); a datagram it sends, out (Endpoint::out: it leaves once that is done; a
@@ -10,7 +10,7 @@
 //   free), not at the host's time the loop got to it, which is later by however late the loop woke. What the event
 //   charges goes on from that time (sent, ticked). So the loop's lateness does not add up from one event to the next;
 //   a datagram that leaves later than the core sent it is counted late (Endpoint::out).
-// - The compute waits behind all of it: its padding (model/run/pad.h, CpuPad::core) reads shared.
+// - The compute waits behind all of it: its padding (device/pad.h, CpuPad::core) reads shared.
 // A client has none: nothing is charged, nothing waits.
 #pragma once
 #include <algorithm>
@@ -19,7 +19,7 @@
 #include <functional>
 #include <utility>
 
-#include "base/core.h"
+#include "device/core.h"
 #include "runtime/loop.h"
 
 namespace runtime {

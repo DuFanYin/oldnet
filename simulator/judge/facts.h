@@ -6,7 +6,7 @@
 #include <map>
 #include <vector>
 
-#include "simulator/world.h"
+#include "simulator/world/world.h"
 
 namespace simulator {
 

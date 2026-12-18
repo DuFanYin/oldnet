@@ -5,7 +5,7 @@
 #include <cstdarg>
 #include <cstring>
 
-#include "base/reduce.h"
+#include "protocol/reduce.h"
 #include "base/util.h"
 #include "ggml-cpu.h"
 #include "runtime/log.h"

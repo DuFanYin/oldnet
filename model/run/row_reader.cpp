@@ -1,7 +1,7 @@
 #include "model/run/row_reader.h"
 
 #include "base/clock.h"
-#include "model/run/pad.h"
+#include "device/pad.h"
 
 using namespace base;
 

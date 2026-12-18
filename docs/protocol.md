@@ -295,7 +295,7 @@ A node sends directly only to endpoints it has heard directly, and only while th
 
 A **domain** is a set of nodes that fail together and that one multicast reaches: in practice, the nodes under one access switch, since switches do not route multicast. Which domain each node is in is a fact of the network, given to the protocol (the plan's node lines, or the simulator's `--domain-size`). With none given there is one domain. Clients are in no domain. The links above the access switches are assumed to be redundant, so what fails is a node or a whole domain.
 
-Two rules follow (`protocol/layout.h`):
+Two rules follow (`layout/layout.h`):
 
 - **Copies go into as many domains as they can.** A shard's nodes, its stored copies and its checkpoints are spread over domains, so that losing one domain for good takes no shard with it. A node's storage holds its home shard, then shards of later stages that have no home node in its domain, up to `store` shards. Checkpoints follow the stored shards, and so do the tables (kept by the stage that reads them, `Layout::table_stages`). When assigning a node, a client prefers one in a domain where the shard has no node yet.
 - **Near means the same domain.** A node asks nodes of its own domain first, fetches shards from them, asks them for table rows, and is pushed what goes by multicast by a pusher in its own domain.

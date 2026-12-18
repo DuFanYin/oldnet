@@ -22,7 +22,7 @@
 #include "base/util.h"
 #include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
-#include "runtime/node/budget.h"
+#include "layout/node_budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/node/fetch.h"
 #include "runtime/endpoint.h"
@@ -220,7 +220,7 @@ int main(int argc, char **argv)
 	if (plan.lay.holds_tables(id))
 		rows = std::make_unique<RowServer>(plan.addr[id].first, plan.addr[id].second + ROWS_PORT_OFFSET, cmp.paths(),
 						   cmp.tables(), plan.dev.storage);
-	// its memory by the plan (runtime/node/budget.h): a plan it does not fit is refused, here too
+	// its memory by the plan (layout/node_budget.h): a plan it does not fit is refused, here too
 	const Budget &budget = cmp.budget();
 	const NodeBudget &nb = budget.node.at(plan.lay.stage(plan.lay.home(id)));
 	disk.max_unwritten = checkpoints_unwritten_max(plan.lay.store, budget.checkpoint_most);

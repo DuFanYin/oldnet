@@ -1,8 +1,10 @@
 # The C++: Qwen4-35B-A3B over many small nodes, CPU only (docs/system.md).
 # Built inside the container against the ggml that third_party/llama.cpp builds:
 #   cmake -S . -B build && cmake --build build -j
-# This file holds what every part shares; each part's directory lists its own sources and what it uses, in its
-# CMakeLists.txt, and passes what it uses on to what uses it (PUBLIC).
+# This file holds what every part shares; each part's directory lists its own sources, programs and unit tests and
+# what it uses, in its CMakeLists.txt, and passes what it uses on to what uses it (PUBLIC). layout/ and device/ have
+# no library of their own: their files are at the levels of the parts they serve (tests/layers.py), and each joins the
+# library of its level.
 cmake_minimum_required(VERSION 3.20)
 project(OldNet C CXX)
 
@@ -28,17 +30,18 @@ endif()
 include_directories(${LLAMA}/ggml/include ${LLAMA}/include ${CMAKE_CURRENT_SOURCE_DIR})
 link_directories(${LLAMA_BIN})
 set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
-# every program in build/ itself, whichever directory lists it: the scripts find them there (src/emulator's BUILD)
+# every program in build/ itself, whichever directory lists it: the scripts find them there (emulator's BUILD)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-enable_testing()	# ctest: the unit tests, and the simulation's scenarios (tests/CMakeLists.txt)
+enable_testing()	# ctest: each part's unit tests, and the simulation's scenarios (simulator/CMakeLists.txt)
 
-# base/: headers only (fatal errors, formatted strings, clocks, an all-reduce's arithmetic), for every part; nothing
-# to build. The parts, each after what it uses:
+# base/: headers only (fatal errors, formatted strings, clocks), for every part; nothing to build. The parts, each
+# after what it uses, and layout/ and device/ after the libraries their files join:
 add_subdirectory(model)		# the model on one node
 add_subdirectory(protocol)	# the distributed system's rules
 add_subdirectory(simulator)	# the protocol in one process
 add_subdirectory(runtime)	# the protocol on real nodes and clients
-add_subdirectory(tools)		# programs on top of the parts
-add_subdirectory(tests)
-add_subdirectory(src/emulator)	# the emulator's programs in C
+add_subdirectory(layout)	# how the model is cut across the nodes, and what each node holds: model-info
+add_subdirectory(device)	# the small computer a node stands for, and its time charged: pad-bench
+add_subdirectory(experiments)	# the model against llama.cpp: model-check, dump-ref
+add_subdirectory(emulator)	# the emulator's programs in C

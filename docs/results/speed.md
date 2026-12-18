@@ -4,7 +4,7 @@ How fast OldNet runs the model over the nodes ([compute.md](../compute.md)): pip
 
 ## Correctness
 
-`src/experiments/model_check.py` against llama.cpp: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
+`experiments/model_check.py` against llama.cpp: every saved tensor of the prefill and the first decode steps is identical, with the weights mapped, loaded as a node loads them, and layer by layer. Split over 2 processes, 8 and 15 emulated nodes, all 64 greedy tokens are identical too.
 
 ## One request
 
@@ -18,7 +18,7 @@ Each layer reads 61-87 MiB per token, the output head 523 MiB, so the last node 
 | llama.cpp RPC, 15 nodes | | 2.30 |
 | 1 node with the whole model | | 2.80 |
 
-Where a token's time goes (`src/analysis/analyze.py`, from each node's trace on the shared clock):
+Where a token's time goes (`analysis/analyze.py`, from each node's trace on the shared clock):
 
 | | total | compute | network | graph build | other |
 |---|---|---|---|---|---|
@@ -70,7 +70,7 @@ The layout with the slowest node fastest has 1 of 8 nodes, 2 of 15 holding rows 
 
 ## Long context
 
-- Correct: three of llama.cpp's own documents as prompts, 1879, 7352 and 13149 tokens (`src/experiments/model_check.py --long`; the references use one thread, as a node does, because from 512 positions on a decode step splits the cache over the threads). In one process every saved tensor of the first decode steps and all 64 greedy tokens are identical; over 2 processes (16 tokens) and 15 emulated nodes (32 tokens, the long prompts, checked against one process) all greedy tokens are identical.
+- Correct: three of llama.cpp's own documents as prompts, 1879, 7352 and 13149 tokens (`experiments/model_check.py --long`; the references use one thread, as a node does, because from 512 positions on a decode step splits the cache over the threads). In one process every saved tensor of the first decode steps and all 64 greedy tokens are identical; over 2 processes (16 tokens) and 15 emulated nodes (32 tokens, the long prompts, checked against one process) all greedy tokens are identical.
 - One request on 15 nodes with 2 head nodes (`runs/engine/emu15-bytes-h2-long-20261207-171251`; 64K: the first long prompt repeated, a context of 65536, `emu15-bytes-h2-ctx65536-20261207-174921`), against the same layout at short context (`emu15-bytes-h2-20261207-145903`, 368 ms per token):
 
 | context | ms per token | decode | model |
@@ -121,7 +121,7 @@ One request on the emulated nodes (`spread` placement: the nodes of a stage comp
 
 ## Nodes with a Raspberry Pi 5's CPU
 
-The runs above have the emulated nodes compute at the host's speed, several times a Raspberry Pi 5's; split layers pay for that the most, as they do graph ops on small tensors, build graphs and send messages 80 times per token. Nodes equivalent to a Raspberry Pi 5 (`src/emulator/devices.py`, pi5; the first phase's default from 12-08) pad their CPU work to a Pi 5's speed ([compute.md](../compute.md#nodes-as-devices)). The memory-bound time is scaled to the cap, in pipelines too: the bursts between padded ops read at 11.6-19 GB/s.
+The runs above have the emulated nodes compute at the host's speed, several times a Raspberry Pi 5's; split layers pay for that the most, as they do graph ops on small tensors, build graphs and send messages 80 times per token. Nodes equivalent to a Raspberry Pi 5 (`emulator/devices.py`, pi5; the first phase's default from 12-08) pad their CPU work to a Pi 5's speed ([compute.md](../compute.md#nodes-as-devices)). The memory-bound time is scaled to the cap, in pipelines too: the bursts between padded ops read at 11.6-19 GB/s.
 
 One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); one node with all the weights from the model fitted on the 8-node pipeline: 460 ms per token, 2.18 tokens per second (2.74 with the host's CPU).
 
@@ -143,7 +143,7 @@ One request, 32 tokens, at the bandwidth cap (`runs/engine/*-pi5-20261208-*`); o
 
 ### A Raspberry Pi 4
 
-Nodes equivalent to a Raspberry Pi 4 (`src/emulator/devices.py`, pi4): memory bandwidth 4 GB/s, CPU 2.2 times slower than a Pi 5 on its 4 cores and 2.4 times on one ([compute.md](../compute.md#nodes-as-devices)). One node with all the weights: 1207 ms per token, 0.83 tokens per second.
+Nodes equivalent to a Raspberry Pi 4 (`emulator/devices.py`, pi4): memory bandwidth 4 GB/s, CPU 2.2 times slower than a Pi 5 on its 4 cores and 2.4 times on one ([compute.md](../compute.md#nodes-as-devices)). One node with all the weights: 1207 ms per token, 0.83 tokens per second.
 
 | nodes | layout | tok/s | of one node | Pi 5 |
 |---|---|---|---|---|

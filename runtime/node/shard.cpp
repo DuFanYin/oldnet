@@ -157,7 +157,7 @@ void ShardSlot::read(const Ask &a)
 		});
 		runner->rows.source = remote.get();
 	}
-	// a product's compute (model/run/pad.h): the plan's table, made for every node of the run, or measured here
+	// a product's compute (device/pad.h): the plan's table, made for every node of the run, or measured here
 	const uint64_t c0 = now_ns();
 	std::string told;	// for the log
 	if (runner->pad.on() && !costs.kinds.empty()) {

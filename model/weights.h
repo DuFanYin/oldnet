@@ -83,7 +83,7 @@ LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Te
 
 // A buffer of no bytes that tensors with no data say they are in: ggml's graph allocator takes such a tensor as
 // allocated elsewhere, as it takes a weight or a state's tensor, so that a graph built on them (Weights::describe,
-// SequenceState::describe) is sized as the same graph on real ones is (model/cost/graph_sizes.h). Nothing reads or writes
+// SequenceState::describe) is sized as the same graph on real ones is (layout/graph_sizes.h). Nothing reads or writes
 // through it. One for the process, never freed.
 ggml_backend_buffer_t no_data_buffer();
 
@@ -98,7 +98,7 @@ struct Weights {
 	// false if spec.stop said to stop: what was read is of no use (freed with these Weights)
 	bool load(const GgufModel &m, const WeightSpec &spec);
 	// load()'s tensors as it places them (their types and shapes there), with no data: in no_data_buffer(), none of
-	// them read (graphs built on them are sized, not computed: model/cost/graph_sizes.h)
+	// them read (graphs built on them are sized, not computed: layout/graph_sizes.h)
 	void describe(const GgufModel &m, const WeightSpec &spec);
 	LoadBuffers buffers;	// what the last load read through (none for tensors it maps)
 	static std::vector<PlacedTensor> placed(const GgufModel &m, const WeightSpec &spec);	// load()'s placing alone

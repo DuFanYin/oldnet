@@ -23,7 +23,7 @@
 // back and came back so; and one more for each request recomputed from a checkpoint within its prompt after it was
 // through it, whose new attempt starts beyond step 0, so that it is through step 0 at once and goes on. While it holds
 // more, giving one back would make no room, and it waits for those (they are through step 0, so they go on). The
-// tests: test_admit (tests/protocol/node.cpp).
+// tests: test_admit (protocol/node/node_test.cpp).
 #include "protocol/node/prompt_admission.h"
 
 #include <algorithm>

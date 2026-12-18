@@ -21,7 +21,7 @@ Each stage holds a contiguous range of layers (`shard_spec` in `model/model.h`).
 - A **decode step** (one new token) goes through the stages one after another. Its time is the same however the layers are divided.
 - A **prompt** is cut into chunks, and the chunks go through the stages as a pipeline: while one chunk is on stage 3, the next is on stage 2. The prompt therefore moves at the pace of its slowest stage.
 
-So the division is chosen for the prompt: among the divisions whose heaviest node fits in memory, take the one whose slowest stage handles a chunk fastest (`divide_layers` in `model/cost/budget.h`; the runtime, `model-info` and `src/analysis/layouts.py` all use it).
+So the division is chosen for the prompt: among the divisions whose heaviest node fits in memory, take the one whose slowest stage handles a chunk fastest (`divide_layers` in `layout/layer_costs.h`; the runtime, `model-info` and `analysis/layouts.py` all use it).
 
 **A stage's pace** is mostly its matrix products and its all-reduces. Every layer has six all-reduces, and the PLE layer one more when layers are split (`CostItem::allreduces`). For example, at 20 × 16 a stage of two layers took 226–259 ms per chunk, of which 84–107 ms was computing and the rest was waiting at its twelve all-reduces. With whole layers (one node per stage) there are no all-reduces, and the bytes read alone set the pace.
 
@@ -62,7 +62,7 @@ The PLE layer's two products (key 17 MiB, value 4.25 MiB, read by every node of 
 
 ### The all-reduces
 
-A layer has six all-reduces, plus one before them on the PLE layer (a stage's plan, `StagePlan` in `model/stage_plan.h`, lists them with their sizes):
+A layer has six all-reduces, plus one before them on the PLE layer (a stage's plan, `StagePlan` in `model/step/stage_plan.h`, lists them with their sizes):
 
 1. the attention mix's projection down;
 2. the mixer's input, put together from the nodes' shares (an all-gather);
@@ -87,7 +87,7 @@ The PLE layer has a depthwise convolution over its 8192 channels, with 4 taps 3 
 
 ### Graphs
 
-A layer runs as seven ggml graphs, cut at the all-reduces and at the router's choice of experts: the subgraphs of the stage's plan (`model/stage_plan.h`), which the node walks in order. The split PLE layer runs one more graph. On a single shard (P = 1) the same graphs run with nothing to add between them, and give llama.cpp's numbers bit for bit, which checks the cut. (On a single shard the PLE layer is not split: its split score rounds differently from llama.cpp's.)
+A layer runs as seven ggml graphs, cut at the all-reduces and at the router's choice of experts: the subgraphs of the stage's plan (`model/step/stage_plan.h`), which the node walks in order. The split PLE layer runs one more graph. On a single shard (P = 1) the same graphs run with nothing to add between them, and give llama.cpp's numbers bit for bit, which checks the cut. (On a single shard the PLE layer is not split: its split score rounds differently from llama.cpp's.)
 
 **Kept graphs.** Building a graph costs time, so a graph is kept and run again with new inputs when the next step has as many tokens (`model/run/runner.cpp`, `GraphCache` in `model/run/graph_cache.h`). The protocol tells the compute side whether that is the case (`StepJob::again`). Decode steps keep their graphs, and so do a prompt's chunks of equal length: a prompt of two 8-token chunks reuses the first chunk's graphs, while one of 8 and 7 tokens does not. Whatever changes between steps (positions, cache cells, tokens, experts) comes in as inputs. Between a layer's graphs only the all-reduces' values and the router's choice go through the host; the next graph reads everything else straight from the previous graph's buffer.
 
@@ -129,7 +129,7 @@ A request's state on a node (`SequenceState` in `model/model.h`) is saved whole,
 
 ## Memory
 
-A node's memory is a hard limit: 200 MiB for the compute node of the study (whose performance is close to a Milk-V Duo 256M's). So everything a node holds has a bound computed from the plan, and the node stays within it while it runs (`runtime/node/budget.h`). A plan whose heaviest node does not fit is refused before anything starts: `experiments.run` asks `model-info --budget` (the answer is the run's `budget.txt`), and a node whose budget does not fit refuses to start (its log's `budget` line).
+A node's memory is a hard limit: 200 MiB for the compute node of the study (whose performance is close to a Milk-V Duo 256M's). So everything a node holds has a bound computed from the plan, and the node stays within it while it runs (`layout/node_budget.h`). A plan whose heaviest node does not fit is refused before anything starts: `experiments.run` asks `model-info --budget` (the answer is the run's `budget.txt`), and a node whose budget does not fit refuses to start (its log's `budget` line).
 
 ### What a node holds
 
@@ -152,7 +152,7 @@ A few items need more explanation.
 
 **Chunks in flight and chunks kept.** The more chunks of a prompt are in flight, up to one a stage, the faster a deep pipeline runs, so the budget first picks the most chunks in flight (up to the settings': one a stage) with which the heaviest node fits, keeping one chunk. Then it picks the most chunks kept (up to 16) that still fit. The chunks kept are also the spacing of a prompt's checkpoints ([protocol.md](protocol.md#checkpoints)). Every node computes the same budget from the plan, so all shards take their checkpoints at the same steps.
 
-**Graphs and scratch are measured, not estimated.** The budget builds every graph a step would build, exactly as the step builds it, on a model made of metadata only (`model/cost/graph_sizes.h`: `Sizing`, `Model::describe`), and sizes each with ggml's allocator. It considers the longest context, every count of experts a token may have on the node, and every count of QSA blocks a step can complete. So the budget charges what the graphs actually take, and stays right as the graphs change. A stage of three layers at 14 × 16 needs 20.9 MiB of graphs and is charged the 16 MiB cap; a stage of two at 24 × 8 needs 14.4 MiB. The scratch holds the largest graph's buffer, one graph refused by the cap, the values carried between graphs when none is kept (`CarryBuffer`), the table rows of this chunk and the next, and the head's graph.
+**Graphs and scratch are measured, not estimated.** The budget builds every graph a step would build, exactly as the step builds it, on a model made of metadata only (`layout/graph_sizes.h`: `Sizing`, `Model::describe`), and sizes each with ggml's allocator. It considers the longest context, every count of experts a token may have on the node, and every count of QSA blocks a step can complete. So the budget charges what the graphs actually take, and stays right as the graphs change. A stage of three layers at 14 × 16 needs 20.9 MiB of graphs and is charged the 16 MiB cap; a stage of two at 24 × 8 needs 14.4 MiB. The scratch holds the largest graph's buffer, one graph refused by the cap, the values carried between graphs when none is kept (`CarryBuffer`), the table rows of this chunk and the next, and the head's graph.
 
 **Network.** Each has its own limit, whatever the network's size:
 
@@ -189,11 +189,11 @@ These runs found two things a node held that no item counted, both now fixed: th
 
 ## Nodes as devices
 
-The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`model/run/pad.h`, `base/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `core`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `src/emulator/devices.py`); no device number is in the code.
+The emulator gives each node the device's memory limit and network link, but it cannot slow down a CPU or a storage card. Left alone, graph ops, graph building and the host's work would run at the host's speed, and the model's files would be read from the host's disk. So each node **charges itself** the time each of the device's resources would take, and sleeps until that time has passed (`device/pad.h`, `device/device.h`). The device's numbers come from the plan (`pad`, `cache_kib`, `core`, `storage_mbs`, `storage_ms` lines, written by `experiments.run` from `emulator/devices.py`); no device number is in the code.
 
 | resource | how it is charged |
 |---|---|
-| CPU | the node's own work takes `ratio` times what it costs a host thread with an idle core, by the instructions it retires and a table calibrated once per run; the compute node's core is a host core at 0.25 GHz, so `ratio` is the host's clock over that: 17 with the cores locked at 4.5 GHz (`tools/freq_lock.sh`; the run reads the lock, `host_clock` in `devices.py`, and logs it; unlocked, it takes the host's highest clock, 5.49 GHz, and its device time is relative) |
+| CPU | the node's own work takes `ratio` times what it costs a host thread with an idle core, by the instructions it retires and a table calibrated once per run; the compute node's core is a host core at 0.25 GHz, so `ratio` is the host's clock over that: 17 with the cores locked at 4.5 GHz (`emulator/freq_lock.sh`; the run reads the lock, `host_clock` in `devices.py`, and logs it; unlocked, it takes the host's highest clock, 5.49 GHz, and its device time is relative) |
 | network work | the protocol's and the kernel's, on the same one core, by a fixed cost a message in, a datagram out and a second (below); the compute waits behind it |
 | matrix products | by a table calibrated once per run, not by the CPU they happen to take (below) |
 | memory | bytes not in the core's 2 MiB cache come from memory at the device's bandwidth (0.5 GB/s) |
@@ -207,7 +207,7 @@ The kernel's work that stands in for the device's storage is not compute either:
 
 ### The core's network work
 
-The device has one core, and its protocol and its kernel's network work run on it as well as the compute. On the host they would run free on other cores, at about 1.1 times the compute's own time on 14 × 16 (a node of long0:128 takes in 1727 datagrams a second and sends 880). So that work is charged too, as **high** work, which runs first come, first served and before any compute (the device's kernel takes a datagram before any thread runs, and the protocol's thread, woken by it, preempts the computing one); the compute is **low** work, which runs only when no high work does (`base/core.h`, `CoreTimeline`). The costs are fixed, measured once on the host, taken as at its highest clock (5.49 GHz; the host was not locked), and scaled to the node's 0.25 GHz core (`HOST_CORE_US` in `devices.py`, the plan's `core` line):
+The device has one core, and its protocol and its kernel's network work run on it as well as the compute. On the host they would run free on other cores, at about 1.1 times the compute's own time on 14 × 16 (a node of long0:128 takes in 1727 datagrams a second and sends 880). So that work is charged too, as **high** work, which runs first come, first served and before any compute (the device's kernel takes a datagram before any thread runs, and the protocol's thread, woken by it, preempts the computing one); the compute is **low** work, which runs only when no high work does (`device/core.h`, `CoreTimeline`). The costs are fixed, measured once on the host, taken as at its highest clock (5.49 GHz; the host was not locked), and scaled to the node's 0.25 GHz core (`HOST_CORE_US` in `devices.py`, the plan's `core` line):
 
 | charged | host | compute node |
 |---|---|---|
@@ -241,7 +241,7 @@ With the same tables, shard 16 of 14 × 16 (a 128-token prompt in chunks of 8, t
 
 ### Memory
 
-What an op reads and writes comes from the device's memory at its bandwidth, unless it is still in the core's cache (`cache_kib`, 2 MiB for the compute node: the L3 that resctrl gives a node, one way of its CCD's). The cache model (`DeviceCache` in `model/run/pad.h`) keeps the address ranges the step's ops touched last, least recently used first out, and starts empty at each step. The same rule applies to every op: a product's weights, its inputs and its result; the rows that `GET_ROWS` reads and `SET_ROWS` writes. Work outside a graph, such as saving a state, is all charged as uncached.
+What an op reads and writes comes from the device's memory at its bandwidth, unless it is still in the core's cache (`cache_kib`, 2 MiB for the compute node: the L3 that resctrl gives a node, one way of its CCD's). The cache model (`DeviceCache` in `device/pad.h`) keeps the address ranges the step's ops touched last, least recently used first out, and starts empty at each step. The same rule applies to every op: a product's weights, its inputs and its result; the rows that `GET_ROWS` reads and `SET_ROWS` writes. Work outside a graph, such as saving a state, is all charged as uncached.
 
 ### Storage
 
@@ -261,4 +261,4 @@ A node could instead spin through its padding and let resctrl cap its memory ban
 
 ### The host underneath
 
-The device's time takes nothing of the host's CPU time: the products by their table, the rest by their instructions and the other table, both measured once per run on a core whose other hardware thread is idle. (When the CPU charge was a multiple of the host's CPU time, with sixteen nodes on one CCD's eight cores, both hardware threads busy and each node calibrating its own products' table, a prompt step was charged 23–25% more than alone; with eight nodes, one per core, there was no change.) A busy host now only makes a node late: its work takes the host longer than the device's time allows, and its steps end later than due (`late_ns`, above), which the run reports. So both hardware threads of a core may hold nodes. Timed runs still lock the cores to one clock (`tools/freq_lock.sh`, [emulator.md](emulator.md#cpu), [experiments.md](experiments.md)), and a run flags node threads whose core's other thread, free of nodes, was busy more than 10% of the time.
+The device's time takes nothing of the host's CPU time: the products by their table, the rest by their instructions and the other table, both measured once per run on a core whose other hardware thread is idle. (When the CPU charge was a multiple of the host's CPU time, with sixteen nodes on one CCD's eight cores, both hardware threads busy and each node calibrating its own products' table, a prompt step was charged 23–25% more than alone; with eight nodes, one per core, there was no change.) A busy host now only makes a node late: its work takes the host longer than the device's time allows, and its steps end later than due (`late_ns`, above), which the run reports. So both hardware threads of a core may hold nodes. Timed runs still lock the cores to one clock (`emulator/freq_lock.sh`, [emulator.md](emulator.md#cpu), [experiments.md](experiments.md)), and a run flags node threads whose core's other thread, free of nodes, was busy more than 10% of the time.

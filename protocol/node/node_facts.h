@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/node/contacts.h"
 #include "protocol/node/directory.h"
 #include "protocol/node/node_clock.h"

@@ -1,6 +1,6 @@
 # The experiments
 
-`src/experiments/` runs the system. It starts the node processes and the requests' requesters, on the host or on the emulator, injects faults, checks every token against a reference, and reports where the memory and the time went. It also checks the model on one node against llama.cpp, and runs llama.cpp's own RPC backend as a baseline. `src/analysis/` computes layouts, the performance model and the odds of surviving failures, and draws the figures.
+`experiments/` runs the system. It starts the node processes and the requests' requesters, on the host or on the emulator, injects faults, checks every token against a reference, and reports where the memory and the time went. It also checks the model on one node against llama.cpp, and runs llama.cpp's own RPC backend as a baseline. `analysis/` computes layouts, the performance model and the odds of surviving failures, and draws the figures.
 
 Everything runs inside the `oldnet` container from the repository's root, as `uv run -m experiments.<module>` or `uv run -m analysis.<module>` (emulated runs as root). See also [system.md](system.md) for the system, [emulator.md](emulator.md) for the emulator, and [simulation.md](simulation.md) for the simulator.
 
@@ -22,7 +22,7 @@ docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --pro
 docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
 ```
 
-Every option is described in the package's docstring (`src/experiments/run/__init__.py`).
+Every option is described in the package's docstring (`experiments/run/__init__.py`).
 
 ### What a run does
 
@@ -42,11 +42,11 @@ A run whose requests finish before one of its faults is due fails, since it did 
 ### On the host, or emulated
 
 - **On the host**, every node is a plain process at the host's address. The loopback gives a link no rate of its own, so the runtime gives each node's link up the protocol's 100 Mbit itself (the plan's `pace_link`, `runtime/endpoint.h`): what a node sends goes on its link one message after another, as on the device, in the simulator and in the emulator, and the datagrams waiting for it have the room of the node's send buffer, one more lost there as the device's kernel would lose it. Its link down is not paced.
-- **With `--emulate DEVICE`**, every node and requester gets its own network namespace and cgroup with the device's memory (a device's client endpoint is in its node's, at another port), on one switch with the device's link (`--loss` adds packet loss). Each node charges itself the device's CPU, memory and storage time ([compute.md](compute.md#nodes-as-devices)), from the device's numbers in `src/emulator/devices.py`; the storage is the Duo 256M's microSD card (20 MB/s, 0.5 ms per read or write) unless `--storage-mbs` and `--storage-ms` say otherwise. Nodes keep the device's graph cache (`--graph-cap`, 16 MiB for the Duo 256M). The device is `duo256m`, or `host` for the network alone. `--dilation D` runs the whole system D times slower than its devices when the host has too few threads for a run in real time; every time given and reported stays the device's ([emulator.md](emulator.md#time-dilation)). A run takes at most 516 processes.
+- **With `--emulate DEVICE`**, every node and requester gets its own network namespace and cgroup with the device's memory (a device's client endpoint is in its node's, at another port), on one switch with the device's link (`--loss` adds packet loss). Each node charges itself the device's CPU, memory and storage time ([compute.md](compute.md#nodes-as-devices)), from the device's numbers in `emulator/devices.py`; the storage is the Duo 256M's microSD card (20 MB/s, 0.5 ms per read or write) unless `--storage-mbs` and `--storage-ms` say otherwise. Nodes keep the device's graph cache (`--graph-cap`, 16 MiB for the Duo 256M). The device is `duo256m`, or `host` for the network alone. `--dilation D` runs the whole system D times slower than its devices when the host has too few threads for a run in real time; every time given and reported stays the device's ([emulator.md](emulator.md#time-dilation)). A run takes at most 516 processes.
 
 **Threads.** Emulated nodes share the hardware threads given by `--cpus`, in turn, each stage's nodes spread evenly over them, with a burner on each thread to keep its core from clocking down. By default it is one thread of each core of the first three CCDs, except the container's first core, which is left to the run itself. Both threads of a core may be given: a node's device time does not depend on the host's CPU time ([compute.md](compute.md#the-host-underneath)), so anything on a core's other thread only makes its steps end later than due, which the report counts.
 
-**Timed runs** lock the cores to one clock (`tools/freq_lock.sh`, [emulator.md](emulator.md#cpu)). The tables of the device's costs, the matrix products' and the other ops', are measured once, before the emulator is up, on the core whose two threads were least busy (`pad-bench --calibrate`); every node takes them from the plan. The run records how busy each node thread's sibling was and flags any above 10%.
+**Timed runs** lock the cores to one clock (`emulator/freq_lock.sh`, [emulator.md](emulator.md#cpu)). The tables of the device's costs, the matrix products' and the other ops', are measured once, before the emulator is up, on the core whose two threads were least busy (`pad-bench --calibrate`); every node takes them from the plan. The run records how busy each node thread's sibling was and flags any above 10%.
 
 **Topologies.** With `--topology tree`, `leaf-spine` or `ring`, every `--domain-size` nodes in order get an access switch of their own (by default P: one stage of one replica), and the requesters one more, joined as the topology joins them. Each node's domain is in the plan, and the protocol uses it to spread copies of each shard over domains ([protocol.md](protocol.md#domains)). Switches do not route multicast, so each domain's nodes get a stage's partial sums from a pusher in their own domain.
 

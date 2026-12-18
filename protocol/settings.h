@@ -21,11 +21,11 @@ struct Settings {
 					// many on
 	int steps_in_flight = 16;	// ... stage 0 at most this many steps ahead of the last stage (<= steps_kept)
 	int chunks_kept = 16;		// the same for a prompt's chunks (a compute node takes the most up to this that fit
-					// its memory, once the chunks in flight are chosen: runtime/node/budget.h)
+					// its memory, once the chunks in flight are chosen: layout/node_budget.h)
 	int chunks_in_flight = 0;	// ... (0: one a stage of the layout, chunks_in_flight_for: a chunk on every
 					// stage keeps a prompt's pipeline full, short only of a chunk's trips between
 					// stages when the stages are equally fast; a compute node takes the most up to this
-					// that fit its memory: runtime/node/budget.h)
+					// that fit its memory: layout/node_budget.h)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int early_partials_kb = 1024;		// other shards' partial sums that came before their all-reduce: kept up to this much
 	int pushers = 1;		// nodes of a shard that push what they compute (0: nobody pushes)

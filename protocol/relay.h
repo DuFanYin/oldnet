@@ -6,7 +6,7 @@
 #include <functional>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "layout/layout.h"
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 

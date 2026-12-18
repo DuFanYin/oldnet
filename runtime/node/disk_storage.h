@@ -33,7 +33,7 @@
 #include <thread>
 #include <vector>
 
-#include "base/device.h"
+#include "device/device.h"
 #include "protocol/io.h"
 
 namespace runtime {
@@ -52,7 +52,7 @@ struct DiskStorage : protocol::NodeStorage {
 	std::function<void(uint32_t req_id, int shard, int32_t step)> written_done;
 	static constexpr uint64_t SLOW_WRITE_NS = 100000000;
 	// what may wait to be written (more than one checkpoint): a node sets it, checkpoints_unwritten_max
-	// (protocol/io.h) of its plan's store and the layout's largest checkpoint (runtime/node/budget.h); until then one
+	// (protocol/io.h) of its plan's store and the layout's largest checkpoint (layout/node_budget.h); until then one
 	// at a time
 	size_t max_unwritten = 0;
 
