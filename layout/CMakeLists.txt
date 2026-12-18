@@ -3,7 +3,6 @@
 # node holds of the model and what a layout's layers cost the model's; a node's budget, which reads the runtime's
 # buffers, the node's.
 target_sources(protocol PRIVATE layout.cpp)
-target_sources(protocol-tests PRIVATE layout_test.cpp)
 target_sources(model PRIVATE model_shard.cpp layer_costs.cpp graph_sizes.cpp)
 target_sources(node PRIVATE node_budget.cpp)
 

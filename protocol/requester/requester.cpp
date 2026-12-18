@@ -63,8 +63,8 @@ void Requester::message(uint64_t t, Msg &&m)
 // A node pulls the request (it lacks it, and heard of it from this requester's pulls of the tokens): given it, reliably
 void Requester::request_pulled(const Msg &m)
 {
-	std::vector<ValueName> names;
-	if (!unpack_names(m.data, names) || std::none_of(names.begin(), names.end(), [](const ValueName &n) { return n.kind == V_REQ; }))
+	PullMsg p;
+	if (!decode(m, p) || std::none_of(p.items.begin(), p.items.end(), [](const PullItem &w) { return w.name.kind == V_REQ; }))
 		return;
 	Msg a = msg(K_REQUEST);
 	a.data = pack_request(req);
@@ -74,7 +74,7 @@ void Requester::request_pulled(const Msg &m)
 // A token, from the client that hands it on or a node that answers a pull: collected, those it adds logged
 void Requester::token_msg(const Msg &m, int src)
 {
-	const ValueName n = value_name(m.h);
+	const ValueName n = value_header(m.h).name;
 	const int k = n.step - (M - 1);
 	const int32_t tok = token_in(m.data);
 	if (n.kind != V_TOKEN || k < 0 || k >= req.n_gen || tok == NO_TOKEN)
@@ -118,10 +118,10 @@ void Requester::tick(uint64_t t)
 // turn from one round of pulls to the next: every node holds the tokens (its client's polls carry them)
 void Requester::pull()
 {
-	std::vector<ValueName> names;
+	PullMsg pull;
 	for (int t : tokens_.missing())
-		names.push_back(ValueName{ V_TOKEN, 0, 0, M - 1 + t });
-	if (names.empty())
+		pull.items.push_back(question(ValueName{ V_TOKEN, 0, 0, M - 1 + t }));
+	if (pull.items.empty())
 		return;
 	tokens_.pulled(now_);
 	std::vector<int> whom;
@@ -133,7 +133,7 @@ void Requester::pull()
 		whom.push_back((r + i * lay.N / NODES_ASKED) % lay.N);
 	for (int x : whom) {
 		Msg m = msg(K_PULL);
-		m.data = pack_names(names);
+		encode(m, pull);
 		io.datagram(x, std::move(m));
 	}
 }

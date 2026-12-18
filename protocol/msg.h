@@ -19,30 +19,31 @@ namespace protocol {
 enum MsgKind : uint16_t {		// MsgHeader::type
 	K_REQUEST = 100,	// a client (or a node of stage 0, in answer) -> a node of stage 0: the
 				// request's prompt, how many tokens to generate, the chunk length, and
-				// the tokens the client has (pack_request)
-	K_VALUE,		// a value, pushed or in answer: its name in the header (value_name), its bytes; one
+				// the tokens the client has (Request: pack_request)
+	K_VALUE,		// a value, pushed or in answer: its name in the header (ValueHeader), its bytes; one
 				// larger than a datagram in pieces (part: pieces.h), each with the same header.
 				// A token's: aux2 = 1 when the last stage is known to have done the step in the
 				// message's attempt. A partial sum's or a sum's of the step the sender is computing: aux =
 				// that step's all-reduces that have their sum at the sender (0 otherwise)
-	K_PULL,			// values wanted, by name, and of each what (pack_wants); aux = 1 + the
+	K_PULL,			// values wanted, by name, and of each what (PullMsg); aux = 1 + the
 				// milliseconds the sender has waited for them (0: not said)
-	K_RECORD,		// a node's record (pack_record); flags say why it is told (REC_*)
+	K_RECORD,		// a node's record (RecordMsg), or the anti-entropy's (RecordsOfMsg, VersionsMsg,
+				// DigestMsg); flags say why it is told (REC_*)
 	K_POLL,			// a client -> every node, every poll period: step = the poll's number, carried
 				// back by the answer (a record, REC_POLL); pos = its common checkpoint, aux = the
 				// least of the shards' fronts in the poll's attempt (the window); aux2 = 1 + the last stage's
 				// step in the poll's attempt it knows (0: not said); flags: POLL_DONE once it has every token;
-				// data (pack_poll): the node's place, the tokens it lacks, the nodes it asks of, told in the
+				// data (PollMsg): the node's place, the tokens it lacks, the nodes it asks of, told in the
 				// answer's NeighbourReport, and to a node without a state of the request the holders of its
 				// shard's checkpoint the attempt starts from (Tell the holders)
 	K_ASSIGN,		// a client -> a node: load shard `to`; attempt = the version of the node's record
 				// the client saw (an assignment is of no request: the field holds the 64-bit
 				// version); pos = a node to fetch the shard from (-1: the node stores it);
 				// data: per request, the node that stays on the shard it leaves and how
-				// far that node's record said it is (pack_keep)
+				// far that node's record said it is (AssignMsg)
 	K_STATE_REQ,		// a node -> the nodes of its own shard: send me the whole state; step = the last step
 				// of the state it has (NO_STATE: none): only one farther on is of use
-	K_STATE,		// the whole state, V_STATE Z(q, i): its name in the header as a value's (set_name), in
+	K_STATE,		// the whole state, V_STATE Z(q, i): its name in the header as a value's (BulkHeader), in
 				// pieces when larger than a datagram, as K_CHECKPOINT. Data: a Snapshot (pack_snapshot).
 				// With no data: it is on its way, aux = 1 + the milliseconds until it will have left the
 				// sender's link up
@@ -50,7 +51,7 @@ enum MsgKind : uint16_t {		// MsgHeader::type
 				// the client is whose message it carries, the network's (relay.h, relayed_from)
 	K_CHECKPOINT,		// a checkpoint: shard `to`'s state after step `step`, pushed to the nodes that
 				// store the shard by the layout and are not on it, or in answer to a pull of
-				// V_CHECKPOINT; its name in the header as a value's (set_name), and like a value in
+				// V_CHECKPOINT; its name in the header as a value's (BulkHeader), and like a value in
 				// pieces when larger than a datagram (part: pieces.h). Data: a Snapshot (pack_snapshot)
 };
 
@@ -141,19 +142,6 @@ inline bool take_heard(MsgHeader &h)
 	return heard;
 }
 
-// a value's name alone (a token, the request, a checkpoint, a whole state: no step's position, FINAL nor AGAIN)
-inline void set_name(MsgHeader &h, const ValueName &n)
-{
-	h.flags = (uint16_t)(n.kind | n.allreduce << 4);
-	h.to = n.at < 0 ? n.at : (int32_t)((uint32_t)(n.at & 0xffffff) | (uint32_t)n.slice << 24);
-	h.step = (uint32_t)n.step;
-}
-inline ValueName value_name(const MsgHeader &h)
-{
-	return ValueName{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step,
-			  (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
-}
-
 // A value's header besides its name: of the step that makes it, the position of the step's first token (pos), its
 // tokens (T), FINAL and AGAIN (above). What a step makes has them (Value: a stage's input, a partial sum, a sum); a
 // token, the request, a checkpoint and a whole state none (0, false).
@@ -161,87 +149,6 @@ struct ValueStep {
 	int32_t pos = 0, T = 0;
 	bool final = false, again = false;
 };
-inline void set_value(MsgHeader &h, const ValueName &n, const ValueStep &s)
-{
-	set_name(h, n);
-	h.flags |= (uint16_t)((s.final ? FINAL : 0) | (s.again ? AGAIN : 0));
-	h.pos = s.pos;
-	h.T = s.T;
-}
-inline ValueStep value_step(const MsgHeader &h)
-{
-	return ValueStep{ h.pos, h.T, (h.flags & FINAL) != 0, (h.flags & AGAIN) != 0 };
-}
-
-// A duration in a header field (aux: how long a pull waited, how long what a "no" says NAME_COMING or a whole state is
-// on its way, when a value sent in turn will have left): 1 + whole milliseconds, 0 when not said. How the
-// milliseconds are rounded is the sender's.
-inline int32_t ms_field(uint64_t ms)
-{
-	return (int32_t)std::min<uint64_t>(ms, INT32_MAX - 1) + 1;
-}
-inline int32_t ms_said(int32_t field)	// -1: not said
-{
-	return field > 0 ? field - 1 : -1;
-}
-// A pull's (K_PULL): how long the sender has waited for what it pulls
-inline void set_waited(MsgHeader &h, uint64_t ms)
-{
-	h.aux = ms_field(ms);
-}
-inline int32_t waited_ms(const MsgHeader &h)	// -1: not said
-{
-	return ms_said(h.aux);
-}
-// A "no"'s (REC_NO) and a whole state's said to be on its way (K_STATE without data): how long until what the sender
-// said is on its way (NAME_COMING; the whole state) will have left its link up
-inline void set_coming(MsgHeader &h, uint64_t ms)
-{
-	h.aux = ms_field(ms);
-}
-inline int32_t coming_ms(const MsgHeader &h)	// -1: not said
-{
-	return ms_said(h.aux);
-}
-
-// A value's aux: of the first piece of a value sent in turn (IN_TURN), 1 + the milliseconds until all of it will have
-// left the sender's link up; of a partial sum or a sum of the step the sender is computing, that step's all-reduces
-// that have their sum at the sender (0 otherwise)
-inline void set_allreduces_done(MsgHeader &h, int n)
-{
-	h.aux = n;
-}
-inline int allreduces_done(const MsgHeader &h)
-{
-	return h.flags & IN_TURN ? 0 : h.aux;
-}
-inline void set_in_turn(MsgHeader &h, uint64_t ms)
-{
-	h.flags |= IN_TURN;
-	h.aux = ms_field(ms);
-}
-inline int32_t in_turn_ms(const MsgHeader &h)	// -1: not sent in turn
-{
-	return h.flags & IN_TURN ? ms_said(h.aux) : -1;
-}
-// A value's aux2: of a token, whether the last stage is known to have done its step in the message's attempt; of any
-// other value, 1 + the step the last stage has done in this attempt as the sender knows (0: not said)
-inline void set_made_in_attempt(MsgHeader &h, bool made)
-{
-	h.aux2 = made;
-}
-inline bool made_in_attempt(const MsgHeader &h)
-{
-	return h.aux2 != 0;
-}
-inline void set_top(MsgHeader &h, int32_t top)
-{
-	h.aux2 = (uint32_t)(top + 1);
-}
-inline int32_t top_of(const MsgHeader &h)	// -1: not said
-{
-	return (int32_t)h.aux2 - 1;
-}
 
 // In a "no" (REC_NO), a name's kind with this bit: the node that answers makes such values and its
 // state is beyond the point where it made this one. It says so itself: by the step alone the
@@ -292,52 +199,11 @@ constexpr uint16_t REC_READY = 8;	// told when the node became ready on its shar
 					// with its record (REC_PERIODIC), and the records it has of the nodes on the
 					// sender's neighbouring shards (REC_OF)
 constexpr int DIGEST_GROUP = 32;
-
-// A record's header, by why it is told: the why (flags, without HEARD)
-inline void set_why(MsgHeader &h, uint16_t why)
-{
-	h.flags = why;
-}
+// which of K_RECORD's messages it is (its why: RecordMsg, RecordsOfMsg, VersionsMsg, DigestMsg), as a message's kind
+// tells the rest
 inline uint16_t why_of(const MsgHeader &h)
 {
 	return (uint16_t)(h.flags & ~HEARD);
-}
-// REC_POLL: the number of the poll it answers (step)
-inline void set_echo(MsgHeader &h, uint32_t poll)
-{
-	h.step = poll;
-}
-inline uint32_t echo_of(const MsgHeader &h)
-{
-	return h.step;
-}
-// REC_REFUSE: the shard the assignment not taken named (to)
-inline void set_refused(MsgHeader &h, int32_t shard)
-{
-	h.to = shard;
-}
-inline int32_t refused_of(const MsgHeader &h)
-{
-	return h.to;
-}
-// REC_OF in answer to a record older than the one the sender has (Node::older_record): the counter of the one it has, in
-// attempt as 1 + it (a REC_OF is of no request)
-inline void set_counter_here(MsgHeader &h, uint32_t counter)
-{
-	h.attempt = (uint64_t)counter + 1;
-}
-inline int64_t counter_here(const MsgHeader &h)	// -1: not such an answer
-{
-	return h.attempt ? (int64_t)std::min<uint64_t>(h.attempt - 1, INT64_MAX) : -1;
-}
-// REC_OF in answer to a REC_READY (Node::ready_answer): step = 1
-inline void set_answers_ready(MsgHeader &h)
-{
-	h.step = 1;
-}
-inline bool answers_ready(const MsgHeader &h)
-{
-	return h.step == 1;
 }
 
 // The anti-entropy's data (directory.h). A REC_OF's: other nodes' records as the sender has them, int32 how many, then
@@ -351,101 +217,22 @@ inline size_t records_of_room(int datagram_max)	// how many go in a datagram
 {
 	return datagram_max < 4 ? 0 : (size_t)(datagram_max - 4) / 20;
 }
-std::vector<char> pack_records_of(const std::vector<RecordOf> &rs);
-std::vector<RecordOf> unpack_records_of(const std::vector<char> &d);
-// A REC_DIGEST's: uint64 a digest by group of DIGEST_GROUP nodes. False: fewer than `groups`.
-std::vector<char> pack_digest(const std::vector<uint64_t> &digests);
-bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t> &digests);
 // A REC_VERSIONS's (REC_VERSIONS2's): int32 how many groups, then each: int32 the group, then uint64 a version by node of
 // it, of the N nodes. False: a group that is none, or fewer versions than said.
 struct GroupVersions {
 	int32_t group = 0;
 	std::vector<uint64_t> versions;
 };
-std::vector<char> pack_versions(const std::vector<GroupVersions> &gs);
-bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs);
-
-// A poll's header (K_POLL; its data: PollData): the poll's number, carried back by the answer (a record, REC_POLL:
-// step); the client's common checkpoint; the least of the shards' fronts in the poll's attempt, by its view (the window:
-// a value is kept until it is steps_kept before that); the last stage's step in the poll's attempt the client knows (-1:
-// not said); whether the client has every token
-struct Poll {
-	uint32_t number = 0;		// step
-	int32_t common = -1;		// pos
-	int32_t least_front = -1;	// aux
-	int32_t last = -1;		// aux2 = 1 + last
-	bool done = false;		// flags = POLL_DONE
-};
-inline void set_poll(MsgHeader &h, const Poll &p)
-{
-	h.step = p.number;
-	h.pos = p.common;
-	h.aux = p.least_front;
-	h.aux2 = (uint32_t)(p.last + 1);
-	if (p.done)
-		h.flags = POLL_DONE;
-}
-inline Poll poll_of(const MsgHeader &h)
-{
-	return Poll{ h.step, h.pos, h.aux, (int32_t)h.aux2 - 1, (h.flags & POLL_DONE) != 0 };
-}
-
-// An assignment's header (K_ASSIGN; its data: pack_keep): the shard to load; the version of the node's record the client
-// saw (an assignment is of no request: attempt holds the 64-bit version); a node to fetch the shard from (-1: the node
-// stores it)
-struct Assignment {
-	int32_t shard = -1;	// to
-	uint64_t version = 0;	// attempt
-	int32_t fetch_from = -1;	// pos
-};
-inline void set_assign(MsgHeader &h, const Assignment &a)
-{
-	h.to = a.shard;
-	h.attempt = a.version;
-	h.pos = a.fetch_from;
-}
-inline Assignment assign_of(const MsgHeader &h)
-{
-	return Assignment{ h.to, h.attempt, h.pos };
-}
 
 constexpr int32_t NO_STATE = INT32_MIN;
 
-// An ask for the whole state's (K_STATE_REQ): the last step of the state the asker has (NO_STATE: none), in step
-inline void set_asker_done(MsgHeader &h, int32_t done)
-{
-	h.step = (uint32_t)done;
-}
-inline int32_t asker_done(const MsgHeader &h)
-{
-	return (int32_t)h.step;
-}
-
-// A K_RELAY's: the endpoint to pass the message inside on to (pos)
-inline void set_relay_to(MsgHeader &h, int32_t n)
-{
-	h.pos = n;
-}
-inline int32_t relay_to(const MsgHeader &h)
-{
-	return h.pos;
-}
-// ... and where the client is whose message it carries, as the network of the node that passes it on learnt it (relay.h,
+// Where the client is whose message a K_RELAY carries, as the network of the node that passes it on learnt it (relay.h,
 // relayed_from): the network's, which the protocol leaves alone. A runtime's: a port (aux; 0: none) and an IPv4
 // address (aux2); the simulation's: port 1 when the network knows the client's place, 0 not.
 struct Carried {
 	int32_t port = 0;
 	uint32_t ipv4 = 0;
 };
-inline void set_carried(MsgHeader &h, const Carried &c)
-{
-	h.aux = c.port;
-	h.aux2 = c.ipv4;
-}
-inline Carried carried_of(const MsgHeader &h)
-{
-	return Carried{ h.aux, h.aux2 };
-}
 
 // A request's attempt: how many times it was started (from 1), and the step it starts from this
 // time (its start: -1 is the empty state; a checkpoint's step otherwise). Attempts are ordered as
@@ -571,14 +358,7 @@ struct WireReader {
 	}
 };
 
-std::vector<char> pack_record(const NodeRecord &r, const std::vector<ValueName> &names = {});
-bool unpack_record(const std::vector<char> &d, NodeRecord &r, std::vector<ValueName> &names);
-std::vector<char> pack_names(const std::vector<ValueName> &names);
-bool unpack_names(const std::vector<char> &d, std::vector<ValueName> &names);
-// K_PULL's data: int32 how many, then each: uint8 the kind, uint8 the all-reduce, uint8 how (PullMode), uint8 the
-// slice, int32 at, int32 step, and for WANT_THESE uint16 the value's pieces, uint16 the first its bitmap is of,
-// uint16 the bitmap's bytes and the bitmap, a bit a piece from that one on. Names alone (pack_names) are
-// questions.
+// a value a pull wants (PullMsg), and what of it (PullMode; question: a name alone, WANT_ASK)
 struct PullItem {
 	ValueName name;
 	uint16_t how = WANT_ASK;
@@ -593,8 +373,6 @@ struct PullItem {
 		return k >= 0 && i < count && k / 8 < (int)pieces.size() && (pieces[k / 8] >> (k % 8) & 1);
 	}
 };
-std::vector<char> pack_wants(const std::vector<PullItem> &wants);
-bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants);
 // A poll's data: the node's place in the request's order of succession (int32, -1: not told: protocol/succession.h);
 // the tokens the client has from the first the node's record says it lacks (int32 its number, int32 how many, then
 // int32 each); the nodes it asks of (int32 how many, then int32 each); the holders it tells of its shard's checkpoint of
@@ -613,8 +391,12 @@ struct PollData {
 	std::vector<int> about;
 	std::vector<int> holders;	// of the checkpoint of the node's shard the attempt starts from
 };
-std::vector<char> pack_poll(const PollData &p);
-bool unpack_poll(const std::vector<char> &d, PollData &p);
+inline PullItem question(const ValueName &n)
+{
+	PullItem w;
+	w.name = n;
+	return w;
+}
 std::vector<char> pack_request(const Request &r);
 bool unpack_request(const std::vector<char> &d, Request &r);
 // In an assignment, by request: the node that stays on the shard the assigned node leaves, and
@@ -649,8 +431,6 @@ struct ShardStayers {
 	bool stays(int n) const;
 };
 ShardStayers stayers_of(const std::vector<StayingNode> &goods, const std::vector<int> &ready, const std::vector<int> &loading);
-std::vector<char> pack_keep(const std::vector<StayingNode> &keep);
-bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep);
 // A whole state (a checkpoint, a snapshot): what a request's state after a step is made of, the state alone: int32 the
 // prompt's steps, int32 the last step, int32 the position after the step; then the compute side's blob.
 struct Snapshot {
@@ -662,5 +442,153 @@ bool unpack_snapshot(const std::vector<char> &d, Snapshot &s);
 bool snapshot_whole(const std::vector<char> &d);	// its header is there (not the state's bytes)
 std::vector<char> pack_inner(const Msg &m);	// K_RELAY's data: the header (bytes set) and the data
 bool unpack_inner(const std::vector<char> &d, Msg &m);
+
+// ---- One type a kind of message. Each holds what a message of its kind says beyond what every message says (its
+// kind, request, attempt, sender, the age of its client's word, its piece: the header's own fields, wire.h); encode
+// writes it into a message and decode reads it out (msg.cpp), and they alone read or write the header's fields that
+// mean one thing in one kind and another in another (aux, aux2, pos, to, step, flags, T). What a message does not
+// say is the header's as made (make_msg: 0, `to` -1); HEARD is left as it is. A duration is whole milliseconds, -1 when
+// not said; on the wire 1 + it, at most INT32_MAX, 0 when not said. Of the kinds whose data passes untouched
+// (a value's bytes, a checkpoint's or a whole state's, the message a relay carries: in pieces, read in place), the
+// type is of the header alone, and the data is the message's.
+
+// K_VALUE's header: the value's name; of what a step makes (a stage's input, a partial sum, a sum), the step's
+// position, tokens, FINAL and AGAIN (ValueStep). aux: of a partial sum or a sum of the step the sender is computing,
+// that step's all-reduces that have their sum at the sender (0 otherwise); of the first piece of a value sent to
+// several nodes in turn (IN_TURN: Transport::send_in_turn), the milliseconds until all of it to this node (the rest,
+// and its parity) will have left the sender's link up. aux2: of a token, whether the last stage is known to have done
+// its step in the message's attempt; of any other value, the last stage's step in this attempt as the sender knows it.
+struct ValueHeader {
+	ValueName name;
+	ValueStep step;
+	int allreduces_done = 0;
+	int64_t in_turn_ms = -1;	// -1: not sent in turn
+	bool made_in_attempt = false;	// a token's
+	int32_t last_stage_step = -1;	// any other value's (-1: not said)
+};
+void encode(MsgHeader &h, const ValueHeader &v);
+ValueHeader value_header(const MsgHeader &h);
+// a token's header, of step `step`, the last stage not said to have done it in the message's attempt
+inline ValueHeader token_header(int32_t step)
+{
+	ValueHeader v;
+	v.name = ValueName{ V_TOKEN, 0, 0, step };
+	return v;
+}
+// K_CHECKPOINT's and K_STATE's header: the checkpoint's or the whole state's name (V_CHECKPOINT X(q, i), V_STATE
+// Z(q, i)); of a K_STATE without data, the milliseconds until the whole state said to be on its way will have left the
+// sender's link up (aux)
+struct BulkHeader {
+	ValueName name;
+	int64_t coming_ms = -1;	// -1: not said
+};
+void encode(MsgHeader &h, const BulkHeader &b);
+BulkHeader bulk_header(const MsgHeader &h);
+// the name a message of a value, a checkpoint or a whole state carries (value_header's, bulk_header's), for what
+// takes all three alike (a value coming in pieces, the link up)
+ValueName name_of(const MsgHeader &h);
+
+// K_PULL: the values wanted, by name, and of each what (PullItem); how long the sender has waited for them (aux).
+// Data: int32 how many, then each: uint8 the kind, uint8 the all-reduce, uint8 how (PullMode), uint8 the slice, int32
+// at, int32 step, and for WANT_THESE uint16 the value's pieces, uint16 the first its bitmap is of, uint16 the bitmap's
+// bytes and the bitmap, a bit a piece from that one on.
+struct PullMsg {
+	int64_t waited_ms = -1;	// -1: not said
+	std::vector<PullItem> items;
+};
+void encode(Msg &m, const PullMsg &p);
+bool decode(const Msg &m, PullMsg &p);
+
+// K_RECORD with a node's record: why it is told (REC_PERIODIC, REC_POLL, REC_NO, REC_REFUSE, REC_READY: flags); the
+// number of the poll it answers (REC_POLL: step); the shard the assignment not taken named (REC_REFUSE: to); of a "no"
+// (REC_NO), the names it does not give now (those it has with NAME_HAVE or NAME_COMING) and how long until what it
+// sent, and the checkpoints said NAME_COMING, will have left its link up, as it reckons (aux). Data: the record, then
+// the names.
+struct RecordMsg {
+	uint16_t why = REC_PERIODIC;
+	uint32_t echo = 0;
+	int32_t refused = -1;
+	int64_t coming_ms = -1;	// -1: not said
+	NodeRecord record;
+	std::vector<ValueName> names;
+};
+void encode(Msg &m, const RecordMsg &r);
+bool decode(const Msg &m, RecordMsg &r);
+// K_RECORD REC_OF: other nodes' records, as far as the sender's directory has them (data: int32 how many, then 20 bytes
+// each: int32 the node, int32 its shard, uint32 ready, uint64 the version; read as far as the data goes); in answer to
+// a record of the receiver told older than the one the sender has (RecordExchange::older_record), the counter of that
+// one (attempt = 1 + it: a REC_OF is of no request); in answer to a REC_READY (RecordExchange::ready_answer: step 1)
+struct RecordsOfMsg {
+	int64_t counter_here = -1;	// -1: not such an answer
+	bool answers_ready = false;
+	std::vector<RecordOf> records;
+};
+void encode(Msg &m, const RecordsOfMsg &r);
+bool decode(const Msg &m, RecordsOfMsg &r);
+// K_RECORD REC_VERSIONS, and REC_VERSIONS2 in answer to one (not answered again): the versions of the records the
+// sender has of some groups of DIGEST_GROUP nodes (anti-entropy; an answer to a digest). Data: int32 how many groups,
+// then each: int32 the group, then uint64 a version by node of it, of the N nodes. Not decoded: a group that is none,
+// or fewer versions than said.
+struct VersionsMsg {
+	bool answer = false;	// REC_VERSIONS2
+	std::vector<GroupVersions> groups;
+};
+void encode(Msg &m, const VersionsMsg &v);
+bool decode(const Msg &m, int N, VersionsMsg &v);
+// K_RECORD REC_DIGEST: a digest of the versions the sender has, uint64 by group of DIGEST_GROUP nodes. Not decoded:
+// fewer than `groups`.
+struct DigestMsg {
+	std::vector<uint64_t> digests;
+};
+void encode(Msg &m, const DigestMsg &d);
+bool decode(const Msg &m, int groups, DigestMsg &d);
+
+// K_POLL: the poll's number, carried back by the answer (a record, REC_POLL: step); the client's common checkpoint
+// (pos); the least of the shards' fronts in the poll's attempt, by its view (the window: a value is kept until it is
+// steps_kept before that: aux); the last stage's step in the poll's attempt the client knows (aux2 = 1 + it); whether
+// the client has every token (flags = POLL_DONE). Data (PollData): the node's place in the request's order of
+// succession (int32, -1: not told: protocol/succession.h); the tokens the client has from the first the node's record
+// says it lacks (int32 its number, int32 how many, then int32 each); the nodes it asks of (int32 how many, then int32
+// each); the holders it tells of its shard's checkpoint of the attempt's start (int32 how many, then int32 each). False
+// from decode: the data is not whole (what the header says is read all the same).
+struct PollMsg {
+	uint32_t number = 0;
+	int32_t common = -1;
+	int32_t least_front = -1;
+	int32_t last = -1;	// -1: not said
+	bool done = false;
+	PollData data;
+};
+void encode(Msg &m, const PollMsg &p);
+bool decode(const Msg &m, PollMsg &p);
+
+// K_ASSIGN: the shard to load (to); the version of the node's record the client saw (an assignment is of no request:
+// attempt holds the 64-bit version); a node to fetch the shard from (pos; -1: the node stores it). Data: by request,
+// the node that stays on the shard it leaves and how far that node's record said it is.
+struct AssignMsg {
+	int32_t shard = -1;
+	uint64_t version = 0;
+	int32_t fetch_from = -1;
+	std::vector<StayingNode> keep;
+};
+void encode(Msg &m, const AssignMsg &a);
+bool decode(const Msg &m, AssignMsg &a);
+
+// K_STATE_REQ: send me the whole state; the last step of the state the asker has (NO_STATE: none; step): only one
+// farther on is of use
+struct StateRequestMsg {
+	int32_t done = NO_STATE;
+};
+void encode(Msg &m, const StateRequestMsg &r);
+StateRequestMsg state_request(const Msg &m);
+
+// K_RELAY's header: the endpoint to pass the message inside on to (pos), and where the client is whose message it
+// carries (aux, aux2: Carried). Data: the message inside (pack_inner).
+struct RelayHeader {
+	int32_t to = -1;
+	Carried carried;
+};
+void encode(MsgHeader &h, const RelayHeader &r);
+RelayHeader relay_header(const MsgHeader &h);
 
 }	// namespace protocol

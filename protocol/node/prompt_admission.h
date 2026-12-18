@@ -6,7 +6,7 @@
 #include <map>
 #include <optional>
 
-#include "protocol/node/node_request.h"
+#include "protocol/node/delivery/node_request.h"
 #include "protocol/settings.h"
 
 namespace protocol {

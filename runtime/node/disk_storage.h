@@ -2,7 +2,7 @@
 //   incarnation     1 the first time the node starts, + 1 each start after
 //   stores          the shards the storage holds (at first the layout's); the bytes
 //                   themselves are all read from the plan's one model file
-//   checkpoints/<req_id>_<shard>_<step>   the checkpoints (protocol/node/stored_checkpoints.h); written whole or
+//   checkpoints/<req_id>_<shard>_<step>   the checkpoints (protocol/node/kv_cache/stored_checkpoints.h); written whole or
 //                   not at all (written to a .tmp file, synced, renamed into place; a .tmp left by a process killed
 //                   while writing is deleted at the next start). With the plan's storage (storage_mbs, storage_ms),
 //                   a checkpoint takes at least the storage's latency and its bytes at its rate to write, and to read

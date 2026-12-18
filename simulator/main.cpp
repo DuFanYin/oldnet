@@ -74,14 +74,16 @@ int main(int argc, char **argv)
 		return random_runs(o);
 	RunResult r = run(o, o.seed, true);
 	bool ok = r.ok;
+	SimulateOptions again = o;	// a run again, to compare: not traced
+	again.trace.clear();
 	if (o.twice) {
-		const RunResult r2 = run(o, o.seed, false);
+		const RunResult r2 = run(again, o.seed, false);
 		const bool same = r2.hash == r.hash;
 		printf("again with the same seed: %s\n", same ? "the same events" : "DIFFERENT events");
 		ok = ok && same;
 	}
 	if (o.other) {
-		const RunResult r2 = run(o, o.other, false);
+		const RunResult r2 = run(again, o.other, false);
 		const bool same = r2.tokens == r.tokens && r2.ok;
 		printf("again with seed %llu: %s\n", (unsigned long long)o.other, same ? "the same tokens" : "DIFFERENT tokens or problems");
 		ok = ok && same;

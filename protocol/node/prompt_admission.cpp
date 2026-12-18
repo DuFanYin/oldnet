@@ -23,7 +23,7 @@
 // back and came back so; and one more for each request recomputed from a checkpoint within its prompt after it was
 // through it, whose new attempt starts beyond step 0, so that it is through step 0 at once and goes on. While it holds
 // more, giving one back would make no room, and it waits for those (they are through step 0, so they go on). The
-// tests: test_admit (protocol/node/node_test.cpp).
+// tests: test_admit (tests/protocol/node/prompt_admission_test.cpp).
 #include "protocol/node/prompt_admission.h"
 
 #include <algorithm>
@@ -41,12 +41,12 @@ static bool before(const NodeRequest &a, const NodeRequest &b)
 // of a request, and while the nodes are busy with other prompts the next step can be long in coming.
 bool PromptAdmission::finished(const NodeRequest &c) const
 {
-	return !c.shape.has_request() || c.over || c.top() >= std::min(c.shape.last(), c.shape.M() - 1 + set.chunks_kept);
+	return !c.shape.has_request() || c.over || c.peers.top(c.attempt) >= std::min(c.shape.last(), c.shape.M() - 1 + set.chunks_kept);
 }
 
 bool PromptAdmission::passed(const NodeRequest &c) const
 {
-	if (c.state.done() >= 0 || c.top() >= 0)
+	if (c.state.done() >= 0 || c.peers.top(c.attempt) >= 0)
 		return true;
 	for (const auto &[x, p] : c.peers.all())
 		if (p.attempt == c.attempt && p.done != NO_STATE && p.done >= 0)

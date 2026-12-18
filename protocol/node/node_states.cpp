@@ -2,7 +2,8 @@
 // not from the empty state. Definitions and rules (docs/protocol.md, "Checkpoints"; in quotes the heading there where
 // the name here differs); this file is the node's side of them, the client's (Tell the holders, The common checkpoint,
 // The start) is in client.cpp. Here too: the whole state a node of the shard gives one that lacks it or is behind it
-// (state transfer: ask_state, state_req_msg, PullServing::give_snapshot), which goes as a checkpoint goes.
+// (state transfer: StateTransfer; BulkPulling::ask_state, PullServing::state_req_msg, give_snapshot), which goes as
+// a checkpoint goes. The state chain's rules are StateChain's (state_chain.h); here the core takes their events in order.
 //
 // The checkpoint X(q, i) ("When"): shard q's state after step i, the state alone. Values are fixed (a value's name
 //    decides its bits), so it does not depend on the attempt it was taken in; how it is packed is the compute side's,
@@ -29,8 +30,8 @@
 //    it, if the request keeps the step (Drop); the shard's pusher sends it, in pieces, to the storers off the shard,
 //    its link serving the copies in the order begun, behind all else it sends, a copy begun when the link has room: of
 //    the newest that can become common, else the oldest, past those out or on their way; else the newest to more
-//    storers (Pushing::push_copies, Checkpointing::next); the bytes of two checkpoints at most held for them at once
-//    (Checkpointing::copy_begins: "How many at once"); looked for each tick, so a node that becomes the pusher sends
+//    storers (Pushing::push_copies, CheckpointReplication::next); the bytes of two checkpoints at most held for them at once
+//    (CheckpointReplication::copy_begins: "How many at once"); looked for each tick, so a node that becomes the pusher sends
 //    those it holds. A node keeps every checkpoint it is sent or pulls of a step the request keeps, unless, a copy pushed
 //    to it, its storage has no room for it after what waits and the copies coming (copy_room); of one that comes in
 //    pieces it asks the rest of the node they came from, at its own pace (On its way; one it cannot have of that node
@@ -59,7 +60,7 @@
 #include <algorithm>
 #include <optional>
 
-#include "protocol/node/pushers.h"
+#include "protocol/node/delivery/pushers.h"
 
 using namespace base;
 
@@ -94,13 +95,13 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t req_id, int32_t q, int32_t 
 		const MsgHeader h = transport_.msg(K_CHECKPOINT, c.id, c.attempt, c.clients.age(now)).h;
 		for (const auto &[k, ws] : rd->to)
 			for (const PullItem &w : ws)
-				checkpoints_.answer(h, q, step, k, data, w);
+				pull_serving.answer_checkpoint(h, q, step, k, data, w);
 		for (int x : rd->push)
 			pushing_.push_copy(c, n, x, data);
 		transport_.pace();
 	}
 	if (rd->start && q == membership_.shard() && membership_.facts().ready) {
-		const StateRecovery::Source b = c.start_source(checkpoints_.of(c.id), membership_.facts());
+		const StateRecovery::Source b = start_source(c, checkpoints_.of(c.id), membership_.facts());
 		if (b.own && b.step == step && restore_checkpoint(c, step, data, -1))
 			return;
 	}
@@ -116,13 +117,6 @@ void Node::checkpoint_written(uint64_t t, uint32_t req_id, int32_t q, int32_t st
 	checkpoints_.written(req_id, q, step);
 }
 
-// A step done: at a checkpoint step, its state usable and the step one the request keeps, the snapshot taken next
-// (between steps) is the checkpoint of it
-void Node::take_checkpoint(NodeRequest &c, int32_t step)
-{
-	c.checkpointing.take(step, c.checkpoints_kept(), c.usable(membership_.facts()), c.shape.M(), c.shape.last(), set);
-}
-
 // The snapshot for a checkpoint is in: kept here, and sent by the shard's pusher of its output (Pushing) to the nodes
 // off the shard that store it by the layout (each its own copy, the storage takes the checkpoint itself), in pieces,
 // behind everything else this node sends (On its way), the copies in the order begun (Pushing::push_copies)
@@ -134,24 +128,18 @@ void Node::checkpoint_ready(NodeRequest &c, std::vector<char> &&blob)
 	// copy are all of one (V_CHECKPOINT: what is missing is pulled of the same node)
 	if (checkpoints_.holds(c.id, membership_.shard(), step))
 		return;
-	std::vector<char> data = pack_snapshot(state_of(c, std::move(blob)));
+	std::vector<char> data = pack_snapshot(state_chain_.state_of(c, std::move(blob)));
 	const bool pushes = set.pushers > 0 && pushes_here(c, id, true, membership_.facts());
 	const std::pair<uint32_t, ValueName> b{ c.id, ValueName{ V_CHECKPOINT, 0, membership_.shard(), step } };
 	if (pushes)	// its bytes for a copy begun now and the pieces its taker asks
 		transport_.up.keep(b.first, b.second, std::make_shared<const std::vector<char>>(data));
-	checkpoints_.keep(c.id, membership_.shard(), step, std::move(data));
+	if (checkpoints_.keep(c.id, membership_.shard(), step, std::move(data)))
+		log.transition("Save", c.id, c.attempt, "shard=%d step=%d from=%d", membership_.shard(), step, id);
 	if (!pushes)
 		return;
 	pushing_.push_copies(c);
-	if (!c.checkpointing.copying(step))
+	if (!c.replication.copying(step))
 		transport_.up.forget(b.first, b.second);	// read again when its turn comes
-}
-
-// Whether this node would keep checkpoint X(q, step) of the request, were it sent it: of a step the request keeps, and
-// one it has not
-bool Node::keeps_checkpoint(const NodeRequest &c, int32_t q, int32_t step) const
-{
-	return c.checkpoints_kept().keeps(step) && !checkpoints_.holds(c.id, q, step);
 }
 
 // A checkpoint came, or a piece of one: pushed to this node as a storer of the shard, or the answer to its pull. Kept
@@ -162,30 +150,27 @@ bool Node::keeps_checkpoint(const NodeRequest &c, int32_t q, int32_t step) const
 // is asked for.
 void Node::checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 {
-	const ValueName got = value_name(m.h);
+	const ValueName got = bulk_header(m.h).name;
 	const int32_t q = got.at, step = got.step;
 	if (got.slice || q < 0 || q >= lay.S || step < 0)
 		return;
 	const ValueName n{ V_CHECKPOINT, 0, q, step };
 	const bool restore =
-		c.fetching(checkpoints_.of(c.id), membership_.facts()) && q == membership_.shard() && step == attempt_start(c.attempt);
-	const bool keep = keeps_checkpoint(c, q, step);
+		fetching(c, checkpoints_.of(c.id), membership_.facts()) && q == membership_.shard() && step == attempt_start(c.attempt);
+	const bool keep = state_chain_.keeps_checkpoint(c, q, step);
 	if (!restore && !keep) {	// what came of it goes
-		c.incoming.drop(n);
+		c.values.drop_coming(n);
 		return;
 	}
-	if (!restore && m.h.part && !c.incoming.has(n) && !copy_room(m)) {
+	if (!restore && m.h.part && !c.values.coming(n) && !copy_room(m)) {
 		counts_.copies_refused += (m.h.part & 0xffff) == 0;
 		return;
 	}
-	if (!piece_in(c, n, m, from))
+	if (!pulling_.piece_in(c, n, m, from, requests_))
 		return;
-	if (keep) {
-		if (restore)
-			checkpoints_.keep(c.id, q, step, m.data);
-		else
-			checkpoints_.keep(c.id, q, step, std::move(m.data));
-	}
+	log.transition("Take", c.id, c.attempt, "value=%s from=%d", trace_name(n).c_str(), m.h.src);
+	if (keep && (restore ? checkpoints_.keep(c.id, q, step, m.data) : checkpoints_.keep(c.id, q, step, std::move(m.data))))
+		log.transition("Save", c.id, c.attempt, "shard=%d step=%d from=%d", q, step, m.h.src);
 	if (restore)
 		restore_checkpoint(c, step, m.data, m.h.src);
 }
@@ -197,58 +182,20 @@ bool Node::copy_room(const Msg &m) const
 	const size_t most = (size_t)link.datagram_max;
 	size_t coming = 0;
 	for (const auto &[r, c] : requests_)
-		for (const auto &[n, v] : c.incoming.all())
+		for (const auto &[n, v] : c.values.all_coming())
 			if (n.kind == V_CHECKPOINT)
 				coming += (size_t)v.count * most;
 	return store.checkpoint_room(coming, (size_t)(m.h.part >> 16) * most);
-}
-
-// ---- The common checkpoint
-
-// A client's poll tells its common checkpoint: only greater ones are taken (it only rises), and the checkpoints a
-// recomputation can no longer start from go (Drop)
-void Node::common_heard(NodeRequest &c, int32_t common)
-{
-	if (common <= c.common)
-		return;
-	c.common = common;
-	drop_checkpoints(c.id, c.checkpoints_kept());
-}
-
-// ---- Drop
-
-// A request's checkpoints of the steps it no longer keeps, of every shard (CheckpointsKept{}: all of them); what of them
-// is coming in pieces, or waits to be sent (On its way)
-void Node::drop_checkpoints(uint32_t req_id, const CheckpointsKept &kept)
-{
-	if (auto r = requests_.find(req_id); r != requests_.end())
-		r->second.incoming.drop_checkpoints(kept);
-	checkpoints_.drop(req_id, kept);
-}
-
-// This node leaves its shard, and is no longer its pusher: the copies on their way go on as answers to pulls, if asked
-void Node::shard_left(NodeRequest &c)
-{
-	for (const auto &p : c.checkpointing.copies())
-		transport_.up.push_ended({ c.id, ValueName{ V_CHECKPOINT, 0, membership_.shard(), p.step }, p.to });
-	c.checkpointing.shard_left();
 }
 
 // The request's state is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (Take and keep).
 // False: it is not one (its own is forgotten then, as one not read whole is)
 bool Node::restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from)
 {
-	Snapshot s;
-	if (!unpack_snapshot(data, s)) {
-		if (from < 0)
-			checkpoints_.forget(c.id, membership_.shard(), step);
+	std::optional<Snapshot> s = state_chain_.restore(c, step, data, from);
+	if (!s)
 		return false;
-	}
-	log.logf("request %u: starts from %s checkpoint at step %d", c.id, from < 0 ? "its own" : ("node " + std::to_string(from) + "'s").c_str(),
-	     step);
-	if (from >= 0)
-		checkpoints_.keep(c.id, membership_.shard(), step, data);
-	take_state(c, step, std::move(s));
+	take_state(c, step, std::move(*s));
 	return true;
 }
 
@@ -257,42 +204,8 @@ bool Node::restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<ch
 void Node::snapshot_dropped(NodeRequest &c)
 {
 	c.state.snapshot_ends();
-	c.checkpointing.snapshot_ends();
+	c.state.save_ends();
 	c.transfer.asks_end();
-}
-
-// After step `step`: its checkpoint (Take and keep), and a state asked for while the step ran: the snapshot is taken
-// (true: the request goes on once it is, snapshot_ready)
-bool Node::snapshot_after(NodeRequest &c, int32_t step)
-{
-	take_checkpoint(c, step);
-	if ((c.checkpointing.taking() == step || !c.transfer.asked_by().empty()) && !c.state.snapshot_pending() && c.usable(membership_.facts())) {
-		c.state.snapshot_begins();
-		cmp.snapshot(c.id, c.state.version());
-		return true;
-	}
-	return false;
-}
-
-void Node::state_req_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
-{
-	const uint64_t now = clock_.now();
-	if (!set.state_transfer || !lay.is_node(m.h.src) || m.h.from != membership_.shard())	// not of this shard
-		return;
-	c.arrivals.state_asked_by(m.h.src, now);	// it is catching up (catching_up)
-	if (!c.usable(membership_.facts()) || c.state.done() <= asker_done(m.h))	// or it is as far as this node
-		return;
-	// A state given to it and still of use is on its way: not given again, it is told so
-	if (const ValueName *g = c.transfer.given_to(m.h.src);
-	    g && g->step > asker_done(m.h) && checkpoints_.given_coming({ c.id, *g, m.h.src })) {
-		pull_serving.say_state_coming(c, from, *g);
-		return;
-	}
-	c.transfer.asked(m.h.src, from.via);
-	if (!c.state.snapshot_pending() && !c.computing.on()) {
-		c.state.snapshot_begins();
-		cmp.snapshot(c.id, c.state.version());
-	}
 }
 
 void Node::snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t n_past,
@@ -304,12 +217,16 @@ void Node::snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint
 		return;
 	NodeRequest &c = *cp;
 	c.state.snapshot_ends();
-	const bool now_ = c.usable(membership_.facts()) && n_past == c.state.n_past() && !c.computing.on(), transfer = now_ && !c.transfer.asked_by().empty();
-	if (c.checkpointing.taking() == c.state.done() && now_)	// the checkpoint (a copy only if a snapshot is asked too)
+	const bool now_ = c.state.usable(membership_.ready(), c.wait) && n_past == c.state.n_past() && !c.computing.on(), transfer = now_ && !c.transfer.asked_by().empty();
+	if (c.state.saving() == c.state.done() && now_) {	// the checkpoint (a copy only if a snapshot is asked too)
+		log.transition("Snapshot", c.id, c.attempt, "step=%d for=checkpoint", c.state.done());
 		checkpoint_ready(c, transfer ? std::vector<char>(blob) : std::move(blob));
-	c.checkpointing.snapshot_ends();
-	if (transfer)	// Z(q, i), to each node that asked
-		pull_serving.give_snapshot(c, pack_snapshot(state_of(c, std::move(blob))));
+	}
+	c.state.save_ends();
+	if (transfer) {	// Z(q, i), to each node that asked
+		log.transition("Snapshot", c.id, c.attempt, "step=%d for=transfer", c.state.done());
+		pull_serving.give_snapshot(c, pack_snapshot(state_chain_.state_of(c, std::move(blob))));
+	}
 	c.transfer.asks_end();
 	advance(c);
 }
@@ -320,37 +237,29 @@ void Node::snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint
 void Node::state_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
 {
 	const uint64_t now = clock_.now();
-	const ValueName n = value_name(m.h);
+	const BulkHeader b = bulk_header(m.h);
+	const ValueName &n = b.name;
 	const int32_t d = n.step;
 	if (n.kind != V_STATE || n.at != membership_.shard() || m.h.attempt != c.attempt || !lay.is_node(m.h.src))
 		return;
-	if (!c.takes_state(d, membership_.facts())) {	// what came of it goes
-		c.incoming.drop(n);
+	if (!takes_state(c, d, membership_.facts())) {	// what came of it goes
+		c.values.drop_coming(n);
 		return;
 	}
 	if (m.data.empty() && !m.h.part) {	// on its way from m.h.src, until then (and quiet_ms after)
-		c.transfer.on_its_way(m.h.src, d, now + (uint64_t)std::max(coming_ms(m.h), 0) * 1000000 + ms_ns(set.quiet_ms));
+		c.transfer.on_its_way(m.h.src, d, now + (uint64_t)std::max<int64_t>(b.coming_ms, 0) * 1000000 + ms_ns(set.quiet_ms));
 		return;
 	}
-	if (!piece_in(c, n, m, from))
+	if (!pulling_.piece_in(c, n, m, from, requests_))
 		return;
 	Snapshot s;
 	if (!unpack_snapshot(m.data, s))
 		return;
 	log.logf("request %u: takes node %d's state at step %d (had %s)", c.id, m.h.src, d,
 	     !c.state.held() ? "none" : c.wait.stuck() ? "one it could not go on from" : "one less far");
+	log.transition("Take", c.id, c.attempt, "value=%s from=%d", trace_name(n).c_str(), m.h.src);
+	log.transition("CatchUp", c.id, c.attempt, "step=%d from=%d", d, m.h.src);
 	take_state(c, d, std::move(s));
-}
-
-// what a state is made of: the state alone
-Snapshot Node::state_of(const NodeRequest &c, std::vector<char> &&blob) const
-{
-	Snapshot s;
-	s.M = c.shape.M();
-	s.last = c.shape.last();
-	s.n_past = c.state.n_past();
-	s.blob = std::move(blob);
-	return s;
 }
 
 // The state after step `step` replaces the state this node had of the request (the values it holds stay: they are of no
@@ -360,14 +269,14 @@ Snapshot Node::state_of(const NodeRequest &c, std::vector<char> &&blob) const
 void Node::take_state(NodeRequest &c, int32_t step, Snapshot &&s)
 {
 	wait_ends(c);
-	state_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
+	computing_.state_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
 	snapshot_dropped(c);
 	c.transfer.transfer_ends();
-	shape_in(c, s.M, s.last);
+	computing_.shape_in(c, s.M, s.last);
 	cmp.restore(c.id, c.state.version(), c.state.n_past(), std::move(s.blob));
 	trim(c);
 	lag_begins(c);
-	head_next(c);
+	computing_.head_next(c);
 	advance(c);
 }
 

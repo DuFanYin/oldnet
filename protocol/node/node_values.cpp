@@ -1,11 +1,11 @@
 // Values (node.h): a value that came, taken or not, put together of its pieces and kept; what a node holds of a request
-// (KeptValues, IncomingValues): its values by name (a sum standing for its partial sums), those coming in pieces, its
+// (ValueStore): its values by name (a sum standing for its partial sums), those coming in pieces, its
 // tokens, and how long each is kept. A value is pulled by name, which is Pulling's (pulling.h); the computing puts in
 // what it computed and takes out what it used (node_compute.cpp); a whole state the tokens and values it carries
 // (node_states.cpp).
 //
 // A node keeps what it made: each all-reduce's sum and what its stage hands on, until every shard's front is
-// steps_kept steps past it (the window, KeptValues::trim). An all-reduce's partial sums are needed only for their sum, so once a node has the sum it keeps that and not the
+// steps_kept steps past it (the window, ValueStore::trim). An all-reduce's partial sums are needed only for their sum, so once a node has the sum it keeps that and not the
 // partial sums, and gives it to whoever pulls one of them (of partial sums in slices: each slice of the sum, for
 // that slice of each). What a node takes (the stage before's output, the other shards' partial sums or their
 // slices of its rank, the slices of the sum) it keeps until it has used it.
@@ -19,9 +19,10 @@ namespace protocol {
 
 void Node::value_in(NodeRequest &c, Msg &&m, const ReturnPath &from)
 {
-	const ValueName n = value_name(m.h);
+	const ValueHeader h = value_header(m.h);
+	const ValueName &n = h.name;
 	if (n.kind == V_TOKEN) {
-		set_token(c, n.step, token_in(m.data), made_in_attempt(m.h) ? m.h.attempt : 0, false);
+		set_token(c, n.step, token_in(m.data), h.made_in_attempt ? m.h.attempt : 0, false, from.src);
 		advance(c);
 		return;
 	}
@@ -32,31 +33,37 @@ void Node::value_in(NodeRequest &c, Msg &&m, const ReturnPath &from)
 		counts_.allreduce_in_bytes += m.data.size();
 	if (m.h.attempt < c.attempt)
 		return;
-	if (top_of(m.h) != -1)
-		c.peers.heard_top(top_of(m.h));
+	if (h.last_stage_step != -1)
+		c.peers.heard_top(h.last_stage_step);
 	if (!membership_.roles().taken_here(n))	// only what this shard takes
 		return;
 	pulling_.value_came(c, n, m, from);
-	if (!takes(c, n, m)) {
+	if (!computing_.takes(c, n, m)) {
 		counts_.pieces_not_taken += m.h.part != 0;
 		return;
 	}
-	if (!piece_in(c, n, m, from))
+	if (!pulling_.piece_in(c, n, m, from, requests_))
 		return;
 	int32_t M, last;
 	if (n.kind == V_HIDDEN && hidden_shape(m.data, M, last))	// what a stage hands on says the request's shape
-		shape_in(c, M, last);
-	keep_value(c, n, std::move(m));
-	head_next(c);
+		computing_.shape_in(c, M, last);
+	// kept until it is used or the window lets it go (Keep, trim): a sum takes the place of the partial sums it stands
+	// for (a slice of it, for that slice of them), which go
+	log.transition("Take", c.id, c.attempt, "value=%s from=%d", trace_name(n).c_str(), from.src);
+	c.values.came(n, std::move(m), clock_.now(), membership_.roles(), membership_.shard());
+	computing_.head_next(c);
 	advance(c);
 }
 
 // A token is kept for the whole request. `made`: the attempt in which the last stage is known
-// to have done the step; of this attempt, it says how far the last stage is (the steps in flight).
-void Node::set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine)
+// to have done the step; of this attempt, it says how far the last stage is (the steps in flight). from: the endpoint
+// that gave it (-1: made here)
+void Node::set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine, int from)
 {
 	const uint64_t now = clock_.now();
-	const KeptValues::TokenIn in = c.kept.set_token(step, token, made, mine, c.attempt, now);
+	const ValueStore::TokenIn in = c.values.set_token(step, token, made, mine, c.attempt, now);
+	if (in.fresh && from >= 0)
+		log.transition("Take", c.id, c.attempt, "value=%s from=%d", trace_name(ValueName{ V_TOKEN, 0, 0, step }).c_str(), from);
 	if (in.wrong)
 		log.logf("WRONG: request %u step %d: token %d, had %d", c.id, step, token, in.had);
 	if (in.news) {
@@ -65,132 +72,19 @@ void Node::set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made,
 	}
 }
 
-// Value n, whole, kept until it is used or the window lets it go (Keep, trim): a sum takes the place of the partial sums
-// it stands for (a slice of it, for that slice of them), which go
-void Node::keep_value(NodeRequest &c, const ValueName &n, Msg &&m)
-{
-	const uint64_t now = clock_.now();
-	for (const ValueName &p : c.kept.came(n, std::move(m), now, membership_.roles(), membership_.shard()))
-		c.incoming.stood_for(p);
-}
-
-// A piece of value n, or of a checkpoint or a whole state (m.h.part; a whole one: true at once): put together with
-// those that came (IncomingValues::piece); true once it is whole, m then holding the whole. The pieces it now knows
-// lost are pulled at once. A checkpoint's or a state's pieces are of one node's copy: of another's they are not taken
-// (node_states.cpp); they come at this node's pace, the rest asked a window at a time as they come (On its way,
-// BulkPulling::ask_pieces).
-bool Node::piece_in(NodeRequest &c, const ValueName &n, Msg &m, const ReturnPath &from)
-{
-	const uint64_t now = clock_.now();
-	if (!m.h.part) {
-		c.incoming.drop(n);
-		return true;
-	}
-	const IncomingValues::PieceCame p = c.incoming.piece(n, m, from, now, link);
-	switch (p.outcome) {
-	case IncomingValues::PieceCame::OTHER_COPY:
-	case IncomingValues::PieceCame::WRONG:
-		counts_.pieces_wrong++;
-		return false;
-	case IncomingValues::PieceCame::AGAIN:
-		counts_.pieces_again++;
-		if (p.newly_lost)
-			pulling_.pull_pieces(c);
-		return false;
-	case IncomingValues::PieceCame::NEW:
-		counts_.pieces_taken++;
-		if (ValueRoles::bulk(n))
-			bulk_pulling_.piece_came(m.h.src, p.trip, requests_);
-		else if (p.newly_lost)
-			pulling_.pull_pieces(c);
-		return false;
-	case IncomingValues::PieceCame::WHOLE:
-		break;
-	}
-	counts_.pieces_taken++;
-	counts_.pieces_whole++;
-	if (ValueRoles::bulk(n))	// its window is free for the others
-		bulk_pulling_.ask_pieces(requests_);
-	return true;
-}
-
-// Does this node take the value (or a piece of it) now: it is on a shard, does not have it, and it is of a step to
-// come from the step it works from, its state's or with none the start's it takes (NodeRequest::works_from), not one
-// done (nor, within the step being computed, of an all-reduce that has its sum, or whose partial
-// sums the compute side is adding: given away, they are not kept, and a piece of one that came late, the copy
-// of its last piece say, would begin it anew, every other piece taken for lost and pulled again).
-bool Node::takes(const NodeRequest &c, const ValueName &n, const Msg &m) const
-{
-	if (membership_.roles().head_input(n))
-		return !c.kept.has(n) && takes_head_input(c, n.step);
-	if (membership_.shard() < 0 || c.kept.has(n))
-		return false;
-	const int32_t from = c.works_from();	// with no state, the start it takes
-	const int k = set.kept_of(n.step, value_step(m.h).T, c.shape.M());
-	if (n.step <= from || n.step > from + k + 1)	// of a step done, nothing is taken
-		return false;
-	if (n.kind == V_HIDDEN)
-		return !(c.computing.on() && n.step == c.computing.step());	// the step has its input (a second copy of it)
-	const int32_t next = c.computing.on() ? c.computing.step() : from + 1;
-	const int allreduces_done = c.computing.on() ? c.computing.allreduces_done() : 0;
-	if (n.step == next && n.allreduce < allreduces_done)	// that all-reduce has its sum here
-		return false;
-	if (n.kind != V_PARTIAL && (n.kind != V_SUM || !n.slice))	// a sum whole comes only when pulled
-		return true;
-	if (n.kind == V_PARTIAL && c.kept.has(membership_.roles().sum_of(n)))
-		return false;
-	if (n.kind == V_PARTIAL && c.computing.on() && n.step == c.computing.step() && (int)n.allreduce == c.computing.adding())
-		return false;
-	if ((n.step == next && n.allreduce == allreduces_done) || c.incoming.has(n))	// the next all-reduce's
-		return true;
-	return early_room(c, m, next, allreduces_done);
-}
-
-// A partial sum (a slice of one, of the sum) that came before its all-reduce, m, is kept only while there is room: the
-// next all-reduce's always (takes; next: the step computed or to be, allreduces_done: its all-reduces that have their
-// sum); of the all-reduces beyond, Settings::early_partials_kb in all, those coming in pieces at their whole size, a
-// value let in for its first piece. What is not kept is pulled by name when its all-reduce comes.
-bool Node::early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const
-{
-	auto ahead = [&](const ValueName &o, bool mine) {	// a slice of a sum this node used is its own
-		return ((o.kind == V_PARTIAL && o.at != membership_.shard()) || (o.kind == V_SUM && o.slice && !mine)) &&
-		       (o.step != next || o.allreduce != allreduces_done);
-	};
-	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)link.datagram_max : m.data.size();
-	c.kept.each([&](const ValueName &o, const Value &v) {
-		if (ahead(o, v.mine))
-			bytes += v.data.size();
-	});
-	for (const auto &[o, k2] : c.incoming.all())
-		if (ahead(o, false))
-			bytes += (size_t)k2.count * (size_t)link.datagram_max;
-	return bytes <= (size_t)set.early_partials_kb * 1024;
-}
-
-// Keep, every tick and at once when a step is done or a state taken: what goes of the values kept (KeptValues::trim:
+// Keep, every tick and at once when a step is done or a state taken: what goes of the values kept (ValueStore::trim:
 // by the window, on a shard or not, with a state or without) and of those coming in pieces, of the steps up to the one
-// it works from (a checkpoint coming in pieces stays: it is of no step of this node's); the head's values of no state
-// (trim_heads)
+// it works from (a checkpoint coming in pieces stays: it is of no step of this node's). The head's values of no state,
+// on a node of a stage before the last, whatever its state (ValueStore::trim_heads): the last stage's input to the head
+// goes once the last stage has done its step (it has the token then), as do the promises of that step's partial sum of
+// the head; this node's partial sum of the head stays as long as what it made (Keep)
 void Node::trim(NodeRequest &c)
 {
 	const ValueRoles r = membership_.roles();
-	c.kept.trim(c.least_front(), c.works_from(), c.shape.M(), r, set);
-	c.incoming.trim(c.works_from(), r);
-	trim_heads(c);
-}
-
-// The head's values of no state, on a node of a stage before the last, whatever its state: the last stage's input to
-// the head goes once the last stage has done its step (it has the token then), as do the promises of that step's
-// partial sum of the head; this node's partial sum of the head stays as long as what it made (Keep)
-void Node::trim_heads(NodeRequest &c)
-{
+	c.values.trim(c.peers.least_front(), works_from(c), c.shape.M(), r, set);
 	if (membership_.shard() < 0 || lay.last_stage(membership_.shard()))
 		return;
-	const int32_t top_ = top(c);
-	const ValueRoles r = membership_.roles();
-	c.kept.trim_heads(top_, c.shape.M(), r, set);
-	c.incoming.trim_heads(top_, r);
-	c.promises.trim_heads(top_, r);
+	c.values.trim_heads(c.peers.top(c.attempt), c.shape.M(), r, set);
 }
 
 // the bytes of values this node has, at their most: at a step's end, and when an all-reduce's partial sums are
@@ -200,8 +94,8 @@ void Node::measure()
 	uint64_t all = 0;
 	int pre = 0;
 	for (const auto &[k, cc] : requests_) {
-		const uint64_t one = cc.kept.bytes();
-		pre += (cc.computing.on() && cc.computing.step() < cc.shape.M()) || cc.kept.first_step() < cc.shape.M();
+		const uint64_t one = cc.values.bytes();
+		pre += (cc.computing.on() && cc.computing.step() < cc.shape.M()) || cc.values.first_step() < cc.shape.M();
 		counts_.held_most_request = std::max(counts_.held_most_request, one);
 		all += one;
 	}

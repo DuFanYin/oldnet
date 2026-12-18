@@ -1,0 +1,115 @@
+// Tests of the plan file (runtime/run_plan.h): the device's lines, the network's, a counts line.
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <netinet/in.h>
+#include <string>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#include "tests/runtime/harness.h"
+#include "base/clock.h"
+#include "base/util.h"
+#include "gguf.h"
+#include "layout/node_budget.h"
+#include "model/model.h"
+#include "protocol/reduce.h"
+#include "protocol/relay.h"
+#include "runtime/endpoint.h"
+#include "runtime/log.h"
+#include "runtime/net.h"
+#include "runtime/node/cpu_turns.h"
+#include "runtime/node/disk_storage.h"
+#include "runtime/node/fetch.h"
+#include "runtime/node/rows.h"
+#include "runtime/run_plan.h"
+
+using namespace base;
+using namespace model;
+using namespace protocol;
+using namespace runtime;
+
+// the device's lines: the padding's numbers, its cache (needed with a pad line), its storage
+void test_plan_pad()
+{
+	const std::string dev = "cache_kib 512\n";
+	const std::string pa = plan_with("pad 21.4 21.4 0.4\n" + dev),
+			  pb = plan_with("pad 21.4 22.4 0.4\n" + dev + "storage_mbs 20\nstorage_ms 0.5\n");
+	const RunPlan a = read_plan(pa), b = read_plan(pb);
+	unlink(pa.c_str());
+	unlink(pb.c_str());
+	CHECK(a.dev.ops == 21.4 && a.dev.sw == 21.4 && a.dev.gbs == 0.4 && a.dev.cache == 512 * 1024 &&
+	      !a.dev.storage.on());
+	CHECK(b.dev.ops == 21.4 && b.dev.sw == 22.4 && b.dev.gbs == 0.4 && b.dev.storage.mbs == 20 &&
+	      b.dev.storage.ms == 0.5);
+	const uint64_t rows = b.dev.storage.ns(17, 3328);	// a decode step's rows on shard 0 of 14 x 16
+	CHECK(rows + 1 >= 8500000 + 166400 && rows <= 8500000 + 166400);
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 sleep\n" + dev)));	// the padding's mode, retired
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4 spun\n" + dev)));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4\n" + dev)));
+	CHECK(plan_refused(plan_with("threads 2\npad 21.4 21.4 0.4\n" + dev)));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n")));		// no cache
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0\n" + dev)));		// no bandwidth
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "host_gbs 40\n")));	// not a line
+	CHECK(plan_refused(plan_with("storage_ms -1\n")));
+	CHECK(!plan_refused(plan_with("threads 2\n")));
+	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
+	// the device's core, wall ns: with a pad line only
+	const std::string pc = plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000\n");
+	const RunPlan k = read_plan(pc);
+	unlink(pc.c_str());
+	CHECK(k.dev.core.in == 60256 && k.dev.core.out == 26432 && k.dev.core.per_s == 6720000 && k.dev.core.on() && !a.dev.core.on());
+	CHECK(plan_refused(plan_with("core 60256 26432 6720000\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000 1\n")));
+	// the device's socket limits, bytes: both, above 0
+	const std::string ps = plan_with("socket_max 4194304 212992\n");
+	const RunPlan c = read_plan(ps);
+	unlink(ps.c_str());
+	CHECK(c.sock.rmem == 4194304 && c.sock.wmem == 212992 && c.sock.said() && !a.sock.said());
+	CHECK(plan_refused(plan_with("socket_max 4194304\n")));
+	CHECK(plan_refused(plan_with("socket_max 4194304 0\n")));
+	CHECK(plan_refused(plan_with("socket_max 4194304 4194304 4194304\n")));
+}
+
+// the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
+// 1200 bytes), not settings
+// a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names
+// it, in its order, a prefix before each; what experiments.run reads
+void test_counts_line()
+{
+	Endpoint::EndpointCounts c;
+	c.in_tcp = 1;
+	c.lost = 9;
+	c.lost_at_cap = 2;
+	CountsLine l("net");
+	l.add(c, "x_");
+	l.put("y", 3);
+	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_mc=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 x_out_mc=0 "
+		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 x_lost_at_buffer=0 x_link_held=0 x_link_wait_most_ns=0 y=3");
+}
+
+void test_plan_network()
+{
+	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\npace_link 1\n"), pb = plan_with("");
+	const RunPlan a = read_plan(pa), b = read_plan(pb);
+	unlink(pa.c_str());
+	unlink(pb.c_str());
+	CHECK(a.link.mbit == 2.5 && a.link.datagram_max == 1400 && b.link.mbit == 100 && b.link.datagram_max == 1200);
+	CHECK(a.pace_link && !b.pace_link);
+	CHECK(plan_refused(plan_with("link_mbit 0\n")));
+	CHECK(plan_refused(plan_with("datagram_max 0\n")));
+	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
+	CHECK(plan_refused(plan_with("set link_mbit 10\n")));
+	CHECK(plan_refused(plan_with("set datagram_max 2100\n")));
+}

@@ -162,11 +162,10 @@ void Endpoint::carry(Msg &m) const
 {
 	if (m.h.type != K_RELAY)
 		return;
-	set_carried(m.h, Carried{});
+	RelayHeader r = relay_header(m.h);
 	auto it = learned.find(relayed_from(m));
-	if (it == learned.end())
-		return;
-	set_carried(m.h, Carried{ it->second.second, ipv4_bits(it->second.first) });
+	r.carried = it == learned.end() ? Carried{} : Carried{ it->second.second, ipv4_bits(it->second.first) };
+	encode(m.h, r);
 }
 
 // A requester's address, from a message that came: a datagram from the requester (from: where it came from; a node
@@ -176,7 +175,7 @@ void Endpoint::learn(const Msg &m, const sockaddr_in *from)
 {
 	if (from && plan.lay.is_requester(m.h.src))
 		learned[m.h.src] = { ipv4_text(from->sin_addr.s_addr), ntohs(from->sin_port) };
-	if (const Carried at = carried_of(m.h); m.h.type == K_RELAY && at.port > 0) {
+	if (const Carried at = relay_header(m.h).carried; m.h.type == K_RELAY && at.port > 0) {
 		const int c = relayed_from(m);
 		if (plan.lay.is_requester(c) && c != id)
 			learned[c] = { ipv4_text(at.ipv4), at.port };
@@ -613,7 +612,7 @@ void Endpoint::in_room()
 // Datagrams from the process's UDP socket and from its stage's multicast (mc_rx, since join_group), DATAGRAM_BUDGET a
 // pass, each read once the core is free (the next stays in its socket meanwhile), handed in the order they reached
 // this host (their kernel stamps: stamp_arrivals). A node's datagrams to another come in the order it sent them, and
-// what came after a value from its sender shows it lost (protocol/node/pulling.cpp, made_by_in); a device hands what
+// what came after a value from its sender shows it lost (protocol/node/delivery/pulling.cpp, made_by_in); a device hands what
 // comes to its core in that order, as the simulator does. Here a node's datagrams come in two sockets (its partial
 // sums' slices to this node, its slice of their sum to the stage): read one socket after the other, a later one was
 // taken before an earlier one still in the other socket, and that one pulled as lost. So the first datagram of each

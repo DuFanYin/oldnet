@@ -12,17 +12,17 @@
 //      holds a request's client, which it takes over when it can be spared and hears of no client  (membership.h)
 //   compute: ready, holding a request's state after step i - 1 and having step i's input, it
 //      computes step i; every node of a shard computes, none is first among them        (node_compute.cpp)
-//   keep the values it made until every shard's front is steps_kept past them (kept_values.h, node_values.cpp)
+//   keep the values it made until every shard's front is steps_kept past them (value_store.h, node_values.cpp)
 //   pull: lacking a value for a while, it pulls it by name; pulled from, it gives the value or its
-//      record                                                                   (pulling.h, pull_serving.h)
-//   tell its record every poll period to its neighbours, and to whoever asks                (own_record.h)
+//      record                                                        (pull_timing.h, pulling.h, pull_serving.h)
+//   tell its record every poll period to its neighbours, and to whoever asks       (own_record.h, record_exchange.h)
 //   follow the attempt: it takes a greater attempt of a request, starting from the attempt's start: the
-//      empty state, or the checkpoint of that step (a request's life, node.cpp; where a state comes from:
+//      empty state, or the checkpoint of that step (a request's life, node.cpp; the state chain: state_chain.h,
 //      node_states.cpp)
 // On top, features that can each be left out: pushing what was computed to those who will need it
-// (pushing.h), the whole state given to a node of the same shard that lacks it (pull_serving.h), asking
-// through a third node (transport.h, relay.h), the checks of an assignment (membership.h), checkpoints
-// (node_states.cpp, state_recovery.h).
+// (pushing.h), the whole state given to a node of the same shard that lacks it (state_transfer.h, pull_serving.h),
+// asking through a third node (transport.h, relay.h), the checks of an assignment (membership.h), checkpoints
+// (shard_state.h, checkpoint_replication.h, state_recovery.h, node_states.cpp).
 //
 // Safety needs none of this: a value's name decides its bits, and the compute side takes a step's
 // input only on the state before it. Whatever the rules do wrong costs time, never a wrong token.
@@ -30,15 +30,17 @@
 // A node is three kinds of code. Its things each hold their own state, which only their own methods write, and
 // conclude from it: the node's own (its clock, log and counts, its directory, contacts and transport, the checkpoints
 // its storage holds, where it is: Membership, how many prompts it holds at once, its own record) and each request's
-// (NodeRequest, node_request.h: what it waits for and was given, what it keeps, how far the others are, its steps, its
-// state across faults, and who pushes it: pushers.h), which are pure: they read what they are given and send nothing.
-// The rules Pushing, PullServing, BulkPulling and Pulling hold no state: they read and write a request's things and
-// send. The core, Node, below, is the node itself: it takes
-// the events and orders each one's calls, holds a request's life and the processes that run across a request's
-// things (a value taken, a step begun and done, a state taken, a snapshot made), and alone calls the compute side.
+// (NodeRequest, node_request.h, in slices by layer: the state chain's, KvCacheRequest; computing's, StepRequest; and
+// how it is delivered), which are pure: they read what they are given and send nothing. The rules hold no state and
+// are one or more to a layer: of the state chain, StateChain; of computing, Computing; of the client's role,
+// ClientRole; of getting there, Pushing, PullServing, BulkPulling, PullTiming, Pulling and RecordExchange. They read
+// and write a request's things and read the node's facts; those of the state chain and of computing call the compute
+// side, those of getting there send. A rule's conclusion that another layer acts on is given back to the core, which
+// acts on it. The core, Node, below, is the node itself: it takes the events, orders each one's calls to the rules,
+// and holds a request's life.
 // Its files go by the kind of event: node.cpp (events in, the tick, a request's life), node_records.cpp (records
-// and assignments), node_values.cpp (values that come and are kept), node_compute.cpp (computing), node_states.cpp
-// (checkpoints and whole states).
+// and assignments, the client's role), node_values.cpp (values that come and are kept), node_compute.cpp (computing),
+// node_states.cpp (the state chain: checkpoints and whole states).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -51,22 +53,26 @@
 #include "layout/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
-#include "protocol/node/directory.h"
-#include "protocol/node/membership.h"
-#include "protocol/node/node_clock.h"
-#include "protocol/node/node_log.h"
-#include "protocol/node/bulk_pulling.h"
-#include "protocol/node/node_request.h"
-#include "protocol/node/own_record.h"
+#include "protocol/node/membership/directory.h"
+#include "protocol/node/assignment/membership.h"
+#include "protocol/node/base/node_clock.h"
+#include "protocol/node/base/node_log.h"
+#include "protocol/node/delivery/bulk_pulling.h"
+#include "protocol/node/request/client_role.h"
+#include "protocol/node/step/computing.h"
+#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/own_record.h"
 #include "protocol/node/prompt_admission.h"
-#include "protocol/node/pull_serving.h"
-#include "protocol/node/pulling.h"
-#include "protocol/node/pushing.h"
-#include "protocol/node/stored_checkpoints.h"
-#include "protocol/node/transport.h"
+#include "protocol/node/delivery/pull_serving.h"
+#include "protocol/node/delivery/pulling.h"
+#include "protocol/node/delivery/pushing.h"
+#include "protocol/node/delivery/record_exchange.h"
+#include "protocol/node/kv_cache/state_chain.h"
+#include "protocol/node/kv_cache/stored_checkpoints.h"
+#include "protocol/node/delivery/transport.h"
 #include "protocol/settings.h"
 
-struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (protocol/test_harness.h)
+struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (tests/protocol/harness.h)
 
 namespace protocol {
 
@@ -76,12 +82,17 @@ public:
 		: lay(l), link(k), set(s), id(id), net(n), cmp(c), store(st), client_host(h), log(id, n), directory_(l, id), contacts_(l, s),
 		  membership_(lay, set, id, clock_, log, counts_, directory_, contacts_, cmp, store),
 		  transport_(lay, link, set, id, net, clock_, contacts_, directory_, membership_.shard()),
-		  checkpoints_(store, transport_, counts_, log, clock_, set, lay, id, membership_.shard()),
-		  own_record_(lay, set, id, clock_, membership_, directory_, contacts_, checkpoints_, transport_, requests_),
+		  checkpoints_(store, log, clock_, set, lay, id, membership_.shard()),
+		  own_record_(lay, set, id, clock_, log, membership_, directory_, contacts_, checkpoints_, requests_),
+		  state_chain_(membership_.facts(), cmp, checkpoints_, log),
+		  computing_(membership_.facts(), link, cmp, counts_, log, [this] { measure(); }),
+		  client_role_(membership_.facts(), link, membership_),
 		  pushing_(membership_.facts(), link, net, counts_, transport_, checkpoints_, own_record_),
-		  pull_serving(membership_.facts(), link, counts_, transport_, checkpoints_, own_record_, pushing_),
+		  pull_serving(membership_.facts(), link, counts_, transport_, checkpoints_, own_record_, pushing_, state_chain_),
 		  bulk_pulling_(membership_.facts(), link, counts_, log, transport_, checkpoints_, down_),
-		  pulling_(membership_.facts(), counts_, log, transport_, pushing_, bulk_pulling_, down_)
+		  pull_timing_(membership_.facts(), pushing_),
+		  pulling_(membership_.facts(), link, counts_, log, transport_, pushing_, bulk_pulling_, down_, pull_timing_),
+		  record_exchange_(lay, link, set, id, clock_, counts_, directory_, membership_, own_record_, transport_, requests_)
 	{
 	}
 	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeIo &io, ClientRoleHost &h) : Node(l, k, s, id, io, io, io, h) {}
@@ -136,17 +147,11 @@ public:
 	const Transport &transport() const { return transport_; }
 	const Downlink &down() const { return down_; }
 	const NodeClock &clock() const { return clock_; }
+	const StateChain &state_chain() const { return state_chain_; }
 	const Pushing &pushing() const { return pushing_; }
+	const PullServing &serving() const { return pull_serving; }
 	const Pulling &pulling() const { return pulling_; }
-	// and what it concludes of a request: where it is and what it waits for, for a node that tells of a stall; how far
-	// the last stage is in this attempt (the tokens it made, or its nodes' own records); the values it waits for now;
-	// whether it would keep checkpoint X(q, step) of the request, were it sent it (StoredCheckpoints::keeps); whether
-	// it takes the head's input of a step, on a node of a stage before the last (NodeRequest::takes_head_input)
-	std::string describe_wait(const NodeRequest &c) const;
-	int32_t top(const NodeRequest &c) const;
-	std::vector<ValueName> wanted(const NodeRequest &c) const;
-	bool keeps_checkpoint(const NodeRequest &c, int32_t q, int32_t step) const;
-	bool takes_head_input(const NodeRequest &c, int32_t step) const;
+	const PullTiming &pull_timing() const { return pull_timing_; }
 
 private:
 	friend struct ::ProtocolTest;
@@ -172,10 +177,16 @@ private:
 	StoredCheckpoints checkpoints_;	// those its storage holds
 	OwnRecord own_record_;	// what it says of itself, told
 	PromptAdmission admission_{ requests_, set };	// prompts_at_once
+	// the rules, by layer: the state chain, computing a step, the client's role; getting there
+	StateChain state_chain_;
+	Computing computing_;
+	ClientRole client_role_;
 	Pushing pushing_;
 	PullServing pull_serving;
 	BulkPulling bulk_pulling_;
+	PullTiming pull_timing_;
 	Pulling pulling_;
+	RecordExchange record_exchange_;
 
 	// ---- The node itself (node.cpp): when it last ran, a message as it came (the request it is of; a client's poll), a
 	// request's part of a tick
@@ -186,6 +197,8 @@ private:
 	Msg request_pull(const NodeRequest &c);
 	void poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void tick_request(NodeRequest &c);
+	void judged(uint64_t now);
+	std::set<std::pair<uint32_t, int>> failed_;	// ... the endpoints it takes to have failed: (0, a node), (a request, -1)
 
 	// A request's life: a request as this node has it (a greater attempt taken); its attempt's start taken; a new
 	// attempt (its state and values go, its tokens stay); over (its client has every token); its state dropped (the
@@ -195,26 +208,19 @@ private:
 	void new_attempt(NodeRequest &c, uint64_t attempt);
 	void over(NodeRequest &c, int told_by = -1);	// told_by: the node whose record said so (-1: its client)
 	void drop_state(NodeRequest &c);
+	void drop_checkpoints(NodeRequest &c, const CheckpointsKept &kept);
 	void wait_ends(NodeRequest &c);
 	void waits_dropped(NodeRequest &c);
 
-	// ---- Records, assignments and the client's role (node_records.cpp): taken into the directory, each request's part
-	// into its PeerRecords (learn); an earlier life of this node learnt from them, and its neighbours told; the
-	// directory's anti-entropy; an assignment, refused or taken (move_to); the shard left (what goes with it, and the
-	// neighbours before told after: leaving_shard, told_moved); the client's role taken over when due, and held no more.
-	// The usable states it knows of each request, for Membership's guard and spare: its own (peers: and its peers' in the
+	// ---- Records, assignments and the client's role (node_records.cpp): a record taken into the directory
+	// (RecordExchange::learn), each request's part into its PeerRecords; the directory's anti-entropy (RecordExchange);
+	// an assignment, refused or taken (move_to); the shard left (what goes with it, and the neighbours before told
+	// after: leaving_shard, told_moved); the client's role taken over when due (ClientRole), and held no more. The
+	// usable states it knows of each request, for Membership's guard and spare: its own (peers: and its peers' in the
 	// request's attempt)
 	void record_msg(const Msg &m, const ReturnPath &from);
 	void record_in(const Msg &m, const ReturnPath &from, uint16_t why);
-	void learn(int x, int32_t shard, bool ready, uint64_t version);
-	void learnt_self(uint64_t seen);
 	std::vector<StayingNode> usable_states(bool peers) const;
-	void versions_due();
-	void digest_msg(const Msg &m);
-	void versions_msg(const Msg &m);
-	void records_of_msg(const Msg &m);
-	void ready_answer(int x, int32_t q);
-	void older_record(int src);
 	void assign_msg(const Msg &m, const ReturnPath &from);
 	void move_to(int q, int from);
 	std::vector<int> leaving_shard();
@@ -224,67 +230,35 @@ private:
 	void client_role_ends(uint32_t req_id);
 	void requests_lacked();
 
-	// ---- Values (node_values.cpp): a value that came; the values it holds of a request (KeptValues, IncomingValues),
-	// its tokens, and how long each is kept
+	// ---- Values (node_values.cpp): a value that came (taken: Computing::takes; its pieces: Pulling::piece_in), its
+	// tokens, how long each is kept (Keep), the node's memory at its most
 	void value_in(NodeRequest &c, Msg &&m, const ReturnPath &from);
-	void keep_value(NodeRequest &c, const ValueName &n, Msg &&m);
-	bool piece_in(NodeRequest &c, const ValueName &n, Msg &m, const ReturnPath &from);
-	bool takes(const NodeRequest &c, const ValueName &n, const Msg &m) const;
-	bool early_room(const NodeRequest &c, const Msg &m, int32_t next, int allreduces_done) const;
-	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine);
+	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine, int from);
 	void trim(NodeRequest &c);
-	void trim_heads(NodeRequest &c);
 	void measure();
 
-	// ---- Computing (node_compute.cpp): when a step begins (the node ready, holding the state after the step before
-	// and the step's input), the all-reduces gathered (AllreducePlan), a step done and what it hands on, the head
-	// through the stage's partner, what a step waits for (wanted); and a request given back where stage 0 has too many
-	// in their prompt at once (PromptAdmission). What the steps are: the request that came, and the shape a value
-	// handed on says (RequestShape)
-	void shape_in(NodeRequest &c, int32_t M, int32_t last);
+	// ---- Computing (node_compute.cpp; the rules: Computing): the request that came; the next step begun; the
+	// all-reduce gathered, what is made here pushed as it is made; what it waits for looked at; the request the compute
+	// side gives back something of; a request given back where stage 0 has too many in their prompt at once
+	// (PromptAdmission); catching up begun
 	void request_in(NodeRequest &c, const Msg &m);
+	void advance(NodeRequest &c);
+	void gather(NodeRequest &c);
 	void wait_for(NodeRequest &c);		// what it waits for (wanted), looked at; what is lost pulled, asked for when all made
-	void head_next(NodeRequest &c);
-	void state_forgotten(NodeRequest &c);
-	void state_taken(NodeRequest &c, int32_t step, int32_t n_past);
 	NodeRequest *of_state(uint32_t load_epoch, uint32_t req_id, uint32_t state_version);
 	NodeRequest *computing_step(uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step);
-	void advance(NodeRequest &c);
-	bool job_from_tokens(NodeRequest &c, int32_t i, StepJob &j);
-	bool job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j);
-	bool gathered(NodeRequest &c, const AllreduceSegment &s);
-	void gather(NodeRequest &c);
-	void reduce_gathered(NodeRequest &c);
-	bool reduce_segment(NodeRequest &c, const AllreduceSegment &s);
-	void summed(NodeRequest &c, uint32_t allreduce, const ValueName &sum);
-	void summed_slices(NodeRequest &c, uint32_t allreduce);
-	void gone_partials(NodeRequest &c, uint32_t allreduce);
-	// how many requests a node of stage 0 has in their prompt at once (prompts_at_once): one given back
 	void give_back();
 	void lag_begins(NodeRequest &c);
 
-	// ---- A request's state across faults (node_states.cpp): its checkpoints and whole states, put to work
-	// Take and keep: the checkpoint of a step taken, kept, and its copies pushed; one that came
-	void take_checkpoint(NodeRequest &c, int32_t step);
+	// ---- A request's state across faults (node_states.cpp; the rules: StateChain): its checkpoints and whole states,
+	// put to work. A checkpoint taken, kept and its copies pushed; one that came, kept if the storage has room for a
+	// copy; one as its state; the snapshot dropped with the state; a whole state given to it, and taken
 	void checkpoint_ready(NodeRequest &c, std::vector<char> &&blob);
 	void checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
 	bool copy_room(const Msg &m) const;
-	// The common checkpoint, as a poll tells it, and what a recomputation can no longer start from goes
-	void common_heard(NodeRequest &c, int32_t common);
-	// this node no longer on the shard
-	void shard_left(NodeRequest &c);
-	// Drop: a request's checkpoints of the steps it no longer keeps, of every shard
-	void drop_checkpoints(uint32_t req_id, const CheckpointsKept &kept);
-	// Get: a checkpoint as its state (false: not one)
 	bool restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from);
-	// State transfer: the snapshot dropped with the state; one begun after a step; a whole state asked of this node, or
-	// given to it
 	void snapshot_dropped(NodeRequest &c);
-	bool snapshot_after(NodeRequest &c, int32_t step);
-	void state_req_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
 	void state_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
-	// a whole state: its own or another node's checkpoint, or a node of its shard's (state transfer): the state alone
-	Snapshot state_of(const NodeRequest &c, std::vector<char> &&blob) const;
 	void take_state(NodeRequest &c, int32_t step, Snapshot &&s);
 };
 

@@ -36,7 +36,14 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 		c.t_attempt = now;
 		c.peers.attempt_begins(attempt);
 		c.clients = RequestClients(now, layout_place(lay, req_id, id));
-		log.tracef("request req=%u why=known attempt=%llu", req_id, (unsigned long long)attempt);
+		if (log.tracing())	// Drop: one line for each change that drops values
+			c.values.tell_drops([this, &c](const std::vector<ValueName> &gone) {
+				std::string names;
+				for (const ValueName &n : gone)
+					names += (names.empty() ? "" : ",") + trace_name(n);
+				log.transition("Drop", c.id, c.attempt, "values=%s low_watermark=%d", names.c_str(), c.peers.least_front());
+			});
+		log.transition("LearnRequest", req_id, attempt);
 		take_start(c);
 		return c;
 	}
@@ -45,35 +52,23 @@ NodeRequest &Node::request_state(uint32_t req_id, uint64_t attempt)
 	return it->second;
 }
 
-// Get: the attempt's start, of a node ready without a state (start_source): the empty state, in an attempt from -1,
-// taken at once, and it goes on from it; else its own checkpoint of the start's step, read from the storage off the
-// loop and taken when read if it is still the one (its state, the attempt, its shard can change meanwhile). One it has
-// not, it pulls (fetching)
+// Get: the attempt's start (StateChain::take_start); the empty state taken, it goes on from it
 void Node::take_start(NodeRequest &c)
 {
-	const StateRecovery::Source b = c.start_source(checkpoints_.of(c.id), membership_.facts());
-	if (!b.own || !membership_.facts().ready)
-		return;
-	if (b.step >= 0) {
-		checkpoints_.read_to_start(c.id, membership_.shard(), b.step);
-		return;
-	}
-	log.logf("request %u: starts from the empty state", c.id);
-	c.state.hold_empty();
-	log.tracef("state req=%u why=empty", c.id);
-	advance(c);
+	if (state_chain_.take_start(c))
+		advance(c);
 }
 
 // The state goes, and what this node would have made of it: the promises of it, what it waits for; the head's rows
-// being computed given again (head_next). The values it holds stay: a value is the request's, of no state or shard,
+// being computed given again (Computing::head_next). The values it holds stay: a value is the request's, of no state or shard,
 // and goes by the window (Keep), at a new attempt (new_attempt), with the request, or with the node's memory.
 void Node::drop_state(NodeRequest &c)
 {
-	state_forgotten(c);
+	computing_.forget(c);
 	snapshot_dropped(c);
-	c.promises.state_dropped(false, membership_.roles());
+	c.values.state_dropped(false, membership_.roles());
 	waits_dropped(c);
-	head_next(c);
+	computing_.head_next(c);
 }
 
 // A client has every token of the request (POLL_DONE): its state, values and checkpoints go, its tokens stay (other
@@ -85,13 +80,21 @@ void Node::over(NodeRequest &c, int told_by)
 	else
 		log.logf("request %u is over: its client has every token", c.id);
 	drop_state(c);
-	c.kept.drop_values();
-	c.incoming.drop_values();
-	c.promises.state_dropped(true, membership_.roles());
-	drop_checkpoints(c.id, CheckpointsKept{});	// Drop: a request's, once its client has every token
+	c.values.drop_values();
+	c.values.state_dropped(true, membership_.roles());
+	drop_checkpoints(c, CheckpointsKept{});	// Drop: a request's, once its client has every token
 	c.late.clear();	// pushing to the late ends
 	c.over = true;
-	log.tracef("request req=%u why=over", c.id);
+	log.transition("EndRequest", c.id, c.attempt);
+}
+
+// Drop: the checkpoints a recomputation can no longer start from (kept), in the state chain and the storage
+// (StateChain::drop_checkpoints), and what of them waits to go on the link up or is kept there for pieces asked again
+void Node::drop_checkpoints(NodeRequest &c, const CheckpointsKept &kept)
+{
+	state_chain_.drop_checkpoints(c, kept);
+	transport_.up.unsend(c.id, kept);
+	transport_.up.forget_checkpoints(c.id, kept);
 }
 
 // Follow the attempt: the request is computed again from the attempt's start: the empty state, or the checkpoint of the
@@ -102,19 +105,19 @@ void Node::over(NodeRequest &c, int told_by)
 void Node::new_attempt(NodeRequest &c, uint64_t attempt)
 {
 	const uint64_t now = clock_.now();
+	const uint64_t was = c.attempt;
 	drop_state(c);
-	c.kept.drop_values();
-	c.incoming.drop_values();
+	c.values.drop_values();
 	c.attempt = attempt;
 	c.t_attempt = now;
-	log.tracef("request req=%u why=attempt attempt=%llu", c.id, (unsigned long long)attempt);
-	drop_checkpoints(c.id, c.checkpoints_kept());	// the start before is kept no more, unless the common one or later
+	log.transition("Follow", c.id, c.attempt, "from_attempt=%llu kv_cache=none", (unsigned long long)attempt_count(was));
+	drop_checkpoints(c, checkpoints_kept(c));	// the start before is kept no more, unless the common one or later
 	c.state.catch_up_ends();
 	c.peers.attempt_begins(attempt);	// the last stage and every shard are at the start: the attempt starts after it
 	// nothing told of the holders in it (Tell the holders, Get); its checkpoints go out from the first (Take and keep);
 	// a state given in the attempt before is of no use (On its way), and one asked for starts over
 	c.recovery.attempt_begins();
-	c.checkpointing.attempt_begins();
+	c.replication.attempt_begins();
 	c.transfer.attempt_begins();
 	take_start(c);
 }
@@ -185,7 +188,7 @@ void Node::handle(Msg &&m, int via)
 		checkpoint_msg(c, m, from);
 		break;
 	case K_STATE_REQ:
-		state_req_msg(c, m, from);
+		pull_serving.state_req_msg(c, m, from);
 		break;
 	case K_STATE:
 		state_msg(c, m, from);
@@ -240,27 +243,28 @@ void Node::pull_request_of(NodeRequest &c, const ReturnPath &from)
 Msg Node::request_pull(const NodeRequest &c)
 {
 	Msg m = transport_.msg(K_PULL, c.id, c.attempt, c.clients.age(clock_.now()));
-	PullItem w;
-	w.name = ValueName{ V_REQ, 0, 0, 0 };
-	m.data = pack_wants({ w });
+	PullMsg p;
+	p.items.push_back(question(ValueName{ V_REQ, 0, 0, 0 }));
+	encode(m, p);
 	return m;
 }
 
 // A client's poll of request c: the request over, or what the client says of it (its common checkpoint, the last
 // stage's step it knows and the least of the shards' fronts in the poll's attempt, the holders of its shard's start,
 // this node's place in the order of succession, the tokens it lacks);
-// answered the way it came (OwnRecord::answer_poll). A client before this node's own in the order polls: this node's
+// answered the way it came (RecordExchange::answer_poll). A client before this node's own in the order polls: this node's
 // client yields to it (protocol/succession.h)
 void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 {
-	const Poll poll = poll_of(m.h);
+	PollMsg poll;
+	if (!decode(m, poll))
+		poll.data = PollData{};
+	const PollData &p = poll.data;	// the nodes the client asks of (Settings::ask_neighbours); its shard's holders
 	if (poll.done && !c.over)
 		over(c);
-	PollData p;	// the nodes the client asks of (Settings::ask_neighbours); its shard's holders (Tell the holders)
-	if (!unpack_poll(m.data, p))
-		p = PollData{};
 	if (!c.over) {
-		common_heard(c, poll.common);	// the client's common checkpoint
+		if (state_chain_.common_heard(c, poll.common))	// the client's common checkpoint, risen
+			drop_checkpoints(c, checkpoints_kept(c));
 		if (m.h.attempt == c.attempt) {	// the last stage's step and the least of the shards' fronts the client knows
 			if (poll.last != -1)
 				c.peers.heard_top(poll.last);
@@ -271,16 +275,16 @@ void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
 		c.clients.placed(p.place);
 		if (c.shape.M() >= 1)
 			for (size_t i = 0; i < p.tokens.size(); i++)
-				set_token(c, c.shape.M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false);
+				set_token(c, c.shape.M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false, from.src);
 	}
-	if (lay.is_client(from.src) && membership_.holds_client(c.id) && succession_before(c.id, lay.device_of(from.src), id)) {
+	if (client_role_.yields_to(c, from.src)) {
 		log.logf("request %u: the client on node %d, before this one in the order, polls: this one yields", c.id,
 			 lay.device_of(from.src));
-		log.tracef("client-role req=%u why=yield to=%d", c.id, lay.device_of(from.src));
+		log.transition("StepDown", c.id, c.attempt, "to=%d", lay.device_of(from.src));
 		client_host.client_ends(clock_.now(), c.id);
 		client_role_ends(c.id);
 	}
-	own_record_.answer_poll(from, poll.number, c.id, p.about);
+	record_exchange_.answer_poll(from, poll.number, c.id, p.about);
 }
 
 void Node::tick(uint64_t t)
@@ -290,24 +294,29 @@ void Node::tick(uint64_t t)
 	if (!clock_.started())
 		return;
 	ran(t);
+	if (log.tracing())
+		judged(now);
 	if (own_record_.tells_now()) {	// Tell, every poll period
-		own_record_.tell(REC_PERIODIC, own_record_.neighbours());
+		record_exchange_.tell(REC_PERIODIC, own_record_.neighbours());
 		for (auto &[k, c] : requests_)	// a node caught up: its record has said so now
 			if (c.state.caught_up())
 				c.state.catch_up_ends();
-		versions_due();
+		record_exchange_.versions_due();
 		requests_lacked();	// the requests it knows of and lacks, pulled (node_records.cpp)
 		// a request no client asked about for a long time goes, its checkpoints with it (Drop)
 		for (auto it = requests_.begin(); it != requests_.end();) {
 			if (it->second.clients.expired(now, s_ns(set.expire_s))) {
-				log.tracef("request req=%u why=expired", it->first);
+				log.transition("ExpireRequest", it->first, it->second.attempt);
 				drop_state(it->second);
-				drop_checkpoints(it->first, CheckpointsKept{});
+				drop_checkpoints(it->second, CheckpointsKept{});
 				it = requests_.erase(it);
 			} else
 				++it;
 		}
-		checkpoints_.expire([&](uint32_t r) { return requests_.count(r) > 0; });	// Drop: of requests not known here
+		// Drop: of requests not known here; those given are no longer on their way once they have left the link up,
+		// their bytes kept ask_after_ms more, for the pieces pulled again
+		transport_.up.expire(now, ms_ns(set.ask_after_ms));
+		checkpoints_.expire([&](uint32_t r) { return requests_.count(r) > 0; });
 		contacts_.expire_others(now);
 	}
 	membership_.load_home_again();
@@ -332,14 +341,14 @@ void Node::tick(uint64_t t)
 // every tick, a request's share on a node of a shard. Ready: the head's rows given; the attempt's start taken, or a
 // whole state asked for; the request goes on. Ready or loading its shard: what it waits for is looked at; that pulled
 // for by name, a dead end found (Pulling). Loading, what the first step from the start needs is waited for
-// (NodeRequest::first_step_missing): whether the start can go on is known while the shard loads, not once it has the
+// (first_step_missing): whether the start can go on is known while the shard loads, not once it has the
 // start. Ready with no state (the start's checkpoint pulled): the head's input of a step whose partial sum of the head
 // it promised is waited for (its rows are of no state: head_input_missing), else the token of that step waits for
 // this node's rows until it holds a state
 void Node::tick_request(NodeRequest &c)
 {
 	if (membership_.ready()) {
-		head_next(c);
+		computing_.head_next(c);
 		take_start(c);
 		bulk_pulling_.ask_state(c);
 		if (c.state.held())
@@ -371,8 +380,30 @@ void Node::woken(uint64_t t)
 void Node::wait_ends(NodeRequest &c)
 {
 	const uint64_t now = clock_.now();
-	c.wait.wait_ends(now, set, c.incoming);
+	c.wait.wait_ends(now, set, c.values);
 	c.asked.wait_changed();
+}
+
+// For the trace (DeclareFailed, HeardAgain), every tick: the nodes it heard from and takes to have failed (Contacts::
+// there), and each request's client, of which it has heard nothing for gone_ms (as it takes the client's role over)
+void Node::judged(uint64_t now)
+{
+	auto judge = [&](uint32_t req, uint64_t attempt, int of, bool failed) {
+		const std::pair<uint32_t, int> k{ req, req ? -1 : of };
+		if (failed == (failed_.count(k) > 0))
+			return;
+		if (failed)
+			failed_.insert(k);
+		else
+			failed_.erase(k);
+		log.transition(failed ? "DeclareFailed" : "HeardAgain", req, attempt, "of=%d", of);
+	};
+	for (int n = 0; n < lay.N; n++)
+		if (n != id && contacts_.of(n).heard)
+			judge(0, 0, n, !contacts_.there(n, now));
+	for (const auto &[k, c] : requests_)
+		if (!c.over)
+			judge(k, c.attempt, c.clients.last_heard(), now - c.clients.last() > ms_ns(set.gone_ms));
 }
 
 // the state goes: what it waited for, and what it heard of how far the others are in this state's steps

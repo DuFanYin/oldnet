@@ -10,7 +10,7 @@
 #include <map>
 #include <memory>
 
-#include "protocol/client/client.h"
+#include "protocol/coordinator/client.h"
 #include "protocol/io.h"
 #include "layout/layout.h"
 #include "protocol/msg.h"

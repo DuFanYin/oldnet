@@ -20,4 +20,41 @@ RequestSteps::RequestSteps(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2
 	start.push_back(m);
 }
 
+// ---- RequestShape: what a node knows of a request's steps
+
+RequestShape::Fit RequestShape::shape_in(int32_t M, int32_t last)
+{
+	if (M < 1)
+		return Fit::SAME;
+	if (M_ < 1) {
+		M_ = M;
+		last_ = last;
+		return Fit::NEW;
+	}
+	return M_ != M || last_ != last ? Fit::WRONG : Fit::SAME;
+}
+
+RequestShape::Taken RequestShape::take(Request &&r, int n_ctx)
+{
+	Taken t;
+	if (n_ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > n_ctx) {	// it would not fit in the state
+		t.fits = false;
+		t.first_too_long = !too_long_;
+		too_long_ = true;
+		return t;
+	}
+	if (!has_req) {
+		steps = RequestSteps((int)r.prompt.size(), r.chunk_len);
+		t.M = steps.M();
+		t.last = steps.M() + r.n_gen - 2;
+		t.fit = shape_in(t.M, t.last);
+		req = std::move(r);
+		has_req = true;
+	} else
+		req.tokens = std::move(r.tokens);
+	t.tokens = std::move(req.tokens);
+	req.tokens.clear();
+	return t;
+}
+
 }	// namespace protocol

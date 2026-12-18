@@ -5,8 +5,3 @@
 add_library(model STATIC gguf_model.cpp weights.cpp hparams.cpp model.cpp step/stage_plan.cpp tables.cpp step/inputs.cpp
             step/graph.cpp step/subgraph.cpp run/graph_cache.cpp run/runner.cpp run/row_reader.cpp)
 target_link_libraries(model PUBLIC ggml ggml-base ggml-cpu)
-
-# model-tests: the model's parts that need no model file (which graphs a Runner keeps, the rows a step reads)
-add_executable(model-tests model_tests.cpp)
-target_link_libraries(model-tests PRIVATE model)
-add_test(NAME model-tests COMMAND model-tests)

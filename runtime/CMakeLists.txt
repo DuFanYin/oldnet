@@ -14,8 +14,3 @@ add_executable(compute-node node/node.cpp)
 target_link_libraries(compute-node PRIVATE node)
 add_executable(requester requester/requester.cpp)
 target_link_libraries(requester PRIVATE runtime)
-
-# runtime-tests: the runtime's parts that need no model
-add_executable(runtime-tests runtime_tests.cpp)
-target_link_libraries(runtime-tests PRIVATE node)
-add_test(NAME runtime-tests COMMAND runtime-tests)

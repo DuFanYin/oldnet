@@ -25,3 +25,13 @@ set(ANY_HOLDER --stages 3 --P 1 --replicas 2 --spares 5 --store 2 --prompt 7 --n
     --fault restart:2@0.5-60 --fault restart:7@0.5-90 --fault "cut:1,10|3@21.1-60" --fault restart:3@120-121
     --fault kill:0@140 --fault kill:6@140 --fault kill:2@150)
 add_test(NAME simulation-any-holder COMMAND simulate ${ANY_HOLDER})
+# every feature that only saves time switched off (docs/protocol.md, Settings): nothing pushed, every value pulled; no
+# slices, no parity, no partial sums kept before their all-reduce, no whole state from a node of the shard, no question
+# through a third node, no catch-up hint, the client asking nobody of a silent node. 3 stages of 2 shards, two nodes a
+# shard, 1% loss, a node down from 8 s to 15 s and another killed at 12 s: the request still ends with the reference's
+# tokens, every shard's state bit for bit, only later
+set(ALL_OFF --stages 3 --P 2 --replicas 2 --spares 2 --store 2 --prompt 12 --n-gen 24 --loss 0.01
+    --set checkpoint_every=4 --set pushers=0 --set slices=off --set parity=off --set early_partials_kb=0
+    --set state_transfer=off --set relay=off --set catch_up_hint=off --set ask_neighbours=off
+    --fault restart:3@8-15 --fault kill:4@12)
+add_test(NAME simulation-all-off COMMAND simulate ${ALL_OFF})

@@ -9,6 +9,8 @@
 #             must be the same as the base's, byte for byte (jobs names the binary: not compared)
 #   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a client
 #             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
+#   specnames the spec's names and the code's: spec/integrated/code.tsv says where each name of Integrated.tla is in
+#             the code, and each symbol it gives is defined there (tests/spec_names.py)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of a topology's config
@@ -119,6 +121,10 @@ if [ $rc -eq 0 ]; then
 else
 	say layers FAIL "exit $rc ($O/layers.out)"
 fi
+
+uv run python tests/spec_names.py > "$O/specnames.out" 2>&1
+rc=$?
+by_rc specnames $rc "$O/specnames.out"
 
 uv run --group lint ruff check > "$O/ruff.out" 2>&1
 rc=$?

@@ -289,7 +289,7 @@ void World::takes_now(int to, Msg &&m)
 	const int from = m.h.src;
 	WorldNode &nd = nodes[lay.device_of(to)];
 	nd.charge(core_cost.in);
-	if (m.h.type == K_RELAY && carried_of(m.h).port) {	// the address of the requester whose message it passes on (FakeNetwork::send)
+	if (m.h.type == K_RELAY && relay_header(m.h).carried.port) {	// the address of the requester whose message it passes on (FakeNetwork::send)
 		const int c = relayed_from(m);
 		if (net.is_endpoint(c) && lay.is_requester(c))
 			nd.requesters_known.insert(c);
@@ -307,7 +307,7 @@ void World::takes_now(int to, Msg &&m)
 		const Msg *assign = nullptr;
 		if (m.h.type == K_ASSIGN)
 			assign = &m;
-		else if (relay_to(m.h) == to && unpack_inner(m.data, inner) && inner.h.type == K_ASSIGN) {
+		else if (relay_header(m.h).to == to && unpack_inner(m.data, inner) && inner.h.type == K_ASSIGN) {
 			assign = &inner;
 			by = inner.h.src;
 		}
@@ -460,6 +460,8 @@ void World::power_off(int n)
 		return;
 	nd.power = Power::off;
 	deaths_at[n] = now;
+	if (trace_file)	// the model's Stop (spec/integrated/Trace.tla): a stop or a cut is judged, not a fault of its own
+		trace(n, "fault=Off node=" + std::to_string(n));
 	shard_at_death[n] = nd.protocol ? nd.protocol->membership().shard() : -1;
 	nd.life++;
 	clients_gone(n);
@@ -481,6 +483,8 @@ void World::restart(int n, bool wiped)
 		return;
 	fault();
 	log("simulation: node " + std::to_string(n) + " restarts" + (wiped ? ", its storage wiped" : ""));
+	if (trace_file)
+		trace(n, "fault=Restart node=" + std::to_string(n) + " wiped=" + (wiped ? "1" : "0"));
 	if (wiped) {	// what the protocol keeps there: its incarnation, its checkpoints (its shards are there again)
 		storages_wiped++;
 		nodes[n].incarnation = 0;

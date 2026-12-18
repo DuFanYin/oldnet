@@ -69,7 +69,9 @@ AnswerWay answer_way(const ReturnPath &asker, const Settings &set, const std::fu
 // m to be passed on to endpoint `to`, in w: a K_RELAY of the endpoint that sends it
 Msg relay_wrap(Msg &&w, int to, const Msg &m)
 {
-	set_relay_to(w.h, to);
+	RelayHeader r;
+	r.to = to;
+	encode(w.h, r);
 	w.h.req_id = m.h.req_id;	// what goes to a client names its request (ClientRoles: a device's clients told apart)
 	w.data = pack_inner(m);
 	return std::move(w);

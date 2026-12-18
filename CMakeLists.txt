@@ -33,7 +33,7 @@ set(CMAKE_BUILD_RPATH ${LLAMA_BIN})
 # every program in build/ itself, whichever directory lists it: the scripts find them there (emulator's BUILD)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-enable_testing()	# ctest: each part's unit tests, and the simulation's scenarios (simulator/CMakeLists.txt)
+enable_testing()	# ctest: the unit tests (tests/CMakeLists.txt), and the simulation's scenarios (simulator/CMakeLists.txt)
 
 # base/: headers only (fatal errors, formatted strings, clocks), for every part; nothing to build. The parts, each
 # after what it uses, and layout/ and device/ after the libraries their files join:
@@ -45,3 +45,4 @@ add_subdirectory(layout)	# how the model is cut across the nodes, and what each 
 add_subdirectory(device)	# the small computer a node stands for, and its time charged: pad-bench
 add_subdirectory(experiments)	# the model against llama.cpp: model-check, dump-ref
 add_subdirectory(emulator)	# the emulator's programs in C
+add_subdirectory(tests)		# the unit tests of every part, apart from the code they test

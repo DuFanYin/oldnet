@@ -52,7 +52,7 @@ static void said_from_bits(RequestStatus &s, uint32_t b)
 	s.over = b & 8;
 }
 
-std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)
+static std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName> &names)
 {
 	WireWriter w;
 	w.put<int32_t>(rec.shard);
@@ -97,7 +97,7 @@ std::vector<char> pack_record(const NodeRecord &rec, const std::vector<ValueName
 	return std::move(w.d);
 }
 
-bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<ValueName> &names)
+static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<ValueName> &names)
 {
 	WireReader r(d);
 	rec.shard = r.get<int32_t>();
@@ -156,7 +156,7 @@ bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vector<Valu
 	return get_names(r, names);
 }
 
-std::vector<char> pack_poll(const PollData &p)
+static std::vector<char> pack_poll(const PollData &p)
 {
 	WireWriter w;
 	w.put<int32_t>(p.place);
@@ -173,7 +173,7 @@ std::vector<char> pack_poll(const PollData &p)
 	return std::move(w.d);
 }
 
-bool unpack_poll(const std::vector<char> &d, PollData &p)
+static bool unpack_poll(const std::vector<char> &d, PollData &p)
 {
 	p = PollData{};
 	WireReader r(d);
@@ -200,20 +200,7 @@ bool unpack_poll(const std::vector<char> &d, PollData &p)
 	return r.ok;
 }
 
-std::vector<char> pack_names(const std::vector<ValueName> &names)
-{
-	WireWriter w;
-	put_names(w, names);
-	return std::move(w.d);
-}
-
-bool unpack_names(const std::vector<char> &d, std::vector<ValueName> &names)
-{
-	WireReader r(d);
-	return get_names(r, names);
-}
-
-std::vector<char> pack_wants(const std::vector<PullItem> &wants)
+static std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 {
 	WireWriter w;
 	w.put<int32_t>((int32_t)wants.size());
@@ -236,7 +223,7 @@ std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 	return std::move(w.d);
 }
 
-bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants)
+static bool unpack_wants(const std::vector<char> &d, std::vector<PullItem> &wants)
 {
 	WireReader r(d);
 	const int32_t k = r.get<int32_t>();
@@ -324,7 +311,7 @@ ShardStayers stayers_of(const std::vector<StayingNode> &goods, const std::vector
 	return out;
 }
 
-std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
+static std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
 {
 	WireWriter w;
 	w.put<int32_t>((int32_t)keep.size());
@@ -337,7 +324,7 @@ std::vector<char> pack_keep(const std::vector<StayingNode> &keep)
 	return std::move(w.d);
 }
 
-bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
+static bool unpack_keep(const std::vector<char> &d, std::vector<StayingNode> &keep)
 {
 	WireReader r(d);
 	const int32_t n = r.get<int32_t>();
@@ -436,7 +423,7 @@ bool hidden_of(const std::vector<char> &d, int32_t T, std::vector<int32_t> &toke
 	return true;
 }
 
-std::vector<char> pack_records_of(const std::vector<RecordOf> &rs)
+static std::vector<char> pack_records_of(const std::vector<RecordOf> &rs)
 {
 	WireWriter w;
 	w.put<int32_t>((int32_t)rs.size());
@@ -449,7 +436,7 @@ std::vector<char> pack_records_of(const std::vector<RecordOf> &rs)
 	return std::move(w.d);
 }
 
-std::vector<RecordOf> unpack_records_of(const std::vector<char> &d)
+static std::vector<RecordOf> unpack_records_of(const std::vector<char> &d)
 {
 	WireReader r(d);
 	const int32_t k = r.get<int32_t>();
@@ -465,7 +452,7 @@ std::vector<RecordOf> unpack_records_of(const std::vector<char> &d)
 	return rs;
 }
 
-std::vector<char> pack_digest(const std::vector<uint64_t> &digests)
+static std::vector<char> pack_digest(const std::vector<uint64_t> &digests)
 {
 	WireWriter w;
 	for (uint64_t g : digests)
@@ -473,7 +460,7 @@ std::vector<char> pack_digest(const std::vector<uint64_t> &digests)
 	return std::move(w.d);
 }
 
-bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t> &digests)
+static bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t> &digests)
 {
 	WireReader r(d);
 	digests.clear();
@@ -485,7 +472,7 @@ bool unpack_digest(const std::vector<char> &d, int groups, std::vector<uint64_t>
 	return true;
 }
 
-std::vector<char> pack_versions(const std::vector<GroupVersions> &gs)
+static std::vector<char> pack_versions(const std::vector<GroupVersions> &gs)
 {
 	WireWriter w;
 	w.put<int32_t>((int32_t)gs.size());
@@ -497,7 +484,7 @@ std::vector<char> pack_versions(const std::vector<GroupVersions> &gs)
 	return std::move(w.d);
 }
 
-bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs)
+static bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersions> &gs)
 {
 	WireReader r(d);
 	gs.clear();
@@ -516,6 +503,198 @@ bool unpack_versions(const std::vector<char> &d, int N, std::vector<GroupVersion
 		gs.push_back(std::move(g));
 	}
 	return true;
+}
+
+// ---- one type a kind of message
+
+// A duration in a header field: 1 + whole milliseconds, 0 when not said (-1). How the milliseconds are rounded is the
+// sender's.
+static int32_t ms_field(int64_t ms)
+{
+	return ms < 0 ? 0 : (int32_t)std::min<int64_t>(ms, INT32_MAX - 1) + 1;
+}
+static int32_t ms_said(int32_t field)
+{
+	return field > 0 ? field - 1 : -1;
+}
+
+// a value's name: flags = kind (0xf) | all-reduce << 4 (0xff0); to = at, the name's slice in its top byte (at < 2^24);
+// step. HEARD as it is; the rest of flags the kind's
+static void put_name(MsgHeader &h, const ValueName &n)
+{
+	h.flags = (uint16_t)((h.flags & HEARD) | n.kind | n.allreduce << 4);
+	h.to = n.at < 0 ? n.at : (int32_t)((uint32_t)(n.at & 0xffffff) | (uint32_t)n.slice << 24);
+	h.step = (uint32_t)n.step;
+}
+
+ValueName name_of(const MsgHeader &h)
+{
+	return ValueName{ (uint8_t)(h.flags & 0xf), (uint8_t)((h.flags >> 4) & 0xff), h.to < 0 ? h.to : h.to & 0xffffff, (int32_t)h.step,
+			  (uint8_t)(h.to < 0 ? 0 : (uint32_t)h.to >> 24) };
+}
+
+void encode(MsgHeader &h, const ValueHeader &v)
+{
+	put_name(h, v.name);
+	h.flags |= (uint16_t)((v.step.final ? FINAL : 0) | (v.step.again ? AGAIN : 0) | (v.in_turn_ms >= 0 ? IN_TURN : 0));
+	h.pos = v.step.pos;
+	h.T = v.step.T;
+	h.aux = v.in_turn_ms >= 0 ? ms_field(v.in_turn_ms) : v.allreduces_done;
+	h.aux2 = v.name.kind == V_TOKEN ? (uint32_t)v.made_in_attempt : (uint32_t)(v.last_stage_step + 1);
+}
+
+ValueHeader value_header(const MsgHeader &h)
+{
+	ValueHeader v;
+	v.name = name_of(h);
+	v.step = ValueStep{ h.pos, h.T, (h.flags & FINAL) != 0, (h.flags & AGAIN) != 0 };
+	if (h.flags & IN_TURN)
+		v.in_turn_ms = ms_said(h.aux);
+	else
+		v.allreduces_done = h.aux;
+	if (v.name.kind == V_TOKEN)
+		v.made_in_attempt = h.aux2 != 0;
+	else
+		v.last_stage_step = (int32_t)h.aux2 - 1;
+	return v;
+}
+
+void encode(MsgHeader &h, const BulkHeader &b)
+{
+	put_name(h, b.name);
+	h.aux = ms_field(b.coming_ms);
+}
+
+BulkHeader bulk_header(const MsgHeader &h)
+{
+	return BulkHeader{ name_of(h), ms_said(h.aux) };
+}
+
+void encode(Msg &m, const PullMsg &p)
+{
+	m.h.aux = ms_field(p.waited_ms);
+	m.data = pack_wants(p.items);
+}
+
+bool decode(const Msg &m, PullMsg &p)
+{
+	p.waited_ms = ms_said(m.h.aux);
+	return unpack_wants(m.data, p.items);
+}
+
+void encode(Msg &m, const RecordMsg &r)
+{
+	m.h.flags = (uint16_t)((m.h.flags & HEARD) | r.why);
+	m.h.step = r.echo;
+	m.h.to = r.refused;
+	m.h.aux = ms_field(r.coming_ms);
+	m.data = pack_record(r.record, r.names);
+}
+
+bool decode(const Msg &m, RecordMsg &r)
+{
+	r.why = (uint16_t)(m.h.flags & ~HEARD);
+	r.echo = m.h.step;
+	r.refused = m.h.to;
+	r.coming_ms = ms_said(m.h.aux);
+	return unpack_record(m.data, r.record, r.names);
+}
+
+void encode(Msg &m, const RecordsOfMsg &r)
+{
+	m.h.flags = (uint16_t)((m.h.flags & HEARD) | REC_OF);
+	m.h.attempt = r.counter_here >= 0 ? (uint64_t)r.counter_here + 1 : 0;
+	m.h.step = r.answers_ready ? 1 : 0;
+	m.data = pack_records_of(r.records);
+}
+
+bool decode(const Msg &m, RecordsOfMsg &r)
+{
+	r.counter_here = m.h.attempt ? (int64_t)std::min<uint64_t>(m.h.attempt - 1, INT64_MAX) : -1;
+	r.answers_ready = m.h.step == 1;
+	r.records = unpack_records_of(m.data);
+	return true;
+}
+
+void encode(Msg &m, const VersionsMsg &v)
+{
+	m.h.flags = (uint16_t)((m.h.flags & HEARD) | (v.answer ? REC_VERSIONS2 : REC_VERSIONS));
+	m.data = pack_versions(v.groups);
+}
+
+bool decode(const Msg &m, int N, VersionsMsg &v)
+{
+	v.answer = (m.h.flags & ~HEARD) == REC_VERSIONS2;
+	return unpack_versions(m.data, N, v.groups);
+}
+
+void encode(Msg &m, const DigestMsg &d)
+{
+	m.h.flags = (uint16_t)((m.h.flags & HEARD) | REC_DIGEST);
+	m.data = pack_digest(d.digests);
+}
+
+bool decode(const Msg &m, int groups, DigestMsg &d)
+{
+	return unpack_digest(m.data, groups, d.digests);
+}
+
+void encode(Msg &m, const PollMsg &p)
+{
+	m.h.step = p.number;
+	m.h.pos = p.common;
+	m.h.aux = p.least_front;
+	m.h.aux2 = (uint32_t)(p.last + 1);
+	m.h.flags = (uint16_t)((m.h.flags & HEARD) | (p.done ? POLL_DONE : 0));
+	m.data = pack_poll(p.data);
+}
+
+bool decode(const Msg &m, PollMsg &p)
+{
+	p.number = m.h.step;
+	p.common = m.h.pos;
+	p.least_front = m.h.aux;
+	p.last = (int32_t)m.h.aux2 - 1;
+	p.done = (m.h.flags & POLL_DONE) != 0;
+	return unpack_poll(m.data, p.data);
+}
+
+void encode(Msg &m, const AssignMsg &a)
+{
+	m.h.to = a.shard;
+	m.h.attempt = a.version;
+	m.h.pos = a.fetch_from;
+	m.data = pack_keep(a.keep);
+}
+
+bool decode(const Msg &m, AssignMsg &a)
+{
+	a.shard = m.h.to;
+	a.version = m.h.attempt;
+	a.fetch_from = m.h.pos;
+	return unpack_keep(m.data, a.keep);
+}
+
+void encode(Msg &m, const StateRequestMsg &r)
+{
+	m.h.step = (uint32_t)r.done;
+}
+
+StateRequestMsg state_request(const Msg &m)
+{
+	return StateRequestMsg{ (int32_t)m.h.step };
+}
+
+void encode(MsgHeader &h, const RelayHeader &r)
+{
+	h.pos = r.to;
+	h.aux = r.carried.port;
+	h.aux2 = r.carried.ipv4;
+}
+
+RelayHeader relay_header(const MsgHeader &h)
+{
+	return RelayHeader{ h.pos, Carried{ h.aux, h.aux2 } };
 }
 
 }	// namespace protocol

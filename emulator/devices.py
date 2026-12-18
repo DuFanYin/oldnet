@@ -51,9 +51,9 @@ single-threaded work, the kernel's taken alike (ghz[1] is the compute's: that th
 duo256m 59.0 us a message in, 25.9 us a datagram out, 6.6 ms a second. A node of long0:128 took 1727 datagrams a
 second and sent 880: 134 ms a second of such work against 116 of compute, as the runtime measured (1.11-1.15), at
 the 0.245 GHz before item 44. The
-plan's core line (core_costs()); the simulator's WorldConfig has the duo256m's (experiments/test_padding.py checks them
-against these). A run with the core not charged (experiments.run --no-core) is measured as p_in, p_out and per_s were:
-its report sets the loops' user CPU against them (experiments.run.report, core_lines).
+plan's core line (core_costs()); the simulator's WorldConfig has the duo256m's (tests/experiments/test_padding.py
+checks them against these). A run with the core not charged (experiments.run --no-core) is measured as p_in, p_out
+and per_s were: its report sets the loops' user CPU against them (experiments.run.report, core_lines).
 
 A socket's buffers are bounded by the device's kernel, not its hardware: net.core.rmem_max and wmem_max, the
 most a process may ask for a socket's receive and send buffer (the kernel counts twice what is asked). They are

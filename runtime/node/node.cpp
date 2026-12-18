@@ -22,6 +22,7 @@
 #include "base/util.h"
 #include "protocol/device/client_roles.h"
 #include "protocol/node/node.h"
+#include "protocol/node/node_checks.h"
 #include "layout/node_budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/node/fetch.h"
@@ -64,7 +65,7 @@ struct StallReport {
 				continue;
 			char buf[640];
 			snprintf(buf, sizeof(buf), "node %d: request %u still for %.1f s at %s", protocol.id, k, (t - since) / 1e9,
-				 protocol.describe_wait(c).c_str());
+				 protocol::describe_wait(c).c_str());
 			net.log(buf);
 		}
 	}
@@ -94,8 +95,8 @@ struct MemoryHigh {
 		told = res;
 		uint64_t kept = 0, pieces = 0;
 		for (const auto &[k, c] : protocol.requests()) {
-			kept += c.kept.bytes();
-			for (const auto &[n, v] : c.incoming.all())
+			kept += c.values.bytes();
+			for (const auto &[n, v] : c.values.all_coming())
 				pieces += v.buf.capacity() + v.parity.capacity() + v.have.capacity() * sizeof(uint64_t);
 		}
 		auto mib = [](uint64_t x) { return x / 1048576.0; };

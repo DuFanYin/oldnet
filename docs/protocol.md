@@ -1,6 +1,6 @@
 # The protocol
 
-This page explains how the nodes keep a request going while nodes die, pause, come back, or are cut off from the network, the request's client among them: the client is a role that one node's device takes on. Every rule is in `protocol/`: a node's in `protocol/node/`, a client's in `protocol/client/`, a device's clients in `protocol/device/`, a requester's in `protocol/requester/` ([What is on a node, and on a client](#what-is-on-a-node-and-on-a-client)). The same code runs in the simulator ([simulation.md](simulation.md)) and in the real processes ([system.md](system.md#code)). What failures cost on 240 nodes is in [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
+This page explains how the nodes keep a request going while nodes die, pause, come back, or are cut off from the network, the request's client among them: the client is a role that one node's device takes on. Every rule is in `protocol/`: a node's in `protocol/node/`, a client's in `protocol/coordinator/`, a device's clients in `protocol/device/`, a requester's in `protocol/requester/` ([The code, layer by layer](#the-code-layer-by-layer)). The same code runs in the simulator ([simulation.md](simulation.md)) and in the real processes ([system.md](system.md#code)). What failures cost on 240 nodes is in [results/runtime-240-nodes.md](results/runtime-240-nodes.md).
 
 The whole protocol rests on four things:
 
@@ -107,7 +107,7 @@ A step waiting at an all-reduce does not hold up another request's step. That is
 
 The node pulls exactly the pieces the evidence says are lost (a bitmap), from one node that has the value. It pulls them as soon as the evidence is in hand, not at its next tick: when the evidence arrives (a piece, something the sender made later, an answer), and when a wait begins with the evidence already there (a node catching up waits for values their pushers passed long ago). If none arrive within `quiet_ms` plus as long as that node's last answer took, it tries the next. A whole value is pulled from the same node once more first, since the pull itself may have been lost.
 
-Of a value of which nothing has arrived, once it has waited long enough (`quiet_ms` for a partial sum, `ask_after_ms` for an input or a token), the node asks; sooner, as soon as nothing of its all-reduce is arriving, once the value is known to have been made, since its push is then behind it (`Pulling::made`: the last stage, or a node making it or of a later stage, has done its step; a node of the stage has its all-reduce's sum; its maker has sent something it made later). That holds of the nodes that push it to this node. In several domains another domain's copy of a shard makes the same values and does not push what goes by multicast here, and it may be any number of all-reduces ahead, so of such a value only what shows that a node pushing it here made it counts: otherwise every node of a domain behind would ask for every such value as soon as it waited for it, and the answers from the domain ahead, telling of the next all-reduce done, would keep it so. One node is asked to send the value (`WANT_ASK`) and the others only to say whether they have it (`WANT_SAY`), so that one copy comes. A node asked about a value it will make but has not yet made gives a **promise**: one word when the value is made, so the asker does not ask again and again. Each node is asked again only when its answer is overdue, backing off up to once a poll period.
+Of a value of which nothing has arrived, once it has waited long enough (`quiet_ms` for a partial sum, `ask_after_ms` for an input or a token), the node asks; sooner, as soon as nothing of its all-reduce is arriving, once the value is known to have been made, since its push is then behind it (`PullTiming::made`: the last stage, or a node making it or of a later stage, has done its step; a node of the stage has its all-reduce's sum; its maker has sent something it made later). That holds of the nodes that push it to this node. In several domains another domain's copy of a shard makes the same values and does not push what goes by multicast here, and it may be any number of all-reduces ahead, so of such a value only what shows that a node pushing it here made it counts: otherwise every node of a domain behind would ask for every such value as soon as it waited for it, and the answers from the domain ahead, telling of the next all-reduce done, would keep it so. One node is asked to send the value (`WANT_ASK`) and the others only to say whether they have it (`WANT_SAY`), so that one copy comes. A node asked about a value it will make but has not yet made gives a **promise**: one word when the value is made, so the asker does not ask again and again. Each node is asked again only when its answer is overdue, backing off up to once a poll period.
 
 A value a node says it has is pulled from it, whatever the value's pusher says: the pusher's "not yet" shows only that the value is not lost. So a slow pusher costs a copy, not the stage's pace.
 
@@ -171,7 +171,7 @@ The attempt goes up by one, and every node that hears of it starts again from th
 
 ## The client's role
 
-A request's client is a role, not a machine of its own. It holds nothing that the nodes lack: every node has the request and its tokens, its attempt, and the common checkpoint as the client told it; the view is made again every period; and what a client remembers beyond that (the assignments under way) costs time when lost, never a wrong token. So any node can become a request's client. It leaves its shard, keeping the shard's weights in memory, and its device holds the client beside its node. Who holds the role is decided in `protocol/succession.h`; the node's side is in `protocol/node/` (`node_records.cpp`, `node.cpp`, `membership.cpp`), the device's in `protocol/device/`.
+A request's client is a role, not a machine of its own. It holds nothing that the nodes lack: every node has the request and its tokens, its attempt, and the common checkpoint as the client told it; the view is made again every period; and what a client remembers beyond that (the assignments under way) costs time when lost, never a wrong token. So any node can become a request's client. It leaves its shard, keeping the shard's weights in memory, and its device holds the client beside its node. Who holds the role is decided in `protocol/succession.h`; the node's side is in `protocol/node/` (`node_records.cpp`, `node.cpp`, `assignment/membership.cpp`), the device's in `protocol/device/`.
 
 ### Endpoints
 
@@ -226,7 +226,7 @@ A node with a usable state gives it, taken between two steps: the state alone. S
 
 ### Checkpoints
 
-Without checkpoints, a recomputed request starts again from the empty state. With them, it starts from the common checkpoint. The node's side is in `protocol/node/node_states.cpp` (with `state_recovery.h` and `stored_checkpoints.h`), the client's in `protocol/client/` (`decisions.h`, `node_view.h` and `client.cpp`).
+Without checkpoints, a recomputed request starts again from the empty state. With them, it starts from the common checkpoint. The node's side is in `protocol/node/node_states.cpp` (with `state_chain.h`, `shard_state.h`, `state_recovery.h`, `checkpoint_replication.h` and `stored_checkpoints.h`), the client's in `protocol/coordinator/` (`decisions.h`, `node_view.h` and `client.cpp`).
 
 - **When.** A checkpoint of a shard is its state after a step. It is taken at the prompt's last step, then every `checkpoint_every` generated tokens, and within the prompt every `checkpoint_every` chunks (`prompt_checkpoints`), at the same steps on every shard.
 - **Where.** A node of the shard takes a snapshot between two steps and keeps it, and the shard's pusher sends copies to the nodes whose storage holds the shard, so that it leaves the shard. Its storage may refuse one when too many wait to be written (`checkpoints_unwritten_max`).
@@ -240,6 +240,23 @@ A checkpoint is read from storage off the node's main loop (`NodeStorage::checkp
 ## Making it fast
 
 None of what follows is needed for correctness. Each part saves time, and most can be switched off to measure how much ([Settings](#settings)).
+
+| part | switch | where in the code |
+|---|---|---|
+| [pieces](#pieces) | — | `pieces.h`; a node's `delivery/transport` sends them, `values/value_store` puts them together |
+| [pushing](#pushing), and pushing to the late | `pushers`, `slice_pushers` | who: `delivery/pushers.h` (by domain: `pushes_to`); sending: `delivery/pushing`; the late: `delivery/late_receivers` |
+| [parity](#parity) | `parity` | `delivery/pushing` (`with_parity`), `pieces.h` |
+| [slices](#slices) | `slices`, `slices_save_ms` | the slices as values: `value_roles`; whether an all-reduce goes in them: `step/computing` (`allreduce_in_slices`); its plan: `step/step_computation` |
+| partial sums kept before their all-reduce | `early_partials_kb` | `step/computing` (`early_room`) |
+| [the output head through partners](#the-output-head-through-partners) | — ([Settings](#settings)) | `layout/model_shard` (the rows), `value_roles` and `layout/layout.h` (`head_from`), `step/step_computation` (`HeadRows`) |
+| [on its way](#on-its-way) | — | `link.h` (the link up), `delivery/transport`, `delivery/bulk_pulling` (a window at a time) |
+| [asking through a third node](#asking-through-a-third-node) | `relay`, `relays`, `direct_both_ways` | `relay.h`, `delivery/transport`, the client's `send` |
+| [a whole state from a node of the shard](#the-whole-state-from-a-node-of-the-same-shard) | `state_transfer`, `catch_up_hint` | `kv_cache/state_transfer`, `delivery/bulk_pulling`, `delivery/pull_serving` |
+| a silent node's neighbours asked | `ask_neighbours` | `coordinator/node_view` |
+| [domains](#domains) | — (the plan's) | `layout/layout.h` |
+| [requests in their prompt at once](#requests-in-their-prompt-at-once) | `prompts_at_once` | `node/prompt_admission` |
+
+Paths are under `protocol/`, and a node's under `protocol/node/`, but for `layout/`.
 
 ### Pieces
 
@@ -306,96 +323,130 @@ Two rules follow (`layout/layout.h`):
 
 A prompt's chunk is the most a node holds for a request. Stage 0 starts a request's first step only while fewer than `prompts_at_once` earlier requests are in their prompt, in an order every node shares: when the requester sent the request, then the request's number. A node that started a later request and then finds an earlier one waiting gives the later one back, if no node has started it yet. A request recomputed from a checkpoint within its prompt has no first step to start in its new attempt and goes on, so a node may then have one more in its prompt than `prompts_at_once`.
 
-## What is on a node, and on a client
+## The code, layer by layer
 
-The code follows the nouns of this page. It has three kinds of code:
+The code is a tree whose folders are the protocol's layers. `protocol/` holds the parties: a node (`node/`), a request's client (`coordinator/`), the clients a device holds beside its node (`device/`), a requester (`requester/`); its root holds what they share. A node is in layers by the concepts of this page, a folder each, from the lowest; a file includes only the files of its own layer and of the layers below it, and `tests/layers.py` checks that it does. Reading `protocol/node/` from the bottom up is reading this page: the evidence, the shard a node serves, a value's life, the state chain, a step computed, the client's role a node takes over, getting values there, and the loop that hands each event to them.
 
-- A **thing** holds its own state, which only its own methods change, and draws its conclusions from it. A request's things read only what they are given, and send, log and count nothing.
-- A **rule** holds no state. It reads and writes a request's things, and sends what it decides.
-- The **core** takes each event and calls the things and rules in order. It holds a request's life and the work that spans several things: a value taken, a step begun and done, a state taken.
+The specification (`spec/integrated/`) names the same things. `spec/integrated/code.tsv` gives the place in this tree of each of its actions and definitions, one for each party that draws it, and `tests/spec_names.py` checks that each place is there; the trace names each transition by the specification's action ([simulation.md](simulation.md)).
 
-`tests/layers.py` keeps them in one line: a file includes only the files below it, so a thing reads only what is below it, and the rules and the core are on top.
+A few rules keep the layers so:
 
-What the code does is seven things, and that line groups a node's files by them (`ORDER` in `tests/layers.py`, a comment to each group):
+- A unit holds its own state, which only its own methods change, and draws its conclusions from it. A request's units read only what they are given, and send, log and count nothing.
+- A conclusion that reads several of a request's units belongs to the layer that holds them, as a function of what that layer sees of the request: the state chain's (`KvCacheRequest`, `state_chain.h`: where the state comes from, `works_from`, `start_source`, `fetching`, `takes_state`; the checkpoints it keeps, `checkpoints_kept`); computing's (`StepRequest`, `computing.h`: what the request waits for, `wanted`); and the whole request as a node has it, with how it is delivered (`NodeRequest`, `node_request.h`).
+- A layer's rules are classes of their own that hold no state. What one layer concludes that another acts on goes back to the loop, which acts on it in its order.
+- What a request's units and the rules read of the node they read through one `NodeFacts`, made once with the node, whose fields follow it.
+- A fact that follows from one unit's state as it changes is kept by that unit's transitions (how far the last stage is, kept by `PeerRecords` as the records come, never lower in an attempt when one goes, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold, the least step of one and the stages of those the node made, kept by `ValueStore` as values come and go, since every event measures them and a walk would grow with what a node keeps; the plan of the all-reduce being computed, made by `StepComputation` where the all-reduce's shape is set, and which of the values it gathers are kept and their bytes, kept by `ValueStore` as values come and go for the names the plan gives it when it is made (`StepComputation`'s transitions are given the values kept), since every value that comes reads them; how far each sender of a value coming in pieces has passed, kept by `IncomingValue` as its pieces come); a fact that takes work across units is worked out where a conclusion uses it, not ahead for every caller.
+- A unit or a rule holds only the references it uses, and a function makes one decision.
 
-1. **Names**: what a value is, who makes it, who takes it, what stands for it; the messages (`msg.h`, `ValueRoles`, the layout).
-2. **A value's life on a node**: wanted, coming, kept, dropped; a dead end (`ValueWait`, `IncomingValues`, `KeptValues`, `StoredCheckpoints`, `Pulling`, `PullServing`).
-3. **Getting there**: who pushes, pieces and parity, the link's pace, asking through a third node, a whole state given, what came straight from whom and where each value went (`Transport`, `pushers.h`, `Pushing`, `BulkPulling`, `StateTransfer`, `PeerArrivals`, `ValueDestinations`, `relay.h`). A push is a hint: what is right depends on none of it, only on what gets there.
-4. **The state chain**: a shard's state after step i - 1 and step i's input make step i; where a state comes from; checkpoints (`ShardState`, `StepComputation`, `StateRecovery`, `Checkpointing`).
-5. **Evidence**: a node's own record, the others' records, who heard whom, how far each is (`OwnRecord`, `Directory`, `Contacts`, `PeerRecords`).
-6. **Where a node is**: its shard, and who holds a request's client (`Membership`, `RequestClients`, `succession.h`).
-7. **Decisions**: the client's view, Assign, Recompute (`protocol/client/`).
+### `protocol/`: what the parties share
 
-The dependencies go one way: names at the bottom; evidence uses names; where a node is uses evidence; getting there uses evidence (whom to ask, through whom); a value's life uses evidence and getting there; the state chain uses values; the decisions reach the nodes only by messages.
+The values' graph (`value_roles.h`, `ValueRoles`): who makes each value, who takes it, the forms it is waited for in, what stands for it, and who pushes it to whom; the variants that make a step faster (slices, the output head through partners, a pusher in each domain) are known here only. How a request is cut into steps (`request_steps.h`); the messages, one type for each kind (`msg.h`); the settings, with a switch for each part that only saves time (`settings.h`); who holds a request's client (`succession.h`); the tokens collected, the client's and the requester's (`collected_tokens.h`); the checkpoints a recomputation may start from (`common_checkpoint.h`); the one order (`order.h`); pieces, a link and asking through a third node, a node's and a client's alike (`pieces.h`, `link.h`, `relay.h`); what the protocol asks of its surroundings (`io.h`); and the trace's lines (`trace.h`). Every file is listed in [system.md](system.md#protocol-what-the-actors-share).
 
-Three more rules keep them so. A thing's conclusions read its own state; a conclusion that reads several of a request's things is the request's own (`NodeRequest`'s). What a request's things and the rules read of the node they read through one `NodeFacts`, made once with the node, whose fields follow it. A fact that follows from one thing's state as it changes is kept by that thing's transitions (how far the last stage is, kept by `PeerRecords` as the records come, never lower in an attempt when one goes, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold, the least step of one and the stages of those the node made, kept by `KeptValues` as values come and go, since every event measures them and a walk would grow with what a node keeps; the plan of the all-reduce being computed, made by `StepComputation` where the all-reduce's shape is set, and which of the values it gathers are kept and their bytes, kept by `KeptValues` as values come and go for the names the plan gives it when it is made (`StepComputation`'s transitions are given the values kept), since every value that comes reads them; how far each sender of a value coming in pieces has passed, kept by `IncomingValue` as its pieces come); a fact that takes work across things is worked out where a conclusion uses it, not ahead for every caller. A thing or a rule holds only the references it uses, and a function makes one decision.
+### `protocol/node/`: a node, from the lowest layer
 
-**A node's own things**, one each (`protocol/node/`):
+A unit is the node's (one on the node), a request's (one for each request the node knows), or a rule (no state of its own).
 
-| thing | code | what it is |
+**`base/`: its clock and log.**
+
+| unit | kind | what it is |
 |---|---|---|
-| membership | `Membership` | where the node is: its shard (none while its device holds a client) and whether it is ready; the shard whose weights it has and their phase (loading, loaded, or a home shard that failed to load waiting to load again); the clients its device holds; its incarnation; loading a shard; an assignment's checks; whether it can be spared for a client's role. It reads no request: the core hands it the usable states its checks need |
-| directory | `Directory` | the others' records it has, and the exchange that keeps every node's directory alike |
-| contacts | `Contacts` | when each node and client was last heard from, and sent to |
-| transport | `Transport` | a message on its way: whole, in pieces, through a third node, at the pace of the node's link |
-| checkpoints stored | `StoredCheckpoints` | the checkpoints its storage holds, and those being read |
-| clock | `NodeClock` | now, and the earliest time something is due |
-| the node's facts | `NodeFacts` | what a request's things and the rules read of the node: its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts; the one order in which nodes are asked. `Membership` makes it |
-| log and counts | `NodeLog`, `NodeCounts` | what the node writes and what it counts |
-| prompts at once | `PromptAdmission` | how many requests stage 0 lets into their prompt at once |
-| a value's roles | `ValueRoles` | who makes each value, who pushes it to whom, what each shard takes: from the value's name and the layout |
-| its own record | `OwnRecord` | what the node says of itself, from where it is and from each request, and its telling: every poll period to its neighbours (and, of the values it made on a stage it left, to that stage's nodes and the next's), to a node that became ready, in answer to a client's poll; a "no" to a pull carries it too. Above a request's things (it reads each request), below the rules (which say "no" with it) |
+| `NodeClock` | the node's | now, and the earliest time something is due |
+| `NodeLog`, `NodeCounts` | the node's | what the node writes, its lines of the trace, and what it counts |
 
-**A request's things on a node**, one each per request. `NodeRequest` holds them, and draws the conclusions that read several of them: where the state comes from (`start_source`, `fetching`, `takes_state`), what the request waits for (`wanted`), and the checkpoints it keeps (`checkpoints_kept`: the common checkpoint as its client told it, and the attempt's start). Who pushes what to whom, and whether a node is catching up, read a request's things too, but are of getting there, not of what the request needs: they are functions of their own (`pushers.h`: `pushes_by_record`, `pushes_to`, `pushed_by`, `pusher_of`, `catching_up`), which only what is changed for speed changes.
+**`membership/`: the evidence** ([Records and the directory](#records-and-the-directory), [Evidence](#evidence)).
 
-| thing | code | what it is |
+| unit | kind | what it is |
 |---|---|---|
-| the request's shape | `RequestShape` | the request, and how it is cut into steps: the prompt's steps and the last step |
-| the shard's state | `ShardState` | the state the compute side holds, after which step, whether it is catching up, and the snapshot of it being taken (one at a time, for a checkpoint or for a whole state) |
-| the step being computed | `StepComputation` | the step on the compute side and its all-reduces (`AllreducePlan`) |
-| the head's rows | `HeadRows` | on a stage before the last, the head's rows it computes for the last stage |
-| values kept | `KeptValues` | the values and tokens it made or took, and how long each stays (the window); the bytes they hold, and the stages of those it made; of each value, where it went from this node (`ValueDestinations`) |
-| values coming | `IncomingValues` | values coming in pieces: what came of each, and what is lost |
-| the wait | `ValueWait` | what the request waits for (each a `MissingValue`), and a value's pieces pulled node by node (`PiecePull`) |
-| nodes asked | `AskedPeers` | whom it asked in this wait, and how they answered |
-| the others' records | `PeerRecords` | the others' records of the request, how far the last stage is, and the least of the shards' fronts as the client's polls tell it |
-| what came straight | `PeerArrivals` | what came straight from the others: how far each has made, this stage's all-reduces told, who asked for a state |
-| its clients | `RequestClients` | when a client of the request was last heard of, here or through other nodes (the age a node's messages pass on, and the request's expiry), and the clients heard here; the node's place in the order of succession, and when it takes the client's role over |
-| promises | `Promises` | the nodes told they will hear when a value is made |
-| receivers shown late | `LateReceivers` | the nodes a push did not reach, pushed to as late |
-| recovering a state | `StateRecovery` | where its state comes from: the attempt's start, its own checkpoint or one it pulls, and whom it pulls it from (the holders it was told of) |
-| checkpointing | `Checkpointing` | the checkpoint being taken, and the copies pushed to its storers |
-| state transfer | `StateTransfer` | a whole state given to a node of its shard, both sides: who asked it of this node and what it gave; when this node asked for one, whom, and the one said to be on its way |
+| `Directory` | the node's | the others' records it has, and the exchange that keeps every node's directory alike |
+| `Contacts` | the node's | when each node and client was last heard from, and sent to |
+| `NodeFacts` | the node's | what a request's units and the rules read of the node: its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts; the one order in which nodes are asked. `Membership` makes it |
+| `PeerRecords` | a request's | the others' records of the request, how far the last stage is, and the least of the shards' fronts as the client's polls tell it |
+| `PeerArrivals` | a request's | what came straight from the others: how far each has made, this stage's all-reduces told, who asked for a state |
+| `RequestClients` | a request's | when a client of the request was last heard of, here or through other nodes (the age a node's messages pass on, and the request's expiry), and the clients heard here; the node's place in the order of succession, and when it takes the client's role over |
 
-**The rules and the core:**
+**`assignment/`: the shard it serves** ([What each party holds](#what-each-party-holds), [Assign](#assign)).
 
-| | code | what it does |
+| unit | kind | what it is |
 |---|---|---|
-| pushing | `Pushing` | sends what the node made to those who will need it, unasked, with parity and in slices; a checkpoint's copies to its storers |
-| serving pulls | `PullServing` | answers a pull: the value or its pieces, the node's record, a promise; gives a whole state |
-| pulling | `Pulling` | asks for the values a request waits for, in the one order |
-| pulling in bulk | `BulkPulling` | asks for a checkpoint's or a whole state's pieces a window at a time, at the node's pace; whom a checkpoint is asked of; asks the nodes of its shard for a whole state |
-| the node | `Node` | the core (`node.h`); its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
-| the node's invariants | `NodeChecks` | what must hold of a node after every event, checked by whoever drives it (the simulation, the tests); it reads the node and decides nothing |
+| `Membership` | the node's | where the node is: its shard (none while its device holds a client) and whether it is ready; the shard whose weights it has and their phase (loading, loaded, or a home shard that failed to load waiting to load again); the clients its device holds; its incarnation; loading a shard; an assignment's checks; whether it can be spared for a client's role. It reads no request: the loop hands it the usable states its checks need |
 
-**A client's things** (`protocol/client/`):
+**`values/`: a value's life** ([Values](#values)).
 
-| thing | code | what it is |
+| unit | kind | what it is |
 |---|---|---|
-| the client | `Client` | the core: polls, collects the tokens and hands them on to the requester, makes the two decisions, sends |
-| the nodes | `NodeView` | each node's newest record (`ViewEntry`) and when it was last heard of; from them, the least of the shards' fronts and the last stage's step |
-| the view | `View` | a period's view: the newest records of the nodes that are there, and when it was taken, as of which a node is gone or quiet |
-| polling | `PollSchedule` | when each node is polled, and the holders of the attempt's start the polls tell |
-| the shard summary | `ShardSummary` | each period's summary of the shards from its view, on which Recompute decides: which are stuck and still needed, what is written where, and the common checkpoint |
-| assignments | `Assignments` | the assignments sent and the fetches started, and whom to send where |
+| `ValueStore` | a request's | each value, from the first that is known of it to its going, in one place that drops it: what is here whole (the values and tokens it made or took, and how long each stays, the window; the bytes they hold, and the stages of those it made; where each went from this node, `ValueDestinations`), and what is exchanged of it with the others (`ValueExchange`: what came of it in pieces and what is lost; the answers to this node's pulls of it, `MissingValue`; its pieces pulled node by node, `PiecePull`; the node asked for it; the nodes promised it) |
+| `dead_end.h` | rule | whether a value waited for is at a dead end: every node that can have it has answered, none with it, and its shard is past it ([Pulling a missing value](#pulling-a-missing-value)); and whether the checkpoint pulled to start from is |
+
+**`kv_cache/`: the state chain** ([Where a shard's state comes from](#where-a-shards-state-comes-from)).
+
+| unit | kind | what it is |
+|---|---|---|
+| `StoredCheckpoints` | the node's | the checkpoints its storage holds, and those being read |
+| `ValueWait` | a request's | what the request waits for and since when, and whether it is stuck |
+| `ShardState` | a request's | the state the compute side holds, after which step, whether it is catching up, and the snapshot of it being taken (one at a time, for a checkpoint or for a whole state); which checkpoint it saves |
+| `StateRecovery` | a request's | where its state comes from: the attempt's start, its own checkpoint or one it pulls, and whom it pulls it from (the holders it was told of) |
+| `StateChain` | rule | the attempt's start taken, a checkpoint restored as the state, a checkpoint saved and kept, the common checkpoint heard, the checkpoints a recomputation can no longer start from dropped |
+| `StateTransfer` | a request's | a whole state given to a node of its shard, both sides: who asked it of this node and what it gave; when this node asked for one, whom, and the one said to be on its way |
+
+**`step/`: a step computed.**
+
+| unit | kind | what it is |
+|---|---|---|
+| `StepComputation` | a request's | the step on the compute side and its all-reduces (`AllreducePlan`) |
+| `HeadRows` | a request's | on a stage before the last, the head's rows it computes for the last stage |
+| `Computing` | rule | the request taken, a step begun on its state and input, its all-reduces gathered, summed and handed on, the head's rows, a step done |
+
+**`request/`: the client's role** ([The client's role](#the-clients-role)).
+
+| unit | kind | what it is |
+|---|---|---|
+| `ClientRole` | rule | whether the node takes its request's client's role over, what its client starts from, of whom it pulls a request it lacks, whether its client yields |
+
+**`delivery/`: getting there** ([Pulling a missing value](#pulling-a-missing-value), [Making it fast](#making-it-fast)). A push is a hint: what is right depends on none of it, only on what gets there.
+
+| unit | kind | what it is |
+|---|---|---|
+| `Transport` | the node's | a message on its way: whole, in pieces, through a third node, at the pace of the node's link |
+| `LateReceivers` | a request's | the nodes a push did not reach, pushed to as late |
+| `AskedPeers` | a request's | whom it asked in this wait and how they answered, whether everyone who can have it was asked and has had the time to answer |
+| `CheckpointReplication` | a request's | a checkpoint's copies pushed to its storers off the shard |
+| `NodeRequest` | a request's | the request as the node has it: every layer's units, and how it is delivered |
+| `pushers.h` | rule | who pushes what a shard makes, and whether a node is catching up (`pushes_by_record`, `pushes_to`, `pushed_by`, `pusher_of`, `catching_up`): the pushers push by it and the takers wait by it, and only what is changed for speed changes it |
+| `OwnRecord` | the node's | what the node says of itself, from where it is and from each request, and to whom: every poll period its neighbours (and, of the values it made on a stage it left, that stage's nodes and the next's), a node that became ready, a client whose poll it answers; a "no" to a pull carries it too. It sends nothing: the telling is the records exchanged (`RecordExchange`). Above a request's units (it reads each request), below the rules (which say "no" with it) |
+| `Pushing` | rule | sends what the node made to those who will need it, unasked, with parity and in slices; a checkpoint's copies to its storers |
+| `PullServing` | rule | answers a pull: the value or its pieces, a checkpoint the storage holds, the node's record, a promise; gives a whole state |
+| `BulkPulling` | rule | asks for a checkpoint's or a whole state's pieces a window at a time, at the node's pace; whom a checkpoint is asked of; asks the nodes of its shard for a whole state |
+| `PullTiming` | rule | by the evidence of where a value waited for is (made, lost, still coming), whether it is pulled now |
+| `Pulling` | rule | asks for the values a request waits for, in the one order; a dead end by the answers |
+| `RecordExchange` | rule | this node's record told, the directory's anti-entropy, the records a node that became ready is told, a record learned into the directory |
+
+**The root: the loop.**
+
+| unit | kind | what it is |
+|---|---|---|
+| `PromptAdmission` | the node's | how many requests stage 0 lets into their prompt at once |
+| `Node` | the node's | the loop (`node.h`): each event's calls to the layers, in order, and the trace of the transitions it makes; its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the client's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
+| `NodeChecks` | rule | what must hold of a node after every event, checked by whoever drives it (the simulation, the tests); it reads the node and decides nothing |
+
+### `protocol/coordinator/`: a request's client
+
+In layers too: its view of the nodes, the two decisions, then the client itself.
+
+| unit | kind | what it is |
+|---|---|---|
+| `NodeView` | the client's | each node's newest record (`ViewEntry`) and when it was last heard of |
+| `View` | the client's | a period's view: the newest records of the nodes that are there, and when it was taken, as of which a node is gone or quiet |
+| `PollSchedule` | the client's | when each node is polled, and the holders of the attempt's start the polls tell |
+| `decisions.h` | rule | of a period's view: the greatest attempt, the last stage's step, the least of the shards' fronts (`greatest_attempt`, `last_step`, `least_front`) |
+| `ShardSummary` | the client's | each period's summary of the shards from its view, on which Recompute decides: which are stuck and still needed, what is written where, and the common checkpoint |
+| `Assignments` | the client's | the assignments sent and the fetches started, and whom to send where |
+| `Client` | the client's | the loop: polls, collects the tokens and hands them on to the requester, makes the two decisions, sends |
 
 **A device's clients** (`protocol/device/`): `ClientRoles`, the clients a device holds beside its node. It makes one when its node takes a role over, gives each the messages to the client endpoint of its request, and ends one when it is done or when its node yields. The node asks it only through `ClientRoleHost` (`protocol/io.h`), so a node's code and a client's still include nothing of each other.
 
 **A requester** (`protocol/requester/`): `Requester`, which sends the request to every node, takes the tokens, and pulls those it lacks.
 
-**Shared** (`protocol/`): who holds a request's client (`succession.h`: the order, the places, the poll round), the tokens collected, the client's and the requester's (`CollectedTokens`: the tokens by number, and when each came), and the checkpoints a recomputation may start from, a node's and the client's alike (`common_checkpoint.h`: `CheckpointsKept`).
-
-"On its way" is not a thing of its own: the sender's side is its link up (and a checkpoint being read), the taker's is where the taker waits for it (the missing value, the value coming, the state it recovers).
+"On its way" is not a unit of its own: the sender's side is its link up (and a checkpoint being read), the taker's is where the taker waits for it (the missing value, the value coming, the state it recovers).
 
 ## Settings
 
@@ -434,5 +485,10 @@ The features below are on by default. Each can be switched off to measure what i
 | `direct_both_ways` | send directly only while the endpoint says it hears back |
 | `assign_guard` | a node checks an assignment before leaving its shard |
 | `ask_neighbours` | the client asks a silent node's neighbours whether they hear it |
+| `slices` | an all-reduce goes in slices where they save time (`slices_save_ms`) |
+| `parity` | a value in pieces pushed to a node from one pusher alone is followed by its parity |
+| `catch_up_hint` | a node that has waited a poll period while another of its shard is farther on asks for that one's whole state |
+
+With all of them off, `pushers` 0 (every value pulled) and `early_partials_kb` 0, every request still ends with the reference's tokens, bit for bit, only later: ctest's `simulation-all-off` runs a request so through faults. The output head through partners has no switch: every shard holds rows of the head (`layout/model_shard.h`), so a step without partners would need either the rows on the last stage alone or an all-reduce across every shard at once, each a change of the compute side, not a part of the protocol left out.
 
 Some numbers come from the network and the device, not from the settings (`Link` in `protocol/link.h`, from the plan): `link_mbit`, a node's link speed each way (100 when not given); `datagram_max`, the most data bytes in one datagram (1200: one IP packet within an MTU of 1500); `link_delay_ms`, one way from one node to another (0.4 when not given: two access links of 0.2 ms); and what the device's core spends taking in a datagram and sending one (the `core` line's first two; none when the core is not charged). `experiments.run` writes them from the emulated device and network; `simulate` takes its links' rate from `--rate-mbit`, twice a link's delay, and its core's costs.

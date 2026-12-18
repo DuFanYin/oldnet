@@ -90,8 +90,11 @@ struct PieceRun {
 				continue;
 			MsgHeader g = h;
 			g.part = (uint32_t)n << 16 | (uint32_t)i;
-			if (i == 0 && in_turn)
-				set_in_turn(g, in_turn_ms);
+			if (i == 0 && in_turn) {
+				ValueHeader v = value_header(g);
+				v.in_turn_ms = (int64_t)std::min<uint64_t>(in_turn_ms, INT32_MAX);
+				encode(g, v);
+			}
 			const size_t a = (size_t)i * max;
 			f(g, data->data() + a, std::min(data->size() - a, max));
 		}

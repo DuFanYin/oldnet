@@ -74,7 +74,7 @@ A run prints what its nodes did (`counts:`), its messages by kind (`messages:`),
 
 A run that did not finish says where each request is waiting.
 
-The trace (`--trace FILE`) is for following a run step by step. Each line is a time in seconds, an endpoint, a kind and its fields as `key=value`. The kinds are `place` (where a node is: its weights' phase, the clients it holds, its shard, ready), `request` (a request known on a node, a new attempt, over, expired), `state` (a request's state taken, forgotten, started empty, a step done), `dead-end`, `client-role` (taken over, yielded, done), and a client's `assign` and `recompute`. Tracing changes nothing in the run.
+The trace (`--trace FILE`) is for following a run step by step, and for checking it against the specification (`spec/integrated/`). It begins with a header: `# layout`, `# settings` and a `# request` line for each request. Each line after it is a time in seconds and an endpoint, then `key=value` fields: a fault the simulation made (`fault=Off`, `fault=Restart` with `wiped`), or one transition of the protocol's state. A transition's `action` is the specification's (`MakePart`, `MakeSum`, `Finish`, `Follow`, `TakeStart`, `CatchUp`, `Save`, `Take`, `Snapshot`, `Drop`, `CanProgress`, `DeclareFailed`, `HeardAgain`, `CollectToken`, `Advance`, `Recompute`, `Assign`, `TakeOver`, `StepDown`, `PullRequest`) or, for what the specification does not have, a verb and a noun of the code's (`LearnRequest`, `EndRequest`, `ExpireRequest`, `LoseKvCache`, `GiveBackRequest`, `DeclareDeadEnd`, `UpdatePlacement`, `EndClientRole`, `SendAssignment`); then `node`, the endpoint that made it, `req` and `attempt`, the request and the attempt that endpoint follows (a node's own transition has neither), and the action's fields. A value is named `kind:at:step`, then its all-reduce for a partial sum or a sum, and its slice for a slice of one (`protocol/trace.h`). Tracing changes nothing in the run.
 
 ### The judge
 
@@ -109,10 +109,11 @@ Some come with a twin that switches a feature off and must recompute, or pays ot
 
 Five break something on purpose, and each must be reported: clients that recompute too soon or never, a compute side that never yields, a node's states changed, and a network where no pull arrives (`--no-pulls`).
 
-`ctest` runs the scenarios as `simulation-suite`. Two more ctest targets:
+`ctest` runs the scenarios as `simulation-suite`. Three more ctest targets:
 
 - `simulation-net` (`simulate --check-net`) checks the simulated links on messages sent by hand, with no protocol running: ordering at switches, ordering on connections, the timing of pieces and bundles, the share of pieces that get through at 5% loss, and TCP's repair of lost segments.
 - `simulation-any-holder` is one run in which a node holds the only checkpoint of a shard it does not normally store, the common checkpoint. Once the shard's nodes are gone, the new node finds the empty state at a dead end, the client recomputes from the common checkpoint and tells the new node about that holder, and the new node pulls the checkpoint from it.
+- `simulation-all-off` is one run with every feature that only saves time switched off ([protocol.md](protocol.md#settings)): nothing pushed, every value pulled, no slices, no parity, no partial sums kept before their all-reduce, no whole state from another node of the shard, no question through a third node. Three stages of two shards, two nodes a shard, 1% loss, one node down for a while and another killed: the request must still end with the reference's tokens and every shard's state bit for bit, only later. It is what shows that the rules are right without what makes them fast.
 
 ## The odds a layout survives
 

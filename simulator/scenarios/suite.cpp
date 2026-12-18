@@ -1,5 +1,6 @@
 // simulate's scenarios (--suite).
 #include <cstdio>
+#include <filesystem>
 
 #include "protocol/succession.h"
 #include "simulator/simulate.h"
@@ -395,6 +396,10 @@ int suite(const SimulateOptions &base)
 		o.set.chunks_kept = 1;
 		if (!parse(o, s.args))
 			return 2;
+		if (!base.trace.empty()) {
+			std::filesystem::create_directories(base.trace);
+			o.trace = base.trace + "/" + std::string(s.name).substr(0, std::string(s.name).find(' ')) + ".trace";
+		}
 		const RunResult r = run(o, o.seed, false);
 		std::string miss;
 		if (s.must) {		// broken on purpose: the problem must be there

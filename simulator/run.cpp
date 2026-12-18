@@ -2,7 +2,9 @@
 // results.
 #include <algorithm>
 #include <cstdio>
+#include <numeric>
 
+#include "protocol/succession.h"
 #include "simulator/simulate.h"
 
 using namespace base;
@@ -76,11 +78,29 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	sim.verbose = o.verbose && print;
 	sim.checks = o.checks;
 	std::unique_ptr<FILE, int (*)(FILE *)> trace(nullptr, fclose);
-	if (!o.trace.empty() && print) {
+	if (!o.trace.empty()) {
 		trace.reset(fopen(o.trace.c_str(), "a"));
 		sim.trace_file = trace.get();
-		if (trace)
+		if (trace) {
+			// what a trace's check (spec/integrated/trace.py) takes as the model's constants: the layout, the settings
+			// the window and the checkpoints follow from, and each request's steps
 			fprintf(trace.get(), "# seed %llu\n", (unsigned long long)seed);
+			fprintf(trace.get(), "# layout G=%d P=%d N=%d\n", sim.lay.G, sim.lay.P, sim.lay.N);
+			fprintf(trace.get(), "# settings steps_kept=%d chunks_kept=%d checkpoint_every=%d prompt_checkpoints=%d\n",
+				sim.set.steps_kept, sim.set.chunks_kept, sim.set.checkpoint_every, (int)sim.set.prompt_checkpoints);
+			for (const auto &[id, ref] : sim.refs) {
+				fprintf(trace.get(), "# request req=%u prompt_steps=%d gen=%d steps=%d\n", id, ref.steps.M(), ref.n_gen,
+					ref.last() + 1);
+				std::vector<int> order(sim.lay.N);	// the nodes in the request's order of succession
+				std::iota(order.begin(), order.end(), 0);
+				std::sort(order.begin(), order.end(),
+					  [id = id](int a, int b) { return protocol::succession_before(id, a, b); });
+				std::string s;
+				for (int n : order)
+					s += (s.empty() ? "" : ",") + std::to_string(n);
+				fprintf(trace.get(), "# order req=%u nodes=%s\n", id, s.c_str());
+			}
+		}
 	}
 	Judge judge(sim, o.judge, [o, seed] { return build(o, seed); });
 	sim.watcher = &judge;

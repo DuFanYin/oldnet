@@ -133,7 +133,7 @@ std::vector<std::string> Judge::verify() const
 						// neither went on nor found its dead end
 						snprintf(buf, sizeof(buf), "node %d (shard %d): request %u not at attempt %llu step %d but at %s", n,
 							 nd.protocol->membership().shard(), k, (unsigned long long)attempt_count(attempt[k]), want,
-							 nd.protocol->describe_wait(*c).c_str());
+							 protocol::describe_wait(*c).c_str());
 					else
 						snprintf(buf, sizeof(buf), "node %d (shard %d): has not heard of request %u", n, nd.protocol->membership().shard(), k);
 					bad.push_back(buf);
@@ -175,7 +175,7 @@ std::vector<std::string> Judge::let_go() const
 					what = "not let go";
 			} else if (c.state.held() || c.computing.on())
 				what = "let go, a state still held";
-			else if (c.kept.size() != 0)
+			else if (c.values.size() != 0)
 				what = "let go, values still kept";
 			else if (nd.protocol->checkpoints().of(k))
 				what = "let go, checkpoints still kept";

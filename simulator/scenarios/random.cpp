@@ -8,6 +8,7 @@
 // every seed.
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 
 #include "protocol/succession.h"
 #include "simulator/simulate.h"
@@ -259,7 +260,11 @@ int random_runs(const SimulateOptions &base)
 	std::map<std::string, int> why, on;
 	std::vector<double> pauses, firsts;
 	for (int seed = base.first; seed < base.first + base.random; seed++) {
-		const SimulateOptions o = drawn(base, seed);
+		SimulateOptions o = drawn(base, seed);
+		if (!base.trace.empty()) {
+			std::filesystem::create_directories(base.trace);
+			o.trace = base.trace + "/" + std::to_string(seed) + ".trace";
+		}
 		for (const std::string &f : o.faults)
 			on[f.substr(0, f.find_first_of(":@"))]++;
 		on["dup"] += o.net.dup > 0;

@@ -36,11 +36,17 @@ struct Settings {
 	// sums (allreduce_ms, allreduce_in_slices; negative: also where they take longer, to test; one no saving
 	// reaches: every partial sum whole to the whole stage)
 	double slices_save_ms = 0;
+	bool slices = true;		// ... (false: every partial sum whole, the slices' saving whatever it is)
 	double trip_ms = 20;		// a value a node had none of, pulled this long after it was computed
 					// (and after the node began to wait for it): the push did not reach that node (Pushing to the late)
 	double expire_s = 600;		// a request no client asked about this long is dropped
 	bool state_transfer = true;	// the features that can be switched off
 	bool relay = true;
+	bool parity = true;		// a value in pieces pushed to a node nobody else pushes it to is followed by
+					// its parity (Pushing::with_parity; false: never, a lost piece pulled)
+	bool catch_up_hint = true;	// a node that has waited a poll period while a node of its shard is farther on
+					// asks for that one's whole state (StateTransfer::lags; false: only a node whose
+					// state cannot go on asks)
 	int relays = 4;			// nodes a question is also sent through, to a node not heard from (a
 					// large answer: one, Transport::relay_for)
 	bool assign_guard = true;		// Assign's node side: a node checks an assignment before it leaves its shard

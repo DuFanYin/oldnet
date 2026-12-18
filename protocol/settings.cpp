@@ -47,7 +47,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = (int)v;
 			return true;
 		}
-	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "assign_guard", &s.assign_guard },
+	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "parity", &s.parity },
+			    B{ "catch_up_hint", &s.catch_up_hint }, B{ "slices", &s.slices }, B{ "assign_guard", &s.assign_guard },
 			    B{ "direct_both_ways", &s.direct_both_ways }, B{ "ask_neighbours", &s.ask_neighbours },
 			    B{ "prompt_checkpoints", &s.prompt_checkpoints } })
 		if (name == d.n) {

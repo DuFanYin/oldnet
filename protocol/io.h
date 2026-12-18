@@ -182,7 +182,7 @@ inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
 // The cap holds the copies coming to a node too: a storer takes a copy pushed to it only if its storage has room for it
 // after what waits and the copies coming (NodeStorage::checkpoint_room), so a link slower than the checkpoints come
 // also keeps fewer copies, not more memory. And a pusher keeps the bytes of at most this many of its checkpoints for
-// its copies at once (Checkpointing::copy_begins): the newest's round, and the one before for a storer still taking it.
+// its copies at once (CheckpointReplication::copy_begins): the newest's round, and the one before for a storer still taking it.
 constexpr int CHECKPOINTS_GIVEN_MOST = 2;
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
