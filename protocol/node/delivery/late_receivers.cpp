@@ -1,4 +1,4 @@
-// The nodes and clients pushed to as late (late_receivers.h).
+// The nodes and coordinators pushed to as late (late_receivers.h).
 #include "protocol/node/delivery/late_receivers.h"
 
 #include <algorithm>

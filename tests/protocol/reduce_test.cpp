@@ -21,7 +21,7 @@ float word(const std::vector<char> &b, size_t i)
 }	// namespace
 
 // an all-reduce's arithmetic (protocol/reduce.h)
-void test_reduce()
+TEST(reduce)
 {
 	std::string why;
 	// in rank order, each added to the sum so far: 1 + 1e8 rounds to 1e8, so the first word is 0; the
@@ -68,25 +68,25 @@ void test_reduce()
 	}
 	// the head's: the highest logit, the lowest token of equals, whatever their order; a partner's partial sum is its
 	// rows' best and then its stages' shards', one after another
-	auto best = [](int32_t token, float logit) { return best_bytes(BestToken{ token, logit }); };
-	s = best_of({ best(7, 1), best(8, 3), best(9, 3) }, why);
-	CHECK(s == best(8, 3));
-	CHECK(best_of({ best(9, 3), best(8, 3), best(7, 1) }, why) == best(8, 3));
+	auto argmax = [](int32_t token, float logit) { return argmax_bytes(LocalArgmax{ token, logit }); };
+	s = argmax_of({ argmax(7, 1), argmax(8, 3), argmax(9, 3) }, why);
+	CHECK(s == argmax(8, 3));
+	CHECK(argmax_of({ argmax(9, 3), argmax(8, 3), argmax(7, 1) }, why) == argmax(8, 3));
 	auto cat = [](std::vector<std::vector<char>> bs) {
 		std::vector<char> o;
 		for (const auto &b : bs)
 			o.insert(o.end(), b.begin(), b.end());
 		return o;
 	};
-	const std::vector<char> partner = cat({ best(50, 2), best(3, 4), best(9, 4) });
-	CHECK(best_of({ partner, best(60, 1) }, why) == best(3, 4));
-	CHECK(best_of({ best(60, 1), partner, best(2, 4) }, why) == best(2, 4) && why.empty());
+	const std::vector<char> partner = cat({ argmax(50, 2), argmax(3, 4), argmax(9, 4) });
+	CHECK(argmax_of({ partner, argmax(60, 1) }, why) == argmax(3, 4));
+	CHECK(argmax_of({ argmax(60, 1), partner, argmax(2, 4) }, why) == argmax(2, 4) && why.empty());
 	// fewer bytes than are added, what is added not of floats, the head's not of bests of 8 bytes: none, and why
 	CHECK(reduce_floats({ floats({ 1 }), floats({ 1, 2 }) }, 8, why).empty() && !why.empty());
 	why.clear();
 	CHECK(reduce_floats({ floats({ 1, 2 }), floats({ 1, 2 }) }, 6, why).empty() && !why.empty());
 	why.clear();
-	CHECK(best_of({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, why).empty() && !why.empty());
+	CHECK(argmax_of({ floats({ 1, 2, 3 }), floats({ 1, 2, 3 }) }, why).empty() && !why.empty());
 	why.clear();
-	CHECK(reduce_floats({}, 0, why).empty() && best_of({}, why).empty() && why.empty());
+	CHECK(reduce_floats({}, 0, why).empty() && argmax_of({}, why).empty() && why.empty());
 }

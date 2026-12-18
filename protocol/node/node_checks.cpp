@@ -1,74 +1,94 @@
 // The node's invariants (node_checks.h).
 #include "protocol/node/node_checks.h"
 
-#include <cstdio>
+#include <format>
+#include <iterator>
 
 namespace protocol {
 
+NodeFacts facts_of(const Node &n)
+{
+	const Assignment &m = n.assignment();
+	NodeFacts f;
+	f.id = n.id;
+	f.home = n.layout.home(n.id);
+	f.ready = m.ready();
+	f.weights_phase = m.weights_phase();
+	f.shard = m.shard();
+	f.weights = m.weights();
+	f.coordinators = m.coordinators();
+	for (const auto &[r, c] : n.requests())
+		f.requests[r] = NodeFacts::Request{ c.shape.has_request(), c.attempt, c.peers.low_watermark(), c.over, c.kv_cache.held(),
+						    c.kv_cache.done(), c.computing.on(), c.computing.step(), c.wait.values().size(),
+						    c.values.size(), !c.values.none_incoming(), c.kv_cache.catching_up(), c.kv_cache.caught_up() };
+	return f;
+}
+
 std::vector<std::string> NodeChecks::check(const Node &n)
 {
-	std::vector<std::string> bad;
 	if (!n.clock().started())
-		return bad;
-	char buf[240];
-	auto say = [&](const char *fmt, auto... a) {
-		int k = snprintf(buf, sizeof(buf), "node %d: invariant: ", n.id);
-		snprintf(buf + k, sizeof(buf) - k, fmt, a...);
-		bad.push_back(buf);
+		return {};
+	return check(facts_of(n));
+}
+
+std::vector<std::string> NodeChecks::check(const NodeFacts &f)
+{
+	std::vector<std::string> bad;
+	auto say = [&]<class... A>(std::format_string<A...> fmt, A &&...a) {
+		std::string line = std::format("node {}: invariant: ", f.id);
+		std::format_to(std::back_inserter(line), fmt, std::forward<A>(a)...);
+		bad.push_back(line);
 	};
-	using Weights = Membership::Weights;
-	const Membership &m = n.membership();
-	// Where it is: ready only on weights loaded, and not while its device holds a client; on no shard exactly while it
+	using Weights = Assignment::Weights;
+	const bool holds_coordinators = !f.coordinators.empty();
+	// Where it is: ready only on weights loaded, and not while its device holds a coordinator; on no shard exactly while it
 	// holds one; waiting to load again only its home shard
-	if (m.ready() && (m.weights_phase() != Weights::LOADED || m.holds_clients()))
-		say("ready with its weights %s, holding %zu clients", m.weights_phase() == Weights::LOADED ? "loaded" : "not loaded",
-		    m.clients().size());
-	if ((m.shard() < 0) != m.holds_clients())
-		say("on shard %d, holding %zu clients", m.shard(), m.clients().size());
-	if (m.weights_phase() == Weights::RETRY && m.weights() != n.lay.home(n.id))
-		say("waits to load shard %d again, not its home shard %d", m.weights(), n.lay.home(n.id));
-	// the client's role: a request it holds the client of is known here, the request itself with it
-	for (uint32_t r : m.clients()) {
-		auto it = n.requests().find(r);
-		if (it == n.requests().end() || !it->second.shape.has_request())
-			say("holds the client of request %u, which it %s", r, it == n.requests().end() ? "does not know" : "lacks");
+	if (f.ready && (f.weights_phase != Weights::loaded || holds_coordinators))
+		say("ready with its weights {}, holding {} coordinators", f.weights_phase == Weights::loaded ? "loaded" : "not loaded",
+		    f.coordinators.size());
+	if ((f.shard < 0) != holds_coordinators)
+		say("on shard {}, holding {} coordinators", f.shard, f.coordinators.size());
+	if (f.weights_phase == Weights::retry && f.weights != f.home)
+		say("waits to load shard {} again, not its home shard {}", f.weights, f.home);
+	// the coordinator's role: a request it holds the coordinator of is known here, the request itself with it
+	for (uint32_t r : f.coordinators) {
+		auto it = f.requests.find(r);
+		if (it == f.requests.end() || !it->second.has_request)
+			say("holds the coordinator of request {}, which it {}", r, it == f.requests.end() ? "does not know" : "lacks");
 	}
 	for (auto it = seen.begin(); it != seen.end();)
-		it = n.requests().count(it->first) ? std::next(it) : seen.erase(it);
-	for (const auto &[r, c] : n.requests()) {
-		// a request's attempt only grows; its window (Window: the least front its client told) is never below the
-		// attempt's start, and in an attempt never goes back (Keep drops what is before it)
-		const int32_t start = attempt_start(c.attempt), window = c.peers.least_front();
+		it = f.requests.count(it->first) ? std::next(it) : seen.erase(it);
+	for (const auto &[r, c] : f.requests) {
+		// a request's attempt only grows; its low watermark (LowWatermark: the greatest lowest progress its coordinator told)
+		// is never below the attempt's start, and in an attempt never goes back (Retain drops what is before it)
+		const int32_t start = attempt_start(c.attempt), low_watermark = c.low_watermark;
 		auto a = seen.find(r);
 		if (a != seen.end() && c.attempt < a->second.attempt)
-			say("request %u: attempt %llu after %llu", r, (unsigned long long)c.attempt,
-			    (unsigned long long)a->second.attempt);
-		if (window < start)
-			say("request %u: window %d before the attempt's start %d", r, window, start);
-		if (a != seen.end() && c.attempt == a->second.attempt && window < a->second.window)
-			say("request %u: window %d after %d in attempt %llu", r, window, a->second.window,
-			    (unsigned long long)c.attempt);
-		seen[r] = Seen{ c.attempt, window };
-		// over: its state gone, no step computed, nothing waited for; of its values only the tokens stay (its other
-		// clients may pull them), and none is coming
-		if (c.over && (c.state.held() || c.computing.on() || !c.wait.values().empty()))
-			say("request %u is over, yet holds a state (%d), computes (%d) or waits (%zu)", r, c.state.held(), c.computing.on(),
-			    c.wait.values().size());
-		if (c.over && (c.values.size() || !c.values.none_coming()))
-			say("request %u is over, yet holds %zu values or has one coming (%d)", r, c.values.size(),
-			    !c.values.none_coming());
-		// a state only on a node ready on its shard, and not before the attempt's start (TakeStart, CatchUp: the
-		// start's or later); a step computed only on it, the one after the state's
-		if (c.state.held() && !m.ready())
-			say("request %u: holds a state after step %d, not ready", r, c.state.done());
-		if (c.state.held() && c.state.done() < start)
-			say("request %u: holds a state after step %d, before the attempt's start %d", r, c.state.done(), start);
-		if (c.computing.on() && (!m.ready() || !c.state.held() || c.computing.step() != c.state.done() + 1))
-			say("request %u: computes step %d, ready %d, its state %s after step %d", r, c.computing.step(), m.ready(),
-			    c.state.held() ? "held" : "not held", c.state.done());
+			say("request {}: attempt {} after {}", r, c.attempt, a->second.attempt);
+		if (low_watermark < start)
+			say("request {}: low watermark {} before the attempt's start {}", r, low_watermark, start);
+		if (a != seen.end() && c.attempt == a->second.attempt && low_watermark < a->second.low_watermark)
+			say("request {}: low watermark {} after {} in attempt {}", r, low_watermark, a->second.low_watermark, c.attempt);
+		seen[r] = Seen{ c.attempt, low_watermark };
+		// over: its KV cache gone, no step computed, nothing waited for; of its values only the tokens stay (its other
+		// coordinators may pull them), and none is coming
+		if (c.over && (c.kv_cache_held || c.computing || c.waits))
+			say("request {} is over, yet holds a KV cache ({:d}), computes ({:d}) or waits ({})", r, c.kv_cache_held, c.computing,
+			    c.waits);
+		if (c.over && (c.values || c.incoming))
+			say("request {} is over, yet holds {} values or has one incoming ({:d})", r, c.values, c.incoming);
+		// a KV cache only on a node ready on its shard, and not before the attempt's start (TakeStart, CatchUp: the
+		// start's or later); a step computed only on it, the one after the KV cache's
+		if (c.kv_cache_held && !f.ready)
+			say("request {}: holds a KV cache after step {}, not ready", r, c.kv_cache_done);
+		if (c.kv_cache_held && c.kv_cache_done < start)
+			say("request {}: holds a KV cache after step {}, before the attempt's start {}", r, c.kv_cache_done, start);
+		if (c.computing && (!f.ready || !c.kv_cache_held || c.computing_step != c.kv_cache_done + 1))
+			say("request {}: computes step {}, ready {:d}, its KV cache {} after step {}", r, c.computing_step, f.ready,
+			    c.kv_cache_held ? "held" : "not held", c.kv_cache_done);
 		// caught up only after catching up
-		if (c.state.caught_up() && !c.state.catching_up())
-			say("request %u: caught up, not catching up", r);
+		if (c.caught_up && !c.catching_up)
+			say("request {}: caught up, not catching up", r);
 	}
 	return bad;
 }
@@ -77,27 +97,23 @@ std::string describe_wait(const NodeRequest &c)
 {
 	std::string w;
 	for (const ValueName &b : c.wait.values()) {
-		char one[64];
 		if (b.slice)	// a slice: its number after the all-reduce's
-			snprintf(one, sizeof(one), " %d.%d:%d@%d/%d[", b.kind, b.allreduce, b.slice - 1, b.at, b.step);
+			std::format_to(std::back_inserter(w), " {}.{}:{}@{}/{}[", b.kind, b.allreduce, b.slice - 1, b.at, b.step);
 		else
-			snprintf(one, sizeof(one), " %d.%d@%d/%d[", b.kind, b.allreduce, b.at, b.step);
-		w += one;
+			std::format_to(std::back_inserter(w), " {}.{}@{}/{}[", b.kind, b.allreduce, b.at, b.step);
 		if (const MissingValue *no = c.values.missing(b))
 			for (const auto &[x, a] : no->answers)
-				w += std::to_string(x) + ":" + std::to_string((int)a) + " ";
+				std::format_to(std::back_inserter(w), "{}:{} ", x, (int)a);
 		w += "]";
 		if (w.size() > 300) {
 			w += " ...";
 			break;
 		}
 	}
-	char buf[512];
-	snprintf(buf, sizeof(buf), "attempt %llu step %d%s (%s%s%s, all-reduce %d, last stage at %d, waits for%s)",
-		 (unsigned long long)attempt_count(c.attempt), c.state.done(), c.state.held() ? "" : " (no state)",
-		 c.computing.on() ? "computing" : "between steps", c.asked.wide() ? ", pulling from everyone" : "", c.wait.stuck() ? ", at a dead end" : "",
-		 c.computing.allreduce(), c.peers.top(c.attempt), w.c_str());
-	return buf;
+	return std::format("attempt {} step {}{} ({}{}{}, all-reduce {}, last stage at {}, waits for{})", attempt_count(c.attempt),
+			   c.kv_cache.done(), c.kv_cache.held() ? "" : " (no KV cache)", c.computing.on() ? "computing" : "between steps",
+			   c.asked.wide() ? ", pulling from everyone" : "", c.wait.lost() ? ", at a lost value" : "", c.computing.allreduce(),
+			   c.peers.last_stage_progress(c.attempt), w);
 }
 
 }	// namespace protocol

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from emulator.devices import DEVICES, HOST_CORE_US, HOST_REF_GHZ, host_clock, padding_lines
+from emulator.devices import DEVICES, HOST_REF_GHZ, core_costs, host_clock, padding_lines
 from emulator.stats import parse_list
 from experiments.run import cli
 from experiments.run.placement import default_cpus
@@ -50,7 +50,7 @@ class Options(unittest.TestCase):
     def cpus(self, args):
         a = cli.options(self.ARGS + args, checking=False)
         with (mock.patch("emulator.cgroup.limits", return_value=("0-7,32-39", None)),
-              mock.patch("emulator.cpus.topology", side_effect=lambda cs: {c: host64()[c] for c in cs})):
+              mock.patch("emulator.cpus.ccd_and_core_of", side_effect=lambda cs: {c: host64()[c] for c in cs})):
             cli.cpus_of(a)
         return a
 
@@ -87,7 +87,7 @@ class Options(unittest.TestCase):
                 cli.faults([bad], 8)
 
 
-class Device(unittest.TestCase):
+class DeviceSpec(unittest.TestCase):
     """the device's numbers a node is charged by come from emulator/devices.py through the plan's lines"""
 
     def test_lines(self):
@@ -121,24 +121,29 @@ class Device(unittest.TestCase):
         self.assertEqual(host_clock([0], Path(tempfile.mkdtemp())), (HOST_REF_GHZ, False))
 
     def test_simulator_core(self):
-        """the simulator's device core (simulator/world/world_environment.h, WorldConfig) is the duo256m's: HOST_CORE_US
-        times its single-threaded factor, us"""
-        text = (Path(__file__).resolve().parents[2] / "simulator" / "world" / "world_environment.h").read_text()
-        got = re.search(r"double core_in_us = ([\d.]+), core_out_us = ([\d.]+), core_per_s_us = ([\d.]+);", text)
+        """the C++'s duo256m (device/spec.h, duo256m(): the simulation's device and the tests') is the one here: its
+        core's costs as a run's plan has them (core_costs, ns), its memory's bandwidth, its cache and its storage"""
+        text = (Path(__file__).resolve().parents[2] / "device" / "spec.h").read_text()
+        text = text[text.index("inline DeviceSpec duo256m()"):]
+        got = re.search(r"\.core = \{ (\d+), (\d+), (\d+) \}", text)
         self.assertIsNotNone(got)
-        h, f = HOST_CORE_US, DEVICES["duo256m"].cpu[1]
-        want = ((h["p_in"] + h["k_in"]) * f, (h["p_out"] + h["k_out"]) * f, h["per_s"] * f)
-        for g, w in zip(got.groups(), want, strict=True):
-            self.assertAlmostEqual(float(g), w, places=6)
-        gbs = re.search(r"double mem_gbs = ([\d.]+);", text)
+        self.assertEqual(list(got.groups()), [f"{x:.0f}" for x in core_costs("duo256m", 1)])
+        gbs = re.search(r"\.gbs = ([\d.]+)", text)
         self.assertIsNotNone(gbs)
         self.assertEqual(float(gbs.group(1)), DEVICES["duo256m"].mem_bw)
+        cache = re.search(r"\.cache = (\d+) \* 1024", text)
+        self.assertIsNotNone(cache)
+        self.assertEqual(int(cache.group(1)), DEVICES["duo256m"].cache_kib)
+        storage = re.search(r"\.storage = \{ ([\d.]+), ([\d.]+) \}", text)
+        self.assertIsNotNone(storage)
+        self.assertEqual([float(x) for x in storage.groups()],
+                         [DEVICES["duo256m"].storage_mbs, DEVICES["duo256m"].storage_ms])
 
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
         a = cli.options(self.ARGS + args, checking=False)
         place = mock.Mock(multicast="1 0", pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1",
-                          domain=lambda i: None)
+                          rack=lambda i: None)
         with tempfile.TemporaryDirectory() as d:
             return (Path(d) / cli.write_plan(a, Path(d), place, 0).name).read_text().splitlines()
 
@@ -165,7 +170,7 @@ class Device(unittest.TestCase):
         origin (the budget's) says nothing of it"""
         a = cli.options(self.ARGS + ["--dilation", "2"], checking=False)
         place = mock.Mock(multicast="1 0", pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1",
-                          domain=lambda i: None)
+                          rack=lambda i: None)
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("dilation 2", cli.plan_lines(a, Path(d), place, 5))
             self.assertFalse([x for x in cli.plan_lines(a, Path(d), place, 0) if x.startswith("dilation")])
@@ -177,18 +182,18 @@ class Device(unittest.TestCase):
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it
-        up with no resctrl group and a burner on each thread (resctrl stays for nodes not padded, the baseline)"""
+        up with no resctrl group and a burner on each thread (resctrl must_stay for nodes not padded, the baseline)"""
         from emulator import lifecycle
         from experiments.run import procs
         a = cli.options(self.ARGS, checking=False)
         a.cpus = "1-23"
         seen = []
 
-        def topo_of(cfg):
+        def cluster_of(cfg):
             seen.append(cfg)
             raise lifecycle.RefusedError("enough")
 
-        with mock.patch("emulator.lifecycle.topo_of", side_effect=topo_of), self.assertRaises(SystemExit):
+        with mock.patch("emulator.lifecycle.cluster_of", side_effect=cluster_of), self.assertRaises(SystemExit):
             with procs.place_of(a, None, None):
                 pass
         self.assertEqual(seen[0]["emulation"], {"dilation": 1, "rdt": False, "burn": True})

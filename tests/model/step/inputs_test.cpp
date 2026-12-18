@@ -1,7 +1,6 @@
 // Tests of the rows a step reads of the tables (model/step/inputs.h).
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -14,10 +13,10 @@
 #include <vector>
 
 #include "tests/model/harness.h"
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 #include "ggml-cpu.h"
-#include "layout/layer_costs.h"
+#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
@@ -25,7 +24,6 @@
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
 
-using namespace base;
 using namespace model;
 
 // PLE n-grams of up to 3 tokens, 2 heads each of 2- and 3-grams, token 2 the end of a text
@@ -45,7 +43,7 @@ static Hparams ple_hparams()
 // A token's rows: its n-gram with the tokens before it, cut at the text's start and at an end of text
 // before it (the rest of the n-gram taken as ends of text), the products xor-ed, per head modulo its
 // vocabulary plus its offset. Worked by hand.
-void test_ple_rows()
+TEST(ple_rows)
 {
 	const Hparams hp = ple_hparams();
 	const std::vector<int32_t> toks = { 4, 5, 2, 9 };
@@ -65,24 +63,24 @@ void test_ple_rows()
 
 // The rows each table is read at: the step's tokens for the embeddings, their n-grams for the PLE table,
 // only for the tables this node reads
-void test_step_rows()
+TEST(step_rows)
 {
 	const Hparams hp = ple_hparams();
 	const std::vector<int32_t> toks = { 4, 5, 2, 9 };
-	TableInfo tables[TAB_N];
-	tables[TAB_EMBD].there = tables[TAB_PLE].there = true;
+	TableInfo tables[tab_n];
+	tables[tab_embd].there = tables[tab_ple].there = true;
 	StepRows r;
 	step_rows(hp, tables, toks, 3, r);
 	std::vector<int32_t> ple;
 	ple_rows(hp, toks, 3, ple);
-	CHECK(r.ids[TAB_EMBD] == std::vector<int32_t>({ 5, 2, 9 }));
-	CHECK(r.ids[TAB_PLE] == ple && ple.size() == 12);
-	tables[TAB_PLE].there = false;
+	CHECK(r.ids[tab_embd] == std::vector<int32_t>({ 5, 2, 9 }));
+	CHECK(r.ids[tab_ple] == ple && ple.size() == 12);
+	tables[tab_ple].there = false;
 	step_rows(hp, tables, toks, 1, r);
-	CHECK(r.ids[TAB_EMBD] == std::vector<int32_t>({ 9 }) && r.ids[TAB_PLE].empty());
-	tables[TAB_EMBD].there = false;
-	tables[TAB_PLE].there = true;
+	CHECK(r.ids[tab_embd] == std::vector<int32_t>({ 9 }) && r.ids[tab_ple].empty());
+	tables[tab_embd].there = false;
+	tables[tab_ple].there = true;
 	step_rows(hp, tables, toks, 1, r);
 	ple_rows(hp, toks, 1, ple);
-	CHECK(r.ids[TAB_EMBD].empty() && r.ids[TAB_PLE] == ple);
+	CHECK(r.ids[tab_embd].empty() && r.ids[tab_ple] == ple);
 }

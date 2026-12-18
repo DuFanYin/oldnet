@@ -1047,7 +1047,7 @@ L 744.191898 260.599219
    </g>
   </g>
   <g id="text_38">
-   <text style="font-size: 7.5px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #666666" x="859.68" y="311.122828" transform="rotate(-0 859.68 311.122828)">computed, analysis/survival_odds.py (S = 224 shards, ring storage; calib-baseline-81-g88066c5)</text>
+   <text style="font-size: 7.5px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #666666" x="859.68" y="311.122828" transform="rotate(-0 859.68 311.122828)">computed, survival-odds (S = 224 shards, ring storage; 383f113)</text>
   </g>
  </g>
  <defs>

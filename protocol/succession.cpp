@@ -26,30 +26,30 @@ std::vector<int32_t> succession_places(uint32_t req, const std::vector<char> &sp
 	return out;
 }
 
-int32_t layout_place(const Layout &lay, uint32_t req, int n)
+int32_t layout_place(const Layout &layout, uint32_t req, int n)
 {
 	int32_t place = 0;
-	for (int x = lay.S; x < lay.N; x++)
+	for (int x = layout.S; x < layout.N; x++)
 		if (x != n && succession_before(req, x, n))
 			place++;
 	return place;
 }
 
-int layout_first_client(const Layout &lay, uint32_t req)
+int layout_first_coordinator(const Layout &layout, uint32_t req)
 {
 	int first = -1;
-	for (int x = lay.S; x < lay.N; x++)
+	for (int x = layout.S; x < layout.N; x++)
 		if (first < 0 || succession_before(req, x, first))
 			first = x;
 	return first;
 }
 
-uint64_t poll_round_ns(const Layout &lay, const Link &link, const Settings &set)
+uint64_t poll_round_ns(const Layout &layout, const Link &link, const Settings &set)
 {
 	// a poll's data with one token in it (PollData): place, the tokens' first and count, one token, no nodes asked of,
-	// no holders
-	constexpr uint64_t POLL_DATA = 6 * 4;
-	const uint64_t sends = (uint64_t)lay.N * ((uint64_t)(link.core_out_us * 1000) + link.ns(POLL_DATA));
+	// no locations
+	constexpr uint64_t poll_data = 6 * 4;
+	const uint64_t sends = (uint64_t)layout.N * (link.core.out + link.ns(poll_data));
 	return ms_ns(set.tick_ms) + 2 * sends + (uint64_t)(link.delay_ms * 1e6);
 }
 

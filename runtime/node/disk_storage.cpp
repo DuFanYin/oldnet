@@ -9,13 +9,14 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <fstream>
+#include <stdexcept>
 
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "runtime/net.h"
 
-using namespace base;
+using namespace device;
 using namespace protocol;
 
 namespace runtime {
@@ -79,8 +80,8 @@ static bool is_tmp(const std::string &name)
 	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
-DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, StorageSpec storage_)
-	: storage(storage_)
+DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, SharedDevice &shared_)
+	: shared(shared_)
 {
 	dir = run_dir + "/n" + std::to_string(id);
 	mkdir(run_dir.c_str(), 0755);
@@ -93,7 +94,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	incarnation++;
 	const std::string s = std::to_string(incarnation) + "\n";
 	if (!write_whole(dir + "/incarnation", s.data(), s.size()))
-		die("cannot write %s/incarnation", dir.c_str());
+		throw std::runtime_error(std::format("cannot write {}/incarnation", dir));
 	std::ifstream f(dir + "/stores");
 	if (f) {
 		int q;
@@ -104,7 +105,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	// the checkpoints held, with when each was put there (on this host's clock: its age only matters); a
 	// write that a kill cut short goes
 	if (DIR *d = opendir((dir + "/checkpoints").c_str())) {
-		const uint64_t now = now_ns();
+		const uint64_t now = device_ns();
 		timespec wall;
 		clock_gettime(CLOCK_REALTIME, &wall);
 		const uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
@@ -140,7 +141,7 @@ void DiskStorage::set_stores(const std::set<int> &s)
 	for (int q : s)
 		text += std::to_string(q) + "\n";
 	if (!write_whole(dir + "/stores", text.data(), text.size()))
-		die("cannot write %s/stores", dir.c_str());
+		throw std::runtime_error(std::format("cannot write {}/stores", dir));
 }
 
 std::set<int> DiskStorage::shards() const
@@ -173,15 +174,15 @@ DiskStorage::~DiskStorage()
 		writer.join();
 }
 
-std::string DiskStorage::checkpoint_path(uint32_t req_id, int shard, int32_t step) const
+std::string DiskStorage::checkpoint_path(uint32_t request_id, int shard, int32_t step) const
 {
-	return dir + "/checkpoints/" + std::to_string(req_id) + "_" + std::to_string(shard) + "_" + std::to_string(step);
+	return dir + "/checkpoints/" + std::to_string(request_id) + "_" + std::to_string(shard) + "_" + std::to_string(step);
 }
 
-bool DiskStorage::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::vector<char> &&data)
+bool DiskStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&data)
 {
 	auto d = std::make_shared<const std::vector<char>>(std::move(data));
-	const std::string p = checkpoint_path(req_id, shard, step);
+	const std::string p = checkpoint_path(request_id, shard, step);
 	{
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
@@ -191,22 +192,22 @@ bool DiskStorage::checkpoint_put(uint32_t req_id, int shard, int32_t step, std::
 		const uint64_t id = ++next_id;
 		unwritten[p] = { id, d };
 		unwritten_bytes = others + d->size();
-		ops.push_back(StorageOp{ id, p, d, req_id, shard, step });
+		ops.push_back(StorageOp{ id, p, d, request_id, shard, step });
 	}
 	wcv.notify_one();
 	return true;
 }
 
-bool DiskStorage::checkpoint_room(size_t coming, size_t bytes) const
+bool DiskStorage::checkpoint_room(size_t incoming, size_t bytes) const
 {
 	std::lock_guard<std::mutex> g(wmu);
-	const size_t before = unwritten_bytes + coming;
+	const size_t before = unwritten_bytes + incoming;
 	return before == 0 || before + bytes <= max_unwritten;
 }
 
-void DiskStorage::checkpoint_read(uint32_t req_id, int shard, int32_t step)
+void DiskStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
 {
-	const std::string p = checkpoint_path(req_id, shard, step);
+	const std::string p = checkpoint_path(request_id, shard, step);
 	std::shared_ptr<const std::vector<char>> mem;
 	{
 		std::lock_guard<std::mutex> g(wmu);
@@ -214,37 +215,25 @@ void DiskStorage::checkpoint_read(uint32_t req_id, int shard, int32_t step)
 		if (it != unwritten.end())
 			mem = it->second.second;
 		else
-			reads.push_back(StorageRead{ req_id, shard, step });
+			reads.push_back(StorageRead{ request_id, shard, step });
 	}
 	if (!mem) {
 		wcv.notify_one();
 		return;
 	}
 	if (read_done)		// not written yet: from memory
-		read_done(req_id, shard, step, true, std::vector<char>(*mem));
+		read_done(request_id, shard, step, true, std::vector<char>(*mem));
 }
 
-void DiskStorage::at_rate(uint64_t t0, size_t bytes) const
+bool DiskStorage::until_or_end(uint64_t until)
 {
-	if (!storage.on())
-		return;
-	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
-	if (want > took)
-		sleep_ns(want - took);
-}
-
-// at_rate for a read, which the store's end cuts short (false then: the node that asked is ending)
-bool DiskStorage::read_at_rate(uint64_t t0, size_t bytes)
-{
-	if (!storage.on())
-		return true;
-	const uint64_t want = storage.ns(1, bytes), took = now_ns() - t0;
+	const uint64_t now = device_ns();
 	std::unique_lock<std::mutex> l(wmu);
-	return !wcv.wait_for(l, std::chrono::nanoseconds(host_span(want > took ? want - took : 0)), [&] { return stop; });
+	return !wcv.wait_for(l, std::chrono::nanoseconds(host_span(until > now ? until - now : 0)), [&] { return stop; });
 }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
-void DiskStorage::incarnation_kept(uint32_t v)
+void DiskStorage::incarnation_put(uint32_t v)
 {
 	incarnation = v;
 	const std::string s = std::to_string(v) + "\n";
@@ -252,9 +241,9 @@ void DiskStorage::incarnation_kept(uint32_t v)
 		log("cannot write " + dir + "/incarnation");
 }
 
-void DiskStorage::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
+void DiskStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 {
-	const std::string p = checkpoint_path(req_id, shard, step);
+	const std::string p = checkpoint_path(request_id, shard, step);
 	{
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
@@ -267,52 +256,24 @@ void DiskStorage::checkpoint_drop(uint32_t req_id, int shard, int32_t step)
 	wcv.notify_one();
 }
 
-size_t DiskStorage::waiting() const
-{
-	std::lock_guard<std::mutex> g(wmu);
-	return unwritten.size();
-}
-
-void DiskStorage::hold_writer(bool on)
-{
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		held_ = on;
-	}
-	wcv.notify_all();
-}
-
-uint64_t DiskStorage::written() const
-{
-	std::lock_guard<std::mutex> g(wmu);
-	return n_written;
-}
-
-void DiskStorage::flush()
-{
-	std::unique_lock<std::mutex> l(wmu);
-	const uint64_t upto = next_id;
-	done_cv.wait(l, [&] { return done_id >= upto; });
-}
-
 void DiskStorage::write_loop()
 {
 	for (;;) {
 		StorageOp op;
 		{
 			std::unique_lock<std::mutex> l(wmu);
-			wcv.wait(l, [&] { return stop || !reads.empty() || (!held_ && !ops.empty()); });
+			wcv.wait(l, [&] { return stop || !reads.empty() || !ops.empty(); });
 			if (!stop && !reads.empty()) {	// a read first: the node waits for it, not for the writes
 				const StorageRead r = reads.front();
 				reads.pop_front();
 				l.unlock();
 				std::vector<char> data;
-				const uint64_t t = now_ns();
-				const bool ok = read_whole(checkpoint_path(r.req_id, r.shard, r.step), data);
-				if (ok && !read_at_rate(t, data.size()))
+				const uint64_t t = device_ns();
+				const bool ok = read_whole(checkpoint_path(r.request_id, r.shard, r.step), data);
+				if (ok && !shared.storage_wait(1, data.size(), device_ns() - t, [this](uint64_t u) { return until_or_end(u); }))
 					continue;	// ended meanwhile: of no use now
 				if (read_done)
-					read_done(r.req_id, r.shard, r.step, ok, std::move(data));
+					read_done(r.request_id, r.shard, r.step, ok, std::move(data));
 				continue;
 			}
 			if (ops.empty())	// ended: the reads asked are of no use now
@@ -321,21 +282,18 @@ void DiskStorage::write_loop()
 			ops.pop_front();
 			if (op.data) {
 				auto it = unwritten.find(op.path);
-				if (it == unwritten.end() || it->second.first != op.id) {	// dropped or put again
-					done_id = op.id;
-					done_cv.notify_all();
+				if (it == unwritten.end() || it->second.first != op.id)	// dropped or put again
 					continue;
-				}
 			}
 		}
 		if (!op.data) {
 			unlink(op.path.c_str());
 		} else {
-			const uint64_t t = now_ns();
+			const uint64_t t = device_ns();
 			const bool ok = write_whole(op.path, op.data->data(), op.data->size());
-			const uint64_t ns = now_ns() - t;	// the write itself: the rate's wait is no slow storage
+			const uint64_t ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
 			if (ok)
-				at_rate(t, op.data->size());
+				shared.storage_wait(1, op.data->size(), ns);
 			size_t left;
 			bool still = false;	// the one put: not dropped or put again meanwhile
 			{
@@ -347,27 +305,19 @@ void DiskStorage::write_loop()
 					still = true;
 				}
 				left = unwritten.size();
-				n_written += ok;
 			}
 			if (ok && still && written_done)
-				written_done(op.req_id, op.shard, op.step);
+				written_done(op.request_id, op.shard, op.step);
 			const std::string name = op.path.substr(op.path.rfind('/') + 1);
-			char buf[200];
+			std::string buf;
 			if (!ok)
-				snprintf(buf, sizeof(buf), "checkpoint %s (%zu bytes) could not be written", name.c_str(), op.data->size());
-			else if (ns >= SLOW_WRITE_NS)
-				snprintf(buf, sizeof(buf), "checkpoint %s (%zu bytes) written in %.3f s, %zu waiting", name.c_str(),
+				buf = std::format("checkpoint {} ({} bytes) could not be written", name, op.data->size());
+			else if (ns >= slow_write_ns)
+				buf = std::format("checkpoint {} ({} bytes) written in {:.3f} s, {} waiting", name,
 					 op.data->size(), ns / 1e9, left);
-			else
-				buf[0] = 0;
-			if (buf[0] && log)
+			if (!buf.empty() && log)
 				log(buf);
 		}
-		{
-			std::lock_guard<std::mutex> g(wmu);
-			done_id = op.id;
-		}
-		done_cv.notify_all();
 	}
 }
 

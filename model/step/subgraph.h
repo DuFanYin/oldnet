@@ -4,28 +4,29 @@
 // none kept to run again.
 #pragma once
 #include "model/step/built.h"
+#include "model/kv_cache.h"
 #include "model/model.h"
 #include "model/step/stage_plan.h"
 
 namespace model {
 
 // A step as its subgraphs' graphs are built for it (model/run/runner.cpp's StepRun is one): the model, the stage's plan,
-// the state its graphs read and write, and its tokens and context
+// the KV cache its graphs read and write, and its tokens and context
 struct SubgraphStep {
 	const Model &m;
 	const StagePlan &plan;
-	SequenceState &st;
+	KvCache &kv;
 	const Hparams &hp;		// the layers' (ModelShard::shard_hparams: this node's share of the heads)
 	const int T, n_past, n_end, n_kv, E, HC;
 	const bool head;		// the head's input made: the last layer's node (ModelShard::has_head_mix), unless skipped
 	const bool all_positions;	// ... of every position, else of the last one
-	const bool masked;		// a layer attends without an indexer: it reads the causal mask (IN_MASK)
+	const bool masked;		// a layer attends without an indexer: it reads the causal mask (in_mask)
 	const QsaInputs no_qsa;		// for attention without an indexer
 
-	SubgraphStep(const Model &m, const StagePlan &plan, SequenceState &st, int T, bool head, bool all_positions);
+	SubgraphStep(const Model &m, const StagePlan &plan, KvCache &kv, int T, bool head, bool all_positions);
 };
 
-// A piece's graph for step s, into bd: its ops, the inputs it reads (IN_CUR the value of the all-reduce before it, or
+// A piece's graph for step s, into bd: its ops, the inputs it reads (in_cur the value of the all-reduce before it, or
 // the router's input), its outputs and the values it carries on. mx: this node's experts a token, of the router's
 // choice (EXPERTS)
 void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, int mx);

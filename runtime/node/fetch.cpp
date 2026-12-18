@@ -11,21 +11,21 @@
 #include <thread>
 #include <vector>
 
-#include "base/clock.h"
+#include "device/clock.h"
 #include "runtime/net.h"
 
-using namespace base;
+using namespace device;
 using namespace protocol;
 
 namespace runtime {
 
 namespace {
 
-constexpr uint32_t MAGIC = 0x48534e4f;	// "ONSH"
-// the answer to a fetch its source cannot serve yet (SERVE_MAX others under way), told every WAIT_MS until it
+constexpr uint32_t fetch_magic = 0x48534e4f;	// "ONSH"
+// the answer to a fetch its source cannot serve yet (serve_max others under way), told every wait_ms until it
 // can: the fetch, which gives up when nothing has come from its source for stall_s, waits for its turn
-constexpr uint32_t WAIT = 2;
-constexpr uint64_t WAIT_MS = 1000;
+constexpr uint32_t answer_wait = 2;
+constexpr uint64_t wait_ms = 1000;
 
 struct ShardFetch {
 	uint32_t magic, shard;
@@ -33,17 +33,17 @@ struct ShardFetch {
 };
 
 // A fetch fills whatever buffers its connection has, and the kernel charges them to the node's memory (its
-// cgroup's sock): FETCH_BUF
+// cgroup's sock): fetch_buf
 void small_buffers(int fd)
 {
-	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &FETCH_BUF, sizeof(FETCH_BUF));
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &FETCH_BUF, sizeof(FETCH_BUF));
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &fetch_buf, sizeof(fetch_buf));
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &fetch_buf, sizeof(fetch_buf));
 }
 
 } // namespace
 
-ShardServer::ShardServer(const std::string &ip_, int port_, double pace, std::function<bool(int)> h)
-	: ip(ip_), port(port_), pace_mbs(pace), holds(std::move(h))
+ShardServer::ShardServer(const std::string &ip_, int port_, SharedDevice &shared_, double link, std::function<bool(int)> h)
+	: ip(ip_), port(port_), shared(shared_), link_mbs(link), holds(std::move(h))
 {
 }
 
@@ -55,7 +55,7 @@ void ShardServer::start()
 		uint64_t told = 0;
 		for (;;) {
 			pollfd q = { lfd, POLLIN, 0 };
-			const bool ready = poll(&q, 1, host_ms(GIVE_UP_MS)) == 1;	// the destructor's shutdown too
+			const bool ready = poll(&q, 1, host_ms(give_up_ms)) == 1;	// the destructor's shutdown too
 			if (stopping) {
 				for (const int fd : waiting)
 					close(fd);
@@ -76,7 +76,7 @@ void ShardServer::start()
 					it = serving.erase(it);
 				} else
 					++it;
-			for (; !waiting.empty() && serving.size() < (size_t)SERVE_MAX; waiting.pop_front()) {
+			for (; !waiting.empty() && serving.size() < (size_t)serve_max; waiting.pop_front()) {
 				Serving &s = serving.emplace_back();
 				s.fd = waiting.front();
 				s.t = std::thread([this, &s] {
@@ -86,10 +86,10 @@ void ShardServer::start()
 					s.done = true;
 				});
 			}
-			if (!waiting.empty() && now_ns() - told >= WAIT_MS * 1000000) {
-				told = now_ns();
+			if (!waiting.empty() && device_ns() - told >= wait_ms * 1000000) {
+				told = device_ns();
 				for (auto it = waiting.begin(); it != waiting.end();)
-					if (send(*it, &WAIT, sizeof(WAIT), MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(WAIT))
+					if (send(*it, &answer_wait, sizeof(answer_wait), MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(answer_wait))
 						++it;
 					else {	// gone, or not reading: given up
 						close(*it);
@@ -120,10 +120,10 @@ ShardServer::~ShardServer()
 
 uint64_t ShardServer::reserve(uint64_t bytes)
 {
-	if (pace_mbs <= 0)
+	if (link_mbs <= 0)
 		return 0;
 	std::lock_guard<std::mutex> g(mu);
-	paced = std::max(paced, now_ns()) + (uint64_t)(bytes / (pace_mbs * 1e6) * 1e9);
+	paced = std::max(paced, device_ns()) + (uint64_t)((double)bytes / (link_mbs * 1e6) * 1e9);
 	return paced;
 }
 
@@ -131,20 +131,25 @@ uint64_t ShardServer::reserve(uint64_t bytes)
 void ShardServer::serve(int fd)
 {
 	ShardFetch ask;
-	if (!recv_all(fd, &ask, sizeof(ask), 10000) || ask.magic != MAGIC)
+	if (!recv_all(fd, &ask, sizeof(ask), 10000) || ask.magic != fetch_magic)
 		return;
 	const uint32_t yes = holds((int)ask.shard) ? 1 : 0;
 	if (!send_all(fd, &yes, sizeof(yes)) || !yes)
 		return;
-	std::vector<char> buf(FETCH_CHUNK, 0);
-	uint64_t sent = 0;
+	std::vector<char> buf(fetch_chunk, 0);
+	auto chunk = [&](uint64_t at) { return std::min<uint64_t>(fetch_chunk, ask.bytes - at); };
+	// each chunk read from the storage before it goes, the next read meanwhile; the first read waits the latency
+	uint64_t sent = 0, read = shared.storage_reserve(device_ns(), shared.storage.ns(1, chunk(0)));
 	while (sent < ask.bytes && !stopping) {
-		const size_t n = (size_t)std::min<uint64_t>(FETCH_CHUNK, ask.bytes - sent);
+		const size_t n = (size_t)chunk(sent);
+		SharedDevice::sleep_until(read);
+		if (sent + n < ask.bytes)
+			read = shared.storage_reserve(device_ns(), shared.storage.ns(0, chunk(sent + n)));
 		const uint64_t due = reserve(n);
 		if (!send_all(fd, buf.data(), n))
 			break;
 		sent += n;
-		if (const uint64_t now = now_ns(); due > now)
+		if (const uint64_t now = device_ns(); due > now)
 			sleep_ns(due - now);
 	}
 	shutdown(fd, SHUT_WR);
@@ -152,7 +157,7 @@ void ShardServer::serve(int fd)
 	recv_all(fd, &c, 1, 1000);	// the other side closes once it has them all
 }
 
-bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s,
+bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s, SharedDevice &shared,
 		const std::function<bool()> &give_up)
 {
 	const int ms = (int)(stall_s * 1000);
@@ -162,25 +167,31 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 	if (fd < 0)
 		return false;
 	small_buffers(fd);
-	const ShardFetch ask = { MAGIC, (uint32_t)shard, bytes };
+	const ShardFetch ask = { fetch_magic, (uint32_t)shard, bytes };
 	uint32_t yes = 0;
 	bool ok = send_all(fd, &ask, sizeof(ask));
-	while (ok && (ok = recv_all(fd, &yes, sizeof(yes), ms, give_up)) && yes == WAIT)
+	while (ok && (ok = recv_all(fd, &yes, sizeof(yes), ms, give_up)) && yes == answer_wait)
 		;	// its turn has not come
 	ok = ok && yes == 1;
-	std::vector<char> buf(FETCH_CHUNK);
-	uint64_t got = 0, last = now_ns();
+	std::vector<char> buf(fetch_chunk);
+	// what came, written to the storage a chunk at a time in its turn, each after the one before; the first with the
+	// latency
+	uint64_t got = 0, last = device_ns(), unwritten = 0, written = 0;
+	auto write = [&] {
+		written = shared.storage_reserve(std::max(device_ns(), written), shared.storage.ns(got == unwritten ? 1 : 0, unwritten));
+		unwritten = 0;
+	};
 	while (ok && got < bytes) {
 		if (give_up()) {
 			ok = false;
 			break;
 		}
 		pollfd q = { fd, POLLIN, 0 };
-		const int r = poll(&q, 1, host_ms(GIVE_UP_MS));
+		const int r = poll(&q, 1, host_ms(give_up_ms));
 		if (r < 0 && errno == EINTR)
 			continue;
 		if (r == 0) {
-			ok = now_ns() - last < s_ns(stall_s);
+			ok = device_ns() - last < s_ns(stall_s);
 			continue;
 		}
 		const ssize_t n = recv(fd, buf.data(), (size_t)std::min<uint64_t>(buf.size(), bytes - got), 0);
@@ -191,9 +202,14 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 			break;
 		}
 		got += (uint64_t)n;
-		last = now_ns();
+		unwritten += (uint64_t)n;
+		if (unwritten >= fetch_chunk || got == bytes)
+			write();
+		last = device_ns();
 	}
 	close(fd);
+	if (ok && got == bytes)
+		SharedDevice::sleep_until(written);
 	return ok && got == bytes;
 }
 

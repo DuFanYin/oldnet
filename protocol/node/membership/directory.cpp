@@ -5,21 +5,21 @@
 
 namespace protocol {
 
-Directory::Directory(const Layout &lay_, int self_)
-	: lay(lay_), self(self_), entries(lay_.N), ready_on(lay_.S), on(lay_.S), homes(lay_.S), stored(lay_.S)
+Directory::Directory(const Layout &layout_, int self_)
+	: layout(layout_), self(self_), entries(layout_.N), ready_on_(layout_.S), on(layout_.S), homes(layout_.S), stored(layout_.S)
 {
-	for (int n = 0; n < lay.N; n++)
-		homes[lay.home(n)].push_back(n);
-	for (int n = 0; n < (int)lay.stores.size() && n < lay.N; n++)
-		for (int q : lay.stores[n])
-			if (q >= 0 && q < lay.S)
+	for (int n = 0; n < layout.N; n++)
+		homes[layout.home(n)].push_back(n);
+	for (int n = 0; n < (int)layout.stores.size() && n < layout.N; n++)
+		for (int q : layout.stores[n])
+			if (q >= 0 && q < layout.S)
 				stored[q].push_back(n);
 }
 
-void Directory::place(int n, bool in)
+void Directory::set_listed(int n, bool in)
 {
 	const DirectoryEntry &e = entries[n];
-	if (e.shard < 0 || e.shard >= lay.S)
+	if (e.shard < 0 || e.shard >= layout.S)
 		return;
 	auto put = [&](std::vector<int> &v) {
 		auto it = std::lower_bound(v.begin(), v.end(), n);
@@ -30,19 +30,19 @@ void Directory::place(int n, bool in)
 	};
 	put(on[e.shard]);
 	if (e.ready)
-		put(ready_on[e.shard]);
+		put(ready_on_[e.shard]);
 }
 
 bool Directory::learn(int n, int32_t shard, bool ready, uint64_t version)
 {
-	if (!lay.is_node(n) || n == self || version <= entries[n].version)
+	if (!layout.is_node(n) || n == self || version <= entries[n].version)
 		return false;
 	DirectoryEntry &e = entries[n];
 	if (e.shard != shard || e.ready != ready) {
-		place(n, false);
+		set_listed(n, false);
 		e.shard = shard;
 		e.ready = ready;
-		place(n, true);
+		set_listed(n, true);
 	}
 	e.version = version;
 	e.counter = 0;
@@ -58,16 +58,16 @@ bool Directory::told(int n, uint64_t version, uint32_t counter)
 	return true;
 }
 
-const std::vector<int> &Directory::holders(int q) const
+const std::vector<int> &Directory::ready_on(int q) const
 {
 	static const std::vector<int> none;
-	return q >= 0 && q < lay.S ? ready_on[q] : none;
+	return q >= 0 && q < layout.S ? ready_on_[q] : none;
 }
 
 const std::vector<int> &Directory::nodes_on(int q) const
 {
 	static const std::vector<int> none;
-	return q >= 0 && q < lay.S ? on[q] : none;
+	return q >= 0 && q < layout.S ? on[q] : none;
 }
 
 std::vector<int> Directory::by_number(std::vector<int> &&v) const
@@ -78,13 +78,13 @@ std::vector<int> Directory::by_number(std::vector<int> &&v) const
 	return std::move(v);
 }
 
-std::vector<int> Directory::stage_holders(int g) const
+std::vector<int> Directory::ready_on_stage(int g) const
 {
 	std::vector<int> out;
-	if (g < 0 || g >= lay.G)
+	if (g < 0 || g >= layout.G)
 		return out;
-	for (int k = 0; k < lay.P; k++) {
-		const std::vector<int> &v = ready_on[lay.shard(g, k)];
+	for (int k = 0; k < layout.P; k++) {
+		const std::vector<int> &v = ready_on_[layout.shard(g, k)];
 		out.insert(out.end(), v.begin(), v.end());
 	}
 	return by_number(std::move(out));
@@ -93,27 +93,27 @@ std::vector<int> Directory::stage_holders(int g) const
 std::vector<int> Directory::neighbours(int q) const
 {
 	std::vector<int> out;
-	for (int s : lay.neighbour_shards(q)) {
+	for (int s : layout.neighbour_shards(q)) {
 		out.insert(out.end(), on[s].begin(), on[s].end());
 		out.insert(out.end(), homes[s].begin(), homes[s].end());
 	}
 	return by_number(std::move(out));
 }
 
-std::vector<int> Directory::checkpoint_holders(int q) const
+std::vector<int> Directory::checkpoint_sources(int q) const
 {
 	std::vector<int> out;
-	if (q < 0 || q >= lay.S)
+	if (q < 0 || q >= layout.S)
 		return out;
 	out = on[q];
 	out.insert(out.end(), stored[q].begin(), stored[q].end());
 	return by_number(std::move(out));
 }
 
-std::vector<int> Directory::storers_off(int q) const
+std::vector<int> Directory::storage_locations_off(int q) const
 {
 	std::vector<int> out;
-	if (q < 0 || q >= lay.S)
+	if (q < 0 || q >= layout.S)
 		return out;
 	for (int n : stored[q])
 		if (n != self && entries[n].shard != q)
@@ -126,8 +126,8 @@ std::vector<int> Directory::storers_off(int q) const
 void Directory::restart(uint32_t incarnation)
 {
 	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(self + 1) + incarnation;
-	told_older.assign(lay.N, 0);
-	taken_from.assign(lay.N, 0);
+	told_older.assign(layout.N, 0);
+	taken_from.assign(layout.N, 0);
 }
 
 namespace {
@@ -147,7 +147,7 @@ uint64_t mix(uint64_t z)	// splitmix64's
 uint64_t Directory::digest(int g, uint64_t own) const
 {
 	uint64_t d = 0;
-	for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++)
+	for (int x = g * digest_group; x < std::min(layout.N, (g + 1) * digest_group); x++)
 		d += mix(mix((uint64_t)x) ^ version_of(x, own));
 	return d;
 }
@@ -157,7 +157,7 @@ std::vector<GroupVersions> Directory::versions(const std::vector<int> &gs, uint6
 	std::vector<GroupVersions> out;
 	for (int g : gs) {
 		GroupVersions v{ g, {} };
-		for (int x = g * DIGEST_GROUP; x < std::min(lay.N, (g + 1) * DIGEST_GROUP); x++)
+		for (int x = g * digest_group; x < std::min(layout.N, (g + 1) * digest_group); x++)
 			v.versions.push_back(version_of(x, own));
 		out.push_back(std::move(v));
 	}
@@ -167,14 +167,14 @@ std::vector<GroupVersions> Directory::versions(const std::vector<int> &gs, uint6
 int Directory::digest_to()
 {
 	rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
-	int n = (int)((rng >> 33) % (uint64_t)(lay.N - 1));
+	int n = (int)((rng >> 33) % (uint64_t)(layout.N - 1));
 	n += n >= self;
 	return n;
 }
 
 std::vector<int> Directory::fitting(const std::vector<int> &gs, size_t k, int datagram_max)
 {
-	const size_t per = 4 + (size_t)DIGEST_GROUP * 8;
+	const size_t per = 4 + (size_t)digest_group * 8;
 	std::vector<int> out;
 	for (size_t i = 0; i < gs.size(); i++)
 		if (out.empty() || 4 + (out.size() + 1) * per <= (size_t)datagram_max)

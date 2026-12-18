@@ -21,27 +21,25 @@ All nodes share the host's clock, so times read on different nodes can be compar
 
 ## Network
 
-![The four topologies, 32 nodes, 4 per access switch](figures/topologies.svg)
+![The two topologies, 32 nodes, 4 per access switch](figures/topologies.svg)
 
-`emulator/network.py` turns a configuration into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph <config>` prints it. There are four topologies, all built from the same parts:
+`emulator/network.py` turns a configuration into a graph of switches, links, addresses and routes; `uv run -m emulator check --graph [<config>]` prints it. There are two topologies:
 
 | topology | switches | links between switches |
 |---|---|---|
 | `star` | one access switch | none |
 | `tree` | access switches of `leaf_size` nodes (or as `leaves` assigns them) under a core switch | one from each access switch to the core |
-| `leaf-spine` | access switches and `spines` spine switches | one from each access switch to each spine |
-| `ring` | access switches (at least 3) | each to the next, the last back to the first |
 
 How it is built:
 
 - **Namespaces and links.** Every node and every switch is a network namespace, and every link is a virtual Ethernet pair with one end in each.
-- **Switches.** An access switch is one Ethernet segment: a bridge with the nodes' ports. Between switches, traffic is routed, with static routes over the paths of least delay, spread over equal paths with a fixed hash so that a pair of nodes takes the same path in every run. There is no routing daemon and no spanning tree; no topology has a loop at the Ethernet level.
+- **Switches.** An access switch is one Ethernet segment: a bridge with the nodes' ports. Between switches, traffic is routed by static routes: an access switch's default route goes to the core, and the core has a route to each access switch's subnet, so two switches have one path between them. There is no routing daemon and no spanning tree, and neither topology has a loop.
 - **Addresses.** Each access switch gets one subnet of 10.1.0.0/16. Neighbour tables and bridge entries are written once at bring-up, so there is no ARP and nothing ages out.
 - **Shaping.** Each end of every link has one netem queue, so each direction gets the link's rate, delay, jitter and loss once. A packet between two nodes of one switch crosses two access links; between switches it also crosses the links of its path.
-- **Multicast.** The access switches snoop IGMP, as managed switches do: a multicast goes only to the nodes that joined its group, and no switch routes it. So the nodes under one access switch form one of the protocol's domains ([protocol.md](protocol.md#domains)).
+- **Multicast.** The access switches snoop IGMP, as managed switches do: a multicast goes only to the nodes that joined its group, and no switch routes it. So the nodes under one access switch form one of the protocol's racks ([protocol.md](protocol.md#racks)).
 - **Speed.** Bring-up runs one batch of `ip`, `bridge` and `tc` commands per namespace, 32 namespaces at a time, and waits until every link is up. 12 nodes come up in about 0.1 s.
 
-`uv run -m emulator verify` checks what is up against the graph: routes, neighbours, queues, bridge ports and addresses in every namespace; pings between nodes, whose hop count and round trip must match the graph; every link between switches; that multicast reaches only the nodes that joined; and, on a leaf-spine, that every spine carries traffic.
+`uv run -m emulator verify` checks what is up against the graph: routes, neighbours, queues, bridge ports and addresses in every namespace; pings between nodes, whose hop count and round trip must match the graph; every link between switches; and that multicast reaches only the nodes that joined.
 
 ## CPU
 
@@ -100,24 +98,23 @@ At the speed of a Raspberry Pi 5 (10 GB/s), 15 nodes would draw 150 GB/s, nearly
 - The host handles f times fewer packets per second for the same emulated load, so the network emulation's own cost shrinks too.
 - Dilation speeds up compute as well: work limited by the CPU rather than memory runs faster in emulated time than on the real machines. The system's own nodes avoid this by charging their CPU time themselves.
 
-**The system's nodes, dilated.** `experiments.run --dilation f` runs the system f times slower than its devices, so that a host too small for a run in real time can still run it: 1120 nodes with a long prompt need about five times the host's threads. The emulator dilates the links as above. Every node and requester keeps the device's clock: its clock runs f times slower than the host's `CLOCK_MONOTONIC`, from the run's origin (the plan's `log_t0` and `dilation` lines; `base/clock.h`, `RunClock`). So every time a process reads, waits for or logs is the device's. This covers the protocol's settings, its timers, the core's and the padding's charges, the storage's rate and the clients' timeout. None of them knows of f. A time is converted only where it crosses into the host's kernel: a wait's length (×f), an absolute deadline, a time the kernel stamped on a datagram, and the TCP timeouts and keepalives a socket is given. The work a node charges is measured on the host (its instructions and CPU time), and a step of the device's takes what it charges on the device's clock. The host has f times as long to do it, so fewer steps end late. The run's own times (faults, `--start`, `--timeout`, the summary) are the device's too.
+**The system's nodes, dilated.** `experiments.run --dilation f` runs the system f times slower than its devices, so that a host too small for a run in real time can still run it: 1120 nodes with a long prompt need about five times the host's threads. The emulator dilates the links as above. Every node and requester keeps the device's clock: its clock runs f times slower than the host's `CLOCK_MONOTONIC`, from the run's origin (the plan's `log_t0` and `dilation` lines; `device/clock.h`, `RunClock`). So every time a process reads, waits for or logs is the device's. This covers the protocol's settings, its timers, the core's and the padding's charges, the storage's rate and the coordinators' timeout. None of them knows of f. A time is converted only where it crosses into the host's kernel: a wait's length (×f), an absolute deadline, a time the kernel stamped on a datagram, and the TCP timeouts and keepalives a socket is given. The work a node charges is measured on the host (its instructions and CPU time), and a step of the device's takes what it charges on the device's clock. The host has f times as long to do it, so fewer steps end late. The run's own times (faults, `--start`, `--timeout`, the summary) are the device's too.
 
-Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/node_core.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
+Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/device.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
 
 Not covered: the kernel's own timers. TCP retransmits after at least 200 ms of the host's time, which is 200 ÷ f ms of the device's, and the scheduler's slices are the host's. `mem.tsv`'s times are the memory watch's own, the host's.
 
 ## Configuration
 
-One TOML file per experiment. `uv run -m emulator check <config>` checks it against the container's CPUs and memory without changing anything.
+A configuration is a TOML file. Experiments make theirs in code (`emulator/harness.py`) and keep it in their run's directory. Without a file, `check` and `up` take the emulator's reference config, `tree32()` in `emulator/harness.py`, which the emulator's own checks (`emulator.validate`) use too: 32 pi5 nodes, 8 on each of 4 access switches under a core switch, at time dilation 5.7. `uv run -m emulator check [<config>]` checks a configuration against the container's CPUs and memory without changing anything. A configuration with every key:
 
 ```toml
 name = "tree32"
 
 [nodes]
 count = 32
-profile = "pi5"            # pi4, pi5, laptop, or one defined under [profiles]
+profile = "pi5"            # duo256m, pi5, or one defined under [profiles]
 placement = "ccd"          # ccd, pack, spread, interleave (node i on thread i mod threads, for more nodes than threads)
-head = "laptop"            # optional: node 0 uses this profile (whole CPUs, its own)
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
 [profiles]                 # optional extra profiles
@@ -125,13 +122,11 @@ mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a m
 
 [network]
 impl = "netem"
-topology = "tree"          # star, tree, leaf-spine, ring
+topology = "tree"          # star, tree
 leaf_size = 8              # not for a star: nodes per access switch, consecutive ones; must divide count
 # leaves = [0, 0, 1, 1]    # or instead: each node's access switch (0, 1, ..., every one with a node)
-spines = 2                 # leaf-spine only
 access = { rate = "1gbit", delay = "0.2ms", jitter = "0ms", loss = "0%" }
 fabric = { rate = "10gbit", delay = "0.3ms" }   # not for a star: links between switches
-initcwnd = 64              # optional: TCP's initial congestion and receive window, in segments; default Linux's 10
 
 [cpu]
 mode = "pin"               # pin, quota
@@ -150,12 +145,9 @@ The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it
 | profile | cpu | memory | device |
 |---|---|---|---|
 | `duo256m` | 0.25 | 200M | the study's compute node: a core of 0.25 GHz, 0.5 GB/s, 2 MiB of cache; close to a Milk-V Duo 256M on its Arm core |
-| `zero2w` | 0.25 | 350M | a Raspberry Pi Zero 2 W (1.5 GB/s) |
-| `pi4` | 0.25 | 900M | a Raspberry Pi 4 with 1 GB (4 GB/s) |
 | `pi5` | 0.5 | 1G | a Raspberry Pi 5 (10 GB/s) |
-| `laptop` | 1 | 2G | a laptop (20 GB/s) |
 
-`emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its network port (1 Gbit for the Pis 4 and 5, 100 Mbit for the Zero 2 W and the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks.
+`emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its network port (1 Gbit for the Pi 5, 100 Mbit for the Duo 256M), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks, none of the devices being at hand. The compute node is one Cortex-A53 at 1 GHz, whose decoding is bound by its core at about 0.4 GB/s while its memory copies at 1.4 GB/s (sbc-bench on the Milk-V Duo S); its core was estimated at 22.4 times slower than a host thread at 5.49 GHz, 0.245 GHz, and is given as 0.25. Its microSD card takes 0.5 ms an access besides its bytes at 20 MB/s: a card of the SD Association's application performance class A1 does at least 1500 random reads of 4 KiB a second, 0.67 ms each, of which the 4 KiB at 20 MB/s is 0.2 ms. The Pi 5 scores 1600 multi-core and 770 single-core in Geekbench 6 against the host's 3350 single-core, so it is 2.1 times slower than a host thread for graph ops on its four cores and 4.35 times for single-threaded work, and it reads at 10 GB/s (Arm measured 11.8–13.8).
 
 `check` and `up` refuse a configuration whose nodes need more CPUs or memory than the container has.
 
@@ -166,8 +158,8 @@ Run as root in the container, from the repository's root: `docker exec -u root o
 | command | what it does |
 |---|---|
 | `cginit --test 30` | once per container: delegates the cgroup controllers to `/nodes`; with `--test`, undone unless a new `docker exec` still works within 30 s |
-| `check [--graph] <config>` | checks a configuration and says what it would build, changing nothing; `--graph` prints the switches, links, routes and nodes |
-| `up <config>` | builds the network, the nodes' cgroups, the burners and the resctrl groups. What is up is recorded under `runs/emulator-up/`. A bring-up that fails is taken down before the error is reported |
+| `check [--graph] [<config>]` | checks a configuration (without one, the reference config) and says what it would build, changing nothing; `--graph` prints the switches, links, routes and nodes |
+| `up [<config>]` | builds, for the configuration (without one, the reference config), the network, the nodes' cgroups, the burners and the resctrl groups. What is up is recorded under `runs/emulator-up/`. A bring-up that fails is taken down before the error is reported |
 | `verify` | checks the network that is up against its graph |
 | `exec <all\|id\|nN\|a-b> [--print] -- <command>` | runs a command in nodes; several run in parallel, with their output under `runs/emulator-up/` |
 | `status` | what is up, and the burners running |

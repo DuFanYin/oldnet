@@ -1,9 +1,9 @@
 #include "model/run/row_reader.h"
 
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 
-using namespace base;
+using namespace device;
 
 namespace model {
 
@@ -16,20 +16,20 @@ RowSource &RowReader::src()
 	return *files;
 }
 
-bool RowReader::step(uint64_t state, const StepRows &ids, CpuPad &pad,
-		     const std::function<bool(const std::function<bool()> &)> &let_go, std::vector<float> rows[TAB_N])
+bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad,
+		     const std::function<bool(const std::function<bool()> &)> &let_go, std::vector<float> rows[tab_n])
 {
 	RowSource &from = src();
-	bool have = ah.got && ah.state == state;
-	for (int t = 0; t < TAB_N && have; t++)
+	bool have = ah.got && ah.kv_cache == kv_cache;
+	for (int t = 0; t < tab_n && have; t++)
 		have = !tables[t].there || ah.ids.ids[t] == ids.ids[t];
-	if (ah.state == state)
-		ah.got = false;	// this state's: taken, or not its step's rows
+	if (ah.kv_cache == kv_cache)
+		ah.got = false;	// this KV cache's: taken, or not its step's rows
 	if (have) {
 		pad.point();
 		pad.wait_storage(ah.ready);
 	}
-	for (int t = 0; t < TAB_N; t++) {
+	for (int t = 0; t < tab_n; t++) {
 		const TableInfo &ti = tables[t];
 		if (!ti.there)
 			continue;
@@ -60,19 +60,19 @@ bool RowReader::step(uint64_t state, const StepRows &ids, CpuPad &pad,
 bool RowReader::reads_ahead()
 {
 	bool any = false;
-	for (int t = 0; t < TAB_N; t++)
+	for (int t = 0; t < tab_n; t++)
 		any = any || tables[t].there;
 	return any && !src().waits();
 }
 
-void RowReader::ahead(uint64_t state, const StepRows &ids, CpuPad &pad)
+void RowReader::ahead(uint64_t kv_cache, const StepRows &ids, CpuPad &pad)
 {
 	ah.ids = ids;
 	pad.point();
 	const uint64_t w0 = device_ns();
 	bool got = true;
 	uint64_t ops = 0, size = 0;
-	for (int t = 0; t < TAB_N; t++) {
+	for (int t = 0; t < tab_n; t++) {
 		const TableInfo &ti = tables[t];
 		if (!ti.there)
 			continue;
@@ -83,7 +83,7 @@ void RowReader::ahead(uint64_t state, const StepRows &ids, CpuPad &pad)
 		size += ah.raw[t].size();
 	}
 	ah.ready = pad.storage_ahead(ops, size, device_ns() - w0);
-	ah.state = state;
+	ah.kv_cache = kv_cache;
 	ah.got = got;	// if not, the next step reads its own
 }
 

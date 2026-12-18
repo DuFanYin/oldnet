@@ -1,4 +1,4 @@
-// A request's steps: how its tokens are cut into steps (the state depends on which tokens are computed
+// A request's steps: how its tokens are cut into steps (the KV cache depends on which tokens are computed
 // alone, so the steps are part of the request and a recomputation repeats them).
 // The prompt's m tokens are cut into ubatches of 512 (llama.cpp's, as one node would), each into chunks of
 // at most chunk_len tokens, none of one token unless its ubatch is one token; then every generated
@@ -31,10 +31,9 @@ struct RequestSteps {
 // who know must agree.
 class RequestShape {
 public:
-	bool has_request() const { return has_req; }
-	bool too_long() const { return too_long_; }	// its request came, too long for Settings::n_ctx: not taken
-	const Request &request() const { return req; }
-	const std::vector<int32_t> &prompt() const { return req.prompt; }
+	bool has_request() const { return has_request_; }
+	const Request &request() const { return request_; }
+	const std::vector<int32_t> &prompt() const { return request_.prompt; }
 	int32_t M() const { return M_; }	// the prompt's steps (-1: not known)
 	int32_t last() const { return last_; }	// the last step (-1: not known)
 	// step i's position and tokens, and whether the head runs in it (a token comes of it): of the request's steps,
@@ -45,25 +44,25 @@ public:
 
 	// what a shape heard (M and last) is to the one known: learned now, the same (or nothing to learn: M < 1), or
 	// not the same (WRONG: said by the caller)
-	enum class Fit : uint8_t { NEW, SAME, WRONG };
+	enum class Fit : uint8_t { learned, same, wrong };
 	Fit shape_in(int32_t M, int32_t last);
-	// The request came (its requester's, a client's, or a node's), to be taken if it fits in n_ctx positions (0: any).
+	// The request came (its requester's, a coordinator's, or a node's), to be taken if it fits in n_ctx positions (0: any).
 	// The first time, its steps are cut and its shape learned (fit: of the request's own, M and last); again, only the
 	// tokens its sender has are of it (Request::tokens). Those tokens are handed back (tokens): set by the caller, from
 	// step M - 1 on. The request kept has none (they are the node's: ValueStore)
 	struct Taken {
 		bool fits = true;		// else not taken ...
 		bool first_too_long = false;	// ... the first time it came too long (said then)
-		Fit fit = Fit::SAME;
+		Fit fit = Fit::same;
 		int32_t M = -1, last = -1;	// the request's own, the first time
 		std::vector<int32_t> tokens;
 	};
 	Taken take(Request &&r, int n_ctx);
 
 private:
-	bool has_req = false;
+	bool has_request_ = false;
 	bool too_long_ = false;
-	Request req;
+	Request request_;
 	RequestSteps steps;
 	int32_t M_ = -1, last_ = -1;
 };

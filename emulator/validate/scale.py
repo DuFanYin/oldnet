@@ -1,15 +1,11 @@
-"""Idle nodes at scale: does the emulated network come up, hold its graph and keep multicast to its
-stage with hundreds of nodes? (run as root in the container, nothing up before)
+"""Idle nodes at scale: does the emulated network come up, hold its graph and keep multicast to its stage with
+hundreds of nodes? (run as root in the container, nothing up before)
 
   docker exec -u root oldnet uv run -m emulator.validate.scale --nodes 128 256 512 \
-      --topologies star tree leaf-spine ring
+      --topologies star tree
 
-For each node count and topology, nodes that run nothing (a small CPU share and memory each):
-bring-up and tear-down time, the kernel memory the network takes (the container's memory.stat
-"kernel"), how busy the experiment's CPUs are before bring-up (the shared host) and with the idle
-network up, and `emulator verify` (read back
-against the graph, pings, every fabric link, multicast isolation, ECMP over the spines).
-Output: runs/emulator/scale-idle-<time>/ (summary, every config, every verify's log).
+For each node count and topology: bring-up and tear-down time, the kernel memory the network takes, the experiment's
+CPUs busy before and with the idle network up, and `emulator verify`. Output: runs/emulator/scale-idle-<time>/.
 """
 import argparse
 import math
@@ -44,12 +40,10 @@ def config(n, topology, a):
     """n idle nodes: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
     cpus = stats.parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
-    net = {"topology": topology, "access": dict(h.config_file("tree32.toml")["network"]["access"])}
+    net = {"topology": topology, "access": dict(network.ACCESS)}
     if topology != "star":
         net["leaf_size"] = a.leaf_size
-        net["fabric"] = dict(h.config_file("tree32.toml")["network"]["fabric"])
-    if topology == "leaf-spine":
-        net["spines"] = a.spines
+        net["fabric"] = dict(network.FABRIC)
     return {"name": f"idle{n}-{topology}", "nodes": {"count": n, "profile": "idle", "placement": "spread",
                                                        "cpus": a.cpus},
             "profiles": {"idle": {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory, "device": "pi5"}},
@@ -89,7 +83,6 @@ def main():
     ap.add_argument("--nodes", type=int, nargs="+", default=[128, 256, 512])
     ap.add_argument("--topologies", nargs="+", choices=network.TOPOLOGIES, default=list(network.TOPOLOGIES))
     ap.add_argument("--leaf-size", type=int, default=32, help="nodes per access switch (default 32)")
-    ap.add_argument("--spines", type=int, default=4, help="leaf-spine: spine switches (default 4)")
     ap.add_argument("--cpus", default=h.CCD0, help=f"the nodes' CPUs (default {h.CCD0}, CCD 0)")
     ap.add_argument("--memory", default="48M", help="memory.max per node (default 48M: idle, ping, python)")
     ap.add_argument("--idle", type=float, default=30,
@@ -98,13 +91,12 @@ def main():
     h.needs_root_and_nothing_up("emulator.validate.scale")
     h.end_on("emulator.validate.scale")
     t = h.ExperimentTest("scale-idle", "emulator")
-    t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each; access switches of {a.leaf_size} nodes, "
-          f"{a.spines} spines for leaf-spine")
+    t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each; access switches of {a.leaf_size} nodes")
     t.data["runs"] = []
     try:
         for n in a.nodes:
             for topology in a.topologies:
-                if topology != "star" and (n % a.leaf_size or n // a.leaf_size < (3 if topology == "ring" else 2)):
+                if topology != "star" and (n % a.leaf_size or n // a.leaf_size < 2):
                     t.log(f"{n:5} nodes, {topology:10}: skipped (not whole access switches of {a.leaf_size})")
                     continue
                 if topology == "star" and n > network.LEAF_MAX:

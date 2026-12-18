@@ -1,39 +1,38 @@
 // Tests of requests in their prompt at once (protocol/node/prompt_admission.h).
 #include "tests/protocol/harness.h"
 
-using namespace base;
 using namespace protocol;
 
 // prompts_at_once: a node of stage 0 has at most prompts_at_once requests in their prompt at once; in the order of the
 // requests' keys; it gives one back to an earlier one, unless that one is through step 0 somewhere;
 // one heard to be through step 0 is taken up again whatever the limit.
-void test_admit()
+TEST(admit)
 {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	set.prompts_at_once = 1;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io, io);	// home shard 0, stage 0
-	n.start(1 * S, 1, lay.stores[4]);
-	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
-	CHECK(n.membership().ready() && n.membership().shard() == 0 && lay.stage(0) == 0 && lay.last_stage(2));
+	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0, stage 0
+	n.start(1 * S, 1, layout.stores[4]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	CHECK(n.assignment().ready() && n.assignment().shard() == 0 && layout.stage(0) == 0 && layout.last_stage(2));
 	const uint64_t r1 = make_attempt(1, -1);
-	auto request = [&](uint64_t t, uint32_t req_id, uint64_t key) {
+	auto request = [&](uint64_t t, uint32_t request_id, uint64_t key) {
 		Request q;
 		q.key = key;
 		q.n_gen = 8;
 		q.prompt.assign(20, 5);
-		Msg m = request_msg(q, r1, 8, req_id);
+		Msg m = request_msg(q, r1, 8, request_id);
 		n.message(t, std::move(m));
 	};
 	std::map<int, uint32_t> counter;
-	auto record = [&](uint64_t t, int from, int32_t shard, uint32_t req_id, int32_t done) {
+	auto record = [&](uint64_t t, int from, int32_t shard, uint32_t request_id, int32_t done) {
 		NodeRecord r;
 		r.shard = shard;
 		r.ready = true;
 		r.version = 1u << 20;
 		r.counter = ++counter[from];
-		r.requests = { RequestStatus{ req_id, r1, done, true } };
+		r.requests = { RequestStatus{ request_id, r1, done, true } };
 		Msg m = record_msg(r, from);
 		n.message(t, std::move(m));
 	};
@@ -41,10 +40,10 @@ void test_admit()
 		for (uint64_t t = from; t < to; t += n.tick_ns())
 			n.tick(t);
 	};
-	auto started = [&](uint32_t req_id) {
+	auto started = [&](uint32_t request_id) {
 		int k = 0;
 		for (const auto &[c, i] : io.jobs)
-			k += c == req_id && i == 0;
+			k += c == request_id && i == 0;
 		return k;
 	};
 	request(2 * S, 2, 200);
@@ -57,7 +56,7 @@ void test_admit()
 	ticks(3 * S + 1, 4 * S);
 	const NodeRequest &c1 = n.requests().at(1), &c2 = n.requests().at(2);
 	CHECK(started(1) == 1 && io.logged("gives back request 2 for 1"));
-	CHECK(!c2.computing.on() && c2.state.held() && c2.state.done() == -1 && n.admission().waits(c2) && started(3) == 0);
+	CHECK(!c2.computing.on() && c2.kv_cache.held() && c2.kv_cache.done() == -1 && n.admission().waits(c2) && started(3) == 0);
 	// node 5, of shard 1, has done step 0 of request 2 with this shard's partial sum: it is taken up again
 	record(4 * S, 5, 1, 2, 0);
 	ticks(4 * S + 1, 5 * S);

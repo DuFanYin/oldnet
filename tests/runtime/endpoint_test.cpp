@@ -18,10 +18,9 @@
 #include <vector>
 
 #include "tests/runtime/harness.h"
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -34,16 +33,16 @@
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
 
 // A run with no emulated links (pace_link: endpoint.h): what an endpoint sends goes on its link up one message after
-// another at the link's rate, given the kernel as it goes on (RELEASE_EARLY early at most), a message over a
+// another at the link's rate, given the kernel as it goes on (release_early early at most), a message over a
 // connection behind the datagrams before it; the datagrams waiting for the link or on it at most the send buffer's
-// room (DATAGRAM_CHARGE each), one more lost there; room again once the link has taken them
-void test_link_paced()
+// room (datagram_charge each), one more lost there; room again once the link has taken them
+TEST(link_paced)
 {
 	Loop loop;
 	const int pa = free_port(), pb = free_port();
@@ -53,15 +52,15 @@ void test_link_paced()
 	const uint64_t each = plan.link.ns(1200);
 	std::vector<uint64_t> at;
 	std::vector<int> order;
-	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
-	Endpoint b(plan, 1, LO, pb, loop, [&](Msg &&m) {
-		at.push_back(now_ns());
-		order.push_back((int)m.h.req_id);
+	Endpoint a(plan, 0, lo, pa, loop, [](Msg &&) {});
+	Endpoint b(plan, 1, lo, pb, loop, [&](Msg &&m) {
+		at.push_back(device_ns());
+		order.push_back((int)m.h.request_id);
 	});
-	a.bufs.out = 4 * DATAGRAM_CHARGE;
+	a.bufs.out = 4 * datagram_charge;
 	a.start();
 	b.start();
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	for (int k = 0; k < 6; k++)	// the first four fit in the send buffer, the last two are lost
 		a.datagram(1, numbered(k, 1200));
 	a.send(1, numbered(9, 1200));	// behind the four
@@ -70,20 +69,20 @@ void test_link_paced()
 	CHECK(run_until(loop, 2, [&] { return at.size() == 5; }));
 	CHECK(order == std::vector<int>({ 0, 1, 2, 3, 9 }));
 	for (size_t k = 0; k < at.size(); k++)
-		CHECK(at[k] + Endpoint::RELEASE_EARLY >= t0 + k * each);
+		CHECK(at[k] + Endpoint::release_early >= t0 + k * each);
 	a.datagram(1, numbered(10, 1200));	// the link has taken them: room again
 	CHECK(run_until(loop, 2, [&] { return at.size() == 6; }));
 	CHECK(order.back() == 10 && a.counts.lost == 2);
 }
 
 // a message to itself comes in the loop's next pass, not inside the call that sends it
-void test_to_itself()
+TEST(to_itself)
 {
 	Loop loop;
 	const int pa = free_port();
 	const RunPlan plan = plan_of({ pa });
 	std::vector<Msg> got;
-	Endpoint a(plan, 0, LO, pa, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
+	Endpoint a(plan, 0, lo, pa, loop, [&](Msg &&m) { got.push_back(std::move(m)); });
 	a.start();
 	a.send(0, numbered(5, 10));
 	CHECK(got.empty());
@@ -93,46 +92,46 @@ void test_to_itself()
 
 // a node's datagrams that wait for its link up (NodeNetwork::wake_at): the call comes at the time asked or a little after,
 // in a pass of the loop, which wakes for it between its ticks; each time asked, a call
-void test_wake_at()
+TEST(wake_at)
 {
 	Loop loop;
 	const int pa = free_port();
 	const RunPlan plan = plan_of({ pa });
-	Endpoint a(plan, 0, LO, pa, loop, [](Msg &&) {});
+	Endpoint a(plan, 0, lo, pa, loop, [](Msg &&) {});
 	a.start();
 	std::vector<uint64_t> woken;
 	a.on_wake = [&] {
-		woken.push_back(now_ns());
+		woken.push_back(device_ns());
 		if (woken.size() == 2)
 			loop.stop();
 	};
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	a.wake_at(t0 + 60000000);
 	a.wake_at(t0 + 20000000);
 	loop.run(10000000000ULL, [] {});	// a tick each 10 s: not what wakes it
 	CHECK(woken.size() == 2 && woken[0] >= t0 + 20000000 && woken[1] >= t0 + 60000000 && since(t0) < 2);
 }
 
-// A requester's address, learnt from its datagrams and carried by what a node passes on from it (K_RELAY): a node the
+// A requester's address, learnt from its datagrams and carried by what a node passes on from it (MsgKind::relay): a node the
 // requester never reached can then send it datagrams (the answers to its pulls); a node that passes on what it did not
 // have from the requester directly carries nothing
-void test_requester_address_carried()
+TEST(requester_address_carried)
 {
 	Loop loop;
 	const int p0 = free_port(), p1 = free_port(), pc = free_port(), pd = free_port();
-	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; client endpoints 2 and 3; requesters 4, 5 and 6
+	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; coordinator endpoints 2 and 3; requesters 4, 5 and 6
 	std::vector<Msg> at0, at1, at4, at5;
 	auto into = [](std::vector<Msg> &v) { return [&v](Msg &&m) { v.push_back(std::move(m)); }; };
-	Endpoint n0(plan, 0, LO, p0, loop, into(at0)), n1(plan, 1, LO, p1, loop, into(at1));
-	Endpoint r4(plan, 4, LO, pc, loop, into(at4)), r5(plan, 5, LO, pd, loop, into(at5));
+	Endpoint n0(plan, 0, lo, p0, loop, into(at0)), n1(plan, 1, lo, p1, loop, into(at1));
+	Endpoint r4(plan, 4, lo, pc, loop, into(at4)), r5(plan, 5, lo, pd, loop, into(at5));
 	for (Endpoint *e : { &n0, &n1, &r4, &r5 })
 		e->start();
 	auto from = [](int src, Msg m) {
 		m.h.src = src;
 		return m;
 	};
-	auto passed = [&](int src, int to, const Msg &inner) {	// a K_RELAY of src's to node `to`
-		Msg w = from(src, make_msg(K_RELAY, 0, 0, to, 0));
+	auto passed = [&](int src, int to, const Msg &inner) {	// a MsgKind::relay of src's to node `to`
+		Msg w = from(src, make_msg(MsgKind::relay, 0, 0, to, 0));
 		w.data = pack_inner(inner);
 		return w;
 	};
@@ -145,7 +144,7 @@ void test_requester_address_carried()
 	CHECK(at0[0].h.aux == 0 && relayed_from(at0[0]) == 4);
 	n0.datagram(1, from(0, std::move(at0[0])));
 	CHECK(run_until(loop, 2, [&] { return at1.size() == 1; }));
-	CHECK(relayed_from(at1[0]) == 4 && at1[0].h.aux == pc && at1[0].h.aux2 == ipv4_bits(LO));
+	CHECK(relayed_from(at1[0]) == 4 && at1[0].h.aux == pc && at1[0].h.aux2 == ipv4_bits(lo));
 	n1.datagram(4, from(1, numbered(2, 10)));
 	CHECK(run_until(loop, 2, [&] { return at4.size() == 1; }));
 	CHECK(intact(at4[0], 2, 10) && n1.counts.lost == 1);
@@ -166,24 +165,22 @@ void test_requester_address_carried()
 	CHECK(n1.counts.lost == 2);
 }
 
-// A client endpoint is at its device's node's address, its port + CLIENT_PORT_OFFSET; a requester is not in the plan.
-// A node's process has both of its device's endpoints: what one sends the other (its sibling) is handed over in the
+// A coordinator endpoint is at its device's node's address, its port + coordinator_port_offset; a requester is not in the plan.
+// A node's process has both of its device's endpoints: what one sends the other is handed over in the
 // process, by datagram or connection alike, nothing sent on the network
-void test_device_endpoints()
+TEST(device_endpoints)
 {
 	Loop loop;
 	const int p0 = free_port(), p1 = free_port();
-	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; client endpoints 2 and 3; requesters from 4
+	const RunPlan plan = plan_of({ p0, p1 });		// nodes 0 and 1; coordinator endpoints 2 and 3; requesters from 4
 	std::string ip;
 	int port = 0;
-	CHECK(plan_address(plan, 3, ip, port) && ip == LO && port == p1 + CLIENT_PORT_OFFSET);
+	CHECK(plan_address(plan, 3, ip, port) && ip == lo && port == p1 + coordinator_port_offset);
 	CHECK(plan_address(plan, 1, ip, port) && port == p1 && !plan_address(plan, 4, ip, port) && !plan_address(plan, -1, ip, port));
 	std::vector<Msg> at0, at2;
-	Endpoint n0(plan, 0, LO, p0, loop, [&](Msg &&m) { at0.push_back(std::move(m)); });
-	Endpoint c2(plan, 2, LO, p0 + CLIENT_PORT_OFFSET, loop, [&](Msg &&m) { at2.push_back(std::move(m)); });
-	n0.sibling = &c2;
-	c2.sibling = &n0;
-	c2.link_free = n0.link_free;
+	HostDevice dev(loop, CoreCosts{});
+	Endpoint n0(plan, 0, lo, p0, loop, dev, [&](Msg &&m) { at0.push_back(std::move(m)); });
+	Endpoint c2(plan, 2, lo, p0 + coordinator_port_offset, loop, dev, [&](Msg &&m) { at2.push_back(std::move(m)); });
 	Msg a = numbered(1, 10), b = numbered(2, 10);
 	a.h.src = 0;
 	b.h.src = 2;

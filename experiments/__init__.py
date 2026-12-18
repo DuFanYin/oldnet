@@ -1,6 +1,7 @@
-"""The experiments (docs/experiments.md): runs of real node processes against one process (run), the model
-against llama.cpp (model_check) and the llama.cpp RPC baseline (baseline_llama). Where the files are
-and which model they use."""
+"""The experiments (docs/experiments.md): the system run, and checked against what it must do. run: a run of real
+node processes; llama: the model against llama.cpp, and llama.cpp's own RPC backend as a baseline; predict/ (C++):
+what follows from a layout without running it; bench/ (C++): a shard's steps timed as the device's; figures: the
+figures in docs/figures/. Here: where the files are, and which model they use."""
 import resource
 from pathlib import Path
 

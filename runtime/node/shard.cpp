@@ -3,15 +3,16 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <format>
 #include <future>
+#include <stdexcept>
 
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "runtime/net.h"
 #include "runtime/node/fetch.h"
 #include "runtime/node/mem.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 
@@ -22,16 +23,23 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 {
 	GgufModel g;
 	g.open(plan.model);
-	for (int t = 0; t < TAB_N; t++)
+	for (int t = 0; t < tab_n; t++)
 		tables[t] = table_info(g, (TableId)t, true);
 	paths = g.paths;
 	budget = plan_budget(g, plan);
+	Hparams hp;
+	hp.load(g);
+	for (int s = 0; s < budget.stages.G(); s++) {
+		std::vector<AllreduceBytes> &b = allreduce_bytes.emplace_back();
+		for (const AllreduceSpec &a : stage_plan(hp, plan.layout.P, budget.stages.begin(s), budget.stages.end(s) - 1).allreduces)
+			b.push_back(AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) });
+	}
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
 	if (!plan.products.empty() && !costs.parse(plan.products, why))
-		die("the plan's products' costs: %s", why.c_str());
+		throw std::runtime_error(std::format("the plan's products' costs: {}", why));
 	if (!plan.ops.empty() && !op_costs.parse(plan.ops, why))
-		die("the plan's ops' costs: %s", why.c_str());
+		throw std::runtime_error(std::format("the plan's ops' costs: {}", why));
 	th = std::thread([this] { run(); });
 }
 
@@ -52,7 +60,7 @@ ShardSlot::~ShardSlot()
 
 ShardSpec ShardSlot::spec_of(int shard) const
 {
-	return shard_spec(budget.stages, plan.lay.P, plan.lay.stage(shard), plan.lay.rank(shard), n_vocab);
+	return shard_spec(budget.stages, plan.layout.P, plan.layout.stage(shard), plan.layout.rank(shard), n_vocab);
 }
 
 void ShardSlot::load(int shard, int from, uint32_t epoch_, bool stored, std::function<bool()> ready)
@@ -62,14 +70,6 @@ void ShardSlot::load(int shard, int from, uint32_t epoch_, bool stored, std::fun
 		asked = Ask{ shard, from, epoch_, stored, std::move(ready), ++newest };
 	}
 	cv.notify_all();
-}
-
-void ShardSlot::logf(const char *fmt, ...)
-{
-	va_list ap;
-	va_start(ap, fmt);
-	hooks.log(vstrf(fmt, ap));
-	va_end(ap);
 }
 
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t no)
@@ -102,7 +102,7 @@ void ShardSlot::read(const Ask &a)
 			return;
 	if (stale(a.no))
 		return;
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	cpu.lock();
 	runner.reset();
 	remote.reset();
@@ -123,7 +123,7 @@ void ShardSlot::read(const Ask &a)
 	const bool fetching = !a.stored;
 	std::future<bool> fetched;
 	if (fetching) {
-		const uint64_t bytes = budget.node.at(plan.lay.stage(a.shard)).stage.held;
+		const uint64_t bytes = budget.node.at(plan.layout.stage(a.shard)).stage.held;
 		fetched = std::async(std::launch::async, [this, &a, bytes] { return fetch(a, (double)bytes); });
 	}
 	// asked between the weights' reads, and between the products measured: a node asked to end, or
@@ -141,29 +141,29 @@ void ShardSlot::read(const Ask &a)
 	runner = std::make_unique<Runner>(*model, be);
 	// a value's name holds the number of its all-reduce in a step in a byte (protocol/msg.h), below the head's
 	const size_t allreduces = runner->plan().allreduces.size();
-	if (plan.lay.P > 1 && allreduces >= HEAD_ALLREDUCE)
-		die("node: shard %d: %zu all-reduces a step: a value's name numbers them 0 to %d, the head's %d", a.shard, allreduces,
-		    HEAD_ALLREDUCE - 1, HEAD_ALLREDUCE);
+	if (plan.layout.P > 1 && allreduces >= head_allreduce)
+		throw std::runtime_error(std::format("node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}", a.shard, allreduces,
+		    head_allreduce - 1, head_allreduce));
 	runner->pad.dev = plan.dev;
-	runner->pad.core = core;
-	const int g = plan.lay.stage(a.shard);
-	if (plan.lay.reads_tables(g) && !plan.lay.holds_tables(id, g)) {	// its rows from those that hold them
-		std::vector<std::pair<std::string, int>> holders;
-		for (const int h : rows_order(plan.lay, id, g))
-			holders.emplace_back(plan.addr[h].first, plan.addr[h].second + ROWS_PORT_OFFSET);
-		remote = std::make_unique<RemoteRows>(std::move(holders), model->tables, [this, no = a.no] {
+	runner->pad.shared = shared;
+	const int g = plan.layout.stage(a.shard);
+	if (plan.layout.reads_tables(g) && !plan.layout.holds_tables(id, g)) {	// its rows from those that hold them
+		std::vector<std::pair<std::string, int>> locations;
+		for (const int h : rows_order(plan.layout, id, g))
+			locations.emplace_back(plan.addr[h].first, plan.addr[h].second + rows_port_offset);
+		remote = std::make_unique<RemoteRows>(std::move(locations), model->tables, [this, no = a.no] {
 			std::lock_guard<std::mutex> g(mu);
 			return stopping || stale(no);
 		});
 		runner->rows.source = remote.get();
 	}
-	// a product's compute (device/pad.h): the plan's table, made for every node of the run, or measured here
-	const uint64_t c0 = now_ns();
+	// a product's compute (model/run/pad.h): the plan's table, made for every node of the run, or measured here
+	const uint64_t c0 = device_ns();
 	std::string told;	// for the log
 	if (runner->pad.on() && !costs.kinds.empty()) {
 		const std::string missing = runner->pad.use(costs, plan.set.chunk_len, model->hp.n_used);
 		if (!missing.empty())
-			die("node: shard %d: the plan's products' costs have no kind of %s", a.shard, missing.c_str());
+			throw std::runtime_error(std::format("node: shard {}: the plan's products' costs have no kind of {}", a.shard, missing));
 		told = "the plan's, " + (plan.calibrated.empty() ? std::string("not said where made") : "calibrated " + plan.calibrated);
 	} else if (runner->pad.on()) {
 		const std::string sib = runner->pad.calibrate(be, plan.set.chunk_len, model->hp.n_used, stop);
@@ -174,19 +174,17 @@ void ShardSlot::read(const Ask &a)
 			cpu.unlock();
 			return;
 		}
-		char took[64];
-		snprintf(took, sizeof(took), " in %.2f s", (now_ns() - c0) / 1e9);
-		told = std::string("calibrated here, the plan having none,") + took + " on " + sib + ", the host's in its "
-			"cache: " + runner->pad.costs.str();
+		told = std::format("calibrated here, the plan having none, in {:.2f} s on {}, the host's in its cache: {}",
+				   (device_ns() - c0) / 1e9, sib, runner->pad.costs.str());
 	}
 	// the other ops' and the work's (by their instructions): the plan's, made for every node of the run
 	if (runner->pad.on()) {
 		if (op_costs.cols == 0)
-			die("node: shard %d: the plan has no ops' costs, by which the CPU is emulated (experiments.run: pad-bench "
-			    "--calibrate)", a.shard);
+			throw std::runtime_error(std::format("node: shard {}: the plan has no ops' costs, by which the CPU is emulated (experiments.run: calibrate)",
+			    a.shard));
 		const std::string wrong = runner->pad.use(op_costs, plan.set.chunk_len);
 		if (!wrong.empty())
-			die("node: shard %d: the plan's ops' costs: %s", a.shard, wrong.c_str());
+			throw std::runtime_error(std::format("node: shard {}: the plan's ops' costs: {}", a.shard, wrong));
 	}
 	if (plan.graph_cap >= 0)
 		runner->graph_cap = (size_t)plan.graph_cap;
@@ -203,19 +201,19 @@ void ShardSlot::read(const Ask &a)
 			return;
 		}
 		hooks.fetched(a.shard);
-	} else {		// the model file stands for the storage: its read is part of the storage's time
-		const uint64_t want = plan.dev.storage.ns(tensors, (uint64_t)read), took = now_ns() - t0;
-		if (want > took && !wait_ns(want - took, a.no))
-			return;			// a newer load
-	}
-	logf("loaded shard %d (layers %d-%d, rows %lld-%lld of the head, %.2f GiB; the tables' rows read %s%s) in %.1f s",
-	     a.shard, s.first, s.last, (long long)s.head_lo, (long long)s.head_hi, read / 1073741824.0,
-	     !plan.lay.reads_tables(plan.lay.stage(a.shard))	    ? "nowhere"
-	     : plan.lay.holds_tables(id, plan.lay.stage(a.shard)) ? "here"
+	} else if (!shared->storage_wait(tensors, (uint64_t)read, device_ns() - t0, [&](uint64_t until) {
+			   const uint64_t now = device_ns();
+			   return until <= now || wait_ns(until - now, a.no);
+		   }))		// the model file stands for the storage: its read is part of the storage's time
+		return;			// a newer load
+	logf("loaded shard {} (layers {}-{}, rows {}-{} of the head, {:.2f} GiB; the tables' rows read {}{}) in {:.1f} s",
+	     a.shard, s.first, s.last, s.head_lo, s.head_hi, read / 1073741824.0,
+	     !plan.layout.reads_tables(plan.layout.stage(a.shard))	    ? "nowhere"
+	     : plan.layout.holds_tables(id, plan.layout.stage(a.shard)) ? "here"
 								    : "from the nodes that hold them",
-	     fetching ? "; read as it was fetched" : "", (now_ns() - t0) / 1e9);
+	     fetching ? "; read as it was fetched" : "", (device_ns() - t0) / 1e9);
 	if (!told.empty())
-		logf("products' costs: %s", told.c_str());
+		logf("products' costs: {}", told);
 	hooks.loaded(a.epoch, true);
 }
 
@@ -223,17 +221,17 @@ void ShardSlot::read(const Ask &a)
 // it could not be, or a newer load was asked meanwhile, or the node is ending
 bool ShardSlot::fetch(const Ask &a, double bytes)
 {
-	const uint64_t c0 = now_ns();
+	const uint64_t c0 = device_ns();
 	const auto &[fip, fport] = plan.addr[a.from];
-	if (!fetch_shard(fip, fport + FETCH_PORT_OFFSET, a.shard, (uint64_t)bytes, TCP_TIMEOUT_MS / 1e3, [&] {
+	if (!fetch_shard(fip, fport + fetch_port_offset, a.shard, (uint64_t)bytes, tcp_timeout_ms / 1e3, *shared, [&] {
 		    std::lock_guard<std::mutex> g(mu);
 		    return stopping || stale(a.no);
 	    })) {
-		logf("could not fetch shard %d from node %d (%.1f s)", a.shard, a.from, (now_ns() - c0) / 1e9);
+		logf("could not fetch shard {} from node {} ({:.1f} s)", a.shard, a.from, (device_ns() - c0) / 1e9);
 		return false;
 	}
-	logf("fetched shard %d from node %d (%.2f GiB) in %.1f s", a.shard, a.from, bytes / 1073741824.0,
-	     (now_ns() - c0) / 1e9);
+	logf("fetched shard {} from node {} ({:.2f} GiB) in {:.1f} s", a.shard, a.from, bytes / 1073741824.0,
+	     (device_ns() - c0) / 1e9);
 	return true;
 }
 

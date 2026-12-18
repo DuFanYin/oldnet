@@ -26,11 +26,11 @@ def scheduling(t):
         for sl in ("default", "1ms", "0.3ms"):
             name = f"sched-{k}-{sl.replace('.', '')}"
             with up(t, config(name, 8 * k, CORES8, 1 / k, slice_=sl)) as st:
-                ids = [n["id"] for n in st["topo"]["nodes"]]
+                ids = [n["id"] for n in st["cluster"]["nodes"]]
                 s = start_at()
                 hic = run_nodes(t, st, {i: [PROBE / "scheduling", "--mode", "hiccup", "--start", s, "--dur", d]
                                         for i in ids}, f"{name}-hiccup")
-                wakers = [g[0] for g in by_cpu(st["topo"])]
+                wakers = [g[0] for g in by_cpu(st["cluster"])]
                 s = start_at()
                 cmds = {i: [PROBE / "scheduling", "--mode", "wake" if i in wakers else "hiccup",
                             "--start", s, "--dur", d] for i in ids}

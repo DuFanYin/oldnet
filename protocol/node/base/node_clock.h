@@ -14,10 +14,9 @@ class NodeClock {
 public:
 	uint64_t now() const { return now_; }
 	const std::optional<uint64_t> &started() const { return started_; }
-	uint64_t last_ran() const { return last_ran_; }
 	// when it last found that it had not run for two poll periods (0: never): what it handles then may have waited for
 	// it, of an age it cannot tell
-	uint64_t stalled() const { return stalled_; }
+	uint64_t paused() const { return paused_; }
 
 	// an event comes at time t
 	void event_at(uint64_t t) { now_ = t; }
@@ -26,13 +25,13 @@ public:
 	{
 		started_ = now_;
 		last_ran_ = now_;
-		stalled_ = 0;
+		paused_ = 0;
 	}
-	// it runs at time t (a message or a tick): stalled when it had not for two poll periods (poll_ns each)
+	// it runs at time t (a message or a tick): paused when it had not for two poll periods (poll_ns each)
 	void ran(uint64_t t, uint64_t poll_ns)
 	{
 		if (last_ran_ && t - last_ran_ > 2 * poll_ns)
-			stalled_ = t;
+			paused_ = t;
 		last_ran_ = t;
 	}
 
@@ -67,7 +66,7 @@ public:
 private:
 	uint64_t now_ = 0;
 	std::optional<uint64_t> started_;	// none: not yet
-	uint64_t last_ran_ = 0, stalled_ = 0;
+	uint64_t last_ran_ = 0, paused_ = 0;
 	mutable uint64_t due = 0;	// the earliest time noted since it last ticked (0: none)
 	uint64_t wake_due = 0;		// the time it asked to be woken for one (0: none)
 };

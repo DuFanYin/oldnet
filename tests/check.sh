@@ -7,21 +7,26 @@
 #   sims      the simulation's 13 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
 #             runs/check/<name>/sim/: with <base dir> (another check's sim/, or sim_outputs.sh's out dir), each
 #             must be the same as the base's, byte for byte (jobs names the binary: not compared)
-#   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a client
+#   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
+#             broken_coordinators.patch, a scenario of the suite's, and the oracle must report the recomputation
+#             that should not have been
+#   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a coordinator
 #             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
-#   specnames the spec's names and the code's: spec/integrated/code.tsv says where each name of Integrated.tla is in
+#   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
 #             the code, and each symbol it gives is defined there (tests/spec_names.py)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
-#   emucheck  the emulator's check of a topology's config
+#   emucheck  the emulator's check of its reference config (emulator/harness.py, tree32())
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
 #             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
 #             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
 #             die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
-#             five that live on are one a shard and one for the client's role, which a node takes on; so one request:
-#             two requests' orders put their clients on two devices, and five nodes are then one short)
+#             five that live on are one a shard and one for the coordinator's role, which a node takes on; so one request:
+#             two requests' orders put their coordinators on two devices, and five nodes are then one short);
+#             and local-wrong: the nodes built with broken_sums.patch, and that run must fail, its tokens not the
+#             reference's
 ulimit -c 0
 set -u
 model=0 local=0 P=6 args=()
@@ -114,6 +119,44 @@ else
 	say sims FAIL "not built"
 fi
 
+# mutant <name> <patch> <program>...: the source as checked (the working tree's files, tracked and new ones not
+# ignored; third_party/ linked) under $O/<name>/src with the patch applied, those programs built in $O/<name>/build;
+# $O/<name>/bin is build/ with those programs the mutant's. False when the patch does not apply or they do not build
+mutant() {
+	local name=$1 patch=$2
+	shift 2
+	local d=$O/$name f
+	mkdir -p "$d/src" "$d/bin"
+	git ls-files -z -co --exclude-standard | tar --null -T - --ignore-failed-read -cf - 2>/dev/null | tar -xf - -C "$d/src" &&
+		ln -s "$PWD/third_party" "$d/src/third_party" &&
+		patch -p1 -d "$d/src" < "$patch" > "$d/patch.out" 2>&1 &&
+		{ cmake -S "$d/src" -B "$d/build" && cmake --build "$d/build" -j16 --target "$@"; } > "$d/build.out" 2>&1 ||
+		return 1
+	for f in build/*; do
+		[ -f "$f" ] && [ -x "$f" ] && ln -s "$PWD/$f" "$d/bin/"
+	done
+	for f in "$@"; do
+		ln -sf "$PWD/$d/build/$f" "$d/bin/$f"
+	done
+}
+
+if [ $built -ne 1 ]; then
+	say mutants FAIL "not built"
+elif ! mutant mutant-coordinators tests/mutations/broken_coordinators.patch simulate; then
+	say mutants FAIL "the mutant not built ($O/mutant-coordinators)"
+else
+	# the suite's cluster (simulator/scenarios/suite.cpp): node 4 comes back ready at a lost value, node 13 goes on
+	"$O/mutant-coordinators/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 \
+		--set checkpoint_every=0 --set retention_chunks=1 --set kv_cache_transfer=0 --fault restart:4@10-11 \
+		> "$O/mutant-coordinators.out" 2>&1
+	rc=$?
+	if [ $rc -ne 0 ] && grep -q "whose nodes could progress" "$O/mutant-coordinators.out"; then
+		say mutants PASS "broken coordinators reported"
+	else
+		say mutants FAIL "broken coordinators not reported (exit $rc, $O/mutant-coordinators.out)"
+	fi
+fi
+
 uv run python tests/layers.py > "$O/layers.out" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
@@ -138,13 +181,13 @@ else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
 
-uv run -m emulator check emulator/topologies/tree32.toml > "$O/emucheck.out" 2>&1
+uv run -m emulator check > "$O/emucheck.out" 2>&1
 rc=$?
 by_rc emucheck $rc "$O/emucheck.out"
 
 if [ $model -eq 1 ]; then
 	if [ $built -eq 1 ]; then
-		uv run -m experiments.model_check > "$O/model_check.out" 2>&1
+		uv run -m experiments.llama.model_check > "$O/model_check.out" 2>&1
 		rc=$?
 		by_rc model $rc "$O/model_check.out"
 	else
@@ -176,11 +219,25 @@ local_run() {
 }
 if [ $local -eq 1 ]; then
 	two="--prompt p0 --prompt long0:150"
-	local_run local-a "" "$two" --replicas 2 --node-mem fits:1
-	local_run local-b "" "$two" --replicas 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
+	local_run local-a "" "$two" --replication 2 --node-mem fits:1
+	local_run local-b "" "$two" --replication 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
 	local_run local-c "" "$two" --nodes 9 --fault kill:1@2 --storage-mbs 200
 	local_run local-d "the tables' rows read from the nodes that hold them" "--prompt p0" --nodes 11 --store 2 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
+	if [ $built -ne 1 ]; then
+		say local-wrong FAIL "not built"
+	elif ! mutant mutant-sums tests/mutations/broken_sums.patch compute-node; then
+		say local-wrong FAIL "the mutant not built ($O/mutant-sums)"
+	else
+		uv run -m experiments.run --bin "$PWD/$O/mutant-sums/bin" --stages 2 --P 2 --prompt p0 --n-gen 32 \
+			> "$O/local-wrong.out" 2>&1
+		rc=$?
+		if [ $rc -ne 0 ] && grep -q "DIFFERENT from token" "$O/local-wrong.out"; then
+			say local-wrong PASS "broken sums caught: $(grep -m1 'DIFFERENT from token' "$O/local-wrong.out" | sed 's/^ *//; s/;.*//')"
+		else
+			say local-wrong FAIL "broken sums not caught (exit $rc, $O/local-wrong.out)"
+		fi
+	fi
 fi
 
 exit $failed

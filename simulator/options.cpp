@@ -2,10 +2,12 @@
 // lines): no switch of the simulation's own repeats one.
 #include <cstdio>
 #include <cstdlib>
+#include <format>
+#include <print>
 
-#include "simulator/simulate.h"
+#include "simulator/options.h"
 
-using namespace base;
+using namespace device;
 using namespace protocol;
 
 namespace simulator {
@@ -26,10 +28,10 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			o.given.insert(a.substr(2));
 		if (a == "--stages") o.G = (int)num();
 		else if (a == "--P") o.P = (int)num();
-		else if (a == "--replicas") o.R = (int)num();
+		else if (a == "--replication") o.replication = (int)num();
 		else if (a == "--spares") o.spares = (int)num();
 		else if (a == "--store") o.store = (int)num();
-		else if (a == "--domain-size") o.domain_size = (int)num();
+		else if (a == "--rack-size") o.rack_size = (int)num();
 		else if (a == "--requests") o.requests = (int)num();
 		else if (a == "--stagger") o.stagger = num();
 		else if (a == "--n-gen") o.n_gen = (int)num();
@@ -42,7 +44,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			const std::string kv = i + 1 < args.size() ? args[++i] : "";
 			const size_t eq = kv.find('=');
 			if (eq == std::string::npos || !set_setting(o.set, kv.substr(0, eq), kv.substr(eq + 1))) {
-				fprintf(stderr, "--set %s: not a setting=value of Settings (protocol/settings.h)\n", kv.c_str());
+				std::println(stderr, "--set {}: not a setting=value of Settings (protocol/settings.h)", kv);
 				return false;
 			}
 			o.given.insert("set " + kv.substr(0, eq));
@@ -55,31 +57,33 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--late-s") o.net.late_s = num();
 		else if (a == "--rate-mbit") o.net.rate_mbit = num();
 		// the compute side
-		else if (a == "--step-ms") o.host.step_ms = num();
+		else if (a == "--step-ms") o.host.model.step_ms = num();
 		else if (a == "--load-ms") o.load_ms = num();
 		else if (a == "--fetch-ms") o.fetch_ms = num();
-		else if (a == "--allreduces") o.host.allreduces = (int)num();
-		else if (a == "--own-bytes") o.host.own_bytes = (size_t)num();
-		else if (a == "--cb-ms") o.host.cb_ms = num();
-		else if (a == "--storage-mbs") o.host.storage.mbs = num();
-		else if (a == "--storage-ms") o.host.storage.ms = num();
-		else if (a == "--late-cb") o.host.forgotten_answer = num();
-		else if (a == "--mem-mb") o.host.mem_mb = num();
-		else if (a == "--mem-gbs") o.host.mem_gbs = num();
-		else if (a == "--core-us") {	// the device's one core: in,out,per_s (WorldConfig::core_in_us and the rest)
+		else if (a == "--allreduces") o.host.model.allreduces = (int)num();
+		else if (a == "--own-bytes") o.host.model.own_bytes = (size_t)num();
+		else if (a == "--cb-ms") o.host.model.cb_ms = num();
+		else if (a == "--storage-mbs") o.host.device.storage.mbs = num();
+		else if (a == "--storage-ms") o.host.device.storage.ms = num();
+		else if (a == "--late-cb") o.host.bugs.forgotten_answer = num();
+		else if (a == "--mem-mb") o.host.device.memory = (uint64_t)(num() * 1048576);
+		else if (a == "--mem-gbs") o.host.device.gbs = num();
+		else if (a == "--core-ns") {	// the device's one core: in,out,per_s (SimulationConfig::device)
 			const std::string v = i + 1 < args.size() ? args[++i] : "";
-			if (sscanf(v.c_str(), "%lf,%lf,%lf", &o.host.core_in_us, &o.host.core_out_us, &o.host.core_per_s_us) != 3 ||
-			    o.host.core_in_us < 0 || o.host.core_out_us < 0 || o.host.core_per_s_us < 0) {
-				fprintf(stderr, "--core-us %s: not in,out,per_s, us of the device, 0 or more\n", v.c_str());
+			CoreCosts &c = o.host.device.core;
+			unsigned long long in, out, per_s;
+			int end = -1;
+			if (sscanf(v.c_str(), "%llu,%llu,%llu%n", &in, &out, &per_s, &end) != 3 || end != (int)v.size()) {
+				std::println(stderr, "--core-ns {}: not in,out,per_s, ns of the device, 0 or more", v);
 				return false;
 			}
+			c = { in, out, per_s };
 		}
-		else if (a == "--tiny-states") o.host.tiny = true;
-		else if (a == "--cold") o.host.warm = false;
+		else if (a == "--tiny-kv-caches") o.host.model.tiny = true;
+		else if (a == "--cold") o.host.model.warm = false;
 		else if (a == "--slow") o.slow.push_back((int)num());
 		// broken on purpose, to check the checks
-		else if (a == "--hold") o.host.hold = true;
-		else if (a == "--blind") o.host.blind = true;
+		else if (a == "--hold") o.host.bugs.hold = true;
 		else if (a == "--no-recompute") o.no_recompute = true;
 		else if (a == "--no-pulls") o.net.no_pulls = true;
 		else if (a == "--done-at-once") o.done_at_once = true;
@@ -88,13 +92,10 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--verbose") o.verbose = true;
 		else if (a == "--no-checks") o.checks = false;
 		else if (a == "--trace" && i + 1 < args.size()) o.trace = args[++i];
-		else if (a == "--judge") o.judge = true;
-		else if (a == "--no-judge") o.judge = false;
+		else if (a == "--oracle") o.oracle = true;
+		else if (a == "--no-oracle") o.oracle = false;
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;
-		else if (a == "--check-net") o.check_net = true;
-		else if (a == "--check-judge") o.check_judge = true;
-		else if (a == "--odds") o.odds = true;
 		else if (a == "--random") o.random = (int)num();
 		else if (a == "--first") o.first = (int)num();
 		else if (a == "--each") o.each = true;
@@ -107,11 +108,11 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--chunks") o.chunks = true;
 		else if (a == "--oneway") o.oneway = true;
 		else {
-			fprintf(stderr, "unknown option %s\n", a.c_str());
+			std::println(stderr, "unknown option {}", a);
 			return false;
 		}
 		if (missing) {
-			fprintf(stderr, "%s wants a value\n", a.c_str());
+			std::println(stderr, "{} wants a value", a);
 			return false;
 		}
 	}
@@ -120,19 +121,20 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 
 std::string describe(const SimulateOptions &o)
 {
-	const WorldConfig d{};
-	char core[100] = "";
-	if (o.host.core_in_us != d.core_in_us || o.host.core_out_us != d.core_out_us || o.host.core_per_s_us != d.core_per_s_us)
-		snprintf(core, sizeof(core), " core-us %g,%g,%g", o.host.core_in_us, o.host.core_out_us, o.host.core_per_s_us);
-	char buf[600];
-	snprintf(buf, sizeof(buf), "%dx%d replicas %d spares %d store %d domain-size %d, n-gen %d, loss %g jitter %g dup %g late %g%s, cb-ms %g late-cb %g%s%s%s%s%s%s",
-		 o.G, o.P, o.R, o.spares, o.store, o.domain_size, o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
-		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? (" rate-mbit " + std::to_string(o.net.rate_mbit)).c_str() : "", o.host.cb_ms, o.host.forgotten_answer, o.host.mem_mb > 0 ? (" mem-mb " + std::to_string((int)o.host.mem_mb)).c_str() : "",
-		 o.host.storage.mbs != WorldConfig{}.storage.mbs ? (" storage-mbs " + std::to_string(o.host.storage.mbs)).c_str() : "",
-		 o.host.storage.ms != WorldConfig{}.storage.ms ? (" storage-ms " + std::to_string(o.host.storage.ms)).c_str() : "",
-		 o.host.mem_gbs != WorldConfig{}.mem_gbs ? (" mem-gbs " + std::to_string(o.host.mem_gbs)).c_str() : "", core,
+	const SimulationConfig d{};
+	std::string core;
+	const CoreCosts &c = o.host.device.core, &dc = d.device.core;
+	if (c.in != dc.in || c.out != dc.out || c.per_s != dc.per_s)
+		core = std::format(" core-ns {},{},{}", c.in, c.out, c.per_s);
+	return std::format("{}x{} replication {} spares {} store {} rack-size {}, n-gen {}, loss {:g} jitter {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
+		 o.G, o.P, o.replication, o.spares, o.store, o.rack_size, o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
+		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? " rate-mbit " + std::to_string(o.net.rate_mbit) : "",
+		 o.host.model.cb_ms, o.host.bugs.forgotten_answer,
+		 o.host.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.host.device.memory / 1048576)) : "",
+		 o.host.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.host.device.storage.mbs) : "",
+		 o.host.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.host.device.storage.ms) : "",
+		 o.host.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.host.device.gbs) : "", core,
 		 o.set.slices_save_ms < 0 ? " slices whatever they save" : "");
-	return buf;
 }
 
 }	// namespace simulator

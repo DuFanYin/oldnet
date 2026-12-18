@@ -6,32 +6,34 @@ using namespace protocol;
 
 namespace {
 
-// a node ready on its home shard of stage 0, a request taken: it holds the empty state and computes the first step
+// a node ready on its home shard of stage 0, a request taken: it holds the empty KV cache and computes the first step.
+// The checks are tried on its facts (NodeFacts), each case with one of them made what no event makes.
 struct ChecksScene {
-	Layout lay = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2, 0);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	std::unique_ptr<Node> n;
 	NodeChecks checks;
+	NodeFacts f;
 
 	ChecksScene()
 	{
-		n = std::make_unique<Node>(lay, default_link, set, 0, io, io);
-		n->start(1 * S, 1, lay.stores[0]);
-		n->loaded(1 * S + 1, n->membership().load_epoch(), true);
+		n = std::make_unique<Node>(layout, default_link, set, 0, io, io, io, io);
+		n->start(1 * S, 1, layout.stores[0]);
+		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		Request r;
-		r.requester = 2 * lay.N;
+		r.requester = 2 * layout.N;
 		r.n_gen = 4;
 		r.prompt.assign(4, 5);
 		n->message(2 * S, request_msg(r, make_attempt(1, -1), r.requester));
+		f = facts_of(*n);
 	}
-	Membership &m() { return ProtocolTest::membership(*n); }
-	NodeRequest &c() { return ProtocolTest::requests(*n).at(1); }
-	// what the checks say now, one of them saying `what`
+	NodeFacts::Request &c() { return f.requests.at(1); }
+	// what the checks say of the facts now, one of them saying `what`
 	bool says(const char *what)
 	{
 		bool found = false;
-		for (const std::string &b : checks.check(*n))
+		for (const std::string &b : checks.check(f))
 			found = found || b.find(what) != std::string::npos;
 		return found;
 	}
@@ -39,78 +41,78 @@ struct ChecksScene {
 
 }	// namespace
 
-void test_node_checks()
+TEST(node_checks)
 {
 	{
 		ChecksScene s;
-		CHECK(s.n->membership().ready() && s.c().state.held() && s.c().computing.on());
-		CHECK(s.checks.check(*s.n).empty());
+		CHECK(s.n->assignment().ready() && s.n->requests().at(1).kv_cache.held() && s.n->requests().at(1).computing.on());
+		CHECK(s.checks.check(*s.n).empty() && s.checks.check(s.f).empty());
 	}
 	{	// ready, its weights not loaded
 		ChecksScene s;
-		ProtocolTest::phase(s.m()) = Membership::Weights::LOADING;
+		s.f.weights_phase = Assignment::Weights::loading;
 		CHECK(s.says("ready with its weights not loaded"));
 	}
-	{	// on no shard, holding no client
+	{	// on no shard, holding no coordinator
 		ChecksScene s;
-		ProtocolTest::shard(s.m()) = -1;
-		CHECK(s.says("on shard -1, holding 0 clients"));
+		s.f.shard = -1;
+		CHECK(s.says("on shard -1, holding 0 coordinators"));
 	}
 	{	// waiting to load a shard again that is not its home
 		ChecksScene s;
-		ProtocolTest::phase(s.m()) = Membership::Weights::RETRY;
-		ProtocolTest::weights(s.m()) = 1;
-		ProtocolTest::ready(s.m()) = false;
+		s.f.weights_phase = Assignment::Weights::retry;
+		s.f.weights = 1;
+		s.f.ready = false;
 		CHECK(s.says("waits to load shard 1 again"));
 	}
-	{	// the client of a request it does not know
+	{	// the coordinator of a request it does not know
 		ChecksScene s;
-		ProtocolTest::clients(s.m()).insert(9);
-		CHECK(s.says("holds the client of request 9, which it does not know"));
+		s.f.coordinators.insert(9);
+		CHECK(s.says("holds the coordinator of request 9, which it does not know"));
 	}
 	{	// an attempt that went down
 		ChecksScene s;
-		CHECK(s.checks.check(*s.n).empty());
+		CHECK(s.checks.check(s.f).empty());
 		s.c().attempt = 0;
 		CHECK(s.says("attempt 0 after"));
 	}
-	{	// over, its state still held
+	{	// over, its KV cache still held
 		ChecksScene s;
 		s.c().over = true;
 		CHECK(s.says("request 1 is over"));
 	}
 	{	// over, a value still held
 		ChecksScene s;
-		s.c().values.keep(ValueName{ V_HIDDEN, 0, 0, 0 }, Value{});
+		s.c().values = 1;
 		s.c().over = true;
 		CHECK(s.says("request 1 is over, yet holds 1 values"));
 	}
-	{	// a window that went back in the attempt
+	{	// a low watermark that went back in the attempt
 		ChecksScene s;
-		s.c().peers.heard_least_front(2);
-		CHECK(s.checks.check(*s.n).empty());
-		ProtocolTest::window(s.c().peers) = 1;
-		CHECK(s.says("window 1 after 2"));
+		s.c().low_watermark = 2;
+		CHECK(s.checks.check(s.f).empty());
+		s.c().low_watermark = 1;
+		CHECK(s.says("low watermark 1 after 2"));
 	}
-	{	// an attempt from step 3: a window and a state before its start
+	{	// an attempt from step 3: a low watermark and a KV cache before its start
 		ChecksScene s;
 		s.c().attempt = make_attempt(2, 3);
-		CHECK(s.says("window -1 before the attempt's start 3"));
-		CHECK(s.says("holds a state after step -1, before the attempt's start 3"));
+		CHECK(s.says("low watermark -1 before the attempt's start 3"));
+		CHECK(s.says("holds a KV cache after step -1, before the attempt's start 3"));
 	}
-	{	// a state on a node not ready
+	{	// a KV cache on a node not ready
 		ChecksScene s;
-		ProtocolTest::ready(s.m()) = false;
-		CHECK(s.says("holds a state after step -1, not ready"));
+		s.f.ready = false;
+		CHECK(s.says("holds a KV cache after step -1, not ready"));
 	}
-	{	// a step that is not the one after its state
+	{	// a step that is not the one after its KV cache
 		ChecksScene s;
-		ProtocolTest::computing_step(s.c().computing) = 3;
+		s.c().computing_step = 3;
 		CHECK(s.says("computes step 3"));
 	}
 	{	// caught up without catching up
 		ChecksScene s;
-		ProtocolTest::caught(s.c().state) = true;
+		s.c().caught_up = true;
 		CHECK(s.says("caught up, not catching up"));
 	}
 }

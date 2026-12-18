@@ -1,6 +1,6 @@
 """The protocol's spec and its code name the same things: a table says where each name of the spec is.
 
-  tests/spec_names.py [--logs]   exit 0 if spec/integrated/code.tsv names every top-level name of
+  tests/spec_names.py [--logs]   exit 0 if spec/conformance/code.tsv names every top-level name of
                                  spec/integrated/Integrated.tla and nothing else, and each symbol it gives is defined in
                                  the file it gives; with --logs, also that the protocol writes each transition log
                                  action it gives (the action's name, a string in protocol/'s code); else each one that
@@ -8,9 +8,9 @@
 
 A name of the spec is an action (a transition of the protocol), a definition (a conclusion the protocol draws), the
 world's (what the simulation does or knows: faults, the ground truth) or the spec's own (constants, helpers, ghosts,
-properties, broken variants). An action or a definition has its place in the code, one for each participant that
-draws it (a node's, a coordinator's); the world's may. The table is where the spec and the code meet, so a rename on
-either side changes it, and this check says when the two have drifted apart.
+properties). An action or a definition has its place in the code, one for each participant that draws it (a node's, a
+coordinator's); the world's may. The table is where the spec and the code meet, so a rename on either side changes it,
+and this check says when the two have drifted apart.
 """
 import re
 import sys
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "spec/integrated/Integrated.tla"
-TABLE = ROOT / "spec/integrated/code.tsv"
+TABLE = ROOT / "spec/conformance/code.tsv"
 KINDS = ("action", "definition", "world", "spec")
 
 # a top-level operator of a module: at the start of a line, its name, its parameters if any, then ==

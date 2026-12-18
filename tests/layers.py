@@ -1,50 +1,19 @@
-"""Each part of the C++ includes only the parts under it, so that the folders are the system's layers.
+"""Each part of the C++ includes only the parts under it, so that the folders are the system's layers
+(docs/system.md tells each part's).
 
   tests/layers.py    exit 0 if every unit test is under tests/, every #include "a/b.h" of the repository's C++ is an
                      edge MAY allows, and no file but protocol/msg.h's reads a header field whose meaning depends on
                      the message's kind (WIRE); else each one that does not hold, and exit 1
 
-The layers: base/ under everything; model/ (the model on one node) and protocol/ (the rules of many nodes) know
-nothing of each other; runtime/ (real processes) and simulator/ (one process) run them; the programs of layout/,
-device/ and experiments/ use them. model/ is in three layers, each on those before it: its root holds the model,
-model/step/ a step's mathematics, model/run/ the running of a step; and the files of each are layers in an order
-(ORDER): a file includes its own header and those of the files before it in its folder.
-layout/ (how the model is cut across the nodes) and device/ (the small computer a node stands for) are parts of the
-system, not layers: each of their files is at the level of the parts it serves, and is a layer of its own (a file's
-path without its extension). The layout's geometry is on nothing and under the protocol; what a node holds of the
-model is on the model's hyper-parameters and weights and under the model's root; the device's spec and its core are
-on nothing and under the model, the runtime and the simulator; the device's time charged is on a step's mathematics
-and under the running of a step; what a layout's layers cost (the graphs' sizes, then the layers' costs) is on the
-running of a step; a node's budget is on that, the runtime's root and the buffers of a node's fetching and rows, and
-under the rest of a node's process.
-In protocol/, its root holds what a run's nodes, clients and requesters share (the settings, the messages on the wire,
-the order of succession, the tokens collected); protocol/node/ is a node, protocol/coordinator/ a request's client and
-protocol/requester/ its requester, which talk only by messages: none includes another's files, and the shared ones
-include none. protocol/device/ is what a device holds besides its node, the clients (ClientRoles): it is on
-protocol/coordinator/, and a node asks it only through the root's ClientRoleHost. A node is in layers, a folder each, by
-the model's concepts from the lowest: base/ (its clock and log), membership/ (the evidence: the directory, whom it
-heard, the others' records), assignment/ (the shard it serves, how far it has loaded it, whether it may leave), values/
-(a value's life: each value here or coming, the window, a dead end), kv_cache/ (the state chain: the state, where it
-comes from, checkpoints, catching up, what a step waits for), step/ (computing a step), request/ (a request's client's
-role this node takes over), delivery/ (getting there: the transport, pushing, serving and making pulls, the records
-exchanged, and NodeRequest that holds a request's things of every layer); its root is the loop (Node, its node.h and
-node_*.cpp), which no layer includes, and the checks that read it. The files of each folder, and a client's (its view of
-the nodes, its two decisions, then the client itself), are layers in an order too.
-runtime/ is alike: its root holds what every process of a run needs (sockets, the loop, the endpoint, the plan) and uses
-only the protocol's shared files; runtime/node/ is a node's process (its device: the node and the clients it holds), on
-the model and a node's protocol, runtime/requester/ a requester's, which knows nothing of the model nor of a node.
-simulator/ is in four layers: simulator/world/ the world (the hosts, their devices, the network), simulator/judge/ the
-judge of a run, which reads a world, simulator/ itself the program that builds runs and judges them,
-simulator/scenarios/ what it runs; the files of each are layers in an order too.
-A file is in the deepest layer of MAY it is under (a folder, or a file's path without its extension); a layer
-includes its own files; an include that is not a file of the repository (ggml.h) is not looked at. The unit tests
-are apart from the code, under tests/ (TEST), in the source's tree; one may include any file of the C++, and no other
-file includes one. A file named as a test (TEST_NAME: test_*, *_test, *_tests) anywhere else is a test out of place.
+A file is in the deepest layer of MAY it is under (a folder, or a file's path without its extension), and a layer
+includes its own files. A folder whose files are in ORDER is a layer of layers too: a file includes its own header and
+those of the files before it. An include that is not a file of the repository (ggml.h) is not looked at. The unit
+tests are under tests/ (TEST), in the source's tree; one may include any file of the C++, and no other file includes
+one. A file named as a test (TEST_NAME) anywhere else is a test out of place.
 
-The wire's layout is protocol/msg.h's too: a header field that means one thing in one kind of message and another in
-another (aux, aux2, pos, to, step, flags, T) is read and written by the encode and decode of its kind's type in msg.h
-(ValueHeader, RecordMsg, PollMsg, RelayHeader, ...), never by name elsewhere in the layout, the protocol, the runtime
-and the simulator. The tests may: they check the layout and make headers no node would send.
+A header field that means one key in one kind of message and another in another (aux, aux2, pos, to, step, flags, T)
+is read and written only by the encode and decode of its kind's type in protocol/msg.h, never by name elsewhere in the
+protocol, the runtime and the simulator. The tests may: they check the layout and make headers no node would send.
 """
 import re
 import subprocess
@@ -57,91 +26,83 @@ NODE = tuple("protocol/node/" + f for f in ("base", "membership", "assignment", 
                                              "request", "delivery")) + ("protocol/node",)
 PROTOCOL = ("protocol",) + NODE + ("protocol/coordinator", "protocol/requester", "protocol/device")
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
-SIMULATOR = ("simulator/world", "simulator/judge", "simulator", "simulator/scenarios")
-DEVICE = ("device/core", "device/device")      # the device's spec and its one core
-LAYOUT = ("layout/layout", "layout/model_shard", "layout/graph_sizes", "layout/layer_costs", "layout/node_budget")
+SIMULATOR = ("simulator/cluster", "simulator/oracle", "simulator", "simulator/scenarios")
 TEST = re.compile(r"^tests/")
 TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 
 # where the header's fields of many meanings are read through msg.h's types alone, and the files that define them
-WIRE = ("layout", "protocol", "runtime", "simulator")
+WIRE = ("protocol", "runtime", "simulator")
 WIRE_OWN = ("protocol/msg.h", "protocol/msg.cpp", "protocol/wire.h")
 WIRE_FIELD = re.compile(r"\.h\.(aux2?|pos|to|step|flags|T)\b")
 
-# a layer (a folder, or a file of layout/ or device/ without its extension) -> the layers it may include besides its
-# own (a folder, or a file of one)
+# a layer (a folder, or a file without its extension) -> the layers it may include besides its own (a folder, or a
+# file of one)
 MAY = {
-    "base": (),
-    "device/core": (),
-    "device/device": ("device/core",),
-    "layout/layout": (),
-    "model": ("base", "layout/model_shard"),
-    "layout/model_shard": ("base", "model/hparams", "model/weights"),
-    "model/step": ("base", "model"),
-    "device/pad": ("base", "model", "model/step") + DEVICE,
-    "model/run": ("base", "model", "model/step", "device/pad"),
-    "layout/graph_sizes": ("base",) + MODEL,
-    "layout/layer_costs": ("base", "layout/graph_sizes") + MODEL,
-    "protocol": ("base", "layout/layout"),
+    "device": (),
+    "model": (),
+    "model/step": ("model",),
+    "model/run": ("device", "model", "model/step"),
+    "model/costs": ("device",) + MODEL,
+    # the protocol's estimates of its node's core (protocol/link.h) are the only thing it takes of the device
+    "protocol": ("device/core",),
     # a node's layers, each on those before it, the loop at its root on them all
-    "protocol/node/base": ("base", "protocol", "layout/layout"),
-    "protocol/node/membership": ("base", "protocol", "layout/layout") + NODE[:1],
-    "protocol/node/assignment": ("base", "protocol", "layout/layout") + NODE[:2],
-    "protocol/node/values": ("base", "protocol", "layout/layout") + NODE[:3],
-    "protocol/node/kv_cache": ("base", "protocol", "layout/layout") + NODE[:4],
-    "protocol/node/step": ("base", "protocol", "layout/layout") + NODE[:5],
-    "protocol/node/request": ("base", "protocol", "layout/layout") + NODE[:6],
-    "protocol/node/delivery": ("base", "protocol", "layout/layout") + NODE[:7],
-    "protocol/node": ("base", "protocol", "layout/layout") + NODE[:8],
-    "protocol/coordinator": ("base", "protocol", "layout/layout"),
-    "protocol/requester": ("base", "protocol", "layout/layout"),
-    "protocol/device": ("base", "protocol", "protocol/coordinator", "layout/layout"),
-    "simulator/world": ("base", "layout/layout") + DEVICE + PROTOCOL,
-    "simulator/judge": ("base", "layout/layout", "simulator/world") + PROTOCOL,
-    "simulator": ("base", "layout/layout", "simulator/world", "simulator/judge") + PROTOCOL,
-    "simulator/scenarios": ("base", "layout/layout", "simulator/world", "simulator/judge", "simulator") + PROTOCOL,
-    "runtime": ("base", "protocol", "layout/layout") + DEVICE,
-    "layout/node_budget": ("base",) + MODEL + DEVICE + ("layout/layout", "layout/graph_sizes", "layout/layer_costs",
-                                                       "protocol", "runtime", "runtime/node/fetch",
-                                                       "runtime/node/rows"),
-    "runtime/node": ("base",) + MODEL + DEVICE + ("layout/layout", "layout/node_budget", "protocol", "protocol/node",
-                                                   "protocol/coordinator", "protocol/device", "runtime"),
-    "runtime/requester": ("base", "protocol", "protocol/requester", "layout/layout", "runtime"),
-    # the programs that check and measure the model
-    "layout/model_info": ("base",) + MODEL + DEVICE + ("device/pad",) + LAYOUT + PROTOCOL + RUNTIME + SIMULATOR,
-    "device/pad_bench": ("base",) + MODEL + DEVICE + ("device/pad",) + LAYOUT + PROTOCOL + RUNTIME + SIMULATOR,
-    "experiments": ("base",) + MODEL + DEVICE + ("device/pad",) + LAYOUT + PROTOCOL + RUNTIME + SIMULATOR,
+    "protocol/node/base": ("protocol",),
+    "protocol/node/membership": ("protocol",) + NODE[:1],
+    "protocol/node/assignment": ("protocol",) + NODE[:2],
+    "protocol/node/values": ("protocol",) + NODE[:3],
+    "protocol/node/kv_cache": ("protocol",) + NODE[:4],
+    "protocol/node/step": ("protocol",) + NODE[:5],
+    "protocol/node/request": ("protocol",) + NODE[:6],
+    "protocol/node/delivery": ("protocol",) + NODE[:7],
+    "protocol/node": ("protocol",) + NODE[:8],
+    "protocol/coordinator": ("protocol",),
+    "protocol/requester": ("protocol",),
+    "protocol/device": ("protocol", "protocol/coordinator"),
+    "simulator/cluster": ("device",) + PROTOCOL,
+    "simulator/oracle": ("device", "simulator/cluster") + PROTOCOL,
+    "simulator": ("device", "simulator/cluster", "simulator/oracle") + PROTOCOL,
+    "simulator/scenarios": ("device", "simulator/cluster", "simulator/oracle", "simulator") + PROTOCOL,
+    # the program, on what it runs
+    "simulator/main": ("device",) + SIMULATOR + PROTOCOL,
+    "runtime": ("device", "protocol"),
+    "runtime/node": ("device",) + MODEL + ("model/costs", "protocol", "protocol/node", "protocol/coordinator",
+                                          "protocol/device", "runtime"),
+    "runtime/requester": ("device/clock", "protocol", "protocol/requester", "runtime"),
+    # the instruments: the model checked, measured, and the runs
+    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + RUNTIME + SIMULATOR,
     "emulator": (),
 }
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "model": ("gguf_model", "hparams", "weights", "tables", "model"),
+    "device": ("clock", "core", "spec", "memory", "storage", "shared_device"),
+    "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
-    "model/run": ("cpu_backend", "row_reader", "graph_cache", "runner"),
-    # a node's layers (NODE): its clock and log; the evidence; the shard it serves; a value's life; the state chain;
-    # computing a step; the client's role it takes over; getting there's things, the request whole, and getting there's
-    # rules; the loop
+    "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
+    "model/costs": ("graph_sizes", "layer_costs"),
+    # a node's layers (NODE): its clock and log; the evidence; the shard it serves; a value's life; the KV cache chain;
+    # computing a step; the coordinator's role it takes over; getting there's things, the request whole, and getting
+    # there's rules; the loop
     "protocol/node/base": ("node_clock", "node_log"),
-    "protocol/node/membership": ("directory", "contacts", "node_facts", "peer_records", "peer_arrivals",
-                                 "request_clients"),
-    "protocol/node/assignment": ("membership",),
-    "protocol/node/values": ("value_store", "dead_end"),
-    "protocol/node/kv_cache": ("stored_checkpoints", "value_wait", "shard_state", "state_recovery", "state_chain",
-                               "state_transfer"),
+    "protocol/node/membership": ("directory", "contacts", "node_context", "peer_records", "peer_arrivals",
+                                 "request_coordinators"),
+    "protocol/node/assignment": ("assignment",),
+    "protocol/node/values": ("value_store", "lost"),
+    "protocol/node/kv_cache": ("stored_checkpoints", "value_wait", "kv_cache_state", "kv_cache_source",
+                               "kv_cache_chain", "kv_cache_transfer"),
     "protocol/node/step": ("step_computation", "computing"),
-    "protocol/node/request": ("client_role",),
+    "protocol/node/request": ("coordinator_role",),
     "protocol/node/delivery": ("transport", "late_receivers", "asked_peers", "checkpoint_replication", "node_request",
-                               "pushers", "own_record", "pushing", "pull_serving", "bulk_pulling", "pull_timing",
+                               "pushing_nodes", "own_record", "pushing", "pull_serving", "bulk_pulling", "pull_timing",
                                "pulling", "record_exchange"),
     "protocol/node": ("prompt_admission", "node", "node_records", "node_values", "node_compute", "node_states",
                       "node_checks"),
-    "protocol/coordinator": ("node_view", "decisions", "client"),
-    "simulator/world": ("scheduler", "rng", "fake_model", "fake_network", "world_environment", "fake_storage",
-                        "fake_compute", "world"),
-    "simulator/judge": ("facts", "judge", "invariants"),
-    "simulator": ("simulate", "options", "run", "main"),
-    "simulator/scenarios": ("faults", "suite", "random", "odds", "net_check", "judge_check"),
+    "protocol/coordinator": ("node_view", "decisions", "coordinator"),
+    "simulator/cluster": ("scheduler", "rng", "fake_model", "fake_network", "simulation_environment", "machine",
+                          "fake_storage", "fake_compute", "simulated_cluster", "faults"),
+    "simulator/oracle": ("ground_truth", "oracle", "invariants"),
+    "simulator": ("options", "run"),
+    "simulator/scenarios": ("suite", "random"),
 }
 
 

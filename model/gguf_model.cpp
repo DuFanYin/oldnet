@@ -1,12 +1,13 @@
 #include "model/gguf_model.h"
 
+#include <cstdio>
 #include <cstring>
+#include <format>
+#include <print>
+#include <stdexcept>
 
-#include "base/util.h"
 #include "ggml.h"
 #include "gguf.h"
-
-using namespace base;
 
 namespace model {
 
@@ -20,11 +21,12 @@ GgufModel::~GgufModel()
 // "...-00001-of-00003.gguf" -> the path of file i (0-based)
 static std::string file_path(const std::string &first, int i, int n)
 {
-	std::string tag = strf("-%05d-of-%05d.gguf", 1, n);
+	std::string tag = std::format("-{:05}-of-{:05}.gguf", 1, n);
 	size_t pos = first.rfind(tag);
 	if (pos == std::string::npos)
-		die("%s: expected a name ending in %s for a model in %d files", first.c_str(), tag.c_str(), n);
-	return first.substr(0, pos) + strf("-%05d-of-%05d.gguf", i + 1, n);
+		throw std::runtime_error(std::format("{}: expected a name ending in {} for a model in {} files", first,
+		                                     tag, n));
+	return first.substr(0, pos) + std::format("-{:05}-of-{:05}.gguf", i + 1, n);
 }
 
 void GgufModel::open(const std::string &first)
@@ -36,7 +38,7 @@ void GgufModel::open(const std::string &first)
 		gguf_init_params params = { /*no_alloc*/ true, &meta };
 		gguf_context *g = gguf_init_from_file(path.c_str(), params);
 		if (!g)
-			die("cannot read GGUF %s", path.c_str());
+			throw std::runtime_error(std::format("cannot read GGUF {}", path));
 		paths.push_back(path);
 		files.push_back(g);
 		metas.push_back(meta);
@@ -67,7 +69,8 @@ void GgufModel::drop_metadata()
 static int64_t kv_index(const GgufModel &m, const std::string &key)
 {
 	if (m.files.empty() || !m.files[0])
-		die("%s: the model's metadata is not there (dropped after the load)", key.c_str());
+		throw std::logic_error(std::format("{}: the model's metadata is not there (dropped after the load)",
+		                                   key));
 	return gguf_find_key(m.files[0], key.c_str());
 }
 
@@ -92,7 +95,7 @@ int64_t GgufModel::key_i(const std::string &key, int64_t dflt) const
 	case GGUF_TYPE_UINT64: return (int64_t)gguf_get_val_u64(g, k);
 	case GGUF_TYPE_INT64: return gguf_get_val_i64(g, k);
 	case GGUF_TYPE_BOOL: return gguf_get_val_bool(g, k);
-	default: die("%s: not an integer", key.c_str());
+	default: throw std::runtime_error(std::format("{}: not an integer", key));
 	}
 }
 
@@ -131,7 +134,7 @@ std::vector<int64_t> GgufModel::key_arr_i(const std::string &key) const
 		case GGUF_TYPE_INT32: out.push_back(((const int32_t *)d)[i]); break;
 		case GGUF_TYPE_UINT64: out.push_back((int64_t)((const uint64_t *)d)[i]); break;
 		case GGUF_TYPE_INT64: out.push_back(((const int64_t *)d)[i]); break;
-		default: die("%s: not an integer array", key.c_str());
+		default: throw std::runtime_error(std::format("{}: not an integer array", key));
 		}
 	}
 	return out;
@@ -140,7 +143,7 @@ std::vector<int64_t> GgufModel::key_arr_i(const std::string &key) const
 void GgufModel::print_keys(FILE *f) const
 {
 	if (files.empty() || !files[0])
-		die("the model's metadata is not there (dropped after the load)");
+		throw std::logic_error("the model's metadata is not there (dropped after the load)");
 	gguf_context *g = files[0];
 	for (int64_t k = 0; k < gguf_get_n_kv(g); k++) {
 		const char *key = gguf_get_key(g, k);
@@ -148,32 +151,32 @@ void GgufModel::print_keys(FILE *f) const
 			continue;
 		enum gguf_type t = gguf_get_kv_type(g, k);
 		if (t == GGUF_TYPE_STRING)
-			fprintf(f, "%s = %s\n", key, gguf_get_val_str(g, k));
+			std::println(f, "{} = {}", key, gguf_get_val_str(g, k));
 		else if (t == GGUF_TYPE_ARRAY) {
 			std::vector<int64_t> v;
 			enum gguf_type et = gguf_get_arr_type(g, k);
 			if (et == GGUF_TYPE_STRING) {
-				fprintf(f, "%s = <%zu strings>\n", key, gguf_get_arr_n(g, k));
+				std::println(f, "{} = <{} strings>", key, gguf_get_arr_n(g, k));
 				continue;
 			}
 			if (et == GGUF_TYPE_FLOAT32 || et == GGUF_TYPE_FLOAT64) {
-				fprintf(f, "%s = [", key);
+				std::print(f, "{} = [", key);
 				const void *d = gguf_get_arr_data(g, k);
 				for (size_t i = 0; i < gguf_get_arr_n(g, k); i++)
-					fprintf(f, "%s%g", i ? ", " : "",
+					std::print(f, "{}{:g}", i ? ", " : "",
 						et == GGUF_TYPE_FLOAT32 ? ((const float *)d)[i] : ((const double *)d)[i]);
-				fprintf(f, "]\n");
+				std::println(f, "]");
 				continue;
 			}
 			v = key_arr_i(key);
-			fprintf(f, "%s = [", key);
+			std::print(f, "{} = [", key);
 			for (size_t i = 0; i < v.size(); i++)
-				fprintf(f, "%s%lld", i ? ", " : "", (long long)v[i]);
-			fprintf(f, "]\n");
+				std::print(f, "{}{}", i ? ", " : "", v[i]);
+			std::println(f, "]");
 		} else if (t == GGUF_TYPE_FLOAT32 || t == GGUF_TYPE_FLOAT64)
-			fprintf(f, "%s = %g\n", key, key_f(key));
+			std::println(f, "{} = {:g}", key, key_f(key));
 		else
-			fprintf(f, "%s = %lld\n", key, (long long)key_i(key));
+			std::println(f, "{} = {}", key, key_i(key));
 	}
 }
 
@@ -187,7 +190,7 @@ const TensorInfo &GgufModel::get(const std::string &name) const
 {
 	const TensorInfo *t = find(name);
 	if (!t)
-		die("tensor %s not in the model", name.c_str());
+		throw std::runtime_error(std::format("tensor {} not in the model", name));
 	return *t;
 }
 

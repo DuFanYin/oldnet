@@ -9,13 +9,13 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <format>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 
-#include "base/util.h"
 #include "ggml-alloc.h"
 #include "ggml-cpu.h"
-
-using namespace base;
 
 namespace model {
 
@@ -69,19 +69,20 @@ struct DirectReadBuffer {
 	~DirectReadBuffer() { free(p); }
 	void make(size_t n)
 	{
-		if (n && posix_memalign((void **)&p, DIRECT_ALIGN, n) != 0)
-			die("cannot allocate %zu bytes to read weights into", n);
+		if (int e = n ? posix_memalign((void **)&p, direct_align, n) : 0)
+			throw std::system_error(e, std::generic_category(), std::format("cannot allocate {} bytes to read weights into",
+			                                                                n));
 		cap = n;
 	}
 	char *get(size_t n)
 	{
 		if (n > cap)
-			die("a read of %zu bytes into a buffer of %zu", n, cap);
+			throw std::logic_error(std::format("a read of {} bytes into a buffer of {}", n, cap));
 		return p;
 	}
-	static constexpr size_t DIRECT_ALIGN = 4096;
+	static constexpr size_t direct_align = 4096;
 	// the most a read of n bytes takes of it: whole aligned blocks around them
-	static size_t span(size_t n) { return (n + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN + DIRECT_ALIGN; }
+	static size_t span(size_t n) { return (n + direct_align - 1) / direct_align * direct_align + direct_align; }
 };
 
 // The part of a tensor a node loads (TensorRanges) and where its bytes are: one contiguous range of the
@@ -124,42 +125,67 @@ struct RepeatedLogFilter {
 	}
 };
 
-} // namespace
+// The model's files as a load reads them, each opened at its first read and closed when the load is over (however it
+// ends). A read takes n bytes of a file at offset straight from the disk (O_DIRECT: whole aligned blocks around them),
+// not through the page cache: the copy in the node's memory is what counts (a real node reads its storage, it has no
+// host's disk cache), and a load does not wait for the kernel to reclaim cache when the host's memory is short. Where
+// O_DIRECT is refused, an ordinary read whose pages are then dropped from the cache.
+struct ModelFiles {
+	const GgufModel &m;
+	DirectReadBuffer buf;
+	std::vector<int> fds;
+	std::vector<bool> direct;
 
-// n bytes of a file at offset, read straight from the disk (O_DIRECT: whole aligned blocks around
-// them), not through the page cache: the copy in the node's memory is what counts (a real node
-// reads its storage, it has no host's disk cache), and a load does not wait for the kernel to
-// reclaim cache when the host's memory is short. Where O_DIRECT is refused, an ordinary read whose
-// pages are then dropped from the cache. Returns where the bytes are in buf.
-static const char *read_bytes(const GgufModel &m, int file, size_t offset, size_t n, DirectReadBuffer &buf,
-			      std::vector<int> &fds, std::vector<bool> &direct)
-{
-	int &fd = fds[file];
-	if (fd < 0) {
-		fd = open(m.paths[file].c_str(), O_RDONLY | O_DIRECT);
-		direct[file] = fd >= 0;
-		if (fd < 0 && (fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
-			die("cannot open %s", m.paths[file].c_str());
+	ModelFiles(const GgufModel &m_, size_t buffer) : m(m_), fds(m_.paths.size(), -1), direct(m_.paths.size(), false)
+	{
+		buf.make(buffer);
 	}
-	const size_t A = DirectReadBuffer::DIRECT_ALIGN, lo = offset / A * A, hi = (offset + n + A - 1) / A * A;
-	char *p = buf.get(hi - lo);
-	for (size_t done = 0; lo + done < offset + n;) {
-		const ssize_t r = pread(fd, p + done, hi - lo - done, lo + done);
-		if (r < 0 && errno == EINVAL && direct[file]) {	// not on this file system after all
-			close(fd);
-			if ((fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
-				die("cannot open %s", m.paths[file].c_str());
-			direct[file] = false;
-			continue;
+	~ModelFiles()
+	{
+		for (int fd : fds)
+			if (fd >= 0)
+				close(fd);
+	}
+	ModelFiles(const ModelFiles &) = delete;
+	ModelFiles &operator=(const ModelFiles &) = delete;
+
+	// where the bytes are, in buf
+	const char *read(int file, size_t offset, size_t n)
+	{
+		int &fd = fds[file];
+		if (fd < 0) {
+			fd = open(m.paths[file].c_str(), O_RDONLY | O_DIRECT);
+			direct[file] = fd >= 0;
+			if (fd < 0 && (fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
+				throw std::system_error(errno, std::generic_category(), std::format("cannot open {}",
+				                                                                    m.paths[file]));
 		}
-		if (r <= 0)
-			die("cannot read %s", m.paths[file].c_str());
-		done += r;
+		const size_t A = DirectReadBuffer::direct_align, lo = offset / A * A, hi = (offset + n + A - 1) / A * A;
+		char *p = buf.get(hi - lo);
+		for (size_t done = 0; lo + done < offset + n;) {
+			const ssize_t r = pread(fd, p + done, hi - lo - done, lo + done);
+			if (r < 0 && errno == EINVAL && direct[file]) {	// not on this file system after all
+				close(fd);
+				if ((fd = open(m.paths[file].c_str(), O_RDONLY)) < 0)
+					throw std::system_error(errno, std::generic_category(), std::format("cannot open {}",
+					                                                                    m.paths[file]));
+				direct[file] = false;
+				continue;
+			}
+			if (r < 0)
+				throw std::system_error(errno, std::generic_category(), std::format("cannot read {}",
+				                                                                    m.paths[file]));
+			if (r == 0)	// the file ends before the tensor's bytes
+				throw std::runtime_error(std::format("cannot read {}", m.paths[file]));
+			done += r;
+		}
+		if (!direct[file])
+			posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
+		return p + (offset - lo);
 	}
-	if (!direct[file])
-		posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
-	return p + (offset - lo);
-}
+};
+
+} // namespace
 
 Weights::~Weights()
 {
@@ -187,7 +213,7 @@ ggml_backend_buffer_t no_data_buffer()
 void Weights::describe(const GgufModel &m, const WeightSpec &spec)
 {
 	if (ctx_none || !index.empty())
-		die("weights described twice, or loaded");
+		throw std::logic_error("weights described twice, or loaded");
 	const std::vector<PlacedTensor> all = placed(m, spec);
 	ctx_none = meta_ctx(all.size());
 	for (const PlacedTensor &p : all) {
@@ -217,13 +243,14 @@ static TensorPart part_of(const std::string &name, const TensorInfo &ti, const T
 	if (c.dim < 0)
 		return part;
 	if (c.dim >= part.n_dims || c.segs.empty())
-		die("%s: ranges along dimension %d of a %d-dimensional tensor", name.c_str(), c.dim, part.n_dims);
+		throw std::logic_error(std::format("{}: ranges along dimension {} of a {}-dimensional tensor", name,
+		                                   c.dim, part.n_dims));
 	int64_t n = 0, prev = 0;
 	for (auto [lo, hi] : c.segs) {
 		if (lo < prev || hi <= lo || hi > t->ne[c.dim] ||
 		    (c.dim == 0 && (lo % ggml_blck_size(t->type) || hi % ggml_blck_size(t->type))))
-			die("%s: segment %lld-%lld along dimension %d of %lld (blocks of %lld)", name.c_str(), (long long)lo,
-			    (long long)hi, c.dim, (long long)t->ne[c.dim], (long long)ggml_blck_size(t->type));
+			throw std::logic_error(std::format("{}: segment {}-{} along dimension {} of {} (blocks of {})",
+			                                   name, lo, hi, c.dim, t->ne[c.dim], ggml_blck_size(t->type)));
 		n += hi - lo;
 		prev = hi;
 	}
@@ -271,32 +298,32 @@ static bool by_experts(const TensorPart &part)
 // the experts a window holds: at least one
 static int64_t experts_a_window(size_t per)
 {
-	return std::max<int64_t>(1, (int64_t)(LOAD_WINDOW / per));
+	return std::max<int64_t>(1, (int64_t)(load_window / per));
 }
 
 // the blocks above a part's dimension the window holds when they are gathered (a block no larger than the window)
 static size_t blocks_a_window(const TensorPart &part)
 {
-	return std::min(part.outer, LOAD_WINDOW / part.stride);
+	return std::min(part.outer, load_window / part.stride);
 }
 
 // How Weights::load sets a tensor's part from the file's bytes: one way each, decided here alone, and what each
 // takes (load_buffers)
 enum class LoadMethod {
-	EXPERTS,	// a repacked stack of experts, a window of whole experts at a time, each through a view
-	AT_ONCE,	// one range set at once: repacked (CPU_REPACK takes a whole tensor) or from the file's mapping
-	WINDOWED,	// one range, a window at a time
-	SEGMENTS,	// a part whose blocks above its dimension are each larger than the window: its segments one by one
-	GATHERED,	// a part's segments of as many blocks above its dimension as the window holds, gathered into one buffer
+	experts,	// a repacked stack of experts, a window of whole experts at a time, each through a view
+	at_once,	// one range set at once: repacked (CPU_REPACK takes a whole tensor) or from the file's mapping
+	windowed,	// one range, a window at a time
+	segments,	// a part whose blocks above its dimension are each larger than the window: its segments one by one
+	gathered,	// a part's segments of as many blocks above its dimension as the window holds, gathered into one buffer
 };
 
 static LoadMethod method_of(const TensorPart &part, bool repacked, bool from_map)
 {
 	if (repacked && !from_map && by_experts(part))
-		return LoadMethod::EXPERTS;
+		return LoadMethod::experts;
 	if (part.contiguous)
-		return repacked || from_map ? LoadMethod::AT_ONCE : LoadMethod::WINDOWED;
-	return part.stride > LOAD_WINDOW ? LoadMethod::SEGMENTS : LoadMethod::GATHERED;
+		return repacked || from_map ? LoadMethod::at_once : LoadMethod::windowed;
+	return part.stride > load_window ? LoadMethod::segments : LoadMethod::gathered;
 }
 
 LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const TensorRanges &c, bool repacked, bool mapped)
@@ -305,22 +332,22 @@ LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Te
 	uint64_t at_once = 0;	// the most of the file it reads at once
 	LoadBuffers b;
 	switch (method_of(part, repacked, mapped)) {
-	case LoadMethod::EXPERTS: {
+	case LoadMethod::experts: {
 		const size_t per = part.nbytes / (size_t)part.ne[2];
 		at_once = (size_t)std::min(experts_a_window(per), part.ne[2]) * per;
 		break;
 	}
-	case LoadMethod::AT_ONCE:
+	case LoadMethod::at_once:
 		at_once = part.nbytes;
 		break;
-	case LoadMethod::WINDOWED:
-		at_once = std::min(LOAD_WINDOW, part.nbytes);
+	case LoadMethod::windowed:
+		at_once = std::min(load_window, part.nbytes);
 		break;
-	case LoadMethod::SEGMENTS:
+	case LoadMethod::segments:
 		for (auto [lo, hi] : part.ranges.segs)
 			at_once = std::max<uint64_t>(at_once, span(ti.meta, part.ranges.dim, hi - lo));
 		break;
-	case LoadMethod::GATHERED:
+	case LoadMethod::gathered:
 		at_once = blocks_a_window(part) * part.stride;
 		b.gather = blocks_a_window(part) * (part.nbytes / part.outer);
 		break;
@@ -342,7 +369,7 @@ static void gather(const ggml_tensor *t, const TensorPart &part, const char *src
 }
 
 namespace {
-enum Where { MAPPED, PRIVATE, REPACKED };
+enum Where { where_mapped, where_copied, where_repacked };
 }
 
 // where each tensor spec wants goes
@@ -355,11 +382,11 @@ static std::vector<std::pair<std::string, Where>> places(const GgufModel &m, con
 		if (!spec.want(name))
 			continue;
 		const TensorPart part = part_of(name, t, spec);
-		Where w = !spec.private_mem && part.contiguous ? MAPPED : PRIVATE;
+		Where w = !spec.private_mem && part.contiguous ? where_mapped : where_copied;
 		ggml_tensor *probe_meta = ggml_new_tensor(probe_ctx, t.meta->type, part.n_dims, part.ne);
 		if (repack && spec.repackable(name) && repack_part(part) &&
 		    repack_supported(dev, repack, probe_meta, spec.is_id(name), spec.n_used))
-			w = REPACKED;
+			w = where_repacked;
 		plan.push_back({ name, w });
 	}
 	ggml_free(probe_ctx);
@@ -403,7 +430,7 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 	std::vector<bool> file_mapped(m.paths.size(), false);
 	for (const auto &[name, w] : plan) {
 		n[w]++;
-		if (w == MAPPED)
+		if (w == where_mapped)
 			file_mapped[m.tensors.at(name).file] = true;
 	}
 
@@ -412,8 +439,8 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 	buffers = {};	// every tensor set from the file's bytes (one placed in a mapping takes none)
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
-		if (w != MAPPED)
-			buffers.most(load_buffers(name, ti, part_of(name, ti, spec).ranges, w == REPACKED,
+		if (w != where_mapped)
+			buffers.most(load_buffers(name, ti, part_of(name, ti, spec).ranges, w == where_repacked,
 						  from_map(ti.file)));
 	}
 
@@ -426,18 +453,20 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 		int fd = open(m.paths[s].c_str(), O_RDONLY);
 		struct stat st;
 		if (fd < 0 || fstat(fd, &st) != 0)
-			die("cannot open %s", m.paths[s].c_str());
+			throw std::system_error(errno, std::generic_category(), std::format("cannot open {}",
+			                                                                    m.paths[s]));
 		void *p = mmap(nullptr, st.st_size, PROT_READ, MAP_SHARED, fd, 0);
 		close(fd);
 		if (p == MAP_FAILED)
-			die("cannot map %s", m.paths[s].c_str());
+			throw std::system_error(errno, std::generic_category(), std::format("cannot map {}",
+			                                                                    m.paths[s]));
 		maps[s] = p;
 		map_sizes[s] = st.st_size;
 		map_bufs[s] = ggml_backend_cpu_buffer_from_ptr(p, st.st_size);
 	}
 
-	ggml_context *ctx[3] = { ctx_map = meta_ctx(n[MAPPED]), ctx_priv = meta_ctx(n[PRIVATE]),
-				 ctx_repack = meta_ctx(n[REPACKED]) };
+	ggml_context *ctx[3] = { ctx_map = meta_ctx(n[where_mapped]), ctx_priv = meta_ctx(n[where_copied]),
+				 ctx_repack = meta_ctx(n[where_repacked]) };
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
 		const TensorPart part = part_of(name, ti, spec);
@@ -445,99 +474,77 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 		ggml_set_name(t, name.c_str());
 		index[name] = t;
 		bytes += part.nbytes;
-		if (w == MAPPED) {
+		if (w == where_mapped) {
 			if (ggml_backend_tensor_alloc(map_bufs[ti.file], t, (char *)maps[ti.file] + part.offset) !=
 			    GGML_STATUS_SUCCESS)
-				die("cannot place %s", name.c_str());
+				throw std::runtime_error(std::format("cannot place {}", name));
 			mapped += part.nbytes;
 		}
 	}
-	if (n[PRIVATE] && !(buf_priv = ggml_backend_alloc_ctx_tensors_from_buft(ctx_priv, ggml_backend_cpu_buffer_type())))
-		die("cannot allocate %zu private tensors", n[PRIVATE]);
-	if (n[REPACKED] && !(buf_repack = ggml_backend_alloc_ctx_tensors_from_buft(ctx_repack, repack)))
-		die("cannot allocate the CPU_REPACK buffer");
+	if (n[where_copied] && !(buf_priv = ggml_backend_alloc_ctx_tensors_from_buft(ctx_priv, ggml_backend_cpu_buffer_type())))
+		throw std::runtime_error(std::format("cannot allocate {} private tensors", n[where_copied]));
+	if (n[where_repacked] && !(buf_repack = ggml_backend_alloc_ctx_tensors_from_buft(ctx_repack, repack)))
+		throw std::runtime_error("cannot allocate the CPU_REPACK buffer");
 
-	// fill the private and repacked tensors (repacking happens as the data is set). A private
-	// tensor's bytes go through a window of at most LOAD_WINDOW: the load needs little memory besides the
-	// shard (a split layer's rows of q, k, v and the gate were read whole, 25.5 MiB for one of 224
-	// shards' 1.6). The window holds as long as each segment of a part is smaller than it; a larger
-	// segment (fewer shards a stage, larger segments) is read whole. A repacked one is a contiguous range of
-	// experts (9 MiB on one of 224 shards, 18 MiB on one of 192). CPU_REPACK takes a whole tensor, so it is set
-	// a window of whole experts at a time, each through a view of those experts (a tensor of its own to
-	// CPU_REPACK, named as the tensor: ggml tells of its repack once, RepeatedLogFilter). The repack interleaves the
-	// rows laid one expert after another in groups of 8; with an expert's rows a multiple of 8 a group never
-	// spans two experts, and the bytes are the same as set at once. The read buffer is then at most a window,
-	// not a whole range of experts. Any other repacked tensor is set at once. (In mmap mode the bytes of a file
-	// it maps come straight from the mapping.) The read and gather buffers are made once, as large as the
-	// largest of the tensors' needs (load_buffers: what a plan counts a load to take besides the weights), and
-	// freed when the load returns.
-	DirectReadBuffer buf;
-	buf.make(buffers.read);
+	// fill the private and repacked tensors (repacking happens as the data is set). A private tensor's bytes go
+	// through a window of at most load_window (a segment larger than it is read whole). CPU_REPACK takes a whole
+	// tensor, so a repacked one, a contiguous range of experts, is set a window of whole experts at a time, each
+	// through a view of those experts (named as the tensor: ggml tells of its repack once, RepeatedLogFilter); with an
+	// expert's rows a multiple of 8 the repack's groups never span two experts, and the bytes are those set at once.
+	// Any other repacked tensor is set at once. (In mmap mode the bytes of a file it maps come straight from the
+	// mapping.) The read and gather buffers are made once (load_buffers) and freed when the load returns.
+	ModelFiles files(m, buffers.read);
 	std::vector<char> gathered(buffers.gather);
-	std::vector<int> fds(m.paths.size(), -1);
-	std::vector<bool> direct(m.paths.size(), false);
-	auto close_all = [&] {
-		for (int fd : fds)
-			if (fd >= 0)
-				close(fd);
-	};
 	for (const auto &[name, w] : plan) {
-		if (w == MAPPED)
+		if (w == where_mapped)
 			continue;
-		if (stopped()) {
-			close_all();
+		if (stopped())
 			return false;
-		}
 		const TensorInfo &ti = m.tensors.at(name);
 		const TensorPart part = part_of(name, ti, spec);
 		ggml_tensor *t = index[name];
 		const bool mapped_bytes = from_map(ti.file);
 		auto bytes_at = [&](size_t off, size_t n) -> const char * {		// the file's [off, off + n)
-			return mapped_bytes ? (char *)maps[ti.file] + off : read_bytes(m, ti.file, off, n, buf, fds, direct);
+			return mapped_bytes ? (char *)maps[ti.file] + off : files.read(ti.file, off, n);
 		};
-		if (w == REPACKED && !part.contiguous)
-			die("%s: a repacked tensor's part must be one range of its bytes", name.c_str());
-		const LoadMethod how = method_of(part, w == REPACKED, mapped_bytes);
-		if (how == LoadMethod::EXPERTS) {
+		if (w == where_repacked && !part.contiguous)
+			throw std::logic_error(std::format("{}: a repacked tensor's part must be one range of its bytes",
+			                                   name));
+		const LoadMethod how = method_of(part, w == where_repacked, mapped_bytes);
+		if (how == LoadMethod::experts) {
 			const size_t per = part.nbytes / (size_t)t->ne[2];		// one expert's bytes
 			const int64_t k = experts_a_window(per);
 			const ggml_init_params vp = { ggml_tensor_overhead(), nullptr, true };
 			RepeatedLogFilter once;
 			for (int64_t e = 0; e < t->ne[2]; e += k) {
-				if (e > 0 && stopped()) {
-					close_all();
+				if (e > 0 && stopped())
 					return false;
-				}
 				const int64_t n = std::min(k, t->ne[2] - e);
 				ggml_context *vc = ggml_init(vp);
 				ggml_tensor *v = ggml_view_3d(vc, t, t->ne[0], t->ne[1], n, t->nb[1], t->nb[2], (size_t)e * t->nb[2]);
 				ggml_set_name(v, name.c_str());
 				if (ggml_backend_view_init(v) != GGML_STATUS_SUCCESS || ggml_nbytes(v) != (size_t)n * per)
-					die("%s: cannot set experts %lld-%lld through a view", name.c_str(), (long long)e,
-					    (long long)(e + n));
+					throw std::runtime_error(std::format("{}: cannot set experts {}-{} through a view",
+					                                     name, e, e + n));
 				ggml_backend_tensor_set(v, bytes_at(part.offset + (size_t)e * per, (size_t)n * per), 0, (size_t)n * per);
 				ggml_free(vc);
 			}
-		} else if (how == LoadMethod::AT_ONCE)
+		} else if (how == LoadMethod::at_once)
 			ggml_backend_tensor_set(t, bytes_at(part.offset, part.nbytes), 0, part.nbytes);
-		else if (how == LoadMethod::WINDOWED)
-			for (size_t o = 0; o < part.nbytes; o += LOAD_WINDOW) {
-				if (o > 0 && stopped()) {
-					close_all();
+		else if (how == LoadMethod::windowed)
+			for (size_t o = 0; o < part.nbytes; o += load_window) {
+				if (o > 0 && stopped())
 					return false;
-				}
-				const size_t n = std::min(LOAD_WINDOW, part.nbytes - o);
+				const size_t n = std::min(load_window, part.nbytes - o);
 				ggml_backend_tensor_set(t, bytes_at(part.offset + o, n), o, n);
 			}
 		else {	// the blocks of the dimensions above the part's: SEGMENTS or GATHERED
 			const size_t per = part.nbytes / part.outer;	// a block's bytes of the part
 			size_t to = 0;
 			for (size_t o = 0; o < part.outer;) {
-				if (o > 0 && stopped()) {
-					close_all();
+				if (o > 0 && stopped())
 					return false;
-				}
-				if (how == LoadMethod::SEGMENTS) {
+				if (how == LoadMethod::segments) {
 					for (auto [lo, hi] : part.ranges.segs) {
 						const size_t n = span(ti.meta, part.ranges.dim, hi - lo);
 						ggml_backend_tensor_set(
@@ -551,18 +558,19 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 				some.outer = std::min(part.outer - o, blocks_a_window(part));
 				const size_t n = some.outer * per;
 				if (n > gathered.size())
-					die("%s: %zu bytes to gather into a buffer of %zu", name.c_str(), n, gathered.size());
+					throw std::logic_error(std::format("{}: {} bytes to gather into a buffer of {}",
+					                                   name, n, gathered.size()));
 				gather(ti.meta, some, bytes_at(ti.offset + o * part.stride, some.outer * part.stride), gathered.data());
 				ggml_backend_tensor_set(t, gathered.data(), to, n);
 				to += n;
 				o += some.outer;
 			}
 			if (to != part.nbytes)
-				die("%s: %zu bytes of a part of %zu set", name.c_str(), to, part.nbytes);
+				throw std::logic_error(std::format("{}: {} bytes of a part of {} set", name, to,
+				                                   part.nbytes));
 		}
-		(w == REPACKED ? repacked : priv) += part.nbytes;
+		(w == where_repacked ? repacked : priv) += part.nbytes;
 	}
-	close_all();
 	return true;
 }
 
@@ -576,7 +584,7 @@ ggml_tensor *Weights::get(const std::string &name) const
 {
 	ggml_tensor *t = find(name);
 	if (!t)
-		die("weight %s not loaded", name.c_str());
+		throw std::logic_error(std::format("weight {} not loaded", name));
 	return t;
 }
 

@@ -15,7 +15,7 @@ from emulator import give_back, runs_dir
 from emulator.network import TOPOLOGIES
 from emulator.stats import parse_list
 from experiments import BUILD, MODEL, model_tag
-from experiments.model_check import ref_dir, ref_dir_long
+from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
 from experiments.run.measure import budget_of, in_flight_of
 from experiments.run.placement import default_cpus
@@ -80,9 +80,9 @@ def parser():
     ap = argparse.ArgumentParser(prog=PROG, description=package.__doc__.split("\n")[0])
     ap.add_argument("--stages", "-G", type=int, default=1)
     ap.add_argument("--P", type=int, default=1, help="shards a stage")
-    ap.add_argument("--replicas", type=int, default=1, help="replicas of each shard (N = replicas * G * P + 1: one "
-                    "more for the client's role)")
-    ap.add_argument("--nodes", type=int, default=0, help="N, instead of replicas (at least G * P + 1)")
+    ap.add_argument("--replication", type=int, default=1, help="nodes of each shard (N = replication * G * P + 1: "
+                    "one more for the coordinator's role)")
+    ap.add_argument("--nodes", type=int, default=0, help="N, instead of --replication (at least G * P + 1)")
     ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
     ap.add_argument("--division", default=None, metavar="F1,..", help="the layers divided so: stages 1 to G - 1's "
                     "first layers (default: the budget's division)")
@@ -109,36 +109,34 @@ def parser():
                     "its devices: every node and requester keeps the device's clock, the links are D times slower, and "
                     "every time given (--timeout, --fault, --start) and reported is the device's (docs/emulator.md, "
                     "Time dilation)")
-    ap.add_argument("--break-sum", type=int, default=0,
-                    help="a broken run: 1 partial sums added in the reverse order (P > 2), 2 sums one ulp off")
     ap.add_argument("--emulate", default="", metavar="DEVICE",
                     help="every process on the emulator as DEVICE (emulator/devices.py: duo256m; "
                          "host: the network only)")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: one "
                     "thread of each core of CCD 0-2 but the first)")
     ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
-                    help="emulated: the switches (emulator/network.py): star, one access switch; tree, leaf-spine, "
-                    "ring, an access switch each domain of --domain-size nodes (the switches do not route "
-                    "multicast) and one for the requesters")
-    ap.add_argument("--domain-size", type=int, default=None, metavar="D", help="not a star: the nodes in domains of "
-                    "D in order, an access switch each (default P: a stage of a replica)")
-    ap.add_argument("--spines", type=int, default=2, help="leaf-spine: the spine switches")
-    ap.add_argument("--fabric", default=None, metavar="RATE/DELAY", help="not a star: the links between switches, "
-                    "e.g. 1gbit/0.3ms (default emulator/topologies/tree32.toml's, 10gbit/0.3ms)")
+                    help="emulated: the switches (emulator/network.py): star, one access switch; tree, an access "
+                    "switch each rack of --rack-size nodes and one for the requesters, under a core switch (the "
+                    "switches do not route multicast)")
+    ap.add_argument("--rack-size", type=int, default=None, metavar="D", help="not a star: the nodes in racks of "
+                    "D in order, an access switch each (default P: a stage of one copy of the model)")
+    ap.add_argument("--fabric", default=None, metavar="RATE/DELAY", help="a tree: the links between switches, "
+                    "e.g. 1gbit/0.3ms (default emulator/network.py's, 10gbit/0.3ms)")
     ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
                     "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
                     "chunks in flight fit the plan's heaviest node (the nodes must take K)")
     ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
-    # past runs' command lines, for --report: --pad-sleep was the padding slept, now the only one; --pad-spin the
-    # padding spun, retired (docs/compute.md, Nodes as devices)
+    # past runs' command lines, for --report: --replicas was --replication; --pad-sleep was the padding slept, now
+    # the only one; --pad-spin the padding spun, retired (docs/compute.md, Nodes as devices)
+    ap.add_argument("--replicas", type=int, dest="replication", help=argparse.SUPPRESS)
     ap.add_argument("--pad-sleep", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--pad-spin", action="store_true", help=argparse.SUPPRESS)
-    # emulated: the device's core not charged, its protocol and kernel running free as before item 122 (to compare)
+    # emulated: the device's core not charged, its protocol and kernel running free (to compare)
     ap.add_argument("--no-core", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--bin", type=Path, default=BUILD,
-                    help="the directory of compute-node, requester, model-check, model-info")
+                    help="the directory of compute-node, requester, model-check, model-info, calibrate")
     ap.add_argument("--name", default="")
     ap.add_argument("--model", type=Path, default=MODEL)
     ap.add_argument("--report", type=Path, metavar="RUN_DIR", help="run nothing: the summary's report again from "
@@ -162,23 +160,18 @@ def options(argv=None, checking=True):
     if any(not 0 <= k < len(a.prompt) for k in a.start):
         sys.exit(f"{PROG}: --start: no such request")
     S = a.stages * a.P
-    a.N = a.nodes or a.replicas * S + 1
+    a.N = a.nodes or a.replication * S + 1
     a.slept = True              # the padding (report_dir: a past run's, as it recorded it)
     a.cpus_why = "given"
     if any(s.split("=")[0] == "chunk_len" for s in a.set):
         sys.exit(f"{PROG}: the chunks' length is --chunk-len (the reference is cut by it too)")
-    if a.break_sum not in (0, 1, 2):
-        sys.exit(f"{PROG}: --break-sum 1 or 2")
-    if a.break_sum == 1 and a.P < 3:
-        sys.exit(f"{PROG}: --break-sum 1 with P {a.P}: two parts added the other way round give the same bits, "
-                 f"nothing is broken (--break-sum 2)")
     if a.emulate and a.N + len(a.prompt) > MAX_EMULATED:
-        sys.exit(f"{PROG}: {a.N} nodes and {len(a.prompt)} requesters: more than {MAX_EMULATED} processes "
-                 f"needs the owner's approval")
+        sys.exit(f"{PROG}: {a.N} nodes and {len(a.prompt)} requesters: more than {MAX_EMULATED} processes, "
+                 f"beyond the largest run planned")
     if not a.emulate and a.N > MAX_NODES:
-        sys.exit(f"{PROG}: {a.N} node processes: more than {MAX_NODES} needs the owner's approval")
+        sys.exit(f"{PROG}: {a.N} node processes: more than {MAX_NODES}, beyond the largest run planned on the host")
     if a.N < S + 1:
-        sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S + 1} at least, one for the client's role")
+        sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S + 1} at least, one for the coordinator's role")
     a.faults = faults(a.fault, a.N)
     node_mem(a)
     if a.graph_cap is not None and a.graph_cap != "none":
@@ -188,7 +181,7 @@ def options(argv=None, checking=True):
         except ValueError:
             sys.exit(f"{PROG}: --graph-cap MIB or none")
     if a.pad_spin and checking:
-        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (device/pad.h)")
+        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (model/run/pad.h)")
     if a.emulate:
         from emulator.devices import DEVICES
         if a.emulate not in DEVICES:
@@ -238,21 +231,17 @@ def node_mem(a):
 def switches(a):
     """--topology's options checked, and --fabric made the emulator's {"rate", "delay"}"""
     if a.topology == "star":
-        if a.domain_size is not None or a.spines != 2 or a.fabric:
-            sys.exit(f"{PROG}: --domain-size, --spines and --fabric are for a topology of several switches")
+        if a.rack_size is not None or a.fabric:
+            sys.exit(f"{PROG}: --rack-size and --fabric are for a tree")
         return
-    if a.domain_size is None:
-        a.domain_size = a.P
-    if a.domain_size < 1:
-        sys.exit(f"{PROG}: --domain-size: at least 1")
-    domains = -(-a.N // a.domain_size)        # a switch each, and one for the requesters
-    if domains < 2:
-        sys.exit(f"{PROG}: --topology {a.topology}: {domains} domain of {a.domain_size} nodes ({a.N} nodes): two at "
+    if a.rack_size is None:
+        a.rack_size = a.P
+    if a.rack_size < 1:
+        sys.exit(f"{PROG}: --rack-size: at least 1")
+    racks = -(-a.N // a.rack_size)        # a switch each, and one for the requesters
+    if racks < 2:
+        sys.exit(f"{PROG}: --topology {a.topology}: {racks} rack of {a.rack_size} nodes ({a.N} nodes): two at "
                  f"least (one: star)")
-    if a.topology != "leaf-spine" and a.spines != 2:
-        sys.exit(f"{PROG}: --spines: only for leaf-spine")
-    if a.spines < 1:
-        sys.exit(f"{PROG}: --spines: at least 1")
     if a.fabric:
         rate, _, delay = a.fabric.partition("/")
         if not rate or not delay:
@@ -263,12 +252,12 @@ def switches(a):
 def cpus_of(a):
     """a.cpus, the default unless given, checked (CPUs this host has); a.cpus_why says where it came from"""
     from emulator import cgroup
-    from emulator.cpus import topology
+    from emulator.cpus import ccd_and_core_of
     try:
         if a.cpus is None:
-            a.cpus, a.cpus_why = default_cpus(topology(parse_list(cgroup.limits()[0])))
+            a.cpus, a.cpus_why = default_cpus(ccd_and_core_of(parse_list(cgroup.limits()[0])))
         cpus = parse_list(a.cpus)
-        topology(cpus)
+        ccd_and_core_of(cpus)
     except (OSError, ValueError) as e:
         sys.exit(f"{PROG}: --cpus {a.cpus}: {e}")
     if not cpus:
@@ -309,11 +298,9 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     if place:
         lines += place.pad      # the device's CPU and memory (emulator/devices.py, padding_lines)
-    if a.break_sum:
-        lines.append(f"break_sum {a.break_sum}")
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     if place:
-        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + ("" if place.domain(i) is None else f" {place.domain(i)}")
+        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + ("" if place.rack(i) is None else f" {place.rack(i)}")
                   for i in range(a.N)]
     else:
         lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]
@@ -339,14 +326,14 @@ def model_budget(a, d, extra=(), memory=True):
 def fitting_memory(a, d):
     """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K chunks in
     flight: its budget with K chunks and their tokens' decode steps in flight (what layout_budget takes for K,
-    layout/node_budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
+    runtime/node/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
     two), one chunk kept (layout_budget chooses those in flight with one kept, then keeps more where they fit:
     here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more in flight
     or kept takes at least its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over
     the device's limits (exit 1 with no memory said) are check_budget()'s to refuse"""
     K = a.node_fits
-    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}", "set chunks_kept 1"],
-                     memory=False)
+    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}",
+                            "set retention_chunks 1"], memory=False)
     peaks = [p for _, _, p in budget_of(r.stdout).values()]
     if r.returncode not in (0, 1) or not peaks:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
@@ -354,7 +341,7 @@ def fitting_memory(a, d):
 
 
 def check_budget(a, d):
-    """a node's memory and sockets by the plan (model-info --budget: layout/node_budget.h), to d/budget.txt: a layout
+    """a node's memory and sockets by the plan (model-info --budget: runtime/node/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
     found first (fitting_memory()), and the budget must take K chunks in flight"""
@@ -425,7 +412,7 @@ def main(argv=None):
             rec.log(pin_runner(parse_list(a.cpus)))
         with place_of(a, r.dir, rec) as place:
             r.place = place
-            r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' now_ns
+            r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' device_ns
             r.plan = write_plan(a, r.dir, place, r.log_t0)
             seen = run(a, r, prompts, rec)
             # the report, from the files and what the run saw (seen.json), before the emulator goes down

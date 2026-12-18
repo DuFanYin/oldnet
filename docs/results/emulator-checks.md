@@ -15,7 +15,7 @@ The container's cpuset confines OldNet, not the rest of the host: other users' p
 
 ## Functional checks (`isolation`)
 
-- Placement: in `emulator/topologies/tree32.toml` (32 pi5 nodes, 0.5 CPU and 1 GiB each, two per thread) every node runs in its own cgroup under `/nodes/` on the CPU listed in `hosts.tsv`, and sees one CPU (`runs/stage0/cgroup-20261207-092910/`).
+- Placement: in the reference config `tree32` (`emulator/harness.py`; 32 pi5 nodes, 0.5 CPU and 1 GiB each, two per thread) every node runs in its own cgroup under `/nodes/` on the CPU listed in `hosts.tsv`, and sees one CPU (`runs/stage0/cgroup-20261207-092910/`).
 - Memory: a node allocating 1.5 GiB over a 1 GiB `memory.max` is OOM-killed (exit 137); no other node's `oom_kill` moves, and the other nodes keep running.
   - With `memory.high` at 90% as well, the same node was not killed: it sat in `mem_cgroup_handle_over_high` in D state for over 4 minutes at about 94% PSI full, with 13476 `high` events and no `max` or `oom`. Without swap its anonymous memory cannot be reclaimed, so the throttling never ends. The emulator therefore sets no `memory.high`.
 - Slice: the slice `launch -s` sets is the one the process runs with (`se.slice`: 300 us, 1000 us; 2800 us by default). Two busy tasks sharing a CPU are switched only on the 1 ms tick (HZ=1000, HRTICK off):
@@ -103,7 +103,7 @@ The x axis is the total working set of the nodes running at once (32 nodes on 16
 
 ## Network (`network`)
 
-`emulator/topologies/tree32.toml` without dilation: access links 1 Gbit, 0.2 ms; fabric links (then called uplinks) 10 Gbit, 0.3 ms (`runs/stage0/v5-20261207-094340/`).
+The reference config `tree32` without dilation: access links 1 Gbit, 0.2 ms; fabric links (then called uplinks) 10 Gbit, 0.3 ms (`runs/stage0/v5-20261207-094340/`).
 
 - Ping, 50 per pair, one pair at a time: under one access switch 0.812-0.891 ms on average (0.8 configured); across access switches 2.014-2.035 ms (2.0); no loss. One pair peaked at 4.0 ms while other users held 27% of the CPUs.
 - iperf3, 16 TCP flows at once: 954-955 Mbit/s each under one access switch, 952-954 across access switches (TCP limit over 1 Gbit about 956).
@@ -122,9 +122,9 @@ The x axis is the total working set of the nodes running at once (32 nodes on 16
 
 ## Time dilation (`calib`, `dilation`)
 
-Calibration (`calib`): all 32 nodes of `emulator/topologies/tree32.toml` streaming at once get 1.75-1.76 GB/s each in three runs with 1-4% host noise (`runs/stage0/calib-20261207-101841/`, `-101856/`, `-101910/`), so f = 10 ÷ 1.76 = 5.7, which the config uses. A Q4 matvec over 64 MB per node gets the same, 1.73 GB/s of weights. An earlier run under 14% noise gave 1.71 GB/s (f = 5.86); the validation below used f = 6.
+Calibration (`calib`): all 32 nodes of `tree32` streaming at once get 1.75-1.76 GB/s each in three runs with 1-4% host noise (`runs/stage0/calib-20261207-101841/`, `-101856/`, `-101910/`), so f = 10 ÷ 1.76 = 5.7, which the config uses. A Q4 matvec over 64 MB per node gets the same, 1.73 GB/s of weights. An earlier run under 14% noise gave 1.71 GB/s (f = 5.86); the validation below used f = 6.
 
-Validation (`runs/stage0/dilation-20261207-095135/`): the `network` checks on `emulator/topologies/tree32.toml` with f = 6, all times divided by 6.
+Validation (`runs/stage0/dilation-20261207-095135/`): the `network` checks on `tree32` with f = 6, all times divided by 6.
 
 | load per node | one switch p50 / p99 | across p50 / p99 | network CPU, f = 1 → 6 |
 |---|---|---|---|
@@ -184,7 +184,7 @@ The cap is enforced over some milliseconds: a node that reads in short bursts an
 | 1 ms on, 1 ms off | 3.58 | 14.3 |
 | 0.3 ms on, 0.3 ms off | 3.34 | 13.4 |
 
-Pipeline nodes read at the cap (their bandwidth while computing, from resctrl's monitoring counters: 10.0 GB/s emulated); nodes of split layers at 11.5-15.5 GB/s, the more and shorter their pieces, the faster. Their times are therefore also reported scaled to the cap ([speed.md](speed.md#split-layers)).
+Pipeline nodes read at the cap (their bandwidth while computing, from resctrl's monitoring counters: 10.0 GB/s emulated); nodes of split layers at 11.5-15.5 GB/s, the more and shorter their pieces, the faster.
 
 ## Summary
 

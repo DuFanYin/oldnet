@@ -9,6 +9,7 @@
 
 #include "ggml.h"
 #include "model/step/inputs.h"
+#include "model/kv_cache.h"
 #include "model/model.h"
 
 namespace model {
@@ -74,20 +75,20 @@ struct ModelOps {
 
 	ggml_tensor *l2norm(ggml_tensor *x);
 
-	// [state_cols, C] history + this step's [C, T] (as x, possibly a view) -> [state_cols + T, C];
-	// the last state_cols columns go back into the state
+	// [cols, C] history + this step's [C, T] (as x, possibly a view) -> [cols + T, C];
+	// the last cols columns go back into the KV cache
 	ggml_tensor *with_history(ggml_tensor *state, ggml_tensor *x3, std::vector<ggml_tensor *> &stores);
 
 	// Gated DeltaNet in two halves: the projections give the conv's input qkv3 [qkv, T, 1], z, the
 	// decay g and beta [1, Hv, T, 1]; the recurrence takes qkv3, g and beta, updates the conv history
-	// and the state, and gives the output [S, Hv, T, 1].
+	// and the KV cache, and gives the output [S, Hv, T, 1].
 	struct DeltaNetInputs {
 		ggml_tensor *qkv3, *z, *g, *beta;
 	};
 	DeltaNetInputs deltanet_in(const LayerWeights &l, ggml_tensor *x, int il);
-	ggml_tensor *deltanet_recur(const LayerWeights &l, SequenceState &st, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
+	ggml_tensor *deltanet_recur(const LayerWeights &l, KvCache &kv, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
 				    std::vector<ggml_tensor *> &stores);
-	ggml_tensor *deltanet(const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores);
+	ggml_tensor *deltanet(const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores);
 
 	ggml_tensor *rope(ggml_tensor *x, ggml_tensor *pos);
 
@@ -95,17 +96,17 @@ struct ModelOps {
 	// block of kpool cells wholly at or before the token with a pooled key, the top qsa_budget /
 	// kpool blocks and the token's incomplete block stay (0), the rest is -inf. The raw keys and the
 	// pooled keys are kept in f16, as in llama.cpp's indexer cache.
-	ggml_tensor *qsa_mask(ggml_cgraph *gf, const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, ggml_tensor *pos,
+	ggml_tensor *qsa_mask(ggml_cgraph *gf, const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, ggml_tensor *pos,
 			      const QsaInputs &qi, int n_kv);
 
 	// QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells; this
 	// step's keys and values go to the cells kv_idx (I64 [T]) holds, so that the graph does not
 	// depend on the position and can be run again
-	ggml_tensor *attention(ggml_cgraph *gf, const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, ggml_tensor *pos,
+	ggml_tensor *attention(ggml_cgraph *gf, const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, ggml_tensor *pos,
 			       ggml_tensor *mask, ggml_tensor *kv_idx, int n_kv, const QsaInputs &qi);
 
 	// the PLE layer on res, its n-gram table's rows emb [ple_dim * ple_heads, T] (tables.h)
-	ggml_tensor *ple(const LayerWeights &l, SequenceState &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores);
+	ggml_tensor *ple(const LayerWeights &l, KvCache &kv, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores);
 	// ... split: of a share of n_embd from share_lo (split_ranges: ple_value's rows of it, ple_key's rows of it in each
 	// stream), the value's share [n, T] and per stream the key's sums over the share [2 hc, T]: its squares (hc), then
 	// its products with the key's norm weight and the query (hc). Summed over the shares they give the score
@@ -118,7 +119,7 @@ struct ModelOps {
 	ggml_tensor *ple_score(ggml_tensor *sums);
 	// the rest of the PLE layer on res, of the value [n_embd, T] and the score s [1, hc, T]: the gate, the history's
 	// convolution, the residual added
-	ggml_tensor *ple_rest(const LayerWeights &l, SequenceState &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
+	ggml_tensor *ple_rest(const LayerWeights &l, KvCache &kv, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
 			      std::vector<ggml_tensor *> &stores);
 	// its convolution, depthwise and dilated (ple_ngram), of padded [hist + T, hc_dim] (each channel's history,
 	// then its T new values) by the kernel w [ple_conv_k, hc_dim] (BF16): [hc_dim, T], one op of its own with the

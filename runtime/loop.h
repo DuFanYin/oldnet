@@ -1,16 +1,9 @@
-// A process's event loop: the one thread that runs its protocol (or client) and its network. It waits, in one
-// epoll (edge-triggered), for its sockets, for its timers' times, for the functions other threads post (an
-// eventfd) and for the process's signals (a signalfd: process.h). What reads and writes the sockets are
-// coroutines (LoopTask) that wait for one of these at a time (Loop::wait) and are resumed from a list of the ready,
-// one after another: nothing the loop runs blocks.
-//
-// A pass: the events that came, the timers due, the functions posted, then the coroutines these made ready;
-// then the tick, if its time has come. So what came before the tick's time is handled before the tick, as much of it as
-// a pass reads: a connection's reader takes at most a budget of bytes a pass, then gives the others their turn
-// (endpoint.h).
-//
-// Edge-triggered: a coroutine waits for a socket only after the call that needs it said EAGAIN, and reads until
-// it does (or gives up its turn, to read on without waiting).
+// A process's event loop: the one thread that runs its protocol (or coordinator) and its network. It waits, in one
+// epoll (edge-triggered), for its sockets, its timers, the functions other threads post (an eventfd) and the
+// process's signals (a signalfd: process.h). What reads and writes the sockets are coroutines (LoopTask) that wait
+// for one of these at a time (Loop::wait): nothing the loop runs blocks. A pass: the events that came, the timers
+// due, the functions posted, the coroutines these made ready; then the tick, if its time has come. A coroutine waits
+// for a socket only after the call that needs it said EAGAIN.
 #pragma once
 #include <atomic>
 #include <coroutine>
@@ -48,7 +41,7 @@ struct LoopWatch {
 	int readable_too = -1;	// another socket so (one reader's two sockets: the first of them wakes it)
 	int writable = -1;	// a socket writable (a connect over), or in error
 	LoopEvent *event = nullptr;
-	uint64_t until = 0;	// a time (now_ns): woken timed out
+	uint64_t until = 0;	// a time (device_ns): woken timed out
 	bool yield = false;	// at once, after the others ready: a turn given up
 };
 
@@ -79,7 +72,7 @@ struct Loop {
 
 	// from any thread: f runs on the loop's thread, in the next pass
 	void post(std::function<void()> f);
-	// the loop's thread only: f runs at time t (now_ns) or a little after, in a pass
+	// the loop's thread only: f runs at time t (device_ns) or a little after, in a pass
 	void at(uint64_t t, std::function<void()> f) { calls.emplace(t, std::move(f)); }
 
 	// the loop's thread only
@@ -96,9 +89,9 @@ struct Loop {
 	uint64_t slow_ns = 0;
 	std::function<void(uint64_t, bool)> on_slow;
 
-	// a line in the log for each event or tick that holds the thread SLOW_NS or more, after who: a node
-	// or a client held that long hears nobody, and the others may take it for gone
-	static constexpr uint64_t SLOW_NS = 300000000;
+	// a line in the log for each event or tick that holds the thread slow_event_ns or more, after who: a node
+	// or a coordinator held that long hears nobody, and the others may take it as failed
+	static constexpr uint64_t slow_event_ns = 300000000;
 	void log_slow(const std::string &who, std::function<void(const std::string &)> log);
 
 private:

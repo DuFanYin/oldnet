@@ -1,4 +1,4 @@
-// The wire format between nodes and clients: a message is a fixed 64-byte header and `bytes` of
+// The wire format between nodes and coordinators: a message is a fixed 64-byte header and `bytes` of
 // data. What the type (protocol/msg.h, MsgKind) and the other fields mean is the protocol's.
 #pragma once
 #include <cstdint>
@@ -8,11 +8,13 @@
 
 namespace protocol {
 
+enum class MsgKind : uint16_t;	// protocol/msg.h
+
 struct MsgHeader {
 	uint32_t magic;
 	uint16_t version;
-	uint16_t type;
-	uint32_t req_id;	// the request
+	MsgKind type;
+	uint32_t request_id;	// the request
 	uint32_t step;		// type-specific from here on, but for bytes and src
 	int32_t pos;
 	int32_t T;
@@ -24,84 +26,53 @@ struct MsgHeader {
 	uint64_t attempt = 0;	// the request's attempt (protocol/msg.h)
 	int32_t from = -1;
 	uint32_t aux2 = 0;	// type-specific (protocol/msg.h)
-	int32_t src = -1;	// the node or client that sent it
+	int32_t src = -1;	// the node or coordinator that sent it
 	uint16_t flags = 0;
-	uint16_t age = 0;	// a node's: how long ago, in whole seconds rounded up, a client's message
-				// about the request got to it (RequestClients::age)
+	uint16_t age = 0;	// a node's: how long ago, in whole seconds rounded up, a coordinator's message
+				// about the request got to it (RequestCoordinators::age)
 };
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
 
-constexpr uint32_t MSG_MAGIC = 0x4e444c4f;	// "OLDN"
-constexpr uint16_t MSG_VERSION = 24;	// 24: a state is the state alone (a checkpoint or a whole state given carries no
-					// tokens nor values, a whole state no copy's number); a record no longer says the
-					// last stage's step nor whether it pulls a checkpoint, and says of each request the
-					// stages whose values it keeps; a poll tells the least of the shards' fronts (the
-					// window) in place of the level below, and the holders of the attempt's start alone;
-					// 23: a record said the start its node's shard must make from (withdrawn); 22: the
-					// client is a role a node takes on: a request names its requester, a record its
-					// tokens, a poll the node's place and the tokens it lacks; 21: a record
-					// says the last stage's step its node knows (RequestStatus::top, in the word of its flags); 20: the head over every shard (HEAD_ALLREDUCE: a stage's partner
-					// gives it the head's input and takes its shards' bests, the last
-					// stage sums its partners'), a whole state's copy named (ValueName::copy); 19: a step's all-reduces numbered in its order, the PLE layer's
-					// split with one of its own (model/step/stage_plan.h: Subgraph::ar_number); 18: a
-					// partial sum's own bytes first, not added (a share of a value put
-					// together), its slices of what is added after them; 17: a value's
-					// parity, a piece of index PARITY (protocol/pieces.h); 16: a
-					// checkpoint or whole state at its taker's pace (a burst unasked,
-					// the rest pulled a window at a time), a PullItem's bitmap from its first piece;
-					// 15: the whole state named (V_STATE) and in pieces, a K_STATE without
-					// data saying it is on its way, a snapshot's values (14: a "no"'s progress
-					// word, a record's catching-up bit, WANT_SAY, a value's pieces passed on as
-					// datagrams, checkpoints named and in pieces as values are, partial sums and
-					// sums in slices (a name's slice in the header's to, wants' and names' slice
-					// byte, IN_TURN); 13: a record says which
-					// of its checkpoints are written (CheckpointEntry::written) and whether the node
-					// pulls one (RequestStatus::getting), a poll the level below the common checkpoint, the
-					// last stage's step and the holders of a shard's checkpoints (PollData); 12: a
-					// record says whether a node holds its next step's input, RequestStatus::has_input; 11: a
-					// client's poll asks of nodes, a record answering it tells of them,
-					// NodeRecord::heard; 10: values in pieces of a datagram, pulled by piece; 9: HEARD in
-					// flags; 8: multicast messages in pieces; 7: the directory's anti-entropy by
-					// digests; 6: records' versions of 64 bits; 5: snapshots as checkpoints; 4: the
-					// first of protocol/)
+constexpr uint32_t msg_magic = 0x4e444c4f;	// "OLDN"
+constexpr uint16_t msg_version = 24;	// raised with every change of what a message says or how: one of another version is dropped
 
 // A TCP connection, the same in the runtime (runtime/endpoint.h) and the simulation (FakeNetwork::FakeConn): one from a
-// sender to a peer, made on the first message to it; a connect refused is tried again every CONNECT_RETRY_S and
-// given up after CONNECT_S, what it was given lost; for CONNECT_S after a connection failed, the messages to that
-// peer are lost, and the one after makes a new connection; one whose data is not acknowledged for TCP_TIMEOUT_S is
+// sender to a peer, made on the first message to it; a connect refused is tried again every connect_retry_s and
+// given up after connect_timeout_s, what it was given lost; for connect_timeout_s after a connection failed, the messages to that
+// peer are lost, and the one after makes a new connection; one whose data is not acknowledged for tcp_user_timeout_s is
 // reset.
-constexpr double CONNECT_S = 1;
-constexpr double CONNECT_RETRY_S = 0.02;
-constexpr double TCP_TIMEOUT_S = 20;
+constexpr double connect_timeout_s = 1;
+constexpr double connect_retry_s = 0.02;
+constexpr double tcp_user_timeout_s = 20;
 
 // A connection's state: IDLE none; CONNECTING being made; UP made; RESET broken, not written to since; DEAD given
 // up, or written to after a reset.
-enum class ConnState { IDLE, CONNECTING, UP, RESET, DEAD };
+enum class ConnState { idle, connecting, up, reset, dead };
 
 // What sending one message to a peer does to its connection, in state st (since: when it became DEAD) at now, in
-// ns: one DEAD for connect_s (CONNECT_S) or more is none, and a new one is made (CONNECT); DEAD, the message is lost
+// ns: one DEAD for connect_s (connect_timeout_s) or more is none, and a new one is made (CONNECT); DEAD, the message is lost
 // (LOSE); RESET, its write fails: lost, and the connection DEAD from now; CONNECTING, it waits for the connection
 // (QUEUE); UP, it is written (WRITE).
-enum class ConnSend { CONNECT, LOSE, QUEUE, WRITE };
+enum class ConnSend { connect, lose, queue, write };
 inline ConnSend conn_send(ConnState &st, uint64_t &since, uint64_t now, double connect_s)
 {
-	if (st == ConnState::DEAD && now - since >= s_ns(connect_s))
-		st = ConnState::IDLE;
+	if (st == ConnState::dead && now - since >= s_ns(connect_s))
+		st = ConnState::idle;
 	switch (st) {
-	case ConnState::IDLE:
-		return ConnSend::CONNECT;
-	case ConnState::CONNECTING:
-		return ConnSend::QUEUE;
-	case ConnState::UP:
-		return ConnSend::WRITE;
-	case ConnState::RESET:
-		st = ConnState::DEAD;
+	case ConnState::idle:
+		return ConnSend::connect;
+	case ConnState::connecting:
+		return ConnSend::queue;
+	case ConnState::up:
+		return ConnSend::write;
+	case ConnState::reset:
+		st = ConnState::dead;
 		since = now;
-		return ConnSend::LOSE;
-	case ConnState::DEAD:
+		return ConnSend::lose;
+	case ConnState::dead:
 		break;
 	}
-	return ConnSend::LOSE;
+	return ConnSend::lose;
 }
 
 struct Msg {
@@ -109,13 +80,13 @@ struct Msg {
 	std::vector<char> data;
 };
 
-inline Msg make_msg(uint16_t type, uint32_t req_id, uint32_t step, int32_t pos, int32_t T)
+inline Msg make_msg(MsgKind type, uint32_t request_id, uint32_t step, int32_t pos, int32_t T)
 {
 	Msg m;
-	m.h.magic = MSG_MAGIC;
-	m.h.version = MSG_VERSION;
+	m.h.magic = msg_magic;
+	m.h.version = msg_version;
 	m.h.type = type;
-	m.h.req_id = req_id;
+	m.h.request_id = request_id;
 	m.h.step = step;
 	m.h.pos = pos;
 	m.h.T = T;

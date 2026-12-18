@@ -1,6 +1,6 @@
 """CPU topology and node placement.
 
-Reads which physical core and which L3 domain (CCD) each logical CPU belongs to,
+Reads which physical core and which L3 rack (CCD) each logical CPU belongs to,
 and assigns CPUs to nodes. In pin mode each node is pinned to one logical CPU
 (several nodes per CPU when a node gets less than a whole CPU) or to several
 CPUs (when it gets more); in quota mode every node may run on all the
@@ -14,7 +14,7 @@ from emulator.stats import parse_list
 SYS = Path("/sys/devices/system/cpu")
 
 
-def topology(cpus):
+def ccd_and_core_of(cpus):
     """{cpu: (ccd, core)} for the given logical CPUs; ccd is the L3 cache id."""
     info = {}
     for c in cpus:

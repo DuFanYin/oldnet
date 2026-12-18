@@ -1,4 +1,4 @@
-// The nodes and clients a request's pushes do not reach, which this node pushes to as well for a while (LateReceivers).
+// The nodes and coordinators a request's pushes do not reach, which this node pushes to as well for a while (LateReceivers).
 // A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
@@ -6,11 +6,9 @@
 #include <map>
 #include <vector>
 
-struct ProtocolTest;
-
 namespace protocol {
 
-// Pushing to the late (LateReceivers): the nodes and clients that waited for a value this node made long ago and had
+// Pushing to the late (LateReceivers): the nodes and coordinators that waited for a value this node made long ago and had
 // none of it (the pushes do not reach them), and until when this node pushes to them too (PullServing::late weighs the
 // evidence).
 class LateReceivers {
@@ -24,8 +22,7 @@ public:
 	void clear() { push_to.clear(); }
 
 private:
-	friend struct ::ProtocolTest;
-	std::map<int, uint64_t> push_to;	// by node or client, until when
+	std::map<int, uint64_t> push_to;	// by node or coordinator, until when
 };
 
 }	// namespace protocol

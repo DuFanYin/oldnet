@@ -2,15 +2,14 @@
 loads with the host CPU they cost, iperf3 with 16 flows (python -m emulator.validate network, dilation)."""
 import json
 import statistics
-import sys
 import time
 from pathlib import Path
 
+from emulator import config as configmod
 from emulator import network as netgraph
 from emulator import stats
-from emulator import topo as topomod
-from emulator.harness import collect, node_usage, run_nodes, spawn, up
-from emulator.validate.common import PROBE, fmt_stats, hist_merge, hist_stats, late, start_at, tree32
+from emulator.harness import collect, node_usage, run_nodes, spawn, tree32, up
+from emulator.validate.common import PROBE, fmt_stats, hist_merge, hist_stats, late, start_at
 
 
 def frames(udp_payload, mtu=1500):
@@ -23,15 +22,15 @@ def frames(udp_payload, mtu=1500):
     return out
 
 
-def expected_oneway_us(topo, payload, a, b):
+def expected_oneway_us(cluster, payload, a, b):
     """Wall-clock one-way time from node a to node b on the shaped links of its path: delays plus
     serialization, the whole datagram on the first link, then one full frame on each later link
     (fragments pipeline)."""
-    hops = [ln["shaping"] for ln in netgraph.path(topo, topo["nodes"], a, b)]
+    hops = [ln["shaping"] for ln in netgraph.path(cluster, cluster["nodes"], a, b)]
     f = frames(payload)
-    delay = sum(topomod.time_us(h["delay"]) for h in hops)
-    ser = (sum(f) * 8 / topomod.rate_bps(hops[0]["rate"]) * 1e6 +
-           sum(max(f) * 8 / topomod.rate_bps(h["rate"]) * 1e6 for h in hops[1:]))
+    delay = sum(configmod.time_us(h["delay"]) for h in hops)
+    ser = (sum(f) * 8 / configmod.rate_bps(hops[0]["rate"]) * 1e6 +
+           sum(max(f) * 8 / configmod.rate_bps(h["rate"]) * 1e6 for h in hops[1:]))
     return delay, delay + ser
 
 
@@ -45,14 +44,14 @@ def net_checks(t, cfg):
     time (wall clock / dilation); with dilation 1 the two are the same."""
     d = t.dur(10, 2)
     with up(t, cfg) as st:
-        topo, nodes = st["topo"], st["topo"]["nodes"]
-        f = topo["dilation"]
+        cluster, nodes = st["cluster"], st["cluster"]["nodes"]
+        f = cluster["dilation"]
         hosts = Path(st["run_dir"]) / "hosts.tsv"
-        cpus = stats.parse_list(topo["cpu"]["cpus"])
-        acc, fab = topo["access"], topo["fabric"]
-        t.log(f"== {topo['name']}: {len(nodes)} nodes, {topo['topology']}, {topo['leaves']} access switch(es); access "
-              f"{acc['rate']} {acc['delay']}" + (f", fabric {fab['rate']} {fab['delay']}" if fab else "") +
-              f"; netem; time dilation {f:g}")
+        cpus = stats.parse_list(cluster["cpu"]["cpus"])
+        acc, fab = cluster["access"], cluster["fabric"]
+        t.log(f"== {cluster['name']}: {len(nodes)} nodes, {cluster['topology']}, {cluster['leaves']} access "
+              f"switch(es); access {acc['rate']} {acc['delay']}" +
+              (f", fabric {fab['rate']} {fab['delay']}" if fab else "") + f"; netem; time dilation {f:g}")
         if f != 1:
             t.log(f"   all times below are wall clock / {f:g}")
         t.data["dilation"] = f
@@ -67,7 +66,7 @@ def net_checks(t, cfg):
             line = next(x for x in out.splitlines() if x.startswith("rtt"))
             mn, avg, mx, mdev = (float(x) / f for x in line.split("=")[1].split()[0].split("/"))
             loss = next(x for x in out.splitlines() if "packet loss" in x).split(",")[2].split()[0]
-            exp = 2 * expected_oneway_us(topo, 56, n["id"], m["id"])[0] / 1000 / f
+            exp = 2 * expected_oneway_us(cluster, 56, n["id"], m["id"])[0] / 1000 / f
             pings.append({"from": n["id"], "to": m["id"], "far": far, "min": round(mn, 4), "avg": round(avg, 4),
                           "max": round(mx, 4), "mdev": round(mdev, 4), "loss": loss, "expected_ms": exp})
         for far in (False, True):
@@ -82,19 +81,19 @@ def net_checks(t, cfg):
         t.data["ping"] = pings
 
         size = 4096
-        far_node = topo["leaf_size"] % len(nodes)          # the first node under another switch (0: none)
-        en, ef = ([x / f for x in expected_oneway_us(topo, size, 0, b)] for b in (1, far_node or 1))
+        far_node = cluster["leaf_size"] % len(nodes)          # the first node under another switch (0: none)
+        en, ef = ([x / f for x in expected_oneway_us(cluster, size, 0, b)] for b in (1, far_node or 1))
         t.log(f"== all to all: {size} B UDP messages, every node to every other once per period, {d * f:g} s wall")
         t.log(f"expected one-way: same switch {en[1]:.0f} us (delay {en[0]:.0f}), other switch {ef[1]:.0f} us "
               f"(delay {ef[0]:.0f}); kernel = kernel receive time, app = when the receiver got it")
         mesh = []
         for period_us in (100000, 10000, 2000):         # emulated time
             s = start_at()
-            ps0, (nu0, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(topo)
+            ps0, (nu0, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(cluster)
             r = run_nodes(t, st, {n["id"]: [PROBE / "latency", "--hosts", hosts, "--self", n["id"], "--size", size,
                                             "--period-us", round(period_us * f), "--start", s,
                                             "--dur", d * f] for n in nodes}, f"mesh-{period_us}")
-            ps1, (nu1, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(topo)
+            ps1, (nu1, _) = stats.cpu_sum(stats.proc_stat(), cpus), node_usage(cluster)
             sent = sum(x["sent"] for x in r.values())
             recv = sum(x["recv"] for x in r.values())
             row = {"period_us": period_us, "msgs_per_s": round(sent / d), "wall_msgs_per_s": round(sent / d / f),
@@ -114,14 +113,14 @@ def net_checks(t, cfg):
             for k in ("kernel_near", "kernel_far", "app_near", "app_far"):
                 t.log(f"  {k:11} {fmt_stats(row[k])}")
             hc = row["host_cpu"]
-            t.log(f"  CPUs {topo['cpu']['cpus']} (wall): user {hc['user']:.1%} system {hc['system']:.1%} "
+            t.log(f"  CPUs {cluster['cpu']['cpus']} (wall): user {hc['user']:.1%} system {hc['system']:.1%} "
                   f"softirq {hc['softirq']:.1%} idle {hc['idle']:.1%}; node cgroups used "
                   f"{row['node_cpu_s']['usage_usec']} CPU-s (user {row['node_cpu_s']['user_usec']}, "
                   f"system {row['node_cpu_s']['system_usec']})")
         t.data["mesh"] = {"size": size, "expected_near_us": en, "expected_far_us": ef, "runs": mesh}
 
         di = t.dur(5, 2)
-        limit = topomod.rate_bps(acc["rate"]) / 1e6 * 1448 / 1514
+        limit = configmod.rate_bps(acc["rate"]) / 1e6 * 1448 / 1514
         t.log(f"== iperf3: 16 flows at once, {di * f:g} s wall; receiver Mbit/s per flow (emulated)")
         flows = {}
         for kind, pairs in (("same switch", [(g * 8 + i, g * 8 + i + 4) for g in range(4) for i in range(4)]),
@@ -140,14 +139,10 @@ def net_checks(t, cfg):
 
 
 def network(t):
-    """the network checks on emulator/topologies/tree32.toml without time dilation"""
+    """the network checks on the reference config (emulator/harness.py, tree32()) without time dilation"""
     net_checks(t, tree32(dilation=1))
 
 
 def dilation(t):
-    """the network checks on emulator/topologies/tree32.toml with its time dilation, in emulated time"""
-    cfg = tree32()
-    if cfg.get("emulation", {}).get("dilation", 1) == 1:
-        sys.exit("emulator.validate dilation: emulator/topologies/tree32.toml has no time dilation; "
-                 "set [emulation] dilation from its calib")
-    net_checks(t, cfg)
+    """the network checks on the reference config with its time dilation, in emulated time"""
+    net_checks(t, tree32())

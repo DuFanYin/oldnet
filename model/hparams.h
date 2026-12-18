@@ -21,7 +21,7 @@ struct Hparams {
 	int idx_heads, idx_dim, kpool;	// QSA indexer: query heads, head size, cells per pooled block
 	std::vector<int64_t> compress;	// per layer: QSA block size, 0 for no indexer
 
-	static constexpr int MAX_NGRAM = 8;
+	static constexpr int max_ngram = 8;
 
 	void load(const GgufModel &g);
 	bool is_recurrent(int il) const { return recurrent[il] != 0; }

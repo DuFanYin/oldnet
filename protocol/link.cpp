@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <set>
 
-using namespace base;
 
 namespace protocol {
 
@@ -48,7 +47,7 @@ void Uplink::add(const BulkId &g, int dst, Msg &&m, bool reliable, int piece)
 		o.queued[piece]++;
 }
 
-// Take and keep: into `queue`: behind all of its rank or a lower one (a pushed copy's pieces behind everything but the
+// Where: into `queue`: behind all of its rank or a lower one (a pushed copy's pieces behind everything but the
 // copies begun after it)
 void Uplink::enqueue(QueuedPiece &&l)
 {
@@ -66,11 +65,11 @@ void Uplink::left(const QueuedPiece &l)
 	OutgoingBulk &o = going[l.g];
 	o.waiting--;
 	if (l.piece >= 0) {
-		o.top = std::max(o.top, l.piece);
+		o.highest_left = std::max(o.highest_left, l.piece);
 		if (auto it = o.queued.find(l.piece); it != o.queued.end() && --it->second <= 0)
 			o.queued.erase(it);
 	} else if (std::get<1>(l.g).kind)	// a whole one
-		o.top = o.count - 1;
+		o.highest_left = o.count - 1;
 }
 
 uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reliable,
@@ -111,7 +110,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 	return 0;
 }
 
-bool Uplink::on_its_way(uint64_t now, const BulkId &g) const
+bool Uplink::in_flight(uint64_t now, const BulkId &g) const
 {
 	auto it = going.find(g);
 	return it != going.end() && (it->second.waiting > 0 || now < it->second.until);
@@ -139,16 +138,16 @@ const Uplink::OutgoingBulk *Uplink::going_of(const BulkId &g) const
 	return it != going.end() ? &it->second : nullptr;
 }
 
-std::set<int32_t> Uplink::checkpoints_given(uint32_t req_id, int32_t shard, uint64_t now, uint64_t after) const
+std::set<int32_t> Uplink::checkpoints_given(uint32_t request_id, int32_t shard, uint64_t now, uint64_t after) const
 {
 	ValueName least;
-	least.kind = V_CHECKPOINT;
+	least.kind = v_checkpoint;
 	least.at = shard;
 	least.step = INT32_MIN;
 	std::set<int32_t> out;
-	for (auto it = going.lower_bound({ req_id, least, INT32_MIN }); it != going.end(); ++it) {
+	for (auto it = going.lower_bound({ request_id, least, INT32_MIN }); it != going.end(); ++it) {
 		const auto &[r, n, to] = it->first;
-		if (r != req_id || n.kind != V_CHECKPOINT || n.at != shard)
+		if (r != request_id || n.kind != v_checkpoint || n.at != shard)
 			break;
 		if (it->second.lately(now, after))
 			out.insert(n.step);
@@ -156,36 +155,36 @@ std::set<int32_t> Uplink::checkpoints_given(uint32_t req_id, int32_t shard, uint
 	return out;
 }
 
-void Uplink::unsend(uint32_t req_id, const CheckpointsKept &kept)
+void Uplink::unsend(uint32_t request_id, const CheckpointRetention &kept)
 {
 	std::erase_if(queue, [&](const QueuedPiece &l) {
 		const ValueName &n = std::get<1>(l.g);
-		if (std::get<0>(l.g) != req_id || n.kind != V_CHECKPOINT || kept.keeps(n.step))
+		if (std::get<0>(l.g) != request_id || n.kind != v_checkpoint || kept.retains(n.step))
 			return false;
 		left(l);
 		return true;
 	});
 }
 
-std::shared_ptr<const std::vector<char>> Uplink::bytes(uint32_t req_id, const ValueName &n) const
+std::shared_ptr<const std::vector<char>> Uplink::bytes(uint32_t request_id, const ValueName &n) const
 {
-	auto it = given.find({ req_id, n });
+	auto it = given.find({ request_id, n });
 	return it != given.end() ? it->second : nullptr;
 }
 
-void Uplink::keep(uint32_t req_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data)
+void Uplink::hold_given(uint32_t request_id, const ValueName &n, std::shared_ptr<const std::vector<char>> data)
 {
-	given[{ req_id, n }] = std::move(data);
+	given[{ request_id, n }] = std::move(data);
 }
 
-void Uplink::forget_checkpoints(uint32_t req_id, const CheckpointsKept &kept)
+void Uplink::forget_checkpoints(uint32_t request_id, const CheckpointRetention &kept)
 {
 	std::erase_if(given, [&](const auto &g) {
-		return g.first.first == req_id && g.first.second.kind == V_CHECKPOINT && !kept.keeps(g.first.second.step);
+		return g.first.first == request_id && g.first.second.kind == v_checkpoint && !kept.retains(g.first.second.step);
 	});
 }
 
-// On its way: those given are no longer on their way once they have left the link up; their bytes stay `after` more,
+// In flight: those given are no longer in flight once they have left the link up; their bytes stay `after` more,
 // for the pieces pulled again
 void Uplink::expire(uint64_t now, uint64_t after)
 {

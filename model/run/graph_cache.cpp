@@ -2,31 +2,28 @@
 
 #include <algorithm>
 #include <climits>
-
-#include "base/util.h"
-
-using namespace base;
+#include <stdexcept>
 
 namespace model {
 
 GraphCache::~GraphCache()
 {
-	for (auto &[id, o] : states)
-		o.st->watch = nullptr;
+	for (auto &[id, o] : kv_caches)
+		o.kv->watch = nullptr;
 }
 
-bool GraphCache::begin(SequenceState &st, const StepShape &sh, bool may, bool again)
+bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 {
-	if (st.watch && st.watch != this)
-		die("Runner::step: a state whose graphs another Runner keeps");
-	auto [it, fresh] = states.try_emplace(st.id);
-	StateEntry &o = it->second;
+	if (kv.watch && kv.watch != this)
+		throw std::logic_error("Runner::step: a KV cache whose graphs another Runner keeps");
+	auto [it, fresh] = kv_caches.try_emplace(kv.id);
+	KvCacheEntry &o = it->second;
 	if (fresh) {
-		o.st = &st;
-		st.watch = this;
+		o.kv = &kv;
+		kv.watch = this;
 	}
 	if (o.stepping)
-		die("Runner::step: a state whose step is under way");
+		throw std::logic_error("Runner::step: a KV cache whose step is under way");
 	if (!(sh == o.shape)) {
 		drop(o, false);
 		o.shape = sh;
@@ -51,10 +48,10 @@ bool GraphCache::begin(SequenceState &st, const StepShape &sh, bool may, bool ag
 	return keeps;
 }
 
-void GraphCache::end(uint64_t state)
+void GraphCache::end(uint64_t kv_cache)
 {
-	auto it = states.find(state);
-	if (it != states.end()) {
+	auto it = kv_caches.find(kv_cache);
+	if (it != kv_caches.end()) {
 		it->second.stepping = false;
 		it->second.want = 0;
 	}
@@ -71,7 +68,7 @@ BuiltGraph *GraphCache::find(const GraphKey &k)
 
 BuiltGraph *GraphCache::keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b)
 {
-	StateEntry &o = states.at(k.state);
+	KvCacheEntry &o = kv_caches.at(k.kv_cache);
 	if (o.refused)
 		return nullptr;
 	const size_t with = o.bytes + b->bytes;
@@ -91,20 +88,20 @@ BuiltGraph *GraphCache::keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b)
 	return kept;
 }
 
-size_t GraphCache::others(const StateEntry &o) const
+size_t GraphCache::others(const KvCacheEntry &o) const
 {
 	size_t n = 0;
-	for (const auto &[id, s] : states)
+	for (const auto &[id, s] : kv_caches)
 		if (&s != &o)
 			n += std::max(s.bytes, s.want);
 	return n;
 }
 
-void GraphCache::room(const StateEntry &o, size_t need)
+void GraphCache::room(const KvCacheEntry &o, size_t need)
 {
 	while (others(o) + need > cap) {
-		StateEntry *old = nullptr;
-		for (auto &[id, s] : states)
+		KvCacheEntry *old = nullptr;
+		for (auto &[id, s] : kv_caches)
 			if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
 				old = &s;
 		if (!old)
@@ -113,12 +110,12 @@ void GraphCache::room(const StateEntry &o, size_t need)
 	}
 }
 
-void GraphCache::drop(StateEntry &o, bool evicted)
+void GraphCache::drop(KvCacheEntry &o, bool evicted)
 {
-	const uint64_t id = o.st->id;
+	const uint64_t id = o.kv->id;
 	size_t n = 0;
 	for (auto k = graphs.lower_bound(GraphKey{ id, INT_MIN, 0, 0, 0, 0, 0, 0 });
-	     k != graphs.end() && k->first.state == id; n++) {
+	     k != graphs.end() && k->first.kv_cache == id; n++) {
 		stats.bytes -= k->second->bytes;
 		k = graphs.erase(k);
 	}
@@ -128,16 +125,16 @@ void GraphCache::drop(StateEntry &o, bool evicted)
 		stats.evicted += n;
 }
 
-void GraphCache::gone(SequenceState &st)
+void GraphCache::gone(KvCache &kv)
 {
-	auto it = states.find(st.id);
-	if (it == states.end())
+	auto it = kv_caches.find(kv.id);
+	if (it == kv_caches.end())
 		return;
 	if (it->second.stepping)
-		die("a state goes away while its step is under way");
+		throw std::logic_error("a KV cache goes away while its step is under way");
 	drop(it->second, false);
-	states.erase(it);
-	st.watch = nullptr;
+	kv_caches.erase(it);
+	kv.watch = nullptr;
 }
 
 }	// namespace model

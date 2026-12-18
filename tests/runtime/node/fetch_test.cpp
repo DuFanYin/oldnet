@@ -4,11 +4,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
+#include <poll.h>
+#include <stdexcept>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -18,10 +21,9 @@
 #include <vector>
 
 #include "tests/runtime/harness.h"
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -34,18 +36,21 @@
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
 
 namespace {
 
-// a server holding shard 3, at pace (0: as fast as it goes)
+SharedDevice none(CoreCosts{}, StorageSpec{});	// a device whose storage is not emulated: as fast as it goes
+
+// a server holding shard 3, its device's storage at pace MB/s (0: as fast as it goes)
 int server(double pace)
 {
 	const int p = free_port();
-	auto *s = new ShardServer(LO, p, pace, [](int q) { return q == 3; });	// lives as long as the test program
+	auto *dev = new SharedDevice(CoreCosts{}, StorageSpec{ pace, 0 });	// both live as long as the test program
+	auto *s = new ShardServer(lo, p, *dev, 0, [](int q) { return q == 3; });
 	s->start();
 	return p;
 }
@@ -55,9 +60,12 @@ int server(double pace)
 int bad_source(uint64_t give, bool hold)
 {
 	const int p = free_port();
-	const int lfd = listen_on(LO, p);
+	const int lfd = listen_on(lo, p);
 	std::thread([lfd, give, hold] {
-		const int fd = accept_one(lfd);
+		pollfd w = { lfd, POLLIN, 0 };		// the one connection that comes (the listening socket does not block)
+		const int fd = poll(&w, 1, -1) == 1 ? accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC) : -1;
+		if (fd >= 0)
+			tune(fd);
 		char ask[16];
 		size_t got = 0;
 		while (got < sizeof(ask)) {
@@ -94,7 +102,7 @@ std::string weights_file(int n)
 		gguf_add_tensor(g, t);
 	}
 	if (!gguf_write_to_file(g, path.c_str(), false))
-		die("cannot write %s", path.c_str());
+		throw std::runtime_error(std::format("cannot write {}", path));
 	gguf_free(g);
 	ggml_free(ctx);
 	return path;
@@ -102,80 +110,80 @@ std::string weights_file(int n)
 
 }	// namespace
 
-void test_serves_what_it_holds()
+TEST(serves_what_it_holds)
 {
 	const int p = server(0);
-	CHECK(fetch_shard(LO, p, 3, 3u << 20, 5, never));
-	CHECK(fetch_shard(LO, p, 3, 1, 5, never));	// a shard smaller than a chunk
+	CHECK(fetch_shard(lo, p, 3, 3u << 20, 5, none, never));
+	CHECK(fetch_shard(lo, p, 3, 1, 5, none, never));	// a shard smaller than a chunk
 }
 
-void test_refuses_what_it_does_not_hold()
+TEST(refuses_what_it_does_not_hold)
 {
 	const int p = server(0);
-	const uint64_t t0 = now_ns();
-	CHECK(!fetch_shard(LO, p, 4, 1u << 20, 5, never));
+	const uint64_t t0 = device_ns();
+	CHECK(!fetch_shard(lo, p, 4, 1u << 20, 5, none, never));
 	CHECK(since(t0) < 1);
 }
 
-void test_paced()
+TEST(paced)
 {
 	const int p = server(10);	// 10 MB/s: 2 MB in 0.2 s at least
-	const uint64_t t0 = now_ns();
-	CHECK(fetch_shard(LO, p, 3, 2000000, 5, never));
+	const uint64_t t0 = device_ns();
+	CHECK(fetch_shard(lo, p, 3, 2000000, 5, none, never));
 	CHECK(since(t0) >= 0.19);
 	CHECK(since(t0) < 2);
 }
 
-void test_paced_together()
+TEST(paced_together)
 {
 	const int p = server(10);	// 10 MB/s in all: two fetches of 1 MB at once take 0.2 s at least
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	bool a = false;
-	std::thread t([&] { a = fetch_shard(LO, p, 3, 1000000, 5, never); });
-	const bool b = fetch_shard(LO, p, 3, 1000000, 5, never);
+	std::thread t([&] { a = fetch_shard(lo, p, 3, 1000000, 5, none, never); });
+	const bool b = fetch_shard(lo, p, 3, 1000000, 5, none, never);
 	t.join();
 	CHECK(a && b);
 	CHECK(since(t0) >= 0.19);
 	CHECK(since(t0) < 2);
 }
 
-// SERVE_MAX fetches served at once; one more is told to wait, waits for its turn longer than it waits for a
+// serve_max fetches served at once; one more is told to wait, waits for its turn longer than it waits for a
 // source that sends nothing (stall_s), and is served
-void test_served_in_turn()
+TEST(served_in_turn)
 {
-	const int p = server(1);	// 1 MB/s in all: the first SERVE_MAX fetches of 1 MB end after 2 s
-	const uint64_t t0 = now_ns();
+	const int p = server(1);	// 1 MB/s in all: the first serve_max fetches of 1 MB end after 2 s
+	const uint64_t t0 = device_ns();
 	std::atomic<int> ok{ 0 };
 	std::vector<std::thread> ts;
-	for (int k = 0; k <= SERVE_MAX; k++)
-		ts.emplace_back([&] { ok += fetch_shard(LO, p, 3, 1000000, 1.5, never); });
+	for (int k = 0; k <= serve_max; k++)
+		ts.emplace_back([&] { ok += fetch_shard(lo, p, 3, 1000000, 1.5, none, never); });
 	for (std::thread &t : ts)
 		t.join();
-	CHECK(ok == SERVE_MAX + 1);
-	CHECK(since(t0) >= (SERVE_MAX + 1) * 0.99);
+	CHECK(ok == serve_max + 1);
+	CHECK(since(t0) >= (serve_max + 1) * 0.99);
 }
 
-void test_nobody_there()
+TEST(nobody_alive)
 {
-	const uint64_t t0 = now_ns();
-	CHECK(!fetch_shard(LO, free_port(), 3, 1u << 20, 20, never));
+	const uint64_t t0 = device_ns();
+	CHECK(!fetch_shard(lo, free_port(), 3, 1u << 20, 20, none, never));
 	CHECK(since(t0) < 5);		// nobody listens: refused (here at once; the connect's limit is 3 s), not
 					// the 20 s stall
 }
 
 // a node asked to end while it connects to a source that refuses (the connect is tried again until its 3 s are
 // over) or does not answer: the fetch gives up within a fifth of a second of being told to
-void test_given_up_connecting()
+TEST(given_up_connecting)
 {
-	for (const std::string &to : { LO, std::string("10.255.255.1") }) {	// refused; nothing answers (or no route)
-		const uint64_t t0 = now_ns();
+	for (const std::string &to : { lo, std::string("10.255.255.1") }) {	// refused; nothing answers (or no route)
+		const uint64_t t0 = device_ns();
 		auto told = [&] { return since(t0) > 0.3; };
-		CHECK(!fetch_shard(to, free_port(), 3, 1u << 20, 20, told));
+		CHECK(!fetch_shard(to, free_port(), 3, 1u << 20, 20, none, told));
 		CHECK(since(t0) < 0.6);
 	}
 }
 
-void test_given_up()
+TEST(given_up)
 {
 	const int p = server(1);	// 1 MB/s: 5 MB would take 5 s
 	std::atomic<bool> stop{ false };
@@ -183,8 +191,8 @@ void test_given_up()
 		usleep(300000);
 		stop = true;
 	});
-	const uint64_t t0 = now_ns();
-	const bool ok = fetch_shard(LO, p, 3, 5000000, 20, [&] { return stop.load(); });
+	const uint64_t t0 = device_ns();
+	const bool ok = fetch_shard(lo, p, 3, 5000000, 20, none, [&] { return stop.load(); });
 	t.join();
 	CHECK(!ok);
 	CHECK(since(t0) < 1.5);
@@ -192,57 +200,58 @@ void test_given_up()
 
 // a newer load gives up a fetch whose source took the connection and does not answer (a process
 // stopped, a machine about to be gone): at once, not after the 20 s stall
-void test_given_up_before_the_answer()
+TEST(given_up_before_the_answer)
 {
 	const int p = free_port();
-	const int lfd = listen_on(LO, p);	// the kernel takes the connection; nobody answers
+	const int lfd = listen_on(lo, p);	// the kernel takes the connection; nobody answers
 	std::atomic<bool> stop{ false };
 	std::thread t([&] {
 		usleep(300000);
 		stop = true;
 	});
-	const uint64_t t0 = now_ns();
-	const bool ok = fetch_shard(LO, p, 3, 1u << 20, 20, [&] { return stop.load(); });
+	const uint64_t t0 = device_ns();
+	const bool ok = fetch_shard(lo, p, 3, 1u << 20, 20, none, [&] { return stop.load(); });
 	t.join();
 	close(lfd);
 	CHECK(!ok);
 	CHECK(since(t0) < 1.5);
 }
 
-void test_source_dies()
+TEST(source_dies)
 {
 	const int p = bad_source(1u << 20, false);
-	const uint64_t t0 = now_ns();
-	CHECK(!fetch_shard(LO, p, 3, 4u << 20, 20, never));
+	const uint64_t t0 = device_ns();
+	CHECK(!fetch_shard(lo, p, 3, 4u << 20, 20, none, never));
 	CHECK(since(t0) < 2);
 }
 
-void test_source_stops()
+TEST(source_stops)
 {
 	const int p = bad_source(1u << 20, true);
-	const uint64_t t0 = now_ns();
-	CHECK(!fetch_shard(LO, p, 3, 4u << 20, 0.5, never));
+	const uint64_t t0 = device_ns();
+	CHECK(!fetch_shard(lo, p, 3, 4u << 20, 0.5, none, never));
 	CHECK(since(t0) >= 0.45);
 	CHECK(since(t0) < 2);
 }
 
 // a shard server destroyed while it serves a fetch: its threads end at once, the fetch fails
-void test_shard_server_ends()
+TEST(shard_server_ends)
 {
 	const int p = free_port();
-	auto *srv = new ShardServer(LO, p, 1, [](int q) { return q == 3; });	// 1 MB/s: 5 MB take 5 s
+	SharedDevice dev(CoreCosts{}, StorageSpec{ 1, 0 });
+	auto *srv = new ShardServer(lo, p, dev, 0, [](int q) { return q == 3; });	// 1 MB/s: 5 MB take 5 s
 	srv->start();
 	std::atomic<bool> ok{ true };
-	std::thread t([&] { ok = fetch_shard(LO, p, 3, 5000000, 20, never); });
+	std::thread t([&] { ok = fetch_shard(lo, p, 3, 5000000, 20, none, never); });
 	usleep(300000);
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	delete srv;
 	CHECK(since(t0) < 1);
 	t.join();
 	CHECK(!ok);
 }
 
-void test_load_stops()
+TEST(load_stops)
 {
 	const int n = 6;
 	const std::string path = weights_file(n);
@@ -279,7 +288,7 @@ void test_load_stops()
 // A cut that is not one range of the file (a range of every row's inputs) is gathered through the same buffer
 // whether its bytes are read or taken from the file's mapping (mmap mode, the file mapped for a tensor placed
 // there): the load counts that buffer either way, and sets the same values
-void test_load_gathers_mapped()
+TEST(load_gathers_mapped)
 {
 	const std::string path = weights_file(2);
 	GgufModel m;

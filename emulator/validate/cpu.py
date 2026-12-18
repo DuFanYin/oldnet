@@ -39,7 +39,7 @@ def cpu(t):
     for placement, count in (("spread", 8), ("pack", 8), ("pack", 16)):
         name = f"cpu-{placement}-{count}"
         with up(t, config(name, count, CCD0, 1, placement=placement)) as st:
-            cores = len({n["cpus"] for n in st["topo"]["nodes"]})
+            cores = len({n["cpus"] for n in st["cluster"]["nodes"]})
             for mb in (0.5, 48):
                 g, _ = matvec(t, st, mb, d, f"{name}-{mb}")
                 rows.append({"placement": placement, "nodes": count, "mb": mb, "gbs": spread_stats(g),

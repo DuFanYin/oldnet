@@ -6,12 +6,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <format>
+#include <stdexcept>
 
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "runtime/net.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 
@@ -19,7 +20,7 @@ namespace runtime {
 
 namespace {
 
-constexpr uint32_t MAGIC = 0x57524e4f;	// "ONRW"
+constexpr uint32_t rows_magic = 0x57524e4f;	// "ONRW"
 
 struct Ask {
 	uint32_t magic, table, n;
@@ -30,17 +31,17 @@ struct Answer {
 
 void small_buffers(int fd)
 {
-	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &ROWS_BUF, sizeof(ROWS_BUF));
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &ROWS_BUF, sizeof(ROWS_BUF));
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &rows_buf, sizeof(rows_buf));
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rows_buf, sizeof(rows_buf));
 }
 
 } // namespace
 
 RowServer::RowServer(const std::string &ip_, int port_, const std::vector<std::string> &paths,
-		     const TableInfo tables[TAB_N], StorageSpec storage_)
-	: ip(ip_), port(port_), rows(paths, tables), storage(storage_)
+		     const TableInfo tables[tab_n], SharedDevice &shared_)
+	: ip(ip_), port(port_), rows(paths, tables), shared(shared_)
 {
-	for (int t = 0; t < TAB_N; t++)
+	for (int t = 0; t < tab_n; t++)
 		tab[t] = tables[t];
 }
 
@@ -68,7 +69,7 @@ void RowServer::run()
 		std::vector<pollfd> q{ { lfd, POLLIN, 0 } };
 		for (const int fd : conns)
 			q.push_back({ fd, POLLIN, 0 });
-		if (poll(q.data(), q.size(), host_ms(GIVE_UP_MS)) <= 0 || stopping)
+		if (poll(q.data(), q.size(), host_ms(give_up_ms)) <= 0 || stopping)
 			continue;
 		std::vector<int> keep;
 		for (size_t i = 1; i < q.size(); i++)
@@ -79,10 +80,10 @@ void RowServer::run()
 		conns = std::move(keep);
 		if (q[0].revents & POLLIN) {
 			const int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
-			if (fd >= 0 && conns.size() < (size_t)ROWS_SERVED) {
+			if (fd >= 0 && conns.size() < (size_t)rows_served) {
 				tune(fd);
 				small_buffers(fd);
-				const timeval tv = { ROWS_WAIT_MS / 1000, 0 };	// an asker that does not read: it goes
+				const timeval tv = { rows_wait_ms / 1000, 0 };	// an asker that does not read: it goes
 				setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 				conns.push_back(fd);
 			} else if (fd >= 0)
@@ -97,12 +98,12 @@ bool RowServer::answer(int fd, std::vector<char> &buf)
 {
 	Ask a;
 	auto stop = [this] { return stopping.load(); };
-	if (!recv_all(fd, &a, sizeof(a), ROWS_WAIT_MS, stop) || a.magic != MAGIC)
+	if (!recv_all(fd, &a, sizeof(a), rows_wait_ms, stop) || a.magic != rows_magic)
 		return false;
-	const TableInfo *ti = a.table < TAB_N && tab[a.table].there ? &tab[a.table] : nullptr;
-	const bool fits = ti && a.n > 0 && a.n <= ROWS_IDS_MOST && (uint64_t)a.n * ti->row_bytes <= ROWS_ASK_MOST;
+	const TableInfo *ti = a.table < tab_n && tab[a.table].there ? &tab[a.table] : nullptr;
+	const bool fits = ti && a.n > 0 && a.n <= rows_ids_most && (uint64_t)a.n * ti->row_bytes <= rows_ask_most;
 	std::vector<int32_t> ids(fits ? a.n : 0);
-	if (fits && !recv_all(fd, ids.data(), ids.size() * sizeof(int32_t), ROWS_WAIT_MS, stop))
+	if (fits && !recv_all(fd, ids.data(), ids.size() * sizeof(int32_t), rows_wait_ms, stop))
 		return false;
 	bool ok = fits;
 	for (const int32_t r : ids)
@@ -112,23 +113,21 @@ bool RowServer::answer(int fd, std::vector<char> &buf)
 		send_all(fd, &no, sizeof(no));
 		return false;
 	}
-	const uint64_t t0 = now_ns();
+	const uint64_t t0 = device_ns();
 	buf.resize(sizeof(Answer) + ids.size() * ti->row_bytes);
 	const Answer yes = { a.table, a.n };
 	std::copy((const char *)&yes, (const char *)(&yes + 1), buf.data());
 	rows.read((TableId)a.table, ids.data(), ids.size(), buf.data() + sizeof(Answer));
-	// the storage's time for them: a read a row (the model's file stands for the storage, as for a node's own rows)
-	const uint64_t due = t0 + storage.ns(ids.size(), buf.size() - sizeof(Answer));
-	if (const uint64_t now = now_ns(); due > now)
-		sleep_ns(due - now);
+	// the storage's time for them, in its turn: a read a row (the model's file stands for the storage, as for a node's own rows)
+	shared.storage_wait(ids.size(), buf.size() - sizeof(Answer), device_ns() - t0);
 	return send_all(fd, buf.data(), buf.size());
 }
 
-RemoteRows::RemoteRows(std::vector<std::pair<std::string, int>> holders_, const TableInfo tables[TAB_N],
+RemoteRows::RemoteRows(std::vector<std::pair<std::string, int>> locations_, const TableInfo tables[tab_n],
 		       std::function<bool()> give_up_)
-	: holders(std::move(holders_)), give_up(std::move(give_up_))
+	: locations(std::move(locations_)), give_up(std::move(give_up_))
 {
-	for (int t = 0; t < TAB_N; t++)
+	for (int t = 0; t < tab_n; t++)
 		tab[t] = tables[t];
 }
 
@@ -142,8 +141,8 @@ bool RemoteRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 {
 	std::lock_guard<std::mutex> g(mu);
 	if (!tab[t].there)
-		die("RemoteRows: table %s is not this node's", TABLE_NAMES[t]);
-	const size_t most = std::min<size_t>(ROWS_IDS_MOST, ROWS_ASK_MOST / tab[t].row_bytes);
+		throw std::logic_error(std::format("RemoteRows: table {} is not this node's", table_names[t]));
+	const size_t most = std::min<size_t>(rows_ids_most, rows_ask_most / tab[t].row_bytes);
 	for (size_t i = 0; i < n; i += most) {	// a question at a time
 		const size_t k = std::min(most, n - i);
 		if (!ask_round(t, ids + i, k, dst + i * tab[t].row_bytes))
@@ -154,11 +153,11 @@ bool RemoteRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 
 bool RemoteRows::ask_round(TableId t, const int32_t *ids, size_t n, char *dst)
 {
-	const uint64_t t0 = now_ns();
-	for (size_t k = 0; !lost && k < holders.size(); k++) {
-		if (give_up() || now_ns() - t0 > (uint64_t)ROWS_ROUND_MS * 1000000)
+	const uint64_t t0 = device_ns();
+	for (size_t k = 0; !lost && k < locations.size(); k++) {
+		if (give_up() || device_ns() - t0 > (uint64_t)rows_round_ms * 1000000)
 			break;
-		const size_t h = (at + k) % holders.size();
+		const size_t h = (at + k) % locations.size();
 		if (ask(h, t, ids, n, dst))
 			return true;
 	}
@@ -174,15 +173,15 @@ bool RemoteRows::ask(size_t h, TableId t, const int32_t *ids, size_t n, char *ds
 	}
 	at = h;
 	if (fd < 0) {
-		if ((fd = connect_once(holders[h].first, holders[h].second, ROWS_CONNECT_MS, give_up)) < 0)
+		if ((fd = connect_once(locations[h].first, locations[h].second, rows_connect_ms, give_up)) < 0)
 			return false;
 		small_buffers(fd);
 	}
-	const Ask a = { MAGIC, (uint32_t)t, (uint32_t)n };
+	const Ask a = { rows_magic, (uint32_t)t, (uint32_t)n };
 	Answer got = { 0, 0 };
 	const bool ok = send_all(fd, &a, sizeof(a)) && send_all(fd, ids, n * sizeof(int32_t)) &&
-			recv_all(fd, &got, sizeof(got), ROWS_WAIT_MS, give_up) && got.table == (uint32_t)t &&
-			got.n == (uint32_t)n && recv_all(fd, dst, n * tab[t].row_bytes, ROWS_WAIT_MS, give_up);
+			recv_all(fd, &got, sizeof(got), rows_wait_ms, give_up) && got.table == (uint32_t)t &&
+			got.n == (uint32_t)n && recv_all(fd, dst, n * tab[t].row_bytes, rows_wait_ms, give_up);
 	if (!ok) {
 		close(fd);
 		fd = -1;

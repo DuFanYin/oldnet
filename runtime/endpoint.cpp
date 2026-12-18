@@ -13,15 +13,15 @@
 #include "protocol/relay.h"
 #include "runtime/log.h"
 
-using namespace base;
+using namespace device;
 using namespace protocol;
 
 namespace runtime {
 
 namespace {
 
-constexpr uint64_t MAX_MSG = 1u << 30;		// data of a message, at most: more is not a message
-constexpr uint64_t FULL_WAIT_NS = 100000000;	// no descriptors left: connections taken again after this
+constexpr uint64_t max_msg = 1u << 30;		// data of a message, at most: more is not a message
+constexpr uint64_t full_wait_ns = 100000000;	// no descriptors left: connections taken again after this
 
 // a socket a coroutine owns: in the loop while it has it, closed when it ends or is destroyed
 struct Owned {
@@ -43,10 +43,10 @@ struct Owned {
 	}
 };
 
-// What came on an outgoing connection: the peer writes nothing on it but ASK_END (Endpoint::ask_end), so what
+// What came on an outgoing connection: the peer writes nothing on it but ask_end_byte (Endpoint::ask_end), so what
 // comes is that or its end. ASKED, even if its end came too: the peer is there, and asked (it ends one asked that
-// is not ended in time); GONE: ended or broken without asking, the peer's process taken as gone
-enum class Heard { NOTHING, ASKED, GONE };
+// is not ended in time); CLOSED: ended or broken without asking, the peer's process taken as stopped
+enum class Heard { nothing, asked, closed };
 Heard heard(int fd)
 {
 	unsigned char b[256];
@@ -54,32 +54,48 @@ Heard heard(int fd)
 	for (;;) {
 		const ssize_t r = recv(fd, b, sizeof(b), MSG_DONTWAIT);
 		if (r > 0) {
-			asked = asked || memchr(b, Endpoint::ASK_END, (size_t)r);
+			asked = asked || memchr(b, Endpoint::ask_end_byte, (size_t)r);
 			continue;
 		}
 		if (r < 0 && errno == EINTR)
 			continue;
 		const bool ended = r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
-		return asked ? Heard::ASKED : ended ? Heard::GONE : Heard::NOTHING;
+		return asked ? Heard::asked : ended ? Heard::closed : Heard::nothing;
 	}
 }
 
 } // namespace
 
 Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_, Loop &l, std::function<void(Msg &&)> d)
-	: bufs(udp_bufs(p.lay, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
+	: own_device(std::make_unique<HostDevice>(l, CoreCosts{})), device(*own_device), bufs(udp_bufs(p.layout, p.link, p.set, 0, 0, 0)),
+	  plan(p), id(id_), ip(ip_), port(port_), loop(l), deliver(std::move(d)), tasks(l)
 {
-	bufs.max = p.sock;	// the device's limits, a requester's too
-	plan_at.resize((size_t)(2 * p.lay.N));
-	for (int x = 0; x < 2 * p.lay.N; x++) {
+	resolve();
+}
+
+Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_, Loop &l, HostDevice &dev,
+		   std::function<void(Msg &&)> d)
+	: device(dev), bufs(udp_bufs(p.layout, p.link, p.set, 0, 0, 0)), plan(p), id(id_), ip(ip_), port(port_), loop(l),
+	  deliver(std::move(d)), tasks(l)
+{
+	resolve();
+}
+
+void Endpoint::resolve()
+{
+	device.endpoints.push_back(this);
+	const RunPlan &p = plan;
+	bufs.max = p.dev.sock;	// the device's limits, a requester's too
+	plan_at.resize((size_t)(2 * p.layout.N));
+	for (int x = 0; x < 2 * p.layout.N; x++) {
 		std::string a;
 		int pt;
 		if (!plan_address(p, x, a, pt) || !udp_addr(a, pt, plan_at[(size_t)x]))
 			plan_at[(size_t)x] = {};
 	}
 	if (p.multicast_port > 0) {
-		group_at.resize((size_t)std::max(p.lay.G, 0));
-		for (int g = 0; g < p.lay.G; g++)
+		group_at.resize((size_t)std::max(p.layout.G, 0));
+		for (int g = 0; g < p.layout.G; g++)
 			if (!udp_addr(multicast_group(g), p.multicast_port, group_at[(size_t)g]))
 				group_at[(size_t)g] = {};
 	}
@@ -87,6 +103,7 @@ Endpoint::Endpoint(const RunPlan &p, int id_, const std::string &ip_, int port_,
 
 Endpoint::~Endpoint()
 {
+	std::erase(device.endpoints, this);
 	tasks.clear();
 	for (int *fd : { &lfd, &udp, &mc_rx })
 		if (*fd >= 0) {
@@ -103,7 +120,7 @@ void Endpoint::start()
 	udp = udp_bind(ip, port, bufs);
 	// what comes is charged from when it came (hand), and handed in the order it came, the multicast's with it
 	// (datagrams)
-	if (core || plan.multicast_port > 0)
+	if (device.charged() || plan.multicast_port > 0)
 		stamp_arrivals(udp);
 	loop.add(udp);
 	if (plan.multicast_port > 0)
@@ -130,7 +147,7 @@ size_t Endpoint::connections_out() const
 {
 	size_t n = 0;
 	for (const auto &[k, p] : conns)
-		n += (p.st == ConnState::CONNECTING || p.st == ConnState::UP) && !p.end;
+		n += (p.state == ConnState::connecting || p.state == ConnState::up) && !p.end;
 	return n;
 }
 
@@ -156,15 +173,15 @@ bool Endpoint::where(int to, sockaddr_in &a) const
 	return it != learned.end() && udp_addr(it->second.first, it->second.second, a);
 }
 
-// A message this process passes on from a requester (K_RELAY) carries where the requester is, if it learnt it (learn),
+// A message this process passes on from a requester (MsgKind::relay) carries where the requester is, if it learnt it (learn),
 // and nothing else does: the node it goes to learns it too
 void Endpoint::carry(Msg &m) const
 {
-	if (m.h.type != K_RELAY)
+	if (m.h.type != MsgKind::relay)
 		return;
 	RelayHeader r = relay_header(m.h);
 	auto it = learned.find(relayed_from(m));
-	r.carried = it == learned.end() ? Carried{} : Carried{ it->second.second, ipv4_bits(it->second.first) };
+	r.carried = it == learned.end() ? NetworkAddress{} : NetworkAddress{ it->second.second, ipv4_bits(it->second.first) };
 	encode(m.h, r);
 }
 
@@ -173,11 +190,11 @@ void Endpoint::carry(Msg &m) const
 // node passed on from the requester that carries where that node learnt it is (carry), by datagram or connection
 void Endpoint::learn(const Msg &m, const sockaddr_in *from)
 {
-	if (from && plan.lay.is_requester(m.h.src))
+	if (from && plan.layout.is_requester(m.h.src))
 		learned[m.h.src] = { ipv4_text(from->sin_addr.s_addr), ntohs(from->sin_port) };
-	if (const Carried at = relay_header(m.h).carried; m.h.type == K_RELAY && at.port > 0) {
+	if (const NetworkAddress at = relay_header(m.h).carried; m.h.type == MsgKind::relay && at.port > 0) {
 		const int c = relayed_from(m);
-		if (plan.lay.is_requester(c) && c != id)
+		if (plan.layout.is_requester(c) && c != id)
 			learned[c] = { ipv4_text(at.ipv4), at.port };
 	}
 }
@@ -187,28 +204,20 @@ void Endpoint::self(Msg &&m)
 {
 	m.h.bytes = m.data.size();
 	auto p = std::make_shared<Msg>(std::move(m));
-	loop.post([this, p] {
-		if (core)
-			core->run([this, p] { hand(std::move(*p), 0); });
-		else
-			deliver(std::move(*p));
-	});
+	loop.post([this, p] { device.run([this, p] { hand(std::move(*p), 0); }); });
 }
 
-void Endpoint::to_local(int to, Msg &&m)
+Endpoint *Endpoint::on_device(int to) const
 {
-	if (to == id)
-		self(std::move(m));
-	else
-		sibling->self(std::move(m));
+	for (Endpoint *e : device.endpoints)
+		if (e->id == to)
+			return e;
+	return nullptr;
 }
 
 void Endpoint::hand(Msg &&m, uint64_t at)
 {
-	if (core)
-		core->take(at, [&] { deliver(std::move(m)); });
-	else
-		deliver(std::move(m));
+	device.take(at, [&] { deliver(std::move(m)); });
 }
 
 // ---------------------------------------------------------------- sending
@@ -216,34 +225,34 @@ void Endpoint::hand(Msg &&m, uint64_t at)
 void Endpoint::send(int to, Msg &&m)
 {
 	carry(m);
-	if (local(to)) {
-		to_local(to, std::move(m));
+	if (Endpoint *e = on_device(to)) {
+		e->self(std::move(m));
 		return;
 	}
 	Conn &p = conns[to];
 	const size_t b = sizeof(MsgHeader) + m.data.size();
-	// OUT_BUDGET: beyond it, a small message to a peer with nothing waiting, or any one when nothing waits
-	const bool fits = queued == 0 || queued + b <= OUT_BUDGET || (p.q.empty() && b <= OUT_SMALL);
-	switch (conn_send(p.st, p.since, now_ns(), CONNECT_S)) {
-	case ConnSend::LOSE:
+	// out_budget: beyond it, a small message to a peer with nothing waiting, or any one when nothing waits
+	const bool fits = queued == 0 || queued + b <= out_budget || (p.q.empty() && b <= out_small);
+	switch (conn_send(p.state, p.since, device_ns(), connect_timeout_s)) {
+	case ConnSend::lose:
 		counts.lost++;
 		return;
-	case ConnSend::CONNECT: {
+	case ConnSend::connect: {
 		std::string a;
 		int pt;
-		const bool room = !capped() || connections_out() < CONN_MAX || make_room(to);
+		const bool room = !capped() || connections_out() < conn_max || make_room(to);
 		if (!fits || !where(to, a, pt) || !room) {
 			counts.lost++;
 			counts.lost_at_cap += fits && !room;
 			return;
 		}
-		p.st = ConnState::CONNECTING;
+		p.state = ConnState::connecting;
 		enqueue(p, std::move(m));
 		tasks.spawn(sender(to, a, pt));
 		return;
 	}
-	case ConnSend::QUEUE:
-	case ConnSend::WRITE:
+	case ConnSend::queue:
+	case ConnSend::write:
 		if (!fits) {
 			counts.lost++;
 			return;
@@ -254,12 +263,12 @@ void Endpoint::send(int to, Msg &&m)
 	}
 }
 
-// CONN_MAX: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
+// conn_max: the connection out idle longest (UP, nothing waiting) ends; false if every one is busy
 bool Endpoint::make_room(int to)
 {
 	Conn *idle = nullptr;
 	for (auto &[k, p] : conns)
-		if (k != to && p.st == ConnState::UP && p.q.empty() && !p.end && (!idle || p.used < idle->used))
+		if (k != to && p.state == ConnState::up && p.q.empty() && !p.end && (!idle || p.used < idle->used))
 			idle = &p;
 	if (!idle)
 		return false;
@@ -278,7 +287,7 @@ void Endpoint::enqueue(Conn &p, Msg &&m)
 	p.go.push_back(plan.pace_link ? go : 0);
 	queued += b;
 	p.q.push_back(std::move(m));
-	p.used = now_ns();
+	p.used = device_ns();
 	p.end = false;
 }
 
@@ -295,22 +304,22 @@ void Endpoint::lose(Conn &p)
 
 // as much of the queue as the socket takes now, or with begun_only of the message begun alone, to its end (asked to
 // end: the connection carries it whole, and nothing more): false if the connection broke. Pacing the link up, a
-// message not begun is written only once its time on the link has come (Conn::go, RELEASE_EARLY early at most).
+// message not begun is written only once its time on the link has come (Conn::go, release_early early at most).
 bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 {
-	constexpr int IOV = 64;
+	constexpr int iov_most = 64;
 	for (;;) {
 		size_t due = p.off > 0 ? 1 : 0;		// the messages to write now: the one begun, and those whose time has come
 		if (!begun_only)
-			for (const uint64_t by = now_ns() + RELEASE_EARLY; due < p.q.size() && p.go[due] <= by;)
+			for (const uint64_t by = device_ns() + release_early; due < p.q.size() && p.go[due] <= by;)
 				due++;
 		if (due == 0)
 			break;
-		iovec iov[IOV];
+		iovec iov[iov_most];
 		int n = 0;
 		size_t skip = p.off;	// in the first message
 		size_t i = 0;
-		for (auto it = p.q.begin(); i < due && n + 2 <= IOV; ++it, ++i) {
+		for (auto it = p.q.begin(); i < due && n + 2 <= iov_most; ++it, ++i) {
 			if (skip < sizeof(MsgHeader)) {
 				iov[n++] = { (char *)&it->h + skip, sizeof(MsgHeader) - skip };
 				skip = 0;
@@ -348,13 +357,13 @@ bool Endpoint::write_some(Conn &p, int fd, bool begun_only)
 
 // The connection to one peer, for its life: made (or given up), then written whenever there is something to
 // write, until it breaks or the peer ends it. The peer's state goes as FakeNetwork::FakeConn's. Asked by the peer to end it
-// (ASK_END), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
+// (ask_end_byte), it writes whole the message it has begun, ends it, and makes a new one for what is left, if anything.
 LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 {
 	Conn &p = conns.at(to);		// a map's: stays where it is
 	Owned s(loop);
 	for (;;) {
-		const uint64_t give_up = now_ns() + s_ns(CONNECT_S);
+		const uint64_t give_up = device_ns() + s_ns(connect_timeout_s);
 		for (;;) {
 			int err = 0;
 			const int fd = connect_begin(ip_, port_, err);
@@ -368,46 +377,46 @@ LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 					break;
 				s.reset();
 			}
-			if (now_ns() >= give_up) {	// given up: what it was given is lost
+			if (device_ns() >= give_up) {	// given up: what it was given is lost
 				lose(p);
-				p.st = ConnState::DEAD;
-				p.since = now_ns();
+				p.state = ConnState::dead;
+				p.since = device_ns();
 				co_return;
 			}
-			co_await loop.wait({ .until = std::min(give_up, now_ns() + s_ns(CONNECT_RETRY_S)) });
+			co_await loop.wait({ .until = std::min(give_up, device_ns() + s_ns(connect_retry_s)) });
 		}
-		p.st = ConnState::UP;
-		Heard h = Heard::NOTHING;
+		p.state = ConnState::up;
+		Heard h = Heard::nothing;
 		for (;;) {
 			if (!write_some(p, s.fd)) {
-				h = Heard::GONE;
+				h = Heard::closed;
 				break;
 			}
 			// what is left waits for the socket, or, none of it begun, pacing the link up, for its time on the link
 			const bool idle = p.q.empty();
 			const uint64_t next = idle || p.off > 0 ? 0 : p.go.front();
-			const uint64_t later = next > now_ns() + RELEASE_EARLY ? next - RELEASE_EARLY : 0;
+			const uint64_t later = next > device_ns() + release_early ? next - release_early : 0;
 			co_await loop.wait({ .readable = s.fd, .writable = idle || later ? -1 : s.fd, .event = idle ? &p.more : nullptr,
 					     .until = later });
 			if (p.end && p.q.empty()) {	// ended to make room (make_room): nothing lost, made again when needed
 				p.end = false;
-				p.st = ConnState::IDLE;
+				p.state = ConnState::idle;
 				co_return;
 			}
-			if ((h = heard(s.fd)) != Heard::NOTHING)
+			if ((h = heard(s.fd)) != Heard::nothing)
 				break;
 		}
-		if (h == Heard::GONE) {
+		if (h == Heard::closed) {
 			lose(p);
-			p.st = ConnState::RESET;
+			p.state = ConnState::reset;
 			co_return;
 		}
 		// asked to end it: the message begun goes whole; if the peer ended it meanwhile, or it takes no more for
-		// CONNECT_S, that one is lost (the next connection begins with a message's start)
+		// connect_timeout_s, that one is lost (the next connection begins with a message's start)
 		while (p.off > 0) {
 			bool ok = write_some(p, s.fd, true);
 			if (ok && p.off > 0)
-				ok = co_await loop.wait({ .writable = s.fd, .until = now_ns() + s_ns(CONNECT_S) });
+				ok = co_await loop.wait({ .writable = s.fd, .until = device_ns() + s_ns(connect_timeout_s) });
 			if (!ok) {
 				const Msg &m = p.q.front();
 				queued -= sizeof(MsgHeader) + m.data.size();
@@ -421,10 +430,10 @@ LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 		s.reset();
 		if (p.q.empty()) {
 			p.end = false;
-			p.st = ConnState::IDLE;
+			p.state = ConnState::idle;
 			co_return;
 		}
-		p.st = ConnState::CONNECTING;	// what is left goes on a new one
+		p.state = ConnState::connecting;	// what is left goes on a new one
 	}
 }
 
@@ -433,7 +442,7 @@ LoopTask Endpoint::sender(int to, std::string ip_, int port_)
 LoopTask Endpoint::acceptor()
 {
 	for (;;) {
-		if (capped() && reading.size() >= CONN_MAX) {
+		if (capped() && reading.size() >= conn_max) {
 			// at the cap: one that comes waits in the backlog while one in that is idle is asked to end. The
 			// loop's readiness is edge-triggered, and one may have come while it waited for a reader to go:
 			// the backlog is looked at as it is
@@ -441,9 +450,9 @@ LoopTask Endpoint::acceptor()
 			if (poll(&pf, 1, 0) > 0) {
 				if (!asked_in)
 					ask_end();	// none idle (every one in the middle of a message): one will be
-				co_await loop.wait({ .event = &slot, .until = now_ns() + s_ns(CONNECT_S) });
+				co_await loop.wait({ .event = &slot, .until = device_ns() + s_ns(connect_timeout_s) });
 			} else
-				co_await loop.wait({ .readable = lfd, .event = &slot, .until = now_ns() + s_ns(CONNECT_S) });
+				co_await loop.wait({ .readable = lfd, .event = &slot, .until = device_ns() + s_ns(connect_timeout_s) });
 			continue;
 		}
 		const int fd = accept4(lfd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -458,23 +467,23 @@ LoopTask Endpoint::acceptor()
 		}
 		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
 			// none left: what waits stays in the backlog until some are closed
-			const uint64_t t = now_ns();
+			const uint64_t t = device_ns();
 			if (!full_logged || t - full_logged > 10000000000ULL) {
 				full_logged = t;
-				log((plan.lay.is_node(id) ? "node " : plan.lay.is_client(id) ? "client " : "requester ") + std::to_string(id) +
+				log((plan.layout.is_node(id) ? "node " : plan.layout.is_coordinator(id) ? "coordinator " : "requester ") + std::to_string(id) +
 				    ": cannot take a connection: " + strerror(errno));
 			}
-			co_await loop.wait({ .until = t + FULL_WAIT_NS });
+			co_await loop.wait({ .until = t + full_wait_ns });
 		}
 		// else a connection gone before it was taken, a signal: the next
 	}
 }
 
-// A connection from a peer: its messages handled as they are read, at most READ_BUDGET bytes a turn
+// A connection from a peer: its messages handled as they are read, at most read_budget bytes a turn
 LoopTask Endpoint::reader(int fd)
 {
 	Owned s(loop, fd);
-	struct In {		// the reader's place among the connections in, and the bytes it holds of IN_BUDGET
+	struct In {		// the reader's place among the connections in, and the bytes it holds of in_budget
 		Endpoint &e;
 		int fd;
 		size_t held = 0;
@@ -491,8 +500,8 @@ LoopTask Endpoint::reader(int fd)
 		}
 	} in{ *this, fd };
 	ConnReader &me = reading[fd];
-	me.last = now_ns();
-	std::vector<char> st(STAGE);
+	me.last = device_ns();
+	std::vector<char> st(staging_bytes);
 	size_t lo = 0, hi = 0, got = 0, taken = 0;	// staged [lo, hi); of the message's data, got
 	bool body = false;				// its header read
 	Msg m;
@@ -503,10 +512,10 @@ LoopTask Endpoint::reader(int fd)
 					break;
 				memcpy(&m.h, st.data() + lo, sizeof(MsgHeader));
 				lo += sizeof(MsgHeader);
-				if (m.h.magic != MSG_MAGIC || m.h.version != MSG_VERSION || m.h.bytes > MAX_MSG)
+				if (m.h.magic != msg_magic || m.h.version != msg_version || m.h.bytes > max_msg)
 					co_return;	// not a message of this version: the connection ends
 				me.mid = true;
-				while (in_held > 0 && in_held + m.h.bytes > IN_BUDGET) {	// TCP holds its sender back
+				while (in_held > 0 && in_held + m.h.bytes > in_budget) {	// TCP holds its sender back
 					me.waiting = true;
 					co_await loop.wait({ .event = &me.room });
 					me.waiting = false;
@@ -528,10 +537,10 @@ LoopTask Endpoint::reader(int fd)
 			in_held -= in.held;
 			in.held = 0;
 			me.mid = false;
-			me.last = now_ns();
+			me.last = device_ns();
 			in_room();
-			while (!core_free())	// the protocol takes it once the core is free
-				co_await loop.wait({ .until = std::max<uint64_t>(core->free_at(), 1) });
+			while (!device.free())	// the protocol takes it once the core is free
+				co_await loop.wait({ .until = std::max<uint64_t>(device.free_at(), 1) });
 			counts.in_tcp++;
 			counts.in_bytes += sizeof(MsgHeader) + m.data.size();
 			learn(m, nullptr);
@@ -545,12 +554,12 @@ LoopTask Endpoint::reader(int fd)
 			hi -= lo;
 			lo = 0;
 		}
-		if (taken >= READ_BUDGET) {	// the others' turn
+		if (taken >= read_budget) {	// the others' turn
 			taken = 0;
 			co_await loop.wait({ .yield = true });
 		}
 		ssize_t r;
-		if (body && m.h.bytes - got >= STAGE) {	// a long rest of a message (nothing staged): straight in
+		if (body && m.h.bytes - got >= staging_bytes) {	// a long rest of a message (nothing staged): straight in
 			r = read(fd, m.data.data() + got, m.h.bytes - got);
 			if (r > 0)
 				got += (size_t)r;
@@ -570,13 +579,13 @@ LoopTask Endpoint::reader(int fd)
 		if (errno != EAGAIN && errno != EWOULDBLOCK)
 			co_return;
 		taken = 0;
-		if (me.asked && now_ns() >= me.end_by)
+		if (me.asked && device_ns() >= me.end_by)
 			co_return;	// asked to end, and its peer has not: it ends now (its peer stopped)
 		co_await loop.wait({ .readable = fd, .event = &me.room, .until = me.asked ? me.end_by : 0 });
 	}
 }
 
-// CONN_MAX: the connection in idle longest between messages is asked to end (ASK_END, the other way: its peer
+// conn_max: the connection in idle longest between messages is asked to end (ask_end_byte, the other way: its peer
 // writes whole what it has begun, ends it, and goes on with a new one); false if every one is in the middle of a
 // message. One that cannot be asked (broken) is ended at once.
 bool Endpoint::ask_end()
@@ -592,16 +601,16 @@ bool Endpoint::ask_end()
 		return false;
 	ConnReader &r = reading[fd];
 	r.asked = true;
-	r.end_by = now_ns() + s_ns(CONNECT_S);
+	r.end_by = device_ns() + s_ns(connect_timeout_s);
 	asked_in++;
-	const unsigned char a = ASK_END;
+	const unsigned char a = ask_end_byte;
 	if (::send(fd, &a, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)
 		r.end_by = 0;	// its reader ends it at once
 	loop.notify(r.room);	// its reader waits until end_by from now on
 	return true;
 }
 
-// IN_BUDGET has room again: the readers waiting for it look
+// in_budget has room again: the readers waiting for it look
 void Endpoint::in_room()
 {
 	for (auto &[f, r] : reading)
@@ -609,7 +618,7 @@ void Endpoint::in_room()
 			loop.notify(r.room);
 }
 
-// Datagrams from the process's UDP socket and from its stage's multicast (mc_rx, since join_group), DATAGRAM_BUDGET a
+// Datagrams from the process's UDP socket and from its stage's multicast (mc_rx, since join_group), datagram_budget a
 // pass, each read once the core is free (the next stays in its socket meanwhile), handed in the order they reached
 // this host (their kernel stamps: stamp_arrivals). A node's datagrams to another come in the order it sent them, and
 // what came after a value from its sender shows it lost (protocol/node/delivery/pulling.cpp, made_by_in); a device hands what
@@ -632,13 +641,13 @@ LoopTask Endpoint::datagrams()
 	for (;;) {
 		int k = 0;
 		bool busy = false;
-		for (; k < DATAGRAM_BUDGET; k++) {
+		for (; k < datagram_budget; k++) {
 			if (gen != mc_gen) {	// another multicast socket: what was read of the last is lost with it
 				of[1].held = false;
 				of[1].empty_at = 0;
 				gen = mc_gen;
 			}
-			if ((busy = !core_free()))
+			if ((busy = !device.free()))
 				break;
 			const int fds[2] = { udp, mc_rx };
 			bool failed = false;
@@ -647,7 +656,7 @@ LoopTask Endpoint::datagrams()
 				const Socket &o = of[1 - i];
 				if (fds[i] < 0 || s.held || (o.held && o.in.at < s.empty_at))
 					continue;
-				const uint64_t t = now_ns();
+				const uint64_t t = device_ns();
 				const int got = s.in.recv(fds[i]);
 				s.held = got > 0;
 				if (got == 0)
@@ -675,8 +684,8 @@ LoopTask Endpoint::datagrams()
 			hand(std::move(m), of[i].in.at);
 		}
 		if (busy)
-			co_await loop.wait({ .until = std::max<uint64_t>(core->free_at(), 1) });
-		else if (k == DATAGRAM_BUDGET)
+			co_await loop.wait({ .until = std::max<uint64_t>(device.free_at(), 1) });
+		else if (k == datagram_budget)
 			co_await loop.wait({ .yield = true });
 		else
 			co_await loop.wait({ .readable = udp, .readable_too = mc_rx, .event = &group_joined });
@@ -686,12 +695,12 @@ LoopTask Endpoint::datagrams()
 void Endpoint::datagram(int to, Msg &&m)
 {
 	carry(m);
-	if (sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {
+	if (sizeof(MsgHeader) + m.data.size() > max_datagram) {
 		send(to, std::move(m));
 		return;
 	}
-	if (local(to)) {
-		to_local(to, std::move(m));
+	if (Endpoint *e = on_device(to)) {
+		e->self(std::move(m));
 		return;
 	}
 	sockaddr_in a;
@@ -712,27 +721,27 @@ void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, 
 		counts.lost_at_buffer++;
 		return;
 	}
-	if (core || plan.pace_link) {
-		const uint64_t now = now_ns();
-		if (!held_out.empty() || at > now + RELEASE_EARLY) {	// in order, behind what is held
+	if (device.charged() || plan.pace_link) {
+		const uint64_t now = device_ns();
+		if (!held_out.empty() || at > now + release_early) {	// in order, behind what is held
 			HeldOut x{ at, to, std::vector<char>(sizeof(MsgHeader) + bytes) };
 			memcpy(x.bytes.data(), &h, sizeof(MsgHeader));
 			if (bytes)
 				memcpy(x.bytes.data() + sizeof(MsgHeader), data, bytes);
 			held_bytes += x.bytes.size();
-			if (core) {
-				core->counts.core_held++;
-				core->counts.core_held_most_bytes = std::max<uint64_t>(core->counts.core_held_most_bytes, held_bytes);
+			if (device.charged()) {
+				device.counts.core_held++;
+				device.counts.core_held_most_bytes = std::max<uint64_t>(device.counts.core_held_most_bytes, held_bytes);
 			}
 			held_out.push_back(std::move(x));
 			if (!release_set) {
 				release_set = true;
-				loop.at(at - RELEASE_EARLY, [this] { release(); });
+				loop.at(at - release_early, [this] { release(); });
 			}
 			return;
 		}
-		if (core && now > at)	// the core sent it before the loop got to it
-			core->left_late(at, now);
+		if (device.charged() && now > at)	// the core sent it before the loop got to it
+			device.left_late(at, now);
 	}
 	unsent(udp_send(udp, to, h, data, bytes));
 }
@@ -740,11 +749,11 @@ void Endpoint::out(const sockaddr_in &to, const MsgHeader &h, const char *data, 
 void Endpoint::release()
 {
 	release_set = false;
-	const uint64_t now = now_ns();
-	while (!held_out.empty() && held_out.front().at <= now + RELEASE_EARLY) {
+	const uint64_t now = device_ns();
+	while (!held_out.empty() && held_out.front().at <= now + release_early) {
 		const HeldOut &x = held_out.front();
-		if (core && now > x.at)
-			core->left_late(x.at, now);
+		if (device.charged() && now > x.at)
+			device.left_late(x.at, now);
 		MsgHeader h;
 		memcpy(&h, x.bytes.data(), sizeof(MsgHeader));
 		unsent(udp_send(udp, x.to, h, x.bytes.data() + sizeof(MsgHeader), x.bytes.size() - sizeof(MsgHeader)));
@@ -753,7 +762,7 @@ void Endpoint::release()
 	}
 	if (!held_out.empty()) {
 		release_set = true;
-		loop.at(held_out.front().at - RELEASE_EARLY, [this] { release(); });
+		loop.at(held_out.front().at - release_early, [this] { release(); });
 	}
 }
 
@@ -761,17 +770,17 @@ void Endpoint::release()
 // one is ready leave it; with no room for this one, it is lost; else it goes on the link once all before it have left
 uint64_t Endpoint::to_link(size_t bytes, bool datagram)
 {
-	const uint64_t ready = core ? core->sent() : now_ns();
+	const uint64_t ready = device.sent();
 	if (!plan.pace_link)
 		return ready;
 	while (!in_buffer.empty() && in_buffer.front() <= ready)
 		in_buffer.pop_front();
-	if (datagram && (int64_t)(in_buffer.size() + 1) * DATAGRAM_CHARGE > bufs.out)
+	if (datagram && (int64_t)(in_buffer.size() + 1) * datagram_charge > bufs.out)
 		return 0;
-	const uint64_t go = std::max(ready, *link_free);
-	*link_free = go + plan.link.ns(bytes);
+	const uint64_t go = std::max(ready, device.link_free);
+	device.link_free = go + plan.link.ns(bytes);
 	if (datagram)
-		in_buffer.push_back(*link_free);
+		in_buffer.push_back(device.link_free);
 	if (go > ready) {
 		counts.link_held++;
 		counts.link_wait_most_ns = std::max(counts.link_wait_most_ns, go - ready);
@@ -797,7 +806,7 @@ void Endpoint::wake_at(uint64_t t)
 
 void Endpoint::multicast(Msg &&m, int g)
 {
-	if (stage < 0 || g < 0 || g >= plan.lay.G || sizeof(MsgHeader) + m.data.size() > MAX_DATAGRAM) {	// not on a stage
+	if (stage < 0 || g < 0 || g >= plan.layout.G || sizeof(MsgHeader) + m.data.size() > max_datagram) {	// not on a stage
 		counts.lost++;									// yet; too large
 		return;
 	}
@@ -812,8 +821,8 @@ void Endpoint::multicast(Msg &&m, int g)
 // and go as datagram sends them
 void Endpoint::pieces_to(int to, const PieceRun &r)
 {
-	bool plain = r.h.type != K_RELAY && !local(to);
-	r.each([&](const MsgHeader &, const char *, size_t n) { plain = plain && sizeof(MsgHeader) + n <= MAX_DATAGRAM; });
+	bool plain = r.h.type != MsgKind::relay && !on_device(to);
+	r.each([&](const MsgHeader &, const char *, size_t n) { plain = plain && sizeof(MsgHeader) + n <= max_datagram; });
 	if (!plain) {
 		datagrams_to(to, r.msgs());
 		return;
@@ -836,7 +845,7 @@ void Endpoint::pieces_multicast(const PieceRun &r, int g)
 {
 	const bool known = (size_t)g < group_at.size() && group_at[(size_t)g].sin_family == AF_INET;
 	r.each([&](const MsgHeader &h, const char *p, size_t n) {
-		if (stage < 0 || g < 0 || g >= plan.lay.G || sizeof(MsgHeader) + n > MAX_DATAGRAM) {
+		if (stage < 0 || g < 0 || g >= plan.layout.G || sizeof(MsgHeader) + n > max_datagram) {
 			counts.lost++;
 			return;
 		}

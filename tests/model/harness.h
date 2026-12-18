@@ -1,4 +1,4 @@
-// What the model's tests (tests/model/main.cpp) share: CHECK, and the fixtures of several files' tests.
+// What the model's tests share: the fixtures of several files' tests.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -8,45 +8,42 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <print>
+#include <stdexcept>
 #include <string>
-#include <sys/wait.h>
 #include <tuple>
-#include <unistd.h>
 #include <vector>
 
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 #include "ggml-cpu.h"
-#include "layout/layer_costs.h"
+#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
+#include "tests/check.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 
-inline int checks = 0;
-
-#define CHECK(c)                                                                     \
-	do {                                                                         \
-		checks++;                                                            \
-		if (!(c)) {                                                          \
-			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); \
-			exit(1);                                                     \
-		}                                                                    \
-	} while (0)
-
-// a Milk-V Duo 256M's numbers, as emulator/devices.py gives them
-inline Device duo()
+// two all-reduces alike: of as many bytes their own and added
+inline bool alike(const AllreduceSpec &a, const AllreduceSpec &b)
 {
-	Device d;
+	return a.own == b.own && a.added == b.added;
+}
+inline bool alike(const std::vector<AllreduceSpec> &a, const std::vector<AllreduceSpec> &b)
+{
+	return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const AllreduceSpec &x, const AllreduceSpec &y) { return alike(x, y); });
+}
+
+// the duo256m (device/spec.h) with its CPU emulated: 21.4 times the host's, both kinds of op
+inline DeviceSpec duo()
+{
+	DeviceSpec d = duo256m();
 	d.ops = d.sw = 21.4;
-	d.gbs = 0.4;
-	d.cache = 512 * 1024;
-	d.storage = StorageSpec{ 20, 0.5 };
 	return d;
 }
 
@@ -77,9 +74,7 @@ inline OpCosts made_up_ops(const std::vector<std::string> &ops, uint64_t over = 
 	ls.insert(ls.end(), ops.begin(), ops.end());
 	OpCosts t;
 	std::string why;
-	if (!t.parse(ls, why)) {
-		fprintf(stderr, "made_up_ops: %s\n", why.c_str());
-		exit(1);
-	}
+	if (!t.parse(ls, why))
+		throw std::runtime_error("made_up_ops: " + why);	// the test fails (tests::run)
 	return t;
 }

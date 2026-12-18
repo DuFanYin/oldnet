@@ -2,17 +2,16 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator.harness import run_nodes, spawn, up
+from emulator.harness import run_nodes, spawn, tree32, up
 from emulator.stats import keyed, parse_list
-from emulator.validate.common import tree32
 
 
 def isolation(t):
     """every node in its own cgroup and on its CPUs; a node over memory.max is OOM-killed and no
     other node is; the slice launch sets is the one the process runs with"""
     with up(t, tree32()) as st:
-        topo = st["topo"]
-        nodes = topo["nodes"]
+        cluster = st["cluster"]
+        nodes = cluster["nodes"]
         res = run_nodes(t, st, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
                                           "grep Cpus_allowed_list /proc/self/status"] for n in nodes},
                         "where", parse=False)
@@ -46,10 +45,10 @@ def isolation(t):
         # slice: what launch -s sets is what the process runs with
         got = {}
         for s in (0, 300, 1000):
-            topo_s = dict(topo, cpu=dict(topo["cpu"], slice_us=s))
+            cluster_s = dict(cluster, cpu=dict(cluster["cpu"], slice_us=s))
             out = t.out / f"slice-{s}.out"
             with open(out, "w") as f:
-                subprocess.run(launch.argv(topo_s, nodes[0], ["grep", "se.slice", "/proc/self/sched"]),
+                subprocess.run(launch.argv(cluster_s, nodes[0], ["grep", "se.slice", "/proc/self/sched"]),
                                stdout=f, check=True)
             got[s] = int(out.read_text().split(":")[1]) // 1000
         t.log("== slice: launch -s -> se.slice: " +

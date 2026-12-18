@@ -2,7 +2,7 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.harness import CCD0, DILATION, run_nodes, up
+from emulator.harness import CCD0, DILATION, run_nodes, tree32, up
 from emulator.validate.common import (
     PI5_CAP,
     PROBE,
@@ -13,7 +13,6 @@ from emulator.validate.common import (
     pi5_star,
     spread_stats,
     start_at,
-    tree32,
 )
 
 
@@ -30,7 +29,7 @@ def bandwidth(t):
             for mode, mb in (("triad", 32), ("read", 256)):
                 s = start_at()
                 r = run_nodes(t, st, {n["id"]: [PROBE / "stream", "--mode", mode, "--mb", mb,
-                                                "--start", s, "--dur", d] for n in st["topo"]["nodes"]},
+                                                "--start", s, "--dur", d] for n in st["cluster"]["nodes"]},
                               f"{name}-{mode}")
                 g = [r[i]["gbs"] for i in sorted(r)]
                 rows.append({"nodes": count, "share": share, "mode": mode, "per_node": spread_stats(g),
@@ -71,9 +70,9 @@ def resctrl(t):
           f"and gives it 2 MB of L3; {d} s per run")
     rows = []
     with up(t, cfg) as st:
-        pairs = by_cpu(st["topo"])
+        pairs = by_cpu(st["cluster"])
         sets = {"1 node": [0], "15 nodes, one per thread": [p[0] for p in pairs], "30 nodes, two per thread":
-                [n["id"] for n in st["topo"]["nodes"]]}
+                [n["id"] for n in st["cluster"]["nodes"]]}
         for what, cmd in (("read 256 MB", ["stream", "--mode", "read", "--mb", 256]),
                           ("matvec 64 MB", ["matvec", "--mb", 64]),
                           ("matvec 1 MB", ["matvec", "--mb", 1]),
@@ -114,13 +113,14 @@ def burst(t):
 
 
 def calib(t):
-    """Per-node memory bandwidth at emulator/topologies/tree32.toml's density -> the time dilation for it."""
+    """Per-node memory bandwidth at the reference config's density (emulator/harness.py, tree32()) -> the time
+    dilation for it."""
     d = t.dur(5, 1)
     with up(t, tree32()) as st:
-        topo = st["topo"]
-        ids = [n["id"] for n in topo["nodes"]]
-        p = topo["profile"]
-        t.log(f"== {topo['name']}: {len(ids)} nodes of {p['name']} ({p['cpu']:g} CPU) on {topo['cpu']['cpus']}, "
+        cluster = st["cluster"]
+        ids = [n["id"] for n in cluster["nodes"]]
+        p = cluster["profile"]
+        t.log(f"== {cluster['name']}: {len(ids)} nodes of {p['name']} ({p['cpu']:g} CPU) on {cluster['cpu']['cpus']}, "
               f"all at once, {d} s")
         s = start_at()
         r = run_nodes(t, st, {i: [PROBE / "stream", "--mode", "read", "--mb", 256, "--start", s, "--dur", d]
@@ -134,5 +134,5 @@ def calib(t):
           f"max {max(g):.2f})")
     t.log(f"profile {p['name']} stands for a machine with ~{target} GB/s: dilation = {target} / "
           f"{statistics.mean(bw):.2f} = {f:.2f}")
-    t.data = {"config": "emulator/topologies/tree32.toml", "read_gbs": spread_stats(bw),
+    t.data = {"config": "tree32", "read_gbs": spread_stats(bw),
               "matvec_gbs": spread_stats(g), "target_gbs": target, "dilation": round(f, 2)}

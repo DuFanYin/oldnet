@@ -1,0 +1,63 @@
+# Coordinators broken on purpose: a shard is taken for stalled as soon as one ready node of it cannot progress, whatever
+# the others say and whether tokens still come; and any node is moved to a shard without one, one that must stay
+# too. tests/check.sh builds the simulator with it, and the oracle must report the recomputation that should not have
+# been.
+--- a/protocol/coordinator/decisions.h
++++ b/protocol/coordinator/decisions.h
+@@ -97,7 +97,7 @@
+ 	bool without_node(int q, const ShardSummary &pic, const PollSchedule &polls, bool &all_failed) const;
+ 	// who can go to shard q, in the order they are taken (movable); of them, by shard (possible_moves)
+ 	std::vector<Move> movable(int q, const ShardSummary &pic) const;
+-	std::vector<Move> possible_moves(const ShardSummary &pic) const;
++	std::vector<Move> possible_moves(const ShardSummary &pic, bool broken = false) const;	// broken: any node
+ 	// the node shard q is fetched from by node x, one in view v that stores it (-1: none there)
+ 	int fetch_from(int x, int q, const View &v) const;
+ 	// node x (its record at `version`) is assigned shard q, fetched from node `from` (-1: it stores it), now, after poll
+--- a/protocol/coordinator/decisions.cpp
++++ b/protocol/coordinator/decisions.cpp
+@@ -94,6 +94,7 @@
+ 		const RequestStatus *sd = f ? said(f->record, request_id) : nullptr;
+ 		return sd && f->record.shard == q && sd->attempt == attempt && !sd->can_progress;
+ 	};
++	return std::any_of(ready_[q].begin(), ready_[q].end(), cannot);	// broken: one ready node that cannot progress
+ 	bool some = false;
+ 	for (int n = 0; n < layout.N; n++)
+ 		if (v.nodes().shard_of(n) == q && !v.failed(n)) {
+@@ -248,7 +249,7 @@
+ std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &pic) const
+ {
+ 	const View &v = pic.view();
+-	std::vector<Move> out = possible_moves(pic);
++	std::vector<Move> out = possible_moves(pic, true);	// broken: a node that must stay too
+ 	// The nodes of q's stage are those the picture has on its shards, ready or loading (a node assigned
+ 	// in this period is left out of the picture), by rack. A node of the stage in another rack than the
+ 	// node that takes q over gets each partial sum from it, and it gets theirs, as a copy of its own: a
+@@ -282,7 +283,7 @@
+ // the good node farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node), nor
+ // a suspect one; none of a shard where a node that stays is suspect (it would be relied on as the one that stays on a record
+ // of unknown age). A KV cache farther on along the same chain is all that the others could become.
+-std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &pic) const
++std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &pic, bool broken) const
+ {
+ 	const View &v = pic.view();
+ 	std::vector<Move> out;
+@@ -302,7 +303,7 @@
+ 			for (int n : *list) {
+ 				if (v.suspect(n))
+ 					continue;
+-				if (!stay.must_stay(n))
++				if (broken || !stay.must_stay(n))
+ 					out.push_back(Move{ n, stay.farthest });
+ 			}
+ 	}
+--- a/protocol/coordinator/coordinator.cpp
++++ b/protocol/coordinator/coordinator.cpp
+@@ -343,7 +343,7 @@
+ 	const bool stored = pic.stored(completed_checkpoint_, true);
+ 	const uint64_t next = make_attempt(attempt_count(attempt_) + 1, stored ? completed_checkpoint_ : -1);
+ 	if (shards.empty() || !on_poll || stored != pic.stored(completed_checkpoint_, false) || done() ||
+-	    now_ - tokens_.last_came() < ms_ns(set.poll_ms) || (simulation && simulation->recomputations == 0))
++	    (simulation && simulation->recomputations == 0))	// broken: whether tokens still come or not
+ 		return;
+ 	if (simulation && simulation->recomputations > 0)
+ 		simulation->recomputations--;

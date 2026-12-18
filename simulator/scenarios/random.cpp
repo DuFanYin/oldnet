@@ -1,6 +1,6 @@
 // Runs with faults drawn from the seed (--random N; docs/simulation.md). Predicted before any run: every
 // request done; no recomputation that was not needed; no node left behind; no assignment that took a
-// shard's last usable state away.
+// shard's last KV cache that can progress away.
 //
 // Each seed also draws the run's switches (datagrams doubled and late, the compute side's answers
 // late and stale ones coming back, a memory bound, access switches) and the three more kinds of fault
@@ -9,11 +9,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
+#include <print>
 
 #include "protocol/succession.h"
-#include "simulator/simulate.h"
+#include "simulator/run.h"
+#include "simulator/scenarios/random.h"
 
-using namespace base;
 using namespace protocol;
 
 namespace simulator {
@@ -26,8 +28,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.G = 3;
 	if (!given("P"))
 		o.P = 3;
-	if (!given("replicas"))
-		o.R = 2;
+	if (!given("replication"))
+		o.replication = 2;
 	if (!given("spares"))
 		o.spares = 4;
 	o.seed = (uint64_t)seed;
@@ -37,7 +39,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.prompt = 256;
 	if (base.chunks && !given("set chunk_len"))	// a value of a chunk: tens of pieces (hidden of 64 tokens)
 		o.set.chunk_len = 64;
-	const int S = o.G * o.P, N = S * o.R + o.spares;
+	const int S = o.G * o.P, N = S * o.replication + o.spares;
 	Rng rng((uint64_t)seed + 7777);		// the faults: kills, restarts, cuts
 	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the three more kinds of fault
 	auto uni = [](Rng &r, double a, double b) { return a + (b - a) * r.uniform(); };
@@ -58,9 +60,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		return s;
 	};
 	auto span = [](double a, double b) {
-		char buf[64];
-		snprintf(buf, sizeof(buf), "@%.3f-%.3f", a, b);
-		return std::string(buf);
+		return std::format("@{:.3f}-{:.3f}", a, b);
 	};
 	std::vector<int> every(N);
 	for (int i = 0; i < N; i++)
@@ -82,28 +82,28 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.net.late = p_late < 0.3 ? late : 0;
 	const double p_lcb = sw.uniform(), lcb = uni(sw, 0.2, 1);
 	if (!given("late-cb"))
-		o.host.forgotten_answer = p_lcb < 0.5 ? lcb : 0;
+		o.host.bugs.forgotten_answer = p_lcb < 0.5 ? lcb : 0;
 	const double cb = uni(sw, 0, 5);
 	if (!given("cb-ms"))
-		o.host.cb_ms = cb;
+		o.host.model.cb_ms = cb;
 	const double p_mem = sw.uniform();	// the node's 200 MiB: not with prompts of whole
 						// chunks at once on a node unless only one is let in (prompts_at_once),
 						// nor with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
-		o.host.mem_mb = p_mem < 0.5 && !(base.prefill && o.set.prompts_at_once == 0) && !base.chunks ? 200 : 0;
-	// domains (access switches with a core switch between them): of S nodes each (a replica of every shard), or of
-	// P (a stage of a replica: its partial sums reach the stage's nodes of the other replicas one by one when the
-	// shard has no pusher there)
-	const double p_domain = sw.uniform();
-	if (!given("domain-size"))
-		o.domain_size = p_domain < 0.15 ? S : p_domain < 0.3 ? o.P : 0;
-	const int domains = o.domain_size > 0 ? (N + o.domain_size - 1) / o.domain_size : 1;
+		o.host.device.memory = p_mem < 0.5 && !(base.prefill && o.set.prompts_at_once == 0) && !base.chunks ? 200u << 20 : 0;
+	// racks (access switches with a core switch between them): of S nodes each (a node of every shard), or of
+	// P (a stage of one copy of the model: its partial sums reach the stage's nodes of the other copies one by one when the
+	// shard has no pushing node there)
+	const double p_rack = sw.uniform();
+	if (!given("rack-size"))
+		o.rack_size = p_rack < 0.15 ? S : p_rack < 0.3 ? o.P : 0;
+	const int racks = o.rack_size > 0 ? (N + o.rack_size - 1) / o.rack_size : 1;
 	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
 	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
 	Rng st(mix64((uint64_t)seed, 0x7374));
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
-		o.host.storage.mbs = mbs;
+		o.host.device.storage.mbs = mbs;
 	// --chunks: half the seeds with datagrams lost, 0.5 to 3% of IP packets (drawn apart, as the storage)
 	Rng ls(mix64((uint64_t)seed, 0x6c73));
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
@@ -120,11 +120,11 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	// together of them, meet the faults too (drawn apart, as the storage)
 	Rng ow(mix64((uint64_t)seed, 0x6f77));
 	if (!given("own-bytes") && ow.uniform() < 0.5)
-		o.host.own_bytes = 512;
+		o.host.model.own_bytes = 512;
 
-	// every shard has a node and a node for the client's role, and every shard a node that stores it, whichever
+	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, whichever
 	// `unknown` more nodes go
-	const Layout lay = ring_layout(o.G, o.P, N, o.store, o.domain_size);
+	const Layout layout = ring_layout(o.G, o.P, N, o.store, o.rack_size);
 	std::set<int> dead;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {
@@ -133,27 +133,25 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		for (int q = 0; q < S; q++) {
 			int stored = 0;
 			for (int n = 0; n < N; n++)
-				stored += !d.count(n) && lay.stores[n].count(q);
+				stored += !d.count(n) && layout.stores[n].count(q);
 			if (stored <= more)
 				return false;
 		}
 		return true;
 	};
-	// --deleg: the node that holds request 1's first client (the first in its order of those the layout spares: the
+	// --deleg: the node that holds request 1's first coordinator (the first in its order of those the layout spares: the
 	// nodes from S on) cut off from everything for a while or for good; another takes its role over
 	if (base.deleg && N > S + 1) {
-		const int first = layout_first_client(lay, 1);
+		const int first = layout_first_coordinator(layout, 1);
 		const double t1 = uni(rng, 2, 25);
-		char buf[96];
 		std::set<int> d = dead;
 		d.insert(first);
 		if (rng.uniform() < 0.5 || !viable(d, 0))
-			snprintf(buf, sizeof(buf), "cut:%d@%.3f-%.3f", first, t1, t1 + uni(rng, 1, 30));
+			o.faults.push_back(std::format("cut:{}@{:.3f}-{:.3f}", first, t1, t1 + uni(rng, 1, 30)));
 		else {
-			snprintf(buf, sizeof(buf), "cut:%d@%.3f", first, t1);
+			o.faults.push_back(std::format("cut:{}@{:.3f}", first, t1));
 			dead = d;
 		}
-		o.faults.push_back(buf);
 	}
 	double t = base.prefill || base.chunks ? 0.5 : 3.0;
 	const double t0 = t;
@@ -180,12 +178,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 			for (int n : ks) {
 				if (dead.count(n))
 					continue;
-				char buf[64];
-				if (back)
-					snprintf(buf, sizeof(buf), "%s:%d@%.3f-%.3f", base.wipes ? "wipe" : "restart", n, t, t2);
-				else
-					snprintf(buf, sizeof(buf), "kill:%d@%.3f", n, t);
-				o.faults.push_back(buf);
+				o.faults.push_back(back ? std::format("{}:{}@{:.3f}-{:.3f}", base.wipes ? "wipe" : "restart", n, t, t2)
+							   : std::format("kill:{}@{:.3f}", n, t));
 			}
 			if (!back)
 				dead = d;
@@ -217,33 +211,27 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		const int k = 1 + (int)(sw.next() % 3);
 		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 20);
 		for (int i = 0; i < k; i++) {
-			char buf[64];
-			snprintf(buf, sizeof(buf), "stop:%d@%.3f-%.3f", (int)(sw.next() % (uint64_t)N), t1, t2);
-			o.faults.push_back(buf);
+			o.faults.push_back(std::format("stop:{}@{:.3f}-{:.3f}", (int)(sw.next() % (uint64_t)N), t1, t2));
 		}
 	}
-	if (sw.uniform() < 0.25) {		// a switch down: a domain's (its nodes), or the core (the requesters apart)
+	if (sw.uniform() < 0.25) {		// a switch down: a rack's (its nodes), or the core (the requesters apart)
 		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 10);
-		const bool core = domains == 1 || sw.uniform() < 0.5;
-		const int d = (int)(sw.next() % (uint64_t)domains);
-		std::string f = core ? std::string("core") + span(t1, t2) : "domain:" + std::to_string(d) + span(t1, t2);
+		const bool core = racks == 1 || sw.uniform() < 0.5;
+		const int d = (int)(sw.next() % (uint64_t)racks);
+		std::string f = core ? std::string("core") + span(t1, t2) : "rack:" + std::to_string(d) + span(t1, t2);
 		if (!core && sw.uniform() < 0.5) {	// for good, when the nodes left have every shard and its storage
 			std::set<int> lost = dead;
 			for (int n = 0; n < N; n++)
-				if (lay.domain_of(n) == d)
+				if (layout.rack_of(n) == d)
 					lost.insert(n);
 			if (viable(lost, unknown)) {
-				char buf[64];
-				snprintf(buf, sizeof(buf), "domain:%d@%.3f", d, t1);
-				f = buf;
+				f = std::format("rack:{}@{:.3f}", d, t1);
 			}
 		}
 		o.faults.push_back(f);
 	}
 	if (unknown > 0) {
-		char buf[64];
-		snprintf(buf, sizeof(buf), "killrand:%.6f@%.3f", (unknown - 0.25) / N, uni(sw, t0, t_end));
-		o.faults.push_back(buf);
+		o.faults.push_back(std::format("killrand:{:.6f}@{:.3f}", (unknown - 0.25) / N, uni(sw, t0, t_end)));
 	}
 	return o;
 }
@@ -251,7 +239,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 int random_runs(const SimulateOptions &base)
 {
 	if (base.given.count("fault")) {
-		fprintf(stderr, "--random draws the faults itself, seed by seed\n");
+		std::println(stderr, "--random draws the faults itself, seed by seed");
 		return 2;
 	}
 	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, prompts_held_most = 0, prompts_held_most_stage0 = 0;
@@ -269,13 +257,13 @@ int random_runs(const SimulateOptions &base)
 			on[f.substr(0, f.find_first_of(":@"))]++;
 		on["dup"] += o.net.dup > 0;
 		on["late"] += o.net.late > 0;
-		on["late-cb"] += o.host.forgotten_answer > 0;
-		on["mem-mb"] += o.host.mem_mb > 0;
-		on["domains"] += o.domain_size > 0;
-		on["storage-mbs"] += o.host.storage.mbs != base.host.storage.mbs;
+		on["late-cb"] += o.host.bugs.forgotten_answer > 0;
+		on["mem-mb"] += o.host.device.memory > 0;
+		on["racks"] += o.rack_size > 0;
+		on["storage-mbs"] += o.host.device.storage.mbs != base.host.device.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["slices"] += o.set.slices_save_ms < 0;
-		on["own-bytes"] += o.host.own_bytes > 0;
+		on["own-bytes"] += o.host.model.own_bytes > 0;
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;
@@ -296,7 +284,7 @@ int random_runs(const SimulateOptions &base)
 			std::string w;
 			for (const auto &[k, n] : r.why)
 				w += " " + std::to_string(n) + " x \"" + k + "\"";
-			printf("  seed %d: pause %.1f s, recomputations %d, their shards:%s\n", seed, r.pause, r.recomputations, w.c_str());
+			std::println("  seed {}: pause {:.1f} s, recomputations {}, their shards:{}", seed, r.pause, r.recomputations, w);
 		}
 		if (!r.ok) {
 			bad++;
@@ -306,9 +294,9 @@ int random_runs(const SimulateOptions &base)
 					f += " --fault " + s;
 				for (int n : o.slow)
 					f += " --slow " + std::to_string(n);
-				printf("  seed %d: done %d, recomputations %d (%s)%s\n", seed, r.done, r.recomputations, describe(o).c_str(), f.c_str());
+				std::println("  seed {}: done {:d}, recomputations {} ({}){}", seed, r.done, r.recomputations, describe(o), f);
 				for (size_t i = 0; i < r.problems.size() && i < 4; i++)
-					printf("      PROBLEM: %s\n", r.problems[i].c_str());
+					std::println("      PROBLEM: {}", r.problems[i]);
 			}
 		}
 	}
@@ -319,20 +307,20 @@ int random_runs(const SimulateOptions &base)
 		w += " " + std::to_string(n) + " x \"" + k + "\"";
 	for (const auto &[k, n] : on)
 		sws += " " + k + " " + std::to_string(n);
-	printf("random faults, seeds %d - %d: %d of %d with a problem (not done, a recomputation or an assignment that should not have "
-	       "been, a node left behind)\n", base.first, base.first + base.random - 1, bad, total);
-	printf("  recomputations %d, their shards:%s\n", recomputations, w.empty() ? " none" : w.c_str());
+	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a recomputation or an assignment that should not have "
+	       "been, a node left behind)", base.first, base.first + base.random - 1, bad, total);
+	std::println("  recomputations {}, their shards:{}", recomputations, w.empty() ? " none" : w);
 	if (!pauses.empty()) {
-		printf("  longest pause: median %.1f s, nine in ten under %.1f s, the most %.1f s\n", pauses[pauses.size() / 2],
+		std::println("  longest pause: median {:.1f} s, nine in ten under {:.1f} s, the most {:.1f} s", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());
-		printf("  the first token: median %.1f s, nine in ten before %.1f s, the latest %.1f s\n", firsts[firsts.size() / 2],
+		std::println("  the first token: median {:.1f} s, nine in ten before {:.1f} s, the latest {:.1f} s", firsts[firsts.size() / 2],
 		       firsts[firsts.size() * 9 / 10], firsts.back());
 	}
-	printf("  messages a run %.0f thousand (a value's pieces each one), %.0f MB; ended with a shard without a usable state "
-	       "(not computed again) %d; most moves in a run %llu; assignments not taken %llu\n", delivered / 1e3 / std::max(1, total),
-	       bytes / 1e6 / std::max(1, total), ended_broken, (unsigned long long)moves, (unsigned long long)refused);
-	printf("  the most requests a node had in their prompt at once %d, a node of stage 0 (by its home shard) %d\n", prompts_held_most, prompts_held_most_stage0);
-	printf("  runs with each fault and switch:%s\n", sws.c_str());
+	std::println("  messages a run {:.0f} thousand (a value's pieces each one), {:.0f} MB; ended with a shard without a KV cache that can progress "
+	       "(not computed again) {}; most moves in a run {}; assignments not taken {}", delivered / 1e3 / std::max(1, total),
+	       bytes / 1e6 / std::max(1, total), ended_broken, moves, refused);
+	std::println("  the most requests a node had in their prompt at once {}, a node of stage 0 (by its home shard) {}", prompts_held_most, prompts_held_most_stage0);
+	std::println("  runs with each fault and switch:{}", sws);
 	return bad ? 1 : 0;
 }
 

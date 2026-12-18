@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "protocol/io.h"
-#include "layout/layout.h"
+#include "protocol/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/membership/contacts.h"
@@ -15,29 +15,27 @@
 #include "protocol/relay.h"
 #include "protocol/settings.h"
 
-struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (tests/protocol/harness.h)
-
 namespace protocol {
 
 // The node's transport (Transport): one message to an endpoint, as a datagram or reliably, saying whether this node hears
 // it; a question also through third nodes, and an answer back the way its question came (relay.h); a message passed on
 // through this node; a value in pieces, alone or in turn with others, with its parity; and the node's link up as it
-// reckons it (Uplink), what waits for it going behind the rest at its pace (a checkpoint's or a whole state's pieces: on
+// reckons it (Uplink), what waits for it going behind the rest at its pace (a checkpoint's or a KV cache's pieces: on
 // its way, node_states.cpp).
 class Transport {
 public:
-	Transport(const Layout &lay, const Link &link, const Settings &set, int id, NodeNetwork &net, const NodeClock &clock,
+	Transport(const Layout &layout, const Link &link, const Settings &set, int id, NodeNetwork &net, const NodeClock &clock,
 		  Contacts &contacts, const Directory &directory, const int &shard)
-		: up(link), lay(lay), link(link), set(set), id(id), net(net), clock(clock), contacts(contacts),
+		: up(link), layout(layout), link(link), set(set), id(id), net(net), clock(clock), contacts(contacts),
 		  directory(directory), shard(shard)
 	{
 	}
 
-	// a message from this node, of request req in attempt `attempt` (0: of none), its client heard from client_age
-	// seconds ago, rounded up (the age a node passes on: RequestClients::age)
-	Msg msg(MsgKind k, uint32_t req = 0, uint64_t attempt = 0, uint16_t client_age = 0) const;
+	// a message from this node, of request req in attempt `attempt` (0: of none), its coordinator heard from coordinator_age
+	// seconds ago, rounded up (the age a node passes on: RequestCoordinators::age)
+	Msg msg(MsgKind k, uint32_t req = 0, uint64_t attempt = 0, uint16_t coordinator_age = 0) const;
 
-	// On its way: its two ends as it reckons them (link.h): what it sends, and what of it waits to go behind the rest;
+	// In flight: its two ends as it reckons them (link.h): what it sends, and what of it waits to go behind the rest;
 	// what comes to it in pieces, asked a window at a time
 	Uplink up;
 	void to(int n, Msg &&m, bool reliable);
@@ -64,7 +62,7 @@ public:
 	void send_in_turn(const std::vector<InTurn> &to);
 
 private:
-	const Layout &lay;
+	const Layout &layout;
 	const Link &link;
 	const Settings &set;
 	const int id;

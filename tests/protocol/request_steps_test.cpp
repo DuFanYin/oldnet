@@ -1,7 +1,6 @@
 // Tests of a request's steps (protocol/request_steps.h).
 #include "tests/protocol/harness.h"
 
-using namespace base;
 using namespace protocol;
 
 static std::vector<int> lengths(const RequestSteps &d)
@@ -12,7 +11,7 @@ static std::vector<int> lengths(const RequestSteps &d)
 	return v;
 }
 
-void test_request_steps()
+TEST(request_steps)
 {
 	CHECK(lengths(RequestSteps(20, 64)) == (std::vector<int>{ 20 }));
 	CHECK(lengths(RequestSteps(64, 64)) == (std::vector<int>{ 64 }));
@@ -43,7 +42,7 @@ void test_request_steps()
 	// the steps are a function of the prompt's length and the chunk length alone: a recomputation
 	// repeats them. Pinned, so that a change of them is seen: pieces of 512 tokens, as
 	// the reference computes them, each cut in chunks; a chunk of one token only where the
-	// pieces leave one (the state depends on which tokens are computed alone)
+	// pieces leave one (the KV cache depends on which tokens are computed alone)
 	auto lengths = [](const RequestSteps &d) {
 		std::vector<int> v;
 		for (int i = 0; i < d.M(); i++)

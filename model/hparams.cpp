@@ -1,9 +1,9 @@
 #include "model/hparams.h"
 
-#include "base/util.h"
-#include "ggml.h"
+#include <format>
+#include <stdexcept>
 
-using namespace base;
+#include "ggml.h"
 
 namespace model {
 
@@ -34,17 +34,7 @@ void Hparams::load(const GgufModel &g)
 	ssm_vheads = k("ssm.time_step_rank");
 	ssm_inner = k("ssm.inner_size");
 	conv_k = k("ssm.conv_kernel");
-	// recurrent (Gated DeltaNet) layers listed, or as llama.cpp derives them: every layer but each
-	// full_attention_interval-th (Qwen3.8-Flash-Next's GGUF has only the interval)
-	if (g.has_key(std::string(A) + "attention.recurrent_layers")) {
-		recurrent = g.key_arr_i(std::string(A) + "attention.recurrent_layers");
-	} else {
-		const int every = k("full_attention_interval");
-		if (every <= 0)
-			die("full_attention_interval %d", every);
-		for (int il = 0; il < n_layer; il++)
-			recurrent.push_back((il + 1) % every != 0);
-	}
+	recurrent = g.key_arr_i(std::string(A) + "attention.recurrent_layers");	// the Gated DeltaNet layers
 	ple_layers = g.key_arr_i(std::string(A) + "ple.layers");
 	ple_ngram = k("ple.ngram_size");
 	ple_per_gram = k("ple.heads_per_ngram");
@@ -64,33 +54,38 @@ void Hparams::load(const GgufModel &g)
 	for (int64_t r : compress)
 		if (r > 0) {
 			if (kpool && r != kpool)
-				die("QSA layers with block sizes %d and %lld: llama.cpp needs one", kpool, (long long)r);
+				throw std::runtime_error(std::format("QSA layers with block sizes {} and {}: llama.cpp needs one",
+				                                     kpool, r));
 			kpool = (int)r;
 		}
 
 	// what this engine implements; anything else would compute something different without notice
 	if ((int)recurrent.size() != n_layer)
-		die("recurrent_layers has %zu entries for %d layers", recurrent.size(), n_layer);
-	if (ple_ngram < 2 || ple_ngram > MAX_NGRAM)
-		die("PLE n-gram size %d, this engine supports 2 to %d", ple_ngram, MAX_NGRAM);
+		throw std::runtime_error(std::format("recurrent_layers has {} entries for {} layers", recurrent.size(),
+		                                     n_layer));
+	if (ple_ngram < 2 || ple_ngram > max_ngram)
+		throw std::runtime_error(std::format("PLE n-gram size {}, this engine supports 2 to {}", ple_ngram,
+		                                     max_ngram));
 	if ((int)ple_mult.size() < ple_ngram || (int)ple_off.size() != ple_heads || (int)ple_vocab.size() != ple_heads)
-		die("PLE arrays (%zu multipliers, %zu offsets, %zu vocab sizes) do not fit %d heads of %d-grams", ple_mult.size(),
-		    ple_off.size(), ple_vocab.size(), ple_heads, ple_ngram);
-	if (ple_layers.size() > 1)		// a SequenceState keeps one PLE history (ple_hist)
-		die("%zu PLE layers: this engine implements one", ple_layers.size());
+		throw std::runtime_error(std::format("PLE arrays ({} multipliers, {} offsets, {} vocab sizes) do not fit {} heads of {}-grams",
+		                                     ple_mult.size(), ple_off.size(), ple_vocab.size(), ple_heads,
+		                                     ple_ngram));
+	if (ple_layers.size() > 1)		// a KvCache keeps one PLE history (ple_hist)
+		throw std::runtime_error(std::format("{} PLE layers: this engine implements one", ple_layers.size()));
 	for (int64_t l : ple_layers)
 		if (l < 0 || l >= n_layer)
-			die("PLE layer %lld of %d layers", (long long)l, n_layer);
+			throw std::runtime_error(std::format("PLE layer {} of {} layers", l, n_layer));
 	for (const char *key : { "rope.scaling.type", "rope.scaling.factor", "rope.scaling.original_context_length" })
 		if (g.has_key(std::string(A) + key))
-			die("%s%s is set: this engine implements RoPE without scaling", A, key);
+			throw std::runtime_error(std::format("{}{} is set: this engine implements RoPE without scaling",
+			                                     A, key));
 	if (qsa_budget <= 0)
-		die("attention.indexer.top_k is %d", qsa_budget);
+		throw std::runtime_error(std::format("attention.indexer.top_k is {}", qsa_budget));
 	if ((int)compress.size() != n_layer || kpool < 2 || qsa_budget % kpool || idx_heads <= 0 || idx_dim <= 0)
-		die("QSA: %zu compress ratios for %d layers, block size %d, budget %d, %d indexer heads of %d", compress.size(),
-		    n_layer, kpool, qsa_budget, idx_heads, idx_dim);
+		throw std::runtime_error(std::format("QSA: {} compress ratios for {} layers, block size {}, budget {}, {} indexer heads of {}",
+		                                     compress.size(), n_layer, kpool, qsa_budget, idx_heads, idx_dim));
 	if (hc_lr <= 0 || n_embd * hc != (int)g.get("output_hc_norm.weight").meta->ne[0])
-		die("hyper-connection sizes do not match the output mixer");
+		throw std::runtime_error("hyper-connection sizes do not match the output mixer");
 }
 
 bool Hparams::is_ple(int il) const
@@ -110,9 +105,9 @@ bool Hparams::splits(int P) const
 Hparams Hparams::share(int P) const
 {
 	if (!splits(P))
-		die("split over %d nodes: needs a divisor of %d key heads, %d query heads, %d experts, %d/32 inner rows of "
-		    "the shared expert and %d/32 of n_embd, at least %d", P, ssm_kheads, n_head, n_expert, shexp_ff, n_embd,
-		    n_head_kv);
+		throw std::runtime_error(std::format("split over {} nodes: needs a divisor of {} key heads, {} query heads, {} experts, "
+		                                     "{}/32 inner rows of the shared expert and {}/32 of n_embd, at least {}",
+		                                     P, ssm_kheads, n_head, n_expert, shexp_ff, n_embd, n_head_kv));
 	Hparams h = *this;
 	h.ssm_kheads /= P;
 	h.ssm_vheads /= P;

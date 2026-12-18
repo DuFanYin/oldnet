@@ -1,18 +1,16 @@
 // A node's shard (compute.h): read on a thread of its own, held under the node's CPU.
 //
-// Every shard is read from the plan's one model file; the plan's storage (storage_mbs, storage_ms) makes a
-// read from storage take as long as it would. A shard the storage does not hold is fetched over the network from
-// the node the protocol names (fetch.h) and read as it comes, not from the storage once all of it is there: as many
-// bytes as its stage's weights, as fast as the links and the source let them go, the read alongside; it is read
-// when both are done, and a fetch that fails is a read that fails. The tables a shard of stage 0 reads rows of are
-// not fetched: a node that does not hold them reads each step's rows from one that does (rows.h). A load begins
-// once the requests' threads are done; the old shard goes first. A newer load leaves an older one where it is (its
-// read, its fetch and its storage time stop; the protocol drops what is not of its load epoch), as a node asked to
-// end does.
+// Every shard is read from the plan's one model file, which stands for the device's storage: the read takes its turn
+// there (device/shared_device.h). A shard the storage does not hold is fetched from the node the protocol names
+// (fetch.h) and read as it comes; it is read when the fetch is done, and a fetch that fails is a read that fails. The
+// tables a shard of stage 0 reads rows of are not fetched: a node that does not hold them asks one that does
+// (rows.h). A load begins once the requests' threads are done; the old shard goes first. A newer load, or the node
+// ending, stops an older one where it is (the protocol drops what is not of its load epoch).
 #pragma once
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -20,7 +18,8 @@
 #include <thread>
 
 #include "model/run/runner.h"
-#include "layout/node_budget.h"
+#include "protocol/io.h"
+#include "runtime/node/budget.h"
 #include "runtime/node/rows.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/run_plan.h"
@@ -43,10 +42,13 @@ struct ShardSlot {
 
 	// what shard is, of the plan's layout: its stage's layers as the budget divides them
 	model::ShardSpec spec_of(int shard) const;
-	Budget budget;			// a node's memory in the plan's layout, by stage (layout/node_budget.h)
+	Budget budget;			// a node's memory in the plan's layout, by stage (runtime/node/budget.h)
 	// the model's tables, wherever they are read (model/tables.h), and its files: what a node holding them serves
-	model::TableInfo tables[model::TAB_N];
+	model::TableInfo tables[model::tab_n];
 	std::vector<std::string> paths;
+	// by stage, its step's all-reduces but the head's: their partial sums' bytes a token, as its plan has them
+	// (model/step/stage_plan.h; the protocol's ComputeSide::allreduce_bytes)
+	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;
 	// Read shard for the load of epoch, from node from's storage first if this one's does not hold it
 	// (stored false; from < 0: from nowhere, it fails), once ready() (asked now and then). The loop's
 	// thread; a newer load replaces it.
@@ -62,9 +64,9 @@ struct ShardSlot {
 	std::unique_ptr<model::Runner> runner;
 	model::ShardSpec spec;
 	uint32_t epoch = 0;
-	// the node's core, which its Runner's padding waits behind (device/pad.h, CpuPad::core): set before the first
-	// load (none: not charged)
-	base::SharedCore *core = nullptr;
+	// the node's device: its core, which its Runner's padding waits behind, and its storage, which the load and the
+	// padding's reads wait their turns on (model/run/pad.h, CpuPad::shared); set before the first load
+	device::SharedDevice *shared = nullptr;
 
 private:
 	struct Ask {
@@ -95,7 +97,7 @@ private:
 	void failed(uint32_t epoch_);
 	bool wait_ns(uint64_t ns, uint64_t no);		// false: a newer load, or stopping, meanwhile
 	bool stale(uint64_t no) const { return no != newest; }
-	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+	template <class... A> void logf(std::format_string<A...> fmt, A &&...a) { hooks.log(std::format(fmt, std::forward<A>(a)...)); }
 };
 
 }	// namespace runtime

@@ -1,0 +1,87 @@
+// A compute node's memory from the plan, item by item: the most it holds of each, a bound held while it runs. A plan
+// whose heaviest node does not fit its memory is refused before anything starts (model-info --budget, experiments/run).
+// The items, for one request at a time: its weights, the KV cache of n_ctx positions, the values kept and in flight,
+// the graphs kept, the network's buffers and messages, the checkpoints waiting and coming, a step's scratch, the rest
+// of the process, and their page tables. Loading, it holds its weights, the loader's buffers, its network and a
+// loading process's rest instead; its budget is the larger of the two.
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "model/costs/layer_costs.h"
+#include "protocol/layout.h"
+#include "runtime/net.h"
+#include "runtime/run_plan.h"
+
+namespace runtime {
+
+// The process besides the items, running and loading (measured: docs/compute.md's Memory), with room.
+constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
+
+struct NodeBudget {
+	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
+	model::StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
+	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0, checkpoints = 0;
+	uint64_t mapped() const	// running, but the page tables
+	{
+		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + checkpoints +
+		       stage.scratch + fixed_running;
+	}
+	uint64_t pages() const { return model::page_tables(mapped()); }
+	uint64_t running() const { return mapped() + pages(); }
+	uint64_t loading() const
+	{
+		const uint64_t m = stage.held + stage.load.bytes() + network + fixed_loading;
+		return m + model::page_tables(m);
+	}
+	uint64_t peak() const { return running() > loading() ? running() : loading(); }
+};
+
+struct Budget {
+	model::Stages stages;
+	// the chunks and decode steps in flight the items are for: the settings', or with a memory, the most chunks
+	// up to the settings' with which the heaviest node fits it, and decode steps no more than those chunks' tokens. A node
+	// takes these (runtime/node/node.cpp), so a plan it fits is held by construction
+	int chunks_in_flight = 0, steps_in_flight = 0, chunks_wanted = 0, steps_wanted = 0;
+	// the prompt's chunks whose values are kept, also the chunks between its checkpoints: the settings', or with a
+	// memory the most up to the settings' with which the heaviest node still fits it. Every node takes the plan's
+	int retention_chunks = 0, kept_wanted = 0;
+	UdpBuffers udp;			// the UDP sockets' buffers (runtime/net.h, udp_bufs), in the network item
+	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
+	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
+	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
+	uint64_t checkpoint_most = 0;	// the largest checkpoint of the layout's shards
+	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
+	const NodeBudget &heaviest() const;
+	// "" if the heaviest node fits the memory (if said) and the sockets' buffers the device's limits (if said:
+	// udp.max, bufs_over), else why not
+	std::string refusal() const;
+	bool fits() const { return refusal().empty(); }
+	// a line a stage, item by item (MiB), and whether the heaviest node fits
+	void print(FILE *f) const;
+};
+
+// The budget of layout lay (its store), link and settings set (n_ctx among them) on model g, with the graph cache's cap graph_cap
+// (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of memory bytes and the device's socket limits sock; the layers
+// divided by it (divide_layers) with one chunk kept, or as given. Then the chunks in flight (Budget::chunks_in_flight),
+// then the chunks kept (Budget::retention_chunks), each the most up to the settings' that fits. A plan that does not
+// fit even with one chunk in flight is refused.
+Budget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, const protocol::Link &link, const protocol::Settings &set, int64_t graph_cap,
+		     uint64_t memory, const device::SocketLimits &sock = {}, const model::Stages *given = nullptr);
+Budget plan_budget(const RunPlan &p);		// the plan's (its model opened, metadata only)
+Budget plan_budget(const model::GgufModel &g, const RunPlan &p);	// ... on its model g: the plan's division, if it says one
+
+// What the network takes at most on a node whose largest message by TCP is msg_most bytes and whose UDP sockets
+// ask udp (net.h): the sockets' buffers as the kernel counts them (twice what is asked of it), conn_max
+// connections each way (endpoint.h: whatever the network's size) and the messages held, as the runtime caps them
+uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp);
+// Whether the buffers of a node's sockets fit the device's limits (b.max): its UDP sockets', and each way tcp_buf,
+// fetch_buf and rows_buf (buf_over). "" if they fit (or the limits are not said), else which does not and the limit.
+std::string bufs_over(const UdpBuffers &b);
+// ... and the tables' rows across the network (runtime/node/rows.h) on a node of stage g: on a stage that reads tables
+// (Layout::table_stages) a connection to a node that holds them; on a stage whose nodes hold some, the connections
+// such a node serves and one answer
+uint64_t rows_bound(const protocol::Layout &layout, int g);
+
+}	// namespace runtime

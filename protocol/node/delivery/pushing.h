@@ -1,8 +1,8 @@
 // Pushing (pushing.cpp): what this node makes, sent at once to the nodes that will need it (whom: targets; to a node
 // that showed a push did not arrive, for a while: pushing to the late, LateReceivers), in pieces with their parity;
-// the nodes promised a value told when it is made (keep_promises); where each value went (ValueStore::push_went,
-// push_leaves); and, this node its shard's pusher, its checkpoints' copies to the storers off the shard
-// (push_copies). A rule: it holds no state, reads and writes a request's things, and sends. The node hands it the
+// the nodes promised a value told when it is made (fulfil_promises); where each value went (ValueStore::push_went,
+// push_leaves); and, this node its shard's pushing node, its checkpoints' copies to the storage locations off the shard
+// (push_copies). A rule: it holds no KV cache, reads and writes a request's things, and sends. The node hands it the
 // values it made.
 #pragma once
 #include <cstdint>
@@ -18,7 +18,7 @@ namespace protocol {
 
 class Pushing {
 public:
-	Pushing(const NodeFacts &node, const Link &link, NodeNetwork &net, NodeCounts &counts, Transport &transport,
+	Pushing(const NodeContext &node, const Link &link, NodeNetwork &net, NodeCounts &counts, Transport &transport,
 		StoredCheckpoints &checkpoints, OwnRecord &own)
 		: node(node), link(link), net(net), counts(counts), transport(transport), checkpoints(checkpoints), own(own)
 	{
@@ -27,13 +27,13 @@ public:
 	// a value's message and a token's, from this node; a value's header alone (its bytes are v's, sent in place)
 	Msg value_msg(const NodeRequest &c, const ValueName &n, const Value &v) const;
 	MsgHeader value_header(const NodeRequest &c, const ValueName &n, const Value &v) const;
-	Msg token_msg(const NodeRequest &c, int32_t step, const KeptToken &t) const;
+	Msg token_msg(const NodeRequest &c, int32_t step, const HeldToken &t) const;
 
 	// whom this node pushes a value it made to (targets)
 	struct Targets {
-		bool here = false;	// as a pusher, to the takers of its own domain
-		bool by_rule_l = true;	// to the late alone (Pushing to the late)
-		bool all = false;	// to every taker it pushes to as a pusher; to the late, to every one
+		bool here = false;	// as a pushing node, to the takers of its own rack
+		bool to_late_alone = true;	// to the late alone (Pushing to the late)
+		bool all = false;	// to every taker it pushes to as a pushing node; to the late, to every one
 		std::vector<int> to;
 		bool none() const { return !all && to.empty(); }
 	};
@@ -47,20 +47,20 @@ public:
 	void slices_made(NodeRequest &c, uint32_t allreduce, int32_t step);
 	void push_token(NodeRequest &c, int32_t step);
 	void made_value(NodeRequest &c, const ValueName &n, const Value &v);
-	void keep_promises(NodeRequest &c, const ValueName &n, const std::function<Msg()> &msg_of, bool fits,
+	void fulfil_promises(NodeRequest &c, const ValueName &n, const std::function<Msg()> &msg_of, bool fits,
 			   const std::function<bool(int)> &pushed);
 
 	// its parity: whether node x pushes value n to node y with it, if n is in pieces (one datagram has none)
 	bool with_parity(const NodeRequest &c, const ValueName &n, int x, int y) const;
 
-	// where a value it pushed went: the multicast that reaches node x; on its way to x; its push went to x
-	std::optional<Dest> mc_of(int x) const;
+	// where a value it pushed went: the multicast that reaches node x; in flight to x; its push went to x
+	std::optional<Destination> mc_of(int x) const;
 	bool in_flight(const Value &v, int x) const;
-	bool sent_there(const Value &v, int x) const;
+	bool sent_to(const Value &v, int x) const;
 
-	// Take and keep: the pusher's copies of its shard's checkpoints
+	// Where: the pushing node's copies of its shard's checkpoints
 	void push_copies(NodeRequest &c);
-	// this node leaves its shard, and is no longer its pusher: the copies on their way go on as answers to pulls, if
+	// this node leaves its shard, and is no longer its pushing node: the copies in flight go on as answers to pulls, if
 	// asked
 	void shard_left(NodeRequest &c);
 	void push_copy(const NodeRequest &c, const ValueName &n, int x, const std::vector<char> &data);
@@ -71,9 +71,9 @@ private:
 	bool near_and_away(int x, int q, int g, std::vector<int> &away) const;
 	PieceRun pushed_run(const NodeRequest &c, const ValueName &n, const MsgHeader &h, const std::vector<char> &data, int y,
 			    std::vector<char> &parity) const;
-	void count_push(bool by_rule_l, size_t bytes);
+	void count_push(bool to_late_alone, size_t bytes);
 
-	const NodeFacts &node;
+	const NodeContext &node;
 	const Link &link;
 	NodeNetwork &net;		// a push to a stage, multicast
 	NodeCounts &counts;

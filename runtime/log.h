@@ -10,7 +10,7 @@
 
 namespace runtime {
 
-void log_since(uint64_t t0);		// the origin, a time of the device's clock in ns (base/clock.h: the
+void log_since(uint64_t t0);		// the origin, a time of the device's clock in ns (device/clock.h: the
 					// run's origin, which it reads as the host's)
 void log_line(const std::string &line);
 

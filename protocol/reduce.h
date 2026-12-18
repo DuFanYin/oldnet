@@ -9,7 +9,7 @@
 // rank order and then their added bytes one after another, are the sum (join_slices).
 //
 // The head's all-reduce is of bests: a token and its logit, 8 bytes; a partial sum is one or more of them, and the sum
-// is the best of them all, the highest logit and of equals the lowest token, whatever their order (best_of).
+// is the best of them all, the highest logit and of equals the lowest token, whatever their order (argmax_of).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace base {
+namespace protocol {
 
 struct ByteRange {
 	size_t at, size;
@@ -87,24 +87,24 @@ inline std::vector<char> reduce_floats(const std::vector<std::vector<char>> &par
 }
 
 // The head's: a token of the rows of the head and its logit
-struct BestToken {
+struct LocalArgmax {
 	int32_t token;
 	float logit;
 };
-inline bool better(const BestToken &a, const BestToken &b)
+inline bool better(const LocalArgmax &a, const LocalArgmax &b)
 {
 	return a.logit > b.logit || (a.logit == b.logit && a.token < b.token);
 }
-inline std::vector<char> best_bytes(const BestToken &b)
+inline std::vector<char> argmax_bytes(const LocalArgmax &b)
 {
 	std::vector<char> d(8);
 	memcpy(d.data(), &b.token, 4);
 	memcpy(d.data() + 4, &b.logit, 4);
 	return d;
 }
-inline BestToken best_at(const char *p)
+inline LocalArgmax argmax_at(const char *p)
 {
-	BestToken b;
+	LocalArgmax b;
 	memcpy(&b.token, p, 4);
 	memcpy(&b.logit, p + 4, 4);
 	return b;
@@ -112,7 +112,7 @@ inline BestToken best_at(const char *p)
 
 // The best of partial sums of the head, each one or more bests: its 8 bytes. One that is not: none, and why says so.
 // None given: none, why left as it is.
-inline std::vector<char> best_of(const std::vector<std::vector<char>> &partials, std::string &why)
+inline std::vector<char> argmax_of(const std::vector<std::vector<char>> &partials, std::string &why)
 {
 	if (partials.empty())
 		return {};
@@ -121,12 +121,12 @@ inline std::vector<char> best_of(const std::vector<std::vector<char>> &partials,
 			why = "a partial sum of " + std::to_string(p.size()) + " bytes, not of bests of 8";
 			return {};
 		}
-	const char *best = partials[0].data();
+	const char *argmax = partials[0].data();
 	for (const auto &p : partials)
 		for (size_t o = 0; o < p.size(); o += 8)
-			if (better(best_at(p.data() + o), best_at(best)))
-				best = p.data() + o;
-	return std::vector<char>(best, best + 8);
+			if (better(argmax_at(p.data() + o), argmax_at(argmax)))
+				argmax = p.data() + o;
+	return std::vector<char>(argmax, argmax + 8);
 }
 
 // The sum of an all-reduce from its P slices in rank order (each slice s of the sum: the own bytes of the shard of rank
@@ -146,4 +146,4 @@ inline std::vector<char> join_slices(const std::vector<const std::vector<char> *
 	return whole;
 }
 
-}	// namespace base
+}	// namespace protocol

@@ -2,16 +2,15 @@
 // compute share. The protocol's and the kernel's work is high: it runs first come, first served, as soon as the core has
 // done the high work before it, and before any low work (the device's kernel takes a datagram before any thread runs, and
 // a protocol thread woken by one preempts a computing thread at once). The compute is low: it runs when no high work
-// does. Times are ns on one clock: the simulation's (simulator/world/world_environment.h, Machine), or the host's monotonic
-// clock (SharedCore: the runtime's node, its endpoint and its compute's padding, device/pad.h).
+// does. Times are ns on one clock: the simulation's (simulator/cluster/simulation_environment.h, Machine), or the host's monotonic
+// clock (shared_device.h: the runtime's node, its endpoint and its compute's padding, model/run/pad.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <deque>
-#include <mutex>
 #include <utility>
 
-namespace base {
+namespace device {
 
 // What a node's core is charged, ns on its clock: a message its protocol takes in (the kernel receiving and reading it,
 // the protocol's rules on it), a datagram it sends (the protocol's part, the kernel sending it; a multicast once), and a
@@ -65,7 +64,6 @@ public:
 	// ended before then is not kept
 	void low_from(uint64_t t) { low_from_ = t; }
 	void low_none() { low_from_ = UINT64_MAX; }
-	size_t spans() const { return spans_.size(); }
 
 private:
 	std::deque<std::pair<uint64_t, uint64_t>> spans_;	// the high work's [start, end), in order, touching ones merged
@@ -84,41 +82,4 @@ private:
 	}
 };
 
-// A CoreTimeline that several threads use (the runtime's node: its loop's thread charges the high work, its compute's
-// thread asks when its low work ends), with the costs it is charged by
-class SharedCore {
-public:
-	explicit SharedCore(const CoreCosts &c) : costs(c) {}
-	const CoreCosts costs;
-	uint64_t high(uint64_t t, uint64_t w)
-	{
-		std::lock_guard<std::mutex> l(mu);
-		return tl.high(t, w);
-	}
-	uint64_t free_at() const
-	{
-		std::lock_guard<std::mutex> l(mu);
-		return tl.free_at();
-	}
-	uint64_t low_end(uint64_t t, uint64_t w) const
-	{
-		std::lock_guard<std::mutex> l(mu);
-		return tl.low_end(t, w);
-	}
-	void low_from(uint64_t t)
-	{
-		std::lock_guard<std::mutex> l(mu);
-		tl.low_from(t);
-	}
-	void low_none()
-	{
-		std::lock_guard<std::mutex> l(mu);
-		tl.low_none();
-	}
-
-private:
-	mutable std::mutex mu;
-	CoreTimeline tl;
-};
-
-}	// namespace base
+}	// namespace device

@@ -132,7 +132,7 @@ def memory_from_tsv(text, cgroups):
 
 
 def budget_of(text):
-    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (layout/node_budget.h)"""
+    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/node/budget.h)"""
     out = {}
     for line in text.splitlines():
         f = line.split()
@@ -216,10 +216,13 @@ def memory_lines(state, stages, P, budget=None):
 COUNTS = re.compile(r"^\s*([\d.]+) node \d+: counts (\w+)((?: \w+=\d+)*)\s*$", re.M)
 
 
-# Counts the nodes named otherwise before 2026-12-15, read under today's names: the logs of the runs before
+# Counts the nodes named otherwise before 2026-12-15 (those up to pre_most) or 2026-12-18 (those after it), read under
+# today's names: the logs of the runs before
 OLD_COUNTS = {"pushed_rule_l": "pushed_late", "pushed_rule_l_bytes": "pushed_late_bytes", "rule_l_times": "shown_late",
               "pushed_rule_l_all": "pushed_late_all", "caught_behind": "catch_ups", "heads": "head_rows_computed",
-              "pre_most": "prompts_held_most"}
+              "pre_most": "prompts_held_most", "states_given": "kv_caches_given",
+              "states_given_bytes": "kv_caches_given_bytes", "promises_kept": "promises_fulfilled",
+              "lost_by_order": "missing_by_order"}
 
 
 def counts_of(log):

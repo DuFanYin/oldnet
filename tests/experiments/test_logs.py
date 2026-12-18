@@ -1,5 +1,5 @@
 """experiments.run's readers of the nodes' and requesters' files: the counts lines, the shards' lines, mem.tsv, a
-requester's out file (and an old client's), and a token's time from the counts.
+requester's out file (and an old coordinator's), and a token's time from the counts.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -39,17 +39,18 @@ class Counts(unittest.TestCase):
         self.assertNotIn("pushed_rule_l", c)
 
     def test_not_counts(self):
-        client = NET.replace("node 0", "client 8")      # the client endpoint's, in its node's log: not the node's
+        # the coordinator endpoint's, in its node's log: not the node's
+        coordinator = NET.replace("node 0", "coordinator 8")
         broken = PROTOCOL.replace("pushed=384", "pushed=x")     # cut or garbled: not a counts line
-        self.assertEqual(counts_of("\n".join([client, broken])), {})
-        self.assertIsNone(counts_time(client))
+        self.assertEqual(counts_of("\n".join([coordinator, broken])), {})
+        self.assertIsNone(counts_time(coordinator))
 
     def test_in_flight(self):
         budget = "in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 14, 16)\n"
-        line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, state 1.00, values kept 1.00, in "
+        line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, KV cache 1.00, values kept 1.00, in "
                 "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, scratch 1.00, fixed 1.00, page tables "
                 "0.10: running 9.10; loading 9.10 (load buffers 1.00); peak 9.10 MiB; chunks_in_flight {}, "
-                "steps_in_flight {}, chunks_kept 16 of 9.20")
+                "steps_in_flight {}, retention_chunks 16 of 9.20")
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "budget.txt").write_text(budget)
             logs = {0: line.format(0, 1, 8), 1: line.format(1, 1, 8)}
@@ -127,8 +128,8 @@ class Memory(unittest.TestCase):
 
 class Requesters(unittest.TestCase):
     def test_summary_of(self):
-        """a requester's out file has its tokens and their times; what the clients did is in the nodes' logs. An old
-        client's out file has its counts too"""
+        """a requester's out file has its tokens and their times; what the coordinators did is in the nodes' logs. An
+        old coordinator's out file has its counts too"""
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "requester0.out"
             out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\n")

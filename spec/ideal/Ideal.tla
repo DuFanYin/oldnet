@@ -6,7 +6,7 @@
 (* `delivered` is how many tokens the requester has. Every token it has   *)
 (* is the reference token of its step, so the only state is the count; a  *)
 (* specification whose requester could get a wrong token cannot refine    *)
-(* this one, because its `good` flag (below) would be FALSE somewhere.    *)
+(* this one, because its `correct` flag (below) would be FALSE somewhere. *)
 (*                                                                        *)
 (* Liveness is conditional: the request is answered if, from some point   *)
 (* on, the world stays feasible (no more faults, enough nodes up, every   *)
@@ -17,16 +17,16 @@ EXTENDS Naturals
 CONSTANT L            \* tokens the request asks for
 
 VARIABLES delivered,  \* tokens the requester holds
-          good        \* every token it holds equals the reference
+          correct        \* every token it holds equals the reference
 
-vars == <<delivered, good>>
+vars == <<delivered, correct>>
 
 Init == /\ delivered = 0
-        /\ good = TRUE
+        /\ correct = TRUE
 
 Deliver == /\ delivered < L
            /\ delivered' = delivered + 1
-           /\ good' = TRUE
+           /\ correct' = TRUE
 
 Next == Deliver
 
@@ -34,9 +34,9 @@ Next == Deliver
 SafeSpec == Init /\ [][Next]_vars
 
 \* The whole thing, given the condition: once the world is feasible for
-\* good, every token arrives.
+\* correct, every token arrives.
 Answered == <>(delivered = L)
 
 TypeOK == /\ delivered \in 0..L
-          /\ good = TRUE
+          /\ correct = TRUE
 ===========================================================================

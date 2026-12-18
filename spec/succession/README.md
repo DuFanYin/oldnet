@@ -1,10 +1,10 @@
 # spec/succession/
 
-`Succession.tla` checks who holds a request's client role.
+`Succession.tla` checks who holds a request's coordinator role.
 
-The client is a role that a node takes on. It is not a program outside the network. Every node holds the request and its tokens, so any node can become the client. The nodes are in one order, fixed by the request's name. A node takes the role over when two things hold: it can be spared from its shard, and it hears no client. A client that hears another client earlier in the order yields: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second client for a while, and two clients are safe (the guard keeps the farthest node of a shard where it is, and a client follows the greatest attempt it sees).
+The coordinator is a role that a node takes on. It is not a program outside the network. Every node holds the request and its tokens, so any node can become the coordinator. The nodes are in one order, fixed by the request's name. A node takes the role over when two things hold: it can be spared from its shard, and it hears no coordinator. A coordinator that hears another coordinator earlier in the order steps down: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second coordinator for a while, and two coordinators are safe (the guard keeps the farthest node of a shard where it is, and a coordinator follows the greatest attempt it sees).
 
-This module checks only that the role settles. What the protocol does while one client stops and another takes over is checked in `../integrated` (its `TakeOver`, `EarlyTakeOver` and `Yield` actions, in the world `r-g2n4`).
+This module checks only that the role settles. What the protocol does while one coordinator stops and another takes over is checked in `../integrated` (its `TakeOver`, `EarlyTakeOver` and `StepDown` actions, in the world `g2n4-coordinator-role`).
 
 ## The model
 
@@ -18,13 +18,13 @@ The protocol's acts:
 
 | action | what it does |
 |---|---|
-| `TakeOver(n)` | an up, spare node that hears no client becomes the client |
-| `MisTakeOver(n)` | the same while it hears a client: a misjudged silence (at most `MIS` times) |
-| `Yield(c)` | a client that hears a client before it in the order goes back to being a node, with an empty memory, so it is spare |
+| `TakeOver(n)` | an up, spare node that hears no coordinator becomes the coordinator |
+| `MisTakeOver(n)` | the same while it hears a coordinator: a misjudged silence (at most `MIS` times) |
+| `StepDown(c)` | a coordinator that hears a coordinator before it in the order goes back to being a node, with an empty memory, so it is spare |
 
-The world's acts: `Stop(n)` (at most `F`), `Cut(a, b)` (`a` stops hearing `b`, at most `CUTS` times), `Heal(a, b)`, and `Pin(n)` (at most `PINS` times). `TakeOver`, `Yield` and `Heal` are weakly fair.
+The world's acts: `Stop(n)` (at most `F`), `Cut(a, b)` (`a` stops hearing `b`, at most `CUTS` times), `Heal(a, b)`, and `Pin(n)` (at most `PINS` times). `TakeOver`, `StepDown` and `Heal` are weakly fair.
 
-The protocol makes a node wait by its place in the order: a node waits longer the more spare nodes come before it. That only makes a second client rarer, so it is not modelled here. A node may take the role over as soon as it hears no client.
+The protocol makes a node wait by its place in the order: a node waits longer the more spare nodes come before it. That only makes a second coordinator rarer, so it is not modelled here. A node may take the role over as soon as it hears no coordinator.
 
 ## Properties
 
@@ -35,19 +35,19 @@ The protocol makes a node wait by its place in the order: a node waits longer th
 
 ## Results
 
-`s-n4`: 4 nodes, one stop, two cuts, one misjudged silence and two changes of being spare. Every property holds: 165669 distinct states, 15 s on 2 workers.
+`worlds/n4`: 4 nodes, one stop, two cuts, one misjudged silence and two changes of being spare. Every property holds: 165669 distinct states, 15 s on 2 workers.
 
-Each broken variant fails `Settles`:
+Each broken variant, in `broken/SuccessionBroken.tla` (which extends `Succession`), swapped in by a configuration in `broken/` named for it, fails `Settles`:
 
-| cfg | swapped in | result |
+| configuration | swapped in | result |
 |---|---|---|
-| `brk-noyield` | `Yield <- YieldNever`: a client never yields | `Settles` violated: two clients made by a misjudged silence stay two |
-| `brk-deaf` | `TakeOver <- TakeOverDeaf`: a spare node takes the role over whatever it hears | `Settles` violated |
+| `step-down-never` | `StepDown <- StepDownNever`: a coordinator never steps down | `Settles` violated: two coordinators made by a misjudged silence stay two |
+| `take-over-deaf` | `TakeOver <- TakeOverDeaf`: a spare node takes the role over whatever it hears | `Settles` violated |
 
 ## Running
 
 ```
-docker exec -w $PWD oldnet ./run.sh s-n4
+docker exec -w $PWD oldnet spec/run.sh succession/worlds/n4
 ```
 
-`run.sh` runs TLC at `nice 19` on the CPUs in `TLC_CPUS` (default `8-15,40-47`, one whole CCD).
+`run.sh` ([../README.md](../README.md)) runs TLC at `nice 19` on the CPUs in `TLC_CPUS` (default `8-15,40-47`, one whole CCD).

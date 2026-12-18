@@ -1,5 +1,5 @@
 // The host's CPU as ggml's backend, with a threadpool of its own made with it and kept (CpuBackend). Given none, ggml
-// makes a threadpool for every graph it computes and frees it after (its state, its workers' states, and the threads
+// makes a threadpool for every graph it computes and frees it after (its KV cache, its workers' states, and the threads
 // beyond the first made and joined): with the CPU emulated a step is computed op by op, a graph of one node each
 // (pad.h), so that was two allocations an op, some 460 a prompt's step, on the heap pages the step's other passing
 // allocations touch. One graph at a time is computed on a backend, as before (its work buffer is one too: a node's

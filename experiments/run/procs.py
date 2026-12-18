@@ -19,7 +19,7 @@ from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
 from experiments.run.measure import MemoryWatch, counts_time
-from experiments.run.placement import NoRoomError, calibration_core, domains_of, emulated_nodes, place, runner_cpus
+from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, place, racks_of, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -37,10 +37,10 @@ def pin_runner(node_cpus):
     CPUs off the nodes' cores (placement.runner_cpus()), so that its polling, MemoryWatch and the waits do not
     run on the nodes' threads or beside them, nor count as other users there. The line that says where."""
     global _affinity
-    from emulator.cpus import topology
+    from emulator.cpus import ccd_and_core_of
     allowed = sorted(os.sched_getaffinity(0))
     try:
-        core_of = topology(sorted(set(allowed) | set(node_cpus)))
+        core_of = ccd_and_core_of(sorted(set(allowed) | set(node_cpus)))
     except OSError as e:
         return f"  the run itself: not pinned (the CPUs' topology: {e})"
     mine = runner_cpus(allowed, node_cpus, core_of)
@@ -53,8 +53,8 @@ def pin_runner(node_cpus):
 
 
 def calibrate(a, rec, tries=30):
-    """The products' costs (device/pad.h, MatmulCosts) and the other ops' (OpCosts) for the plan: measured once for
-    the run, for every node alike, before any starts and before the emulator's burners do (pad-bench --calibrate:
+    """The products' costs (model/run/host_costs.h, MatmulCosts) and the other ops' (OpCosts) for the plan: measured
+    once for the run, for every node alike, before any starts and before the emulator's burners do (calibrate:
     every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage), on one of
     the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
     harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
@@ -80,8 +80,8 @@ def calibrate(a, rec, tries=30):
 
     cpus = parse_list(a.cpus)
     sib = {c: sibling(c) for c in cpus}
-    cmd = [str(a.bin / "pad-bench"), "--model", str(a.model), "--layout", str(a.stages), str(a.P), "--calibrate",
-           "--cols", str(a.chunk_len)]
+    cmd = [str(a.bin / "calibrate"), "--model", str(a.model), "--layout", str(a.stages), str(a.P), "--cols",
+           str(a.chunk_len)]
     seen = ""
     for _ in range(tries):
         t0 = proc_stat()
@@ -116,7 +116,7 @@ def calibrate(a, rec, tries=30):
         made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy the "
                 f"second before, {during:.0%} meanwhile), {clock}")
         for line in p.stderr.splitlines():
-            if line.startswith(("products of", "ops of")):      # what pad-bench measured, of each table
+            if line.startswith(("products of", "ops of")):      # what calibrate measured, of each table
                 rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
         return [line for line in p.stdout.splitlines() if line.strip()] + [made]
     raise SystemExit(f"experiments.run: the device's costs not measured in {tries} tries: {seen}")
@@ -206,7 +206,7 @@ class LocalLauncher:
     def ip(self, i):
         return self.host
 
-    def domain(self, i):
+    def rack(self, i):
         return None
 
     def popen(self, logs, i, cmd, path, mode):
@@ -223,23 +223,23 @@ class EmulatedLauncher:
 
     def __init__(self, st, pad, slot):
         from emulator import cgroup
-        self.st, self.topo, self.pad = st, st["topo"], pad
+        self.st, self.cluster, self.pad = st, st["cluster"], pad
         self.slot = slot        # the emulator's node a process runs in (placement)
         self.cg = cgroup.NODES
 
     def at(self, i):
-        return self.topo["nodes"][self.slot[i] if i < len(self.slot) else i]
+        return self.cluster["nodes"][self.slot[i] if i < len(self.slot) else i]
 
     def ip(self, i):
         return self.at(i)["ip"]
 
-    def domain(self, i):
-        """process i's domain: the access switch it is under"""
+    def rack(self, i):
+        """process i's rack: the access switch it is under"""
         return self.at(i)["leaf"]
 
     def popen(self, logs, i, cmd, path, mode):
         from emulator import launch
-        return logs.popen(launch.argv(self.topo, self.at(i), cmd), path, mode, preexec_fn=child_setup)
+        return logs.popen(launch.argv(self.cluster, self.at(i), cmd), path, mode, preexec_fn=child_setup)
 
     def cgroup(self, i):
         return self.cg / self.at(i)["ns"]
@@ -261,7 +261,7 @@ def place_of(a, d, rec):
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
     def config(**network):
-        cfg = h.pi_nodes(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
+        cfg = h.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
                          a.dilation, placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
                          loss=a.loss, rate=dev.link, rdt=False, share=share, **network)
         cfg["emulation"]["burn"] = True
@@ -271,15 +271,15 @@ def place_of(a, d, rec):
         """the config with the run's switches, node process n in the emulator's node slot[n]"""
         if a.topology == "star":
             return config()
-        return config(topology=a.topology, spines=a.spines, fabric=a.fabric,
-                      leaves=domains_of(slot, count, a.N, a.domain_size, len(a.prompt)))
+        return config(topology=a.topology, fabric=a.fabric,
+                      leaves=racks_of(slot, count, a.N, a.rack_size, len(a.prompt)))
 
     # the processes placed on the emulator's nodes by their threads, before it is up: the network does not
     # change where its nodes run, so this asks for the run's switches with process n in node n (a star's one
     # switch would refuse more nodes than a bridge takes); a topology of several switches puts each stage's
-    # under one (domains_of())
+    # under one (racks_of())
     try:
-        pre = lifecycle.topo_of(switched(list(range(a.N))))
+        pre = lifecycle.cluster_of(switched(list(range(a.N))))
     except lifecycle.RefusedError as e:
         raise SystemExit(f"experiments.run: the emulator: {e}") from e
     burners = len(pre.get("burn", []))
@@ -302,29 +302,28 @@ def place_of(a, d, rec):
     cfg = switched(slot)
     costs = calibrate(a, rec)      # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
-        topo = st["topo"]
-        if [x["cpus"] for x in topo["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
+        cluster = st["cluster"]
+        if [x["cpus"] for x in cluster["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
             raise SystemExit("experiments.run: the emulator's nodes are not on the threads the placement took")
         for line in lines:
             rec.log(line)
         if a.topology != "star":
-            rec.log(network_line(a, topo))
+            rec.log(network_line(a, cluster))
         where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the requesters'
         (d / "network.json").write_text(json.dumps(
-            {"topology": topo["topology"], "nodes": [{"process": where.get(s),
+            {"topology": cluster["topology"], "nodes": [{"process": where.get(s),
                                                       **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
-                                                     for s, x in enumerate(topo["nodes"])]}, indent=1))
+                                                     for s, x in enumerate(cluster["nodes"])]}, indent=1))
         yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
 
 
-def network_line(a, topo):
+def network_line(a, cluster):
     """what the run's switches are"""
-    fab = topo["fabric"]
-    spines = f", {len(topo['switches']) - topo['leaves']} spines" if a.topology == "leaf-spine" else ""
-    return (f"  network: {a.topology}, {topo['leaves']} access switches{spines}: the nodes in domains of "
-            f"{a.domain_size} in order, a switch each, the requesters under one of their own; links between switches "
+    fab = cluster["fabric"]
+    return (f"  network: {a.topology}, {cluster['leaves']} access switches under a core switch: the nodes in racks of "
+            f"{a.rack_size} in order, a switch each, the requesters under one of their own; links between switches "
             f"{fab['rate']} {fab['delay']}: a partial sum reaches by multicast the nodes of its stage in its "
-            f"sender's domain, the others in datagrams of their own")
+            f"sender's rack, the others in datagrams of their own")
 
 
 class Run:
@@ -475,7 +474,7 @@ def run(a, r, prompts, rec):
         with MemoryWatch(r) as mem, noise:
             def start_requester(k):
                 """request k's requester: process N + k (the emulator's node it runs in), its protocol's endpoint 2N + k
-                (layout/layout.h)"""
+                (protocol/layout.h)"""
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 proc = a.N + k
                 cmd = [a.bin / "requester", "--plan", r.plan, "--id", 2 * a.N + k, "--ip", r.place.ip(proc),

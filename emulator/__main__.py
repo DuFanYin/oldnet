@@ -2,8 +2,8 @@
 
 Run inside the container as root, from the repository's root:
   docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
-  docker exec -u root oldnet uv run -m emulator check --graph emulator/topologies/tree32.toml   # what it would make
-  docker exec -u root oldnet uv run -m emulator up emulator/topologies/star8.toml
+  docker exec -u root oldnet uv run -m emulator check --graph   # what the reference config would make
+  docker exec -u root oldnet uv run -m emulator up              # or up <config.toml>
   docker exec -u root oldnet uv run -m emulator status
   docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
   docker exec -u root oldnet uv run -m emulator exec all -- hostname -I
@@ -17,7 +17,20 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from emulator import ACTIVE, CG_OK, STATE, cgroup, give_back, launch, lifecycle, need_root, netns, runs_dir, verify
+from emulator import (
+    ACTIVE,
+    CG_OK,
+    STATE,
+    cgroup,
+    give_back,
+    harness,
+    launch,
+    lifecycle,
+    need_root,
+    netns,
+    runs_dir,
+    verify,
+)
 from emulator.stats import fmt_list
 
 PROG = "emulator"
@@ -33,21 +46,32 @@ def load_active():
     return json.loads(ACTIVE.read_text())
 
 
-def load_topo(path):
+def load_cluster(path):
+    """the config at path, or without one the reference config (emulator/harness.py, tree32())"""
     try:
-        return lifecycle.load_topo(path)
+        return lifecycle.load_cluster(path) if path else lifecycle.cluster_of(harness.tree32())
     except lifecycle.RefusedError as e:
         die(str(e))
+
+
+def config_path(path):
+    """the config at path, or the reference config written under runs/emulator-up/ to bring up"""
+    if path:
+        return path
+    cfg = harness.tree32()
+    out = runs_dir(STATE) / f"{cfg['name']}.toml"
+    out.write_text(harness.to_toml(cfg))
+    give_back(out)
+    return out
 
 
 def describe(t):
     """the topology in a few words"""
     if t["topology"] == "star":
         return "star"
-    spines = f", {len(t['switches']) - t['leaves']} spines" if t["topology"] == "leaf-spine" else ""
     sizes = sorted({sum(1 for n in t["nodes"] if n["leaf"] == x) for x in range(t["leaves"])})
     of = f"{sizes[0]}" if len(sizes) == 1 else f"{sizes[0]}-{sizes[-1]}"
-    return f"{t['topology']} ({t['leaves']} access switches of {of} nodes{spines})"
+    return f"tree ({t['leaves']} access switches of {of} nodes)"
 
 
 def print_graph(t):
@@ -60,25 +84,22 @@ def print_graph(t):
             print(f"fabric link {a['ns']}/{a['dev']} {a['ip']} - {b['ns']}/{b['dev']} {b['ip']}: "
                   f"{ln['link']['rate']} {ln['link']['delay']}")
     for sw, table in t["routes"].items():
-        for prefix, hops in table.items():
-            print(f"route in {sw}: {prefix} via {', '.join(hops)}")
+        for prefix, hop in table.items():
+            print(f"route in {sw}: {prefix} via {hop}")
     for n in t["nodes"]:
         print(f"node {n['id']} ({n['ns']}): {n['ip']}/{t['prefixlen']} under leaf{n['leaf']}, gateway {n['gateway']}")
 
 
 def cmd_check(args):
-    t = load_topo(args.config)
+    t = load_cluster(args.config)
     shape = describe(t)
     p, c = t["profile"], t["cpu"]
     print(f"{t['name']}: ok: {len(t['nodes'])} nodes, {shape}, profile {p['name']} "
           f"({p['cpu']:g} CPU, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
-    if t.get("head"):
-        h = t["head"]
-        print(f"head: node 0 is {h['name']} ({h['cpu']:g} CPU, {h['memory'] >> 20} MiB) on CPU {t['nodes'][0]['cpus']}")
     if t.get("rdt"):
         g = t["rdt"]["groups"]
-        caps = sorted({v["gbs"] for x in g for v in x["domains"].values()})
+        caps = sorted({v["gbs"] for x in g for v in x["racks"].values()})
         print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
               f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
     if t.get("burn"):
@@ -110,7 +131,7 @@ def cmd_cginit(args):
 def cmd_up(args):
     need_root(PROG)
     try:
-        lifecycle.up(args.config)
+        lifecycle.up(config_path(args.config))
     except lifecycle.RefusedError as e:
         die(str(e))
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -133,7 +154,7 @@ def cmd_status(args):
               (f", burners' cgroups on CPUs {fmt_list(burners)}" if burners else ""))
         return
     st = json.loads(ACTIVE.read_text())
-    t = st["topo"]
+    t = st["cluster"]
     want = [n["ns"] for n in t["nodes"]] + [s["name"] for s in t["switches"]]
     have = set(names)
     missing = [x for x in want if x not in have]
@@ -174,16 +195,16 @@ def cmd_exec(args):
     if not args.cmd:
         die("give a command after --")
     launch.need()
-    topo = st["topo"]
-    picked = select(topo["nodes"], args.target)
+    cluster = st["cluster"]
+    picked = select(cluster["nodes"], args.target)
     if len(picked) == 1:
-        sys.exit(launch.exit_code(subprocess.run(launch.argv(topo, picked[0], args.cmd)).returncode))
+        sys.exit(launch.exit_code(subprocess.run(launch.argv(cluster, picked[0], args.cmd)).returncode))
 
     out_dir = runs_dir(Path(st["run_dir"]) / "exec" / time.strftime("%Y%m%d-%H%M%S"))
 
     def one(n):
         with open(out_dir / f"{n['ns']}.out", "w") as f:
-            return n, launch.exit_code(subprocess.run(launch.argv(topo, n, args.cmd),
+            return n, launch.exit_code(subprocess.run(launch.argv(cluster, n, args.cmd),
                                                       stdout=f, stderr=subprocess.STDOUT).returncode)
 
     with ThreadPoolExecutor(max_workers=min(64, len(picked))) as ex:
@@ -202,11 +223,12 @@ def cmd_exec(args):
 def main():
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd_name", required=True)
+    ref = "a TOML file (default: the reference config, emulator/harness.py tree32())"
     p = sub.add_parser("up", help="bring up the nodes described by a config")
-    p.add_argument("config")
+    p.add_argument("config", nargs="?", help=ref)
     p.set_defaults(fn=cmd_up)
     p = sub.add_parser("check", help="check a config against the container's limits, change nothing")
-    p.add_argument("config")
+    p.add_argument("config", nargs="?", help=ref)
     p.add_argument("--graph", action="store_true", help="also print the switches, fabric links, routes and nodes")
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("cginit", help="delegate cgroup controllers to the nodes (once per container)")

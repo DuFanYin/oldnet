@@ -4,11 +4,12 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <format>
 #include <mutex>
 
-#include "base/clock.h"
+#include "device/clock.h"
 
-using namespace base;
+using namespace device;
 
 namespace runtime {
 
@@ -28,11 +29,8 @@ void log_since(uint64_t t)
 void log_line(const std::string &line)
 {
 	std::lock_guard<std::mutex> g(mu);
-	char head[32];
-	const int n = snprintf(head, sizeof(head), "%10.3f ", (double)(int64_t)(device_ns() - t0) / 1e9);
-	std::string s;
-	s.reserve((size_t)n + line.size() + 1);
-	s.append(head, (size_t)n);
+	std::string s = std::format("{:10.3f} ", (double)(int64_t)(device_ns() - t0) / 1e9);
+	s.reserve(s.size() + line.size() + 1);
 	s += line;
 	s += '\n';
 	const char *p = s.data();

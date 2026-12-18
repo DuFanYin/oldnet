@@ -25,8 +25,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		const char *n;
 		bool *p;
 	};
-	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "quiet_ms", &s.quiet_ms }, D{ "ask_after_ms", &s.ask_after_ms },
-			    D{ "gone_ms", &s.gone_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
+	for (const D &d : { D{ "poll_ms", &s.poll_ms }, D{ "missing_timeout_ms", &s.missing_timeout_ms }, D{ "ask_after_ms", &s.ask_after_ms },
+			    D{ "failure_timeout_ms", &s.failure_timeout_ms }, D{ "trip_ms", &s.trip_ms }, D{ "expire_s", &s.expire_s },
 			    D{ "slices_save_ms", &s.slices_save_ms }, D{ "trip_mbit", &s.trip_mbit }, D{ "tick_ms", &s.tick_ms },
 			    D{ "load_retry_ms", &s.load_retry_ms } })
 		if (name == d.n) {
@@ -35,10 +35,10 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = v;
 			return true;
 		}
-	for (const I &d : { I{ "steps_kept", &s.steps_kept }, I{ "steps_in_flight", &s.steps_in_flight },
-			    I{ "chunks_kept", &s.chunks_kept }, I{ "chunks_in_flight", &s.chunks_in_flight },
-			    I{ "chunk_len", &s.chunk_len }, I{ "early_partials_kb", &s.early_partials_kb }, I{ "pushers", &s.pushers },
-			    I{ "slice_pushers", &s.slice_pushers },
+	for (const I &d : { I{ "retention_steps", &s.retention_steps }, I{ "steps_in_flight", &s.steps_in_flight },
+			    I{ "retention_chunks", &s.retention_chunks }, I{ "chunks_in_flight", &s.chunks_in_flight },
+			    I{ "chunk_len", &s.chunk_len }, I{ "early_partials_kb", &s.early_partials_kb }, I{ "pushing_nodes", &s.pushing_nodes },
+			    I{ "slice_pushing_nodes", &s.slice_pushing_nodes },
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "prompts_at_once", &s.prompts_at_once },
 			    I{ "n_ctx", &s.n_ctx }, I{ "backoff_max", &s.backoff_max } })
 		if (name == d.n) {
@@ -47,9 +47,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = (int)v;
 			return true;
 		}
-	for (const B &d : { B{ "state_transfer", &s.state_transfer }, B{ "relay", &s.relay }, B{ "parity", &s.parity },
-			    B{ "catch_up_hint", &s.catch_up_hint }, B{ "slices", &s.slices }, B{ "assign_guard", &s.assign_guard },
-			    B{ "direct_both_ways", &s.direct_both_ways }, B{ "ask_neighbours", &s.ask_neighbours },
+	for (const B &d : { B{ "kv_cache_transfer", &s.kv_cache_transfer }, B{ "relay", &s.relay }, B{ "parity", &s.parity },
+			    B{ "catch_up_hint", &s.catch_up_hint }, B{ "slices", &s.slices },
+			    B{ "ask_neighbours", &s.ask_neighbours },
 			    B{ "prompt_checkpoints", &s.prompt_checkpoints } })
 		if (name == d.n) {
 			if (!sw)

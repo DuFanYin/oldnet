@@ -1,7 +1,6 @@
 // Tests of the PLE layer's convolution as one op (model/step/graph.h) against llama.cpp's.
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -14,10 +13,10 @@
 #include <vector>
 
 #include "tests/model/harness.h"
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 #include "ggml-cpu.h"
-#include "layout/layer_costs.h"
+#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
@@ -25,14 +24,13 @@
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
 
-using namespace base;
 using namespace model;
 
 // The PLE layer's convolution as one op (ModelOps::ple_conv) gives the bits of what llama.cpp computes it as, im2col then a
 // BF16 product (the graph it replaced): on values of every size and sign, some that BF16 rounds to even, some
 // subnormal, channel counts no thread count divides, a decode step's T, a chunk's, one of more channels than the op
-// takes at once and one whose channel's inputs are more than it takes at once (CONV_TILE), on 1 and 4 threads
-void test_ple_conv()
+// takes at once and one whose channel's inputs are more than it takes at once (conv_tile), on 1 and 4 threads
+TEST(ple_conv)
 {
 	Hparams hp{};
 	hp.ple_ngram = 3;

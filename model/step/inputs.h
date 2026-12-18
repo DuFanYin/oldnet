@@ -6,7 +6,8 @@
 #include <vector>
 
 #include "ggml.h"
-#include "model/model.h"
+#include "model/kv_cache.h"
+#include "model/tables.h"
 
 namespace model {
 
@@ -47,7 +48,7 @@ void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::v
 
 // The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them
 // over the threads, so the count must be the same
-int kv_cells(const SequenceState &st, int n_end);
+int kv_cells(const KvCache &kv, int n_end);
 
 // RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
 std::vector<int32_t> rope_positions(int n_past, int T);
@@ -58,13 +59,13 @@ std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv);
 // The rows each table is read at in a step of T tokens, the tokens just appended to toks: the tokens
 // for the embeddings, their n-grams for the PLE table (ple_rows)
 struct StepRows {
-	std::vector<int32_t> ids[TAB_N];
+	std::vector<int32_t> ids[tab_n];
 };
-void step_rows(const Hparams &hp, const TableInfo tables[TAB_N], const std::vector<int32_t> &toks, int T,
+void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T,
 	       StepRows &out);
 
 // This node's experts (h's) of every token, of the router's choice (sel, wts: U a token), in the token's order: ids
-// among the node's [mx, T] and weights [1, mx, T], the experts' graph's inputs (IN_LID, IN_LW), mx the most any token
+// among the node's [mx, T] and weights [1, mx, T], the experts' graph's inputs (in_lid, in_lw), mx the most any token
 // has. The rest are padding, with weight 0, which adds nothing: experts the token does not use (a token's ids must
 // differ) that other tokens of the step do, so that the products read no expert for the padding alone. There are
 // enough: the token with mx uses mx of them. Returns mx.

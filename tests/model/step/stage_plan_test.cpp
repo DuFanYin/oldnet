@@ -1,7 +1,6 @@
 // Tests of a stage's plan (model/step/stage_plan.h).
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -14,10 +13,10 @@
 #include <vector>
 
 #include "tests/model/harness.h"
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 #include "ggml-cpu.h"
-#include "layout/layer_costs.h"
+#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
@@ -25,7 +24,6 @@
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
 
-using namespace base;
 using namespace model;
 
 // A stage's plan (stage_plan.h), for every range of a model's 40 layers, the PLE layer at 1, and P 1 to 16: each
@@ -35,7 +33,7 @@ using namespace model;
 // after each but the router and the last, numbered from 0 in order; a subgraph that reads the all-reduce before it (the
 // attention's mix after the PLE share, the mix's inputs) has one, numbered one less than its own (build_subgraph,
 // model/step/subgraph.h)
-void test_stage_plan()
+TEST(stage_plan)
 {
 	Hparams hp{};
 	hp.n_layer = 40;
@@ -53,12 +51,12 @@ void test_stage_plan()
 				std::vector<K> want;
 				std::vector<int> il_of;
 				for (int il = first; il <= last; il++)
-					for (K k : { K::PLE, K::ATTN_MIX, K::ATTN_IN, K::MIXER, K::FFN_MIX, K::FFN_IN, K::ROUTER, K::EXPERTS })
-						if (k != K::PLE || (P > 1 && hp.is_ple(il))) {
+					for (K k : { K::ple, K::attn_mix, K::attn_in, K::mixer, K::ffn_mix, K::ffn_in, K::router, K::experts })
+						if (k != K::ple || (P > 1 && hp.is_ple(il))) {
 							want.push_back(k);
 							il_of.push_back(il);
 						}
-				want.push_back(K::LAST);
+				want.push_back(K::last);
 				il_of.push_back(last);
 				CHECK(plan.subgraphs.size() == want.size());
 				if (plan.subgraphs.size() != want.size())
@@ -67,16 +65,16 @@ void test_stage_plan()
 				for (size_t i = 0; i < want.size(); i++) {
 					const Subgraph &p = plan.subgraphs[i];
 					CHECK(p.kind == want[i] && p.il == il_of[i]);
-					CHECK(p.place == (p.kind == K::LAST ? LAYER_GRAPHS * hp.n_layer : LAYER_GRAPHS * p.il + (int)p.kind));
+					CHECK(p.place == (p.kind == K::last ? layer_graphs * hp.n_layer : layer_graphs * p.il + (int)p.kind));
 					CHECK(i == 0 || p.place > plan.subgraphs[i - 1].place);
-					CHECK(p.opens == (p.kind != K::LAST && (i == 0 || plan.subgraphs[i - 1].il != p.il)));
-					CHECK(p.ple_inline == (P == 1 && p.kind == K::ATTN_MIX && hp.is_ple(p.il)));
-					CHECK(p.ar.has_value() == (p.kind != K::ROUTER && p.kind != K::LAST));
+					CHECK(p.opens == (p.kind != K::last && (i == 0 || plan.subgraphs[i - 1].il != p.il)));
+					CHECK(p.ple_inline == (P == 1 && p.kind == K::attn_mix && hp.is_ple(p.il)));
+					CHECK(p.ar.has_value() == (p.kind != K::router && p.kind != K::last));
 					if (p.ar) {
-						CHECK(p.ar_number == number && plan.allreduces.at(number) == *p.ar);
+						CHECK(p.ar_number == number && alike(plan.allreduces.at(number), *p.ar));
 						number++;
 					}
-					if ((p.kind == K::ATTN_MIX && !p.opens) || p.kind == K::ATTN_IN || p.kind == K::FFN_IN) {
+					if ((p.kind == K::attn_mix && !p.opens) || p.kind == K::attn_in || p.kind == K::ffn_in) {
 						const Subgraph &before = plan.subgraphs.at(i - 1);
 						CHECK(before.ar && before.ar_number + 1 == p.ar_number);
 					}

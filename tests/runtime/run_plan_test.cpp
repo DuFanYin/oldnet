@@ -12,16 +12,14 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "tests/runtime/harness.h"
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -34,13 +32,12 @@
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
-using namespace base;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
 
 // the device's lines: the padding's numbers, its cache (needed with a pad line), its storage
-void test_plan_pad()
+TEST(plan_pad)
 {
 	const std::string dev = "cache_kib 512\n";
 	const std::string pa = plan_with("pad 21.4 21.4 0.4\n" + dev),
@@ -76,7 +73,7 @@ void test_plan_pad()
 	const std::string ps = plan_with("socket_max 4194304 212992\n");
 	const RunPlan c = read_plan(ps);
 	unlink(ps.c_str());
-	CHECK(c.sock.rmem == 4194304 && c.sock.wmem == 212992 && c.sock.said() && !a.sock.said());
+	CHECK(c.dev.sock.rmem == 4194304 && c.dev.sock.wmem == 212992 && c.dev.sock.said() && !a.dev.sock.said());
 	CHECK(plan_refused(plan_with("socket_max 4194304\n")));
 	CHECK(plan_refused(plan_with("socket_max 4194304 0\n")));
 	CHECK(plan_refused(plan_with("socket_max 4194304 4194304 4194304\n")));
@@ -86,7 +83,7 @@ void test_plan_pad()
 // 1200 bytes), not settings
 // a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names
 // it, in its order, a prefix before each; what experiments.run reads
-void test_counts_line()
+TEST(counts_line)
 {
 	Endpoint::EndpointCounts c;
 	c.in_tcp = 1;
@@ -99,7 +96,7 @@ void test_counts_line()
 		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 x_lost_at_buffer=0 x_link_held=0 x_link_wait_most_ns=0 y=3");
 }
 
-void test_plan_network()
+TEST(plan_network)
 {
 	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\npace_link 1\n"), pb = plan_with("");
 	const RunPlan a = read_plan(pa), b = read_plan(pb);

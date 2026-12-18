@@ -30,7 +30,7 @@ std::optional<int64_t> PeerArrivals::made_by(int x, int64_t o)
 	return before;
 }
 
-void PeerArrivals::state_dropped()
+void PeerArrivals::kv_cache_dropped()
 {
 	told_step_ = -1;
 	told_allreduces_ = 0;

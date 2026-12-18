@@ -5,22 +5,22 @@
 
 namespace protocol {
 
-int32_t PeerRecords::top(uint64_t attempt) const
+int32_t PeerRecords::last_stage_progress(uint64_t attempt) const
 {
 	auto it = last_stage_done.find(attempt);
-	return it == last_stage_done.end() ? top_ : std::max(top_, it->second);
+	return it == last_stage_done.end() ? last_stage_watermark_ : std::max(last_stage_watermark_, it->second);
 }
 
 void PeerRecords::attempt_begins(uint64_t attempt)
 {
-	top_ = least_front_ = attempt_start(attempt);
+	last_stage_watermark_ = low_watermark_ = attempt_start(attempt);
 	last_stage_done.erase(last_stage_done.begin(), last_stage_done.lower_bound(attempt));
 }
 
 void PeerRecords::record_in(int x, const PeerStatus &s)
 {
 	peers.insert_or_assign(x, s);
-	if (s.last_stage && s.done != NO_STATE) {
+	if (s.last_stage && s.done != no_step) {
 		auto [it, fresh] = last_stage_done.try_emplace(s.attempt, s.done);
 		it->second = std::max(it->second, s.done);
 	}
@@ -32,18 +32,18 @@ void PeerRecords::forget(int x)
 }
 
 bool PeerRecords::has(int x, const ValueName &n, uint64_t attempt, const Directory &directory, const ValueRoles &r,
-		      const Layout &lay) const
+		      const Layout &layout) const
 {
-	if (!lay.is_node(x) || directory[x].shard < 0)
+	if (!layout.is_node(x) || directory[x].shard < 0)
 		return false;
 	auto p = peers.find(x);
-	if (p == peers.end() || p->second.attempt != attempt || p->second.done == NO_STATE)
+	if (p == peers.end() || p->second.attempt != attempt || p->second.done == no_step)
 		return false;
 	const int32_t q = directory[x].shard;
 	if (!ValueRoles::of_stage_step(n))
 		return false;
 	// (the head's partial sum: the last stage's sum stands for it)
-	return lay.stage(q) == r.made_stage(n) && p->second.done >= n.step;
+	return layout.stage(q) == r.made_stage(n) && p->second.done >= n.step;
 }
 
 }	// namespace protocol

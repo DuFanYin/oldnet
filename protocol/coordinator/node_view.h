@@ -1,7 +1,7 @@
-// What a request's client knows of the nodes and how it asks them (Polling and the view; docs/protocol.md): what it has
+// What a request's coordinator knows of the nodes and how it asks them (Polling and the view; docs/protocol.md): what it has
 // of each node (NodeView), and when it polls each node and whom its polls tell of (PollSchedule). Like a request's
 // things on a node (node_request.h), each holds its own state, which only its methods write, reads what it is given and
-// sends nothing; the client (client.h) calls them, sends and logs. Each reads only those before it here.
+// sends nothing; the coordinator (coordinator.h) calls them, sends and logs. Each reads only those before it here.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -9,26 +9,24 @@
 #include <map>
 #include <vector>
 
-#include "layout/layout.h"
+#include "protocol/layout.h"
 #include "protocol/msg.h"
 #include "protocol/relay.h"
-
-struct ProtocolTest;	// what the protocol's tests set that no event sets as they need it (tests/protocol/harness.h)
 
 namespace protocol {
 
 // what node record r says of the request (nullptr: nothing)
-const RequestStatus *said(const NodeRecord &r, uint32_t req_id);
+const RequestStatus *said(const NodeRecord &r, uint32_t request_id);
 
-struct ViewEntry {		// what the client has of a node
-	NodeRecord rec;		// its newest record
+struct ViewEntry {		// what the coordinator has of a node
+	NodeRecord record;		// its newest record
 	uint64_t t = 0;		// when that was taken (0: none yet)
 	uint32_t poll = 0;	// the latest poll the node answered
 };
 class NodeView;
 
-// What a period decides on (Polling): the newest records of the nodes that are there, by node, as the client has them
-// (NodeView) when it takes the view (now). Whether a node is gone or quiet is answered as of then.
+// What a period decides on (Polling): the newest records of the nodes that are alive, by node, as the coordinator has them
+// (NodeView) when it takes the view (now). Whether a node has failed or is suspect is answered as of then.
 class View {
 public:
 	using Entries = std::map<int, const ViewEntry *>;
@@ -47,11 +45,11 @@ public:
 	const ViewEntry &at(int n) const { return *entries.at(n); }
 	const NodeView &nodes() const { return *nodes_; }
 	uint64_t now() const { return now_; }
-	// node n is gone, or quiet, as of the view (NodeView::gone, quiet)
-	bool gone(int n) const;
-	bool quiet(int n) const;
+	// node n has failed, or is suspect, as of the view (NodeView::failed, suspect)
+	bool failed(int n) const;
+	bool suspect(int n) const;
 
-	void add(int n, const ViewEntry &e) { entries[n] = &e; }	// node n in it, with what the client has of it
+	void add(int n, const ViewEntry &e) { entries[n] = &e; }	// node n in it, with what the coordinator has of it
 	void without(int n) { entries.erase(n); }	// node n left out (Assignments::refresh)
 	void clear() { entries.clear(); }
 
@@ -61,83 +59,82 @@ private:
 	uint64_t now_;
 };
 
-// What the client has of each node: its newest record (one told later in the node's life or in a later life replaces it,
+// What the coordinator has of each node: its newest record (one told later in the node's life or in a later life replaces it,
 // never an older one) and when it last heard of the node: directly, through others (its contact), or from the node's
-// neighbours (ask_neighbours). A node is there while heard of within gone_ms.
+// neighbours (ask_neighbours). A node is alive while heard of within failure_timeout_ms.
 class NodeView {
 public:
-	NodeView(const Layout &l, const Settings &s, uint32_t req_id);
+	NodeView(const Layout &l, const Settings &s, uint32_t request_id);
 
 	const ViewEntry &of(int n) const { return seen[n]; }
 	int32_t shard_of(int n) const { return shard_of_[n]; }	// the shard it was last known on (at first: its home)
-	const Contact &contact(int n) const { return contacts[n]; }	// what the client heard from it, and sent it (relay.h)
+	const Contact &contact(int n) const { return contacts[n]; }	// what the coordinator heard from it, and sent it (relay.h)
 	uint64_t heard_by_neighbours(int n) const { return heard_by_neighbours_[n]; }	// the latest time a node said it heard from it (0: none)
-	uint64_t since() const { return since_; }	// when the client started
+	uint64_t since() const { return since_; }	// when the coordinator started
 
-	// the client starts at t: a node it never heard of is there for gone_ms from then
+	// the coordinator starts at t: a node it never heard of is alive for failure_timeout_ms from then
 	void start(uint64_t t) { since_ = t; }
-	// a message from node n: directly, or passed on by from.via; heard_you: it said it heard the client (HEARD)
+	// a message from node n: directly, or passed on by from.via; heard_you: it said it heard the coordinator (heard_flag)
 	void heard_from(int n, uint64_t now, const ReturnPath &from, bool heard_you) { contacts[n].heard_from(now, from.straight(), heard_you, from.via); }
 	void sent_to(int n, uint64_t now) { contacts[n].sent_to(now); }	// a message to it, directly
 	// a question to n also goes through others now (Contact::relay_due: when it does, that is noted)
-	bool relay_due(int n, uint64_t now) { return contacts[n].relay_due(set, now, since_, !gone(n, now)); }
+	bool relay_due(int n, uint64_t now) { return contacts[n].relay_due(set, now, since_, !failed(n, now)); }
 	void answered(int n, uint32_t poll) { seen[n].poll = std::max(seen[n].poll, poll); }	// its record answers that poll
 	// node n's record, in an answer to a question sent at `asked` (0: not known): what it says of its neighbours, and
-	// the record itself when newer than the one the client has
+	// the record itself when newer than the one the coordinator has
 	void record_in(int n, NodeRecord &&rec, uint64_t asked, uint64_t now);
 
-	// not there: not heard of within gone_ms (Contact::there), by the client or by the node's neighbours
-	// (ask_neighbours); one never heard of is there for gone_ms from the client's start
-	bool gone(int n, uint64_t now) const;
-	// quiet: there, and not heard of for two poll periods, by the client or by the node's neighbours: what its record
-	// says is of an age the client cannot bound; neither relied on nor taken as gone
-	bool quiet(int n, uint64_t now) const;
-	// node x said it heard from node n within gone_ms (ask_neighbours: a question to n goes through those first)
+	// failed: not heard of within failure_timeout_ms (Contact::alive), by the coordinator or by the node's neighbours
+	// (ask_neighbours); one never heard of is alive for failure_timeout_ms from the coordinator's start
+	bool failed(int n, uint64_t now) const;
+	// suspect: alive, and not heard of for two poll periods, by the coordinator or by the node's neighbours: what its record
+	// says is of an age the coordinator cannot bound; neither relied on nor taken as failed
+	bool suspect(int n, uint64_t now) const;
+	// node x said it heard from node n within failure_timeout_ms (ask_neighbours: a question to n goes through those first)
 	bool said_heard(int x, int n, uint64_t now) const;
-	// the client hears n directly (Contact::hears)
+	// the coordinator hears n directly (Contact::hears)
 	bool hears(int n, uint64_t now) const { return contacts[n].hears(set, now); }
 
-	// Polling: the view, the newest record of each node that is there (what it tells of the request: decisions.h)
+	// Polling: the view, the newest record of each node that is alive (what it tells of the request: decisions.h)
 	View view(uint64_t now) const;
 
 private:
-	friend struct ::ProtocolTest;
 	void heard_of(int r, const NeighbourReport &h, uint64_t asked, uint64_t now);
 
-	const Layout &lay;
+	const Layout &layout;
 	const Settings &set;
-	const uint32_t req_id;
+	const uint32_t request_id;
 	std::vector<ViewEntry> seen;		// by node
 	std::vector<int32_t> shard_of_;
 	std::vector<Contact> contacts;
-	std::vector<std::map<int, uint64_t>> hearers;	// by node: the nodes that said they heard from it, and when they
+	std::vector<std::map<int, uint64_t>> heard_by;	// by node: the nodes that said they heard from it, and when they
 							// last did (ask_neighbours)
 	std::vector<uint64_t> heard_by_neighbours_;	// by node: the latest of those times (0: none)
 	uint64_t since_ = 0;
 };
 
-inline bool View::gone(int n) const { return nodes_->gone(n, now_); }
-inline bool View::quiet(int n) const { return nodes_->quiet(n, now_); }
+inline bool View::failed(int n) const { return nodes_->failed(n, now_); }
+inline bool View::suspect(int n) const { return nodes_->suspect(n, now_); }
 
-// When it polls each node (Polling): every poll period, a node gone every 2, 4, 8 ... periods up to backoff_max, every
-// period again once anyone hears it, and in every poll while a pending decision rests on whether it is there (probe);
-// when each of the latest polls went; and whom its polls tell a node of (Tell the holders).
+// When it polls each node (Polling): every poll period, a failed node every 2, 4, 8 ... periods up to backoff_max, every
+// period again once anyone hears it, and in every poll while a pending decision rests on whether it is alive (probe);
+// when each of the latest polls went; and whom its polls tell a node of (Locations).
 class PollSchedule {
 public:
-	static constexpr uint32_t POLLS_KEPT = 64;
+	static constexpr uint32_t polls_kept = 64;
 
-	PollSchedule(const Layout &l, const Settings &s, uint32_t req_id);
+	PollSchedule(const Layout &l, const Settings &s, uint32_t request_id);
 
 	uint32_t poll_no() const { return poll_no_; }	// the latest poll's number (0: none yet)
-	// when poll p went, while it is among the latest POLLS_KEPT (0: not known)
-	uint64_t sent_at(uint32_t p) const { return p <= poll_no_ && poll_no_ - p < POLLS_KEPT ? polled[p % POLLS_KEPT] : 0; }
-	// not there on evidence of a known age: gone, and polled (and asked of) in the latest poll, the one the client
-	// decides on (Polling), without being heard of since. A node gone that the backoff did not poll in it may be back
+	// when poll p went, while it is among the latest polls_kept (0: not known)
+	uint64_t sent_at(uint32_t p) const { return p <= poll_no_ && poll_no_ - p < polls_kept ? polled[p % polls_kept] : 0; }
+	// absent, failed on evidence of a known age: failed, and polled (and asked of) in the latest poll, the one the coordinator
+	// decides on (Polling), without being heard of since. A failed node that the backoff did not poll in it may be back
 	// (a cut or a switch down that ended after its last turn, while the others answered): a decision that would take it
-	// as not there waits; a gone node a pending decision rests on is polled in every poll (probe). Gone as of view v
-	bool absent(int n, const View &v) const { return v.gone(n) && last_probe[n] == poll_no_; }
+	// as failed waits; a failed node a pending decision rests on is polled in every poll (probe). Failed as of view v
+	bool absent(int n, const View &v) const { return v.failed(n) && last_probe[n] == poll_no_; }
 
-	// the client starts: its first period at once
+	// the coordinator starts: its first period at once
 	void start(uint64_t now) { t_poll = now - ms_ns(set.poll_ms); }
 	// a poll period is due now (then it begins)
 	bool period_due(uint64_t now);
@@ -149,22 +146,22 @@ public:
 	void probes_cleared() { std::fill(probe_now.begin(), probe_now.end(), 0); }
 	void probe(int n) { probe_now[n] = 1; }
 
-	// Tell the holders: those to tell node `self` of shard q, with no state of the attempt: the other nodes in view v
+	// Locations: those to tell node `self` of shard q, with no KV cache of the attempt: the other nodes in view v
 	// whose records say they hold q's checkpoint at `step` (the attempt's start), written or not, those that answered
-	// poll `latest` first, HOLDERS_MOST at most
-	std::vector<int> holders_for(int q, int32_t step, int self, const View &v, uint32_t latest) const;
+	// poll `latest` first, locations_most at most
+	std::vector<int> checkpoint_locations(int q, int32_t step, int self, const View &v, uint32_t latest) const;
 
 private:
-	const Layout &lay;
+	const Layout &layout;
 	const Settings &set;
-	const uint32_t req_id;
+	const uint32_t request_id;
 	uint32_t poll_no_ = 0;
-	std::array<uint64_t, POLLS_KEPT> polled{};	// when each of the latest POLLS_KEPT polls went, by number mod POLLS_KEPT
+	std::array<uint64_t, polls_kept> polled{};	// when each of the latest polls_kept polls went, by number mod polls_kept
 	uint64_t t_poll = 0;				// when the latest poll period began
-	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it is gone, the
+	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it has failed, the
 							// poll it is next polled in (backoff_max)
 	std::vector<uint32_t> last_probe;		// by node: the latest poll it was polled (and asked of) in
-	std::vector<char> probe_now;			// by node: a pending decision rests on whether it is there
+	std::vector<char> probe_now;			// by node: a pending decision rests on whether it is alive
 };
 
 }	// namespace protocol

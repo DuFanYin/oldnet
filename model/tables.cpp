@@ -3,27 +3,30 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstring>
+#include <format>
+#include <stdexcept>
+#include <system_error>
 
-#include "base/util.h"
 #include "model/gguf_model.h"
-
-using namespace base;
 
 namespace model {
 
-const char *const TABLE_NAMES[TAB_N] = { "token_embd.weight", "per_layer_token_embd.weight" };
+const char *const table_names[tab_n] = { "token_embd.weight", "per_layer_token_embd.weight" };
 
 TableInfo table_info(const GgufModel &g, TableId t, bool there)
 {
 	TableInfo ti;
 	if (!there)
 		return ti;
-	const TensorInfo &x = g.get(TABLE_NAMES[t]);
+	const TensorInfo &x = g.get(table_names[t]);
 	if (ggml_n_dims(x.meta) != 2)
-		die("%s: a table of rows has 2 dimensions, not %d", TABLE_NAMES[t], ggml_n_dims(x.meta));
+		throw std::runtime_error(std::format("{}: a table of rows has 2 dimensions, not {}", table_names[t],
+		                                     ggml_n_dims(x.meta)));
 	if (x.meta->type != GGML_TYPE_F32 && !ggml_get_type_traits(x.meta->type)->to_float)
-		die("%s: no conversion of %s to floats", TABLE_NAMES[t], ggml_type_name(x.meta->type));
+		throw std::runtime_error(std::format("{}: no conversion of {} to floats", table_names[t],
+		                                     ggml_type_name(x.meta->type)));
 	ti.there = true;
 	ti.type = x.meta->type;
 	ti.row_len = x.meta->ne[0];
@@ -32,8 +35,8 @@ TableInfo table_info(const GgufModel &g, TableId t, bool there)
 	ti.file = x.file;
 	ti.offset = x.offset;
 	if (ti.bytes() != x.nbytes)
-		die("%s: %llu bytes, not %lld rows of %zu", TABLE_NAMES[t], (unsigned long long)x.nbytes, (long long)ti.n_rows,
-		    ti.row_bytes);
+		throw std::runtime_error(std::format("{}: {} bytes, not {} rows of {}", table_names[t], x.nbytes,
+		                                     ti.n_rows, ti.row_bytes));
 	return ti;
 }
 
@@ -45,10 +48,10 @@ void row_to_float(const TableInfo &t, const void *row, float *dst)
 		ggml_get_type_traits(t.type)->to_float(row, dst, t.row_len);
 }
 
-FileRows::FileRows(const std::vector<std::string> &paths_, const TableInfo tables[TAB_N])
+FileRows::FileRows(const std::vector<std::string> &paths_, const TableInfo tables[tab_n])
 	: paths(paths_), fds(paths_.size(), -1)
 {
-	for (int t = 0; t < TAB_N; t++)
+	for (int t = 0; t < tab_n; t++)
 		tab[t] = tables[t];
 }
 
@@ -63,19 +66,22 @@ bool FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 {
 	const TableInfo &ti = tab[t];
 	if (!ti.there)
-		die("FileRows: table %s is not this node's", TABLE_NAMES[t]);
+		throw std::logic_error(std::format("FileRows: table {} is not this node's", table_names[t]));
 	int &fd = fds[ti.file];
 	if (fd < 0 && (fd = open(paths[ti.file].c_str(), O_RDONLY)) < 0)
-		die("cannot open %s", paths[ti.file].c_str());
+		throw std::system_error(errno, std::generic_category(), std::format("cannot open {}", paths[ti.file]));
 	for (size_t i = 0; i < n; i++) {
 		if (ids[i] < 0 || ids[i] >= ti.n_rows)
-			die("%s: row %d of %lld", TABLE_NAMES[t], ids[i], (long long)ti.n_rows);
+			throw std::runtime_error(std::format("{}: row {} of {}", table_names[t], ids[i], ti.n_rows));
 		const uint64_t at = ti.offset + (uint64_t)ids[i] * ti.row_bytes;
 		char *row = dst + i * ti.row_bytes;
 		for (size_t done = 0; done < ti.row_bytes;) {
 			const ssize_t r = pread(fd, row + done, ti.row_bytes - done, (off_t)(at + done));
-			if (r <= 0)
-				die("cannot read %s", paths[ti.file].c_str());
+			if (r < 0)
+				throw std::system_error(errno, std::generic_category(), std::format("cannot read {}",
+				                                                                    paths[ti.file]));
+			if (r == 0)	// the file ends before the row
+				throw std::runtime_error(std::format("cannot read {}", paths[ti.file]));
 			done += (size_t)r;
 		}
 	}

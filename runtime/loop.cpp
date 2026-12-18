@@ -9,18 +9,20 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <format>
+#include <stdexcept>
+#include <system_error>
 
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 
-using namespace base;
+using namespace device;
 using namespace protocol;
 
 namespace runtime {
 
 namespace {
 
-constexpr int MAX_EVENTS = 256;
+constexpr int max_events = 256;
 
 // the epoll's data of the loop's own descriptors (gen 0) and of a socket (its gen, never 0)
 uint64_t key(uint32_t gen, int fd) { return (uint64_t)gen << 32 | (uint32_t)fd; }
@@ -32,12 +34,12 @@ Loop::Loop()
 	ep = epoll_create1(EPOLL_CLOEXEC);
 	efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (ep < 0 || efd < 0)
-		die("the loop: %s", strerror(errno));
+		throw std::system_error(errno, std::generic_category(), "the loop");
 	epoll_event e{};
 	e.events = EPOLLIN | EPOLLET;
 	e.data.u64 = key(0, efd);
 	if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &e) != 0)
-		die("the loop: %s", strerror(errno));
+		throw std::system_error(errno, std::generic_category(), "the loop");
 }
 
 Loop::~Loop()
@@ -64,12 +66,12 @@ void Loop::on_signal(std::function<void(int)> f)
 	pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
 	sfd = signalfd(-1, &blocked, SFD_NONBLOCK | SFD_CLOEXEC);
 	if (sfd < 0)
-		die("the loop: signalfd: %s", strerror(errno));
+		throw std::system_error(errno, std::generic_category(), "the loop: signalfd");
 	epoll_event e{};
 	e.events = EPOLLIN | EPOLLET;
 	e.data.u64 = key(0, sfd);
 	if (epoll_ctl(ep, EPOLL_CTL_ADD, sfd, &e) != 0)
-		die("the loop: %s", strerror(errno));
+		throw std::system_error(errno, std::generic_category(), "the loop");
 	signal_f = std::move(f);
 }
 
@@ -81,7 +83,7 @@ void Loop::add(int fd)
 	e.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
 	e.data.u64 = key(f.gen, fd);
 	if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e) != 0)
-		die("the loop: adding socket %d: %s", fd, strerror(errno));
+		throw std::system_error(errno, std::generic_category(), std::format("the loop: adding socket {}", fd));
 }
 
 void Loop::remove(int fd)
@@ -103,7 +105,7 @@ LoopAwait Loop::wait(const LoopWatch &w)
 	auto added = [&](int fd) -> LoopFd & {
 		auto it = fds.find(fd);
 		if (it == fds.end())
-			die("the loop: a wait for socket %d, not added", fd);
+			throw std::logic_error(std::format("the loop: a wait for socket {}, not added", fd));
 		return it->second;
 	};
 	// A socket's reader waits for it again and again: its last wait, which nothing but what this wait is for holds any
@@ -156,17 +158,17 @@ void Loop::ready_now(const std::shared_ptr<LoopWait> &w)
 // waits for events until `until` (0: does not wait), and handles what came
 void Loop::pass(uint64_t until)
 {
-	epoll_event evs[MAX_EVENTS];
-	uint64_t now = now_ns();
+	epoll_event evs[max_events];
+	uint64_t now = device_ns();
 	timespec ts{ 0, 0 };
 	if (until > now) {
-		const uint64_t h = base::host_span(until - now);	// the device's time, as the kernel waits it
+		const uint64_t h = device::host_span(until - now);	// the device's time, as the kernel waits it
 		ts = { (time_t)(h / 1000000000ULL), (long)(h % 1000000000ULL) };
 	}
-	int n = epoll_pwait2(ep, evs, MAX_EVENTS, &ts, nullptr);
+	int n = epoll_pwait2(ep, evs, max_events, &ts, nullptr);
 	if (n < 0) {
 		if (errno != EINTR)
-			die("the loop: epoll: %s", strerror(errno));
+			throw std::system_error(errno, std::generic_category(), "the loop: epoll");
 		n = 0;
 	}
 	std::vector<int> sigs;
@@ -195,12 +197,12 @@ void Loop::pass(uint64_t until)
 			wake(f.wr, false);
 	}
 	// The time once, then once after each handler: how long each held the thread (held) is the time between
-	now = now_ns();
+	now = device_ns();
 	for (; !timers.empty() && timers.top().t <= now; timers.pop())
 		wake(timers.top().w, true);
 	uint64_t t = now;
 	auto handled = [&] {
-		const uint64_t e = now_ns();
+		const uint64_t e = device_ns();
 		held(e - t, false);
 		t = e;
 	};
@@ -243,7 +245,7 @@ void Loop::pass(uint64_t until)
 void Loop::run(uint64_t every, const std::function<void()> &tick)
 {
 	stopped = false;
-	uint64_t next = now_ns() + every;
+	uint64_t next = device_ns() + every;
 	while (!stopped) {
 		uint64_t until = next;
 		if (!timers.empty())
@@ -253,9 +255,9 @@ void Loop::run(uint64_t every, const std::function<void()> &tick)
 		if (!ready.empty() || any_posted.load(std::memory_order_acquire))
 			until = 0;
 		pass(until);
-		if (const uint64_t t = now_ns(); !stopped && t >= next) {
+		if (const uint64_t t = device_ns(); !stopped && t >= next) {
 			tick();
-			const uint64_t e = now_ns();
+			const uint64_t e = device_ns();
 			held(e - t, true);
 			next = e + every;
 		}
@@ -264,11 +266,9 @@ void Loop::run(uint64_t every, const std::function<void()> &tick)
 
 void Loop::log_slow(const std::string &who, std::function<void(const std::string &)> log)
 {
-	slow_ns = SLOW_NS;
+	slow_ns = slow_event_ns;
 	on_slow = [who, log = std::move(log)](uint64_t ns, bool tick) {
-		char buf[96];
-		snprintf(buf, sizeof(buf), "the loop's thread held %.3f s by one %s", ns / 1e9, tick ? "tick" : "event");
-		log(who + buf);
+		log(who + std::format("the loop's thread held {:.3f} s by one {}", ns / 1e9, tick ? "tick" : "event"));
 	};
 }
 

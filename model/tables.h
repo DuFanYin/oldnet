@@ -15,8 +15,8 @@ namespace model {
 
 struct GgufModel;
 
-enum TableId { TAB_EMBD, TAB_PLE, TAB_N };
-extern const char *const TABLE_NAMES[TAB_N];	// their tensors in the model's files
+enum TableId { tab_embd, tab_ple, tab_n };
+extern const char *const table_names[tab_n];	// their tensors in the model's files
 
 struct TableInfo {
 	bool there = false;		// this node reads it
@@ -45,14 +45,14 @@ struct RowSource {
 // Rows read from the model's files (pread, a read a row): model-check, and a node whose storage holds the
 // tables (the model's files stand for it)
 struct FileRows : RowSource {
-	FileRows(const std::vector<std::string> &paths, const TableInfo tables[TAB_N]);
+	FileRows(const std::vector<std::string> &paths, const TableInfo tables[tab_n]);
 	~FileRows() override;
 	bool read(TableId t, const int32_t *ids, size_t n, char *dst) override;
 
 private:
 	std::vector<std::string> paths;
 	std::vector<int> fds;
-	TableInfo tab[TAB_N];
+	TableInfo tab[tab_n];
 };
 
 }	// namespace model

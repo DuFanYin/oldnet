@@ -14,10 +14,10 @@
 #include <vector>
 
 #include "tests/model/harness.h"
-#include "base/clock.h"
-#include "device/pad.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
 #include "ggml-cpu.h"
-#include "layout/layer_costs.h"
+#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
@@ -25,7 +25,6 @@
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
 
-using namespace base;
 using namespace model;
 
 // a step of T tokens of layers 0-0, with the tokens; n_kv, n_pool: an attention layer's
@@ -34,14 +33,14 @@ static StepShape shape(int T, int n_kv = 0, int n_pool = 0)
 	return StepShape{ 0, 0, true, T, n_kv, n_pool };
 }
 
-static GraphKey key(const SequenceState &st, const StepShape &sh, int place)
+static GraphKey key(const KvCache &st, const StepShape &sh, int place)
 {
 	return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, 0, place, 0, 0 };
 }
 
 // a graph of `bytes` for st at place, given the cache to keep as Runner::graph gives one it has built: whether
 // it is kept
-static bool keep(GraphCache &c, const SequenceState &st, const StepShape &sh, int place, size_t bytes)
+static bool keep(GraphCache &c, const KvCache &st, const StepShape &sh, int place, size_t bytes)
 {
 	auto b = std::make_unique<BuiltGraph>();
 	b->bytes = bytes;
@@ -50,18 +49,18 @@ static bool keep(GraphCache &c, const SequenceState &st, const StepShape &sh, in
 }
 
 // the graphs kept for st
-static size_t kept(const GraphCache &c, const SequenceState &st)
+static size_t kept(const GraphCache &c, const KvCache &st)
 {
 	size_t n = 0;
 	for (const auto &[k, b] : c.graphs)
-		n += k.state == st.id;
+		n += k.kv_cache == st.id;
 	return n;
 }
 
 // A step of st of shape sh with n graphs of `bytes` each, as Runner::step goes: a graph kept for its place
 // is run again, any other is built, and given the cache to keep if the step keeps its graphs. Returns whether
 // it keeps them (as it begins).
-static bool step(GraphCache &c, SequenceState &st, const StepShape &sh, bool again, int n, size_t bytes)
+static bool step(GraphCache &c, KvCache &st, const StepShape &sh, bool again, int n, size_t bytes)
 {
 	const bool keeps = c.begin(st, sh, true, again);
 	for (int place = 0; place < n; place++)
@@ -71,19 +70,19 @@ static bool step(GraphCache &c, SequenceState &st, const StepShape &sh, bool aga
 	return keeps;
 }
 
-// Over the cap, room is made from the states idle since the asking state's step before, the least
+// Over the cap, room is made from the KV caches idle since the asking state's step before, the least
 // recently stepped first; never from one stepped since, nor from one whose step is under way.
-void test_cache_room()
+TEST(cache_room)
 {
 	GraphCache c;
 	c.cap = 100;
-	SequenceState a, b, x, d;
+	KvCache a, b, x, d;
 	a.id = 1, b.id = 2, x.id = 3, d.id = 4;
 	CHECK(step(c, a, shape(1), true, 1, 30));
 	CHECK(step(c, b, shape(1), true, 1, 30));
 	CHECK(step(c, x, shape(1), true, 1, 30));
 	CHECK(c.stats.bytes == 90 && c.stats.kept == 3);
-	// d's first step: no state is idle since its step before (it has none), so it makes no room, and does
+	// d's first step: no KV cache is idle since its step before (it has none), so it makes no room, and does
 	// not fit
 	CHECK(!step(c, d, shape(1), true, 1, 30));
 	CHECK(kept(c, a) == 1 && kept(c, b) == 1 && kept(c, x) == 1 && kept(c, d) == 0);
@@ -96,10 +95,10 @@ void test_cache_room()
 	CHECK(kept(c, a) == 1 && kept(c, b) == 0 && kept(c, x) == 1 && kept(c, d) == 1);
 	CHECK(c.stats.evicted == 1 && c.stats.bytes == 90 && c.stats.kept == 3);
 
-	// a state whose step is under way is not evicted, though it stepped longest ago
+	// a KV cache whose step is under way is not evicted, though it stepped longest ago
 	GraphCache u;
 	u.cap = 70;
-	SequenceState p, q, r;
+	KvCache p, q, r;
 	p.id = 1, q.id = 2, r.id = 3;
 	CHECK(u.begin(p, shape(1), true, true));	// p's step under way: it waits in an all-reduce
 	CHECK(keep(u, p, shape(1), 0, 30));
@@ -109,11 +108,11 @@ void test_cache_room()
 	CHECK(kept(u, p) == 1 && kept(u, q) == 0 && kept(u, r) == 1);
 	u.end(p.id);
 
-	// a graph kept within a step (its state's graphs grow: more experts a token) makes room as a step
+	// a graph kept within a step (its KV cache's graphs grow: more experts a token) makes room as a step
 	// begins does
 	GraphCache g;
 	g.cap = 100;
-	SequenceState e, f;
+	KvCache e, f;
 	e.id = 1, f.id = 2;
 	CHECK(step(g, e, shape(1), true, 1, 50));
 	CHECK(step(g, f, shape(1), true, 1, 40));
@@ -123,12 +122,12 @@ void test_cache_room()
 	CHECK(kept(g, e) == 0 && kept(g, f) == 2 && g.stats.evicted == 1 && g.stats.bytes == 70);
 }
 
-// A state keeps only graphs of its latest shape: when any of the shape changes, its graphs go (not
+// A KV cache keeps only graphs of its latest shape: when any of the shape changes, its graphs go (not
 // evicted: they would not come back) and it keeps the new shape's.
-void test_cache_latest_shape()
+TEST(cache_latest_shape)
 {
 	GraphCache c;
-	SequenceState a;
+	KvCache a;
 	a.id = 1;
 	const StepShape s0{ 0, 3, true, 1, 256, 2 };
 	CHECK(step(c, a, s0, true, 2, 10));
@@ -154,13 +153,13 @@ void test_cache_latest_shape()
 	CHECK(c.stats.evicted == 0 && c.stats.again == 2);
 }
 
-// Once one state's graphs of a kind (decode steps, chunks) were over the cap alone, no state keeps that
+// Once one KV cache's graphs of a kind (decode steps, chunks) were over the cap alone, no KV cache keeps that
 // kind, and none makes room for it; the other kind is still kept.
-void test_cache_over_alone()
+TEST(cache_over_alone)
 {
 	GraphCache c;
 	c.cap = 100;
-	SequenceState a, b, x;
+	KvCache a, b, x;
 	a.id = 1, b.id = 2, x.id = 3;
 	CHECK(step(c, x, shape(8), true, 1, 10));	// a chunk's graphs
 	// a's decode graphs, measured within its step: over the cap alone, the second not kept
@@ -183,13 +182,13 @@ void test_cache_over_alone()
 
 // The cap holds from a kind's first step on: a graph that does not fit beside what is kept is not kept, nor
 // is the rest of its step's (a kept graph reads what the one before it carries), and what is kept is never
-// over the cap. The state is counted at what its graphs would have taken with it: at its next step, and for
+// over the cap. The KV cache is counted at what its graphs would have taken with it: at its next step, and for
 // the kind's most.
-void test_cache_cap_held()
+TEST(cache_cap_held)
 {
 	GraphCache c;
 	c.cap = 100;
-	SequenceState a, b;
+	KvCache a, b;
 	a.id = 1, b.id = 2;
 	// a's first decode step, of graphs of 30, 40, 50 and 10: the third does not fit (120), and the fourth,
 	// which would (80), is not kept either
@@ -210,7 +209,7 @@ void test_cache_cap_held()
 	// within the cap alone, not beside another state's graphs that cannot go
 	GraphCache u;
 	u.cap = 100;
-	SequenceState p, q;
+	KvCache p, q;
 	p.id = 1, q.id = 2;
 	CHECK(u.begin(p, shape(8), true, true));	// p's chunk graphs, its step under way
 	CHECK(keep(u, p, shape(8), 0, 60));
@@ -227,22 +226,22 @@ void test_cache_cap_held()
 	CHECK(kept(u, q) == 2 && kept(u, p) == 0 && u.stats.evicted == 2 && u.stats.bytes == 60 && u.stats.most == 90);
 }
 
-// When a state goes, its graphs go; when the cache goes first, the state is no longer watched.
-void test_cache_state_goes()
+// When a KV cache goes, its graphs go; when the cache goes first, the KV cache is no longer watched.
+TEST(cache_state_goes)
 {
-	SequenceState s;
+	KvCache s;
 	s.id = 3;
 	{
 		GraphCache c;
-		SequenceState a;
+		KvCache a;
 		a.id = 1;
-		auto b = std::make_unique<SequenceState>();
+		auto b = std::make_unique<KvCache>();
 		b->id = 2;
 		CHECK(step(c, a, shape(1), true, 2, 10));
 		CHECK(step(c, *b, shape(1), true, 3, 10));
 		CHECK(b->watch == &c && c.stats.kept == 5);
 		b.reset();
-		CHECK(c.states.count(2) == 0 && c.stats.kept == 2 && c.stats.bytes == 20 && c.stats.evicted == 0);
+		CHECK(c.kv_caches.count(2) == 0 && c.stats.kept == 2 && c.stats.bytes == 20 && c.stats.evicted == 0);
 		CHECK(kept(c, a) == 2);
 		CHECK(step(c, s, shape(1), true, 1, 10));
 		CHECK(s.watch == &c);
@@ -250,13 +249,13 @@ void test_cache_state_goes()
 	CHECK(s.watch == nullptr);
 }
 
-// A step keeps its graphs only when its state's next step is of as many tokens (again), or when its state
+// A step keeps its graphs only when its KV cache's next step is of as many tokens (again), or when its KV cache
 // keeps graphs of its shape (the step before was of its length: it runs them, and keeps any it builds
 // beside them); and only if the caller lets it and the cap is not 0.
-void test_cache_again()
+TEST(cache_again)
 {
 	GraphCache c;
-	SequenceState a;
+	KvCache a;
 	a.id = 1;
 	CHECK(!step(c, a, shape(8), false, 2, 10));	// a prompt's last chunk, the first
 	CHECK(kept(c, a) == 0);

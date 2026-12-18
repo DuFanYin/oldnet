@@ -1,4 +1,4 @@
-// What the runtime's tests (tests/runtime/main.cpp) share: CHECK, and the fixtures of several files' tests.
+// What the runtime's tests share: the fixtures of several files' tests.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -10,18 +10,18 @@
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
+#include <print>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -33,24 +33,13 @@
 #include "runtime/node/fetch.h"
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
+#include "tests/check.h"
 
-using namespace base;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
 
-inline int failed = 0;
-
-#define CHECK(c)                                                              \
-	do {                                                                  \
-		if (!(c)) {                                                   \
-			printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #c); \
-			failed++;                                             \
-			return;                                               \
-		}                                                             \
-	} while (0)
-
-inline const std::string LO = "127.0.0.1";
+inline const std::string lo = "127.0.0.1";
 
 inline auto never = [] { return false; };
 
@@ -70,7 +59,7 @@ inline int free_port()
 		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		socklen_t n = sizeof(a);
 		if (fd < 0 || bind(fd, (sockaddr *)&a, n) != 0 || getsockname(fd, (sockaddr *)&a, &n) != 0)
-			die("no port: %s", strerror(errno));
+			throw std::system_error(errno, std::generic_category(), "no port");
 		const int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 		const bool udp_free = u >= 0 && bind(u, (sockaddr *)&a, n) == 0;
 		close(u);
@@ -79,7 +68,7 @@ inline int free_port()
 	}
 }
 
-inline double since(uint64_t t0) { return (now_ns() - t0) / 1e9; }
+inline double since(uint64_t t0) { return (device::device_ns() - t0) / 1e9; }
 
 // the storage's checkpoints (disk_storage.h): written by a thread of their own, read from memory until then
 // a run's directory, gone with the test (declared before the stores in it)
@@ -106,43 +95,39 @@ inline std::string plan_with(const std::string &lines)
 	return path;
 }
 
-// read_plan(path) ends the program (die) or not, in a child
+// whether read_plan refuses the plan at path (throws a runtime_error); the file is removed
 inline bool plan_refused(const std::string &path)
 {
-	fflush(stdout);		// the child's exit would write what is buffered again
-	const pid_t pid = fork();
-	if (pid == 0) {
-		if (!freopen("/dev/null", "w", stderr))
-			_exit(2);
+	bool refused = false;
+	try {
 		read_plan(path);
-		_exit(0);
+	} catch (const std::runtime_error &) {
+		refused = true;
 	}
-	int st = 0;
-	waitpid(pid, &st, 0);
 	unlink(path.c_str());
-	return !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	return refused;
 }
 
 // a plan of a node at each port, in order (a layout of as many: endpoint k at ports[k])
 inline RunPlan plan_of(const std::vector<int> &ports)
 {
 	RunPlan p;
-	p.lay.N = (int)ports.size();
+	p.layout.N = (int)ports.size();
 	for (int pt : ports)
-		p.addr.push_back({ LO, pt });
+		p.addr.push_back({ lo, pt });
 	return p;
 }
 
 // the loop run until done() or s seconds: whether done
 inline bool run_until(Loop &loop, double s, const std::function<bool()> &done)
 {
-	const uint64_t end = now_ns() + (uint64_t)(s * 1e9);
+	const uint64_t end = device::device_ns() + (uint64_t)(s * 1e9);
 	bool ok = false;
 	loop.run(1000000, [&] {
 		if (done()) {
 			ok = true;
 			loop.stop();
-		} else if (now_ns() > end)
+		} else if (device::device_ns() > end)
 			loop.stop();
 	});
 	return ok;
@@ -150,7 +135,7 @@ inline bool run_until(Loop &loop, double s, const std::function<bool()> &done)
 
 inline Msg numbered(int k, size_t bytes)
 {
-	Msg m = make_msg(1, (uint32_t)k, 0, 0, 0);
+	Msg m = make_msg(MsgKind{ 1 }, (uint32_t)k, 0, 0, 0);
 	m.data.resize(bytes);
 	for (size_t i = 0; i < bytes; i++)
 		m.data[i] = (char)(k * 31 + i * 7);
@@ -159,7 +144,7 @@ inline Msg numbered(int k, size_t bytes)
 
 inline bool intact(const Msg &m, int k, size_t bytes)
 {
-	if (m.h.req_id != (uint32_t)k || m.data.size() != bytes || m.h.bytes != bytes)
+	if (m.h.request_id != (uint32_t)k || m.data.size() != bytes || m.h.bytes != bytes)
 		return false;
 	for (size_t i = 0; i < bytes; i++)
 		if (m.data[i] != (char)(k * 31 + i * 7))

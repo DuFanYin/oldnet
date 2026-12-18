@@ -1,0 +1,36 @@
+# Nodes broken on purpose: every all-reduce's sum, but the head's, one unit in the last place up. tests/check.sh --local
+# builds the nodes with it, and the run must fail: its tokens are not the reference's.
+--- a/runtime/node/compute.cpp
++++ b/runtime/node/compute.cpp
+@@ -1,6 +1,7 @@
+ #include "runtime/node/compute.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstdarg>
+ #include <cstring>
+ 
+@@ -383,6 +384,11 @@
+ {
+ 	std::string why;
+ 	std::vector<char> s = reduce_floats(slices, added, why);
++	if (s.size() >= added) {	// broken: every word of the sum one unit in the last place up
++		float *v = (float *)(s.data() + s.size() - added);
++		for (size_t i = 0; i < added / sizeof(float); i++)
++			v[i] = nextafterf(v[i], INFINITY);
++	}
+ 	if (s.empty())
+ 		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id, j.step, allreduce, why);
+ 	return s;
+@@ -397,6 +403,11 @@
+ 	std::vector<std::vector<char>> &parts = given.in.parts;
+ 	std::string why;
+ 	std::vector<char> s = head ? argmax_of(parts, why) : reduce_floats(parts, given.added, why);
++	if (!head && s.size() >= given.added) {	// broken: every word of the sum one unit in the last place up
++		float *v = (float *)(s.data() + s.size() - given.added);
++		for (size_t i = 0; i < given.added / sizeof(float); i++)
++			v[i] = nextafterf(v[i], INFINITY);
++	}
+ 	if (s.empty()) {
+ 		logf("WRONG: request {} step {} all-reduce {}: {}", c.id, j.step, allreduce, why);
+ 		return s;

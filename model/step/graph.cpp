@@ -4,12 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <vector>
 
-#include "base/util.h"
 #include "ggml-cpu.h"
-
-using namespace base;
 
 namespace model {
 
@@ -66,17 +64,11 @@ static void hc_pre_rows(ggml_tensor *dst, int ith, int nth, void *)
 
 // The PLE layer's convolution (ModelOps::ple_conv): dst [C, T] of x [L, C] (a channel's history and its T new values in a
 // row, L = T + d (K - 1)) and the kernel w [K, C] (BF16), dst[c, t] = sum over k < K of w[k, c] x[t + k d, c]; the
-// dilation d in userdata. llama.cpp computes it as im2col, then a product of K-long rows for every channel and
-// position, in which ggml makes each input BF16 (the type's from_float, called here too) and takes each output's dot
-// product of the kernel's row and those K inputs (ggml_vec_dot_bf16, whose SIMD loops take 32 or 64 at a time on
-// x86: at K < 32 its scalar loop alone, each product of two BF16 values made in float and summed in double from 0,
-// in k's order): the same arithmetic in the same order, so the same bits (model-tests checks them against ggml's).
-// ggml's time went to the product's work a row, C x T rows of one dot product each (docs/compute.md). It holds no
-// memory but its stack: inputs are made BF16 and back CONV_TILE at a time (each value alone: the same bits however
-// many at once), so what a step holds is its graphs' buffers (layout/layer_costs.h counts them). A channel's inputs are
-// its row of x, the rows one after another: as many whole rows as a tile holds at once (a step's: 10 to 17 inputs a
-// channel, so 240 to 256 channels a call), or a channel's row a tile of positions at a time if it is longer.
-constexpr int64_t CONV_TILE = 4096;
+// dilation d in userdata. llama.cpp's arithmetic in its order (each input made BF16, each product of two BF16 values
+// made in float and summed in double from 0, in k's order, as ggml_vec_dot_bf16's scalar loop at K < 32), so the same
+// bits (model-tests checks them against ggml's). It holds no memory but its stack: inputs are made BF16 and back
+// conv_tile at a time, as many of a channel's whole rows of x as a tile holds, or a row a tile at a time if longer.
+constexpr int64_t conv_tile = 4096;
 __attribute__((optimize("fp-contract=off"))) static void ple_conv_rows(ggml_tensor *dst, int ith, int nth, void *ud)
 {
 	const ggml_tensor *x = dst->src[0], *w = dst->src[1];
@@ -84,14 +76,14 @@ __attribute__((optimize("fp-contract=off"))) static void ple_conv_rows(ggml_tens
 	const int64_t span = d * (K - 1);	// the inputs an output reaches beyond its own position
 	GGML_ASSERT(x->type == GGML_TYPE_F32 && w->type == GGML_TYPE_BF16 && dst->type == GGML_TYPE_F32);
 	GGML_ASSERT(ggml_is_contiguous(x) && ggml_is_contiguous(w) && ggml_is_contiguous(dst));
-	GGML_ASSERT(x->ne[1] == C && dst->ne[0] == C && L == T + span && K <= 16 && span < CONV_TILE);
+	GGML_ASSERT(x->ne[1] == C && dst->ne[0] == C && L == T + span && K <= 16 && span < conv_tile);
 	const int64_t c0 = C * ith / nth, c1 = C * (ith + 1) / nth;
-	const bool rows = L <= CONV_TILE;	// whole rows at a time
-	const int64_t g = rows ? std::min(CONV_TILE / L, CONV_TILE / K) : 1;	// channels at a time
-	const int64_t tile = rows ? T : CONV_TILE - span;			// a channel's outputs at a time
+	const bool rows = L <= conv_tile;	// whole rows at a time
+	const int64_t g = rows ? std::min(conv_tile / L, conv_tile / K) : 1;	// channels at a time
+	const int64_t tile = rows ? T : conv_tile - span;			// a channel's outputs at a time
 	const auto to_bf16 = ggml_get_type_traits_cpu(GGML_TYPE_BF16)->from_float;
-	ggml_bf16_t xb[CONV_TILE];
-	float xf[CONV_TILE], wf[CONV_TILE];
+	ggml_bf16_t xb[conv_tile];
+	float xf[conv_tile], wf[conv_tile];
 	float *out = (float *)dst->data;
 	for (int64_t cg = c0; cg < c1; cg += g) {
 		const int64_t ng = std::min(g, c1 - cg);
@@ -123,7 +115,7 @@ __attribute__((optimize("fp-contract=off"))) static void ple_conv_rows(ggml_tens
 ggml_tensor *ModelOps::probe(ggml_tensor *t, const char *name, int il)
 {
 	if (probes) {
-		std::string n = il >= 0 ? strf("%s-%d", name, il) : std::string(name);
+		std::string n = il >= 0 ? std::format("{}-{}", name, il) : std::string(name);
 		ggml_tensor *keep = t->view_src ? ggml_cont(ctx, t) : t;
 		ggml_set_name(keep, n.c_str());
 		ggml_set_output(keep);
@@ -262,8 +254,8 @@ ggml_tensor *ModelOps::l2norm(ggml_tensor *x)
 	return ggml_scale(ctx, ggml_rms_norm(ctx, x, hp.eps / n), 1.0f / sqrtf(n));
 }
 
-// [state_cols, C] history + this step's [C, T] (as x, possibly a view) -> [state_cols + T, C];
-// the last state_cols columns go back into the state
+// [cols, C] history + this step's [C, T] (as x, possibly a view) -> [cols + T, C];
+// the last cols columns go back into the KV cache
 ggml_tensor *ModelOps::with_history(ggml_tensor *state, ggml_tensor *x3, std::vector<ggml_tensor *> &stores)
 {
 	const int64_t cols = state->ne[0], C = state->ne[1];
@@ -289,11 +281,11 @@ ModelOps::DeltaNetInputs ModelOps::deltanet_in(const LayerWeights &l, ggml_tenso
 	return { qkv3, z, g, beta };
 }
 
-ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, SequenceState &st, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
+ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, KvCache &kv, int il, ggml_tensor *qkv3, ggml_tensor *g, ggml_tensor *beta,
 			       std::vector<ggml_tensor *> &stores)
 {
 	const int S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
-	ggml_tensor *conv_in = with_history(st.conv[il], qkv3, stores);
+	ggml_tensor *conv_in = with_history(kv.conv[il], qkv3, stores);
 	ggml_tensor *co = probe(ggml_silu(ctx, ggml_ssm_conv(ctx, conv_in, l.conv1d)), "conv_output_silu", il);
 	const size_t nb1 = ggml_row_size(co->type, qkv);
 	ggml_tensor *q = ggml_view_4d(ctx, co, S, Hk, T, 1, ggml_row_size(co->type, S), nb1, nb1 * T, 0);
@@ -303,7 +295,7 @@ ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, SequenceState &st, 
 				      ggml_row_size(co->type, 2 * S * Hk));
 	q = probe(l2norm(q), "q_conv_predelta", il);
 	k = probe(l2norm(k), "k_conv_predelta", il);
-	ggml_tensor *s4 = ggml_reshape_4d(ctx, st.ssm[il], S, S, Hv, 1);
+	ggml_tensor *s4 = ggml_reshape_4d(ctx, kv.ssm[il], S, S, Hv, 1);
 	ggml_tensor *r = ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, s4, nullptr, nullptr, nullptr, nullptr, false);
 	ggml_tensor *o = ggml_view_4d(ctx, r, S, Hv, T, 1, ggml_row_size(r->type, S), ggml_row_size(r->type, S * Hv),
 				      ggml_row_size(r->type, S * Hv * T), 0);
@@ -314,11 +306,11 @@ ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, SequenceState &st, 
 	return o;
 }
 
-ggml_tensor *ModelOps::deltanet(const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores)
+ggml_tensor *ModelOps::deltanet(const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, std::vector<ggml_tensor *> &stores)
 {
 	const int S = hp.ssm_state, Hv = hp.ssm_vheads;
 	const DeltaNetInputs d = deltanet_in(l, x, il);
-	ggml_tensor *o = deltanet_recur(l, st, il, d.qkv3, d.g, d.beta, stores);
+	ggml_tensor *o = deltanet_recur(l, kv, il, d.qkv3, d.g, d.beta, stores);
 	ggml_tensor *z4 = ggml_view_4d(ctx, d.z, S, Hv, T, 1, ggml_row_size(d.z->type, S), d.z->nb[1], d.z->nb[1] * T, 0);
 	ggml_tensor *on = ggml_mul(ctx, norm(o, l.ssm_norm), ggml_sigmoid(ctx, z4));
 	ggml_tensor *fo = probe(ggml_reshape_2d(ctx, on, S * Hv, T), "final_output", il);
@@ -336,14 +328,14 @@ ggml_tensor *ModelOps::rope(ggml_tensor *x, ggml_tensor *pos)
 // block of kpool cells wholly at or before the token with a pooled key, the top qsa_budget /
 // kpool blocks and the token's incomplete block stay (0), the rest is -inf. The raw keys and the
 // pooled keys are kept in f16, as in llama.cpp's indexer cache.
-ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, ggml_tensor *pos,
+ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, ggml_tensor *pos,
 		      const QsaInputs &qi, int n_kv)
 {
 	const int D = hp.idx_dim, H = hp.idx_heads, kp = hp.kpool;
 	ggml_tensor *k_raw = probe(ggml_mul_mat(ctx, l.idx_k, x), "indexer_k_raw", il);	// [D, T]
-	ggml_tensor *raw = ggml_set_rows(ctx, st.idx_raw[il], k_raw, qi.k_idxs);	// reads below go through it
+	ggml_tensor *raw = ggml_set_rows(ctx, kv.idx_raw[il], k_raw, qi.k_idxs);	// reads below go through it
 	ggml_build_forward_expand(gf, raw);
-	ggml_tensor *pool = st.idx_pool[il];
+	ggml_tensor *pool = kv.idx_pool[il];
 	if (qi.n_new > 0) {	// pool the blocks this step completes: mean, norm, rope at the first member
 		ggml_tensor *rows = ggml_reshape_3d(ctx, ggml_get_rows(ctx, raw, qi.new_cells), D, kp, qi.n_new);
 		ggml_tensor *sum = nullptr;
@@ -368,12 +360,12 @@ ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, Sequence
 }
 
 // QSA (or, for a layer without an indexer, causal attention with `mask`) over n_kv cells
-ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, SequenceState &st, int il, ggml_tensor *x, ggml_tensor *pos,
+ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, KvCache &kv, int il, ggml_tensor *x, ggml_tensor *pos,
 		       ggml_tensor *mask, ggml_tensor *kv_idx, int n_kv, const QsaInputs &qi)
 {
 	const int D = hp.head_dim, H = hp.n_head, Hkv = hp.n_head_kv;
 	if (hp.is_qsa(il))
-		mask = qsa_mask(gf, l, st, il, x, pos, qi, n_kv);
+		mask = qsa_mask(gf, l, kv, il, x, pos, qi, n_kv);
 	ggml_tensor *qg = ggml_mul_mat(ctx, l.wq, x);					// [2*D*H, T]
 	const size_t es = ggml_element_size(qg);
 	ggml_tensor *q = ggml_view_3d(ctx, qg, D, H, T, es * D * 2, es * D * 2 * H, 0);
@@ -384,27 +376,27 @@ ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, Sequenc
 	q = probe(rope(q, pos), "Qcur", il);
 	k = probe(rope(k, pos), "Kcur", il);
 	probe(v, "Vcur", il);
-	ggml_tensor *kc = st.k[il], *vc = st.v[il];
+	ggml_tensor *kc = kv.k[il], *vc = kv.v[il];
 	// store this step's keys and values first: the attention below reads the cache
 	ggml_build_forward_expand(gf, ggml_set_rows(ctx, kc, ggml_reshape_2d(ctx, k, D * Hkv, T), kv_idx));
 	ggml_build_forward_expand(gf, ggml_set_rows(ctx, vc, ggml_reshape_2d(ctx, v, D * Hkv, T), kv_idx));
-	ggml_tensor *kv = ggml_permute(ctx, ggml_view_3d(ctx, kc, D, Hkv, n_kv, ggml_row_size(kc->type, D), kc->nb[1], 0),
+	ggml_tensor *kview = ggml_permute(ctx, ggml_view_3d(ctx, kc, D, Hkv, n_kv, ggml_row_size(kc->type, D), kc->nb[1], 0),
 				       0, 2, 1, 3);
-	ggml_tensor *vv = ggml_permute(ctx, ggml_view_3d(ctx, vc, D, Hkv, n_kv, ggml_row_size(vc->type, D), vc->nb[1], 0),
+	ggml_tensor *vview = ggml_permute(ctx, ggml_view_3d(ctx, vc, D, Hkv, n_kv, ggml_row_size(vc->type, D), vc->nb[1], 0),
 				       0, 2, 1, 3);
-	ggml_tensor *a = ggml_flash_attn_ext(ctx, ggml_permute(ctx, q, 0, 2, 1, 3), kv, vv, mask,
+	ggml_tensor *a = ggml_flash_attn_ext(ctx, ggml_permute(ctx, q, 0, 2, 1, 3), kview, vview, mask,
 					     1.0f / sqrtf((float)D), 0.0f, 0.0f);
 	a = probe(ggml_reshape_2d(ctx, a, D * H, T), "attn_pregate", il);
 	return probe(ggml_mul_mat(ctx, l.wo, ggml_mul(ctx, a, ggml_sigmoid(ctx, gate))), "attn_output", il);
 }
 
-ggml_tensor *ModelOps::ple(const LayerWeights &l, SequenceState &st, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores)
+ggml_tensor *ModelOps::ple(const LayerWeights &l, KvCache &kv, ggml_tensor *emb, ggml_tensor *res, std::vector<ggml_tensor *> &stores)
 {
 	ggml_tensor *key = grouped_norm(ggml_mul_mat(ctx, l.ple_key, emb), l.ple_norm_key);
 	ggml_tensor *value = ggml_mul_mat(ctx, l.ple_value, emb);
 	ggml_tensor *query = grouped_norm(res, l.ple_norm_query);
 	ggml_tensor *s = ggml_scale(ctx, ggml_sum_rows(ctx, ggml_mul(ctx, key, query)), 1.0f / sqrtf((float)hp.n_embd));
-	return ple_rest(l, st, value, s, res, stores);
+	return ple_rest(l, kv, value, s, res, stores);
 }
 
 ModelOps::PlePart ModelOps::ple_part(const LayerWeights &l, ggml_tensor *emb, ggml_tensor *res, int64_t share_lo)
@@ -433,7 +425,7 @@ ggml_tensor *ModelOps::ple_score(ggml_tensor *sums)
 	return ggml_reshape_3d(ctx, s, 1, hc, T);
 }
 
-ggml_tensor *ModelOps::ple_rest(const LayerWeights &l, SequenceState &st, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
+ggml_tensor *ModelOps::ple_rest(const LayerWeights &l, KvCache &kv, ggml_tensor *value, ggml_tensor *s, ggml_tensor *res,
 			 std::vector<ggml_tensor *> &stores)
 {
 	const int hc = hp.hc, hc_dim = hc * hp.n_embd;
@@ -443,7 +435,7 @@ ggml_tensor *ModelOps::ple_rest(const LayerWeights &l, SequenceState &st, ggml_t
 	ggml_tensor *gated = ggml_mul(ctx, v3, gate);					// [n_embd, hc, T]
 	ggml_tensor *normd = ggml_reshape_3d(ctx, grouped_norm(ggml_reshape_2d(ctx, gated, hc_dim, T), l.ple_norm_conv),
 					     hc_dim, T, 1);
-	ggml_tensor *padded = with_history(st.ple_hist, normd, stores);	// [hist + T, hc_dim, 1]
+	ggml_tensor *padded = with_history(kv.ple_hist, normd, stores);	// [hist + T, hc_dim, 1]
 	ggml_tensor *co = ggml_reshape_3d(ctx, ggml_silu(ctx, ple_conv(padded, l.ple_conv1d)), hp.n_embd, hc, T);
 	return ggml_add(ctx, res, ggml_add(ctx, gated, co));
 }

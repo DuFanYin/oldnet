@@ -15,15 +15,15 @@
 namespace model {
 
 // The host data a graph's inputs take, by kind; a graph has the kinds it uses.
-// IN_EMBD, IN_PLE: the tables' rows the step reads (tables.h), as floats
-enum InputKind { IN_EMBD, IN_HIDDEN, IN_CUR, IN_PLE, IN_POS, IN_MASK, IN_KV_IDX, IN_LID, IN_LW, IN_N };
+// in_embd, in_ple: the tables' rows the step reads (tables.h), as floats
+enum InputKind { in_embd, in_hidden, in_cur, in_ple, in_pos, in_mask, in_kv_idx, in_lid, in_lw, in_n };
 
 // What split layers carry from one graph to the next: the residual stream [n_embd, hc, T], the
 // mixer's weights [hc, T] and the FFN's [hc, T] (the FFN's input comes summed, through the host).
-enum CarriedKind { C_RES, C_INJ, C_FINJ, C_N };
+enum CarriedKind { c_res, c_inj, c_finj, c_n };
 
 struct GraphInputs {
-	const void *data[IN_N] = {};
+	const void *data[in_n] = {};
 	int T = 0, n_past = 0, n_kv = 0;	// for QSA's inputs
 };
 
@@ -39,8 +39,8 @@ struct BuiltGraph {
 	ggml_backend_buffer_t buf = nullptr;	// a kept graph's tensors
 	size_t bytes = 0;		// a kept graph's metadata and buffer
 	bool ran = false;		// run before: its QSA inputs hold an earlier step's values
-	ggml_tensor *in[IN_N] = {};
-	ggml_tensor *carried[C_N] = {};	// a kept graph's values for the next graphs, in its buffer
+	ggml_tensor *in[in_n] = {};
+	ggml_tensor *carried[c_n] = {};	// a kept graph's values for the next graphs, in its buffer
 	std::vector<ggml_tensor *> outs, stores;
 	std::vector<std::pair<std::string, ggml_tensor *>> named;	// probes (ModelOps::probe)
 	QsaInputs qi;

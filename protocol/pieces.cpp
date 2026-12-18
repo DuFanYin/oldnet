@@ -3,20 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
-using namespace base;
 
 namespace protocol {
-
-std::vector<Msg> pieces_of(Msg &&m, size_t max, const PullItem *w)
-{
-	if (m.data.size() <= std::max<size_t>(max, 1)) {
-		m.h.part = 0;
-		std::vector<Msg> out;
-		out.push_back(std::move(m));
-		return out;
-	}
-	return pieces_of(m.h, m.data, max, w);
-}
 
 std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, size_t max, const PullItem *w)
 {
@@ -58,23 +46,6 @@ void xor_into(char *d, const char *s, size_t n)
 
 } // namespace
 
-Msg parity_of(const std::vector<Msg> &ps, size_t max)
-{
-	if (ps.size() < 2)
-		return Msg{};
-	max = std::max<size_t>(max, 1);
-	Msg p;
-	p.h = ps.back().h;
-	p.h.part = (uint32_t)(ps.size() << 16 | PARITY);
-	p.data.assign(max + 2, 0);
-	for (const Msg &q : ps)
-		xor_into(p.data.data(), q.data.data(), std::min(q.data.size(), max));
-	const size_t last = ps.back().data.size();
-	p.data[max] = (char)(last & 0xff);
-	p.data[max + 1] = (char)(last >> 8 & 0xff);
-	return p;
-}
-
 std::vector<char> parity_bytes(const std::vector<char> &data, size_t max)
 {
 	max = std::max<size_t>(max, 1);
@@ -104,9 +75,9 @@ IncomingValue::PieceOutcome IncomingValue::add(uint64_t now, int src, const Msg 
 {
 	const size_t n = piece.h.part >> 16, i = piece.h.part & 0xffff;
 	if (n < 2 || (count && (size_t)count != n) ||
-	    (i == PARITY ? piece.data.size() != max + 2
+	    (i == parity_index ? piece.data.size() != max + 2
 			 : i >= n || piece.data.empty() || piece.data.size() > max || (i + 1 < n && piece.data.size() != max)))
-		return WRONG;
+		return PieceOutcome::wrong;
 	if (!count)
 		begin((int)n);
 	if (buf.empty())
@@ -127,41 +98,41 @@ IncomingValue::PieceOutcome IncomingValue::add(uint64_t now, int src, const Msg 
 			last_bytes = size;
 		bytes += size;
 	};
-	if (i == PARITY) {
-		if (!parity.empty() || missing == 0)
-			return AGAIN;
+	if (i == parity_index) {
+		if (!parity.empty() || remaining == 0)
+			return PieceOutcome::again;
 		parity = piece.data;
 	} else {
 		if (has((int)i))
-			return AGAIN;
+			return PieceOutcome::again;
 		memcpy(buf.data() + i * max, piece.data.data(), piece.data.size());
 		put(i, piece.data.size());
-		--missing;
+		--remaining;
 	}
 	// every piece but one, and the parity: that one is the parity XOR the others (the last piece of the size the
 	// parity gives)
-	if (missing == 1 && !parity.empty()) {
+	if (remaining == 1 && !parity.empty()) {
 		size_t j = 0;
 		while (has((int)j))
 			j++;
 		const size_t size = j + 1 < n ? max : ((size_t)(uint8_t)parity[max] | (size_t)(uint8_t)parity[max + 1] << 8);
 		if (size == 0 || size > max)
-			return NEW;
+			return PieceOutcome::added;
 		char *d = buf.data() + j * max;
 		memcpy(d, parity.data(), size);
 		for (size_t k = 0; k < n; k++)
 			if (k != j)
 				xor_into(d, buf.data() + k * max, std::min(k + 1 < n ? max : last_bytes, size));
 		put(j, size);
-		missing = 0;
+		remaining = 0;
 	}
-	return missing == 0 ? WHOLE : NEW;
+	return remaining == 0 ? PieceOutcome::whole : PieceOutcome::added;
 }
 
 void IncomingValue::begin(int n)
 {
 	count = n;
-	missing = n;
+	remaining = n;
 	have.assign(((size_t)n + 63) / 64, 0);
 }
 
@@ -179,7 +150,7 @@ bool IncomingValue::came_from(int x) const
 	return false;
 }
 
-int IncomingValue::lost() const
+int IncomingValue::n_missing() const
 {
 	int n = 0;
 	for (int i = 0, p = passed(); i < p; i++)
@@ -187,15 +158,15 @@ int IncomingValue::lost() const
 	return n;
 }
 
-PullItem IncomingValue::want(const ValueName &n, bool lost_only) const
+PullItem IncomingValue::want(const ValueName &n, bool missing_only) const
 {
 	PullItem w;
 	w.name = n;
-	w.how = WANT_THESE;
+	w.how = PullMode::these;
 	w.count = (uint16_t)count;
 	w.pieces.assign(((size_t)count + 7) / 8, 0);
 	for (int i = 0; i < count; i++)
-		if (!has(i) && (!lost_only || lost(i)))
+		if (!has(i) && (!missing_only || missing(i)))
 			w.pieces[(size_t)i / 8] |= (uint8_t)(1u << (i % 8));
 	return w;
 }
@@ -222,7 +193,7 @@ void IncomingValue::burst(int pieces, int b, uint64_t now)
 uint64_t IncomingValue::came(int i, uint64_t now)
 {
 	asked.since = asked.came_t = now;
-	asked.lost_all = false;
+	asked.all_missing = false;
 	if (i < 0 || i >= (int)asked.round.size() || !asked.round[i])
 		return 0;
 	const uint32_t r = asked.round[i];
@@ -241,7 +212,7 @@ uint64_t IncomingValue::came(int i, uint64_t now)
 		asked.order.pop_front();
 		if (asked.round[fi] != fr)	// come, or asked again since
 			continue;
-		asked.round[fi] = 0;		// passed: lost
+		asked.round[fi] = 0;		// passed: missing
 		asked.waiting--;
 		asked.again.push_back(fi);
 		if (fr == asked.timed)
@@ -250,7 +221,7 @@ uint64_t IncomingValue::came(int i, uint64_t now)
 	return trip;
 }
 
-void IncomingValue::all_lost()
+void IncomingValue::all_missing()
 {
 	for (const auto &[r, i] : asked.order)
 		if (asked.round[i] == r) {
@@ -260,7 +231,7 @@ void IncomingValue::all_lost()
 		}
 	asked.order.clear();
 	asked.timed = 0;
-	asked.lost_all = true;
+	asked.all_missing = true;
 }
 
 int IncomingValue::to_ask() const
@@ -273,12 +244,12 @@ int IncomingValue::to_ask() const
 	return n;
 }
 
-PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &lost)
+PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &asked_again)
 {
-	lost = 0;
+	asked_again = 0;
 	PullItem w;
 	w.name = n;
-	w.how = WANT_THESE;
+	w.how = PullMode::these;
 	std::vector<int> idx;
 	std::sort(asked.again.begin(), asked.again.end());
 	asked.again.erase(std::unique(asked.again.begin(), asked.again.end()), asked.again.end());
@@ -289,13 +260,13 @@ PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &lost)
 			idx.push_back(i);
 	}
 	asked.again.erase(asked.again.begin(), asked.again.begin() + (long)a);
-	lost = (int)idx.size();
+	asked_again = (int)idx.size();
 	for (; asked.next < count && (int)idx.size() < k; asked.next++)
 		if (!has(asked.next))
 			idx.push_back(asked.next);
 	if (idx.empty())
 		return w;
-	if (!asked.waiting && !asked.lost_all)
+	if (!asked.waiting && !asked.all_missing)
 		asked.since = now;
 	const uint32_t r = ++asked.rounds;
 	for (int i : idx) {

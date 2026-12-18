@@ -1,8 +1,8 @@
-// The checkpoints this node's storage holds (StoredCheckpoints; docs/protocol.md, "Checkpoints": Take and keep, Tell the
-// holders, Drop), of every request and shard, with when each was put and whether the storage has written it (it outlives
+// The checkpoints this node's storage holds (StoredCheckpoints; docs/protocol.md, "Checkpoints": Where, Locations,
+// Dropping), of every request and shard, with when each was put and whether the storage has written it (it outlives
 // the process then); and those being read from the storage, off the loop, for the nodes that pulled them meanwhile, for a
-// pusher's copies, or to start from. It holds the storage, and sends nothing: a checkpoint given, which is on its way
-// while it is read or its pieces wait for this node's link up (On its way), is serving pulls' (PullServing).
+// pushing node's copies, or to start from. It holds the storage, and sends nothing: a checkpoint given, which is in flight
+// while it is read or its pieces wait for this node's link up (In flight), is serving pulls' (PullServing).
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -13,9 +13,9 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/common_checkpoint.h"
+#include "protocol/completed_checkpoint.h"
 #include "protocol/io.h"
-#include "layout/layout.h"
+#include "protocol/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/base/node_clock.h"
@@ -23,28 +23,26 @@
 #include "protocol/relay.h"
 #include "protocol/settings.h"
 
-struct ProtocolTest;
-
 namespace protocol {
 
 class StoredCheckpoints {
 public:
-	StoredCheckpoints(NodeStorage &store_, NodeLog &log_, const NodeClock &clock_, const Settings &set_, const Layout &lay_,
+	StoredCheckpoints(NodeStorage &store_, NodeLog &log_, const NodeClock &clock_, const Settings &set_, const Layout &layout_,
 			  int id_, const int &shard_)
-		: store(store_), log(log_), clock(clock_), set(set_), lay(lay_), id(id_), shard(shard_)
+		: store(store_), log(log_), clock(clock_), set(set_), layout(layout_), id(id_), shard(shard_)
 	{
 	}
 
 	// a checkpoint held: when it was put, and whether the storage has written it
-	struct HeldCheckpoint {
+	struct Entry {
 		uint64_t t = 0;
 		bool written = false;
 	};
 	// a request's, (shard, step) -> the checkpoint
-	using Held = std::map<std::pair<int32_t, int32_t>, HeldCheckpoint>;
+	using OfRequest = std::map<std::pair<int32_t, int32_t>, Entry>;
 	// one being read: the nodes that pulled it meanwhile, each with the node its pull came through (-1: directly) and the
-	// pieces it wants (WANT_ALL: all), sent them once it is read the way each pull came; a pusher's copy to these, once
-	// read (push_copy); whether this node would start from it (Get)
+	// pieces it wants (PullMode::all: all), sent them once it is read the way each pull came; a pushing node's copy to these, once
+	// read (push_copy); whether this node would start from it (The attempt's start)
 	struct Reading {
 		std::map<ReturnPath, std::vector<PullItem>> to;
 		std::set<int> push;
@@ -52,36 +50,36 @@ public:
 	};
 
 	// request req's checkpoints held (nullptr: none)
-	const Held *of(uint32_t req) const
+	const OfRequest *of(uint32_t req) const
 	{
-		auto it = held.find(req);
-		return it == held.end() ? nullptr : &it->second;
+		auto it = by_request.find(req);
+		return it == by_request.end() ? nullptr : &it->second;
 	}
-	bool holds(uint32_t req, int32_t q, int32_t step) const
+	bool has(uint32_t req, int32_t q, int32_t step) const
 	{
-		const Held *h = of(req);
+		const OfRequest *h = of(req);
 		return h && h->count({ q, step });
 	}
 	// those being read, by (request, shard, step)
 	const std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> &reading() const { return reading_; }
-	// X(q, step) of request req is being read for a pusher's copy to x
+	// X(q, step) of request req is being read for a pushing node's copy to x
 	bool read_for_copy_to(uint32_t req, int32_t q, int32_t step, int x) const
 	{
 		auto rd = reading_.find({ req, q, step });
 		return rd != reading_.end() && rd->second.push.count(x);
 	}
-	// Tell the holders: those it holds of request req, said in answer to its client's poll (one its storage has not
+	// Locations: those it holds of request req, said in answer to its coordinator's poll (one its storage has not
 	// written yet too, said as such)
 	std::vector<CheckpointEntry> said(uint32_t req) const;
 	// the checkpoints the storage holds when the process starts (they outlive it), with when they were put
 	void from_storage(const std::vector<StoredCheckpoint> &stored);
-	// one put is written: said so from now on (Tell the holders; it outlives the process)
+	// one put is written: said so from now on (Locations; it outlives the process)
 	void written(uint32_t req, int32_t q, int32_t step);
 	// X(q, step) of request req into the storage, which may refuse it (checkpoints_unwritten_max): then it is not kept,
 	// nor said
-	bool keep(uint32_t req, int32_t q, int32_t step, std::vector<char> data);
+	bool save(uint32_t req, int32_t q, int32_t step, std::vector<char> data);
 	// X(q, step) of request req is read from the storage off the loop, once for whoever asks while it is read: for the
-	// node that pulled it (from: the pieces w wants), for a pusher's copy to storer x, to start from
+	// node that pulled it (from: the pieces w wants), for a pushing node's copy to storage location x, to start from
 	void read_for(uint32_t req, int32_t q, int32_t step, const ReturnPath &from, PullItem &&w) { read(req, q, step).to[from].push_back(std::move(w)); }
 	void read_for_copy(uint32_t req, int32_t q, int32_t step, int x) { read(req, q, step).push.insert(x); }
 	void read_to_start(uint32_t req, int32_t q, int32_t step) { read(req, q, step).start = true; }
@@ -92,21 +90,20 @@ public:
 	// Drop: one checkpoint, here and in the storage
 	void forget(uint32_t req, int32_t q, int32_t step);
 	// request req's checkpoints of the steps it no longer keeps (kept), of every shard
-	void drop(uint32_t req, const CheckpointsKept &kept);
+	void drop(uint32_t req, const CheckpointRetention &kept);
 	// Those of a request that has gone, or that this node does not know (known: it restarted), go after
 	// Settings::expire_s from when they were put.
 	void expire(const std::function<bool(uint32_t)> &known);
 
 private:
-	friend struct ::ProtocolTest;
 	NodeStorage &store;
 	NodeLog &log;
 	const NodeClock &clock;
 	const Settings &set;
-	const Layout &lay;
+	const Layout &layout;
 	const int id;
 	const int &shard;
-	std::map<uint32_t, Held> held;
+	std::map<uint32_t, OfRequest> by_request;
 	std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> reading_;
 	Reading &read(uint32_t req, int32_t q, int32_t step);
 };

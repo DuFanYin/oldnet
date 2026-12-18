@@ -98,9 +98,9 @@ def init_test(marker, wait_s):
     return False
 
 
-def create(topo):
-    c = topo["cpu"]
-    for n in topo["nodes"]:
+def create(cluster):
+    c = cluster["cpu"]
+    for n in cluster["nodes"]:
         d = NODES / n["ns"]
         d.mkdir()
         _w(d / "cpuset.cpus", n["cpus"])

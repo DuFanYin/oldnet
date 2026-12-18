@@ -1,14 +1,10 @@
 // Weights a node needs, as ggml tensors.
 //
 // Every tensor goes to one of three places:
-//   repacked  the matrices ggml's CPU backend can repack (CPU_REPACK: an interleaved layout with
-//             faster kernels, as llama.cpp loads them): the routed experts
-//   mapped    in mmap mode, everything else that is one contiguous range of its file (fast to start,
-//             for single-process development)
-//   private   in node mode everything else, read into the node's own memory, so that it counts
-//             against the node's cgroup like a real machine's RAM (read with O_DIRECT, past the
-//             page cache, as a real node reads its own storage); in mmap mode the parts of
-//             tensors that are not one contiguous range (a split layer's part, see TensorRanges)
+//   repacked  the matrices ggml's CPU backend can repack (CPU_REPACK, as llama.cpp loads them): the routed experts
+//   mapped    in mmap mode, everything else that is one contiguous range of its file
+//   private   in node mode everything else, read into the node's own memory (with O_DIRECT); in mmap mode the
+//             parts of tensors that are not one contiguous range (a split layer's part, see TensorRanges)
 // The tables a step reads a few rows of are not weights (tables.h).
 #pragma once
 #include <algorithm>
@@ -53,7 +49,7 @@ struct PlacedTensor {
 };
 
 // A private or repacked tensor's bytes are read and set through a window of at most this many bytes (load()).
-constexpr size_t LOAD_WINDOW = 4u << 20;
+constexpr size_t load_window = 4u << 20;
 
 // The bytes a node's buffer takes for the part c of tensor `name` (aligned as ggml places a tensor in a CPU
 // buffer): what Weights::load allocates for it, private or repacked
@@ -82,8 +78,8 @@ LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const Te
 			 bool mapped = false);
 
 // A buffer of no bytes that tensors with no data say they are in: ggml's graph allocator takes such a tensor as
-// allocated elsewhere, as it takes a weight or a state's tensor, so that a graph built on them (Weights::describe,
-// SequenceState::describe) is sized as the same graph on real ones is (layout/graph_sizes.h). Nothing reads or writes
+// allocated elsewhere, as it takes a weight or a KV cache's tensor, so that a graph built on them (Weights::describe,
+// KvCache::describe) is sized as the same graph on real ones is (model/costs/graph_sizes.h). Nothing reads or writes
 // through it. One for the process, never freed.
 ggml_backend_buffer_t no_data_buffer();
 
@@ -98,7 +94,7 @@ struct Weights {
 	// false if spec.stop said to stop: what was read is of no use (freed with these Weights)
 	bool load(const GgufModel &m, const WeightSpec &spec);
 	// load()'s tensors as it places them (their types and shapes there), with no data: in no_data_buffer(), none of
-	// them read (graphs built on them are sized, not computed: layout/graph_sizes.h)
+	// them read (graphs built on them are sized, not computed: model/costs/graph_sizes.h)
 	void describe(const GgufModel &m, const WeightSpec &spec);
 	LoadBuffers buffers;	// what the last load read through (none for tensors it maps)
 	static std::vector<PlacedTensor> placed(const GgufModel &m, const WeightSpec &spec);	// load()'s placing alone

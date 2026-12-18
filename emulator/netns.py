@@ -16,16 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from emulator import network
 
-SWITCH_RE = re.compile(r"^(leaf\d+|spine\d+|core)$")    # access switches, spines, the core
-NS_RE = re.compile(r"^(n\d+|leaf\d+|spine\d+|core)$")  # and the nodes
+SWITCH_RE = re.compile(r"^(leaf\d+|core)$")      # access switches, the core
+NS_RE = re.compile(r"^(n\d+|leaf\d+|core)$")    # and the nodes
 
-# Kernel settings of a switch's namespace. Forwarding; ECMP by addresses (the nodes' connections
-# between switches are between different node pairs anyway) with a fixed seed, so that a pair takes
-# the same spine every time; a next hop whose link lost its carrier not used (a switch next to a
-# link that went down stops using it at once; the others wait for the routes).
-# rp_filter stays as the namespace has it (checked: not strict).
-SWITCH_SYSCTL = {"net.ipv4.ip_forward": "1", "net.ipv4.fib_multipath_hash_policy": "0",
-                 "net.ipv4.fib_multipath_hash_seed": "1", "net.ipv4.conf.all.ignore_routes_with_linkdown": "1"}
+SWITCH_SYSCTL = {"net.ipv4.ip_forward": "1"}    # a switch's namespace forwards
 
 # IGMP snooping, as on managed switches: multicast goes only to the ports whose nodes joined its
 # group. A bridge floods all multicast until the querier has waited one response interval for the
@@ -102,14 +96,14 @@ def _leaf_lines(s, plen):
            [f"link set dev {d} up" for d in (q, qa, qb, br)]
 
 
-def up(topo):
-    nodes, plen = topo["nodes"], topo["prefixlen"]
-    switches = topo["switches"]
+def up(cluster):
+    nodes, plen = cluster["nodes"], cluster["prefixlen"]
+    switches = cluster["switches"]
     by_ns = {n["ns"]: [] for n in nodes} | {s["name"]: [] for s in switches}     # each namespace's batch
 
     # 1. namespaces and veth pairs, from the container's namespace (each end made in its own)
     host = [f"netns add {ns}" for ns in by_ns]
-    for ln in topo["links"]:
+    for ln in cluster["links"]:
         a, b = ln["ends"]
         ea, eb = (f"name {e['dev']} netns {e['ns']}" + (f" address {e['mac']}" if e["mac"] else "") for e in (a, b))
         host.append(f"link add {ea} type veth peer {eb}")
@@ -122,7 +116,7 @@ def up(topo):
     for s in switches:
         if "subnet" in s:
             by_ns[s["name"]] += _leaf_lines(s, plen)
-    for ln in topo["links"]:
+    for ln in cluster["links"]:
         a, b = ln["ends"]
         for e in (a, b):
             by_ns[e["ns"]].append(f"link set dev {e['dev']} addrgenmode none")
@@ -133,26 +127,19 @@ def up(topo):
             for e in (a, b):
                 by_ns[e["ns"]] += [f"addr add {e['ip']}/31 dev {e['dev']}", f"link set dev {e['dev']} up"]
 
-    # 3. nodes: address, the default route through the gateway; the initial windows on both routes
-    w = topo.get("initcwnd")
-    win = f" initcwnd {w} initrwnd {w}" if w else ""
+    # 3. nodes: address, the default route through the gateway
     for n in nodes:
         b = by_ns[n["ns"]]
         b += ["link set dev lo up", f"addr add {n['ip']}/{plen} dev eth0", "link set dev eth0 up"]
-        if w:
-            subnet = switches[n["leaf"]]["subnet"]
-            b.append(f"route replace {subnet} dev eth0 proto kernel scope link src {n['ip']}{win}")
-        if topo["leaves"] > 1:
-            b.append(f"route replace default via {n['gateway']} dev eth0{win}")
+        if cluster["leaves"] > 1:
+            b.append(f"route replace default via {n['gateway']} dev eth0")
 
-    # 4. switches' routes to the other segments (several next hops: ECMP)
-    for sw, table in topo["routes"].items():
-        for prefix, hops in table.items():
-            via = " ".join(f"nexthop via {h}" for h in hops) if len(hops) > 1 else f"via {hops[0]}"
-            by_ns[sw].append(f"route replace {prefix} {via}")
+    # 4. switches' routes: a leaf's default through the core, the core's to each leaf's segment
+    for sw, table in cluster["routes"].items():
+        by_ns[sw] += [f"route replace {prefix} via {hop}" for prefix, hop in table.items()]
 
     # 5. static neighbours: no ARP at scale
-    for ns, entries in network.neighbours(topo, nodes).items():
+    for ns, entries in network.neighbours(cluster, nodes).items():
         by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
 
     each_ns(lambda s: sysctl(s["name"], SWITCH_SYSCTL), switches)
@@ -163,18 +150,16 @@ def up(topo):
         for key, want in SWITCH_SYSCTL.items():
             if read_sysctl(s["name"], key) != want:
                 raise RuntimeError(f"{s['name']}: {key} is not {want}")
-        if read_sysctl(s["name"], "net.ipv4.conf.all.rp_filter") == "1":
-            raise RuntimeError(f"{s['name']}: strict rp_filter would drop ECMP's asymmetric paths")
     each_ns(check, switches)
-    wait_up(topo)
+    wait_up(cluster)
 
 
-def wait_up(topo, timeout=10.0):
+def wait_up(cluster, timeout=10.0):
     """Until every link's ends are up. The kernel turns a device's carrier on later, in a work
     item that runs at most once a second (linkwatch), and only then gives it its qdisc: until
     then whatever it sends is dropped (the first pings after a bring-up were lost)."""
     want = {}
-    for ln in topo["links"]:
+    for ln in cluster["links"]:
         for e in ln["ends"]:
             want.setdefault(e["ns"], set()).add(e["dev"])
     end = time.monotonic() + timeout

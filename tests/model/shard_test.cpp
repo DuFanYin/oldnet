@@ -1,0 +1,109 @@
+// Tests of what a node holds of the model (model/shard.h): the shares of n_embd.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <sys/wait.h>
+#include <tuple>
+#include <unistd.h>
+#include <vector>
+
+#include "tests/model/harness.h"
+#include "device/clock.h"
+#include "model/run/pad.h"
+#include "ggml-cpu.h"
+#include "model/costs/layer_costs.h"
+#include "model/run/graph_cache.h"
+#include "model/run/runner.h"
+#include "model/step/graph.h"
+#include "model/step/inputs.h"
+#include "model/step/stage_plan.h"
+#include "model/tables.h"
+
+using namespace model;
+
+// The mixes, the FFN's input and the PLE layer's products are split by shares of n_embd (embd_share): the P shares
+// are n_embd's columns once each, in rank order; a node holds each mix's projection down's inputs and its up's rows
+// of its share in every stream, the router's inputs of it, the PLE key's rows of it in every stream and the PLE
+// value's rows of it; a mix's all-reduce carries the projection (hc_lr + hc floats), the mixer's input all-reduce
+// n_embd floats a token, the FFN's input all-reduce n_embd floats and the logits, the PLE layer's n_embd floats and
+// two a stream; a step's all-reduces are numbered in its order
+TEST(embd_share)
+{
+	Hparams hp{};
+	hp.n_embd = 64;
+	hp.hc = 4;
+	hp.hc_lr = 16;
+	hp.n_expert = 8;
+	for (int P : { 1, 2, 4, 8 }) {
+		int64_t next = 0;
+		std::vector<int> rows((size_t)hp.hc * hp.n_embd, 0), down((size_t)hp.hc * hp.n_embd, 0), cols(hp.n_embd, 0);
+		for (int r = 0; r < P; r++) {
+			const auto [lo, hi] = embd_share(hp, P, r);
+			CHECK(lo == next && hi - lo == hp.n_embd / P);
+			next = hi;
+			const TensorRanges up = split_ranges(hp, "blk.3.hc_ffn_up.weight", P, r), in = split_ranges(hp, "blk.3.ffn_gate_inp.weight", P, r);
+			const TensorRanges dn = split_ranges(hp, "blk.3.hc_ffn_down_inject.weight", P, r);
+			const TensorRanges adn = split_ranges(hp, "blk.3.hc_attn_down_inject.weight", P, r),
+				  aup = split_ranges(hp, "blk.3.hc_attn_up.weight", P, r);
+			const TensorRanges pk = split_ranges(hp, "blk.1.ple_key.weight", P, r), pv = split_ranges(hp, "blk.1.ple_value.weight", P, r),
+				  pc = split_ranges(hp, "blk.1.ple_conv1d.weight", P, r);
+			CHECK(pc.dim == -1);	// the convolution whole
+			if (P == 1) {	// whole
+				CHECK(up.dim == -1 && in.dim == -1 && dn.dim == -1 && adn.dim == -1 && aup.dim == -1 && pk.dim == -1 &&
+				      pv.dim == -1);
+				continue;
+			}
+			CHECK(up.dim == 1 && (int)up.segs.size() == hp.hc && in.dim == 0 && in.segs.size() == 1);
+			CHECK(dn.dim == 0 && dn.segs == up.segs && adn.dim == 0 && adn.segs == up.segs);
+			CHECK(aup.dim == 1 && aup.segs == up.segs);
+			// the PLE key's rows of the share in each stream, its value's of the share
+			CHECK(pk.dim == 1 && pk.segs == up.segs && pv.dim == 1 && pv.segs == in.segs);
+			for (const auto &[a, b] : dn.segs)
+				for (int64_t i = a; i < b; i++)
+					down[i]++;
+			for (int64_t i = in.segs[0].first; i < in.segs[0].second; i++)
+				cols[i]++;
+			CHECK(in.segs[0].first == lo && in.segs[0].second == hi);
+			for (int st = 0; st < hp.hc; st++) {
+				CHECK(up.segs[st].first == st * hp.n_embd + lo && up.segs[st].second == st * hp.n_embd + hi);
+				for (int64_t i = up.segs[st].first; i < up.segs[st].second; i++)
+					rows[i]++;
+			}
+		}
+		CHECK(next == hp.n_embd);
+		for (int v : P > 1 ? rows : std::vector<int>{})
+			CHECK(v == 1);
+		for (int v : P > 1 ? down : std::vector<int>{})
+			CHECK(v == 1);
+		for (int v : P > 1 ? cols : std::vector<int>{})
+			CHECK(v == 1);
+	}
+	// a layer's all-reduces (stage_plan.h), a value's floats and a node's own of them at P 2: a mix's projection down
+	// added (hc_lr + hc = 20); the mixer's input put together of the shares (an n_embd / P each); the mixer's partial
+	// sums added (n_embd); the FFN's input put together, then the router's logits added (n_expert); the experts'
+	// partial sums added; with the PLE layer (layer 1) split, before them its value put together of the shares, then
+	// per stream the key's two sums added. A node's partial sum: its own share, then what is added.
+	hp.n_layer = 5;
+	hp.ple_layers = { 1 };
+	const std::vector<AllreduceSpec> layer = { { 0, 20 }, { 32, 0 }, { 0, 64 }, { 0, 20 }, { 32, 8 }, { 0, 64 } };
+	std::vector<AllreduceSpec> want = layer;
+	want.push_back({ 32, 8 });
+	for (int il = 1; il <= 2; il++)
+		want.insert(want.end(), layer.begin(), layer.end());
+	const StagePlan two = stage_plan(hp, 2, 0, 2);
+	CHECK(alike(two.allreduces, want));
+	CHECK(want[1].value(2) == 64 && want[1].partial() == 32 && want[4].value(2) == 72 && want[4].partial() == 40 &&
+	      want[5].partial() == 64 && want[6].value(2) == 72 && want[6].partial() == 40);
+	CHECK(alike(stage_plan(hp, 4, 1, 1).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
+	      stage_plan(hp, 4, 1, 1).allreduces.at(0).partial() == 24);
+	// a step's all-reduces numbered in its order from 0, the head's after the layers': six a layer, the PLE layer's
+	// first in its layer with P > 1; with P = 1 none of the PLE layer
+	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, 0, 2).allreduces.size() == 18);
+	CHECK(stage_plan(hp, 2, 1, 1).allreduces.size() == 7 && stage_plan(hp, 2, 2, 3).allreduces.size() == 12);
+}

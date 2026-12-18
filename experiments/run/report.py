@@ -29,22 +29,22 @@ def node_log(d, i):
 
 
 def out_of(d, k):
-    """request k's output: its requester's (requester<k>.out), or, of a run from before the client was in the
-    network, its client's (client<k>.out)"""
+    """request k's output: its requester's (requester<k>.out), or, of a run from before the coordinator was in the
+    network, its coordinator's (client<k>.out, as such runs named it)"""
     d = Path(d)
     p = d / f"requester{k}.out"
     return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
 
 
-RECOMPUTED = re.compile(r"client \d+: request (\d+) is recomputed")
-ASSIGNED = re.compile(r"client \d+: request (\d+): shard \d+ has no node: assigns node")
-BEGINS = re.compile(r"^\s*([\d.]+) client \d+: request (\d+): begins on node (\d+)", re.M)
+RECOMPUTED = re.compile(r"coordinator \d+: request (\d+) is recomputed")
+ASSIGNED = re.compile(r"coordinator \d+: request (\d+): shard \d+ has no node: assigns node")
+BEGINS = re.compile(r"^\s*([\d.]+) coordinator \d+: request (\d+): begins on node (\d+)", re.M)
 
 
-def clients_did(logs):
-    """what each request's clients did, by request (from 1), from the nodes' logs (the clients their devices held:
-    protocol/device/client_roles.h): {"recomputations", "assigns", "on": the nodes that held one, in the order they
-    began}"""
+def coordinators_did(logs):
+    """what each request's coordinators did, by request (from 1), from the nodes' logs (the coordinators their devices
+    held: protocol/device/coordinator_roles.h): {"recomputations", "assigns", "on": the nodes that held one, in the
+    order they began}"""
     out, began = {}, {}
     for text in logs.values():
         for pat, key in ((RECOMPUTED, "recomputations"), (ASSIGNED, "assigns")):
@@ -60,8 +60,8 @@ def clients_did(logs):
 
 
 def summary_of(out_path, want):
-    """a request's result (its requester's output, or its client's before the client was in the network): its tokens
-    against the reference, when they came; an old client's counts (None: not in it)"""
+    """a request's result (its requester's output, or its coordinator's before the coordinator was in the
+    network): its tokens against the reference, when they came; an old coordinator's counts (None: not in it)"""
     text = out_path.read_text() if out_path.exists() else ""
     lines = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
     toks = [int(x) for x in lines.get("tokens", "").split()]
@@ -79,8 +79,8 @@ def summary_of(out_path, want):
 
 def step_times(counts, stages, P, slept):
     """where a step's time goes (the nodes' steps lines): each stage's nodes averaged (by their home
-    shard's stage), summed over the stages, as the first phase's analysis.analyze did; per token. With the
-    padding slept, how late the nodes woke from it against their computing time."""
+    shard's stage), summed over the stages; per token. With the padding slept, how late the nodes woke from it
+    against their computing time."""
     out = []
     for kind, per in (("decode", "decode_steps"), ("prompt", "prompt_tokens")):
         comp = allreduce = cpu = 0.0
@@ -122,7 +122,7 @@ HELD = 0.01     # the host's lateness a run's device time bears, of each kind (d
 def device_time(counts, took, slept):
     """Whether the run kept the device's time (docs/emulator.md, "The system's nodes, dilated"): the host kept up with
     each node's compute (its padding woken late, against its computing) and with its network work (its loop behind its
-    core, runtime/node_core.h: the union of the spans from when the core sent a datagram to when it left, against the
+    core, runtime/device.h: the union of the spans from when the core sent a datagram to when it left, against the
     requests' time; the few datagrams before the requests count too), both on the device's clock, each within HELD
     over the nodes. Over it the run's times are not the device's, and it is run again at a larger dilation. Nothing for
     a run whose nodes charge no core."""
@@ -143,7 +143,7 @@ def device_time(counts, took, slept):
 
 
 def core_lines(counts, logs, device):
-    """The device's core (the nodes' core lines, runtime/node_core.h): the network work charged to it, the protocol's
+    """The device's core (the nodes' core lines, runtime/device.h): the network work charged to it, the protocol's
     events that waited for it, the datagrams held until it had sent them and those that left later than it had. And
     the loops' threads' user CPU from each node's first counts lines to its last (its start left out) against what
     emulator/devices.py's HOST_CORE_US says the protocol takes for what they did then (p_in a message in, p_out a
@@ -189,7 +189,7 @@ def core_lines(counts, logs, device):
 
 
 def in_flight(d, logs, counts):
-    """what the nodes took in flight against the budget's (budget.txt, layout/node_budget.h): every node's budget
+    """what the nodes took in flight against the budget's (budget.txt, runtime/node/budget.h): every node's budget
     lines must say the budget's chunks_in_flight and steps_in_flight, and stage 0 must not have begun a prompt's
     chunk more than chunks_in_flight steps beyond the last stage's; (lines, ok), nothing for a run whose files do
     not say"""
@@ -233,7 +233,7 @@ def report(a, d, prompts, want, seen):
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
-    did = clients_did(logs)
+    did = coordinators_did(logs)
     for k in range(len(prompts)):
         s = summary_of(out_of(d, k), want[k])
         c = did.get(k + 1, {"recomputations": 0, "assigns": 0, "on": []})
@@ -252,7 +252,8 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  request {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
                      f"token {s['pause_at']}); recomputations {s['recomputations']}, shards assigned {s['assigns']}" +
-                     (f", clients on node{'s' * (len(c['on']) > 1)} {', '.join(map(str, c['on']))}" if c["on"] else ""))
+                     (f", coordinators on node{'s' * (len(c['on']) > 1)} {', '.join(map(str, c['on']))}"
+                      if c["on"] else ""))
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
@@ -289,7 +290,7 @@ def report(a, d, prompts, want, seen):
                      f"{tot['shown_late']} times); answered {tot['answered']} "
                      f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "
                      f"({tot['checkpoints_pushed_bytes'] / 1e6:.1f} MB), answered {tot['checkpoints_answered']}; "
-                     f"states given {tot['states_given']} ({tot['states_given_bytes'] / 1e6:.1f} MB)")
+                     f"KV caches given {tot['kv_caches_given']} ({tot['kv_caches_given_bytes'] / 1e6:.1f} MB)")
         kept = max((c.get("held_most", 0) for c in counts.values()), default=0)
         lines.append(f"  pulls {tot['pulls']} (at once {tot['pulls_at_once']} times; names: partial sums "
                      f"{tot['pulled_partials']}, inputs {tot['pulled_inputs']}, tokens {tot['pulled_tokens']}); "
@@ -297,12 +298,13 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  values put together from pieces {tot['pieces_whole']}, pieces again {tot['pieces_again']}, "
                      f"pieces that did not fit {tot['pieces_wrong']}")
         lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
-                     f"pulled by piece or asked again of a checkpoint or state {tot['repaired']} "
+                     f"pulled by piece or asked again of a checkpoint or KV cache {tot['repaired']} "
                      f"({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to every taker "
-                     f"{tot['pushed_late_all']}; a checkpoint's or state's pieces asked {tot['bulk_asks']} times")
+                     f"{tot['pushed_late_all']}; a checkpoint's or KV cache's pieces asked {tot['bulk_asks']} times")
         lines.append(f"  asked only to say {tot['asked_say']}; pieces taken {tot['pieces_taken']}, for a value no "
                      f"longer taken {tot['pieces_not_taken']}; caught up {tot['catch_ups']} times; told of a value "
-                     f"made {tot['promises_kept']}; pulled as lost by what came after them {tot['lost_by_order']}")
+                     f"made {tot['promises_fulfilled']}; pulled as missing by what came after them "
+                     f"{tot['missing_by_order']}")
     flight, flight_ok = in_flight(d, logs, counts)
     ok = ok and flight_ok
     lines += flight
@@ -337,9 +339,9 @@ FIRST_TOKEN = re.compile(r"^\s*([\d.]+) (?:requester|client) \d+: request \d+ to
 
 
 def took_from_requesters(d, n):
-    """the requests' time from the requesters' logs (of a run from before the client was in the network, the
-    clients'): from the earliest start (its first token's time less first_ms) to the last line of any of them; None
-    if they do not tell"""
+    """the requests' time from the requesters' logs (of a run from before the coordinator was in the network, the
+    coordinators', whose lines said "client"): from the earliest start (its first token's time less first_ms) to the
+    last line of any of them; None if they do not tell"""
     starts, ends = [], []
     for k in range(n):
         out = out_of(d, k)

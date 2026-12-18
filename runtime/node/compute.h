@@ -1,31 +1,15 @@
-// A node's compute side (the protocol's ComputeSide) on the model (model/): its shard (shard.h), the requests'
-// states, and their steps.
-//
-// Each request with a state here has a thread of its own that does what the protocol asks of it in
-// order: steps, snapshots, restores, and at last forgetting it. The node's CPU (its Runner) is held
-// by one of them at a time (CpuTurns: the steps of fewer tokens first, then the lower request number, so
-// that every node of a stage computes the same request's step at once). A step that reaches an all-reduce
-// gives its partial sum to the protocol, gives up the CPU and waits for the stage's partial sums or their sum
-// (allreduce_in): meanwhile another request's step is computed. With the CPU again it adds them, as part
-// of its own work (Communicator::finish: padded), and gives the sum back (Node::sum_out). That is all
-// that keeps several requests from waiting on each other in a circle (yielding). A step
-// also lets the CPU go mid-graph, between two ops, when one to go first waits for it (model/run/runner.h's
-// Turn; with threads 1, on a CPU backend of the request's own).
-//
-// At the last stage a step whose head runs gives the head's input to the protocol (hidden_out) as soon as it is made,
-// then computes the shard's rows of the head and waits at the head's all-reduce for every shard's best of its rows
-// (HEAD_ALLREDUCE: the last stage's partial sums, each its shard's best and those of the stages it is the partner of). On a node of another stage the protocol asks for the shard's rows on that input (head): one thread
-// computes them, a request's at a time, each with the CPU as a step of one token of its request (of equal claims the
-// first asked: a request's head and its step are not asked of a node at once, its step waiting for the token).
-//
-// forget, restore and load leave what was asked before them: a step under way stops at its next
-// all-reduce (its state is given up), and one between its last all-reduce and its end finishes and calls back
-// as usual (the protocol drops what is not of its request's state version and load epoch). A shard
-// load begins once every request's thread is done.
+// A node's compute side (the protocol's ComputeSide) on the model: its shard (shard.h), the requests' KV caches and
+// their steps. Each request has a thread of its own that does what the protocol asks in order; the node's CPU (its
+// Runner) is held by one at a time (CpuTurns). A step gives the CPU up at each all-reduce while it waits for the
+// stage's partial sums (allreduce_in), and between two ops when one to go first waits for it, so requests never wait
+// on each other in a circle. At the last stage a step gives the head's input to the protocol (hidden_out) and computes
+// the shard's rows of the head. forget, restore and load leave what was asked before them: a step under way stops at
+// its next all-reduce.
 #pragma once
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <format>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -35,6 +19,7 @@
 #include <vector>
 
 #include "model/run/cpu_backend.h"
+#include "model/kv_cache.h"
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
 #include "runtime/endpoint.h"
@@ -52,12 +37,13 @@ struct RealCompute : protocol::ComputeSide {
 	protocol::Node *protocol = nullptr;
 
 	void compute(protocol::StepJob &&j) override;
-	void head(uint32_t req_id, int32_t step, std::vector<char> &&input) override;
-	void allreduce_in(uint32_t req_id, uint32_t state_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
-	void forget(uint32_t req_id) override;
-	void snapshot(uint32_t req_id, uint32_t state_version) override;
-	void restore(uint32_t req_id, uint32_t state_version, int32_t n_past, std::vector<char> &&blob) override;
+	void head(uint32_t request_id, int32_t step, std::vector<char> &&input) override;
+	void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
+	void forget(uint32_t request_id) override;
+	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
+	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, int from, uint32_t load_epoch_) override;
+	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override;	// the slot's
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
 	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for
@@ -94,12 +80,12 @@ private:
 	model::GraphStats graphs;		// the Runner's, as the last step or forget left them
 	void note_graphs();		// with the CPU held
 	struct ComputeOp {
-		enum Kind { STEP, SNAPSHOT, RESTORE, FORGET } kind = STEP;
+		enum class Kind { step, snapshot, restore, forget } kind = Kind::step;
 		ComputeOp() = default;
 		explicit ComputeOp(Kind k) : kind(k) {}
 		uint64_t no = 0;
 		protocol::StepJob job;
-		uint32_t state_version = 0;
+		uint32_t kv_cache_version = 0;
 		int32_t n_past = 0;
 		std::vector<char> blob;
 	};
@@ -111,13 +97,13 @@ private:
 		std::deque<ComputeOp> ops;
 		uint64_t cut = 0;		// what was asked before this is left
 		bool waiting = false;		// a step waits at this all-reduce for its sum
-		uint32_t w_state_version = 0, w_allreduce = 0;
+		uint32_t w_kv_cache_version = 0, w_allreduce = 0;
 		int32_t w_step = 0;
 		std::optional<protocol::AllreduceInput> given;	// the sum or the partial sums: the wait ends
 		std::optional<protocol::AllreduceInput> slice;	// a slice of the partial sums to add meanwhile (the step waits on)
 		std::atomic<bool> finished{ false };
 		std::thread th;
-		std::unique_ptr<model::SequenceState> st;	// its thread's
+		std::unique_ptr<model::KvCache> kv_cache;	// its thread's
 		uint64_t claim = 0;		// on the CPU (CpuTurns) for what its thread does now
 		std::unique_ptr<model::CpuBackend> be;	// its steps', with threads 1 (CpuTurn); its thread's
 	};
@@ -160,29 +146,27 @@ private:
 		      size_t own, SizedAllreduceInput &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given);
 	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
-	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-	// what the compute side tells the protocol: on the loop's thread, in its turn of the node's core (NodeCore)
+	template <class... A> void logf(std::format_string<A...> fmt, A &&...a)	// whole, however long (a shard's costs)
+	{
+		net.log("node " + std::to_string(id) + ": " + std::format(fmt, std::forward<A>(a)...));
+	}
+	// what the compute side tells the protocol: on the loop's thread, in its turn of the device's core (HostDevice)
 	template <class F> void later(F f)
 	{
 		auto p = std::make_shared<F>(std::move(f));
-		loop.post([this, p] {
-			if (net.core)
-				net.core->run([this, p] { (*p)(*protocol); });
-			else
-				(*p)(*protocol);
-		});
+		loop.post([this, p] { net.device.run([this, p] { (*p)(*protocol); }); });
 	}
-	// the step could not be done or the state not taken: the protocol is told the state is gone
-	void lost(uint32_t load_epoch_, uint32_t req_id, uint32_t state_version)
+	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone
+	void kv_cache_lost(uint32_t load_epoch_, uint32_t request_id, uint32_t kv_cache_version)
 	{
-		later([load_epoch_, req_id, state_version](protocol::Node &k) { k.lost(now_ns(), load_epoch_, req_id, state_version); });
+		later([load_epoch_, request_id, kv_cache_version](protocol::Node &k) { k.kv_cache_lost(device::device_ns(), load_epoch_, request_id, kv_cache_version); });
 	}
 	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
 	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)
-	std::vector<char> head_best(const float *input, size_t floats, uint32_t req_id, int32_t step);
+	std::vector<char> head_best(const float *input, size_t floats, uint32_t request_id, int32_t step);
 	// the head's rows asked of a node of a stage before the last (head), in the load epoch they were asked in
 	struct HeadJob {
-		uint32_t req_id = 0;
+		uint32_t request_id = 0;
 		int32_t step = 0;
 		uint32_t load_epoch = 0;
 		std::vector<char> input;

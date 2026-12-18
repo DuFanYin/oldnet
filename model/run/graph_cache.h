@@ -9,7 +9,7 @@
 #include <tuple>
 
 #include "model/step/built.h"
-#include "model/model.h"
+#include "model/kv_cache.h"
 
 namespace model {
 
@@ -29,18 +29,18 @@ struct StepShape {
 };
 
 // A graph's sequence, shape and place: a kept graph is run again only for the same key, and only while
-// its state's steps are of the shape it was built for (a state's graphs go when its shape changes, the
-// layers it computes included: GraphCache::begin). state: the SequenceState whose tensors it reads and writes
-// (SequenceState::id). place: the subgraph's (stage_plan.h: LAYER_GRAPHS il + its kind, LAYER_GRAPHS n_layer the last
+// its KV cache's steps are of the shape it was built for (a KV cache's graphs go when its shape changes, the
+// layers it computes included: GraphCache::begin). state: the KvCache whose tensors it reads and writes
+// (KvCache::id). place: the subgraph's (stage_plan.h: layer_graphs il + its kind, layer_graphs n_layer the last
 // one). n_new: the blocks the step's QSA inputs pool (0 on a node with no attention layer); mx: this node's
 // experts per token (EXPERTS); flags: the first graph's input, the head's logits.
 struct GraphKey {
-	uint64_t state;
+	uint64_t kv_cache;
 	int T, n_kv, n_pool, n_new, place, mx, flags;
 	bool operator<(const GraphKey &o) const
 	{
-		return std::tie(state, T, n_kv, n_pool, n_new, place, mx, flags) <
-		       std::tie(o.state, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
+		return std::tie(kv_cache, T, n_kv, n_pool, n_new, place, mx, flags) <
+		       std::tie(o.kv_cache, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
 	}
 };
 
@@ -70,54 +70,22 @@ struct GraphStats {
 	}
 };
 
-// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below); 0: none. Measured with
-// pad-bench (layout 14 x 16): a request's decode graphs take 1.1-1.3 MiB on shard 0 and 1.9-2.3 MiB on a
-// shard with an attention layer (twice as many graphs: a step that completes a QSA block has its own), a
-// prompt's chunk graphs 5-7 MiB (a kept graph keeps no allocator of its own: built.h).
-// 16 MiB holds one prompt's chunk graphs beside the decode graphs of 3-7 requests, on a node of 200 MiB
-// (docs/results/runtime-240-nodes.md: 167-178 MiB in use with three requests and the decode graphs kept).
-// On a node of many layers one request's graphs are over it alone, and none of that kind are kept (20
-// layers at P = 2: a prompt's chunk graphs 65-97 MiB, a request's decode graphs up to 54 MiB, as more
-// experts per token and QSA's blocks give graphs of their own).
-constexpr size_t GRAPH_CAP = 16ull << 20;
+// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below); 0: none. It holds one
+// prompt's chunk graphs beside a few requests' decode graphs on a node of 200 MiB.
+constexpr size_t default_graph_cap = 16ull << 20;
 
-// The graphs kept for steps run again, by state, shape and place:
-//   - Which steps keep theirs: a step followed by one of as many tokens (StepInput::again, from the
-//     request's steps, protocol/request_steps.h): a decode step but the last, a prompt's chunk
-//     followed by one of its length. A graph kept has metadata and a buffer of its own, dearer to
-//     build and to run the first time than one built in the Runner's scratch: it is built so only to be
-//     run again. A step not followed by one of its length runs the graphs its state keeps of its shape
-//     (the step before it was of its length), and keeps any it builds beside them (a kept graph reads
-//     what the one before it carries); with none, it builds its graphs in the scratch.
-//   - A state's graphs are of the shape of its last step: when the shape changes (more cells or pooled
-//     blocks every few hundred positions, the prompt done, the state restored elsewhere, other layers) the
-//     older ones go, as they do not come back.
-//   - What is kept stays within the cap (bytes of metadata and buffers), from a kind's first step on. As a
-//     step begins, its state keeps its graphs if they fit beside what the others keep: the state counted at
-//     its graphs' bytes, or at what they would have taken with one not kept (below) if more, or with none
-//     at the most one state's graphs of that kind (decode steps, chunks) have taken; a state whose step is
-//     under way counted at what it began to keep if more (its graphs are being built: steps yield at the
-//     all-reduces). Room is made first from the states idle since its step before, the least recently
-//     stepped first, never from one stepped since (a node's requests step in turn, so the state least
-//     recently stepped is often the next to step) nor from one whose step is under way (a step's graphs
-//     read each other's outputs). A state that does not fit gives its graphs up and builds them each step
-//     until there is room: the states that fit keep theirs, rather than every state rebuilding every
-//     step. Once one state's graphs of a kind were over the cap alone, no state keeps that kind.
-//   - A graph built to be kept is kept only if it fits beside what is kept, room made for it as for a
-//     step. One that does not (a kind's first graphs, not measured before; a state's graphs grown within
-//     its step: a new count of experts a token, a new QSA block) is not kept: the Runner runs it once and
-//     frees it, and the rest of the step keeps none, as a kept graph reads what the one before it
-//     carries. What the state's graphs would have taken with it counts as they would have: for its
-//     next step, and for the kind's most.
-//   - A state's graphs go together (a kept graph reads what the one before it carries straight from that
-//     graph's buffer), and with the state (SequenceState::watch).
-struct GraphCache final : StateWatch {
-	size_t cap = GRAPH_CAP;
+// The graphs kept for steps run again, by KV cache, shape and place, within the cap (bytes of metadata and buffers):
+//   - A step followed by one of as many tokens (StepInput::again) keeps its graphs if they fit beside what the
+//     others keep, room made from the KV caches idle longest, never from one stepped since or under way; a KV cache
+//     that does not fit builds its graphs in the scratch each step until there is room.
+//   - A KV cache's graphs go together: when its shape changes, and with the KV cache (KvCache::watch).
+struct GraphCache final : KvCacheWatch {
+	size_t cap = default_graph_cap;
 	GraphStats stats;
 	std::map<GraphKey, std::unique_ptr<BuiltGraph>> graphs;
 
-	struct StateEntry {			// a state's
-		SequenceState *st = nullptr;
+	struct KvCacheEntry {			// a KV cache's
+		KvCache *kv = nullptr;
 		StepShape shape;	// its last step's, which its graphs are of
 		size_t bytes = 0;	// its graphs'
 		size_t want = 0;	// while its step is under way and keeps: what it began to keep
@@ -128,19 +96,19 @@ struct GraphCache final : StateWatch {
 		bool stepping = false;	// its step is under way
 		bool refused = false;	// a graph of its step under way was not kept: nor is the rest of the step's
 	};
-	std::map<uint64_t, StateEntry> states;
+	std::map<uint64_t, KvCacheEntry> kv_caches;
 	uint64_t clock = 0;
-	size_t alone[2] = {};		// the most one state's graphs have taken, of decode steps and of chunks
+	size_t alone[2] = {};		// the most one KV cache's graphs have taken, of decode steps and of chunks
 
 	GraphCache() = default;
 	GraphCache(const GraphCache &) = delete;
 	GraphCache &operator=(const GraphCache &) = delete;
 	~GraphCache();
 
-	// A step of st of shape sh begins (st's step is under way until end); again: st's next step is of as
+	// A step of kv of shape sh begins (kv's step is under way until end); again: kv's next step is of as
 	// many tokens. True: it keeps its graphs, if the caller lets it (may).
-	bool begin(SequenceState &st, const StepShape &sh, bool may, bool again);
-	void end(uint64_t state);
+	bool begin(KvCache &kv, const StepShape &sh, bool may, bool again);
+	void end(uint64_t kv_cache);
 
 	// the graph kept for k, if one is (counted as run again)
 	BuiltGraph *find(const GraphKey &k);
@@ -149,15 +117,15 @@ struct GraphCache final : StateWatch {
 	// to run once and free
 	BuiltGraph *keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b);
 
-	// What the states but o keep, a state whose step is under way at what it began to keep if more
-	size_t others(const StateEntry &o) const;
+	// What the KV caches but o keep, a KV cache whose step is under way at what it began to keep if more
+	size_t others(const KvCacheEntry &o) const;
 	// Room for o to keep need bytes: the graphs of states idle since o's step before go, the least
 	// recently stepped first
-	void room(const StateEntry &o, size_t need);
+	void room(const KvCacheEntry &o, size_t need);
 	// o's graphs go; evicted: to stay within the cap
-	void drop(StateEntry &o, bool evicted);
+	void drop(KvCacheEntry &o, bool evicted);
 
-	void gone(SequenceState &st) override;
+	void gone(KvCache &kv) override;
 };
 
 }	// namespace model

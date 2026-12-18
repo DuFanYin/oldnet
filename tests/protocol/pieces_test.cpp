@@ -1,89 +1,89 @@
 // Tests of a value in pieces, put together (protocol/pieces.h).
 #include <cstring>
+#include <utility>
 
 #include "tests/protocol/harness.h"
 #include "protocol/order.h"
 
-using namespace base;
 using namespace protocol;
 
 // A value larger than a datagram goes in pieces of datagram_max, put together whatever order they come in and
 // from whichever nodes; pieces that do not fit are not taken; the missing ones are wanted by a bitmap, but for one,
 // which their parity puts together
-void test_pieces()
+TEST(pieces)
 {
-	Msg m = make_msg((uint16_t)K_VALUE, 7, 3, 0, 8);
+	Msg m = make_msg(MsgKind::value, 7, 3, 0, 8);
 	m.h.src = 2;
 	m.h.to = 5;
 	m.h.attempt = 9;
 	m.data.resize(250);
 	for (size_t i = 0; i < m.data.size(); i++)
 		m.data[i] = (char)i;
-	CHECK(pieces_of(Msg(m), 250).size() == 1 && pieces_of(Msg(m), 250)[0].h.part == 0);
-	const std::vector<Msg> ps = pieces_of(Msg(m), 100);
+	CHECK(pieces_of(m.h, m.data, 250).empty() && datagrams(m, 250).size() == 1 && datagrams(m, 250)[0].h.part == 0);
+	const std::vector<Msg> ps = pieces_of(m.h, m.data, 100);
 	CHECK(ps.size() == 3 && ps[0].h.part == (3u << 16) && ps[2].h.part == (3u << 16 | 2) && ps[2].data.size() == 50);
-	CHECK(ps[1].h.req_id == 7 && ps[1].h.src == 2 && ps[1].data[0] == 100);
+	CHECK(ps[1].h.request_id == 7 && ps[1].h.src == 2 && ps[1].data[0] == 100);
 	CHECK(pieces_in(250, 100) == 3 && pieces_in(100, 100) == 1 && pieces_in(101, 100) == 2);
 	{	// out of order, from two nodes, one twice
 		IncomingValue k;
-		CHECK(k.add(10, 2, ps[2], 100) == IncomingValue::NEW && k.add(11, 3, ps[0], 100) == IncomingValue::NEW);
-		CHECK(k.add(12, 3, ps[0], 100) == IncomingValue::AGAIN && k.missing == 1 && k.bytes == 150 && k.last == 12);
+		CHECK(k.add(10, 2, ps[2], 100) == IncomingValue::PieceOutcome::added && k.add(11, 3, ps[0], 100) == IncomingValue::PieceOutcome::added);
+		CHECK(k.add(12, 3, ps[0], 100) == IncomingValue::PieceOutcome::again && k.remaining == 1 && k.bytes == 150 && k.last == 12);
 		CHECK(k.from == (std::vector<std::pair<int, int>>{ { 2, 2 }, { 3, 0 } }));
-		const PullItem w = k.want(ValueName{ V_PARTIAL, 1, 4, 3 });
-		CHECK(w.how == WANT_THESE && w.count == 3 && w.pieces == std::vector<uint8_t>{ 2 } && !w.wants(0) && w.wants(1) && !w.wants(2));
-		const std::vector<Msg> only = pieces_of(Msg(m), 100, &w);	// the ones wanted alone
+		const PullItem w = k.want(ValueName{ v_partial, 1, 4, 3 });
+		CHECK(w.how == PullMode::these && w.count == 3 && w.pieces == std::vector<uint8_t>{ 2 } && !w.wants(0) && w.wants(1) && !w.wants(2));
+		const std::vector<Msg> only = pieces_of(m.h, m.data, 100, &w);	// the ones wanted alone
 		CHECK(only.size() == 1 && only[0].h.part == (3u << 16 | 1));
-		CHECK(k.add(13, 2, only[0], 100) == IncomingValue::WHOLE && k.missing == 0 && k.whole() == m.data);
+		CHECK(k.add(13, 2, only[0], 100) == IncomingValue::PieceOutcome::whole && k.remaining == 0 && k.whole() == m.data);
 	}
-	{	// lost: missing before a piece that came after it from each node it came from; else maybe on its way
+	{	// lost: missing before a piece that came after it from each node it came from; else maybe in flight
 		IncomingValue k;
-		CHECK(k.add(1, 2, ps[0], 100) == IncomingValue::NEW && k.lost() == 0 && !k.lost(1) && !k.lost(2));
-		CHECK(k.add(2, 3, ps[2], 100) == IncomingValue::NEW && k.lost() == 0 && !k.lost(1));	// node 2 has not passed it
-		CHECK(k.add(3, 2, ps[2], 100) == IncomingValue::AGAIN && k.lost() == 1 && k.lost(1) && !k.lost(0) && !k.lost(2));
+		CHECK(k.add(1, 2, ps[0], 100) == IncomingValue::PieceOutcome::added && k.n_missing() == 0 && !k.missing(1) && !k.missing(2));
+		CHECK(k.add(2, 3, ps[2], 100) == IncomingValue::PieceOutcome::added && k.n_missing() == 0 && !k.missing(1));	// node 2 has not passed it
+		CHECK(k.add(3, 2, ps[2], 100) == IncomingValue::PieceOutcome::again && k.n_missing() == 1 && k.missing(1) && !k.missing(0) && !k.missing(2));
 		IncomingValue k2;
-		CHECK(k2.add(1, 2, ps[1], 100) == IncomingValue::NEW && k2.lost() == 1 && k2.lost(0) && !k2.lost(1) && !k2.lost(2));
-		const ValueName n{ V_PARTIAL, 1, 4, 3 };
+		CHECK(k2.add(1, 2, ps[1], 100) == IncomingValue::PieceOutcome::added && k2.n_missing() == 1 && k2.missing(0) && !k2.missing(1) && !k2.missing(2));
+		const ValueName n{ v_partial, 1, 4, 3 };
 		CHECK(k2.want(n, true).wants(0) && !k2.want(n, true).wants(2) && k2.want(n).wants(0) && k2.want(n).wants(2));
 	}
 	{	// pieces that do not fit: of another count, beyond it, a middle piece short, one more than max, a count of 1
 		IncomingValue k;
-		CHECK(k.add(1, 2, ps[0], 100) == IncomingValue::NEW);
+		CHECK(k.add(1, 2, ps[0], 100) == IncomingValue::PieceOutcome::added);
 		Msg other = ps[1], beyond = ps[1], alone = ps[1];
 		other.h.part = 4u << 16 | 1;
 		beyond.h.part = 3u << 16 | 3;
 		alone.h.part = 1u << 16;
-		CHECK(k.add(2, 2, other, 100) == IncomingValue::WRONG && k.add(3, 2, beyond, 100) == IncomingValue::WRONG);
-		CHECK(k.add(4, 2, alone, 100) == IncomingValue::WRONG);
+		CHECK(k.add(2, 2, other, 100) == IncomingValue::PieceOutcome::wrong && k.add(3, 2, beyond, 100) == IncomingValue::PieceOutcome::wrong);
+		CHECK(k.add(4, 2, alone, 100) == IncomingValue::PieceOutcome::wrong);
 		Msg shorter = ps[1];
 		shorter.data.resize(90);
-		CHECK(k.add(5, 2, shorter, 100) == IncomingValue::WRONG && k.add(6, 2, ps[1], 99) == IncomingValue::WRONG && k.missing == 2);
+		CHECK(k.add(5, 2, shorter, 100) == IncomingValue::PieceOutcome::wrong && k.add(6, 2, ps[1], 99) == IncomingValue::PieceOutcome::wrong && k.remaining == 2);
 	}
-	{	// the parity (parity_of): the pieces' bytes XORed, then the last one's size. With every piece but one it puts
+	{	// the parity (parity_bytes): the pieces' bytes XORed, then the last one's size. With every piece but one it puts
 		// that one together, the last at its size; it comes after them all (its sender passed every one), so the
-		// pieces missing then are lost. A value of one datagram has none; one of another size does not fit
-		const Msg p = parity_of(ps, 100);
-		CHECK(p.h.part == (3u << 16 | PARITY) && p.h.req_id == 7 && p.data.size() == 102 && p.data[100] == 50 && p.data[101] == 0);
+		// pieces missing then are lost. A value of one datagram has none (PieceRun, below); one of another size does
+		// not fit
+		const Msg p = parity_piece(m, 100);
+		CHECK(p.h.part == (3u << 16 | parity_index) && p.h.request_id == 7 && p.data.size() == 102 && p.data[100] == 50 && p.data[101] == 0);
 		CHECK(p.data[0] == (char)(0 ^ 100 ^ 200) && p.data[60] == (char)(60 ^ 160));
 		for (int lost = 0; lost < 3; lost++) {
 			IncomingValue k;
 			for (int i = 0; i < 3; i++)
 				if (i != lost)
-					CHECK(k.add(1 + (uint64_t)i, 2, ps[i], 100) == IncomingValue::NEW);
-			CHECK(k.add(5, 2, p, 100) == IncomingValue::WHOLE && k.missing == 0 && k.bytes == 250 && k.whole() == m.data);
+					CHECK(k.add(1 + (uint64_t)i, 2, ps[i], 100) == IncomingValue::PieceOutcome::added);
+			CHECK(k.add(5, 2, p, 100) == IncomingValue::PieceOutcome::whole && k.remaining == 0 && k.bytes == 250 && k.whole() == m.data);
 		}
 		IncomingValue k;
-		CHECK(k.add(1, 2, p, 100) == IncomingValue::NEW && k.lost() == 3 && k.from == (std::vector<std::pair<int, int>>{ { 2, 3 } }));
-		CHECK(k.add(2, 2, p, 100) == IncomingValue::AGAIN && k.add(3, 3, ps[2], 100) == IncomingValue::NEW && k.lost() == 2);
-		CHECK(k.add(4, 3, ps[0], 100) == IncomingValue::WHOLE && k.whole() == m.data);
+		CHECK(k.add(1, 2, p, 100) == IncomingValue::PieceOutcome::added && k.n_missing() == 3 && k.from == (std::vector<std::pair<int, int>>{ { 2, 3 } }));
+		CHECK(k.add(2, 2, p, 100) == IncomingValue::PieceOutcome::again && k.add(3, 3, ps[2], 100) == IncomingValue::PieceOutcome::added && k.n_missing() == 2);
+		CHECK(k.add(4, 3, ps[0], 100) == IncomingValue::PieceOutcome::whole && k.whole() == m.data);
 		Msg wrong = p;
 		wrong.data.resize(101);
 		IncomingValue k2;
-		CHECK(k2.add(1, 2, wrong, 100) == IncomingValue::WRONG && k2.missing == 0 && k2.count == 0);
-		const std::vector<Msg> one = pieces_of(Msg(m), 250);
-		CHECK(one.size() == 1 && parity_of(one, 250).data.empty());
+		CHECK(k2.add(1, 2, wrong, 100) == IncomingValue::PieceOutcome::wrong && k2.remaining == 0 && k2.count == 0);
 	}
 	{	// a value's datagrams described (PieceRun), as a NodeNetwork sends them in place: made, they are pieces_of's and
-		// parity_of's, header and bytes; a range of them, those a PullItem wants, the first saying IN_TURN
+		// the parity (parity_bytes, after the last piece's header), header and bytes; a range of them, those a PullItem
+		// wants, the first saying in_turn_flag
 		auto same = [](const std::vector<Msg> &a, const std::vector<Msg> &b) {
 			if (a.size() != b.size())
 				return false;
@@ -95,11 +95,12 @@ void test_pieces()
 		PieceRun r = PieceRun::of(m.h, m.data, 100);
 		CHECK(r.count() == 3 && same(r.msgs(), ps));
 		const std::vector<char> par = parity_bytes(m.data, 100);
-		CHECK(par == parity_of(ps, 100).data);
 		r.with_parity = true;
 		r.parity = &par;
 		std::vector<Msg> all = ps;
-		all.push_back(parity_of(ps, 100));
+		all.push_back(ps.back());
+		all.back().h.part = 3u << 16 | parity_index;
+		all.back().data = par;
 		CHECK(same(r.msgs(), all));
 		r.first = 1;
 		r.with_parity = false;
@@ -111,49 +112,54 @@ void test_pieces()
 		const std::vector<Msg> first = f.msgs();
 		CHECK(first.size() == 1 && first[0].h.part == ps[0].h.part && value_header(first[0].h).in_turn_ms == 5 && first[0].data == ps[0].data);
 		PullItem w;
-		w.how = WANT_THESE;
+		w.how = PullMode::these;
 		w.count = 3;
 		w.first = 1;
 		w.pieces = { 2 };	// piece 2 alone
 		PieceRun only = PieceRun::of(m.h, m.data, 100);
 		only.w = &w;
-		CHECK(same(only.msgs(), pieces_of(Msg(m), 100, &w)) && only.msgs().size() == 1);
+		CHECK(same(only.msgs(), pieces_of(m.h, m.data, 100, &w)) && only.msgs().size() == 1);
 		PieceRun whole = PieceRun::of(m.h, m.data, 250);	// of one datagram: it alone, with no parity
 		whole.with_parity = true;
-		const std::vector<Msg> one = pieces_of(Msg(m), 250);
-		CHECK(whole.count() == 1 && same(whole.msgs(), one));
-		std::vector<char> odd(1001);	// a parity of several words and a tail
+		Msg one = m;
+		one.h.part = 0;
+		CHECK(whole.count() == 1 && same(whole.msgs(), { one }));
+		std::vector<char> odd(1001);	// a parity of several words and a tail: each byte XORed into its place in a piece
 		for (size_t i = 0; i < odd.size(); i++)
 			odd[i] = (char)(i * 7 + 3);
-		CHECK(parity_bytes(odd, 96) == parity_of(pieces_of(m.h, odd, 96), 96).data);
+		std::vector<char> xored(98, 0);
+		for (size_t i = 0; i < odd.size(); i++)
+			xored[i % 96] ^= odd[i];
+		xored[96] = 1001 - 10 * 96;	// the last piece's size, 41
+		CHECK(parity_bytes(odd, 96) == xored);
 	}
 	{	// the wants on the wire; names alone are questions
-		PullItem a = want(ValueName{ V_HIDDEN, 0, 1, 7 }, WANT_ALL), b;
-		b.name = ValueName{ V_PARTIAL, 2, 3, 7 };
-		b.how = WANT_THESE;
+		PullItem a = want(ValueName{ v_hidden, 0, 1, 7 }, PullMode::all), b;
+		b.name = ValueName{ v_partial, 2, 3, 7 };
+		b.how = PullMode::these;
 		b.count = 11;
 		b.pieces = { 0x81, 0x04 };
 		std::vector<PullItem> got;
 		auto back = [&](const std::vector<char> &d) {
-			Msg k = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+			Msg k = make_msg(MsgKind::pull, 1, 0, 0, 0);
 			k.data = d;
 			return read_pull(k, got);
 		};
-		CHECK(back(pull_data({ a, b })) && got.size() == 2 && got[0].how == WANT_ALL && got[0].name == a.name);
-		CHECK(got[1].how == WANT_THESE && got[1].count == 11 && got[1].pieces == b.pieces && got[1].wants(0) && got[1].wants(7) &&
+		CHECK(back(pull_data({ a, b })) && got.size() == 2 && got[0].how == PullMode::all && got[0].name == a.name);
+		CHECK(got[1].how == PullMode::these && got[1].count == 11 && got[1].pieces == b.pieces && got[1].wants(0) && got[1].wants(7) &&
 		      got[1].wants(10) && !got[1].wants(1) && !got[1].wants(11));
-		CHECK(back(ask_data({ a.name })) && got.size() == 1 && got[0].how == WANT_ASK && got[0].name == a.name);
-		b.name = ValueName{ V_STATE, 0, 3, 7 };	// a whole state
+		CHECK(back(ask_data({ a.name })) && got.size() == 1 && got[0].how == PullMode::ask && got[0].name == a.name);
+		b.name = ValueName{ v_kv_cache, 0, 3, 7 };	// a KV cache
 		CHECK(back(pull_data({ b })) && got.size() == 1 && got[0].name == b.name);
 		std::vector<char> bad = pull_data({ a });
-		bad[6] = WANT_SAY;
-		CHECK(back(bad) && got.size() == 1 && got[0].how == WANT_SAY && got[0].name == a.name);
-		bad[6] = WANT_SAY + 1;	// no such how
+		bad[6] = (char)std::to_underlying(PullMode::say);
+		CHECK(back(bad) && got.size() == 1 && got[0].how == PullMode::say && got[0].name == a.name);
+		bad[6] = (char)(std::to_underlying(PullMode::say) + 1);	// no such how
 		CHECK(!back(bad));
 		// a window of a large one: its bitmap from its first piece, a few bytes
 		PullItem w;
-		w.name = ValueName{ V_CHECKPOINT, 0, 3, 7 };
-		w.how = WANT_THESE;
+		w.name = ValueName{ v_checkpoint, 0, 3, 7 };
+		w.how = PullMode::these;
 		w.count = 20000;
 		w.first = 12000;
 		w.pieces = { 0x05, 0x80 };
@@ -164,88 +170,87 @@ void test_pieces()
 		w.first = 19999;	// a bitmap past its count: not on the wire
 		CHECK(back(pull_data({ w })) && got[0].pieces.size() == 1 && got[0].wants(19999));
 		// the pieces a window wants, of a header and bytes not copied whole: those of the message's own
-		Msg big = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		Msg big = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
 		big.data.resize(10 * 1200 + 7);
 		for (size_t i = 0; i < big.data.size(); i++)
 			big.data[i] = (char)(i * 7);
 		PullItem win;
 		win.name = w.name;
-		win.how = WANT_THESE;
+		win.how = PullMode::these;
 		win.count = 11;
 		win.first = 3;
 		win.pieces = { 0x05, 0x01 };	// 3, 5, 11 (past its count: none)
-		const std::vector<Msg> of_bytes = pieces_of(big.h, big.data, 1200, &win), of_msg = pieces_of(Msg(big), 1200, &win);
-		CHECK(of_bytes.size() == 2 && of_msg.size() == 2 && pieces_of(big.h, big.data, 1200).size() == 11 &&
+		const std::vector<Msg> of_bytes = pieces_of(big.h, big.data, 1200, &win);
+		CHECK(of_bytes.size() == 2 && pieces_of(big.h, big.data, 1200).size() == 11 &&
 		      pieces_of(big.h, std::vector<char>(1200), 1200).empty());
-		for (size_t i = 0; i < of_bytes.size(); i++)
-			CHECK(of_bytes[i].h.part == of_msg[i].h.part && of_bytes[i].data == of_msg[i].data);
 		CHECK((of_bytes[0].h.part & 0xffff) == 3 && (of_bytes[1].h.part & 0xffff) == 5 && of_bytes[1].data.size() == 1200 &&
 		      of_bytes[0].data[0] == (char)(3 * 1200 * 7));
 	}
 	{	// a checkpoint's pieces at its taker's pace: the burst waited for as asked; one asked before a piece that
-		// came, not come, lost and asked again first; the next asked in order; nothing come: all asked lost
+		// came, not come, missing and asked again first; the next asked in order; nothing come: all asked missing
 		IncomingValue k;
-		Msg m = make_msg((uint16_t)K_CHECKPOINT, 1, 0, 0, 0);
+		Msg m = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
 		auto piece = [&](int i) {
 			Msg p = m;
 			p.h.part = (uint32_t)(40u << 16 | (uint32_t)i);
 			p.data.assign(100, (char)i);
 			return p;
 		};
-		const ValueName n{ V_CHECKPOINT, 0, 0, 0 };
+		const ValueName n{ v_checkpoint, 0, 0, 0 };
 		k.burst(40, 8, 10);
 		CHECK(k.asked.waiting == 8 && k.asked.next == 8 && k.to_ask() == 32);
-		CHECK(k.add(11, 4, piece(0), 100) == IncomingValue::NEW && k.came(0, 11) == 0 && k.asked.waiting == 7);
-		int lost = 0;
-		PullItem w = k.ask(n, 6, 12, lost);
-		CHECK(w.count == 40 && w.first == 8 && lost == 0 && k.asked.waiting == 13 && k.asked.next == 14);
+		CHECK(k.add(11, 4, piece(0), 100) == IncomingValue::PieceOutcome::added && k.came(0, 11) == 0 && k.asked.waiting == 7);
+		int asked_again = 0;
+		PullItem w = k.ask(n, 6, 12, asked_again);
+		CHECK(w.count == 40 && w.first == 8 && asked_again == 0 && k.asked.waiting == 13 && k.asked.next == 14);
 		for (int i = 8; i < 14; i++)
 			CHECK(w.wants(i));
 		CHECK(!w.wants(7) && !w.wants(14));
-		CHECK(k.add(13, 4, piece(2), 100) == IncomingValue::NEW && k.came(2, 13) == 0 && k.asked.waiting == 11 && k.asked.again == std::vector<int>{ 1 });
-		CHECK(k.add(20, 4, piece(8), 100) == IncomingValue::NEW && k.came(8, 20) == 8 && k.asked.waiting == 5);	// the ask's first: a trip of 8 ns
-		// 3 to 7, of the burst, passed too: lost
-		w = k.ask(n, 3, 21, lost);
-		CHECK(lost == 3 && w.first == 1 && w.wants(1) && !w.wants(2) && w.wants(3) && w.wants(4) && !w.wants(5) && k.asked.waiting == 8 &&
+		CHECK(k.add(13, 4, piece(2), 100) == IncomingValue::PieceOutcome::added && k.came(2, 13) == 0 && k.asked.waiting == 11 && k.asked.again == std::vector<int>{ 1 });
+		CHECK(k.add(20, 4, piece(8), 100) == IncomingValue::PieceOutcome::added && k.came(8, 20) == 8 && k.asked.waiting == 5);	// the ask's first: a trip of 8 ns
+		// 3 to 7, of the burst, passed too: missing
+		w = k.ask(n, 3, 21, asked_again);
+		CHECK(asked_again == 3 && w.first == 1 && w.wants(1) && !w.wants(2) && w.wants(3) && w.wants(4) && !w.wants(5) && k.asked.waiting == 8 &&
 		      k.asked.next == 14);
-		k.all_lost();
-		CHECK(k.asked.waiting == 0 && k.asked.lost_all && k.asked.since == 20 && k.to_ask() == 37);
-		w = k.ask(n, 100, 30, lost);
-		CHECK(lost == 11 && k.asked.since == 20 && w.first == 1 && k.asked.next == 40 && k.asked.waiting == 37 && k.to_ask() == 0);
+		k.all_missing();
+		CHECK(k.asked.waiting == 0 && k.asked.all_missing && k.asked.since == 20 && k.to_ask() == 37);
+		w = k.ask(n, 100, 30, asked_again);
+		CHECK(asked_again == 11 && k.asked.since == 20 && w.first == 1 && k.asked.next == 40 && k.asked.waiting == 37 && k.to_ask() == 0);
 	}
 	{	// a node: its partial sum multicast in pieces of datagram_max; the other shard's put together
 		TestBed b;
 		const NodeRequest &c = b.c();
 		CHECK(c.computing.on() && c.computing.step() == 0);
-		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
-		// node 0 pushes shard 0's partial sums (the lowest-numbered usable): node 4 does not
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		// node 0 pushes shard 0's partial sums (the lowest-numbered able to progress): node 4 does not
 		CHECK(b.io.mc.empty() && b.n->counts().pushed == 0);
-		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
-		const std::vector<Msg> vs = pieces_of(value_from(a1, { 4, 1, 1 }, 5), 2);
+		const ValueName a1{ v_partial, 0, 1, 0 };
+		const Msg v = value_from(a1, { 4, 1, 1 }, 5);
+		const std::vector<Msg> vs = datagrams(v, 2);
 		b.n->message(++b.t, Msg(vs[1]));
-		CHECK(b.io.adds.empty() && c.values.coming(a1) && b.n->down().quiet_at() == b.t + ms_ns(b.set.quiet_ms));
+		CHECK(b.io.adds.empty() && c.values.incoming(a1));
 		b.n->message(++b.t, Msg(vs[1]));
 		CHECK(b.n->counts().pieces_again == 1);
 		b.n->message(++b.t, Msg(vs[0]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials == (std::vector<std::vector<char>>{ { 3, 1, 1 }, { 4, 1, 1 } }));
-		CHECK(b.n->counts().pieces_whole == 1 && c.values.none_coming());
+		CHECK(b.n->counts().pieces_whole == 1 && c.values.none_incoming());
 		// a piece of it, or its parity, come late, after the partial sums went to the compute side to
-		// be added: not taken (taken, it would begin the value anew, its other pieces lost and pulled again)
+		// be added: not taken (taken, it would begin the value anew, its other pieces taken for missing and pulled again)
 		b.io.out.clear();
 		b.n->message(++b.t, Msg(vs[1]));
-		b.n->message(++b.t, parity_of(vs, 2));
-		b.n->tick(b.t + ms_ns(b.set.quiet_ms) + ms_ns(b.set.tick_ms));
-		CHECK(c.computing.adding() == 0 && c.values.none_coming() && b.n->counts().pieces_not_taken == 2 &&
-		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == K_PULL; }));
+		b.n->message(++b.t, parity_piece(v, 2));
+		b.n->tick(b.t + ms_ns(b.set.missing_timeout_ms) + ms_ns(b.set.tick_ms));
+		CHECK(c.computing.adding() == 0 && c.values.none_incoming() && b.n->counts().pieces_not_taken == 2 &&
+		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == MsgKind::pull; }));
 	}
-	{	// node 0, the pusher: its partial sum multicast, in pieces, their parity after them: nothing
-		// after the last would show it lost; the parity is their bytes XORed, then the last one's size
+	{	// node 0, the pushing node: its partial sum multicast, in pieces, their parity after them: nothing
+		// after the last would show it missing; the parity is their bytes XORed, then the last one's size
 		TestBed b(0);
 		b.told(4, 0, true);
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
 		CHECK(b.io.mc.size() == 3 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 } &&
-		      b.io.mc[2].data == (std::vector<char>{ 2, 1, 1, 0 }) && b.io.mc[2].h.part == (2u << 16 | PARITY));
+		      b.io.mc[2].data == (std::vector<char>{ 2, 1, 1, 0 }) && b.io.mc[2].h.part == (2u << 16 | parity_index));
 		CHECK(b.io.mc[1].h.part == (2u << 16 | 1) && b.n->counts().pushed == 1 && b.n->counts().pushed_bytes == 3);
 	}
 }

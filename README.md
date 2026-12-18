@@ -13,8 +13,8 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 
 - **Sharding.** The model's layers are divided into stages, and each stage's layers are split across its shards. A token passes through the stages in turn; within a stage, the shards combine their partial results with all-reduces, always adding in the same order, so every node gets the same bits. Details: [compute.md](docs/compute.md).
 - **Values by name.** Everything nodes exchange has a name that fixes its bits, so a missing value can be taken from anyone who has it. Nothing needs to be agreed on beyond the nodes' own records of what they hold.
-- **Two decisions, one place.** Each request's client watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its state. Checkpoints let a recomputation resume partway. The client is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
-- **Mistakes cost time, never tokens.** A step only runs on exactly the state that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
+- **Two decisions, one place.** Each request's coordinator watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its KV cache. Checkpoints let a recomputation resume partway. The coordinator is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
+- **Mistakes cost time, never tokens.** A step only runs on exactly the KV cache that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
 
 ## How it is tested
 
@@ -30,7 +30,7 @@ The system:
 
 - [system.md](docs/system.md): the big picture and a map of the code.
 - [compute.md](docs/compute.md): how the nodes divide the model's computation, how memory is budgeted, and how a node behaves like a slower device.
-- [protocol.md](docs/protocol.md): how nodes and clients keep requests going through failures.
+- [protocol.md](docs/protocol.md): how nodes and coordinators keep requests going through failures.
 - [simulation.md](docs/simulation.md): the simulator, its scenarios, and its random failure runs.
 
 The emulator and the experiments:
@@ -53,15 +53,12 @@ Results:
 | path | what |
 |---|---|
 | `model/` | C++: the model on one node, on llama.cpp's ggml |
-| `layout/` | C++: how the model is cut across the nodes and what each node holds; `model-info` |
 | `device/` | C++: the small computer a node stands for, and how a node is charged its time; `pad-bench` |
 | `protocol/` | C++: every rule of the distributed system; no I/O, no clock, no model |
 | `runtime/` | C++: the `compute-node` and `requester` programs, which run the protocol on the model and a real network |
 | `simulator/` | C++: the `simulate` program, which runs a whole network in one process |
-| `emulator/` | Python: the emulator, its topologies and devices, and its own checks (`validate/`) |
+| `emulator/` | Python: the emulator, its network and devices, and its own checks (`validate/`) |
 | `experiments/` | Python: runs of the system, the model against llama.cpp (with the C++ `model-check` and `dump-ref`), the llama.cpp baseline |
-| `analysis/` | Python: layouts, the performance model, the odds of surviving, the figures |
-| `base/` | C++: small helpers every part uses |
 | `tests/` | the whole system's checks, and `check.sh`, which runs every check of a change; each part's unit tests are beside its code |
 | `docs/` | the documentation, `results/` and `figures/` |
 | `third_party/llama.cpp` | not tracked: llama.cpp at commit `dd3417b`, whose ggml the C++ builds on |
@@ -103,7 +100,7 @@ A few things worth knowing:
 - **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `models/`.
 - **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`); building and everything else run as the default `ubuntu` user.
 - **Never signal PID 1** inside the container (`docker-init`): the container would exit.
-- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `analysis` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
+- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator` and `experiments` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
 
 ## Use
 
@@ -111,8 +108,8 @@ The emulator on its own:
 
 ```bash
 docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
-docker exec -u root oldnet uv run -m emulator check emulator/topologies/tree32.toml
-docker exec -u root oldnet uv run -m emulator up emulator/topologies/tree32.toml
+docker exec -u root oldnet uv run -m emulator check    # the reference config; or check <config.toml>
+docker exec -u root oldnet uv run -m emulator up
 docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
 docker exec -u root oldnet uv run -m emulator down
 ```
@@ -120,8 +117,8 @@ docker exec -u root oldnet uv run -m emulator down
 Runs of the system ([experiments.md](docs/experiments.md)):
 
 ```bash
-docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --prompt p0 --prompt long0:150 --n-gen 32
-docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replicas 2 --fault kill:1@2
+docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
+docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --fault kill:1@2
 docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
 ```
 
@@ -129,8 +126,8 @@ Checks:
 
 ```bash
 docker exec -u root oldnet uv run -m emulator.validate all       # the emulator's own checks (nothing may be up)
-docker exec oldnet uv run -m experiments.model_check             # the model equals llama.cpp, bit for bit
-docker exec oldnet uv run -m experiments.model_check --split     # ... with split layers, in one process
+docker exec oldnet uv run -m experiments.llama.model_check             # the model equals llama.cpp, bit for bit
+docker exec oldnet uv run -m experiments.llama.model_check --split     # ... with split layers, in one process
 docker exec oldnet sh -c 'cd build && ctest'                     # the protocol's, the runtime's and the model's tests, the simulator's scenarios
 docker exec oldnet ./build/simulate --random 100 --hard          # 100 simulated runs with random failures
 docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]   # every check of a change, into runs/check/NAME/

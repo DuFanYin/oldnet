@@ -18,10 +18,9 @@
 #include <vector>
 
 #include "tests/runtime/harness.h"
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -34,14 +33,14 @@
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
 
 // the CPU's turns: by claim (fewer tokens, then the lower request), equal claims in the order they were
 // asked for; the holder is outranked by a claim before its own waiting, and yields to it
-void test_turns()
+TEST(turns)
 {
 	auto order_of = [](const std::vector<uint64_t> &claims) {
 		CpuTurns cpu;

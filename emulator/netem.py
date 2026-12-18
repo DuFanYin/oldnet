@@ -21,9 +21,9 @@ def netem_args(link):
     return " ".join(args)
 
 
-def apply(topo):
+def apply(cluster):
     by_ns = {}
-    for ln in topo["links"]:
+    for ln in cluster["links"]:
         spec = netem_args(ln["shaping"])
         for e in ln["ends"]:
             by_ns.setdefault(e["ns"], []).append(f"qdisc replace dev {e['dev']} root netem {spec}")

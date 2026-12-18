@@ -1,14 +1,8 @@
-// Pulling what is of a whole state's size (bulk_pulling.cpp): a checkpoint (Get) or the whole state of a node of the
-// same shard (state transfer, at the taker), from the nodes that hold one, one copy (docs/protocol.md, "Where a shard's
-// state comes from"). Its holders are asked one at a time in the one order, one more each time none asked before is
-// waited for (ask_holders); its pieces are asked a window at a time at this node's pace, its link down (down; "On its
-// way": the taker's side), those asked and not come taken for lost by what came since and how long that node's answers
-// take; a whole state is asked while the node holds none it can go on with, or a hint says a node of its shard is
-// farther on (ask_state).
-// A rule: it holds no state. What it knows is the request's things' (ValueStore, ValueWait, AskedPeers,
-// StateRecovery) and the node's facts (node); it concludes across them and sends. The core hands it each tick and each
-// piece that came, with the node's requests (what comes to the node in pieces comes at the node's pace, whatever its
-// request); Pulling asks it whom a checkpoint waited for is asked of.
+// Pulling what is of a KV cache's size (bulk_pulling.cpp): a checkpoint (The attempt's start) or the KV cache of a node of the
+// same shard (KV cache transfer, at the taker), from the nodes that hold one, one copy (docs/protocol.md, "Where a shard's
+// state comes from"). Its locations are asked one at a time (ask_locations); its pieces a window at a time at this node's
+// pace (down); a KV cache while the node holds none it can progress with, or a node of its shard is farther on
+// (ask_kv_cache). A rule: it holds no KV cache; the core hands it each tick and each piece that came.
 #pragma once
 
 #include <cstdint>
@@ -27,37 +21,37 @@ namespace protocol {
 
 class BulkPulling {
 public:
-	BulkPulling(const NodeFacts &node, const Link &link, NodeCounts &counts, NodeLog &log, Transport &transport,
+	BulkPulling(const NodeContext &node, const Link &link, NodeCounts &counts, NodeLog &log, Transport &transport,
 		    StoredCheckpoints &checkpoints, Downlink &down)
 		: node(node), link(link), counts(counts), log(log), transport(transport), checkpoints(checkpoints), down(down)
 	{
 	}
 
 	// whom to ask for what several nodes hold, one copy
-	struct Holders {
+	struct Locations {
 		std::vector<int> ask;
 		int added = -1;	// of them, the one asked for the first time (-1: none)
 	};
-	Holders ask_holders(const NodeRequest &c, std::vector<int> can, uint64_t key, const std::function<int(int)> &has,
+	Locations ask_locations(const NodeRequest &c, std::vector<int> can, uint64_t key, const std::function<int(int)> &has,
 			    const std::set<int> &tried, bool enough, const std::function<bool(int)> &again) const;
-	// Get: whom checkpoint n, waited for, is asked of now
+	// The attempt's start: whom checkpoint n, waited for, is asked of now
 	std::vector<int> checkpoint_asked(NodeRequest &c, const ValueName &n);
 
-	// On its way, at the taker, of the node's requests: a piece came from src (a trip timed: trip, 0 none); the rest
-	// asked, a window at a time; each tick, what goes and what is taken for lost of each (review_pieces), then the rest
+	// In flight, at the taker, of the node's requests: a piece came from src (a trip timed: trip, 0 none); the rest
+	// asked, a window at a time; each tick, what goes and what is taken for missing of each (review_pieces), then the rest
 	// asked
 	void piece_came(int src, uint64_t trip, std::map<uint32_t, NodeRequest> &requests);
 	void ask_pieces(std::map<uint32_t, NodeRequest> &requests);
 	void review_pieces(NodeRequest &c, const ValueName &n);
 	void tick(std::map<uint32_t, NodeRequest> &requests);
 
-	// A whole state asked of the nodes of its shard (state transfer), every tick
-	void ask_state(NodeRequest &c);
+	// A KV cache asked of the nodes of its shard (KV cache transfer), every tick
+	void ask_kv_cache(NodeRequest &c);
 
 private:
-	std::vector<int> state_asked(NodeRequest &c);
+	std::vector<int> kv_cache_asked(NodeRequest &c);
 
-	const NodeFacts &node;
+	const NodeContext &node;
 	const Link &link;
 	NodeCounts &counts;
 	NodeLog &log;

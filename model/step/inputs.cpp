@@ -3,11 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <format>
+#include <stdexcept>
 #include <vector>
-
-#include "base/util.h"
-
-using namespace base;
 
 namespace model {
 
@@ -51,7 +49,8 @@ void QsaInputs::fill(const Hparams &hp, int n_past, int T, int n_kv)
 	const int kp = hp.kpool, n_end = n_past + T, n_blocks = n_end / kp, b_lo = n_past / kp;
 	const InputShape s = shape(hp, n_past, T);
 	if (s.n_pool != n_pool || s.n_new != n_new || s.n_top != n_top)
-		die("QSA inputs of another shape (%d %d %d, made for %d %d %d)", s.n_pool, s.n_new, s.n_top, n_pool, n_new, n_top);
+		throw std::logic_error(std::format("QSA inputs of another shape ({} {} {}, made for {} {} {})",
+		                                   s.n_pool, s.n_new, s.n_top, n_pool, n_new, n_top));
 	k_idxs_v.clear();
 	new_rows_v.clear();
 	new_cells_v.clear();
@@ -103,13 +102,13 @@ void QsaInputs::set() const
 	put(tail_idxs, tail_idxs_v.data(), tail_idxs_v.size() * sizeof(int32_t));
 }
 
-// PLE n-gram rows of the T tokens just appended to st.tokens (inputs.h)
+// PLE n-gram rows of the T tokens just appended to kv.tokens (inputs.h)
 void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows)
 {
 	const int n = hp.ple_ngram, n0 = (int)toks.size() - T;
 	rows.assign((size_t)hp.ple_heads * T, 0);
 	for (int i = 0; i < T; i++) {
-		int64_t c[Hparams::MAX_NGRAM];		// n <= MAX_NGRAM, checked at load
+		int64_t c[Hparams::max_ngram];		// n <= max_ngram, checked at load
 		const int p = n0 + i;
 		c[0] = toks[p];
 		bool cut = false;
@@ -132,9 +131,9 @@ void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::v
 
 // The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them
 // over the threads, so the count must be the same
-int kv_cells(const SequenceState &st, int n_end)
+int kv_cells(const KvCache &kv, int n_end)
 {
-	return std::min(st.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
+	return std::min(kv.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
 }
 
 // RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
@@ -159,15 +158,15 @@ std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
 	return mask;
 }
 
-void step_rows(const Hparams &hp, const TableInfo tables[TAB_N], const std::vector<int32_t> &toks, int T,
+void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T,
 	       StepRows &out)
 {
 	for (auto &v : out.ids)
 		v.clear();
-	if (tables[TAB_EMBD].there)
-		out.ids[TAB_EMBD].assign(toks.end() - T, toks.end());
-	if (tables[TAB_PLE].there)
-		ple_rows(hp, toks, T, out.ids[TAB_PLE]);
+	if (tables[tab_embd].there)
+		out.ids[tab_embd].assign(toks.end() - T, toks.end());
+	if (tables[tab_ple].there)
+		ple_rows(hp, toks, T, out.ids[tab_ple]);
 }
 
 int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
@@ -199,7 +198,8 @@ int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> 
 		const int own = j;
 		for (int32_t e = 0; j < mx; e++) {
 			if (e == h.n_exp)
-				die("local_experts: no expert of the step left to pad token %d with", t);
+				throw std::logic_error(std::format("local_experts: no expert of the step left to pad token {} with",
+				                                   t));
 			if (used[e] && std::find(ids, ids + own, e) == ids + own)
 				ids[j++] = e;
 		}

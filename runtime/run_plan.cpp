@@ -4,13 +4,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 
-#include "base/util.h"
 #include "runtime/net.h"
 
-using namespace base;
 using namespace protocol;
 
 namespace runtime {
@@ -19,11 +19,11 @@ RunPlan read_plan(const std::string &path)
 {
 	std::ifstream f(path);
 	if (!f)
-		die("cannot read the plan %s", path.c_str());
+		throw std::runtime_error(std::format("cannot read the plan {}", path));
 	RunPlan p;
 	int G = 0, P = 0, N = 0, store = 1, n_ctx = 2048, datagram_max = Link{}.datagram_max;
 	double cache_kib = -1, link_mbit = Link{}.mbit, link_delay_ms = Link{}.delay_ms;
-	std::vector<int> domains;
+	std::vector<int> racks;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -60,27 +60,25 @@ RunPlan read_plan(const std::string &path)
 			double mib = -1;
 			in >> mib;
 			if (!(mib > 0) || mib > 1e9)
-				die("plan %s: memory <MiB>: %s", path.c_str(), line.c_str());
-			p.memory = (uint64_t)(mib * 1048576);
+				throw std::runtime_error(std::format("plan {}: memory <MiB>: {}", path, line));
+			p.dev.memory = (uint64_t)(mib * 1048576);
 		}
 		else if (k == "socket_max") {
 			std::string more;
-			if (!(in >> p.sock.rmem >> p.sock.wmem) || p.sock.rmem <= 0 || p.sock.wmem <= 0 || in >> more)
-				die("plan %s: socket_max <rmem_max> <wmem_max>, bytes, each above 0: %s", path.c_str(), line.c_str());
+			if (!(in >> p.dev.sock.rmem >> p.dev.sock.wmem) || p.dev.sock.rmem <= 0 || p.dev.sock.wmem <= 0 || in >> more)
+				throw std::runtime_error(std::format("plan {}: socket_max <rmem_max> <wmem_max>, bytes, each above 0: {}", path, line));
 			in.clear();	// nothing after the limits, as it must be
-		} else if (k == "break_sum")
-			in >> p.break_sum;
-		else if (k == "threads")
+		} else if (k == "threads")
 			in >> p.threads;
 		else if (k == "pad") {
 			std::string more;
 			if (!(in >> p.dev.ops >> p.dev.sw >> p.dev.gbs) || in >> more)
-				die("plan %s: pad <ops> <sw> <GB/s>: %s", path.c_str(), line.c_str());
+				throw std::runtime_error(std::format("plan {}: pad <ops> <sw> <GB/s>: {}", path, line));
 			in.clear();	// nothing after the bandwidth, as it must be
 		} else if (k == "core") {
 			std::string more;
 			if (!(in >> p.dev.core.in >> p.dev.core.out >> p.dev.core.per_s) || in >> more)
-				die("plan %s: core <in ns> <out ns> <per_s ns>: %s", path.c_str(), line.c_str());
+				throw std::runtime_error(std::format("plan {}: core <in ns> <out ns> <per_s ns>: {}", path, line));
 			in.clear();	// nothing after per_s, as it must be
 		} else if (k == "cache_kib") {
 			double kib = 0;
@@ -96,7 +94,7 @@ RunPlan read_plan(const std::string &path)
 				char *end = nullptr;
 				const double mib = strtod(v.c_str(), &end);
 				if (v.empty() || *end || !(mib >= 0) || mib > 1e9)
-					die("plan %s: graph_cap <MiB> or none: %s", path.c_str(), line.c_str());
+					throw std::runtime_error(std::format("plan {}: graph_cap <MiB> or none: {}", path, line));
 				p.graph_cap = (int64_t)(mib * 1048576);
 			}
 		} else if (k == "division") {
@@ -107,7 +105,7 @@ RunPlan read_plan(const std::string &path)
 				char *end = nullptr;
 				const long f = strtol(v.c_str() + at, &end, 10);
 				if (end != v.c_str() + comma || f < 1 || (!p.division.empty() && f <= p.division.back()))
-					die("plan %s: division <first layers of stages 1 to G - 1, rising>: %s", path.c_str(), line.c_str());
+					throw std::runtime_error(std::format("plan {}: division <first layers of stages 1 to G - 1, rising>: {}", path, line));
 				p.division.push_back((int)f);
 				at = comma + 1;
 			}
@@ -136,7 +134,7 @@ RunPlan read_plan(const std::string &path)
 		else if (k == "node") {
 			int id, port;
 			std::string ip;
-			int d = -1;	// no domain given
+			int d = -1;	// no rack given
 			in >> id >> ip >> port;
 			if (!in.fail()) {
 				std::string sw;
@@ -144,76 +142,73 @@ RunPlan read_plan(const std::string &path)
 					char *end = nullptr;
 					const long v = strtol(sw.c_str(), &end, 10);
 					if (*end || v < 0 || v > 65535)
-						die("plan %s: a node's domain, 0 or more: %s", path.c_str(), line.c_str());
+						throw std::runtime_error(std::format("plan {}: a node's rack, 0 or more: {}", path, line));
 					d = (int)v;
 				} else
 					in.clear();
 			}
 			if (id != (int)p.addr.size())
-				die("plan %s: node %d out of order", path.c_str(), id);
+				throw std::runtime_error(std::format("plan {}: node {} out of order", path, id));
 			p.addr.push_back({ ip, port });
-			domains.push_back(d);
+			racks.push_back(d);
 		} else
-			die("plan %s: unknown line: %s", path.c_str(), line.c_str());
+			throw std::runtime_error(std::format("plan {}: unknown line: {}", path, line));
 		if (in.fail())
-			die("plan %s: bad line: %s", path.c_str(), line.c_str());
+			throw std::runtime_error(std::format("plan {}: bad line: {}", path, line));
 	}
 	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != N || p.model.empty() || p.dir.empty())
-		die("plan %s: needs model, dir, layout G P N and N node lines", path.c_str());
+		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N and N node lines", path));
 	if (!p.division.empty() && (int)p.division.size() != G - 1)
-		die("plan %s: a division of %d stages: %d first layers, not %zu", path.c_str(), G, G - 1, p.division.size());
+		throw std::runtime_error(std::format("plan {}: a division of {} stages: {} first layers, not {}", path, G, G - 1, p.division.size()));
 	if (G * P > 1 && p.multicast_port <= 0)
-		die("plan %s: %d shards need multicast (a multicast line with a port): a stage's partial sums, and the head's "
-		    "input to each stage, go to the stage so", path.c_str(), G * P);
+		throw std::runtime_error(std::format("plan {}: {} shards need multicast (a multicast line with a port): a stage's partial sums, and the head's "
+		    "input to each stage, go to the stage so", path, G * P));
 	if (p.threads > 1 && p.dev.padded())
-		die("plan %s: padding counts one thread's CPU: threads 1 with a pad line", path.c_str());
+		throw std::runtime_error(std::format("plan {}: padding counts one thread's CPU: threads 1 with a pad line", path));
 	// the device's numbers are the plan's (emulator/devices.py), none taken for granted here
 	if (p.dev.padded() && !(cache_kib > 0 && p.dev.gbs > 0))
-		die("plan %s: a pad line needs the device's bandwidth and cache_kib (each above 0)", path.c_str());
+		throw std::runtime_error(std::format("plan {}: a pad line needs the device's bandwidth and cache_kib (each above 0)", path));
 	if (p.dev.core.on() && !p.dev.padded())
-		die("plan %s: a core line needs a pad line (the device's compute waits behind its core's high work)", path.c_str());
+		throw std::runtime_error(std::format("plan {}: a core line needs a pad line (the device's compute waits behind its core's high work)", path));
 	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
-		die("plan %s: storage_mbs and storage_ms 0 or more", path.c_str());
+		throw std::runtime_error(std::format("plan {}: storage_mbs and storage_ms 0 or more", path));
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
-		die("plan %s: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path.c_str());
-	p.lay = ring_layout(G, P, N, store, 0);
-	if (std::count(domains.begin(), domains.end(), -1) != 0 && std::count(domains.begin(), domains.end(), -1) != N)
-		die("plan %s: a domain on every node line or on none", path.c_str());
-	if (N > 0 && domains[0] >= 0)
-		p.lay.set_domains(domains);
+		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
+	p.layout = ring_layout(G, P, N, store, 0);
+	if (std::count(racks.begin(), racks.end(), -1) != 0 && std::count(racks.begin(), racks.end(), -1) != N)
+		throw std::runtime_error(std::format("plan {}: a rack on every node line or on none", path));
+	if (N > 0 && racks[0] >= 0)
+		p.layout.set_racks(racks);
 	if (!(link_mbit > 0))
-		die("plan %s: link_mbit above 0", path.c_str());
+		throw std::runtime_error(std::format("plan {}: link_mbit above 0", path));
 	if (!(link_delay_ms >= 0))
-		die("plan %s: link_delay_ms 0 or more", path.c_str());
+		throw std::runtime_error(std::format("plan {}: link_delay_ms 0 or more", path));
 	p.link.mbit = link_mbit;
 	p.link.datagram_max = datagram_max;
 	p.link.delay_ms = link_delay_ms;
-	p.link.core_in_us = p.dev.core.in / 1e3;
-	p.link.core_out_us = p.dev.core.out / 1e3;
+	p.link.core = p.dev.core;
 	p.set.n_ctx = n_ctx;
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.set, n, v))
-			die("plan %s: no setting %s, or %s is not a value of it", path.c_str(), n.c_str(), v.c_str());
-	const int most = (int)(MAX_DATAGRAM - sizeof(MsgHeader));	// a datagram's data, at most
+			throw std::runtime_error(std::format("plan {}: no setting {}, or {} is not a value of it", path, n, v));
+	const int most = (int)(max_datagram - sizeof(MsgHeader));	// a datagram's data, at most
 	if (p.link.datagram_max < 1 || p.link.datagram_max > most)
-		die("plan %s: datagram_max 1 to %d", path.c_str(), most);
+		throw std::runtime_error(std::format("plan {}: datagram_max 1 to {}", path, most));
 	return p;
 }
 
 std::string multicast_group(int g)
 {
-	char s[32];
-	snprintf(s, sizeof(s), "239.193.%d.%d", (g + 1) / 256, (g + 1) % 256);
-	return s;
+	return std::format("239.193.{}.{}", (g + 1) / 256, (g + 1) % 256);
 }
 
 bool plan_address(const RunPlan &p, int e, std::string &ip, int &port)
 {
-	const int n = p.lay.device_of(e);
+	const int n = p.layout.device_of(e);
 	if (n < 0 || n >= (int)p.addr.size())
 		return false;
 	ip = p.addr[(size_t)n].first;
-	port = p.addr[(size_t)n].second + (p.lay.is_client(e) ? CLIENT_PORT_OFFSET : 0);
+	port = p.addr[(size_t)n].second + (p.layout.is_coordinator(e) ? coordinator_port_offset : 0);
 	return true;
 }
 

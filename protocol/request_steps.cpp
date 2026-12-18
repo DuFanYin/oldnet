@@ -25,35 +25,35 @@ RequestSteps::RequestSteps(int m_, int chunk_len_) : m(m_), chunk_len(std::max(2
 RequestShape::Fit RequestShape::shape_in(int32_t M, int32_t last)
 {
 	if (M < 1)
-		return Fit::SAME;
+		return Fit::same;
 	if (M_ < 1) {
 		M_ = M;
 		last_ = last;
-		return Fit::NEW;
+		return Fit::learned;
 	}
-	return M_ != M || last_ != last ? Fit::WRONG : Fit::SAME;
+	return M_ != M || last_ != last ? Fit::wrong : Fit::same;
 }
 
 RequestShape::Taken RequestShape::take(Request &&r, int n_ctx)
 {
 	Taken t;
-	if (n_ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > n_ctx) {	// it would not fit in the state
+	if (n_ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > n_ctx) {	// it would not fit in the KV cache
 		t.fits = false;
 		t.first_too_long = !too_long_;
 		too_long_ = true;
 		return t;
 	}
-	if (!has_req) {
+	if (!has_request_) {
 		steps = RequestSteps((int)r.prompt.size(), r.chunk_len);
 		t.M = steps.M();
 		t.last = steps.M() + r.n_gen - 2;
 		t.fit = shape_in(t.M, t.last);
-		req = std::move(r);
-		has_req = true;
+		request_ = std::move(r);
+		has_request_ = true;
 	} else
-		req.tokens = std::move(r.tokens);
-	t.tokens = std::move(req.tokens);
-	req.tokens.clear();
+		request_.tokens = std::move(r.tokens);
+	t.tokens = std::move(request_.tokens);
+	request_.tokens.clear();
 	return t;
 }
 

@@ -19,15 +19,15 @@ def ensure_mounted():
         subprocess.run(["mount", "-t", "resctrl", "resctrl", str(RESCTRL)], check=True)
 
 
-def create(topo, made):
-    """the groups of topo, each appended to made once it exists (so that a bring-up that fails removes those
+def create(cluster, made):
+    """the groups of the cluster, each appended to made once it exists (so that a bring-up that fails removes those
     only); FileExistsError if one is there already"""
     ensure_mounted()
-    for g in topo["rdt"]["groups"]:
+    for g in cluster["rdt"]["groups"]:
         d = RESCTRL / g["name"]
         d.mkdir()
         made.append(g["name"])
-        dom = g["domains"]
+        dom = g["racks"]
         (d / "schemata").write_text("MB:" + ";".join(f"{c}={v['mb']}" for c, v in sorted(dom.items())) + "\n")
         (d / "schemata").write_text("L3:" + ";".join(f"{c}={v['l3']}" for c, v in sorted(dom.items())) + "\n")
 

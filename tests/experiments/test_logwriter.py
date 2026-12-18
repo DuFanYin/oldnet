@@ -52,9 +52,10 @@ class Logs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "d.log"
             logs = LogWriter()
-            logs.popen([sys.executable, "-c", "import os, time; time.sleep(0.3); os.write(2, b'late\\n')"], p, "w")
+            q = logs.popen([sys.executable, "-c", "import os, time; time.sleep(0.3); os.write(2, b'late\\n')"], p, "w")
             logs.drain()    # the process not waited for: drain waits for its pipe's end
             self.assertEqual(p.read_text(), "late\n")
+            q.wait()        # then reaped
 
     def test_truncated(self):
         with tempfile.TemporaryDirectory() as d:

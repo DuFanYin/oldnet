@@ -1,16 +1,18 @@
 // What the node tells of itself, for whoever watches it: lines of what it did (NodeLog), and its counts (NodeCounts),
 // which the counts lines of the simulation and the runtime say. Neither decides anything.
 #pragma once
-#include <cstdarg>
 #include <cstdint>
+#include <format>
+#include <iterator>
+#include <string>
 
 #include "protocol/io.h"
 #include "protocol/trace.h"
 
 // What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 // by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
-// pushers, to the late; a multicast counts once; bytes are the messages' data); the assignments it took;
-// the most it kept (the nodes' memory decides steps_kept and chunk_len). Each is named once, in
+// pushing nodes, to the late; a multicast counts once; bytes are the messages' data); the assignments it took;
+// the most it kept (the nodes' memory decides retention_steps and chunk_len). Each is named once, in
 // NODE_COUNTS (its type, its name: X(type, name)); each() gives every one with its name. What counts is the
 // rule or the node's event that did it (a request's own things count nothing: node_request.h).
 #define NODE_COUNTS(X) \
@@ -19,7 +21,7 @@
 	X(uint64_t, pushed_late) X(uint64_t, pushed_late_bytes) \
 	/* ... partial sums sent to a node of the stage under another access switch (pushing.cpp) */ \
 	X(uint64_t, pushed_away) X(uint64_t, pushed_away_bytes) \
-	/* the times a node or client was shown late (a late pull, on a node that does not push by its records) */ \
+	/* the times a node or coordinator was shown late (a late pull, on a node that does not push by its records) */ \
 	X(uint64_t, shown_late) \
 	/* ... pushes to the late to every node that takes the value (most of them pulled late) */ \
 	X(uint64_t, pushed_late_all) \
@@ -29,18 +31,18 @@
 	/* copies pushed to it that this node did not take, no room in its storage (counted by their first piece) */ \
 	X(uint64_t, copies_refused) \
 	X(uint64_t, checkpoints_answered) X(uint64_t, checkpoints_answered_bytes)	/* ... and given when asked */ \
-	X(uint64_t, states_given) X(uint64_t, states_given_bytes)	/* whole states given to a node of the shard */ \
+	X(uint64_t, kv_caches_given) X(uint64_t, kv_caches_given_bytes)	/* KV caches given to a node of the shard */ \
 	/* pulls of values by name (one a node sent); of the times it pulled, those at once (pulling.cpp) */ \
 	X(uint64_t, pulls) X(uint64_t, pulls_at_once) \
 	/* names pulled: an all-reduce's partial sum or sum, what a stage hands on, a token */ \
 	X(uint64_t, pulled_partials) X(uint64_t, pulled_inputs) X(uint64_t, pulled_tokens) \
-	X(uint64_t, asked)		/* ... of them asked about, none of it in (WANT_ASK, WANT_SAY) */ \
-	X(uint64_t, asked_say)		/* ... of those, asked only to say (WANT_SAY) */ \
-	X(uint64_t, pulled_pieces)	/* ... of them whose pieces were pulled from one node (WANT_ALL, WANT_THESE) */ \
-	/* pieces of a value given when pulled by piece (WANT_THESE); of a checkpoint or whole state, asked again by \
+	X(uint64_t, asked)		/* ... of them asked about, none of it in (PullMode::ask, PullMode::say) */ \
+	X(uint64_t, asked_say)		/* ... of those, asked only to say (PullMode::say) */ \
+	X(uint64_t, pulled_pieces)	/* ... of them whose pieces were pulled from one node (PullMode::all, PullMode::these) */ \
+	/* pieces of a value given when pulled by piece (PullMode::these); of a checkpoint or KV cache, asked again by \
 	   the taker (lost) */ \
 	X(uint64_t, repaired) X(uint64_t, repaired_bytes) \
-	X(uint64_t, bulk_asks)		/* asks of a checkpoint's or whole state's pieces, a window each */ \
+	X(uint64_t, bulk_asks)		/* asks of a checkpoint's or KV cache's pieces, a window each */ \
 	X(uint64_t, partials_whole_bytes)	/* partial sums and sums given whole when pulled (not by piece) */ \
 	X(uint64_t, allreduce_in_bytes)	/* bytes of partial sums and sums (or their slices) that came to it */ \
 	X(uint64_t, allreduce_sums)	/* all-reduces that came to their sum here */ \
@@ -51,11 +53,11 @@
 	   or its step went) */ \
 	X(uint64_t, pieces_taken) X(uint64_t, pieces_not_taken) \
 	X(uint64_t, catch_ups)	/* times this node began catching up (catching_up) */ \
-	X(uint64_t, promises_kept)	/* nodes told of a value made that they asked about before (promise) */ \
+	X(uint64_t, promises_fulfilled)	/* nodes told of a value made that they asked about before (promise) */ \
 	X(uint64_t, head_rows_computed)	/* the head's rows computed for the last stage, on a node of another stage */ \
-	/* values whose missing pieces were pulled as lost by what came after them from the nodes that send them \
-	   (sender_passed), the link not quiet */ \
-	X(uint64_t, lost_by_order) \
+	/* values whose missing pieces were pulled by what came after them from the nodes that send them \
+	   (sender_passed), before the missing timeout */ \
+	X(uint64_t, missing_by_order) \
 	X(uint64_t, refused) X(uint64_t, moves)	/* assignments not taken, taken */ \
 	X(uint64_t, held_most) X(uint64_t, held_most_request)	/* bytes of values kept: all requests, one */ \
 	X(uint64_t, held_now)		/* ... at the last measure */ \
@@ -73,13 +75,20 @@ namespace protocol {
 class NodeLog {
 public:
 	NodeLog(int id, NodeNetwork &net) : id(id), net(net) {}
-	void logf(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-	void vlogf(const char *fmt, va_list ap);
+	template <class... Args> void logf(std::format_string<Args...> fmt, Args &&...args)
+	{
+		std::string line = std::format("node {}: ", id);
+		std::format_to(std::back_inserter(line), fmt, std::forward<Args>(args)...);
+		net.log(line);
+	}
 	// a transition's trace line, this node's (trace.h's trace_transition), made only while the network traces
 	bool tracing() const { return net.tracing(); }
 	void transition(const char *action, uint32_t req, uint64_t attempt) { trace_transition(net, id, action, req, attempt); }
-	void transition(const char *action, uint32_t req, uint64_t attempt, const char *fmt, ...)
-		__attribute__((format(printf, 5, 6)));
+	template <class... Args>
+	void transition(const char *action, uint32_t req, uint64_t attempt, std::format_string<Args...> fields, Args &&...args)
+	{
+		trace_transition(net, id, action, req, attempt, fields, std::forward<Args>(args)...);
+	}
 
 private:
 	const int id;

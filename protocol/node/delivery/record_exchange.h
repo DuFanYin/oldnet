@@ -3,18 +3,18 @@
 // directory's anti-entropy (a digest of the versions here, told to one node every poll period; the versions of the
 // groups that differ, and the records newer here, back), the records a node that became ready is told, a node told that
 // its record here is newer, and a record learned into the directory (each request's records of that node go with the
-// one before). Getting there's: a rule, it holds no state; the directory, the node's own record and where it is are the
-// node's things (directory.h, own_record.h, membership.h).
+// one before). Getting there's: a rule, it holds no KV cache; the directory, the node's own record and where it is are the
+// node's things (directory.h, own_record.h, assignment.h).
 #pragma once
 #include <cstdint>
 #include <map>
 #include <vector>
 
-#include "layout/layout.h"
+#include "protocol/layout.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/membership/directory.h"
-#include "protocol/node/assignment/membership.h"
+#include "protocol/node/assignment/assignment.h"
 #include "protocol/node/base/node_clock.h"
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/node_request.h"
@@ -26,26 +26,26 @@ namespace protocol {
 
 class RecordExchange {
 public:
-	RecordExchange(const Layout &lay, const Link &link, const Settings &set, int id, const NodeClock &clock, NodeCounts &counts,
-		       Directory &directory, Membership &membership, OwnRecord &own_record, Transport &transport,
+	RecordExchange(const Layout &layout, const Link &link, const Settings &set, int id, const NodeClock &clock, NodeCounts &counts,
+		       Directory &directory, Assignment &assignment, OwnRecord &own_record, Transport &transport,
 		       std::map<uint32_t, NodeRequest> &requests)
-		: lay(lay), link(link), set(set), id(id), clock(clock), counts(counts), directory(directory), membership(membership),
+		: layout(layout), link(link), set(set), id(id), clock(clock), counts(counts), directory(directory), assignment(assignment),
 		  own_record(own_record), transport(transport), requests(requests)
 	{
 	}
 
-	// Tell: this node's record (OwnRecord), one more telling of it, to whom (why: REC_*); a client's poll answered, the
-	// way it came (with the shards its storage holds, the holders of the poll's request's checkpoints, and what this
+	// Tell: this node's record (OwnRecord), one more telling of it, to whom (why: REC_*); a coordinator's poll answered, the
+	// way it came (with the shards its storage holds, the locations of the poll's request's checkpoints, and what this
 	// node has of the nodes the poll asked of: about)
-	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t req_id = 0,
+	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t request_id = 0,
 		  const std::vector<int> &about = {});
-	void answer_poll(const ReturnPath &from, uint32_t echo, uint32_t req_id, const std::vector<int> &about);
-	// Anti-entropy: the digest told, every poll period; another node's digest, versions, records (K_RECORD by why)
+	void answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about);
+	// Anti-entropy: the digest told, every poll period; another node's digest, versions, records (MsgKind::record by why)
 	void versions_due();
 	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
 	void records_of_msg(const Msg &m);
-	// node x became ready on shard q (REC_READY): told this node's record and its neighbours'
+	// node x became ready on shard q (rec_ready): told this node's record and its neighbours'
 	void ready_answer(int x, int32_t q);
 	// a node whose record here is newer than the one it told is told the one here
 	void older_record(int src);
@@ -54,16 +54,16 @@ public:
 	void learnt_self(uint64_t seen);
 
 private:
-	Msg told_record(uint16_t why, uint32_t echo, uint32_t req_id, const std::vector<int> &about);
+	Msg told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about);
 
-	const Layout &lay;
+	const Layout &layout;
 	const Link &link;
 	const Settings &set;
 	const int id;
 	const NodeClock &clock;
 	NodeCounts &counts;
 	Directory &directory;
-	Membership &membership;
+	Assignment &assignment;
 	OwnRecord &own_record;
 	Transport &transport;
 	std::map<uint32_t, NodeRequest> &requests;

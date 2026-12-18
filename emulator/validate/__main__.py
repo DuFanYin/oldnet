@@ -3,13 +3,9 @@
   docker exec -u root oldnet uv run -m emulator.validate isolation network      # or: all
   docker exec -u root oldnet uv run -m emulator.validate scheduling --quick     # short runs, to try things out
 
-Each check brings up the configs it needs one after another, runs the probes (emulator/validate/probes/,
-built by CMake into build/probes/) inside the nodes through build/launch, so in each node's network namespace
-and cgroup with the configured slice, and writes every node's raw output, summary.txt and summary.json to
-runs/emulator/<check>-<time>/. (Runs before 12-08 are under runs/stage0/, named v1-v5, cgroup, rdt.)
-
-One more has options of its own: python -m emulator.validate.scale (idle nodes at scale: the network with
-hundreds of nodes).
+Each check brings up the configs it needs, runs the probes (emulator/validate/probes/, built into build/probes/)
+inside the nodes through build/launch, and writes every node's raw output, summary.txt and summary.json to
+runs/emulator/<check>-<time>/. Idle nodes at scale have their own: uv run -m emulator.validate.scale.
 """
 import argparse
 import time
@@ -31,11 +27,11 @@ CHECKS = {
                 "nodes at once (one per thread) and with 30 (two per thread)"),
     "burst": (memory.burst, "resctrl's cap for a node that reads in bursts (as a node of split layers) "
               "against reading at once"),
-    "calib": (memory.calib, "bandwidth per node at emulator/topologies/tree32.toml's density against the "
-              "profile's: the time dilation that config should use"),
+    "calib": (memory.calib, "bandwidth per node at the reference config's density (tree32, emulator/harness.py) "
+              "against the profile's: the time dilation that config should use"),
     "network": (network.network, "ping between neighbours, one-way delays between all nodes at three loads "
-                "with the CPU they cost, iperf3 (emulator/topologies/tree32.toml without time dilation)"),
-    "dilation": (network.dilation, "the network checks with emulator/topologies/tree32.toml's time dilation, in "
+                "with the CPU they cost, iperf3 (the reference config without time dilation)"),
+    "dilation": (network.dilation, "the network checks with the reference config's time dilation, in "
                  "emulated time"),
 }
 

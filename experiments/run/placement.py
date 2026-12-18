@@ -1,11 +1,11 @@
 """Where an emulated run's processes go: which of the emulator's nodes (each pinned to one thread) each node process
 runs in, how many of the emulator's nodes to bring up, the threads the run itself keeps to. A node needs its thread a
-few percent of a step (its padding is slept, device/pad.h), so a stage's nodes are spread evenly over the threads
+few percent of a step (its padding is slept, model/run/pad.h), so a stage's nodes are spread evenly over the threads
 (place()); a burner on each thread, which slows the core's other thread. By default one thread of each core of CCDS
 but the container's first (left to the run itself and the host); both threads of a core if given: the device's time
-is charged by calibrated costs, not by the host's CPU (device/pad.h), so a busy core only makes steps end later
+is charged by calibrated costs, not by the host's CPU (model/run/pad.h), so a busy core only makes steps end later
 than due, which the report says. Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)}
-(emulator.cpus.topology()), so that they can be tried on any."""
+(emulator.cpus.ccd_and_core_of()), so that they can be tried on any."""
 from fractions import Fraction
 
 from emulator.stats import fmt_list
@@ -37,22 +37,22 @@ def emulated_nodes(n, threads):
     return rows * threads, Fraction(1, rows)
 
 
-def domains_of(slot, count, N, domain_size, requesters):
+def racks_of(slot, count, N, rack_size, requesters):
     """Each of the emulator's count nodes' access switch, for a topology of several (--topology): node process n
-    (in the emulator's node slot[n]) in domain n // domain_size, a switch a domain (the protocol's domains, the
-    plan's node lines: layout/layout.h; a replica's nodes are S in order, so domains of S or fewer put a
-    shard's nodes under as many switches, and of a multiple of P a replica's stage under one); the requesters (in
-    the emulator's nodes N, N + 1, ...) under a switch of their own, in no domain; the emulator's nodes no
+    (in the emulator's node slot[n]) in rack n // rack_size, a switch a rack (the protocol's racks, the
+    plan's node lines: protocol/layout.h; each copy of the model is S nodes in order, so racks of S or fewer
+    put a shard's nodes under as many switches, and of a multiple of P a copy's stage under one); the requesters (in
+    the emulator's nodes N, N + 1, ...) under a switch of their own, in no rack; the emulator's nodes no
     process has over the nodes' switches in turn."""
-    domains = -(-N // domain_size)
+    racks = -(-N // rack_size)
     out = [None] * count
     for n in range(N):
-        out[slot[n]] = n // domain_size
+        out[slot[n]] = n // rack_size
     for c in range(N, N + requesters):
-        out[c] = domains
+        out[c] = racks
     rest = [s for s in range(count) if out[s] is None]
     for i, s in enumerate(rest):
-        out[s] = i % domains
+        out[s] = i % racks
     return out
 
 

@@ -18,10 +18,9 @@
 #include <vector>
 
 #include "tests/runtime/harness.h"
-#include "base/clock.h"
-#include "base/util.h"
+#include "device/clock.h"
 #include "gguf.h"
-#include "layout/node_budget.h"
+#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
 #include "protocol/relay.h"
@@ -34,7 +33,7 @@
 #include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
-using namespace base;
+using namespace device;
 using namespace model;
 using namespace protocol;
 using namespace runtime;
@@ -46,12 +45,12 @@ namespace {
 struct Tables {
 	RunDir dir;
 	std::vector<std::string> paths;
-	TableInfo tab[TAB_N];
+	TableInfo tab[tab_n];
 	Tables()
 	{
-		const int64_t rows[TAB_N] = { 10, 6000 }, len[TAB_N] = { 4, 2 };
+		const int64_t rows[tab_n] = { 10, 6000 }, len[tab_n] = { 4, 2 };
 		uint64_t at = 0;
-		for (int t = 0; t < TAB_N; t++) {
+		for (int t = 0; t < tab_n; t++) {
 			tab[t].there = true;
 			tab[t].type = GGML_TYPE_F32;
 			tab[t].row_len = len[t];
@@ -73,11 +72,12 @@ struct Tables {
 		FileRows(paths, tab).read(t, ids.data(), ids.size(), v.data());
 		return v;
 	}
-	// a node holding them, at storage's pace, on a port of its own (lives as long as the test program)
+	// a node holding them, its device's storage at that pace, on a port of its own (both live as long as the test
+	// program)
 	int server(StorageSpec storage = {})
 	{
 		const int p = free_port();
-		(new RowServer(LO, p, paths, tab, storage))->start();
+		(new RowServer(lo, p, paths, tab, *new SharedDevice(CoreCosts{}, storage)))->start();
 		return p;
 	}
 };
@@ -92,70 +92,70 @@ std::vector<char> remote(RemoteRows &r, const TableInfo *tab, TableId t, const s
 }	// namespace
 
 // a step's rows from a node that holds them: as its own storage would read them; the PLE's 5000 in two questions
-// (ROWS_IDS_MOST), then on the connection kept
-void test_rows_served()
+// (rows_ids_most), then on the connection kept
+TEST(rows_served)
 {
 	Tables T;
-	RemoteRows r({ { LO, T.server() } }, T.tab, never);
+	RemoteRows r({ { lo, T.server() } }, T.tab, never);
 	bool ok = false;
 	const std::vector<int32_t> e = { 3, 0, 9, 3 };
-	CHECK(remote(r, T.tab, TAB_EMBD, e, ok) == T.want(TAB_EMBD, e) && ok);
+	CHECK(remote(r, T.tab, tab_embd, e, ok) == T.want(tab_embd, e) && ok);
 	std::vector<int32_t> p(5000);
 	for (size_t i = 0; i < p.size(); i++)
 		p[i] = (int32_t)((i * 7919) % 6000);
-	CHECK(remote(r, T.tab, TAB_PLE, p, ok) == T.want(TAB_PLE, p) && ok);
-	CHECK(remote(r, T.tab, TAB_EMBD, { 1 }, ok) == T.want(TAB_EMBD, { 1 }) && ok && !r.failed());
+	CHECK(remote(r, T.tab, tab_ple, p, ok) == T.want(tab_ple, p) && ok);
+	CHECK(remote(r, T.tab, tab_embd, { 1 }, ok) == T.want(tab_embd, { 1 }) && ok && !r.failed());
 }
 
 // a node that holds them gone (its port refused) or refusing (a row not in the table): the next is asked; when none
 // gives them, they are not had, and from then on (failed)
-void test_rows_next()
+TEST(rows_next)
 {
 	Tables T;
 	const int gone = free_port(), p = T.server();
-	RemoteRows r({ { LO, gone }, { LO, p } }, T.tab, never);
+	RemoteRows r({ { lo, gone }, { lo, p } }, T.tab, never);
 	bool ok = false;
-	CHECK(remote(r, T.tab, TAB_PLE, { 5, 6 }, ok) == T.want(TAB_PLE, { 5, 6 }) && ok);
-	RemoteRows none({ { LO, gone }, { LO, p } }, T.tab, never);
-	const uint64_t t0 = now_ns();
-	remote(none, T.tab, TAB_EMBD, { 10 }, ok);	// one past the table's rows: refused by p
+	CHECK(remote(r, T.tab, tab_ple, { 5, 6 }, ok) == T.want(tab_ple, { 5, 6 }) && ok);
+	RemoteRows none({ { lo, gone }, { lo, p } }, T.tab, never);
+	const uint64_t t0 = device_ns();
+	remote(none, T.tab, tab_embd, { 10 }, ok);	// one past the table's rows: refused by p
 	CHECK(!ok && none.failed() && since(t0) < 2);
-	remote(none, T.tab, TAB_EMBD, { 1 }, ok);
+	remote(none, T.tab, tab_embd, { 1 }, ok);
 	CHECK(!ok);
 }
 
 // a node that holds them and does not answer (its port listens, nothing reads it: a node stopped): the next is
-// asked after ROWS_WAIT_MS; give_up ends the wait
-void test_rows_silent()
+// asked after rows_wait_ms; give_up ends the wait
+TEST(rows_silent)
 {
 	Tables T;
 	const int silent = free_port();
-	const int lfd = listen_on(LO, silent);
-	RemoteRows r({ { LO, silent }, { LO, T.server() } }, T.tab, never);
+	const int lfd = listen_on(lo, silent);
+	RemoteRows r({ { lo, silent }, { lo, T.server() } }, T.tab, never);
 	bool ok = false;
-	uint64_t t0 = now_ns();
-	CHECK(remote(r, T.tab, TAB_EMBD, { 2 }, ok) == T.want(TAB_EMBD, { 2 }) && ok);
-	CHECK(since(t0) >= ROWS_WAIT_MS / 1e3 - 0.05 && since(t0) < ROWS_WAIT_MS / 1e3 + 2);
+	uint64_t t0 = device_ns();
+	CHECK(remote(r, T.tab, tab_embd, { 2 }, ok) == T.want(tab_embd, { 2 }) && ok);
+	CHECK(since(t0) >= rows_wait_ms / 1e3 - 0.05 && since(t0) < rows_wait_ms / 1e3 + 2);
 	std::atomic<bool> stop{ false };
-	RemoteRows s({ { LO, silent } }, T.tab, [&] { return stop.load(); });
+	RemoteRows s({ { lo, silent } }, T.tab, [&] { return stop.load(); });
 	std::thread th([&] {
 		sleep_ns(300000000);
 		stop = true;
 	});
-	t0 = now_ns();
-	remote(s, T.tab, TAB_EMBD, { 2 }, ok);
+	t0 = device_ns();
+	remote(s, T.tab, tab_embd, { 2 }, ok);
 	th.join();
 	CHECK(!ok && since(t0) >= 0.29 && since(t0) < 1);
 	close(lfd);
 }
 
 // the answer waits for the storage of the node that gives it: a read a row, its latency and its bytes at its rate
-void test_rows_storage()
+TEST(rows_storage)
 {
 	Tables T;
-	RemoteRows r({ { LO, T.server(StorageSpec{ 0, 20 }) } }, T.tab, never);
+	RemoteRows r({ { lo, T.server(StorageSpec{ 0, 20 }) } }, T.tab, never);
 	bool ok = false;
-	const uint64_t t0 = now_ns();
-	CHECK(remote(r, T.tab, TAB_PLE, { 1, 2, 3, 4, 5 }, ok) == T.want(TAB_PLE, { 1, 2, 3, 4, 5 }) && ok);
+	const uint64_t t0 = device_ns();
+	CHECK(remote(r, T.tab, tab_ple, { 1, 2, 3, 4, 5 }, ok) == T.want(tab_ple, { 1, 2, 3, 4, 5 }) && ok);
 	CHECK(since(t0) >= 0.099 && since(t0) < 1);
 }

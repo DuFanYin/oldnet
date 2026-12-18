@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 from emulator import ACTIVE, STATE, cgroup, give_back, launch, netem, netns, rdt, runs_dir
+from emulator import config as configmod
 from emulator import cpus as cpumod
-from emulator import topo as topomod
 from emulator.signals import held
 from emulator.stats import parse_list
 
@@ -29,23 +29,23 @@ class NotDownError(RuntimeError):
     """down removed all it could, and this is left"""
 
 
-def load_topo(path):
+def load_cluster(path):
     """a config's nodes, network and CPUs against the container's CPUs and memory (RefusedError if it does not fit)"""
     cpus_s, mem = cgroup.limits()
     allowed = parse_list(cpus_s)
     try:
-        return topomod.load(path, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
-    except (topomod.ConfigError, OSError) as e:
+        return configmod.load(path, {"cpus": allowed, "memory": mem}, cpumod.ccd_and_core_of(allowed))
+    except (configmod.ConfigError, OSError) as e:
         raise RefusedError(f"{path}: {e}") from e
 
 
-def topo_of(cfg):
-    """load_topo() of a config given as a dict, nothing brought up: where its nodes would go"""
+def cluster_of(cfg):
+    """load_cluster() of a config given as a dict, nothing brought up: where its nodes would go"""
     cpus_s, mem = cgroup.limits()
     allowed = parse_list(cpus_s)
     try:
-        return topomod.build(cfg, {"cpus": allowed, "memory": mem}, cpumod.topology(allowed))
-    except (topomod.ConfigError, OSError) as e:
+        return configmod.build(cfg, {"cpus": allowed, "memory": mem}, cpumod.ccd_and_core_of(allowed))
+    except (configmod.ConfigError, OSError) as e:
         raise RefusedError(f"{cfg.get('name')}: {e}") from e
 
 
@@ -58,40 +58,40 @@ def up(config, log=print):
         raise RefusedError("needs root: run it with docker exec -u root oldnet ...")
     if not cgroup.is_ready():
         raise RefusedError("cgroup controllers are not delegated: run cginit --test 30 first")
-    topo = load_topo(config)
-    for w in topo["warnings"]:
+    cluster = load_cluster(config)
+    for w in cluster["warnings"]:
         log(f"warning: {w}")
     names = netns.existing()
     if names or ACTIVE.exists():
         raise RefusedError(f"already up ({len(names)} namespaces{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): "
                       f"run down first")
-    taken = rdt.existing([g["name"] for g in topo["rdt"]["groups"]]) if topo.get("rdt") else []
+    taken = rdt.existing([g["name"] for g in cluster["rdt"]["groups"]]) if cluster.get("rdt") else []
     if taken:
         raise RefusedError(f"resctrl groups {', '.join(taken)} exist (left over, or another OldNet's on this host): "
                       f"run down first if they are ours")
     launch.need()
-    run_dir = runs_dir(STATE / topo["name"])
+    run_dir = runs_dir(STATE / cluster["name"])
     made = []           # the resctrl groups made, the only ones a failed bring-up removes
     with held():
         t0 = time.monotonic()
         try:
-            netns.up(topo)
+            netns.up(cluster)
             t1 = time.monotonic()
-            netem.apply(topo)
+            netem.apply(cluster)
             t2 = time.monotonic()
-            cgroup.create(topo)
-            if topo.get("burn"):
-                _burners.extend(cgroup.burners_on(topo["burn"], launch.LAUNCH, launch.BURN))
-            if topo.get("rdt"):
-                rdt.create(topo, made)
+            cgroup.create(cluster)
+            if cluster.get("burn"):
+                _burners.extend(cgroup.burners_on(cluster["burn"], launch.LAUNCH, launch.BURN))
+            if cluster.get("rdt"):
+                rdt.create(cluster, made)
             t3 = time.monotonic()
             state = {"config": str(Path(config).resolve()), "run_dir": str(run_dir),
                      "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                      "timing_s": {"netns": round(t1 - t0, 3), "shape": round(t2 - t1, 3), "cgroup": round(t3 - t2, 3)},
-                     "topo": topo}
+                     "cluster": cluster}
             (run_dir / "state.json").write_text(json.dumps(state, indent=1))
             (run_dir / "hosts.tsv").write_text(
-                "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['leaf']}\t{n['cpus']}\n" for n in topo["nodes"]))
+                "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['leaf']}\t{n['cpus']}\n" for n in cluster["nodes"]))
             ACTIVE.write_text(json.dumps(state, indent=1))
         except BaseException as e:
             log(f"bring-up failed ({type(e).__name__}: {str(e).strip()[:500]}), taking down what was made")
@@ -101,8 +101,8 @@ def up(config, log=print):
                 ACTIVE.unlink()
             raise
     give_back(run_dir, ACTIVE)
-    burn = f", a burner on each of {len(topo['burn'])} CPUs" if topo.get("burn") else ""
-    log(f"{topo['name']}: {len(topo['nodes'])} nodes up in {t3 - t0:.2f} s "
+    burn = f", a burner on each of {len(cluster['burn'])} CPUs" if cluster.get("burn") else ""
+    log(f"{cluster['name']}: {len(cluster['nodes'])} nodes up in {t3 - t0:.2f} s "
         f"(namespaces {t1 - t0:.2f} s, shaping {t2 - t1:.2f} s, cgroups {t3 - t2:.2f} s){burn}; "
         f"addresses in {run_dir}/hosts.tsv")
     return state
@@ -118,7 +118,7 @@ def down(log=print):
         except (OSError, ValueError):
             state = None
         if state is not None:
-            groups = [g["name"] for g in (state["topo"].get("rdt") or {}).get("groups", [])]
+            groups = [g["name"] for g in (state["cluster"].get("rdt") or {}).get("groups", [])]
         else:
             groups = None
             leftovers = rdt.existing()

@@ -4,9 +4,7 @@
 #include "protocol/node/node.h"
 
 #include <algorithm>
-#include <cstdio>
 
-using namespace base;
 
 namespace protocol {
 
@@ -27,15 +25,15 @@ void Node::request_in(NodeRequest &c, const Msg &m)
 // PromptAdmission, which reads every request)
 void Node::advance(NodeRequest &c)
 {
-	const bool admitted = c.state.done() != -1 || set.prompts_at_once <= 0 || admission_.admitted(c);
+	const bool admitted = c.kv_cache.done() != -1 || set.prompts_at_once <= 0 || admission_.admitted(c);
 	switch (computing_.advance(c, admitted)) {
-	case Computing::Next::GATHER:
+	case Computing::Next::gather:
 		gather(c);
 		break;
-	case Computing::Next::WAIT:
+	case Computing::Next::wait:
 		wait_for(c);
 		break;
-	case Computing::Next::NONE:
+	case Computing::Next::none:
 		break;
 	}
 }
@@ -46,7 +44,7 @@ void Node::gather(NodeRequest &c)
 {
 	if (!c.computing.on() || c.computing.allreduce() < 0)
 		return;
-	for (size_t at = computing_.reduce_begin(c); at != Computing::NO_SEGMENT; at++) {
+	for (size_t at = computing_.reduce_begin(c); at != Computing::no_segment; at++) {
 		const std::optional<ValueName> made = computing_.reduce_segment(c, at);
 		if (!made)
 			break;
@@ -55,52 +53,52 @@ void Node::gather(NodeRequest &c)
 	wait_for(c);
 }
 
-// The request the compute side gives back something of, when its state is still the one it was of: of this load,
-// and this state of the request (nullptr: a shard left since, a state replaced)
-NodeRequest *Node::of_state(uint32_t load_epoch, uint32_t req_id, uint32_t state_version)
+// The request the compute side gives back something of, when its KV cache is still the one it was of: of this load,
+// and this KV cache of the request (nullptr: a shard left since, a KV cache replaced)
+NodeRequest *Node::request_of_kv_cache(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version)
 {
-	auto it = requests_.find(req_id);
-	if (load_epoch != membership_.load_epoch() || it == requests_.end() || state_version != it->second.state.version())
+	auto it = requests_.find(request_id);
+	if (load_epoch != assignment_.load_epoch() || it == requests_.end() || kv_cache_version != it->second.kv_cache.version())
 		return nullptr;
 	return &it->second;
 }
 
 // The request whose step the compute side gives back, when that step is the one this node computes now (nullptr:
 // one given up besides)
-NodeRequest *Node::computing_step(uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step)
+NodeRequest *Node::computing_step(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step)
 {
-	NodeRequest *c = of_state(load_epoch, req_id, state_version);
+	NodeRequest *c = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
 	return c && c->computing.computing(step) ? c : nullptr;
 }
 
-void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step,
+void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		       uint32_t allreduce, std::vector<char> &&partial, size_t own)
 {
 	clock_.event_at(t);
-	NodeRequest *cp = computing_step(load_epoch, req_id, state_version, step);
+	NodeRequest *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
 	NodeRequest &c = *cp;
 	switch (computing_.partial_out(c, allreduce, std::move(partial), own)) {
-	case Computing::Made::WHOLE: {
-		const ValueName n{ V_PARTIAL, (uint8_t)allreduce, membership_.shard(), step };
+	case Computing::Made::whole: {
+		const ValueName n{ v_partial, (uint8_t)allreduce, assignment_.shard(), step };
 		pushing_.made_value(c, n, c.values.at(n));
 		break;
 	}
-	case Computing::Made::SLICES:
+	case Computing::Made::slices:
 		pushing_.slices_made(c, allreduce, step);
 		break;
-	case Computing::Made::NONE:
+	case Computing::Made::none:
 		break;
 	}
 	gather(c);
 }
 
-void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step,
+void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		   uint32_t allreduce, std::vector<char> &&s)
 {
 	clock_.event_at(t);
-	NodeRequest *cp = computing_step(load_epoch, req_id, state_version, step);
+	NodeRequest *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp || s.empty())
 		return;
 	NodeRequest &c = *cp;
@@ -111,25 +109,25 @@ void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t st
 		gather(c);
 }
 
-void Node::hidden_out(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step,
+void Node::hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		      std::vector<char> &&hidden)
 {
 	clock_.event_at(t);
-	NodeRequest *cp = computing_step(load_epoch, req_id, state_version, step);
+	NodeRequest *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
 	if (const std::optional<ValueName> n = computing_.hidden_out(*cp, step, std::move(hidden)))
 		pushing_.made_value(*cp, *n, cp->values.at(*n));
 }
 
-void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, int32_t step, std::vector<char> &&best)
+void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32_t step, std::vector<char> &&argmax)
 {
 	clock_.event_at(t);
-	auto it = requests_.find(req_id);
-	if (load_epoch != membership_.load_epoch() || it == requests_.end() || it->second.head.step() != step)
+	auto it = requests_.find(request_id);
+	if (load_epoch != assignment_.load_epoch() || it == requests_.end() || it->second.head.step() != step)
 		return;
 	NodeRequest &c = it->second;
-	if (const std::optional<ValueName> n = computing_.head_made(c, step, std::move(best)))
+	if (const std::optional<ValueName> n = computing_.head_made(c, step, std::move(argmax)))
 		pushing_.made_value(c, *n, c.values.at(*n));
 	computing_.head_input_used(c, step);
 	wait_for(c);
@@ -137,75 +135,75 @@ void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t req_id, int32_t s
 
 // A step done (Computing::done): what it waited for ends; what the stage hands on pushed, or at the last stage the
 // step's token kept (a prompt's chunk before its last gives none; a step run without the head, its token known, the one
-// it has); the values measured and trimmed; then its checkpoint or a state asked for (a snapshot), or the next step
-void Node::done(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version, int32_t step, StepResult &&d)
+// it has); the values measured and trimmed; then its checkpoint or a KV cache asked for (a snapshot), or the next step
+void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&d)
 {
 	clock_.event_at(t);
-	NodeRequest *cp = computing_step(load_epoch, req_id, state_version, step);
+	NodeRequest *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
 	NodeRequest &c = *cp;
 	computing_.done(c, step);
 	wait_ends(c);
-	if (lay.stage(membership_.shard()) < lay.G - 1) {
+	if (layout.stage(assignment_.shard()) < layout.G - 1) {
 		const ValueName n = computing_.handed_on(c, step, d.hidden);
 		pushing_.made_value(c, n, c.values.at(n));
 	} else
 		set_token(c, step, d.has_token ? d.token : c.values.token_of(step), c.attempt, true, -1);
 	measure();
-	trim(c);
-	if (!state_chain_.snapshot_after(c, step, !c.transfer.asked_by().empty()))	// a checkpoint, a state asked for while
+	drop_values(c);
+	if (!kv_cache_chain_.snapshot_after(c, step, !c.transfer.asked_by().empty()))	// a checkpoint, a KV cache asked for while
 		advance(c);							// the step ran: after the snapshot
 }
 
-// the compute side could not keep the state (a blob that is not one of its shard, a step that
+// the compute side could not keep the KV cache (a blob that is not one of its shard, a step that
 // failed): as if it had none
-void Node::lost(uint64_t t, uint32_t load_epoch, uint32_t req_id, uint32_t state_version)
+void Node::kv_cache_lost(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version)
 {
 	clock_.event_at(t);
-	NodeRequest *c = of_state(load_epoch, req_id, state_version);
+	NodeRequest *c = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
 	if (!c)
 		return;
-	log.logf("request %u: the compute side lost its state at step %d", req_id, c->state.done());
-	log.transition("LoseKvCache", req_id, c->attempt, "step=%d", c->state.done());
-	drop_state(*c);
+	log.logf("request {}: the compute side lost its KV cache at step {}", request_id, c->kv_cache.done());
+	log.transition("LoseKvCache", request_id, c->attempt, "step={}", c->kv_cache.done());
+	drop_kv_cache(*c);
 }
 
 // prompts_at_once: a request given back to make room for an earlier one waiting (PromptAdmission::to_give_back). It
-// starts again from the empty state, so nothing but the work done goes.
+// starts again from the empty KV cache, so nothing but the work done goes.
 void Node::give_back()
 {
 	const std::optional<PromptAdmission::GiveBack> g = admission_.to_give_back();
 	if (!g)
 		return;
-	log.logf("gives back request %u for %u (M46)", g->back, g->first);
+	log.logf("gives back request {} for {} (M46)", g->back, g->first);
 	NodeRequest &back = requests_.at(g->back);
-	log.transition("GiveBackRequest", back.id, back.attempt, "for=%u", g->first);
-	drop_state(back);
-	back.state.hold_empty();	// the empty state: a prompt is never started from a checkpoint
+	log.transition("GiveBackRequest", back.id, back.attempt, "for={}", g->first);
+	drop_kv_cache(back);
+	back.kv_cache.hold_empty_kv_cache();	// the empty KV cache: a prompt is never started from a checkpoint
 }
 
-// This node begins to catch up (it took a state): its neighbours are told its record at once, so that another node
-// of its shard pushes in its place. Only after a fault: a node that keeps its state never begins to.
+// This node begins to catch up (it took a KV cache): its neighbours are told its record at once, so that another node
+// of its shard pushes in its place. Only after a fault: a node that keeps its KV cache never begins to.
 void Node::lag_begins(NodeRequest &c)
 {
-	if (!c.state.catch_up_begins())
+	if (!c.kv_cache.catch_up_begins())
 		return;
 	counts_.catch_ups++;
-	record_exchange_.tell(REC_PERIODIC, own_record_.neighbours());
+	record_exchange_.tell(rec_periodic, own_record_.neighbours());
 }
 
 // What it waits for (wanted), looked at whenever that may have changed: the wait counts from when it began
 // (ValueWait::wait_for; the nodes asked are as not asked: AskedPeers::wait_changed), and what the evidence in hand shows
-// lost of a wait that begins is pulled now (Pulling::pull_lost: a node catching up waits for values their pushers passed
+// missing of a wait that begins is pulled now (Pulling::pull_missing: a node catching up waits for values their pushing nodes passed
 // long ago). Values known to be made of which nothing came are asked about as soon as nothing more comes on the link
 // (ask): waiting for their pushes is waiting for nothing.
 void Node::wait_for(NodeRequest &c)
 {
 	const uint64_t now = clock_.now();
-	if (c.wait.wait_for(wanted(c, checkpoints_.of(c.id), membership_.facts()), now, set, c.values)) {
+	if (c.wait.wait_for(computing_.wanted(c, checkpoints_.of(c.id)), now, set, c.values)) {
 		c.asked.wait_changed();
-		pulling_.pull_lost(c);
+		pulling_.pull_missing(c);
 	}
 	if (!c.wait.values().empty() && !c.asked.asked_made() && pull_timing_.all_made(c))
 		pulling_.ask(c);

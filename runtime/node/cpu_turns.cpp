@@ -1,6 +1,5 @@
 #include "runtime/node/cpu_turns.h"
 
-using namespace base;
 using namespace protocol;
 
 namespace runtime {

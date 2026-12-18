@@ -1,7 +1,7 @@
 """Running experiments on the emulator: bring a config up, run programs in its nodes, record the
 results with the code version and the host noise (run as root in the container).
 
-Used by emulator.validate (the emulator's checks), emulator.verify, experiments.baseline_llama (llama.cpp's RPC)
+Used by emulator.validate (the emulator's checks), emulator.verify, experiments.llama.baseline (llama.cpp's RPC)
 and experiments.run. A Test writes to runs/<base>/<name>-<time>/: summary.txt, summary.json, the nodes' output,
 and the configs it brought up. The emulator comes up and goes down in the experiment's own process
 (emulator/lifecycle.py), and end_on() is the one way the experiments end on Ctrl-C, SIGTERM and SIGHUP:
@@ -14,11 +14,22 @@ import statistics
 import subprocess
 import sys
 import time
-import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from emulator import ACTIVE, ROOT, cgroup, git_version, give_back, launch, lifecycle, need_root, new_run_dir, stats
+from emulator import (
+    ACTIVE,
+    ROOT,
+    cgroup,
+    git_version,
+    give_back,
+    launch,
+    lifecycle,
+    need_root,
+    network,
+    new_run_dir,
+    stats,
+)
 from emulator.cpus import sibling
 from emulator.signals import ENDING, held
 
@@ -27,6 +38,10 @@ SIBLING_BUSY = 0.10     # and node threads whose core's other thread was busier 
                         # with the CPU emulated, not the device's time it is charged, but its steps may end late)
 DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
 CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
+# tree32()'s: with all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s, so links run 5.7 times
+# slower (uv run -m emulator.validate calib). Right only when all nodes run at once: two nodes share each thread
+# there, too many for per-node resctrl caps (docs/emulator.md).
+TREE32_DILATION = 5.7
 
 
 def end_on(prog):
@@ -105,36 +120,28 @@ def to_toml(cfg):
     return "\n".join(lines) + "\n"
 
 
-def config_file(name):
-    with open(Path(__file__).resolve().parent / "topologies" / name, "rb") as fh:
-        return tomllib.load(fh)
-
-
 def access_delay_ms():
-    """an access link's delay, ms: tree32.toml's, which pi_nodes() gives each node's link unless told another"""
-    return float(config_file("tree32.toml")["network"]["access"]["delay"].removesuffix("ms"))
+    """an access link's delay, ms: the network's (emulator/network.py), which nodes_config() gives each node's link
+    unless told another"""
+    return float(network.ACCESS["delay"].removesuffix("ms"))
 
 
-def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, initcwnd=None, placement="ccd",
-             cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None, spines=None,
+def nodes_config(name, count, memory, dilation=DILATION, links=True, delay=None, placement="ccd",
+             cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None,
              fabric=None, rdt=True, share=1, leaves=None):
-    """count nodes standing for device (emulator/devices.py): one hardware thread each, memory bandwidth capped by
-    resctrl at the device's / dilation with 2 MB of L3 (also with dilation 1: a device slower than the host,
-    emulator/devices.py), all on one switch with emulator/topologies/tree32.toml's access links (1 Gbit, 0.2 ms;
-    rate, delay and loss if given, e.g. "10gbit", "0.05ms", "1%") unless links is False; or another topology
-    (emulator/network.py) of access switches of leaf_size nodes (or each node under the access switch leaves gives),
-    with tree32's fabric links unless fabric is given ({"rate", "delay"}), and spines for leaf-spine. placement "ccd"
-    puts nodes on both threads of a core in turn, "spread" on one thread of every core first. cpus: CCD 0 unless given
-    (the container may have more; the host is shared, so wider runs are chosen).
-    rdt False: no memory bandwidth cap (resctrl gives 15 groups a CCD; for testing what nodes do,
-    not how fast). share: of a hardware thread per node, 1/k for more nodes than threads (placement
-    "interleave": nodes next to each other on different cores)."""
+    """A config of count nodes standing for device (emulator/devices.py), each a share of a hardware thread (1/k:
+    placement "interleave" spreads neighbours over cores) on cpus (default CCD 0), memory bandwidth capped by resctrl
+    at the device's / dilation (rdt False: no cap). links: one switch with the network's access links
+    (emulator/network.py), or rate, delay and loss as given ("10gbit", "0.05ms", "1%"); or a tree, with access
+    switches of leaf_size nodes (or as leaves gives) and the network's fabric links unless fabric ({"rate",
+    "delay"}). links False: no network section. placement "ccd": both threads of a core in turn; "spread": one
+    thread of every core first."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
            "profiles": {"pi": {"cpu": int(share) if share >= 1 else f"1/{round(1 / share)}", "memory": memory,
                                "device": device}},
            "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation, "rdt": rdt}}
     if links:
-        access = dict(config_file("tree32.toml")["network"]["access"])
+        access = dict(network.ACCESS)
         if rate is not None:
             access["rate"] = rate
         if delay is not None:
@@ -147,12 +154,20 @@ def pi_nodes(name, count, memory, dilation=DILATION, links=True, delay=None, ini
                 cfg["network"]["leaves"] = list(leaves)
             else:
                 cfg["network"]["leaf_size"] = leaf_size
-            cfg["network"]["fabric"] = fabric or dict(config_file("tree32.toml")["network"]["fabric"])
-        if topology == "leaf-spine":
-            cfg["network"]["spines"] = spines
-        if initcwnd:
-            cfg["network"]["initcwnd"] = initcwnd
+            cfg["network"]["fabric"] = fabric or dict(network.FABRIC)
     return cfg
+
+
+def tree32(dilation=TREE32_DILATION):
+    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, 8 on each of 4 access
+    switches under a core switch, the network's links (emulator/network.py), at its time dilation unless another is
+    given (named for it then). What `emulator check` and `up` take without a config, and the emulator's own checks
+    (emulator.validate)."""
+    return {"name": "tree32" if dilation == TREE32_DILATION else f"tree32-d{dilation:g}".replace(".", "p"),
+            "nodes": {"count": 32, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
+            "network": {"topology": "tree", "leaf_size": 8, "access": dict(network.ACCESS),
+                        "fabric": dict(network.FABRIC)},
+            "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation}}
 
 
 @contextmanager
@@ -191,10 +206,10 @@ def _down(log, raising):
 
 def spawn(t, st, node_id, cmd, tag):
     """Start cmd in a node (its namespace, cgroup and CPUs); output to <tag>.n<id>.out."""
-    topo = st["topo"]
+    cluster = st["cluster"]
     out = t.out / f"{tag}.n{node_id}.out"
     with open(out, "w") as f:
-        p = subprocess.Popen(launch.argv(topo, topo["nodes"][node_id], cmd),
+        p = subprocess.Popen(launch.argv(cluster, cluster["nodes"][node_id], cmd),
                              stdout=f, stderr=subprocess.STDOUT)
     p.out_path = out
     return p
@@ -212,12 +227,12 @@ def collect(procs, parse=True):
     return res
 
 
-def node_usage(topo):
+def node_usage(cluster):
     """CPU time of the node cgroups (usec): summed ({"usage_usec", "user_usec", "system_usec"}), and
     each node's usage_usec ({node id: usec})"""
     tot = {"usage_usec": 0, "user_usec": 0, "system_usec": 0}
     each = {}
-    for n in topo["nodes"]:
+    for n in cluster["nodes"]:
         v = stats.keyed(cgroup.NODES / n["ns"] / "cpu.stat")
         for k in tot:
             tot[k] += v.get(k, 0)
@@ -249,17 +264,17 @@ class HostNoise:
     core) and whether nodes of ours are pinned there too."""
 
     def __init__(self, t, st, tag):
-        self.t, self.topo, self.tag = t, st["topo"], tag
-        self.cpus = stats.parse_list(self.topo["cpu"]["cpus"])
-        self.node_cpu = {n["id"]: stats.parse_list(n["cpus"]) for n in self.topo["nodes"]}
+        self.t, self.cluster, self.tag = t, st["cluster"], tag
+        self.cpus = stats.parse_list(self.cluster["cpu"]["cpus"])
+        self.node_cpu = {n["id"]: stats.parse_list(n["cpus"]) for n in self.cluster["nodes"]}
 
     def __enter__(self):
-        self.ps, (self.nu, self.each), self.t0 = stats.proc_stat(), node_usage(self.topo), time.monotonic()
+        self.ps, (self.nu, self.each), self.t0 = stats.proc_stat(), node_usage(self.cluster), time.monotonic()
         self.burn = cgroup.burn_usage()
         return self
 
     def __exit__(self, *exc):
-        ps, (nu, each), t1 = stats.proc_stat(), node_usage(self.topo), time.monotonic()
+        ps, (nu, each), t1 = stats.proc_stat(), node_usage(self.cluster), time.monotonic()
         tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
         busy = {c: (stats.busy(ps[c]) - stats.busy(self.ps[c])) / tick for c in ps if c in self.ps}
         burn = {c: (u - self.burn.get(c, 0)) / 1e6 for c, u in cgroup.burn_usage().items()}    # ours, idle

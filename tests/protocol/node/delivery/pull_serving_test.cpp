@@ -1,33 +1,32 @@
-// Tests of answering a pull, and giving a whole state (protocol/node/delivery/pull_serving.h).
+// Tests of answering a pull, and giving a KV cache (protocol/node/delivery/pull_serving.h).
 #include <cstring>
 
 #include "tests/protocol/harness.h"
 #include "protocol/order.h"
 
-using namespace base;
 using namespace protocol;
 
 // The node pulled from: a value larger than a datagram asked about is said to be here, not given; one wanted all,
-// or by piece, is given, the pieces wanted alone; one on its way (not yet off this node's link up) is said to be
+// or by piece, is given, the pieces wanted alone; one in flight (not yet off this node's link up) is said to be
 // coming, not sent again
-void test_give_by_piece()
+TEST(give_by_piece)
 {
 	TestBed b(5);
 	const NodeRequest &c = b.c();
-	b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 4, 1, 1 });	// node 5: shard 1's, not pushed
-	const ValueName a1{ V_PARTIAL, 0, 1, 0 };
+	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });	// node 5: shard 1's, not pushed
+	const ValueName a1{ v_partial, 0, 1, 0 };
 	b.io.out.clear();
-	b.n->message(++b.t, pull_from({ want(a1, WANT_ASK) }, 4, 0));
-	const ValueName have{ (uint8_t)(V_PARTIAL | NAME_HAVE), 0, 1, 0 }, coming{ (uint8_t)(V_PARTIAL | NAME_COMING), 0, 1, 0 };
+	b.n->message(++b.t, pull_from({ want(a1, PullMode::ask) }, 4, 0));
+	const ValueName have{ (uint8_t)(v_partial | name_have), 0, 1, 0 }, in_flight{ (uint8_t)(v_partial | name_in_flight), 0, 1, 0 };
 	CHECK(b.io.out.size() == 1 && said_to(b.io, 4) == std::vector<ValueName>(1, have));
 	b.io.out.clear();
-	b.n->message(++b.t, pull_from({ want(a1, WANT_ALL) }, 4, 0));
+	b.n->message(++b.t, pull_from({ want(a1, PullMode::all) }, 4, 0));
 	CHECK(b.io.out.size() == 2 && b.io.out[0].first == 4 && b.io.out[0].second.h.part == (2u << 16) &&
 	      b.io.out[1].second.data == std::vector<char>{ 1 } && b.n->counts().answered == 1 && b.n->counts().answered_bytes == 3);
 	b.io.out.clear();
-	b.n->message(++b.t, pull_from({ want(a1, WANT_ALL) }, 4, 0));	// what it sent has not left its link yet
-	CHECK(said_to(b.io, 4) == std::vector<ValueName>(1, coming));
-	PullItem these = want(a1, WANT_THESE);
+	b.n->message(++b.t, pull_from({ want(a1, PullMode::all) }, 4, 0));	// what it sent has not left its link yet
+	CHECK(said_to(b.io, 4) == std::vector<ValueName>(1, in_flight));
+	PullItem these = want(a1, PullMode::these);
 	these.count = 2;
 	these.pieces = { 2 };
 	b.io.out.clear();
@@ -37,27 +36,27 @@ void test_give_by_piece()
 	CHECK(b.n->counts().repaired == 1 && b.n->counts().repaired_bytes == 1);
 	// shard 0's partial sum in, the sum made: node 5's own partial sum is kept with it; the pieces of it wanted
 	// are given as pieces of it, not the sum whole; wanted whole, the sum (it stands for both)
-	for (Msg &p : pieces_of(value_from(ValueName{ V_PARTIAL, 0, 0, 0 }, { 3, 1, 1 }, 4), 2))
+	for (Msg &p : datagrams(value_from(ValueName{ v_partial, 0, 0, 0 }, { 3, 1, 1 }, 4), 2))
 		b.n->message(++b.t, std::move(p));
 	b.io.give_sums(*b.n, ++b.t);
-	const ValueName s{ V_SUM, 0, 0, 0 };
+	const ValueName s{ v_sum, 0, 0, 0 };
 	CHECK(c.values.has(s) && c.values.has(a1) && c.computing.allreduces_done() == 1);
 	b.io.out.clear();
 	b.t += S;
 	b.n->message(b.t, pull_from({ these }, 0, 0));
 	CHECK(b.io.out.size() == 1 && name_of(b.io.out[0].second.h) == a1 && b.io.out[0].second.h.part == (2u << 16 | 1));
 	b.io.out.clear();
-	b.n->message(++b.t, pull_from({ want(a1, WANT_ALL) }, 1, 0));
+	b.n->message(++b.t, pull_from({ want(a1, PullMode::all) }, 1, 0));
 	CHECK(!b.io.out.empty() && name_of(b.io.out[0].second.h) == s);
 }
 
-// A node asked about a value it makes and has not made yet, on its way to it (its state usable, at the step before),
-// tells the asker when it has made it (promise): the value when asked for it (WANT_ASK) and it fits a datagram (how 0),
+// A node asked about a value it makes and has not made yet, in flight to it (its KV cache able to progress, at the step before),
+// tells the asker when it has made it (promise): the value when asked for it (PullMode::ask) and it fits a datagram (how 0),
 // else that it has it (how 1: asked only to say; how 3: larger than a datagram); nothing when its push went to the asker
-// (how 2: node 5 the pusher, node 1 not usable; the push its one datagram, once). Node 5 (shard 1) computes step 0;
+// (how 2: node 5 the pushing node, node 1 unable to progress; the push its one datagram, once). Node 5 (shard 1) computes step 0;
 // node 4 asks about shard 1's partial sum of all-reduce 0. A question about a value of a step beyond the next is no
 // promise.
-void test_promise()
+TEST(promise)
 {
 	for (int how : { 0, 1, 2, 3 }) {
 		TestBed b(5);
@@ -65,25 +64,25 @@ void test_promise()
 			b.told(1, 1, false);
 		const NodeRequest &c = b.c();
 		Node &n = *b.n;
-		const ValueName a{ V_PARTIAL, 0, 1, 0 }, far{ V_PARTIAL, 0, 1, 1 };
-		n.message(++b.t, pull_from({ want(a, how == 1 ? WANT_SAY : WANT_ASK), want(far, WANT_ASK) }, 4, 0));
-		CHECK(c.values.promised(a) && c.values.promised(a)->count(4) && !c.values.promised(far));
+		const ValueName a{ v_partial, 0, 1, 0 }, far{ v_partial, 0, 1, 1 };
+		n.message(++b.t, pull_from({ want(a, how == 1 ? PullMode::say : PullMode::ask), want(far, PullMode::ask) }, 4, 0));
+		CHECK(promised_to(c, a).count(4) && promised_to(c, far).empty());
 		CHECK(pushes_by_record(n, c) == (how == 2));
 		b.io.out.clear();
-		n.partial_out(++b.t, n.membership().load_epoch(), 1, c.state.version(), 0, 0, how == 3 ? std::vector<char>{ 4, 1, 1 } : std::vector<char>{ 4, 1 });
+		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, how == 3 ? std::vector<char>{ 4, 1, 1 } : std::vector<char>{ 4, 1 });
 		int values = 0;
 		for (const auto &[x, m] : b.io.out)
-			values += x == 4 && m.h.type == K_VALUE && name_of(m.h) == a;
+			values += x == 4 && m.h.type == MsgKind::value && name_of(m.h) == a;
 		for (const Msg &m : b.io.mc)
-			values += m.h.type == K_VALUE && name_of(m.h) == a;
+			values += m.h.type == MsgKind::value && name_of(m.h) == a;
 		const std::vector<ValueName> said = said_to(b.io, 4);
-		const bool have = std::count(said.begin(), said.end(), ValueName{ (uint8_t)(V_PARTIAL | NAME_HAVE), 0, 1, 0 }) == 1;
-		CHECK(!c.values.promised(a) && n.counts().promises_kept == (how == 2 ? 0u : 1u));
+		const bool have = std::count(said.begin(), said.end(), ValueName{ (uint8_t)(v_partial | name_have), 0, 1, 0 }) == 1;
+		CHECK(promised_to(c, a).empty() && n.counts().promises_fulfilled == (how == 2 ? 0u : 1u));
 		CHECK(values == (how == 0 || how == 2 ? 1 : 0) && have == (how == 1 || how == 3));
 	}
 }
 
-void test_answer_one_relay()
+TEST(answer_one_relay)
 {
 	// the one order (protocol/order.h): those there first, then by evidence, then near, then not busy, then round
 	// from where the asker starts for the thing
@@ -105,11 +104,15 @@ void test_answer_one_relay()
 	}
 	for (bool passed : { true, false }) {
 		TestBed b(5);
-		b.set.direct_both_ways = true;	// off in the tests' layouts (protocol/test_harness.h)
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 4, 1, 1 });
-		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
-		b.n->message(++b.t, pull_from({ want(a1, WANT_ASK) }, 4, 0));	// node 5 sends to node 4: not heard back
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });
+		const ValueName a1{ v_partial, 0, 1, 0 };
+		auto pull_of_4 = [&](PullMode how) {	// node 4 does not hear node 5 (heard_flag off)
+			Msg p = pull_from({ want(a1, how) }, 4, 0);
+			set_heard(p.h, false);
+			return p;
+		};
+		b.n->message(++b.t, pull_of_4(PullMode::ask));	// node 5 sends to node 4: not heard back
 		b.t += 3 * S;
 		for (int x : { 0, 1 })
 			b.told(x, x, true);
@@ -119,7 +122,7 @@ void test_answer_one_relay()
 			r.ready = true;
 			r.version = 1u << 20;
 			r.counter = ++b.counter;
-			Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+			Msg w = make_msg(MsgKind::relay, 0, 0, 0, 0);
 			w.h.src = 1;
 			w.h.pos = 5;
 			w.data = pack_inner(record_msg(r, 4));
@@ -127,124 +130,132 @@ void test_answer_one_relay()
 		}
 		b.io.out.clear();
 		b.io.reliably = 0;
-		b.n->message(++b.t, pull_from({ want(a1, WANT_ALL) }, 4, 0));
+		b.n->message(++b.t, pull_of_4(PullMode::all));
 		// in pieces, straight and through one node, each piece passed on as a datagram
 		std::set<int> through;
 		int straight = 0, relayed = 0;
 		for (const auto &[x, m] : b.io.out) {
 			Msg inner;
-			if (m.h.type == K_RELAY && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == K_VALUE && inner.h.part &&
+			if (m.h.type == MsgKind::relay && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == MsgKind::value && inner.h.part &&
 			    inner.h.src == 5) {
 				through.insert(x);
 				relayed++;
 			}
-			straight += x == 4 && m.h.type == K_VALUE && m.h.part;
+			straight += x == 4 && m.h.type == MsgKind::value && m.h.part;
 		}
 		CHECK(through.size() == 1 && (!passed || *through.begin() == 1) && straight >= 2 && relayed == straight && b.io.reliably == 0);
 	}
 	{	// a pull passed on by node 1: answered back through it, in pieces, nothing straight
 		TestBed b(5);
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->membership().load_epoch(), 1, c.state.version(), 0, 0, { 4, 1, 1 });
-		const ValueName a1{ V_PARTIAL, 0, 1, 0 };
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });
+		const ValueName a1{ v_partial, 0, 1, 0 };
 		b.io.out.clear();
 		b.io.reliably = 0;
-		Msg w = make_msg((uint16_t)K_RELAY, 0, 0, 0, 0);
+		Msg w = make_msg(MsgKind::relay, 0, 0, 0, 0);
 		w.h.src = 1;
 		w.h.pos = 5;
-		w.data = pack_inner(pull_from({ want(a1, WANT_ALL) }, 4, 0));
+		w.data = pack_inner(pull_from({ want(a1, PullMode::all) }, 4, 0));
 		b.n->message(++b.t, std::move(w));
 		int back = 0, other = 0;
 		for (const auto &[x, m] : b.io.out) {
 			Msg inner;
-			if (x == 1 && m.h.type == K_RELAY && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == K_VALUE && inner.h.part)
+			if (x == 1 && m.h.type == MsgKind::relay && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == MsgKind::value && inner.h.part)
 				back++;
-			else if (m.h.type == K_VALUE || m.h.type == K_RELAY)
+			else if (m.h.type == MsgKind::value || m.h.type == MsgKind::relay)
 				other++;
 		}
 		CHECK(back >= 2 && other == 0 && b.io.reliably == 0);
 	}
 }
 
-// On its way for the whole state on the giving side: behind everything else on its giver's link, its asker told at once
-// that it is on its way and until when; unasked, its first pieces only (a millisecond of the link), the rest asked by
-// piece at its taker's pace and sent from its bytes, whatever is on its way still; once those are gone, it is not
+// In flight for the KV cache on the giving side: behind everything else on its giver's link, its asker told at once
+// that it is in flight and until when; unasked, its first pieces only (a millisecond of the link), the rest asked by
+// piece at its taker's pace and sent from its bytes, whatever is in flight still; once those are gone, it is not
 // here. Node 4 on shard 0.
-void test_state_paced()
+TEST(kv_cache_paced)
 {
-	Layout lay = ring_layout(2, 2, 12, 2, 0);
+	Layout layout = ring_layout(2, 2, 12, 2, 0);
 	Settings set = settings_for_tests();
-	set.assign_guard = false;
 	FakeIo io;
-	Node n(lay, default_link, set, 4, io, io);
-	n.start(1 * S, 1, lay.stores[4]);
-	n.loaded(1 * S + 1, n.membership().load_epoch(), true);
+	Node n(layout, default_link, set, 4, io, io, io, io);
+	n.start(1 * S, 1, layout.stores[4]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
-	NodeRequest &c = ProtocolTest::requests(n).at(1);
-	CHECK(c.state.held() && usable(n, c) && c.computing.on());
-	ProtocolTest::on(c.computing) = false;	// between steps (how it got there is not what this test is about)
+	const NodeRequest &c = n.requests().at(1);
+	CHECK(c.kv_cache.held() && can_progress(n, c) && c.computing.on());
 	uint64_t t = 3 * S;
+	// its link up busy for 200 ms more, as it reckons: what it sent before, its partial sum of step 0 (2.5 MB at 100
+	// Mbit/s) to its stage
+	n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, std::vector<char>(2500000, 1));
+	// then between steps, after step 2 (how it got there is not what this test is about): node 0, of its shard, gives it
+	// its KV cache
+	n.message(t, kv_cache_from(0, 0, make_attempt(1, -1), 2, Snapshot{ 1, 7, 3, {} }));
+	CHECK(c.kv_cache.done() == 2 && !c.computing.on());
 	auto ask = [&](uint64_t at, int x, int32_t has) {
-		Msg rq = make_msg((uint16_t)K_STATE_REQ, 1, (uint32_t)has, 0, 0);
+		Msg rq = make_msg(MsgKind::kv_cache_ask, 1, (uint32_t)has, 0, 0);
 		rq.h.attempt = make_attempt(1, -1);
 		rq.h.src = x;
 		rq.h.from = 0;
+		set_heard(rq.h, true);	// the asker hears this node
 		n.message(at, std::move(rq));
 	};
-	// its link up busy for 200 ms more, as it reckons (what it sent before)
-	ProtocolTest::transport(n).up.set_free_at(t + 200 * MS);
-	ProtocolTest::done(c.state) = 2;
-	ask(t, 8, NO_STATE);
+	ask(t, 8, no_step);
 	CHECK(io.snapshots == 1);
 	io.out.clear();
+	io.wakes.clear();
 	const std::vector<char> blob(30 * default_link.datagram_max, 5);
-	n.snapshot_ready(t + MS, n.membership().load_epoch(), 1, c.state.version(), c.state.n_past(), std::vector<char>(blob));
-	const ValueName z{ V_STATE, 0, 0, 2 };
-	const BulkId g{ 1, z, 8 };
-	const int b = n.link.burst_pieces(), total = (int)pieces_in(n.transport().up.bytes(1, z)->size(), default_link.datagram_max);
-	// nothing of it yet: word to node 8 that it is on its way, until its first pieces have left the link (as many as
-	// a millisecond of it takes: node 8 asks the rest at its own pace)
+	n.snapshot_ready(t + ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), std::vector<char>(blob));
+	const ValueName z{ v_kv_cache, 0, 0, 2 };
+	const int b = n.link.burst_pieces(),
+		  total = (int)pieces_in(pack_snapshot(Snapshot{ c.shape.M(), c.shape.last(), c.kv_cache.n_past(), blob }).size(), default_link.datagram_max);
+	// nothing of it yet: word to node 8 that it is in flight, until its first pieces have left the link (as many as
+	// a millisecond of it takes: node 8 asks the rest at its own pace); they wait for the link, free when the node asked
+	// to be woken
+	CHECK(io.wakes.size() == 1);
+	const uint64_t busy = io.wakes.back();
+	CHECK(busy >= t + 200 * ns_per_ms);
 	int pieces = 0, word = 0;
 	for (const auto &[x, m] : io.out) {
-		pieces += m.h.type == K_STATE && !m.data.empty();
-		word += x == 8 && m.h.type == K_STATE && m.data.empty() && name_of(m.h) == z &&
-			(uint64_t)(m.h.aux - 1) * MS + MS > n.serving().given_until(g) - (t + MS) && n.serving().given_until(g) > t + 200 * MS;
+		pieces += m.h.type == MsgKind::kv_cache && !m.data.empty();
+		word += x == 8 && m.h.type == MsgKind::kv_cache && m.data.empty() && name_of(m.h) == z &&
+			t + ns_per_ms + (uint64_t)m.h.aux * ns_per_ms > busy + (uint64_t)b * default_link.ns((size_t)default_link.datagram_max);
 	}
-	CHECK(pieces == 0 && word == 1 && b > 1 && total > b && n.transport().up.queued().size() == (size_t)b && n.serving().given_coming(g) && !io.wakes.empty());
-	// asked again meanwhile: not snapped again, said to be on its way
+	CHECK(pieces == 0 && word == 1 && b > 1 && total > b);
+	// asked again meanwhile: not snapped again, said to be in flight
 	io.out.clear();
-	ask(t + 2 * MS, 8, NO_STATE);
+	ask(t + 2 * ns_per_ms, 8, no_step);
 	CHECK(io.snapshots == 1 && io.out.size() == 1 && io.out[0].second.data.empty());
-	// the link free: its first pieces go, in order
+	// the link free: its first pieces go, in order, and nothing more waits
 	io.out.clear();
-	for (int i = 0; i < b && !n.transport().up.queued().empty(); i++)
-		n.woken(std::max(io.wakes.back(), t + 200 * MS));
+	CHECK(io.wakes.back() == busy);
+	woken_while_asked(n, io);
 	auto sent = [&] {
 		std::vector<int> idx;
 		for (const auto &[x, m] : io.out)
-			if (x == 8 && m.h.type == K_STATE && !m.data.empty() && (int)(m.h.part >> 16) == total)
+			if (x == 8 && m.h.type == MsgKind::kv_cache && !m.data.empty() && (int)(m.h.part >> 16) == total)
 				idx.push_back((int)(m.h.part & 0xffff));
 		return idx;
 	};
 	std::vector<int> first;
 	for (int i = 0; i < b; i++)
 		first.push_back(i);
-	CHECK(sent() == first && n.transport().up.queued().empty());
-	// the rest at node 8's pace: pieces pulled by piece go, from its bytes, behind what is on its way, whatever is
-	// (a window, and one of those before lost), nothing said
+	CHECK(sent() == first);
+	// the rest at node 8's pace: pieces pulled by piece go, from its bytes, behind what is in flight, whatever is
+	// (a window, and one of those before missing), nothing said
 	auto pull = [&](uint64_t at, const std::vector<int> &want) {
 		PullItem wnt;
 		wnt.name = z;
-		wnt.how = WANT_THESE;
+		wnt.how = PullMode::these;
 		wnt.count = (uint16_t)total;
 		wnt.first = (uint16_t)want.front();
 		wnt.pieces.assign((size_t)(want.back() - want.front()) / 8 + 1, 0);
 		for (int i : want)
 			wnt.pieces[(size_t)(i - want.front()) / 8] |= (uint8_t)(1u << ((i - want.front()) % 8));
-		Msg m = make_msg((uint16_t)K_PULL, 1, 0, 0, 0);
+		Msg m = make_msg(MsgKind::pull, 1, 0, 0, 0);
 		m.h.attempt = make_attempt(1, -1);
 		m.h.src = 8;
 		m.data = pull_data({ wnt });
@@ -255,24 +266,26 @@ void test_state_paced()
 		for (const auto &[x, m] : io.out) {
 			NodeRecord r;
 			std::vector<ValueName> v;
-			k += x == 8 && m.h.type == K_RECORD && why_of(m) == REC_NO && read_record(m, r, v) && v.size() == 1 &&
-			     v[0] == (ValueName{ (uint8_t)(V_STATE | bits), 0, 0, 2 });
+			k += x == 8 && m.h.type == MsgKind::record && why_of(m) == rec_no && read_record(m, r, v) && v.size() == 1 &&
+			     v[0] == (ValueName{ (uint8_t)(v_kv_cache | bits), 0, 0, 2 });
 		}
 		return k;
 	};
-	const uint64_t left = n.transport().up.going_of(g)->until;
+	const uint64_t piece = default_link.ns((size_t)default_link.datagram_max);	// a piece's time on the link
+	const uint64_t left = busy + (uint64_t)b * piece;	// when its first pieces have left the link up
 	io.out.clear();
+	io.wakes.clear();
 	const std::vector<int> window{ 2, b, b + 1, b + 2 };
 	pull(left - 1, window);
-	CHECK(said(NAME_COMING) == 0 && said(0) == 0 && n.transport().up.queued().size() == window.size() && sent().empty());
-	for (int i = 0; i < 4 && !n.transport().up.queued().empty(); i++)
-		n.woken(io.wakes.back());
-	CHECK(sent() == window && n.transport().up.queued().empty());
+	CHECK(said(name_in_flight) == 0 && said(0) == 0 && sent().empty() && io.wakes.size() == 1 && io.wakes.back() >= left);
+	woken_while_asked(n, io);
+	const uint64_t went = io.wakes.back();	// when they went, the link free
+	CHECK(sent() == window);
 	// its bytes go ask_after_ms after it has left: pulled then, it is not here
-	const uint64_t gone = n.transport().up.going_of(g)->until + ms_ns(set.ask_after_ms) + 1;
+	const uint64_t gone = went + window.size() * piece + ms_ns(set.ask_after_ms) + 1;
 	n.tick(gone);
 	io.out.clear();
 	pull(gone, { 1 });
-	CHECK(said(0) == 1 && !n.transport().up.bytes(1, z));
+	CHECK(said(0) == 1);
 	CHECK(!io.logged("WRONG"));
 }

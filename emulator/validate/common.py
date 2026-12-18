@@ -4,9 +4,9 @@ import statistics
 import time
 from pathlib import Path
 
-from emulator import BUILD, built
+from emulator import BUILD, built, network
 from emulator.devices import DEVICES
-from emulator.harness import CCD0, DILATION, config_file, run_nodes
+from emulator.harness import CCD0, DILATION, run_nodes
 
 PROBES = Path(__file__).resolve().parent / "probes"     # their sources; CMake builds them into build/probes/
 PROBE = BUILD / "probes"
@@ -30,22 +30,11 @@ def config(name, count, cpus, share, placement="pack", mode="pin", slice_=None, 
     return c
 
 
-def tree32(dilation=None):
-    """emulator/topologies/tree32.toml as a dict, on CCD 0 unless it says otherwise, optionally with another
-    dilation"""
-    cfg = config_file("tree32.toml")
-    cfg["nodes"].setdefault("cpus", CCD0)
-    if dilation is not None:
-        cfg["name"] = f"tree32-d{dilation:g}".replace(".", "p")
-        cfg.setdefault("emulation", {})["dilation"] = dilation
-    return cfg
-
-
 def pi5_star(name, count):
-    """count pi5 nodes (half a CPU each: two per thread) on CCD 0, one switch with emulator/topologies/tree32.toml's
-    access links, the usual dilation, resctrl caps"""
+    """count pi5 nodes (half a CPU each: two per thread) on CCD 0, one switch with the network's access links
+    (emulator/network.py), the usual dilation, resctrl caps"""
     return {"name": name, "nodes": {"count": count, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
-            "network": {"topology": "star", "access": config_file("tree32.toml")["network"]["access"]},
+            "network": {"topology": "star", "access": dict(network.ACCESS)},
             "emulation": {"dilation": DILATION, "rdt": True}}
 
 
@@ -59,10 +48,10 @@ def late(res):
     return max(r.get("late_us", 0) for r in res.values())
 
 
-def by_cpu(topo):
+def by_cpu(cluster):
     """Node ids grouped by the CPU list they are pinned to."""
     groups = {}
-    for n in topo["nodes"]:
+    for n in cluster["nodes"]:
         groups.setdefault(n["cpus"], []).append(n["id"])
     return list(groups.values())
 
@@ -71,7 +60,7 @@ def matvec(t, st, mb, d, tag, ids=None):
     """the matvec probe on mb MB of weights in every node (or ids) at once for d s: GB/s of weights
     per node, and how late the latest started"""
     s = start_at()
-    ids = ids if ids is not None else [n["id"] for n in st["topo"]["nodes"]]
+    ids = ids if ids is not None else [n["id"] for n in st["cluster"]["nodes"]]
     r = run_nodes(t, st, {i: [PROBE / "matvec", "--mb", mb, "--start", s, "--dur", d] for i in ids}, tag)
     return [r[i]["weight_gbs"] for i in sorted(r)], late(r)
 
