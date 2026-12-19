@@ -75,6 +75,8 @@ static std::vector<char> pack_record(const NodeRecord &rec, const std::vector<Va
 		w.put<int32_t>(s.done);
 		w.put<uint32_t>(said_bits(s));
 		w.put<int32_t>(s.tokens);
+		w.put<int32_t>(s.done_ago_ms);
+		w.put<int32_t>(s.late_ms);
 		w.put<int32_t>((int32_t)s.retained_stages.size());
 		for (int32_t g : s.retained_stages)
 			w.put<int32_t>(g);
@@ -120,7 +122,7 @@ static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vect
 		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 28 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 36 > r.left)
 		return false;
 	rec.requests.resize(k);
 	for (RequestStatus &s : rec.requests) {
@@ -129,6 +131,8 @@ static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vect
 		s.done = r.get<int32_t>();
 		said_from_bits(s, r.get<uint32_t>());
 		s.tokens = r.get<int32_t>();
+		s.done_ago_ms = r.get<int32_t>();
+		s.late_ms = r.get<int32_t>();
 		const int32_t g = r.get<int32_t>();
 		if (!r.ok || g < 0 || (size_t)g * 4 > r.left)
 			return false;

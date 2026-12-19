@@ -32,8 +32,9 @@ TEST(pull_grouped)
 		CHECK(w.how == PullMode::all && (w.name == a1 || w.name == a2));
 }
 
-// Questions by progress. A question with nobody to ask is none: a coordinator heard of after it is asked at once (a
-// node of stage 0 that knows of a request by a value of it, before any coordinator of it is heard). Nothing of a value
+// Questions by progress. A node of stage 0 that knows of a request by a value of it, before any coordinator of it is
+// heard: the request pulled at once of the node that sent the value, and no question more with nobody to ask; a
+// coordinator heard of after it is asked at once. Nothing of a value
 // came while pieces of its all-reduce still come: not asked about until nothing has come for missing_timeout_ms.
 TEST(questions_by_progress)
 {
@@ -50,7 +51,9 @@ TEST(questions_by_progress)
 		uint64_t t = 2 * S;
 		for (; t < 2 * S + ms_ns(set.ask_after_ms) + S + 100 * ns_per_ms; t += n.tick_ns())
 			n.tick(t);
-		CHECK(c.wait.values() == std::vector<ValueName>{ req } && pulls_of(io).empty() && n.counts().asked == 0);
+		const auto told = pulls_of(io);
+		CHECK(c.wait.values() == std::vector<ValueName>{ req } && told.size() == 1 && told[0].first == 5 &&
+		      told[0].second.size() == 1 && told[0].second[0].name == req && n.counts().asked == 0);
 		io.out.clear();
 		Msg q = make_msg(MsgKind::pull, 1, 0, 0, 0);	// coordinator 8 pulls a token: heard of
 		q.h.src = 8;

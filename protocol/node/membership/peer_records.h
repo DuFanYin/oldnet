@@ -26,7 +26,8 @@ struct PeerStatus {
 	bool can_progress = false;
 	bool has_input = false;		// it holds its next step's input (RequestStatus::has_input)
 	uint64_t at = 0;		// when it was taken
-	int32_t mine = no_step;	// this node's own step done then (no_step: its KV cache unable to progress)
+	uint64_t done_at = 0;		// when it did step `done`, on this node's clock (0: not known; RequestStatus::done_ago_ms)
+	int32_t late_ms = 0;		// how late it said it is (RequestStatus::late_ms)
 	bool catching = false;		// it said it is catching up (RequestStatus::catching)
 	bool last_stage = false;	// it said this on a shard of the last stage (the directory's shard of it, which
 					// is the one of the record's version as long as the record is kept)

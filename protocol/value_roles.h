@@ -130,8 +130,9 @@ public:
 			return false;
 		return of_allreduce(n);
 	}
-	// value n is pushed to each rack by the shard's pushing node there (pushing_nodes.h, pushes_to): in several racks, of a
-	// value that goes by multicast. Otherwise the same nodes push it to every taker
+	// value n is pushed to each rack by the shard's pushing nodes there; to a rack with none by the shard's, as with one
+	// rack; one of a slice's two a rack lacks by the next racks' (pushing_nodes.h, pushes_to): in several racks, of a value
+	// that goes by multicast. Otherwise the same nodes push it to every taker
 	bool pushed_per_rack(const ValueName &n) const { return layout.several_racks() && multicast(n); }
 
 private:

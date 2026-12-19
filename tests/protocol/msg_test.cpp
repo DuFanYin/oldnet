@@ -42,7 +42,7 @@ TEST(packing)
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
-	r.requests = { RequestStatus{ 1, 4, 17, true, true, false, 18, false, { 2, 3 } },
+	r.requests = { RequestStatus{ 1, 4, 17, true, true, false, 18, false, { 2, 3 }, 250, 31 },
 		       RequestStatus{ 2, 1ULL << 40, no_step, false, false, true, 0, true },
 		       RequestStatus{ 9, 1, -1, true, false, false, 0x7fffffff, false, { 0 } } };
 	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, true, true, 0, false } },

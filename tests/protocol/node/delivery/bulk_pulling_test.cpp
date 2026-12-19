@@ -647,7 +647,8 @@ TEST(checkpoint_pieces)
 		through[1] = via.size() == 1 ? *via.begin() : via.empty() ? -1 : -2;
 	};
 	// Its pieces passed on by node 1 (node 4's datagrams to node 3 do not come straight): the rest asked the way they
-	// come, through node 1 alone, one copy of each ask; node 4 answers it back through node 1, nothing straight
+	// come, through node 1 alone, one copy of each ask, and so the request, which node 4 told node 3 of first; node 4
+	// answers it back through node 1, nothing straight
 	{
 		FakeIo io3e;
 		auto s5 = storage_location(io3e);
@@ -655,15 +656,19 @@ TEST(checkpoint_pieces)
 		for (int i = 0; i < b; i++)
 			s5->message(u += 1000, relayed(1, 3, to3[i]));
 		std::vector<Msg> via1;
-		int other = 0;
+		int other = 0, request = 0;
 		for (const auto &[x, m] : io3e.out) {
 			Msg inner;
-			if (x == 1 && m.h.type == MsgKind::relay && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == MsgKind::pull)
-				via1.push_back(inner);
-			else
+			std::vector<ValueName> names;
+			if (x == 1 && m.h.type == MsgKind::relay && m.h.pos == 4 && relay_unwrap(m, inner) && inner.h.type == MsgKind::pull) {
+				if (pulled_names(inner, names) && names == std::vector<ValueName>{ ValueName{ v_request, 0, 0, 0 } })
+					request++;
+				else
+					via1.push_back(inner);
+			} else
 				other += m.h.type == MsgKind::pull || m.h.type == MsgKind::relay;
 		}
-		CHECK(via1.size() == 1 && other == 0 && wanted(via1[0]).front() == b);
+		CHECK(via1.size() == 1 && request == 1 && other == 0 && wanted(via1[0]).front() == b);
 		io.out.clear();
 		io.wakes.clear();
 		n.message(u += 1000, relayed(1, 4, via1[0]));

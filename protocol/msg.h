@@ -259,6 +259,11 @@ struct RequestStatus {
 					// head's), in order: of a shard it left too, until retention lets them go
 					// (Retain). A node waiting for a value asks those that keep its stage's
 					// (Pulling::targets)
+	int32_t done_ago_ms = -1;	// how long before this was told the node finished step `done` (-1: not known, a KV
+					// cache taken after it)
+	int32_t late_ms = 0;		// how late the node is: how much later than another node of its shard it finished a
+					// step that node told, as it measured when it last told its neighbours (lateness,
+					// pushing_nodes.h)
 };
 
 // a checkpoint a node holds (Locations)

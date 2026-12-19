@@ -82,9 +82,9 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 		}
 		if (s.attempt > c.attempt)
 			follow(c, s.attempt);
-		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now,
-						   c.kv_cache.can_progress(assignment_.ready(), c.wait) ? c.kv_cache.done() : no_step, s.catching,
-						   e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
+		const uint64_t ago = s.done_ago_ms >= 0 ? ms_ns(s.done_ago_ms) : now;
+		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, ago < now ? now - ago : 0,
+						   s.late_ms, s.catching, e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
 		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt)
 			pulling_.answer_in(c, from, rec.shard, s.can_progress, r.names, (int32_t)r.in_flight_ms);	// Pull: its answer to a pull of this node's
 	}

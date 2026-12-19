@@ -365,10 +365,14 @@ TEST(push_new_pusher)
 	PushingNode p(1);
 	Node &n = *p.n;
 	const NodeRequest &c = p.c();
-	p.r0.counter++;		// node 0, on the shard too, two steps ahead: it pushes
-	p.r0.requests = { RequestStatus{ 1, c.attempt, 4, true } };
+	p.r0.counter++;		// node 0, on the shard too, did step 4 as it told it; this node, at step 0, is late from its
+	p.r0.requests = { RequestStatus{ 1, c.attempt, 4, true } };	// next record on, by its own reckoning as by node 0's:
+	p.r0.requests[0].done_ago_ms = 0;				// node 0 pushes
 	n.message(p.t, record_msg(p.r0, 0));
+	p.t += 30 * ns_per_ms;
+	n.tick(p.t);
 	p.look(p.t);
+	CHECK(c.kv_cache.late_ms() == 30);
 	for (int32_t step = 0; step <= 2; step++)
 		p.take(step);
 	p.drain();

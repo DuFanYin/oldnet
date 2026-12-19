@@ -633,7 +633,7 @@ void Computing::head_input_used(StepRequest &c, int32_t step)
 void Computing::done(StepRequest &c, int32_t step)
 {
 	c.computing.ends(c.values);
-	c.kv_cache.step_done(step, c.computing.pos() + c.computing.T());
+	c.kv_cache.step_done(step, c.computing.pos() + c.computing.T(), node.now());
 	log.transition("Finish", c.id, c.attempt, "step={}", step);
 }
 

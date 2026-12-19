@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "protocol/node/delivery/pushing_nodes.h"
 #include "protocol/succession.h"
 
 
@@ -163,11 +164,12 @@ void Node::handle(Msg &&m, int via)
 	default:
 		break;
 	}
+	const bool learnt = requests_.count(m.h.request_id) == 0;	// m tells this node of the request first
 	NodeRequest *r = request_of_msg(m);
 	if (!r)
 		return;
 	NodeRequest &c = *r;
-	if (layout.is_requester(src) && m.h.type != MsgKind::request && !c.over && !c.shape.has_request())
+	if (m.h.type != MsgKind::request && !c.over && !c.shape.has_request() && (layout.is_requester(src) || learnt))
 		pull_request_of(c, from);
 	switch ((MsgKind)m.h.type) {
 	case MsgKind::request:
@@ -228,16 +230,18 @@ NodeRequest *Node::request_of_msg(const Msg &m)
 	return &c;
 }
 
-// A request this node lacks, its requester asking for its tokens: the request pulled of the requester, which has it.
-// The requester asks while no token comes (protocol/requester), so a request lost in flight to every node is in the
-// network again within a poll period or two; a node that lacks it pulls it of the others too (requests_lacked).
+// A request this node lacks, pulled of the one that sent m, the way m came: its requester whenever it asks for the
+// tokens (it has the request; it asks while no token comes, protocol/requester, so a request lost in flight to every node
+// is in the network again within a poll period or two); a node or a coordinator when m tells this node of the request
+// first (it is there, and takes part in the request: a node that restarted knows of no other yet). A node that lacks it
+// pulls it of the others too, every poll period (requests_lacked).
 void Node::pull_request_of(NodeRequest &c, const ReturnPath &from)
 {
 	transport_.answer(from, request_pull(c), false);
 }
 
-// a pull of request c itself (v_request): of its requester (pull_request_of), of its coordinators or its shard's nodes
-// (requests_lacked)
+// a pull of request c itself (v_request): of the one that told this node of it (pull_request_of), of its coordinators
+// or its shard's nodes (requests_lacked)
 Msg Node::request_pull(const NodeRequest &c)
 {
 	Msg m = transport_.msg(MsgKind::pull, c.id, c.attempt, c.coordinators.age(clock_.now()));
@@ -295,6 +299,8 @@ void Node::tick(uint64_t t)
 	if (log.tracing())
 		judged(now);
 	if (own_record_.tells_now()) {	// Tell, every poll period
+		for (auto &[k, c] : requests_)	// how late it is, measured now and told from now on
+			c.kv_cache.tell_late(lateness(c, assignment_.context()));
 		record_exchange_.tell(rec_periodic, own_record_.neighbours());
 		for (auto &[k, c] : requests_)	// a node caught up: its record has said so now
 			if (c.kv_cache.caught_up())

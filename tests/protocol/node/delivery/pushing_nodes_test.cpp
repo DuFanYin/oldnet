@@ -54,48 +54,92 @@ TEST(pusher)
 }
 
 // A shard's pushing shared by kind: of its nodes able to progress by the records, the lowest-numbered pushes its partial sums
-// and tokens, the highest-numbered what its stage hands on and its checkpoints; one alone, everything; one more than
-// a step short of the farthest does not count
+// and tokens, the highest-numbered what its stage hands on and its checkpoints; one alone, everything. One catching up, or
+// that told it is later than the least late of those not catching up by more than missing_timeout_ms, does not count
+// while another does; this node judges itself by what it told, as the others do
 TEST(push_by_kind)
 {
 	TestBed b(4, {}, 2, { 70, 71, 72, 73, 74 });	// nodes 0, 1 and 5 told it can progress; the tokens of steps 0 .. 4 had
 	const NodeRequest &c = b.c();
 	Node &n = *b.n;
-	auto step_to = [&](int32_t k) {	// this node computes the steps up to k
-		while (c.kv_cache.done() < k) {
-			CHECK(c.computing.on() && c.computing.step() == c.kv_cache.done() + 1);
-			StepResult d;
-			d.hidden = { 1 };
-			n.done(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.computing.step(), std::move(d));
-		}
+	auto shared = [&](int lo, int hi) {	// lo pushes the partial sums, hi what the stage hands on
+		return pushes_by_record(n, c, lo, false) && !pushes_by_record(n, c, lo, true) && pushes_by_record(n, c, hi, true) &&
+		       !pushes_by_record(n, c, hi, false);
 	};
-	CHECK(!pushes_by_record(n, c, 4, false) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
-	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
-	CHECK(!pushes_by_record(n, c));
-	b.told(5, 1, true, 3);
-	b.told(1, 1, true, 1);	// node 1, told after node 5, more than a step short of it (catching up): node 5 pushes
-				// everything of shard 1
-	CHECK(!pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, false) && pushes_by_record(n, c, 5, true));
-	b.told(5, 1, true, 6);	// node 5 told later: node 1 may have gone on since its record, which is not taken as behind
-	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
-	b.told(1, 1, true, 5);	// a step short, as records are when the nodes go together: the kinds shared still
-	CHECK(pushes_by_record(n, c, 1, false) && !pushes_by_record(n, c, 1, true) && pushes_by_record(n, c, 5, true) && !pushes_by_record(n, c, 5, false));
-	// of this node's shard: node 0 told the step this node had then; this node three steps farther since, node 0
-	// counts all the same (the records of nodes that go together are short of what they have done since)
-	step_to(1);
-	b.told(0, 0, true, 1);
-	step_to(4);
-	CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && !pushes_by_record(n, c, 0, true));
-	b.told(0, 0, true, 2);	// told when this node was two farther: node 0 behind, node 4 pushes everything of shard 0
-	CHECK(pushes_by_record(n, c) && pushes_by_record(n, c, 4, true) && !pushes_by_record(n, c, 0, false));
-	b.told(0, 0, true, 6);	// told two farther than this node: node 4 behind, node 0 pushes everything
-	CHECK(!pushes_by_record(n, c) && !pushes_by_record(n, c, 4, true) && pushes_by_record(n, c, 0, false) && pushes_by_record(n, c, 0, true));
-	step_to(5);	// a step short now: the kinds shared again
-	CHECK(!pushes_by_record(n, c) && pushes_by_record(n, c, 4, true));
+	auto all = [&](int x, int y) {	// x pushes everything of its shard, y nothing
+		return pushes_by_record(n, c, x, false) && pushes_by_record(n, c, x, true) && !pushes_by_record(n, c, y, false) &&
+		       !pushes_by_record(n, c, y, true);
+	};
+	CHECK(shared(0, 4) && shared(1, 5) && !pushes_by_record(n, c));
+	b.told(1, 1, true, 1, false, 300);	// node 1 told it is 300 ms late: node 5 pushes everything of shard 1
+	CHECK(all(5, 1));
+	b.told(5, 1, true, 1, false, 290);	// node 5 as late but 10 ms, within the missing timeout: the kinds shared
+	CHECK(shared(1, 5));
+	b.told(5, 1, true, 1, false, 279);	// 21 ms: node 1 behind again
+	CHECK(all(5, 1));
+	b.told(1, 1, true, 1, true);	// node 1 catching up: node 5 the least late of those that are not
+	CHECK(all(5, 1));
+	b.told(1, 1, true, 1);	// node 1 caught up, not late: node 5 behind it
+	CHECK(all(1, 5));
+	b.told(5, 1, true, 1);
+	CHECK(shared(1, 5));
+	// of this node's shard: node 0 did step 1 300 ms before this node; this node counts by what it told, from its poll
+	// period on, as node 0 and the takers do
+	b.step_to(1);
+	b.t = c.kv_cache.done_at(1) + ms_ns(400) - 1;
+	b.told(0, 0, true, 1, false, 0, 700);
+	CHECK(lateness(n, c) == 300 && c.kv_cache.late_ms() == 0 && shared(0, 4));
+	n.tick(b.t + ms_ns(b.set.poll_ms));
+	CHECK(c.kv_cache.late_ms() == 300 && all(0, 4) && !pushes_by_record(n, c));
+	// node 0 did step 2 after this node: told at the next poll period, the kinds shared again
+	b.t = n.clock().now();
+	b.step_to(2);
+	b.told(0, 0, true, 2, false, 0, 0);
+	n.tick(b.t + ms_ns(b.set.poll_ms));
+	CHECK(c.kv_cache.late_ms() == 0 && shared(0, 4));
 	b.told(0, 0, false);	// node 0's KV cache unable to progress: node 4 pushes everything of shard 0
 	CHECK(pushes_by_record(n, c, 4, false) && pushes_by_record(n, c, 4, true) && pushes_by_record(n, c));
+	b.told(1, 1, true, 1);
 	b.told(5, 1, false);	// shard 1: node 1 alone
 	CHECK(pushes_by_record(n, c, 1, false) && pushes_by_record(n, c, 1, true));
+}
+
+// How late a node is (lateness): how much later than another node of its shard it did the step that node last told it
+// did (its record says how long before it told it), or, not done yet, by now; the latest of the shard's nodes whose
+// records are renewed and say able to progress. A step it did first, or a step or more before the other's told one (not
+// among those whose times it keeps), it is not late on. Measured when it tells its neighbours and told from then on, its
+// records saying how long before each it did its step
+TEST(lateness_by_step_times)
+{
+	TestBed b(4, {}, 2, { 70, 71, 72, 73, 74, 75 });	// node 0 the other node of this node's shard
+	const NodeRequest &c = b.c();
+	Node &n = *b.n;
+	CHECK(lateness(n, c) == 0);
+	b.step_to(1);
+	b.t = c.kv_cache.done_at(1) + ms_ns(400) - 1;
+	b.told(0, 0, true, 1, false, 0, 700);	// node 0 did step 1 300 ms before this node
+	CHECK(lateness(n, c) == 300);
+	b.told(0, 0, false, 1, false, 0, 700);	// unable to progress: not counted
+	CHECK(lateness(n, c) == 0);
+	b.told(0, 0, true, 3, false, 0, 50);	// node 0 did step 3 50 ms ago, this node not yet: late by now
+	const uint64_t at = n.clock().now();
+	CHECK(lateness(n, c) == 50);
+	b.t = at + ms_ns(20) - 2;
+	b.step_to(3);	// steps 2 and 3: step 3 70 ms after node 0
+	CHECK(c.kv_cache.done_at(3) == at + ms_ns(20) && lateness(n, c) == 70);
+	b.told(0, 0, true, 3, false, 0, 0);	// node 0 did step 3 after this node: not late
+	CHECK(lateness(n, c) == 0);
+	b.step_to(5);
+	b.told(0, 0, true, 1, false, 0, 0);	// step 1, four before this node's: its time not kept, not late
+	CHECK(c.kv_cache.done_at(1) == 0 && lateness(n, c) == 0);
+	b.t = at + ms_ns(100) - 1;
+	b.told(0, 0, true, 3, false, 0, 700);	// step 3 600 ms before node 0 told it: 620 before this node did it
+	CHECK(lateness(n, c) == 620 && c.kv_cache.late_ms() == 0);
+	b.io.out.clear();
+	n.tick(b.t + ms_ns(b.set.poll_ms));	// told at its poll period
+	const std::vector<RequestStatus> s = told_status(b.io, 0);
+	CHECK(c.kv_cache.late_ms() == 620 && s.size() == 1 && s[0].late_ms == 620 && s[0].done == 5 &&
+	      s[0].done_ago_ms == (int32_t)((n.clock().now() - c.kv_cache.done_at(5)) / 1000000));
 }
 
 // Who pushes a step's value: of the shard's nodes able to progress, those not behind by the evidence. A node catching up (it took
@@ -310,4 +354,54 @@ TEST(push_one_by_one_across_racks)
 	      pushed_by(b.c(), 4, s1, { 1, 5 }, f) == (std::vector<int>{ 1, 5 }));
 	CHECK(!r.multicast(ValueName{ v_partial, head_allreduce, 0, 0 }) && r.multicast(ValueName{ v_partial, head_allreduce, 2, 0 }));
 	CHECK(!r.multicast(ValueName{ v_token, 0, 0, 0 }) && !r.multicast(ValueName{ v_checkpoint, 0, 0, 0 }));
+}
+
+// A slice of a sum goes by multicast, from the shard's pushing node in each rack, and wants two copies (pushes_to,
+// slice_pushing_nodes): where a rack has one node of the shard, the shard's pushing node in the next rack makes up the
+// second, the racks in turn, the last's from the first; a rack with none has its copies from the shard's pushing nodes,
+// as with one rack. Three racks, a copy of the model each (nodes 0-3, 4-7, 8-11; 2 stages of 2 shards). Shard 0's slice
+// of stage 0's sum goes to shard 1's nodes 1, 5 and 9: from nodes 0 and 4, 4 and 8, 8 and 0. The whole sum, one copy,
+// from each rack's own. Node 4 unable to progress: rack 1 has none, and gets the shard's two lowest-numbered's copies of
+// the slice (0, 8) and the lowest's of the whole sum (0); rack 0 its second from the next rack that has one (8).
+TEST(slice_second_copy_across_racks)
+{
+	Layout layout = ring_layout(2, 2, 12, 2, 0);
+	layout.set_racks({ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2 });
+	Settings set = settings_for_tests();
+	FakeIo io;
+	Node n(layout, default_link, set, 1, io, io, io, io);
+	n.start(1 * S, 1, layout.stores[1]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	uint64_t t = 2 * S;
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(++t, request_msg(q, make_attempt(1, -1), 12));
+	uint32_t counter = 0;
+	auto told = [&](int x, bool can_progress) {
+		NodeRecord r;
+		r.shard = x % layout.S;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, can_progress });
+		n.message(++t, record_msg(r, x));
+	};
+	for (int x : { 0, 4, 8, 5, 9 })
+		told(x, true);
+	const NodeRequest &c = n.requests().at(1);
+	const NodeContext &f = n.assignment().context();
+	const ValueName s1{ v_sum, 0, 0, 0, 1 }, whole{ v_sum, 0, 0, 0 };
+	auto from = [&](const ValueName &v, int y) {	// the nodes of shard 0 that push v to node y
+		std::vector<int> out;
+		for (int x : { 0, 4, 8 })
+			if (pushes_to(c, x, v, y, f))
+				out.push_back(x);
+		return out;
+	};
+	CHECK(from(s1, 1) == (std::vector<int>{ 0, 4 }) && from(s1, 5) == (std::vector<int>{ 4, 8 }) && from(s1, 9) == (std::vector<int>{ 0, 8 }));
+	CHECK(from(whole, 1) == std::vector<int>{ 0 } && from(whole, 5) == std::vector<int>{ 4 } && from(whole, 9) == std::vector<int>{ 8 });
+	told(4, false);
+	CHECK(from(s1, 1) == (std::vector<int>{ 0, 8 }) && from(s1, 5) == (std::vector<int>{ 0, 8 }) && from(s1, 9) == (std::vector<int>{ 0, 8 }));
+	CHECK(from(whole, 5) == std::vector<int>{ 0 } && from(whole, 1) == std::vector<int>{ 0 } && from(whole, 9) == std::vector<int>{ 8 });
 }

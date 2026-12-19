@@ -15,6 +15,8 @@ namespace protocol {
 
 // Node x is catching up (as this node knows: of itself at once, of another by its record and its asking for a KV cache).
 bool catching_up(const NodeRequest &c, int x, const NodeContext &node);
+// How late this node is now, in milliseconds: measured when it tells its neighbours, and told (KvCacheState::tell_late)
+int32_t lateness(const NodeRequest &c, const NodeContext &node);
 // x pushes what its shard makes (output: what the stage hands on and the checkpoints), one of at most `most` (-1:
 // Settings::pushing_nodes) of the shard's nodes in `rack` (-1: all)
 bool pushes_by_record(const NodeRequest &c, int x, bool output, int most, int rack, const NodeContext &node);

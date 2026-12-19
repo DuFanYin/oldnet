@@ -67,6 +67,11 @@ inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c,
 {
 	return protocol::catching_up(c, x, n.assignment().context());
 }
+// how late node n is now, as it measures it when it tells its neighbours (pushing_nodes.h, lateness)
+inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return protocol::lateness(c, n.assignment().context());
+}
 // ... and of its own KV cache of c: whether it can progress; where n takes it from, with none, of the checkpoints its storage
 // holds; whether n pulls a checkpoint to take (start_source, fetching)
 inline bool can_progress(const protocol::Node &n, const protocol::NodeRequest &c)
@@ -739,7 +744,9 @@ struct TestBed {
 			if (x != self)
 				told(x, x % layout.S, true);
 	}
-	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false)
+	// node x's record of request 1: on `shard`, its step done `done` (done_ago_ms before it told it), catching up, as late
+	// as it says (RequestStatus::late_ms)
+	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false, int32_t late_ms = 0, int32_t done_ago_ms = -1)
 	{
 		NodeRecord r;
 		r.shard = shard;
@@ -748,8 +755,22 @@ struct TestBed {
 		r.counter = ++counter;
 		RequestStatus said{ 1, make_attempt(1, -1), done, can_progress };
 		said.catching = catching;
+		said.late_ms = late_ms;
+		said.done_ago_ms = done_ago_ms;
 		r.requests.push_back(said);
 		n->message(++t, record_msg(r, x));
+	}
+	// this node computes request 1's steps up to k, each done a nanosecond after the one before (the tokens it was
+	// given are its input)
+	void step_to(int32_t k)
+	{
+		const NodeRequest &c = this->c();
+		while (c.kv_cache.done() < k) {
+			CHECK(c.computing.on() && c.computing.step() == c.kv_cache.done() + 1);
+			StepResult d;
+			d.hidden = { 1 };
+			n->done(++t, n->assignment().load_epoch(), 1, c.kv_cache.version(), c.computing.step(), std::move(d));
+		}
 	}
 	// node x's answer to a question: of each of the names, that it has it (name_have) or that it is in flight
 	// (name_in_flight, for aux - 1 ms more at most), or (no bits) that it has not
