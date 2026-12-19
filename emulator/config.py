@@ -57,21 +57,24 @@ def time_us(s):
     return v * 1000 if s.endswith("ms") else v
 
 
-def _link(spec, where, default_rate):
+def _link(spec):
+    """the network section's link (emulator/network.py's LINK unless given), checked"""
     if not isinstance(spec, dict):
-        raise ConfigError(f"{where}: expected a table")
-    unknown = set(spec) - {"rate", "delay", "jitter", "loss"}
+        raise ConfigError("network: expected a table")
+    unknown = set(spec) - set(network.LINK) - {"impl"}
     if unknown:
-        raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
-    link = {"rate": spec.get("rate", default_rate), "delay": spec.get("delay", "0ms"),
-            "jitter": spec.get("jitter", "0ms"), "loss": spec.get("loss", "0%")}
-    if not _RATE.match(link["rate"]):
-        raise ConfigError(f"{where}.rate: {link['rate']!r}, expected e.g. 1gbit")
+        raise ConfigError(f"network: unknown keys {sorted(unknown)}")
+    link = {k: spec.get(k, v) for k, v in network.LINK.items()}
+    for k in ("up", "down"):
+        if not _RATE.match(str(link[k])):
+            raise ConfigError(f"network.{k}: {link[k]!r}, expected e.g. 20mbit")
     for k in ("delay", "jitter"):
-        if not _TIME.match(link[k]):
-            raise ConfigError(f"{where}.{k}: {link[k]!r}, expected e.g. 0.2ms or 50us")
-    if not _PCT.match(link["loss"]):
-        raise ConfigError(f"{where}.loss: {link['loss']!r}, expected e.g. 0%")
+        if not _TIME.match(str(link[k])):
+            raise ConfigError(f"network.{k}: {link[k]!r}, expected e.g. 20ms or 500us")
+    if not _PCT.match(str(link["loss"])) or float(link["loss"][:-1]) >= 100:
+        raise ConfigError(f"network.loss: {link['loss']!r}, expected e.g. 0.1% (under 100%)")
+    if not isinstance(link["burst"], (int, float)) or link["burst"] < 1:
+        raise ConfigError(f"network.burst: {link['burst']!r}, the packets a run of loss has on average, 1 or more")
     return link
 
 
@@ -94,11 +97,14 @@ def rate_bps(s):
 
 
 def dilate(link, f):
-    """A link as tc should shape it when time runs f times slower: delays x f, rate / f."""
-    return {"rate": f"{rate_bps(link['rate']) / f:.0f}bit",
-            "delay": f"{time_us(link['delay']) * f:.1f}us",
-            "jitter": f"{time_us(link['jitter']) * f:.1f}us",
-            "loss": link["loss"]}
+    """A node's link as tc should shape it (emulator/netem.py) when time runs f times slower: delays x f, rates / f. Up:
+    netem's delay, the network's and the jitter's mean, and its spread about it, the mean; the loss. Down: the rate."""
+    jitter = time_us(link["jitter"])
+    return {"up": {"rate": f"{rate_bps(link['up']) / f:.0f}bit",
+                   "delay": f"{(time_us(link['delay']) + jitter) * f:.1f}us",
+                   "jitter": f"{jitter * f:.1f}us",
+                   "loss": link["loss"], "burst": link["burst"]},
+            "down": {"rate": f"{rate_bps(link['down']) / f:.0f}bit"}}
 
 
 def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
@@ -211,33 +217,10 @@ def build(cfg, limits, cpu_info):
 
     # network (emulator/network.py)
     net = cfg.get("network", {})
-    unknown = set(net) - {"impl", "topology", "access", "leaf_size", "leaves", "fabric"}
-    if unknown:
-        raise ConfigError(f"network: unknown keys {sorted(unknown)}")
-    topology = net.get("topology", "star")
-    if topology not in network.TOPOLOGIES:
-        raise ConfigError(f"network.topology: {topology!r}, one of {', '.join(network.TOPOLOGIES)}")
-    impl = net.get("impl", "netem")
+    impl = net.get("impl", "netem") if isinstance(net, dict) else None
     if impl not in IMPLS:
         raise ConfigError(f"network.impl: {impl!r}, supported: {', '.join(IMPLS)}")
-    access = _link(net.get("access", {}), "network.access", "1gbit")
-    leaf_size, leaves, fabric = count, None, None
-    if topology != "star":
-        if "leaves" in net:
-            leaves = net["leaves"]
-            if "leaf_size" in net:
-                raise ConfigError("network: leaf_size or leaves, not both")
-            if (not isinstance(leaves, list) or len(leaves) != count or any(type(x) is not int for x in leaves)
-                    or sorted(set(leaves)) != list(range(max(leaves, default=-1) + 1))):
-                raise ConfigError(f"network.leaves: each of the {count} nodes' access switch, 0, 1, ..., "
-                                  f"every one with a node")
-        else:
-            leaf_size = net.get("leaf_size")
-            if not isinstance(leaf_size, int) or leaf_size < 1 or count % leaf_size:
-                raise ConfigError(f"network.leaf_size: must divide nodes.count ({count})")
-        fabric = _link(net.get("fabric", {}), "network.fabric", "10gbit")
-    if topology == "star" and ("leaf_size" in net or "leaves" in net or "fabric" in net):
-        raise ConfigError("network: a star has one access switch, no leaf_size, leaves or fabric")
+    link = _link(net)
 
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
@@ -271,24 +254,16 @@ def build(cfg, limits, cpu_info):
         })
 
     try:
-        graph = network.build(topology, nodes, leaf_size, access, fabric, lambda ln: dilate(ln, dilation), leaves)
+        graph = network.build(nodes, link, lambda ln: dilate(ln, dilation))
     except ValueError as e:
         raise ConfigError(f"network: {e}") from e
     rdt = rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways) if use_rdt else None
-
-    warnings = []
-    if placement == "ccd" and mode == "pin":
-        for x in range(graph["leaves"]):
-            ccds = {cpu_info[c][0] for n in nodes if n["leaf"] == x for c in parse_list(n["cpus"])}
-            if len(ccds) > 1:
-                warnings.append(f"access switch {x}'s nodes span CCDs {sorted(ccds)}")
 
     return {
         "name": name,
         "impl": impl,
         **graph,
-        "access": access,
-        "fabric": fabric,
+        "link": link,
         "profile": {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")},
         "dilation": float(dilation),
         "rdt": rdt,
@@ -296,5 +271,4 @@ def build(cfg, limits, cpu_info):
         "cpu": {"mode": mode, "placement": placement, "cpus": fmt_list(want),
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,
-        "warnings": warnings,
     }

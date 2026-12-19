@@ -11,10 +11,14 @@
 //                                                   stage's first layer but the first's)
 //   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
-//                                                   --layout gives it: one line a stage
-// With a memory, the chunks in flight, then the chunks kept, are what fits it (runtime/node/budget.h, layout_budget);
-// with the device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more
-// does not fit at all.
+//                                                   --layout gives it: one line a stage, then one of the layout (what
+//                                                   of a layer it splits, a decode step's time, its heaviest node,
+//                                                   whether that fits); last, the fastest that fits
+// The layouts are of the compute node the system is sized for (device/spec.h, duo256m: its memory's bandwidth and its
+// core) on the network's spec (protocol/link.h), which split and divide the layers (model/costs/splits.h). With a
+// memory, the chunks in flight, then the chunks kept, are what fits it (runtime/node/budget.h, layout_budget); with the
+// device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not
+// fit at all.
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -58,6 +62,23 @@ static void info(const std::string &path, int la, int lb)
 		       tm->ne[0], tm->ne[1], tm->ne[2], tm->ne[3],
 		       t.nbytes / 1048576.0, t.file);
 	}
+}
+
+// A decode step's time on a layout, ms, as the network's cost rule reckons it (model/costs/splits.h): each stage's memory
+// reading what a token reads of it (its rows of the head too) and its all-reduces; the G - 1 hand-offs, each a trip and
+// a token's residual streams over the link up; the head, its rows on every shard: three trips (its input to every
+// shard, the best token of each to the stage that takes the next, then to the first stage)
+static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &v)
+{
+	const double hand = (double)hp.n_embd * hp.hc * sizeof(float);
+	double ms = 3 * v.net.delay_ms + (b.stages.G() - 1) * (v.net.delay_ms + hand * 8 / (v.net.up_mbit * 1e3));
+	for (const NodeBudget &n : b.node) {
+		ms += read_ms(v, n.stage.read);
+		if (P > 1)
+			for (const AllreduceSpec &a : stage_plan(hp, P, b.stages.splits, n.first, n.last).allreduces)
+				ms += allreduce_ms(v, P, a, 1);
+	}
+	return ms;
 }
 
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
@@ -163,7 +184,12 @@ try {
 			if (eq == std::string::npos || !set_setting(set, kv.substr(0, eq), kv.substr(eq + 1)))
 				throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
 		}
-		auto layout = [&](int G_, int P_) { return ring_layout(G_, P_, G_ * P_, store, 0); };
+		auto layout = [&](int G_, int P_) { return ring_layout(G_, P_, G_ * P_, store); };
+		device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
+		dev.memory = memory;
+		dev.sock = sock;
+		Link link;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
+		link.core = dev.core;
 		if (what == "--layout") {
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				throw std::invalid_argument(std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over", G, P, hp.n_layer));
@@ -180,13 +206,31 @@ try {
 					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
 						throw std::invalid_argument(std::format("--division: {} first layers, rising, of 1 to {}", G - 1, hp.n_layer - 1));
 			}
-			const Budget b = layout_budget(g, layout(G, P), Link{}, set, graph_cap, memory, sock, division.empty() ? nullptr : &given);
+			const Budget b = layout_budget(g, layout(G, P), link, set, graph_cap, dev, division.empty() ? nullptr : &given);
 			b.print(stdout);
 			return b.fits() ? 0 : 1;
 		}
-		for (int P_ = 1; P_ <= nodes; P_++)	// --layouts
-			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++)
-				stage_lines(layout_budget(g, layout(G_, P_), Link{}, set, graph_cap, memory), G_, P_);
+		// --layouts: after a layout's stages, "layout G P mixes ple ms peak fits": what of a layer it splits (1: split),
+		// a decode step's time (token_ms), its heaviest node (bytes) and whether that fits (1); last, "fastest G P ms"
+		// of those that fit
+		const Speeds v{ link.spec(), set.delivery(), dev.gbs };
+		int best_G = 0, best_P = 0;
+		double best = 0;
+		for (int P_ = 1; P_ <= nodes; P_++)
+			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++) {
+				const Budget b = layout_budget(g, layout(G_, P_), link, set, graph_cap, dev);
+				stage_lines(b, G_, P_);
+				const double ms = token_ms(hp, b, P_, v);
+				std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G_, P_, b.stages.splits.mixes, b.stages.splits.ple, ms,
+					     b.heaviest().peak(), b.fits());
+				if (b.fits() && (!best_G || ms < best)) {
+					best = ms;
+					best_G = G_;
+					best_P = P_;
+				}
+			}
+		if (best_G)
+			std::println("fastest {} {} {:.1f}", best_G, best_P, best);
 	}
 	return 0;
 } catch (const std::exception &e) {

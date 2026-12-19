@@ -2,7 +2,7 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.harness import CCD0, DILATION, run_nodes, tree32, up
+from emulator.harness import CCD0, DILATION, run_nodes, up, wan32
 from emulator.validate.common import (
     PI5_CAP,
     PROBE,
@@ -10,7 +10,7 @@ from emulator.validate.common import (
     config,
     late,
     matvec,
-    pi5_star,
+    pi5_nodes,
     spread_stats,
     start_at,
 )
@@ -65,7 +65,7 @@ def cache(t):
 def resctrl(t):
     """Does resctrl make a node's speed independent of how many nodes run at once?"""
     d = t.dur(3, 1)
-    cfg = pi5_star("resctrl30", 30)
+    cfg = pi5_nodes("resctrl30", 30)
     t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at {PI5_CAP} "
           f"and gives it 2 MB of L3; {d} s per run")
     rows = []
@@ -95,7 +95,7 @@ def burst(t):
     little, then waits for the others' partial results, 80 times per token; a pipeline node computes
     its layers at once. The bandwidth while reading, per pattern (wall-clock on/off)."""
     d = t.dur(8, 2)
-    cfg = pi5_star("burst", 1)
+    cfg = pi5_nodes("burst", 1)
     t.log(f"== 1 pi5 node, resctrl caps it at {PI5_CAP} with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
           f"GB/s while reading, wall-clock and emulated (x {DILATION})")
     patterns = [("continuous", 0, 0), ("pipeline node: 180 ms on, 1300 ms off", 180000, 1300000),
@@ -113,10 +113,10 @@ def burst(t):
 
 
 def calib(t):
-    """Per-node memory bandwidth at the reference config's density (emulator/harness.py, tree32()) -> the time
+    """Per-node memory bandwidth at the reference config's density (emulator/harness.py, wan32()) -> the time
     dilation for it."""
     d = t.dur(5, 1)
-    with up(t, tree32()) as st:
+    with up(t, wan32()) as st:
         cluster = st["cluster"]
         ids = [n["id"] for n in cluster["nodes"]]
         p = cluster["profile"]
@@ -134,5 +134,5 @@ def calib(t):
           f"max {max(g):.2f})")
     t.log(f"profile {p['name']} stands for a machine with ~{target} GB/s: dilation = {target} / "
           f"{statistics.mean(bw):.2f} = {f:.2f}")
-    t.data = {"config": "tree32", "read_gbs": spread_stats(bw),
+    t.data = {"config": "wan32", "read_gbs": spread_stats(bw),
               "matvec_gbs": spread_stats(g), "target_gbs": target, "dilation": round(f, 2)}

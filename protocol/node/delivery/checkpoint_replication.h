@@ -1,5 +1,5 @@
-// Checkpoint replication (checkpoint_replication.cpp): a checkpoint's copies to the storage locations off its shard, sent by the
-// shard's pushing node (Pushing::push_copies). A request's things, as all of them are (node_request.h): each reads only what
+// Checkpoint replication (checkpoint_replication.cpp): a checkpoint's copies to the storage locations off its shard, sent by
+// the shard's nodes, each to its share of them (CheckpointCopies::send). A request's things, as all of them are (node_request.h): each reads only what
 // its methods are given, and sends, logs and counts nothing.
 #pragma once
 #include <algorithm>
@@ -15,9 +15,9 @@
 
 namespace protocol {
 
-// Checkpoint replication, as a node of the request's shard (CheckpointReplication; "Checkpoints": Where): this
-// node its shard's pushing node, its checkpoints' copies to the storage locations off the shard (Pushing::push_copies): the one whose
-// copies go now, to which storage locations still, the farthest of which a whole copy has left this node, the copies on their
+// Checkpoint replication, as a node of the request's shard (CheckpointReplication; "Checkpoints": Where): its share of
+// its checkpoints' copies to the storage locations off the shard (CheckpointCopies::send): the one whose copies go now,
+// to which storage locations still, the farthest of which a whole copy has left this node, the copies on their
 // way, the storage location last given one. Which step's checkpoint is taken is the KV cache's (KvCacheState::snapshot_checkpoint).
 class CheckpointReplication {
 public:
@@ -39,22 +39,24 @@ public:
 	// (top) and the prompt's steps (M)
 	int32_t next(const CheckpointRetention &kept, const KvCacheState &kv_cache, int32_t top, const StoredCheckpoints::OfRequest *held,
 		     int32_t M, const NodeContext &node) const;
-	// Checkpoint t (next's) is the one whose copies go now: another than before begins its round, to the storage locations `to`
-	// gives (those this node pushes it to: asked only then), in turn from the one after the storage location last given a copy; it
-	// goes on while it stays chosen. One of a step the request no longer keeps goes to none.
-	template <class To> void choose(int32_t t, const CheckpointRetention &kept, To &&to)
+	// Checkpoint t (next's) is the one whose copies go now, to the storage locations `to` (this node's share of them,
+	// CheckpointCopies::share, which changes as the shard's nodes come and go) not given a copy of it yet, in turn from
+	// the one after the storage location last given a copy; another than before begins its round. One of a step the
+	// request no longer keeps goes to none.
+	void choose(int32_t t, const CheckpointRetention &kept, std::vector<int> to)
 	{
 		if (t != no_step && t != push_) {
 			push_ = t;
-			push_left_.clear();
-			std::vector<int> v = to();
-			std::sort(v.begin(), v.end());
-			auto first = std::upper_bound(v.begin(), v.end(), push_turn);
-			push_left_.insert(push_left_.end(), first, v.end());
-			push_left_.insert(push_left_.end(), v.begin(), first);
+			given_.clear();
 		}
-		if (push_ != no_step && !kept.retains(push_))
-			push_left_.clear();
+		push_left_.clear();
+		if (push_ == no_step || !kept.retains(push_))
+			return;
+		std::sort(to.begin(), to.end());
+		std::erase_if(to, [&](int x) { return given_.count(x) > 0; });
+		auto first = std::upper_bound(to.begin(), to.end(), push_turn);
+		push_left_.insert(push_left_.end(), first, to.end());
+		push_left_.insert(push_left_.end(), to.begin(), first);
 	}
 
 	// The copies in flight, of request req on shard `shard`, looked at by what the link up says of each (up) and
@@ -74,13 +76,14 @@ public:
 	int copy_begins(uint64_t now, const std::set<int32_t> &held);
 	// the request's checkpoints go out from the first
 	void from_first();
-	// this node leaves its shard, and is no longer its pushing node: no copy is its any more
+	// this node leaves its shard: no copy is its any more
 	void shard_left();
 	void attempt_begins() { from_first(); }
 
 private:
 	int32_t push_ = no_step;
 	std::vector<int> push_left_;
+	std::set<int> given_;	// the storage locations given a copy of the one chosen
 	int32_t out_ = no_step;
 	std::vector<Copy> copies_;
 	int push_turn = -1;	// the storage location last given a copy: the next is the one after it

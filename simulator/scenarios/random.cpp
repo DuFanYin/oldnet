@@ -3,9 +3,8 @@
 // shard's last KV cache that can progress away.
 //
 // Each seed also draws the run's switches (datagrams doubled and late, the compute side's answers
-// late and stale ones coming back, a memory bound, access switches) and the three more kinds of fault
-// (nodes stopped, a switch down, nodes killed at random), unless the option is given: then it holds for
-// every seed.
+// late and stale ones coming back, a memory bound, packets lost in runs) and the two more kinds of fault
+// (nodes stopped, nodes killed at random), unless the option is given: then it holds for every seed.
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -41,7 +40,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.set.chunk_len = 64;
 	const int S = o.G * o.P, N = S * o.replication + o.spares;
 	Rng rng((uint64_t)seed + 7777);		// the faults: kills, restarts, cuts
-	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the three more kinds of fault
+	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the two more kinds of fault
 	auto uni = [](Rng &r, double a, double b) { return a + (b - a) * r.uniform(); };
 	auto pick = [&](int n) { return (int)(rng.next() % (uint64_t)n); };
 	auto sample = [&](std::vector<int> from, int k) {
@@ -68,8 +67,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	if (base.hard) {
 		if (!given("loss"))
 			o.net.loss = 0.05;
-		if (!given("jitter"))
-			o.net.jitter = 0.5;
+		if (!given("jitter-ms"))
+			o.net.jitter_ms = 10;
 		if (!given("slow"))
 			o.slow = sample(every, 2);
 	}
@@ -91,13 +90,11 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 						// nor with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
 		o.host.device.memory = p_mem < 0.5 && !(base.prefill && o.set.prompts_at_once == 0) && !base.chunks ? 200u << 20 : 0;
-	// racks (access switches with a core switch between them): of S nodes each (a node of every shard), or of
-	// P (a stage of one copy of the model: its partial sums reach the stage's nodes of the other copies one by one when the
-	// shard has no pushing node there)
-	const double p_rack = sw.uniform();
-	if (!given("rack-size"))
-		o.rack_size = p_rack < 0.15 ? S : p_rack < 0.3 ? o.P : 0;
-	const int racks = o.rack_size > 0 ? (N + o.rack_size - 1) / o.rack_size : 1;
+	// the packets lost, when they are, in runs (the sender's link up: Gilbert's model), of 2 to 15 on average, a third of
+	// the seeds
+	const double p_burst = sw.uniform(), burst = uni(sw, 2, 15);
+	if (!given("burst"))
+		o.net.burst = p_burst < 0.3 ? burst : 1;
 	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
 	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
 	Rng st(mix64((uint64_t)seed, 0x7374));
@@ -124,7 +121,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 
 	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, whichever
 	// `unknown` more nodes go
-	const Layout layout = ring_layout(o.G, o.P, N, o.store, o.rack_size);
+	const Layout layout = ring_layout(o.G, o.P, N, o.store);
 	std::set<int> dead;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {
@@ -205,7 +202,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 					   span(t, t + uni(rng, 0.5, 25)));
 		}
 	}
-	// the three more kinds of fault, in the same span of time
+	// the two more kinds of fault, in the same span of time
 	const double t_end = std::max(t, t0 + 5);
 	if (sw.uniform() < 0.4) {		// nodes stopped (a process that does not run: its kernel takes its messages)
 		const int k = 1 + (int)(sw.next() % 3);
@@ -213,22 +210,6 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		for (int i = 0; i < k; i++) {
 			o.faults.push_back(std::format("stop:{}@{:.3f}-{:.3f}", (int)(sw.next() % (uint64_t)N), t1, t2));
 		}
-	}
-	if (sw.uniform() < 0.25) {		// a switch down: a rack's (its nodes), or the core (the requesters apart)
-		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 10);
-		const bool core = racks == 1 || sw.uniform() < 0.5;
-		const int d = (int)(sw.next() % (uint64_t)racks);
-		std::string f = core ? std::string("core") + span(t1, t2) : "rack:" + std::to_string(d) + span(t1, t2);
-		if (!core && sw.uniform() < 0.5) {	// for good, when the nodes left have every shard and its storage
-			std::set<int> lost = dead;
-			for (int n = 0; n < N; n++)
-				if (layout.rack_of(n) == d)
-					lost.insert(n);
-			if (viable(lost, unknown)) {
-				f = std::format("rack:{}@{:.3f}", d, t1);
-			}
-		}
-		o.faults.push_back(f);
 	}
 	if (unknown > 0) {
 		o.faults.push_back(std::format("killrand:{:.6f}@{:.3f}", (unknown - 0.25) / N, uni(sw, t0, t_end)));
@@ -259,7 +240,7 @@ int random_runs(const SimulateOptions &base)
 		on["late"] += o.net.late > 0;
 		on["late-cb"] += o.host.bugs.forgotten_answer > 0;
 		on["mem-mb"] += o.host.device.memory > 0;
-		on["racks"] += o.rack_size > 0;
+		on["burst"] += o.net.loss > 0 && o.net.burst > 1;
 		on["storage-mbs"] += o.host.device.storage.mbs != base.host.device.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["slices"] += o.set.slices_save_ms < 0;

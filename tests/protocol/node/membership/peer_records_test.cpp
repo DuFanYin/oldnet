@@ -9,7 +9,7 @@ using namespace protocol;
 // in the attempt stays all the same: the node did it.
 TEST(peer_moved)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0

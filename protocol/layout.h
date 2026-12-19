@@ -1,18 +1,11 @@
-// The layout of a run: the shards, the nodes, each one's rack and what it stores. No model, no addresses; a
-// node's link is Link's (link.h), the settings Settings' (settings.h).
+// The layout of a run: the shards, the nodes and what each stores. No model, no addresses; a node's link is Link's
+// (link.h), the settings Settings' (settings.h).
 //
 // A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. A node is on a shard, or on none while it
 // holds a request's coordinator (protocol/succession.h); with its memory empty it loads its home shard, n mod S.
-//
-// A rack is a set of nodes that fail together and that a multicast reaches: the nodes under one access switch
-// (docs/protocol.md). Each node's is a fact of the network, given (the plan's node lines, the simulation); one
-// rack when none is. Two rules follow from the racks, here only: the copies of a thing (a shard's nodes,
-// its storage, its checkpoints) go into as many racks as they can (what each node stores: set_racks), and a
-// node near another is one in its rack (same_rack). With one rack both are as if there were none.
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <set>
 #include <vector>
 
@@ -39,22 +32,6 @@ struct Layout {
 	int device_of(int e) const { return is_node(e) ? e : is_coordinator(e) ? e - N : -1; }	// its node (-1: a requester)
 
 	int home(int n) const { return n % S; }
-	// Each node's rack (by node), set once the shards, the nodes and `store` are, and with them what each node
-	// stores: its home shard; then, along its rank, the shards of the stages after its home's of which no home node
-	// is in its rack (a copy of each where they have none), up to `store`; short of that, the shards after its
-	// home in order (as with one rack). The stages' nodes of one rack each give the same shards their copies.
-	void set_racks(std::vector<int> by_node);
-	// endpoint e's rack: its device's (a coordinator's is its node's); -1: a requester, or a node the layout does not place
-	int rack_of(int e) const
-	{
-		const int n = device_of(e);
-		return n >= 0 && n < (int)racks.size() ? racks[n] : -1;
-	}
-	bool same_rack(int a, int b) const { return rack_of(a) >= 0 && rack_of(a) == rack_of(b); }
-	bool several_racks() const { return several; }	// more than one: a multicast does not reach every node
-	// a multicast from node a reaches x: x is in a's rack (with one rack: always)
-	bool multicast_reaches(int a, int x) const { return !several || same_rack(a, x); }
-	int homes_in(int d, int g) const;	// the nodes in rack d whose home shard is on stage g
 	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
 	// the layout, and those tables once with it, however many it holds. A fetch moves a shard's weights alone: a node
 	// on a shard of such a stage that does not hold its tables reads each step's rows from one that does
@@ -91,23 +68,17 @@ struct Layout {
 	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the same rank's of the stages
 	// before and after (the last stage and stage 0 are adjacent), and the head's: its stage's partner, or, of a shard
 	// of the last stage, the shards of the stages it is the partner of; none for a q that is no shard. The nodes on
-	// them are q's nodes' neighbours (Directory::neighbours). (Near is of nodes: in one rack, same_rack.)
+	// them are q's nodes' neighbours (Directory::neighbours).
 	std::vector<int> neighbour_shards(int q) const;
 	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
-
-private:
-	std::vector<int> racks;		// by node (set_racks)
-	bool several = false;
-	std::map<std::pair<int, int>, int> homes;	// by (rack, stage): homes_in
 };
 
-// G stages of P shards, N nodes (node n's home shard is n mod S), each storing c shards (Layout::set_racks),
-// in racks of rack_size nodes in order (0: one rack). Each copy of the model is S nodes in order: racks of S
-// nodes or fewer put a shard's nodes in as many racks, and of a multiple of P a copy's stage in one.
-Layout ring_layout(int G, int P, int N, int c, int rack_size);
+// G stages of P shards, N nodes (node n's home shard is n mod S), each storing c shards: its home shard and the c - 1
+// after it (in shard order, round)
+Layout ring_layout(int G, int P, int N, int c);
 
 // The nodes that hold the tables stage g reads (Layout::holds_tables) in the order node n asks them for rows
-// (runtime/node/rows.h): those in n's rack first, then the rest, each part round from n's place
+// (runtime/node/rows.h): round from n's place
 std::vector<int> rows_order(const Layout &layout, int n, int g);
 
 }	// namespace protocol

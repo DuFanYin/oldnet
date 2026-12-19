@@ -8,7 +8,7 @@ using namespace protocol;
 // one heard to be through step 0 is taken up again whatever the limit.
 TEST(admit)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.prompts_at_once = 1;
 	FakeIo io;

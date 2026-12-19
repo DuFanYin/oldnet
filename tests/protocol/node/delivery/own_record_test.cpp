@@ -8,7 +8,7 @@ using namespace protocol;
 // does not hold. Then step 0's: it computes step 0, and so holds that input (taken by the step)
 TEST(has_input)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 6, io, io, io, io);	// shard 2: stage 1

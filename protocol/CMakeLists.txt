@@ -11,10 +11,13 @@ add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp tr
             node/kv_cache/kv_cache_source.cpp node/kv_cache/kv_cache_chain.cpp node/kv_cache/kv_cache_transfer.cpp
             node/step/step_computation.cpp node/step/computing.cpp
             node/request/coordinator_role.cpp
-            node/delivery/transport.cpp node/delivery/late_receivers.cpp node/delivery/asked_peers.cpp
-            node/delivery/checkpoint_replication.cpp node/delivery/pushing_nodes.cpp node/delivery/own_record.cpp
-            node/delivery/pushing.cpp node/delivery/pull_serving.cpp node/delivery/bulk_pulling.cpp node/delivery/pull_timing.cpp
-            node/delivery/pulling.cpp node/delivery/record_exchange.cpp
+            node/delivery/transport.cpp node/delivery/asked_peers.cpp
+            node/delivery/checkpoint_replication.cpp node/delivery/value_msgs.cpp node/delivery/own_record.cpp
+            node/delivery/pull_serving.cpp node/delivery/checkpoint_copies.cpp
+            node/delivery/bulk_pulling.cpp node/delivery/pull_timing.cpp node/delivery/pulling.cpp
+            node/delivery/record_exchange.cpp
+            # pushing: the one optimization that is a layer of its own, over the core (tests/layers.py)
+            node/pushing/late_receivers.cpp node/pushing/pushing_nodes.cpp node/pushing/pushing.cpp
             node/prompt_admission.cpp node/node.cpp node/node_records.cpp node/node_values.cpp node/node_compute.cpp
             node/node_states.cpp node/node_checks.cpp
             coordinator/node_view.cpp coordinator/decisions.cpp coordinator/coordinator.cpp

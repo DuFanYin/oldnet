@@ -387,7 +387,9 @@ struct SplitStage {
 		Hparams hp;
 		hp.load(g);
 		for (int k = 0; k < P; k++) {
-			const ShardSpec spec = shard_spec(Stages::whole(hp.n_layer), P, 0, k, V);	// as a node of one stage holds it
+			Stages st = Stages::whole(hp.n_layer);
+			st.splits = o.splits;
+			const ShardSpec spec = shard_spec(st, P, 0, k, V);	// as a node of one stage holds it
 			m.push_back(std::make_unique<Model>());
 			m[k]->load(o.model, spec, o.private_mem);
 			be.push_back(cpu_backend(threads));

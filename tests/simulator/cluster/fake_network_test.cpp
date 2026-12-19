@@ -1,7 +1,7 @@
 // Tests of the simulated network (simulator/cluster/fake_network.h): the links, which queue, on messages sent by hand, no protocol
-// running: a receiver's link down serves messages in the order they reach its switch, not in the order
-// they were sent; a connection still delivers in order, its messages late for their lost segments as TCP
-// repairs them; a value's pieces go in bundles, each piece lost on its own.
+// running: a receiver's link down serves messages in the order they reach it, not in the order they were sent; a
+// connection still delivers in order, its messages late for their lost segments as TCP repairs them; a value's pieces
+// go in bundles, each piece lost on its own, at random or in runs.
 #include <cstdio>
 #include <format>
 
@@ -20,15 +20,14 @@ struct Got {
 	uint64_t t;
 };
 
-// 8 nodes, two racks (access switches: nodes 0 - 3, 4 - 7), the default links (100 Mbit, 0.2 ms), none started:
-// only what is sent here goes
+// 8 nodes, the default links (20 Mbit up, 100 down, 20 ms one way), none started: only what is sent here goes
 struct NetBench : EndpointProcesses {
-	Layout layout = ring_layout(1, 4, 8, 1, 4);
+	Layout layout = ring_layout(1, 4, 8, 1);
 	Settings set;
 	Scheduler scheduler;
 	FakeNetwork net;
 	std::vector<Got> got;
-	NetBench(double jitter, double loss = 0) : net(layout, set, config(jitter, loss), scheduler, *this, 1) {}
+	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, set, config(jitter_ms, loss, burst), scheduler, *this, 1) {}
 	// every node's process there and running, in its first life, knowing no coordinator; what comes is taken
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }
@@ -44,11 +43,12 @@ struct NetBench : EndpointProcesses {
 		}
 		scheduler.now = t;
 	}
-	static NetConfig config(double jitter, double loss)
+	static NetConfig config(double jitter_ms, double loss, double burst)
 	{
 		NetConfig n;
-		n.jitter = jitter;
+		n.jitter_ms = jitter_ms;
 		n.loss = loss;
+		n.burst = burst;
 		return n;
 	}
 	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes, bool reliable)
@@ -98,9 +98,10 @@ struct NetBench : EndpointProcesses {
 
 TEST(fake_network)
 {
-	// Node 0 sends node 1 a megabyte (its link up busy 80 ms), then node 2 a small message (X): X gets to
-	// node 2's switch after the megabyte. 1 ms later node 3 sends node 2 a small message (Y), which gets
-	// there 80 ms before X: it must not wait for X. Datagrams, then connections.
+	// Node 0 sends node 1 a megabyte (its link up busy 400 ms), then node 2 a small message (X): X gets to
+	// node 2's link down after the megabyte has left. 1 ms later node 3 sends node 2 a small message (Y), which gets
+	// there long before X (by 21 ms, or 61 with a connection's handshake): it must not wait for X. Datagrams, then
+	// connections.
 	for (int reliable = 0; reliable < 2; reliable++) {
 		NetBench n(0);
 		n.send(0, 0, 1, 1, 1000000, reliable);
@@ -108,16 +109,15 @@ TEST(fake_network)
 		n.send(1000000, 3, 2, 3, 100, reliable);
 		n.run_until(2000000000ULL);
 		const Got *x = n.of(2), *y = n.of(3);
-		const bool ok = x && y && y->t < x->t && y->t < 5000000ULL && x->t > 80000000ULL;
-		CHECK(ok, std::format("{}: a message sent later that gets to the receiver's switch first goes first "
-			 "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 5 ms)", reliable ? "connections" : "datagrams",
+		const bool ok = x && y && y->t < x->t && y->t < 100000000ULL && x->t > 400000000ULL;
+		CHECK(ok, std::format("{}: a message sent later that gets to the receiver's link down first goes first "
+			 "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 100 ms)", reliable ? "connections" : "datagrams",
 			 y ? y->t / 1e6 : -1.0, x ? x->t / 1e6 : -1.0));
 	}
-	// A connection across the core (node 0 to node 4), half a megabyte then a small message, with jitter:
-	// delivered in order, the small one after the large one (the core's store-and-forward of whole
-	// messages alone would let it pass)
+	// A connection from node 0 to node 4, half a megabyte then a small message, with jitter: delivered in order, the
+	// small one after the large one (store-and-forward of whole messages alone would let it pass)
 	{
-		NetBench n(0.5);
+		NetBench n(10);
 		n.send(0, 0, 4, 1, 500000, true);
 		n.send(0, 0, 4, 2, 100, true);
 		n.send(0, 0, 4, 3, 100000, true);
@@ -126,10 +126,11 @@ TEST(fake_network)
 		bool in_order = n.got.size() == 4;
 		for (size_t i = 0; in_order && i < 4; i++)
 			in_order = n.got[i].tag == i + 1 && (i == 0 || n.got[i].t >= n.got[i - 1].t);
-		CHECK(in_order, std::format("a connection across the core, with jitter: its 4 messages in order ({} delivered)", n.got.size()));
+		CHECK(in_order, std::format("a connection, with jitter: its 4 messages in order ({} delivered)", n.got.size()));
 	}
 	// A value of 100 pieces of 1200 bytes, node 0 to node 1: two bundles of 50, each through the network as one
-	// (63 KB, 5.06 ms a link of 100 Mbit, and two links' delay), the second behind the first
+	// (63 KB: 25.3 ms of the link up, 20 ms across, 5.06 ms of the link down), the second behind the first on the link
+	// up: at 50.3 and 75.6 ms
 	{
 		NetBench n(0);
 		n.pieces(0, 0, 1, 1, 100, 1200);
@@ -137,19 +138,32 @@ TEST(fake_network)
 		size_t times = 0;
 		const bool order = n.in_order(&times);
 		const double first = n.got.empty() ? -1 : n.got.front().t / 1e6, last = n.got.empty() ? -1 : n.got.back().t / 1e6;
-		CHECK(n.got.size() == 100 && order && times == 2 && first > 10 && first < 11 && last > 15 && last < 17, std::format("a value's 100 pieces: all in order, in two bundles, the first at 10 - 11 ms, the last at "
-			 "15 - 17 ms ({} delivered, {}, at {} times, first {:.2f} ms, last {:.2f} ms)", n.got.size(),
+		CHECK(n.got.size() == 100 && order && times == 2 && first > 50 && first < 51 && last > 75 && last < 76, std::format("a value's 100 pieces: all in order, in two bundles, the first at 50 - 51 ms, the last at "
+			 "75 - 76 ms ({} delivered, {}, at {} times, first {:.2f} ms, last {:.2f} ms)", n.got.size(),
 			 order ? "in order" : "NOT in order", times, first, last));
 	}
-	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own, a bundle not lost whole
-	{
-		NetBench n(0, 0.05);
+	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own, a bundle not lost whole; in runs
+	// of 8 on average (Gilbert's model), as many lost, but together
+	for (const double burst : { 1.0, 8.0 }) {
+		NetBench n(0, 0.05, burst);
 		n.pieces(0, 0, 1, 1, 2000, 1200);
-		n.run_until(5000000000ULL);
+		n.run_until(10000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
-		CHECK(n.got.size() >= 1860 && n.got.size() <= 1940 && order && times == 40, std::format("2000 pieces, 5% of packets lost: 1860 - 1940 delivered, in order, at 40 times "
-			 "({} delivered, {}, at {} times)", n.got.size(), order ? "in order" : "NOT in order", times));
+		std::vector<bool> came(2001);
+		for (const Got &g : n.got)
+			came[g.tag] = true;
+		int runs = 0, lost = 0;		// the runs of pieces lost one after another, and the pieces
+		for (int i = 1; i <= 2000; i++) {
+			lost += !came[i];
+			runs += !came[i] && (i == 1 || came[i - 1]);
+		}
+		const double run = runs ? (double)lost / runs : 0;
+		const bool many = burst > 1 ? n.got.size() >= 1750 && n.got.size() <= 1990 && run > 4 : n.got.size() >= 1860 && n.got.size() <= 1940 && run < 1.5;
+		CHECK(many && order && times == 40, std::format("2000 pieces, 5% of packets lost in runs of {}: {} delivered, in order, at 40 times, lost "
+			 "runs of {} on average ({} delivered, {}, at {} times, runs of {:.2f})", burst,
+			 burst > 1 ? "1750 - 1990" : "1860 - 1940", burst > 1 ? "more than 4" : "less than 1.5", n.got.size(),
+			 order ? "in order" : "NOT in order", times, run));
 	}
 	// A connection's message under loss, the function itself: segments 120 us apart, a round trip of 0.8 ms,
 	// the timeout 200 ms
@@ -170,9 +184,10 @@ TEST(fake_network)
 			 "timeout less 9 segments ({:.3f})", third / 1e6, last / 1e6, twice / 1e6, none / 1e6, first3 / 1e6, fast_twice / 1e6));
 	}
 	// 200 messages of 20 segments over a connection from node 0 to node 1, with and without 5% of packets lost,
-	// one a second, then 5 ms apart: each late by its repair, all delivered in order; 5 ms apart, those behind
+	// one a second, then 15 ms apart (each 11.6 ms of the link up): each late by its repair (a round trip, 40 ms, at
+	// most when three later segments come; the timeout, 200 ms, else), all delivered in order; 15 ms apart, those behind
 	// one being repaired wait for it (head of line)
-	for (const uint64_t apart : { 1000000000ULL, 5000000ULL }) {
+	for (const uint64_t apart : { 1000000000ULL, 15000000ULL }) {
 		const size_t bytes = 20 * 1448 - sizeof(MsgHeader) - 100;
 		NetBench n0(0), n(0, 0.05);
 		for (NetBench *b : { &n0, &n }) {
@@ -185,15 +200,15 @@ TEST(fake_network)
 		for (size_t i = 0; order && i < n.got.size() && i < n0.got.size(); i++) {
 			const uint64_t late = n.got[i].t - n0.got[i].t;
 			slow += late >= 195000000;
-			mid += late > 5000000 && late < 195000000;
+			mid += late > 45000000 && late < 195000000;
 			held += i && n.got[i].t == n.got[i - 1].t && late >= 150000000;
 		}
 		if (apart == 1000000000ULL) {
 			CHECK(n.got.size() == 200 && order && slow >= 20 && slow <= 52 && mid == 0, std::format("200 messages of 20 segments, a second apart, 5% of packets lost: all in order, "
-				 "20 - 52 late by 195 ms or more, none late by 5 - 195 ms ({} delivered, {}, {} late by 195 ms "
-				 "or more, {} by 5 - 195 ms)", n.got.size(), order ? "in order" : "NOT in order", slow, mid));
+				 "20 - 52 late by 195 ms or more, none late by 45 - 195 ms ({} delivered, {}, {} late by 195 ms "
+				 "or more, {} by 45 - 195 ms)", n.got.size(), order ? "in order" : "NOT in order", slow, mid));
 		} else {
-			CHECK(n.got.size() == 200 && order && held > 0, std::format("200 messages of 20 segments, 5 ms apart, 5% of packets lost: all in order, "
+			CHECK(n.got.size() == 200 && order && held > 0, std::format("200 messages of 20 segments, 15 ms apart, 5% of packets lost: all in order, "
 				 "some held behind one being repaired, delivered with it 150 ms late or more ({} delivered, {}, "
 				 "{} held)", n.got.size(), order ? "in order" : "NOT in order", held));
 		}

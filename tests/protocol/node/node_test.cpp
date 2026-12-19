@@ -9,7 +9,7 @@ using namespace protocol;
 // tokens a coordinator handed in from the wrong step.
 TEST(shape_learned_once)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
@@ -51,7 +51,7 @@ TEST(shape_learned_once)
 // nothing more for it (a later attempt, its ticks)
 TEST(request_over)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -156,7 +156,7 @@ TEST(request_over)
 // request too long for the nodes' memory.
 TEST(contract)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.n_ctx = 40;
 	FakeIo io;
@@ -191,6 +191,13 @@ TEST(contract)
 		n.message(++t, std::move(m));
 	};
 	const ValueName mine{ v_partial, 0, 0, 0 }, other{ v_partial, 0, 1, 0 };
+	NodeRecord r5;		// node 5 ready on shard 1: its partial sums pushed to it
+	r5.shard = 1;
+	r5.ready = true;
+	r5.version = 1u << 20;
+	r5.counter = 1;
+	r5.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
+	n.message(++t, record_msg(r5, 5));
 	// partial sums that do not add up (of two sizes): said, the other shard's goes and is waited for again, its own
 	// stays; none given to the compute side
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
@@ -254,7 +261,7 @@ TEST(contract)
 	// In flight: asked again while it is in flight (not yet off this node's link), it is not given again but said to
 	// be in flight; once it has left, it is given again
 	CHECK(*c.transfer.given_to(0) == (ValueName{ v_kv_cache, 0, 0, 0 }));
-	const uint64_t left = went + default_link.ns(first_bytes.size());	// when it has left the link up
+	const uint64_t left = went + default_link.up_ns(first_bytes.size());	// when it has left the link up
 	io.out.clear();
 	ask0(left - 1);
 	CHECK(c.transfer.asked_by().empty() && io.snapshots == 1 && !c.kv_cache.snapshot_pending() && io.out.size() == 1 &&
@@ -311,7 +318,7 @@ TEST(contract)
 // A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
 TEST(start_at_zero)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);

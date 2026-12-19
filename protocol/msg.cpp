@@ -36,18 +36,16 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 	return r.ok;
 }
 
-// a RequestStatus's flags in one word: 1 it can progress, 2 it holds its next step's input, 4 it is catching up, 8 the
-// request is over there
+// a RequestStatus's flags in one word: 1 it can progress, 2 it holds its next step's input, 8 the request is over there
 static uint32_t said_bits(const RequestStatus &s)
 {
-	return (s.can_progress ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.catching ? 4u : 0u) | (s.over ? 8u : 0u);
+	return (s.can_progress ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.over ? 8u : 0u);
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
 {
 	s.can_progress = b & 1;
 	s.has_input = b & 2;
-	s.catching = b & 4;
 	s.over = b & 8;
 }
 
@@ -76,7 +74,7 @@ static std::vector<char> pack_record(const NodeRecord &rec, const std::vector<Va
 		w.put<uint32_t>(said_bits(s));
 		w.put<int32_t>(s.tokens);
 		w.put<int32_t>(s.done_ago_ms);
-		w.put<int32_t>(s.late_ms);
+		w.put<int32_t>(s.for_pushing);
 		w.put<int32_t>((int32_t)s.retained_stages.size());
 		for (int32_t g : s.retained_stages)
 			w.put<int32_t>(g);
@@ -132,7 +130,7 @@ static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vect
 		said_from_bits(s, r.get<uint32_t>());
 		s.tokens = r.get<int32_t>();
 		s.done_ago_ms = r.get<int32_t>();
-		s.late_ms = r.get<int32_t>();
+		s.for_pushing = r.get<int32_t>();
 		const int32_t g = r.get<int32_t>();
 		if (!r.ok || g < 0 || (size_t)g * 4 > r.left)
 			return false;

@@ -5,6 +5,8 @@ using namespace protocol;
 
 namespace {
 
+// Node 4 on shard 0, the shard's one node ready (node 0 is on it, not ready, heard from): it sends every copy of its
+// shard's checkpoints
 struct PushingNode {
 	Layout layout;
 	Settings set;
@@ -16,7 +18,7 @@ struct PushingNode {
 	// its link up busy for `busy` from the start: with its step 0's hidden state, handed on
 	explicit PushingNode(int every, uint64_t busy = 0)
 	{
-		layout = ring_layout(2, 2, 8, 3, 0);
+		layout = ring_layout(2, 2, 8, 3);
 		set = settings_for_tests();
 		set.checkpoint_every = every;
 		n = std::make_unique<Node>(layout, default_link, set, 4, io, io, io, io);
@@ -27,7 +29,7 @@ struct PushingNode {
 		q.prompt.assign(1, 5);
 		q.tokens = { 70, 71, 72, 73, 74 };	// the tokens of steps 0 .. 4: it can compute steps 0 .. 5
 		r0.shard = 0;
-		r0.ready = true;
+		r0.ready = false;
 		r0.version = 1u << 20;
 		n->message(2 * S, record_msg(r0, 0));
 		NodeRecord r6;	// node 6, of stage 1's rank 0: it hands its steps' hidden states on to it
@@ -46,7 +48,7 @@ struct PushingNode {
 	{
 		CHECK(c().computing.on() && c().computing.step() == k);
 		StepResult d;
-		d.hidden.assign(busy ? (size_t)((double)busy * default_link.mbit / 8000) : 1, 1);
+		d.hidden.assign(busy ? (size_t)((double)busy * default_link.up_mbit / 8000) : 1, 1);
 		n->done(t, n->assignment().load_epoch(), 1, c().kv_cache.version(), k, std::move(d));
 		look(t);
 	}
@@ -74,17 +76,14 @@ struct PushingNode {
 	void look(uint64_t at)	// what it sent at `at`
 	{
 		for (const auto &[x, m] : io.out) {
-			free = std::max(free, at) + default_link.ns(m.data.size());
+			free = std::max(free, at) + default_link.up_ns(m.data.size());
 			relayed += m.h.type == MsgKind::relay;
 			if (m.h.type == MsgKind::checkpoint && m.h.to == 0 && m.h.part) {
 				sent.emplace_back((int)m.h.step, x, (int)(m.h.part & 0xffff));
 				left[{ (int)m.h.step, x }] = free;
 			}
 		}
-		for (const Msg &m : io.mc)
-			free = std::max(free, at) + default_link.ns(m.data.size());
 		io.out.clear();
-		io.mc.clear();
 	}
 	// The times it asked to be woken at (NodeNetwork::wake_at): the earliest not woken for since
 	size_t asked = 0;
@@ -155,7 +154,7 @@ struct PushingNode {
 
 }	// namespace
 
-// Where: a pushing node's link serves its copies in the order begun, behind everything else it sends. A copy begins
+// Where: a node's link serves its copies in the order begun, behind everything else it sends. A copy begins
 // once none in flight has pieces waiting (the link has room): while the link is busy, the first waits alone; then each
 // storage location's in turn, one after another, none held back by one whose storage location asks nothing. What storage locations ask of copies
 // begun before goes ahead of what they ask of those begun after, and an answer to a pull ahead of both. A checkpoint
@@ -227,7 +226,7 @@ TEST(push_copies_in_turn)
 }
 
 // Where: the checkpoint whose copies go next: the newest that can become the completed checkpoint now (up to the
-// last stage's step as the pushing node knows it: the coordinator takes a step as completed once it has its token), past those out or
+// last stage's step as the node knows it: the coordinator takes a step as completed once it has its token), past those out or
 // in flight; else the oldest such; else the newest to more storage locations; the bytes of two checkpoints at most held for the
 // copies at once (given lately or being read). Steps 0 to 4 taken while the link is busy (the copy of step 0 to st[0]
 // waiting); the last stage at 2; the storage locations ask nothing: once the link is free, step 2 (not 1: older than the newest of
@@ -288,7 +287,7 @@ TEST(push_choose)
 // asked for; once the first is whole (put, written at once here), a third taken
 TEST(copy_room)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node s(layout, default_link, set, 3, io, io, io, io);	// stores shard 0, off it; node 4, on it, pushes
@@ -358,37 +357,37 @@ TEST(push_copy_clock)
 	CHECK(!p.io.logged("WRONG"));
 }
 
-// Where: a node that becomes its shard's pushing node (the node ahead of it, which pushed, failed) sends the newest
-// checkpoint it holds up to the last stage's step to each storage location in turn, though it takes none then
-TEST(push_new_pusher)
+// Where: the shard's nodes share its storage locations out, each by its place among those ready and alive by number:
+// with node 0 ready and alive too, node 4, the second, sends to the second and the fourth (by number); node 0 silent
+// for failure_timeout_ms, node 4 sends the checkpoint whose copies go now to the others too
+TEST(push_share_taken_over)
 {
 	PushingNode p(1);
 	Node &n = *p.n;
-	const NodeRequest &c = p.c();
-	p.r0.counter++;		// node 0, on the shard too, did step 4 as it told it; this node, at step 0, is late from its
-	p.r0.requests = { RequestStatus{ 1, c.attempt, 4, true } };	// next record on, by its own reckoning as by node 0's:
-	p.r0.requests[0].done_ago_ms = 0;				// node 0 pushes
+	p.r0.ready = true;	// node 0 ready: its record of a new version
+	p.r0.version++;
+	p.r0.counter++;
 	n.message(p.t, record_msg(p.r0, 0));
-	p.t += 30 * ns_per_ms;
-	n.tick(p.t);
-	p.look(p.t);
-	CHECK(c.kv_cache.late_ms() == 30);
 	for (int32_t step = 0; step <= 2; step++)
 		p.take(step);
-	p.drain();
-	CHECK(!pushes_by_record(n, c, n.id, true) && p.sent.empty() && c.replication.copies().empty());
 	p.last_stage(2);
-	const uint64_t until = p.t + 4 * ms_ns(n.set.poll_ms);
+	p.drain();
+	auto to = [&] {
+		std::set<int> v;
+		for (const auto &[s, x] : p.begun())
+			v.insert(x);
+		return v;
+	};
+	CHECK(to() == (std::set<int>{ p.st[1], p.st[3] }));
+	p.sent.clear();
+	const uint64_t until = p.t + ms_ns(n.set.failure_timeout_ms) + 2 * ms_ns(n.set.poll_ms);
 	for (uint64_t u = p.t; u <= until; u += 25 * ns_per_ms) {	// node 0 heard of no more
 		n.tick(u);
 		p.io.give_reads(n, u);
 		p.wake(u);
 		p.look(u);
 	}
-	CHECK(pushes_by_record(n, c, n.id, true));
 	const std::vector<std::pair<int, int>> v = p.begun();
-	CHECK(v.size() == p.st.size());
-	for (size_t k = 0; k < v.size() && k < p.st.size(); k++)
-		CHECK(v[k] == std::make_pair(2, p.st[k]));
+	CHECK(to() == (std::set<int>{ p.st[0], p.st[2] }) && v.size() == 2 && v[0].first == 2 && v[1].first == 2);
 	CHECK(!p.io.logged("WRONG"));
 }

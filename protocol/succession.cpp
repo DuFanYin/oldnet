@@ -49,7 +49,7 @@ uint64_t poll_round_ns(const Layout &layout, const Link &link, const Settings &s
 	// a poll's data with one token in it (PollData): place, the tokens' first and count, one token, no nodes asked of,
 	// no locations
 	constexpr uint64_t poll_data = 6 * 4;
-	const uint64_t sends = (uint64_t)layout.N * (link.core.out + link.ns(poll_data));
+	const uint64_t sends = (uint64_t)layout.N * (link.core.out + link.up_ns(poll_data));
 	return ms_ns(set.tick_ms) + 2 * sends + (uint64_t)(link.delay_ms * 1e6);
 }
 

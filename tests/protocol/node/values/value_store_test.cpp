@@ -8,7 +8,7 @@ using namespace protocol;
 // when it is used. Partial sums that come before their all-reduce are kept only while there is room.
 TEST(sum_retained)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.retention_steps = 2;
 	set.early_partials_kb = 1;
@@ -26,6 +26,15 @@ TEST(sum_retained)
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.computing.on() && c.computing.step() == 0);
 	uint64_t t = 2 * S;
+	{	// node 5 ready on shard 1: what this node pushes to its stage goes to it
+		NodeRecord r;
+		r.shard = 1;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = 1;
+		r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
+		n.message(++t, record_msg(r, 5));
+	}
 	auto value = [&](ValueName nm, std::vector<char> d, int32_t top = -1) {
 		Msg m = make_msg(MsgKind::value, 1, 0, nm.step, 1);
 		name_value(m.h, nm);
@@ -50,8 +59,9 @@ TEST(sum_retained)
 	// its own partial sum: kept and given while the other shard's is not in
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
 	CHECK(c.computing.allreduce() == 0 && c.values.has(partial(0, 0)) && io.sums.empty());
-	CHECK(n.counts().pushed == 1 && n.counts().pushed_bytes == 1 && n.counts().pushed_late == 0);	// a multicast: once
-	pull({ partial(0, 0) });	// its multicast is still in flight: not sent again, said to be coming
+	// to node 5, twice (a datagram, this node the only one of its shard in groups)
+	CHECK(n.counts().pushed == 2 && n.counts().pushed_bytes == 2 && n.counts().pushed_late == 0);
+	pull({ partial(0, 0) });	// its push to node 5 is still in flight: not sent again, said to be coming
 	CHECK(io.out.size() == 1 && why_of(io.out[0].second) == rec_no);
 	CHECK(n.counts().answered == 0 && n.counts().said_no == 1);
 	t += 1000000000ULL;
@@ -178,7 +188,7 @@ TEST(sum_retained)
 // asks: Node::measure): after each of ValueStore's transitions, what a walk over the values finds
 TEST(held_counts)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.retention_steps = 2;
 	const ValueRoles r(layout, 0);	// on shard 0, of stage 0 (not the last), with shard 1
@@ -257,7 +267,7 @@ TEST(held_counts)
 // (stage 1) and loads it.
 TEST(values_retained_off_shard)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.retention_chunks = 1;
 	FakeIo io;
@@ -320,7 +330,7 @@ TEST(values_retained_off_shard)
 // told the same, as the integrated model's Retains lets no value outside retention stay.
 TEST(low_watermark_each_tick)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.retention_steps = 2;
 	FakeIo io;

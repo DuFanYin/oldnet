@@ -22,8 +22,7 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("cannot read the plan {}", path));
 	RunPlan p;
 	int G = 0, P = 0, N = 0, store = 1, n_ctx = 2048, datagram_max = Link{}.datagram_max;
-	double cache_kib = -1, link_mbit = Link{}.mbit, link_delay_ms = Link{}.delay_ms;
-	std::vector<int> racks;
+	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -33,8 +32,10 @@ RunPlan read_plan(const std::string &path)
 			continue;
 		if (k == "model")
 			in >> p.model;
-		else if (k == "link_mbit")
-			in >> link_mbit;
+		else if (k == "link_up_mbit")
+			in >> link_up_mbit;
+		else if (k == "link_down_mbit")
+			in >> link_down_mbit;
 		else if (k == "link_delay_ms")
 			in >> link_delay_ms;
 		else if (k == "datagram_max")
@@ -109,10 +110,6 @@ RunPlan read_plan(const std::string &path)
 				p.division.push_back((int)f);
 				at = comma + 1;
 			}
-		} else if (k == "multicast") {
-			int loop = 0;
-			in >> p.multicast_port >> p.multicast_ttl >> loop;
-			p.multicast_loop = loop != 0;
 		} else if (k == "storage_mbs")
 			in >> p.dev.storage.mbs;
 		else if (k == "storage_ms")
@@ -134,23 +131,10 @@ RunPlan read_plan(const std::string &path)
 		else if (k == "node") {
 			int id, port;
 			std::string ip;
-			int d = -1;	// no rack given
 			in >> id >> ip >> port;
-			if (!in.fail()) {
-				std::string sw;
-				if (in >> sw) {
-					char *end = nullptr;
-					const long v = strtol(sw.c_str(), &end, 10);
-					if (*end || v < 0 || v > 65535)
-						throw std::runtime_error(std::format("plan {}: a node's rack, 0 or more: {}", path, line));
-					d = (int)v;
-				} else
-					in.clear();
-			}
 			if (id != (int)p.addr.size())
 				throw std::runtime_error(std::format("plan {}: node {} out of order", path, id));
 			p.addr.push_back({ ip, port });
-			racks.push_back(d);
 		} else
 			throw std::runtime_error(std::format("plan {}: unknown line: {}", path, line));
 		if (in.fail())
@@ -160,9 +144,6 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N and N node lines", path));
 	if (!p.division.empty() && (int)p.division.size() != G - 1)
 		throw std::runtime_error(std::format("plan {}: a division of {} stages: {} first layers, not {}", path, G, G - 1, p.division.size()));
-	if (G * P > 1 && p.multicast_port <= 0)
-		throw std::runtime_error(std::format("plan {}: {} shards need multicast (a multicast line with a port): a stage's partial sums, and the head's "
-		    "input to each stage, go to the stage so", path, G * P));
 	if (p.threads > 1 && p.dev.padded())
 		throw std::runtime_error(std::format("plan {}: padding counts one thread's CPU: threads 1 with a pad line", path));
 	// the device's numbers are the plan's (emulator/devices.py), none taken for granted here
@@ -174,16 +155,13 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("plan {}: storage_mbs and storage_ms 0 or more", path));
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
 		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
-	p.layout = ring_layout(G, P, N, store, 0);
-	if (std::count(racks.begin(), racks.end(), -1) != 0 && std::count(racks.begin(), racks.end(), -1) != N)
-		throw std::runtime_error(std::format("plan {}: a rack on every node line or on none", path));
-	if (N > 0 && racks[0] >= 0)
-		p.layout.set_racks(racks);
-	if (!(link_mbit > 0))
-		throw std::runtime_error(std::format("plan {}: link_mbit above 0", path));
+	p.layout = ring_layout(G, P, N, store);
+	if (!(link_up_mbit > 0) || !(link_down_mbit > 0))
+		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));
 	if (!(link_delay_ms >= 0))
 		throw std::runtime_error(std::format("plan {}: link_delay_ms 0 or more", path));
-	p.link.mbit = link_mbit;
+	p.link.up_mbit = link_up_mbit;
+	p.link.down_mbit = link_down_mbit;
 	p.link.datagram_max = datagram_max;
 	p.link.delay_ms = link_delay_ms;
 	p.link.core = p.dev.core;
@@ -195,11 +173,6 @@ RunPlan read_plan(const std::string &path)
 	if (p.link.datagram_max < 1 || p.link.datagram_max > most)
 		throw std::runtime_error(std::format("plan {}: datagram_max 1 to {}", path, most));
 	return p;
-}
-
-std::string multicast_group(int g)
-{
-	return std::format("239.193.{}.{}", (g + 1) / 256, (g + 1) % 256);
 }
 
 bool plan_address(const RunPlan &p, int e, std::string &ip, int &port)

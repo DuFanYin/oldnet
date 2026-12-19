@@ -101,7 +101,7 @@ struct GraphSizer {
 };
 
 // the ranks of P whose shares of every layer's tensor (split_ranges) are the first of their kind
-std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P)
+std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P, const Splits &sp)
 {
 	std::vector<int> firsts;
 	std::vector<std::vector<int64_t>> seen;
@@ -110,7 +110,7 @@ std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P)
 		for (const auto &[name, ti] : g.tensors) {
 			if (name.rfind("blk.", 0) != 0)
 				continue;
-			const TensorRanges c = split_ranges(hp, name, P, r);
+			const TensorRanges c = split_ranges(hp, name, P, sp, r);
 			sig.push_back(c.dim);
 			for (const auto &[lo, hi] : c.segs)
 				sig.push_back(hi - lo);
@@ -127,16 +127,17 @@ std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P)
 // Rank r of P: every layer's graphs on the whole model's layers (each layer's opening graph as another's: the layer
 // before's combine, but layer 0's, the stage's first), and each layer's opening graph as a stage's first again on that
 // layer alone
-GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, int r, int n_ctx, int tokens, ggml_backend_t be)
+GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Splits &sp, int r, int n_ctx, int tokens,
+		       ggml_backend_t be)
 {
 	const int L = hp.n_layer, n_cells = kv_cache_cells(n_ctx), Ts[2] = { tokens, 1 };
 	GraphTable t;
 	Model all;
-	all.describe(g, ShardSpec{ 0, L - 1, 0, 0, P, r });
+	all.describe(g, ShardSpec{ 0, L - 1, 0, 0, P, r, sp });
 	GraphSizer on_all(all, be, n_ctx);
 	// the plan's subgraphs by their graphs' place: which layer, and whether it opens it
 	std::map<int, const Subgraph *> subgraph_at;
-	const StagePlan plan = stage_plan(hp, P, 0, L - 1);
+	const StagePlan plan = stage_plan(hp, P, sp, 0, L - 1);
 	for (const Subgraph &p : plan.subgraphs)
 		subgraph_at[p.place] = &p;
 	auto opening = [&](int il) {
@@ -179,7 +180,7 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, int r, int 
 		// each layer but the first as a stage's first: its opening graph, its input the stage before's
 		for (int il = 1; il < L; il++) {
 			Model one;
-			one.describe(g, ShardSpec{ il, il, 0, 0, P, r });
+			one.describe(g, ShardSpec{ il, il, 0, 0, P, r, sp });
 			GraphSizer on_one(one, be, n_ctx);
 			for (size_t si = 0; si < shapes.size(); si++)
 				for (size_t vi = 0; vi < shapes[si].size(); vi++) {
@@ -213,10 +214,10 @@ std::mutex memo_lock;
 
 } // namespace
 
-std::vector<GraphTable> graph_tables(const GgufModel &g, int P, int n_ctx, int tokens)
+std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens)
 {
-	static std::map<std::tuple<std::string, int, int, int>, std::vector<GraphTable>> memo;
-	const auto key = std::make_tuple(g.paths.at(0), P, n_ctx, tokens);
+	static std::map<std::tuple<std::string, int, bool, bool, int, int>, std::vector<GraphTable>> memo;
+	const auto key = std::make_tuple(g.paths.at(0), P, sp.mixes, sp.ple, n_ctx, tokens);
 	std::lock_guard<std::mutex> l(memo_lock);
 	if (auto it = memo.find(key); it != memo.end())
 		return it->second;
@@ -224,8 +225,8 @@ std::vector<GraphTable> graph_tables(const GgufModel &g, int P, int n_ctx, int t
 	hp.load(g);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	std::vector<GraphTable> out;
-	for (int r : rank_kinds(g, hp, P))
-		out.push_back(split_table(g, hp, P, r, n_ctx, tokens, be));
+	for (int r : rank_kinds(g, hp, P, sp))
+		out.push_back(split_table(g, hp, P, sp, r, n_ctx, tokens, be));
 	ggml_backend_free(be);
 	return memo[key] = out;
 }
@@ -238,7 +239,7 @@ uint64_t head_graph_bytes(const GgufModel &g, int64_t rows)
 	if (auto it = memo.find(key); it != memo.end())
 		return it->second;
 	Model m;
-	m.describe(g, ShardSpec{ -1, -1, 0, rows, 1, 0 });
+	m.describe(g, ShardSpec{ -1, -1, 0, rows, 1, 0, {} });
 	ggml_backend_t be = ggml_backend_cpu_init();
 	Sizing z;
 	{

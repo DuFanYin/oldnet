@@ -13,7 +13,7 @@
 namespace device {
 
 // What a node's core is charged, ns on its clock: a message its protocol takes in (the kernel receiving and reading it,
-// the protocol's rules on it), a datagram it sends (the protocol's part, the kernel sending it; a multicast once), and a
+// the protocol's rules on it), a datagram it sends (the protocol's part, the kernel sending it; once to each node it goes to), and a
 // second of the node's life (the protocol's own rounds, charged at its ticks). All 0: nothing is charged.
 struct CoreCosts {
 	uint64_t in = 0, out = 0, per_s = 0;

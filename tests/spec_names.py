@@ -10,7 +10,8 @@ A name of the spec is an action (a transition of the protocol), a definition (a 
 world's (what the simulation does or knows: faults, the ground truth) or the spec's own (constants, helpers, ghosts,
 properties). An action or a definition has its place in the code, one for each participant that draws it (a node's, a
 coordinator's); the world's may. The table is where the spec and the code meet, so a rename on either side changes it,
-and this check says when the two have drifted apart.
+and this check says when the two have drifted apart. The spec is of the protocol's core: no place it gives is in
+pushing (PUSHING), the optimization that is a layer of its own over the core.
 """
 import re
 import sys
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "spec/integrated/Integrated.tla"
 TABLE = ROOT / "spec/conformance/code.tsv"
 KINDS = ("action", "definition", "world", "spec")
+PUSHING = "protocol/node/pushing/"
 
 # a top-level operator of a module: at the start of a line, its name, its parameters if any, then ==
 OPERATOR = re.compile(r"^([A-Za-z_]\w*)\s*(\([^)]*\))?\s*==", re.M)
@@ -74,6 +76,8 @@ def main(logs):
             continue
         for place in code.split(" ; "):
             path, _, symbol = place.partition(":")
+            if path.startswith(PUSHING):
+                errors.append(f"code.tsv:{i}: {name}: {path} is pushing's, not the core's")
             p = ROOT / path
             if not p.is_file():
                 errors.append(f"code.tsv:{i}: {name}: no file {path}")

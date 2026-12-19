@@ -15,16 +15,15 @@
 #include "protocol/link.h"
 #include "protocol/node/delivery/bulk_pulling.h"
 #include "protocol/node/delivery/pull_timing.h"
-#include "protocol/node/delivery/pushing.h"
 
 namespace protocol {
 
 class Pulling {
 public:
-	Pulling(const NodeContext &node, const Link &link, NodeCounts &counts, NodeLog &log, Transport &transport, Pushing &pushing,
-		BulkPulling &bulk, const Downlink &down, const PullTiming &timing)
-		: node(node), link(link), counts(counts), log(log), transport(transport), pushing(pushing), bulk(bulk), down(down),
-		  timing(timing)
+	Pulling(const NodeContext &node, const Link &link, NodeCounts &counts, NodeLog &log, Transport &transport,
+		BulkPulling &bulk, const Downlink &down, const PullTiming &timing, const Pushes &pushes)
+		: node(node), link(link), counts(counts), log(log), transport(transport), bulk(bulk), down(down),
+		  timing(timing), pushes(pushes)
 	{
 	}
 
@@ -60,10 +59,10 @@ private:
 	NodeCounts &counts;
 	NodeLog &log;
 	Transport &transport;
-	Pushing &pushing;		// with_parity: what a node pushes with its parity
 	BulkPulling &bulk;		// a checkpoint waited for: whom it is asked of, and a lost value of it
 	const Downlink &down;		// this node's link down: whether the missing timeout passed
 	const PullTiming &timing;	// when a value is pulled: the evidence of it
+	const Pushes &pushes;		// what should have come unasked: missed, or its repair coming; whose link up is busy pushing
 };
 
 }	// namespace protocol

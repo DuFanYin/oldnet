@@ -10,7 +10,7 @@ using namespace protocol;
 // KV cache takes nothing. Its record says which checkpoints its storage holds, and whether written.
 TEST(checkpoint_sources)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -133,7 +133,7 @@ TEST(first_step_while_loading)
 {
 	for (int mode = 0; mode < 4; mode++) {	// whole or in slices (mode & 1); nobody holds it, or node 0 does (mode & 2)
 		const bool sliced = mode & 1, held = mode & 2;
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		if (sliced)
 			set.slices_save_ms = -1000;	// in slices whatever they save
@@ -229,7 +229,7 @@ TEST(first_step_while_loading)
 // after the start is made again in the new attempt), but the tokens
 TEST(old_attempt_values)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0, with shard 1
@@ -278,7 +278,7 @@ TEST(old_attempt_values)
 // when the node comes to the step again once the completed checkpoint is beyond it (Where)
 TEST(checkpoint_of_dropped_kv_cache)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -327,7 +327,7 @@ TEST(checkpoint_of_dropped_kv_cache)
 // and the node tells its coordinators it has it
 TEST(start_with_checkpoints)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Snapshot sv;

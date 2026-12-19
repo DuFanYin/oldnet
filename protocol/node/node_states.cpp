@@ -9,15 +9,13 @@
 #include <algorithm>
 #include <optional>
 
-#include "protocol/node/delivery/pushing_nodes.h"
-
 
 namespace protocol {
 
 // ---- In flight
 
 // Read: sent to each node that pulled it meanwhile, the pieces it wants, the way its pull came (as an answer given at
-// once: through the node that passed the pull on), a pushing node's copy (Where), and started from if it is still the
+// once: through the node that passed the pull on), this node's copies (Where), and started from if it is still the
 // one this node would start from. One that could not be read, or that is not whole, is forgotten (a pull of it is then
 // told it is not here): kept, it would be started from and pulled again and again, and the node's record would say it
 // can progress all along.
@@ -45,7 +43,7 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int3
 			for (const PullItem &w : ws)
 				pull_serving.answer_checkpoint(h, q, step, k, data, w);
 		for (int x : rd->push)
-			pushing_.push_copy(c, n, x, data);
+			checkpoint_copies_.send_one(c, n, x, data);
 		transport_.pace();
 	}
 	if (rd->start && q == assignment_.shard() && assignment_.context().ready) {
@@ -65,9 +63,9 @@ void Node::checkpoint_written(uint64_t t, uint32_t request_id, int32_t q, int32_
 	checkpoints_.written(request_id, q, step);
 }
 
-// The snapshot for a checkpoint is in: kept here, and sent by the shard's pushing node of its output (Pushing) to the nodes
-// off the shard that store it by the layout (each its own copy, the storage takes the checkpoint itself), in pieces,
-// behind everything else this node sends (In flight), the copies in the order begun (Pushing::push_copies)
+// The snapshot for a checkpoint is in: kept here, and sent by the shard's node that sends its copies (CheckpointCopies) to
+// the nodes off the shard that store it by the layout (each its own copy, the storage takes the checkpoint itself), in
+// pieces, behind everything else this node sends (In flight), the copies in the order begun (CheckpointCopies::send)
 void Node::checkpoint_ready(NodeRequest &c, std::vector<char> &&blob)
 {
 	const int32_t step = c.kv_cache.done();
@@ -77,17 +75,12 @@ void Node::checkpoint_ready(NodeRequest &c, std::vector<char> &&blob)
 	if (checkpoints_.has(c.id, assignment_.shard(), step))
 		return;
 	std::vector<char> data = pack_snapshot(kv_cache_chain_.kv_cache_of(c, std::move(blob)));
-	const bool pushes = set.pushing_nodes > 0 && pushes_here(c, id, true, assignment_.context());
-	const std::pair<uint32_t, ValueName> b{ c.id, ValueName{ v_checkpoint, 0, assignment_.shard(), step } };
-	if (pushes)	// its bytes for a copy begun now and the pieces its taker asks
-		transport_.up.hold_given(b.first, b.second, std::make_shared<const std::vector<char>>(data));
+	const ValueName n{ v_checkpoint, 0, assignment_.shard(), step };
+	const bool copies = checkpoint_copies_.hold(c, n, data);	// its bytes for a copy begun now and the pieces its taker asks
 	if (checkpoints_.save(c.id, assignment_.shard(), step, std::move(data)))
 		log.transition("Save", c.id, c.attempt, "shard={} step={} from={}", assignment_.shard(), step, id);
-	if (!pushes)
-		return;
-	pushing_.push_copies(c);
-	if (!c.replication.copying(step))
-		transport_.up.forget(b.first, b.second);	// read again when its turn comes
+	if (copies)
+		checkpoint_copies_.saved(c, n);
 }
 
 // A checkpoint came, or a piece of one: pushed to this node as a storage location of the shard, or the answer to its pull. Kept

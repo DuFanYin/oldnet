@@ -213,15 +213,17 @@ UdpBuffers udp_bufs(const Layout &layout, const Link &link, const Settings &set,
 		      sum = sum_token && layout.P > 1 ? (int64_t)pieces_in(C * sum_token, D) : 0,
 		      per_shard = (layout.N + layout.S - 1) / std::max(layout.S, 1);	// the nodes of a shard
 	// the head's: the most shards a partner gives the best of (rank 0's stages: G - 1 over P, rounded up, of P
-	// shards each); on the last stage's multicast socket the others' partial sums, of 8 bytes for each of its
-	// rows' best and its stages' shards', on another stage's the head's input
+	// shards each); on the last stage the others' partial sums, of 8 bytes for each of its rows' best and its stages'
+	// shards', on another stage the head's input
 	const int64_t served = (int64_t)layout.head_served(layout.shard(layout.G - 1, 0)).size(),
-		      head = std::max<int64_t>((layout.P - 1) * (int64_t)pieces_in(8 * (size_t)(1 + served), D),
-					       head_token ? (int64_t)pieces_in(head_token, D) : 0);
+		      head = layout.S > 1 ? std::max<int64_t>((layout.P - 1) * (int64_t)pieces_in(8 * (size_t)(1 + served), D),
+							      head_token ? (int64_t)pieces_in(head_token, D) : 0)
+				       : 0;
+	// in: what the stage before hands on, the head's, and the other P - 1 shards' partial sums; out: what this one hands
+	// on and its partial sum, each to every node of the shards that take it
 	UdpBuffers b;
-	b.in = (hand + served + small_datagrams) * datagram_charge;
-	b.out = (per_shard * hand + sum + small_datagrams) * datagram_charge;
-	b.multicast = layout.S > 1 ? ((layout.P - 1) * sum + head + small_datagrams) * datagram_charge : 0;
+	b.in = (hand + served + (layout.P - 1) * sum + head + small_datagrams) * datagram_charge;
+	b.out = (per_shard * (hand + (layout.P - 1) * sum) + small_datagrams) * datagram_charge;
 	return b;
 }
 
@@ -271,7 +273,7 @@ std::string udp_bufs_short(const UdpBuffers &b)
 	const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return std::format("cannot make a UDP socket: {}", strerror(errno));
-	std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, std::max(b.in, b.multicast), b.max.rmem);
+	std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.in, b.max.rmem);
 	if (why.empty())
 		why = udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem);
 	close(fd);
@@ -372,33 +374,6 @@ std::string ipv4_text(uint32_t bits)
 	a.s_addr = bits;
 	char s[INET_ADDRSTRLEN];
 	return inet_ntop(AF_INET, &a, s, sizeof(s)) ? s : "";
-}
-
-int multicast_rx(const std::string &group, int port, const std::string &if_ip, const UdpBuffers &b)
-{
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	int one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	sockaddr_in a = must_addr(group, port);
-	ip_mreq mr{};
-	mr.imr_multiaddr = a.sin_addr;
-	mr.imr_interface = must_addr(if_ip, 0).sin_addr;
-	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0 ||
-	    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) != 0)
-		throw std::system_error(errno, std::generic_category(), std::format("cannot receive multicast {}:{} on {}", group, port, if_ip));
-	if (const std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.multicast, b.max.rmem); !why.empty())
-		throw std::runtime_error(why);
-	return fd;
-}
-
-void multicast_setup(int fd, const std::string &if_ip, int ttl, bool loop)
-{
-	in_addr ifa = must_addr(if_ip, 0).sin_addr;
-	unsigned char t = (unsigned char)ttl, l = loop ? 1 : 0;
-	if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &ifa, sizeof(ifa)) != 0 ||
-	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &t, sizeof(t)) != 0 ||
-	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &l, sizeof(l)) != 0)
-		throw std::system_error(errno, std::generic_category(), std::format("cannot send multicast from {}", if_ip));
 }
 
 }	// namespace runtime

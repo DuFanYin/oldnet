@@ -80,9 +80,21 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	const LayerWeights &l = s.m.L[p.il];
 	const int E = s.E, HC = s.HC, T = s.T;
 	const int64_t n_expert = s.hp.n_expert, embd_lo = s.m.shard.embd_lo;	// this node's share of n_embd
-	// floats a token of in_cur, the value of the all-reduce before it (a piece that calls it has one of its own, and
-	// the subgraph before it one too)
+	// floats a token of in_cur, the value of the all-reduce before it (a subgraph that calls it follows one)
 	auto before = [&] { return s.plan.allreduces.at(p.ar_number - 1).value(s.plan.P); };
+	// the layer's residual streams its attention takes: as it opens (the PLE layer whole on them, if it is inline), or
+	// the PLE layer's rest on them, of its all-reduce's sum: the value [n_embd, T], then the key's sums [2 hc, T]
+	auto streams = [&] {
+		if (p.opens) {
+			ggml_tensor *r = opening(bd, s, p.il);
+			return p.ple_inline ? ple(bd, s, l, r) : r;
+		}
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, before() * T);
+		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
+		ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
+						 ggml_row_size(in->type, (int64_t)E * T));
+		return g.ple_rest(l, s.kv, value, g.ple_score(sums), bd.carried(c_res), bd.b.stores);
+	};
 	switch (p.kind) {
 	case SubgraphKind::ple: {
 		ggml_tensor *r = opening(bd, s, p.il);
@@ -93,25 +105,21 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		break;
 	}
 	case SubgraphKind::attn_mix: {
-		ggml_tensor *r;
-		if (!p.opens) {		// the PLE layer's rest, of the sum: the value [n_embd, T], then the key's sums [2 hc, T]
-			ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, before() * T);
-			ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
-			ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
-							 ggml_row_size(in->type, (int64_t)E * T));
-			r = g.ple_rest(l, s.kv, value, g.ple_score(sums), bd.carried(c_res), bd.b.stores);
-		} else {
-			r = opening(bd, s, p.il);
-			if (p.ple_inline)
-				r = ple(bd, s, l, r);
-		}
+		ggml_tensor *r = streams();
 		bd.out(g.hc_down(g.hc_norm(r, l.hc_attn_norm), l.hc_attn_down_inject, embd_lo));
 		bd.carry(c_res, r);
 		break;
 	}
 	case SubgraphKind::attn_in: {
-		ModelOps::Mix mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
-				     l.hc_attn_up, true, true, -1, embd_lo);
+		ModelOps::Mix mix;
+		if (s.plan.splits.mixes)	// of this node's share, of the projection down's sum
+			mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
+				      l.hc_attn_up, true, true, -1, embd_lo);
+		else {
+			ggml_tensor *r = streams();
+			mix = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
+			bd.carry(c_res, r);
+		}
 		bd.out(mix.cur);
 		bd.carry(c_inj, mix.inject);
 		break;
@@ -126,8 +134,15 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		break;
 	}
 	case SubgraphKind::ffn_in: {
-		ModelOps::Mix fm = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_ffn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
-				    l.hc_ffn_up, true, true, p.il, embd_lo);
+		ModelOps::Mix fm;
+		if (s.plan.splits.mixes)	// as the attention's
+			fm = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_ffn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
+				     l.hc_ffn_up, true, true, p.il, embd_lo);
+		else {
+			ggml_tensor *rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
+			fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, p.il);
+			bd.carry(c_res, rb);
+		}
 		bd.out(fm.cur);
 		bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 		bd.carry(c_finj, fm.inject);

@@ -1,10 +1,11 @@
-// The simulation's fake network (docs/simulation.md): nodes on access switches under a core switch, each device's
-// coordinator endpoint beside its node, the requesters off the core. A message takes the links' delays and its bytes'
-// serialisation on each link it crosses, queued behind those before it on its sender's link up and its receiver's
-// link down. Reliable messages go as the runtime's do (runtime/endpoint.h): a connection to each endpoint, in order,
-// what it holds lost when it fails or is reset; datagrams are dropped while there is no path, and lost at random at
-// `loss`. Its faults: a switch down, and cuts between sets of devices and requesters. The hosts on it
-// (EndpointProcesses) say whether a process has started.
+// The simulation's fake network (docs/simulation.md): a wide-area network the devices are spread over, each device's
+// coordinator endpoint beside its node, each requester a device of its own. Every device reaches every other directly
+// through its access link: a message leaves its sender's link up at its rate, queued behind those before it, crosses the
+// network in the one-way delay and a jitter, and comes in through its receiver's link down at its rate, queued behind
+// those that came before it. Reliable messages go as the runtime's do (runtime/endpoint.h): a connection to each
+// endpoint, in order, what it holds lost when it fails or is reset; datagrams are dropped while there is no path, and
+// lost as the sender's link up loses packets, at random or in runs. Its faults: cuts between sets of devices and
+// requesters. The hosts on it (EndpointProcesses) say whether a process has started.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -32,15 +33,21 @@ namespace simulator {
 // is out), the window halved after a loss, the resent segments' own time on the links.
 uint64_t tcp_late(const std::vector<int> &lost, uint64_t seg, uint64_t rtt, uint64_t rto);
 
+// The network: by default the one the nodes are made for (a node's link 20 Mbit up and 100 down, 20 ms one way between
+// any two), without loss (a run gives it, as a fault)
 struct NetConfig {
-	double delay_ms = 0.2;		// one-way, per link
-	double rate_mbit = 100;		// a node's link to its access switch, each way
-	double core_mbit = 1000;	// an access switch's link to the core switch, each way
-	double loss = 0;		// IP packets lost at random: a datagram larger than one goes in fragments of
-					// mtu - 20 bytes, and is lost when one of them is; a connection's message goes in
-					// segments of mtu - 52 bytes, each resent as TCP does (tcp_late), the message late
+	double delay_ms = 20;		// one way, between any two devices
+	double jitter_ms = 2;		// a message takes this much longer on average: from 0 to twice it, at random
+	double up_mbit = 20;		// a device's link up
+	double down_mbit = 100;		// ... and down
+	// The IP packets a device's link up loses, of every packet it sends: `loss` of them, each on its own (burst 1 or
+	// less), or in runs of `burst` on average (Gilbert's model: a bad state loses every packet, a good one none). A
+	// datagram larger than a packet goes in fragments of mtu - 20 bytes, and is lost when one of them is; a connection's
+	// message goes in segments of mtu - 52 bytes, each resent as TCP does (tcp_late), the message late, a resend lost
+	// at `loss` on its own
+	double loss = 0;
+	double burst = 1;
 	int mtu = 1500;
-	double jitter = 0;		// a message takes up to this fraction longer, at random
 	double tcp_timeout_s = protocol::tcp_user_timeout_s;	// a connection whose path is broken this long is reset
 	double connect_s = protocol::connect_timeout_s;		// a connect gives up after this long; sends this long after are lost
 	double dup = 0;			// datagrams delivered twice, at random
@@ -71,7 +78,7 @@ struct FakeNetwork {
 	const NetConfig cfg;
 
 	// the endpoints (Layout::is_node): the nodes, the coordinators their devices hold, then the requesters (requester i is
-	// endpoint 2N + i); the device of each but a requester (its own), whose link and switch it has
+	// endpoint 2N + i); the device of each but a requester (its own), whose link it has
 	void add_requester() { requesters++; }
 	bool is_node(int e) const { return layout.is_node(e); }
 	bool is_endpoint(int e) const { return e >= 0 && e < 2 * layout.N + requesters; }
@@ -82,14 +89,10 @@ struct FakeNetwork {
 	void send(int from, int to, protocol::Msg &&m, bool reliable);
 	// Datagrams one after another from one endpoint to another (a value's pieces): each lost on its own, as one
 	// sent alone is; the others go in bundles of at most bundle_bytes bytes of data, a bundle through the network as one
-	// datagram of their bytes and headers (store-and-forward), its pieces handed in order when it comes. A bundle is
-	// what a multicast datagram was before values went in pieces of one packet: the events stay as many.
+	// datagram of their bytes and headers (store-and-forward), its pieces handed in order when it comes: fewer events
+	// than a piece each.
 	static constexpr size_t bundle_bytes = 60000;
 	void send_datagrams(int from, int to, std::vector<protocol::Msg> &&ms);
-	// to the members of a multicast group (the hosts know who joined it): the switch copies it, so it leaves the
-	// sender's link up once; multicasts: a value's pieces, in bundles (send_datagrams)
-	void multicast(int from, const std::vector<int> &group, protocol::Msg &&m);
-	void multicasts(int from, const std::vector<int> &group, std::vector<protocol::Msg> &&ms);
 	// a shard fetched: its bytes from one node to another, sharing the links it crosses with the other fetches;
 	// done(false) when its path stays broken for the connection timeout, or when wanted() says it is not (looked
 	// at whenever the fetches change, and at wanted_changed())
@@ -97,8 +100,6 @@ struct FakeNetwork {
 	void wanted_changed();
 
 	// its faults (the hosts' power apart), each logged; after any change in who reaches whom, paths_changed
-	void set_rack_down(int d, bool down);	// rack d's access switch
-	void set_core(bool down);
 	int add_cut(std::set<int> a, std::set<int> b, bool oneway = false);	// b empty: a from everything else
 	void remove_cut(int id);
 	void process_ended(int n);		// a node's process went: its connections go with it, and what they held
@@ -118,8 +119,8 @@ struct FakeNetwork {
 	// b's bit when a reaches b)
 	bool reach(int a, int b) const;
 	std::vector<std::vector<uint64_t>> reach_sets() const;
-	// a message's trip from a to b with nothing else on the links (what a round trip, a handshake and the jitter
-	// are reckoned from)
+	// a message's trip from a to b with nothing else on the links and no jitter (what a round trip and a handshake are
+	// reckoned from)
 	uint64_t latency(int a, int b, size_t bytes) const;
 	// who talks to whom (both running, a connection between them), and when that last changed (0: never)
 	bool talks(int a, int b) const;
@@ -138,11 +139,14 @@ private:
 	const uint64_t seed;
 	int requesters = 0;
 	// a stream of draws for each sending endpoint, from the seed: one more draw of one endpoint's does not move the
-	// others'. Connections' losses (tcp_repair) draw from a stream of their own, and only with loss: a run without
-	// loss is as before, and one with loss draws its datagrams' fates as before.
-	std::vector<Rng> rng_net, rng_tcp;
+	// others'. Its link up's packets lost draw from a stream of their own (lost), a connection's resends too
+	// (tcp_repair), and only with loss: a run without loss draws as one with no loss at all.
+	std::vector<Rng> rng_net, rng_loss, rng_tcp;
+	std::vector<char> bad;		// by sending endpoint: its link up in the bad state (Gilbert's model)
 	Rng &net_rng(int endpoint);
+	Rng &loss_rng(int endpoint);
 	Rng &tcp_rng(int endpoint);
+	bool lost(int from);		// an IP packet endpoint `from` sends, lost (NetConfig::loss, burst)
 
 	struct NetCut {
 		std::set<int> a, b;
@@ -156,17 +160,16 @@ private:
 		uint64_t broken = 0;		// UP: since when its path does not work (0: it works)
 		uint64_t generation = 0;	// its deliveries: those of one replaced do nothing
 		uint64_t last = 0;		// the latest arrival it has given
-		// when the last of its messages in flight reaches the receiver's switch (a
-		// connection's segments stay in order on the way, as one flow's packets do: a message does not
-		// pass the larger one before it, which the core's store-and-forward of whole messages would let it)
-		uint64_t at_switch = 0;
-		uint64_t seq = 0;		// its messages numbered (which one reached the switch)
+		// when the last of its messages in flight reaches the receiver's link down (a connection's segments stay
+		// in order on the way, as one flow's packets do: a message does not pass the larger one before it, which
+		// store-and-forward of whole messages would let it)
+		uint64_t at_down = 0;
+		uint64_t seq = 0;		// its messages numbered (which one reached the link down)
 		static constexpr uint64_t in_transit = UINT64_MAX;
 		struct MsgInTransit {
 			protocol::Msg m;
 			uint64_t t = 0;		// when it arrives (0: not in transit: the path is broken; in_transit: in
-						// transit, not yet at the receiver's switch)
-			uint64_t jitter = 0;	// added to when it arrives, drawn when it was sent
+						// transit, not yet at the receiver's link down)
 			uint64_t repair = 0;	// so is TCP's repair of its lost segments (tcp_repair)
 			uint64_t seq = 0;
 		};
@@ -184,15 +187,12 @@ private:
 	std::map<std::pair<int, int>, FakeConn> conns;	// by (sender, receiver)
 	std::map<uint64_t, FakeShardFetch> transfers;
 	uint64_t transfer_no = 0, flowed_at = 0, flow_gen = 0;
-	std::set<int> racks_down;
-	bool core_down = false;
 	std::map<int, NetCut> cuts;
 	int cut_no = 0;
-	std::map<int, uint64_t> up_free, down_free;	// by device: when its link is free
-	// by (sender, receiver): when its last datagram arrives (but those late or doubled on purpose): one path's
-	// queues keep the order its datagrams were sent in, jitter or not
+	std::map<int, uint64_t> up_free, down_free;	// by device: when its link up, and down, is free
+	// by (sender, receiver): when its last datagram reached the receiver's link down: one path's datagrams keep the order
+	// they were sent in, jitter or not (but those late or doubled on purpose)
 	std::map<std::pair<int, int>, uint64_t> path_last;
-	uint64_t mc_out = 0;		// a multicast being sent: when it left the sender's link up (once for all)
 	// who talks to whom, D x D over the devices (host_index: the nodes, then the requesters; a coordinator endpoint talks as
 	// its device does)
 	std::vector<char> reaches;
@@ -212,13 +212,14 @@ private:
 	// segments lost (NetConfig::loss), drawn (tcp_late; the timeout the kernel's least, 200 ms, or 3
 	// round trips if longer, srtt + 4 rttvar with rttvar srtt / 2)
 	uint64_t tcp_repair(int a, int b, size_t bytes);
-	// when a message sent at t0 reaches the receiver's access switch, out of the sender's
-	// link up (taken now, in the order of sending); then, at that time, via_switch hands it on, and down
-	// takes the receiver's link down for it from then: when it arrives
-	uint64_t to_switch(int a, int b, size_t bytes, uint64_t t0);
-	void via_switch(uint64_t t, std::function<void(uint64_t)> fn);
+	// when a message sent at t0 reaches the receiver's link down, out of the sender's link up (taken now, in the
+	// order of sending) and across the network in its delay (and a jitter, which the caller adds: jitter); then, at
+	// that time, at_down hands it on, and down takes the receiver's link down for it from then: when it arrives
+	uint64_t across(int a, size_t bytes, uint64_t t0);
+	uint64_t jitter(Rng &r) const;	// a message's on the network: 0 to twice jitter_ms, uniform
+	void at_down(uint64_t t, std::function<void(uint64_t)> fn);
 	uint64_t down(int b, size_t bytes, uint64_t t);
-	void reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t);
+	void reliable_at_down(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t);
 	void datagrams_go(int from, int to, std::vector<protocol::Msg> &&ms);	// ... a bundle, or one alone
 	bool may_send(int from, int to, const protocol::Msg &m);		// the checks of anything sent
 	void hand(int to, protocol::Msg &&m);			// a message that came, to the receiver's process if it has started

@@ -4,6 +4,8 @@
 //   --layerwise <dir>  the same, every layer alone on llama.cpp's input for it
 //   --private          load the weights as a node does (private memory) instead of mapping them
 //   --split P          every layer split over P nodes, as P threads
+//   --splits S         ... and of it besides the heads and experts: none (the default), mixes, ple or mixes,ple
+//                      (model/shard.h, Splits; a run's budget says its own)
 //   --gen <file>       the tokens a run of nodes must give: each --prompt cut into chunks of at most
 //                      --chunk-len tokens, then --n-gen generated, the prompts computed at once
 //   --reload           every node's state saved and taken on by a new one after every step
@@ -30,9 +32,9 @@ namespace experiments {
 [[noreturn]] static void usage()
 {
 	throw std::invalid_argument(
-		"usage: model-check --ref <dir> --model <model> [-t N] [--private] [--split P]\n"
-		"       model-check --layerwise <dir> --model <model> [-t N] [--private] [--split P]\n"
-		"       model-check --gen <file> --model <model> --split P --prompt <file>... [--chunk-len C] [--n-gen n] [-t N]\n"
+		"usage: model-check --ref <dir> --model <model> [-t N] [--private] [--split P [--splits S]]\n"
+		"       model-check --layerwise <dir> --model <model> [-t N] [--private] [--split P [--splits S]]\n"
+		"       model-check --gen <file> --model <model> --split P [--splits S] --prompt <file>... [--chunk-len C] [--n-gen n] [-t N]\n"
 		"                   [--reload] [--graph-cap MIB] [--yield N]");
 }
 
@@ -91,6 +93,12 @@ int main(int argc, char **argv) try
 			o.threads = atoi(argv[++i]);
 		else if (a == "--split")
 			o.split = atoi(argv[++i]);
+		else if (a == "--splits") {
+			const std::string v = argv[++i];
+			if (v != "none" && v != "mixes" && v != "ple" && v != "mixes,ple")
+				usage();
+			o.splits = { .mixes = v.starts_with("mixes"), .ple = v.ends_with("ple") };
+		}
 		else
 			usage();
 	}

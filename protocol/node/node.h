@@ -5,7 +5,7 @@
 // Safety rests on two facts alone: a value's name decides its bits, and the compute side takes a step's input only
 // on the KV cache before it. Whatever the rules do wrong costs time, never a wrong token.
 //
-// Node, below, is the core: it takes the events, orders each one's calls to the rules, and holds a request's life.
+// Node, below, is the loop: it takes the events, orders each one's calls to the rules, and holds a request's life.
 // Its files go by the kind of event: node.cpp (events in, the tick, a request's life), node_records.cpp (records
 // and assignments, the coordinator's role), node_values.cpp (values that come and are kept), node_compute.cpp (computing),
 // node_states.cpp (the KV cache chain: checkpoints and KV caches).
@@ -26,6 +26,7 @@
 #include "protocol/node/base/node_clock.h"
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/bulk_pulling.h"
+#include "protocol/node/delivery/checkpoint_copies.h"
 #include "protocol/node/request/coordinator_role.h"
 #include "protocol/node/step/computing.h"
 #include "protocol/node/delivery/node_request.h"
@@ -33,7 +34,7 @@
 #include "protocol/node/prompt_admission.h"
 #include "protocol/node/delivery/pull_serving.h"
 #include "protocol/node/delivery/pulling.h"
-#include "protocol/node/delivery/pushing.h"
+#include "protocol/node/pushing/pushing.h"
 #include "protocol/node/delivery/record_exchange.h"
 #include "protocol/node/kv_cache/kv_cache_chain.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
@@ -53,11 +54,12 @@ public:
 		  kv_cache_chain_(assignment_.context(), cmp, checkpoints_, log),
 		  computing_(assignment_.context(), link, cmp, counts_, log, [this] { measure(); }),
 		  coordinator_role_(assignment_.context(), link, assignment_),
-		  pushing_(assignment_.context(), link, net, counts_, transport_, checkpoints_, own_record_),
-		  pull_serving(assignment_.context(), link, counts_, transport_, checkpoints_, own_record_, pushing_, kv_cache_chain_),
-		  bulk_pulling_(assignment_.context(), link, counts_, log, transport_, checkpoints_, down_),
+		  pushing_(assignment_.context(), link, counts_, transport_),
+		  pull_serving(assignment_.context(), link, counts_, transport_, checkpoints_, own_record_, kv_cache_chain_, pushing_),
+		  checkpoint_copies_(assignment_.context(), counts_, transport_, checkpoints_),
+		  bulk_pulling_(assignment_.context(), link, counts_, log, transport_, checkpoints_, down_, pushing_),
 		  pull_timing_(assignment_.context(), pushing_),
-		  pulling_(assignment_.context(), link, counts_, log, transport_, pushing_, bulk_pulling_, down_, pull_timing_),
+		  pulling_(assignment_.context(), link, counts_, log, transport_, bulk_pulling_, down_, pull_timing_, pushing_),
 		  record_exchange_(layout, link, set, id, clock_, counts_, directory_, assignment_, own_record_, transport_, requests_)
 	{
 	}
@@ -100,13 +102,14 @@ public:
 	const int id;
 
 	// What the simulation and the runtime read of it: its things and its requests, read-only (each is written by its
-	// own methods, which the core and the rules alone call)
+	// own methods, which the loop and the rules alone call)
 	const std::map<uint32_t, NodeRequest> &requests() const { return requests_; }
 	const Assignment &assignment() const { return assignment_; }
 	const OwnRecord &own_record() const { return own_record_; }
 	const NodeCounts &counts() const { return counts_; }
 	const Directory &directory() const { return directory_; }
 	const StoredCheckpoints &checkpoints() const { return checkpoints_; }
+	const PullTiming &pull_timing() const { return pull_timing_; }
 	const PromptAdmission &admission() const { return admission_; }
 	const NodeClock &clock() const { return clock_; }
 
@@ -121,7 +124,7 @@ private:
 	NodeLog log;
 	NodeCounts counts_;
 	// The others' records: whom to ask and whom to tell, and whom a lost value waits for (lost: a node it does not
-	// have on a stage that can have the value is not waited for). Its records and its anti-entropy are the core's
+	// have on a stage that can have the value is not waited for). Its records and its anti-entropy are the loop's
 	// (node_records.cpp: learn, told)
 	Directory directory_;
 	Contacts contacts_;	// what this node heard from each node and coordinator, and sent it (Transport's)
@@ -132,12 +135,15 @@ private:
 	StoredCheckpoints checkpoints_;	// those its storage holds
 	OwnRecord own_record_;	// what it says of itself, told
 	PromptAdmission admission_{ requests_, set };	// prompts_at_once
-	// the rules, by layer: the KV cache chain, computing a step, the coordinator's role; getting there
+	// the rules, by layer: the KV cache chain, computing a step, the coordinator's role; pushing, an optimization, which
+	// the protocol's core knows only as Pushes, and getting there's rules (pushing built before them: a reference to it as
+	// Pushes is taken only once its construction has begun)
 	KvCacheChain kv_cache_chain_;
 	Computing computing_;
 	CoordinatorRole coordinator_role_;
 	Pushing pushing_;
 	PullServing pull_serving;
+	CheckpointCopies checkpoint_copies_;
 	BulkPulling bulk_pulling_;
 	PullTiming pull_timing_;
 	Pulling pulling_;
@@ -192,11 +198,12 @@ private:
 	void drop_values(NodeRequest &c);
 	void measure();
 
-	// ---- Computing (node_compute.cpp; the rules: Computing): the request that came; the next step begun; the
-	// all-reduce gathered, what is made here pushed as it is made; what it waits for looked at; the request the compute
-	// side gives back something of; a request given back where stage 0 has too many in their prompt at once
-	// (PromptAdmission); catching up begun
+	// ---- Computing (node_compute.cpp; the rules: Computing): the request that came; a value made here (pushed, then the
+	// nodes promised it told); the next step begun; the all-reduce gathered, what is made here pushed as it is made; what
+	// it waits for looked at; the request the compute side gives back something of; a request given back where stage 0
+	// has too many in their prompt at once (PromptAdmission); catching up begun
 	void request_in(NodeRequest &c, const Msg &m);
+	void value_made(NodeRequest &c, const ValueName &n);
 	void advance(NodeRequest &c);
 	void gather(NodeRequest &c);
 	void wait_for(NodeRequest &c);		// what it waits for (wanted), looked at; what is missing pulled, asked for when all made

@@ -53,15 +53,19 @@ TEST(give_by_piece)
 // A node asked about a value it makes and has not made yet, in flight to it (its KV cache able to progress, at the step before),
 // tells the asker when it has made it (promise): the value when asked for it (PullMode::ask) and it fits a datagram (how 0),
 // else that it has it (how 1: asked only to say; how 3: larger than a datagram); nothing when its push went to the asker
-// (how 2: node 5 the pushing node, node 1 unable to progress; the push its one datagram, once). Node 5 (shard 1) computes step 0;
+// (how 2: node 5 and node 4 one group, nodes 1 and 0 unable to progress; the push its one datagram, twice: its copy
+// too, at the end of its run, its shard having no other node in groups). Node 5 (shard 1) computes step 0;
 // node 4 asks about shard 1's partial sum of all-reduce 0. A question about a value of a step beyond the next is no
 // promise.
 TEST(promise)
 {
 	for (int how : { 0, 1, 2, 3 }) {
 		TestBed b(5);
-		if (how == 2)
+		if (how == 2) {		// pushing by the groups, to the nodes of the stage ready in its directory: node 4 its group's
 			b.told(1, 1, false);
+			b.told(0, 0, false);
+			b.told(4, 4 % b.layout.S, true);
+		}
 		const NodeRequest &c = b.c();
 		Node &n = *b.n;
 		const ValueName a{ v_partial, 0, 1, 0 }, far{ v_partial, 0, 1, 1 };
@@ -73,25 +77,22 @@ TEST(promise)
 		int values = 0;
 		for (const auto &[x, m] : b.io.out)
 			values += x == 4 && m.h.type == MsgKind::value && name_of(m.h) == a;
-		for (const Msg &m : b.io.mc)
-			values += m.h.type == MsgKind::value && name_of(m.h) == a;
 		const std::vector<ValueName> said = said_to(b.io, 4);
 		const bool have = std::count(said.begin(), said.end(), ValueName{ (uint8_t)(v_partial | name_have), 0, 1, 0 }) == 1;
 		CHECK(promised_to(c, a).empty() && n.counts().promises_fulfilled == (how == 2 ? 0u : 1u));
-		CHECK(values == (how == 0 || how == 2 ? 1 : 0) && have == (how == 1 || how == 3));
+		CHECK(values == (how == 0 ? 1 : how == 2 ? 2 : 0) && have == (how == 1 || how == 3));
 	}
 }
 
 TEST(answer_one_relay)
 {
-	// the one order (protocol/order.h): those there first, then by evidence, then near, then not busy, then round
-	// from where the asker starts for the thing
+	// the one order (protocol/order.h): those there first, then by evidence, then not busy, then round from where the
+	// asker starts for the thing
 	std::vector<int> v = ask_order({ 9, 3, 5, 7, 11, 13 }, 16, 0, [](int x) { return x != 3; }, [](int x) { return x == 7 ? 2 : x == 5 ? 1 : 0; },
-				       [](int x) { return x == 13; }, [](int x) { return x == 11; });
-	CHECK(v == (std::vector<int>{ 7, 5, 13, 9, 11, 3 }));
+				       [](int x) { return x == 11; });
+	CHECK(v == (std::vector<int>{ 7, 5, 9, 13, 11, 3 }));
 	auto plain = [](std::vector<int> v, uint64_t start) {
-		return ask_order(std::move(v), 10, start, [](int) { return true; }, [](int) { return 0; }, [](int) { return false; },
-				 [](int) { return false; });
+		return ask_order(std::move(v), 10, start, [](int) { return true; }, [](int) { return 0; }, [](int) { return false; });
 	};
 	CHECK(plain({ 1, 4, 6, 9 }, 5) == (std::vector<int>{ 6, 9, 1, 4 }) && plain({ 1, 4, 6, 9 }, 15) == plain({ 1, 4, 6, 9 }, 5));
 	{	// a thing's start is fixed by the asker and the thing; askers start apart
@@ -175,7 +176,7 @@ TEST(answer_one_relay)
 // here. Node 4 on shard 0.
 TEST(kv_cache_paced)
 {
-	Layout layout = ring_layout(2, 2, 12, 2, 0);
+	Layout layout = ring_layout(2, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);
@@ -188,9 +189,16 @@ TEST(kv_cache_paced)
 	const NodeRequest &c = n.requests().at(1);
 	CHECK(c.kv_cache.held() && can_progress(n, c) && c.computing.on());
 	uint64_t t = 3 * S;
-	// its link up busy for 200 ms more, as it reckons: what it sent before, its partial sum of step 0 (2.5 MB at 100
-	// Mbit/s) to its stage
-	n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, std::vector<char>(2500000, 1));
+	// its link up busy for 200 ms more, as it reckons: what it sent before, its partial sum of step 0 (500 KB at 20
+	// Mbit/s) to its stage, to node 5 of shard 1, the one node ready there it has heard of
+	NodeRecord r;
+	r.shard = 1;
+	r.ready = true;
+	r.version = 1u << 20;
+	r.counter = 1;
+	r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
+	n.message(t, record_msg(r, 5));
+	n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, std::vector<char>(500000, 1));
 	// then between steps, after step 2 (how it got there is not what this test is about): node 0, of its shard, gives it
 	// its KV cache
 	n.message(t, kv_cache_from(0, 0, make_attempt(1, -1), 2, Snapshot{ 1, 7, 3, {} }));
@@ -222,7 +230,7 @@ TEST(kv_cache_paced)
 	for (const auto &[x, m] : io.out) {
 		pieces += m.h.type == MsgKind::kv_cache && !m.data.empty();
 		word += x == 8 && m.h.type == MsgKind::kv_cache && m.data.empty() && name_of(m.h) == z &&
-			t + ns_per_ms + (uint64_t)m.h.aux * ns_per_ms > busy + (uint64_t)b * default_link.ns((size_t)default_link.datagram_max);
+			t + ns_per_ms + (uint64_t)m.h.aux * ns_per_ms > busy + (uint64_t)b * default_link.up_ns((size_t)default_link.datagram_max);
 	}
 	CHECK(pieces == 0 && word == 1 && b > 1 && total > b);
 	// asked again meanwhile: not snapped again, said to be in flight
@@ -271,11 +279,11 @@ TEST(kv_cache_paced)
 		}
 		return k;
 	};
-	const uint64_t piece = default_link.ns((size_t)default_link.datagram_max);	// a piece's time on the link
+	const uint64_t piece = default_link.up_ns((size_t)default_link.datagram_max);	// a piece's time on the link
 	const uint64_t left = busy + (uint64_t)b * piece;	// when its first pieces have left the link up
 	io.out.clear();
 	io.wakes.clear();
-	const std::vector<int> window{ 2, b, b + 1, b + 2 };
+	const std::vector<int> window{ 0, b, b + 1, b + 2 };
 	pull(left - 1, window);
 	CHECK(said(name_in_flight) == 0 && said(0) == 0 && sent().empty() && io.wakes.size() == 1 && io.wakes.back() >= left);
 	woken_while_asked(n, io);

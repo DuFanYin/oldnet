@@ -8,7 +8,7 @@ using namespace protocol;
 // its sum back
 TEST(sum_while_adding)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.slices_save_ms = 1e9;	// partial sums whole
 	FakeIo io;
@@ -51,7 +51,7 @@ TEST(steps_again)
 {
 	const std::vector<bool> want = { true, false, false, false, true, false };
 	CHECK(RequestSteps(25, 8).M() == 4 && RequestSteps(25, 8).T(2) == 7);
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.chunks_in_flight = 4;	// the last stage tells stage 0 nothing here: all four chunks in flight
 	FakeIo io, io1;
@@ -113,7 +113,7 @@ TEST(steps_again)
 // to be pulled again; not logged on every tick
 TEST(wrong_input_dropped)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 6, io, io, io, io);	// shard 2: stage 1

@@ -9,7 +9,7 @@
 namespace protocol {
 
 // Pushing to the late (LateReceivers): the nodes and coordinators that waited for a value this node made long ago and had
-// none of it (the pushes do not reach them), and until when this node pushes to them too (PullServing::late weighs the
+// none of it (the pushes do not reach them), and until when this node pushes to them too (Pushing::pulled weighs the
 // evidence).
 class LateReceivers {
 public:

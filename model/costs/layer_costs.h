@@ -1,13 +1,15 @@
 // What a node of a layout holds of the model, by layer, and the division of the layers among the stages by it. A
 // node holds its share of its stage's layers (split_ranges), its shard's rows of the head, a request's state of those
 // layers, a step's graphs (graph_sizes.h) and, while it loads, the loader's buffers; the tables are in its storage.
-// divide_layers divides the layers so that a prompt goes as fast as it can within a node's memory; the runtime
+// divide_layers divides the layers so that a prompt goes as fast as it can within a node's memory, its time reckoned by
+// the device's memory and the network (splits.h, which also chooses what of a layer is split); the runtime
 // (runtime/node/budget.h) and model-info take it from here.
 #pragma once
 #include <cstdint>
 #include <vector>
 
 #include "model/costs/graph_sizes.h"
+#include "model/costs/splits.h"
 #include "model/gguf_model.h"
 #include "model/model.h"
 #include "model/weights.h"
@@ -15,7 +17,7 @@
 namespace model {
 
 // What one of P nodes holds of each layer and of the head, the most of the P ranks (of the head's rows, of the S
-// shards)
+// shards), split as chosen (choose_splits)
 struct ModelCosts {
 	struct CostItem {
 		uint64_t held = 0;	// weights in the node's memory
@@ -24,12 +26,14 @@ struct ModelCosts {
 					// n_expert of those (a node's share of a token's experts, on average)
 		uint64_t kv_cache = 0;	// a request's KV cache, of the context the costs are for
 		bool attention = false;	// an attention layer (not recurrent): its graphs differ with the cells it reads
-		int allreduces = 0;	// the all-reduces a step of it waits at (model/step/stage_plan.h; none with P = 1:
-					// a partial sum is the value)
+		double allreduce_ms = 0;	// what a step of a chunk of it waits at its all-reduces (model/step/stage_plan.h;
+						// none with P = 1: a partial sum is the value)
 		LoadBuffers load;	// the largest load buffers of its tensors (CPU_REPACK taken where it may go)
 	};
 	int P = 1, n_ctx = 0;
 	int tokens = 1;			// a step's most (a prompt's chunk: chunk_len)
+	Speeds speeds;			// what its times are reckoned by
+	Splits splits;			// what of a layer is split (choose_splits)
 	uint64_t sum_token = 0;		// the values a node sends: the mixer's or the experts' partial sum a token (n_embd
 					// floats; model/step/stage_plan.h: AllreduceSpec)
 	uint64_t sum_most_token = 0;	// ... a layer's largest all-reduce's value (the FFN's input: n_embd + n_expert floats)
@@ -56,9 +60,9 @@ struct ModelCosts {
 						// PLE layer
 	int n_layer() const { return (int)layer.size(); }
 };
-// of the model g's tensors, for P nodes a stage of S shards in all (G P) and a state of n_ctx positions; dies unless
-// the model splits so
-ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens);
+// of the model g's tensors, for P nodes a stage of S shards in all (G P) and a state of n_ctx positions, the times by v;
+// dies unless the model splits so
+ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, const Speeds &v);
 
 // What a node of a stage of layers [a, b) holds (its rows of the head, and the head's mix if b is the last layer's
 // end)
@@ -98,12 +102,13 @@ struct MemoryOverhead {
 };
 uint64_t node_peak(const StageCost &s, const MemoryOverhead &b);
 
-// G stages of contiguous layers, at least one each. Of the divisions whose heaviest node (node_peak) fits memory
-// (bytes), or with none given (0) or none fitting, of those whose heaviest node is as light as it can be: the
-// slowest stage's pace at a chunk (the all-reduces its chunk step waits at, CostItem::allreduces) as fast as it can
-// be; then the stage that reads most a token of a chunk reading as little as it can; then the heaviest node as light
-// as it can be; then those reads as even as they can be; then the one whose last stage begins earliest, then the
-// stage before it, and so on. Throws if G is not 1 to n_layer.
+// G stages of contiguous layers, at least one each, split as c is. Of the divisions whose heaviest node (node_peak)
+// fits memory (bytes), or with none given (0) or none fitting, of those whose heaviest node is as light as it can be:
+// the slowest stage's pace at a chunk (what its memory takes to read what a chunk reads a token, and what its step
+// waits at the all-reduces, CostItem::allreduce_ms) as fast as it can be; then the stage that reads most a token of a
+// chunk reading as little as it can; then the heaviest node as light as it can be; then those reads as even as they
+// can be; then the one whose last stage begins earliest, then the stage before it, and so on. Throws if G is not 1 to
+// n_layer.
 Stages divide_layers(const ModelCosts &c, int G, const MemoryOverhead &b, uint64_t memory = 0);
 
 }	// namespace model

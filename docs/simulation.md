@@ -6,12 +6,11 @@
 
 **What is simulated:**
 
-- **The network.** Links have a delay and a rate, and they queue: a message waits on its sender's outgoing link behind what was sent before it, and on its receiver's incoming link behind what reached the receiver's switch before it, as a switch serves a port. Without queues, a node could send a whole checkpoint and a value at once, each at full rate, and the results about checkpoints would not hold.
+- **The network.** A wide-area network: each node reaches every other directly, through its own access link (`simulator/cluster/fake_network.h`). A message leaves its sender's link up at its rate (20 Mbit/s by default), queued behind what the sender sent before it; crosses the network in the one-way delay (20 ms) and a jitter (2 ms on average, from 0 to twice it, at random); and comes in through its receiver's link down at its rate (100 Mbit/s), queued behind what came to the receiver before it. Without queues, a node could send a whole checkpoint and a value at once, each at full rate, and the results about checkpoints would not hold.
   - **TCP connections** behave as in the real system: in order while they hold, losing what they hold when they break. With `--loss`, each segment is lost at that chance and resent as TCP does (after three later segments arrive, or after the retransmission timeout, 200 ms, doubled for each repeated loss), and the messages behind it wait.
-  - **Datagrams** can be lost, duplicated or delayed, and otherwise arrive in the order they were sent along one path. A value's pieces are lost one by one, but travel through the simulation in bundles of up to 60000 bytes, to save events.
-  - **Multicast** reaches only the nodes under the sender's access switch, since no switch routes it.
+  - **Datagrams** can be lost (each packet on its own, or in runs of `--burst` packets on average: Gilbert's model), duplicated or delayed, and otherwise arrive in the order they were sent along one path. A value's pieces are lost one by one, but travel through the simulation in bundles of up to 60000 bytes, to save events.
   - **Requesters' addresses.** A node can reach a requester only after it has learnt the requester's address, from a datagram of the requester's or from a message passed on by another node, as in the real system. A device's coordinator endpoint is known from the plan.
-  - **Shards** fetched from other nodes travel over the links they cross.
+  - **Shards** fetched from other nodes travel over the giver's link up and the taker's link down.
 - **The compute side.** A node has one CPU. A step is its all-reduces plus stretches of compute between them (`--step-ms` for a decode step). A step waiting at an all-reduce gives the CPU to another request's step, in the same order as the real system (fewer tokens first, then the lower request number). A node of a stage before the last computes its rows of the output head as a stretch of its own (12 ms). Answers reach the protocol a little later (`--cb-ms`).
 - **A node's one core.** The device's protocol and its kernel's network work share the core with the compute, as in the real system ([compute.md](compute.md#the-cores-network-work)): a message the protocol takes in costs 59.0 µs of the core, a datagram it sends 25.9 µs, a second of its life 6.6 ms (`--core-ns in,out,per_s`; `0,0,0` charges nothing). That work runs first come, first served and before the compute, which is pushed back by it (`Machine::core`, `device/core.h`); each event of a node's protocol (a message, a tick, a wake, an answer) begins once the work before it is done; what a node sends goes to the network once its core has sent its first datagram, and the link paces the rest. The coordinators a device holds share its core and its link with its node, as in the real system; requesters are not charged.
 - **A node's storage.** One for the device, everything that reads or writes it in turn, as in the real system ([compute.md](compute.md#storage)): its checkpoints written and read back; a shard loaded (`--load-ms`, all of it a read of the storage); the table rows a node of stage 0 reads from its own storage, or that the node it asks reads from its own (a read a row); both ends of a fetch, read at the source and written here a piece at a time as fast as the link alone would carry them, the fetch done once the network and the last write both are (`Machine::storage`, `device/storage.h`).
@@ -27,9 +26,9 @@ docker exec oldnet ./build/simulate --stages 3 --P 3 --replication 2 --spares 4 
 
 | | options |
 |---|---|
-| layout | `--stages`, `--P`, `--replication`, `--spares`, `--store`, `--rack-size D` (consecutive groups of D nodes, each under its own access switch: [protocol.md](protocol.md#racks); 0 for one rack) |
+| layout | `--stages`, `--P`, `--replication`, `--spares`, `--store` |
 | requests | `--requests`, `--stagger` (seconds between them), `--prompt` (tokens), `--n-gen` |
-| network | `--loss`, `--jitter`, `--dup P` (duplicated datagrams), `--late P` and `--late-s` (late datagrams), `--rate-mbit` (a node's link each way, default 100) |
+| network | `--loss` (the share of IP packets lost), `--burst` (in runs this long on average), `--delay-ms` (one way, default 20), `--jitter-ms` (default 2), `--dup P` (duplicated datagrams), `--late P` and `--late-s` (late datagrams), `--up-mbit` and `--down-mbit` (a node's link up and down, default 20 and 100) |
 | compute side | `--step-ms`, `--allreduces` (per step), `--own-bytes` (the part of a partial sum that is the node's own share), `--cb-ms`, `--late-cb P`, `--mem-mb` (a node over this much memory goes off), `--mem-gbs` (the device's memory bandwidth, default 0.5), `--load-ms`, `--fetch-ms`, `--storage-mbs` (default 20) and `--storage-ms` (default 0.5), `--core-ns in,out,per_s` (a node's core, above), `--slow N` (node N computes slower), `--cold` (every node starts with empty memory), `--tiny-kv-caches` |
 | the run | `--seed`, `--seconds` (the longest the run goes on; by default derived from the run's faults and the oracle's times), `--settle`, `--verbose` (every node's log, in virtual time), `--trace FILE` (every transition of the nodes' and coordinators' state, one line each, appended to FILE: see below), `--no-checks` (the nodes' invariants not checked), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--no-oracle`, `--done-at-once` |
 
@@ -43,7 +42,6 @@ Faults (`--fault`, any number of them):
 | `cut:SET@T1-T2` | SET is cut off from everything else (no T2: for good) |
 | `cut:SET\|SET@T1-T2` | the two sets are cut off from each other; both still reach the rest |
 | `oneway:SET\|SET@T1-T2` | what the first set sends the second is lost |
-| `rack:D@T1-T2`, `core@T1-T2` | rack D's access switch, or the core switch, goes down (`rack:D@T`: for good) |
 | `killrand:F@T` | a fraction F of the nodes, drawn from those still on |
 | `corrupt:NODES@T` | the nodes' KV caches are changed: the checks must catch it |
 | `wipe:NODES@T1-T2` | like `restart`, with their storage wiped: their incarnations and checkpoints are gone |
@@ -112,13 +110,13 @@ Four break something on purpose, and each must be reported: coordinators that ne
 
 `ctest` runs the scenarios as `simulation-suite`. Three more ctest targets:
 
-- `simulator-tests`, the simulator's unit tests (`tests/simulator/`): the simulated links on messages sent by hand, with no protocol running: ordering at switches, ordering on connections, the timing of pieces and bundles, the share of pieces that get through at 5% loss, and TCP's repair of lost segments (`tests/simulator/cluster/fake_network_test.cpp`); and the oracle's times (above).
+- `simulator-tests`, the simulator's unit tests (`tests/simulator/`): the simulated links on messages sent by hand, with no protocol running: ordering on links, ordering on connections, loss in runs, the timing of pieces and bundles, the share of pieces that get through at 5% loss, and TCP's repair of lost segments (`tests/simulator/cluster/fake_network_test.cpp`); and the oracle's times (above).
 - `simulation-any-location` is one run in which a node holds the only checkpoint of a shard it does not normally store, the completed checkpoint. Once the shard's nodes have failed, the new node finds the empty KV cache at a lost value, the coordinator recomputes from the completed checkpoint and tells the new node about that location, and the new node pulls the checkpoint from it.
 - `simulation-all-off` is one run with every feature that only saves time switched off ([protocol.md](protocol.md#settings)): nothing pushed, every value pulled, no slices, no parity, no partial sums kept before their all-reduce, no KV cache from another node of the shard, no question through a third node. Three stages of two shards, two nodes a shard, 1% loss, one node down for a while and another killed: the request must still end with the reference's tokens and every shard's KV cache bit for bit, only later. It is what shows that the rules are right without what makes them fast.
 
 ## The odds a layout survives
 
-How likely a layout is to survive losing some of its racks for good at once, with no protocol run, is the program `survival-odds --racks` (`experiments/predict/survival_odds.cpp`). That says what it takes to survive, not whether the protocol does; for that, run the protocol with `rack:D@T` faults.
+How likely a layout is to survive losing some of its nodes for good at once, with no protocol run, is the program `survival-odds` (`experiments/predict/survival_odds.cpp`). That says what it takes to survive, not whether the protocol does; for that, run the protocol with `kill` or `killrand` faults.
 
 ## Runs with faults drawn from the seed
 
@@ -132,13 +130,13 @@ docker exec oldnet ./build/simulate --random 50 --first 1 --hard --oneway --allr
 docker exec oldnet ./build/simulate --random 50 --first 5000 --chunks --oneway --allreduces 6
 ```
 
-`--random N` runs N seeds from `--first`, on 3 stages of 3 shards with two nodes each and 4 spare nodes unless told otherwise. Each seed draws its faults (nodes killed, restarted, stopped or cut off; switches down; half the racks lost for good when the rest still store every shard; nodes killed at random, as many as leave every shard a node and a stored copy) and the run's conditions (duplicated and late datagrams, late answers from the compute side, a memory limit, racks, a slow storage in about a third of the runs, and slices for every all-reduce that can have them in half of the runs).
+`--random N` runs N seeds from `--first`, on 3 stages of 3 shards with two nodes each and 4 spare nodes unless told otherwise. Each seed draws its faults (nodes killed, restarted, stopped or cut off; nodes killed at random, as many as leave every shard a node and a stored copy) and the run's conditions (duplicated and late datagrams, late answers from the compute side, a memory limit, packets lost in runs in a third of the runs, a slow storage in about a third of the runs, and slices for every all-reduce that can have them in half of the runs).
 
 The prediction, written before any run: every request finishes; no recomputation that was not needed; no node left behind; no assignment that took away a shard's last KV cache that can progress. The last lines give the seeds with a problem, the recomputations and why, the longest pauses, and how many runs had each fault and condition.
 
 | option | the runs |
 |---|---|
-| `--hard` | 5% loss, jitter, two slow nodes, and half the killed nodes come back |
+| `--hard` | 5% loss, a jitter of 10 ms, two slow nodes, and half the killed nodes come back |
 | `--long` | 160 tokens and 3–9 faults per run |
 | `--csever` | cuts between a coordinator and nodes too |
 | `--deleg` | the node of request 1's first coordinator cut off, for a while or for good: another takes the coordinator's role over |

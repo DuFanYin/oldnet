@@ -72,11 +72,11 @@ CheckpointReplication::Reviewed CheckpointReplication::review(uint32_t req, int3
 }
 
 // Whatever the pace of its checkpoints (taken every chunk, they come faster than one is copied: a copy begun to every
-// storage location at each would never be whole, each a share of the links, and they would pile up), the pushing node holds the bytes
+// storage location at each would never be whole, each a share of the links, and they would pile up), a node holds the bytes
 // of at most checkpoints_given_most checkpoints for its copies (protocol/io.h): the newest's round goes on while a
 // storage location slow to ask takes the one before, and no more. Counted as they are held (held: given lately, or being read for
 // a copy), not by what the storage locations ask: one that asks nothing of a copy may be taking it slowly, or hold it already,
-// keep it not or be out of reach, and the pushing node cannot tell which (what a storage location takes is its storage's cap's:
+// keep it not or be out of reach, and the node sending cannot tell which (what a storage location takes is its storage's cap's:
 // Node::copy_room).
 int CheckpointReplication::copy_begins(uint64_t now, const std::set<int32_t> &held)
 {
@@ -85,6 +85,7 @@ int CheckpointReplication::copy_begins(uint64_t now, const std::set<int32_t> &he
 	const int x = push_left_.front();
 	push_left_.erase(push_left_.begin());
 	copies_.push_back({ push_, x, now });
+	given_.insert(x);
 	push_turn = x;
 	return x;
 }
@@ -93,6 +94,7 @@ void CheckpointReplication::from_first()
 {
 	out_ = push_ = no_step;
 	push_left_.clear();
+	given_.clear();
 }
 
 void CheckpointReplication::shard_left()

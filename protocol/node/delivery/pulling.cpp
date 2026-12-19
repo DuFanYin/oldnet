@@ -12,7 +12,6 @@
 
 #include "protocol/node/values/lost.h"
 #include "protocol/node/delivery/node_request.h"
-#include "protocol/node/delivery/pushing_nodes.h"
 #include "protocol/order.h"
 #include "protocol/relay.h"
 
@@ -74,8 +73,9 @@ void Pulling::value_came(NodeRequest &c, const ValueName &n, const Msg &m, const
 	// a value pulled from that node or asked for from it, or its all-reduce's sum: its answer, as long as it took
 	if (c.asked.pulled(m.h.src) && c.values.answers_ask(grp, m.h.src, r))
 		c.asked.answered_by_value(m.h.src, now);
-	// how far the sender is in that step: those all-reduces' values are made
-	if (const int done = value_header(m.h).allreduces_done; n.kind != v_hidden && done > 0)
+	// how far the sender is in that step: those all-reduces' values are made (said only of a value of an all-reduce of
+	// the sender's stage's step: ValueRoles::of_step_here)
+	if (const int done = value_header(m.h).allreduces_done; done > 0)
 		c.arrivals.allreduces_told(n.step, done);
 	if (from.straight())
 		made_by_in(c, m.h.src, n, m);
@@ -85,7 +85,7 @@ void Pulling::value_came(NodeRequest &c, const ValueName &n, const Msg &m, const
 // x's own datagrams), with x's progress in its step (its all-reduces done, those of a partial sum or a slice of the
 // sum not sent in turn): x has made every value before it in the making order, and pushed them when it made them.
 // One node's datagrams to another keep their order on the way, so what of those x pushed to this node has come or
-// is missing (sender_passed): it is pulled now, whether the missing timeout passed or not. An answer leaves when the pull comes, not when the
+// is missing (Pushes::missed): it is pulled now, whether the missing timeout passed or not. An answer leaves when the pull comes, not when the
 // value is made: of that, this says nothing.
 void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m)
 {
@@ -95,19 +95,19 @@ void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m
 	int64_t o = r.order(n);
 	if (o < 0)
 		return;
-	if (const int done = value_header(m.h).allreduces_done; n.kind != v_hidden && done > 0)
-		o = std::max(o, ((int64_t)n.step << 10) | ((int64_t)done << 1));
+	if (const int done = value_header(m.h).allreduces_done; done > 0)
+		o = std::max(o, ValueRoles::allreduce_order(n.step, (uint32_t)done));
 	const std::optional<int64_t> was = c.arrivals.made_by(x, o);
 	if (!was)
 		return;
 	const int64_t before = *was;
 	auto now_passed = [&](const ValueName &t) {
 		const int64_t k = r.order(t);
-		return k >= before && k < o && timing.sender_passed(c, t) >= 0;
+		return k >= before && k < o && pushes.missed(c, t) >= 0;
 	};
 	bool any = false;
 	for (const ValueName &b : c.wait.values())
-		any = any || now_passed(PullTiming::pulled_as(b, c.values, r));
+		any = any || now_passed(timing.pulled_as(c, b));
 	for (const auto &[t, k] : c.values.all_incoming())
 		any = any || now_passed(t);
 	if (any)
@@ -119,8 +119,8 @@ void Pulling::made_by_in(NodeRequest &c, int x, const ValueName &n, const Msg &m
 // it was pulled from by piece, none of it coming (pull_pieces' round): their answers, not the pulls, show whether it
 // is lost (round), as of a value of which nothing came. A value that fits a datagram comes in answer; of a
 // larger one the answers say who has it, and its pieces are pulled from one (pull_pieces). Asked when nothing of
-// what this node waits for, nor of the all-reduce it waits in, has come for missing_timeout_ms (ValueWait::still_incoming), once
-// known to be made or after its wait (ValueWait::wait_of); each node by its answers (AskedPeers::ask_due); those asked
+// what this node waits for, nor of the all-reduce it waits in, has come for missing_timeout_ms (PullTiming::still_incoming), once
+// known to be made or after its wait (PullTiming::wait_of); each node by its answers (AskedPeers::ask_due); those asked
 // before everything waited for came to be known made, again as soon as they have answered. A value a node said it has
 // is not asked about: its pieces are pulled (pull_pieces). Of the nodes asked about a value, one is asked for it
 // (PullMode::ask), the others only to say (PullMode::say).
@@ -191,7 +191,7 @@ void Pulling::ask_one(NodeRequest &c, const ValueName &grp, std::vector<int> &xs
 			if (!c.asked.pulled(x))
 				answering.push_back(x);
 		one = node.ask_order(answering.empty() ? std::move(xs) : std::move(answering), name_key(grp), has,
-				[&](int x) { return pushes_here(c, x, ValueRoles::output(grp), node); }).front();
+				[&](int x) { return pushes.busy(c, x); }).front();
 		c.values.ask_for(grp, one);
 	}
 	for (auto &[x, wants] : by)
@@ -210,7 +210,7 @@ void Pulling::send_pulls(NodeRequest &c, const std::map<int, std::vector<PullIte
 		if (!pieces)
 			for (const PullItem &w : wants) {
 				counts.pulled_partials += ValueRoles::of_allreduce(w.name);
-				counts.pulled_inputs += w.name.kind == v_hidden;
+				counts.pulled_inputs += ValueRoles::handed_on(w.name);
 				counts.pulled_tokens += w.name.kind == v_token;
 				counts.asked++;
 				counts.asked_say += w.how == PullMode::say;
@@ -261,7 +261,7 @@ void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool 
 	}
 	// a value waited for that a node says it has, and every answer to this node's pulls in: its pieces are pulled
 	// now (pull_pieces), not at the next tick. Not before: one may say that it is in flight (its push), and a copy
-	// pulled meanwhile would come twice. Nor when the nodes that push it here have all passed it (sender_passed, a
+	// pulled meanwhile would come twice. Nor when the nodes that push it here have all passed it (Pushes::missed, a
 	// pushing node's PullReply::has among the evidence): none of it is in flight, whatever the others answer (a failed node never
 	// does). An answer missing otherwise (lost, or its node failed): at the tick, as before
 	bool has = false, passed_all = false;
@@ -269,7 +269,7 @@ void Pulling::answer_in(NodeRequest &c, const ReturnPath &from, int32_t q, bool 
 		if (!c.values.one_has(n))
 			continue;
 		has = true;
-		passed_all = passed_all || timing.sender_passed(c, PullTiming::pulled_as(n, c.values, node.roles())) >= 0;
+		passed_all = passed_all || pushes.missed(c, timing.pulled_as(c, n)) >= 0;
 	}
 	if (has && (c.asked.none_pulled() || passed_all))
 		pull_pieces(c);
@@ -364,7 +364,7 @@ void Pulling::pull_pieces_of(NodeRequest &c, std::vector<ValueName> names, bool 
 	for (const ValueName &n : names) {
 		if (!ValueRoles::in_pieces(n))
 			continue;
-		const ValueName t = PullTiming::pulled_as(n, c.values, node.roles());
+		const ValueName t = timing.pulled_as(c, n);
 		if ((!missing_only || timing.known_missing(c, t)) && pulled.insert(t).second)
 			pieces_pull(c, n, t, by);
 	}
@@ -382,7 +382,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	if (ValueRoles::bulk(n))	// at this node's pace (BulkPulling::tick)
 		return;
 	const IncomingValue *k = c.values.incoming_of(t);
-	const int shown = timing.sender_passed(c, t);	// missing by what came after it from the nodes that send it
+	const int shown = pushes.missed(c, t);	// missing by what came after it from the nodes that send it
 	auto has = [&](int x) {
 		if ((k && k->came_from(x)) || x == shown)
 			return 2;
@@ -401,7 +401,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	const bool rest = rest_missing || shown >= 0;
 	if (!rest && (!k || !k->n_missing()))
 		return;
-	if (!rest && timing.parity_incoming(c, t, *k))
+	if (!rest && pushes.repair_coming(c, t, *k))
 		return;
 	const int missing = !k ? INT32_MAX : k->remaining;
 	const PiecePull *f = c.values.piece_pull(t);
@@ -423,15 +423,15 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 		return;
 	}
 	const std::vector<int> order =
-		node.ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes_here(c, x, ValueRoles::output(n), node); });
+		node.ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes.busy(c, x); });
 	PullItem w;
 	if (k)
 		w = k->want(t, !rest);
 	else {
 		w.name = n;
 		w.how = PullMode::all;
-		if (n.kind == v_hidden)		// none of its push came: its input pulled whole (a node catching
-						// up is not caught up by that step: catching_up)
+		if (ValueRoles::handed_on(n))	// none of its push came: its input pulled whole (a node catching up
+						// is not caught up by that step: catching_up)
 			c.kv_cache.pulled_whole(n.step);
 	}
 	same = same && std::find(order.begin(), order.end(), f->node) != order.end();
@@ -451,7 +451,7 @@ void Pulling::pieces_pull(NodeRequest &c, const ValueName &n, const ValueName &t
 	counts.pulled_pieces++;
 	counts.missing_by_order += shown >= 0 && !rest_missing;
 	counts.pulled_partials += ValueRoles::of_allreduce(n);
-	counts.pulled_inputs += n.kind == v_hidden;
+	counts.pulled_inputs += ValueRoles::handed_on(n);
 	by[from].push_back(w);
 }
 

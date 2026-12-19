@@ -5,7 +5,7 @@ Run inside the container as root, from the repository's root:
   docker exec -u root oldnet uv run -m emulator check --graph   # what the reference config would make
   docker exec -u root oldnet uv run -m emulator up              # or up <config.toml>
   docker exec -u root oldnet uv run -m emulator status
-  docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
+  docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.3
   docker exec -u root oldnet uv run -m emulator exec all -- hostname -I
   docker exec -u root oldnet uv run -m emulator down
 """
@@ -28,6 +28,7 @@ from emulator import (
     lifecycle,
     need_root,
     netns,
+    network,
     runs_dir,
     verify,
 )
@@ -47,9 +48,9 @@ def load_active():
 
 
 def load_cluster(path):
-    """the config at path, or without one the reference config (emulator/harness.py, tree32())"""
+    """the config at path, or without one the reference config (emulator/harness.py, wan32())"""
     try:
-        return lifecycle.load_cluster(path) if path else lifecycle.cluster_of(harness.tree32())
+        return lifecycle.load_cluster(path) if path else lifecycle.cluster_of(harness.wan32())
     except lifecycle.RefusedError as e:
         die(str(e))
 
@@ -58,43 +59,31 @@ def config_path(path):
     """the config at path, or the reference config written under runs/emulator-up/ to bring up"""
     if path:
         return path
-    cfg = harness.tree32()
+    cfg = harness.wan32()
     out = runs_dir(STATE) / f"{cfg['name']}.toml"
     out.write_text(harness.to_toml(cfg))
     give_back(out)
     return out
 
 
-def describe(t):
-    """the topology in a few words"""
-    if t["topology"] == "star":
-        return "star"
-    sizes = sorted({sum(1 for n in t["nodes"] if n["leaf"] == x) for x in range(t["leaves"])})
-    of = f"{sizes[0]}" if len(sizes) == 1 else f"{sizes[0]}-{sizes[-1]}"
-    return f"tree ({t['leaves']} access switches of {of} nodes)"
+def describe(link):
+    """a node's link in a few words"""
+    loss = "no loss" if float(link["loss"][:-1]) == 0 else f"loss {link['loss']}" + (
+        f" in runs of {link['burst']:g}" if link["burst"] > 1 else "")
+    return (f"{link['up']} up, {link['down']} down, {link['delay']} one way, jitter {link['jitter']} on average, "
+            f"{loss}")
 
 
 def print_graph(t):
-    for s in t["switches"]:
-        print(f"switch {s['name']}" + (f": segment {s['subnet']}, gateway {s['gateway']}, querier {s['querier']}"
-                                       if "subnet" in s else ""))
     for ln in t["links"]:
         a, b = ln["ends"]
-        if ln["kind"] == "fabric":
-            print(f"fabric link {a['ns']}/{a['dev']} {a['ip']} - {b['ns']}/{b['dev']} {b['ip']}: "
-                  f"{ln['link']['rate']} {ln['link']['delay']}")
-    for sw, table in t["routes"].items():
-        for prefix, hop in table.items():
-            print(f"route in {sw}: {prefix} via {hop}")
-    for n in t["nodes"]:
-        print(f"node {n['id']} ({n['ns']}): {n['ip']}/{t['prefixlen']} under leaf{n['leaf']}, gateway {n['gateway']}")
+        print(f"node {a['ns']}: {a['ip']}/{t['prefixlen']} on {a['dev']}, to {b['ns']}/{b['dev']} {b['ip']}")
 
 
 def cmd_check(args):
     t = load_cluster(args.config)
-    shape = describe(t)
     p, c = t["profile"], t["cpu"]
-    print(f"{t['name']}: ok: {len(t['nodes'])} nodes, {shape}, profile {p['name']} "
+    print(f"{t['name']}: ok: {len(t['nodes'])} nodes on a WAN, profile {p['name']} "
           f"({p['cpu']:g} CPU, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
     if t.get("rdt"):
@@ -104,13 +93,9 @@ def cmd_check(args):
               f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
     if t.get("burn"):
         print(f"burn: a burner on each of the nodes' {len(t['burn'])} CPUs ({fmt_list(t['burn'])}), in nodes/burn<cpu>")
-    shaped = {ln["kind"]: ln["shaping"] for ln in t["links"]}
-    for kind in ("access", "fabric"):
-        if t[kind]:
-            dil = f"; tc shapes them as {shaped[kind]} (time dilation {t['dilation']:g})" if t["dilation"] != 1 else ""
-            print(f"{kind} links {t[kind]}{dil}")
-    for w in t["warnings"]:
-        print(f"warning: {w}")
+    dil = (f"; tc shapes them as {t['links'][0]['shaping']} (time dilation {t['dilation']:g})"
+           if t["dilation"] != 1 else "")
+    print(f"each node's link: {describe(t['link'])}{dil}")
     if args.graph:
         print_graph(t)
 
@@ -155,13 +140,13 @@ def cmd_status(args):
         return
     st = json.loads(ACTIVE.read_text())
     t = st["cluster"]
-    want = [n["ns"] for n in t["nodes"]] + [s["name"] for s in t["switches"]]
+    want = [n["ns"] for n in t["nodes"]] + [network.WAN]
     have = set(names)
     missing = [x for x in want if x not in have]
-    print(f"{t['name']}: {len(t['nodes'])} nodes, {describe(t)}, {t['impl']}, up since {st['started']}")
+    print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, {t['impl']}, up since {st['started']}")
     print(f"profile {t['profile']['name']}: {t['profile']['cpu']:g} CPU, {t['profile']['memory'] >> 20} MiB; "
           f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
-    print(f"access links: {t['access']}" + (f"; fabric links: {t['fabric']}" if t["fabric"] else "") +
+    print(f"each node's link: {describe(t['link'])}" +
           (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))
     print(f"namespaces present {len(want) - len(missing)}/{len(want)}" +
           (f", missing {missing[:10]}" if missing else ""))
@@ -223,20 +208,20 @@ def cmd_exec(args):
 def main():
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd_name", required=True)
-    ref = "a TOML file (default: the reference config, emulator/harness.py tree32())"
+    ref = "a TOML file (default: the reference config, emulator/harness.py wan32())"
     p = sub.add_parser("up", help="bring up the nodes described by a config")
     p.add_argument("config", nargs="?", help=ref)
     p.set_defaults(fn=cmd_up)
     p = sub.add_parser("check", help="check a config against the container's limits, change nothing")
     p.add_argument("config", nargs="?", help=ref)
-    p.add_argument("--graph", action="store_true", help="also print the switches, fabric links, routes and nodes")
+    p.add_argument("--graph", action="store_true", help="also print every node's address and link")
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("cginit", help="delegate cgroup controllers to the nodes (once per container)")
     p.add_argument("--test", type=int, metavar="SECONDS",
                    help=f"undo again unless a new docker exec creates {CG_OK} within SECONDS")
     p.add_argument("--undo", action="store_true", help="put the container's cgroup back")
     p.set_defaults(fn=cmd_cginit)
-    sub.add_parser("down", help="remove every node and switch").set_defaults(fn=cmd_down)
+    sub.add_parser("down", help="remove every node and the router").set_defaults(fn=cmd_down)
     sub.add_parser("status", help="what is up").set_defaults(fn=cmd_status)
     sub.add_parser("verify", help="check that the network up is its graph (emulator/verify.py)").set_defaults(
         fn=lambda args: sys.exit(verify.main()))

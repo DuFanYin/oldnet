@@ -23,16 +23,16 @@
  	bool some = false;
  	for (int n = 0; n < layout.N; n++)
  		if (v.nodes().shard_of(n) == q && !v.failed(n)) {
-@@ -248,7 +249,7 @@
+@@ -246,7 +247,7 @@
  std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &pic) const
  {
  	const View &v = pic.view();
 -	std::vector<Move> out = possible_moves(pic);
 +	std::vector<Move> out = possible_moves(pic, true);	// broken: a node that must stay too
- 	// The nodes of q's stage are those the picture has on its shards, ready or loading (a node assigned
- 	// in this period is left out of the picture), by rack. A node of the stage in another rack than the
- 	// node that takes q over gets each partial sum from it, and it gets theirs, as a copy of its own: a
-@@ -282,7 +283,7 @@
+ 	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), x); };
+ 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
+ 	return out;
+@@ -256,7 +257,7 @@
  // the good node farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node), nor
  // a suspect one; none of a shard where a node that stays is suspect (it would be relied on as the one that stays on a record
  // of unknown age). A KV cache farther on along the same chain is all that the others could become.
@@ -41,7 +41,7 @@
  {
  	const View &v = pic.view();
  	std::vector<Move> out;
-@@ -302,7 +303,7 @@
+@@ -276,7 +277,7 @@
  			for (int n : *list) {
  				if (v.suspect(n))
  					continue;

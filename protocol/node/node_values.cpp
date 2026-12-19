@@ -62,7 +62,7 @@ void Node::set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made,
 		log.logf("WRONG: request {} step {}: token {}, had {}", c.id, step, token, in.had);
 	if (in.news) {
 		c.peers.raise_last_stage_watermark(step);
-		pushing_.push_token(c, step);
+		pull_serving.fulfil_token_promises(c, step, pushing_.push_token(c, step));
 	}
 }
 

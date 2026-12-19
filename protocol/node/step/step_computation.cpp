@@ -4,76 +4,23 @@
 #include <algorithm>
 
 #include "protocol/reduce.h"
-#include "protocol/pieces.h"
 
 
 namespace protocol {
 
 // ---- StepComputation
 
-// A value goes in pieces of a datagram, each with its header; from one node, a value in pieces with its parity
-// (with_parity, unless Settings::parity is off). Whole: the pushing node sends its partial sum once (a multicast), and a node takes in the stage's other P - 1
-// partial sums. In slices (of what is added: a partial sum after its own bytes): a pushing node sends a slice of its partial
-// sum to each node of each other shard (ceil(N / S) a shard at most) and its slice of the sum, its own bytes before
-// it, once (a multicast); a node takes in a slice of each other shard's partial sum and each other slice of the sum,
-// from each of the shard's nodes that push a slice (pushing_nodes_of, pushing_nodes.h).
-AllreduceLoad allreduce_load(const Layout &layout, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
-{
-	const int P = layout.P, per_shard = (layout.N + layout.S - 1) / layout.S;
-	const size_t dmax = (size_t)link.datagram_max;
-	auto datagrams = [&](size_t b, int from) {	// of a value of b bytes from `from` nodes
-		const size_t n = pieces_in(b, dmax);
-		return from * (double)n + (set.parity && from == 1 && n > 1 ? 1 : 0);
-	};
-	auto sent = [&](size_t b, int from) {		// ... their bytes
-		const size_t n = pieces_in(b, dmax);
-		const double once = (double)b + (double)n * sizeof(MsgHeader);
-		return from * once + (set.parity && from == 1 && n > 1 ? (double)(dmax + 2 + sizeof(MsgHeader)) : 0);
-	};
-	AllreduceLoad l;
-	if (!slices) {
-		l.up = sent(bytes, 1);
-		l.down = (P - 1) * sent(bytes, 1);
-		l.out = datagrams(bytes, 1);
-		l.in = (P - 1) * datagrams(bytes, 1);
-		return l;
-	}
-	const int from = std::max(1, std::min(per_shard, std::max(set.pushing_nodes, set.slice_pushing_nodes)));
-	const size_t a = slice_of(bytes - own, P - 1, P).size;		// the largest slice
-	auto one = [&](size_t b, bool bytes_of) { return (bytes_of ? sent(b, from) : datagrams(b, from)) / from; };
-	l.up = per_shard * (P - 1) * one(a, true) + one(own + a, true);
-	l.down = from * (P - 1) * (one(a, true) + one(own + a, true));
-	l.out = per_shard * (P - 1) * one(a, false) + one(own + a, false);
-	l.in = from * (P - 1) * (one(a, false) + one(own + a, false));
-	l.rounds = 2;
-	return l;
-}
-
-// The time an all-reduce takes its busiest node: its link's busier way or its core (what it takes in and sends, at
-// what each datagram costs it), whichever is the longer, as the core takes each datagram in as it comes; and a trip a
-// round (the link's delay one way)
-double allreduce_ms(const Layout &layout, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own)
-{
-	const AllreduceLoad l = allreduce_load(layout, link, set, bytes, slices, own);
-	const double link_ms = std::max(l.up, l.down) * 8 / (link.mbit * 1e3);
-	const double core_ms = (l.in * (double)link.core.in + l.out * (double)link.core.out) / 1e6;
-	return std::max(link_ms, core_ms) + l.rounds * link.delay_ms;
-}
-
 // An all-reduce goes in slices where they end it sooner on its busiest node than the partial sums whole, by more than
-// slices_save_ms (allreduce_ms): the slices' sums go out a trip after the slices, once added, and a slice is a datagram
-// its core takes in and sends however small. So never with P = 2 (a node's links carry as much, and a trip more), nor
-// a partial sum of a datagram or two at 16 shards a stage once the core is charged (a mix's projection down, 1040 bytes:
-// the slices take a node's core twice the datagrams); with 16 shards a stage, a decode step's 8 KB and more. Only
-// what is added word by word (after a node's own bytes: partial_out) is sliced: the head's best token, all its own,
-// goes whole, as a value put together of the nodes' shares alone. Every node of the stage has a partial sum of the
+// slices_save_ms (device/network.h, the one rule the model's splits go by too): so never with P = 2 (a node's links
+// carry as much, and a trip more), nor a partial sum of a datagram at 16 shards a stage (a mix's projection down, 1040
+// bytes: the trip more is longer than what the link up saves); with 16 shards a stage, a decode step's 8 KB and more.
+// Only what is added word by word (after a node's own bytes: partial_out) is sliced: the head's best token, all its
+// own, goes whole, as a value put together of the nodes' shares alone. Every node of the stage has a partial sum of the
 // same size and own bytes at an all-reduce, and the same layout and link: they all choose alike. None with
 // Settings::slices off.
 bool allreduce_in_slices(const Layout &layout, const Link &link, const Settings &set, size_t bytes, size_t own)
 {
-	if (!set.slices || layout.P < 2 || own > bytes || (bytes - own) % 4 || (bytes - own) / 4 < (size_t)layout.P)
-		return false;
-	return allreduce_ms(layout, link, set, bytes, false, own) - allreduce_ms(layout, link, set, bytes, true, own) > set.slices_save_ms;
+	return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, bytes, own);
 }
 
 
@@ -131,6 +78,7 @@ AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, co
 		s.in.push_back(ValueName{ v_sum, (uint8_t)j, g, i, (uint8_t)(k + 1) });
 		s.bytes.push_back(own_ + slice_of(added, k, layout.P).size);
 	}
+	s.out = ValueName{ v_sum, (uint8_t)j, g, i };
 	a.mine = s.mine = rank;
 	p.segments.push_back(std::move(a));
 	p.segments.push_back(std::move(s));
@@ -143,9 +91,8 @@ bool StepComputation::has_input(int32_t i, const RequestShape &shape, const Valu
 		return false;
 	if (on_ && step_ == i)
 		return true;
-	const int g = layout.stage(shard);
-	if (g > 0)
-		return values.has(ValueName{ v_hidden, 0, g - 1, i });
+	if (const std::optional<ValueName> in = ValueRoles(layout, shard).handed_in(i))
+		return values.has(*in);
 	if (!shape.has_request() || i > shape.last())
 		return false;
 	if (i < shape.M())

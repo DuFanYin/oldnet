@@ -9,10 +9,9 @@ using namespace protocol;
 // hold it says it has not
 TEST(checkpoints_node)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
-	set.pushing_nodes = 0;	// none of its checkpoints pushed (Where): what it sends here is what it is asked
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, layout.stores[4]);
@@ -274,7 +273,7 @@ TEST(checkpoints_node)
 // storage keeps the checkpoints of it and later, and the attempt's start (CheckpointRetention); the others go
 TEST(completed_attempt)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -326,7 +325,7 @@ TEST(completed_attempt)
 // goes when it leaves a shard; a coordinator's poll is answered with them
 TEST(checkpoints_leave)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -382,7 +381,7 @@ TEST(checkpoints_leave)
 // step and every checkpoint_every tokens after, never at the request's last step; none without checkpoints
 TEST(checkpoint_steps)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 8;
 	FakeIo io;

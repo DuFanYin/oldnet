@@ -29,9 +29,9 @@ NodeRecord OwnRecord::record(bool with_stores, uint32_t request_id, const std::v
 			const uint64_t done_at = c.kv_cache.held() ? c.kv_cache.done_at(c.kv_cache.done()) : 0;
 			r.requests.push_back(RequestStatus{ k, c.attempt, c.kv_cache.held() ? c.kv_cache.done() : no_step, node_can_progress(c),
 						   c.kv_cache.held() && c.computing.has_input(c.kv_cache.done() + 1, c.shape, c.values, layout, assignment.shard()),
-						   c.kv_cache.catching_up() && !c.kv_cache.caught_up(), c.values.tokens_held(c.shape.M()), false, retained_stages(c),
+						   c.values.tokens_held(c.shape.M()), false, retained_stages(c),
 						   done_at && now >= done_at ? (int32_t)std::min<uint64_t>((now - done_at) / 1000000, INT32_MAX) : -1,
-						   c.kv_cache.late_ms() });
+						   c.kv_cache.for_pushing() });
 		}
 	auto rq = requests.find(request_id);
 	for (int x : about) {

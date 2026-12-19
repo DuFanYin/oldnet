@@ -363,7 +363,7 @@ const StagePlan &Runner::plan()
 	if (!h.has_layers())
 		throw std::logic_error("this node has no layers: no stage's plan");
 	if (plan_.subgraphs.empty() || plan_.first != h.first || plan_.last != h.last || plan_.P != h.P)
-		plan_ = stage_plan(m.hp, h.P, h.first, h.last);
+		plan_ = stage_plan(m.hp, h.P, h.splits, h.first, h.last);
 	return plan_;
 }
 

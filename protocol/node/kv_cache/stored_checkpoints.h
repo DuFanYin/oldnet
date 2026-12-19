@@ -1,7 +1,7 @@
 // The checkpoints this node's storage holds (StoredCheckpoints; docs/protocol.md, "Checkpoints": Where, Locations,
 // Dropping), of every request and shard, with when each was put and whether the storage has written it (it outlives
 // the process then); and those being read from the storage, off the loop, for the nodes that pulled them meanwhile, for a
-// pushing node's copies, or to start from. It holds the storage, and sends nothing: a checkpoint given, which is in flight
+// node's copies, or to start from. It holds the storage, and sends nothing: a checkpoint given, which is in flight
 // while it is read or its pieces wait for this node's link up (In flight), is serving pulls' (PullServing).
 #pragma once
 #include <cstdint>
@@ -41,8 +41,8 @@ public:
 	// a request's, (shard, step) -> the checkpoint
 	using OfRequest = std::map<std::pair<int32_t, int32_t>, Entry>;
 	// one being read: the nodes that pulled it meanwhile, each with the node its pull came through (-1: directly) and the
-	// pieces it wants (PullMode::all: all), sent them once it is read the way each pull came; a pushing node's copy to these, once
-	// read (push_copy); whether this node would start from it (The attempt's start)
+	// pieces it wants (PullMode::all: all), sent them once it is read the way each pull came; this node's copy to these, once
+	// read (CheckpointCopies::send_one); whether this node would start from it (The attempt's start)
 	struct Reading {
 		std::map<ReturnPath, std::vector<PullItem>> to;
 		std::set<int> push;
@@ -62,7 +62,7 @@ public:
 	}
 	// those being read, by (request, shard, step)
 	const std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> &reading() const { return reading_; }
-	// X(q, step) of request req is being read for a pushing node's copy to x
+	// X(q, step) of request req is being read for this node's copy to x
 	bool read_for_copy_to(uint32_t req, int32_t q, int32_t step, int x) const
 	{
 		auto rd = reading_.find({ req, q, step });
@@ -79,7 +79,7 @@ public:
 	// nor said
 	bool save(uint32_t req, int32_t q, int32_t step, std::vector<char> data);
 	// X(q, step) of request req is read from the storage off the loop, once for whoever asks while it is read: for the
-	// node that pulled it (from: the pieces w wants), for a pushing node's copy to storage location x, to start from
+	// node that pulled it (from: the pieces w wants), for this node's copy to storage location x, to start from
 	void read_for(uint32_t req, int32_t q, int32_t step, const ReturnPath &from, PullItem &&w) { read(req, q, step).to[from].push_back(std::move(w)); }
 	void read_for_copy(uint32_t req, int32_t q, int32_t step, int x) { read(req, q, step).push.insert(x); }
 	void read_to_start(uint32_t req, int32_t q, int32_t step) { read(req, q, step).start = true; }

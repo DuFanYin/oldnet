@@ -6,8 +6,6 @@
 #include <algorithm>
 
 #include "protocol/node/delivery/node_request.h"
-#include "protocol/node/delivery/pushing_nodes.h"
-#include "protocol/relay.h"
 
 
 namespace protocol {
@@ -22,7 +20,7 @@ BulkPulling::Locations BulkPulling::ask_locations(const NodeRequest &c, std::vec
 						const std::function<bool(int)> &again) const
 {
 	Locations h;
-	for (int x : node.ask_order(std::move(can), key, has, [&](int x) { return pushes_here(c, x, true, node); }))
+	for (int x : node.ask_order(std::move(can), key, has, [&](int x) { return pushes.busy(c, x); }))
 		if (tried.count(x) || again(x))
 			h.ask.push_back(x);
 		else if (!enough) {
@@ -35,7 +33,7 @@ BulkPulling::Locations BulkPulling::ask_locations(const NodeRequest &c, std::vec
 
 // The attempt's start, and whom it is asked of (in the one order, as a value's pieces are pulled): of the locations there that have not said
 // they have not it, the best first (one that said it is in flight, or that its coordinator told of: it said it has it;
-// on the shard; near; not pushing the shard's output; by number), and one more once none of those asked before is
+// on the shard; not pushing the shard's output; by number), and one more once none of those asked before is
 // waited for (its answer overdue twice in a row: the first time it is asked once more, as a value's node is; or a
 // poll period since it answered without saying it has not), those asked before again as they are due (AskedPeers::ask_due); a
 // location's "not here" has the next one asked at once (answer_in). One copy comes, not one from every location: no
@@ -90,7 +88,8 @@ void BulkPulling::piece_came(int src, uint64_t trip, std::map<uint32_t, NodeRequ
 // its link down, not its givers', sets the pace, however many give at once, and a value to it waits behind a
 // millisecond of them at most. Asked a batch at a time (a millisecond of the link, or a quarter of the window if
 // more; less only for the last of one) once there is room for it; what it takes as its KV cache before the copies it
-// keeps, those of one kind in turn, a batch each; of each, the missing pieces first, then the next in order.
+// keeps, those of one kind in turn, a batch each; of each, the missing pieces first, then the next in order. None of one
+// whose giver said those asked wait on its link up (told): what more is asked would wait behind them.
 void BulkPulling::ask_pieces(std::map<uint32_t, NodeRequest> &requests)
 {
 	const uint64_t now = node.now();
@@ -108,7 +107,7 @@ void BulkPulling::ask_pieces(std::map<uint32_t, NodeRequest> &requests)
 				continue;
 			waiting += k.asked.waiting;
 			const int cls = bulk_class(c, n, checkpoints, node);
-			if (cls >= 0 && node.contacts.alive(k.from.begin()->first, now) && k.to_ask() > 0)
+			if (cls >= 0 && node.contacts.alive(k.from.begin()->first, now) && k.to_ask() > 0 && node.clock.reached(k.asked.told))
 				by[cls].push_back(T{ &c, n, &k, k.from.begin()->first });
 		}
 	std::vector<T> &ts = by[0].empty() ? by[1] : by[0];
@@ -135,12 +134,7 @@ void BulkPulling::ask_pieces(std::map<uint32_t, NodeRequest> &requests)
 		counts.bulk_asks++;
 		Msg m = transport.msg(MsgKind::pull, t.c->id, t.c->attempt, t.c->coordinators.age(now));
 		encode(m, PullMsg{ 0, { w } });
-		// the way its pieces come: straight, or through the node that passes them on (the giver answers the way
-		// the ask came): one copy of the ask and of its answer
-		if (const int r = t.k->asked.via; r >= 0 && r != t.src && node.set.relay)
-			transport.to(r, relay_wrap(transport.msg(MsgKind::relay), t.src, m), false);
-		else
-			transport.to(t.src, std::move(m), false);
+		transport.ask_via(t.k->asked.via, t.src, std::move(m));	// the way its pieces come
 	}
 }
 

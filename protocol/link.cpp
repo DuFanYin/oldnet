@@ -6,14 +6,25 @@
 
 namespace protocol {
 
-uint64_t Link::ns(uint64_t bytes) const
+device::NetworkSpec Link::spec() const
 {
-	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (mbit * 1e6) * 1e9);
+	return { .up_mbit = up_mbit, .down_mbit = down_mbit, .delay_ms = delay_ms, .datagram_max = datagram_max,
+		 .header_bytes = (int)sizeof(MsgHeader), .core = core };
+}
+
+uint64_t Link::up_ns(uint64_t bytes) const
+{
+	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (up_mbit * 1e6) * 1e9);
+}
+
+uint64_t Link::down_ns(uint64_t bytes) const
+{
+	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (down_mbit * 1e6) * 1e9);
 }
 
 int Link::burst_pieces() const
 {
-	return std::max(1, (int)(mbit * 1e3 / 8 / std::max(datagram_max, 1)));
+	return std::max(1, (int)(up_mbit * 1e3 / 8 / std::max(datagram_max, 1)));
 }
 
 // ---- the link up
@@ -83,7 +94,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 			if (queue.front().reliable) {
 				QueuedPiece a = std::move(queue.front());
 				queue.pop_front();
-				t += link.ns(a.m.data.size());
+				t += link.up_ns(a.m.data.size());
 				left(a);
 				reliable(dst, std::move(a.m));
 				going[a.g].until = free;
@@ -92,7 +103,7 @@ uint64_t Uplink::pace(uint64_t now, const std::function<void(int, Msg &&)> &reli
 			std::vector<Msg> ps;
 			std::vector<BulkId> gs;
 			while (!queue.empty() && t < end && queue.front().dst == dst && !queue.front().reliable) {
-				t += link.ns(queue.front().m.data.size());
+				t += link.up_ns(queue.front().m.data.size());
 				left(queue.front());
 				ps.push_back(std::move(queue.front().m));
 				gs.push_back(queue.front().g);
@@ -120,7 +131,7 @@ uint64_t Uplink::until(uint64_t now, const BulkId &g, bool read) const
 {
 	uint64_t t = std::max(free, now), last = 0;
 	for (const QueuedPiece &l : queue) {
-		t += link.ns(l.m.data.size());
+		t += link.up_ns(l.m.data.size());
 		if (l.g == g)
 			last = t;
 	}
@@ -200,7 +211,7 @@ void Uplink::expire(uint64_t now, uint64_t after)
 
 int Downlink::window(uint64_t trip) const
 {
-	return std::max(link.burst_pieces(), (int)((double)(trip + ms_ns(1)) / (double)link.ns((uint64_t)link.datagram_max)));
+	return std::max(link.burst_pieces(), (int)((double)(trip + ms_ns(1)) / (double)link.down_ns((uint64_t)link.datagram_max)));
 }
 
 uint64_t Downlink::trip_of(int x) const

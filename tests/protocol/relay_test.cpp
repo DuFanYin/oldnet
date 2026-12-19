@@ -13,7 +13,7 @@ using namespace protocol;
 // asker starts for the one asked: a node's and a coordinator's alike, each from its own start.
 TEST(link)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	const uint64_t failure_timeout = ms_ns(set.failure_timeout_ms), period = ms_ns(set.poll_ms);
 	CHECK(failure_timeout == 4 * S && period == S);

@@ -31,7 +31,6 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--replication") o.replication = (int)num();
 		else if (a == "--spares") o.spares = (int)num();
 		else if (a == "--store") o.store = (int)num();
-		else if (a == "--rack-size") o.rack_size = (int)num();
 		else if (a == "--requests") o.requests = (int)num();
 		else if (a == "--stagger") o.stagger = num();
 		else if (a == "--n-gen") o.n_gen = (int)num();
@@ -51,11 +50,14 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		}
 		// the network
 		else if (a == "--loss") o.net.loss = num();
-		else if (a == "--jitter") o.net.jitter = num();
+		else if (a == "--burst") o.net.burst = num();
+		else if (a == "--jitter-ms") o.net.jitter_ms = num();
+		else if (a == "--delay-ms") o.net.delay_ms = num();
 		else if (a == "--dup") o.net.dup = num();
 		else if (a == "--late") o.net.late = num();
 		else if (a == "--late-s") o.net.late_s = num();
-		else if (a == "--rate-mbit") o.net.rate_mbit = num();
+		else if (a == "--up-mbit") o.net.up_mbit = num();
+		else if (a == "--down-mbit") o.net.down_mbit = num();
 		// the compute side
 		else if (a == "--step-ms") o.host.model.step_ms = num();
 		else if (a == "--load-ms") o.load_ms = num();
@@ -126,9 +128,13 @@ std::string describe(const SimulateOptions &o)
 	const CoreCosts &c = o.host.device.core, &dc = d.device.core;
 	if (c.in != dc.in || c.out != dc.out || c.per_s != dc.per_s)
 		core = std::format(" core-ns {},{},{}", c.in, c.out, c.per_s);
-	return std::format("{}x{} replication {} spares {} store {} rack-size {}, n-gen {}, loss {:g} jitter {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
-		 o.G, o.P, o.replication, o.spares, o.store, o.rack_size, o.n_gen, o.net.loss, o.net.jitter, o.net.dup,
-		 o.net.late, o.net.rate_mbit != NetConfig{}.rate_mbit ? " rate-mbit " + std::to_string(o.net.rate_mbit) : "",
+	const NetConfig dn{};
+	std::string net;
+	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
+		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
+	return std::format("{}x{} replication {} spares {} store {}, n-gen {}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
+		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, o.net.loss, o.net.burst > 1 ? std::format(" burst {:g}", o.net.burst) : "",
+		 o.net.jitter_ms, o.net.dup, o.net.late, net,
 		 o.host.model.cb_ms, o.host.bugs.forgotten_answer,
 		 o.host.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.host.device.memory / 1048576)) : "",
 		 o.host.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.host.device.storage.mbs) : "",

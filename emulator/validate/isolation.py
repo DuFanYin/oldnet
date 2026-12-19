@@ -2,14 +2,14 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator.harness import run_nodes, spawn, tree32, up
+from emulator.harness import run_nodes, spawn, up, wan32
 from emulator.stats import keyed, parse_list
 
 
 def isolation(t):
     """every node in its own cgroup and on its CPUs; a node over memory.max is OOM-killed and no
     other node is; the slice launch sets is the one the process runs with"""
-    with up(t, tree32()) as st:
+    with up(t, wan32()) as st:
         cluster = st["cluster"]
         nodes = cluster["nodes"]
         res = run_nodes(t, st, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "

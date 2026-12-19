@@ -16,7 +16,7 @@
 #             the code, and each symbol it gives is defined there (tests/spec_names.py)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
-#   emucheck  the emulator's check of its reference config (emulator/harness.py, tree32())
+#   emucheck  the emulator's check of its reference config (emulator/harness.py, wan32())
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
 #             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem

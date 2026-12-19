@@ -63,12 +63,13 @@ struct Budget {
 };
 
 // The budget of layout lay (its store), link and settings set (n_ctx among them) on model g, with the graph cache's cap graph_cap
-// (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of memory bytes and the device's socket limits sock; the layers
-// divided by it (divide_layers) with one chunk kept, or as given. Then the chunks in flight (Budget::chunks_in_flight),
+// (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of device dev (its memory, bytes, 0: not said; its socket
+// limits; its memory's bandwidth, which with the link and the settings' delivery reckons the layout's times); the layers
+// split (choose_splits) and divided by it (divide_layers) with one chunk kept, or as given. Then the chunks in flight (Budget::chunks_in_flight),
 // then the chunks kept (Budget::retention_chunks), each the most up to the settings' that fits. A plan that does not
 // fit even with one chunk in flight is refused.
 Budget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, const protocol::Link &link, const protocol::Settings &set, int64_t graph_cap,
-		     uint64_t memory, const device::SocketLimits &sock = {}, const model::Stages *given = nullptr);
+		     const device::DeviceSpec &dev, const model::Stages *given = nullptr);
 Budget plan_budget(const RunPlan &p);		// the plan's (its model opened, metadata only)
 Budget plan_budget(const model::GgufModel &g, const RunPlan &p);	// ... on its model g: the plan's division, if it says one
 

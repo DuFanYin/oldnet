@@ -8,13 +8,13 @@ using namespace protocol;
 // (stage 1, rank 0), and from the last stage's shards.
 TEST(roles)
 {
-	const Layout layout = ring_layout(3, 2, 12, 2, 0);
+	const Layout layout = ring_layout(3, 2, 12, 2);
 	const uint8_t H = head_allreduce;
 	auto A = [](uint8_t j, int q, int i, uint8_t s = 0) { return ValueName{ v_partial, j, q, i, s }; };
 	auto Sum = [](uint8_t j, int g, int i, uint8_t s = 0) { return ValueName{ v_sum, j, g, i, s }; };
 	auto Hid = [](int g, int i) { return ValueName{ v_hidden, 0, g, i }; };
 	const ValueName Y{ v_token, 0, 0, 5 }, Req{ v_request, 0, 0, 0 }, X{ v_checkpoint, 0, 2, 5 };
-	const ValueRoles r(layout, 2), r0(layout, 0), r4(layout, 4), r5(layout, 5);
+	const ValueRoles r(layout, 2), r0(layout, 0), r4(layout, 4);
 	// who makes it: a partial sum its shard; a slice of the sum the shard of its rank (a sum whole nobody: it is put
 	// together of the partial sums, or of the slices); what a stage hands on that stage; a token the last stage
 	CHECK(r.makes(2, A(0, 2, 5)) && !r.makes(3, A(0, 2, 5)) && r.makes(3, Sum(0, 1, 5, 2)) && !r.makes(2, Sum(0, 1, 5, 2)));
@@ -57,8 +57,6 @@ TEST(roles)
 	CHECK(from(r.sources(A(0, 3, 5), false)) == Src({ 2, 3 }, {}, false) && from(r.sources(A(0, 3, 5), true)) == Src({}, { 1 }, false));
 	CHECK(from(r4.sources(A(H, 0, 5), true)) == Src({ 0 }, { 2 }, false) && from(r.sources(Hid(0, 5), true)) == Src({}, { 1, 0 }, false));
 	CHECK(from(r.sources(Y, false)) == Src({ 2, 4 }, {}, true) && from(r.sources(Req, true)) == Src({}, { 1 }, true));
-	// one rack: every value pushed by the same nodes to every taker
-	CHECK(!r.pushed_per_rack(A(0, 2, 5)) && !r.pushed_per_rack(Sum(0, 1, 5)));
 	// the making order: by step; a partial sum before the slice of the sum its shard makes, before the next
 	// all-reduce; what the stage hands on after its all-reduces, a stage's partial sum of the head after that; at the
 	// last stage, the head's input before its partial sum of the head. Not pushed when made: a token, a sum whole, a
@@ -82,11 +80,4 @@ TEST(roles)
 	      !r.taken_here(A(0, 3, 5, 2)) && !r.taken_here(A(H, 0, 5)));
 	CHECK(r.taken_here(Sum(0, 1, 5, 2)) && !r.taken_here(Sum(0, 0, 5)) && !r.taken_here(X) && !r.taken_here(Req));
 	CHECK(r4.taken_here(A(H, 0, 5)) && !r4.taken_here(A(H, 2, 5)) && r4.taken_here(A(H, 5, 5)) && r4.taken_here(Hid(1, 5)));
-	// pushed: a partial sum and a slice of the sum to the stage; the head's partial sum to the partner; what the stage
-	// hands on to the next stage's shard of this rank; the head's input to the stages this shard is the partner of
-	auto to = [](const ValueRoles::Route &x) { return std::make_pair(x.to_shard, x.to); };
-	using R = std::pair<bool, std::vector<int32_t>>;
-	CHECK(to(r.route(A(0, 2, 5))) == R(false, { 1 }) && to(r.route(Sum(0, 1, 5, 1))) == R(false, { 1 }));
-	CHECK(to(r.route(A(H, 2, 5))) == R(true, { 5 }) && to(r.route(Hid(1, 5))) == R(true, { 4 }));
-	CHECK(to(r4.route(Hid(2, 5))) == R(false, { 0 }) && to(r5.route(Hid(2, 5))) == R(false, { 1 }));
 }

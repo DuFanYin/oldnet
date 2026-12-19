@@ -92,21 +92,24 @@ TEST(counts_line)
 	CountsLine l("net");
 	l.add(c, "x_");
 	l.put("y", 3);
-	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_mc=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 x_out_mc=0 "
+	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 "
 		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 x_lost_at_buffer=0 x_link_held=0 x_link_wait_most_ns=0 y=3");
 }
 
 TEST(plan_network)
 {
-	const std::string pa = plan_with("link_mbit 2.5\ndatagram_max 1400\npace_link 1\n"), pb = plan_with("");
+	const std::string pa = plan_with("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\ndatagram_max 1400\npace_link 1\n"),
+			  pb = plan_with("");
 	const RunPlan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
-	CHECK(a.link.mbit == 2.5 && a.link.datagram_max == 1400 && b.link.mbit == 100 && b.link.datagram_max == 1200);
+	CHECK(a.link.up_mbit == 2.5 && a.link.down_mbit == 7 && a.link.delay_ms == 5 && a.link.datagram_max == 1400);
+	CHECK(b.link.up_mbit == 20 && b.link.down_mbit == 100 && b.link.delay_ms == 20 && b.link.datagram_max == 1200);
 	CHECK(a.pace_link && !b.pace_link);
-	CHECK(plan_refused(plan_with("link_mbit 0\n")));
+	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
+	CHECK(plan_refused(plan_with("link_mbit 100\n")));
 	CHECK(plan_refused(plan_with("datagram_max 0\n")));
 	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
-	CHECK(plan_refused(plan_with("set link_mbit 10\n")));
+	CHECK(plan_refused(plan_with("set link_up_mbit 10\n")));
 	CHECK(plan_refused(plan_with("set datagram_max 2100\n")));
 }

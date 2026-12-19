@@ -1,11 +1,10 @@
-"""Idle nodes at scale: does the emulated network come up, hold its graph and keep multicast to its stage with
-hundreds of nodes? (run as root in the container, nothing up before)
+"""Idle nodes at scale: does the emulated network come up and hold its graph with hundreds of nodes? (run as root in
+the container, nothing up before)
 
-  docker exec -u root oldnet uv run -m emulator.validate.scale --nodes 128 256 512 \
-      --topologies star tree
+  docker exec -u root oldnet uv run -m emulator.validate.scale --nodes 128 256 512
 
-For each node count and topology: bring-up and tear-down time, the kernel memory the network takes, the experiment's
-CPUs busy before and with the idle network up, and `emulator verify`. Output: runs/emulator/scale-idle-<time>/.
+For each node count: bring-up and tear-down time, the kernel memory the network takes, the experiment's CPUs busy before
+and with the idle network up, and `emulator verify`. Output: runs/emulator/scale-idle-<time>/.
 """
 import argparse
 import math
@@ -13,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from emulator import ROOT, cgroup, network, stats
+from emulator import ROOT, cgroup, stats
 from emulator import harness as h
 
 
@@ -36,22 +35,17 @@ def busy_for(cpus, seconds):
     return (b1 - b0) / max(1, t1 - t0)
 
 
-def config(n, topology, a):
-    """n idle nodes: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
+def config(n, a):
+    """n idle nodes on the network's links: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
     cpus = stats.parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
-    net = {"topology": topology, "access": dict(network.ACCESS)}
-    if topology != "star":
-        net["leaf_size"] = a.leaf_size
-        net["fabric"] = dict(network.FABRIC)
-    return {"name": f"idle{n}-{topology}", "nodes": {"count": n, "profile": "idle", "placement": "spread",
-                                                       "cpus": a.cpus},
+    return {"name": f"idle{n}", "nodes": {"count": n, "profile": "idle", "placement": "spread", "cpus": a.cpus},
             "profiles": {"idle": {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory, "device": "pi5"}},
-            "network": net, "cpu": {"mode": "pin"}, "emulation": {"dilation": 1}}
+            "cpu": {"mode": "pin"}, "emulation": {"dilation": 1}}
 
 
-def one(t, n, topology, a):
-    cfg = config(n, topology, a)
+def one(t, n, a):
+    cfg = config(n, a)
     cpus = set(stats.parse_list(a.cpus))
     before = busy_for(cpus, a.idle)             # the shared host's own load, nothing up
     k0 = kernel_bytes()
@@ -66,10 +60,10 @@ def one(t, n, topology, a):
         (t.out / f"{cfg['name']}.verify.txt").write_text(v.stdout + v.stderr)
         t0 = time.monotonic()
     down_s = time.monotonic() - t0
-    res = {"nodes": n, "topology": topology, "up_s": round(up_s, 2), "down_s": round(down_s, 2),
+    res = {"nodes": n, "up_s": round(up_s, 2), "down_s": round(down_s, 2),
            "kernel_mib": round((k1 - k0) / 2**20, 1), "cpu_before": round(before, 4), "cpu_up": round(during, 4),
            "verify_s": round(verify_s, 1), "verify": "PASS" if v.returncode == 0 else "FAIL"}
-    t.log(f"{n:5} nodes, {topology:10}: up {up_s:6.2f} s, down {down_s:6.2f} s, kernel memory "
+    t.log(f"{n:5} nodes: up {up_s:6.2f} s, down {down_s:6.2f} s, kernel memory "
           f"{res['kernel_mib']:7.1f} MiB ({1024 * res['kernel_mib'] / n:.0f} KiB per node), CPUs busy "
           f"{100 * before:.1f}% before, {100 * during:.1f}% with the idle network up; verify {res['verify']} "
           f"in {verify_s:.0f} s")
@@ -81,8 +75,6 @@ def one(t, n, topology, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--nodes", type=int, nargs="+", default=[128, 256, 512])
-    ap.add_argument("--topologies", nargs="+", choices=network.TOPOLOGIES, default=list(network.TOPOLOGIES))
-    ap.add_argument("--leaf-size", type=int, default=32, help="nodes per access switch (default 32)")
     ap.add_argument("--cpus", default=h.CCD0, help=f"the nodes' CPUs (default {h.CCD0}, CCD 0)")
     ap.add_argument("--memory", default="48M", help="memory.max per node (default 48M: idle, ping, python)")
     ap.add_argument("--idle", type=float, default=30,
@@ -91,18 +83,11 @@ def main():
     h.needs_root_and_nothing_up("emulator.validate.scale")
     h.end_on("emulator.validate.scale")
     t = h.ExperimentTest("scale-idle", "emulator")
-    t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each; access switches of {a.leaf_size} nodes")
+    t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each")
     t.data["runs"] = []
     try:
         for n in a.nodes:
-            for topology in a.topologies:
-                if topology != "star" and (n % a.leaf_size or n // a.leaf_size < 2):
-                    t.log(f"{n:5} nodes, {topology:10}: skipped (not whole access switches of {a.leaf_size})")
-                    continue
-                if topology == "star" and n > network.LEAF_MAX:
-                    t.log(f"{n:5} nodes, star      : skipped (a bridge has {network.LEAF_MAX} node ports)")
-                    continue
-                t.data["runs"].append(one(t, n, topology, a))
+            t.data["runs"].append(one(t, n, a))
     finally:
         t.save()
     return 0 if all(r["verify"] == "PASS" for r in t.data["runs"]) else 1

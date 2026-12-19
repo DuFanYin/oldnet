@@ -217,13 +217,14 @@ TEST(pieces)
 		w = k.ask(n, 100, 30, asked_again);
 		CHECK(asked_again == 11 && k.asked.since == 20 && w.first == 1 && k.asked.next == 40 && k.asked.waiting == 37 && k.to_ask() == 0);
 	}
-	{	// a node: its partial sum multicast in pieces of datagram_max; the other shard's put together
+	{	// a node: its partial sum pushed in pieces of datagram_max; the other shard's put together
 		TestBed b;
 		const NodeRequest &c = b.c();
 		CHECK(c.computing.on() && c.computing.step() == 0);
 		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
-		// node 0 pushes shard 0's partial sums (the lowest-numbered able to progress): node 4 does not
-		CHECK(b.io.mc.empty() && b.n->counts().pushed == 0);
+		// node 4, in group 1 with node 5 (node 0 in group 0 with node 1), pushes it to node 5: two pieces, their parity
+		const auto out = b.io.of_value(ValueName{ v_partial, 0, 0, 0 });
+		CHECK(out.size() == 3 && out[0].first == 5 && out[2].first == 5 && b.n->counts().pushed == 1);
 		const ValueName a1{ v_partial, 0, 1, 0 };
 		const Msg v = value_from(a1, { 4, 1, 1 }, 5);
 		const std::vector<Msg> vs = datagrams(v, 2);
@@ -243,14 +244,22 @@ TEST(pieces)
 		CHECK(c.computing.adding() == 0 && c.values.none_incoming() && b.n->counts().pieces_not_taken == 2 &&
 		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == MsgKind::pull; }));
 	}
-	{	// node 0, the pushing node: its partial sum multicast, in pieces, their parity after them: nothing
-		// after the last would show it missing; the parity is their bytes XORed, then the last one's size
+	{	// node 0: its partial sum pushed to its group's node of the stage's other shard (node 1), in pieces, their parity
+		// after them: nothing after the last would show it missing; the parity is their bytes XORed, then the last
+		// one's size
 		TestBed b(0);
 		b.told(4, 0, true);
 		const NodeRequest &c = b.c();
 		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
-		CHECK(b.io.mc.size() == 3 && b.io.mc[0].data == (std::vector<char>{ 3, 1 }) && b.io.mc[1].data == std::vector<char>{ 1 } &&
-		      b.io.mc[2].data == (std::vector<char>{ 2, 1, 1, 0 }) && b.io.mc[2].h.part == (2u << 16 | parity_index));
-		CHECK(b.io.mc[1].h.part == (2u << 16 | 1) && b.n->counts().pushed == 1 && b.n->counts().pushed_bytes == 3);
+		const auto sent = b.io.of_value(ValueName{ v_partial, 0, 0, 0 });
+		CHECK(sent.size() == 3);
+		for (size_t i = 0; i < sent.size(); i++) {
+			const Msg &m = *sent[i].second;
+			CHECK(sent[i].first == 1);
+			CHECK(i % 3 != 0 || m.data == (std::vector<char>{ 3, 1 }));
+			CHECK(i % 3 != 1 || (m.data == std::vector<char>{ 1 } && m.h.part == (2u << 16 | 1)));
+			CHECK(i % 3 != 2 || (m.data == (std::vector<char>{ 2, 1, 1, 0 }) && m.h.part == (2u << 16 | parity_index)));
+		}
+		CHECK(b.n->counts().pushed == 1 && b.n->counts().pushed_bytes == 3);
 	}
 }

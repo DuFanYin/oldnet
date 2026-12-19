@@ -20,15 +20,16 @@ namespace simulator {
 // stops at.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
 {
-	const Layout layout = ring_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store, o.rack_size);
+	const Layout layout = ring_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
 	SimulationConfig host = o.host;
 	if (o.load_ms > 0)
 		host.model.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		host.model.fetch_ms = o.fetch_ms;
-	Link link;	// the protocol knows its link: its rate, two access links' delay, its core's costs
-	link.mbit = o.net.rate_mbit;
-	link.delay_ms = 2 * o.net.delay_ms;
+	Link link;	// the protocol knows its link: its rates, the network's delay, its core's costs
+	link.up_mbit = o.net.up_mbit;
+	link.down_mbit = o.net.down_mbit;
+	link.delay_ms = o.net.delay_ms;
 	link.core = host.device.core;
 	auto sim = std::make_unique<SimulatedCluster>(layout, link, o.set, o.net, host, seed);
 	sim->coordinator_simulation = protocol::Coordinator::Simulation{ o.no_recompute ? 0 : -1, !o.done_at_once };
@@ -213,7 +214,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		for (const auto &[k, v] : r.why)
 			why += " \"" + k + "\"=" + std::to_string(v);
 		// What is left at the end, as the simulation sees it: the nodes that take part (on, and not cut off from
-		// every other endpoint: a rack down for good is not left; takes_part, as the end checks), the shards
+		// every other endpoint for good; takes_part, as the end checks), the shards
 		// none of them stores, the most shards one of them stores. The requests can be completed if and only if
 		// there is a node for every shard, every shard is still stored, and a node that takes part holds the
 		// tables of every stage that reads some (Layout::holds_tables: the simulation's stage 0 reads their rows).
@@ -255,7 +256,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			if (const Node *k = sim.nodes[n].protocol.get()) {
 				held = std::max(held, k->counts().held_most), held1 = std::max(held1, k->counts().held_most_request);
 				cs.pushed += k->counts().pushed, cs.pushed_late += k->counts().pushed_late;
-				cs.pushed_away += k->counts().pushed_away;
 				cs.answered += k->counts().answered, cs.pulls += k->counts().pulls, cs.said_no += k->counts().said_no;
 				cs.asked += k->counts().asked, cs.pulled_pieces += k->counts().pulled_pieces, cs.repaired += k->counts().repaired;
 				cs.pieces_again += k->counts().pieces_again;
@@ -315,7 +315,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		       "coordinators={} recomputations={} assigns={} moves={} refused={} delivered={} dropped={} mbytes={:.1f} events={} hash={:016x} "
 		       "alive={} unstored={} possible={:d} most_stored={} wrong={} held_mb={:.2f} held_request_mb={:.2f} prompts_held_most={} prompts_held_most_stage0={} "
 		       "forgotten_answers={} mem_mb={:.1f} pushed={} pushed_late={} answered={} pulls={} said_no={} asked={} "
-		       "by_piece={} repaired={} again={} shown_late={} answered_mb={:.1f} partials_whole_mb={:.1f} allreduce_in_kb={:.2f}{}{}{}{}",
+		       "by_piece={} repaired={} again={} shown_late={} answered_mb={:.1f} partials_whole_mb={:.1f} allreduce_in_kb={:.2f}{}{}{}",
 		       r.ok, seed, sim.layout.N, sim.layout.S, o.requests, r.done, r.t_end, r.first, r.total, r.pause,
 		       r.coordinators, r.recomputations, r.assigns, r.moves, r.refused,
 		       sim.delivered, sim.net.dropped, sim.bytes / 1e6, sim.events(),
@@ -325,7 +325,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		       cs.said_no, cs.asked, cs.pulled_pieces,
 		       cs.repaired, cs.pieces_again, cs.shown_late, cs.answered_bytes / 1e6,
 		       cs.partials_whole_bytes / 1e6, cs.allreduce_sums ? cs.allreduce_in_bytes / 1e3 / cs.allreduce_sums : 0.0,
-		       cs.pushed_away ? (" pushed_away=" + std::to_string(cs.pushed_away)).c_str() : "", waits, storage, why);
+		       waits, storage, why);
 	}
 	// the coordinators that have every token say so now, the nodes' KV caches looked at (--done-at-once: they
 	// said so at once); within three and a half poll periods (the coordinator's next poll, and lost ones) of

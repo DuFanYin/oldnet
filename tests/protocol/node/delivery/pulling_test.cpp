@@ -12,7 +12,7 @@ using namespace protocol;
 TEST(pull_grouped)
 {
 	const uint64_t q = 20 * ns_per_ms;
-	TestBed b(6, {}, 3);
+	TestBed b(6, 3);
 	for (int x : { 2, 7, 8 })
 		b.told(x, x % 6, true);
 	const NodeRequest &c = b.c();
@@ -39,7 +39,7 @@ TEST(pull_grouped)
 TEST(questions_by_progress)
 {
 	{
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
 		Node n(layout, default_link, set, 4, io, io, io, io);
@@ -63,8 +63,9 @@ TEST(questions_by_progress)
 		CHECK(pulls_of(io).size() == 1 && pulls_of(io)[0].first == 8 && pulls_of(io)[0].second[0].name == req);
 	}
 	{
-		TestBed b(6, {}, 3);	// stage 0: shards 0 (node 6), 1, 2
+		TestBed b(6, 3);	// stage 0: shards 0 (node 6), 1, 2; one group (node 0 unable to progress): nodes 6, 1, 2
 		b.told(2, 2, true);
+		b.told(0, 0, false);
 		const NodeRequest &c = b.c();
 		const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 };
 		b.io.out.clear();
@@ -88,8 +89,8 @@ TEST(questions_by_progress)
 }
 
 // A value a node has is pulled from it, whatever the value's pushing node says (Pull): a partial sum nothing of which came,
-// that node 5 has, is pulled whole from node 5 at once though node 1 (it pushes shard 1's partial sums) says it has
-// not made it yet, and node 1 is not asked about it again (its pieces are pulled, from node 5 and then from node 1
+// that node 5 has, is pulled whole from node 5 at once though node 1 (it pushes shard 1's partial sums here: node 0 on
+// shard 2, one group, nodes 4 and 1) says it has not made it yet, and node 1 is not asked about it again (its pieces are pulled, from node 5 and then from node 1
 // if node 5 gives none). Its "not yet" shows that the value is not missing, not that it comes soon: waiting for it, a
 // pushing node slower than the other node of its shard would set the stage's pace.
 TEST(slow_pusher)
@@ -97,6 +98,7 @@ TEST(slow_pusher)
 	const ValueName a1{ v_partial, 0, 1, 0 };
 	for (bool pusher_first : { true, false }) {
 		TestBed b;
+		b.told(0, 2, true);
 		const NodeRequest &c = b.c();
 		const uint64_t q = ms_ns(b.set.missing_timeout_ms);
 		const uint64_t t0 = b.t + 1;
@@ -121,14 +123,14 @@ TEST(slow_pusher)
 			return false;
 		};
 		b.t = t0 + q + 10 * ns_per_ms;
+		b.io.out.clear();
 		if (pusher_first)
 			b.said(1, { a1 }, 0, 1);	// not yet
 		b.said(5, { a1 }, name_have, 1);
 		if (!pusher_first)
 			b.said(1, { a1 }, 0, 1);
 		CHECK(c.values.reply(a1, 5) == PullReply::has && c.values.reply(a1, 1) == PullReply::not_yet);
-		b.io.out.clear();
-		b.n->tick(b.t + 1);
+		b.n->tick(b.t + 1);	// pulled as the last answer came (every node asked answered), or at the tick
 		CHECK(whole_from_5() && !asked_1());
 		bool again = false;
 		for (uint64_t t = b.t + 2; t < b.t + 2 * q + 40 * ns_per_ms; t += ns_per_ms) {
@@ -248,3 +250,4 @@ TEST(silent)
 	a.answered(1, clock.now());	// it answered
 	CHECK(!a.silent(1, clock, set));
 }
+

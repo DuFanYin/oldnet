@@ -6,7 +6,7 @@ from experiments.figures import diagrams, emulator_checks, llama_rpc, survival
 from experiments.figures.style import OUT
 
 FIGURES = {     # by the file each writes
-    "arch": diagrams.fig_architecture, "hardware": diagrams.fig_hardware, "topologies": diagrams.fig_topology,
+    "arch": diagrams.fig_architecture, "hardware": diagrams.fig_hardware, "wan": diagrams.fig_wan,
     "cpu_share": emulator_checks.fig_cpu, "scheduling": emulator_checks.fig_scheduling,
     "memory_bandwidth": emulator_checks.fig_bandwidth, "memory_l3": emulator_checks.fig_cache,
     "network_latency": emulator_checks.fig_network, "dilation": emulator_checks.fig_dilation,

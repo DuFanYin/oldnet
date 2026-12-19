@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "model/gguf_model.h"
+#include "model/shard.h"
 
 namespace model {
 
@@ -50,10 +51,10 @@ struct GraphTable {
 	uint64_t carry = 0;	// what a step that keeps no graphs carries between them (CarryBuffer), its buffer
 };
 
-// A node's graphs of model g split over P nodes (Hparams::splits) with a state of n_ctx positions, steps of a prompt's
+// A node's graphs of model g split over P nodes (Hparams::splits) as sp says with a state of n_ctx positions, steps of a prompt's
 // chunks of `tokens` tokens and decode steps: a table for each group of ranks whose shares of every tensor are
 // alike (one when P divides every tensor evenly). Measured once a model, P, n_ctx and tokens in a process.
-std::vector<GraphTable> graph_tables(const GgufModel &g, int P, int n_ctx, int tokens);
+std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens);
 
 // The graph of a node's rows of the head, `rows` of them, on a token's input (Runner::head, which keeps it): its
 // metadata and buffer. Measured once a model and rows count in a process.

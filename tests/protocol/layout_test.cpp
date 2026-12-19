@@ -5,37 +5,22 @@ using namespace protocol;
 
 TEST(layout)
 {
-	const Layout layout = ring_layout(3, 4, 29, 2, 8);	// 12 shards, 29 nodes, in racks of 8
+	const Layout layout = ring_layout(3, 4, 29, 2);	// 12 shards, 29 nodes
 	CHECK(layout.S == 12 && layout.N == 29 && layout.G == 3 && layout.P == 4);
 	CHECK(layout.home(0) == 0 && layout.home(13) == 1 && layout.home(28) == 4);
-	// a coordinator endpoint (N + n) is in its device's rack; a requester (2N on) in none
-	CHECK(layout.rack_of(7) == 0 && layout.rack_of(8) == 1 && layout.rack_of(28) == 3 && layout.rack_of(29) == 0 && layout.rack_of(57) == 3 &&
-	      layout.rack_of(58) == -1);
-	CHECK(layout.several_racks() && layout.same_rack(8, 15) && !layout.same_rack(7, 8) && layout.same_rack(29, 0) && !layout.same_rack(58, 58));
-	CHECK(layout.homes_in(1, 0) == 4 && layout.homes_in(1, 2) == 4 && layout.homes_in(1, 1) == 0);
-	// what a node stores: with one rack its home shard and the next (the shards wrap around)
-	const Layout one = ring_layout(3, 4, 29, 2, 0);
-	CHECK(!one.several_racks() && one.rack_of(28) == 0);
+	// what a node stores: its home shard and the next (the shards wrap around)
+	const Layout &one = layout;
 	CHECK(one.stores[11] == (std::set<int>{ 11, 0 }) && one.stores[13] == (std::set<int>{ 1, 2 }));
-	// in racks, along its rank the shards of the stages after its home's of which no home node is in its
-	// rack: node 11 (rack 1, home 11, stage 2) not shard 3 (home node 15 in rack 1), shard 7 (nodes 7, 19:
-	// racks 0, 2); node 13 (rack 1, home 1) shard 5 (nodes 5, 17)
-	CHECK(layout.stores[11] == (std::set<int>{ 11, 7 }) && layout.stores[13] == (std::set<int>{ 1, 5 }));
-	// a rack a copy of the model (12 nodes): every shard has a home node in each, as with one rack
-	CHECK(ring_layout(3, 4, 24, 2, 12).stores[11] == (std::set<int>{ 11, 0 }));
-	// a rack a stage of a copy (4 nodes), 3 stored: the same rank's of the next two stages, each in
-	// other racks; every shard stored by as many nodes
-	const Layout st = ring_layout(3, 4, 24, 3, 4);
-	CHECK(st.stores[5] == (std::set<int>{ 5, 9, 1 }) && st.stores[17] == (std::set<int>{ 5, 9, 1 }));
+	// 3 stored: its home shard and the two after it; every shard stored by as many nodes
+	const Layout st = ring_layout(3, 4, 24, 3);
+	CHECK(st.stores[5] == (std::set<int>{ 5, 6, 7 }) && st.stores[17] == (std::set<int>{ 5, 6, 7 }));
 	std::vector<int> storage_locations(st.S);
 	for (int n = 0; n < st.N; n++)
 		for (int q : st.stores[n])
 			storage_locations[q]++;
 	CHECK(std::count(storage_locations.begin(), storage_locations.end(), 6) == st.S);
-	// more than the stages after it give: the rest in order after its home
-	CHECK(ring_layout(3, 4, 24, 4, 4).stores[5] == (std::set<int>{ 5, 9, 1, 6 }));
 	// the tables: stage 0's alone unless set; a node holds those of the stages of the shards it stores, and asks the
-	// nodes that hold a stage's in its order (its rack first, round from its place)
+	// nodes that hold a stage's in its order (round from its place)
 	CHECK(one.reads_tables(0) && !one.reads_tables(1) && one.holds_tables(11, 0) && one.holds_tables(13) &&
 	      !one.holds_tables(5) && !one.holds_tables(7, 1) && rows_order(one, 0, 1).empty());
 	CHECK(rows_order(one, 5, 0) == (std::vector<int>{ 11, 12, 13, 14, 15, 23, 24, 25, 26, 27, 0, 1, 2, 3 }));
@@ -61,7 +46,7 @@ TEST(layout)
 	CHECK(layout.neighbour_shards(8) == (std::vector<int>{ 0, 1, 2, 3, 4, 8, 9, 10, 11 }));
 	CHECK(layout.neighbour_shards(9) == (std::vector<int>{ 1, 4, 5, 6, 7, 8, 9, 10, 11 }));
 	// stages over ranks: a partner of several stages, every shard's neighbours as few whatever the network
-	const Layout tall = ring_layout(7, 2, 14, 1, 0);
+	const Layout tall = ring_layout(7, 2, 14, 1);
 	CHECK(tall.head_served(12) == (std::vector<int>{ 0, 1, 4, 5, 8, 9 }) && tall.head_served(13) == (std::vector<int>{ 2, 3, 6, 7, 10, 11 }));
 	for (int q = 0; q < tall.S; q++)
 		CHECK(tall.neighbour_shards(q).size() <= (size_t)(tall.last_stage(q) ? 2 + 2 + 6 : 2 + 2 + 1));
@@ -71,7 +56,7 @@ TEST(layout)
 			CHECK(layout.neighbours(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && layout.neighbours(a, b) == layout.neighbours(b, a));
 		}
 	CHECK(!layout.neighbours(-1, 0) && !layout.neighbours(0, 12));
-	const Layout two = ring_layout(2, 2, 8, 2, 0);	// two stages: before and after are one; stage 0's partner, rank 0's
+	const Layout two = ring_layout(2, 2, 8, 2);	// two stages: before and after are one; stage 0's partner, rank 0's
 	CHECK(two.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3 }) && two.neighbour_shards(3) == (std::vector<int>{ 1, 2, 3 }) &&
 	      two.neighbours(0, 2) && !two.neighbours(0, 3));
 }

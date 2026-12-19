@@ -9,7 +9,7 @@ namespace {
 // a node ready on its home shard of stage 0, a request taken: it holds the empty KV cache and computes the first step.
 // The checks are tried on its facts (NodeFacts), each case with one of them made what no event makes.
 struct ChecksScene {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	std::unique_ptr<Node> n;

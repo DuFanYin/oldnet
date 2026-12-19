@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-#include "protocol/node/delivery/pushing_nodes.h"
+#include "protocol/node/delivery/value_msgs.h"
 
 
 namespace protocol {
@@ -33,8 +33,8 @@ void PullServing::answer_item(NodeRequest &c, const PullItem &w, PullAnswer &a)
 	if (n.kind == v_token) {
 		if (const HeldToken *y = c.values.token(n.step)) {
 			if (y->mine)
-				late(c, a.src, y->born, sizeof(int32_t), a.waited, pushes_to(c, node.id, n, a.src, node));	// a token: its 4 bytes
-			answer(a, pushing.token_msg(c, n.step, *y), false);
+				pushes.pulled(c, a.src, n, a.waited);
+			answer(a, token_msg(c, n.step, *y, node, transport), false);
 			return;
 		}
 	} else if (n.kind == v_request) {
@@ -94,12 +94,12 @@ bool PullServing::answer_held(NodeRequest &c, const PullItem &w, PullAnswer &a)
 	if (a.sums.insert(s).second)
 		give_value(c, w, s, n.at == node.shard, a);
 	else if (const Value &v = c.values.at(s); n.at == node.shard && v.mine && w.how == PullMode::all)
-		late(c, a.src, std::max(v.born, v.destinations.out()), v.data.size(), a.waited, pushing.sent_to(v, a.src));
+		pushes.pulled(c, a.src, s, a.waited);
 	return true;
 }
 
 // The value vn this node has, as w wants it. Of one it made (made_here), pulled by a node that had none of it: evidence
-// that its pushes miss that node, if it waited for it since before the value should have come (late). The head's input
+// that its pushes miss that node, if it waited for it since before the value should have come (Pushes::pulled). The head's input
 // a node of another stage comes to only when its partial sum of the head is pulled from it: its pull is the evidence
 void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName &vn, bool made_here, PullAnswer &a)
 {
@@ -107,39 +107,25 @@ void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName 
 	const int src = a.src;
 	ValueName said = w.name;
 	const bool fits = v.data.size() <= (size_t)link.datagram_max;
-	// its takers wait for it only once asked (the head's input): how long the puller waited says nothing of it
-	const bool waited = !node.roles().waited_when_asked(vn);
 	if (made_here && v.mine && (w.how == PullMode::all || (w.how == PullMode::ask && fits)))
-		late(c, src, std::max(v.born, v.destinations.out()), v.data.size(), waited ? a.waited : -1, pushing.sent_to(v, src));
-	if (pushing.in_flight(v, src))
+		pushes.pulled(c, src, vn, a.waited);
+	if (v.destinations.in_flight(src, node.now()))
 		said.kind |= name_in_flight;
 	else if ((w.how == PullMode::ask && !fits) || w.how == PullMode::say)
 		said.kind |= name_have;
 	else {
 		counts.answered++;
 		if (!node.layout.is_node(src)) {		// a coordinator's or a requester's: whole, reliably
-			Msg m = pushing.value_msg(c, vn, v);
+			Msg m = value_msg(c, vn, v, node, transport);
 			counts.answered_bytes += m.data.size();
 			transport.answer(a.from, std::move(m), true);
 		} else {
-			// in pieces: back through the node that passed the pull on (from.via), each piece passed on as a
-			// datagram (relay_pieces); else straight to the node that pulled, and across a one-way fault
-			// (relay_due: what goes straight may not arrive) through one other node too (relay_for). Straight,
-			// its bytes read in place (send_run)
+			// in pieces, the way the pull came (Transport::answer_run)
 			const PullItem *these = w.how == PullMode::these && vn == w.name ? &w : nullptr;
-			PieceRun run = PieceRun::of(pushing.value_header(c, vn, v), v.data, (size_t)link.datagram_max);
+			PieceRun run = PieceRun::of(value_msg_header(c, vn, v, node, transport), v.data, (size_t)link.datagram_max);
 			run.w = these;
-			size_t pieces = 0, bytes = 0;
-			if (!a.from.straight() && node.set.relay) {
-				const std::vector<Msg> ps = run.msgs();
-				pieces = ps.size();
-				bytes = transport.relay_pieces(a.from.via, src, ps);
-			} else {
-				if (transport.relay_due_to(src))
-					if (const int r = transport.relay_for(src); r >= 0)
-						transport.relay_pieces(r, src, run.msgs());
-				bytes = transport.send_run(src, run, &pieces);
-			}
+			size_t pieces = 0;
+			const size_t bytes = transport.answer_run(a.from, run, &pieces);
 			counts.answered_bytes += bytes;
 			if (these) {
 				counts.repaired += pieces;
@@ -147,7 +133,7 @@ void PullServing::give_value(NodeRequest &c, const PullItem &w, const ValueName 
 			} else if (ValueRoles::of_allreduce(vn))
 				counts.partials_whole_bytes += bytes;
 		}
-		c.values.record_sent(vn, Destination::node(src), transport.up.free_at());
+		c.values.record_sent(vn, src, transport.up.free_at());
 		return;
 	}
 	a.nots.push_back(said);
@@ -207,21 +193,63 @@ void PullServing::promise(NodeRequest &c, const ValueName &n, int src, bool ask)
 	c.values.promise(n, src, ask, c.kv_cache.done(), r);
 }
 
-// The evidence for pushing to the late: a value this node made (born: when it had it, or its push left), pulled by node
-// or coordinator src that had none of it, after it should have come by push (trip_ms, and its bytes at trip_mbit), src
-// having waited for it since before then (when it says how long: waited_ms, -1 not said). Then the pushes do not reach
-// src; this node pushes to it too for the next two poll periods, unless its own push went to src (sent_to:
-// pushing again would not reach it better). One that began to wait later (it came to the value after it was
-// pushed, or did not take it then) shows nothing of the pushes.
-void PullServing::late(NodeRequest &c, int src, uint64_t born, size_t bytes, int32_t waited_ms, bool sent_to)
+// A value this node made, pushed (kept as v): the nodes promised told (tell_promised), but those its push went to
+void PullServing::fulfil_promises(NodeRequest &c, const ValueName &n)
+{
+	const Value &v = c.values.at(n);
+	tell_promised(c, n, [&] { return value_msg(c, n, v, node, transport); }, v.data.size() <= (size_t)link.datagram_max,
+		      [&](int x) { return v.destinations.pushed_to(x); });
+}
+
+// Its partial sum of all-reduce `allreduce` of step `step` in slices, pushed: the nodes promised a slice told
+void PullServing::fulfil_slice_promises(NodeRequest &c, uint32_t allreduce, int32_t step)
+{
+	for (int s = 0; s < node.layout.P; s++)
+		fulfil_promises(c, ValueName{ v_partial, (uint8_t)allreduce, node.shard, step, (uint8_t)(s + 1) });
+}
+
+// The token of step `step`, pushed to `pushed`: the nodes promised it told
+void PullServing::fulfil_token_promises(NodeRequest &c, int32_t step, const std::vector<int> &pushed)
+{
+	const HeldToken *y = c.values.token(step);
+	if (!y)
+		return;
+	const Msg m = token_msg(c, step, *y, node, transport);
+	tell_promised(c, ValueName{ v_token, 0, 0, step }, [&] { return m; }, true,
+		      [&](int x) { return std::find(pushed.begin(), pushed.end(), x) != pushed.end(); });
+}
+
+// The value n is made (msg_of: its message, fits: in a datagram): the nodes promised are told, unless this node's
+// push went to them: given it when they asked for it (PullMode::ask) and it fits a datagram, else told that this node has
+// it (name_have; they pull its pieces from one node). Only a node that waited and asked is told: no message more when
+// nothing fails.
+void PullServing::tell_promised(NodeRequest &c, const ValueName &n, const std::function<Msg()> &msg_of, bool fits,
+				const std::function<bool(int)> &pushed)
 {
 	const uint64_t now = node.now();
-	const uint64_t due = born + ms_ns(node.set.trip_ms) + (uint64_t)((double)bytes * 8e3 / node.set.trip_mbit);
-	if (now <= due || sent_to)
-		return;
-	if (waited_ms >= 0 && now - std::min<uint64_t>(now, (uint64_t)waited_ms * 1000000) > due)
-		return;
-	counts.shown_late += c.late.late(src, now, now + 2 * ms_ns(node.set.poll_ms));
+	const std::map<int, bool> askers = c.values.take_promises(n);
+	for (const auto &[x, ask] : askers) {
+		if (pushed(x))
+			continue;
+		counts.promises_fulfilled++;
+		if (ask && fits) {
+			if (n.kind == v_token)
+				transport.answer(ReturnPath{ x }, msg_of(), false);
+			else
+				transport.send_pieces(x, msg_of(), nullptr);
+			continue;
+		}
+		Msg a = transport.msg(MsgKind::record, c.id, c.attempt, c.coordinators.age(now));
+		ValueName said = n;
+		said.kind |= name_have;
+		RecordMsg no;
+		no.why = rec_no;
+		no.in_flight_ms = 0;	// none in flight (name_in_flight)
+		no.record = own.next_record(false);
+		no.names = { said };
+		encode(a, no);
+		transport.answer(ReturnPath{ x }, std::move(a), false);
+	}
 }
 
 // A KV cache it gives to node x is in flight: x is told so, and until when it will have left this node's link up (aux: 1

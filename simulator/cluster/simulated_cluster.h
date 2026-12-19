@@ -6,7 +6,7 @@
 //
 // Faults: a node's power off (its packets vanish, and its storage's work), its restart (memory empty, storage as it
 // was), a node stopped (its kernel still takes its messages; it and its compute go on when it runs again), and the
-// network's (fake_network.h): a switch down, cuts. Its parts: simulation_environment.h, machine.h (a node's device,
+// network's (fake_network.h): cuts. Its parts: simulation_environment.h, machine.h (a node's device,
 // its core and its storage), fake_storage.h, fake_compute.h, fake_model.h.
 #pragma once
 #include <cstdint>
@@ -50,16 +50,14 @@ protected:
 struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 	// A node's network (its compute side and its storage are its own: FakeCompute, FakeStorage). What it sends goes to the
 	// network once its core has sent the first datagram of it (Machine::sends; a message over a connection as one
-	// datagram, a multicast as one): the link then paces the rest
+	// datagram): the link then paces the rest
 	struct FakeNodeIo : protocol::NodeNetwork {
 		SimulatedCluster &sim;
 		int id;
 		FakeNodeIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
 		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
-		void multicast(protocol::Msg &&m, int g) override;
 		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override;
-		void pieces_multicast(const protocol::PieceRun &r, int g) override;	// a value's pieces together
 		void wake_at(uint64_t t) override;
 		void log(const std::string &line) override { sim.log(line); }
 		bool tracing() const override { return sim.trace_file != nullptr; }
@@ -73,19 +71,17 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 		FakeCoordinatorIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
 		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
-		void multicast(protocol::Msg &&, int) override {}
 		void log(const std::string &line) override { sim.log(line); }
 		bool tracing() const override { return sim.trace_file != nullptr; }
 		void trace(const std::string &line) override { sim.trace(sim.layout.coordinator_of(id), line); }
 	};
-	// A requester's way out: off the core switch
+	// A requester's way out: a device of its own on the network
 	struct FakeRequesterIo : protocol::NodeNetwork {
 		SimulatedCluster &sim;
 		int endpoint;
 		FakeRequesterIo(SimulatedCluster &s, int e) : sim(s), endpoint(e) {}
 		void send(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), true); }
 		void datagram(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), false); }
-		void multicast(protocol::Msg &&, int) override {}
 		void log(const std::string &line) override { sim.log(line); }
 	};
 	// a node: its machine (simulation_environment.h), its storage and its compute side
@@ -160,8 +156,8 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 		const int n = layout.device_of(x);
 		return n < 0 || (nodes[n].incarnation && nodes[n].power == Power::up);
 	}
-	// at the end of a run, a node that takes part: on, and not cut off from everything (a rack down for good, a
-	// cut of it alone for good: as gone as a node off)
+	// at the end of a run, a node that takes part: on, and not cut off from everything (a cut of it alone for good: as
+	// gone as a node off)
 	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }
 	uint64_t life_of(int x) const override { return layout.device_of(x) >= 0 ? nodes[layout.device_of(x)].life : 1; }
 	bool started(int x) const override
@@ -192,9 +188,6 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 	std::map<std::pair<int, uint32_t>, size_t> recomputations_told;	// by device and request: of its coordinator
 	int recomputations = 0;	// the run's, by its coordinators, as they began them
 	void trace(int endpoint, const std::string &line);
-	// the nodes a multicast of node n to stage g reaches: those on a shard of g now (they joined the stage's group)
-	// in its rack, the access switches not routing multicast (docs/emulator.md), and that are on
-	std::vector<int> group(int n, int g) const;
 	// after any fault or heal: the network follows (FakeNetwork::paths_changed); a heal is when a fault ends
 	void net_changed(bool heal = true);
 
@@ -210,8 +203,6 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 	void restart(int n, bool wiped = false);	// wiped: its storage lost its incarnation and checkpoints
 	void stop(int n);
 	void resume(int n);
-	void set_rack_down(int d, bool down);	// rack d's access switch
-	void set_core(bool down);
 	int add_cut(std::set<int> a, std::set<int> b, bool oneway = false);	// b empty: a from everything else
 	void remove_cut(int id);
 	void fault() { last_fault = now; }

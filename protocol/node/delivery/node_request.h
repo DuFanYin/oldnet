@@ -11,16 +11,15 @@
 #include "protocol/node/delivery/asked_peers.h"
 #include "protocol/node/delivery/checkpoint_replication.h"
 #include "protocol/node/step/computing.h"
-#include "protocol/node/delivery/late_receivers.h"
 #include "protocol/node/kv_cache/kv_cache_transfer.h"
 
 namespace protocol {
 
 // One request on this node (Node::requests): its KV cache chain's and its computing's slices (StepRequest), and how it is
-// delivered: to whom it was pushed late, the nodes the wait asked and how far the asking went, the KV cache given to
-// the nodes of its shard that asked and asked for, its checkpoints' copies to the storage locations off its shard.
+// delivered: the nodes the wait asked and how far the asking went, the KV cache given to the nodes of its shard that
+// asked and asked for, its checkpoints' copies to the storage locations off its shard. What pushing holds of it is
+// pushing's own (Pushing).
 struct NodeRequest : StepRequest {
-	LateReceivers late;
 	AskedPeers asked;
 	KvCacheTransfer transfer;
 	CheckpointReplication replication;

@@ -11,7 +11,7 @@ using namespace protocol;
 // said WRONG
 TEST(requester)
 {
-	const Layout layout = ring_layout(2, 2, 8, 2, 0);
+	const Layout layout = ring_layout(2, 2, 8, 2);
 	const Settings set = settings_for_tests();
 	Cap net;
 	const int me = 2 * layout.N;
@@ -81,7 +81,7 @@ TEST(request_lost)
 		CHECK(pulled);
 		CHECK(x->io.begun.empty());			// not the request's start: no coordinator taken as failed yet
 	}
-	const Layout layout = ring_layout(2, 2, 8, 2, 0);
+	const Layout layout = ring_layout(2, 2, 8, 2);
 	const Settings set = settings_for_tests();
 	Cap net;
 	Requester q(layout, set, net, 2 * layout.N, 1, std::vector<int32_t>(20, 5), 3);

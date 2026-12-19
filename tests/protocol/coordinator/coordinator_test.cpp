@@ -8,7 +8,7 @@ using namespace protocol;
 // simulation's, until it has checked the run)
 TEST(coordinator_done)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	auto flags = [&](Coordinator &c, uint64_t t) {	// its poll of the period at t
@@ -84,7 +84,7 @@ TEST(coordinator_done)
 // periods, and a node that has failed only every four periods.
 TEST(coordinator_relay)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
@@ -143,7 +143,7 @@ TEST(coordinator_relay)
 TEST(coordinator_relay_heard)
 {
 	{
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
 		Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));

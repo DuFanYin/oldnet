@@ -537,7 +537,7 @@ void FakeCompute::load(int q, int from, uint32_t epoch)
 		read(true, warm ? 0 : (uint64_t)(w.host.model.load_ms * 1e6));
 		return;
 	}
-	const double size = w.host.model.fetch_ms / 1000 * net.cfg.rate_mbit * 1e6 / 8;
+	const double size = w.host.model.fetch_ms / 1000 * std::min(net.cfg.up_mbit, net.cfg.down_mbit) * 1e6 / 8;	// fetch_ms on idle links
 	const FakeCompute *src = &peer(from);
 	const uint64_t from_life = src->m.life;
 	auto f = std::make_shared<FetchPieces>();
@@ -589,7 +589,7 @@ void FakeCompute::fetch_piece(const std::shared_ptr<FetchPieces> &f)
 			m.later_for(f->written - w.now, f->done);
 		return;
 	}
-	const uint64_t across = (uint64_t)((double)p * 8 / (net.cfg.rate_mbit * 1e6) * 1e9);
+	const uint64_t across = (uint64_t)((double)p * 8 / (std::min(net.cfg.up_mbit, net.cfg.down_mbit) * 1e6) * 1e9);
 	m.later_for(std::max(read, w.now + across) - w.now, [this, f] { fetch_piece(f); });
 }
 

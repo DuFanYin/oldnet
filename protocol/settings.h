@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+#include "device/network.h"
+
 namespace protocol {
 
 // The defaults: those measured on 224 shards of 200 MiB nodes on 100 Mbit links (docs/results/runtime-240-nodes.md).
@@ -17,9 +19,6 @@ struct Settings {
 	double load_retry_ms = 5000;	// a node whose home shard could not be loaded loads it again after this long
 	double missing_timeout_ms = 20;	// the missing timeout: nothing more of a value came this long, its rest is pulled (Pull)
 	double ask_after_ms = 500;	// a stage's input not begun to come and not known to be made is asked about after this long
-	double trip_ms = 20;		// a value a node had none of is pulled this long after it was computed (Pushing to the late)
-	double trip_mbit = 25;		// ... and its bytes at this rate later
-	int relays = 4;			// nodes a question is also sent through, to a node not heard from (Transport::relay_for)
 	int retention_steps = 16;	// decode steps a value is kept, counted by every shard's progress (retention)
 	int steps_in_flight = 16;	// stage 0 at most this many decode steps ahead of the last stage (<= retention_steps)
 	int retention_chunks = 16;	// a prompt's chunks a value is kept (a compute node takes at most what fits its memory)
@@ -30,20 +29,25 @@ struct Settings {
 	int n_ctx = 0;			// positions a node's KV cache holds: a longer request is not taken (0: no limit)
 	int checkpoint_every = 16;	// a checkpoint of every shard's KV cache at the prompt's last step and every this many
 					// generated tokens after it (0: no checkpoints)
-	int slice_pushing_nodes = 2;	// nodes of a shard that push a slice of an all-reduce, at least (pushing_nodes_of,
-					// pushing_nodes.h)
+
+	// What only saves time (docs/protocol.md): each switched off, the run is only slower (ctest's simulation-all-off
+	// switches every one off), and the times and sizes they go by
+	bool pushing = true;		// a node pushes what it computes to its takers (false: every value pulled)
+	int datagram_copies = 2;	// a value of one datagram is pushed to a node this many times, from as many nodes as
+					// can (pushing_nodes.h)
+	double trip_ms = 20;		// a value a node had none of is pulled this long after it was computed (Pushing to the late)
+	double trip_mbit = 25;		// ... and its bytes at this rate later
+	bool slices = true;		// an all-reduce in slices where that ends it sooner (false: every partial sum whole)
 	// an all-reduce goes in slices (v_partial) where that ends it at least this much sooner (allreduce_in_slices;
 	// negative: also where it is slower)
 	double slices_save_ms = 0;
-
-	// What only saves time (docs/protocol.md): each switched off, the run is only slower (ctest's simulation-all-off
-	// switches every one off)
-	int pushing_nodes = 1;		// nodes of a shard that push what they compute (0: nobody pushes, every value pulled)
-	bool slices = true;		// an all-reduce in slices where that ends it sooner (false: every partial sum whole)
-	bool parity = true;		// a value in pieces pushed to a node nobody else pushes it to is followed by its parity
+	bool parity = true;		// a value in pieces pushed to a node is followed by its parity
+	// how the values go, as the network's cost rule takes it (device/network.h)
+	device::Delivery delivery() const { return { datagram_copies, parity, slices, slices_save_ms }; }
 	int early_partials_kb = 1024;	// other shards' partial sums that came before their all-reduce: kept up to this much
 	bool kv_cache_transfer = true;	// a node takes a farther KV cache of its shard from a node of it
 	bool relay = true;		// a question to a node not heard from also goes through other nodes
+	int relays = 4;			// ... this many of them (Transport::relay_for)
 	bool catch_up_hint = true;	// a node behind a node of its shard for a poll period asks for that one's KV cache
 	bool ask_neighbours = true;	// the coordinator asks a node's neighbours of it before it takes the node to have failed
 

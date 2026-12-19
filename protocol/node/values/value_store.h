@@ -31,35 +31,26 @@
 
 namespace protocol {
 
-// Where a value went from this node: a node, or a stage by multicast
-struct Destination {
-	bool stage = false;
-	int32_t to = 0;		// the node, or the stage
-	static Destination node(int x) { return Destination{ false, x }; }
-	static Destination multicast(int g) { return Destination{ true, g }; }
-	auto operator<=>(const Destination &) const = default;
-};
-
 // Where a value a node keeps went from this node (ValueDestinations): getting there's, which the rules that send it
 // (Pushing, PullServing) write through the store (record_sent, push_went, push_leaves, carry_pushes) and read. It is the
 // kept value's: it goes with the value, and a value kept in place of another starts with none.
 struct ValueDestinations {
 	// when its push left this node's link up (as this node reckons; 0: not pushed)
 	uint64_t out() const { return out_; }
-	// it went to d and is in flight until it leaves this node's link up: not sent there again before
-	bool in_flight(Destination d, uint64_t now) const
+	// it went to node x and is in flight until it leaves this node's link up: not sent there again before
+	bool in_flight(int x, uint64_t now) const
 	{
-		auto a = sent.find(d);
+		auto a = sent.find(x);
 		return a != sent.end() && now < a->second;
 	}
-	// this node's push of it went to d (Pushing to the late)
-	bool pushed_to(Destination d) const { return pushed.count(d) > 0; }
+	// this node's push of it went to node x (Pushing to the late)
+	bool pushed_to(int x) const { return pushed.count(x) > 0; }
 
 private:
 	friend class ValueStore;
 	uint64_t out_ = 0;
-	std::map<Destination, uint64_t> sent;	// where it went, and when it leaves this node's link up
-	std::set<Destination> pushed;		// ... of them, where it was pushed
+	std::map<int, uint64_t> sent;	// the nodes it went to, and when it leaves this node's link up
+	std::set<int> pushed;		// ... of them, those it was pushed to
 };
 
 // A value a node keeps: what it is, whether this node made it and when it had it, as it was kept (what came, what this
@@ -97,7 +88,7 @@ struct MissingValue {
 	std::map<int, PullReply> answers;	// who answered without it, and how
 	// the nodes that said straight (not passed on by another node) that they have it and that none of it is in
 	// flight from them (PullReply::has): what they pushed of it to this node came before their answer, or is missing
-	// (PullTiming::sender_passed)
+	// (Pushes::missed)
 	std::set<int> said_has;
 	uint64_t in_flight_until = 0;	// said to be in flight from a node (PullReply::in_flight): until when, by that node's link up, and
 					// missing_timeout_ms (0: none said)
@@ -234,10 +225,10 @@ public:
 	// sum n, which it has, counts as made here from now (this node's partial sum of it is computed), unless it did
 	void made_here(const ValueName &n, uint64_t now);
 
-	// Where value n, which it has, went: to d, in flight until `until` (as this node reckons when it leaves its link up)
-	void record_sent(const ValueName &n, Destination d, uint64_t until) { held(n).destinations.sent[d] = until; }
+	// Where value n, which it has, went: to node x, in flight until `until` (as this node reckons when it leaves its link up)
+	void record_sent(const ValueName &n, int x, uint64_t until) { held(n).destinations.sent[x] = until; }
 	// ... pushed there (ValueDestinations::pushed_to)
-	void push_went(const ValueName &n, Destination d, uint64_t until);
+	void push_went(const ValueName &n, int x, uint64_t until);
 	// ... its push leaves this node's link up at t (ValueDestinations::out)
 	void push_leaves(const ValueName &n, uint64_t t) { held(n).destinations.out_ = t; }
 	// Pushing to the late: sum n stands for this node's partial sum p (ValueRoles::stands_for), so where that was pushed,
@@ -246,7 +237,7 @@ public:
 
 	// ---- what comes in pieces: the values it takes and the checkpoints and KV caches it is given, from the first
 	// piece until it is whole or no longer taken. What came is the evidence that a piece is missing (IncomingValue::passed,
-	// missing; with what came after it from its senders: PullTiming::sender_passed) and that a node has the value (its pieces
+	// missing; with what came after it from its senders: Pushes::missed) and that a node has the value (its pieces
 	// came from it: IncomingValue::from); a checkpoint's or a KV cache's pieces are asked a window at a time
 	// (IncomingValue::BulkPull; BulkPulling::ask_pieces).
 

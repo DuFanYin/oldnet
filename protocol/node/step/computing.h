@@ -65,7 +65,7 @@ public:
 	Next advance(StepRequest &c, bool admitted);
 
 	// What the compute side gives back of the step being computed. Its partial sum of an all-reduce, kept: a value made
-	// whole or in slices, pushed by the core (Pushing::made_value, slices_made), or a partner's of the head (NONE)
+	// whole or in slices, pushed by the loop (Node::value_made, Pushing::push_slices), or a partner's of the head (NONE)
 	enum class Made : uint8_t { none, whole, slices };
 	Made partial_out(StepRequest &c, uint32_t allreduce, std::vector<char> &&partial, size_t own);
 	// The all-reduce being computed, by its plan, from the first segment not made (Node::gather): the segment to begin

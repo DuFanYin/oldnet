@@ -59,8 +59,6 @@ def up(config, log=print):
     if not cgroup.is_ready():
         raise RefusedError("cgroup controllers are not delegated: run cginit --test 30 first")
     cluster = load_cluster(config)
-    for w in cluster["warnings"]:
-        log(f"warning: {w}")
     names = netns.existing()
     if names or ACTIVE.exists():
         raise RefusedError(f"already up ({len(names)} namespaces{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): "
@@ -91,7 +89,7 @@ def up(config, log=print):
                      "cluster": cluster}
             (run_dir / "state.json").write_text(json.dumps(state, indent=1))
             (run_dir / "hosts.tsv").write_text(
-                "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['leaf']}\t{n['cpus']}\n" for n in cluster["nodes"]))
+                "".join(f"{n['id']}\t{n['ns']}\t{n['ip']}\t{n['cpus']}\n" for n in cluster["nodes"]))
             ACTIVE.write_text(json.dumps(state, indent=1))
         except BaseException as e:
             log(f"bring-up failed ({type(e).__name__}: {str(e).strip()[:500]}), taking down what was made")
@@ -152,7 +150,7 @@ def _take_down(groups):
     except OSError as e:
         left.append(f"resctrl groups ({e})")
     try:
-        gone["namespaces (nodes and switches)"], more = netns.down()
+        gone["namespaces (the nodes and the router)"], more = netns.down()
         left += more
     except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
         left.append(f"namespaces ({str(e).strip()[:300]})")

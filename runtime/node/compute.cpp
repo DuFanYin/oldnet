@@ -168,7 +168,6 @@ void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 		dying.push_back(c);
 	}
 	requests.clear();
-	net.join_group(plan.layout.stage(shard));
 	slot.load(shard, from, load_epoch_, disk.holds(shard), [wait_for = dying] {
 		for (const auto &c : wait_for)
 			if (!c->finished)

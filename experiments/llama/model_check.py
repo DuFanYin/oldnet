@@ -5,9 +5,11 @@
 Builds the C++, makes llama.cpp's reference outputs once per model, llama.cpp commit and prompt
 (runs/ref/<model>-<commit>[-p<k>]/, with dump-ref), then runs model-check on them; exits 0 only if every saved
 tensor and every greedy token matches. experiments.run takes its prompts from these references. Then the tokens a
-run's nodes must give (model-check --gen, layers split over two nodes) must not change when every state is saved and
-taken on anew after each step, no graph is kept and each step lets its node go mid-graph. --split: also split layers
-in one process, which round apart from llama.cpp (each layer alone within 1e-2, the median of each kind within 1e-6).
+run's nodes must give (model-check --gen, layers split over two nodes, the mixes whole and the PLE layer's products
+split, as the network's spec splits them) must not change when every state is saved and taken on anew after each
+step, no graph is kept and each step lets its node go mid-graph. --split: also split layers in one process, with
+nothing split besides the heads and experts and with everything that may be, which round apart from llama.cpp (each
+layer alone within 1e-2, the median of each kind within 1e-6).
 """
 import argparse
 import subprocess
@@ -76,13 +78,14 @@ def make_long_refs(model):
 
 
 def unchanged(model, ref):
-    """(ok, detail): the tokens a run's nodes must give, two nodes a layer (a thread each), against the same with every
+    """(ok, detail): the tokens a run's nodes must give, two nodes a layer (a thread each; the mixes whole, the PLE
+    layer's products split), against the same with every
     state reloaded after each step, no graph kept and a node let go mid-graph every 64 ops (model-check --gen)"""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "prompt.txt").write_text((ref / "tokens.txt").read_text().splitlines()[0].split(maxsplit=1)[1] + "\n")
-        base = [BUILD / "model-check", "--model", model, "--split", 2, "-t", 2, "--prompt", d / "prompt.txt",
-                "--n-gen", 16]
+        base = [BUILD / "model-check", "--model", model, "--split", 2, "--splits", "ple", "-t", 2, "--prompt",
+                d / "prompt.txt", "--n-gen", 16]
         for out, extra in (("plain", []), ("varied", ["--reload", "--graph-cap", 0, "--yield", 64])):
             p = run(base + ["--gen", d / out, *extra])
             if p.returncode:
@@ -129,8 +132,10 @@ def main():
     checks += [(f"long prompt {k}, one thread", ["--ref", r, "-t", 1]) for k, r in enumerate(long_refs)]
     if a.split:
         checks += [("split over 1 node", ["--ref", ref, "--split", 1])]
-        checks += [(f"each layer alone, split {P}", ["--layerwise", ref, "--split", P]) for P in (2, 4, 8)]
-        checks += [("split over 8 nodes", ["--ref", ref, "--split", 8])]
+        for sp in ("none", "mixes,ple"):     # what is split besides the heads and experts
+            checks += [(f"each layer alone, split {P}, {sp}", ["--layerwise", ref, "--split", P, "--splits", sp])
+                       for P in (2, 4, 8)]
+            checks += [(f"split over 8 nodes, {sp}", ["--ref", ref, "--split", 8, "--splits", sp])]
     for name, extra in checks:
         p = run([BUILD / "model-check", *extra, "--model", a.model] + ([] if "-t" in extra else ["-t", a.t]))
         lines = p.stdout.strip().splitlines()

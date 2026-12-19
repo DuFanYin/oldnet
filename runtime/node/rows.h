@@ -60,8 +60,8 @@ private:
 };
 
 // A step's rows read from the nodes that hold the tables (RowSource for a Runner: it waits on them, the CPU let
-// go meanwhile). They are asked in one order: those under this node's access switch first, then round from
-// where this node's number puts it; the one that last answered first. One that cannot be reached, refuses or
+// go meanwhile). They are asked in one order: round from where this node's number puts it; the one that last
+// answered first. One that cannot be reached, refuses or
 // does not answer in time is left for the next; when a round of them has none, or has taken rows_round_ms, or
 // give_up() said so, the rows are not had (read is false, and failed() says so from then on).
 struct RemoteRows : model::RowSource {

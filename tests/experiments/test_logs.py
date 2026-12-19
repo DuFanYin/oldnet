@@ -12,8 +12,8 @@ from experiments.run import MIB
 from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
 from experiments.run.report import in_flight, step_times, summary_of
 
-NET = ("   227.991 node 0: counts net in_tcp=18 in_udp=9578 in_mc=3865 in_bytes=46398024 out_tcp=82 out_udp=9831 "
-       "out_mc=256 out_bytes=15074956 lost=0 connections_out=3 connections_in=2")
+NET = ("   227.991 node 0: counts net in_tcp=18 in_udp=9578 in_bytes=46398024 out_tcp=82 out_udp=9831 "
+       "out_bytes=15074956 lost=0 connections_out=3 connections_in=2")
 PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
             "held_most=1204416 chunks_ahead_most=3")
 STEPS = ("   227.991 node 0: counts steps decode_steps=63 decode_compute_ns=10448000000 decode_allreduce_ns=3157000000 "

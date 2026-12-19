@@ -11,7 +11,7 @@ using namespace protocol;
 // poll round: a tick, the N polls' sends twice, a link's delay.
 TEST(succession_order)
 {
-	const Layout layout = ring_layout(2, 2, 10, 2, 0);		// S = 4: nodes 4 - 9 can be spared by the layout
+	const Layout layout = ring_layout(2, 2, 10, 2);		// S = 4: nodes 4 - 9 can be spared by the layout
 	for (uint32_t r : { 1u, 2u, 7u }) {
 		for (int a = 0; a < layout.N; a++)
 			for (int b = 0; b < layout.N; b++)
@@ -31,8 +31,8 @@ TEST(succession_order)
 		const int first = layout_first_coordinator(layout, r);
 		CHECK(first >= layout.S && places[first] == 0);
 	}
-	CHECK(layout_first_coordinator(ring_layout(2, 2, 4, 2, 0), 1) == -1);	// N = S: none can be spared
+	CHECK(layout_first_coordinator(ring_layout(2, 2, 4, 2), 1) == -1);	// N = S: none can be spared
 	const Settings set = settings_for_tests();
-	const uint64_t sends = (uint64_t)layout.N * (default_link.core.out + default_link.ns(24));
+	const uint64_t sends = (uint64_t)layout.N * (default_link.core.out + default_link.up_ns(24));
 	CHECK(poll_round_ns(layout, default_link, set) == ms_ns(set.tick_ms) + 2 * sends + (uint64_t)(default_link.delay_ms * 1e6));
 }

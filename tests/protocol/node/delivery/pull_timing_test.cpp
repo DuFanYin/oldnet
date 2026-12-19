@@ -44,17 +44,18 @@ TEST(pulls_by_piece)
 		b.n->message(t1 + q + q + 1, Msg(vs[1]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials[1] == (std::vector<char>{ 4, 1, 1 }));
 	}
-	{	// a piece came after one missing: that one is lost, pulled at once; the one after may be in flight
+	{	// a piece came after one missing: that one is lost, pulled at once (from node 1, which does not push it here: no
+		// parity comes); the one after may be in flight
 		TestBed b;
 		const NodeRequest &c = b.c();
 		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1, 1, 1 });
-		const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1, 1, 1 }, 5), 2);
+		const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1, 1, 1 }, 1), 2);
 		CHECK(vs.size() == 3);
 		b.io.out.clear();
 		const uint64_t t1 = b.t + 1;
 		b.n->message(t1, Msg(vs[1]));
 		auto p = pulls_of(b.io);
-		CHECK(p.size() == 1 && p[0].first == 5 && p[0].second.size() == 1 && p[0].second[0].how == PullMode::these);
+		CHECK(p.size() == 1 && p[0].first == 1 && p[0].second.size() == 1 && p[0].second[0].how == PullMode::these);
 		CHECK(p[0].second[0].wants(0) && !p[0].second[0].wants(1) && !p[0].second[0].wants(2));
 		CHECK(b.n->counts().pulled_pieces == 1 && b.n->counts().asked == 0);
 		b.io.out.clear();
@@ -64,9 +65,11 @@ TEST(pulls_by_piece)
 		b.n->message(t1 + q, Msg(vs[0]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials[1] == (std::vector<char>{ 4, 1, 1, 1, 1 }));
 	}
-	{	// nothing came: asked about once the missing timeout passes; one says it has it, one that it is in flight
+	{	// nothing came: asked about once the missing timeout passes; one says it has it, one that it is in flight. Node 0
+		// on shard 2: one group, nodes 4 and 1, node 5 a hot standby
 		TestBed b;
 		b.told(1, 1, true);
+		b.told(0, 2, true);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
 		const uint64_t t0 = b.t + 1;
@@ -115,10 +118,13 @@ TEST(pulls_by_piece)
 		b.n->message(t4 + q + 30 * ns_per_ms + 12 * ns_per_ms, std::move(v));
 		CHECK(c.asked.answer_time(1) == 12 * ns_per_ms && !c.asked.pulled(1));
 	}
-	for (int lost : { 1, 2 }) {	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, from node 4 alone, with
-					// its parity: its first piece lost, the parity puts it together; its first two, they
-					// are pulled when the parity came
+	for (int lost : { 1, 2 }) {	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, from node 4 alone (node 0
+					// unable to progress), with its parity: H(0, 0), which node 4 sent before, is lost,
+					// pulled whole at once. Of H(0, 1), its first piece lost, the parity puts it together;
+					// its first two, they are pulled when the parity came
 		TestBed b(6);
+		b.told(4, 0, true);
+		b.told(0, 0, false);
 		const NodeRequest &c = b.c();
 		const ValueName h0{ v_hidden, 0, 0, 0 }, h1{ v_hidden, 0, 0, 1 };
 		CHECK(std::count(c.wait.values().begin(), c.wait.values().end(), h0) == 1 && !std::count(c.wait.values().begin(), c.wait.values().end(), h1));
@@ -127,18 +133,25 @@ TEST(pulls_by_piece)
 		b.io.out.clear();
 		for (int i = lost; i < 3; i++)
 			b.n->message(++b.t, Msg(vs[i]));
-		CHECK(pulls_of(b.io).empty() && c.values.incoming(h1));
+		const auto p0 = pulls_of(b.io);
+		CHECK(p0.size() == 1 && p0[0].first == 4 && p0[0].second.size() == 1 && p0[0].second[0].name == h0 &&
+		      p0[0].second[0].how == PullMode::all && c.values.incoming(h1));
+		b.io.out.clear();
 		b.n->message(++b.t, parity_piece(v1, 2));
-		const auto p = pulls_of(b.io);
+		std::vector<std::pair<int, PullItem>> p;	// of H(0, 1) (H(0, 0) is asked about of node 0 too)
+		for (const auto &[x, ws] : pulls_of(b.io))
+			for (const PullItem &w : ws)
+				if (w.name == h1)
+					p.emplace_back(x, w);
 		if (lost == 1)
 			CHECK(p.empty() && !c.values.incoming(h1));
 		else
-			CHECK(p.size() == 1 && p[0].first == 4 && p[0].second.size() == 1 && p[0].second[0].name == h1 && p[0].second[0].wants(0) &&
-			      p[0].second[0].wants(1) && !p[0].second[0].wants(2));
+			CHECK(p.size() == 1 && p[0].first == 4 && p[0].second.wants(0) && p[0].second.wants(1) && !p[0].second.wants(2));
 	}
 }
 
-// Of a value that comes with its parity (with_parity: node 2 alone pushes shard 2's partial sums to node 6), a piece
+// Of a value that comes with its parity (node 2 pushes shard 2's partial sums to node 6, one group: node 0 unable to
+// progress, nodes 7 and 8 not known), a piece
 // missing by what came after it is not pulled before the parity came, which puts one piece together (how 0: none
 // pulled); two lost, they are pulled when it came (how 1); the parity lost too, missing_timeout_ms after the value's last piece
 // came, the node woken then (reached): the missing timeout passed (how 2), or not, another value's pieces coming (how 3)
@@ -146,8 +159,9 @@ TEST(parity_awaited)
 {
 	const ValueName a2{ v_partial, 0, 2, 0 };
 	for (int how : { 0, 1, 2, 3 }) {
-		TestBed b(6, {}, 3);
+		TestBed b(6, 3);
 		b.told(2, 2, true);
+		b.told(0, 0, false);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		uint64_t t = b.t + 1;
@@ -194,16 +208,18 @@ TEST(parity_awaited)
 
 // A missing value is found by what comes after it from the node that sends it (the making order): node 6 (shard 0) waits at
 // all-reduce 0 for shard 1's and shard 2's partial sums; shard 2's come piece by piece (the missing timeout has not passed), shard 1's
-// does not (how 0: nothing of it; how 1: its first piece of two). A partial sum of all-reduce 1 from node 7 (shard 1, not
-// its pushing node) shows shard 1's of all-reduce 0 made, nothing more: none is pulled. The same from node 1, shard 1's pushing node,
+// does not (how 0: nothing of it; how 1: its first piece of two). One group, node 0 unable to progress: nodes 6, 1 and 2.
+// A partial sum of all-reduce 1 from node 7 (shard 1, a hot standby) shows shard 1's of all-reduce 0 made, nothing
+// more: none is pulled. The same from node 1, which pushes shard 1's to node 6,
 // shows that node 1 sent it before: it is missing, and pulled from node 1 at once, whole or its missing piece. Passed on by
 // another node (how 2), it shows nothing: another path, in no order with node 1's own.
 TEST(lost_by_order)
 {
 	for (int how : { 0, 1, 2 }) {
-		TestBed b(6, {}, 3);
+		TestBed b(6, 3);
 		b.told(2, 2, true);
 		b.told(7, 1, true);
+		b.told(0, 0, false);
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 }, later{ v_partial, 1, 1, 0 };
@@ -260,10 +276,11 @@ TEST(lost_by_order)
 
 // A value of which nothing came is missing once its pushing node says straight that it has it, none of it in flight (its push to
 // this node, if any, left before its answer, and one node's datagrams to another keep their order): node 4 (shard 0)
-// waits at all-reduce 0 for shard 1's partial sum, which node 1 pushes. Node 5's of all-reduce 1 (shard 1, not its
-// pushing node) shows it made, and keeps the missing timeout from passing: node 4 asks nodes 0, 1 and 5, node 5 for it (heard
-// lately). Node 1 says it has it (how 0), then node 5: pulled whole at once, though node 0 has not answered and the
-// missing timeout has not passed. Passed on by another node (how 1), node 1's answer shows nothing (another path); nor does node 5's
+// waits at all-reduce 0 for shard 1's partial sum, which node 1 pushes (node 0 unable to progress: one group, nodes 4
+// and 1; node 5 a hot standby). Node 5's record says it has done step 0: as its wait begins, node 4 asks nodes 0, 1
+// and 5, node 5 for it (it has it by that evidence). Node 5's of all-reduce 1 keeps the missing timeout from passing.
+// Node 1 says it has it (how 0), then node 5: pulled whole at once, though node 0 has not answered and the missing
+// timeout has not passed. Passed on by another node (how 1), node 1's answer shows nothing (another path); nor does node 5's
 // alone (how 2: it does not push it): pulled once the missing timeout passes, as before.
 TEST(lost_by_answer)
 {
@@ -272,12 +289,11 @@ TEST(lost_by_answer)
 		Node &n = *b.n;
 		const NodeRequest &c = b.c();
 		const ValueName a1{ v_partial, 0, 1, 0 }, later{ v_partial, 1, 1, 0 };
-		CHECK(pushes_value_here(c, 1, a1, n.assignment().context()) && !pushes_value_here(c, 5, a1, n.assignment().context()));
+		b.told(0, 0, false);
+		b.told(5, 1, true, 0);
+		CHECK(groups_of(n, c).sources(a1, 4) == std::vector<int>{ 1 });
 		uint64_t t = b.t + 1;
 		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
-		b.io.out.clear();
-		n.message(t += ns_per_ms, value_from(later, { 5, 1 }, 5));
-		const uint64_t deadline = t + ms_ns(b.set.missing_timeout_ms);	// after the last value that came (Pull)
 		std::set<int> asked;
 		for (const auto &[x, ws] : pulls_of(b.io))
 			for (const PullItem &w : ws)
@@ -285,6 +301,10 @@ TEST(lost_by_answer)
 					asked.insert(x);
 		CHECK(c.wait.values() == std::vector<ValueName>{ a1 } && asked == (std::set<int>{ 0, 1, 5 }));
 		CHECK(c.values.asked_of(n.assignment().roles().group(a1)) == 5);
+		b.io.out.clear();
+		n.message(t += ns_per_ms, value_from(later, { 5, 1 }, 5));
+		const uint64_t deadline = t + ms_ns(b.set.missing_timeout_ms);	// after the last value that came (Pull)
+		CHECK(pulls_of(b.io).empty());
 		b.io.out.clear();
 		b.t = t + ns_per_ms;
 		if (how == 0)
@@ -316,15 +336,16 @@ TEST(lost_by_answer)
 }
 
 // What shows a value missing may be in hand as a wait begins: the value is pulled then, not at the next tick. Node 6
-// (shard 0) waits at all-reduce 0 for shard 1's and shard 2's partial sums. Node 1, shard 1's pushing node, sends its partial
-// sum of all-reduce 1 before node 6 has made its own: node 1 passed shard 1's of all-reduce 0, which did not come. As
+// (shard 0) waits at all-reduce 0 for shard 1's and shard 2's partial sums (one group, node 0 unable to progress: nodes
+// 6, 1 and 2). Node 1 sends its partial sum of all-reduce 1 before node 6 has made its own: node 1 passed shard 1's of all-reduce 0, which did not come. As
 // node 6 begins to wait, that is pulled whole from node 1 at once; shard 2's, which nothing shows missing, is not pulled
 // by piece; the missing timeout has not passed.
 TEST(lost_before_the_wait)
 {
-	TestBed b(6, {}, 3);
+	TestBed b(6, 3);
 	b.told(2, 2, true);
 	b.told(7, 1, true);
+	b.told(0, 0, false);
 	Node &n = *b.n;
 	const NodeRequest &c = b.c();
 	const ValueName a1{ v_partial, 0, 1, 0 }, later{ v_partial, 1, 1, 0 };
@@ -348,7 +369,7 @@ TEST(lost_before_the_wait)
 // partial sum of each all-reduce.
 TEST(made_pulled_at_once)
 {
-	Layout layout = ring_layout(3, 2, 12, 2, 0);
+	Layout layout = ring_layout(3, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 8, io, io, io, io);
@@ -446,7 +467,7 @@ TEST(made_pulled_at_once)
 	CHECK(!io.logged("WRONG"));
 
 	// A token too: node 4 on shard 0 (stage 0 of two), node 2 on shard 2 makes the tokens.
-	Layout layout2 = ring_layout(2, 2, 8, 2, 0);
+	Layout layout2 = ring_layout(2, 2, 8, 2);
 	Settings set2 = settings_for_tests();
 	FakeIo io2;
 	Node n2(layout2, default_link, set2, 4, io2, io2, io2, io2);
@@ -568,77 +589,12 @@ TEST(made_pulled_at_once)
 	CHECK(!io2.logged("WRONG"));
 }
 
-// In several racks a value that goes by multicast is known made by what shows that a node pushing it here made it,
-// and only so: another rack's copy of its shard, or a node of a later stage, having done the step is no evidence
-// (they push it to their own racks), and it is not pulled at once; its pushing node here having done it is. Node 8 on
-// shard 2 (stage 1 of three, with shard 3), one copy of the model a rack: nodes 0-5 in rack 0, 6-11 in rack 1; shard
-// 3's partial sum is made by node 3 (rack 0) and node 9 (rack 1, its pushing node here).
-TEST(made_by_own_pushers)
-{
-	Layout layout = ring_layout(3, 2, 12, 2, 0);
-	layout.set_racks({ 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1 });
-	Settings set = settings_for_tests();
-	FakeIo io;
-	Node n(layout, default_link, set, 8, io, io, io, io);
-	n.start(1 * S, 1, layout.stores[8]);
-	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
-	uint64_t t = 2 * S;
-	uint32_t counter = 0;
-	auto told = [&](int x, int shard, int32_t done) {
-		NodeRecord r;
-		r.shard = shard;
-		r.ready = true;
-		r.version = 1u << 20;
-		r.counter = ++counter;
-		r.requests = { RequestStatus{ 1, make_attempt(1, -1), done, true } };
-		n.message(++t, record_msg(r, x));
-	};
-	auto pulled = [&](ValueName nm) {
-		std::set<int> to;
-		for (const auto &[x, m] : io.out) {
-			std::vector<ValueName> names;
-			if (m.h.type == MsgKind::pull && pulled_names(m, names) && std::count(names.begin(), names.end(), nm))
-				to.insert(x);
-		}
-		return to;
-	};
-	for (int x : { 0, 3, 9, 4, 10 })
-		told(x, x % layout.S, -1);
-	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
-	w.put<int32_t>(1);
-	w.put<int32_t>(7);
-	w.put<int32_t>(5);
-	w.put<int32_t>(0);
-	Msg h = make_msg(MsgKind::value, 1, 0, 0, 1);
-	name_value(h.h, ValueName{ v_hidden, 0, 0, 0 });
-	h.h.attempt = make_attempt(1, -1);
-	h.h.src = 0;
-	h.h.T = 1;
-	h.data = w.d;
-	n.message(++t, std::move(h));
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.computing.on() && c.computing.step() == 0);
-	const ValueName other{ v_partial, 0, 3, 0 };
-	CHECK(layout.several_racks() && n.assignment().roles().multicast(other));
-	io.out.clear();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
-	told(3, 3, 2);	// the other rack's copy
-	told(4, 4, 2);	// a later stage, either rack
-	told(10, 4, 2);
-	n.tick(t += 5 * ns_per_ms);
-	CHECK(pulled(other).empty() && n.counts().pulls == 0 && n.counts().pulls_at_once == 0);
-	told(9, 3, 2);	// its pushing node here
-	n.tick(t += 5 * ns_per_ms);
-	CHECK(pulled(other).count(9) && n.counts().pulls_at_once == 1);
-	CHECK(!io.logged("WRONG"));
-}
-
 // A node that comes to a step that stopped half done (its shard was empty) waits once, at the
 // first all-reduce; what it is given then says how far the stage is in the step, and the all-reduces before
 // that are pulled at once. Node 8 on shard 2 (stage 1 of three, with shard 3); node 3 on shard 3.
 TEST(mid_step_pulled_at_once)
 {
-	Layout layout = ring_layout(3, 2, 12, 2, 0);
+	Layout layout = ring_layout(3, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 8, io, io, io, io);
@@ -724,3 +680,8 @@ TEST(mid_step_pulled_at_once)
 	CHECK(says);
 	CHECK(!io.logged("WRONG"));
 }
+
+
+
+
+

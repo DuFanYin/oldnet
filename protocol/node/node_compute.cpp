@@ -38,6 +38,13 @@ void Node::advance(NodeRequest &c)
 	}
 }
 
+// A value this node made: pushed (an optimization), then the nodes promised it told (the answer to their pulls)
+void Node::value_made(NodeRequest &c, const ValueName &n)
+{
+	pushing_.push(c, n, c.values.at(n));
+	pull_serving.fulfil_promises(c, n);
+}
+
 // The all-reduce being computed (Computing::reduce_begin, reduce_segment): its segments in turn from the first not
 // made, what is put together here pushed as it is made; meanwhile what is missing waited for (wait_for)
 void Node::gather(NodeRequest &c)
@@ -48,7 +55,7 @@ void Node::gather(NodeRequest &c)
 		const std::optional<ValueName> made = computing_.reduce_segment(c, at);
 		if (!made)
 			break;
-		pushing_.made_value(c, *made, c.values.at(*made));
+		value_made(c, *made);
 	}
 	wait_for(c);
 }
@@ -82,11 +89,12 @@ void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uin
 	switch (computing_.partial_out(c, allreduce, std::move(partial), own)) {
 	case Computing::Made::whole: {
 		const ValueName n{ v_partial, (uint8_t)allreduce, assignment_.shard(), step };
-		pushing_.made_value(c, n, c.values.at(n));
+		value_made(c, n);
 		break;
 	}
 	case Computing::Made::slices:
-		pushing_.slices_made(c, allreduce, step);
+		pushing_.push_slices(c, allreduce, step);
+		pull_serving.fulfil_slice_promises(c, allreduce, step);
 		break;
 	case Computing::Made::none:
 		break;
@@ -104,7 +112,7 @@ void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_
 	NodeRequest &c = *cp;
 	const Computing::Summed r = computing_.sum_out(c, allreduce, std::move(s));
 	if (r.push)
-		pushing_.push(c, *r.push, c.values.at(*r.push));
+		value_made(c, *r.push);
 	if (r.gathered)
 		gather(c);
 }
@@ -117,7 +125,7 @@ void Node::hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint
 	if (!cp)
 		return;
 	if (const std::optional<ValueName> n = computing_.hidden_out(*cp, step, std::move(hidden)))
-		pushing_.made_value(*cp, *n, cp->values.at(*n));
+		value_made(*cp, *n);
 }
 
 void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32_t step, std::vector<char> &&argmax)
@@ -128,7 +136,7 @@ void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32
 		return;
 	NodeRequest &c = it->second;
 	if (const std::optional<ValueName> n = computing_.head_made(c, step, std::move(argmax)))
-		pushing_.made_value(c, *n, c.values.at(*n));
+		value_made(c, *n);
 	computing_.head_input_used(c, step);
 	wait_for(c);
 }
@@ -147,7 +155,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t k
 	wait_ends(c);
 	if (layout.stage(assignment_.shard()) < layout.G - 1) {
 		const ValueName n = computing_.handed_on(c, step, d.hidden);
-		pushing_.made_value(c, n, c.values.at(n));
+		value_made(c, n);
 	} else
 		set_token(c, step, d.has_token ? d.token : c.values.token_of(step), c.attempt, true, -1);
 	measure();
@@ -183,13 +191,15 @@ void Node::give_back()
 	back.kv_cache.hold_empty_kv_cache();	// the empty KV cache: a prompt is never started from a checkpoint
 }
 
-// This node begins to catch up (it took a KV cache): its neighbours are told its record at once, so that another node
-// of its shard pushes in its place. Only after a fault: a node that keeps its KV cache never begins to.
+// This node begins to catch up (it took a KV cache): its neighbours are told its record at once, what it says for
+// pushing measured now, so that the groups put another node of its shard in its place. Only after a fault: a node
+// that keeps its KV cache never begins to.
 void Node::lag_begins(NodeRequest &c)
 {
 	if (!c.kv_cache.catch_up_begins())
 		return;
 	counts_.catch_ups++;
+	c.kv_cache.say_for_pushing(pushing_.to_say(c));
 	record_exchange_.tell(rec_periodic, own_record_.neighbours());
 }
 

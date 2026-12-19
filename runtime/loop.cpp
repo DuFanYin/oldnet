@@ -112,9 +112,7 @@ LoopAwait Loop::wait(const LoopWatch &w)
 	// more (it was woken, and its coroutine resumed), is this one, not one made anew
 	std::shared_ptr<LoopWait> wt;
 	LoopFd *rd = w.readable >= 0 ? &added(w.readable) : nullptr;
-	LoopFd *too = w.readable_too >= 0 ? &added(w.readable_too) : nullptr;
-	if (rd && rd->rd &&
-	    rd->rd.use_count() == 1 + (too && too->rd == rd->rd) + (w.event && w.event->w == rd->rd)) {
+	if (rd && rd->rd && rd->rd.use_count() == 1 + (w.event && w.event->w == rd->rd)) {
 		wt = rd->rd;
 		*wt = LoopWait{};
 	} else {
@@ -122,8 +120,6 @@ LoopAwait Loop::wait(const LoopWatch &w)
 	}
 	if (rd)
 		rd->rd = wt;
-	if (too)
-		too->rd = wt;
 	if (w.writable >= 0)
 		added(w.writable).wr = wt;
 	if (w.event)

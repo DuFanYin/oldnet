@@ -1,7 +1,7 @@
 // A node's link: what it is (Link: a fact of the network, not a setting) and its two ends as the node reckons them.
 //
 // In flight, the two ends (docs/protocol.md, "In flight"): what it sends leaves its link up one message after another
-// at the link's rate (a multicast once), and a checkpoint's or a KV cache's pieces wait behind everything else it
+// at the link's rate up, and a checkpoint's or a KV cache's pieces wait behind everything else it
 // sends (Uplink); what it takes of those in pieces it asks a window at a time, at its link down's pace (Downlink). The
 // protocol paces both ends, not the network (a second queue, a socket's priority), so that they go alike in the
 // simulation and the runtime, by the same reckoning that says what is in flight. Each is one node's (Transport::up,
@@ -19,32 +19,38 @@
 #include <vector>
 
 #include "device/core.h"
+#include "device/network.h"
 #include "protocol/completed_checkpoint.h"
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 
 namespace protocol {
 
-// A node's link, every node's alike: the network's facts, not settings. The run's plan says them (the device's port,
-// the network's packets), the simulation its links.
+// A node's link, every node's alike: the network's facts, not settings. The run's plan says them (the device's link,
+// the network's packets), the simulation its network. The nodes are spread over a wide-area network: each reaches every
+// other directly, through its own access link, whose two ways have rates of their own.
 struct Link {
-	// each way, Mbit/s: when what a node sent has left it (a value asked about while its pieces wait to go is in
-	// flight, for that long), the first pieces of a checkpoint or a KV cache it sends unasked (a millisecond of it), what a
-	// taker lets be asked and not come (a trip and a millisecond of its link down: In flight), and where an all-reduce
-	// goes in slices
-	double mbit = 100;
+	// Mbit/s, its way up (what it sends) and down (what comes to it). Up: when what a node sent has left it (a value
+	// asked about while its pieces wait to go is in flight, for that long), and the first pieces of a checkpoint or a KV
+	// cache it sends unasked (a millisecond of it). Down: what a taker lets be asked and not come (a trip and a
+	// millisecond of it: In flight). Both: where an all-reduce goes in slices
+	double up_mbit = 20;
+	double down_mbit = 100;
 	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
 	// (1200: each one IP packet of an MTU of 1500)
 	int datagram_max = 1200;
-	// from one node to another, one way, ms: the links between them (an all-reduce's round more costs it; two access
-	// links of 0.2 ms, the emulator's and the simulation's)
-	double delay_ms = 0.4;
+	// from one node to any other, one way, ms (an all-reduce's round more costs it)
+	double delay_ms = 20;
 	// what the node's core spends taking in a datagram and sending one, ns (0: not charged): an all-reduce's
 	// datagrams cost it besides their bytes on the link
 	device::CoreCosts core;
 
-	uint64_t ns(uint64_t bytes) const;	// a message of `bytes` bytes of data on it, its header too, each way alike
-	int burst_pieces() const;		// the pieces a giver sends unasked: as many as a millisecond of it takes
+	// these as the network's cost rule takes them (device/network.h), each datagram with a message's header
+	device::NetworkSpec spec() const;
+	// a message of `bytes` bytes of data, its header too, leaving a node (up) and coming to one (down)
+	uint64_t up_ns(uint64_t bytes) const;
+	uint64_t down_ns(uint64_t bytes) const;
+	int burst_pieces() const;		// the pieces a giver sends unasked: as many as a millisecond of its link up takes
 };
 
 // a checkpoint X(q, i) or a KV cache Z(q, i) a node gives, to a node: (request, its name, to whom); a message
@@ -76,7 +82,7 @@ struct Uplink {
 	};
 
 	// what the node sends, as it sends it: off the link once all sent before it and it have left
-	void sent(uint64_t now, size_t bytes) { free = std::max(free, now) + link.ns(bytes); }
+	void sent(uint64_t now, size_t bytes) { free = std::max(free, now) + link.up_ns(bytes); }
 	uint64_t free_at() const { return free; }
 
 	// g given (again), of `count` pieces; asked by piece now (w), those of w's pieces that wait here still for g's

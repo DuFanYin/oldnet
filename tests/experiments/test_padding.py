@@ -142,8 +142,7 @@ class DeviceSpec(unittest.TestCase):
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
         a = cli.options(self.ARGS + args, checking=False)
-        place = mock.Mock(multicast="1 0", pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1",
-                          rack=lambda i: None)
+        place = mock.Mock(pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
             return (Path(d) / cli.write_plan(a, Path(d), place, 0).name).read_text().splitlines()
 
@@ -153,24 +152,35 @@ class DeviceSpec(unittest.TestCase):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 59047 25901 6585120", "storage_mbs 20",
-                     "storage_ms 0.5", "socket_max 4194304 4194304", "link_mbit 100", "datagram_max 1200"):
+                     "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
+                     "link_delay_ms 20", "datagram_max 1200"):
             self.assertIn(want, lines)
-        # the network's facts are the plan's lines, not settings: the device's port, the network's datagram
+        self.assertFalse([x for x in lines if x.startswith("multicast")])
+        # the budget's plan and the calibration's (no place) take the device's memory and core as the run's does: the
+        # layout's splits and division are reckoned by them (model/costs/splits.h)
+        with tempfile.TemporaryDirectory() as d:
+            unplaced = cli.plan_lines(cli.options(self.ARGS, checking=False), Path(d))
+        self.assertIn("core 59047 25901 6585120", unplaced)
+        self.assertEqual([x.split()[-1] for x in unplaced if x.startswith("pad ")], ["0.5"])
+        # the network's facts are the plan's lines, not settings: its links, its datagram
         self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))
-        self.assertIn("link_mbit 1000", self.plan(["--emulate", "host"]))
-        self.assertFalse([x for x in lines if x.startswith("set link_mbit") or x.startswith("set datagram_max")])
-        # emulated, tc netem gives the links their rate; on the host the loopback has none, and the runtime paces them
+        self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
+        self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("set datagram_max")])
+        # emulated, tc netem gives the links their rates and delay; on the host they have none, and the runtime paces
+        # them, no delay
         self.assertIn("pace_link 0", lines)
         on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
-            self.assertIn("pace_link 1", cli.plan_lines(on_host, Path(d)))
+            host_lines = cli.plan_lines(on_host, Path(d))
+            self.assertIn("pace_link 1", host_lines)
+            self.assertIn("link_delay_ms 0", host_lines)
+            self.assertIn("link_up_mbit 20", host_lines)
 
     def test_dilation(self):
         """--dilation D, emulated only, 1 or more: the run's plan says it, with its origin (log_t0); a plan with no
         origin (the budget's) says nothing of it"""
         a = cli.options(self.ARGS + ["--dilation", "2"], checking=False)
-        place = mock.Mock(multicast="1 0", pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1",
-                          rack=lambda i: None)
+        place = mock.Mock(pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("dilation 2", cli.plan_lines(a, Path(d), place, 5))
             self.assertFalse([x for x in cli.plan_lines(a, Path(d), place, 0) if x.startswith("dilation")])
@@ -194,7 +204,7 @@ class DeviceSpec(unittest.TestCase):
             raise lifecycle.RefusedError("enough")
 
         with mock.patch("emulator.lifecycle.cluster_of", side_effect=cluster_of), self.assertRaises(SystemExit):
-            with procs.place_of(a, None, None):
+            with procs.place_of(a, None, None, []):
                 pass
         self.assertEqual(seen[0]["emulation"], {"dilation": 1, "rdt": False, "burn": True})
 

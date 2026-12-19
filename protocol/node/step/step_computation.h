@@ -21,20 +21,8 @@
 
 namespace protocol {
 
-// What an all-reduce puts on its busiest node (a pushing node), whole or in slices: its link's bytes each way, each piece with
-// its header; the datagrams its core takes in and sends; its rounds (whole one, in slices two: the slices' sums after
-// the slices)
-struct AllreduceLoad {
-	double up = 0, down = 0;	// bytes
-	double in = 0, out = 0;		// datagrams
-	int rounds = 1;
-};
-
-// An all-reduce of partial sums of `bytes` bytes on this layout, link and settings, the first `own` of each a node's
-// own (Node::partial_out): what it puts on its busiest node, whole or in slices; how long it takes that node (ms);
-// whether it goes in slices
-AllreduceLoad allreduce_load(const Layout &layout, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
-double allreduce_ms(const Layout &layout, const Link &link, const Settings &set, size_t bytes, bool slices, size_t own = 0);
+// Whether an all-reduce of partial sums of `bytes` bytes on this layout, link and settings, the first `own` of each a
+// node's own (Node::partial_out), goes in slices
 bool allreduce_in_slices(const Layout &layout, const Link &link, const Settings &set, size_t bytes, size_t own = 0);
 
 // A segment of an all-reduce's plan (AllreducePlan): what it is made of and what it makes. Whole: the stage's partial sums,
@@ -50,7 +38,7 @@ struct AllreduceSegment {
 	std::vector<ValueName> in;		// in the order they are added or put together
 	std::vector<size_t> bytes;	// each one's, of this all-reduce
 	int mine = -1;			// the one of `in` this node makes (-1: none): not waited for
-	std::optional<ValueName> out;	// what it makes, kept (How::slices: none, the sum whole goes to the compute side)
+	std::optional<ValueName> out;	// what it makes, kept (How::slices: the sum whole, given the compute side too)
 	size_t at = 0;			// where its `in`, then its `out`, are among the values watched (AllreducePlan::watched)
 	bool adds() const { return how == How::add || how == How::add_slice; }	// the compute side does
 	// input k is values, and its bytes (then); all its inputs are; its output is (ValueStore::watched_held)
@@ -101,6 +89,7 @@ public:
 	int next_allreduce() const { return allreduce_ >= 0 ? allreduce_ : allreduces_done_; }
 	// of the all-reduce waited for: this node's partial sum of it, its bytes; of them, its own first ones, not added
 	// (Node::partial_out); whether in slices (allreduce_in_slices)
+	size_t bytes() const { return bytes_; }
 	size_t own() const { return own_; }
 	bool sliced() const { return sliced_; }
 	// the head's, on a partner (Layout::head_from): the best of its rows, before its partial sum is made of it and the

@@ -2,8 +2,8 @@
 // UDP on its port, all on the loop's thread (loop.h); an endpoint of a device (device.h), whose core and link up it shares.
 // - send: one TCP connection a peer, in order while it holds; a message is lost when the connection resets or cannot be
 //   made within connect_timeout_s, or when it fits neither out_budget nor conn_max. What comes in is handled as it is read.
-// - datagram, multicast: UDP, handed on in the order they came; one too large for a datagram goes by TCP (multicast: lost).
-// - The device's core charges each message read and sent; with pace_link, what it sends is paced at link_mbit.
+// - datagram: UDP, handed on in the order they came; one too large for a datagram goes by TCP.
+// - The device's core charges each message read and sent; with pace_link, what it sends is paced at the link's rate up.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -47,24 +47,20 @@ public:
 	// those of datagrams alone (a requester's, a coordinator endpoint's)
 	UdpBuffers bufs;
 	void start();			// listening, reading
-	void join_group(int g);		// the stage whose multicast this node takes part in (-1: none)
 
 	void send(int to, protocol::Msg &&m) override;
 	void datagram(int to, protocol::Msg &&m) override;
-	void multicast(protocol::Msg &&m, int g) override;
-	// a value's datagrams (PieceRun): as datagram and multicast send them, read in place
+	// a value's datagrams (PieceRun): as datagram sends them, read in place
 	void pieces_to(int to, const protocol::PieceRun &r) override;
-	void pieces_multicast(const protocol::PieceRun &r, int g) override;
 	void wake_at(uint64_t t) override;	// on_wake, at t (a node: Node::woken)
 	void log(const std::string &line) override;
 	std::function<void()> on_wake;
 
-	// messages by way: TCP, datagrams, multicast; in, out, and lost going out (of them, at conn_max with every
-	// connection busy; datagrams with no room in the send buffer); bytes in and out (header and
-	// data: what a multicast sends once); pacing the link up (pace_link), the messages that waited for it, and the
+	// messages by way: TCP, datagrams; in, out, and lost going out (of them, at conn_max with every connection busy;
+	// datagrams with no room in the send buffer); bytes in and out (header and data); pacing the link up (pace_link), the messages that waited for it, and the
 	// longest wait, ns. Each named once, in ENDPOINT_COUNTS; each() gives every one with its name
 #define ENDPOINT_COUNTS(X) \
-	X(in_tcp) X(in_udp) X(in_mc) X(in_bytes) X(out_tcp) X(out_udp) X(out_mc) X(out_bytes) X(lost) X(lost_at_cap) \
+	X(in_tcp) X(in_udp) X(in_bytes) X(out_tcp) X(out_udp) X(out_bytes) X(lost) X(lost_at_cap) \
 	X(lost_at_buffer) X(link_held) X(link_wait_most_ns)
 	struct EndpointCounts {
 #define X(n) uint64_t n = 0;
@@ -108,9 +104,7 @@ private:
 	const int port;
 	Loop &loop;
 	std::function<void(protocol::Msg &&)> deliver;
-	int lfd = -1, udp = -1, mc_rx = -1, stage = -1;
-	uint32_t mc_gen = 0;			// the multicast socket's: what its reader holds of it is lost when it changes
-	LoopEvent group_joined;			// the datagrams' reader told of another multicast socket (join_group)
+	int lfd = -1, udp = -1;
 	std::map<int, Conn> conns;		// by peer
 	size_t queued = 0;			// bytes in the peers' queues
 	std::map<int, ConnReader> reading;		// the connections in, by socket
@@ -119,9 +113,9 @@ private:
 	LoopEvent slot;				// a reader gone: room for one more (the acceptor)
 	uint64_t full_logged = 0;
 	std::map<int, std::pair<std::string, int>> learned;	// requesters' addresses, by id (learn)
-	// the nodes' and their coordinator endpoints' UDP addresses (the plan's), by id, and the stages' multicast groups
-	// (multicast_port), by stage: resolved once (sin_family 0: not an address)
-	std::vector<sockaddr_in> plan_at, group_at;
+	// the nodes' and their coordinator endpoints' UDP addresses (the plan's), by id: resolved once (sin_family 0: not an
+	// address)
+	std::vector<sockaddr_in> plan_at;
 	// pacing the link up (pace_link): when each datagram in the send buffer (waiting for the link or on it) leaves it,
 	// in order
 	std::deque<uint64_t> in_buffer;
@@ -142,10 +136,10 @@ private:
 	void carry(protocol::Msg &m) const;
 	void learn(const protocol::Msg &m, const sockaddr_in *from);
 	void self(protocol::Msg &&m);
-	void resolve();				// plan_at, group_at
+	void resolve();				// plan_at
 	Endpoint *on_device(int to) const;	// endpoint `to` if it is on its device (itself too): handed over in the process (self)
 	void hand(protocol::Msg &&m, uint64_t at);	// to the protocol (deliver), the core charged its in from at (0: now)
-	// the one way a datagram leaves (datagram, multicast, the pieces'): the core charged its out, sent now or held
+	// the one way a datagram leaves (datagram, the pieces'): the core charged its out, sent now or held
 	void out(const sockaddr_in &to, const protocol::MsgHeader &h, const char *data, size_t bytes);
 	void release();				// the held datagrams due, sent
 	// when what is sent now, a datagram or a message over a connection of `bytes` bytes of data, is given the kernel:

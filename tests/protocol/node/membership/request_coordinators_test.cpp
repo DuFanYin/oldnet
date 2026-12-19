@@ -10,7 +10,7 @@ using namespace protocol;
 // (whose messages say how long ago that was: they cannot make it newer), within expire_s
 TEST(expiry)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);
@@ -46,26 +46,40 @@ TEST(expiry)
 	CHECK(n.requests().count(2));
 }
 
-// When a node takes the role over (RequestCoordinators::takes_over_at): at the request's start (from its requester) the first
-// in the order at once, the others as for a failed coordinator; else failure_timeout_ms after it last heard of a coordinator, and its place
-// times a round. One cut off from the coordinator but hearing of it through others is never due while the coordinator polls.
-TEST(takes_over_at)
+// When a node takes the role over (RequestCoordinators::takes_over), judged every tick (1 ms here): at the request's start
+// (from its requester) the first in the order at once, the others as for a failed coordinator; else failure_timeout_ms after
+// it last heard of a coordinator, and its place times a round. A node that cannot be spared then waits its place's rounds
+// from when it can: two that become able at once keep their order. One cut off from the coordinator but hearing of it
+// through others is never due while the coordinator polls.
+TEST(takes_over)
 {
-	const uint64_t failure_timeout = 4 * S, round = 40 * ns_per_ms;
+	const uint64_t failure_timeout = 4 * S, round = 40 * ns_per_ms, tick = ns_per_ms;
+	// the first tick from `from` on at which it takes over (a copy: the judging keeps state), spare from `spare_at` on
+	auto at = [&](RequestCoordinators r, uint64_t from, uint64_t spare_at = 0) {
+		for (uint64_t t = from; t < from + 60 * S; t += tick)
+			if (r.takes_over(t, failure_timeout, round, [&] { return t >= spare_at; }))
+				return t;
+		return (uint64_t)0;
+	};
 	RequestCoordinators first(10 * S, 0, true), second(10 * S, 1, true);
-	CHECK(first.takes_over_at(failure_timeout, round) == 10 * S);
-	CHECK(second.takes_over_at(failure_timeout, round) == 10 * S + failure_timeout + round);
+	CHECK(at(first, 10 * S) == 10 * S);
+	CHECK(at(second, 10 * S) == 10 * S + failure_timeout + round);
 	first.heard_from(20, 11 * S);		// a coordinator: no more at the start
 	first.heard_of(11 * S);
-	CHECK(first.takes_over_at(failure_timeout, round) == 11 * S + failure_timeout);
+	CHECK(at(first, 11 * S) == 11 * S + failure_timeout);
 	first.set_place(3);			// told its place
-	CHECK(first.takes_over_at(failure_timeout, round) == 11 * S + failure_timeout + 3 * round);
+	CHECK(at(first, 11 * S) == 11 * S + failure_timeout + 3 * round);
 	first.set_place(-1);			// one that cannot be spared: its place as it was
 	CHECK(first.place() == 3);
+	// spared only 2 s after it heard of none for its time: its 3 rounds from then; and place 0 at once then: the order
+	// kept between the two
+	RequestCoordinators zero(11 * S, 0, false);
+	CHECK(at(first, 11 * S, 17 * S) == 17 * S + 3 * round && at(zero, 11 * S, 17 * S) == 17 * S);
+	CHECK(at(first, 11 * S, 15 * S) == 11 * S + failure_timeout + 3 * round);	// spared already: as before
 	RequestCoordinators learnt(10 * S, 0, false);	// learnt of from a node: not at its start, first or not
-	CHECK(learnt.takes_over_at(failure_timeout, round) == 10 * S + failure_timeout);
+	CHECK(at(learnt, 10 * S) == 10 * S + failure_timeout);
 	for (uint64_t t = 11; t < 30; t++) {	// the coordinator heard of through others, its age up to two seconds
 		learnt.heard_of((t - 2) * S);
-		CHECK(learnt.takes_over_at(failure_timeout, round) > t * S);
+		CHECK(!learnt.takes_over(t * S, failure_timeout, round, [] { return true; }));
 	}
 }

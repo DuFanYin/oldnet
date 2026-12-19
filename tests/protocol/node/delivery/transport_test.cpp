@@ -13,7 +13,7 @@ namespace {
 // of the others taken as a node takes it from a message (Node::handle): straight, or passed on by another node, which
 // is heard straight then
 struct Rig {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	NodeClock clock;
@@ -85,7 +85,7 @@ TEST(relay_direct)
 // request); a coordinator not heard of for Settings::expire_s is forgotten.
 TEST(relay_coordinator)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);
@@ -153,7 +153,7 @@ TEST(relay_coordinator)
 TEST(relay_heard)
 {
 	{
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
 		Node n(layout, default_link, set, 4, io, io, io, io);
@@ -288,7 +288,7 @@ TEST(relay_heard)
 TEST(relay_heard_coordinator)
 {
 	{
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
 		Node n(layout, default_link, set, 4, io, io, io, io);
@@ -339,7 +339,7 @@ TEST(relay_heard_coordinator)
 		CHECK(contacts_of(n).of(cl).unheard == 6 * S + 1 && !relayed(6 * S + 2));
 	}
 	// the coordinator's messages say whether it heard the node directly within two periods
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
@@ -369,7 +369,7 @@ TEST(relay_heard_coordinator)
 // this node sends (In flight)
 TEST(relay_middle)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);

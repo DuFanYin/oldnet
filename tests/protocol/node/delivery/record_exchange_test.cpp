@@ -64,7 +64,7 @@ TEST(ready_asks)
 // node's, and says so in its own (nothing else of it)
 TEST(over_told)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);
@@ -100,7 +100,7 @@ TEST(over_told)
 // request; of one never heard from, -1 and no part; not of the node itself, nor of one that is no node
 TEST(heard_of)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 2, io, io, io, io);

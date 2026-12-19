@@ -242,38 +242,12 @@ bool Assignments::without_node(int q, const ShardSummary &pic, const PollSchedul
 	return on_poll && !(pd != pend.end() && v.now() - pd->second < 3 * ms_ns(set.poll_ms));
 }
 
-// Who can go to shard q (possible_moves), those that store it first, then those in a rack where q has no node (the
-// copies of a shard in as many racks as they can: Layout), then those in the rack that has most of q's stage, then
-// by number
+// Who can go to shard q (possible_moves), those that store it first, then by number
 std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &pic) const
 {
 	const View &v = pic.view();
 	std::vector<Move> out = possible_moves(pic);
-	// The nodes of q's stage are those the picture has on its shards, ready or loading (a node assigned
-	// in this period is left out of the picture), by rack. A node of the stage in another rack than the
-	// node that takes q over gets each partial sum from it, and it gets theirs, as a copy of its own: a
-	// multicast reaches one rack. With one rack, or none given, no node is in another.
-	std::map<int, int> in;
-	int on_stage = 0;
-	for (int r = 0; r < layout.P; r++) {
-		const int qq = layout.shard(layout.stage(q), r);
-		for (const auto *list : { &pic.ready(qq), &pic.loading(qq) })
-			for (int n : *list) {
-				in[layout.rack_of(n)]++;
-				on_stage++;
-			}
-	}
-	auto copy_in_rack = [&](int x) {	// q has a node in x's rack
-		for (const auto *list : { &pic.ready(q), &pic.loading(q) })
-			for (int n : *list)
-				if (layout.same_rack(n, x))
-					return true;
-		return false;
-	};
-	auto key = [&](int x) {
-		auto u = in.find(layout.rack_of(x));
-		return std::make_tuple(!stores(v.at(x).record, q), copy_in_rack(x), on_stage - (u == in.end() ? 0 : u->second), x);
-	};
+	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), x); };
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
 	return out;
 }
@@ -311,25 +285,16 @@ std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &p
 
 // A ready one before one that is moving itself (its record says it is loading a shard: it may be given up, and it is
 // busy), of those the one this coordinator has the fewest fetches going from (a source's link and storage are shared by its
-// fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then one in x's rack (the
-// shard then does not cross the links between the racks), then one in the rack the fewest fetches go out of to
-// another rack (its link to the rest of the network carries them all), then the lowest-numbered. That spreads the
-// fetches of nodes in several racks; those of nodes in one rack share its link in, wherever they come from (in the
-// simulation sixteen fetched into one rack, after a stage's racks were lost, were ready at the same time from one
-// rack's nodes as from four's).
+// fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then the lowest-numbered.
 int Assignments::fetch_from(int x, int q, const View &v) const
 {
-	std::map<int, int> going, leaving;	// by node: the fetches going from it; by rack: those out of it
-	for (const auto &[n, a] : fetching_) {
+	std::map<int, int> going;	// by node: the fetches going from it
+	for (const auto &[n, a] : fetching_)
 		going[a.second]++;
-		if (!layout.same_rack(a.second, n))
-			leaving[layout.rack_of(a.second)]++;
-	}
 	int from = -1;
-	std::tuple<bool, int, bool, int> argmax;
+	std::tuple<bool, int> argmax;
 	for (const auto &[n, s] : v) {
-		const bool away = !layout.same_rack(n, x);
-		const std::tuple<bool, int, bool, int> k = { !s->record.ready, going[n], away, away ? leaving[layout.rack_of(n)] : 0 };
+		const std::tuple<bool, int> k = { !s->record.ready, going[n] };
 		if (n != x && stores(s->record, q) && !v.suspect(n) && (from < 0 || k < argmax)) {
 			from = n;
 			argmax = k;

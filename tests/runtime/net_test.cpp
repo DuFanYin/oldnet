@@ -273,25 +273,24 @@ TEST(conns_in_capped)
 // is asked: the same, when the size may be forced), and a socket bound with them keeps that many pieces
 TEST(udp_bufs)
 {
-	const Layout layout = ring_layout(14, 16, 224, 3, 0);	// a node a shard
+	const Layout layout = ring_layout(14, 16, 224, 3);	// a node a shard
 	const Link link;
 	const Settings set;
 	// a partial sum a token, what a stage hands on, the head's input
 	const UdpBuffers b = udp_bufs(layout, link, set, 8192, 32768, 8192);
-	// a chunk's input: 8 x 32 KiB, pieces of 1200; on a partner of the head, the 16 shards' of stage 0 its best
-	CHECK(b.in == (219 + 16 + small_datagrams) * datagram_charge);
-	CHECK(b.out == (219 + 55 + small_datagrams) * datagram_charge);	// that to the next stage, a partial sum
-	// the stage's 15 others' sums, and the head's: the other 15 partners' on the last stage, a datagram each (17
-	// bests, 136 bytes), more than the head's input elsewhere, 7 pieces
-	CHECK(b.multicast == (15 * 55 + 15 + small_datagrams) * datagram_charge);
+	// in: a chunk's input, 8 x 32 KiB, pieces of 1200; on a partner of the head, the 16 shards' of stage 0 its best; the
+	// stage's 15 others' sums, 55 pieces each; and the head's: the other 15 partners' on the last stage, a datagram each
+	// (17 bests, 136 bytes), more than the head's input elsewhere, 7 pieces
+	CHECK(b.in == (219 + 16 + 15 * 55 + 15 + small_datagrams) * datagram_charge);
+	CHECK(b.out == (219 + 15 * 55 + small_datagrams) * datagram_charge);	// that to the next stage, a partial sum to each of 15
 	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
-	const UdpBuffers one = udp_bufs(ring_layout(14, 1, 14, 3, 0), link, set, 8192, 32768, 8192);
-	CHECK(one.in == (219 + 13 + small_datagrams) * datagram_charge);
-	CHECK(one.multicast == (7 + small_datagrams) * datagram_charge);
+	const UdpBuffers one = udp_bufs(ring_layout(14, 1, 14, 3), link, set, 8192, 32768, 8192);
+	CHECK(one.in == (219 + 13 + 7 + small_datagrams) * datagram_charge);
+	CHECK(one.out == (219 + small_datagrams) * datagram_charge);
 	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram
-	CHECK(udp_bufs(ring_layout(2, 70, 140, 1, 0), link, set, 8192, 32768, 8192).multicast ==
-	      (69 * 55 + 69 + small_datagrams) * datagram_charge);
-	CHECK(udp_bufs(ring_layout(1, 1, 1, 1, 0), link, set, 8192, 32768, 8192).multicast == 0);
+	CHECK(udp_bufs(ring_layout(2, 70, 140, 1), link, set, 8192, 32768, 8192).in ==
+	      (219 + 70 + 69 * 55 + 69 + small_datagrams) * datagram_charge);
+	CHECK(udp_bufs(ring_layout(1, 1, 1, 1), link, set, 8192, 32768, 8192).in == (219 + small_datagrams) * datagram_charge);
 	const int fd = udp_bind(lo, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -331,9 +330,9 @@ TEST(udp_bufs)
 	const int half = (int)std::min<int64_t>(2 * rmem, INT32_MAX);
 	const bool forced = setsockopt(probe, SOL_SOCKET, SO_RCVBUFFORCE, &half, sizeof(half)) == 0;
 	close(probe);
-	for (int k = 0; k < 3; k++) {
+	for (int k = 0; k < 2; k++) {
 		UdpBuffers big = b;
-		(k == 0 ? big.in : k == 1 ? big.out : big.multicast) = 4 * (k == 1 ? wmem : rmem);
+		(k == 0 ? big.in : big.out) = 4 * (k == 1 ? wmem : rmem);
 		const std::string why = udp_bufs_short(big);
 		CHECK(forced ? why.empty() : why.find(k == 1 ? "net.core.wmem_max" : "net.core.rmem_max") != std::string::npos);
 		// never beyond the device's limit (the plan's socket_max), even where it may be forced: named, not asked
@@ -342,21 +341,21 @@ TEST(udp_bufs)
 		      std::string::npos);
 		CHECK(bufs_over(big) == udp_bufs_short(big));
 	}
-	// the budget's check of the device's limits (bufs_over): the largest receive buffer, in or multicast, and the
-	// send buffer against them, and the TCP and fetch buffers; at the limits they fit
+	// the budget's check of the device's limits (bufs_over): the receive buffer and the send buffer against them, and
+	// the TCP and fetch buffers; at the limits they fit
 	UdpBuffers dev = b;
-	dev.max = { b.multicast / 2, b.out / 2 };
+	dev.max = { b.in / 2, b.out / 2 };
 	CHECK(bufs_over(dev).empty() && udp_bufs_short(dev).empty());
-	dev.max.rmem = b.multicast / 2 - 1;
-	CHECK(bufs_over(dev).find("receive buffer asks 1115136 bytes, more than the device's net.core.rmem_max, 1115135") !=
+	dev.max.rmem = b.in / 2 - 1;
+	CHECK(bufs_over(dev).find("receive buffer asks 1385856 bytes, more than the device's net.core.rmem_max, 1385855") !=
 	      std::string::npos);
-	dev.max = { b.multicast / 2, b.out / 2 - 1 };
+	dev.max = { b.in / 2, b.out / 2 - 1 };
 	CHECK(bufs_over(dev).find("send buffer") != std::string::npos);
 	dev.max = { 1 << 30, tcp_buf - 1 };
 	dev.out = 0;
 	CHECK(bufs_over(dev).find("a TCP connection's send buffer") != std::string::npos);
 	dev.max = { fetch_buf - 1, 1 << 30 };
-	dev.in = dev.multicast = 0;
+	dev.in = 0;
 	CHECK(bufs_over(dev).find("a fetch's receive buffer") != std::string::npos);
 }
 

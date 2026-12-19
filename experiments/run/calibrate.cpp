@@ -1,12 +1,13 @@
 // calibrate: the tables of the host's costs a device's time is charged by (model/run/host_costs.h), the products'
-// (MatmulCosts) of every shard of the layout, then the other ops' (OpCosts), for steps of up to N tokens (8 unless
-// given), measured once on the CPU it runs on, as the plan's lines (runtime/run_plan.h) on stdout: experiments.run's,
+// (MatmulCosts) of every shard of the plan's layout, split as its nodes split their layers (by its link, settings and
+// device), then the other ops' (OpCosts), for steps of up to its chunk's tokens, measured once on the CPU it runs on,
+// as the plan's lines (runtime/run_plan.h) on stdout: experiments.run's,
 // made before a run's nodes start, for every node alike. Of each kind of weights the layout's shards hold (their
 // union) only the largest matrix is read; the other ops are measured on the steps of a shard of each stage
 // (op_samples). What it measured, where (the CPU, how busy its core's other thread was meanwhile) and in how long go
 // to stderr.
 //
-//   calibrate --model M --layout G P [--cols N]
+//   calibrate --plan F
 #include <malloc.h>
 
 #include <cstdio>
@@ -193,27 +194,11 @@ using namespace experiments;
 
 int main(int argc, char **argv)
 try {
-	std::string model;
-	int G = 14, P = 16, cols = 8;
-	for (int i = 1; i < argc; i++) {
-		const std::string a = argv[i];
-		auto next = [&]() -> const char * {
-			if (i + 1 >= argc)
-				throw std::invalid_argument(std::format("{} needs a value", a));
-			return argv[++i];
-		};
-		if (a == "--model")
-			model = next();
-		else if (a == "--layout") {
-			G = atoi(next());
-			P = atoi(next());
-		} else if (a == "--cols")
-			cols = atoi(next());
-		else
-			throw std::invalid_argument(std::format("unknown option {}", a));
-	}
-	if (model.empty())
-		throw std::invalid_argument("--model is needed");
+	if (argc != 3 || std::string(argv[1]) != "--plan")
+		throw std::invalid_argument("usage: calibrate --plan F");
+	const runtime::RunPlan plan = runtime::read_plan(argv[2]);
+	const std::string &model = plan.model;
+	const int P = plan.layout.P, cols = plan.set.chunk_len;
 	Hparams hp;
 	Stages stages;
 	MatmulCosts made;
@@ -221,9 +206,13 @@ try {
 		GgufModel g;
 		g.open(model);
 		hp.load(g);
-		Settings set;
-		set.n_ctx = 49;	// short: the division only says which shard of a stage is measured, and longer ones take long to size
-		stages = layout_budget(g, ring_layout(G, P, G * P, 1, 0), Link{}, set, -1, 0).stages;
+		// the layers split as the plan's nodes split them; a short context and no memory said: the division only says
+		// which shard of a stage is measured, and longer contexts take long to size
+		Settings set = plan.set;
+		set.n_ctx = 49;
+		device::DeviceSpec dev = plan.dev;
+		dev.memory = 0;
+		stages = layout_budget(g, plan.layout, plan.link, set, -1, dev).stages;
 		made = products(g, hp, stages, P, cols);
 	}
 	malloc_trim(0);

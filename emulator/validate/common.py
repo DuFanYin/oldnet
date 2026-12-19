@@ -4,7 +4,7 @@ import statistics
 import time
 from pathlib import Path
 
-from emulator import BUILD, built, network
+from emulator import BUILD, built
 from emulator.devices import DEVICES
 from emulator.harness import CCD0, DILATION, run_nodes
 
@@ -30,11 +30,10 @@ def config(name, count, cpus, share, placement="pack", mode="pin", slice_=None, 
     return c
 
 
-def pi5_star(name, count):
-    """count pi5 nodes (half a CPU each: two per thread) on CCD 0, one switch with the network's access links
-    (emulator/network.py), the usual dilation, resctrl caps"""
+def pi5_nodes(name, count):
+    """count pi5 nodes (half a CPU each: two per thread) on CCD 0, on the network's links (emulator/network.py), the
+    usual dilation, resctrl caps"""
     return {"name": name, "nodes": {"count": count, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
-            "network": {"topology": "star", "access": dict(network.ACCESS)},
             "emulation": {"dilation": DILATION, "rdt": True}}
 
 

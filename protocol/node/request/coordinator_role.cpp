@@ -6,10 +6,10 @@
 
 namespace protocol {
 
-bool CoordinatorRole::due(const KvCacheRequest &c) const
+bool CoordinatorRole::due(KvCacheRequest &c, const std::function<bool()> &spare) const
 {
 	return !c.over && c.shape.has_request() && !assignment.holds_coordinator(c.id) &&
-	       node.clock.reached(c.coordinators.takes_over_at(ms_ns(node.set.failure_timeout_ms), poll_round_ns(node.layout, link, node.set)));
+	       c.coordinators.takes_over(node.now(), ms_ns(node.set.failure_timeout_ms), poll_round_ns(node.layout, link, node.set), spare);
 }
 
 CoordinatorStart CoordinatorRole::start(const KvCacheRequest &c) const

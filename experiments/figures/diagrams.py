@@ -1,5 +1,5 @@
 """The diagrams, as plain SVG: the emulator's architecture (arch), the host as the emulator uses it (hardware), and the
-four topologies emulator/network.py builds (topologies)."""
+network emulator/network.py builds (wan)."""
 import math
 
 from emulator import network
@@ -52,7 +52,7 @@ def fig_architecture():
         g.rect(x + 44, 254, 48, 18, fill=SURF, stroke=S[1], rx=4)
         g.text(x + 68, 267, "netem", size=10, color=INK2, anchor="middle")
     g.rect(262, 292, 596, 36, fill=SURF, stroke=AXIS)
-    g.text(560, 315, "access switch bridges ─ core bridge", size=12, anchor="middle")
+    g.text(560, 315, "the router (wan): a veth pair to each node", size=12, anchor="middle")
 
     g.save("arch")
 
@@ -81,7 +81,8 @@ def fig_hardware():
 
     g.text(20, 30, "Threadripper PRO 9975WX as OldNet uses it: one column per thread, data moves up and along",
            size=15, weight="bold")
-    labels = [("net", "nodes' network", "bridge · veth · 1 Gbit, 0.2 ms ×4"), ("netem", "netem", "both ends"),
+    labels = [("net", "nodes' network", "a router · 20/100 Mbit · 20 ms"),
+              ("netem", "netem", "both ends"),
               ("thread", "threads", "64 · slot = own MBA + L3 way"), ("core", "cores", "32 · L1 48K+32K, L2 1 MB"),
               ("l3", "L3 ways", "16 × 2 MB per CCD (CAT)"), ("link", "CCD links", "≈55 GB/s · 2.5 GB/s per slot (MBA)"),
               ("iod", "I/O die", "Infinity Fabric · PCIe"), ("ddr", "DDR5", "channels"),
@@ -125,8 +126,8 @@ def fig_hardware():
                 if on:
                     g.rect(x + 2, rows["dram"], CW - 4, 56, fill=NODE, stroke=S[0], rx=3, ident=f"col-{cpu}-dram")
         g.text(x0 + 8 * CW, rows["l3"] + 36, "", size=1)
-    # the network: one bridge, every node's veth on it
-    g.line(min(xs_all), rows["net"], max(xs_all), rows["net"], color=INK2, sw=3, ident="bridge")
+    # the network: the router, every node's veth to it
+    g.line(min(xs_all), rows["net"], max(xs_all), rows["net"], color=INK2, sw=3, ident="wan")
     # the I/O die, DDR5 channels, DRAM
     xr = col_x(3, 7, 1) + CW
     g.rect(X0, rows["iod"], xr - X0, 44, fill=SURF, stroke=INK2, rx=6, ident="iod")
@@ -167,86 +168,57 @@ def fig_hardware():
     g.save("hardware")
 
 
-def fig_topology():
-    """the two topologies emulator/network.py builds, 32 nodes, 4 per access switch, side by side with one legend"""
-    write_svg("topologies", combined())
+def fig_wan():
+    """the network emulator/network.py builds, 32 nodes"""
+    write_svg("wan", page(W, PANEL_H + LEGEND_H, panel() + legend(PANEL_H + 20, W)))
 
 
-# ---------------------------------------------------------------- the topologies
+# ---------------------------------------------------------------- the network
 
-N, LEAF = 32, 4
+N = 32
 W, PANEL_H, LEGEND_H = 960, 670, 90
-NODE, ACC_C, LEAF_C, TOP_C, FAB_C = INK2, AXIS, S[0], BLUE_DARK, S[0]
-TITLES = {"star": "Star: one access switch", "tree": "Tree: 8 access switches under a core switch"}
+NODE, LINK_C, WAN_C = INK2, AXIS, BLUE_DARK
 
 
-def graph(topology):
+def panel():
+    """the title, the links, the nodes on a circle and the router amid them, in a W x PANEL_H frame"""
     nodes = [{"id": i, "ns": f"n{i}"} for i in range(N)]
-    g = network.build(topology, nodes, LEAF, network.ACCESS, network.FABRIC, lambda ln: ln)
-    return g, nodes
-
-
-def layout(topology, g):
-    """positions of switches and nodes"""
-    pos = {}
-    leaves = [s["name"] for s in g["switches"] if "subnet" in s]
-    if topology == "star":
-        pos[leaves[0]] = (W / 2, 365)
-        for i in range(N):
-            a = 2 * math.pi * i / N - math.pi / 2
-            pos[f"n{i}"] = (W / 2 + 260 * math.cos(a), 365 + 260 * math.sin(a))
-        return pos
-    xs = [W * (x + 0.5) / len(leaves) for x in range(len(leaves))]
-    for x, name in enumerate(leaves):
-        pos[name] = (xs[x], 400)
-        for k in range(LEAF):           # a row under the switch
-            pos[f"n{x * LEAF + k}"] = (xs[x] + 24 * (k - (LEAF - 1) / 2), 500)
-    pos[network.CORE] = (W / 2, 190)
-    return pos
-
-
-def panel(topology):
-    """one topology's title, links, nodes and switches, in a W x PANEL_H frame"""
-    g, nodes = graph(topology)
-    pos = layout(topology, g)
-    sub = (f"{N} nodes on one switch; one-way delay between two nodes: 2 access links" if g["leaves"] == 1 else
-           f"{N} nodes, {g['leaf_size']} per access switch; one-way delay between two nodes: 2 access links, "
-           "plus the fabric links of the path")
-    out = [f'<text x="24" y="38" font-size="20" font-weight="600" fill="{INK}">{TITLES[topology]}</text>',
-           f'<text x="24" y="62" font-size="13" fill="{INK2}">{sub}</text>']
+    g = network.build(nodes, network.LINK, lambda ln: ln)
+    link = network.LINK
+    cx, cy = W / 2, 365
+    pos = {network.WAN: (cx, cy)}
+    for i in range(N):
+        a = 2 * math.pi * i / N - math.pi / 2
+        pos[f"n{i}"] = (cx + 260 * math.cos(a), cy + 260 * math.sin(a))
+    out = [f'<text x="24" y="38" font-size="20" font-weight="600" fill="{INK}">A wide-area network: every node on a '
+           f'link of its own</text>',
+           f'<text x="24" y="62" font-size="13" fill="{INK2}">{N} nodes; from one node to another: its link up, '
+           f'{link["delay"]} across (and a jitter of {link["jitter"]} on average), the other\'s link down</text>']
     for ln in g["links"]:           # links under the boxes
         (x1, y1), (x2, y2) = (pos[e["ns"]] for e in ln["ends"])
-        fab = ln["kind"] == "fabric"
-        out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                   f'stroke="{FAB_C if fab else ACC_C}" stroke-width="{2.5 if fab else 1}"/>')
+        out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{LINK_C}" '
+                   f'stroke-width="1"/>')
     for n in nodes:
         x, y = pos[n["ns"]]
         out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{NODE}" stroke="{SURF}" stroke-width="1.5">'
                    f'<title>node {n["id"]} ({n["ns"]}) {n["ip"]}</title></circle>')
-    for s in g["switches"]:
-        x, y = pos[s["name"]]
-        leaf = "subnet" in s
-        w, h = (64, 26) if leaf else (76, 30)
-        out.append(f'<rect x="{x - w / 2:.1f}" y="{y - h / 2:.1f}" width="{w}" height="{h}" rx="4" '
-                   f'fill="{LEAF_C if leaf else TOP_C}" stroke="{SURF}" stroke-width="2">'
-                   f'<title>{s["name"]}{" " + s["subnet"] if leaf else ""}</title></rect>')
-        out.append(f'<text x="{x:.1f}" y="{y + 4.5:.1f}" font-size="12" fill="{SURF}" text-anchor="middle">'
-                   f'{s["name"]}</text>')
-    return out
+    out.append(f'<rect x="{cx - 38:.1f}" y="{cy - 15:.1f}" width="76" height="30" rx="4" fill="{WAN_C}" '
+               f'stroke="{SURF}" stroke-width="2"><title>{network.WAN}: the router</title></rect>')
+    out.append(f'<text x="{cx:.1f}" y="{cy + 4.5:.1f}" font-size="12" fill="{SURF}" text-anchor="middle">'
+               f'{network.WAN}</text>')
+    return out + [f'<rect x="8" y="8" width="{W - 16}" height="{PANEL_H - 16}" rx="6" fill="none" stroke="{GRID}"/>']
 
 
 def legend(y, width):
     """the legend's two rows from y, and the provenance at the bottom right"""
+    link = network.LINK
     out = [f'<circle cx="34" cy="{y}" r="5" fill="{NODE}"/>',
-           f'<text x="48" y="{y + 4}" font-size="12" fill="{INK}">node (Pi-class)</text>',
-           f'<rect x="170" y="{y - 9}" width="30" height="18" rx="3" fill="{LEAF_C}"/>',
-           f'<text x="208" y="{y + 4}" font-size="12" fill="{INK}">access switch (one L2 segment, its gateway)</text>',
-           f'<line x1="24" y1="{y + 26}" x2="54" y2="{y + 26}" stroke="{ACC_C}" stroke-width="1"/>',
-           f'<text x="62" y="{y + 30}" font-size="12" fill="{INK}">access link, 1 Gbit, 0.2 ms</text>',
-           f'<rect x="490" y="{y - 9}" width="30" height="18" rx="3" fill="{TOP_C}"/>',
-           f'<text x="528" y="{y + 4}" font-size="12" fill="{INK}">core switch (routes)</text>',
-           f'<line x1="250" y1="{y + 26}" x2="280" y2="{y + 26}" stroke="{FAB_C}" stroke-width="2.5"/>',
-           f'<text x="288" y="{y + 30}" font-size="12" fill="{INK}">fabric link, 10 Gbit, 0.3 ms (routed)</text>']
+           f'<text x="48" y="{y + 4}" font-size="12" fill="{INK}">node (its own namespace)</text>',
+           f'<rect x="250" y="{y - 9}" width="30" height="18" rx="3" fill="{WAN_C}"/>',
+           f'<text x="288" y="{y + 4}" font-size="12" fill="{INK}">the router: the network between the nodes</text>',
+           f'<line x1="24" y1="{y + 26}" x2="54" y2="{y + 26}" stroke="{LINK_C}" stroke-width="1"/>',
+           f'<text x="62" y="{y + 30}" font-size="12" fill="{INK}">a node\'s link, a veth pair: {link["up"]} up '
+           f'(netem at the node: the delay, the jitter, the loss), {link["down"]} down (netem at the router)</text>']
     return out + [f'<text x="{width - 24}" y="{y + 56}" font-size="10" fill="{INK2}" text-anchor="end">'
                   "emulator/network.py build(), drawn by experiments/figures/diagrams.py</text>"]
 
@@ -255,13 +227,3 @@ def page(width, height, body):
     return "\n".join([f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
                       f'viewBox="0 0 {width} {height}" font-family="{FONT}">',
                       f'<rect width="{width}" height="{height}" fill="{SURF}"/>', *body, "</svg>"]) + "\n"
-
-
-def combined():
-    """the two topologies in one figure, side by side, with one legend"""
-    row = []
-    for k, t in enumerate(network.TOPOLOGIES):
-        row += [f'<g transform="translate({W * k},0)">', *panel(t),
-                f'<rect x="8" y="8" width="{W - 16}" height="{PANEL_H - 16}" rx="6" fill="none" '
-                f'stroke="{GRID}"/>', "</g>"]
-    return page(2 * W, PANEL_H + LEGEND_H, row + legend(PANEL_H + 20, 2 * W))

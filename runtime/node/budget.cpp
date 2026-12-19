@@ -81,7 +81,7 @@ uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp)
 	const uint64_t msg = msg_most + sizeof(MsgHeader);
 	uint64_t b = 0;
 	b += 2 * conns * 2 * (uint64_t)tcp_buf;		// in and out: a connection carries messages one way
-	b += (uint64_t)(udp.in + udp.out + udp.multicast);	// the UDP sockets', as the kernel counts them
+	b += (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
 	b += std::max<uint64_t>(Endpoint::out_budget, msg) + conns * Endpoint::out_small;	// waiting to be written
 	b += std::max<uint64_t>(Endpoint::in_budget, msg) + conns * Endpoint::staging_bytes;		// being read
 	b += (uint64_t)serve_max * (2 * 2 * (uint64_t)fetch_buf + fetch_chunk);		// shards served
@@ -92,7 +92,7 @@ uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp)
 std::string bufs_over(const UdpBuffers &b)
 {
 	const device::SocketLimits &m = b.max;
-	for (const std::string &why : { buf_over("a UDP socket's receive buffer", std::max(b.in, b.multicast) / 2, m.rmem, "rmem_max"),
+	for (const std::string &why : { buf_over("a UDP socket's receive buffer", b.in / 2, m.rmem, "rmem_max"),
 					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max"),
 					 buf_over("a TCP connection's receive buffer", tcp_buf, m.rmem, "rmem_max"),
 					 buf_over("a TCP connection's send buffer", tcp_buf, m.wmem, "wmem_max"),
@@ -119,16 +119,17 @@ uint64_t rows_bound(const Layout &layout, int g)
 
 // The checkpoints item of a node (budget.h), most the largest checkpoint: what waits to be written and the copies
 // coming to it, within the storage's cap (protocol/io.h); one being written and one KV cache made or taken whole; and, a
-// pushing node with storage locations off its shard (a shard two nodes' storage holds: one may be off it, a home node that moved), the
-// bytes of the checkpoints it gives (checkpoints_given_most)
-static uint64_t checkpoints_bound(const Layout &layout, const Settings &set, uint64_t most)
+// node with storage locations off its shard (a shard two nodes' storage holds: one may be off it, a home node that
+// moved), the bytes of the checkpoints it gives (checkpoints_given_most): every node of a shard gives its share of them
+// (CheckpointCopies::share)
+static uint64_t checkpoints_bound(const Layout &layout, uint64_t most)
 {
 	std::vector<int> storage_locations(layout.S, 0);
 	bool off = false;
 	for (const std::set<int> &s : layout.stores)
 		for (int q : s)
 			off = off || ++storage_locations[q] > 1;
-	const uint64_t given = set.pushing_nodes > 0 && off ? checkpoints_given_most : 0;
+	const uint64_t given = off ? checkpoints_given_most : 0;
 	return checkpoints_unwritten_max(layout.store, most) + (2 + given) * most;
 }
 
@@ -158,13 +159,14 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		rows = std::max(rows, rows_bound(any, gi));
 	for (int round = 0; round < 8; round++) {
 		const uint64_t net = network_bound(std::max(most, hand), b.udp) + rows;
-		const uint64_t ckpt = checkpoints_bound(layout, set, most);
+		const uint64_t ckpt = checkpoints_bound(layout, most);
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
 		bs.running = v.kept + v.flight + net + ckpt + fixed_running;
 		bs.loading = net + fixed_loading;
-		const Stages st = given ? *given : divide_layers(c, layout.G, bs, memory);
+		Stages st = given ? *given : divide_layers(c, layout.G, bs, memory);
+		st.splits = c.splits;	// a division given says the layers alone
 		uint64_t m = 0;
 		for (int gi = 0; gi < st.G(); gi++)
 			m = std::max(m, checkpoint_of(stage_cost(c, st.begin(gi), st.end(gi)), n_ctx));
@@ -191,20 +193,22 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
 		n.graphs = n.stage.graphs;
 		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp) + rows_bound(tl, gi);
-		n.checkpoints = checkpoints_bound(layout, set, b.checkpoint_most);
+		n.checkpoints = checkpoints_bound(layout, b.checkpoint_most);
 		b.node.push_back(n);
 	}
 	return b;
 }
 
 Budget layout_budget(const GgufModel &g, const Layout &layout, const Link &link, const Settings &asked, int64_t graph_cap,
-		     uint64_t memory, const device::SocketLimits &sock, const Stages *given)
+		     const device::DeviceSpec &dev, const Stages *given)
 {
+	const uint64_t memory = dev.memory;
+	const device::SocketLimits &sock = dev.sock;
 	// the settings, with this layout's chunks in flight (0: one a stage)
 	Settings set = asked;
 	set.chunks_in_flight = asked.chunks_in_flight_for(layout.G);
 	const int n_ctx = set.n_ctx > 0 ? set.n_ctx : 2048;
-	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len);
+	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len, Speeds{ link.spec(), set.delivery(), dev.gbs });
 	c.graph_cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
 	const int wanted = std::max(set.chunks_in_flight, 1);
 	// A prompt's speed first: the layers are divided and the chunks in flight chosen with one chunk kept, the least.
@@ -242,7 +246,7 @@ Budget layout_budget(const GgufModel &g, const Layout &layout, const Link &link,
 Budget plan_budget(const GgufModel &g, const RunPlan &p)
 {
 	if (p.division.empty())
-		return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev.memory, p.dev.sock);
+		return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev);
 	Hparams hp;
 	hp.load(g);
 	Stages given;
@@ -251,7 +255,7 @@ Budget plan_budget(const GgufModel &g, const RunPlan &p)
 	given.first.push_back(hp.n_layer);
 	if (given.first[given.first.size() - 2] >= hp.n_layer)
 		throw std::runtime_error(std::format("plan: a division of {} layers: first layers below {}", hp.n_layer, hp.n_layer));
-	return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev.memory, p.dev.sock, &given);
+	return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev, &given);
 }
 
 Budget plan_budget(const RunPlan &p)
@@ -290,6 +294,8 @@ void Budget::print(FILE *f) const
 			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
 			mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.peak()),
 			mib(n.stage.read), n.stage.tables / 1073741824.0);
+	// what of a layer is split over a stage's shards (model/costs/splits.h), as model-check --splits takes it
+	std::println(f, "splits: {}", stages.splits.mixes ? (stages.splits.ple ? "mixes,ple" : "mixes") : (stages.splits.ple ? "ple" : "none"));
 	if (chunks_in_flight != chunks_wanted || steps_in_flight != steps_wanted)
 		std::println(f, "in flight: chunks_in_flight {}, steps_in_flight {}: what fits (the settings' {}, {})",
 			chunks_in_flight, steps_in_flight, chunks_wanted, steps_wanted);
@@ -312,7 +318,7 @@ void Budget::print(FILE *f) const
 							   udp.max.rmem, udp.max.wmem)
 						    : "DOES NOT FIT: " + over;
 	std::println(f, "sockets: a UDP socket asks at most {} bytes to receive, {} to send; {}",
-		std::max(udp.in, udp.multicast) / 2, udp.out / 2, verdict);
+		udp.in / 2, udp.out / 2, verdict);
 	if (memory) {
 		const bool in = h.peak() <= memory;
 		std::println(f, "heaviest stage {}: {:.2f} MiB of {:.2f}: {} by {:.2f} MiB", h.g, mib(h.peak()), mib(memory),

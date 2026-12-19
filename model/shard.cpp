@@ -15,11 +15,12 @@ std::pair<int64_t, int64_t> embd_share(const Hparams &hp, int P, int rank)
 // The rank-th of P nodes' share of a layer tensor (docs/compute.md, Split layers): Gated
 // DeltaNet by key heads (with the value heads that use them: value head h uses key head h mod Hk),
 // QSA by query heads (with the one KV head they share), routed experts by id, the shared expert by
-// its inner dimension, the mixes, the router and the PLE layer's products by the node's share of n_embd
-// (embd_share): each mix's projection down's inputs of that share in each of the hc streams and its up's rows of
-// it, the router's inputs of it, the PLE value's rows of it and the PLE key's rows of it in each stream. The rest
-// (the shared expert's gate, norms, indexer, the PLE layer's convolution) every node holds whole.
-TensorRanges split_ranges(const Hparams &hp, const std::string &name, int P, int r)
+// its inner dimension; where sp splits them, the mixes and the router, and the PLE layer's products, by the node's
+// share of n_embd (embd_share): each mix's projection down's inputs of that share in each of the hc streams and its
+// up's rows of it, the router's inputs of it, the PLE value's rows of it and the PLE key's rows of it in each stream.
+// The rest (those families unsplit, the shared expert's gate, norms, indexer, the PLE layer's convolution) every
+// node holds whole.
+TensorRanges split_ranges(const Hparams &hp, const std::string &name, int P, const Splits &sp, int r)
 {
 	TensorRanges c;
 	const size_t dot = name.find('.', 4);
@@ -62,19 +63,19 @@ TensorRanges split_ranges(const Hparams &hp, const std::string &name, int P, int
 		c = { 1, { { nf * r, nf * (r + 1) } } };
 	else if (n == "ffn_down_shexp.weight")
 		c = { 0, { { nf * r, nf * (r + 1) } } };
-	else if (n == "hc_attn_down_inject.weight" || n == "hc_attn_up.weight" || n == "hc_ffn_down_inject.weight" ||
-		 n == "hc_ffn_up.weight") {
+	else if (sp.mixes && (n == "hc_attn_down_inject.weight" || n == "hc_attn_up.weight" ||
+			      n == "hc_ffn_down_inject.weight" || n == "hc_ffn_up.weight")) {
 		const auto [lo, hi] = embd_share(hp, P, r);	// an up's rows, a down's inputs: the share in each stream
 		c.dim = n == "hc_attn_up.weight" || n == "hc_ffn_up.weight" ? 1 : 0;
 		for (int64_t st = 0; st < hp.hc; st++)
 			c.segs.push_back({ st * hp.n_embd + lo, st * hp.n_embd + hi });
-	} else if (n == "ffn_gate_inp.weight") {	// inputs: the share
+	} else if (sp.mixes && n == "ffn_gate_inp.weight") {	// inputs: the share
 		const auto [lo, hi] = embd_share(hp, P, r);
 		c = { 0, { { lo, hi } } };
-	} else if (n == "ple_value.weight") {		// rows: the share
+	} else if (sp.ple && n == "ple_value.weight") {		// rows: the share
 		const auto [lo, hi] = embd_share(hp, P, r);
 		c = { 1, { { lo, hi } } };
-	} else if (n == "ple_key.weight") {		// rows: the share in each stream
+	} else if (sp.ple && n == "ple_key.weight") {		// rows: the share in each stream
 		const auto [lo, hi] = embd_share(hp, P, r);
 		c.dim = 1;
 		for (int64_t st = 0; st < hp.hc; st++)
@@ -88,9 +89,10 @@ bool weight_repackable(const std::string &n)
 	return n.find("conv1d") == std::string::npos && n.size() > 7 && n.compare(n.size() - 7, 7, ".weight") == 0;
 }
 
-TensorRanges node_ranges(const Hparams &hp, const std::string &name, int P, int rank, int64_t head_lo, int64_t head_hi)
+TensorRanges node_ranges(const Hparams &hp, const std::string &name, int P, const Splits &sp, int rank, int64_t head_lo,
+			 int64_t head_hi)
 {
-	return name == "output.weight" ? TensorRanges{ 1, { { head_lo, head_hi } } } : split_ranges(hp, name, P, rank);	// a row a token id
+	return name == "output.weight" ? TensorRanges{ 1, { { head_lo, head_hi } } } : split_ranges(hp, name, P, sp, rank);	// a row a token id
 }
 
 ModelShard model_shard(const Hparams &hp, const ShardSpec &spec)
@@ -115,6 +117,7 @@ ModelShard model_shard(const Hparams &hp, const ShardSpec &spec)
 	h.has_head_mix = has_last;
 	h.P = spec.P;
 	h.rank = spec.rank;
+	h.splits = spec.P > 1 ? spec.splits : Splits{};
 	const int P = h.P, rank = h.rank;
 	if (!h.has_layers() && !h.has_head)
 		throw std::runtime_error("a node needs layers or rows of the head");
@@ -141,7 +144,7 @@ WeightSpec shard_weight_spec(const Hparams &hp, const ModelShard &h, bool privat
 			return h.has_head_mix;
 		return false;
 	};
-	spec.ranges = [hp, h](const std::string &n) { return node_ranges(hp, n, h.P, h.rank, h.head_lo, h.head_hi); };
+	spec.ranges = [hp, h](const std::string &n) { return node_ranges(hp, n, h.P, h.splits, h.rank, h.head_lo, h.head_hi); };
 	spec.repackable = weight_repackable;
 	spec.is_id = [](const std::string &n) { return n.find("_exps.") != std::string::npos; };
 	spec.n_used = hp.n_used;
@@ -159,6 +162,7 @@ ShardSpec shard_spec(const Stages &st, int P, int g, int k, int64_t n_vocab)
 	spec.last = st.end(g) - 1;
 	spec.P = P;
 	spec.rank = k;
+	spec.splits = st.splits;
 	std::tie(spec.head_lo, spec.head_hi) = head_rows(G * P, g * P + k, n_vocab);
 	return spec;
 }

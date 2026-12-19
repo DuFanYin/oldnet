@@ -37,8 +37,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		}
 	for (const I &d : { I{ "retention_steps", &s.retention_steps }, I{ "steps_in_flight", &s.steps_in_flight },
 			    I{ "retention_chunks", &s.retention_chunks }, I{ "chunks_in_flight", &s.chunks_in_flight },
-			    I{ "chunk_len", &s.chunk_len }, I{ "early_partials_kb", &s.early_partials_kb }, I{ "pushing_nodes", &s.pushing_nodes },
-			    I{ "slice_pushing_nodes", &s.slice_pushing_nodes },
+			    I{ "chunk_len", &s.chunk_len }, I{ "early_partials_kb", &s.early_partials_kb }, I{ "datagram_copies", &s.datagram_copies },
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "prompts_at_once", &s.prompts_at_once },
 			    I{ "n_ctx", &s.n_ctx }, I{ "backoff_max", &s.backoff_max } })
 		if (name == d.n) {
@@ -47,7 +46,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = (int)v;
 			return true;
 		}
-	for (const B &d : { B{ "kv_cache_transfer", &s.kv_cache_transfer }, B{ "relay", &s.relay }, B{ "parity", &s.parity },
+	for (const B &d : { B{ "kv_cache_transfer", &s.kv_cache_transfer }, B{ "relay", &s.relay }, B{ "parity", &s.parity }, B{ "pushing", &s.pushing },
 			    B{ "catch_up_hint", &s.catch_up_hint }, B{ "slices", &s.slices },
 			    B{ "ask_neighbours", &s.ask_neighbours },
 			    B{ "prompt_checkpoints", &s.prompt_checkpoints } })

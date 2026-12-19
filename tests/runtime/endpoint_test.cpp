@@ -48,8 +48,8 @@ TEST(link_paced)
 	const int pa = free_port(), pb = free_port();
 	RunPlan plan = plan_of({ pa, pb });
 	plan.pace_link = true;
-	plan.link.mbit = 8;	// 1200 bytes and the header: about 1.26 ms
-	const uint64_t each = plan.link.ns(1200);
+	plan.link.up_mbit = 8;	// 1200 bytes and the header: about 1.26 ms
+	const uint64_t each = plan.link.up_ns(1200);
 	std::vector<uint64_t> at;
 	std::vector<int> order;
 	Endpoint a(plan, 0, lo, pa, loop, [](Msg &&) {});

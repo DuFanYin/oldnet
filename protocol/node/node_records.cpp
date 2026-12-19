@@ -84,7 +84,7 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 			follow(c, s.attempt);
 		const uint64_t ago = s.done_ago_ms >= 0 ? ms_ns(s.done_ago_ms) : now;
 		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, ago < now ? now - ago : 0,
-						   s.late_ms, s.catching, e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
+						   s.for_pushing, e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
 		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt)
 			pulling_.answer_in(c, from, rec.shard, s.can_progress, r.names, (int32_t)r.in_flight_ms);	// Pull: its answer to a pull of this node's
 	}
@@ -118,7 +118,7 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 }
 
 // to another shard: every KV cache goes; the values and the checkpoints it holds stay (a value is taken from anyone who
-// has it), their copies still to push go to none (Where: it is no longer its shard's pushing node); the new record
+// has it), their copies still to send go to none (Where: it no longer shares its shard's copies); the new record
 // is told to the old neighbours too
 void Node::move_to(int q, int from)
 {
@@ -135,7 +135,7 @@ std::vector<int> Node::leaving_shard()
 	std::vector<int> whom = own_record_.neighbours();
 	for (auto &[k, c] : requests_) {
 		drop_kv_cache(c);
-		pushing_.shard_left(c);
+		checkpoint_copies_.shard_left(c);
 	}
 	return whom;
 }
@@ -160,19 +160,19 @@ void Node::requests_lacked()
 }
 
 // The coordinator's role (protocol/succession.h), every tick: a request this node has whole (it can be its coordinator), not
-// over, whose coordinator its device does not hold, of which it has heard no coordinator for its time (takes_over_at, woken
-// then): taken over if this node can be spared from its shard (Assignment::spare), judged once a tick
+// over, whose coordinator its device does not hold, taken over when due (RequestCoordinators::takes_over), whether this node
+// can be spared from its shard (Assignment::spare) judged once a tick, and only if asked
 void Node::coordinator_role_due()
 {
 	int spare = -1;
-	for (auto &[k, c] : requests_) {
-		if (!coordinator_role_.due(c))
-			continue;
+	auto can_spare = [&] {
 		if (spare < 0)
 			spare = assignment_.spare(can_progress_nodes(true));
-		if (spare)
+		return spare > 0;
+	};
+	for (auto &[k, c] : requests_)
+		if (coordinator_role_.due(c, can_spare))
 			take_coordinator_role(c);
-	}
 }
 
 // The coordinator's role taken over: its device holds the request's coordinator, from what this node has of the request

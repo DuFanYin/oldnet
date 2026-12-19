@@ -11,7 +11,7 @@
 
 // What this node measures of itself, for the simulation and the runtime's counts: nothing is decided
 // by them. What it sent of values, and how it pulled them (for measuring the settings: the waits, the
-// pushing nodes, to the late; a multicast counts once; bytes are the messages' data); the assignments it took;
+// pushing nodes, to the late; bytes are the messages' data); the assignments it took;
 // the most it kept (the nodes' memory decides retention_steps and chunk_len). Each is named once, in
 // NODE_COUNTS (its type, its name: X(type, name)); each() gives every one with its name. What counts is the
 // rule or the node's event that did it (a request's own things count nothing: node_request.h).
@@ -19,8 +19,6 @@
 	X(uint64_t, pushed) X(uint64_t, pushed_bytes)	/* values and tokens pushed */ \
 	/* ... of them by a node that pushes only because what it made was pulled late (Pushing to the late) */ \
 	X(uint64_t, pushed_late) X(uint64_t, pushed_late_bytes) \
-	/* ... partial sums sent to a node of the stage under another access switch (pushing.cpp) */ \
-	X(uint64_t, pushed_away) X(uint64_t, pushed_away_bytes) \
 	/* the times a node or coordinator was shown late (a late pull, on a node that does not push by its records) */ \
 	X(uint64_t, shown_late) \
 	/* ... pushes to the late to every node that takes the value (most of them pulled late) */ \
@@ -56,7 +54,7 @@
 	X(uint64_t, promises_fulfilled)	/* nodes told of a value made that they asked about before (promise) */ \
 	X(uint64_t, head_rows_computed)	/* the head's rows computed for the last stage, on a node of another stage */ \
 	/* values whose missing pieces were pulled by what came after them from the nodes that send them \
-	   (sender_passed), before the missing timeout */ \
+	   (Pushes::missed), before the missing timeout */ \
 	X(uint64_t, missing_by_order) \
 	X(uint64_t, refused) X(uint64_t, moves)	/* assignments not taken, taken */ \
 	X(uint64_t, held_most) X(uint64_t, held_most_request)	/* bytes of values kept: all requests, one */ \

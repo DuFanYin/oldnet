@@ -54,10 +54,6 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 	const int nt = sscanf(f.c_str() + at + 1, "%lf-%lf", &t1, &t2);
 	if (nt < 1)
 		return false;
-	char *end = nullptr;
-	const int n = (int)strtol(arg.c_str(), &end, 10);	// rack:D: one number, the whole of it
-	if (kind == "rack" && (arg.empty() || *end))
-		return false;
 	const bool span = nt == 2 && t2 > t1;
 	auto on = [sim](double t, std::function<void()> fn) {
 		sim->at(s_ns(t), [sim, fn = std::move(fn)] {
@@ -96,13 +92,6 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 			for (int x : ns)
 				sim->resume(x);
 		});
-	} else if (kind == "rack" && (nt == 1 || span)) {
-		on(t1, [sim, n] { sim->set_rack_down(n, true); });
-		if (span)
-			on(t2, [sim, n] { sim->set_rack_down(n, false); });
-	} else if (kind == "core" && span) {
-		on(t1, [sim] { sim->set_core(true); });
-		on(t2, [sim] { sim->set_core(false); });
 	} else if (kind == "cut" || kind == "oneway") {
 		std::set<int> a, b;
 		const size_t bar = arg.find('|');

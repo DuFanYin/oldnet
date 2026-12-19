@@ -39,7 +39,7 @@ def config(nodes, delay_zero=False):
     _, most = layout(nodes)
     mem_gib = math.ceil((most * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
     return h.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, f"{int(mem_gib * 1024)}M",
-                      delay="0ms" if delay_zero else None)
+                          network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
 
 
 def wait_port(ns, ip, port, timeout=60):
@@ -125,7 +125,7 @@ def run_rpc(t, a):
 def run_single_pi(t, a):
     """One pi5-class node (one thread, 10 GB/s / dilation, 2 MB L3) with memory for the whole model:
     what a single big-enough Pi would do, with no network."""
-    cfg = h.nodes_config("rpc-single-pi", 1, "40G", links=False)
+    cfg = h.nodes_config("rpc-single-pi", 1, "40G")
     with h.up(t, cfg) as st:
         t.log(f"== single pi5-class node with the whole model, dilation {h.DILATION}, no network")
         t0 = time.monotonic()

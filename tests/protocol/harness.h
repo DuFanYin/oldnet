@@ -13,7 +13,7 @@
 #include "protocol/coordinator/coordinator.h"
 #include "protocol/device/coordinator_roles.h"
 #include "protocol/node/node.h"
-#include "protocol/node/delivery/pushing_nodes.h"
+#include "protocol/node/pushing/pushing_nodes.h"
 #include "protocol/requester/requester.h"
 #include "protocol/succession.h"
 #include "tests/check.h"
@@ -48,15 +48,20 @@ inline protocol::CoordinatorStart coordinator_start(const protocol::Settings &se
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; failure_timeout_ms is four of them
 
-// what node n concludes of the records of request c, as n is in it (pushing_nodes.h, NodeContext): whether n, or node x
-// (its output: output), pushes by them; whether node x is catching up
+// what node n concludes of the records of request c, as n is in it (pushing_nodes.h, NodeContext): the tensor-parallel
+// groups; whether n, or node x, pushes its shard's values by them (TensorParallelGroups::busy); whether node x is
+// catching up
+inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return protocol::TensorParallelGroups(c, n.assignment().context(), (size_t)n.link.datagram_max);
+}
+inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c, int x)
+{
+	return groups_of(n, c).busy(x);
+}
 inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return protocol::pushes_by_record(c, n.id, false, -1, -1, n.assignment().context());
-}
-inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c, int x, bool output)
-{
-	return protocol::pushes_by_record(c, x, output, -1, -1, n.assignment().context());
+	return pushes_by_record(n, c, n.id);
 }
 // what node n heard from each endpoint (Contacts), as its parts read it
 inline const protocol::Contacts &contacts_of(const protocol::Node &n)
@@ -103,7 +108,6 @@ struct Cap : protocol::NodeNetwork {
 			poll = p;
 		out.push_back({ to, std::move(m) });
 	}
-	void multicast(protocol::Msg &&, int) override {}
 	void log(const std::string &l) override { lines.push_back(l); }
 
 	std::vector<const std::pair<int, protocol::Msg> *> of(protocol::MsgKind k) const
@@ -142,7 +146,7 @@ struct Scene {
 
 	// G stages of two shards, two nodes each; request 1 of a prompt of one step and n_gen tokens (step k gives token k)
 	explicit Scene(int G = 2, int n_gen = 4)
-		: layout(protocol::ring_layout(G, 2, 4 * G, 2, 0)), set(scene_settings()),
+		: layout(protocol::ring_layout(G, 2, 4 * G, 2)), set(scene_settings()),
 		  c(layout, set, net, 4 * G, coordinator_start(set, 1, std::vector<int32_t>(20, 5), n_gen))
 	{
 		c.start(1 * S);
@@ -226,12 +230,14 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 		out.emplace_back(to, std::move(m));
 	}
 	void datagram(int to, protocol::Msg &&m) override { out.emplace_back(to, std::move(m)); }
-	std::vector<protocol::Msg> mc;			// what it multicast
-	std::vector<int> mc_to;			// ... to which stage, each
-	void multicast(protocol::Msg &&m, int g) override
+	// of what it sent, value n's messages (its pieces, their parity), to whom
+	std::vector<std::pair<int, const protocol::Msg *>> of_value(const protocol::ValueName &n) const
 	{
-		mc.push_back(std::move(m));
-		mc_to.push_back(g);
+		std::vector<std::pair<int, const protocol::Msg *>> v;
+		for (const auto &[x, m] : out)
+			if (m.h.type == protocol::MsgKind::value && protocol::name_of(m.h) == n)
+				v.emplace_back(x, &m);
+		return v;
 	}
 	std::vector<uint64_t> wakes;		// when the node asked to be woken (woken)
 	void wake_at(uint64_t t) override { wakes.push_back(t); }
@@ -551,7 +557,7 @@ using namespace protocol;
 // shards 0 - 3) heard when the test says, its record saying the request's empty KV cache able to progress: as far on as node x,
 // and before it (lower-numbered), it stays by the guard's rule, and node x can be spared
 struct RoleScene {
-	Layout layout = ring_layout(2, 2, 10, 2, 0);		// S = 4: nodes 4 - 9 can be spared by the layout
+	Layout layout = ring_layout(2, 2, 10, 2);		// S = 4: nodes 4 - 9 can be spared by the layout
 	Settings set = settings_for_tests();
 	FakeIo io;
 	std::unique_ptr<Node> n;
@@ -725,13 +731,16 @@ struct TestBed {
 	std::unique_ptr<Node> n;
 	uint64_t t = 2 * S;
 	uint32_t counter = 0;
-	explicit TestBed(int self = 4, std::vector<int> racks = {}, int P = 2, std::vector<int32_t> tokens = { 70 })
+	struct Place {
+		int32_t shard;
+		uint64_t version;
+	};
+	std::map<int, Place> placed;	// where each node told of is, and its record's version
+	explicit TestBed(int self = 4, int P = 2, std::vector<int32_t> tokens = { 70 })
 	{
-		layout = ring_layout(2, P, 4 * P, 2, 0);
+		layout = ring_layout(2, P, 4 * P, 2);
 		set = settings_for_tests();
 		link.datagram_max = 2;
-		if (!racks.empty())
-			layout.set_racks(racks);
 		n = std::make_unique<Node>(layout, link, set, self, io, io, io, io);
 		n->start(1 * S, 1, layout.stores[self]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
@@ -745,17 +754,19 @@ struct TestBed {
 				told(x, x % layout.S, true);
 	}
 	// node x's record of request 1: on `shard`, its step done `done` (done_ago_ms before it told it), catching up, as late
-	// as it says (RequestStatus::late_ms)
+	// as it says (RequestStatus::for_pushing)
 	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false, int32_t late_ms = 0, int32_t done_ago_ms = -1)
 	{
 		NodeRecord r;
+		Place &w = placed.try_emplace(x, Place{ shard, 1u << 20 }).first->second;
+		if (w.shard != shard)	// a node moved: a later version of its record
+			w = Place{ shard, w.version + 1 };
 		r.shard = shard;
 		r.ready = true;
-		r.version = 1u << 20;
+		r.version = w.version;
 		r.counter = ++counter;
 		RequestStatus said{ 1, make_attempt(1, -1), done, can_progress };
-		said.catching = catching;
-		said.late_ms = late_ms;
+		said.for_pushing = catching ? catching_said : late_ms;
 		said.done_ago_ms = done_ago_ms;
 		r.requests.push_back(said);
 		n->message(++t, record_msg(r, x));
@@ -778,9 +789,10 @@ struct TestBed {
 	Msg said_msg(int x, const std::vector<ValueName> &names, uint8_t bits, int aux)
 	{
 		NodeRecord r;
-		r.shard = x % layout.S;
+		const auto w = placed.find(x);
+		r.shard = w != placed.end() ? w->second.shard : x % layout.S;
 		r.ready = true;
-		r.version = 1u << 20;
+		r.version = w != placed.end() ? w->second.version : 1u << 20;
 		r.counter = ++counter;
 		r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
 		std::vector<ValueName> ns = names;

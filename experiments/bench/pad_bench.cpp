@@ -105,7 +105,7 @@ void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, co
 	}
 	if (head.s >= 0) {	// the shard's rows of the head, as the budget sizes them
 		Model hm;
-		hm.describe(g, ShardSpec{ -1, -1, m.shard.head_lo, m.shard.head_hi, 1, 0 });
+		hm.describe(g, ShardSpec{ -1, -1, m.shard.head_lo, m.shard.head_hi, 1, 0, {} });
 		Sizing z;
 		{
 			Runner r(hm, be);
@@ -243,8 +243,10 @@ try {
 		hp.load(g);
 		Settings set;
 		set.n_ctx = n_ctx;
-		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1, 0), Link{}, set,
-					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), 0);
+		Link link;	// the device's core, as a run's plan gives it (runtime/run_plan.h)
+		link.core = dev.core;
+		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1), link, set,
+					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), dev);
 		spec = shard_spec(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)

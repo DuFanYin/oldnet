@@ -72,8 +72,8 @@ struct Contact {
 // first `most`, in the one order (protocol/order.h), of the nodes other than the two that are alive by what self
 // heard of them (contact(x), x a node). Evidence that x hears n: 2, it passed on to self a message from n within
 // failure_timeout_ms (contact(n).through), or hears(x) (a coordinator: x said it heard from n within failure_timeout_ms); 1, it is on a shard
-// next to n's (shard(x): the shard self has endpoint x on, -1 for a coordinator; Layout::neighbours). Near: in self's rack
-// (a coordinator is in none). Busy: not known of a relay.
+// next to n's (shard(x): the shard self has endpoint x on, -1 for a coordinator; Layout::neighbours). Busy: not known of
+// a relay.
 std::vector<int> relays_to(const Layout &layout, const Settings &set, int self, int n, uint64_t now, int most,
 			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears = {});

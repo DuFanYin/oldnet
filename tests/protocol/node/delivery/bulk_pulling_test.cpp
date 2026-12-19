@@ -11,7 +11,7 @@ using namespace protocol;
 // giver is asked.
 TEST(checkpoint_asked)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -115,7 +115,7 @@ TEST(checkpoint_asked)
 // its first piece alone, its records going on.
 TEST(checkpoint_asked_again)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -200,7 +200,7 @@ TEST(checkpoint_asked_again)
 // whose checkpoint it has not.
 TEST(kv_cache_asked_one_at_a_time)
 {
-	Layout layout = ring_layout(2, 2, 12, 2, 0);
+	Layout layout = ring_layout(2, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 8, io, io, io, io);
@@ -272,7 +272,7 @@ TEST(kv_cache_asked_one_at_a_time)
 // from a step whose checkpoint it has not.
 TEST(kv_cache_in_pieces)
 {
-	Layout layout = ring_layout(2, 2, 12, 2, 0);
+	Layout layout = ring_layout(2, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 8, io, io, io, io);
@@ -375,7 +375,7 @@ TEST(kv_cache_in_pieces)
 // once nothing came for missing_timeout_ms and a trip. The giver sends the pieces asked from its bytes, reading nothing.
 TEST(checkpoint_pieces)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
@@ -387,17 +387,18 @@ TEST(checkpoint_pieces)
 	q.prompt.assign(1, 5);
 	NodeRecord r0;
 	r0.shard = 0;
-	r0.ready = true;
+	r0.ready = false;
 	r0.version = 1u << 20;
-	n.message(2 * S, record_msg(r0, 0));	// node 0 is on shard 0: no storage location off it
+	n.message(2 * S, record_msg(r0, 0));	// node 0 is on shard 0, not ready: no storage location off it, nor sending
 	NodeRecord r6 = r0;	// node 6, of stage 1's rank 0: it hands its steps' hidden states on to it
 	r6.shard = 2;
+	r6.ready = true;
 	n.message(2 * S, record_msg(r6, 6));
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	const NodeRequest &c = n.requests().at(1);
 	const uint64_t t = 2 * S + 1;
 	StepResult d;
-	d.hidden.assign(62500, 1);	// 5 ms of its link up, handed on to node 6
+	d.hidden.assign(62500, 1);	// 25 ms of its link up, handed on to node 6
 	n.done(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, std::move(d));	// step 0: a checkpoint step
 	CHECK(io.snapshots == 1 && c.kv_cache.checkpoint_snapshot_step() == 0);
 	io.out.clear();
@@ -405,7 +406,7 @@ TEST(checkpoint_pieces)
 	n.snapshot_ready(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), std::vector<char>(60000, 7));
 	CHECK(io.wakes.size() == 1);
 	const uint64_t busy = io.wakes[0];	// its link up busy, as it reckons, until then
-	CHECK(busy >= t + 5 * ns_per_ms);
+	CHECK(busy >= t + 25 * ns_per_ms);
 	auto pieces = [&](int to) {	// the checkpoint's pieces sent to node `to`, by index
 		std::vector<int> v;
 		for (const auto &[x, m] : io.out)
@@ -415,7 +416,7 @@ TEST(checkpoint_pieces)
 	};
 	const int b = n.link.burst_pieces();
 	const int count = io.flash.count({ 1, 0, 0 }) ? (int)pieces_in(io.flash.at({ 1, 0, 0 }).size(), default_link.datagram_max) : 0;
-	CHECK(b > 6 && count > 4 * b && pieces(3).empty() && pieces(7).empty() && n.counts().checkpoints_pushed == 1);	// to node 3 first
+	CHECK(b > 1 && count > 4 * b && pieces(3).empty() && pieces(7).empty() && n.counts().checkpoints_pushed == 1);	// to node 3 first
 	// pulled meanwhile (by node 3, to which they go): in flight, until its last piece to 3 has left: once the link is
 	// free, and its pieces behind those before them
 	const ValueName x0{ v_checkpoint, 0, 0, 0 };
@@ -428,7 +429,7 @@ TEST(checkpoint_pieces)
 	}
 	NodeRecord r;
 	std::vector<ValueName> names;
-	const uint64_t until = busy + (uint64_t)b * n.link.ns(default_link.datagram_max);
+	const uint64_t until = busy + (uint64_t)b * n.link.up_ns(default_link.datagram_max);
 	CHECK(io.reads.empty() && io.out.size() == 1 && io.out[0].first == 3 && why_of(io.out[0].second) == rec_no &&
 	      read_record(io.out[0].second, r, names) && names == (std::vector<ValueName>{ ValueName{ (uint8_t)(v_checkpoint | name_in_flight), 0, 0, 0 } }) &&
 	      io.out[0].second.h.aux == (int32_t)((until - t - 1) / ns_per_ms + 1));
@@ -437,11 +438,11 @@ TEST(checkpoint_pieces)
 	CHECK(io.out.size() == 2 && io.out[1].first == 8 && io.out[1].second.h.type == MsgKind::record && pieces(3).empty());
 	uint64_t free1 = busy;		// the link free once the two sent meanwhile have left it too
 	for (const auto &[x, m] : io.out)
-		free1 += n.link.ns(m.data.size());
+		free1 += n.link.up_ns(m.data.size());
 	n.woken(free1);		// the link free: a millisecond of the pieces, to 3 first
 	const std::vector<int> first = pieces(3);
-	const uint64_t free2 = free1 + first.size() * n.link.ns(default_link.datagram_max);
-	CHECK(!first.empty() && (int)first.size() <= b && first[0] == 0 && free2 - free1 <= ns_per_ms + n.link.ns(default_link.datagram_max) &&
+	const uint64_t free2 = free1 + first.size() * n.link.up_ns(default_link.datagram_max);
+	CHECK(!first.empty() && (int)first.size() <= b && first[0] == 0 && free2 - free1 <= ns_per_ms + n.link.up_ns(default_link.datagram_max) &&
 	      io.wakes.back() == free2);	// more waiting: woken once the link is free again
 	woken_while_asked(n, io);
 	const std::vector<int> all3 = pieces(3), all7 = pieces(7);
@@ -490,27 +491,29 @@ TEST(checkpoint_pieces)
 		if (x.requests().count(1) && x.requests().at(1).values.incoming(x0))
 			most = std::max(most, x.requests().at(1).values.incoming_of(x0)->asked.waiting);
 	};
-	for (int i = 0; i < b; i++)	// piece 5 lost on the way
-		if (i != 5)
+	const int lost = b - 1;	// the last of its first pieces lost on the way: found missing once a later piece comes
+	for (int i = 0; i < b; i++)
+		if (i != lost)
 			in(*s, to3[i]);
 	std::vector<int> dst;
 	std::vector<Msg> a = asks(io3, &dst);
 	const int window = Downlink(default_link, set).window(ms_ns(1));	// no trip from node 4 timed yet: a millisecond (Downlink::trip_of)
 	CHECK(s->requests().at(1).values.incoming(x0) && !a.empty() && dst == std::vector<int>(a.size(), 4) && wanted(a[0]).front() == b &&
-	      window > b && most <= window);
+	      window > b && most <= window, std::format("asked of node 4 from piece {} on ({} asks, the first from piece {}), window {}, at most {} asked",
+		 b, a.size(), a.empty() ? -1 : wanted(a[0]).front(), window, most));
 	Msg other = to3[b - 1];	// the same piece of node 0's copy: not taken
 	other.h.src = 0;
 	other.h.part = (other.h.part & 0xffff0000u) | (uint32_t)(b + 3);
 	in(*s, other);
 	CHECK(!s->requests().at(1).values.incoming_of(x0)->has(b + 3) && s->counts().pieces_wrong == 1);
-	// node 4 answers each ask, from its bytes; node 3 asks on as they come, piece 5 first again, until it has it
+	// node 4 answers each ask, from its bytes; node 3 asks on as they come, the lost piece first again, until it has it
 	io.out.clear();
-	std::vector<int> fives;
+	std::vector<int> again;
 	for (int round = 0; round < 1000 && !a.empty(); round++) {
 		std::vector<Msg> next;
 		for (const Msg &m : a) {
 			const std::vector<int> w = wanted(m);
-			fives.push_back((int)std::count(w.begin(), w.end(), 5));
+			again.push_back((int)std::count(w.begin(), w.end(), lost));
 			io.wakes.clear();
 			n.message(t3, Msg(m));
 			woken_while_asked(n, io, 100);
@@ -524,33 +527,41 @@ TEST(checkpoint_pieces)
 		a = std::move(next);
 	}
 	CHECK(!s->requests().at(1).values.incoming(x0) && s->checkpoints().has(1, 0, 0) && io3.flash.at({ 1, 0, 0 }) == io.flash.at({ 1, 0, 0 }) &&
-	      io.reads.empty() && most <= window && std::count(fives.begin(), fives.end(), 1) == 1 && fives[0] == 0 && s->counts().repaired == 1);
+	      io.reads.empty() && most <= window && std::count(again.begin(), again.end(), 1) == 1 && again[0] == 0 && s->counts().repaired == 1);
 	// node 3's copy out (its last piece has left node 4); node 7's from the bytes that were here, none read
 	CHECK(n.counts().checkpoints_pushed == 2 && io.reads.empty());
-	// The last pieces of an ask lost: asked again once nothing came for missing_timeout_ms and a trip, those first
+	// The last two pieces of the answer to its last ask lost (its first pieces ask, each as it comes, at the link's pace):
+	// asked again once nothing came for missing_timeout_ms and a trip, those first
 	{
 		FakeIo io3b;
 		auto s2 = storage_location(io3b);
 		t3 = 4 * S;
-		uint64_t asked_at = 0;	// when it asked
+		uint64_t asked_at = 0;	// when it first asked
 		for (int i = 0; i < b; i++) {
 			in(*s2, to3[i]);
 			for (const auto &[x, m] : io3b.out)
 				asked_at = !asked_at && m.h.type == MsgKind::pull ? t3 : asked_at;
 		}
 		std::vector<Msg> k = asks(io3b);
-		CHECK(k.size() == 1);
-		const std::vector<int> w = wanted(k[0]);
-		io.wakes.clear();
-		n.message(t3, Msg(k[0]));
-		woken_while_asked(n, io, 100);
-		std::vector<Msg> ps;
-		for (const auto &[x, p] : io.out)
-			if (x == 3 && p.h.type == MsgKind::checkpoint)
-				ps.push_back(p);
-		io.out.clear();
+		CHECK(!k.empty());
+		std::vector<std::vector<Msg>> answers;	// node 4's to each ask: its pieces to node 3
+		for (const Msg &q : k) {
+			io.wakes.clear();
+			n.message(t3, Msg(q));
+			woken_while_asked(n, io, 100);
+			answers.emplace_back();
+			for (const auto &[x, p] : io.out)
+				if (x == 3 && p.h.type == MsgKind::checkpoint)
+					answers.back().push_back(p);
+			io.out.clear();
+		}
+		const std::vector<int> w = wanted(k.back());
+		const std::vector<Msg> &ps = answers.back();
 		CHECK(ps.size() == w.size() && w.size() > 2);
-		const uint64_t trip = t3 + 1000 - asked_at;	// from its ask to the first piece of the answer (Downlink::trip_of)
+		const uint64_t trip = t3 + 1000 - asked_at;	// from its first ask to the first piece of the answer (Downlink::trip_of)
+		for (size_t j = 0; j + 1 < answers.size(); j++)
+			for (const Msg &p : answers[j])
+				in(*s2, p);
 		for (size_t i = 0; i + 2 < ps.size(); i++)
 			in(*s2, ps[i]);
 		std::vector<Msg> more = asks(io3b);	// asked on as they came: not the two lost
@@ -570,7 +581,7 @@ TEST(checkpoint_pieces)
 		auto s3 = storage_location(io3c);
 		uint64_t u = 5 * S;
 		for (int i = 0; i < b; i++)
-			if (i != 5)
+			if (i != b - 1)		// the last of its first pieces lost
 				s3->message(u += 1000, Msg(to3[i]));
 		const uint64_t last = u;
 		auto pulls = [&] { return (int)asks(io3c).size(); };
@@ -589,16 +600,19 @@ TEST(checkpoint_pieces)
 			if ((at - last) % (100 * ns_per_ms) < s3->tick_ns())
 				s3->message(at, Msg(to3[0]));
 		};
-		int early = 0, again = 0;
-		bool kept = true;
+		int early = 0, again = 0;	// rounds of asks begun (a round's asks go a batch a tick, in ticks one after another)
+		bool kept = true, asking = true;
 		for (u = t1 + s3->tick_ns(); u < last + failure_timeout - ns_per_ms; u += s3->tick_ns()) {
 			heard(u);
 			s3->tick(u);
-			(u < t1 + wait ? early : again) += pulls();
+			const bool asks_now = pulls() > 0;
+			(u < t1 + wait ? early : again) += asks_now && !asking;
+			asking = asks_now;
 			kept = kept && s3->requests().at(1).values.incoming(x0);
 		}
 		const int most_again = (int)((last + failure_timeout - ns_per_ms - t1) / wait);
-		CHECK(early == 0 && again >= most_again - 1 && again <= most_again && kept && contacts_of(*s3).alive(4, s3->clock().now()));
+		CHECK(early == 0 && again >= most_again - 1 && again <= most_again && kept && contacts_of(*s3).alive(4, s3->clock().now()),
+		      std::format("asked again {} rounds, {} - {} expected ({} sooner), kept {}", again, most_again - 1, most_again, early, kept));
 		for (; u < last + failure_timeout + wait && s3->requests().at(1).values.incoming(x0); u += s3->tick_ns()) {
 			heard(u);
 			s3->tick(u);
@@ -668,15 +682,19 @@ TEST(checkpoint_pieces)
 			} else
 				other += m.h.type == MsgKind::pull || m.h.type == MsgKind::relay;
 		}
-		CHECK(via1.size() == 1 && request == 1 && other == 0 && wanted(via1[0]).front() == b);
+		CHECK(!via1.empty() && request == 1 && other == 0 && wanted(via1[0]).front() == b);
 		io.out.clear();
 		io.wakes.clear();
-		n.message(u += 1000, relayed(1, 4, via1[0]));
+		int want = 0;
+		for (const Msg &q : via1) {
+			n.message(u += 1000, relayed(1, 4, q));
+			want += (int)wanted(q).size();
+		}
 		io.give_reads(n, u);	// its bytes read again, if they are no longer kept
 		woken_while_asked(n, io, 100);
 		int through[2] = { 0, -1 }, straight = 0;
 		answers(through, &straight);
-		CHECK(through[0] == (int)wanted(via1[0]).size() && through[1] == 1 && straight == 0);
+		CHECK(through[0] == want && through[1] == 1 && straight == 0);
 	}
 	// Asked straight by node 3, which says it does not hear node 4: node 4 answers straight and through
 	// one other node too, as it does a value, not through every node a question to node 3 would go through
@@ -687,7 +705,7 @@ TEST(checkpoint_pieces)
 		for (int i = 0; i < b; i++)
 			s6->message(u += 1000, Msg(to3[i]));
 		std::vector<Msg> k = asks(io3f);
-		CHECK(k.size() == 1);
+		CHECK(!k.empty());
 		for (int x : { 0, 2, 5, 6 }) {	// nodes node 4 hears: a question to node 3 would go through four nodes
 			NodeRecord rx = r0;
 			rx.shard = layout.home(x);
@@ -706,7 +724,7 @@ TEST(checkpoint_pieces)
 		answers(through, &straight);
 		CHECK(straight == (int)wanted(k[0]).size() && through[0] == straight && through[1] >= 0);
 	}
-	// Node 4's link up busy for long (what it sends first, its values, goes first: step 1's hidden state, 2 s of the
+	// Node 4's link up busy for long (what it sends first, its values, goes first: step 1's hidden state, 10 s of the
 	// link, once the token of step 0 came from the last stage): what node 3 asks waits there.
 	// Asked again, it is not queued again, and node 3 is told it is coming and for how long (name_in_flight); node 3
 	// keeps what came, asks nothing more of it before then, and takes node 4 as failed only failure_timeout_ms after that
@@ -720,7 +738,7 @@ TEST(checkpoint_pieces)
 		for (int i = 0; i < b; i++)
 			s7->message(u += 1000, Msg(to3[i]));
 		std::vector<Msg> k = asks(io3g);
-		CHECK(k.size() == 1);
+		CHECK(!k.empty());
 		{
 			Msg tk = make_msg(MsgKind::value, 1, 0, 0, 1);
 			name_value(tk.h, ValueName{ v_token, 0, 0, 0 });

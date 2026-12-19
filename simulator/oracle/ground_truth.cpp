@@ -316,20 +316,20 @@ GroundTruth::OracleTimes GroundTruth::times() const
 			Tm = std::max(Tm, r.steps.T(i));
 		requests++;
 	}
-	// b bytes from a node to another cross four links at most (up, the core's two, down), each its delay and
-	// the bytes at the slower rate, longer by the jitter; also behind a copy on the sender's link up and one
-	// on the receiver's link down for each of the other k - 1 nodes that may want the same of the sender at
-	// the same time. The sender's core sends the first of their datagrams, the receiver's takes the last in
+	// b bytes from a node to another leave the sender's link up, cross the network in its delay and the most jitter,
+	// and come in through the receiver's link down; also behind a copy on the sender's link up and one on the
+	// receiver's link down for each of the other k - 1 nodes that may want the same of the sender at the same time.
+	// The sender's core sends the first of their datagrams, the receiver's takes the last in
 	// (SimulationConfig::device); the rest go as the links take them, or each as the slower core does it
-	const double rate = std::min(net.cfg.rate_mbit, net.cfg.core_mbit) * 1e6;
+	const double up = net.cfg.up_mbit * 1e6, down = net.cfg.down_mbit * 1e6;
+	const double delay_s = (net.cfg.delay_ms + 2 * net.cfg.jitter_ms) / 1e3;
 	const CoreCosts &core = sim.host.device.core;
-	const double datagram_ns = (link.datagram_max + sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6) * 1e9;
+	const double datagram_ns = (link.datagram_max + sizeof(MsgHeader)) * 8 / std::min(up, down) * 1e9;
 	const double core_over = std::max(0.0, (double)std::max(core.in, core.out) - datagram_ns);	// a datagram's
 	auto cross = [&](double b, int k) {
 		const double bits = (b + sizeof(MsgHeader)) * 8;
 		const double rest = std::max(0.0, std::ceil(b / link.datagram_max) - 1);
-		return s_ns((4 * (net.cfg.delay_ms / 1e3 + bits / rate) + 2 * (k - 1) * bits / (net.cfg.rate_mbit * 1e6)) * (1 + net.cfg.jitter)) +
-		       core.out + core.in + (uint64_t)(rest * core_over);
+		return s_ns(delay_s + k * (bits / up + bits / down)) + core.out + core.in + (uint64_t)(rest * core_over);
 	};
 	const int per_shard = (layout.N + layout.S - 1) / layout.S, per_stage = (layout.N + layout.G - 1) / layout.G;
 	// a question and its answer, each a datagram of a packet, lost at random or late (as good as lost while
@@ -358,22 +358,21 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	t.snapshot = (uint64_t)(2.0 * (double)t.checkpoint / host.device.gbs);	// the device's memory, as the runtime charges it
 	if (host.device.storage.on() && s.checkpoint_every > 0)
 		t.read = host.device.storage.ns(t.ops, t.ops * t.checkpoint);
-	// a step of T tokens: its input and its all-reduces' partial sums, pushed whole to every node of a stage, or in
-	// slices (allreduce_in_slices, of what is added after a node's own bytes): then a node's link down takes from each
-	// of a shard's nodes that push a slice (slice_pushing_nodes, as many as the shard has) a slice of each other shard's
-	// partial sum and each other slice of the sum, its own bytes before it; a pushing node's link up a slice for each node of
-	// the other shards and its slice of the sum
+	// a step of T tokens, what a node's link down takes at most: its input and its all-reduces' partial sums, pushed
+	// whole within its tensor-parallel group, or in slices (allreduce_in_slices, of what is added after a node's own
+	// bytes): then a slice of each other rank's partial sum and each other slice of the sum, its own bytes before it; a
+	// value of one datagram datagram_copies times. (A hot standby takes each sum whole instead, one partial sum's
+	// bytes: less.)
 	const int ar = sim.n_allreduces(layout.shard(layout.G - 1, 0), true);
 	auto partial = [&](int T) { return (double)host.model.partial_bytes * T; };
 	auto own = [&](int T) { return (double)std::min(host.model.own_bytes, host.model.partial_bytes) * T; };
 	auto slice = [&](int T) { return (partial(T) - own(T)) / layout.P; };
 	auto input = [&](int T) { return (double)host.model.hidden_bytes * T; };
 	auto sliced = [&](int T) { return allreduce_in_slices(layout, link, set, (size_t)partial(T), (size_t)own(T)); };
+	auto copied = [&](double b) { return (b <= link.datagram_max ? std::max(1, s.datagram_copies) : 1) * b; };
 	auto values = [&](int T) {
-		const int P = layout.P;
-		const int copies = std::max(1, std::min(per_shard, std::max(s.pushing_nodes, s.slice_pushing_nodes)));
 		const double a = slice(T), sum = own(T) + a;
-		return input(T) + ar * (sliced(T) ? std::max(per_shard * (P - 1) * a + sum, copies * (P - 1) * (a + sum)) : (P - 1) * partial(T));
+		return input(T) + ar * (layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T)));
 	};
 	// pulls: a step's values that did not come (their push lost, or sent while a node had failed or cut off). Of
 	// each, after its push's time, nothing come: it is asked about after its wait (missing_timeout_ms for an all-reduce's
@@ -401,9 +400,9 @@ GroundTruth::OracleTimes GroundTruth::times() const
 		slowest = std::max(slowest, x);
 	auto compute = [&](int T) { return sim.stretch_ns(T) / 1e9 * (ar + 1) * slowest; };
 	// the head, of a step whose head runs, with more than one stage: the last stage's input to it to each other stage
-	// from its partner (a multicast to each), a shard's rows on the slowest node, each such stage's shards' bests back
+	// from its partner (to each of their nodes), a shard's rows on the slowest node, each such stage's shards' bests back
 	// to its partner, the partners' partial sums to the last stage, an answer each
-	const uint64_t head = layout.G > 1 ? s_ns(host.model.head_ms / 1e3 * slowest) + cross((double)host.model.head_in_bytes, 1) +
+	const uint64_t head = layout.G > 1 ? s_ns(host.model.head_ms / 1e3 * slowest) + cross((double)host.model.head_in_bytes, served * per_stage) +
 						  cross(8.0, layout.P * served) + cross(8.0 * (1 + layout.P * served), layout.P - 1) +
 						  3 * ms_ns(host.model.cb_ms)
 					: 0;
@@ -413,13 +412,13 @@ GroundTruth::OracleTimes GroundTruth::times() const
 		return cross(12 + 4.0 * T * host.model.rows_embd, 1) + cross(8 + (double)T * host.model.rows_embd * host.model.row_embd_bytes, 1) +
 		       cross(12 + 4.0 * T * host.model.rows_ple, 1) + cross(8 + (double)T * host.model.rows_ple * host.model.row_ple_bytes, 1);
 	};
-	// what a node pushes in a step of T tokens, bytes: its partial sums to the stage, with a copy to each node of it in
-	// another rack, or in slices a slice to each node of the other shards and its slice of the sum, its own bytes before
-	// it, to the stage; what the stage hands on to each node of the next stage's shard
-	const bool several = layout.several_racks();
+	// what a node pushes in a step of T tokens, bytes, at most: its partial sums to its group's node of each other rank,
+	// or in slices a slice to each of them and its slice of the sum, its own bytes before it (a value of one datagram
+	// datagram_copies times, at most from this node: its shard's only node in groups); each sum whole to its shard's hot standbys; what the stage hands on to each
+	// node of the next stage's shard (the one node of its shard in a group)
 	auto pushes = [&](int T) {
-		const double to_stage = 1 + (several ? per_stage - 1 : 0);
-		return ar * (sliced(T) ? per_shard * (layout.P - 1) * slice(T) + to_stage * (own(T) + slice(T)) : partial(T) * to_stage) +
+		const double a = slice(T), sum = own(T) + a;
+		return ar * ((layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T))) + (per_shard - 1) * copied(partial(T))) +
 		       input(T) * per_shard;
 	};
 	// a step's compute waits behind the high work its core is charged meanwhile (device/core.h), at most: every datagram of
@@ -445,7 +444,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// when they begin
 	auto pushed = [&](int T) {	// on the link up, seconds
 		const double b = pushes(T);
-		return (b + std::ceil(b / link.datagram_max) * sizeof(MsgHeader)) * 8 / (net.cfg.rate_mbit * 1e6);
+		return (b + std::ceil(b / link.datagram_max) * sizeof(MsgHeader)) * 8 / up;
 	};
 	double behind_values = 0, most = 0;	// the share of the time the values take, a step's
 	for (int T : { 1, Tm }) {
@@ -467,18 +466,23 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// says its KV cache able to progress meanwhile, and a node that needs its values does not find its lost value before it has it)
 	t.broken = t.find + ms_ns(std::max(host.model.fetch_ms, host.model.load_ms)) + t.get;
 	// The other checks' times. tick: what is due is done at the protocol's next tick. trip: a datagram (a
-	// record, a question, an answer, a poll) from an endpoint to another: four links, behind what was sent
-	// before it on its path, and behind what its sender may have queued on its link up and its receiver on
-	// its link down at once: a checkpoint for each node of the shards a node gives checkpoints of (as get),
-	// and each request's step's values for each node of a stage (as step)
+	// record, a question, an answer, a poll) from an endpoint to another: across the network, behind what was sent
+	// before it on its path, and behind what may be on its sender's link up and its receiver's link down at once: on
+	// both, each request's step's values for each node of a stage (as step); on the link up, the pieces of checkpoints
+	// and KV caches it lets go at once (Uplink::pace: a millisecond of the link, and the piece that crosses its end);
+	// on the link down, those it lets be asked and not come (Downlink::window: a round trip with nothing queued, and a
+	// millisecond, of the link down). Its bulk pieces wait behind its values in the protocol, not on the links
 	t.tick = ms_ns(s.tick_ms);
-	auto behind = [&](double bytes) { return s_ns(2 * bytes * 8 / (net.cfg.rate_mbit * 1e6) * (1 + net.cfg.jitter)); };
+	auto behind = [&](double bytes) { return s_ns(bytes * 8 / up + bytes * 8 / down); };
 	const double copies = (double)gives * per_shard * (t.checkpoint + sizeof(MsgHeader));
 	// a path's datagrams keep their order: one comes no sooner than what was sent before it on its path, which
 	// the network carries as one message of a datagram or a bundle of a value's pieces (FakeNetwork::bundle_bytes bytes, a
 	// header each piece but the first) at most
 	const double bundle = std::max<double>(link.datagram_max, FakeNetwork::bundle_bytes + (std::ceil((double)FakeNetwork::bundle_bytes / link.datagram_max) - 1) * sizeof(MsgHeader));
-	t.trip = cross(bundle, 1) + behind(copies + (double)requests * per_stage * (values(Tm) + sizeof(MsgHeader)));
+	const double piece = link.datagram_max + sizeof(MsgHeader), step_values = (double)requests * per_stage * (values(Tm) + sizeof(MsgHeader));
+	const double bulk_up = up / 8e3 + piece;
+	const double bulk_down = std::max<double>(link.burst_pieces(), (double)(2 * cross(link.datagram_max, 1) + ms_ns(1)) / (double)link.down_ns((uint64_t)link.datagram_max)) * piece;
+	t.trip = cross(bundle, 1) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
 	// heal: two endpoints that could not talk can again. A node that waited on the other hears its record
 	// within a poll period and a tick, and the record's trip; asks again after ask_after_ms and a tick, the
 	// question's and the answer's trips. A coordinator decides by the answers to the poll it sent a period and a

@@ -37,25 +37,6 @@ def emulated_nodes(n, threads):
     return rows * threads, Fraction(1, rows)
 
 
-def racks_of(slot, count, N, rack_size, requesters):
-    """Each of the emulator's count nodes' access switch, for a topology of several (--topology): node process n
-    (in the emulator's node slot[n]) in rack n // rack_size, a switch a rack (the protocol's racks, the
-    plan's node lines: protocol/layout.h; each copy of the model is S nodes in order, so racks of S or fewer
-    put a shard's nodes under as many switches, and of a multiple of P a copy's stage under one); the requesters (in
-    the emulator's nodes N, N + 1, ...) under a switch of their own, in no rack; the emulator's nodes no
-    process has over the nodes' switches in turn."""
-    racks = -(-N // rack_size)
-    out = [None] * count
-    for n in range(N):
-        out[slot[n]] = n // rack_size
-    for c in range(N, N + requesters):
-        out[c] = racks
-    rest = [s for s in range(count) if out[s] is None]
-    for i, s in enumerate(rest):
-        out[s] = i % racks
-    return out
-
-
 def interleaved(spread, count):
     """the CPU of each of count emulator nodes placed interleave (node s on thread s mod T of the spread order)"""
     return [spread[s % len(spread)] for s in range(count)]

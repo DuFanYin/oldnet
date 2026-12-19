@@ -27,7 +27,7 @@ CHECKS = {
                 "nodes at once (one per thread) and with 30 (two per thread)"),
     "burst": (memory.burst, "resctrl's cap for a node that reads in bursts (as a node of split layers) "
               "against reading at once"),
-    "calib": (memory.calib, "bandwidth per node at the reference config's density (tree32, emulator/harness.py) "
+    "calib": (memory.calib, "bandwidth per node at the reference config's density (wan32, emulator/harness.py) "
               "against the profile's: the time dilation that config should use"),
     "network": (network.network, "ping between neighbours, one-way delays between all nodes at three loads "
                 "with the CPU they cost, iperf3 (the reference config without time dilation)"),

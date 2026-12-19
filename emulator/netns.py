@@ -1,8 +1,8 @@
-"""Network namespaces, veth pairs, bridges, routes and static neighbour tables.
+"""Network namespaces, veth pairs, routes and static neighbour tables.
 
-Runs as root inside the container; nothing goes into the host's namespaces. Every node and
-every switch of emulator/network.py's graph is a network namespace; every link a veth pair made with
-its ends in their two namespaces. Commands go to iproute2 in batches (ip -batch), one per
+Runs as root inside the container; nothing goes into the host's namespaces. Every node of emulator/network.py's graph
+is a network namespace, and so is the router between them ("wan"); every node's link a veth pair made with its ends in
+the node's namespace and the router's. Commands go to iproute2 in batches (ip -batch), one per
 namespace, so that bring-up time grows with the work, not with process starts; the namespaces' batches
 run side by side (each_ns()), as they touch nothing of each other's. Every iproute2 process is in a process
 group of its own, so that a Ctrl-C at the terminal does not cut a bring-up or a teardown short (the Python
@@ -16,18 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from emulator import network
 
-SWITCH_RE = re.compile(r"^(leaf\d+|core)$")      # access switches, the core
-NS_RE = re.compile(r"^(n\d+|leaf\d+|core)$")    # and the nodes
+NS_RE = re.compile(r"^(n\d+|wan)$")    # the nodes and the router
 
-SWITCH_SYSCTL = {"net.ipv4.ip_forward": "1"}    # a switch's namespace forwards
-
-# IGMP snooping, as on managed switches: multicast goes only to the ports whose nodes joined its
-# group. A bridge floods all multicast until the querier has waited one response interval for the
-# reports: 1 s instead of the default 10. The querier's first queries 1 s apart instead of 31: the
-# bridges trust no querier before they have heard one.
-SNOOP = "mcast_snooping 1 mcast_query_response_interval 100"
-QUERIER_OPTS = ("mcast_querier 1 mcast_query_use_ifaddr 1 mcast_startup_query_interval 100 "
-                "mcast_startup_query_count 5")
+ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1"}    # the router's namespace forwards
 
 
 POOL = 32         # iproute2 processes at once
@@ -44,7 +35,7 @@ def each_ns(fn, items):
 
 
 def run_batch(lines, netns=None, tool="ip", force=False):
-    """Feed lines to `ip -batch -` (or tc, or bridge), optionally inside netns; stop on the first error, or with
+    """Feed lines to `ip -batch -` (or tc), optionally inside netns; stop on the first error, or with
     force go on past errors (RuntimeError at the end all the same)."""
     if not lines:
         return
@@ -79,78 +70,38 @@ def read_sysctl(netns, key):
                           check=True, capture_output=True, text=True, process_group=0).stdout.strip()
 
 
-def _leaf_lines(s, plen):
-    """an access switch's bridge (the gateway) and the querier's bridge on a veth to it"""
-    br, q, qa, qb = network.BRIDGE, network.QUERIER, network.QUERIER_PORT, network.QUERIER_UPLINK
-    return [f"link add name {br} address {network.mac_of(s['gateway'])} type bridge stp_state 0 forward_delay 0 "
-            f"{SNOOP} mcast_querier 0",
-            f"addr add {s['gateway']}/{plen} dev {br}",
-            f"link add name {q} type bridge stp_state 0 forward_delay 0 {SNOOP} {QUERIER_OPTS}",
-            f"addr add {s['querier']}/32 dev {q}",
-            f"link add name {qa} type veth peer name {qb}",
-            f"link set dev {qa} master {q}",
-            f"link set dev {qb} master {br}",
-            # not a multicast router port: no copy of every group's traffic to the querier
-            f"link set dev {qb} type bridge_slave mcast_router 0"] + \
-           [f"link set dev {d} addrgenmode none" for d in (br, q, qa, qb)] + \
-           [f"link set dev {d} up" for d in (q, qa, qb, br)]
-
-
 def up(cluster):
-    nodes, plen = cluster["nodes"], cluster["prefixlen"]
-    switches = cluster["switches"]
-    by_ns = {n["ns"]: [] for n in nodes} | {s["name"]: [] for s in switches}     # each namespace's batch
+    nodes = cluster["nodes"]
+    by_ns = {n["ns"]: [] for n in nodes} | {network.WAN: []}     # each namespace's batch
 
     # 1. namespaces and veth pairs, from the container's namespace (each end made in its own)
     host = [f"netns add {ns}" for ns in by_ns]
     for ln in cluster["links"]:
         a, b = ln["ends"]
-        ea, eb = (f"name {e['dev']} netns {e['ns']}" + (f" address {e['mac']}" if e["mac"] else "") for e in (a, b))
+        ea, eb = (f"name {e['dev']} netns {e['ns']} address {e['mac']}" for e in (a, b))
         host.append(f"link add {ea} type veth peer {eb}")
     run_batch(host)
 
-    # 2. access switches' bridges; the nodes' ports, with a static forwarding entry each (an idle
-    # node's would age out, and then traffic to it flood); fabric links' addresses. addrgenmode none
-    # everywhere: no IPv6 link-local addresses and their chatter on the links.
-    fdb = {}
-    for s in switches:
-        if "subnet" in s:
-            by_ns[s["name"]] += _leaf_lines(s, plen)
+    # 2. every link's two ends: an address each in its /31, up. addrgenmode none: no IPv6 link-local addresses and their
+    # chatter on the links
     for ln in cluster["links"]:
-        a, b = ln["ends"]
-        for e in (a, b):
-            by_ns[e["ns"]].append(f"link set dev {e['dev']} addrgenmode none")
-        if ln["kind"] == "access":
-            by_ns[b["ns"]] += [f"link set dev {b['dev']} master {network.BRIDGE}", f"link set dev {b['dev']} up"]
-            fdb.setdefault(b["ns"], []).append(f"fdb replace {a['mac']} dev {b['dev']} master static")
-        else:
-            for e in (a, b):
-                by_ns[e["ns"]] += [f"addr add {e['ip']}/31 dev {e['dev']}", f"link set dev {e['dev']} up"]
+        for e in ln["ends"]:
+            by_ns[e["ns"]] += [f"link set dev {e['dev']} addrgenmode none", f"addr add {e['ip']}/31 dev {e['dev']}",
+                               f"link set dev {e['dev']} up"]
 
-    # 3. nodes: address, the default route through the gateway
+    # 3. nodes: the default route through the router's end of their link
     for n in nodes:
-        b = by_ns[n["ns"]]
-        b += ["link set dev lo up", f"addr add {n['ip']}/{plen} dev eth0", "link set dev eth0 up"]
-        if cluster["leaves"] > 1:
-            b.append(f"route replace default via {n['gateway']} dev eth0")
+        by_ns[n["ns"]] += ["link set dev lo up", f"route replace default via {n['gateway']} dev eth0"]
 
-    # 4. switches' routes: a leaf's default through the core, the core's to each leaf's segment
-    for sw, table in cluster["routes"].items():
-        by_ns[sw] += [f"route replace {prefix} via {hop}" for prefix, hop in table.items()]
-
-    # 5. static neighbours: no ARP at scale
-    for ns, entries in network.neighbours(cluster, nodes).items():
+    # 4. static neighbours: no ARP at scale
+    for ns, entries in network.neighbours(cluster).items():
         by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
 
-    each_ns(lambda s: sysctl(s["name"], SWITCH_SYSCTL), switches)
+    sysctl(network.WAN, ROUTER_SYSCTL)
     each_ns(lambda e: run_batch(e[1], netns=e[0]), by_ns.items())
-    each_ns(lambda e: run_batch(e[1], netns=e[0], tool="bridge"), fdb.items())     # once the ports are the bridges'
-
-    def check(s):
-        for key, want in SWITCH_SYSCTL.items():
-            if read_sysctl(s["name"], key) != want:
-                raise RuntimeError(f"{s['name']}: {key} is not {want}")
-    each_ns(check, switches)
+    for key, want in ROUTER_SYSCTL.items():
+        if read_sysctl(network.WAN, key) != want:
+            raise RuntimeError(f"{network.WAN}: {key} is not {want}")
     wait_up(cluster)
 
 
@@ -178,7 +129,7 @@ def wait_up(cluster, timeout=10.0):
 
 
 def existing():
-    """Our namespaces (nodes and switches) that exist now, found by name."""
+    """Our namespaces (the nodes and the router) that exist now, found by name."""
     names = [e["name"] for e in ip_json(["netns", "list"]) if NS_RE.match(e["name"])]
     return sorted(names, key=lambda s: (re.sub(r"\d", "", s), int(re.sub(r"\D", "", s) or 0)))
 
@@ -189,23 +140,19 @@ def link_stats(netns):
 
 
 def down():
-    """Remove every namespace of the emulator's, and first the veths in the switches' (an end takes its pair
-    along): a namespace the kernel still holds once its name is gone (processes left in it, or IP
-    fragments waiting in it to be put together) would keep its veths, and the next up could not
-    make them again. Processes in the nodes must be gone first (cgroup.destroy). Goes on past what it cannot
-    remove; returns how many namespaces there were and what could not be removed."""
+    """Remove every namespace of the emulator's, and first the veths in the router's (an end takes its pair along): a
+    namespace the kernel still holds once its name is gone (processes left in it, or IP fragments waiting in it to be
+    put together) would keep its veths, and the next up could not make them again. Processes in the nodes must be gone
+    first (cgroup.destroy). Goes on past what it cannot remove; returns how many namespaces there were and what could
+    not be removed."""
     names = existing()
-    skip = {"lo", network.QUERIER_UPLINK}           # the querier's veth goes with its other end
     left = []
-
-    def links_del(sw):
+    if network.WAN in names:
         try:
-            devs = [e["ifname"].split("@")[0] for e in ip_json(["link", "show"], sw)]
-            run_batch([f"link del dev {d}" for d in devs if d not in skip], netns=sw, force=True)
+            devs = [e["ifname"].split("@")[0] for e in ip_json(["link", "show"], network.WAN)]
+            run_batch([f"link del dev {d}" for d in devs if d != "lo"], netns=network.WAN, force=True)
         except (RuntimeError, OSError, subprocess.CalledProcessError, ValueError) as e:
-            left.append(f"links in {sw} ({str(e).strip()[:200]})")
-    for sw in filter(SWITCH_RE.match, names):      # one after another: a link's end goes with the other
-        links_del(sw)
+            left.append(f"links in {network.WAN} ({str(e).strip()[:200]})")
     try:
         run_batch([f"netns del {n}" for n in names], force=True)
     except (RuntimeError, OSError) as e:

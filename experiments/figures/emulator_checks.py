@@ -140,9 +140,12 @@ def fig_cache():
     save(fig, "memory_l3")
 
 
-def mesh_hist(run_dir, period, key):
+LOADS = (5, 25, 65)     # the all-to-all runs' loads, % of a node's link up (emulator/validate/network.py)
+
+
+def mesh_hist(run_dir, load, key):
     b, n = {}, 0
-    for p in sorted(run_dir.glob(f"mesh-{period}.*.out")):
+    for p in sorted(run_dir.glob(f"mesh-{load}.*.out")):
         h = json.loads(p.read_text().strip().splitlines()[-1])[key]
         for us, c in h["b"]:
             b[us] = b.get(us, 0) + c
@@ -161,26 +164,18 @@ def cdf(ax, b, n, f, color, label):
 
 def fig_network():
     d = latest("network")
-    exp = summary("network")["mesh"]
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2))
-    loads = [(100000, "10 Mbit/s"), (10000, "100 Mbit/s"), (2000, "500 Mbit/s")]
-    for ax, key, e, title in ((axes[0], "kernel_near", exp["expected_near_us"][1], "Same access switch"),
-                              (axes[1], "kernel_far", exp["expected_far_us"][1], "Other access switch")):
-        for c, (period, name) in zip(S, loads, strict=False):
-            b, n = mesh_hist(d, period, key)
-            cdf(ax, b, n, 1, c, name)
-        ax.axvline(e, color=INK2, lw=1)
-        ax.text(e * 0.985, 0.5, "expected", fontsize=9, color=INK2, ha="right", va="center")
-        ax.set_xscale("log")
-        ax.xaxis.set_major_locator(FixedLocator([400, 600, 1000, 2000, 3000]))
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-        ax.xaxis.set_minor_locator(NullLocator())
-        ax.set_xlim(e * 0.78, 3500)
-        ax.set_ylim(0, 1.01)
-        ax.set_xlabel("one-way delay (µs)")
-        ax.set_title(title)
-    axes[0].set_ylabel("CDF")
-    axes[1].legend(loc="lower right", fontsize=9)
+    e = summary("network")["mesh"]["expected_us"][1]
+    fig, ax = plt.subplots(1, 1, figsize=(6, 4.2))
+    for c, load in zip(S, LOADS, strict=False):
+        b, n = mesh_hist(d, load, "kernel")
+        cdf(ax, b, n, 1, c, f"{load}% of a link up")
+    ax.axvline(e, color=INK2, lw=1)
+    ax.text(e * 0.985, 0.5, "expected", fontsize=9, color=INK2, ha="right", va="center")
+    ax.set_xlim(e * 0.8, e * 1.6)
+    ax.set_ylim(0, 1.01)
+    ax.set_xlabel("one-way delay (µs)")
+    ax.set_ylabel("CDF")
+    ax.legend(loc="lower right", fontsize=9)
     fig.suptitle("V5 one-way delay, 4 KB messages", x=0.06, ha="left", fontsize=12)
     fig.tight_layout()
     footer(fig, source("network"))
@@ -200,21 +195,17 @@ def fig_dilation():
     s1, s6 = summary("network"), summary("dilation")
     f = s6["dilation"]
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4.2))
-    e = s6["mesh"]["expected_near_us"][1]
+    e = s6["mesh"]["expected_us"][1]
     for c, (dd, ff, name) in zip(S, ((d1, 1, "f = 1"), (d6, f, f"f = {f:g}")), strict=False):
-        bb, n = mesh_hist(dd, 2000, "kernel_near")
+        bb, n = mesh_hist(dd, LOADS[-1], "kernel")
         cdf(a, bb, n, ff, c, name)
     a.axvline(e, color=INK2, lw=1)
     a.text(e * 0.985, 0.5, "expected", fontsize=9, color=INK2, ha="right", va="center")
-    a.set_xscale("log")
-    a.xaxis.set_major_locator(FixedLocator([400, 600, 1000, 2000]))
-    a.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-    a.xaxis.set_minor_locator(NullLocator())
-    a.set_xlim(e * 0.78, 3000)
+    a.set_xlim(e * 0.8, e * 1.6)
     a.set_ylim(0, 1.01)
     a.set_xlabel("one-way delay (µs, emulated)")
     a.set_ylabel("CDF")
-    a.set_title("delay at 500 Mbit/s per node")
+    a.set_title(f"delay at {LOADS[-1]}% of a link up")
     a.legend(loc="lower right", fontsize=9)
 
     for c, (s, ff, name) in zip(S, ((s1, 1, "f = 1"), (s6, f, f"f = {f:g}")), strict=False):
@@ -223,10 +214,6 @@ def fig_dilation():
         b.plot(xs, ys, color=c, label=name, **MARK)
         end_label(b, xs[-1], ys[-1], f"{ys[-1]:.1f}%")
     b.set_xscale("log")
-    b.xaxis.set_major_locator(FixedLocator([1e4, 1e5, 5e5]))
-    b.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v / 1000:g}K"))
-    b.xaxis.set_minor_locator(NullLocator())
-    b.set_xlim(7e3, 1.2e6)
     b.set_ylim(0, None)
     b.set_xlabel("messages/s (emulated)")
     b.set_ylabel("% of CCD 0")

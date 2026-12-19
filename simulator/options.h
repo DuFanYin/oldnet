@@ -14,7 +14,6 @@ namespace simulator {
 
 struct SimulateOptions {
 	int G = 14, P = 16, replication = 2, spares = 0, store = 3;
-	int rack_size = 0;		// the nodes in racks (access switches) of this many in order (0: one)
 	int requests = 1, n_gen = 16, prompt = 20;
 	double stagger = 2;
 	// the longest a run may take, and how long nothing happens before it is judged (0: from the run's facts,

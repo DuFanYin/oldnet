@@ -34,15 +34,14 @@ struct NodeContext {
 	ValueRoles roles() const { return ValueRoles(layout, shard); }
 	// The one order in which nodes are asked for a thing, one at a time (protocol/order.h): those heard directly
 	// lately first, then those that have it by evidence (has: 2, it said so or sent pieces of it; 1, by its record or
-	// its shard), then those near (in this node's rack), then those not busy (a node that pushes what its
+	// its shard), then those not busy (a node that pushes what its
 	// shard makes: its link up carries that), then from where this node starts for the thing (thing: name_key of the
 	// value or the checkpoint)
 	std::vector<int> ask_order(std::vector<int> v, uint64_t key, const std::function<int(int)> &has,
 				   const std::function<bool(int)> &busy) const
 	{
 		return protocol::ask_order(std::move(v), layout.N, order_start(id, key),
-					   [this](int x) { return layout.is_node(x) && contacts.of(x).both_ways(set, clock.now()); }, has,
-					   [&](int x) { return layout.same_rack(id, x); }, busy);
+					   [this](int x) { return layout.is_node(x) && contacts.of(x).both_ways(set, clock.now()); }, has, busy);
 	}
 };
 

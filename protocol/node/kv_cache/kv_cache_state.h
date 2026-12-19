@@ -16,7 +16,8 @@ namespace protocol {
 // The request's KV cache on the compute side, as this node has it (KvCacheState): whether it holds one, the last step done
 // and the position after it, when it did its last steps, its version (a new one each time it is forgotten: what the
 // compute side gives back of an older one is not taken); catching up: the node took a KV cache, and has not yet begun a
-// step whose input it did not pull whole (docs/protocol.md, "Catching up"); and how late the node is, as it told.
+// step whose input it did not pull whole (docs/protocol.md, "Catching up"); and what it last said for pushing in its
+// record, of this KV cache.
 class KvCacheState {
 public:
 	bool held() const { return held_; }
@@ -34,10 +35,10 @@ public:
 		const auto &[s, t] = done_times[(size_t)std::max(step, 0) % kept_steps];
 		return step >= 0 && s == step ? t : 0;
 	}
-	// how late this node is (lateness, pushing_nodes.h), as it last told its neighbours: by this it judges whether it pushes,
-	// as they do
-	int32_t late_ms() const { return late_ms_; }
-	void tell_late(int32_t ms) { late_ms_ = ms; }
+	// what this node last said for pushing in its record (RequestStatus::for_pushing), which pushing alone reads: kept
+	// with the KV cache, and nothing once it is forgotten or replaced, as of a new one
+	int32_t for_pushing() const { return for_pushing_; }
+	void say_for_pushing(int32_t x) { for_pushing_ = x; }
 
 	// can_progress: the node ready (`ready`), the KV cache held, and not at a lost value
 	bool can_progress(bool ready, const ValueWait &wait) const { return ready && held_ && !wait.lost(); }
@@ -51,7 +52,7 @@ public:
 		n_past_ = 0;
 		version_++;
 		done_times.fill({ no_step, 0 });
-		late_ms_ = 0;
+		for_pushing_ = 0;
 	}
 	// a KV cache taken in its place (KV cache transfer, a checkpoint), after step `step`, at position n_past
 	void taken(int32_t step, int32_t n_past)
@@ -60,7 +61,7 @@ public:
 		done_ = step;
 		n_past_ = n_past;
 		done_times.fill({ no_step, 0 });
-		late_ms_ = 0;
+		for_pushing_ = 0;
 	}
 	// it begins to catch up (it took a KV cache): true if it was not catching up already
 	bool catch_up_begins();
@@ -116,7 +117,7 @@ private:
 	// its last steps done and when (a node a step or more ahead of another's told step is not late on it)
 	static constexpr size_t kept_steps = 4;
 	std::array<std::pair<int32_t, uint64_t>, kept_steps> done_times{ { { no_step, 0 }, { no_step, 0 }, { no_step, 0 }, { no_step, 0 } } };
-	int32_t late_ms_ = 0;
+	int32_t for_pushing_ = 0;
 	bool snapshot_ = false;
 	int32_t checkpoint_snapshot_step_ = no_step;
 };

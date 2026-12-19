@@ -1,10 +1,10 @@
 // The faults a run is given (--fault SPEC), put on the scheduler's queue as the cluster's (simulated_cluster.h: on the hosts,
-// a node's power off, its restart, a node stopped and going on; on the network, FakeNetwork's: a switch down, cuts).
+// a node's power off, its restart, a node stopped and going on; on the network, FakeNetwork's: cuts).
 //   kill:NODES@T, restart:NODES@T1-T2 (off at T1, its process starts again at T2), stop:NODES@T1-T2,
 //   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
-//   lost; a connection between them does not work, its acknowledgements lost), rack:D@T1-T2 (rack D's
-//   access switch down: its nodes reach none, nor one another; no T2: for good), core@T1-T2, killrand:F@T (a fraction F of the nodes, drawn then from those not off),
+//   lost; a connection between them does not work, its acknowledgements lost), killrand:F@T (a fraction F of the nodes,
+//   drawn then from those not off),
 //   corrupt:NODES@T (the nodes' KV caches changed: the checks must say so), wipe:NODES@T1-T2 (as restart, its storage
 //   wiped: its incarnation and checkpoints gone, its shards there again)
 //   SET: nodes and ranges of nodes (a node's number is its device: its coordinator too), "c" for the node of each request's

@@ -19,7 +19,7 @@ from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
 from experiments.run.measure import MemoryWatch, counts_time
-from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, place, racks_of, runner_cpus
+from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -52,11 +52,12 @@ def pin_runner(node_cpus):
     return f"  the run itself (polling, MemoryWatch) on CPUs {fmt_list(mine)}: the container's, off the nodes' cores"
 
 
-def calibrate(a, rec, tries=30):
-    """The products' costs (model/run/host_costs.h, MatmulCosts) and the other ops' (OpCosts) for the plan: measured
-    once for the run, for every node alike, before any starts and before the emulator's burners do (calibrate:
-    every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage), on one of
-    the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
+def calibrate(a, d, rec, plan, tries=30):
+    """The products' costs (model/run/host_costs.h, MatmulCosts) and the other ops' (OpCosts) for the plan (its lines
+    but the nodes' places and the device's CPU at the run's clock, cli.plan_lines: what calibrate takes of it is the
+    same): measured once for the run, for every node alike, before any starts and before the emulator's burners do
+    (calibrate: every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage),
+    on one of the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
     harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
     refuses the run. The plan's lines: products, product, ops, op, and calibrated, which says where and at what clock
     they were made."""
@@ -78,48 +79,52 @@ def calibrate(a, rec, tries=30):
         except (OSError, ValueError):
             return None
 
-    cpus = parse_list(a.cpus)
-    sib = {c: sibling(c) for c in cpus}
-    cmd = [str(a.bin / "calibrate"), "--model", str(a.model), "--layout", str(a.stages), str(a.P), "--cols",
-           str(a.chunk_len)]
-    seen = ""
-    for _ in range(tries):
-        t0 = proc_stat()
-        time.sleep(1)
-        t1 = proc_stat()
-        before = busy(t0, t1)
-        c = calibration_core(cpus, before, sib, SIBLING_BUSY)
-        if c is None:
-            seen = (f"no core of the nodes' {fmt_list(cpus)} with both threads under {SIBLING_BUSY:.0%} busy (the "
-                    f"quietest: " + ", ".join(f"{x} {before.get(x, 0):.0%} and {sib[x]} {before.get(sib[x], 0):.0%}"
-                                             for x in sorted(cpus, key=lambda x: max(before.get(x, 0),
-                                                                                     before.get(sib[x], 0)))[:3]) + ")")
-            continue
+    cmd = [str(a.bin / "calibrate"), "--plan", str(d / "calibrate-plan.txt")]
+    (d / "calibrate-plan.txt").write_text("\n".join(plan) + "\n")
+    try:
+        cpus = parse_list(a.cpus)
+        sib = {c: sibling(c) for c in cpus}
+        seen = ""
+        for _ in range(tries):
+            t0 = proc_stat()
+            time.sleep(1)
+            t1 = proc_stat()
+            before = busy(t0, t1)
+            c = calibration_core(cpus, before, sib, SIBLING_BUSY)
+            if c is None:
+                quietest = sorted(cpus, key=lambda x: max(before.get(x, 0), before.get(sib[x], 0)))[:3]
+                seen = (f"no core of the nodes' {fmt_list(cpus)} with both threads under {SIBLING_BUSY:.0%} busy (the "
+                        f"quietest: " + ", ".join(f"{x} {before.get(x, 0):.0%} and {sib[x]} {before.get(sib[x], 0):.0%}"
+                                                 for x in quietest) + ")")
+                continue
 
-        def on_c(c=c):
-            no_core()
-            os.sched_setaffinity(0, {c})
+            def on_c(c=c):
+                no_core()
+                os.sched_setaffinity(0, {c})
 
-        t0 = proc_stat()
-        p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=on_c)
-        t1 = proc_stat()
-        avg = freq(c, "cpuinfo_avg_freq") or freq(c, "scaling_cur_freq")
-        if p.returncode != 0:
-            raise SystemExit(f"experiments.run: the device's costs: {' '.join(cmd)}: exit {p.returncode}\n{p.stderr}")
-        during = busy(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
-        if during > SIBLING_BUSY:
-            seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
-            continue
-        lo, hi = freq(c, "scaling_min_freq"), freq(c, "scaling_max_freq")
-        clock = (f"{avg / 1000:.0f} MHz on average" if avg else "the clock not known") + (
-            ", locked" if lo is not None and lo == hi else ", not locked")
-        made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy the "
-                f"second before, {during:.0%} meanwhile), {clock}")
-        for line in p.stderr.splitlines():
-            if line.startswith(("products of", "ops of")):      # what calibrate measured, of each table
-                rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
-        return [line for line in p.stdout.splitlines() if line.strip()] + [made]
-    raise SystemExit(f"experiments.run: the device's costs not measured in {tries} tries: {seen}")
+            t0 = proc_stat()
+            p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=on_c)
+            t1 = proc_stat()
+            avg = freq(c, "cpuinfo_avg_freq") or freq(c, "scaling_cur_freq")
+            if p.returncode != 0:
+                raise SystemExit(f"experiments.run: the device's costs: {' '.join(cmd)}: exit {p.returncode}\n"
+                                 f"{p.stderr}")
+            during = busy(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
+            if during > SIBLING_BUSY:
+                seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
+                continue
+            lo, hi = freq(c, "scaling_min_freq"), freq(c, "scaling_max_freq")
+            clock = (f"{avg / 1000:.0f} MHz on average" if avg else "the clock not known") + (
+                ", locked" if lo is not None and lo == hi else ", not locked")
+            made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy "
+                    f"the second before, {during:.0%} meanwhile), {clock}")
+            for line in p.stderr.splitlines():
+                if line.startswith(("products of", "ops of")):      # what calibrate measured, of each table
+                    rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
+            return [line for line in p.stdout.splitlines() if line.strip()] + [made]
+        raise SystemExit(f"experiments.run: the device's costs not measured in {tries} tries: {seen}")
+    finally:
+        (d / "calibrate-plan.txt").unlink()
 
 
 class LogWriter:
@@ -190,14 +195,13 @@ class LogWriter:
 
 
 def host_ip(ifname="eth0"):
-    """this host's address on ifname: multicast looped back on it reaches the other processes"""
+    """this host's address on ifname: a network's MTU (the loopback's is 64 KiB: no datagram would go in fragments)"""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     return socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", ifname.encode()))[20:24])
 
 
 class LocalLauncher:
-    """this host: every process at its address, one port each; multicast looped back to the others"""
-    multicast = "0 1"
+    """this host: every process at its address, one port each"""
     pad = []
 
     def __init__(self):
@@ -205,9 +209,6 @@ class LocalLauncher:
 
     def ip(self, i):
         return self.host
-
-    def rack(self, i):
-        return None
 
     def popen(self, logs, i, cmd, path, mode):
         return logs.popen([str(c) for c in cmd], path, mode, preexec_fn=child_setup)
@@ -218,8 +219,7 @@ class LocalLauncher:
 
 class EmulatedLauncher:
     """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the requesters
-    after the nodes) and the resctrl group of that node's thread; multicast within an access switch"""
-    multicast = "1 0"
+    after the nodes) and the resctrl group of that node's thread"""
 
     def __init__(self, st, pad, slot):
         from emulator import cgroup
@@ -233,10 +233,6 @@ class EmulatedLauncher:
     def ip(self, i):
         return self.at(i)["ip"]
 
-    def rack(self, i):
-        """process i's rack: the access switch it is under"""
-        return self.at(i)["leaf"]
-
     def popen(self, logs, i, cmd, path, mode):
         from emulator import launch
         return logs.popen(launch.argv(self.cluster, self.at(i), cmd), path, mode, preexec_fn=child_setup)
@@ -246,9 +242,10 @@ class EmulatedLauncher:
 
 
 @contextmanager
-def place_of(a, d, rec):
+def place_of(a, d, rec, plan):
     """LocalLauncher(), or the emulator brought up for the run's nodes and requesters and the processes placed on its
-    nodes (always brought down; the placement's lines and the emulator's go to rec)"""
+    nodes (always brought down; the placement's lines and the emulator's go to rec); plan: the plan's lines but the
+    places (calibrate())"""
     if not a.emulate:
         yield LocalLauncher()
         return
@@ -260,26 +257,13 @@ def place_of(a, d, rec):
     S = a.stages * a.P
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
-    def config(**network):
-        cfg = h.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
-                         a.dilation, placement="interleave" if share < 1 else "spread", cpus=a.cpus, device=a.emulate,
-                         loss=a.loss, rate=dev.link, rdt=False, share=share, **network)
-        cfg["emulation"]["burn"] = True
-        return cfg
-
-    def switched(slot):
-        """the config with the run's switches, node process n in the emulator's node slot[n]"""
-        if a.topology == "star":
-            return config()
-        return config(topology=a.topology, fabric=a.fabric,
-                      leaves=racks_of(slot, count, a.N, a.rack_size, len(a.prompt)))
-
-    # the processes placed on the emulator's nodes by their threads, before it is up: the network does not
-    # change where its nodes run, so this asks for the run's switches with process n in node n (a star's one
-    # switch would refuse more nodes than a bridge takes); a topology of several switches puts each stage's
-    # under one (racks_of())
+    cfg = h.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
+                         a.dilation, network=network_of(a), placement="interleave" if share < 1 else "spread",
+                         cpus=a.cpus, device=a.emulate, rdt=False, share=share)
+    cfg["emulation"]["burn"] = True
+    # the processes placed on the emulator's nodes by their threads, before it is up
     try:
-        pre = lifecycle.cluster_of(switched(list(range(a.N))))
+        pre = lifecycle.cluster_of(cfg)
     except lifecycle.RefusedError as e:
         raise SystemExit(f"experiments.run: the emulator: {e}") from e
     burners = len(pre.get("burn", []))
@@ -299,31 +283,25 @@ def place_of(a, d, rec):
         lines.append(f"  device: {a.emulate}, a core of {dev.ghz[1]:g} GHz, {dev.mem_bw:g} GB/s; the host's cores "
                      + (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
                         f"not locked, taken at {ghz:g} GHz: the device's time is relative (emulator/freq_lock.sh)"))
-    cfg = switched(slot)
-    costs = calibrate(a, rec)      # before the emulator's burners are up
+    costs = calibrate(a, d, rec, plan)      # before the emulator's burners are up
     with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
         cluster = st["cluster"]
         if [x["cpus"] for x in cluster["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
             raise SystemExit("experiments.run: the emulator's nodes are not on the threads the placement took")
         for line in lines:
             rec.log(line)
-        if a.topology != "star":
-            rec.log(network_line(a, cluster))
         where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the requesters'
         (d / "network.json").write_text(json.dumps(
-            {"topology": cluster["topology"], "nodes": [{"process": where.get(s),
-                                                      **{k: x[k] for k in ("id", "ns", "ip", "leaf", "cpus")}}
-                                                     for s, x in enumerate(cluster["nodes"])]}, indent=1))
+            {"link": cluster["link"],
+             "nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
+                       for s, x in enumerate(cluster["nodes"])]}, indent=1))
         yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
 
 
-def network_line(a, cluster):
-    """what the run's switches are"""
-    fab = cluster["fabric"]
-    return (f"  network: {a.topology}, {cluster['leaves']} access switches under a core switch: the nodes in racks of "
-            f"{a.rack_size} in order, a switch each, the requesters under one of their own; links between switches "
-            f"{fab['rate']} {fab['delay']}: a partial sum reaches by multicast the nodes of its stage in its "
-            f"sender's rack, the others in datagrams of their own")
+def network_of(a):
+    """the run's network as the emulator's config gives it (emulator/network.py)"""
+    return {"up": f"{a.up_mbit:g}mbit", "down": f"{a.down_mbit:g}mbit", "delay": f"{a.delay_ms:g}ms",
+            "jitter": f"{a.jitter_ms:g}ms", "loss": a.loss, "burst": a.burst}
 
 
 class Run:

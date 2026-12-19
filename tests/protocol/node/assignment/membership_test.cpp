@@ -7,7 +7,7 @@ using namespace protocol;
 // now: a later attempt; in the same attempt more steps done; as many and a lower number.
 TEST(leaves_for_farther)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0
@@ -56,7 +56,7 @@ TEST(leaves_for_farther)
 // Shard 0's four nodes, their KV caches at every way of steps -1, 0 and 1 of one attempt.
 TEST(farther_alike)
 {
-	Layout layout = ring_layout(2, 2, 16, 2, 0);
+	Layout layout = ring_layout(2, 2, 16, 2);
 	Settings set = settings_for_tests();
 	const std::vector<int> on = { 0, 4, 8, 12 };	// shard 0's nodes
 	const uint64_t attempt = make_attempt(2, -1);
@@ -116,7 +116,7 @@ TEST(farther_alike)
 // of a read since replaced does nothing
 TEST(load_failed)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
@@ -141,7 +141,7 @@ TEST(load_failed)
 // after a while; then again, while it cannot
 TEST(home_load_failed)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0
@@ -181,7 +181,7 @@ TEST(home_load_failed)
 // load failed; the coordinator, seeing the shard without it, assigns another
 TEST(cannot_compute)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1

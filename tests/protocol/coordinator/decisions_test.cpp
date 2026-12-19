@@ -228,7 +228,7 @@ TEST(assign)
 	// The fetches a coordinator started count until their nodes are ready on their shards (Assignments::refresh): node 4
 	// fetching shard 2 from node 0, shard 3 goes from node 1; once node 4 is ready on shard 2, from node 0 again
 	{
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = scene_settings();
 		NodeView nodes(layout, set, 1);	// started at 1 s: the times below a moment later each
 		nodes.start(1 * S);
@@ -343,16 +343,15 @@ TEST(assign)
 	}
 }
 
-// Assign with racks. A multicast reaches one rack: a node of a stage in another rack than the node that takes a
-// shard of it over costs a copy of every partial sum. Of the nodes that can go, those that store the shard first, then
-// those in the rack with most of the stage, then by number; the shard is fetched from a node in the same rack of
-// those as ready and as busy. With one rack, or none given, the order is the old one.
-TEST(assign_racks)
+// Whom to assign, and whence it fetches: of the nodes that can go, those that store the shard first, then by number; the
+// shard is fetched from a node that is ready before one that is moving itself, then from one with fewer fetches going
+// from it, then the lowest-numbered.
+TEST(assign_order)
 {
 	// 2 stages of 2 shards, 12 nodes: n, n + 4 and n + 8 on shard n mod 4, node n storing shards n mod 4
 	// and the next. Shard 3's nodes (3, 7, 11) have failed. Who can go: 4 and 8 (shard 0), 5 and 9 (shard 1),
 	// 6 and 10 (shard 2); 6 and 10 store shard 3.
-	Layout layout = ring_layout(2, 2, 12, 2, 0);
+	Layout layout = ring_layout(2, 2, 12, 2);
 	Settings set = settings_for_tests();
 	set.chunk_len = 64;
 	NodeView nodes(layout, set, 1);		// a coordinator of request 1's, started at 1 s
@@ -377,68 +376,36 @@ TEST(assign_racks)
 			v.push_back(m.node);
 		return v;
 	};
-	// one rack, or none given: those that store the shard, then by number
+	// those that store the shard, then by number
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
-	layout.set_racks({});
-	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
-	// Three racks; on stage 1, nodes 2 and 10 in rack 1, node 6 in rack 2. Of those that store shard 3,
-	// node 10 (one of the stage in another rack) before node 6 (two); then node 8 (rack 1: one), node 5
-	// (rack 2: two), nodes 4 and 9 (rack 0: three)
-	layout.set_racks({ 0, 0, 1, 1, 0, 2, 2, 2, 1, 0, 1, 2 });
-	CHECK(order() == (std::vector<int>{ 10, 6, 8, 5, 4, 9 }));
-	// a node loading a shard of the stage is on it: node 5 (rack 2) loads shard 2, and racks 1 and 2
-	// have two of the stage each
-	ans[5].record.shard = 2;
-	ans[5].record.ready = false;
-	CHECK(order() == (std::vector<int>{ 6, 10, 5, 8, 4, 9 }));
-	ans[5].record.shard = 1;
-	ans[5].record.ready = true;
 
-	// node 4 (rack 0) fetches shard 3, which nodes 2, 6 and 10 store: from node 6, in rack 0
-	layout.set_racks({ 0, 0, 1, 1, 0, 2, 0, 2, 1, 0, 1, 2 });
+	// node 4 fetches shard 3, which nodes 2, 6 and 10 store: from the lowest-numbered, node 2
+	CHECK(as.fetch_from(4, 3, fresh) == 2);
+	// one that is ready, or has fewer fetches going from it, comes first
+	ans[2].record.ready = false;
 	CHECK(as.fetch_from(4, 3, fresh) == 6);
-	CHECK(as.fetch_from(8, 3, fresh) == 2);		// node 8, in rack 1: node 2 (10 is too)
-	// one that is ready, or has fewer fetches going from it, comes first all the same
-	ans[6].record.ready = false;
-	CHECK(as.fetch_from(4, 3, fresh) == 2);
-	ans[6].record.ready = true;
-	{	// node 9 fetching shard 3 from node 6, as an assignment the coordinator sent says (Assignments::assigned)
+	ans[2].record.ready = true;
+	{	// node 9 fetching shard 3 from node 2, as an assignment the coordinator sent says (Assignments::assigned)
 		Assignments a(layout, set);
-		a.assigned(9, 3, 0, 6, 1 * S, 0);
-		CHECK(a.fetch_from(4, 3, fresh) == 2);
+		a.assigned(9, 3, 0, 2, 1 * S, 0);
+		CHECK(a.fetch_from(4, 3, fresh) == 6);
 	}
-	// node 5 (rack 2) fetches shard 3, which no node of its rack stores: from node 2 (rack 1), the
-	// lowest-numbered; with node 9 (rack 0) fetching from node 10 (rack 1), from node 6 (rack 0: no fetch goes
-	// out of it), not node 2, whose rack's link out carries node 9's fetch already
-	CHECK(as.fetch_from(5, 3, fresh) == 2);
-	{
-		Assignments a(layout, set);
-		a.assigned(9, 3, 0, 10, 1 * S, 0);
-		CHECK(a.fetch_from(5, 3, fresh) == 6);
-	}
-	// one rack: the lowest-numbered
-	layout.set_racks(std::vector<int>(layout.N, 0));
-	CHECK(as.fetch_from(4, 3, fresh) == 2);
 
 	// The two together, by the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on
 	// shard n). Shard 3's nodes never answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and
-	// 2 do. With one rack node 4 goes and fetches the shard from node 1.
-	for (bool racks : { false, true }) {
-		Scene s;
-		if (racks)	// stage 1's nodes 2 and 6 in rack 1, with node 5; node 1 in rack 0
-			s.layout.set_racks({ 0, 0, 1, 1, 0, 1, 1, 1 });
-		auto who = s.all();
-		who.erase(3);
-		who.erase(7);
-		who[1].stores = { 1, 3 };
-		who[2].stores = { 2, 3 };	// as one rack has it (in racks shard 3 has a home node in node 2's)
-		who[6].stores = { 2 };
-		for (int t = 2; t <= 6; t++)
-			s.period(t * S, who);
-		int to = -1;
-		const Msg *m = assign(s.net, &to);
-		CHECK(m && m->h.to == 3 && to == (racks ? 5 : 4) && m->h.pos == (racks ? 2 : 1));
-	}
+	// 2 do. Node 4 goes and fetches the shard from node 1.
+	Scene sc;
+	auto who = sc.all();
+	who.erase(3);
+	who.erase(7);
+	who[1].stores = { 1, 3 };
+	who[2].stores = { 2, 3 };
+	who[6].stores = { 2 };
+	for (int t = 2; t <= 6; t++)
+		sc.period(t * S, who);
+	int to = -1;
+	const Msg *m = assign(sc.net, &to);
+	CHECK(m && m->h.to == 3 && to == 4 && m->h.pos == 1);
 }
 
 // Recompute: a shard without a KV cache that can progress has the coordinator recompute only when a step still to be made needs it. The

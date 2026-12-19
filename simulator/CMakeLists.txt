@@ -31,7 +31,7 @@ add_test(NAME simulation-any-location COMMAND simulate ${ANY_LOCATION})
 # shard, 1% loss, a node down from 8 s to 15 s and another killed at 12 s: the request still ends with the reference's
 # tokens, every shard's KV cache bit for bit, only later
 set(ALL_OFF --stages 3 --P 2 --replication 2 --spares 2 --store 2 --prompt 12 --n-gen 24 --loss 0.01
-    --set checkpoint_every=4 --set pushing_nodes=0 --set slices=off --set parity=off --set early_partials_kb=0
+    --set checkpoint_every=4 --set pushing=off --set slices=off --set parity=off --set early_partials_kb=0
     --set kv_cache_transfer=off --set relay=off --set catch_up_hint=off --set ask_neighbours=off
     --fault restart:3@8-15 --fault kill:4@12)
 add_test(NAME simulation-all-off COMMAND simulate ${ALL_OFF})

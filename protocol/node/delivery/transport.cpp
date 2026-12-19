@@ -102,6 +102,33 @@ void Transport::answer(const ReturnPath &asker, Msg &&m, bool reliable)
 	to(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m), reliable);
 }
 
+// A value in pieces (run) to the node that pulled it, the way its pull came: back through the node that passed the pull
+// on (asker.via), each piece passed on as a datagram (relay_pieces); else straight, and across a one-way fault (relay_due:
+// what goes straight may not arrive) through one other node too (relay_for). Straight, its bytes read in place
+// (send_run). The bytes sent to the node (not those of the copy through another), and how many pieces
+size_t Transport::answer_run(const ReturnPath &asker, const PieceRun &run, size_t *pieces)
+{
+	if (!asker.straight() && set.relay) {
+		const std::vector<Msg> ps = run.msgs();
+		*pieces = ps.size();
+		return relay_pieces(asker.via, asker.src, ps);
+	}
+	if (relay_due_to(asker.src))
+		if (const int r = relay_for(asker.src); r >= 0)
+			relay_pieces(r, asker.src, run.msgs());
+	return send_run(asker.src, run, pieces);
+}
+
+// An ask of node x for pieces, the way they come: through the node that passes them on (via; the giver answers the way
+// the ask came), or straight: one copy of the ask and of its answer
+void Transport::ask_via(int via, int x, Msg &&m)
+{
+	if (via >= 0 && via != x && set.relay)
+		to(via, relay_wrap(msg(MsgKind::relay), x, m), false);
+	else
+		to(x, std::move(m), false);
+}
+
 // a message to pass on (it leaves as this node's: Transport::to), or one passed on to this node: true, inner the
 // message it held, which the node takes as if its sender had sent it here, answered through the node that passed it
 // on (message). A checkpoint's or a KV cache's pieces passed on go behind what else this node sends, as its own
@@ -186,82 +213,6 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 		to(r, relay_wrap(msg(MsgKind::relay), x, p), false);
 	}
 	return bytes;
-}
-
-// Values in pieces to several nodes one after another (what a stage hands on, the slices of a partial sum): the
-// first piece to each of them first, saying (in_turn_flag, aux: 1 + milliseconds) when all of it to that node (the rest,
-// and its parity) will have left this node's link up, then the rest to each in turn, then the parity to each it goes
-// to with its parity (with_parity), of a value in pieces (one of one datagram has none).
-// A node that waits for it knows it is in flight, behind what goes before it on this node's link,
-// and does not take it for missing meanwhile: nothing else of this node's could tell it in time, as it would wait on the
-// same link (Pull).
-void Transport::send_in_turn(const std::vector<InTurn> &to)
-{
-	const uint64_t now = clock.now();
-	const size_t max = std::max<size_t>((size_t)link.datagram_max, 1);
-	std::vector<PieceRun> rs;
-	rs.reserve(to.size());
-	for (const InTurn &i : to)
-		rs.push_back(PieceRun::of(*i.h, *i.data, max));
-	// The parity to each it goes to with one, of a value in pieces: its bytes made once a value (the same pieces to
-	// every node)
-	auto with_parity = [&](size_t i) { return to[i].parity && rs[i].count() > 1; };
-	std::vector<std::pair<const std::vector<char> *, std::vector<char>>> made;
-	made.reserve(to.size());
-	auto parity_run = [&](size_t i) {
-		PieceRun p = rs[i];
-		p.first = p.last = 0;
-		p.with_parity = true;
-		auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data; });
-		if (it == made.end())
-			it = made.emplace(made.end(), to[i].data, parity_bytes(*to[i].data, max));
-		p.parity = &it->second;
-		return p;
-	};
-	auto send_parities = [&] {
-		for (size_t i = 0; i < to.size(); i++)
-			if (with_parity(i))
-				send_run(to[i].to, parity_run(i));
-	};
-	if (to.size() < 2) {
-		for (size_t i = 0; i < to.size(); i++)
-			send_run(to[i].to, rs[i]);
-		send_parities();
-		return;
-	}
-	// when all of it to each will have left this node's link up: its rest, then its parity after everyone's rest
-	auto bytes_of = [&](size_t i, int k) {	// of datagram k of value i
-		const size_t s = to[i].data->size();
-		return rs[i].count() == 1 ? s : std::min(max, s - (size_t)k * max);
-	};
-	uint64_t t = std::max(up.free_at(), now);
-	for (size_t i = 0; i < to.size(); i++)
-		t += link.ns(bytes_of(i, 0));
-	std::vector<uint64_t> until(to.size());
-	for (size_t i = 0; i < to.size(); i++) {
-		for (int k = 1; k < rs[i].count(); k++)
-			t += link.ns(bytes_of(i, k));
-		until[i] = t;
-	}
-	for (size_t i = 0; i < to.size(); i++)
-		if (with_parity(i))
-			until[i] = t += link.ns(max + 2);
-	for (size_t i = 0; i < to.size(); i++) {
-		PieceRun f = rs[i];
-		f.last = 1;
-		if (rs[i].count() > 1) {
-			f.in_turn = true;
-			f.in_turn_ms = (until[i] - now + 999999) / 1000000;
-		}
-		send_run(to[i].to, f);
-	}
-	for (size_t i = 0; i < to.size(); i++)
-		if (rs[i].count() > 1) {
-			PieceRun r = rs[i];
-			r.first = 1;
-			send_run(to[i].to, r);
-		}
-	send_parities();
 }
 
 // In flight: a checkpoint or a KV cache to node x (g), after everything that waits for this node's link up (a

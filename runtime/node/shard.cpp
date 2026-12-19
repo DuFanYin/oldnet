@@ -31,7 +31,7 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	hp.load(g);
 	for (int s = 0; s < budget.stages.G(); s++) {
 		std::vector<AllreduceBytes> &b = allreduce_bytes.emplace_back();
-		for (const AllreduceSpec &a : stage_plan(hp, plan.layout.P, budget.stages.begin(s), budget.stages.end(s) - 1).allreduces)
+		for (const AllreduceSpec &a : stage_plan(hp, plan.layout.P, budget.stages.splits, budget.stages.begin(s), budget.stages.end(s) - 1).allreduces)
 			b.push_back(AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) });
 	}
 	n_vocab = g.get("output.weight").meta->ne[1];

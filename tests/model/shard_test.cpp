@@ -27,12 +27,13 @@
 
 using namespace model;
 
-// The mixes, the FFN's input and the PLE layer's products are split by shares of n_embd (embd_share): the P shares
-// are n_embd's columns once each, in rank order; a node holds each mix's projection down's inputs and its up's rows
-// of its share in every stream, the router's inputs of it, the PLE key's rows of it in every stream and the PLE
-// value's rows of it; a mix's all-reduce carries the projection (hc_lr + hc floats), the mixer's input all-reduce
-// n_embd floats a token, the FFN's input all-reduce n_embd floats and the logits, the PLE layer's n_embd floats and
-// two a stream; a step's all-reduces are numbered in its order
+// The mixes, the FFN's input and the PLE layer's products, where split (Splits), are split by shares of n_embd
+// (embd_share): the P shares are n_embd's columns once each, in rank order; a node holds each mix's projection down's
+// inputs and its up's rows of its share in every stream, the router's inputs of it, the PLE key's rows of it in every
+// stream and the PLE value's rows of it; a mix's all-reduce carries the projection (hc_lr + hc floats), the mixer's
+// input all-reduce n_embd floats a token, the FFN's input all-reduce n_embd floats and the logits, the PLE layer's
+// n_embd floats and two a stream; a step's all-reduces are numbered in its order. Unsplit, every node holds them whole
+// and a layer waits at the mixer's and the experts' all-reduces alone
 TEST(embd_share)
 {
 	Hparams hp{};
@@ -40,6 +41,7 @@ TEST(embd_share)
 	hp.hc = 4;
 	hp.hc_lr = 16;
 	hp.n_expert = 8;
+	const Splits all{ .mixes = true, .ple = true };
 	for (int P : { 1, 2, 4, 8 }) {
 		int64_t next = 0;
 		std::vector<int> rows((size_t)hp.hc * hp.n_embd, 0), down((size_t)hp.hc * hp.n_embd, 0), cols(hp.n_embd, 0);
@@ -47,13 +49,22 @@ TEST(embd_share)
 			const auto [lo, hi] = embd_share(hp, P, r);
 			CHECK(lo == next && hi - lo == hp.n_embd / P);
 			next = hi;
-			const TensorRanges up = split_ranges(hp, "blk.3.hc_ffn_up.weight", P, r), in = split_ranges(hp, "blk.3.ffn_gate_inp.weight", P, r);
-			const TensorRanges dn = split_ranges(hp, "blk.3.hc_ffn_down_inject.weight", P, r);
-			const TensorRanges adn = split_ranges(hp, "blk.3.hc_attn_down_inject.weight", P, r),
-				  aup = split_ranges(hp, "blk.3.hc_attn_up.weight", P, r);
-			const TensorRanges pk = split_ranges(hp, "blk.1.ple_key.weight", P, r), pv = split_ranges(hp, "blk.1.ple_value.weight", P, r),
-				  pc = split_ranges(hp, "blk.1.ple_conv1d.weight", P, r);
+			const TensorRanges up = split_ranges(hp, "blk.3.hc_ffn_up.weight", P, all, r),
+					   in = split_ranges(hp, "blk.3.ffn_gate_inp.weight", P, all, r);
+			const TensorRanges dn = split_ranges(hp, "blk.3.hc_ffn_down_inject.weight", P, all, r);
+			const TensorRanges adn = split_ranges(hp, "blk.3.hc_attn_down_inject.weight", P, all, r),
+				  aup = split_ranges(hp, "blk.3.hc_attn_up.weight", P, all, r);
+			const TensorRanges pk = split_ranges(hp, "blk.1.ple_key.weight", P, all, r),
+					   pv = split_ranges(hp, "blk.1.ple_value.weight", P, all, r),
+					   pc = split_ranges(hp, "blk.1.ple_conv1d.weight", P, all, r);
 			CHECK(pc.dim == -1);	// the convolution whole
+			// unsplit, each family whole, the other split as asked
+			for (const char *n : { "blk.3.hc_ffn_up.weight", "blk.3.ffn_gate_inp.weight", "blk.3.hc_attn_down_inject.weight" })
+				CHECK(split_ranges(hp, n, P, { .ple = true }, r).dim == -1 &&
+				      split_ranges(hp, n, P, { .mixes = true }, r).dim == (P == 1 ? -1 : split_ranges(hp, n, P, all, r).dim));
+			for (const char *n : { "blk.1.ple_key.weight", "blk.1.ple_value.weight" })
+				CHECK(split_ranges(hp, n, P, { .mixes = true }, r).dim == -1 &&
+				      split_ranges(hp, n, P, { .ple = true }, r).dim == (P == 1 ? -1 : 1));
 			if (P == 1) {	// whole
 				CHECK(up.dim == -1 && in.dim == -1 && dn.dim == -1 && adn.dim == -1 && aup.dim == -1 && pk.dim == -1 &&
 				      pv.dim == -1);
@@ -84,7 +95,7 @@ TEST(embd_share)
 		for (int v : P > 1 ? cols : std::vector<int>{})
 			CHECK(v == 1);
 	}
-	// a layer's all-reduces (stage_plan.h), a value's floats and a node's own of them at P 2: a mix's projection down
+	// a layer's all-reduces (stage_plan.h), both families split, a value's floats and a node's own of them at P 2: a mix's projection down
 	// added (hc_lr + hc = 20); the mixer's input put together of the shares (an n_embd / P each); the mixer's partial
 	// sums added (n_embd); the FFN's input put together, then the router's logits added (n_expert); the experts'
 	// partial sums added; with the PLE layer (layer 1) split, before them its value put together of the shares, then
@@ -96,14 +107,22 @@ TEST(embd_share)
 	want.push_back({ 32, 8 });
 	for (int il = 1; il <= 2; il++)
 		want.insert(want.end(), layer.begin(), layer.end());
-	const StagePlan two = stage_plan(hp, 2, 0, 2);
+	const StagePlan two = stage_plan(hp, 2, all, 0, 2);
 	CHECK(alike(two.allreduces, want));
 	CHECK(want[1].value(2) == 64 && want[1].partial() == 32 && want[4].value(2) == 72 && want[4].partial() == 40 &&
 	      want[5].partial() == 64 && want[6].value(2) == 72 && want[6].partial() == 40);
-	CHECK(alike(stage_plan(hp, 4, 1, 1).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
-	      stage_plan(hp, 4, 1, 1).allreduces.at(0).partial() == 24);
+	CHECK(alike(stage_plan(hp, 4, all, 1, 1).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
+	      stage_plan(hp, 4, all, 1, 1).allreduces.at(0).partial() == 24);
 	// a step's all-reduces numbered in its order from 0, the head's after the layers': six a layer, the PLE layer's
-	// first in its layer with P > 1; with P = 1 none of the PLE layer
-	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, 0, 2).allreduces.size() == 18);
-	CHECK(stage_plan(hp, 2, 1, 1).allreduces.size() == 7 && stage_plan(hp, 2, 2, 3).allreduces.size() == 12);
+	// first in its layer with its products split; with P = 1 neither family split (the plan's splits none), two a layer
+	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, all, 0, 2).allreduces.size() == 6 &&
+	      stage_plan(hp, 1, all, 0, 2).splits == Splits{});
+	CHECK(stage_plan(hp, 2, all, 1, 1).allreduces.size() == 7 && stage_plan(hp, 2, all, 2, 3).allreduces.size() == 12);
+	// the mixes whole: the mixer's and the experts' partial sums alone a layer (and the PLE layer's first if its
+	// products are split)
+	const std::vector<AllreduceSpec> whole = { { 0, 64 }, { 0, 64 } };
+	std::vector<AllreduceSpec> ple = { { 32, 8 } };
+	ple.insert(ple.end(), whole.begin(), whole.end());
+	CHECK(alike(stage_plan(hp, 2, {}, 1, 1).allreduces, whole) && alike(stage_plan(hp, 2, { .ple = true }, 1, 1).allreduces, ple));
+	CHECK(stage_plan(hp, 2, {}, 0, 2).allreduces.size() == 6 && stage_plan(hp, 2, { .ple = true }, 0, 2).allreduces.size() == 7);
 }

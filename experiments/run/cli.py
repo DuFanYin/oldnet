@@ -12,7 +12,8 @@ from pathlib import Path
 
 import experiments.run as package
 from emulator import give_back, runs_dir
-from emulator.network import TOPOLOGIES
+from emulator.config import rate_bps, time_us
+from emulator.network import LINK
 from emulator.stats import parse_list
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
@@ -36,17 +37,18 @@ def prompt_tokens(spec, model):
     return [int(x) for x in Path(spec).read_text().split()]
 
 
-def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, make=True):
-    """the tokens each prompt must give (made once per model, P, chunk_len, n_gen, a node's threads, prompt and
-    model-check binary: a split layer's arithmetic is the binary's, and one made by another is not this one's);
-    make False: only those there are (sys.exit if one is missing); bin_dir None: those made before they were kept
-    by binary, which the runs of then were checked against (make False only)"""
+def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, make=True, splits="none"):
+    """the tokens each prompt must give (made once per model, P, what of a layer is split (splits, as the run's budget
+    says it: check_budget()), chunk_len, n_gen, a node's threads, prompt and model-check binary: a split layer's
+    arithmetic is the binary's, and one made by another is not this one's); make False: only those there are
+    (sys.exit if one is missing); bin_dir None: those made before they were kept by binary and splits, which the runs
+    of then were checked against (make False only)"""
     assert bin_dir is not None or not make
     runs_dir(RUN_REF)
     paths, missing = [], []
     arith = ""
     if bin_dir is not None:
-        arith = "-m" + hashlib.sha1((Path(bin_dir) / "model-check").read_bytes()).hexdigest()[:10]
+        arith = f"-s{splits}-m" + hashlib.sha1((Path(bin_dir) / "model-check").read_bytes()).hexdigest()[:10]
     for p in prompts:
         h = hashlib.sha1(" ".join(map(str, p)).encode()).hexdigest()[:12]
         path = RUN_REF / f"{model_tag(model)}-P{P}-C{chunk_len}-n{n_gen}-t{threads}-{h}{arith}.txt"
@@ -59,8 +61,8 @@ def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, make=True)
         tmp = RUN_REF / f"tmp-{os.getpid()}"
         tmp.mkdir(exist_ok=True)
         try:
-            cmd = [bin_dir / "model-check", "--gen", tmp / "gen", "--model", model, "--split", P, "--chunk-len",
-                   chunk_len, "--n-gen", n_gen, "-t", threads * P]       # each rank a node's threads
+            cmd = [bin_dir / "model-check", "--gen", tmp / "gen", "--model", model, "--split", P, "--splits", splits,
+                   "--chunk-len", chunk_len, "--n-gen", n_gen, "-t", threads * P]       # each rank a node's threads
             for i, (p, _) in enumerate(missing):
                 (tmp / f"prompt{i}.txt").write_text(" ".join(map(str, p)) + "\n")
                 cmd += ["--prompt", tmp / f"prompt{i}.txt"]
@@ -114,20 +116,24 @@ def parser():
                          "host: the network only)")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: one "
                     "thread of each core of CCD 0-2 but the first)")
-    ap.add_argument("--topology", default="star", choices=TOPOLOGIES,
-                    help="emulated: the switches (emulator/network.py): star, one access switch; tree, an access "
-                    "switch each rack of --rack-size nodes and one for the requesters, under a core switch (the "
-                    "switches do not route multicast)")
-    ap.add_argument("--rack-size", type=int, default=None, metavar="D", help="not a star: the nodes in racks of "
-                    "D in order, an access switch each (default P: a stage of one copy of the model)")
-    ap.add_argument("--fabric", default=None, metavar="RATE/DELAY", help="a tree: the links between switches, "
-                    "e.g. 1gbit/0.3ms (default emulator/network.py's, 10gbit/0.3ms)")
+    ap.add_argument("--up-mbit", type=float, default=rate_bps(LINK["up"]) / 1e6, metavar="R",
+                    help="a node's link up, Mbit/s (default the network's, emulator/network.py: %(default)g); on the "
+                    "host the runtime paces to it")
+    ap.add_argument("--down-mbit", type=float, default=rate_bps(LINK["down"]) / 1e6, metavar="R",
+                    help="a node's link down, Mbit/s (default %(default)g)")
+    ap.add_argument("--delay-ms", type=float, default=None, metavar="MS", help="emulated: the network's delay one way "
+                    "between any two nodes (default the network's, 20)")
+    ap.add_argument("--jitter-ms", type=float, default=None, metavar="MS", help="emulated: a packet's delay this much "
+                    "longer on average, from 0 to twice it (default the network's, 2)")
     ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
                     "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
                     "chunks in flight fit the plan's heaviest node (the nodes must take K)")
-    ap.add_argument("--loss", default=None, help="emulated: every link's loss, e.g. 1%%")
+    ap.add_argument("--loss", default=None, help="emulated: the packets every node's link up loses, e.g. 1%% (default "
+                    "none)")
+    ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
+                    "average (Gilbert's model; default 1: each on its own)")
     # past runs' command lines, for --report: --replicas was --replication; --pad-sleep was the padding slept, now
     # the only one; --pad-spin the padding spun, retired (docs/compute.md, Nodes as devices)
     ap.add_argument("--replicas", type=int, dest="replication", help=argparse.SUPPRESS)
@@ -199,15 +205,23 @@ def options(argv=None, checking=True):
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
             cpus_of(a)
-    elif a.loss or a.cpus or a.topology != "star" or a.dilation != 1:
-        sys.exit(f"{PROG}: --loss, --cpus, --topology and --dilation are the emulator's (--emulate)")
+    elif (a.loss or a.cpus or a.delay_ms is not None or a.jitter_ms is not None or a.burst is not None or
+          a.dilation != 1):
+        sys.exit(f"{PROG}: --loss, --burst, --delay-ms, --jitter-ms, --cpus and --dilation are the emulator's "
+                 f"(--emulate)")
+    a.delay_ms = time_us(LINK["delay"]) / 1e3 if a.delay_ms is None else a.delay_ms
+    a.jitter_ms = time_us(LINK["jitter"]) / 1e3 if a.jitter_ms is None else a.jitter_ms
+    a.loss = a.loss or LINK["loss"]
+    a.burst = LINK["burst"] if a.burst is None else a.burst
+    if not (a.up_mbit > 0 and a.down_mbit > 0 and a.delay_ms >= 0 and a.jitter_ms >= 0 and a.burst >= 1):
+        sys.exit(f"{PROG}: --up-mbit and --down-mbit more than 0, --delay-ms and --jitter-ms 0 or more, "
+                 f"--burst 1 or more")
     if not a.dilation >= 1:
         sys.exit(f"{PROG}: --dilation 1 or more")
     a.storage_mbs = a.storage_mbs or 0.0
     a.storage_ms = a.storage_ms or 0.0
     if a.storage_mbs < 0 or a.storage_ms < 0:
         sys.exit(f"{PROG}: --storage-mbs and --storage-ms: 0 or more")
-    switches(a)
     return a
 
 
@@ -226,27 +240,6 @@ def node_mem(a):
                 raise ValueError
     except ValueError:
         sys.exit(f"{PROG}: --node-mem MIB, or fits:K (K at least 1)")
-
-
-def switches(a):
-    """--topology's options checked, and --fabric made the emulator's {"rate", "delay"}"""
-    if a.topology == "star":
-        if a.rack_size is not None or a.fabric:
-            sys.exit(f"{PROG}: --rack-size and --fabric are for a tree")
-        return
-    if a.rack_size is None:
-        a.rack_size = a.P
-    if a.rack_size < 1:
-        sys.exit(f"{PROG}: --rack-size: at least 1")
-    racks = -(-a.N // a.rack_size)        # a switch each, and one for the requesters
-    if racks < 2:
-        sys.exit(f"{PROG}: --topology {a.topology}: {racks} rack of {a.rack_size} nodes ({a.N} nodes): two at "
-                 f"least (one: star)")
-    if a.fabric:
-        rate, _, delay = a.fabric.partition("/")
-        if not rate or not delay:
-            sys.exit(f"{PROG}: --fabric RATE/DELAY, e.g. 1gbit/0.3ms")
-        a.fabric = {"rate": rate, "delay": delay}
 
 
 def cpus_of(a):
@@ -276,20 +269,19 @@ def node_memory(a):
 
 
 def plan_lines(a, d, place=None, log_t0=0, memory=True):
-    """the plan file's lines; place None: the nodes' addresses made up (a plan for its budget alone); memory False:
-    no node's memory said (what the budget takes with no memory, fitting_memory())"""
-    from emulator.devices import link_mbit, socket_max
-    from emulator.harness import access_delay_ms
-    multicast = place.multicast if place else "1 0"
+    """the plan file's lines; place None: the nodes' addresses made up and the device's CPU taken at the reference
+    clock (a plan for its budget or the calibration alone: the device's memory and core, which the layout's splits and
+    division are reckoned by, are the run's); memory False: no node's memory said (what the budget takes with no memory,
+    fitting_memory())"""
+    from emulator.devices import padding_lines, socket_max
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
-             f"threads {a.threads}", f"multicast {BASE_PORT - 1} {multicast}", f"storage_mbs {a.storage_mbs:g}",
+             f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (emulator/devices.py)
-             f"link_mbit {link_mbit(a.emulate):g}", f"datagram_max {a.datagram_max}",
-             f"pace_link {0 if a.emulate else 1}",     # on the host the loopback has no rate: the runtime paces
-             # two access links between two nodes; on the host, the loopback's none
-             f"link_delay_ms {2 * access_delay_ms() if a.emulate else 0:g}"]
+             f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}", f"datagram_max {a.datagram_max}",
+             f"pace_link {0 if a.emulate else 1}",     # on the host the links have no rate: the runtime paces
+             f"link_delay_ms {a.delay_ms if a.emulate else 0:g}"]     # on the host, none
     if a.division:
         lines.append(f"division {a.division}")
     if log_t0 and a.dilation != 1:      # the run's plan (the budget's has no origin, and needs no clock)
@@ -298,10 +290,11 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     if place:
         lines += place.pad      # the device's CPU and memory (emulator/devices.py, padding_lines)
+    elif a.emulate:
+        lines += padding_lines(a.emulate, 1, core=not a.no_core)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     if place:
-        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" + ("" if place.rack(i) is None else f" {place.rack(i)}")
-                  for i in range(a.N)]
+        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" for i in range(a.N)]
     else:
         lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]
     return lines
@@ -344,7 +337,8 @@ def check_budget(a, d):
     """a node's memory and sockets by the plan (model-info --budget: runtime/node/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
-    found first (fitting_memory()), and the budget must take K chunks in flight"""
+    found first (fitting_memory()), and the budget must take K chunks in flight. What of a layer the layout splits
+    (its line "splits: S", as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
         print(f"{PROG}: --node-mem fits:{a.node_fits}: {a.node_mem:.2f} MiB", flush=True)
@@ -361,6 +355,10 @@ def check_budget(a, d):
     if a.node_fits and (not taken or taken[0] != a.node_fits):
         sys.exit(f"{PROG}: --node-mem fits:{a.node_fits}: with {a.node_mem:.2f} MiB the budget takes "
                  f"{taken[0] if taken else '?'} chunks in flight ({d / 'budget.txt'})")
+    splits = [ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("splits: ")]
+    if len(splits) != 1:
+        sys.exit(f"{PROG}: model-info --budget said no splits ({d / 'budget.txt'})")
+    return splits[0]
 
 
 def faults(specs, N):
@@ -395,9 +393,9 @@ def main(argv=None):
     from emulator.harness import ExperimentRecord, end_on
     end_on(PROG)
     r = Run(a)
-    check_budget(a, r.dir)
+    splits = check_budget(a, r.dir)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
-    want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin)
+    want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, splits=splits)
     for k, w in enumerate(want):     # what --report checks the run against
         (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")
     rec = ExperimentRecord(r.dir, "run.log")
@@ -410,7 +408,7 @@ def main(argv=None):
                 rec.log(f"  time dilated {a.dilation:g} times: every process keeps the device's clock, the links are "
                         f"{a.dilation:g} times slower; every time below is the device's")
             rec.log(pin_runner(parse_list(a.cpus)))
-        with place_of(a, r.dir, rec) as place:
+        with place_of(a, r.dir, rec, plan_lines(a, r.dir)) as place:
             r.place = place
             r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' device_ns
             r.plan = write_plan(a, r.dir, place, r.log_t0)

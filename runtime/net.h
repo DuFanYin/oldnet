@@ -1,5 +1,4 @@
-// Sockets: TCP (the protocol's connections, endpoint.h, and the shard fetches, fetch.h), UDP datagrams, to one
-// address or to a multicast group.
+// Sockets: TCP (the protocol's connections, endpoint.h, and the shard fetches, fetch.h), UDP datagrams.
 #pragma once
 #include <netinet/in.h>
 
@@ -28,19 +27,18 @@ constexpr int tcp_buf = 32 << 10;
 // chunk takes or sends at once (udp_bufs) and small_datagrams more; a datagram that does not fit is lost.
 constexpr int64_t datagram_charge = 2304, small_datagrams = 128;
 struct UdpBuffers {
-	int64_t in = 0, out = 0, multicast = 0;	// bytes as the kernel counts them (twice what it is asked)
+	int64_t in = 0, out = 0;	// bytes as the kernel counts them (twice what it is asked)
 	device::SocketLimits max;				// the device's: no buffer is asked, or forced, beyond them
 };
-// in: a chunk's input from the stage before, and on a partner of the head its stages' shards' best; out: what the
-// stage hands on and a partial sum; multicast (more than one shard): the other shards' partial sums of one all-reduce,
-// and the head's. sum_token, hand_token, head_token: the largest partial sum a token, what a stage hands on a token,
+// in: a chunk's input from the stage before, on a partner of the head its stages' shards' best, the other shards' partial
+// sums of one all-reduce, and the head's; out: what the stage hands on and a partial sum, to each node that takes them. sum_token, hand_token, head_token: the largest partial sum a token, what a stage hands on a token,
 // the head's input (ModelCosts: partial_most_token, hand_token, embd_token); 0: not known (a coordinator)
 UdpBuffers udp_bufs(const protocol::Layout &layout, const protocol::Link &link, const protocol::Settings &set, uint64_t sum_token, uint64_t hand_token,
 		 uint64_t head_token);
 // What a socket's buffer, `what`, asks of the device's limit on it: asked bytes (half what the kernel counts) against
 // limit, its net.core.<name> (0: not said). "" if it fits, else why not.
 std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name);
-// Whether the host gives a UDP socket the buffers of b (in, out; multicast another socket's in): the kernel caps a
+// Whether the host gives a UDP socket the buffers of b (in, out): the kernel caps a
 // size at net.core.rmem_max (wmem_max) unless the process may force it (CAP_NET_ADMIN). "" if the host gives each,
 // else why not: the host does not meet the device's spec.
 std::string udp_bufs_short(const UdpBuffers &b);
@@ -96,11 +94,5 @@ private:
 // back; 0 for a text that is not one
 uint32_t ipv4_bits(const std::string &ip);
 std::string ipv4_text(uint32_t bits);
-
-// multicast on the interface with address if_ip: a socket receiving what is sent to group:port
-// (bound to the group, joined), with buffers of b's multicast; sending to a group from a socket (udp_send), with
-// the interface, the TTL and whether it is looped back to this host's own sockets
-int multicast_rx(const std::string &group, int port, const std::string &if_ip, const UdpBuffers &b);
-void multicast_setup(int fd, const std::string &if_ip, int ttl, bool loop);
 
 }	// namespace runtime

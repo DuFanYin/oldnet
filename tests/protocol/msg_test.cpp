@@ -11,14 +11,14 @@ static bool same(const NodeRecord &a, const NodeRecord &b)
 	for (size_t i = 0; i < a.requests.size(); i++)
 		if (a.requests[i].request_id != b.requests[i].request_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
 		    a.requests[i].can_progress != b.requests[i].can_progress || a.requests[i].has_input != b.requests[i].has_input ||
-		    a.requests[i].catching != b.requests[i].catching || a.requests[i].tokens != b.requests[i].tokens ||
+		    a.requests[i].tokens != b.requests[i].tokens ||
 		    a.requests[i].over != b.requests[i].over || a.requests[i].retained_stages != b.requests[i].retained_stages)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
 		const NeighbourReport &x = a.heard[i], &y = b.heard[i];
 		if (x.node != y.node || x.ago_ms != y.ago_ms || x.shard != y.shard || x.ready != y.ready || x.version != y.version ||
 		    x.counter != y.counter || x.has_said != y.has_said || x.said.attempt != y.said.attempt || x.said.done != y.said.done ||
-		    x.said.can_progress != y.said.can_progress || x.said.has_input != y.said.has_input || x.said.catching != y.said.catching ||
+		    x.said.can_progress != y.said.can_progress || x.said.has_input != y.said.has_input ||
 		    x.said.over != y.said.over)
 			return false;
 	}
@@ -42,10 +42,10 @@ TEST(packing)
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
-	r.requests = { RequestStatus{ 1, 4, 17, true, true, false, 18, false, { 2, 3 }, 250, 31 },
-		       RequestStatus{ 2, 1ULL << 40, no_step, false, false, true, 0, true },
-		       RequestStatus{ 9, 1, -1, true, false, false, 0x7fffffff, false, { 0 } } };
-	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, true, true, 0, false } },
+	r.requests = { RequestStatus{ 1, 4, 17, true, true, 18, false, { 2, 3 }, 250, 31 },
+		       RequestStatus{ 2, 1ULL << 40, no_step, false, false, 0, true },
+		       RequestStatus{ 9, 1, -1, true, false, 0x7fffffff, false, { 0 } } };
+	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, true, 0, false } },
 		    NeighbourReport{ 6, -1, -1, false, 0, 0, false, RequestStatus{} } };
 	const std::vector<ValueName> names = { ValueName{ v_partial, 3, 5, 12 }, ValueName{ v_hidden, 0, 2, 12 }, ValueName{ v_token, 0, 0, 30 },
 					  ValueName{ v_request, 0, 0, 0 }, ValueName{ v_kv_cache, 0, 4, 9 } };

@@ -35,7 +35,7 @@ static std::vector<int> groups_in(const Msg &m)
 // it takes (newer ones only), and it never lists itself.
 TEST(directory)
 {
-	const Layout layout = ring_layout(3, 4, 29, 2, 8);	// 12 shards, 29 nodes
+	const Layout layout = ring_layout(3, 4, 29, 2);	// 12 shards, 29 nodes
 	const int self = 5;
 	Directory d(layout, self);
 	auto scan = [&](auto in) {
@@ -93,7 +93,7 @@ TEST(directory)
 // is newer, however many restarts there were; so it is in the directories and in their exchange
 TEST(record_versions)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io, io0, io5;
 	Node n(layout, default_link, set, 4, io, io, io, io);
@@ -136,7 +136,7 @@ TEST(record_versions)
 // the same life is not taken for one of an earlier life.
 TEST(storage_wiped)
 {
-	Layout layout = ring_layout(2, 2, 8, 2, 0);
+	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io4;
 	Node m(layout, default_link, set, 4, io4, io4, io4, io4);
@@ -286,7 +286,7 @@ TEST(storage_wiped)
 // holds; two nodes that know nothing of each other's directories come to agree, every message a datagram.
 TEST(directory_digest)
 {
-	Layout layout = ring_layout(2, 2, 200, 2, 0);
+	Layout layout = ring_layout(2, 2, 200, 2);
 	Settings set = settings_for_tests();	// 7 groups of 32 nodes, the last of 8
 	CHECK(layout.N == 200);
 	FakeIo ia, ib, ic;

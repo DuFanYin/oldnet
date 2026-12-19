@@ -8,10 +8,11 @@ A device (DeviceSpec):
   (emulator/freq_lock.sh, host_clock()); unlocked, HOST_REF_GHZ;
 - a core's cache (cache_kib): the padding keeps what a step's ops touched last, up to that many bytes, and an op reads
   the rest from the device's memory (device/memory.h, DeviceCache);
-- its storage, its network port, the memory a node gets, and its kernel's socket limits (rmem_max, wmem_max).
+- its storage, the memory a node gets, and its kernel's socket limits (rmem_max, wmem_max). Its link is the network's
+  (emulator/network.py), not its own.
 
 The devices: duo256m, the compute node (one Cortex-A53 at 1 GHz with 256 MB in the package, a Milk-V Duo 256M's
-class; given in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, 100 Mbit Ethernet, a microSD card at 20 MB/s and
+class; given in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card at 20 MB/s and
 0.5 ms an access); pi5, a Raspberry Pi 5 (4 GB), to compare with; host, the host's own CPU, not padded.
 
 A node's one core also does its protocol's and its kernel's network work, which the compute waits behind
@@ -39,7 +40,6 @@ HOST_CORE_US = {"p_in": 1.6, "p_out": 0.7, "per_s": 300, "k_in": 1.09, "k_out": 
 class DeviceSpec:
     mem_bw: float           # GB/s: what decoding reads weights at (the memory, or the CPU where it is slower)
     ghz: tuple | None       # its core as a host core's clock, GHz: (graph ops, the rest); None: not emulated
-    link: str = "1gbit"     # its network port
     memory_mib: int = 4096  # what a node may use on it (memory.max): the device's less its system's
     dilation: float = 4     # time dilation for nodes of it
     graph_cap: float | None = None  # MiB a node keeps of its steps' graphs (model/run/runner.h); None: no cap
@@ -62,7 +62,7 @@ def at_ref(*ratios):
 
 
 DEVICES = {
-    "duo256m": DeviceSpec(0.5, (0.25, 0.25), "100mbit", 200, dilation=1, graph_cap=16, cache_kib=2048, storage_mbs=20,
+    "duo256m": DeviceSpec(0.5, (0.25, 0.25), 200, dilation=1, graph_cap=16, cache_kib=2048, storage_mbs=20,
                       storage_ms=0.5),
     "pi5": DeviceSpec(10, at_ref(2.1, 4.35)),
     "host": DeviceSpec(10, None, rmem_max=None, wmem_max=None),
@@ -76,15 +76,6 @@ def socket_max(device):
     if d and d.rmem_max and d.wmem_max:
         return d.rmem_max, d.wmem_max
     return tuple(int(Path(f"/proc/sys/net/core/{k}").read_text()) for k in ("rmem_max", "wmem_max"))
-
-
-def link_mbit(device):
-    """a node's link, each way, Mbit/s (the plan's link_mbit line): the device's network port; with no device
-    (on this host as it is: the loopback, no rate of its own) the protocol's 100"""
-    if not device:
-        return 100
-    from emulator.config import rate_bps
-    return rate_bps(DEVICES[device].link) / 1e6
 
 
 def host_clock(cpus=None, sys_dir="/sys"):

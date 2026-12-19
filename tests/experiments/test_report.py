@@ -16,10 +16,10 @@ from experiments.run.report import core_lines, device_time, report
 
 RUNS_TRIED = ()   # none yet: the counts were renamed after the last run (1213-135340-c30); the next run goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
-NET = ("   {t} node {i}: counts net in_tcp=2 in_udp=28825 in_mc=41119 in_bytes=82097080 out_tcp=0 "
-       "out_udp=50609 out_mc=60520 out_bytes=138457881 lost=0 connections_out=0 connections_in=0")
+NET = ("   {t} node {i}: counts net in_tcp=2 in_udp=28825 in_bytes=82097080 out_tcp=0 "
+       "out_udp=50609 out_bytes=138457881 lost=0 connections_out=0 connections_in=0")
 PROTOCOL = ("   {t} node {i}: counts protocol pushed=3418 pushed_bytes=75466008 pushed_late=9 "
-            "pushed_late_bytes=753828 pushed_away=0 pushed_away_bytes=0 shown_late=2 pushed_late_all=0 "
+            "pushed_late_bytes=753828 shown_late=2 pushed_late_all=0 "
             "answered=805 answered_bytes=16277748 checkpoints_pushed=0 checkpoints_pushed_bytes=0 "
             "checkpoints_answered=0 checkpoints_answered_bytes=0 kv_caches_given=2 kv_caches_given_bytes=39569132 "
             "pulls=374 pulls_at_once=9 pulled_partials=354 pulled_inputs=0 pulled_tokens=20 asked=93 "
@@ -68,7 +68,7 @@ class MadeUp(unittest.TestCase):
         self.assertIn("node 1: \n", text + "\n")        # restarted, no shard lines: its line all the same
         self.assertIn("faults that never happened (the requests ended first): kill:1@5", text)
         self.assertIn("padding slept, woken after the work was due: 0.02 s of 1.4 s computing", text)
-        self.assertIn("sent, all nodes: 276.9 MB (0 tcp, 101218 udp, 121040 multicast), dropped going out 0", text)
+        self.assertIn("sent, all nodes: 276.9 MB (0 tcp, 101218 udp), dropped going out 0", text)
         self.assertIn("  == CPU busy outside the node cgroups", text)
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)

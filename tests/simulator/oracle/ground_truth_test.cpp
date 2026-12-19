@@ -101,68 +101,76 @@ TEST(oracle_times)
 		      std::format("loss 0.05 late {:g}: asked {} times ({:.2g} of a question lost, {:.2g} of {} lost)", late, u.tries, fail,
 			 std::pow(fail, u.tries), u.tries));
 	}
-	{	// links of 10 Mbit: a checkpoint's bytes over four links, and the copies the other nodes want of its giver
-		// ahead of it on the giver's link up and on the receiver's link down (one for each node of the shards a
-		// node gives checkpoints of), at least 9 times longer
+	{	// links up of half the rate: a checkpoint's bytes on the giver's link up, and the copies the other nodes want
+		// of its giver ahead of it (one for each node of the shards a node gives checkpoints of), each twice as long
 		SimulateOptions a = o;
-		a.net.rate_mbit = 10;
+		a.net.up_mbit = o.net.up_mbit / 2;
 		const GroundTruth::OracleTimes u = times(a);
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 		const double k = (o.store + 1.0) * ((sim->layout.N + sim->layout.S - 1) / sim->layout.S);
-		const double more = (4 + 2 * (k - 1)) * t.checkpoint * 8 * (1 / 10e6 - 1 / 100e6);
-		CHECK(u.get - t.get >= s_ns(more) && u.step > t.step && u.decode > t.decode, std::format("10 Mbit links: got {:.2f} s later (its bytes and {:.0f} copies ahead of it: {:.2f} s more at least)",
-			 (u.get - t.get) / 1e9, k - 1, more));
+		const double more = k * t.checkpoint * 8 / (o.net.up_mbit * 1e6);
+		CHECK(u.get - t.get >= s_ns(more) && u.step > t.step && u.decode > t.decode, std::format("links up of {:g} Mbit: got {:.2f} s later (its bytes and {:.0f} copies ahead of it: {:.2f} s more at least)",
+			 a.net.up_mbit, (u.get - t.get) / 1e9, k - 1, more));
 	}
-	{	// a datagram: four links at the slower rate, each its delay, behind a bundle of a value's pieces on its
-		// path (60000 bytes, fifty pieces' headers), and behind two bursts (a checkpoint for each node of the
-		// shards a node gives checkpoints of, each request's step's values for each node of a stage), the one on
-		// the sender's link up, the other on the receiver's link down; the sender's core's first datagram out, the
-		// receiver's last in (the cores keep up with the links at these rates)
-		const double bits = (FakeNetwork::bundle_bytes + 50.0 * sizeof(MsgHeader)) * 8;
-		auto four_links = [&](double mbit) { return (uint64_t)(4 * (o.net.delay_ms / 1e3 + bits / (std::min(mbit, o.net.core_mbit) * 1e6)) * 1e9); };
-		SimulateOptions b = o;
-		b.net.rate_mbit = 2;
-		const GroundTruth::OracleTimes v = times(b);
+	{	// a datagram: the sender's link up, the delay and the most jitter, the receiver's link down, behind a bundle of a
+		// value's pieces on its path (60000 bytes, fifty pieces' headers), behind each request's step's values for each
+		// node of a stage on both links, and behind the bulk pieces the protocol lets be on them: on the link up a
+		// millisecond of it and a piece, on the link down a window (a round trip of a piece with nothing queued, and a
+		// millisecond); the sender's core's first datagram out, the receiver's last in (the cores keep up with the links
+		// at these rates). The all-reduces whole (in slices, a step's values are another sum: the slices' check below)
+		const double bits = (FakeNetwork::bundle_bytes + 50.0 * sizeof(MsgHeader)) * 8, down = o.net.down_mbit * 1e6;
+		SimulateOptions w = o, b = o;
+		w.set.slices_save_ms = b.set.slices_save_ms = 1e9;
+		b.net.up_mbit = 2;
+		const GroundTruth::OracleTimes tw = times(w), v = times(b);
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 		const int per_shard = (sim->layout.N + sim->layout.S - 1) / sim->layout.S, per_stage = (sim->layout.N + sim->layout.G - 1) / sim->layout.G;
 		// a chunk of 8 tokens: its input, and the partial sums of its all-reduces, the head's included
 		const double values = ((double)o.host.model.hidden_bytes + (o.host.model.allreduces + 1.0) * (o.P - 1) * o.host.model.partial_bytes) * 8;
-		const double burst = ((o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) + per_stage * (values + sizeof(MsgHeader))) * 8;
+		const double step_values = per_stage * (values + sizeof(MsgHeader)), piece = sim->link.datagram_max + sizeof(MsgHeader);
 		auto trip = [&](double mbit) {
-			return four_links(mbit) + sim->host.device.core.out + sim->host.device.core.in + (uint64_t)(2 * burst / (mbit * 1e6) * 1e9);
+			const double up = mbit * 1e6;
+			const uint64_t cores = sim->host.device.core.out + sim->host.device.core.in;
+			auto cross = [&](double b) { return s_ns((o.net.delay_ms + 2 * o.net.jitter_ms) / 1e3 + (b / up + b / down)) + cores; };
+			Link l = sim->link;
+			l.up_mbit = mbit;
+			const double bulk_up = up / 8e3 + piece;
+			const double bulk_down = std::max<double>(l.burst_pieces(), (double)(2 * cross(piece * 8) + ms_ns(1)) / (double)l.down_ns((uint64_t)l.datagram_max)) * piece;
+			return cross(bits) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
 		};
-		CHECK(t.trip == trip(o.net.rate_mbit) && v.trip == trip(2), std::format("a datagram's trip: {:.3f} s, four links behind a bundle of pieces and {:.1f} MB on each of two links; "
-			 "at 2 Mbit {:.2f} s", t.trip / 1e9, burst / 8e6, v.trip / 1e9));
+		CHECK(tw.trip == trip(o.net.up_mbit) && v.trip == trip(2), std::format("a datagram's trip: {:.3f} s ({:.3f} s expected), the links up and down behind a bundle of "
+			 "pieces, a step's values and the bulk pieces let go; at 2 Mbit up {:.3f} s ({:.3f})", tw.trip / 1e9, trip(o.net.up_mbit) / 1e9, v.trip / 1e9, trip(2) / 1e9));
 		// a heal, followed: a record within a period, a question again after ask_after_ms, a coordinator's poll a
 		// period before its decision, each up to a tick late, and three trips; a coordinator's picture of a node:
 		// a period, a tick and four trips (the old fixed windows: 2.6 s and 1.1 s)
 		CHECK(t.heal == (uint64_t)((2 * o.set.poll_ms + o.set.ask_after_ms + 3 * o.set.tick_ms) * ms) + 3 * t.trip &&
-			      t.picture == (uint64_t)((o.set.poll_ms + o.set.tick_ms) * ms) + 4 * t.trip && v.heal - t.heal == 3 * (v.trip - t.trip) &&
-			      v.picture - t.picture == 4 * (v.trip - t.trip),
-		      std::format("a heal followed within {:.4f} s ({:.4f} s at 2 Mbit), a picture out of date by {:.4f} s at most "
+			      t.picture == (uint64_t)((o.set.poll_ms + o.set.tick_ms) * ms) + 4 * t.trip && v.heal - tw.heal == 3 * (v.trip - tw.trip) &&
+			      v.picture - tw.picture == 4 * (v.trip - tw.trip),
+		      std::format("a heal followed within {:.4f} s ({:.4f} s at 2 Mbit up), a picture out of date by {:.4f} s at most "
 			 "({:.4f} s)", t.heal / 1e9, v.heal / 1e9, t.picture / 1e9, v.picture / 1e9));
 		// a request once: its prompt's three chunks of 8 and the stages, each a chunk's step; each token
-		// through every stage; behind its 21 checkpoints' copies on two links (none in the prompt before its last
-		// step: one every checkpoint_every chunks, 8)
+		// through every stage; behind its 21 checkpoints' copies on a link up and a link down (none in the prompt before
+		// its last step: one every checkpoint_every chunks, 8)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
 		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
 		const uint64_t ckpts = (M - 1) / o.set.checkpoint_every + 1 + o.n_gen / o.set.checkpoint_every;
 		CHECK(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +
-					ckpts * (uint64_t)(2 * copies / (o.net.rate_mbit * 1e6) * 1e9),
+					ckpts * s_ns(copies / (o.net.up_mbit * 1e6) + copies / down),
 		      std::format("a request computed once: {:.1f} s ({} chunks, {} tokens, {} stages), {} checkpoints' copies {:.2f} s each",
-			 t.pass / 1e9, M, o.n_gen, o.G, ckpts, 2 * copies / (o.net.rate_mbit * 1e6)));
+			 t.pass / 1e9, M, o.n_gen, o.G, ckpts, copies / (o.net.up_mbit * 1e6) + copies / down));
 	}
-	{	// all-reduces in slices where they save time (allreduce_in_slices): with three shards a stage and three nodes
-		// on some, none (a pushing node's link up would take more than a node's link down saves), so the times are those of
-		// the partial sums whole; with sixteen, a token's step and a chunk's are shorter in slices (a partial sum's
-		// 46/16 on a pushing node's link up, not 15 on a node's link down), though each all-reduce takes a trip more
+	{	// all-reduces in slices where they save time (allreduce_in_slices): with three shards a stage, a node's partial
+		// sums go whole to its group's two other nodes, a token's (8 KB: 28 ms, in slices 47 ms) and a chunk's of 8
+		// tokens (64 KB: 76 ms, in slices 79 ms: what slices save on its link up is less than the trip more), so both
+		// steps are as whole; with sixteen, a token's step and a chunk's are shorter in slices, though each all-reduce
+		// takes a trip more
 		SimulateOptions a = o, c = o, d = o;
 		a.set.slices_save_ms = d.set.slices_save_ms = 1e9;	// whole: no saving reaches it
 		c.P = d.P = 16;
 		const GroundTruth::OracleTimes ta = times(a), tc = times(c), td = times(d);
-		CHECK(t.decode == ta.decode && t.step == ta.step && t.pulls == ta.pulls && tc.decode < td.decode && tc.step < td.step, std::format("all-reduces in slices: with 3 shards a stage none (a token's step {:.3f} s, whole {:.3f} s); with 16, a token's "
-			 "step {:.3f} s (whole {:.3f} s), a chunk's {:.3f} s ({:.3f} s)", t.decode / 1e9, ta.decode / 1e9, tc.decode / 1e9, td.decode / 1e9,
-			 tc.step / 1e9, td.step / 1e9));
+		CHECK(t.decode == ta.decode && t.step == ta.step && tc.decode < td.decode && tc.step < td.step, std::format("all-reduces in slices: with 3 shards a stage a token's "
+			 "step {:.3f} s (whole {:.3f} s), a chunk's {:.3f} s ({:.3f} s); with 16, a token's step {:.3f} s (whole {:.3f} s), a chunk's {:.3f} s ({:.3f} s)",
+			 t.decode / 1e9, ta.decode / 1e9, t.step / 1e9, ta.step / 1e9, tc.decode / 1e9, td.decode / 1e9, tc.step / 1e9, td.step / 1e9));
 	}
 	{	// one-way faults: node 0's datagrams get only to node 1, node 1's get to every node but 0, and the
 		// coordinator's to node 2 only, node 2's not to the coordinator. The coordinator is request 1's, on its device (a cut is of

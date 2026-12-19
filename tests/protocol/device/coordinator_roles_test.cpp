@@ -10,7 +10,7 @@ using namespace protocol;
 // request it holds no coordinator of, nowhere; one the node asks to end goes (steps down), logged, the node not told back
 TEST(coordinator_roles)
 {
-	const Layout layout = ring_layout(2, 2, 8, 2, 0);
+	const Layout layout = ring_layout(2, 2, 8, 2);
 	const Settings set = settings_for_tests();
 	Cap net;
 	std::vector<uint32_t> ended;

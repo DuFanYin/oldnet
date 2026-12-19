@@ -32,7 +32,7 @@ std::vector<int> relays_to(const Layout &layout, const Settings &set, int self, 
 	std::vector<int> out = ask_order(
 		std::move(can), layout.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).both_ways(set, now); },
 		[&](int x) { return (fresh && x == to.through) || (hears && hears(x)) ? 2 : layout.neighbours(shard(n), shard(x)) ? 1 : 0; },
-		[&](int x) { return layout.same_rack(self, x); }, [](int) { return false; });
+		[](int) { return false; });
 	if ((int)out.size() > most)
 		out.resize(std::max(most, 0));
 	return out;

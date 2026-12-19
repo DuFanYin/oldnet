@@ -44,9 +44,6 @@ struct NodeNetwork {
 	// longer than the connection's timeout)
 	virtual void send(int to, Msg &&m) = 0;
 	virtual void datagram(int to, Msg &&m) = 0;	// may be lost, doubled, late (UDP)
-	// to the nodes on the shards of stage g (UDP; its group): a stage's partial sums to the stage, the head's to the
-	// last stage, the head's input to the other stages
-	virtual void multicast(Msg &&m, int g) = 0;
 	// several datagrams one after another (a value's pieces, made): each as datagram sends it, which is what this
 	// does unless the NodeNetwork takes them together (the simulation does)
 	virtual void datagrams_to(int to, std::vector<Msg> &&ms)
@@ -54,15 +51,10 @@ struct NodeNetwork {
 		for (Msg &m : ms)
 			datagram(to, std::move(m));
 	}
-	// a value's datagrams described (PieceRun: its bytes read in place), to node `to` or to stage g's group: made
-	// (PieceRun::msgs) and sent as datagrams_to and multicast send them, unless the NodeNetwork sends them as they
-	// are (the runtime does) or takes them together (the simulation does)
+	// a value's datagrams described (PieceRun: its bytes read in place), to node `to`: made (PieceRun::msgs) and sent as
+	// datagrams_to sends them, unless the NodeNetwork sends them as they are (the runtime does) or takes them together
+	// (the simulation does)
 	virtual void pieces_to(int to, const PieceRun &r) { datagrams_to(to, r.msgs()); }
-	virtual void pieces_multicast(const PieceRun &r, int g)
-	{
-		for (Msg &m : r.msgs())
-			multicast(std::move(m), g);
-	}
 	// Node::woken is to be called at time t (or later), for datagrams that wait for the node's link up or a decision
 	// that waits for that time. Without it they go, and are taken, at the node's ticks alone.
 	virtual void wake_at(uint64_t /*t*/) {}
@@ -174,7 +166,7 @@ inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
 {
 	return (size_t)(store > 1 ? store : 1) * checkpoint_most;
 }
-// A pushing node keeps the bytes of at most this many of its checkpoints for its copies at once
+// A node keeps the bytes of at most this many of its checkpoints for its copies at once
 // (CheckpointReplication::copy_begins).
 constexpr int checkpoints_given_most = 2;
 struct NodeStorage {

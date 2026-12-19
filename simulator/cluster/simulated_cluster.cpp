@@ -326,18 +326,6 @@ void SimulatedCluster::net_changed(bool heal)
 		last_fault = now;
 }
 
-std::vector<int> SimulatedCluster::group(int n, int g) const
-{
-	std::vector<int> to;
-	for (int x = 0; x < layout.N; x++) {
-		const SimulatedNode &nd = nodes[x];
-		if (x != n && alive(x) && nd.protocol->assignment().shard() >= 0 && layout.stage(nd.protocol->assignment().shard()) == g &&
-		    layout.multicast_reaches(n, x))
-			to.push_back(x);
-	}
-	return to;
-}
-
 // What the node sends goes to the network when its core has sent the first datagram of it (Machine::sends): later, as
 // Machine::later_for has it (held while the node is stopped, as the runtime's endpoint holds what it releases later)
 void SimulatedCluster::FakeNodeIo::send(int to, Msg &&m)
@@ -385,28 +373,6 @@ void SimulatedCluster::FakeNodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
 		sim.net.send_datagrams(id, to, std::move(ms));
 	else
 		sim.nodes[id].later_for(t - sim.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
-}
-
-// the switch copies it to the stage's group as that is when the datagram has left
-void SimulatedCluster::FakeNodeIo::multicast(Msg &&m, int g)
-{
-	const uint64_t t = sim.nodes[id].sends(1);
-	if (t <= sim.now)
-		sim.net.multicast(id, sim.group(id, g), std::move(m));
-	else
-		sim.nodes[id].later_for(t - sim.now, [this, g, m = std::move(m)]() mutable { sim.net.multicast(id, sim.group(id, g), std::move(m)); });
-}
-
-void SimulatedCluster::FakeNodeIo::pieces_multicast(const PieceRun &r, int g)
-{
-	std::vector<Msg> ms = r.msgs();
-	if (ms.empty() || sim.nodes[id].power != Power::up)
-		return;
-	const uint64_t t = sim.nodes[id].sends(ms.size());
-	if (t <= sim.now)
-		sim.net.multicasts(id, sim.group(id, g), std::move(ms));
-	else
-		sim.nodes[id].later_for(t - sim.now, [this, g, ms = std::move(ms)]() mutable { sim.net.multicasts(id, sim.group(id, g), std::move(ms)); });
 }
 
 // the node is woken when its protocol asks (its link up free, as it reckons, or a decision's time: Node::woken;
@@ -512,20 +478,6 @@ void SimulatedCluster::resume(int n)
 	for (auto &fn : r)
 		fn();
 	nd.drain_core();	// what waited for its core when it stopped
-	net_changed();
-}
-
-void SimulatedCluster::set_rack_down(int d, bool down)
-{
-	net.set_rack_down(d, down);
-	fault();
-	net_changed();
-}
-
-void SimulatedCluster::set_core(bool down)
-{
-	net.set_core(down);
-	fault();
 	net_changed();
 }
 

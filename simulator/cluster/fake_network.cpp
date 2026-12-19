@@ -1,10 +1,9 @@
 // The simulation's fake network (fake_network.h): who can reach whom, a message's latency, connections as the runtime
 // has them, their segments lost and resent, datagrams dropped, shard fetches sharing the links they cross; its
-// faults: switches down, cuts.
+// faults: cuts.
 #include "simulator/cluster/fake_network.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <format>
 #include <utility>
@@ -26,6 +25,31 @@ Rng &FakeNetwork::net_rng(int endpoint)
 	while ((int)rng_net.size() <= endpoint)
 		rng_net.emplace_back(mix64(seed, 0x6e65740000ULL + rng_net.size()));
 	return rng_net[endpoint];
+}
+
+Rng &FakeNetwork::loss_rng(int endpoint)
+{
+	while ((int)rng_loss.size() <= endpoint)
+		rng_loss.emplace_back(mix64(seed, 0x6c6f730000ULL + rng_loss.size()));
+	return rng_loss[endpoint];
+}
+
+// Gilbert's model of a link up losing packets in runs: in the bad state every packet is lost, in the good one none; the
+// bad state left after each packet at 1 / burst (runs of burst packets on average), entered at loss / (1 - loss) of
+// that (loss of all packets, on average)
+bool FakeNetwork::lost(int from)
+{
+	if (cfg.loss <= 0)
+		return false;
+	Rng &r = loss_rng(from);
+	if (cfg.burst <= 1)
+		return r.uniform() < cfg.loss;
+	if ((int)bad.size() <= from)
+		bad.resize((size_t)from + 1, 0);
+	const bool was = bad[(size_t)from] != 0;
+	const double leave = 1 / cfg.burst, enter = std::min(1.0, cfg.loss / (1 - cfg.loss) * leave);
+	bad[(size_t)from] = r.uniform() < (was ? 1 - leave : enter);
+	return was;
 }
 
 Rng &FakeNetwork::tcp_rng(int endpoint)
@@ -65,13 +89,16 @@ uint64_t FakeNetwork::tcp_repair(int a, int b, size_t n)
 	Rng &r = tcp_rng(a);
 	bool any = false;
 	for (int &l : lost) {
-		while (l < 10 && r.uniform() < cfg.loss)	// the 10th time it would have been reset
-			l++;
+		if (this->lost(a)) {	// its link up loses it; each resend lost on its own
+			l = 1;
+			while (l < 10 && r.uniform() < cfg.loss)	// the 10th time it would have been reset
+				l++;
+		}
 		any |= l > 0;
 	}
 	if (!any)
 		return 0;
-	const uint64_t seg = (uint64_t)(cfg.mtu * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
+	const uint64_t seg = (uint64_t)(cfg.mtu * 8.0 / (std::min(cfg.up_mbit, cfg.down_mbit) * 1e6) * 1e9);
 	const uint64_t rtt = 2 * latency(a, b, 0);
 	return tcp_late(lost, seg, rtt, std::max<uint64_t>(200000000ULL, 3 * rtt));
 }
@@ -93,11 +120,6 @@ bool FakeNetwork::path(int a, int b) const
 {
 	if (device(a) == device(b))	// a device's two endpoints: within the device
 		return true;
-	const int la = layout.rack_of(a), lb = layout.rack_of(b);
-	if (racks_down.count(la) || racks_down.count(lb))
-		return false;
-	if (la != lb && core_down)
-		return false;
 	const int da = device(a), db = device(b);	// a cut is of devices: a node's number stands for its coordinator too
 	for (const auto &[k, c] : cuts) {
 		const bool aa = c.a.count(da), ab = c.a.count(db);
@@ -191,51 +213,47 @@ std::vector<std::vector<uint64_t>> FakeNetwork::reach_sets() const
 	return out;
 }
 
-uint64_t FakeNetwork::latency(int a, int b, size_t n) const
+uint64_t FakeNetwork::latency(int, int, size_t n) const
 {
-	const int hops = layout.rack_of(a) == layout.rack_of(b) ? 2 : 4;
-	const double per = cfg.delay_ms * 1e6 + (sizeof(MsgHeader) + n) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9;
-	return (uint64_t)(hops * per);
-}
-
-// The links queue, a message whole (store-and-forward). The sender's link up serves its messages in the
-// order they are sent, so it is taken when one is sent; a multicast leaves it once (mc_out). Then the
-// link's delay to the access switch, and across the core its two links (at the core's rate, not queued). The receiver's link down is taken when the message
-// gets to the receiver's switch (via_switch: an event at that time), so that it serves messages in the
-// order they come there, as a switch serves a port. Taken when a message is sent, a small message behind a
-// long queue on its sender's link up would hold the receiver's link, idle, for every message that came to
-// the switch after it was sent and before it got there: 654 ms with 1024 nodes, behind 20 checkpoint
-// copies, which made a stage's all-reduces late and nodes push to the late.
-uint64_t FakeNetwork::to_switch(int a, int b, size_t n, uint64_t t0)
-{
-	const int hops = layout.rack_of(a) == layout.rack_of(b) ? 2 : 4;
 	const double bits = (sizeof(MsgHeader) + n) * 8.0;
-	const uint64_t ser = (uint64_t)(bits / (cfg.rate_mbit * 1e6) * 1e9), core = (uint64_t)(bits / (cfg.core_mbit * 1e6) * 1e9);
-	const uint64_t delay = (uint64_t)(cfg.delay_ms * 1e6);
-	uint64_t t = mc_out;
-	if (!t) {
-		uint64_t &up = up_free[device(a)];
-		t = std::max(t0, up) + ser;	// out of the sender's link up
-		up = t;
-	}
-	return t + delay + (hops == 4 ? 2 * (core + delay) : 0);	// to the receiver's switch
+	return (uint64_t)(bits / (cfg.up_mbit * 1e6) * 1e9 + cfg.delay_ms * 1e6 + bits / (cfg.down_mbit * 1e6) * 1e9);
 }
 
-void FakeNetwork::via_switch(uint64_t t, std::function<void(uint64_t)> fn)
+// The links queue, a message whole (store-and-forward). The sender's link up serves its messages in the order they
+// are sent, so it is taken when one is sent; then the network's delay to the receiver's link down. That is taken when
+// the message gets to it (at_down: an event at that time), so that it serves messages in the order they come there, as
+// the receiver's access link does. Taken when a message is sent, a small message behind a long queue on its sender's
+// link up would hold the receiver's link, idle, for every message that came to it after it was sent and before it got
+// there: 654 ms with 1024 nodes, behind 20 checkpoint copies, which made a stage's all-reduces late and nodes push to
+// the late.
+uint64_t FakeNetwork::across(int a, size_t n, uint64_t t0)
+{
+	const uint64_t ser = (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.up_mbit * 1e6) * 1e9);
+	uint64_t &up = up_free[device(a)];
+	up = std::max(t0, up) + ser;	// out of the sender's link up
+	return up + (uint64_t)(cfg.delay_ms * 1e6);
+}
+
+uint64_t FakeNetwork::jitter(Rng &r) const
+{
+	return cfg.jitter_ms > 0 ? (uint64_t)(2 * cfg.jitter_ms * 1e6 * r.uniform()) : 0;
+}
+
+void FakeNetwork::at_down(uint64_t t, std::function<void(uint64_t)> fn)
 {
 	scheduler.at(t, [this, fn = std::move(fn)] { fn(scheduler.now); });
 }
 
 uint64_t FakeNetwork::down(int b, size_t n, uint64_t t)
 {
-	const uint64_t ser = (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
+	const uint64_t ser = (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.down_mbit * 1e6) * 1e9);
 	uint64_t &busy = down_free[device(b)];
 	busy = std::max(t, busy) + ser;		// out of the receiver's link down
-	return busy + (uint64_t)(cfg.delay_ms * 1e6);
+	return busy;
 }
 
-// a connection's message at the receiver's switch: when it arrives, in order after the one before it
-void FakeNetwork::reliable_at_switch(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t)
+// a connection's message at the receiver's link down: when it arrives, in order after the one before it
+void FakeNetwork::reliable_at_down(std::pair<int, int> k, uint64_t generation, uint64_t seq, uint64_t t)
 {
 	auto it = conns.find(k);
 	if (it == conns.end() || it->second.generation != generation || it->second.state != ConnState::up)
@@ -246,7 +264,7 @@ void FakeNetwork::reliable_at_switch(std::pair<int, int> k, uint64_t generation,
 			continue;
 		if (o.t != FakeConn::in_transit)	// its path broke on the way: it waits for the heal
 			return;
-		o.t = std::max(down(k.second, o.m.data.size(), t) + o.repair, c.last) + o.jitter;
+		o.t = std::max(down(k.second, o.m.data.size(), t) + o.repair, c.last);
 		c.last = o.t;
 		if (&o == &c.q.front() && !c.pumping) {
 			c.pumping = true;
@@ -356,11 +374,10 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	o.seq = ++c.seq;
 	if (!c.broken && conn(from, to) && hosts.life_of(to) == c.peer) {
 		o.t = FakeConn::in_transit;
-		if (cfg.jitter > 0)
-			o.jitter = (uint64_t)(latency(from, to, o.m.data.size()) * cfg.jitter * r.uniform());
+		const uint64_t j = jitter(r);
 		o.repair = tcp_repair(from, to, o.m.data.size());
-		c.at_switch = std::max(to_switch(from, to, o.m.data.size(), scheduler.now), c.at_switch);
-		via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
+		c.at_down = std::max(across(from, o.m.data.size(), scheduler.now) + j, c.at_down);
+		at_down(c.at_down, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_down(k, g, s, t); });
 	}
 }
 
@@ -387,7 +404,7 @@ void FakeNetwork::send_datagrams(int from, int to, std::vector<Msg> &&ms)
 }
 
 // datagrams that go together (one alone, or a bundle of pieces): each lost when one of its IP packets is (its UDP
-// and our headers, in fragments of mtu - 20 bytes); the others through the network as one, handed in order, and
+// and our headers, in fragments of mtu - 20 bytes: lost); the others through the network as one, handed in order, and
 // not before the datagrams sent before them from the one endpoint to the other (path_last)
 void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 {
@@ -395,9 +412,11 @@ void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 	std::vector<Msg> kept;
 	size_t n = 0;
 	for (Msg &m : ms) {
-		const double k = std::ceil((8.0 + sizeof(MsgHeader) + m.data.size()) / (cfg.mtu - 20));
-		const double p = k <= 1 ? cfg.loss : 1 - std::pow(1 - cfg.loss, k);
-		if (!reachable(from, to) || (cfg.loss > 0 && r.uniform() < p)) {
+		const size_t k = (8 + sizeof(MsgHeader) + m.data.size() + cfg.mtu - 21) / (size_t)(cfg.mtu - 20);
+		bool gone = !reachable(from, to);
+		for (size_t i = 0; i < k && reachable(from, to); i++)	// every fragment leaves its link up
+			gone = lost(from) || gone;
+		if (gone) {
 			dropped++;
 			continue;
 		}
@@ -406,15 +425,13 @@ void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 	}
 	if (kept.empty())
 		return;
-	// drawn now, in this order, whenever it gets to the receiver's switch
+	// drawn now, in this order, whenever it gets to the receiver's link down
 	const uint64_t lat = latency(from, to, n);
-	const uint64_t jitter = cfg.jitter > 0 ? (uint64_t)(lat * cfg.jitter * r.uniform()) : 0;
+	const uint64_t j = jitter(r);
 	const bool twice = cfg.dup > 0 && r.uniform() < cfg.dup;	// delivered twice
 	const uint64_t again = twice ? (uint64_t)(lat * r.uniform()) : 0;
 	const uint64_t late = cfg.late > 0 && r.uniform() < cfg.late ? (uint64_t)(cfg.late_s * 1e9 * r.uniform()) : 0;	// long late
-	auto go = [this, from, to, jitter, twice, again, late](uint64_t t, std::vector<Msg> &&ms) {	// t: when it arrives
-		uint64_t &last = path_last[{ from, to }];
-		t = last = std::max(t + jitter, last);	// not before what was sent before it on the path
+	auto go = [this, from, to, twice, again, late](uint64_t t, std::vector<Msg> &&ms) {	// t: when it arrives
 		if (twice)
 			scheduler.at(t + again, [this, from, to, m2 = std::vector<Msg>(ms)]() mutable {
 				for (Msg &m : m2)
@@ -431,7 +448,9 @@ void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 					dropped++;
 		});
 	};
-	via_switch(to_switch(from, to, n, scheduler.now), [this, to, n, go, ms = std::move(kept)](uint64_t t) mutable { go(down(to, n, t), std::move(ms)); });
+	uint64_t &last = path_last[{ from, to }];	// at the link down not before what was sent before it on the path
+	last = std::max(across(from, n, scheduler.now) + j, last);
+	at_down(last, [this, to, n, go, ms = std::move(kept)](uint64_t t) mutable { go(down(to, n, t), std::move(ms)); });
 }
 
 // A connection being made: made if the two can reach each other and the receiver's process has started
@@ -465,14 +484,13 @@ void FakeNetwork::retime(FakeConn &c, int from, int to, bool handshake)
 	c.pumping = false;
 	const uint64_t t0 = scheduler.now + (handshake ? 2 * latency(from, to, 0) : 0);
 	c.last = 0;
-	c.at_switch = 0;	// each taken by the receiver's link down when it gets to the switch (the first then pumped)
+	c.at_down = 0;	// each taken by the receiver's link down when it gets there (the first then pumped)
 	const auto k = std::make_pair(from, to);
 	for (FakeConn::MsgInTransit &o : c.q) {
 		o.t = FakeConn::in_transit;
-		o.jitter = 0;
 		o.repair = tcp_repair(from, to, o.m.data.size());
-		c.at_switch = std::max(to_switch(from, to, o.m.data.size(), t0), c.at_switch);
-		via_switch(c.at_switch, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_switch(k, g, s, t); });
+		c.at_down = std::max(across(from, o.m.data.size(), t0), c.at_down);
+		at_down(c.at_down, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_down(k, g, s, t); });
 	}
 }
 
@@ -495,7 +513,7 @@ void FakeNetwork::pump(std::pair<int, int> k, uint64_t generation)
 	}
 	Msg m = std::move(c.q.front().m);
 	c.q.pop_front();
-	if (!c.q.empty() && c.q.front().t && c.q.front().t != FakeConn::in_transit) {	// in flight: pumped when it gets to the switch
+	if (!c.q.empty() && c.q.front().t && c.q.front().t != FakeConn::in_transit) {	// in flight: pumped when it gets to the link down
 		c.pumping = true;
 		scheduler.at(std::max(scheduler.now, c.q.front().t), [this, k, generation] { pump(k, generation); });
 	}
@@ -641,15 +659,9 @@ void FakeNetwork::reflow()
 		} else
 			++it;
 	}
-	// the links each fetch crosses: the sender's up, the receiver's down, the switches' to the core
+	// the links each fetch crosses: the sender's up, the receiver's down
 	auto links = [&](const FakeShardFetch &t) {
-		std::vector<std::pair<int, double>> l = { { 4 * t.from, cfg.rate_mbit }, { 4 * t.to + 1, cfg.rate_mbit } };
-		const int la = layout.rack_of(t.from), lb = layout.rack_of(t.to);
-		if (la != lb) {
-			l.push_back({ 4 * (layout.N + la) + 2, cfg.core_mbit });
-			l.push_back({ 4 * (layout.N + lb) + 3, cfg.core_mbit });
-		}
-		return l;
+		return std::vector<std::pair<int, double>>{ { 2 * device(t.from), cfg.up_mbit }, { 2 * device(t.to) + 1, cfg.down_mbit } };
 	};
 	std::map<int, int> on;
 	for (auto &[k, t] : transfers)
@@ -688,31 +700,6 @@ void FakeNetwork::wanted_changed()
 		}
 }
 
-void FakeNetwork::multicast(int from, const std::vector<int> &group, Msg &&m)
-{
-	uint64_t &up = up_free[device(from)];	// the switch copies it: it leaves the sender's link up once
-	up = std::max(scheduler.now, up) + (uint64_t)((sizeof(MsgHeader) + m.data.size()) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
-	mc_out = up;
-	for (int n : group)
-		send(from, n, Msg(m), false);
-	mc_out = 0;
-}
-
-// a value's pieces: in bundles (next_bundle, as send_datagrams), each leaving the sender's link up once
-void FakeNetwork::multicasts(int from, const std::vector<int> &group, std::vector<Msg> &&ms)
-{
-	for (size_t i = 0; i < ms.size();) {
-		size_t bytes;
-		const std::vector<Msg> b = next_bundle(ms, i, bytes);
-		uint64_t &up = up_free[device(from)];	// the switch copies it: it leaves the sender's link up once
-		up = std::max(scheduler.now, up) + (uint64_t)((b.size() * sizeof(MsgHeader) + bytes) * 8.0 / (cfg.rate_mbit * 1e6) * 1e9);
-		mc_out = up;
-		for (int n : group)
-			datagrams_go(from, n, std::vector<Msg>(b));
-		mc_out = 0;
-	}
-}
-
 void FakeNetwork::process_ended(int n)
 {
 	for (auto it = conns.begin(); it != conns.end();)	// its connections go with it, and what they held
@@ -721,21 +708,6 @@ void FakeNetwork::process_ended(int n)
 			it = conns.erase(it);
 		} else
 			++it;
-}
-
-void FakeNetwork::set_rack_down(int d, bool down)
-{
-	if (down)
-		racks_down.insert(d);
-	else
-		racks_down.erase(d);
-	hosts.log("simulation: rack " + std::to_string(d) + "'s access switch " + (down ? "down" : "up"));
-}
-
-void FakeNetwork::set_core(bool down)
-{
-	core_down = down;
-	hosts.log(std::string("simulation: core switch ") + (down ? "down" : "up"));
 }
 
 int FakeNetwork::add_cut(std::set<int> a, std::set<int> b, bool oneway)

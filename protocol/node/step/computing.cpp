@@ -39,11 +39,10 @@ static void head_input_missing(const StepRequest &c, const NodeContext &node, st
 // worked out only there.
 static void next_input_missing(const StepRequest &c, const NodeContext &node, std::vector<ValueName> &out)
 {
-	const int g = node.layout.stage(node.shard);
 	const int32_t i = works_from(c) + 1;
-	if (g > 0) {
-		if ((c.shape.last() < 0 || i <= c.shape.last()) && !c.values.has(ValueName{ v_hidden, 0, g - 1, i }))
-			out.push_back(ValueName{ v_hidden, 0, g - 1, i });
+	if (const std::optional<ValueName> in = node.roles().handed_in(i)) {
+		if ((c.shape.last() < 0 || i <= c.shape.last()) && !c.values.has(*in))
+			out.push_back(*in);
 		return;
 	}
 	if (!c.shape.has_request())
@@ -62,11 +61,12 @@ static void next_input_missing(const StepRequest &c, const NodeContext &node, st
 
 // Step i's tokens on stage g, as a node with no KV cache tells them: the request's, or those of the step's input here
 // (0: neither here yet)
-static int step_tokens(const StepRequest &c, int g, int32_t i)
+static int step_tokens(const StepRequest &c, const ValueRoles &r, int32_t i)
 {
 	if (c.shape.has_request())
 		return c.shape.T(i);
-	const Value *in = g > 0 ? c.values.of(ValueName{ v_hidden, 0, g - 1, i }) : nullptr;
+	const std::optional<ValueName> n = r.handed_in(i);
+	const Value *in = n ? c.values.of(*n) : nullptr;
 	return in ? in->T : 0;
 }
 
@@ -88,7 +88,7 @@ void Computing::first_step_missing(const StepRequest &c, std::vector<ValueName> 
 		return;
 	next_input_missing(c, node, out);
 	const int g = node.layout.stage(node.shard);
-	const int T = step_tokens(c, g, i);
+	const int T = step_tokens(c, node.roles(), i);
 	if (T == 0)
 		return;
 	const uint8_t slice = in_slices(g, 0, T) ? (uint8_t)(node.layout.rank(node.shard) + 1) : 0;
@@ -186,7 +186,7 @@ bool Computing::takes(const StepRequest &c, const ValueName &n, const Msg &m) co
 	const int next_allreduce = c.computing.on() ? c.computing.next_allreduce() : 0;
 	if (n.step == next && n.allreduce < allreduces_done)	// that all-reduce has its sum here
 		return false;
-	if (r.order(n) < 0)	// not pushed when made (a sum whole): it comes only when pulled
+	if (r.order(n) < 0)	// a sum whole: it stands for all of its all-reduce
 		return true;
 	if (const std::optional<ValueName> s = r.sum_for(n); s && c.values.has(*s))
 		return false;
@@ -300,7 +300,8 @@ bool Computing::job_from_input(StepRequest &c, int g, int32_t i, StepJob &j, Nex
 		next = Next::wait;
 		return false;
 	}
-	const Value v = c.values.take(ValueName{ v_hidden, 0, g - 1, i });	// used: the nodes that made it keep it
+	const ValueRoles r = node.roles();
+	const Value v = c.values.take(*r.handed_in(i));	// used: the nodes that made it keep it
 	if (v.pos != c.kv_cache.n_past() || !hidden_of(v.data, v.T, j.tokens, &j.hidden)) {	// logged once: gone, to be pulled again
 		log.logf("WRONG: request {} step {}: input at {}, the KV cache at {}", c.id, i, v.pos, c.kv_cache.n_past());
 		next = Next::wait;
@@ -314,7 +315,7 @@ bool Computing::job_from_input(StepRequest &c, int g, int32_t i, StepJob &j, Nex
 	j.again = v.again;
 	// a prompt's next chunk whose input is here already: its tokens (a stage with the PLE layer reads its rows ahead)
 	if (i + 1 < c.shape.M()) {
-		const Value *nx = c.values.of(ValueName{ v_hidden, 0, g - 1, i + 1 });
+		const Value *nx = c.values.of(*r.handed_in(i + 1));
 		if (nx && nx->T > 0)
 			hidden_of(nx->data, nx->T, j.next, nullptr);
 	}
@@ -431,7 +432,8 @@ size_t Computing::reduce_begin(StepRequest &c)
 
 // Segment `at` of the all-reduce being computed, its inputs all here (gathered): the bests put together here, kept (the
 // core pushes them, and the next segment follows); the partial sums or their slices given to the compute side to add
-// (the segments after it waited for meanwhile: Node::gather); the slices of the sum joined, the sum given to it
+// (the segments after it waited for meanwhile: Node::gather); the slices of the sum joined, the sum given to it, and
+// kept (pushed, to the hot standbys)
 std::optional<ValueName> Computing::reduce_segment(StepRequest &c, size_t at)
 {
 	const AllreducePlan &p = c.computing.plan();
@@ -472,9 +474,10 @@ std::optional<ValueName> Computing::reduce_segment(StepRequest &c, size_t at)
 		for (const ValueName &n : s.in)
 			slices.push_back(&c.values.at(n).data);
 		std::vector<char> whole = join_slices(slices, c.computing.own());
+		const bool fresh = c.values.try_put(*s.out, c.computing.value_made(std::vector<char>(whole), node.now())).second;
 		summed_slices(c, j);
 		cmp.allreduce_in(c.id, c.kv_cache.version(), i, j, AllreduceInput::of_sum(std::move(whole)));
-		return std::nullopt;
+		return fresh ? s.out : std::nullopt;
 	}
 	}
 	return std::nullopt;
@@ -483,7 +486,7 @@ std::optional<ValueName> Computing::reduce_segment(StepRequest &c, size_t at)
 // What the compute side added of an all-reduce of the step being computed: the output of the segment of its plan it was
 // given (StepComputation::plan), of the shape of the all-reduce being computed (it answers before it goes on). The sum of the
 // partial sums whole, of an all-reduce at or after the first without its sum, ends the all-reduce, kept in their place
-// (summed): the compute side goes on with it itself. This node's rank's slice of the sum, of the all-reduce being
+// (summed) and pushed (to the hot standbys): the compute side goes on with it itself. This node's rank's slice of the sum, of the all-reduce being
 // computed, is kept (given part of it by another node of its shard: made here whole) and pushed to the stage, and the
 // gathering goes on.
 Computing::Summed Computing::sum_out(StepRequest &c, uint32_t allreduce, std::vector<char> &&s)
@@ -500,9 +503,12 @@ Computing::Summed Computing::sum_out(StepRequest &c, uint32_t allreduce, std::ve
 		v.data = std::move(s);
 		v.pos = c.computing.pos();
 		v.T = c.computing.T();
-		c.values.try_put(n, std::move(v));	// one that came meanwhile stays
+		const bool fresh = c.values.try_put(n, std::move(v)).second;	// one that came meanwhile stays
 		summed(c, allreduce, n);
-		return Summed{};
+		Summed out;
+		if (fresh)
+			out.push = n;
+		return out;
 	}
 	c.values.drop_incoming(n);
 	Value v;

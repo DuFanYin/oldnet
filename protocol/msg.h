@@ -100,7 +100,7 @@ inline uint64_t name_key(const ValueName &n)
 // header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | again_flag | final_flag | in_turn_flag; to = at, the
 // name's slice in its top byte (at < 2^24); step. final_flag: the step's head runs (StepJob::final); again_flag: the request's
 // next step is of as many tokens (StepJob::again). Stage 0 knows both from the request, the other stages from their
-// input. in_turn_flag: the first piece of a value sent to several nodes in turn (Transport::send_in_turn); aux =
+// input. in_turn_flag: the first piece of a value sent to several nodes in turn (Pushing::send_in_turn); aux =
 // 1 + the milliseconds until all of it to this node (the rest, and its parity) will have left the sender's link
 // up. 0x4000 is heard_flag in every message sent to one endpoint (below), a value too.
 constexpr uint16_t final_flag = 0x8000;
@@ -110,7 +110,7 @@ constexpr uint16_t in_turn_flag = 0x1000;
 // Any message's flags, besides its own: the sender heard the receiver directly within the last two poll
 // periods (relay.h). Set where a message leaves for one endpoint (Transport::to, Coordinator::send) and taken
 // off where it arrives, before anything else looks at flags; a value's pieces sent to one node have it too
-// (Transport::send_pieces). A multicast does not.
+// (Transport::send_pieces).
 constexpr uint16_t heard_flag = 0x4000;
 static_assert(((final_flag | again_flag | in_turn_flag | heard_flag) & 0xfff) == 0 && (final_flag & again_flag) == 0 && ((final_flag | again_flag) & in_turn_flag) == 0 &&
 		      ((final_flag | again_flag | in_turn_flag) & heard_flag) == 0,
@@ -250,7 +250,6 @@ struct RequestStatus {
 	bool can_progress = false;		// it can progress: its KV cache's next step is not at a lost value, or with no KV cache it
 					// can have the attempt's start (Recompute: none of its shard's nodes can)
 	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::needed)
-	bool catching = false;		// it is catching up: not the one of its shard to push (catching_up, pushing_nodes.h)
 	int32_t tokens = 0;		// the generated tokens it holds, in order from the first: its coordinator's polls carry
 					// it those after (PollData::tokens)
 	bool over = false;		// the request is over at the node (its coordinator had every token: Drop), nothing else
@@ -261,9 +260,10 @@ struct RequestStatus {
 					// (Pulling::targets)
 	int32_t done_ago_ms = -1;	// how long before this was told the node finished step `done` (-1: not known, a KV
 					// cache taken after it)
-	int32_t late_ms = 0;		// how late the node is: how much later than another node of its shard it finished a
-					// step that node told, as it measured when it last told its neighbours (lateness,
-					// pushing_nodes.h)
+	int32_t for_pushing = 0;	// what the node says for pushing, which pushing alone reads: whether it is
+					// catching up, or how much later than another node of its shard it finished a
+					// step that node told, as it measured when it last told its neighbours
+					// (said_for_pushing, pushing_nodes.h)
 };
 
 // a checkpoint a node holds (Locations)
@@ -427,7 +427,7 @@ bool unpack_inner(const std::vector<char> &d, Msg &m);
 // MsgKind::value's header: the value's name; of what a step makes (a stage's input, a partial sum, a sum), the step's
 // position, tokens, final_flag and again_flag (ValueStep). aux: of a partial sum or a sum of the step the sender is computing,
 // that step's all-reduces that have their sum at the sender (0 otherwise); of the first piece of a value sent to
-// several nodes in turn (in_turn_flag: Transport::send_in_turn), the milliseconds until all of it to this node (the rest,
+// several nodes in turn (in_turn_flag: Pushing::send_in_turn), the milliseconds until all of it to this node (the rest,
 // and its parity) will have left the sender's link up. aux2: of a token, whether the last stage is known to have done
 // its step in the message's attempt; of any other value, the last stage's step in this attempt as the sender knows it.
 struct ValueHeader {

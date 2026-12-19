@@ -1,6 +1,7 @@
 #include "model/costs/layer_costs.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -16,18 +17,20 @@
 
 namespace model {
 
-ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens)
+ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, const Speeds &v)
 {
 	Hparams hp;
 	hp.load(g);
-	const Hparams hl = model_shard(hp, ShardSpec{ 0, -1, 0, -1, P, 0 }).shard_hparams;
 	ModelCosts c;
 	c.P = P;
 	c.n_ctx = n_ctx;
 	c.tokens = std::max(tokens, 1);
-	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with P > 1), as the plan of all
-	// the layers has them, and how many a step of each layer waits at
-	const StagePlan plan = stage_plan(hp, P, 0, hp.n_layer - 1);
+	c.speeds = v;
+	c.splits = choose_splits(g, P, v);
+	const Hparams hl = model_shard(hp, ShardSpec{ 0, -1, 0, -1, P, 0, c.splits }).shard_hparams;
+	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as the
+	// plan of all the layers has them, and what a chunk step of each layer waits at them
+	const StagePlan plan = stage_plan(hp, P, c.splits, 0, hp.n_layer - 1);
 	bool seen[(int)SubgraphKind::last] = {};
 	for (const Subgraph &p : plan.subgraphs) {
 		if (!p.ar || seen[(int)p.kind])
@@ -66,7 +69,7 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens)
 												      : nullptr;
 			if (!p)
 				continue;
-			const TensorRanges ranges = node_ranges(hp, name, P, k, 0, 0);
+			const TensorRanges ranges = node_ranges(hp, name, P, c.splits, k, 0, 0);
 			const uint64_t b = held_bytes(name, ti, ranges);
 			const bool routed = name.find("_exps.") != std::string::npos;
 			p->held += b;
@@ -88,7 +91,7 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens)
 	if (auto out = g.tensors.find("output.weight"); out != g.tensors.end())	// the rows of each of the S shards
 		for (int q = 0; q < S; q++) {
 			const auto [lo, hi] = head_rows(S, q, hp.n_vocab);
-			const TensorRanges ranges = node_ranges(hp, out->first, P, 0, lo, hi);
+			const TensorRanges ranges = node_ranges(hp, out->first, P, c.splits, 0, lo, hi);
 			const uint64_t b = held_bytes(out->first, out->second, ranges);
 			c.head_rows.held = std::max(c.head_rows.held, b);
 			c.head_rows.read = std::max(c.head_rows.read, b);
@@ -107,7 +110,8 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens)
 		ggml_free(ctx);
 	}
 	for (const Subgraph &p : plan.subgraphs)	// a step waits at none with one node a layer
-		c.layer[p.il].allreduces += P > 1 && p.ar ? 1 : 0;
+		if (P > 1 && p.ar)
+			c.layer[p.il].allreduce_ms += allreduce_ms(v, P, *p.ar, c.tokens);
 	auto table = [&](TableId t) {
 		auto it = g.tensors.find(table_names[t]);
 		return it == g.tensors.end() ? 0 : (uint64_t)it->second.nbytes;
@@ -115,7 +119,7 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens)
 	c.embd_table = table(tab_embd);
 	c.ple_table = table(tab_ple);
 	// a step's graphs, and the head's rows', as built (graph_sizes.h)
-	c.graphs = graph_tables(g, P, n_ctx, c.tokens);
+	c.graphs = graph_tables(g, P, c.splits, n_ctx, c.tokens);
 	c.head_graph = rows_most > 0 ? head_graph_bytes(g, rows_most) : 0;
 	return c;
 }
@@ -234,17 +238,19 @@ Stages divide_layers(const ModelCosts &c, int G, const MemoryOverhead &b, uint64
 	const int L = c.n_layer();
 	if (G < 1 || G > L)
 		throw std::runtime_error(std::format("{} stages for {} layers", G, L));
-	// a stage's measures: its node's peak, its pace at a chunk (the all-reduces its step waits at), what a chunk reads a
-	// token (a chunk skips the head: its reads left out)
+	// a stage's measures: its node's peak, its pace at a chunk (ns: the read of what a chunk reads a token, and what
+	// its step waits at the all-reduces), what a chunk reads a token (a chunk skips the head: its reads left out)
 	enum { peak, pace, read, measures };
 	std::vector<std::vector<std::vector<uint64_t>>> m(measures, std::vector<std::vector<uint64_t>>(L + 1, std::vector<uint64_t>(L + 1, 0)));
 	for (int a = 0; a < L; a++)
 		for (int e = a + 1; e <= L; e++) {
 			const StageCost s = stage_cost(c, a, e);
 			m[peak][a][e] = node_peak(s, b);
-			for (int il = a; il < e; il++)
-				m[pace][a][e] += (uint64_t)c.layer[il].allreduces;
 			m[read][a][e] = s.read - c.head_rows.read - (e == L ? c.head_mix.read : 0);
+			double ms = read_ms(c.speeds, m[read][a][e]);
+			for (int il = a; il < e; il++)
+				ms += c.layer[il].allreduce_ms;
+			m[pace][a][e] = (uint64_t)std::llround(ms * 1e6);
 		}
 	using Cost = unsigned __int128;
 	constexpr Cost none = ~(Cost)0;
@@ -286,6 +292,7 @@ Stages divide_layers(const ModelCosts &c, int G, const MemoryOverhead &b, uint64
 	limit[peak] = search(peak, false);
 	search(read, true);
 	Stages st;
+	st.splits = c.splits;
 	st.first.assign(G + 1, L);
 	for (int k = G, e = L; k > 0; k--)
 		e = st.first[k - 1] = from[k][e];

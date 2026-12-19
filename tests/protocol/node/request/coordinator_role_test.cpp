@@ -11,7 +11,7 @@ using namespace protocol;
 // request's coordinator, from the request it has
 TEST(takes_coordinator_role)
 {
-	RoleScene s(layout_first_coordinator(ring_layout(2, 2, 10, 2, 0), 1));
+	RoleScene s(layout_first_coordinator(ring_layout(2, 2, 10, 2), 1));
 	s.request(3 * S);
 	s.n->tick(3 * S + 1);
 	CHECK(s.io.begun.empty());			// alone on its shard as it knows it: it cannot be spared
@@ -32,7 +32,7 @@ TEST(takes_coordinator_role)
 // its neighbours for their records (rec_ready)
 TEST(yields_coordinator_role)
 {
-	const Layout layout = ring_layout(2, 2, 10, 2, 0);
+	const Layout layout = ring_layout(2, 2, 10, 2);
 	int second = -1;
 	for (int x = layout.S; x < layout.N; x++)
 		if (layout_place(layout, 1, x) == 1)

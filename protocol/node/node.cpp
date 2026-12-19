@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
-#include "protocol/node/delivery/pushing_nodes.h"
+#include "protocol/node/pushing/pushing_nodes.h"
 #include "protocol/succession.h"
 
 
@@ -82,7 +82,7 @@ void Node::over(NodeRequest &c, int told_by)
 	c.values.drop_values();
 	c.values.kv_cache_dropped(true, assignment_.roles());
 	drop_checkpoints(c, CheckpointRetention{});	// Drop: a request's, once its coordinator has every token
-	c.late.clear();	// pushing to the late ends
+	pushing_.request_over(c);	// pushing to the late ends
 	c.over = true;
 	log.transition("EndRequest", c.id, c.attempt);
 }
@@ -299,8 +299,8 @@ void Node::tick(uint64_t t)
 	if (log.tracing())
 		judged(now);
 	if (own_record_.tells_now()) {	// Tell, every poll period
-		for (auto &[k, c] : requests_)	// how late it is, measured now and told from now on
-			c.kv_cache.tell_late(lateness(c, assignment_.context()));
+		for (auto &[k, c] : requests_)	// what it says for pushing, measured now and told from now on
+			c.kv_cache.say_for_pushing(pushing_.to_say(c));
 		record_exchange_.tell(rec_periodic, own_record_.neighbours());
 		for (auto &[k, c] : requests_)	// a node caught up: its record has said so now
 			if (c.kv_cache.caught_up())
@@ -313,6 +313,7 @@ void Node::tick(uint64_t t)
 				log.transition("ExpireRequest", it->first, it->second.attempt);
 				drop_kv_cache(it->second);
 				drop_checkpoints(it->second, CheckpointRetention{});
+				pushing_.request_gone(it->first);
 				it = requests_.erase(it);
 			} else
 				++it;
@@ -327,8 +328,8 @@ void Node::tick(uint64_t t)
 	clock_.tick_begins();
 	coordinator_role_due();	// the coordinator's role, taken over when due (node_records.cpp)
 	transport_.pace();	// In flight: what waits for its link up (node_states.cpp), when nothing wakes it for that
-	for (auto &[r, c] : requests_)	// ... the copies a pushing node sends of its shard's checkpoints (Where)
-		pushing_.push_copies(c);
+	for (auto &[r, c] : requests_)	// ... the copies it sends of its shard's checkpoints (Where)
+		checkpoint_copies_.send(c);
 	bulk_pulling_.tick(requests_);	// ... and what comes to it in pieces, at its pace
 	for (auto &[k, c] : requests_)	// Retain: what nobody can need any more goes, on a shard or not
 		if (!c.over)
@@ -376,7 +377,7 @@ void Node::woken(uint64_t t)
 	}
 	transport_.pace();
 	for (auto &[r, c] : requests_)
-		pushing_.push_copies(c);
+		checkpoint_copies_.send(c);
 }
 
 // it waits for nothing: the step it waited in is done, or its KV cache goes or is replaced (ValueWait::wait_ends; the nodes

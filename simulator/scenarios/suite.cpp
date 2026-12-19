@@ -18,7 +18,11 @@ namespace simulator {
 // first of the nodes that can be spared in their order of succession (layout_first_coordinator), and node 17 (shard 8's
 // second) for request 3's. 40 tokens generated; the faults fall at 10 s, in the middle of them. g0: the time
 // between two tokens with no fault, 3 x 0.26 s, and each stage's step pushed back by its nodes' cores' high work
-// meanwhile (the device's core, device/core.h): its ticks, 1.7 ms, and its messages in and out, ~4 ms.
+// meanwhile (the device's core, device/core.h): its ticks, 1.7 ms, and its messages in and out, ~4 ms; and the network
+// (the default links: 20 ms one way, 20 Mbit up): each stage's two all-reduces, ~30 ms each (a node's 8 KB partial sum
+// to its tensor-parallel group's two other nodes, ~8 ms; then across and down), and its hand-on, ~40 ms (the 32 KB
+// handed on to the next stage's node, ~14 ms; then across and down), and the head's ~70 ms (its input out, its partial
+// sums back, the token to stage 0).
 struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
@@ -33,6 +37,9 @@ struct Scenario {
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the
 					// tables stage 0 reads: Layout::holds_tables), else none does
 	int coordinators = -1;		// the coordinators the requests had, all of them (a take-over: one more; -1: not predicted)
+	// ... and up to this many more: nodes that come to take the role over within a poll round of each other may both
+	// take it, one stepping down once it hears the other (protocol/succession.h), as the network's timing has it
+	int race = 0;
 };
 
 int suite(const SimulateOptions &base)
@@ -56,9 +63,9 @@ int suite(const SimulateOptions &base)
 			std::println(stderr, "--suite sets {} itself ({})", k, v);
 			return 2;
 		}
-	const double g0 = 0.802 + 0.018;
+	const double g0 = 0.802 + 0.018 + 3 * (2 * 0.03 + 0.04) + 0.07;
 	// Every 8 tokens (checkpoint_every) each shard's checkpoint goes to its storage locations: of a request of 320 tokens' prompt
-	// 2.2 MB, 1843 datagrams a copy, which its pushing node's core sends (26 us each) and each storage location's takes in (60 us), each
+	// 2.2 MB, 1843 datagrams a copy, which a node of the shard's core sends (26 us each) and each storage location's takes in (60 us), each
 	// while it computes: that token's steps are pushed back, up to g_ckpt more between two tokens
 	const double g_ckpt = 0.12;
 	// A shard lost: failure_timeout_ms (4) + the coordinator's next period (<= 1) + the shard load (15) + the request computed again to
@@ -95,7 +102,8 @@ int suite(const SimulateOptions &base)
 		// The same with checkpoints (every 8 tokens; the prompt's three chunks are steps 0-2, a checkpoint at its last,
 		// then at 10, 18 ...). A recomputation starts from the completed checkpoint, if every shard's is written on a
 		// location that is alive, else from the start; a shard lost does not go on from a checkpoint by itself. Shard 4's
-		// nodes are 4 and 13 (13 pushes its output and its checkpoints); its storage locations off the shard 2, 3, 11, 12, 20, 21.
+		// nodes are 4 and 13 (13 pushes its output; the two share its checkpoints' copies); its storage locations off the shard
+		// 2, 3, 11, 12, 20, 21.
 		// (First written with local repairs, each with a twin that left it out: the node assigned went on from its own
 		// checkpoint, a node that could not progress took one, the storage locations kept the level below the completed checkpoint, a KV cache carried its
 		// values. A recomputation from the completed checkpoint stands for them all.)
@@ -108,18 +116,20 @@ int suite(const SimulateOptions &base)
 		{ "c2 a shard lost before the last stage's first step",
 		  { "--set", "checkpoint_every=8", "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" }, 1, g0 - 0.03,
 		  g0 + 0.05 + g_ckpt, 1, "", "no recomputation: the node assigned takes the empty KV cache (every value after it is kept)" },
-		// The same prompt, 16 chunks kept, shard 4's nodes killed at 12 s, the last stage past step 20: step 0's values are
-		// gone, the node assigned at a lost value; the recomputation starts from the newest checkpoint in the prompt that
-		// every shard has written (one after every checkpoint_every chunks: X(·, 15)). The pause is between generated
-		// tokens, after it
+		// The same prompt, 16 chunks kept, shard 4's nodes killed at 19 s, the last stage past step 20 (at 18.3 s): step 0's
+		// values are gone, the node assigned at a lost value; the recomputation starts from the newest checkpoint in the
+		// prompt that every shard has written (one after every checkpoint_every chunks: X(·, 15), taken at 14.5 s and on its
+		// three storage locations 2.7 s later, 2.2 MB each at 20 Mbit; X(·, 23) is taken at 20.5 s). The pause is between
+		// generated tokens, after it
 		{ "c5 a shard lost in the prompt, the last stage well into it",
-		  { "--set", "checkpoint_every=8", "--set", "retention_chunks=16", "--prompt", "320", "--fault", "kill:4@12", "--fault", "kill:13@12" }, 2,
+		  { "--set", "checkpoint_every=8", "--set", "retention_chunks=16", "--prompt", "320", "--fault", "kill:4@19", "--fault", "kill:13@19" }, 2,
 		  g0 - 0.03, g0 + 0.05 + g_ckpt, 1, "no location", "one recomputation, from a checkpoint in the prompt" },
 		{ "c5o the same without checkpoints in the prompt",
 		  { "--set", "checkpoint_every=8", "--set", "retention_chunks=16", "--set", "prompt_checkpoints=0", "--prompt", "320", "--fault",
-		    "kill:4@12", "--fault", "kill:13@12" },
+		    "kill:4@19", "--fault", "kill:13@19" },
 		  2, g0 - 0.03, g0 + 0.05 + g_ckpt, 1, "no location", "one recomputation, from the start" },
-		// node 13's messages to the storage locations lost from 19 s to 28.5 s: X(4, 26) is held by 4 and 13 alone, and is the
+		// nodes 4 and 13's messages to the storage locations lost from 19 s to 28.5 s (the two share the copies of shard 4's
+		// checkpoints, each sending to half the locations): X(4, 26) is held by 4 and 13 alone, and is the
 		// completed checkpoint once they say it is written; then both are killed. The completed checkpoint only rises: nobody
 		// holds it, and the recomputation starts from the start (the storage locations' X(4, 18), below it, they let go). The token in
 		// flight at the kill waits for shard 4's rows of the head; the recomputation comes in the node assigned's load,
@@ -127,16 +137,20 @@ int suite(const SimulateOptions &base)
 		// kill to the first after the request is computed again, the load (19.5 s from the kill) and some 30 steps after
 		// it, stage 0 ahead by steps_in_flight meanwhile.
 		{ "c3 the completed checkpoint on the shard only, shard lost",
-		  { "--set", "checkpoint_every=8", "--fault", "oneway:13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
+		  { "--set", "checkpoint_every=8", "--fault", "oneway:4,13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
 		    "kill:13@28.5" },
 		  2, 28.5, 32.0, 1, "no location", "one recomputation, from the start: X(4, 26) went with its locations" },
-		// node 13 stopped in a step at 5 s (six all-reduces a step); node 4 goes on past three checkpoints and more than
-		// retention_steps steps, and is killed at 29 s: node 13 comes back in a step whose values are gone, at a lost value. Once
-		// node 4 has failed the shard is stalled, and the recomputation starts from X(·, 26). The pause: node 4 failed 4 s after
-		// the kill, the next period, every node reading X(·, 26) from its storage, the seven steps after it again
+		// node 13 stopped in a step at 5 s (step 3; six all-reduces a step, a token every 1.57 s); node 4 goes on past the
+		// checkpoints at 10 and 18 and more than retention_steps steps (step 24 at 39 s), and is killed at 39 s: node 13 comes
+		// back at 40 s in a step whose values are gone, at a lost value. Once node 4 has failed the shard is stalled, and the
+		// recomputation starts from X(·, 18). The pause: node 4 failed 4 s after the kill, node 13's lost value seen one or
+		// two periods later, every node reading X(·, 18) from its storage, the six steps after it again (their tokens known:
+		// a stage's step each, 0.55 s with six all-reduces), and a token's time through the stages (1.57 s); from the token
+		// before the kill, or from the one in flight at it, which comes (8.5 - 12.0 s). (Stopped until 30 s, node 4 killed at
+		// 29 s, node 13 is 14 steps behind: it catches up from the values kept, with no recomputation.)
 		{ "c4 a node stopped in a step, its shard's other killed",
-		  { "--set", "checkpoint_every=8", "--allreduces", "6", "--fault", "stop:13@5-30", "--fault", "kill:4@29" }, 2, 7.5, 10.0, 0,
-		  "locations cannot progress", "one recomputation, from X(·, 26)" },
+		  { "--set", "checkpoint_every=8", "--allreduces", "6", "--fault", "stop:13@5-40", "--fault", "kill:4@39" }, 2, 8.5, 12.0, 0,
+		  "locations cannot progress", "one recomputation, from X(·, 18)" },
 		// A node takes a KV cache, and its giver is killed while a node of the next stage still needs what it handed on
 		// before. One shard a stage (P = 1), so what a stage hands on is held by that shard's nodes alone; 8 nodes, shard
 		// q's q and q + 3, and nodes 6 and 7 of shards 0 and 1; node 4 leaves shard 1 at the start for the coordinator's role
@@ -170,12 +184,16 @@ int suite(const SimulateOptions &base)
 		// a period or two later, in the cut: shard 4's farthest KV caches are on the other side. (First written for a cut of
 		// 23 s, when the new node said at once that it had nothing to take; before that the recomputation came as the cut
 		// healed, "just reconnected", while the new node found its lost value a second after it was ready; then, with the
-		// lost value found once ready, at 30 s)
+		// lost value found once ready, at 30 s.) On the other side node 21, the first in the order, can leave shard 3 only
+		// once node 12 of it is seen to progress again (13.88 s); node 19, eleventh, could since the side heard of no
+		// coordinator, and its place's wait ends within tens of ms of then: it takes the role too if that is before node
+		// 21's first poll has crossed the network to it, and steps down at once (the order holds among nodes that can
+		// take the role within a poll round of each other): one coordinator more, or none, as the timing has it
 		{ "e4 the coordinator's side lacks shard 4 for 26 s", { "--fault", "cut:" + B + "@10-36" }, 2, lost_lo, lost_hi, 1,
 		  "locations on the other side",
-		  "one assignment, one recomputation; the other side, every shard on it, takes a coordinator of its own and goes on, "
-		  "follows attempt 2 after the heal, and its coordinator steps down",
-		  nullptr, {}, false, 2 },
+		  "one assignment, one recomputation; the other side, every shard on it, takes a coordinator of its own (and maybe one "
+		  "more, which steps down at once) and goes on, follows attempt 2 after the heal, and its coordinator steps down",
+		  nullptr, {}, false, 2, 1 },
 		// The new node of shard 4, assigned at 14 s, finds the start at a lost value while it loads, and the coordinator
 		// recomputes at 17 s, before the cut heals: shard 4's nodes on the other side, taken as failed, could progress
 		// ("locations on the other side"; the oracle's fixed point finishes the request in attempt 1: "information there").
@@ -184,11 +202,16 @@ int suite(const SimulateOptions &base)
 		// heal, and took the KV cache whole instead; first as 8.0 - 10.5 s: wrong, a token in flight when the cut begins
 		// still arrives)
 		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 2, 8.0 - g0, 10.5, 1, "locations on the other side",
-		  "one recomputation, in the cut: the tokens come when the cut heals (8 s less a token in flight, + a period + g0)",
-		  nullptr, {}, false, 2 },
+		  "one recomputation, in the cut: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the "
+		  "other side takes the role over, as in e4",
+		  nullptr, {}, false, 2, 1 },
+		// Stage 1's input comes 0.85 s into its wait: asked after ask_after_ms, stage 0's nodes have not made it yet, and
+		// promise it (PullMode::ask). The cut takes the promised value, and nodes that answered are asked again only a poll
+		// period after; then silent once two answers are missing (~0.13 s), it is asked of shard 3's own stage (~0.06 s):
+		// up to g0 + 1.4 s. In the cut each token takes 0.09 s more, the input passed on through stage 1's other shards
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
-		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 0.7, 0, "",
-		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
+		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 1.4, 0, "",
+		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms and again a period after its promise, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
 		// (as c: the shard lost 0.2 s later, and the token after it maybe late by a wait-then-pull through shard 0, <= 0.6
 		// s, as in b3. First written lost_hi + 0.5, when its head always waited at the fault: since the device's core
 		// is charged it does not, and the pause is not split, 28.7 s)
@@ -246,26 +269,30 @@ int suite(const SimulateOptions &base)
 		{ "l2 three requests, two shards lost one after the other",
 		  { "--requests", "3", "--stagger", "0.4", "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:8@45" },
 		  3, -1, -1, 2, "locations cannot progress|no location", "requests 1 and 2 recompute twice, request 3 once; two nodes move", nullptr, { 3, 3, 2 } },
-		// The coordinator's role taken over (protocol/succession.h). Node 21 (shard 3's third) is the first in request 1's
-		// order of those the coordinator finds can be spared, and is told so in its polls: it takes the role over once it
-		// has heard of no coordinator for failure_timeout_ms (4 s after the coordinator's last poll it heard, 3 - 4 s after the fault), from
-		// the request and tokens it has. Meanwhile the pipeline goes on, and the requester pulls the tokens of three
-		// nodes once none has come for a poll period: a token up to a period and a pull's trip late, one more if the
-		// three lack it. (First written with a delegate coordinator the run started, given the user's tokens.)
+		// The coordinator's role taken over (protocol/succession.h). The first in request 1's order of those the
+		// coordinator finds can be spared is told so in its polls: node 21 (shard 3's third), or node 15 (shard 6's second)
+		// when node 21 is the farthest on of its shard as the coordinator polls (the guard keeps it there), as at 10 s. It
+		// takes the role over once it has heard of no coordinator for failure_timeout_ms (4 s after the coordinator's last poll it
+		// heard, 3 - 4 s after the fault), from the request and tokens it has. Node 10, the next, may take it too: it heard
+		// of the coordinator last a poll round before node 15 did, and steps down as it hears of node 15's. Meanwhile the
+		// pipeline goes on, and the requester pulls the tokens of three nodes once none has come for a poll period: a token
+		// up to a period and a pull's trip late, one more if the three lack it. (First written with a delegate coordinator
+		// the run started, given the user's tokens.)
 		{ "m  the coordinator's node killed: the next in the order takes the role over", { "--fault", "kill:c@10" }, 1, g0 - 0.03,
-		  g0 + 2.1, 0, "", "no recomputation, attempt 1: node 21 takes the role over and goes on with the tokens it has",
-		  nullptr, {}, false, 2 },
+		  g0 + 2.1, 0, "", "no recomputation, attempt 1: the next in the order takes the role over and goes on with the tokens it has",
+		  nullptr, {}, false, 2, 1 },
 		// as c, the coordinator's node killed half a second after the shard: node 21's coordinator begins 3.5 - 4.5 s after the
 		// fault, and has heard of no node yet: it takes nodes 4 and 13 to have failed failure_timeout_ms after it begins, where c's
 		// coordinator did 4 - 5 s after the fault
 		{ "n  a shard lost, then the coordinator's node killed",
 		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:c@10.5" }, 2, lost_lo + 3.5, lost_hi + 5, 1,
 		  "no location", "one recomputation, the new coordinator's", nullptr, {}, false, 2 },
-		// A wrong judgement: the coordinator's node stopped longer than failure_timeout_ms looks failed. Node 21 takes the role over; when
-		// node 20 runs again, its coordinator polls, and node 21's, after it in the order, steps down: two coordinators for a while
+		// A wrong judgement: the coordinator's node stopped longer than failure_timeout_ms looks failed. The next in the order
+		// takes the role over (as in m, and node 10 with it for a moment); when node 20 runs again, its coordinator polls,
+		// and the other's, after it in the order, steps down: two coordinators for a while
 		{ "o  the coordinator's node stopped for 6 s: two coordinators, one steps down", { "--fault", "stop:c@10-16" }, 1, g0 - 0.03, g0 + 2.1,
-		  0, "", "no recomputation, attempt 1; node 21's coordinator steps down at 16 s and the node goes back to shard 3", nullptr, {},
-		  false, 2 },
+		  0, "", "no recomputation, attempt 1; the other coordinator steps down at 16 s and its node goes back to its shard", nullptr, {},
+		  false, 2, 1 },
 		// the same with a shard lost at the stop: node 21's coordinator takes nodes 4 and 13 to have failed failure_timeout_ms after it
 		// begins (as in n) and assigns, and recomputes once the node assigned finds the start at a lost value while it
 		// loads; node 20's, running again at 25 s, follows attempt 2, and node 21's steps down.
@@ -305,15 +332,15 @@ int suite(const SimulateOptions &base)
 	{
 		Scenario q{ "q  224 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "14", "--P", "16", "--replication", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
-			      "300", "--fault", "kill:5@12", "--fault", "kill:229@12" },
+			      "300", "--fault", "kill:5@30", "--fault", "kill:229@30" },
 			    2, 19.0, 47.4 + 1.5, 1, "no location", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
 		// (node 389, shard 165's second, holds the coordinator from the start: its shard is down to one node already, and
 		// it lives)
-		const int cl = layout_first_coordinator(ring_layout(14, 16, 448, 3, 0), 1);
+		const int cl = layout_first_coordinator(ring_layout(14, 16, 448, 3), 1);
 		for (int n = 324; n < 424; n++)
 			if (n != cl) {
 				q.args.push_back("--fault");
-				q.args.push_back("kill:" + std::to_string(n) + "@12");
+				q.args.push_back("kill:" + std::to_string(n) + "@30");
 			}
 		all.push_back(q);
 	}
@@ -374,8 +401,9 @@ int suite(const SimulateOptions &base)
 				miss += " a recomputation for \"" + why + "\"";
 		if ((r.rows_remote > 0) != s.rows_remote)
 			miss += " rows from another node in " + std::to_string(r.rows_remote) + " steps";
-		if (s.coordinators >= 0 && (int)r.coordinators != s.coordinators)
-			miss += " coordinators " + std::to_string(r.coordinators) + " (predicted " + std::to_string(s.coordinators) + ")";
+		if (s.coordinators >= 0 && ((int)r.coordinators < s.coordinators || (int)r.coordinators > s.coordinators + s.race))
+			miss += " coordinators " + std::to_string(r.coordinators) + " (predicted " + std::to_string(s.coordinators) +
+				(s.race ? " to " + std::to_string(s.coordinators + s.race) : "") + ")";
 		if (!r.ok)
 			miss += " problems";
 		std::string why;

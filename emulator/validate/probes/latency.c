@@ -9,7 +9,6 @@
 //   kernel: kernel receive timestamp (SO_TIMESTAMPNS, realtime) - send realtime
 //   app:    monotonic time when recvmsg returned           - send monotonic
 // so app - kernel is how long the receiving node waited for the CPU.
-// Delays are kept apart for peers under the same access switch and under others (hosts.tsv column 4).
 // Prints one JSON line.
 //
 // usage: latency --hosts <hosts.tsv> --self <id> [--size 4096] [--period-us 10000]
@@ -30,17 +29,17 @@ struct msg {
 };
 
 static struct sockaddr_in addr[MAX_NODES];
-static int leaf[MAX_NODES], n_nodes;	// each node's access switch (hosts.tsv column 4)
+static int n_nodes;
 
 static void read_hosts(const char *path, int port)
 {
 	FILE *f = fopen(path, "r");
 	char ns[64], ip[64], cpus[256];
-	int id, g;
+	int id;
 
 	if (!f)
 		die(path);
-	while (fscanf(f, "%d %63s %63s %d %255s", &id, ns, ip, &g, cpus) == 5) {
+	while (fscanf(f, "%d %63s %63s %255s", &id, ns, ip, cpus) == 4) {
 		if (id != n_nodes || id >= MAX_NODES) {
 			fprintf(stderr, "latency: %s: ids must run 0, 1, 2, ...\n", path);
 			exit(2);
@@ -49,7 +48,6 @@ static void read_hosts(const char *path, int port)
 		addr[id].sin_port = htons(port);
 		if (inet_pton(AF_INET, ip, &addr[id].sin_addr) != 1)
 			die(ip);
-		leaf[id] = g;
 		n_nodes++;
 	}
 	fclose(f);
@@ -57,10 +55,10 @@ static void read_hosts(const char *path, int port)
 
 struct stats {
 	uint64_t recv, bad;
-	struct hist kernel[2], app[2];		// [0] same access switch, [1] another
+	struct hist kernel, app;
 };
 
-static void drain(int fd, int self, struct stats *st, char *buf, size_t size)
+static void drain(int fd, struct stats *st, char *buf, size_t size)
 {
 	for (;;) {
 		char ctl[256];
@@ -88,16 +86,15 @@ static void drain(int fd, int self, struct stats *st, char *buf, size_t size)
 				kreal = (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 			}
 		}
-		int far = leaf[m->src] != leaf[self];
 		st->recv++;
-		hist_add(&st->app[far], (int64_t)(mono - m->mono));
+		hist_add(&st->app, (int64_t)(mono - m->mono));
 		if (kreal)
-			hist_add(&st->kernel[far], (int64_t)(kreal - m->real));
+			hist_add(&st->kernel, (int64_t)(kreal - m->real));
 	}
 }
 
 // Receive until t (CLOCK_MONOTONIC ns).
-static void serve_until(int fd, uint64_t t, int self, struct stats *st, char *buf, size_t size)
+static void serve_until(int fd, uint64_t t, struct stats *st, char *buf, size_t size)
 {
 	struct pollfd p = { .fd = fd, .events = POLLIN };
 
@@ -108,7 +105,7 @@ static void serve_until(int fd, uint64_t t, int self, struct stats *st, char *bu
 			return;
 		struct timespec to = { .tv_sec = (t - now) / 1000000000ull, .tv_nsec = (t - now) % 1000000000ull };
 		if (ppoll(&p, 1, &to, NULL) > 0)
-			drain(fd, self, st, buf, size);
+			drain(fd, st, buf, size);
 	}
 }
 
@@ -162,10 +159,8 @@ int main(int argc, char **argv)
 
 	char *buf = calloc(1, 65536);
 	struct stats st = { 0 };
-	for (int k = 0; k < 2; k++) {
-		hist_init(&st.kernel[k]);
-		hist_init(&st.app[k]);
-	}
+	hist_init(&st.kernel);
+	hist_init(&st.app);
 	struct msg *m = (struct msg *)buf;
 	uint64_t sent = 0, send_err = 0, slot = period_us * 1000 / (n_nodes - 1);
 
@@ -177,7 +172,7 @@ int main(int argc, char **argv)
 		if (base >= end)
 			break;
 		for (int k = 0; k < n_nodes - 1; k++) {
-			serve_until(fd, base + k * slot, self, &st, buf, 65536);
+			serve_until(fd, base + k * slot, &st, buf, 65536);
 			int dst = (self + 1 + k) % n_nodes;
 			m->magic = MAGIC;
 			m->src = self;
@@ -190,19 +185,15 @@ int main(int argc, char **argv)
 				send_err++;
 		}
 	}
-	serve_until(fd, end + 300000000ull, self, &st, buf, 65536);	// let the last messages arrive
+	serve_until(fd, end + 300000000ull, &st, buf, 65536);	// let the last messages arrive
 
 	printf("{\"self\": %ld, \"nodes\": %d, \"size\": %ld, \"period_us\": %ld, \"sent\": %llu, "
 	       "\"send_err\": %llu, \"recv\": %llu, \"bad\": %llu, \"late_us\": %ld, ",
 	       self, n_nodes, size, period_us, (unsigned long long)sent, (unsigned long long)send_err,
 	       (unsigned long long)st.recv, (unsigned long long)st.bad, t.late_us);
-	hist_json(stdout, "kernel_near", &st.kernel[0]);
+	hist_json(stdout, "kernel", &st.kernel);
 	printf(", ");
-	hist_json(stdout, "kernel_far", &st.kernel[1]);
-	printf(", ");
-	hist_json(stdout, "app_near", &st.app[0]);
-	printf(", ");
-	hist_json(stdout, "app_far", &st.app[1]);
+	hist_json(stdout, "app", &st.app);
 	printf("}\n");
 	return 0;
 }

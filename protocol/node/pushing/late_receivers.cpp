@@ -1,5 +1,5 @@
 // The nodes and coordinators pushed to as late (late_receivers.h).
-#include "protocol/node/delivery/late_receivers.h"
+#include "protocol/node/pushing/late_receivers.h"
 
 #include <algorithm>
 

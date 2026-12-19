@@ -14,6 +14,7 @@
 #include "protocol/link.h"
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/pushes.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
 #include "protocol/node/delivery/transport.h"
 
@@ -22,8 +23,9 @@ namespace protocol {
 class BulkPulling {
 public:
 	BulkPulling(const NodeContext &node, const Link &link, NodeCounts &counts, NodeLog &log, Transport &transport,
-		    StoredCheckpoints &checkpoints, Downlink &down)
-		: node(node), link(link), counts(counts), log(log), transport(transport), checkpoints(checkpoints), down(down)
+		    StoredCheckpoints &checkpoints, Downlink &down, const Pushes &pushes)
+		: node(node), link(link), counts(counts), log(log), transport(transport), checkpoints(checkpoints), down(down),
+		  pushes(pushes)
 	{
 	}
 
@@ -58,6 +60,7 @@ private:
 	Transport &transport;
 	StoredCheckpoints &checkpoints;	// what of a checkpoint coming it keeps (bulk_class), the one it pulls to take
 	Downlink &down;			// this node's link down: the pace of what it pulls in bulk
+	const Pushes &pushes;		// whose link up is busy pushing: asked last
 };
 
 }	// namespace protocol

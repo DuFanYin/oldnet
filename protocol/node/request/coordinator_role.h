@@ -5,6 +5,7 @@
 // sends nothing; the core takes the role over, gives it up and pulls, in its order (Node).
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "protocol/io.h"
@@ -19,10 +20,10 @@ class CoordinatorRole {
 public:
 	CoordinatorRole(const NodeContext &node, const Link &link, const Assignment &assignment) : node(node), link(link), assignment(assignment) {}
 
-	// A request this node has whole (it can be its coordinator), not over, whose coordinator its device does not hold, of which
-	// it has heard no coordinator for its time (RequestCoordinators::takes_over_at, woken then): due to be taken over, if this node
-	// can be spared from its shard (Assignment::spare, the core's)
-	bool due(const KvCacheRequest &c) const;
+	// A request this node has whole (it can be its coordinator), not over, whose coordinator its device does not hold: due to
+	// be taken over now (RequestCoordinators::takes_over, judged every tick; spare: whether this node can be spared from its
+	// shard, the core's Assignment::spare)
+	bool due(KvCacheRequest &c, const std::function<bool()> &spare) const;
 	// what its device's coordinator starts from: what this node has of the request (every node has it)
 	CoordinatorStart start(const KvCacheRequest &c) const;
 	// The request this node lacks, every poll period: pulled of the coordinators it hears, else of the other nodes of its

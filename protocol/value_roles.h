@@ -1,10 +1,10 @@
 // The roles of a request's values: what a value's name (msg.h, ValueName) says of who makes it, who takes it and whom
 // to pull it from, which values go together on the link, which sum stands for which partial sums, what it is of (a stage's
-// step, the KV cache), the order a node makes them in, and who pushes it to whom. Seen from a node on shard `here` of the
-// layout (-1: on none), the answers depend on the layout and the name alone, and on `here` where they say so: no
-// settings, no request's KV cache. Every rule that asks one of these questions asks it here, and the variants that make
-// a step faster (an all-reduce in slices, the head's all-reduce through a partner, a pushing node in each rack) are known
-// here only.
+// step, the KV cache), and the order a node makes them in. Seen from a node on shard `here` of the layout (-1: on
+// none), the answers depend on the layout and the name alone, and on `here` where they say so: no settings, no
+// request's KV cache. Every rule that asks one of these questions asks it here, and the variants of a step's values
+// (an all-reduce in slices, the head's all-reduce through a partner) are known here only. Who pushes a value to whom is
+// pushing's (protocol/node/pushing/pushing_nodes.h).
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -26,6 +26,8 @@ public:
 	// a value of a stage's step, made by the stage's nodes and kept by them within retention: what it hands on, its
 	// all-reduces' partial sums and sums. Not a token (every node keeps it for the whole request)
 	static bool of_stage_step(const ValueName &n) { return n.kind == v_hidden || of_allreduce(n); }
+	// what a stage hands on: to the next stage, and the last stage's input to the head
+	static bool handed_on(const ValueName &n) { return n.kind == v_hidden; }
 	// a value of a KV cache's size: a checkpoint, or the KV cache given a node of the same shard; it comes in
 	// pieces, asked for at the taker's pace (BulkPulling::tick)
 	static bool bulk(const ValueName &n) { return n.kind == v_checkpoint || n.kind == v_kv_cache; }
@@ -33,9 +35,6 @@ public:
 	static bool in_pieces(const ValueName &n) { return of_stage_step(n) || bulk(n); }
 	// a partial sum of the head's all-reduce, of any shard
 	static bool head_partial(const ValueName &n) { return n.kind == v_partial && n.allreduce == head_allreduce; }
-	// what a stage hands on and a checkpoint: pushed by its shard's highest-numbered candidate (the rest by the
-	// lowest-numbered: pushes_by_record, pushing_nodes.h)
-	static bool output(const ValueName &n) { return n.kind == v_hidden || n.kind == v_checkpoint; }
 
 	// the last stage's input to the head, as a node of a stage before the last takes it
 	bool head_input(const ValueName &n) const
@@ -50,6 +49,12 @@ public:
 	}
 	// the stage whose all-reduce a partial sum is of: its shard's, the last stage's of the head's
 	int32_t sum_stage(const ValueName &n) const { return n.allreduce == head_allreduce ? layout.G - 1 : layout.stage(n.at); }
+	// a value of an all-reduce of this node's stage's step: what a node computing that step says of how far it is in it
+	// (its all-reduces that have their sum: ValueHeader::allreduces_done), and nothing else does
+	bool of_step_here(const ValueName &n) const { return of_allreduce(n) && here >= 0 && sum_stage(n) == layout.stage(here); }
+	// where all-reduce j of step i is in the order a node makes a request's values (order): its partial sum, then the
+	// slice of its sum (one after)
+	static int64_t allreduce_order(int32_t i, uint32_t j) { return ((int64_t)i << 10) | ((int64_t)j << 1); }
 
 	// ---- who makes it
 
@@ -74,6 +79,13 @@ public:
 	// the step of this node's stage that n is the input of (-1: none): what the stage before hands on; at stage 0, the
 	// token of the step before
 	int32_t input_of_step(const ValueName &n) const;
+	// what the stage before hands on of step i to this node's stage (none at stage 0, nor on no shard)
+	std::optional<ValueName> handed_in(int32_t i) const
+	{
+		if (here < 0 || layout.stage(here) == 0)
+			return std::nullopt;
+		return ValueName{ v_hidden, 0, layout.stage(here) - 1, i };
+	}
 	// a value its takers wait for only once they are asked for what they make of it: the head's input, which a node
 	// of a stage before the last pulls when its partner pulls its partial sum of the head
 	bool waited_when_asked(const ValueName &n) const { return n.kind == v_hidden && n.at == layout.G - 1; }
@@ -103,37 +115,12 @@ public:
 	// shards whose partner it is, of that step (none on any other shard)
 	std::vector<ValueName> gathers(int32_t step) const;
 
-	// ---- who pushes it, to whom, when
+	// ---- the order it is made in, and whether it can be lost
 
-	// the order in which a node makes a request's values (-1: not pushed when made)
+	// the order in which a node makes a request's values (-1: out of it)
 	int64_t order(const ValueName &n) const;
 	// a value that can be lost: one a node's KV cache makes, and no other node will make again
 	bool may_be_lost(const ValueName &n) const;
-	// where a value made on this shard is pushed: to the nodes of a shard, in turn, or to each of some stages
-	struct Route {
-		bool to_shard = false;
-		std::vector<int32_t> to;	// the shard, or the stages
-	};
-	Route route(const ValueName &n) const;
-	// value n goes to its takers by multicast (to stages, route()), whichever node makes it: an all-reduce's partial
-	// sums whole and its sum, whole or in slices, but a partial sum of the head of a stage before the last (to its
-	// partner, in turn); what the last stage hands on (the head's input, to the stages). The rest goes to its takers
-	// one by one: a partial sum's slices (each to the nodes of its rank's shard, Pushing::push_slices), what a stage
-	// before the last hands on, the head's partial sums to partners, tokens, checkpoints, KV caches
-	bool multicast(const ValueName &n) const
-	{
-		if (n.kind == v_hidden)
-			return n.at == layout.G - 1;
-		if (head_partial(n))
-			return n.at >= 0 && n.at < layout.S && layout.last_stage(n.at);
-		if (n.kind == v_partial && n.slice)
-			return false;
-		return of_allreduce(n);
-	}
-	// value n is pushed to each rack by the shard's pushing nodes there; to a rack with none by the shard's, as with one
-	// rack; one of a slice's two a rack lacks by the next racks' (pushing_nodes.h, pushes_to): in several racks, of a value
-	// that goes by multicast. Otherwise the same nodes push it to every taker
-	bool pushed_per_rack(const ValueName &n) const { return layout.several_racks() && multicast(n); }
 
 private:
 	const Layout &layout;

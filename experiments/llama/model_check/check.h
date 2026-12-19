@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "model/shard.h"
 #include "protocol/settings.h"
 
 namespace experiments {
@@ -13,6 +14,7 @@ struct CheckOptions {
 	int threads = 16;
 	bool private_mem = false;	// load the weights as a node would
 	int split = 0;			// check_split: nodes per layer
+	model::Splits splits;		// ... and what of a layer is split over them besides the heads and experts
 	// gen_split: where the tokens go, the requests' prompts, their chunks' length (the
 	// protocol's default), the tokens to generate
 	std::string gen;

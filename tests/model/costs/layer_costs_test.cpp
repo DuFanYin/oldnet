@@ -28,7 +28,8 @@
 using namespace model;
 
 // made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1 (an all-reduce more
-// than the rest's six), a node's rows of the head, the head's mix heavy to hold and light to read; each layer's graphs
+// than the rest's two, 7.5 ms of them against 6.25), a memory that reads a byte a ms, so that a stage's reads weigh in
+// its pace as its all-reduces do; a node's rows of the head, the head's mix heavy to hold and light to read; each layer's graphs
 // (one shape of one count of QSA blocks), a chunk's rest growing with its layer, so that a stage's grow with its layers
 static ModelCosts made_up(int L, unsigned seed)
 {
@@ -41,8 +42,9 @@ static ModelCosts made_up(int L, unsigned seed)
 		p.read = p.held / 2 + (seed >> 20) % 3;
 		p.kv_cache = (seed >> 24) % 2;
 		p.load.read = (seed >> 26) % 3;
-		p.allreduces = il == 1 ? 7 : 6;
+		p.allreduce_ms = il == 1 ? 7.5 : 6.25;
 	}
+	c.speeds.gbs = 1e-6;
 	c.tokens = 2;
 	c.graph_meta = 11;
 	c.head_rows.held = 4;
@@ -74,7 +76,7 @@ static ModelCosts made_up(int L, unsigned seed)
 
 // Against every division of L layers into G stages, with a node's memory none, one that only the lightest fit,
 // more, and less than any: of those whose heaviest node fits it (with none given or none fitting, of the
-// lightest), the slowest stage's pace (the all-reduces its layers' steps wait at) as fast as any, then the stage that reads
+// lightest), the slowest stage's pace (its read of a chunk's token and the all-reduces its layers' steps wait at, ns) as fast as any, then the stage that reads
 // most of a chunk (the head's rows and mix left out) as light as any of those, then the heaviest node as light as any, then the
 // least sum of those reads' squares, and of the divisions that do all four, the one whose last stage begins
 // earliest (then the stage before it, ...)
@@ -98,10 +100,10 @@ TEST(divide_layers)
 						for (int k = 0; k < G; k++) {
 							const StageCost s = stage_cost(c, first[k], first[k + 1]);
 							const uint64_t read = s.read - c.head_rows.read - (k == G - 1 ? c.head_mix.read : 0);
-							uint64_t ars = 0;
+							double ms = read_ms(c.speeds, read);
 							for (int il = first[k]; il < first[k + 1]; il++)
-								ars += (uint64_t)c.layer[il].allreduces;
-							pace = std::max(pace, ars);
+								ms += c.layer[il].allreduce_ms;
+							pace = std::max(pace, (uint64_t)std::llround(ms * 1e6));
 							most = std::max(most, read);
 							peak = std::max(peak, node_peak(s, b));
 							sq += read * read;

@@ -57,11 +57,11 @@ void ValueStore::made_here(const ValueName &n, uint64_t now)
 	}
 }
 
-void ValueStore::push_went(const ValueName &n, Destination d, uint64_t until)
+void ValueStore::push_went(const ValueName &n, int x, uint64_t until)
 {
 	ValueDestinations &v = held(n).destinations;
-	v.sent[d] = until;
-	v.pushed.insert(d);
+	v.sent[x] = until;
+	v.pushed.insert(x);
 }
 
 void ValueStore::carry_pushes(const ValueName &n, const ValueName &p)

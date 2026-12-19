@@ -177,8 +177,8 @@ def core_lines(counts, logs, device):
             continue
         t0, a, t1, b = w
         got += more(a, b, "loop_user_ns")
-        want += (more(a, b, "in_udp", "in_mc", "in_tcp") * h["p_in"]
-                 + more(a, b, "out_udp", "out_mc", "out_tcp") * h["p_out"] + (t1 - t0) * h["per_s"]) * 1e3
+        want += (more(a, b, "in_udp", "in_tcp") * h["p_in"]
+                 + more(a, b, "out_udp", "out_tcp") * h["p_out"] + (t1 - t0) * h["per_s"]) * 1e3
     if want:
         gap = got / want - 1
         lines.append(f"  the loops' user CPU from each node's first counts to its last {got / 1e9:.2f} s against "
@@ -278,14 +278,13 @@ def report(a, d, prompts, want, seen):
         why = [f"{tot['lost_at_cap']} at the connections' cap" if tot.get("lost_at_cap") else "",
                f"{tot['lost_at_buffer']} with no room in the send buffer" if tot.get("lost_at_buffer") else ""]
         why = ", ".join(w for w in why if w)
-        lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, {tot['out_udp']} udp, "
-                     f"{tot['out_mc']} multicast), dropped going out {tot['lost']}" + (f" ({why})" if why else ""))
+        lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, "
+                     f"{tot['out_udp']} udp), dropped going out {tot['lost']}" + (f" ({why})" if why else ""))
         if "link_held" in tot and not a.emulate:    # the runtime paced the links (runtime/endpoint.h)
             most = max(c.get("link_wait_most_ns", 0) for c in counts.values()) / 1e6
             lines.append(f"  the nodes' links up, paced by the runtime (no emulated links): messages that waited for "
                          f"theirs {tot['link_held']}, the longest {most:.1f} ms")
-        lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), to nodes under another "
-                     f"switch {tot['pushed_away']} ({tot['pushed_away_bytes'] / 1e6:.1f} MB), "
+        lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), "
                      f"by rule L {tot['pushed_late']} ({tot['pushed_late_bytes'] / 1e6:.2f} MB, "
                      f"{tot['shown_late']} times); answered {tot['answered']} "
                      f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "

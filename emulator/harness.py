@@ -26,7 +26,6 @@ from emulator import (
     launch,
     lifecycle,
     need_root,
-    network,
     new_run_dir,
     stats,
 )
@@ -38,10 +37,10 @@ SIBLING_BUSY = 0.10     # and node threads whose core's other thread was busier 
                         # with the CPU emulated, not the device's time it is charged, but its steps may end late)
 DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
 CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
-# tree32()'s: with all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s, so links run 5.7 times
+# wan32()'s: with all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s, so links run 5.7 times
 # slower (uv run -m emulator.validate calib). Right only when all nodes run at once: two nodes share each thread
 # there, too many for per-node resctrl caps (docs/emulator.md).
-TREE32_DILATION = 5.7
+WAN32_DILATION = 5.7
 
 
 def end_on(prog):
@@ -120,53 +119,28 @@ def to_toml(cfg):
     return "\n".join(lines) + "\n"
 
 
-def access_delay_ms():
-    """an access link's delay, ms: the network's (emulator/network.py), which nodes_config() gives each node's link
-    unless told another"""
-    return float(network.ACCESS["delay"].removesuffix("ms"))
-
-
-def nodes_config(name, count, memory, dilation=DILATION, links=True, delay=None, placement="ccd",
-             cpus=CCD0, device="pi5", loss=None, rate=None, topology="star", leaf_size=None,
-             fabric=None, rdt=True, share=1, leaves=None):
+def nodes_config(name, count, memory, dilation=DILATION, network=None, placement="ccd", cpus=CCD0, device="pi5",
+                 rdt=True, share=1):
     """A config of count nodes standing for device (emulator/devices.py), each a share of a hardware thread (1/k:
     placement "interleave" spreads neighbours over cores) on cpus (default CCD 0), memory bandwidth capped by resctrl
-    at the device's / dilation (rdt False: no cap). links: one switch with the network's access links
-    (emulator/network.py), or rate, delay and loss as given ("10gbit", "0.05ms", "1%"); or a tree, with access
-    switches of leaf_size nodes (or as leaves gives) and the network's fabric links unless fabric ({"rate",
-    "delay"}). links False: no network section. placement "ccd": both threads of a core in turn; "spread": one
+    at the device's / dilation (rdt False: no cap); their network emulator/network.py's, with what network gives
+    instead ({"delay": "0ms", "loss": "1%"}, ...). placement "ccd": both threads of a core in turn; "spread": one
     thread of every core first."""
     cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
            "profiles": {"pi": {"cpu": int(share) if share >= 1 else f"1/{round(1 / share)}", "memory": memory,
                                "device": device}},
            "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation, "rdt": rdt}}
-    if links:
-        access = dict(network.ACCESS)
-        if rate is not None:
-            access["rate"] = rate
-        if delay is not None:
-            access["delay"] = delay
-        if loss is not None:
-            access["loss"] = loss
-        cfg["network"] = {"topology": topology, "access": access}
-        if topology != "star":
-            if leaves is not None:
-                cfg["network"]["leaves"] = list(leaves)
-            else:
-                cfg["network"]["leaf_size"] = leaf_size
-            cfg["network"]["fabric"] = fabric or dict(network.FABRIC)
+    if network:
+        cfg["network"] = dict(network)
     return cfg
 
 
-def tree32(dilation=TREE32_DILATION):
-    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, 8 on each of 4 access
-    switches under a core switch, the network's links (emulator/network.py), at its time dilation unless another is
-    given (named for it then). What `emulator check` and `up` take without a config, and the emulator's own checks
-    (emulator.validate)."""
-    return {"name": "tree32" if dilation == TREE32_DILATION else f"tree32-d{dilation:g}".replace(".", "p"),
+def wan32(dilation=WAN32_DILATION):
+    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, on the network's links
+    (emulator/network.py), at its time dilation unless another is given (named for it then). What `emulator check` and
+    `up` take without a config, and the emulator's own checks (emulator.validate)."""
+    return {"name": "wan32" if dilation == WAN32_DILATION else f"wan32-d{dilation:g}".replace(".", "p"),
             "nodes": {"count": 32, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
-            "network": {"topology": "tree", "leaf_size": 8, "access": dict(network.ACCESS),
-                        "fabric": dict(network.FABRIC)},
             "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation}}
 
 

@@ -18,7 +18,7 @@ TEST(lost)
 {
 	for (int mode = 0; mode < 4; mode++) {
 		const bool kept = mode == 3, beyond = mode == 1 || kept, silent = mode == 2;
-		Layout layout = ring_layout(2, 2, 8, 2, 0);
+		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
 		Node n(layout, default_link, set, 4, io, io, io, io);
