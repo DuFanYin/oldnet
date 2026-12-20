@@ -83,26 +83,6 @@ def socket_max(device):
     return tuple(int(Path(f"/proc/sys/net/core/{k}").read_text()) for k in ("rmem_max", "wmem_max"))
 
 
-def host_clock(cpus=None, sys_dir="/sys"):
-    """(GHz, locked): the clock the run's host cores hold: the one every CPU of cpus (default this process's) is
-    locked at (scaling_min_freq = scaling_max_freq, emulator/freq_lock.sh), or, if any is not locked or they differ,
-    HOST_REF_GHZ and False"""
-    import os
-    freqs = set()
-    for c in sorted(cpus if cpus is not None else os.sched_getaffinity(0)):
-        d = Path(sys_dir) / f"devices/system/cpu/cpu{c}/cpufreq"
-        try:
-            lo, hi = (int((d / f).read_text()) for f in ("scaling_min_freq", "scaling_max_freq"))
-        except (OSError, ValueError):
-            return HOST_REF_GHZ, False
-        if lo != hi:
-            return HOST_REF_GHZ, False
-        freqs.add(hi)
-    if len(freqs) != 1:
-        return HOST_REF_GHZ, False
-    return freqs.pop() / 1e6, True
-
-
 def cpu_padding(device, dilation, host_ghz=HOST_REF_GHZ):
     """The numbers of the runtime's plan file's pad line for a node of device ("pad <ops> <sw> <GB/s>"): wall
     time to add per ns of CPU so that CPU work takes host_ghz / ghz times a host thread's time in emulated time

@@ -2,17 +2,18 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator.harness import run_nodes, spawn, up, wan32
-from emulator.stats import keyed, parse_list
+from emulator.config import wan32
+from emulator.host import keyed, parse_list
+from emulator.lifecycle import emulated
 
 
 def isolation(t):
     """every node in its own cgroup and on its CPUs; a node over memory.max is OOM-killed and no
     other node is; the slice launch sets is the one the process runs with"""
-    with up(t, wan32()) as st:
-        cluster = st["cluster"]
+    with emulated(t, wan32()) as emu:
+        cluster = emu.cluster
         nodes = cluster["nodes"]
-        res = run_nodes(t, st, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
+        res = emu.run_nodes(t, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
                                           "grep Cpus_allowed_list /proc/self/status"] for n in nodes},
                         "where", parse=False)
         bad = []
@@ -32,12 +33,12 @@ def isolation(t):
         def ooms():
             return {n["id"]: keyed(cgroup.NODES / n["ns"] / "memory.events")["oom_kill"] for n in nodes}
         before = ooms()
-        p = spawn(t, st, victim, ["python3", "-c", f"a = bytearray({limit + (512 << 20)}); print('allocated')"],
+        p = emu.spawn(t, victim, ["python3", "-c", f"a = bytearray({limit + (512 << 20)}); print('allocated')"],
                   "oom")
         rc = launch.exit_code(p.wait())
         after = ooms()
         killed = {i: after[i] - before[i] for i in after if after[i] != before[i]}
-        alive = launch.exit_code(spawn(t, st, other, ["true"], "alive").wait())
+        alive = launch.exit_code(emu.spawn(t, other, ["true"], "alive").wait())
         t.log(f"== memory: node {victim} allocates {(limit >> 20) + 512} MiB over a {limit >> 20} MiB "
               f"memory.max: exit {rc} (137 = SIGKILL), oom kills by node {killed}; node {other} runs: exit {alive}")
         t.data["memory"] = {"exit": rc, "oom_kills": killed, "other_exit": alive}

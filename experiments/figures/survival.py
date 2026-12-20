@@ -3,7 +3,8 @@ import subprocess
 
 import matplotlib.pyplot as plt
 
-from emulator import ROOT, git_version
+from emulator import ROOT
+from emulator.record import git_version
 from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 

@@ -12,9 +12,10 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from emulator import ACTIVE, launch, netns, network
-from emulator import harness as h
-from emulator.config import rate_bps, time_us
+from emulator import ACTIVE, launch, need_root, netns, network
+from emulator.network import rate_bps, time_us
+from emulator.record import ExperimentTest
+from emulator.signals import end_on
 
 # a round trip may take this much longer than its links' delays (scheduling, serialisation)
 RTT_SLACK_US, RTT_SLACK = 150, 0.05
@@ -45,8 +46,8 @@ def readback(cluster):
     ends = {}           # ns -> {dev: (link, end, its shaping)}
     for ln in cluster["links"]:
         node, router = ln["ends"]
-        ends.setdefault(node["ns"], {})[node["dev"]] = (node, ln["shaping"]["up"])
-        ends.setdefault(router["ns"], {})[router["dev"]] = (router, ln["shaping"]["down"])
+        ends.setdefault(node["ns"], {})[node["dev"]] = (node, cluster["shaping"]["up"])
+        ends.setdefault(router["ns"], {})[router["dev"]] = (router, cluster["shaping"]["down"])
     gateway = {n["ns"]: n["gateway"] for n in cluster["nodes"]}
     for ns, devs in ends.items():
         links = {x["ifname"].split("@")[0]: x for x in netns.ip_json(["link", "show"], ns)}
@@ -94,7 +95,7 @@ def pings(t, cluster):
     cmd = ["ping", "-n", "-c", "3", "-i", "0.2", "-W", "2"]
     with ThreadPoolExecutor(max_workers=16) as ex:
         res = list(ex.map(lambda p: ping(launch.argv(cluster, p[0], cmd + [p[1]["ip"]])), pairs))
-    up = cluster["links"][0]["shaping"]["up"]
+    up = cluster["shaping"]["up"]
     delay, jitter = time_us(up["delay"]), time_us(up["jitter"])
     lo, hi = 2 * (delay - jitter) - 20, 2 * (delay + jitter) * (1 + RTT_SLACK) + RTT_SLACK_US
     bad = []
@@ -108,13 +109,13 @@ def pings(t, cluster):
 
 
 def main():
-    h.need_root("verify")
-    h.end_on("verify")
+    need_root("verify")
+    end_on("verify")
     if not ACTIVE.exists():
         sys.exit("verify: nothing is up")
     cluster = json.loads(ACTIVE.read_text())["cluster"]
     launch.need()
-    t = h.ExperimentTest(f"cluster-{cluster['name']}", "emulator")
+    t = ExperimentTest(f"cluster-{cluster['name']}", "emulator")
     try:
         t.log(f"{cluster['name']}: {len(cluster['nodes'])} nodes on a WAN")
         bad = readback(cluster)

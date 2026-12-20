@@ -12,19 +12,21 @@ import subprocess
 import sys
 import time
 
-from emulator import ROOT, cgroup, stats
-from emulator import harness as h
+from emulator import ROOT, cgroup, host, lifecycle
+from emulator import config as configmod
+from emulator.record import ExperimentTest
+from emulator.signals import end_on
 
 
 def kernel_bytes():
     """the container's kernel memory (slab, sockets, page tables, ...): what namespaces and links take"""
-    return stats.keyed(cgroup.CG / "memory.stat")["kernel"]
+    return host.keyed(cgroup.CG / "memory.stat")["kernel"]
 
 
 def busy(cpus):
     """(busy, total) jiffies of the CPUs so far"""
-    v = stats.cpu_sum(stats.proc_stat(), cpus)
-    return stats.busy(v), sum(v.values())
+    v = host.cpu_sum(host.proc_stat(), cpus)
+    return host.busy(v), sum(v.values())
 
 
 def busy_for(cpus, seconds):
@@ -37,7 +39,7 @@ def busy_for(cpus, seconds):
 
 def config(n, a):
     """n idle nodes on the network's links: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
-    cpus = stats.parse_list(a.cpus)
+    cpus = host.parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
     return {"name": f"idle{n}", "nodes": {"count": n, "profile": "idle", "placement": "spread", "cpus": a.cpus},
             "profiles": {"idle": {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory, "device": "pi5"}},
@@ -46,11 +48,11 @@ def config(n, a):
 
 def one(t, n, a):
     cfg = config(n, a)
-    cpus = set(stats.parse_list(a.cpus))
+    cpus = set(host.parse_list(a.cpus))
     before = busy_for(cpus, a.idle)             # the shared host's own load, nothing up
     k0 = kernel_bytes()
     t0 = time.monotonic()
-    with h.up(t, cfg):                          # brought down at the end of the block, timed from its last line
+    with lifecycle.emulated(t, cfg):        # brought down at the end of the block, timed from its last line
         up_s = time.monotonic() - t0
         k1 = kernel_bytes()
         during = busy_for(cpus, a.idle)
@@ -75,14 +77,14 @@ def one(t, n, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--nodes", type=int, nargs="+", default=[128, 256, 512])
-    ap.add_argument("--cpus", default=h.CCD0, help=f"the nodes' CPUs (default {h.CCD0}, CCD 0)")
+    ap.add_argument("--cpus", default=configmod.CCD0, help=f"the nodes' CPUs (default {configmod.CCD0}, CCD 0)")
     ap.add_argument("--memory", default="48M", help="memory.max per node (default 48M: idle, ping, python)")
     ap.add_argument("--idle", type=float, default=30,
                     help="seconds the CPUs are measured, before bring-up and with the network up (default 30)")
     a = ap.parse_args()
-    h.needs_root_and_nothing_up("emulator.validate.scale")
-    h.end_on("emulator.validate.scale")
-    t = h.ExperimentTest("scale-idle", "emulator")
+    lifecycle.needs_root_and_nothing_up("emulator.validate.scale")
+    end_on("emulator.validate.scale")
+    t = ExperimentTest("scale-idle", "emulator")
     t.log(f"idle nodes on CPUs {a.cpus}, {a.memory} each")
     t.data["runs"] = []
     try:

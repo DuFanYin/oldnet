@@ -6,17 +6,24 @@ process on the host lives, keeps its unlimited bandwidth and full L3. Removing a
 anything left in it back to the root group. Another OldNet on the same host names its groups the same way, so
 `down` removes the groups its state names, and every oldnet-g<k> only when there is no state.
 """
-import re
 import subprocess
 from pathlib import Path
 
+from emulator.config import GROUP_RE
+
 RESCTRL = Path("/sys/fs/resctrl")
-GROUP_RE = re.compile(r"^oldnet-g\d+$")
 
 
 def ensure_mounted():
     if not (RESCTRL / "info").is_dir():
         subprocess.run(["mount", "-t", "resctrl", "resctrl", str(RESCTRL)], check=True)
+
+
+def schemata(group):
+    """what is written to a group's schemata, in order: its memory bandwidth on each CCD, then its L3 ways"""
+    dom = group["ccds"]
+    return ["MB:" + ";".join(f"{c}={v['mb']}" for c, v in sorted(dom.items())) + "\n",
+            "L3:" + ";".join(f"{c}={v['l3']}" for c, v in sorted(dom.items())) + "\n"]
 
 
 def create(cluster, made):
@@ -27,9 +34,8 @@ def create(cluster, made):
         d = RESCTRL / g["name"]
         d.mkdir()
         made.append(g["name"])
-        dom = g["racks"]
-        (d / "schemata").write_text("MB:" + ";".join(f"{c}={v['mb']}" for c, v in sorted(dom.items())) + "\n")
-        (d / "schemata").write_text("L3:" + ";".join(f"{c}={v['l3']}" for c, v in sorted(dom.items())) + "\n")
+        for line in schemata(g):
+            (d / "schemata").write_text(line)
 
 
 def group_dir(name):

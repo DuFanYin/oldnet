@@ -10,7 +10,10 @@ runs/emulator/<check>-<time>/. Idle nodes at scale have their own: uv run -m emu
 import argparse
 import time
 
-from emulator.harness import ExperimentTest, end_on, log_noise, needs_root_and_nothing_up
+from emulator.lifecycle import needs_root_and_nothing_up
+from emulator.noise import log_noise
+from emulator.record import ExperimentTest
+from emulator.signals import end_on
 from emulator.validate import cpu, isolation, memory, network, scheduling
 from emulator.validate.common import need_probes
 
@@ -27,7 +30,7 @@ CHECKS = {
                 "nodes at once (one per thread) and with 30 (two per thread)"),
     "burst": (memory.burst, "resctrl's cap for a node that reads in bursts (as a node of split layers) "
               "against reading at once"),
-    "calib": (memory.calib, "bandwidth per node at the reference config's density (wan32, emulator/harness.py) "
+    "calib": (memory.calib, "bandwidth per node at the reference config's density (wan32, emulator/config.py) "
               "against the profile's: the time dilation that config should use"),
     "network": (network.network, "ping between neighbours, one-way delays between all nodes at three loads "
                 "with the CPU they cost, iperf3 (the reference config without time dilation)"),

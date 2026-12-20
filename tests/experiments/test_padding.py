@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from emulator.devices import DEVICES, HOST_REF_GHZ, core_costs, host_clock, padding_lines
-from emulator.stats import parse_list
+from emulator.devices import DEVICES, HOST_REF_GHZ, core_costs, padding_lines
+from emulator.host import host_clock, parse_list
 from experiments.run import cli
 from experiments.run.placement import default_cpus
 
@@ -49,8 +49,8 @@ class Options(unittest.TestCase):
 
     def cpus(self, args):
         a = cli.options(self.ARGS + args, checking=False)
-        with (mock.patch("emulator.cgroup.limits", return_value=("0-7,32-39", None)),
-              mock.patch("emulator.cpus.ccd_and_core_of", side_effect=lambda cs: {c: host64()[c] for c in cs})):
+        with (mock.patch("emulator.host.limits", return_value=("0-7,32-39", None)),
+              mock.patch("emulator.host.ccd_and_core_of", side_effect=lambda cs: {c: host64()[c] for c in cs})):
             cli.cpus_of(a)
         return a
 
@@ -153,7 +153,7 @@ class DeviceSpec(unittest.TestCase):
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
                      "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
-                     "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0"):
+                     "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001"):
             self.assertIn(want, lines)
         self.assertFalse([x for x in lines if x.startswith("multicast")])
         # the budget's plan and the calibration's (no place) take the device's memory and core as the run's does: the
@@ -193,17 +193,17 @@ class DeviceSpec(unittest.TestCase):
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it
         up with no resctrl group and a burner on each thread (resctrl must_stay for nodes not padded, the baseline)"""
-        from emulator import lifecycle
+        from emulator import config
         from experiments.run import procs
         a = cli.options(self.ARGS, checking=False)
         a.cpus = "1-23"
         seen = []
 
-        def cluster_of(cfg):
+        def build(cfg, limits, cpu_info):
             seen.append(cfg)
-            raise lifecycle.RefusedError("enough")
+            raise config.ConfigError("enough")
 
-        with mock.patch("emulator.lifecycle.cluster_of", side_effect=cluster_of), self.assertRaises(SystemExit):
+        with mock.patch("emulator.config.build", side_effect=build), self.assertRaises(SystemExit):
             with procs.place_of(a, None, None, []):
                 pass
         self.assertEqual(seen[0]["emulation"], {"dilation": 1, "rdt": False, "burn": True})

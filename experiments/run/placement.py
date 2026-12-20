@@ -5,10 +5,10 @@ few percent of a step (its padding is slept, model/run/pad.h), so a stage's node
 but the container's first (left to the run itself and the host); both threads of a core if given: the device's time
 is charged by calibrated costs, not by the host's CPU (model/run/pad.h), so a busy core only makes steps end later
 than due, which the report says. Pure functions: the CPU topology comes in as a map {cpu: (ccd, core)}
-(emulator.cpus.ccd_and_core_of()), so that they can be tried on any."""
+(emulator.host.ccd_and_core_of()), so that they can be tried on any."""
 from fractions import Fraction
 
-from emulator.stats import fmt_list
+from emulator.host import fmt_list
 
 CCDS = (0, 1, 2)        # one thread of each of their cores, but the container's first core's
 

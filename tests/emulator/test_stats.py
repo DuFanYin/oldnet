@@ -1,4 +1,4 @@
-"""emulator.stats (ranges, /proc/stat, keyed and pressure files), emulator.harness's per-thread noise, the
+"""emulator.host (ranges, /proc/stat, keyed and pressure files), emulator.noise's per-thread noise, the
 signals held back while the emulator comes up or goes down, and the run directories.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
@@ -10,10 +10,10 @@ import time
 import unittest
 from pathlib import Path
 
-from emulator import new_run_dir, runs_dir
-from emulator.harness import noise_lines, thread_use
+from emulator.host import busy, cpu_sum, fmt_list, parse_keyed, parse_list, pressure_full_us, proc_stat
+from emulator.noise import noise_lines, thread_use
+from emulator.record import new_run_dir, runs_dir
 from emulator.signals import held
-from emulator.stats import busy, cpu_sum, fmt_list, parse_keyed, parse_list, pressure_full_us, proc_stat
 
 
 class Ranges(unittest.TestCase):

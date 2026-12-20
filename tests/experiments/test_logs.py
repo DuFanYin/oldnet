@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from emulator.harness import noise_lines
+from emulator.noise import noise_lines
 from experiments.run import MIB
 from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
 from experiments.run.report import in_flight, step_times, summary_of

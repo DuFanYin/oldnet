@@ -1,5 +1,5 @@
 """Scheduling: how long a node is kept off its CPU (python -m emulator.validate scheduling)."""
-from emulator.harness import run_nodes, up
+from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PROBE,
     by_cpu,
@@ -25,16 +25,16 @@ def scheduling(t):
     for k in (1, 2, 4):
         for sl in ("default", "1ms", "0.3ms"):
             name = f"sched-{k}-{sl.replace('.', '')}"
-            with up(t, config(name, 8 * k, CORES8, 1 / k, slice_=sl)) as st:
-                ids = [n["id"] for n in st["cluster"]["nodes"]]
+            with emulated(t, config(name, 8 * k, CORES8, 1 / k, slice_=sl)) as emu:
+                ids = [n["id"] for n in emu.cluster["nodes"]]
                 s = start_at()
-                hic = run_nodes(t, st, {i: [PROBE / "scheduling", "--mode", "hiccup", "--start", s, "--dur", d]
+                hic = emu.run_nodes(t, {i: [PROBE / "scheduling", "--mode", "hiccup", "--start", s, "--dur", d]
                                         for i in ids}, f"{name}-hiccup")
-                wakers = [g[0] for g in by_cpu(st["cluster"])]
+                wakers = [g[0] for g in by_cpu(emu.cluster)]
                 s = start_at()
                 cmds = {i: [PROBE / "scheduling", "--mode", "wake" if i in wakers else "hiccup",
                             "--start", s, "--dur", d] for i in ids}
-                wk = run_nodes(t, st, cmds, f"{name}-wake")
+                wk = emu.run_nodes(t, cmds, f"{name}-wake")
             pauses = hist_stats(hist_merge([r["hist"] for r in hic.values()]))
             ran = [r["ran"] for r in hic.values()]
             wake = hist_stats(hist_merge([wk[i]["hist"] for i in wakers]))

@@ -17,22 +17,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from emulator import (
-    ACTIVE,
-    CG_OK,
-    STATE,
-    cgroup,
-    give_back,
-    harness,
-    launch,
-    lifecycle,
-    need_root,
-    netns,
-    network,
-    runs_dir,
-    verify,
-)
-from emulator.stats import fmt_list
+from emulator import ACTIVE, CG_OK, STATE, cgroup, launch, lifecycle, need_root, netns, network, verify
+from emulator import config as configmod
+from emulator.host import fmt_list
+from emulator.record import give_back, runs_dir
 
 PROG = "emulator"
 
@@ -48,22 +36,25 @@ def load_active():
 
 
 def load_cluster(path):
-    """the config at path, or without one the reference config (emulator/harness.py, wan32())"""
+    """the cluster of the config at path, or without one of the reference config (emulator/config.py, wan32())"""
     try:
-        return lifecycle.load_cluster(path) if path else lifecycle.cluster_of(harness.wan32())
+        if path:
+            return lifecycle.layout(lifecycle.read_config(path), path)
+        cfg = configmod.wan32()
+        return lifecycle.layout(cfg, cfg["name"])
     except lifecycle.RefusedError as e:
         die(str(e))
 
 
-def config_path(path):
-    """the config at path, or the reference config written under runs/emulator-up/ to bring up"""
+def config_of(path):
+    """the config at path, or the reference config, recorded under runs/emulator-up/ to bring up: (config, path)"""
     if path:
-        return path
-    cfg = harness.wan32()
+        return lifecycle.read_config(path), path
+    cfg = configmod.wan32()
     out = runs_dir(STATE) / f"{cfg['name']}.toml"
-    out.write_text(harness.to_toml(cfg))
+    out.write_text(configmod.to_toml(cfg))
     give_back(out)
-    return out
+    return cfg, out
 
 
 def describe(link):
@@ -88,12 +79,12 @@ def cmd_check(args):
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
     if t.get("rdt"):
         g = t["rdt"]["groups"]
-        caps = sorted({v["gbs"] for x in g for v in x["racks"].values()})
+        caps = sorted({v["gbs"] for x in g for v in x["ccds"].values()})
         print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
-              f"node, L3 {t['rdt']['l3_ways'] * 2} MB per group")
+              f"node, L3 2 MB per group")
     if t.get("burn"):
         print(f"burn: a burner on each of the nodes' {len(t['burn'])} CPUs ({fmt_list(t['burn'])}), in nodes/burn<cpu>")
-    dil = (f"; tc shapes them as {t['links'][0]['shaping']} (time dilation {t['dilation']:g})"
+    dil = (f"; tc shapes them as {t['shaping']} (time dilation {t['dilation']:g})"
            if t["dilation"] != 1 else "")
     print(f"each node's link: {describe(t['link'])}{dil}")
     if args.graph:
@@ -116,7 +107,8 @@ def cmd_cginit(args):
 def cmd_up(args):
     need_root(PROG)
     try:
-        lifecycle.up(config_path(args.config))
+        cfg, path = config_of(args.config)
+        lifecycle.up(lifecycle.layout(cfg, path), path)
     except lifecycle.RefusedError as e:
         die(str(e))
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -143,7 +135,7 @@ def cmd_status(args):
     want = [n["ns"] for n in t["nodes"]] + [network.WAN]
     have = set(names)
     missing = [x for x in want if x not in have]
-    print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, {t['impl']}, up since {st['started']}")
+    print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, up since {st['started']}")
     print(f"profile {t['profile']['name']}: {t['profile']['cpu']:g} CPU, {t['profile']['memory'] >> 20} MiB; "
           f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
     print(f"each node's link: {describe(t['link'])}" +
@@ -208,7 +200,7 @@ def cmd_exec(args):
 def main():
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd_name", required=True)
-    ref = "a TOML file (default: the reference config, emulator/harness.py wan32())"
+    ref = "a TOML file (default: the reference config, emulator/config.py wan32())"
     p = sub.add_parser("up", help="bring up the nodes described by a config")
     p.add_argument("config", nargs="?", help=ref)
     p.set_defaults(fn=cmd_up)

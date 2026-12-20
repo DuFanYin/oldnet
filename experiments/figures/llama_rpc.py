@@ -4,7 +4,8 @@ import json
 
 import matplotlib.pyplot as plt
 
-from emulator import ROOT, git_version
+from emulator import ROOT
+from emulator.record import git_version
 from experiments.figures.style import INK, INK2, S, footer, save
 
 BASELINE = ROOT / "runs" / "baseline"

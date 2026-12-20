@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from emulator.stats import fmt_list
+from emulator.host import fmt_list
 from experiments.run import stage_of
 from experiments.run.measure import (
     budget_of,
@@ -201,7 +201,7 @@ def report(a, d, prompts, want, seen):
     then the memory, what the nodes sent and pulled,
     a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen (what
     run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
-    from emulator.harness import noise_lines
+    from emulator.noise import noise_lines
     d = Path(d)
     logs = {i: node_log(d, i) for i in range(a.N)}
     wrong = [line for i in range(a.N) for line in logs[i].splitlines() if "WRONG" in line]

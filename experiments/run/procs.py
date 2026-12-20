@@ -14,8 +14,8 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+from emulator.host import fmt_list, keyed, parse_list
 from emulator.signals import held
-from emulator.stats import fmt_list, keyed, parse_list
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
 from experiments.run.measure import MemoryWatch, counts_time
@@ -37,7 +37,7 @@ def pin_runner(node_cpus):
     CPUs off the nodes' cores (placement.runner_cpus()), so that its polling, MemoryWatch and the waits do not
     run on the nodes' threads or beside them, nor count as other users there. The line that says where."""
     global _affinity
-    from emulator.cpus import ccd_and_core_of
+    from emulator.host import ccd_and_core_of
     allowed = sorted(os.sched_getaffinity(0))
     try:
         core_of = ccd_and_core_of(sorted(set(allowed) | set(node_cpus)))
@@ -58,13 +58,12 @@ def calibrate(a, d, rec, plan, tries=30):
     same): measured once for the run, for every node alike, before any starts and before the emulator's burners do
     (calibrate: every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage),
     on one of the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
-    harness.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
+    noise.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
     refuses the run. The plan's lines: products, product, ops, op, and calibrated, which says where and at what clock
     they were made."""
-    from emulator.cpus import sibling
-    from emulator.harness import SIBLING_BUSY
-    from emulator.stats import CPU_FIELDS, proc_stat
-    from emulator.stats import busy as busy_of
+    from emulator.host import CPU_FIELDS, proc_stat, sibling
+    from emulator.host import busy as busy_of
+    from emulator.noise import SIBLING_BUSY
 
     def busy(t0, t1):
         out = {}
@@ -221,9 +220,9 @@ class EmulatedLauncher:
     """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the requesters
     after the nodes) and the resctrl group of that node's thread"""
 
-    def __init__(self, st, pad, slot):
+    def __init__(self, emu, pad, slot):
         from emulator import cgroup
-        self.st, self.cluster, self.pad = st, st["cluster"], pad
+        self.emu, self.cluster, self.pad = emu, emu.cluster, pad
         self.slot = slot        # the emulator's node a process runs in (placement)
         self.cg = cgroup.NODES
 
@@ -249,23 +248,24 @@ def place_of(a, d, rec, plan):
     if not a.emulate:
         yield LocalLauncher()
         return
-    from emulator import harness as h
-    from emulator import lifecycle
-    from emulator.devices import DEVICES, host_clock, padding_lines
+    from emulator import config as configmod
+    from emulator import host, lifecycle
+    from emulator.devices import DEVICES, padding_lines
+    from emulator.host import host_clock
     dev = DEVICES[a.emulate]
     n = a.N + len(a.prompt)
     S = a.stages * a.P
     count, share = emulated_nodes(n, len(parse_list(a.cpus)))
 
-    cfg = h.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
+    cfg = configmod.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
                          a.dilation, network=network_of(a), placement="interleave" if share < 1 else "spread",
                          cpus=a.cpus, device=a.emulate, rdt=False, share=share)
     cfg["emulation"]["burn"] = True
     # the processes placed on the emulator's nodes by their threads, before it is up
     try:
-        pre = lifecycle.cluster_of(cfg)
-    except lifecycle.RefusedError as e:
-        raise SystemExit(f"experiments.run: the emulator: {e}") from e
+        pre = configmod.build(cfg, *host.facts())
+    except (configmod.ConfigError, OSError) as e:
+        raise SystemExit(f"experiments.run: the emulator: {cfg['name']}: {e}") from e
     burners = len(pre.get("burn", []))
     most = 1
     if share < 1:
@@ -284,8 +284,8 @@ def place_of(a, d, rec, plan):
                      + (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
                         f"not locked, taken at {ghz:g} GHz: the device's time is relative (emulator/freq_lock.sh)"))
     costs = calibrate(a, d, rec, plan)      # before the emulator's burners are up
-    with h.up(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as st:
-        cluster = st["cluster"]
+    with lifecycle.emulated(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as emu:
+        cluster = emu.cluster
         if [x["cpus"] for x in cluster["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
             raise SystemExit("experiments.run: the emulator's nodes are not on the threads the placement took")
         for line in lines:
@@ -295,7 +295,7 @@ def place_of(a, d, rec, plan):
             {"link": cluster["link"],
              "nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
                        for s, x in enumerate(cluster["nodes"])]}, indent=1))
-        yield EmulatedLauncher(st, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
+        yield EmulatedLauncher(emu, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
 
 
 def network_of(a):
@@ -306,7 +306,7 @@ def network_of(a):
 
 class Run:
     def __init__(self, a):
-        from emulator import new_run_dir
+        from emulator.record import new_run_dir
         self.a = a
         self.dir = new_run_dir(RUNS, "%m%d-%H%M%S" + (f"-{a.name}".replace("%", "%%") if a.name else ""))
         self.nodes = {}
@@ -445,8 +445,8 @@ def run(a, r, prompts, rec):
         took = r.wait_ready()
         rec.log(f"  every node ready after {took:.1f} s")
         if a.emulate:
-            from emulator import harness as h
-            noise = h.HostNoise(rec, r.place.st, "requests")
+            from emulator.noise import HostNoise
+            noise = HostNoise(rec.noise, r.place.emu.cluster, "requests")
         else:
             noise = nullcontext()
         with MemoryWatch(r) as mem, noise:

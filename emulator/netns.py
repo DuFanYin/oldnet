@@ -2,7 +2,8 @@
 
 Runs as root inside the container; nothing goes into the host's namespaces. Every node of emulator/network.py's graph
 is a network namespace, and so is the router between them ("wan"); every node's link a veth pair made with its ends in
-the node's namespace and the router's. Commands go to iproute2 in batches (ip -batch), one per
+the node's namespace and the router's; every end of a link gets its netem qdisc (network.py's shaping). Commands go
+to iproute2 in batches (ip -batch, tc -batch), worked out from the cluster first (up_batches), one per
 namespace, so that bring-up time grows with the work, not with process starts; the namespaces' batches
 run side by side (each_ns()), as they touch nothing of each other's. Every iproute2 process is in a process
 group of its own, so that a Ctrl-C at the terminal does not cut a bring-up or a teardown short (the Python
@@ -15,8 +16,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from emulator import network
-
-NS_RE = re.compile(r"^(n\d+|wan)$")    # the nodes and the router
 
 ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1"}    # the router's namespace forwards
 
@@ -70,7 +69,9 @@ def read_sysctl(netns, key):
                           check=True, capture_output=True, text=True, process_group=0).stdout.strip()
 
 
-def up(cluster):
+def up_batches(cluster):
+    """what bringing the network of cluster up runs: the container's namespace's batch (the namespaces and the veth
+    pairs) and each namespace's ({ns: lines})"""
     nodes = cluster["nodes"]
     by_ns = {n["ns"]: [] for n in nodes} | {network.WAN: []}     # each namespace's batch
 
@@ -80,7 +81,6 @@ def up(cluster):
         a, b = ln["ends"]
         ea, eb = (f"name {e['dev']} netns {e['ns']} address {e['mac']}" for e in (a, b))
         host.append(f"link add {ea} type veth peer {eb}")
-    run_batch(host)
 
     # 2. every link's two ends: an address each in its /31, up. addrgenmode none: no IPv6 link-local addresses and their
     # chatter on the links
@@ -91,18 +91,28 @@ def up(cluster):
 
     # 3. nodes: the default route through the router's end of their link
     for n in nodes:
-        by_ns[n["ns"]] += ["link set dev lo up", f"route replace default via {n['gateway']} dev eth0"]
+        by_ns[n["ns"]] += ["link set dev lo up", f"route replace default via {n['gateway']} dev {network.NODE_DEV}"]
 
     # 4. static neighbours: no ARP at scale
     for ns, entries in network.neighbours(cluster).items():
         by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
+    return host, by_ns
 
+
+def up(cluster):
+    host, by_ns = up_batches(cluster)
+    run_batch(host)
     sysctl(network.WAN, ROUTER_SYSCTL)
     each_ns(lambda e: run_batch(e[1], netns=e[0]), by_ns.items())
     for key, want in ROUTER_SYSCTL.items():
         if read_sysctl(network.WAN, key) != want:
             raise RuntimeError(f"{network.WAN}: {key} is not {want}")
     wait_up(cluster)
+
+
+def shape(cluster):
+    """every link's netem qdiscs (network.py, shaping), a tc batch a namespace"""
+    each_ns(lambda e: run_batch(e[1], netns=e[0], tool="tc"), network.shaping(cluster).items())
 
 
 def wait_up(cluster, timeout=10.0):
@@ -130,7 +140,7 @@ def wait_up(cluster, timeout=10.0):
 
 def existing():
     """Our namespaces (the nodes and the router) that exist now, found by name."""
-    names = [e["name"] for e in ip_json(["netns", "list"]) if NS_RE.match(e["name"])]
+    names = [e["name"] for e in ip_json(["netns", "list"]) if network.NS_RE.match(e["name"])]
     return sorted(names, key=lambda s: (re.sub(r"\d", "", s), int(re.sub(r"\D", "", s) or 0)))
 
 

@@ -29,7 +29,7 @@ How it is built:
 
 - **Namespaces and links.** Every node is a network namespace, and one more, `wan`, is a router that stands for the network between them. Each node has a virtual Ethernet pair to it: `eth0` in the node, `n<id>` in the router.
 - **Addresses.** Each pair is a /31 of 10.1.0.0/16, the router's end first, then the node's. A node's default route goes to its router end, and the router forwards between its ends. Addresses, MACs and neighbour entries are written once at bring-up, so there is no ARP and nothing ages out.
-- **Shaping** (`emulator/netem.py`). Each end of a pair has one netem queue. The node's end shapes its link up: the network's one-way delay and jitter (20 ms, and 2 ms on average: netem draws from 0 to twice it), the loss, and the rate up (20 Mbit/s). The router's end shapes its link down: the rate down (100 Mbit/s). A packet from one node to another so takes the sender's link up, the delay once, and the receiver's link down, as in the simulator. Packets are lost at random, or in runs of `burst` packets on average (netem's Gilbert model), as the simulator draws them.
+- **Shaping** (`emulator/network.py`, brought up by `emulator/netns.py`). Each end of a pair has one netem queue. The node's end shapes its link up: the network's one-way delay and jitter (20 ms, and 2 ms on average: netem draws from 0 to twice it), the loss, and the rate up (20 Mbit/s). The router's end shapes its link down: the rate down (100 Mbit/s). A packet from one node to another so takes the sender's link up, the delay once, and the receiver's link down, as in the simulator. Packets are lost at random, or in runs of `burst` packets on average (netem's Gilbert model), as the simulator draws them.
 - **No multicast.** A wide-area network does not carry it: what goes to several nodes is sent to each.
 - **Speed.** Bring-up runs one batch of `ip` and `tc` commands per namespace, 32 namespaces at a time, and waits until every link is up.
 
@@ -38,7 +38,7 @@ How it is built:
 ## CPU
 
 - **Pinning.** By default (`pin` mode) each node is pinned to its CPUs. Several nodes can share one CPU, and the scheduler splits it between them. The alternative, `quota` mode, lets every node run on all of the experiment's CPUs under a time quota; it is less accurate and lets nodes migrate.
-- **Placement.** `ccd` and `pack` fill both hardware threads of a core before moving to the next core; `spread` uses one thread of every core before any second thread; `interleave` puts node i on thread i mod the number of threads. A node whose core's other thread is busy gets about 57% of a free core's speed.
+- **Placement.** `ccd` fills both hardware threads of a core before moving to the next core; `spread` uses one thread of every core before any second thread; `interleave` puts node i on thread i mod the number of threads. A node whose core's other thread is busy gets about 57% of a free core's speed.
 - **Time slice.** 0.3 ms by default. The host's kernel ticks at 1000 Hz, so busy nodes sharing a CPU take turns of whole milliseconds.
 
 ### Making a node as slow as the device
@@ -49,7 +49,7 @@ A sleeping node leaves its core idle, and an idle core clocks down, which would 
 
 ### The clock and the other hardware thread
 
-A node's matrix products are charged from a table measured once per run on an idle core, and its other ops and work by the instructions they retire, at costs measured with that table ([compute.md](compute.md#other-ops)). So what a node is charged depends on neither its core's clock nor its core's other thread; they decide only whether the host keeps up, and a node that does not wakes late. (When the ops were charged as a multiple of the host's CPU time, a prompt step was charged 23–25% more with every other thread busy, and no more with them idle.) Each run records, for each node thread, how busy its core's other thread was, and flags any above 10% (`noise_lines` in `emulator/harness.py`).
+A node's matrix products are charged from a table measured once per run on an idle core, and its other ops and work by the instructions they retire, at costs measured with that table ([compute.md](compute.md#other-ops)). So what a node is charged depends on neither its core's clock nor its core's other thread; they decide only whether the host keeps up, and a node that does not wakes late. (When the ops were charged as a multiple of the host's CPU time, a prompt step was charged 23–25% more with every other thread busy, and no more with them idle.) Each run records, for each node thread, how busy its core's other thread was, and flags any above 10% (`noise_lines` in `emulator/noise.py`).
 
 The clock also follows the host's load. For a timed run, the experiment's cores are locked to one clock with `emulator/freq_lock.sh`, run on the host as root (the container cannot change the clock). It keeps a record of what it changed and puts it back however it ends:
 
@@ -76,7 +76,7 @@ The system's own nodes charge the device's memory time themselves and need no ca
 
 - A resctrl group has a bandwidth limit and an L3 way mask per CCD. The limit applies to all of the group's threads on that CCD together.
 - Nodes pinned to the same CPU never run at the same moment, so one group per CPU caps whichever node is running. Group k holds the k-th CPU of every CCD.
-- The limit is the profile's bandwidth divided by the dilation, and each group gets `l3_ways` ways of L3 (2 MB each).
+- The limit is the profile's bandwidth divided by the dilation, and each group gets one way of L3 (2 MB).
 - There are 15 usable groups per CCD, and the caps of a CCD's groups must add up to under 50 GB/s so that they never compete; `check` refuses a configuration otherwise.
 - The emulator touches only its own groups (`oldnet-g<k>`) and puts only node processes in them. Everything else on the host keeps unlimited bandwidth and all of L3.
 
@@ -100,7 +100,7 @@ Not covered: the kernel's own timers. TCP retransmits after at least 200 ms of t
 
 ## Configuration
 
-A configuration is a TOML file. Experiments make theirs in code (`emulator/harness.py`) and keep it in their run's directory. Without a file, `check` and `up` take the emulator's reference config, `wan32()` in `emulator/harness.py`, which the emulator's own checks (`emulator.validate`) use too: 32 pi5 nodes on the network's links, at time dilation 5.7. `uv run -m emulator check [<config>]` checks a configuration against the container's CPUs and memory without changing anything. A configuration with every key:
+A configuration is a TOML file. Experiments make theirs in code (`emulator/config.py`) and keep it in their run's directory. Without a file, `check` and `up` take the emulator's reference config, `wan32()` in `emulator/config.py`, which the emulator's own checks (`emulator.validate`) use too: 32 pi5 nodes on the network's links, at time dilation 5.7. `uv run -m emulator check [<config>]` checks a configuration against the container's CPUs and memory without changing anything. A configuration with every key:
 
 ```toml
 name = "wan32"
@@ -108,19 +108,18 @@ name = "wan32"
 [nodes]
 count = 32
 profile = "pi5"            # duo256m, pi5, or one defined under [profiles]
-placement = "ccd"          # ccd, pack, spread, interleave (node i on thread i mod threads, for more nodes than threads)
+placement = "ccd"          # ccd, spread, interleave (node i on thread i mod threads, for more nodes than threads)
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
 
-[profiles]                 # optional extra profiles
+[profiles]                 # optional: profiles of its own, one of which nodes.profile names
 mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in emulator/devices.py
 
 [network]                  # optional: every node's link, each key the default unless given
-impl = "netem"
 up = "20mbit"              # what a node sends
 down = "100mbit"           # what comes to it
 delay = "20ms"             # one way, between any two nodes
 jitter = "2ms"             # on average, from 0 to twice it
-loss = "0%"                # of the packets a node sends
+loss = "0.1%"              # of the packets a node sends, at random
 burst = 1                  # over 1: lost in runs this long on average (Gilbert's model)
 
 [cpu]
@@ -131,7 +130,6 @@ period = "10ms"            # quota mode only
 [emulation]
 dilation = 4               # default 1
 rdt = true                 # cap memory bandwidth and L3 per node with resctrl; default false
-l3_ways = 1                # with rdt: ways of L3 per node, 2 MB each; default 1
 burn = false               # a burner on each of the nodes' CPUs, for nodes that charge their own time (needs pin); default false
 ```
 
@@ -148,7 +146,7 @@ The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it
 
 ## Commands
 
-Run as root in the container, from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring networks up and down within their own process, through `emulator/harness.py`. Bringing a network up or down is never cut short by Ctrl-C or a termination signal: the signal waits until it is done, and experiments always take their network down on the way out.
+Run as root in the container, from the repository's root: `docker exec -u root oldnet uv run -m emulator <command>`. Experiments bring networks up and down within their own process, through `emulator/lifecycle.py` (`emulated()`). Bringing a network up or down is never cut short by Ctrl-C or a termination signal: the signal waits until it is done, and experiments always take their network down on the way out.
 
 | command | what it does |
 |---|---|
@@ -163,7 +161,7 @@ Run as root in the container, from the repository's root: `docker exec -u root o
 ## What it cannot emulate
 
 - **Compute speed.** A node computes at the speed of its host thread (57% of it when the core's other thread is busy), and dilation multiplies that. Memory-bound work matches the profile under `rdt`; compute-bound work does not, unless the program charges its own time, as the system's nodes do. The kernel's network work and thread wake-ups stay at the host's speed.
-- **Nodes sharing a core.** With `ccd` or `pack` placement, two nodes on one core decoding at once computed 1–4% slower than alone; with `spread`, not at all. When there are no more nodes than cores, prefer `spread`.
+- **Nodes sharing a core.** With `ccd` placement, two nodes on one core decoding at once computed 1–4% slower than alone; with `spread`, not at all. When there are no more nodes than cores, prefer `spread`.
 - **Bandwidth without `rdt`.** Memory bandwidth and L3 are shared, so a node's speed depends on what the others do.
 - **Bandwidth in short bursts.** With `rdt`, a node that reads in bursts of a few milliseconds gets up to 1.7 times its cap.
 - **Isolation from the rest of the host.** Other users' processes are not pinned and run on the experiment's CPUs too, 4–15% of the time on average so far. Each run records this per node thread and flags runs above 10%.

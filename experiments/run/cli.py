@@ -11,10 +11,9 @@ import time
 from pathlib import Path
 
 import experiments.run as package
-from emulator import give_back, runs_dir
-from emulator.config import rate_bps, time_us
-from emulator.network import LINK
-from emulator.stats import parse_list
+from emulator.host import parse_list
+from emulator.network import LINK, rate_bps, time_us
+from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
@@ -132,7 +131,7 @@ def parser():
                     "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
                     "chunks in flight fit the plan's heaviest node (the nodes must take K)")
     ap.add_argument("--loss", default=None, help="emulated: the packets every node's link up loses, e.g. 1%% (default "
-                    "none)")
+                    "0.1%%, the network's)")
     ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
                     "average (Gilbert's model; default 1: each on its own)")
     # past runs' command lines, for --report: --replicas was --replication; --pad-sleep was the padding slept, now
@@ -245,11 +244,10 @@ def node_mem(a):
 
 def cpus_of(a):
     """a.cpus, the default unless given, checked (CPUs this host has); a.cpus_why says where it came from"""
-    from emulator import cgroup
-    from emulator.cpus import ccd_and_core_of
+    from emulator.host import ccd_and_core_of, limits
     try:
         if a.cpus is None:
-            a.cpus, a.cpus_why = default_cpus(ccd_and_core_of(parse_list(cgroup.limits()[0])))
+            a.cpus, a.cpus_why = default_cpus(ccd_and_core_of(parse_list(limits()[0])))
         cpus = parse_list(a.cpus)
         ccd_and_core_of(cpus)
     except (OSError, ValueError) as e:
@@ -395,7 +393,8 @@ def main(argv=None):
     a = options(argv)
     if a.report:
         return report_dir(a.report, a.report_to)
-    from emulator.harness import ExperimentRecord, end_on
+    from emulator.record import ExperimentRecord
+    from emulator.signals import end_on
     end_on(PROG)
     r = Run(a)
     splits = check_budget(a, r.dir)

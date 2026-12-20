@@ -17,7 +17,11 @@
 #             gives, and a spec action's line only in the functions it gives for it (tests/spec_names.py --logs)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
-#   emucheck  the emulator's check of its reference config (emulator/harness.py, wan32())
+#   emucheck  the emulator's check of its reference config (emulator/config.py, wan32())
+#   emu       the emulator's standard outputs (tests/emulator_outputs.py: its layouts, what it does to the kernel
+#             bringing configs up and down, launch's command lines, its command line's output, experiments.run's
+#             placement and plans), into runs/check/<name>/emu/: with <base dir>, each the same as the emu/ beside
+#             it, byte for byte
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
 #             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
@@ -185,6 +189,20 @@ fi
 uv run -m emulator check > "$O/emucheck.out" 2>&1
 rc=$?
 by_rc emucheck $rc "$O/emucheck.out"
+
+# the emulator's standard outputs, against the base check's (the emu/ beside its sim/) when there is one
+uv run python tests/emulator_outputs.py "$O/emu" > "$O/emu.out" 2>&1
+rc=$?
+ebase=${base:+$(dirname "$base")/emu}
+if [ $rc -ne 0 ]; then
+	say emu FAIL "exit $rc ($O/emu.out)"
+elif [ -z "$ebase" ] || [ ! -d "$ebase" ]; then
+	say emu PASS "$(cat "$O/emu.out"), no base to compare with"
+elif diff -r "$ebase" "$O/emu" > "$O/emu.diff" 2>&1; then
+	say emu PASS "$(cat "$O/emu.out"), the same as $ebase"
+else
+	say emu FAIL "not the same as $ebase: $(grep -c '^diff\|^Only' "$O/emu.diff") files ($O/emu.diff)"
+fi
 
 if [ $model -eq 1 ]; then
 	if [ $built -eq 1 ]; then

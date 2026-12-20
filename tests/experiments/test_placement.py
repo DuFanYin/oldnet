@@ -7,8 +7,8 @@ import math
 import unittest
 from fractions import Fraction
 
-from emulator.cpus import order
-from emulator.stats import parse_list
+from emulator.config import order
+from emulator.host import parse_list
 from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, interleaved, place, runner_cpus
 
 

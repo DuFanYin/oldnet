@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from emulator.stats import keyed, pressure_full_us, proc_status
+from emulator.host import keyed, pressure_full_us, proc_status
 from experiments.run import MIB, stage_of
 
 MEM_COLUMNS = ("hwm", "rss", "anon", "sock", "kernel", "at_one_look", "file", "dirty")

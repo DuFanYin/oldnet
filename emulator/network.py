@@ -1,22 +1,106 @@
-"""The emulated network as a graph: the nodes on a wide-area network, each on a link of its own.
+"""The emulated network, pure: the nodes on a wide-area network, each on a link of its own, and how tc shapes it.
 
 Every node reaches every other directly, as hosts across the internet do: one router (the namespace "wan") stands for
 the network between them, and each node is joined to it by a veth pair of its own, a /31. A node's link up is its end's
-way out (emulator/netem.py: the network's one-way delay and jitter, its loss, the link's rate up); its link down is the
-router's end's way out (the rate down). So a packet from node a to node b takes a's link up, the delay, and b's link
-down, as in the simulator's network (simulator/cluster/fake_network.h).
+way out (the network's one-way delay and jitter, its loss, the link's rate up); its link down is the router's end's way
+out (the rate down). So a packet from node a to node b takes a's link up, the delay, and b's link down, as in the
+simulator's network (simulator/cluster/fake_network.h).
 
-build() is pure, like emulator/config.py's: the graph can be printed and checked without the system.
+Each end of a pair has one netem qdisc. The link's "shaping" is the configured link dilated (dilate()): its delay there
+is netem's, the configured delay and the jitter's mean, and its jitter netem's spread about it (netem draws a delay
+uniformly from delay - jitter to delay + jitter: the configured delay plus 0 to twice the mean, the simulator's draw).
+With a rate netem sends a link's packets in order, jitter and all: a packet does not leave before the one ahead of it.
+Loss in runs (burst over 1) is netem's Gilbert model (gemodel): from the good state, which loses none, into the bad,
+which loses all, at loss / (1 - loss) / burst a packet, back at 1 / burst, as the simulator draws it.
+
+Everything here is pure, like emulator/config.py's layout: the graph and its tc lines can be printed and checked without
+the system (emulator/netns.py brings them up). The names of the emulator's namespaces and devices are here too, with
+the rule that tells them from others.
 """
 import ipaddress
+import re
 
 # The network the nodes stand for, unless a config gives its own: a node's link 20 Mbit up and 100 down, 20 ms one
-# way between any two nodes and a jitter of 2 ms on average (from 0 to twice it), no loss; loss in runs of `burst`
-# packets on average (Gilbert's model) when burst is more than 1.
-LINK = {"up": "20mbit", "down": "100mbit", "delay": "20ms", "jitter": "2ms", "loss": "0%", "burst": 1}
+# way between any two nodes and a jitter of 2 ms on average (from 0 to twice it), 0.1% of the packets lost at random
+# (device/network.h's, the simulation's); loss in runs of `burst` packets on average (Gilbert's model) when burst is
+# more than 1.
+LINK = {"up": "20mbit", "down": "100mbit", "delay": "20ms", "jitter": "2ms", "loss": "0.1%", "burst": 1}
 NODE_NET = ipaddress.ip_network("10.1.0.0/16")   # a /31 a node: the router's end, then the node's
-WAN = "wan"
+WAN = "wan"                                      # the router's namespace
+NS_RE = re.compile(r"^(n\d+|wan)$")              # the emulator's namespaces: the nodes and the router
+NODE_DEV = "eth0"                                # a node's end of its link
 IFNAME_MAX = 15
+LIMIT = 100000      # netem's queue length in packets: large enough that the rate limit, not the queue, decides
+
+RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
+TIME = re.compile(r"^\d+(\.\d+)?(us|ms)$")
+PCT = re.compile(r"^\d+(\.\d+)?%$")
+
+
+def time_us(s):
+    v = float(s[:-2])
+    return v * 1000 if s.endswith("ms") else v
+
+
+def rate_bps(s):
+    v, unit = re.match(r"^(\d+(?:\.\d+)?)(bit|kbit|mbit|gbit)$", s).groups()
+    return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[unit]
+
+
+def link_of(spec):
+    """a config's network section as a node's link (LINK where it gives nothing), checked: ValueError says what is
+    wrong"""
+    if not isinstance(spec, dict):
+        raise ValueError("network: expected a table")
+    unknown = set(spec) - set(LINK)
+    if unknown:
+        raise ValueError(f"network: unknown keys {sorted(unknown)}")
+    link = {k: spec.get(k, v) for k, v in LINK.items()}
+    for k in ("up", "down"):
+        if not RATE.match(str(link[k])):
+            raise ValueError(f"network.{k}: {link[k]!r}, expected e.g. 20mbit")
+    for k in ("delay", "jitter"):
+        if not TIME.match(str(link[k])):
+            raise ValueError(f"network.{k}: {link[k]!r}, expected e.g. 20ms or 500us")
+    if not PCT.match(str(link["loss"])) or float(link["loss"][:-1]) >= 100:
+        raise ValueError(f"network.loss: {link['loss']!r}, expected e.g. 0.1% (under 100%)")
+    if not isinstance(link["burst"], (int, float)) or link["burst"] < 1:
+        raise ValueError(f"network.burst: {link['burst']!r}, the packets a run of loss has on average, 1 or more")
+    return link
+
+
+def dilate(link, f):
+    """A node's link as tc should shape it when time runs f times slower: delays x f, rates / f. Up: netem's delay,
+    the network's and the jitter's mean, and its spread about it, the mean; the loss. Down: the rate."""
+    jitter = time_us(link["jitter"])
+    return {"up": {"rate": f"{rate_bps(link['up']) / f:.0f}bit",
+                   "delay": f"{(time_us(link['delay']) + jitter) * f:.1f}us",
+                   "jitter": f"{jitter * f:.1f}us",
+                   "loss": link["loss"], "burst": link["burst"]},
+            "down": {"rate": f"{rate_bps(link['down']) / f:.0f}bit"}}
+
+
+def loss_args(up):
+    """netem's loss for a link up: none, at random, or in runs"""
+    loss = float(up["loss"].rstrip("%")) / 100
+    if loss <= 0:
+        return []
+    burst = float(up["burst"])
+    if burst <= 1:
+        return [f"loss random {up['loss']}"]
+    leave = 1 / burst
+    return [f"loss gemodel {100 * loss / (1 - loss) * leave:.6f}% {100 * leave:.6f}%"]
+
+
+def up_args(up):
+    args = [f"limit {LIMIT}", f"delay {up['delay']}"]
+    if float(up["jitter"][:-2]) > 0:
+        args.append(up["jitter"])
+    return " ".join(args + loss_args(up) + [f"rate {up['rate']}"])
+
+
+def down_args(down):
+    return f"limit {LIMIT} rate {down['rate']}"
 
 
 def mac_of(ip):
@@ -25,18 +109,17 @@ def mac_of(ip):
     return "02:00:" + ":".join(f"{x:02x}" for x in b)
 
 
-def build(nodes, link, shape):
+def build(nodes):
     """The network of nodes (emulator/config.py's, given "id" and "ns"; this sets their "ip" and "gateway", the
-    router's end): a veth pair from each node to the router, eth0 at the node, n<id> at the router; link as configured,
-    shape(link) what tc gets of it, dilated ({"up": ..., "down": ...})."""
+    router's end): a veth pair from each node to the router, eth0 at the node, n<id> at the router, each a link as the
+    cluster's (its "link", and its "shaping": what tc gets of it, dilated)."""
     if 2 * len(nodes) > NODE_NET.num_addresses:
         raise ValueError(f"{len(nodes)} nodes' /31s do not fit in {NODE_NET}")
     links = []
     for n, net in zip(nodes, NODE_NET.subnets(new_prefix=31), strict=False):
         gateway, ip = str(net[0]), str(net[1])
         n["ip"], n["gateway"] = ip, gateway
-        links.append({"link": link, "shaping": shape(link),
-                      "ends": [{"ns": n["ns"], "dev": "eth0", "ip": ip, "mac": mac_of(ip)},
+        links.append({"ends": [{"ns": n["ns"], "dev": NODE_DEV, "ip": ip, "mac": mac_of(ip)},
                                {"ns": WAN, "dev": f"n{n['id']}", "ip": gateway, "mac": mac_of(gateway)}]})
     for ln in links:
         for e in ln["ends"]:
@@ -54,3 +137,15 @@ def neighbours(net):
         out.setdefault(a["ns"], []).append((b["ip"], a["dev"], b["mac"]))
         out.setdefault(b["ns"], []).append((a["ip"], b["dev"], a["mac"]))
     return out
+
+
+def shaping(cluster):
+    """{ns: tc lines}: a netem qdisc on each end of every link, the node's its link up, the router's its link down"""
+    by_ns = {}
+    sh = cluster["shaping"]
+    for ln in cluster["links"]:
+        node, router = ln["ends"]
+        by_ns.setdefault(node["ns"], []).append(f"qdisc replace dev {node['dev']} root netem {up_args(sh['up'])}")
+        by_ns.setdefault(router["ns"], []).append(
+            f"qdisc replace dev {router['dev']} root netem {down_args(sh['down'])}")
+    return by_ns

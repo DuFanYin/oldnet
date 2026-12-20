@@ -2,7 +2,8 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.harness import CCD0, DILATION, run_nodes, up, wan32
+from emulator.config import CCD0, DILATION, wan32
+from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PI5_CAP,
     PROBE,
@@ -25,11 +26,11 @@ def bandwidth(t):
     for count in (1, 2, 4, 8, 16, 32):
         share = 1 if count <= 16 else 0.5
         name = f"bw-{count}"
-        with up(t, config(name, count, CCD0, share, placement="spread")) as st:
+        with emulated(t, config(name, count, CCD0, share, placement="spread")) as emu:
             for mode, mb in (("triad", 32), ("read", 256)):
                 s = start_at()
-                r = run_nodes(t, st, {n["id"]: [PROBE / "stream", "--mode", mode, "--mb", mb,
-                                                "--start", s, "--dur", d] for n in st["cluster"]["nodes"]},
+                r = emu.run_nodes(t, {n["id"]: [PROBE / "stream", "--mode", mode, "--mb", mb,
+                                                "--start", s, "--dur", d] for n in emu.cluster["nodes"]},
                               f"{name}-{mode}")
                 g = [r[i]["gbs"] for i in sorted(r)]
                 rows.append({"nodes": count, "share": share, "mode": mode, "per_node": spread_stats(g),
@@ -51,9 +52,9 @@ def cache(t):
         share = 1 if count <= 16 else 0.5
         name = f"cache-{count}"
         cells = []
-        with up(t, config(name, count, CCD0, share, placement="spread")) as st:
+        with emulated(t, config(name, count, CCD0, share, placement="spread")) as emu:
             for mb in sizes:
-                g, lt = matvec(t, st, mb, d, f"{name}-{mb}")
+                g, lt = matvec(t, emu, mb, d, f"{name}-{mb}")
                 per_cpu = statistics.mean(g) / share
                 rows.append({"nodes": count, "share": share, "mb": mb, "total_mb": mb * count,
                              "per_node": spread_stats(g), "per_cpu_s": round(per_cpu, 3), "late_us": lt})
@@ -69,10 +70,10 @@ def resctrl(t):
     t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at {PI5_CAP} "
           f"and gives it 2 MB of L3; {d} s per run")
     rows = []
-    with up(t, cfg) as st:
-        pairs = by_cpu(st["cluster"])
+    with emulated(t, cfg) as emu:
+        pairs = by_cpu(emu.cluster)
         sets = {"1 node": [0], "15 nodes, one per thread": [p[0] for p in pairs], "30 nodes, two per thread":
-                [n["id"] for n in st["cluster"]["nodes"]]}
+                [n["id"] for n in emu.cluster["nodes"]]}
         for what, cmd in (("read 256 MB", ["stream", "--mode", "read", "--mb", 256]),
                           ("matvec 64 MB", ["matvec", "--mb", 64]),
                           ("matvec 1 MB", ["matvec", "--mb", 1]),
@@ -81,7 +82,7 @@ def resctrl(t):
                 if what.endswith(("1 MB", "4 MB")) and len(ids) == 30:
                     continue
                 s = start_at()
-                r = run_nodes(t, st, {i: [PROBE / cmd[0], *cmd[1:], "--start", s, "--dur", d] for i in ids},
+                r = emu.run_nodes(t, {i: [PROBE / cmd[0], *cmd[1:], "--start", s, "--dur", d] for i in ids},
                               f"{what.replace(' ', '')}-{len(ids)}")
                 g = [r[i].get("gbs", r[i].get("weight_gbs")) for i in sorted(r)]
                 rows.append({"test": what, "nodes": len(ids), "per_node": spread_stats(g), "total": round(sum(g), 2)})
@@ -102,10 +103,10 @@ def burst(t):
                 ("10 ms on, 10 ms off", 10000, 10000), ("split, 8 nodes: 2.4 ms on, 3.1 ms off", 2400, 3100),
                 ("1 ms on, 1 ms off", 1000, 1000), ("0.3 ms on, 0.3 ms off", 300, 300)]
     rows = []
-    with up(t, cfg) as st:
+    with emulated(t, cfg) as emu:
         for label, on, off in patterns:
             burst = ["--on-us", on, "--off-us", off] if on else []
-            r = run_nodes(t, st, {0: [PROBE / "stream", "--mode", "read", "--mb", 256, *burst, "--dur", d]},
+            r = emu.run_nodes(t, {0: [PROBE / "stream", "--mode", "read", "--mb", 256, *burst, "--dur", d]},
                           f"burst-{on}-{off}")[0]
             rows.append({"pattern": label, "on_us": on, "off_us": off, "gbs": r["gbs"]})
             t.log(f"{label:40}: {r['gbs']:5.2f} GB/s ({DILATION * r['gbs']:5.2f} emulated)")
@@ -113,20 +114,20 @@ def burst(t):
 
 
 def calib(t):
-    """Per-node memory bandwidth at the reference config's density (emulator/harness.py, wan32()) -> the time
+    """Per-node memory bandwidth at the reference config's density (emulator/config.py, wan32()) -> the time
     dilation for it."""
     d = t.dur(5, 1)
-    with up(t, wan32()) as st:
-        cluster = st["cluster"]
+    with emulated(t, wan32()) as emu:
+        cluster = emu.cluster
         ids = [n["id"] for n in cluster["nodes"]]
         p = cluster["profile"]
         t.log(f"== {cluster['name']}: {len(ids)} nodes of {p['name']} ({p['cpu']:g} CPU) on {cluster['cpu']['cpus']}, "
               f"all at once, {d} s")
         s = start_at()
-        r = run_nodes(t, st, {i: [PROBE / "stream", "--mode", "read", "--mb", 256, "--start", s, "--dur", d]
+        r = emu.run_nodes(t, {i: [PROBE / "stream", "--mode", "read", "--mb", 256, "--start", s, "--dur", d]
                               for i in ids}, "read")
         bw = [r[i]["gbs"] for i in ids]
-        g, _ = matvec(t, st, 64, d, "matvec")
+        g, _ = matvec(t, emu, 64, d, "matvec")
     target = p["mem_bw"]
     f = target / statistics.mean(bw)
     t.log(f"streaming read per node: mean {statistics.mean(bw):.2f} GB/s (min {min(bw):.2f}, max {max(bw):.2f})")

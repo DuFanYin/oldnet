@@ -1,7 +1,8 @@
 """CPU: how exactly a node gets its share, and where its threads go (python -m emulator.validate cpu)."""
 import statistics
 
-from emulator.harness import CCD0, up
+from emulator.config import CCD0
+from emulator.lifecycle import emulated
 from emulator.validate.common import config, matvec, spread_stats
 
 CORES4 = "0-3"          # one thread of each of 4 cores
@@ -19,8 +20,8 @@ def cpu(t):
     for mode in ("pin", "quota"):
         for k in (1, 2, 4, 8):
             name = f"cpu-{mode}-{k}"
-            with up(t, config(name, 4 * k, CORES4, 1 / k, mode=mode)) as st:
-                runs = {mb: matvec(t, st, mb, d, f"{name}-{mb}") for mb in sizes}
+            with emulated(t, config(name, 4 * k, CORES4, 1 / k, mode=mode)) as emu:
+                runs = {mb: matvec(t, emu, mb, d, f"{name}-{mb}") for mb in sizes}
             for mb, (g, lt) in runs.items():
                 base.setdefault(mb, statistics.mean(g))
                 exp = base[mb] / k
@@ -36,12 +37,12 @@ def cpu(t):
 
     t.log(f"== placement: one node per logical CPU, 1 CPU each, on {CCD0}")
     rows = []
-    for placement, count in (("spread", 8), ("pack", 8), ("pack", 16)):
+    for placement, count in (("spread", 8), ("ccd", 8), ("ccd", 16)):
         name = f"cpu-{placement}-{count}"
-        with up(t, config(name, count, CCD0, 1, placement=placement)) as st:
-            cores = len({n["cpus"] for n in st["cluster"]["nodes"]})
+        with emulated(t, config(name, count, CCD0, 1, placement=placement)) as emu:
+            cores = len({n["cpus"] for n in emu.cluster["nodes"]})
             for mb in (0.5, 48):
-                g, _ = matvec(t, st, mb, d, f"{name}-{mb}")
+                g, _ = matvec(t, emu, mb, d, f"{name}-{mb}")
                 rows.append({"placement": placement, "nodes": count, "mb": mb, "gbs": spread_stats(g),
                              "total": round(sum(g), 2)})
                 t.log(f"{placement:6} {count:2} nodes ({cores} CPUs), {mb:4} MB: GB/s per node mean "

@@ -4,7 +4,7 @@ nothing up before; docs/results/baseline.md).
   docker exec -u root oldnet uv run -m experiments.llama.baseline --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
   docker exec -u root oldnet uv run -m experiments.llama.baseline --single    # whole model on one 16-CPU node
 
-Every node is pi5-class (emulator.harness.nodes_config); node 0 runs llama-bench and drives a ggml-rpc-server in every
+Every node is pi5-class (emulator.config.nodes_config); node 0 runs llama-bench and drives a ggml-rpc-server in every
 other node. llama-bench's wall-clock rates are multiplied by the dilation to give emulated tokens per second. Output
 goes to runs/baseline/<name>-<time>/.
 """
@@ -16,8 +16,11 @@ import subprocess
 import sys
 import time
 
-from emulator import cgroup, launch, netns
-from emulator import harness as h
+from emulator import cgroup, launch, lifecycle, netns
+from emulator import config as configmod
+from emulator.noise import log_noise
+from emulator.record import ExperimentTest, git_version
+from emulator.signals import end_on, held
 from experiments import LLAMA, MODEL, model_tag
 
 PROG = "experiments.llama.baseline"
@@ -38,7 +41,7 @@ def layout(nodes):
 def config(nodes, delay_zero=False):
     _, most = layout(nodes)
     mem_gib = math.ceil((most * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
-    return h.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, f"{int(mem_gib * 1024)}M",
+    return configmod.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, f"{int(mem_gib * 1024)}M",
                           network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
 
 
@@ -68,14 +71,14 @@ def bench_args(a):
 def rpc_session(t, cfg, a, bench, tag):
     """Bring up cfg, start an ggml-rpc-server in every node but node 0, run llama-bench with the
     given test arguments on node 0. Returns (llama-bench output, wall seconds, bytes to/from node 0, dilation)."""
-    with h.up(t, cfg) as st:
-        cluster = st["cluster"]
+    with lifecycle.emulated(t, cfg) as emu:
+        cluster = emu.cluster
         f = cluster["dilation"]
         head, workers = cluster["nodes"][0], cluster["nodes"][1:]
         k, most = layout(len(cluster["nodes"]))
         t.log(f"== {cluster['name']}: {len(cluster['nodes'])} nodes, {k} layers on node 0, up to {most} per node, "
               f"memory {cluster['profile']['memory'] >> 20} MiB each, "
-              f"split {a.split}, dilation {f:g}, star, access {cluster['access']}")
+              f"split {a.split}, dilation {f:g}, each node's link {cluster['link']}")
         CACHE.mkdir(exist_ok=True)
         env = dict(os.environ, LLAMA_CACHE=str(CACHE))
         servers = {}
@@ -94,7 +97,7 @@ def rpc_session(t, cfg, a, bench, tag):
                    "-sm", a.split, "--rpc", rpc, "-ts", "/".join("1" for _ in workers)]
             tx0, rx0 = link_bytes(head)
             t0 = time.monotonic()
-            res = h.run_nodes(t, st, {head["id"]: cmd}, tag, parse=False)[head["id"]]
+            res = emu.run_nodes(t, {head["id"]: cmd}, tag, parse=False)[head["id"]]
             wall = time.monotonic() - t0
             tx1, rx1 = link_bytes(head)
             peaks = [int((cgroup.NODES / n["ns"] / "memory.peak").read_text()) for n in cluster["nodes"]]
@@ -102,7 +105,7 @@ def rpc_session(t, cfg, a, bench, tag):
                   f"{max(peaks[1:]) / 2**30:.2f} GiB")
             t.data.setdefault("memory_peak_gib", {})[tag] = [round(p / 2**30, 3) for p in peaks]
         finally:
-            with h.held():
+            with held():
                 for p in servers.values():
                     p.terminate()
                 for p in servers.values():
@@ -125,23 +128,23 @@ def run_rpc(t, a):
 def run_single_pi(t, a):
     """One pi5-class node (one thread, 10 GB/s / dilation, 2 MB L3) with memory for the whole model:
     what a single big-enough Pi would do, with no network."""
-    cfg = h.nodes_config("rpc-single-pi", 1, "40G")
-    with h.up(t, cfg) as st:
-        t.log(f"== single pi5-class node with the whole model, dilation {h.DILATION}, no network")
+    cfg = configmod.nodes_config("rpc-single-pi", 1, "40G")
+    with lifecycle.emulated(t, cfg) as emu:
+        t.log(f"== single pi5-class node with the whole model, dilation {configmod.DILATION}, no network")
         t0 = time.monotonic()
-        res = h.run_nodes(t, st, {0: [BIN / "llama-bench", *bench_args(a), "-t", 1]}, "llama-bench",
+        res = emu.run_nodes(t, {0: [BIN / "llama-bench", *bench_args(a), "-t", 1]}, "llama-bench",
                                parse=False)[0]
         wall = time.monotonic() - t0
-    report(t, res, h.DILATION, wall, {})
+    report(t, res, configmod.DILATION, wall, {})
 
 
 def run_single(t, a):
-    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": h.CCD0},
+    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": configmod.CCD0},
            "profiles": {"big": {"cpu": 16, "memory": "48G", "mem_bw": 55}}, "cpu": {"mode": "pin"}}
-    with h.up(t, cfg) as st:
+    with lifecycle.emulated(t, cfg) as emu:
         t.log("== single node: whole model, 16 CPUs (CCD 0), no network")
         t0 = time.monotonic()
-        res = h.run_nodes(t, st, {0: [BIN / "llama-bench", *bench_args(a), "-t", 16]}, "llama-bench",
+        res = emu.run_nodes(t, {0: [BIN / "llama-bench", *bench_args(a), "-t", 16]}, "llama-bench",
                                parse=False)[0]
         wall = time.monotonic() - t0
     report(t, res, 1, wall, {})
@@ -178,18 +181,18 @@ def main():
     ap.add_argument("-r", type=int, default=2, help="repetitions")
     ap.add_argument("--warm", action="store_true", help="load once over undilated links first to fill the tensor cache")
     a = ap.parse_args()
-    h.needs_root_and_nothing_up(PROG)
-    h.end_on(PROG)
+    lifecycle.needs_root_and_nothing_up(PROG)
+    end_on(PROG)
     if not MODEL.exists():
         sys.exit(f"{PROG}: no model at {MODEL}")
     name = ("single" if a.single else "single-pi" if a.single_pi else
             f"rpc{a.nodes}-{a.split}" + ("-nodelay" if a.delay_zero else ""))
-    t = h.ExperimentTest(name, "baseline")
-    t.data.update({"llama.cpp": h.git_version(LLAMA), "model": model_tag(MODEL)})
+    t = ExperimentTest(name, "baseline")
+    t.data.update({"llama.cpp": git_version(LLAMA), "model": model_tag(MODEL)})
     t.log(f"### baseline {name}: {time.strftime('%Y-%m-%d %H:%M:%S')}; -p {a.p} -n {a.n} -r {a.r}")
     try:
         (run_single if a.single else run_single_pi if a.single_pi else run_rpc)(t, a)
-        h.log_noise(t)
+        log_noise(t)
     finally:
         t.save()
         print(f"output in {t.out}", flush=True)

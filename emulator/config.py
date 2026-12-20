@@ -1,18 +1,21 @@
-"""Read an experiment config and work out the nodes, their network (emulator/network.py) and CPUs.
+"""Configs and the layout they make, pure: a config (a dict, the TOML's shape) and the host's facts (emulator/host.py)
+make the emulated cluster (build()): every node's name, CPUs, memory, address and resctrl group, every link's ends and
+shaping (emulator/network.py), the resctrl groups, the burners' CPUs. The one place that says how nodes are laid onto
+CPUs, what the emulator's cgroups and resctrl groups are named and how they are told from others', and the configs the
+code makes (wan32(), the reference config; nodes_config()), with the TOML that records one next to its results.
 
-build() is pure: the container's limits and the CPU topology come in as
-arguments, so a config can be checked without touching the system.
+build() is pure: the container's limits and the CPU topology come in as arguments, so a config can be checked without
+touching the system.
 """
+import json
 import re
-import tomllib
+from fractions import Fraction
 
-from emulator import cpus as cpumod
 from emulator import network
 from emulator.devices import DEVICES
-from emulator.stats import fmt_list, parse_list
+from emulator.host import fmt_list, parse_list
 
-IMPLS = ("netem",)
-PLACEMENTS = ("ccd", "spread", "pack", "interleave")
+PLACEMENTS = ("ccd", "spread", "interleave")
 CPU_MODES = ("pin", "quota")
 MAX_NODES = 4096
 
@@ -30,15 +33,30 @@ DEFAULT_SLICE = "0.3ms"
 MAX_DILATION = 100
 
 # resctrl (AMD L3 QoS): 16 classes of service, one kept by the root group; a bandwidth limit
-# applies to all the threads of a class on one CCD together; L3 has 16 ways of 2 MB per CCD.
+# applies to all the threads of a class on one CCD together; L3 has 16 ways of 2 MB per CCD, a group gets one.
 RDT_GROUPS = 15
 RDT_SUPPLY_GBS = 50     # what all of a CCD's groups may draw at once, under its ~55 GB/s
-L3_WAYS = 16
 
-_RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
-_TIME = re.compile(r"^\d+(\.\d+)?(us|ms)$")
-_PCT = re.compile(r"^\d+(\.\d+)?%$")
 _SIZE = re.compile(r"^(\d+)([KMG])$")
+
+# The names of what the emulator makes on the host, and the rules that tell them from others': a node's network
+# namespace and cgroup n<i>, a burner's cgroup burn<cpu> (under the nodes' cgroup); its resctrl groups oldnet-g<k>
+# (another OldNet on the same host names its groups the same way)
+CGROUP_RE = re.compile(r"n\d+|burn\d+")
+BURNER_RE = re.compile(r"burn(\d+)")
+GROUP_RE = re.compile(r"^oldnet-g\d+$")
+
+
+def node_name(i):
+    return f"n{i}"
+
+
+def burner_cgroup(cpu):
+    return f"burn{cpu}"
+
+
+def rdt_group_name(k):
+    return f"oldnet-g{k}"
 
 
 class ConfigError(Exception):
@@ -50,32 +68,6 @@ def _size(s, where):
     if not m:
         raise ConfigError(f"{where}: {s!r}, expected e.g. 512M or 1G")
     return int(m.group(1)) << {"K": 10, "M": 20, "G": 30}[m.group(2)]
-
-
-def time_us(s):
-    v = float(s[:-2])
-    return v * 1000 if s.endswith("ms") else v
-
-
-def _link(spec):
-    """the network section's link (emulator/network.py's LINK unless given), checked"""
-    if not isinstance(spec, dict):
-        raise ConfigError("network: expected a table")
-    unknown = set(spec) - set(network.LINK) - {"impl"}
-    if unknown:
-        raise ConfigError(f"network: unknown keys {sorted(unknown)}")
-    link = {k: spec.get(k, v) for k, v in network.LINK.items()}
-    for k in ("up", "down"):
-        if not _RATE.match(str(link[k])):
-            raise ConfigError(f"network.{k}: {link[k]!r}, expected e.g. 20mbit")
-    for k in ("delay", "jitter"):
-        if not _TIME.match(str(link[k])):
-            raise ConfigError(f"network.{k}: {link[k]!r}, expected e.g. 20ms or 500us")
-    if not _PCT.match(str(link["loss"])) or float(link["loss"][:-1]) >= 100:
-        raise ConfigError(f"network.loss: {link['loss']!r}, expected e.g. 0.1% (under 100%)")
-    if not isinstance(link["burst"], (int, float)) or link["burst"] < 1:
-        raise ConfigError(f"network.burst: {link['burst']!r}, the packets a run of loss has on average, 1 or more")
-    return link
 
 
 def _profile(name, prof):
@@ -91,24 +83,65 @@ def _profile(name, prof):
     return prof
 
 
-def rate_bps(s):
-    v, unit = re.match(r"^(\d+(?:\.\d+)?)(bit|kbit|mbit|gbit)$", s).groups()
-    return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[unit]
+# ---- where nodes go: CPUs in the order nodes are laid onto them (each CPU's CCD and core: emulator/host.py,
+# ccd_and_core_of). In pin mode each node is pinned to one logical CPU (several nodes per CPU when a node gets less
+# than a whole CPU) or to several CPUs (when it gets more); in quota mode every node may run on all the experiment's
+# CPUs and cpu.max limits it.
+
+def order(cpus, info, placement):
+    """Logical CPUs in the order nodes are laid onto them.
+
+    ccd:       both threads of a core next to each other, cores in order, CCD by CCD
+    spread:    first thread of every core, then the second threads
+    (interleave: as spread)
+    """
+    by_core = {}
+    for c in sorted(cpus):
+        by_core.setdefault(info[c][:2], []).append(c)
+    cores = sorted(by_core)                       # (ccd, core) in order
+    if placement == "ccd":
+        return [c for k in cores for c in by_core[k]]
+    if placement in ("spread", "interleave"):
+        width = max(len(v) for v in by_core.values())
+        return [by_core[k][t] for t in range(width) for k in cores if t < len(by_core[k])]
+    raise ValueError(placement)
 
 
-def dilate(link, f):
-    """A node's link as tc should shape it (emulator/netem.py) when time runs f times slower: delays x f, rates / f. Up:
-    netem's delay, the network's and the jitter's mean, and its spread about it, the mean; the loss. Down: the rate."""
-    jitter = time_us(link["jitter"])
-    return {"up": {"rate": f"{rate_bps(link['up']) / f:.0f}bit",
-                   "delay": f"{(time_us(link['delay']) + jitter) * f:.1f}us",
-                   "jitter": f"{jitter * f:.1f}us",
-                   "loss": link["loss"], "burst": link["burst"]},
-            "down": {"rate": f"{rate_bps(link['down']) / f:.0f}bit"}}
+def place(n_nodes, share, cpus, info, placement, mode):
+    """Per-node CPU lists. share is the CPU share per node (a Fraction).
+
+    interleave (share at most 1): node i on the CPU i mod n in the spread order, so nodes next to each
+    other are on different cores (a stage's nodes compute at once; stages take turns)"""
+    if mode == "quota":
+        return [list(cpus)] * n_nodes
+    if placement == "interleave":
+        if share > 1:
+            raise ValueError(f"placement interleave: one thread or a share of one per node, not {share}")
+        seq = order(cpus, info, "spread")
+        return [[seq[i % len(seq)]] for i in range(n_nodes)]
+    seq = order(cpus, info, placement)
+    if share >= 1:
+        k = int(share)
+        return [seq[i * k:(i + 1) * k] for i in range(n_nodes)]
+    per_cpu = int(1 / share)                      # nodes sharing one logical CPU
+    return [[seq[i // per_cpu]] for i in range(n_nodes)]
 
 
-def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
-    """resctrl groups that cap every node's memory bandwidth at mem_bw / dilation, and its L3 share.
+def share_of(value):
+    """CPU share from the config: 1/k or a whole number of CPUs."""
+    f = Fraction(value).limit_denominator(1024)
+    if f <= 0:
+        raise ValueError("must be positive")
+    if f < 1 and f.numerator != 1:
+        raise ValueError("below 1 it must be 1/k (0.5, 0.25, 0.125, ...) so nodes divide CPUs evenly")
+    if f >= 1 and f.denominator != 1:
+        raise ValueError("above 1 it must be a whole number of CPUs")
+    return f
+
+
+def rdt_groups(nodes, cpu_info, profile, dilation):
+    """resctrl groups that cap every node's memory bandwidth at its profile's mem_bw / dilation, and its L3 share (a way
+    of 2 MB a group).
 
     Nodes pinned to the same CPUs never run at the same time, so one group per CPU set caps
     whichever of them runs. A group's limit is per CCD, so group k holds the k-th CPU set of
@@ -127,30 +160,23 @@ def rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways):
     if slots > RDT_GROUPS:
         raise ConfigError(f"emulation.rdt: {slots} CPU sets on one CCD, at most {RDT_GROUPS} "
                           f"(16 classes of service, one is the root group's)")
-    if slots * l3_ways > L3_WAYS:
-        raise ConfigError(f"emulation.l3_ways: {slots} groups x {l3_ways} ways > {L3_WAYS}")
-    groups = [{"name": f"oldnet-g{k}", "racks": {}} for k in range(slots)]
+    groups = [{"name": rdt_group_name(k), "ccds": {}} for k in range(slots)]
     for ccd, keys in sorted(by_ccd.items()):
         total = 0.0
         for k, (_, key) in enumerate(sorted(keys)):
             ns = sets[key][2]
-            gbs = max(profiles[n["profile"]].get("mem_bw", 0) for n in ns) / dilation
+            gbs = (profile["mem_bw"] or 0) / dilation
             if gbs <= 0:
-                raise ConfigError(f"emulation.rdt: profile {ns[0]['profile']!r} has no mem_bw")
+                raise ConfigError(f"emulation.rdt: profile {profile['name']!r} has no mem_bw")
             total += gbs
-            mask = ((1 << l3_ways) - 1) << (k * l3_ways)
-            groups[k]["racks"][ccd] = {"mb": max(1, round(gbs * 8)), "l3": f"{mask:x}", "gbs": round(gbs, 3)}
+            mask = 1 << k
+            groups[k]["ccds"][ccd] = {"mb": max(1, round(gbs * 8)), "l3": f"{mask:x}", "gbs": round(gbs, 3)}
             for n in ns:
                 n["rdt"] = groups[k]["name"]
         if total > RDT_SUPPLY_GBS:
             raise ConfigError(f"emulation.rdt: CCD {ccd} groups may draw {total:.1f} GB/s at once, more than "
                               f"{RDT_SUPPLY_GBS}; raise emulation.dilation")
-    return {"groups": groups, "l3_ways": l3_ways}
-
-
-def load(path, limits, cpu_info):
-    with open(path, "rb") as f:
-        return build(tomllib.load(f), limits, cpu_info)
+    return {"groups": groups}
 
 
 def build(cfg, limits, cpu_info):
@@ -174,7 +200,7 @@ def build(cfg, limits, cpu_info):
         raise ConfigError(f"nodes.profile: {pname!r}, known: {', '.join(sorted(profiles))}")
     prof = profiles[pname]
     try:
-        share = cpumod.share_of(prof["cpu"])
+        share = share_of(prof["cpu"])
     except (KeyError, ValueError, ZeroDivisionError) as e:
         raise ConfigError(f"profiles.{pname}.cpu: {e}") from e
     mem = _size(prof.get("memory", "1G"), f"profiles.{pname}.memory")
@@ -204,67 +230,64 @@ def build(cfg, limits, cpu_info):
     slice_us = 0
     slice_s = cpu_cfg.get("slice", DEFAULT_SLICE)
     if slice_s != "default":                      # "default": the kernel's own slice
-        if not _TIME.match(slice_s):
+        if not network.TIME.match(slice_s):
             raise ConfigError(f"cpu.slice: {slice_s!r}, expected default or e.g. 0.3ms")
-        slice_us = int(time_us(slice_s))
+        slice_us = int(network.time_us(slice_s))
         if not 100 <= slice_us <= 100000:
             raise ConfigError(f"cpu.slice: {slice_s!r}, the kernel takes 0.1 ms to 100 ms")
     period_us = 0
     if mode == "quota":
         # cgroup v2: quota >= 1 ms, so the period must be at least 1 ms / share
         period_us = max(int(1000 / share) if share < 1 else 1000,
-                        int(time_us(cpu_cfg.get("period", "10ms"))))
+                        int(network.time_us(cpu_cfg.get("period", "10ms"))))
 
     # network (emulator/network.py)
     net = cfg.get("network", {})
-    impl = net.get("impl", "netem") if isinstance(net, dict) else None
-    if impl not in IMPLS:
-        raise ConfigError(f"network.impl: {impl!r}, supported: {', '.join(IMPLS)}")
-    link = _link(net)
+    try:
+        link = network.link_of(net)
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
 
     # time dilation: links run f times slower in wall-clock time, so that compute and
     # communication keep the ratio they have on the machines the nodes stand for
     emu = cfg.get("emulation", {})
-    unknown = set(emu) - {"dilation", "rdt", "l3_ways", "burn"}
+    unknown = set(emu) - {"dilation", "rdt", "burn"}
     if unknown:
         raise ConfigError(f"emulation: unknown keys {sorted(unknown)}")
     dilation = emu.get("dilation", 1)
     if not isinstance(dilation, (int, float)) or not 1 <= dilation <= MAX_DILATION:
         raise ConfigError(f"emulation.dilation: a number from 1 to {MAX_DILATION}")
     use_rdt = emu.get("rdt", False)
-    l3_ways = emu.get("l3_ways", 1)
     if use_rdt and mode != "pin":
         raise ConfigError("emulation.rdt needs cpu.mode pin (groups follow the CPUs nodes are pinned to)")
-    if not isinstance(l3_ways, int) or not 1 <= l3_ways <= L3_WAYS:
-        raise ConfigError(f"emulation.l3_ways: an integer from 1 to {L3_WAYS}")
     burn = emu.get("burn", False)
     if burn and mode != "pin":
         raise ConfigError("emulation.burn needs cpu.mode pin (a burner on each of the nodes' CPUs)")
 
-    placed = cpumod.place(count, share, want, cpu_info, placement, mode)
+    placed = place(count, share, want, cpu_info, placement, mode)
     nodes = []
     for i in range(count):
         nodes.append({
             "id": i,
-            "ns": f"n{i}",            # network namespace and cgroup name
+            "ns": node_name(i),       # network namespace and cgroup name
             "cpus": fmt_list(placed[i]),
-            "profile": pname,
             "share": float(share),
             "memory": mem,
         })
 
     try:
-        graph = network.build(nodes, link, lambda ln: dilate(ln, dilation))
+        graph = network.build(nodes)
     except ValueError as e:
         raise ConfigError(f"network: {e}") from e
-    rdt = rdt_groups(nodes, cpu_info, profiles, dilation, l3_ways) if use_rdt else None
+    profile = {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")}
+    rdt = rdt_groups(nodes, cpu_info, profile, dilation) if use_rdt else None
 
     return {
         "name": name,
-        "impl": impl,
         **graph,
         "link": link,
-        "profile": {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")},
+        "shaping": network.dilate(link, dilation),
+        "profile": profile,
         "dilation": float(dilation),
         "rdt": rdt,
         "burn": sorted({c for n in nodes for c in parse_list(n["cpus"])}) if burn else [],
@@ -272,3 +295,60 @@ def build(cfg, limits, cpu_info):
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,
     }
+
+
+# ---- the configs the code makes, and the TOML that records one
+
+DILATION = 4            # pi5-class nodes: 15 x 10 GB/s / 4 = 37.5 GB/s, under what CCD 0 supplies at once
+CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
+# wan32()'s: with all 32 nodes streaming at once a node gets ~1.75 GB/s, a Pi 5 ~10 GB/s, so links run 5.7 times
+# slower (uv run -m emulator.validate calib). Right only when all nodes run at once: two nodes share each thread
+# there, too many for per-node resctrl caps (docs/emulator.md).
+WAN32_DILATION = 5.7
+
+
+def toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v)
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{k} = {toml_value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, list):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    raise TypeError(v)
+
+
+def to_toml(cfg):
+    lines = [f"{k} = {toml_value(v)}" for k, v in cfg.items() if not isinstance(v, dict)]
+    for k, v in cfg.items():
+        if isinstance(v, dict):
+            lines += ["", f"[{k}]"] + [f"{kk} = {toml_value(vv)}" for kk, vv in v.items()]
+    return "\n".join(lines) + "\n"
+
+
+def nodes_config(name, count, memory, dilation=DILATION, network=None, placement="ccd", cpus=CCD0, device="pi5",
+                 rdt=True, share=1):
+    """A config of count nodes standing for device (emulator/devices.py), each a share of a hardware thread (1/k:
+    placement "interleave" spreads neighbours over cores) on cpus (default CCD 0), memory bandwidth capped by resctrl
+    at the device's / dilation (rdt False: no cap); their network emulator/network.py's, with what network gives
+    instead ({"delay": "0ms", "loss": "1%"}, ...). placement "ccd": both threads of a core in turn; "spread": one
+    thread of every core first."""
+    cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
+           "profiles": {"pi": {"cpu": int(share) if share >= 1 else f"1/{round(1 / share)}", "memory": memory,
+                               "device": device}},
+           "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation, "rdt": rdt}}
+    if network:
+        cfg["network"] = dict(network)
+    return cfg
+
+
+def wan32(dilation=WAN32_DILATION):
+    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, on the network's links
+    (emulator/network.py), at its time dilation unless another is given (named for it then). What `emulator check` and
+    `up` take without a config, and the emulator's own checks (emulator.validate)."""
+    return {"name": "wan32" if dilation == WAN32_DILATION else f"wan32-d{dilation:g}".replace(".", "p"),
+            "nodes": {"count": 32, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
+            "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation}}

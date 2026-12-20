@@ -5,8 +5,8 @@ import time
 from pathlib import Path
 
 from emulator import BUILD, built
+from emulator.config import CCD0, DILATION
 from emulator.devices import DEVICES
-from emulator.harness import CCD0, DILATION, run_nodes
 
 PROBES = Path(__file__).resolve().parent / "probes"     # their sources; CMake builds them into build/probes/
 PROBE = BUILD / "probes"
@@ -19,7 +19,7 @@ def need_probes():
         built(PROBE / src.stem, src)
 
 
-def config(name, count, cpus, share, placement="pack", mode="pin", slice_=None, memory="512M"):
+def config(name, count, cpus, share, placement="ccd", mode="pin", slice_=None, memory="512M"):
     """count nodes of share CPU each on cpus, no links shaped"""
     c = {"name": name,
          "nodes": {"count": count, "profile": "check", "placement": placement, "cpus": cpus},
@@ -55,12 +55,12 @@ def by_cpu(cluster):
     return list(groups.values())
 
 
-def matvec(t, st, mb, d, tag, ids=None):
+def matvec(t, emu, mb, d, tag, ids=None):
     """the matvec probe on mb MB of weights in every node (or ids) at once for d s: GB/s of weights
     per node, and how late the latest started"""
     s = start_at()
-    ids = ids if ids is not None else [n["id"] for n in st["cluster"]["nodes"]]
-    r = run_nodes(t, st, {i: [PROBE / "matvec", "--mb", mb, "--start", s, "--dur", d] for i in ids}, tag)
+    ids = ids if ids is not None else [n["id"] for n in emu.cluster["nodes"]]
+    r = emu.run_nodes(t, {i: [PROBE / "matvec", "--mb", mb, "--start", s, "--dur", d] for i in ids}, tag)
     return [r[i]["weight_gbs"] for i in sorted(r)], late(r)
 
 
