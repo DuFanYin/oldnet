@@ -1,9 +1,9 @@
 """CPU: how exactly a node gets its share, and where its threads go (python -m emulator.validate cpu)."""
 import statistics
 
-from emulator.config import CCD0
+from emulator.config import CCD0, nodes_config
 from emulator.lifecycle import emulated
-from emulator.validate.common import config, matvec, spread_stats
+from emulator.validate.common import matvec, spread_stats
 
 CORES4 = "0-3"          # one thread of each of 4 cores
 
@@ -20,7 +20,7 @@ def cpu(t):
     for mode in ("pin", "quota"):
         for k in (1, 2, 4, 8):
             name = f"cpu-{mode}-{k}"
-            with emulated(t, config(name, 4 * k, CORES4, 1 / k, mode=mode)) as emu:
+            with emulated(t, nodes_config(name, 4 * k, {"cpu": 1 / k, "memory": "512M"}, CORES4, mode=mode)) as emu:
                 runs = {mb: matvec(t, emu, mb, d, f"{name}-{mb}") for mb in sizes}
             for mb, (g, lt) in runs.items():
                 base.setdefault(mb, statistics.mean(g))
@@ -39,7 +39,7 @@ def cpu(t):
     rows = []
     for placement, count in (("spread", 8), ("ccd", 8), ("ccd", 16)):
         name = f"cpu-{placement}-{count}"
-        with emulated(t, config(name, count, CCD0, 1, placement=placement)) as emu:
+        with emulated(t, nodes_config(name, count, {"cpu": 1, "memory": "512M"}, CCD0, placement)) as emu:
             cores = len({n["cpus"] for n in emu.cluster["nodes"]})
             for mb in (0.5, 48):
                 g, _ = matvec(t, emu, mb, d, f"{name}-{mb}")

@@ -1,26 +1,18 @@
-"""experiments.run's placement on made-up CPU topologies: place(), the emulator's size for it, the run's own
-CPUs.
+"""experiments.run's placement on made-up CPU topologies: place(), the run's own CPUs.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 import math
 import unittest
-from fractions import Fraction
 
 from emulator.config import order
 from emulator.host import parse_list
-from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, interleaved, place, runner_cpus
+from experiments.run.placement import calibration_core, place, runner_cpus
 
 
 def host64():
     """{cpu: (ccd, core)} of a host like this one: 32 cores in 4 CCDs of 8, cpu c and c + 32 on core c"""
     return {c: ((c % 32) // 8, c % 32) for c in range(64)}
-
-
-def slots(cpus, core_of, n):
-    """the emulator's nodes for n processes on cpus, as experiments.run brings them up: the CPU of each"""
-    count, share = emulated_nodes(n, len(cpus))
-    return interleaved(order(cpus, core_of, "spread"), count), count, share
 
 
 def stages(N, S, P):
@@ -30,56 +22,43 @@ def stages(N, S, P):
     return out
 
 
-class Common:
-    def assert_placed_once(self, slot, N, requesters, total):
-        self.assertEqual(len(slot), N)
-        self.assertNotIn(None, slot)
-        self.assertEqual(len(set(slot)), N, "two nodes in one of the emulator's nodes")
-        for s in slot:
-            self.assertTrue(0 <= s < total)
-            self.assertFalse(N <= s < N + requesters, "a node in a requester's place")
-
-
-class Place(unittest.TestCase, Common):
+class Place(unittest.TestCase):
     def check(self, cpus, N, S, P, requesters):
-        core_of = host64()
-        cpu, total, _ = slots(cpus, core_of, N + requesters)
-        slot, most = place(cpu, N, S, P, requesters)
-        self.assert_placed_once(slot, N, requesters, total)
+        spread = order(cpus, host64(), "spread")
+        thread, most = place(spread, N, S, P, requesters)
+        n = N + requesters
+        self.assertEqual(len(thread), n)
+        self.assertTrue(set(thread) <= set(cpus))
+        for t in cpus:
+            self.assertLessEqual(thread.count(t), math.ceil(n / len(cpus)), f"thread {t} over its room")
+        if n > len(cpus):
+            self.assertEqual(thread[N:], [spread[(N + k) % len(cpus)] for k in range(requesters)])
         worst = 0
         for g, ns in stages(N, S, P).items():
             on = {}
-            for n in ns:
-                on[cpu[slot[n]]] = on.get(cpu[slot[n]], 0) + 1
+            for i in ns:
+                on[thread[i]] = on.get(thread[i], 0) + 1
             self.assertLessEqual(max(on.values()), math.ceil(len(ns) / len(cpus)), f"stage {g} unevenly spread")
             worst = max(worst, max(on.values()))
         self.assertEqual(most, worst)
-        return slot, most
+        return thread, most
 
     def test_seven_threads_one_per_core(self):
-        # 240 nodes of 14 stages of 16 and a requester on 7 threads: no rows more than needed
-        cpus = parse_list("1-7")
-        _, total, share = slots(cpus, host64(), 241)
-        self.assertEqual(total, 245)
-        self.assertEqual(share, Fraction(1, 35))
-        _, most = self.check(cpus, 240, 224, 16, 1)
+        # 240 nodes of 14 stages of 16 and a requester on 7 threads: 35 processes a thread at most
+        thread, most = self.check(parse_list("1-7"), 240, 224, 16, 1)
+        self.assertEqual(max(thread.count(t) for t in range(1, 8)), 35)
         self.assertEqual(most, 5)       # stage 0: 32 nodes on 7 threads
 
     def test_twenty_three_threads_512_nodes(self):
         _, most = self.check(parse_list("1-23"), 512, 224, 16, 4)
         self.assertEqual(most, 3)       # stages 0-3: 48 nodes on 23 threads
 
-    def test_no_room(self):
-        cpu = [1, 2, 3, 1, 2, 3, 1, 2]      # 8 of the emulator's nodes for 9 node processes
-        with self.assertRaises(NoRoomError):
-            place(cpu, 9, 3, 3, 0)
+    def test_fewer_than_threads(self):
+        # one process a thread, in the spread order: one thread of every core first
+        self.assertEqual(place(order(parse_list("1-3,33-35"), host64(), "spread"), 4, 2, 1, 1), ([1, 2, 3, 33, 34], 1))
 
 
 class Sizes(unittest.TestCase):
-    def test_emulated_nodes(self):
-        self.assertEqual(emulated_nodes(7, 7), (7, 1))
-        self.assertEqual(emulated_nodes(241, 45), (6 * 45, Fraction(1, 6)))
-
     def test_runner_cpus(self):
         core_of = host64()
         container = parse_list("0-7,32-39")

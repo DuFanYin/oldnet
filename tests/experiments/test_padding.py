@@ -1,15 +1,14 @@
 """experiments.run's emulated CPUs (placement.default_cpus, cli.cpus_of): the CPUs a run takes; the options; and the
-device's numbers the plan gives a node (emulator/devices.py).
+device's numbers the plan gives a node (model-info --device, through emulator.device_lines).
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
-import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from emulator.devices import DEVICES, HOST_REF_GHZ, core_costs, padding_lines
+from emulator import device_lines
 from emulator.host import host_clock, parse_list
 from experiments.run import cli
 from experiments.run.placement import default_cpus
@@ -88,22 +87,24 @@ class Options(unittest.TestCase):
 
 
 class DeviceSpec(unittest.TestCase):
-    """the device's numbers a node is charged by come from emulator/devices.py through the plan's lines"""
+    """the device's numbers a node is charged by come from device/spec.h (model-info --device) through the plan's
+    lines"""
 
     def test_lines(self):
-        """a 0.25 GHz core, 0.5 GB/s and 2 MiB of cache: the pad is the host's clock over the device's, less
-        the host's own; the core's network work does not move with the host's clock (HOST_CORE_US is as at
-        HOST_REF_GHZ; the protocol's by its instructions, PROTOCOL_CPI cycles at the device's clock)"""
-        self.assertEqual(padding_lines("duo256m", 1),
-                         ["pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100"])
-        self.assertEqual(padding_lines("duo256m", 1, host_ghz=4.5),
-                         ["pad 17 17 0.5", "cache_kib 2048", "core 23926 10536 3200 10100"])
-        self.assertEqual(padding_lines("duo256m", 1, core=False), ["pad 20.9504 20.9504 0.5", "cache_kib 2048"])
-        self.assertEqual(padding_lines("host", 1), [])
+        """a device's lines by their first word, at the host's clock given; a device of no such name refused, naming
+        those there are (the lines themselves: tests/runtime/run_plan_test.cpp, device_lines)"""
+        d = device_lines("duo256m")
+        self.assertEqual(d["pad"], "pad 20.9504 20.9504 0.5")
+        self.assertEqual(d["core"], "core 23926 10536 3200 10100")
+        self.assertEqual(device_lines("duo256m", 4.5)["pad"], "pad 17 17 0.5")
+        self.assertNotIn("core", device_lines("duo256m", core=False))
+        self.assertNotIn("pad", device_lines("host"))
+        with self.assertRaisesRegex(ValueError, "one of duo256m, host"):
+            device_lines("pi5")
 
     def test_host_clock(self):
-        """a run takes the clock its cores are locked at; any core unlocked, or two locked apart: the reference,
-        not locked"""
+        """a run takes the clock its cores are locked at; any core unlocked, or two locked apart: none (model-info
+        takes the one its core costs were measured at)"""
         def sys_with(freqs):
             d = Path(tempfile.mkdtemp())
             for c, (lo, hi) in freqs.items():
@@ -115,34 +116,15 @@ class DeviceSpec(unittest.TestCase):
         locked = sys_with({0: (4500000, 4500000), 32: (4500000, 4500000)})
         self.assertEqual(host_clock([0, 32], locked), (4.5, True))
         loose = sys_with({0: (4500000, 4500000), 32: (1223141, 5487604)})
-        self.assertEqual(host_clock([0, 32], loose), (HOST_REF_GHZ, False))
+        self.assertEqual(host_clock([0, 32], loose), (None, False))
         apart = sys_with({0: (4500000, 4500000), 32: (4000000, 4000000)})
-        self.assertEqual(host_clock([0, 32], apart), (HOST_REF_GHZ, False))
-        self.assertEqual(host_clock([0], Path(tempfile.mkdtemp())), (HOST_REF_GHZ, False))
-
-    def test_simulator_core(self):
-        """the C++'s duo256m (device/spec.h, duo256m(): the simulation's device and the tests') is the one here: its
-        core's costs as a run's plan has them (core_costs, ns), its memory's bandwidth, its cache and its storage"""
-        text = (Path(__file__).resolve().parents[2] / "device" / "spec.h").read_text()
-        text = text[text.index("inline DeviceSpec duo256m()"):]
-        got = re.search(r"\.core = \{ (\d+), (\d+), (\d+), (\d+) \}", text)
-        self.assertIsNotNone(got)
-        self.assertEqual(list(got.groups()), [f"{x:.0f}" for x in core_costs("duo256m", 1)])
-        gbs = re.search(r"\.gbs = ([\d.]+)", text)
-        self.assertIsNotNone(gbs)
-        self.assertEqual(float(gbs.group(1)), DEVICES["duo256m"].mem_bw)
-        cache = re.search(r"\.cache = (\d+) \* 1024", text)
-        self.assertIsNotNone(cache)
-        self.assertEqual(int(cache.group(1)), DEVICES["duo256m"].cache_kib)
-        storage = re.search(r"\.storage = \{ ([\d.]+), ([\d.]+) \}", text)
-        self.assertIsNotNone(storage)
-        self.assertEqual([float(x) for x in storage.groups()],
-                         [DEVICES["duo256m"].storage_mbs, DEVICES["duo256m"].storage_ms])
+        self.assertEqual(host_clock([0, 32], apart), (None, False))
+        self.assertEqual(host_clock([0], Path(tempfile.mkdtemp())), (None, False))
 
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
         a = cli.options(self.ARGS + args, checking=False)
-        place = mock.Mock(pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1")
+        place = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
             return (Path(d) / cli.write_plan(a, Path(d), place, 0).name).read_text().splitlines()
 
@@ -152,7 +134,7 @@ class DeviceSpec(unittest.TestCase):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
-                     "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
+                     "storage_ms 0.5", "socket_max 16777216 16777216", "link_up_mbit 20", "link_down_mbit 100",
                      "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001"):
             self.assertIn(want, lines)
         self.assertFalse([x for x in lines if x.startswith("multicast")])
@@ -180,7 +162,7 @@ class DeviceSpec(unittest.TestCase):
         """--dilation D, emulated only, 1 or more: the run's plan says it, with its origin (log_t0); a plan with no
         origin (the budget's) says nothing of it"""
         a = cli.options(self.ARGS + ["--dilation", "2"], checking=False)
-        place = mock.Mock(pad=padding_lines(a.emulate, 1), ip=lambda i: "10.0.0.1")
+        place = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("dilation 2", cli.plan_lines(a, Path(d), place, 5))
             self.assertFalse([x for x in cli.plan_lines(a, Path(d), place, 0) if x.startswith("dilation")])
@@ -199,7 +181,7 @@ class DeviceSpec(unittest.TestCase):
         a.cpus = "1-23"
         seen = []
 
-        def build(cfg, limits, cpu_info):
+        def build(cfg, limits, cpu_info, link):
             seen.append(cfg)
             raise config.ConfigError("enough")
 

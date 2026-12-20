@@ -29,10 +29,10 @@ struct RunPlan {
 	bool pace_link = false;			// pace_link 1: the runtime paces what a node sends at link_up_mbit
 	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/settings.h)
 	int threads = 1;			// threads <n>: a node's compute threads
-	// the device each node emulates (device/spec.h): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib <n> a core's
-	// cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work (device/core.h, CoreCosts;
-	// both with a pad line), memory <MiB> and socket_max
-	// <rmem> <wmem> (a plan whose budget asks more is refused before anything starts), storage_mbs <x>, storage_ms <x>
+	// the device each node emulates (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib
+	// <n> a core's cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work (device/core.h,
+	// CoreCosts; both with a pad line), memory <MiB> and socket_max <rmem> <wmem> (a plan whose budget asks more is
+	// refused before anything starts), storage_mbs <x>, storage_ms <x>
 	device::DeviceSpec dev;
 	// products <cols> <n_used> <ns> and product lines, ops <cols> <over> <sw> and op lines: the host's costs, made
 	// once for the run (calibrate; model/run/host_costs.h, MatmulCosts and OpCosts), as they are; with a pad line
@@ -48,6 +48,12 @@ struct RunPlan {
 };
 
 RunPlan read_plan(const std::string &path);
+
+// A device's lines of a plan, as read_plan reads them: if its CPU is emulated, its CPU and memory (pad, at host_ghz, the
+// clock the run's host cores hold; 0: the one its core costs were measured at), its cache and its core (core false: not
+// charged); its storage, its socket limits (the machine's own where it says none), a node's memory and graph cap; and the
+// network's link (device/network.h). What experiments/run copies into a plan (model-info --device).
+std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_ghz, bool core);
 
 // A coordinator endpoint's port, its node's + this (TCP and UDP; after the shard server's, fetch_port_offset, and the rows',
 // rows_port_offset: runtime/node/)

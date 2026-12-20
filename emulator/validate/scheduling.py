@@ -1,9 +1,9 @@
 """Scheduling: how long a node is kept off its CPU (python -m emulator.validate scheduling)."""
+from emulator.config import nodes_config
 from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PROBE,
     by_cpu,
-    config,
     fmt_stats,
     hist_merge,
     hist_stats,
@@ -25,7 +25,7 @@ def scheduling(t):
     for k in (1, 2, 4):
         for sl in ("default", "1ms", "0.3ms"):
             name = f"sched-{k}-{sl.replace('.', '')}"
-            with emulated(t, config(name, 8 * k, CORES8, 1 / k, slice_=sl)) as emu:
+            with emulated(t, nodes_config(name, 8 * k, {"cpu": 1 / k, "memory": "512M"}, CORES8, slice=sl)) as emu:
                 ids = [n["id"] for n in emu.cluster["nodes"]]
                 s = start_at()
                 hic = emu.run_nodes(t, {i: [PROBE / "scheduling", "--mode", "hiccup", "--start", s, "--dur", d]

@@ -2,30 +2,28 @@
 make the emulated cluster (build()): every node's name, CPUs, memory, address and resctrl group, every link's ends and
 shaping (emulator/network.py), the resctrl groups, the burners' CPUs. The one place that says how nodes are laid onto
 CPUs, what the emulator's cgroups and resctrl groups are named and how they are told from others', and the configs the
-code makes (wan32(), the reference config; nodes_config()), with the TOML that records one next to its results.
+code makes (nodes_config(); wan32(), the reference config), with the TOML that records one next to its results.
 
-build() is pure: the container's limits and the CPU topology come in as arguments, so a config can be checked without
-touching the system.
+build() is pure: the container's limits, the CPU topology and the system's link come in as arguments, so a config can be
+checked without touching the system.
 """
 import json
 import re
 from fractions import Fraction
 
 from emulator import network
-from emulator.devices import DEVICES
 from emulator.host import fmt_list, parse_list
 
-PLACEMENTS = ("ccd", "spread", "interleave")
+PLACEMENTS = ("ccd", "spread")
+PROFILE_KEYS = ("cpu", "memory", "mem_bw")
 CPU_MODES = ("pin", "quota")
 MAX_NODES = 4096
 
-# Built-in node profiles: host CPUs, memory, and the machine the node stands for (emulator/devices.py),
-# whose memory bandwidth resctrl caps; a profile can give mem_bw (GB/s) instead. Decode is bound by
-# it, and `uv run -m emulator.validate calib` compares it with what a node really gets on this host to pick the
-# time dilation.
+# Built-in node profiles: what a node gets of the host, its share of a CPU and its memory, and the memory bandwidth
+# (GB/s) resctrl caps it at (with emulation.rdt). pi5: a Raspberry Pi 5's 10 GB/s, which decode is bound by; `uv run -m
+# emulator.validate calib` compares it with what a node really gets on this host to pick the time dilation.
 PROFILES = {
-    "duo256m": {"cpu": 0.25, "memory": "200M", "device": "duo256m"},
-    "pi5": {"cpu": 0.5, "memory": "1G", "device": "pi5"},
+    "pi5": {"cpu": 0.5, "memory": "1G", "mem_bw": 10},
 }
 # Scheduler slice for node tasks unless the config says otherwise. With HZ=1000 a
 # 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (docs/results/emulator-checks.md, scheduling).
@@ -70,30 +68,16 @@ def _size(s, where):
     return int(m.group(1)) << {"K": 10, "M": 20, "G": 30}[m.group(2)]
 
 
-def _profile(name, prof):
-    """a profile with its device's memory bandwidth as mem_bw"""
-    prof = dict(prof)
-    device = prof.pop("device", None)
-    if device is not None:
-        if device not in DEVICES:
-            raise ConfigError(f"profiles.{name}.device: {device!r}, known: {', '.join(DEVICES)}")
-        if "mem_bw" in prof:
-            raise ConfigError(f"profiles.{name}: device or mem_bw, not both")
-        prof["mem_bw"] = DEVICES[device].mem_bw
-    return prof
-
-
 # ---- where nodes go: CPUs in the order nodes are laid onto them (each CPU's CCD and core: emulator/host.py,
 # ccd_and_core_of). In pin mode each node is pinned to one logical CPU (several nodes per CPU when a node gets less
-# than a whole CPU) or to several CPUs (when it gets more); in quota mode every node may run on all the experiment's
-# CPUs and cpu.max limits it.
+# than a whole CPU) or to several CPUs (when it gets more), or to the CPUs the config gives it (nodes.cpus_each); in
+# quota mode every node may run on all the experiment's CPUs and cpu.max limits it.
 
 def order(cpus, info, placement):
     """Logical CPUs in the order nodes are laid onto them.
 
     ccd:       both threads of a core next to each other, cores in order, CCD by CCD
     spread:    first thread of every core, then the second threads
-    (interleave: as spread)
     """
     by_core = {}
     for c in sorted(cpus):
@@ -101,24 +85,16 @@ def order(cpus, info, placement):
     cores = sorted(by_core)                       # (ccd, core) in order
     if placement == "ccd":
         return [c for k in cores for c in by_core[k]]
-    if placement in ("spread", "interleave"):
+    if placement == "spread":
         width = max(len(v) for v in by_core.values())
         return [by_core[k][t] for t in range(width) for k in cores if t < len(by_core[k])]
     raise ValueError(placement)
 
 
 def place(n_nodes, share, cpus, info, placement, mode):
-    """Per-node CPU lists. share is the CPU share per node (a Fraction).
-
-    interleave (share at most 1): node i on the CPU i mod n in the spread order, so nodes next to each
-    other are on different cores (a stage's nodes compute at once; stages take turns)"""
+    """Per-node CPU lists. share is the CPU share per node (a Fraction)."""
     if mode == "quota":
         return [list(cpus)] * n_nodes
-    if placement == "interleave":
-        if share > 1:
-            raise ValueError(f"placement interleave: one thread or a share of one per node, not {share}")
-        seq = order(cpus, info, "spread")
-        return [[seq[i % len(seq)]] for i in range(n_nodes)]
     seq = order(cpus, info, placement)
     if share >= 1:
         k = int(share)
@@ -179,9 +155,9 @@ def rdt_groups(nodes, cpu_info, profile, dilation):
     return {"groups": groups}
 
 
-def build(cfg, limits, cpu_info):
-    """limits: {"cpus": [allowed logical CPUs], "memory": bytes or None};
-    cpu_info: cpus.ccd_and_core_of() for those CPUs."""
+def build(cfg, limits, cpu_info, link):
+    """limits: {"cpus": [allowed logical CPUs], "memory": bytes or None}; cpu_info: emulator.host.ccd_and_core_of() for
+    those CPUs; link: the system's (emulator.system_link()), a node's unless the config gives its own."""
     unknown = set(cfg) - {"name", "nodes", "profiles", "network", "cpu", "emulation"}
     if unknown:
         raise ConfigError(f"unknown sections {sorted(unknown)}")
@@ -194,18 +170,24 @@ def build(cfg, limits, cpu_info):
     count = nodes_cfg.get("count")
     if not isinstance(count, int) or not 1 <= count <= MAX_NODES:
         raise ConfigError(f"nodes.count: an integer from 1 to {MAX_NODES}")
-    profiles = {k: _profile(k, v) for k, v in {**PROFILES, **cfg.get("profiles", {})}.items()}
+    profiles = {**PROFILES, **cfg.get("profiles", {})}
     pname = nodes_cfg.get("profile", "pi5")
     if pname not in profiles:
         raise ConfigError(f"nodes.profile: {pname!r}, known: {', '.join(sorted(profiles))}")
     prof = profiles[pname]
+    unknown = set(prof) - set(PROFILE_KEYS)
+    if unknown:
+        raise ConfigError(f"profiles.{pname}: unknown keys {sorted(unknown)}, known: {', '.join(PROFILE_KEYS)}")
+    each = nodes_cfg.get("cpus_each")
+    if each is not None and (not isinstance(each, list) or len(each) != count):
+        raise ConfigError(f"nodes.cpus_each: a list of {count} CPU lists, one a node")
     try:
-        share = share_of(prof["cpu"])
+        share = share_of(prof["cpu"]) if each is None else None
     except (KeyError, ValueError, ZeroDivisionError) as e:
         raise ConfigError(f"profiles.{pname}.cpu: {e}") from e
     mem = _size(prof.get("memory", "1G"), f"profiles.{pname}.memory")
-    placement = nodes_cfg.get("placement", "ccd")
-    if placement not in PLACEMENTS:
+    placement = nodes_cfg.get("placement", "ccd") if each is None else "given"
+    if each is None and placement not in PLACEMENTS:
         raise ConfigError(f"nodes.placement: {placement!r}, one of {', '.join(PLACEMENTS)}")
 
     # CPUs for this experiment, inside the container's cpuset
@@ -214,9 +196,8 @@ def build(cfg, limits, cpu_info):
     if outside:
         raise ConfigError(f"nodes.cpus: {fmt_list(outside)} are outside the container's cpuset "
                           f"{fmt_list(limits['cpus'])}; widen it with docker update --cpuset-cpus")
-    need = count * share
-    if need > len(want):
-        raise ConfigError(f"{count} nodes need {float(need):g} CPUs, but only "
+    if each is None and count * share > len(want):
+        raise ConfigError(f"{count} nodes need {float(count * share):g} CPUs, but only "
                           f"{len(want)} are available ({fmt_list(want)})")
     total_mem = count * mem
     if limits.get("memory") and total_mem > limits["memory"]:
@@ -235,6 +216,8 @@ def build(cfg, limits, cpu_info):
         slice_us = int(network.time_us(slice_s))
         if not 100 <= slice_us <= 100000:
             raise ConfigError(f"cpu.slice: {slice_s!r}, the kernel takes 0.1 ms to 100 ms")
+    if each is not None and mode != "pin":
+        raise ConfigError("nodes.cpus_each needs cpu.mode pin")
     period_us = 0
     if mode == "quota":
         # cgroup v2: quota >= 1 ms, so the period must be at least 1 ms / share
@@ -244,7 +227,7 @@ def build(cfg, limits, cpu_info):
     # network (emulator/network.py)
     net = cfg.get("network", {})
     try:
-        link = network.link_of(net)
+        link = network.link_of(net, link)
     except ValueError as e:
         raise ConfigError(str(e)) from e
 
@@ -264,14 +247,29 @@ def build(cfg, limits, cpu_info):
     if burn and mode != "pin":
         raise ConfigError("emulation.burn needs cpu.mode pin (a burner on each of the nodes' CPUs)")
 
-    placed = place(count, share, want, cpu_info, placement, mode)
+    if each is None:
+        placed = place(count, share, want, cpu_info, placement, mode)
+        shares = [share] * count
+    else:
+        try:
+            placed = [parse_list(str(x)) for x in each]
+        except ValueError as e:
+            raise ConfigError(f"nodes.cpus_each: {e}") from e
+        outside = sorted({c for x in placed for c in x} - set(want))
+        if outside or not all(placed):
+            raise ConfigError(f"nodes.cpus_each: every node some of nodes.cpus {fmt_list(want)}, "
+                              f"not {fmt_list(outside)}")
+        on = {}
+        for x in placed:
+            on[tuple(x)] = on.get(tuple(x), 0) + 1
+        shares = [Fraction(len(x), on[tuple(x)]) for x in placed]    # each node's of its CPUs, all of them running
     nodes = []
     for i in range(count):
         nodes.append({
             "id": i,
             "ns": node_name(i),       # network namespace and cgroup name
             "cpus": fmt_list(placed[i]),
-            "share": float(share),
+            "share": float(shares[i]),
             "memory": mem,
         })
 
@@ -279,7 +277,8 @@ def build(cfg, limits, cpu_info):
         graph = network.build(nodes)
     except ValueError as e:
         raise ConfigError(f"network: {e}") from e
-    profile = {"name": pname, "cpu": float(share), "memory": mem, "mem_bw": prof.get("mem_bw")}
+    profile = {"name": pname, "cpu": None if share is None else float(share), "memory": mem,
+               "mem_bw": prof.get("mem_bw")}
     rdt = rdt_groups(nodes, cpu_info, profile, dilation) if use_rdt else None
 
     return {
@@ -329,26 +328,28 @@ def to_toml(cfg):
     return "\n".join(lines) + "\n"
 
 
-def nodes_config(name, count, memory, dilation=DILATION, network=None, placement="ccd", cpus=CCD0, device="pi5",
-                 rdt=True, share=1):
-    """A config of count nodes standing for device (emulator/devices.py), each a share of a hardware thread (1/k:
-    placement "interleave" spreads neighbours over cores) on cpus (default CCD 0), memory bandwidth capped by resctrl
-    at the device's / dilation (rdt False: no cap); their network emulator/network.py's, with what network gives
-    instead ({"delay": "0ms", "loss": "1%"}, ...). placement "ccd": both threads of a core in turn; "spread": one
-    thread of every core first."""
-    cfg = {"name": name, "nodes": {"count": count, "profile": "pi", "placement": placement, "cpus": cpus},
-           "profiles": {"pi": {"cpu": int(share) if share >= 1 else f"1/{round(1 / share)}", "memory": memory,
-                               "device": device}},
-           "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation, "rdt": rdt}}
+def nodes_config(name, count, profile, cpus=CCD0, placement="ccd", mode="pin", slice=None, dilation=1, rdt=False,
+                 burn=False, network=None, cpus_each=None):
+    """A config of count nodes of profile (a built-in one's name, or its own: {"cpu": a share of a CPU, "memory": e.g.
+    "512M", "mem_bw": GB/s}) on cpus, laid out by placement (or node i on the CPUs cpus_each[i]); CPUs pinned or shared
+    by quota (mode), the scheduler's slice (None: DEFAULT_SLICE), the time dilated, the memory bandwidth capped by
+    resctrl at the profile's / dilation (rdt), a burner on each node's CPU (burn); the system's network, with what
+    network gives instead ({"delay": "0ms", "loss": "1%"}, ...)."""
+    nodes = {"count": count, "profile": profile if isinstance(profile, str) else "node", "cpus": cpus}
+    nodes |= {"placement": placement} if cpus_each is None else {"cpus_each": list(cpus_each)}
+    cfg = {"name": name, "nodes": nodes}
+    if not isinstance(profile, str):
+        cfg["profiles"] = {"node": dict(profile)}
+    cfg["cpu"] = {"mode": mode} | ({"slice": slice} if slice else {})
+    cfg["emulation"] = {"dilation": dilation, "rdt": rdt, "burn": burn}
     if network:
         cfg["network"] = dict(network)
     return cfg
 
 
 def wan32(dilation=WAN32_DILATION):
-    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, on the network's links
-    (emulator/network.py), at its time dilation unless another is given (named for it then). What `emulator check` and
-    `up` take without a config, and the emulator's own checks (emulator.validate)."""
-    return {"name": "wan32" if dilation == WAN32_DILATION else f"wan32-d{dilation:g}".replace(".", "p"),
-            "nodes": {"count": 32, "profile": "pi5", "placement": "ccd", "cpus": CCD0},
-            "cpu": {"mode": "pin"}, "emulation": {"dilation": dilation}}
+    """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, on the system's
+    network, at its time dilation unless another is given (named for it then). What `emulator check` and `up` take
+    without a config, and the emulator's own checks (emulator.validate)."""
+    return nodes_config("wan32" if dilation == WAN32_DILATION else f"wan32-d{dilation:g}".replace(".", "p"), 32, "pi5",
+                        dilation=dilation)

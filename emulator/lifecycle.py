@@ -19,7 +19,7 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from emulator import ACTIVE, STATE, cgroup, host, launch, need_root, netns, rdt
+from emulator import ACTIVE, STATE, cgroup, host, launch, need_root, netns, rdt, system_link
 from emulator import config as configmod
 from emulator.noise import HostNoise
 from emulator.record import give_back, runs_dir
@@ -76,7 +76,7 @@ def layout(cfg, where):
     """cfg's cluster on this host (emulator/config.py, build; RefusedError, saying where it is from, if it does not
     fit)"""
     try:
-        return configmod.build(cfg, *host.facts())
+        return configmod.build(cfg, *host.facts(), system_link())
     except (configmod.ConfigError, OSError) as e:
         raise RefusedError(f"{where}: {e}") from e
 

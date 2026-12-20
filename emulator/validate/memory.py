@@ -2,16 +2,14 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.config import CCD0, DILATION, wan32
+from emulator.config import CCD0, DILATION, nodes_config, wan32
 from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PI5_CAP,
     PROBE,
     by_cpu,
-    config,
     late,
     matvec,
-    pi5_nodes,
     spread_stats,
     start_at,
 )
@@ -26,7 +24,7 @@ def bandwidth(t):
     for count in (1, 2, 4, 8, 16, 32):
         share = 1 if count <= 16 else 0.5
         name = f"bw-{count}"
-        with emulated(t, config(name, count, CCD0, share, placement="spread")) as emu:
+        with emulated(t, nodes_config(name, count, {"cpu": share, "memory": "512M"}, CCD0, "spread")) as emu:
             for mode, mb in (("triad", 32), ("read", 256)):
                 s = start_at()
                 r = emu.run_nodes(t, {n["id"]: [PROBE / "stream", "--mode", mode, "--mb", mb,
@@ -52,7 +50,7 @@ def cache(t):
         share = 1 if count <= 16 else 0.5
         name = f"cache-{count}"
         cells = []
-        with emulated(t, config(name, count, CCD0, share, placement="spread")) as emu:
+        with emulated(t, nodes_config(name, count, {"cpu": share, "memory": "512M"}, CCD0, "spread")) as emu:
             for mb in sizes:
                 g, lt = matvec(t, emu, mb, d, f"{name}-{mb}")
                 per_cpu = statistics.mean(g) / share
@@ -66,7 +64,7 @@ def cache(t):
 def resctrl(t):
     """Does resctrl make a node's speed independent of how many nodes run at once?"""
     d = t.dur(3, 1)
-    cfg = pi5_nodes("resctrl30", 30)
+    cfg = nodes_config("resctrl30", 30, "pi5", dilation=DILATION, rdt=True)
     t.log(f"== 30 pi5 nodes on 15 threads of CCD 0, resctrl caps a running node at {PI5_CAP} "
           f"and gives it 2 MB of L3; {d} s per run")
     rows = []
@@ -96,7 +94,7 @@ def burst(t):
     little, then waits for the others' partial results, 80 times per token; a pipeline node computes
     its layers at once. The bandwidth while reading, per pattern (wall-clock on/off)."""
     d = t.dur(8, 2)
-    cfg = pi5_nodes("burst", 1)
+    cfg = nodes_config("burst", 1, "pi5", dilation=DILATION, rdt=True)
     t.log(f"== 1 pi5 node, resctrl caps it at {PI5_CAP} with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
           f"GB/s while reading, wall-clock and emulated (x {DILATION})")
     patterns = [("continuous", 0, 0), ("pipeline node: 180 ms on, 1300 ms off", 180000, 1300000),

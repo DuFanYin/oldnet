@@ -4,7 +4,7 @@ nothing up before; docs/results/baseline.md).
   docker exec -u root oldnet uv run -m experiments.llama.baseline --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
   docker exec -u root oldnet uv run -m experiments.llama.baseline --single    # whole model on one 16-CPU node
 
-Every node is pi5-class (emulator.config.nodes_config); node 0 runs llama-bench and drives a ggml-rpc-server in every
+Every node is pi5-class (pi5()); node 0 runs llama-bench and drives a ggml-rpc-server in every
 other node. llama-bench's wall-clock rates are multiplied by the dilation to give emulated tokens per second. Output
 goes to runs/baseline/<name>-<time>/.
 """
@@ -38,11 +38,18 @@ def layout(nodes):
     return k, max(k, math.ceil((N_LAYER - k) / (nodes - 1)))
 
 
+def pi5(memory):
+    """a pi5-class node of a whole thread and that much memory (emulator/config.py's pi5 profile otherwise)"""
+    return {**configmod.PROFILES["pi5"], "cpu": 1, "memory": memory}
+
+
 def config(nodes, delay_zero=False):
     _, most = layout(nodes)
     mem_gib = math.ceil((most * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
-    return configmod.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, f"{int(mem_gib * 1024)}M",
-                          network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
+    return configmod.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes,
+                                  pi5(f"{int(mem_gib * 1024)}M"),
+                                  dilation=configmod.DILATION, rdt=True,
+                                  network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
 
 
 def wait_port(ns, ip, port, timeout=60):
@@ -128,7 +135,7 @@ def run_rpc(t, a):
 def run_single_pi(t, a):
     """One pi5-class node (one thread, 10 GB/s / dilation, 2 MB L3) with memory for the whole model:
     what a single big-enough Pi would do, with no network."""
-    cfg = configmod.nodes_config("rpc-single-pi", 1, "40G")
+    cfg = configmod.nodes_config("rpc-single-pi", 1, pi5("40G"), dilation=configmod.DILATION, rdt=True)
     with lifecycle.emulated(t, cfg) as emu:
         t.log(f"== single pi5-class node with the whole model, dilation {configmod.DILATION}, no network")
         t0 = time.monotonic()

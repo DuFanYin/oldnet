@@ -82,7 +82,6 @@ Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protoco
 Order	definition	protocol/succession.cpp:succession_before	-
 Spare	definition	protocol/node/assignment/assignment.cpp:Assignment::spare	-
 CoordinatorHeard	definition	protocol/node/membership/request_coordinators.h:heard_from	-
-RequestTaker	spec	-	-
 TakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
 EarlyTakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
 StepDown	action	protocol/node/node_records.cpp:Node::step_down	StepDown

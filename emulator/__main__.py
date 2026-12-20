@@ -71,11 +71,16 @@ def print_graph(t):
         print(f"node {a['ns']}: {a['ip']}/{t['prefixlen']} on {a['dev']}, to {b['ns']}/{b['dev']} {b['ip']}")
 
 
+def cpu_share(profile):
+    """a node's CPU as the profile gives it: its share, or the CPUs the config gives each node"""
+    return "CPUs given each node" if profile["cpu"] is None else f"{profile['cpu']:g} CPU"
+
+
 def cmd_check(args):
     t = load_cluster(args.config)
     p, c = t["profile"], t["cpu"]
     print(f"{t['name']}: ok: {len(t['nodes'])} nodes on a WAN, profile {p['name']} "
-          f"({p['cpu']:g} CPU, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
+          f"({cpu_share(p)}, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
     if t.get("rdt"):
         g = t["rdt"]["groups"]
@@ -136,7 +141,7 @@ def cmd_status(args):
     have = set(names)
     missing = [x for x in want if x not in have]
     print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, up since {st['started']}")
-    print(f"profile {t['profile']['name']}: {t['profile']['cpu']:g} CPU, {t['profile']['memory'] >> 20} MiB; "
+    print(f"profile {t['profile']['name']}: {cpu_share(t['profile'])}, {t['profile']['memory'] >> 20} MiB; "
           f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
     print(f"each node's link: {describe(t['link'])}" +
           (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))

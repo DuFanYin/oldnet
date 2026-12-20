@@ -13,7 +13,6 @@ calls are in one place below (EMULATOR), so that the same program runs on the co
 import contextlib
 import io
 import json
-import math
 import os
 import pathlib
 import re
@@ -22,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
@@ -35,14 +33,13 @@ sys.path.insert(0, str(ROOT))
 def EMULATOR():
     from emulator import __main__ as cli_main
     from emulator import config, launch, lifecycle, noise, record, signals
-    from emulator.devices import DEVICES, padding_lines
     from emulator.host import parse_list
-    from emulator.validate import common, scale
+    from emulator.validate import scale
     return {
         "wan32": config.wan32,
         "nodes_config": config.nodes_config,
-        "check_config": common.config,
-        "pi5_nodes": common.pi5_nodes,
+        "dilation": config.DILATION,
+        "pi5": lambda memory: {**config.PROFILES["pi5"], "cpu": 1, "memory": memory},
         "scale_config": scale.config,
         "to_toml": config.to_toml,
         "layout": lambda cfg: lifecycle.layout(cfg, cfg.get("name")),     # config -> cluster, on this host's facts
@@ -54,8 +51,6 @@ def EMULATOR():
         "noise_lines": noise.noise_lines,
         "held": signals.held,
         "parse_list": parse_list,
-        "devices": DEVICES,
-        "padding_lines": padding_lines,
     }
 
 
@@ -64,6 +59,8 @@ def EMULATOR():
 HOSTS = {"ccd0": ("0-7,32-39", 128 << 30), "all": ("0-63", None)}
 CG, RESCTRL, CPU_SYS = Path("/sys/fs/cgroup"), Path("/sys/fs/resctrl"), Path("/sys/devices/system/cpu")
 KERNEL = (CG, RESCTRL)
+REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen     # model-info --device (the device's and the network's
+                                                            # numbers) runs as it is
 
 
 class Kernel:
@@ -91,6 +88,7 @@ class Kernel:
         for exe in ("launch", "burn"):
             (self.roots[ROOT / "build"]).mkdir(exist_ok=True)
             (self.roots[ROOT / "build"] / exe).write_text("")
+        (self.roots[ROOT / "build"] / "model-info").symlink_to(ROOT / "build" / "model-info")
         (self.roots[ROOT / "runs" / "emulator-up"]).mkdir()
         self.lock = threading.Lock()
         self.sys, self.calls, self.batches = [], [], {}
@@ -120,6 +118,9 @@ class Kernel:
     # commands
     def run(self, cmd, input=None, **kw):
         cmd = [str(x) for x in cmd]
+        if Path(cmd[0]).name == "model-info":
+            with mock.patch.object(subprocess, "Popen", REAL_POPEN):
+                return REAL_RUN(cmd, input=input, **kw)
         out = ""
         with self.lock:
             if cmd[:3] == ["ip", "-j", "netns"]:
@@ -225,38 +226,35 @@ class Kernel:
 # ---- the configs the code makes
 
 def configs(E):
+    nc = E["nodes_config"]
     out = {"wan32": E["wan32"](), "wan32-d1": E["wan32"](1), "wan32-d2": E["wan32"](2)}
     for mode in ("pin", "quota"):
         for k in (1, 2, 4, 8):
-            out[f"cpu-{mode}-{k}"] = E["check_config"](f"cpu-{mode}-{k}", 4 * k, "0-3", 1 / k, mode=mode)
+            out[f"cpu-{mode}-{k}"] = nc(f"cpu-{mode}-{k}", 4 * k, {"cpu": 1 / k, "memory": "512M"}, "0-3", mode=mode)
     for placement, count in (("spread", 8), ("ccd", 8), ("ccd", 16)):
-        out[f"place-{'pack' if placement == 'ccd' else placement}-{count}"] = E["check_config"](
-            f"place-{placement}-{count}", count, "0-7,32-39", 1,
-                                                               placement=placement)
+        out[f"place-{'pack' if placement == 'ccd' else placement}-{count}"] = nc(
+            f"place-{placement}-{count}", count, {"cpu": 1, "memory": "512M"}, "0-7,32-39", placement)
     for k in (1, 2, 4):
         for sl in ("0.3ms", "default", "4ms"):
-            out[f"sched-{k}-{sl}"] = E["check_config"](f"sched-{k}-{sl.replace('.', 'p')}", 8 * k, "0-7", 1 / k,
-                                                       slice_=sl)
+            out[f"sched-{k}-{sl}"] = nc(f"sched-{k}-{sl.replace('.', 'p')}", 8 * k, {"cpu": 1 / k, "memory": "512M"},
+                                        "0-7", slice=sl)
     for count, share in ((1, 1), (8, 1), (16, 1), (32, 0.5)):
-        out[f"mem-{count}"] = E["check_config"](f"mem-{count}", count, "0-7,32-39", share, placement="spread")
-    out["resctrl30"] = E["pi5_nodes"]("resctrl30", 30)
-    out["burst"] = E["pi5_nodes"]("burst", 1)
+        out[f"mem-{count}"] = nc(f"mem-{count}", count, {"cpu": share, "memory": "512M"}, "0-7,32-39", "spread")
+    out["resctrl30"] = nc("resctrl30", 30, "pi5", dilation=E["dilation"], rdt=True)
+    out["burst"] = nc("burst", 1, "pi5", dilation=E["dilation"], rdt=True)
     for n in (128, 256, 512):
         out[f"idle{n}"] = E["scale_config"](n, mock.Mock(cpus="0-7,32-39", memory="64M"))
-    nc = E["nodes_config"]
-    out["rpc8"] = nc("rpc8", 8, "12800M")
-    out["rpc8-nodelay"] = nc("rpc8-nodelay", 8, "12800M", network={"delay": "0ms", "jitter": "0ms"})
-    out["rpc15"] = nc("rpc15", 15, "7168M")
-    out["rpc-single-pi"] = nc("rpc-single-pi", 1, "40G")
-    out["rpc-single"] = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd",
-                                                         "cpus": "0-7,32-39"},
-                         "profiles": {"big": {"cpu": 16, "memory": "48G", "mem_bw": 55}}, "cpu": {"mode": "pin"}}
-    out["quota-burnless"] = nc("quota", 16, "200M", device="duo256m", rdt=False, share=0.5)
-    out["quota-burnless"]["cpu"] = {"mode": "quota", "period": "20ms"}
-    out["burn14"] = nc("burn14", 14, "200M", 1, placement="spread", cpus="1-7,33-39", device="duo256m", rdt=False)
-    out["burn14"]["emulation"]["burn"] = True
-    out["lossy"] = nc("lossy", 4, "200M", 2, network={"loss": "1%", "burst": 4, "up": "10mbit"}, device="duo256m",
-                      rdt=False, placement="ccd")
+    rpc = {"dilation": E["dilation"], "rdt": True}
+    out["rpc8"] = nc("rpc8", 8, E["pi5"]("12800M"), **rpc)
+    out["rpc8-nodelay"] = nc("rpc8-nodelay", 8, E["pi5"]("12800M"), network={"delay": "0ms", "jitter": "0ms"}, **rpc)
+    out["rpc15"] = nc("rpc15", 15, E["pi5"]("7168M"), **rpc)
+    out["rpc-single-pi"] = nc("rpc-single-pi", 1, E["pi5"]("40G"), **rpc)
+    out["rpc-single"] = nc("rpc-single", 1, {"cpu": 16, "memory": "48G", "mem_bw": 55}, "0-7,32-39")
+    out["quota-burnless"] = nc("quota", 16, {"cpu": "1/2", "memory": "200M"}, mode="quota", dilation=4)
+    out["quota-burnless"]["cpu"]["period"] = "20ms"
+    out["burn14"] = nc("burn14", 14, {"cpu": 1, "memory": "200M"}, "1-7,33-39", "spread", burn=True)
+    out["lossy"] = nc("lossy", 4, {"cpu": 1, "memory": "200M"}, dilation=2,
+                      network={"loss": "1%", "burst": 4, "up": "10mbit"})
     return out
 
 
@@ -268,7 +266,8 @@ BAD = {
     "profile": {"name": "x", "nodes": {"count": 1, "profile": "nope"}},
     "share": {"name": "x", "nodes": {"count": 1, "profile": "p"}, "profiles": {"p": {"cpu": 0.4, "memory": "1G"}}},
     "outside": {"name": "x", "nodes": {"count": 1, "cpus": "60-63"}},
-    "too-many": {"name": "x", "nodes": {"count": 40, "profile": "duo256m", "cpus": "0-7"}},
+    "too-many": {"name": "x", "nodes": {"count": 40, "profile": "q", "cpus": "0-7"},
+                 "profiles": {"q": {"cpu": 0.25, "memory": "200M"}}},
     "memory": {"name": "x", "nodes": {"count": 2, "profile": "p"}, "profiles": {"p": {"cpu": 1, "memory": "100G"}}},
     "placement": {"name": "x", "nodes": {"count": 1, "placement": "row"}},
     "mode": {"name": "x", "nodes": {"count": 1}, "cpu": {"mode": "share"}},
@@ -283,8 +282,8 @@ BAD = {
     "rdt-quota": {"name": "x", "nodes": {"count": 1}, "cpu": {"mode": "quota"}, "emulation": {"rdt": True}},
     "burn-quota": {"name": "x", "nodes": {"count": 1}, "cpu": {"mode": "quota"}, "emulation": {"burn": True}},
     "l3": {"name": "x", "nodes": {"count": 1}, "emulation": {"l3_ways": 17}},
-    "rdt-slots": {"name": "x", "nodes": {"count": 32, "profile": "duo256m", "cpus": "0-7,32-39",
-                                         "placement": "spread"}, "emulation": {"rdt": True}},
+    "rdt-slots": {"name": "x", "nodes": {"count": 32, "profile": "q", "cpus": "0-7,32-39", "placement": "spread"},
+                  "profiles": {"q": {"cpu": 0.25, "memory": "200M", "mem_bw": 0.5}}, "emulation": {"rdt": True}},
     "device": {"name": "x", "nodes": {"count": 1, "profile": "p"}, "profiles": {"p": {"cpu": 1, "device": "vax"}}},
 }
 
@@ -415,9 +414,9 @@ def command_line(E, out):
 
 def experiments_run(E, out):
     """experiments.run's emulated nodes, where its processes go and the plan it writes, for a few runs"""
+    from emulator.host import ccd_and_core_of
     from experiments.run import cli
-    from experiments.run.placement import NoRoomError, emulated_nodes, place
-    from experiments.run.procs import network_of
+    from experiments.run.procs import emulation_config
     d = out / "run"
     d.mkdir()
     runs = {
@@ -437,32 +436,16 @@ def experiments_run(E, out):
         with k.patched():
             for name, args in runs.items():
                 a = cli.options(args, checking=False)
-                text = []
                 if a.emulate and a.cpus:
-                    n, S = a.N + len(a.prompt), a.stages * a.P
-                    count, share = emulated_nodes(n, len(E["parse_list"](a.cpus)))
-                    mem = math.ceil(a.node_mem) if a.node_mem else E["devices"][a.emulate].memory_mib
-                    cfg = E["nodes_config"](f"run{a.N}", count, f"{mem}M",
-                                            a.dilation, network=network_of(a),
-                                            placement="interleave" if share < 1 else "spread", cpus=a.cpus,
-                                            device=a.emulate, rdt=False, share=share)
-                    cfg["emulation"]["burn"] = True
+                    cfg, most = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
                     (d / f"{name}.toml").write_text(E["to_toml"](cfg))
                     cluster = E["layout"](cfg)
                     (d / f"{name}.json").write_text(dump(cluster))
-                    if share < Fraction(1):
-                        cpu = [int(x["cpus"].split(",")[0].split("-")[0]) for x in cluster["nodes"]]
-                        try:
-                            slot, most = place(cpu, a.N, S, a.P, len(a.prompt))
-                        except NoRoomError as e:
-                            slot, most = [], str(e)
-                    else:
-                        slot, most = list(range(a.N)), 1
-                    text.append(f"most on a thread {most}")
-                    text += [f"process {p} node {s} thread {cluster['nodes'][s]['cpus']}" for p, s in enumerate(slot)]
+                    text = [f"most on a thread {most}"]
+                    text += [f"process {p} node {p} thread {x['cpus']}" for p, x in enumerate(cluster["nodes"][:a.N])]
                     (d / f"{name}.placed").write_text("\n".join(text) + "\n")
-                place_ = mock.Mock(pad=E["padding_lines"](a.emulate, 1, core=not getattr(a, "no_core", False))
-                                   if a.emulate else [], ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
+                place_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [],
+                                   ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
                 pd = Path(tmp) / name
                 pd.mkdir()
                 plan = cli.write_plan(a, pd, place_, 0)

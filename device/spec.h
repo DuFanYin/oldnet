@@ -1,9 +1,11 @@
-// The device a node stands for (docs/compute.md, Nodes as devices): what its CPU, its memory, its storage and its
-// core's network work cost, and how much memory and socket buffer it has. The numbers come from the run's plan (runtime/run_plan.h), which takes them from
-// emulator/devices.py; duo256m() below is the one fixed here.
+// The devices a node can stand for (docs/compute.md, Nodes as devices): each device's facts, and what they charge a node
+// for its CPU, its memory, its storage and its core's network work. A run's plan says its nodes' device
+// (runtime/run_plan.h writes a device's lines and reads them); the simulation's is the compute node's (duo256m()).
 #pragma once
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include "device/core.h"
 
@@ -43,13 +45,69 @@ struct DeviceSpec {
 	bool padded() const { return ops > 0 || sw > 0; }
 };
 
-// The compute node the system is sized for, a Milk-V Duo 256M, as emulator/devices.py has it: the simulation's device
-// and the tests' (tests/experiments/test_padding.py checks the two agree); a run takes its device from its plan. Its
-// memory is left 0 (not watched: a node's budget is the plan's), and so is its CPU's speed against the host's (ops,
-// sw), which is the host's to measure.
+// What a device's core costs are reckoned from, measured on the host: the kernel's work on a datagram taken in and on one
+// sent (us of a host thread, on plain veth) at the host's clock then (host_ghz: its highest, which an unlocked run's cores
+// run at); the host's cycles an instruction of the protocol's code takes; the instructions a message the protocol takes in
+// stands for on average (at the target layout: simulate --protocol-cost)
+struct CoreMeasured {
+	double host_ghz, kernel_in_us, kernel_out_us, protocol_cpi;
+	uint64_t message_instructions;
+};
+inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8, 10100 };
+
+// A device as its facts give it
+struct DeviceFacts {
+	std::string_view name;
+	double ops_ghz = 0, sw_ghz = 0;	// its core as a host core's clock, GHz: graph ops, the rest; 0: not emulated
+	double gbs = 0;			// its memory's bandwidth, GB/s
+	size_t cache_kib = 0;		// a core's cache
+	double memory_mib = 0;		// what a node may use of its memory
+	double graph_cap_mib = -1;	// what a node keeps of its steps' graphs (model/run/graph_cache.h); below 0: no cap
+	StorageSpec storage;
+	SocketLimits sock;		// its OS image's; not said: the machine's own
+	bool emulated() const { return ops_ghz > 0 && sw_ghz > 0; }
+};
+
+// duo256m: the compute node the system is sized for (one Cortex-A53 at 1 GHz with 256 MB in the package, a Milk-V Duo
+// 256M's class), in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card at 20 MB/s and 0.5 ms an access,
+// an OS image's socket limits of 16 MiB (the image is ours: its limits admit what a node's sockets ask at the largest
+// layout planned, 1601 nodes; the node's memory budget, which counts them, is what bounds them). host: the host's own
+// CPU, not emulated (a run of the network alone).
+inline constexpr DeviceFacts devices[] = {
+	{ .name = "duo256m", .ops_ghz = 0.25, .sw_ghz = 0.25, .gbs = 0.5, .cache_kib = 2048, .memory_mib = 200, .graph_cap_mib = 16,
+	  .storage = { 20, 0.5 }, .sock = { 16777216, 16777216 } },
+	{ .name = "host", .gbs = 10, .memory_mib = 4096, .storage = {}, .sock = {} },
+};
+inline constexpr const DeviceFacts &compute_node = devices[0];
+
+// the device of that name, or null
+inline const DeviceFacts *device_named(std::string_view name)
+{
+	for (const DeviceFacts &d : devices)
+		if (d.name == name)
+			return &d;
+	return nullptr;
+}
+
+// What a device's core is charged, wall ns at no dilation (device/core.h): the kernel's work, as measured, at the device's
+// clock for the rest (single-threaded work); an instruction of the protocol's, its cycles at that clock; all 0 if its CPU
+// is not emulated
+inline CoreCosts core_costs(const DeviceFacts &d)
+{
+	if (!d.emulated())
+		return {};
+	const CoreMeasured &m = core_measured;
+	const double f = m.host_ghz / d.sw_ghz * 1e3;
+	return { (uint64_t)std::llround(m.kernel_in_us * f), (uint64_t)std::llround(m.kernel_out_us * f),
+		 (uint64_t)std::llround(m.protocol_cpi / d.sw_ghz * 1e3), m.message_instructions };
+}
+
+// The compute node as the simulation and the tests take it. Its memory and its sockets are left unsaid (a node's budget
+// and limits are a run's plan's), and so is its CPU's speed against the host's (ops, sw), which is the host's to measure.
 inline DeviceSpec duo256m()
 {
-	return { .gbs = 0.5, .cache = 2048 * 1024, .storage = { 20, 0.5 }, .core = { 23926, 10536, 3200, 10100 }, .sock = {} };
+	const DeviceFacts &d = compute_node;
+	return { .gbs = d.gbs, .cache = d.cache_kib * 1024, .storage = d.storage, .core = core_costs(d), .sock = {} };
 }
 
 }	// namespace device

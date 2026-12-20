@@ -19,7 +19,7 @@ from emulator.signals import held
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
 from experiments.run.measure import MemoryWatch, counts_time
-from experiments.run.placement import NoRoomError, calibration_core, emulated_nodes, place, runner_cpus
+from experiments.run.placement import calibration_core, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
 
@@ -217,17 +217,15 @@ class LocalLauncher:
 
 
 class EmulatedLauncher:
-    """the emulator: process i in the namespace and cgroup of the emulator's node slot[i] (the requesters
-    after the nodes) and the resctrl group of that node's thread"""
+    """the emulator: process i (the requesters after the nodes) in the namespace and cgroup of the emulator's node i"""
 
-    def __init__(self, emu, pad, slot):
+    def __init__(self, emu, pad):
         from emulator import cgroup
         self.emu, self.cluster, self.pad = emu, emu.cluster, pad
-        self.slot = slot        # the emulator's node a process runs in (placement)
         self.cg = cgroup.NODES
 
     def at(self, i):
-        return self.cluster["nodes"][self.slot[i] if i < len(self.slot) else i]
+        return self.cluster["nodes"][i]
 
     def ip(self, i):
         return self.at(i)["ip"]
@@ -240,62 +238,55 @@ class EmulatedLauncher:
         return self.cg / self.at(i)["ns"]
 
 
+def emulation_config(a, core_of):
+    """The emulator's config for the run's processes (the nodes, then the requesters), each an emulator node on the
+    thread place() gives it, of a.cpus (core_of: their {cpu: (ccd, core)}), its memory the node's, the run's network,
+    the time dilated, a burner on each thread, no resctrl group (the padding charges the device's memory); and the most
+    nodes of one stage on a thread"""
+    from emulator import config as configmod
+    from experiments.run.cli import node_memory
+    thread, most = place(configmod.order(parse_list(a.cpus), core_of, "spread"), a.N, a.stages * a.P, a.P,
+                         len(a.prompt))
+    cfg = configmod.nodes_config(f"run{a.N}", len(thread), {"memory": f"{math.ceil(node_memory(a))}M"}, a.cpus,
+                                 dilation=a.dilation, burn=True, network=network_of(a), cpus_each=map(str, thread))
+    return cfg, most
+
+
 @contextmanager
 def place_of(a, d, rec, plan):
-    """LocalLauncher(), or the emulator brought up for the run's nodes and requesters and the processes placed on its
-    nodes (always brought down; the placement's lines and the emulator's go to rec); plan: the plan's lines but the
-    places (calibrate())"""
+    """LocalLauncher(), or the emulator brought up for the run's nodes and requesters (always brought down; the
+    placement's lines and the emulator's go to rec); plan: the plan's lines but the places (calibrate())"""
     if not a.emulate:
         yield LocalLauncher()
         return
-    from emulator import config as configmod
-    from emulator import host, lifecycle
-    from emulator.devices import DEVICES, padding_lines
+    from emulator import device_lines, host, lifecycle
     from emulator.host import host_clock
-    dev = DEVICES[a.emulate]
-    n = a.N + len(a.prompt)
-    S = a.stages * a.P
-    count, share = emulated_nodes(n, len(parse_list(a.cpus)))
-
-    cfg = configmod.nodes_config(f"run{a.N}", count, f"{math.ceil(a.node_mem) if a.node_mem else dev.memory_mib}M",
-                         a.dilation, network=network_of(a), placement="interleave" if share < 1 else "spread",
-                         cpus=a.cpus, device=a.emulate, rdt=False, share=share)
-    cfg["emulation"]["burn"] = True
-    # the processes placed on the emulator's nodes by their threads, before it is up
-    try:
-        pre = configmod.build(cfg, *host.facts())
-    except (configmod.ConfigError, OSError) as e:
-        raise SystemExit(f"experiments.run: the emulator: {cfg['name']}: {e}") from e
-    burners = len(pre.get("burn", []))
-    most = 1
-    if share < 1:
-        cpu = [parse_list(x["cpus"])[0] for x in pre["nodes"]]
-        try:
-            slot, most = place(cpu, a.N, S, a.P, len(a.prompt))
-        except NoRoomError as e:
-            raise SystemExit(f"experiments.run: placement: {e}") from e
-    else:
-        slot = list(range(a.N))
+    from experiments.run.cli import cpu_lines
+    cfg, most = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
+    try:        # laid out before the calibration, which takes a while
+        lifecycle.layout(cfg, f"experiments.run: the emulator: {cfg['name']}")
+    except lifecycle.RefusedError as e:
+        raise SystemExit(str(e)) from e
+    threads = len(set(cfg["nodes"]["cpus_each"]))
     lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
-             f"{burners} threads"]
+             f"{threads} threads"]
     ghz, locked = host_clock(parse_list(a.cpus))
-    if dev.ghz:
-        lines.append(f"  device: {a.emulate}, a core of {dev.ghz[1]:g} GHz, {dev.mem_bw:g} GB/s; the host's cores "
-                     + (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
-                        f"not locked, taken at {ghz:g} GHz: the device's time is relative (emulator/freq_lock.sh)"))
+    pad = cpu_lines(device_lines(a.emulate, ghz, core=not a.no_core) if locked else a.device)
+    if pad:
+        lines.append(f"  device: {a.emulate} (device/spec.h); the host's cores " +
+                     (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
+                      "not locked, taken at their highest clock: the device's time is relative "
+                      "(emulator/freq_lock.sh)"))
     costs = calibrate(a, d, rec, plan)      # before the emulator's burners are up
     with lifecycle.emulated(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as emu:
         cluster = emu.cluster
-        if [x["cpus"] for x in cluster["nodes"]] != [x["cpus"] for x in pre["nodes"]]:
-            raise SystemExit("experiments.run: the emulator's nodes are not on the threads the placement took")
         for line in lines:
             rec.log(line)
-        where = {s: i for i, s in enumerate(slot)} | {c: c for c in range(a.N, n)}     # the requesters'
         (d / "network.json").write_text(json.dumps(
             {"link": cluster["link"],
-             "nodes": [{"process": where.get(s), **{k: x[k] for k in ("id", "ns", "ip", "cpus")}}
-                       for s, x in enumerate(cluster["nodes"])]}, indent=1))
-        yield EmulatedLauncher(emu, padding_lines(a.emulate, 1, core=not a.no_core, host_ghz=ghz) + costs, slot)
+             "nodes": [{k: x[k] for k in ("id", "ns", "ip", "cpus")} for x in cluster["nodes"]]},
+            indent=1))
+        yield EmulatedLauncher(emu, pad + costs)
 
 
 def network_of(a):

@@ -2,7 +2,7 @@
 network emulator/network.py builds (wan)."""
 import math
 
-from emulator import network
+from emulator import network, system_link
 from experiments.figures.style import (
     AXIS,
     BLUE_DARK,
@@ -183,8 +183,8 @@ NODE, LINK_C, WAN_C = INK2, AXIS, BLUE_DARK
 def panel():
     """the title, the links, the nodes on a circle and the router amid them, in a W x PANEL_H frame"""
     nodes = [{"id": i, "ns": f"n{i}"} for i in range(N)]
-    g = network.build(nodes, network.LINK, lambda ln: ln)
-    link = network.LINK
+    g = network.build(nodes)
+    link = system_link()
     cx, cy = W / 2, 365
     pos = {network.WAN: (cx, cy)}
     for i in range(N):
@@ -211,7 +211,7 @@ def panel():
 
 def legend(y, width):
     """the legend's two rows from y, and the provenance at the bottom right"""
-    link = network.LINK
+    link = system_link()
     out = [f'<circle cx="34" cy="{y}" r="5" fill="{NODE}"/>',
            f'<text x="48" y="{y + 4}" font-size="12" fill="{INK}">node (its own namespace)</text>',
            f'<rect x="250" y="{y - 9}" width="30" height="18" rx="3" fill="{WAN_C}"/>',

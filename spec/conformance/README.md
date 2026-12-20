@@ -17,13 +17,17 @@ else.
 
 `Trace.tla` checks a run against `Integrated`. Its events are the code's transitions (the transition log's
 actions, and the faults the simulator writes), and each must be a step `Integrated` allows from the state the
-events before it left, or leave that state as it is. The code is finer than `Integrated` in three ways, and
+events before it left, or leave that state as it is. The code is finer than `Integrated` in four ways, and
 the trace takes each in the one way that keeps `Integrated`'s rules (the module's head says how):
 
 - a node takes a value, a KV cache or a checkpoint at one moment and uses it later: the read is checked when it
   is taken, and the copy counts as there for the node that took it;
 - a step has several all-reduces, and the head's across stages: `Part(q, i)` is made with the step's first
-  all-reduce, `Output(g, i)` is what the stage hands on, and to the stage's own nodes any of the step's sums;
+  all-reduce; `Output(g, i)` is the last stage's token and, to the stage's own nodes, any of the step's sums;
+  before the last stage, `Handed(g, i)` is what the stage hands on besides the handoff, whose shards' parts
+  `HandPart(q, i)` add up to `HandSum(g, i)`;
+- a node of a stage before the last hands on, and gives its part of the handoff, as soon as it made them, before
+  the step's end: what it hands on is checked as taken after that step;
 - judgements are each observer's: `Integrated`'s `status` follows those that act, the coordinator's of a
   node and a node's of the coordinator.
 

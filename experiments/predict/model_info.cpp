@@ -1,6 +1,11 @@
 // model-info: what the model holds, and what a node of a layout holds of it.
 //
 //   model-info --info <model.gguf> [--layers a-b]   the model's metadata and tensors (of layers a-b)
+//   model-info --device <name> [--host-ghz G] [--no-core]
+//                                                   a device's lines of a run's plan (device/spec.h; runtime/run_plan.h,
+//                                                   device_lines), its CPU at the host's clock G (default: the one its
+//                                                   core costs were measured at), its core charged unless --no-core;
+//                                                   what experiments/run copies into a plan
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
 //                                                   item (runtime/node/budget.h); exit 1 if the heaviest node does not
 //                                                   fit the plan's memory (experiments/run asks before a run)
@@ -151,6 +156,7 @@ static void stage_lines(const Budget &b, int G, int P)
 [[noreturn]] static void usage()
 {
 	throw std::invalid_argument("usage: model-info --info <model> [--layers a-b]\n"
+	    "       model-info --device <name> [--host-ghz G] [--no-core]\n"
 	    "       model-info --budget <plan>\n"
 	    "       model-info --layout <model> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
@@ -167,6 +173,8 @@ try {
 	int la = -1, lb = -1, G = 0, P = 0, n_ctx = 2048, store = 1, nodes = 256;
 	int64_t graph_cap = -1;
 	uint64_t memory = 0;
+	double host_ghz = 0;
+	bool core = true;
 	device::SocketLimits sock;
 	std::string what, path, division;
 	std::vector<std::string> sets;
@@ -177,7 +185,7 @@ try {
 				usage();
 			return argv[++i];
 		};
-		if (a == "--info" || a == "--budget" || a == "--layouts") {
+		if (a == "--info" || a == "--budget" || a == "--layouts" || a == "--device") {
 			what = a;
 			path = next();
 		} else if (a == "--layout" || a == "--sim-profile") {
@@ -207,6 +215,12 @@ try {
 				usage();
 		} else if (a == "--set")
 			sets.push_back(next());
+		else if (a == "--host-ghz") {
+			host_ghz = atof(next());
+			if (!(host_ghz > 0))
+				usage();
+		} else if (a == "--no-core")
+			core = false;
 		else
 			usage();
 	}
@@ -214,6 +228,17 @@ try {
 		usage();
 	if (what == "--info")
 		info(path, la, lb);
+	else if (what == "--device") {
+		const device::DeviceFacts *d = device::device_named(path);
+		if (!d) {
+			std::string names;
+			for (const device::DeviceFacts &x : device::devices)
+				names += std::format("{}{}", names.empty() ? "" : ", ", x.name);
+			throw std::invalid_argument(std::format("--device {}: one of {}", path, names));
+		}
+		for (const std::string &line : device_lines(*d, host_ghz, core))
+			std::println("{}", line);
+	}
 	else if (what == "--budget") {
 		const RunPlan p = read_plan(path);
 		const Budget b = plan_budget(p);

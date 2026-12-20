@@ -7,8 +7,6 @@ import os
 import re
 from pathlib import Path
 
-from emulator.devices import HOST_REF_GHZ
-
 CG = Path("/sys/fs/cgroup")             # the container's own cgroup
 SYS = Path("/sys/devices/system/cpu")
 CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
@@ -49,21 +47,20 @@ def sibling(cpu):
 
 
 def host_clock(cpus=None, sys_dir="/sys"):
-    """(GHz, locked): the clock the run's host cores hold: the one every CPU of cpus (default this process's) is
-    locked at (scaling_min_freq = scaling_max_freq, emulator/freq_lock.sh), or, if any is not locked or they differ,
-    HOST_REF_GHZ and False"""
+    """(GHz, True): the clock every CPU of cpus (default this process's) is locked at (scaling_min_freq =
+    scaling_max_freq, emulator/freq_lock.sh); (None, False) if any is not locked or they differ"""
     freqs = set()
     for c in sorted(cpus if cpus is not None else os.sched_getaffinity(0)):
         d = Path(sys_dir) / f"devices/system/cpu/cpu{c}/cpufreq"
         try:
             lo, hi = (int((d / f).read_text()) for f in ("scaling_min_freq", "scaling_max_freq"))
         except (OSError, ValueError):
-            return HOST_REF_GHZ, False
+            return None, False
         if lo != hi:
-            return HOST_REF_GHZ, False
+            return None, False
         freqs.add(hi)
     if len(freqs) != 1:
-        return HOST_REF_GHZ, False
+        return None, False
     return freqs.pop() / 1e6, True
 
 

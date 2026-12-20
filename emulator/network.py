@@ -20,11 +20,11 @@ the rule that tells them from others.
 import ipaddress
 import re
 
-# The network the nodes stand for, unless a config gives its own: a node's link 20 Mbit up and 100 down, 20 ms one
-# way between any two nodes and a jitter of 2 ms on average (from 0 to twice it), 0.1% of the packets lost at random
-# (device/network.h's, the simulation's); loss in runs of `burst` packets on average (Gilbert's model) when burst is
-# more than 1.
-LINK = {"up": "20mbit", "down": "100mbit", "delay": "20ms", "jitter": "2ms", "loss": "0.1%", "burst": 1}
+# A link: its rates up and down, the one-way delay to any node, the jitter's mean (from 0 to twice it), the packets
+# lost, and the mean run they are lost in (Gilbert's model when over 1). The network the nodes stand for is the system's
+# (device/network.h, emulator.system_link()), which loses packets one at a time.
+LINK_KEYS = ("up", "down", "delay", "jitter", "loss", "burst")
+BURST = 1
 NODE_NET = ipaddress.ip_network("10.1.0.0/16")   # a /31 a node: the router's end, then the node's
 WAN = "wan"                                      # the router's namespace
 NS_RE = re.compile(r"^(n\d+|wan)$")              # the emulator's namespaces: the nodes and the router
@@ -47,15 +47,16 @@ def rate_bps(s):
     return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[unit]
 
 
-def link_of(spec):
-    """a config's network section as a node's link (LINK where it gives nothing), checked: ValueError says what is
-    wrong"""
+def link_of(spec, system):
+    """a config's network section as a node's link (the system's link, burst BURST, where it gives nothing), checked:
+    ValueError says what is wrong"""
     if not isinstance(spec, dict):
         raise ValueError("network: expected a table")
-    unknown = set(spec) - set(LINK)
+    unknown = set(spec) - set(LINK_KEYS)
     if unknown:
         raise ValueError(f"network: unknown keys {sorted(unknown)}")
-    link = {k: spec.get(k, v) for k, v in LINK.items()}
+    default = {**system, "burst": BURST}
+    link = {k: spec.get(k, default[k]) for k in LINK_KEYS}
     for k in ("up", "down"):
         if not RATE.match(str(link[k])):
             raise ValueError(f"network.{k}: {link[k]!r}, expected e.g. 20mbit")

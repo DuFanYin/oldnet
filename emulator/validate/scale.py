@@ -38,12 +38,11 @@ def busy_for(cpus, seconds):
 
 
 def config(n, a):
-    """n idle nodes on the network's links: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
+    """n idle nodes on the system's network: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
     cpus = host.parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
-    return {"name": f"idle{n}", "nodes": {"count": n, "profile": "idle", "placement": "spread", "cpus": a.cpus},
-            "profiles": {"idle": {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory, "device": "pi5"}},
-            "cpu": {"mode": "pin"}, "emulation": {"dilation": 1}}
+    return configmod.nodes_config(f"idle{n}", n, {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory}, a.cpus,
+                                  "spread")
 
 
 def one(t, n, a):

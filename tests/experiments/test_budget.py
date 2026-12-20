@@ -180,20 +180,20 @@ class Refused(unittest.TestCase):
         self.assertIn("DOES NOT FIT by 119.46 MiB", budget)
 
     def test_sockets(self):
-        """a plan whose sockets ask more than the device's limits (net.core.rmem_max and wmem_max, 4 MiB each on the
-        duo256m) is refused, whatever is in flight: at chunk 64 and 2 nodes a shard (2 x 4 shards, 12 nodes; memory
-        enough) a UDP socket receives 5852160 bytes and sends 8425728, both over, the receive buffer named first; at
-        chunk 8, 880128 and 1191168"""
-        refused, budget = self.check(2, 4, "--nodes", "12", "--chunk-len", "64", "--node-mem", "100000")
-        why = "a UDP socket's receive buffer asks 5852160 bytes, more than the device's net.core.rmem_max, 4194304"
+        """a plan whose sockets ask more than the device's limits (net.core.rmem_max and wmem_max, 16 MiB each on the
+        duo256m) is refused, whatever is in flight: at chunk 64 and 5 nodes a shard at most (2 x 4 shards, 33 nodes;
+        memory enough) a UDP socket receives 5852160 bytes and sends 20843136 (to every node of a taking shard at once),
+        the send buffer over; at chunk 8 and 12 nodes, 880128 and 1191168"""
+        refused, budget = self.check(2, 4, "--nodes", "33", "--chunk-len", "64", "--node-mem", "100000")
+        why = "a UDP socket's send buffer asks 20843136 bytes, more than the device's net.core.wmem_max, 16777216"
         self.assertIn(why, refused or "")
         self.assertIn("in flight: chunks_in_flight 2, steps_in_flight 16 (the settings')", budget)
-        self.assertIn("sockets: a UDP socket asks at most 5852160 bytes to receive, 8425728 to send; DOES NOT FIT: "
+        self.assertIn("sockets: a UDP socket asks at most 5852160 bytes to receive, 20843136 to send; DOES NOT FIT: "
                       + why, budget)
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000")
         self.assertIsNone(refused)
         self.assertIn("sockets: a UDP socket asks at most 880128 bytes to receive, 1191168 to send; the device's "
-                      "net.core.rmem_max 4194304, wmem_max 4194304: fit", budget)
+                      "net.core.rmem_max 16777216, wmem_max 16777216: fit", budget)
 
     def test_fits_k(self):
         """--node-mem fits:K: the least memory with which K chunks fit, K taken and one chunk kept; on the host too;

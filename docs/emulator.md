@@ -38,7 +38,7 @@ How it is built:
 ## CPU
 
 - **Pinning.** By default (`pin` mode) each node is pinned to its CPUs. Several nodes can share one CPU, and the scheduler splits it between them. The alternative, `quota` mode, lets every node run on all of the experiment's CPUs under a time quota; it is less accurate and lets nodes migrate.
-- **Placement.** `ccd` fills both hardware threads of a core before moving to the next core; `spread` uses one thread of every core before any second thread; `interleave` puts node i on thread i mod the number of threads. A node whose core's other thread is busy gets about 57% of a free core's speed.
+- **Placement.** `ccd` fills both hardware threads of a core before moving to the next core; `spread` uses one thread of every core before any second thread. A configuration can instead give each node its CPUs (`cpus_each`), as `experiments.run` does for its processes. A node whose core's other thread is busy gets about 57% of a free core's speed.
 - **Time slice.** 0.3 ms by default. The host's kernel ticks at 1000 Hz, so busy nodes sharing a CPU take turns of whole milliseconds.
 
 ### Making a node as slow as the device
@@ -107,14 +107,15 @@ name = "wan32"
 
 [nodes]
 count = 32
-profile = "pi5"            # duo256m, pi5, or one defined under [profiles]
-placement = "ccd"          # ccd, spread, interleave (node i on thread i mod threads, for more nodes than threads)
+profile = "pi5"            # pi5, or one defined under [profiles]
+placement = "ccd"          # ccd, spread
 cpus = "0-7,32-39"         # optional; default: the container's cpuset
+# cpus_each = ["1", "2"]   # optional, instead of placement: node i on these CPUs (pin mode; the profile needs no cpu)
 
 [profiles]                 # optional: profiles of its own, one of which nodes.profile names
-mine = { cpu = 1, memory = "4G", device = "pi5" }   # or mem_bw = <GB/s> for a machine not in emulator/devices.py
+mine = { cpu = 1, memory = "4G", mem_bw = 10 }   # mem_bw: GB/s, what rdt caps a node at (divided by the dilation)
 
-[network]                  # optional: every node's link, each key the default unless given
+[network]                  # optional: every node's link, each key the system's (device/network.h) unless given
 up = "20mbit"              # what a node sends
 down = "100mbit"           # what comes to it
 delay = "20ms"             # one way, between any two nodes
@@ -133,14 +134,9 @@ rdt = true                 # cap memory bandwidth and L3 per node with resctrl; 
 burn = false               # a burner on each of the nodes' CPUs, for nodes that charge their own time (needs pin); default false
 ```
 
-The built-in profiles (`cpu` is the share of one CPU; `device` is the machine it stands for, from `emulator/devices.py`):
+The built-in profile (`cpu` is the share of one CPU; `mem_bw` the memory bandwidth that `rdt` caps a node at, divided by the dilation): `pi5`, half a CPU, 1G, 10 GB/s, a Raspberry Pi 5's (Arm measured 11.8–13.8), which the emulator's own checks use.
 
-| profile | cpu | memory | device |
-|---|---|---|---|
-| `duo256m` | 0.25 | 200M | the study's compute node: a core of 0.25 GHz, 0.5 GB/s, 2 MiB of cache; close to a Milk-V Duo 256M on its Arm core |
-| `pi5` | 0.5 | 1G | a Raspberry Pi 5 (10 GB/s) |
-
-`emulator/devices.py` also gives each device's core as a host core's clock (the node's CPU work is charged at the host's locked clock over it), its kernel's socket buffer limits (4 MiB in the OS image the device spec assumes), and the dilation its nodes use. The numbers come from public benchmarks, none of the devices being at hand. The compute node is one Cortex-A53 at 1 GHz, whose decoding is bound by its core at about 0.4 GB/s while its memory copies at 1.4 GB/s (sbc-bench on the Milk-V Duo S); its core was estimated at 22.4 times slower than a host thread at 5.49 GHz, 0.245 GHz, and is given as 0.25. Its microSD card takes 0.5 ms an access besides its bytes at 20 MB/s: a card of the SD Association's application performance class A1 does at least 1500 random reads of 4 KiB a second, 0.67 ms each, of which the 4 KiB at 20 MB/s is 0.2 ms. The Pi 5 scores 1600 multi-core and 770 single-core in Geekbench 6 against the host's 3350 single-core, so it is 2.1 times slower than a host thread for graph ops on its four cores and 4.35 times for single-threaded work, and it reads at 10 GB/s (Arm measured 11.8–13.8).
+The devices a run's nodes stand for are not the emulator's: they are in `device/spec.h`, and `model-info --device NAME` prints a device's lines of a run's plan, which `experiments.run` copies into it ([compute.md](compute.md#nodes-as-devices)); the system's network, which a configuration's links take unless it gives its own, is `device/network.h`'s. The numbers come from public benchmarks, none of the devices being at hand. The compute node is one Cortex-A53 at 1 GHz, whose decoding is bound by its core at about 0.4 GB/s while its memory copies at 1.4 GB/s (sbc-bench on the Milk-V Duo S); its core was estimated at 22.4 times slower than a host thread at 5.49 GHz, 0.245 GHz, and is given as 0.25. Its microSD card takes 0.5 ms an access besides its bytes at 20 MB/s: a card of the SD Association's application performance class A1 does at least 1500 random reads of 4 KiB a second, 0.67 ms each, of which the 4 KiB at 20 MB/s is 0.2 ms.
 
 `check` and `up` refuse a configuration whose nodes need more CPUs or memory than the container has.
 

@@ -27,19 +27,22 @@
 (* drops its values but the tokens: every shard's progress is at the start *)
 (* then, so each value after it is made again.                             *)
 (*                                                                         *)
-(* Values. S(q, i): shard q's KV cache after step i (S(q, -1) is the empty *)
-(* KV cache); a node holds one KV cache. Part(q, i): shard q's partial sum *)
-(* of step i, made from S(q, i - 1) and the step's input. Output(g, i):    *)
-(* the sum of stage g's parts of step i; on the last stage it is what the  *)
-(* step hands on, the token T(i). A stage before the last hands on the     *)
-(* sum of its step's last all-reduce, which the next stage adds: each of   *)
-(* its shards makes its part HandPart(q, i) at its step, a node of the     *)
-(* next stage adds them up into HandSum(g, i) as it takes them, and the    *)
-(* rest of what it hands on, Handed(g, i), every node of stage g makes at  *)
-(* the step. The input of step i of stage g is the request (g = 0, i = 0), *)
-(* T(i - 1) (g = 0), or Handed(g - 1, i) and, with several shards a stage, *)
-(* HandSum(g - 1, i). With one shard a stage there is no all-reduce: Part, *)
-(* HandPart and HandSum never appear, and Handed is all that is handed on. *)
+(* Values of a step. S(q, i): shard q's KV cache after step i (S(q, -1) is *)
+(* the empty KV cache); a node holds one KV cache. Part(q, i): shard q's   *)
+(* partial sum of step i, made from S(q, i - 1) and the step's input.      *)
+(* Output(g, i): the sum of stage g's parts of step i; on the last stage   *)
+(* it is what the step hands on, the token T(i).                           *)
+(*                                                                         *)
+(* Values handed on. A stage before the last hands on the sum of its       *)
+(* step's last all-reduce, which the next stage adds, and the rest,        *)
+(* Handed(g, i), which every node of stage g makes at the step. Each of    *)
+(* its shards makes its part of the sum, HandPart(q, i), at its step, and  *)
+(* a node of the next stage adds the parts up into HandSum(g, i) as it     *)
+(* takes them. So the input of step i of stage g is the request            *)
+(* (g = 0, i = 0), T(i - 1) (g = 0), or Handed(g - 1, i) and, with several *)
+(* shards a stage, HandSum(g - 1, i). With one shard a stage there is no   *)
+(* all-reduce: Part, HandPart and HandSum never appear, and Handed is all  *)
+(* that is handed on.                                                      *)
 (*                                                                         *)
 (* The evidence is the world's, stale in the ways the real one is: a node  *)
 (* that has stopped is believed to hold what it held until it is declared  *)
@@ -436,7 +439,6 @@ Assign(n, p) ==
 Order(n) == n
 Spare(n) == LeaveOK(n)
 CoordinatorHeard == \E c \in role : Believed(W0, c)
-RequestTaker(n) == TRUE
 
 TakeOver(n) ==
     LET w2 == [W0 EXCEPT !.role = @ \cup {n}, !.cache[n] = NONE] IN
@@ -461,7 +463,7 @@ StepDown(c) ==
     /\ NoGhost
 
 PullRequest(n) ==
-    /\ ROLE /\ ~Ended(W0) /\ IsUp(W0, n) /\ n \notin requestLocations /\ RequestTaker(n)
+    /\ ROLE /\ ~Ended(W0) /\ IsUp(W0, n) /\ n \notin requestLocations
     /\ DropValues([W0 EXCEPT !.requestLocations = @ \cup {n}])
     /\ NoGhost
 

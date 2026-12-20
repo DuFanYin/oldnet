@@ -7,7 +7,7 @@ experiments.run's network options.
 import ipaddress
 import unittest
 
-from emulator import network
+from emulator import network, system_link
 from experiments.run import cli
 from experiments.run.procs import network_of
 
@@ -42,10 +42,11 @@ class Network(unittest.TestCase):
 
 class Link(unittest.TestCase):
     def test_default_and_dilated(self):
-        """the network's link unless given; dilated 2 times: rates halved, netem's delay the network's and the jitter's
-        mean, doubled, and its spread the mean, doubled"""
-        link = network.link_of({})
-        self.assertEqual(link, network.LINK)
+        """the system's link unless given (device/network.h's), losses one at a time; dilated 2 times: rates halved,
+        netem's delay the network's and the jitter's mean, doubled, and its spread the mean, doubled"""
+        link = network.link_of({}, system_link())
+        self.assertEqual(link, {"up": "20mbit", "down": "100mbit", "delay": "20ms", "jitter": "2ms", "loss": "0.1%",
+                                "burst": 1})
         self.assertEqual(network.dilate(link, 2), {
             "up": {"rate": "10000000bit", "delay": "44000.0us", "jitter": "4000.0us", "loss": "0.1%", "burst": 1},
             "down": {"rate": "50000000bit"}})
@@ -54,12 +55,12 @@ class Link(unittest.TestCase):
         for bad in ({"rate": "1gbit"}, {"up": "fast"}, {"delay": "20"}, {"loss": "100%"}, {"loss": "1"},
                     {"burst": 0.5}):
             with self.assertRaises(ValueError, msg=str(bad)):
-                network.link_of(bad)
+                network.link_of(bad, system_link())
 
     def test_netem(self):
         """the link up: the delay and its spread, the loss at random or in runs (Gilbert's model, as the simulator draws
         it: into the bad state at loss / (1 - loss) / burst, out at 1 / burst), the rate; the link down: its rate"""
-        up = network.dilate(network.LINK, 1)["up"]
+        up = network.dilate(network.link_of({}, system_link()), 1)["up"]
         self.assertEqual(network.up_args(up), "limit 100000 delay 22000.0us 2000.0us loss random 0.1% rate 20000000bit")
         self.assertEqual(network.up_args(dict(up, loss="0%")), "limit 100000 delay 22000.0us 2000.0us rate 20000000bit")
         self.assertEqual(network.up_args(dict(up, loss="1%")),

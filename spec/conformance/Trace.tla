@@ -20,11 +20,11 @@
       waits): a part made is harmless, and dropped once the node holds the sum. Before the last stage,
       Handed(g, i) is what the stage hands on besides its handoff; HandPart(q, i) is shard q's partial sum of
       the handoff, HandSum(g, i) their sum (a slice of either counts, as of an all-reduce of the stage's own).
-   4. A node of a stage before the last hands on, and gives its part of the handoff, as soon as it made them,
+   3. A node of a stage before the last hands on, and gives its part of the handoff, as soon as it made them,
       before the step's end (event Finish). Taking Handed(g, i) from a node that could finish step i (it
       holds the sums Finish needs) is checked as taken after that Finish; its part, as the other parts, is not
       checked when taken.
-   3. Judgements are each observer's. Integrated's status follows those that act: the coordinator's of a
+   4. Judgements are each observer's. Integrated's status follows those that act: the coordinator's of a
       node, a node's of the coordinator. The first that says a node is gone makes it gone (or hidden, if it
       is up), the first that hears a hidden node shows it.
    The prompt's chunks before the last give no token: the first event takes their tokens as collected. And

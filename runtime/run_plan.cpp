@@ -151,7 +151,7 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("plan {}: a division of {} stages: {} first layers, not {}", path, G, G - 1, p.division.size()));
 	if (p.threads > 1 && p.dev.padded())
 		throw std::runtime_error(std::format("plan {}: padding counts one thread's CPU: threads 1 with a pad line", path));
-	// the device's numbers are the plan's (emulator/devices.py), none taken for granted here
+	// the device's numbers are the plan's (device_lines), none taken for granted here
 	if (p.dev.padded() && !(cache_kib > 0 && p.dev.gbs > 0))
 		throw std::runtime_error(std::format("plan {}: a pad line needs the device's bandwidth and cache_kib (each above 0)", path));
 	if (p.dev.core.on() && !p.dev.padded())
@@ -181,6 +181,43 @@ RunPlan read_plan(const std::string &path)
 	if (p.link.datagram_max < 1 || p.link.datagram_max > most)
 		throw std::runtime_error(std::format("plan {}: datagram_max 1 to {}", path, most));
 	return p;
+}
+
+std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_ghz, bool core)
+{
+	std::vector<std::string> out;
+	if (d.emulated()) {
+		const double ghz = host_ghz > 0 ? host_ghz : device::core_measured.host_ghz;
+		out.push_back(std::format("pad {:g} {:g} {:g}", std::max(0.0, ghz / d.ops_ghz - 1), std::max(0.0, ghz / d.sw_ghz - 1), d.gbs));
+		out.push_back(std::format("cache_kib {}", d.cache_kib));
+		if (core) {
+			const device::CoreCosts c = device::core_costs(d);
+			out.push_back(std::format("core {} {} {} {}", c.in, c.out, c.instruction_ps, c.message_instructions));
+		}
+	}
+	out.push_back(std::format("storage_mbs {:g}", d.storage.mbs));
+	out.push_back(std::format("storage_ms {:g}", d.storage.ms));
+	device::SocketLimits sock = d.sock;
+	if (!sock.said()) {	// the machine's own
+		auto limit = [](const char *k) {
+			std::ifstream f(std::format("/proc/sys/net/core/{}", k));
+			int64_t v = 0;
+			if (!(f >> v) || v <= 0)
+				throw std::runtime_error(std::format("cannot read /proc/sys/net/core/{}", k));
+			return v;
+		};
+		sock = { limit("rmem_max"), limit("wmem_max") };
+	}
+	out.push_back(std::format("socket_max {} {}", sock.rmem, sock.wmem));
+	out.push_back(std::format("memory {:g}", d.memory_mib));
+	out.push_back(d.graph_cap_mib < 0 ? std::string("graph_cap none") : std::format("graph_cap {:g}", d.graph_cap_mib));
+	const device::NetworkSpec net;
+	out.push_back(std::format("link_up_mbit {:g}", net.up_mbit));
+	out.push_back(std::format("link_down_mbit {:g}", net.down_mbit));
+	out.push_back(std::format("link_delay_ms {:g}", net.delay_ms));
+	out.push_back(std::format("link_jitter_ms {:g}", net.jitter_ms));
+	out.push_back(std::format("link_loss {:g}", net.loss));
+	return out;
 }
 
 bool plan_address(const RunPlan &p, int e, std::string &ip, int &port)

@@ -80,6 +80,40 @@ TEST(plan_pad)
 	CHECK(plan_refused(plan_with("socket_max 4194304 4194304 4194304\n")));
 }
 
+// a device's lines (device_lines): the pad is the host's clock over the device's, less the host's own; the core's
+// costs do not move with the host's clock (the kernel's are as measured, the protocol's its cycles at the device's
+// clock); read back, they are the device's
+TEST(device_lines)
+{
+	const device::DeviceFacts &duo = *device::device_named("duo256m");
+	const std::vector<std::string> net = { "link_up_mbit 20", "link_down_mbit 100", "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001" };
+	std::vector<std::string> want = { "pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
+					  "storage_ms 0.5", "socket_max 16777216 16777216", "memory 200", "graph_cap 16" };
+	want.insert(want.end(), net.begin(), net.end());
+	CHECK(device_lines(duo, 0, true) == want);
+	std::vector<std::string> at45 = want;
+	at45[0] = "pad 17 17 0.5";
+	CHECK(device_lines(duo, 4.5, true) == at45);
+	std::vector<std::string> no_core = want;
+	no_core.erase(no_core.begin() + 2);
+	CHECK(device_lines(duo, 0, false) == no_core);
+	const std::vector<std::string> host = device_lines(*device::device_named("host"), 0, true);
+	CHECK(host.size() == 5 + net.size() && host[0] == "storage_mbs 0" && host[3] == "memory 4096" && host[4] == "graph_cap none" &&
+	      host[2].starts_with("socket_max "));
+	CHECK(!device::device_named("pi5"));
+	std::string lines;
+	for (const std::string &l : want)
+		lines += l + "\n";
+	const std::string pp = plan_with(lines);
+	const RunPlan p = read_plan(pp);
+	unlink(pp.c_str());
+	const device::DeviceSpec d = device::duo256m();
+	CHECK(p.dev.gbs == d.gbs && p.dev.cache == d.cache && p.dev.storage.mbs == d.storage.mbs && p.dev.storage.ms == d.storage.ms &&
+	      p.dev.core.in == d.core.in && p.dev.core.out == d.core.out && p.dev.core.instruction_ps == d.core.instruction_ps &&
+	      p.dev.core.message_instructions == d.core.message_instructions && p.dev.memory == 200ull << 20 && p.graph_cap == 16ll << 20 &&
+	      p.dev.sock.rmem == 16777216 && p.link.loss == 0.001);
+}
+
 // the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
 // 1200 bytes), not settings
 // a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names

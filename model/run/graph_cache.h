@@ -8,6 +8,7 @@
 #include <memory>
 #include <tuple>
 
+#include "device/spec.h"
 #include "model/step/built.h"
 #include "model/kv_cache.h"
 
@@ -70,9 +71,9 @@ struct GraphStats {
 	}
 };
 
-// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below); 0: none. It holds one
-// prompt's chunk graphs beside a few requests' decode graphs on a node of 200 MiB.
-constexpr size_t default_graph_cap = 16ull << 20;
+// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below), unless told: the compute node's
+// (device/spec.h). On it this holds one prompt's chunk graphs beside a few requests' decode graphs.
+constexpr size_t default_graph_cap = (size_t)(device::compute_node.graph_cap_mib * 1048576);
 
 // The graphs kept for steps run again, by KV cache, shape and place, within the cap (bytes of metadata and buffers):
 //   - A step followed by one of as many tokens (StepInput::again) keeps its graphs if they fit beside what the

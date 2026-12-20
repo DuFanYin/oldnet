@@ -11,8 +11,9 @@ import time
 from pathlib import Path
 
 import experiments.run as package
+from emulator import device_lines
 from emulator.host import parse_list
-from emulator.network import LINK, rate_bps, time_us
+from emulator.network import BURST
 from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
@@ -112,15 +113,15 @@ def parser():
                     "every time given (--timeout, --fault, --start) and reported is the device's (docs/emulator.md, "
                     "Time dilation)")
     ap.add_argument("--emulate", default="", metavar="DEVICE",
-                    help="every process on the emulator as DEVICE (emulator/devices.py: duo256m; "
+                    help="every process on the emulator as DEVICE (device/spec.h: duo256m; "
                          "host: the network only)")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: one "
                     "thread of each core of CCD 0-2 but the first)")
-    ap.add_argument("--up-mbit", type=float, default=rate_bps(LINK["up"]) / 1e6, metavar="R",
-                    help="a node's link up, Mbit/s (default the network's, emulator/network.py: %(default)g); on the "
-                    "host the runtime paces to it")
-    ap.add_argument("--down-mbit", type=float, default=rate_bps(LINK["down"]) / 1e6, metavar="R",
-                    help="a node's link down, Mbit/s (default %(default)g)")
+    ap.add_argument("--up-mbit", type=float, default=None, metavar="R",
+                    help="a node's link up, Mbit/s (default the network's, device/network.h: 20); on the host the "
+                    "runtime paces to it")
+    ap.add_argument("--down-mbit", type=float, default=None, metavar="R",
+                    help="a node's link down, Mbit/s (default the network's, 100)")
     ap.add_argument("--delay-ms", type=float, default=None, metavar="MS", help="emulated: the network's delay one way "
                     "between any two nodes (default the network's, 20)")
     ap.add_argument("--jitter-ms", type=float, default=None, metavar="MS", help="emulated: a packet's delay this much "
@@ -188,19 +189,17 @@ def options(argv=None, checking=True):
             sys.exit(f"{PROG}: --graph-cap MIB or none")
     if a.pad_spin and checking:
         sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (model/run/pad.h)")
+    # the device's lines and the network's (model-info --device); with no device emulated, the host's sockets and
+    # the network
+    try:
+        a.device = device_lines(a.emulate or "host", core=not a.no_core)
+    except ValueError as e:
+        sys.exit(f"{PROG}: --emulate {a.emulate}: {str(e).partition(': ')[2]}")
+    fact = {k: line.split()[1] for k, line in a.device.items()}
     if a.emulate:
-        from emulator.devices import DEVICES
-        if a.emulate not in DEVICES:
-            sys.exit(f"{PROG}: --emulate {a.emulate}: one of {', '.join(DEVICES)}")
-        if a.graph_cap is None and DEVICES[a.emulate].graph_cap is not None:
-            a.graph_cap = f"{DEVICES[a.emulate].graph_cap:g}"
-        if a.storage_mbs is None:
-            a.storage_mbs = DEVICES[a.emulate].storage_mbs
-        if a.storage_ms is None:
-            a.storage_ms = DEVICES[a.emulate].storage_ms
-        if a.emulate != "host" and a.dilation < DEVICES[a.emulate].dilation:
-            sys.exit(f"{PROG}: --emulate {a.emulate}: its nodes are emulated in dilated time: --dilation "
-                     f"{DEVICES[a.emulate].dilation:g} or more")
+        a.graph_cap = fact["graph_cap"] if a.graph_cap is None else a.graph_cap
+        a.storage_mbs = float(fact["storage_mbs"]) if a.storage_mbs is None else a.storage_mbs
+        a.storage_ms = float(fact["storage_ms"]) if a.storage_ms is None else a.storage_ms
         if checking:
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
@@ -209,10 +208,12 @@ def options(argv=None, checking=True):
           a.dilation != 1):
         sys.exit(f"{PROG}: --loss, --burst, --delay-ms, --jitter-ms, --cpus and --dilation are the emulator's "
                  f"(--emulate)")
-    a.delay_ms = time_us(LINK["delay"]) / 1e3 if a.delay_ms is None else a.delay_ms
-    a.jitter_ms = time_us(LINK["jitter"]) / 1e3 if a.jitter_ms is None else a.jitter_ms
-    a.loss = a.loss or LINK["loss"]
-    a.burst = LINK["burst"] if a.burst is None else a.burst
+    a.up_mbit = float(fact["link_up_mbit"]) if a.up_mbit is None else a.up_mbit
+    a.down_mbit = float(fact["link_down_mbit"]) if a.down_mbit is None else a.down_mbit
+    a.delay_ms = float(fact["link_delay_ms"]) if a.delay_ms is None else a.delay_ms
+    a.jitter_ms = float(fact["link_jitter_ms"]) if a.jitter_ms is None else a.jitter_ms
+    a.loss = a.loss or f"{float(fact['link_loss']) * 100:g}%"
+    a.burst = BURST if a.burst is None else a.burst
     if not (a.up_mbit > 0 and a.down_mbit > 0 and a.delay_ms >= 0 and a.jitter_ms >= 0 and a.burst >= 1):
         sys.exit(f"{PROG}: --up-mbit and --down-mbit more than 0, --delay-ms and --jitter-ms 0 or more, "
                  f"--burst 1 or more")
@@ -263,8 +264,7 @@ def node_memory(a):
         return a.node_mem
     if not a.emulate:
         return None
-    from emulator.devices import DEVICES
-    return DEVICES[a.emulate].memory_mib
+    return float(a.device["memory"].split()[1])
 
 
 def plan_lines(a, d, place=None, log_t0=0, memory=True):
@@ -272,12 +272,11 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     clock (a plan for its budget or the calibration alone: the device's memory and core, which the layout's splits and
     division are reckoned by, are the run's); memory False: no node's memory said (what the budget takes with no memory,
     fitting_memory())"""
-    from emulator.devices import padding_lines, socket_max
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
-             "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (emulator/devices.py)
+             a.device["socket_max"],
              f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}",
              f"pace_link {0 if a.emulate else 1}",     # on the host the links have no rate: the runtime paces
              f"link_delay_ms {a.delay_ms if a.emulate else 0:g}",     # on the host, none
@@ -291,16 +290,19 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"dilation {a.dilation:g}")
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
-    if place:
-        lines += place.pad      # the device's CPU and memory (emulator/devices.py, padding_lines)
-    elif a.emulate:
-        lines += padding_lines(a.emulate, 1, core=not a.no_core)
+    lines += place.pad if place else cpu_lines(a.device)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     if place:
         lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" for i in range(a.N)]
     else:
         lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]
     return lines
+
+
+def cpu_lines(device):
+    """of a device's lines (emulator.device_lines), its CPU's and memory's: pad, cache_kib, core; none if its CPU is not
+    emulated"""
+    return [device[k] for k in ("pad", "cache_kib", "core") if k in device]
 
 
 def write_plan(a, d, place, log_t0):
