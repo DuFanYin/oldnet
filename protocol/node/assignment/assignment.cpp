@@ -9,29 +9,29 @@ namespace protocol {
 // Stay on one shard, its memory empty: its record's version new, on its home shard, not ready; it loads that shard
 void Assignment::start_home(uint32_t incarnation, const std::set<int> &stored)
 {
-	incarnation_ = incarnation;
+	this->incarnation = incarnation;
 	shards_stored = stored;
 	weights_ = layout.home(id);
 	weights_to(Weights::loading);
 	update_shard("start");
-	record_version = (uint64_t)incarnation_ << 32;
+	record_version = (uint64_t)incarnation << 32;
 	load_epoch_ = 1;
 	cmp.load(weights_, -1, load_epoch_);
 }
 
 void Assignment::weights_to(Weights w)
 {
-	phase_ = w;
+	phase = w;
 }
 
 // What its record says of where it is: on the shard whose weights the compute side holds, ready once they are loaded;
 // on none while its device holds a coordinator. Traced (why: the transition)
 void Assignment::update_shard(const char *why)
 {
-	static const char *phase[] = { "loading", "loaded", "retry" };
+	static const char *phase_names[] = { "loading", "loaded", "retry" };
 	shard_ = holds_coordinators() ? -1 : weights_;
-	ready_ = !holds_coordinators() && phase_ == Weights::loaded;
-	log.transition("UpdateShard", 0, 0, "why={} weights={} phase={} coordinators={} shard={} ready={:d}", why, weights_, phase[(int)phase_],
+	ready_ = !holds_coordinators() && phase == Weights::loaded;
+	log.transition("UpdateShard", 0, 0, "why={} weights={} phase={} coordinators={} shard={} ready={:d}", why, weights_, phase_names[(int)phase],
 		   coordinators_held.size(), shard_, ready_);
 }
 
@@ -40,19 +40,19 @@ void Assignment::update_shard(const char *why)
 // be taken; it takes the incarnation after that one and keeps it in its storage (the core tells its neighbours).
 void Assignment::learnt_self(uint64_t seen)
 {
-	const uint32_t was = incarnation_;
-	incarnation_ = (uint32_t)(seen >> 32) + 1;
-	record_version = (uint64_t)incarnation_ << 32;
+	const uint32_t was = incarnation;
+	incarnation = (uint32_t)(seen >> 32) + 1;
+	record_version = (uint64_t)incarnation << 32;
 	counts.incarnations_learnt++;
 	log.logf("a record of an earlier life of this node is newer than its own (its storage was wiped): incarnation {}, not {}",
-		 incarnation_, was);
-	store.incarnation_put(incarnation_);
+		 incarnation, was);
+	store.incarnation_put(incarnation);
 }
 
 void Assignment::load_home_again()
 {
 	const uint64_t now = clock.now();
-	if (phase_ != Weights::retry || now < retry_at_)
+	if (phase != Weights::retry || now < retry_at)
 		return;
 	weights_to(Weights::loading);
 	update_shard("retry");
@@ -67,12 +67,12 @@ void Assignment::load_home_again()
 bool Assignment::load_failed()
 {
 	const uint64_t now = clock.now();
-	log.logf("could not load shard {}{}", weights_, phase_ == Weights::loaded ? " (it cannot be computed here)" : "");
+	log.logf("could not load shard {}{}", weights_, phase == Weights::loaded ? " (it cannot be computed here)" : "");
 	if (weights_ != layout.home(id) && stores(layout.home(id)))
 		return true;
-	if (weights_ == layout.home(id) && phase_ != Weights::loaded) {
+	if (weights_ == layout.home(id) && phase != Weights::loaded) {
 		weights_to(Weights::retry);
-		retry_at_ = now + ms_ns(set.load_retry_ms);
+		retry_at = now + ms_ns(set.load_retry_ms);
 		update_shard("load-failed");
 	}
 	return false;
@@ -124,7 +124,7 @@ void Assignment::move_to(int q, int from)
 }
 
 // Whether this node can be spared from its shard for a coordinator's role: it is on none (it holds a coordinator), or it is not
-// one that stays by the guard's rule (leave_guard, msg.h) as its own records have its shard: itself, and the nodes its
+// one that stays by the guard's rule (leave_guard.h) as its own records have its shard: itself, and the nodes its
 // directory has on it that it heard from within failure_timeout_ms, each request's KV caches that can progress being those their records say in
 // its attempt (can_progress: of every node; those of the nodes not on its shard and ready are left out); and another node is on
 // the shard. Assign's rule, with the node that stays found by this node from its own records: two nodes of a shard never

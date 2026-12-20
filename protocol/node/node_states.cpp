@@ -22,37 +22,38 @@ namespace protocol {
 void Node::checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
 {
 	clock_.event_at(t);
-	const uint64_t now = clock_.now();
 	const auto r = checkpoints_.reading().find({ request_id, q, step });
 	const bool to_start = r != checkpoints_.reading().end() && r->second.start;
 	const std::optional<StoredCheckpoints::Reading> rd = checkpoints_.read_done(request_id, q, step, ok, data);
 	auto it = requests_.find(request_id);
 	if (it == requests_.end())
 		return;
-	NodeRequest &c = it->second;
+	RequestDelivery &d = it->second;
+	NodeRequest &c = d.request;
 	if (!rd) {
 		if (to_start)
-			advance(c);
+			schedule(d);
 		return;
 	}
-	if (!rd->to.empty() || !rd->push.empty()) {
+	if (!rd->to.empty() || !rd->push.empty()) {	// its bytes held on the link up for the pieces pulled again
 		const ValueName n{ v_checkpoint, 0, q, step };
-		transport_.up.hold_given(c.id, n, std::make_shared<const std::vector<char>>(data));
-		const MsgHeader h = transport_.msg(MsgKind::checkpoint, c.id, c.attempt, c.coordinators.age(now)).h;
-		for (const auto &[k, ws] : rd->to)
-			for (const PullItem &w : ws)
-				pull_serving.answer_checkpoint(h, q, step, k, data, w);
+		transport.up.hold_given(c.id(), n, std::make_shared<const std::vector<char>>(data));
+		giving.checkpoint_read(c, n, data, rd->to);
 		for (int x : rd->push)
-			checkpoint_copies_.send_one(c, n, x, data);
-		transport_.pace();
+			CheckpointCopies(checkpoint_copies, d).send_one(n, x, data);
+		transport.pace();
 	}
 	if (rd->start && q == assignment_.shard() && assignment_.context().ready) {
-		const KvCacheSource::Source b = start_source(c, checkpoints_.of(c.id), assignment_.context());
-		if (b.own && b.step == step && restore_checkpoint(c, step, data, -1))
+		const KvCacheSource::Source b = start_source(c, checkpoints_.of(c.id()), assignment_.context());
+		if (b.own && b.step == step && kv_cache_chain.take_start_from(c, step, data, -1)) {
+			kv_cache_taken(d);
+			computing.head_next(c);
+			schedule(d);
 			return;
+		}
 	}
 	if (rd->start)
-		advance(c);
+		schedule(d);
 }
 
 // ---- Where
@@ -66,159 +67,125 @@ void Node::checkpoint_written(uint64_t t, uint32_t request_id, int32_t q, int32_
 // The snapshot for a checkpoint is in: kept here, and sent by the shard's node that sends its copies (CheckpointCopies) to
 // the nodes off the shard that store it by the layout (each its own copy, the storage takes the checkpoint itself), in
 // pieces, behind everything else this node sends (In flight), the copies in the order begun (CheckpointCopies::send)
-void Node::checkpoint_ready(NodeRequest &c, std::vector<char> &&blob)
+void Node::checkpoint_ready(RequestDelivery &d, std::vector<char> &&blob)
 {
-	const int32_t step = c.kv_cache.done();
+	NodeRequest &c = d.request;
+	const int32_t step = c.kv_cache().done();
 	// a node's copy of a checkpoint is the first it keeps: one taken again of the step (its KV cache taken at an
 	// earlier one and the step computed again) goes, as it would at the storage, so that the pieces it gives of its
 	// copy are all of one (v_checkpoint: what is missing is pulled of the same node)
-	if (checkpoints_.has(c.id, assignment_.shard(), step))
+	if (checkpoints_.has(c.id(), assignment_.shard(), step))
 		return;
-	std::vector<char> data = pack_snapshot(kv_cache_chain_.kv_cache_of(c, std::move(blob)));
+	std::vector<char> data = pack_snapshot(kv_cache_chain.kv_cache_of(c, std::move(blob)));
 	const ValueName n{ v_checkpoint, 0, assignment_.shard(), step };
-	const bool copies = checkpoint_copies_.hold(c, n, data);	// its bytes for a copy begun now and the pieces its taker asks
-	if (checkpoints_.save(c.id, assignment_.shard(), step, std::move(data)))
-		log.transition("Save", c.id, c.attempt, "shard={} step={} from={}", assignment_.shard(), step, id);
+	const bool copies = CheckpointCopies(checkpoint_copies, d).hold(n, data);	// its bytes for a copy begun now and the pieces its taker asks
+	kv_cache_chain.save(c, assignment_.shard(), step, std::move(data), id);
 	if (copies)
-		checkpoint_copies_.saved(c, n);
+		CheckpointCopies(checkpoint_copies, d).saved(n);
 }
 
 // A checkpoint came, or a piece of one: pushed to this node as a storage location of the shard, or the answer to its pull. Kept
 // when the request keeps its step (the storage takes its data); started from when it is the start this node pulls. Its
 // pieces are put together as a value's are (piece_in), of one node's copy: how a KV cache is packed is the compute side's,
 // and two nodes' copies may differ in it. What is missing of it is pulled from that node (BulkPulling::review_pieces).
-// A copy only kept is taken only if the storage has room for it (copy_room): else what comes of it goes, and none of it
+// A copy only kept is taken only if the storage has room for it (Policies::copy_room): else what comes of it goes, and none of it
 // is asked for.
-void Node::checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
+void Node::checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 {
+	NodeRequest &c = d.request;
 	const ValueName got = bulk_header(m.h).name;
 	const int32_t q = got.at, step = got.step;
 	if (got.slice || q < 0 || q >= layout.S || step < 0)
 		return;
 	const ValueName n{ v_checkpoint, 0, q, step };
 	const bool restore =
-		fetching(c, checkpoints_.of(c.id), assignment_.context()) && q == assignment_.shard() && step == attempt_start(c.attempt);
-	const bool keep = kv_cache_chain_.retains_checkpoint(c, q, step);
+		fetching(c, checkpoints_.of(c.id()), assignment_.context()) && q == assignment_.shard() && step == attempt_start(c.attempt());
+	const bool keep = retains_checkpoint(c, checkpoints_, q, step);
 	if (!restore && !keep) {	// what came of it goes
-		c.values.drop_incoming(n);
+		d.receiving.drop_incoming(n);
 		return;
 	}
-	if (!restore && m.h.part && !c.values.incoming(n) && !copy_room(m)) {
+	if (!restore && m.h.part && !d.receiving.incoming(n) && !policies_.copy_room(m)) {
 		counts_.copies_refused += (m.h.part & 0xffff) == 0;
 		return;
 	}
-	if (!pulling_.piece_in(c, n, m, from, requests_))
+	const Pulling::PieceIn in = Pulling(pulling, d).piece_in(n, m, from);
+	bulk_pacing.piece(in.bulk, requests_);
+	if (!in.whole)
 		return;
-	log.transition("Take", c.id, c.attempt, "value={} from={}", trace_name(n), m.h.src);
-	if (keep && (restore ? checkpoints_.save(c.id, q, step, m.data) : checkpoints_.save(c.id, q, step, std::move(m.data))))
-		log.transition("Save", c.id, c.attempt, "shard={} step={} from={}", q, step, m.h.src);
-	if (restore)
-		restore_checkpoint(c, step, m.data, m.h.src);
-}
-
-// The storage has room for the copy of which piece m came first: after what waits to be written and the copies coming
-// to this node, each of its pieces' count of the most a piece holds (protocol/io.h: what the storage's cap holds)
-bool Node::copy_room(const Msg &m) const
-{
-	const size_t most = (size_t)link.datagram_max;
-	size_t incoming = 0;
-	for (const auto &[r, c] : requests_)
-		for (const auto &[n, v] : c.values.all_incoming())
-			if (n.kind == v_checkpoint)
-				incoming += (size_t)v.count * most;
-	return store.checkpoint_room(incoming, (size_t)(m.h.part >> 16) * most);
-}
-
-// The request's KV cache is the checkpoint's, its own (from < 0) or one node `from` sent, which it keeps (Where).
-// False: it is not one (its own is forgotten then, as one not read whole is)
-bool Node::restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from)
-{
-	std::optional<Snapshot> s = kv_cache_chain_.restore(c, step, data, from);
-	if (!s)
-		return false;
-	take_kv_cache(c, step, std::move(*s));
-	return true;
-}
-
-// The KV cache goes: the snapshot being taken of it comes to nothing (Where, KV cache transfer), and nobody who asked
-// for it is given it
-void Node::snapshot_dropped(NodeRequest &c)
-{
-	c.kv_cache.snapshot_ends();
-	c.kv_cache.checkpoint_snapshot_ends();
-	c.transfer.asks_end();
+	if (kv_cache_chain.checkpoint_in(c, n, std::move(m.data), m.h.src, keep, restore)) {
+		kv_cache_taken(d);
+		computing.head_next(c);
+		schedule(d);
+	}
 }
 
 void Node::snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t n_past,
 			  std::vector<char> &&blob)
 {
 	clock_.event_at(t);
-	NodeRequest *cp = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
+	RequestDelivery *cp = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
 	if (!cp)
 		return;
-	NodeRequest &c = *cp;
-	c.kv_cache.snapshot_ends();
-	const bool now_ = c.kv_cache.can_progress(assignment_.ready(), c.wait) && n_past == c.kv_cache.n_past() && !c.computing.on(), transfer = now_ && !c.transfer.asked_by().empty();
-	if (c.kv_cache.checkpoint_snapshot_step() == c.kv_cache.done() && now_) {	// the checkpoint (a copy only if a snapshot is asked too)
-		log.transition("Snapshot", c.id, c.attempt, "step={} for=checkpoint", c.kv_cache.done());
-		checkpoint_ready(c, transfer ? std::vector<char>(blob) : std::move(blob));
-	}
-	c.kv_cache.checkpoint_snapshot_ends();
-	if (transfer) {	// Z(q, i), to each node that asked
-		log.transition("Snapshot", c.id, c.attempt, "step={} for=transfer", c.kv_cache.done());
-		pull_serving.give_snapshot(c, pack_snapshot(kv_cache_chain_.kv_cache_of(c, std::move(blob))));
-	}
-	c.transfer.asks_end();
-	advance(c);
+	RequestDelivery &d = *cp;
+	NodeRequest &c = d.request;
+	const KvCacheChain::SnapshotFor f = kv_cache_chain.snapshot_in(c, n_past, !d.transfer.asked_by().empty());
+	if (f.checkpoint)	// the checkpoint (a copy only if a snapshot is asked too)
+		checkpoint_ready(d, f.transfer ? std::vector<char>(blob) : std::move(blob));
+	if (f.transfer)	// Z(q, i), to each node that asked
+		PullServing(pull_serving, d).give_snapshot(kv_cache_chain.snapshot_for_transfer(c, std::move(blob)));
+	d.transfer.giving_ends();
+	schedule(d);
 }
 
 // A KV cache of this node's shard given to it, Z(q, d), or a piece of it, or word that it is in flight (no data):
-// put together of the giver's copy, the rest asked of the giver at this node's pace (BulkPulling::ask_pieces, review_pieces);
+// put together of the giver's copy, the rest asked of the giver at this node's pace (BulkPacing::ask_pieces, review_pieces);
 // whole, taken if it still would be (takes_kv_cache)
-void Node::kv_cache_msg(NodeRequest &c, Msg &m, const ReturnPath &from)
+void Node::kv_cache_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 {
+	NodeRequest &c = d.request;
 	const uint64_t now = clock_.now();
 	const BulkHeader b = bulk_header(m.h);
 	const ValueName &n = b.name;
-	const int32_t d = n.step;
-	if (n.kind != v_kv_cache || n.at != assignment_.shard() || m.h.attempt != c.attempt || !layout.is_node(m.h.src))
+	const int32_t step = n.step;
+	if (n.kind != v_kv_cache || n.at != assignment_.shard() || m.h.attempt != c.attempt() || !layout.is_node(m.h.src))
 		return;
-	if (!takes_kv_cache(c, d, assignment_.context())) {	// what came of it goes
-		c.values.drop_incoming(n);
+	if (!takes_kv_cache(c, step, assignment_.context())) {	// what came of it goes
+		d.receiving.drop_incoming(n);
 		return;
 	}
 	if (m.data.empty() && !m.h.part) {	// in flight from m.h.src, until then (and missing_timeout_ms after)
-		c.transfer.in_flight(m.h.src, d, now + (uint64_t)std::max<int64_t>(b.in_flight_ms, 0) * 1000000 + ms_ns(set.missing_timeout_ms));
+		d.transfer.told_in_flight(m.h.src, step, now + (uint64_t)std::max<int64_t>(b.in_flight_ms, 0) * 1000000 + ms_ns(set.missing_timeout_ms));
 		return;
 	}
-	if (!pulling_.piece_in(c, n, m, from, requests_))
+	const Pulling::PieceIn in = Pulling(pulling, d).piece_in(n, m, from);
+	bulk_pacing.piece(in.bulk, requests_);
+	if (!in.whole)
 		return;
 	Snapshot s;
 	if (!unpack_snapshot(m.data, s))
 		return;
-	log.logf("request {}: takes node {}'s KV cache at step {} (had {})", c.id, m.h.src, d,
-	     !c.kv_cache.held() ? "none" : c.wait.lost() ? "one it could not progress from" : "one less far");
-	log.transition("Take", c.id, c.attempt, "value={} from={}", trace_name(n), m.h.src);
-	log.transition("CatchUp", c.id, c.attempt, "step={} from={}", d, m.h.src);
-	take_kv_cache(c, d, std::move(s));
+	kv_cache_chain.catch_up(c, n, std::move(s), m.h.src);
+	kv_cache_taken(d);
+	computing.head_next(c);
+	schedule(d);
 }
 
-// The KV cache after step `step` replaces the KV cache this node had of the request (the values it holds stay: they are of no
-// KV cache); the compute side is given its blob; once it is in place, the node begins to catch up, and its record, told at
-// once (lag_begins), says what it holds now: the KV cache, no wait at a lost value, no KV cache coming; and the steps after it
-// go on
-void Node::take_kv_cache(NodeRequest &c, int32_t step, Snapshot &&s)
+// A KV cache taken (KvCacheChain: TakeStart of a checkpoint, CatchUp), and what follows: what delivery learned of
+// what it waited for goes, so do the KV cache it was to give the nodes that asked and the one it was given, and what it
+// said for pushing; the values trimmed (Retain); it begins to catch up, and its record, told at once (lag_begins), says
+// what it holds now: the KV cache, no wait at a lost value, no KV cache coming. Then the request goes on (the caller's
+// scheduling: the head's rows being computed, forgotten with the KV cache it had, given again if some are due, then the
+// next step). DropValues here closes the transition, as the model has it close every action (the loop has it
+// every tick besides): the record lag_begins tells reads the values it keeps, so the trimming comes first.
+void Node::kv_cache_taken(RequestDelivery &d)
 {
-	wait_ends(c);
-	computing_.kv_cache_taken(c, step, s.n_past);	// the head's rows being computed, forgotten too: given again (head_next)
-	snapshot_dropped(c);
-	c.transfer.transfer_ends();
-	computing_.shape_in(c, s.M, s.last);
-	cmp.restore(c.id, c.kv_cache.version(), c.kv_cache.n_past(), std::move(s.blob));
-	drop_values(c);
-	lag_begins(c);
-	computing_.head_next(c);
-	advance(c);
+	wait_changed(d);
+	d.transfer.giving_ends();
+	d.transfer.transfer_ends();
+	pushing_.kv_cache_changed(d.request.id());
+	drop_values(d);
+	lag_begins(d);
 }
 
 }	// namespace protocol

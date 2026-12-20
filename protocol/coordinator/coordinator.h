@@ -20,6 +20,7 @@
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/request_steps.h"
 
 namespace protocol {
 
@@ -53,14 +54,14 @@ public:
 	// What the simulation and the runtime read of it
 	uint64_t attempt() const { return attempt_; }
 	uint64_t started() const { return nodes_.since(); }
+	int32_t completed_checkpoint() const { return completed_checkpoint_; }
+	int32_t last_token_step() const { return last_token_step_; }
 	const CollectedTokens &tokens() const { return tokens_; }
 	const NodeView &nodes() const { return nodes_; }
 	const Counts &counts() const { return counts_; }
 	bool done() const { return tokens_.done(); }
 	// it has said it has every token (poll_done), and every node not failed has answered since
 	bool told_done() const;
-	// its prompt and the tokens to generate fit in a node's KV cache (Settings::n_ctx)
-	bool fits() const { return set.n_ctx <= 0 || (int64_t)request_.prompt.size() + request_.n_gen - 1 <= set.n_ctx; }
 
 	// For the simulation only (simulator/), one for all the coordinators of a run; none in the runtime. Its
 	// counterfactual is the run again with only the recomputations before the one it judges; its checks at the end look
@@ -81,37 +82,49 @@ private:
 	void through_others(int n, const Msg &m, bool reliable);
 	void answer(const ReturnPath &asker, Msg &&m, bool reliable);
 
-	// What it does: a message as it came (via: the node that passed it on, -1: none), a record, a token or a pull; the
-	// tokens handed on to the requester; the period's decisions in their order; the tokens it lacks pulled; a greater
-	// attempt followed; Assign; Recompute when it is due, from its start; the poll
+	// What it does: a message as it came (via: the node that passed it on, -1: none), its requester's pull of the tokens,
+	// a node's record, token or pull; the tokens handed on to the requester; the period, its scheduler: a greater attempt followed, then the spec's actions
+	// in their order, each when its guard holds and its policy lets it; the tokens it lacks pulled; the poll
 	void handle(Msg &&m, int via);
+	void requester_pull_msg(const Msg &m);
 	void record_msg(const Msg &m, int src);
 	void token_msg(const Msg &m, int src);
 	void pull_msg(const Msg &m, const ReturnPath &from);
 	void hand_on(size_t from, size_t to);
 	void period();
-	void want();
-	void follow(uint64_t top);
-	void assign(ShardSummary &pic);
-	void recompute_if_due(const ShardSummary &pic);
-	void recompute(const std::vector<int> &shards, uint64_t attempt);
+	void pull_tokens();
+	void follow(uint64_t attempt);
 	void poll();
+	// The spec's actions: CollectToken, token k (tok) from node src (fresh: new); Advance, the completed checkpoint by
+	// the view (summary); Assign, a node to each shard without one; Recompute, of the shards stalled, from the attempt's
+	// start `attempt`
+	CollectedTokens::Came collect_token(int k, int32_t tok, int src);
+	void advance(const ShardSummary &summary);
+	void assign(ShardSummary &summary);
+	void recompute(const ShardSummary &summary, const std::vector<int> &shards);
+	// Recompute's guard (the integrated model's: a shard none of whose nodes can progress, stalled_shards) and, being
+	// the scheduler's, when it is done: the policies that wait meanwhile (probe_first, start_steady, tokens_quiet)
+	void recompute_if_due(const ShardSummary &summary);
+	std::vector<int> stalled_shards(const ShardSummary &summary) const;
+	bool probe_first(const std::vector<int> &shards, const View &v);
+	bool start_steady(const ShardSummary &summary) const;
+	bool tokens_quiet() const;
 	std::vector<int> to_ask_of(const std::vector<char> &due) const;
 
 	NodeNetwork &io;
-	Request request_;
-	bool on_ = false;
-	uint64_t now_ = 0;
+	Request request;
+	bool on = false;
+	uint64_t now = 0;
 	uint64_t attempt_ = make_attempt(1, -1);
 	CollectedTokens tokens_;
 	int32_t last_token_step_ = -1;		// the last stage's step as its tokens tell it: the greatest step whose token it has,
 					// made in this attempt (the attempt's start when it begins)
-	uint32_t done_poll_ = 0;
-	std::vector<int32_t> places_;	// by node: its place in the order of succession, told in the polls (-1: none)
+	uint32_t done_poll = 0;
+	std::vector<int32_t> places;	// by node: its place in the order of succession, told in the polls (-1: none)
 	NodeView nodes_;
 	std::vector<char> failed_;	// for the trace: by node, whether it took it to have failed (period)
 	PollSchedule polls_;
-	Assignments assignments_;
+	Assignments assignments;
 	int32_t completed_checkpoint_ = -1;		// the completed checkpoint: it only rises, a recomputation or another attempt followed
 					// leaves it; the nodes drop the checkpoints older than it but their attempt's start (Drop)
 	Counts counts_;

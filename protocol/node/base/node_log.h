@@ -14,7 +14,7 @@
 // pushing nodes, to the late; bytes are the messages' data); the assignments it took;
 // the most it kept (the nodes' memory decides retention_steps and chunk_len). Each is named once, in
 // NODE_COUNTS (its type, its name: X(type, name)); each() gives every one with its name. What counts is the
-// rule or the node's event that did it (a request's own things count nothing: node_request.h).
+// rule or the node's event that did it (a request's own things count nothing: request_delivery.h).
 #define NODE_COUNTS(X) \
 	X(uint64_t, pushed) X(uint64_t, pushed_bytes)	/* values and tokens pushed */ \
 	/* ... of them by a node that pushes only because what it made was pulled late (Pushing to the late) */ \

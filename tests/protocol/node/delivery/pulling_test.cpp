@@ -16,10 +16,10 @@ TEST(pull_grouped)
 	for (int x : { 2, 7, 8 })
 		b.told(x, x % 6, true);
 	const NodeRequest &c = b.c();
-	CHECK(c.computing.on() && c.computing.step() == 0);
+	CHECK(c.computing().on() && c.computing().step() == 0);
 	const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 };
 	const uint64_t t0 = b.t + 1;
-	b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+	b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 	b.n->tick(t0 + q);	// asked about
 	b.t = t0 + q + 1 * ns_per_ms;
 	b.said(8, { a1, a2 }, name_have, 1);
@@ -46,13 +46,13 @@ TEST(questions_by_progress)
 		n.start(1 * S, 1, layout.stores[4]);
 		n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 		n.message(2 * S, value_from(ValueName{ v_partial, 0, 1, 0 }, { 4, 1, 1 }, 5));
-		const NodeRequest &c = n.requests().at(1);
+		const NodeRequest &c = n.requests().at(1).request;
 		const ValueName req{ v_request, 0, 0, 0 };
 		uint64_t t = 2 * S;
 		for (; t < 2 * S + ms_ns(set.ask_after_ms) + S + 100 * ns_per_ms; t += n.tick_ns())
 			n.tick(t);
 		const auto told = pulls_of(io);
-		CHECK(c.wait.values() == std::vector<ValueName>{ req } && told.size() == 1 && told[0].first == 5 &&
+		CHECK(c.wait().values() == std::vector<ValueName>{ req } && told.size() == 1 && told[0].first == 5 &&
 		      told[0].second.size() == 1 && told[0].second[0].name == req && n.counts().asked == 0);
 		io.out.clear();
 		Msg q = make_msg(MsgKind::pull, 1, 0, 0, 0);	// coordinator 8 pulls a token: heard of
@@ -70,7 +70,7 @@ TEST(questions_by_progress)
 		const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 };
 		b.io.out.clear();
 		const uint64_t t0 = b.t + 1, q = ms_ns(b.set.missing_timeout_ms);
-		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1, 1, 1, 1, 1, 1, 1 }, 1), 2);
 		CHECK(vs.size() == 5);
 		uint64_t asked_at = 0;
@@ -84,7 +84,7 @@ TEST(questions_by_progress)
 					asked_at = t;
 		}
 		// a1's last piece came at 45 ms: a2 is asked about missing_timeout_ms after it, not missing_timeout_ms after the wait began
-		CHECK(c.values.has(a1) && asked_at == t0 + 45 * ns_per_ms + q);
+		CHECK(c.values().has(a1) && asked_at == t0 + 45 * ns_per_ms + q);
 	}
 }
 
@@ -102,7 +102,7 @@ TEST(slow_pusher)
 		const NodeRequest &c = b.c();
 		const uint64_t q = ms_ns(b.set.missing_timeout_ms);
 		const uint64_t t0 = b.t + 1;
-		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		b.io.out.clear();
 		b.n->tick(t0 + q);
 		std::set<int> asked;
@@ -129,7 +129,7 @@ TEST(slow_pusher)
 		b.said(5, { a1 }, name_have, 1);
 		if (!pusher_first)
 			b.said(1, { a1 }, 0, 1);
-		CHECK(c.values.reply(a1, 5) == PullReply::has && c.values.reply(a1, 1) == PullReply::not_yet);
+		CHECK(c.heard.answers.reply(a1, 5) == PullReply::has && c.heard.answers.reply(a1, 1) == PullReply::not_yet);
 		b.n->tick(b.t + 1);	// pulled as the last answer came (every node asked answered), or at the tick
 		CHECK(whole_from_5() && !asked_1());
 		bool again = false;
@@ -151,16 +151,17 @@ TEST(one_asked_for_it)
 	for (bool answers : { true, false }) {
 		TestBed b;
 		b.told(1, 1, true);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		const ValueName a1{ v_partial, 0, 1, 0 };
 		const uint64_t t0 = b.t + 1;
-		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		b.io.out.clear();
 		b.n->tick(t0 + q);
 		std::set<int> asked;
 		for (const auto &[x, w] : pulls_of(b.io))
 			asked.insert(x);
-		const int one = c.values.asked_of(b.n->assignment().roles().group(a1));
+		const int one = d.receiving.asked_of(b.n->assignment().roles().group(a1));
 		CHECK(asked.size() >= 2 && asked.count(one));
 		const int other = *std::find_if(asked.begin(), asked.end(), [&](int x) { return x != one; });
 		b.t = t0 + q + 1 * ns_per_ms;
@@ -180,30 +181,31 @@ TEST(one_asked_for_it)
 		// comes, and what another node says it has is pulled from that one at once
 		TestBed b;
 		b.told(1, 1, true);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		const ValueName a1{ v_partial, 0, 1, 0 };
 		const uint64_t t0 = b.t + 1;
-		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		b.n->tick(t0 + q);
 		b.io.out.clear();
 		b.n->tick(t0 + 2 * q);		// no answers: asked again
 		std::set<int> asked;
 		for (const auto &[x, w] : pulls_of(b.io))
 			asked.insert(x);
-		const int one = c.values.asked_of(b.n->assignment().roles().group(a1));
-		CHECK(asked.size() >= 2 && asked.count(one) && c.asked.unanswered(one) == 1);
+		const int one = d.receiving.asked_of(b.n->assignment().roles().group(a1));
+		CHECK(asked.size() >= 2 && asked.count(one) && d.asked.unanswered(one) == 1);
 		const int other = *std::find_if(asked.begin(), asked.end(), [&](int x) { return x != one; });
 		b.t = t0 + 2 * q + 1 * ns_per_ms;
 		b.said(other, { a1 }, name_have, 1);
 		b.io.out.clear();
 		b.n->tick(t0 + 2 * q + 2 * ns_per_ms);
 		const auto p = pulls_of(b.io);
-		CHECK(!c.asked.overdue(one, b.n->clock(), b.n->set) && p.size() == 1 && p[0].first == other && p[0].second[0].how == PullMode::all && p[0].second[0].name == a1);
+		CHECK(!d.asked.overdue(one, b.n->clock(), b.n->set) && p.size() == 1 && p[0].first == other && p[0].second[0].how == PullMode::all && p[0].second[0].name == a1);
 	}
 	{	// node 6 (stage 1) pulls step 0's input whole from node 2; pieces come from node 2 and from node 0: the rest
 		// from node 2, though node 0 comes first in ask_order
 		TestBed b(6);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
 		b.told(2, 2, true);
 		b.told(4, 0, true);	// node 4 pushes shard 0's output, not node 0: node 0 comes before node 2 in ask_order
 		const ValueName h0{ v_hidden, 0, 0, 0 };
@@ -219,7 +221,7 @@ TEST(one_asked_for_it)
 		b.io.out.clear();
 		b.n->message(t1 + 1 * ns_per_ms, Msg(vs[0]));		// node 2's answer took 1 ms
 		b.n->message(t1 + 2 * ns_per_ms, std::move(late));	// piece 1 missing (node 2 may send it still)
-		CHECK(c.values.incoming_of(h0)->came_from(0) && c.values.incoming_of(h0)->came_from(2));
+		CHECK(d.receiving.incoming_of(h0)->came_from(0) && d.receiving.incoming_of(h0)->came_from(2));
 		b.n->tick(t1 + 2 * ns_per_ms + q - 1);
 		CHECK(pulls_of(b.io).empty());
 		b.n->tick(t1 + 2 * ns_per_ms + q);	// the missing timeout passed: piece 1 from node 2 again

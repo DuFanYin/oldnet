@@ -416,7 +416,7 @@ TEST(relay_middle)
 	// to node 2), not at once; the small pull at once still
 	StepResult d;
 	d.hidden.assign(1250000, 1);
-	n.done(3 * S, n.assignment().load_epoch(), 1, n.requests().at(1).kv_cache.version(), 0, std::move(d));
+	n.done(3 * S, n.assignment().load_epoch(), 1, n.requests().at(1).request.kv_cache().version(), 0, std::move(d));
 	for (MsgKind k : { MsgKind::checkpoint, MsgKind::kv_cache }) {
 		Msg big = make_msg(k, 1, 0, 0, 0);
 		big.h.src = 0;

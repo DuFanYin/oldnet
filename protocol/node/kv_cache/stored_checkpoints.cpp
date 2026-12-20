@@ -4,7 +4,7 @@
 
 namespace protocol {
 
-std::vector<CheckpointEntry> StoredCheckpoints::said(uint32_t req) const
+std::vector<CheckpointEntry> StoredCheckpoints::poll_entries(uint32_t req) const
 {
 	std::vector<CheckpointEntry> out;
 	if (const OfRequest *h = of(req))

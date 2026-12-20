@@ -51,22 +51,23 @@ struct StallReport {
 	void check(const Node &protocol, uint64_t t, Endpoint &net)
 	{
 		std::erase_if(seen, [&](const auto &e) { return !protocol.requests().count(e.first); });
-		for (const auto &[k, c] : protocol.requests()) {
-			if (t - c.coordinators.last() > ms_ns(protocol.set.failure_timeout_ms))	// no coordinator asks about it now
+		for (const auto &[k, d] : protocol.requests()) {
+			const protocol::NodeRequest &c = d.request;
+			if (t - c.heard.coordinators.last() > ms_ns(protocol.set.failure_timeout_ms))	// no coordinator asks about it now
 				continue;
-			const int64_t at = ((int64_t)attempt_count(c.attempt) << 32) + (c.kv_cache.held() ? c.kv_cache.done() : no_step);
+			const int64_t at = ((int64_t)attempt_count(c.attempt()) << 32) + (c.kv_cache().held() ? c.kv_cache().done() : no_step);
 			auto it = seen.find(k);
 			if (it == seen.end() || it->second.first != at) {
 				seen[k] = { at, t };
 				continue;
 			}
 			const uint64_t since = it->second.second;
-			if (c.shape.last() >= 0 && c.kv_cache.done() >= c.shape.last())
+			if (c.shape().last() >= 0 && c.kv_cache().done() >= c.shape().last())
 				continue;
 			if (t - since < 1000000000ULL)
 				continue;
 			net.log(std::format("node {}: request {} still for {:.1f} s at {}", protocol.id, k, (t - since) / 1e9,
-				 protocol::describe_wait(c).c_str()));
+				 protocol::describe_wait(d).c_str()));
 		}
 	}
 };
@@ -94,9 +95,9 @@ struct MemoryHigh {
 			return;
 		told = res;
 		uint64_t kept = 0, pieces = 0;
-		for (const auto &[k, c] : protocol.requests()) {
-			kept += c.values.bytes();
-			for (const auto &[n, v] : c.values.all_incoming())
+		for (const auto &[k, d] : protocol.requests()) {
+			kept += d.request.values().bytes();
+			for (const auto &[n, v] : d.receiving.all_incoming())
 				pieces += v.buf.capacity() + v.parity.capacity() + v.have.capacity() * sizeof(uint64_t);
 		}
 		auto mib = [](uint64_t x) { return x / 1048576.0; };

@@ -7,7 +7,7 @@ namespace protocol {
 
 void CoordinatorRoles::coordinator_begins(uint64_t t, CoordinatorStart &&s)
 {
-	now_ = t;
+	now = t;
 	const uint32_t r = s.request_id;
 	if (coordinators_.count(r))
 		return;
@@ -21,7 +21,7 @@ void CoordinatorRoles::coordinator_begins(uint64_t t, CoordinatorStart &&s)
 
 void CoordinatorRoles::coordinator_ends(uint64_t t, uint32_t request_id)
 {
-	now_ = t;
+	now = t;
 	auto it = coordinators_.find(request_id);
 	if (it == coordinators_.end())
 		return;
@@ -33,7 +33,7 @@ void CoordinatorRoles::coordinator_ends(uint64_t t, uint32_t request_id)
 // too); one of a request whose coordinator the device does not hold (any more) goes nowhere
 void CoordinatorRoles::message(uint64_t t, Msg &&m)
 {
-	now_ = t;
+	now = t;
 	auto it = coordinators_.find(m.h.request_id);
 	if (it != coordinators_.end())
 		it->second->message(t, std::move(m));
@@ -42,7 +42,7 @@ void CoordinatorRoles::message(uint64_t t, Msg &&m)
 // every coordinator's tick; one that is done goes, its node told
 void CoordinatorRoles::tick(uint64_t t)
 {
-	now_ = t;
+	now = t;
 	for (auto it = coordinators_.begin(); it != coordinators_.end();) {
 		it->second->tick(t);
 		if (it->second->told_done()) {

@@ -33,8 +33,8 @@ const NodeRequest *GroundTruth::kv_cache_that_can_progress(int x, uint32_t reque
 {
 	if (!sim.alive(x))
 		return nullptr;
-	auto it = nodes[x].protocol->requests().find(request_id);
-	return it != nodes[x].protocol->requests().end() && it->second.attempt == attempt && it->second.kv_cache.can_progress(nodes[x].protocol->assignment().ready(), it->second.wait) ? &it->second : nullptr;
+	const NodeRequest *c = nodes[x].protocol->request(request_id);
+	return c && c->attempt() == attempt && can_progress_from(*c, nodes[x].protocol->assignment().ready()) ? c : nullptr;
 }
 
 uint64_t GroundTruth::greatest_attempt(uint32_t request_id) const
@@ -78,9 +78,9 @@ std::vector<GroundTruth::KvCacheSource> GroundTruth::held(uint32_t request_id, u
 		if (q < 0)
 			continue;
 		const Node &k = *nodes[x].protocol;
-		auto it = k.requests().find(request_id);
+		const NodeRequest *c = k.request(request_id);
 		auto kv = nodes[x].compute.kv_caches.find(request_id);
-		const int32_t mine = it != k.requests().end() && it->second.attempt == attempt && kv != nodes[x].compute.kv_caches.end()
+		const int32_t mine = c && c->attempt() == attempt && kv != nodes[x].compute.kv_caches.end()
 					     ? step_of(request_id, kv->second.n_past)
 					     : -2;
 		if (mine >= -1)
@@ -146,14 +146,13 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 		if (!sim.running(x))
 			continue;
 		const Node &k = *nodes[x].protocol;
-		auto it = k.requests().find(request_id);
-		if (it == k.requests().end())
+		if (!k.request(request_id))
 			continue;
-		const NodeRequest &c = it->second;
-		if (c.shape.has_request())
+		const NodeRequest &c = *k.request(request_id);
+		if (c.shape().has_request())
 			locations[{ Kind::req, 0, 0 }].push_back(x);
 		std::map<std::pair<int, int32_t>, std::set<int>> partials;	// (shard, step) -> the all-reduces held
-		c.values.each([&](const ValueName &n, const Value &) {
+		c.values().each([&](const ValueName &n, const Value &) {
 			if (n.kind == v_hidden)
 				locations[{ Kind::hid, n.at, n.step }].push_back(x);
 			else if (n.kind == v_partial && n.allreduce == head_allreduce && !layout.last_stage(n.at))	// the head's, of
@@ -176,7 +175,7 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 		for (const auto &[qi, held] : partials)
 			if ((int)held.size() >= allreduces(qi.first, qi.second))
 				locations[{ Kind::part, qi.first, qi.second }].push_back(x);
-		for (const auto &[i, t] : c.values.tokens())
+		for (const auto &[i, t] : c.values().tokens())
 			if (t.token != no_token)
 				locations[{ Kind::tok, 0, i }].push_back(x);
 	}
@@ -359,7 +358,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	if (host.device.storage.on() && s.checkpoint_every > 0)
 		t.read = host.device.storage.ns(t.ops, t.ops * t.checkpoint);
 	// a step of T tokens, what a node's link down takes at most: its input and its all-reduces' partial sums, pushed
-	// whole within its tensor-parallel group, or in slices (allreduce_in_slices, of what is added after a node's own
+	// whole within its tensor-parallel group, or in slices (device::allreduce_in_slices, of what is added after a node's own
 	// bytes): then a slice of each other rank's partial sum and each other slice of the sum, its own bytes before it; a
 	// value of one datagram datagram_copies times. (A hot standby takes each sum whole instead, one partial sum's
 	// bytes: less.)
@@ -368,7 +367,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	auto own = [&](int T) { return (double)std::min(host.model.own_bytes, host.model.partial_bytes) * T; };
 	auto slice = [&](int T) { return (partial(T) - own(T)) / layout.P; };
 	auto input = [&](int T) { return (double)host.model.hidden_bytes * T; };
-	auto sliced = [&](int T) { return allreduce_in_slices(layout, link, set, (size_t)partial(T), (size_t)own(T)); };
+	auto sliced = [&](int T) { return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, (size_t)partial(T), (size_t)own(T)); };
 	auto copied = [&](double b) { return (b <= link.datagram_max ? std::max(1, s.datagram_copies) : 1) * b; };
 	auto values = [&](int T) {
 		const double a = slice(T), sum = own(T) + a;

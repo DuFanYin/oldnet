@@ -18,7 +18,7 @@ TEST(leaves_for_farther)
 	q.prompt.assign(20, 5);
 	Msg r = request_msg(q, make_attempt(2, -1), 8);
 	n.message(2 * S, std::move(r));
-	CHECK(n.assignment().ready() && n.assignment().shard() == 0 && n.requests().at(1).kv_cache.held() && n.requests().at(1).kv_cache.done() == -1 && n.requests().at(1).attempt == make_attempt(2, -1));
+	CHECK(n.assignment().ready() && n.assignment().shard() == 0 && n.requests().at(1).request.kv_cache().held() && n.requests().at(1).request.kv_cache().done() == -1 && n.requests().at(1).request.attempt() == make_attempt(2, -1));
 	uint64_t t = 3 * S;
 	auto assign_ = [&](std::vector<NodeProgress> keep) {
 		Msg a = assign_msg(1, n.assignment().version(), 8, keep);
@@ -35,7 +35,7 @@ TEST(leaves_for_farther)
 	assign_({ { 7, 0, make_attempt(2, -1), 30 } });		// another request's
 	CHECK(n.assignment().shard() == 0 && n.counts().refused == 5);
 	assign_({ { 1, 7, make_attempt(2, -1), 0 } });		// farther on
-	CHECK(n.assignment().shard() == 1 && n.counts().refused == 5 && !n.requests().at(1).kv_cache.held());
+	CHECK(n.assignment().shard() == 1 && n.counts().refused == 5 && !n.requests().at(1).request.kv_cache().held());
 	// as far and a lower number; a later attempt
 	for (const NodeProgress &k : { NodeProgress{ 1, 0, make_attempt(2, -1), -1 }, NodeProgress{ 1, 7, make_attempt(3, -1), no_step + 1 } }) {
 		FakeIo io2;
@@ -92,7 +92,7 @@ TEST(farther_alike)
 			x.message(2 * S, request_msg(q, attempt, layout.N));
 			if (done[x.id] >= 0)	// another node of shard 0 gives it its KV cache after that step
 				x.message(2 * S + 1, kv_cache_from(x.id == on[0] ? on[1] : on[0], 0, attempt, done[x.id], Snapshot{ 1, 7, 20 + done[x.id], {} }));
-			CHECK(x.requests().at(1).kv_cache.done() == done[x.id]);
+			CHECK(x.requests().at(1).request.kv_cache().done() == done[x.id]);
 		};
 		for (const Assignments::Move &mv : moves) {
 			FakeIo io;

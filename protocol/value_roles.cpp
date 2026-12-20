@@ -1,5 +1,10 @@
-// The roles of a request's values (value_roles.h).
+// The roles of a request's values, and the form an all-reduce goes in (value_roles.h).
 #include "protocol/value_roles.h"
+
+#include "device/network.h"
+#include "protocol/io.h"
+#include "protocol/link.h"
+#include "protocol/settings.h"
 
 
 namespace protocol {
@@ -14,7 +19,7 @@ bool ValueRoles::makes(int32_t q, const ValueName &n) const
 	case v_partial:
 		return q == n.at;
 	case v_sum:
-		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G && q == layout.shard(n.at, n.slice - 1);
+		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G && q == layout.shard(n.at, slice_rank(n));
 	case v_hidden:
 		return layout.stage(q) == n.at;
 	case v_token:
@@ -44,14 +49,14 @@ std::optional<ValueName> ValueRoles::made_after(const ValueName &n) const
 {
 	if (n.kind != v_partial || !n.slice || n.at < 0 || n.at >= layout.S)
 		return std::nullopt;
-	return ValueName{ v_sum, n.allreduce, layout.stage(n.at), n.step, (uint8_t)(layout.rank(n.at) + 1) };
+	return slice(ValueName{ v_sum, n.allreduce, layout.stage(n.at), n.step }, layout.rank(n.at));
 }
 
 std::optional<ValueName> ValueRoles::made_by_node_pulling(const ValueName &p) const
 {
 	if (!head_partial(p) || p.at != here || here < 0 || layout.last_stage(here))
 		return std::nullopt;
-	return ValueName{ v_hidden, 0, layout.G - 1, p.step };
+	return head_input_of(p.step);
 }
 
 // A partial sum's shard; a slice of the sum's rank's; what a stage hands on, the shard of this node's rank of that stage
@@ -62,7 +67,7 @@ int32_t ValueRoles::sender(const ValueName &n) const
 	case v_partial:
 		return n.at;
 	case v_sum:
-		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G ? layout.shard(n.at, n.slice - 1) : -1;
+		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G ? layout.shard(n.at, slice_rank(n)) : -1;
 	case v_hidden:
 		if (head_input(n))
 			return layout.head_from(layout.stage(here));
@@ -135,7 +140,7 @@ ValueName ValueRoles::group(const ValueName &n) const
 {
 	if (n.kind != v_partial || n.at < 0 || n.at >= layout.S)
 		return n;
-	return ValueName{ v_sum, n.allreduce, sum_stage(n), n.step };
+	return sum_whole(n);
 }
 
 std::optional<ValueName> ValueRoles::sum_for(const ValueName &n) const
@@ -209,7 +214,7 @@ bool ValueRoles::taken_here(const ValueName &n) const
 	case v_hidden:
 		return head_input(n) || handed_in(n.step) == n;
 	case v_partial:
-		return n.at >= 0 && n.at < layout.S && sum_stage(n) == g && n.at != here && (!n.slice || n.slice == layout.rank(here) + 1) &&
+		return n.at >= 0 && n.at < layout.S && sum_stage(n) == g && n.at != here && whole_or_rank_here(n) &&
 		       !(head_partial(n) && !layout.last_stage(n.at) && !layout.head_serves(here, n.at));
 	case v_sum:
 		return n.at == g && n.slice <= layout.P;
@@ -218,6 +223,16 @@ bool ValueRoles::taken_here(const ValueName &n) const
 	default:
 		return false;
 	}
+}
+
+// By the bytes the compute side tells of stage g's all-reduce j, a token's, T times
+bool AllreduceForms::sliced(int g, uint32_t j, int T) const
+{
+	const std::vector<AllreduceBytes> &b = cmp.allreduce_bytes(g);
+	if (j >= b.size())
+		return false;
+	const AllreduceBytes &a = b[j];
+	return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, (a.own + a.added) * (size_t)T, a.own * (size_t)T);
 }
 
 }	// namespace protocol

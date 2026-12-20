@@ -12,7 +12,7 @@ std::vector<int> KvCacheSource::locations(const ValueName &n, const NodeContext 
 {
 	std::vector<int> out = node.directory.checkpoint_sources(n.at);
 	if (n.at == node.shard && n.step == start)
-		for (int x : told_)
+		for (int x : told)
 			if (std::find(out.begin(), out.end(), x) == out.end())
 				out.push_back(x);
 	return out;
@@ -20,10 +20,10 @@ std::vector<int> KvCacheSource::locations(const ValueName &n, const NodeContext 
 
 void KvCacheSource::locations_told(const std::vector<int> &locations, int N)
 {
-	told_.clear();
+	told.clear();
 	for (int x : locations)
 		if (x >= 0 && x < N)
-			told_.push_back(x);
+			told.push_back(x);
 }
 
 }	// namespace protocol

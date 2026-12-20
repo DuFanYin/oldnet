@@ -290,28 +290,6 @@ bool unpack_request(const std::vector<char> &d, Request &q)
 	return r.ok;
 }
 
-bool LeaveGuard::must_stay(int n) const
-{
-	return n == lowest_ready || std::any_of(farthest.begin(), farthest.end(), [n](const NodeProgress &k) { return k.node == n; });
-}
-
-LeaveGuard leave_guard(const std::vector<NodeProgress> &can_progress_nodes, const std::vector<int> &ready, const std::vector<int> &loading)
-{
-	LeaveGuard out;
-	for (const NodeProgress &g : can_progress_nodes) {
-		auto k = std::find_if(out.farthest.begin(), out.farthest.end(), [&](const NodeProgress &x) { return x.request_id == g.request_id; });
-		if (k == out.farthest.end())
-			out.farthest.push_back(g);
-		else if (farther(g, *k))
-			*k = g;
-	}
-	if (out.farthest.empty())
-		for (const std::vector<int> *list : { &ready, &loading })
-			if (out.lowest_ready < 0 && !list->empty())
-				out.lowest_ready = *std::min_element(list->begin(), list->end());
-	return out;
-}
-
 static std::vector<char> pack_farthest(const std::vector<NodeProgress> &keep)
 {
 	WireWriter w;
@@ -413,9 +391,9 @@ bool hidden_shape(const std::vector<char> &d, int32_t &M, int32_t &last)
 
 bool hidden_of(const std::vector<char> &d, int32_t T, std::vector<int32_t> &tokens, std::vector<char> *bytes)
 {
-	if (T < 0 || d.size() < 8 + (size_t)T * 4)
+	if (T < 0 || d.size() < hidden_header_bytes(T))
 		return false;
-	const size_t head = 8 + (size_t)T * 4;
+	const size_t head = hidden_header_bytes(T);
 	tokens.resize(T);
 	if (T)
 		memcpy(tokens.data(), d.data() + 8, (size_t)T * 4);
@@ -645,7 +623,7 @@ void encode(Msg &m, const PollMsg &p)
 	m.h.step = p.number;
 	m.h.pos = p.completed_checkpoint;
 	m.h.aux = p.lowest_progress;
-	m.h.aux2 = (uint32_t)(p.last + 1);
+	m.h.aux2 = (uint32_t)(p.last_stage_progress + 1);
 	m.h.flags = (uint16_t)((m.h.flags & heard_flag) | (p.done ? poll_done : 0));
 	m.data = pack_poll(p.data);
 }
@@ -655,7 +633,7 @@ bool decode(const Msg &m, PollMsg &p)
 	p.number = m.h.step;
 	p.completed_checkpoint = m.h.pos;
 	p.lowest_progress = m.h.aux;
-	p.last = (int32_t)m.h.aux2 - 1;
+	p.last_stage_progress = (int32_t)m.h.aux2 - 1;
 	p.done = (m.h.flags & poll_done) != 0;
 	return unpack_poll(m.data, p.data);
 }

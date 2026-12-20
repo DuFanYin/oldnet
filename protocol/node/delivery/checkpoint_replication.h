@@ -1,5 +1,5 @@
 // Checkpoint replication (checkpoint_replication.cpp): a checkpoint's copies to the storage locations off its shard, sent by
-// the shard's nodes, each to its share of them (CheckpointCopies::send). A request's things, as all of them are (node_request.h): each reads only what
+// the shard's nodes, each to its share of them (CheckpointCopies::send). A request's things, as all of them are (request_delivery.h): each reads only what
 // its methods are given, and sends, logs and counts nothing.
 #pragma once
 #include <algorithm>
@@ -36,24 +36,24 @@ public:
 
 	// The checkpoint whose copies go next (checkpoint_replication.cpp tells which; no_step: none), of its shard's this node
 	// holds (held: the request's) of the steps the request keeps (kept); by this node's KV cache, how far the last stage is
-	// (top) and the prompt's steps (M)
-	int32_t next(const CheckpointRetention &kept, const KvCacheState &kv_cache, int32_t top, const StoredCheckpoints::OfRequest *held,
+	// (last_stage_progress) and the prompt's steps (M)
+	int32_t next(const CheckpointRetention &kept, const KvCacheState &kv_cache, int32_t last_stage_progress, const StoredCheckpoints::OfRequest *held,
 		     int32_t M, const NodeContext &node) const;
 	// Checkpoint t (next's) is the one whose copies go now, to the storage locations `to` (this node's share of them,
-	// CheckpointCopies::share, which changes as the shard's nodes come and go) not given a copy of it yet, in turn from
+	// CheckpointCopiesParts::share, which changes as the shard's nodes come and go) not given a copy of it yet, in turn from
 	// the one after the storage location last given a copy; another than before begins its round. One of a step the
 	// request no longer keeps goes to none.
 	void choose(int32_t t, const CheckpointRetention &kept, std::vector<int> to)
 	{
 		if (t != no_step && t != push_) {
 			push_ = t;
-			given_.clear();
+			given.clear();
 		}
 		push_left_.clear();
 		if (push_ == no_step || !kept.retains(push_))
 			return;
 		std::sort(to.begin(), to.end());
-		std::erase_if(to, [&](int x) { return given_.count(x) > 0; });
+		std::erase_if(to, [&](int x) { return given.count(x) > 0; });
 		auto first = std::upper_bound(to.begin(), to.end(), push_turn);
 		push_left_.insert(push_left_.end(), first, to.end());
 		push_left_.insert(push_left_.end(), to.begin(), first);
@@ -83,8 +83,8 @@ public:
 private:
 	int32_t push_ = no_step;
 	std::vector<int> push_left_;
-	std::set<int> given_;	// the storage locations given a copy of the one chosen
-	int32_t out_ = no_step;
+	std::set<int> given;	// the storage locations given a copy of the one chosen
+	int32_t out = no_step;
 	std::vector<Copy> copies_;
 	int push_turn = -1;	// the storage location last given a copy: the next is the one after it
 };

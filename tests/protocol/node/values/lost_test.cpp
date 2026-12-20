@@ -59,11 +59,12 @@ TEST(lost)
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
 		n.message(++t, request_msg(q, make_attempt(1, -1), 8));
-		const NodeRequest &c = n.requests().at(1);
-		CHECK(c.computing.on() && c.computing.step() == 0);
-		n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
-		CHECK(c.computing.allreduce() == 0);
-		const std::vector<ValueName> wanted = c.wait.values();	// the partial sums of all-reduce 0
+		const RequestDelivery &d = n.requests().at(1);
+		const NodeRequest &c = d.request;
+		CHECK(c.computing().on() && c.computing().step() == 0);
+		n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
+		CHECK(c.computing().allreduce() == 0);
+		const std::vector<ValueName> wanted = c.wait().values();	// the partial sums of all-reduce 0
 		// every node the partial sum (or a slice of it) is pulled from says no at once (but node 5 when silent), a pull
 		// sent as it takes an answer too; every node tells its record every second
 		auto run = [&](uint64_t until) {
@@ -92,27 +93,27 @@ TEST(lost)
 		};
 		run(6 * S);
 		if (silent) {	// node 5 is alive (its records come) and has said nothing of the value: no lost value
-			CHECK(c.values.reply(want, 1) == PullReply::no_hope && c.values.reply(want, 5) == PullReply::none);
-			CHECK(c.asked.wide() && !c.wait.lost() && can_progress(n, c) && !io.logged("a lost value"));
+			CHECK(c.heard.answers.reply(want, 1) == PullReply::no_hope && c.heard.answers.reply(want, 5) == PullReply::none);
+			CHECK(d.asked.wide() && !c.wait().lost() && can_progress(n, c) && !io.logged("a lost value"));
 			continue;
 		}
-		CHECK(c.values.reply(want, 1) == PullReply::no_hope && c.values.reply(want, 5) == PullReply::not_yet && c.values.reply(want, 0) == PullReply::not_yet);
-		CHECK(!c.asked.wide() && !c.wait.lost() && can_progress(n, c));	// node 5 can still make it
+		CHECK(c.heard.answers.reply(want, 1) == PullReply::no_hope && c.heard.answers.reply(want, 5) == PullReply::not_yet && c.heard.answers.reply(want, 0) == PullReply::not_yet);
+		CHECK(!d.asked.wide() && !c.wait().lost() && can_progress(n, c));	// node 5 can still make it
 		says[5] = beyond ? 2 : 1;
 		run(12 * S);
-		CHECK(c.values.reply(want, 5) == (beyond ? PullReply::passed : PullReply::no_hope) && c.asked.wide());	// no hope near by: everyone is pulled from
+		CHECK(c.heard.answers.reply(want, 5) == (beyond ? PullReply::passed : PullReply::no_hope) && d.asked.wide());	// no hope near by: everyone is pulled from
 		if (kept) {	// node 6 too, which has not answered: no lost value yet; once it says it has not, a lost value
-			CHECK(pulled.count(6) && !c.wait.lost() && can_progress(n, c) && !io.logged("a lost value"));
+			CHECK(pulled.count(6) && !c.wait().lost() && can_progress(n, c) && !io.logged("a lost value"));
 			six_answers = true;
 			run(18 * S);
 		}
 		if (beyond) {
-			CHECK(c.wait.lost() && !can_progress(n, c) && io.logged("a lost value at step 0"));
+			CHECK(c.wait().lost() && !can_progress(n, c) && io.logged("a lost value at step 0"));
 			// it stays at it, waiting for the same (wait_for), and takes nothing: the coordinator recomputes the
 			// request (Recompute)
-			CHECK(!fetching(n, c) && c.wait.values() == wanted);
+			CHECK(!fetching(n, c) && c.wait().values() == wanted);
 		} else
-			CHECK(!c.wait.lost() && can_progress(n, c) && !io.logged("a lost value"));
+			CHECK(!c.wait().lost() && can_progress(n, c) && !io.logged("a lost value"));
 		CHECK(!io.logged("WRONG"));
 	}
 }
@@ -126,15 +127,16 @@ TEST(lost_partly_in)
 {
 	const ValueName a1{ v_partial, 0, 1, 0 };
 	TestBed b;
-	const NodeRequest &c = b.c();
-	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+	const RequestDelivery &d = b.d();
+	const NodeRequest &c = d.request;
+	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 	const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1 }, 5), 2);
 	b.n->message(++b.t, Msg(vs[0]));	// its first piece, from node 5; the second lost
-	CHECK(c.values.incoming(a1));
+	CHECK(d.receiving.incoming(a1));
 	b.io.out.clear();
 	bool asked = false;
 	const uint64_t t0 = b.t;
-	for (uint64_t t = t0 + ns_per_ms; t < t0 + 3 * S && !c.wait.lost(); t += 5 * ns_per_ms) {
+	for (uint64_t t = t0 + ns_per_ms; t < t0 + 3 * S && !c.wait().lost(); t += 5 * ns_per_ms) {
 		b.n->tick(t);
 		const auto p = pulls_of(b.io);
 		b.io.out.clear();
@@ -145,6 +147,6 @@ TEST(lost_partly_in)
 		}
 	}
 	CHECK(asked);			// asked about, not only pulled by piece
-	CHECK(c.wait.lost());		// at a lost value
-	CHECK(c.values.incoming(a1));
+	CHECK(c.wait().lost());		// at a lost value
+	CHECK(d.receiving.incoming(a1));
 }

@@ -5,7 +5,7 @@
 #include <cstdint>
 
 #include "protocol/msg.h"
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/transport.h"
 #include "protocol/node/membership/node_context.h"
 

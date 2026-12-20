@@ -153,7 +153,6 @@ struct Downlink {
 	uint64_t trip_of(int x) const;
 	uint64_t last_trip(int x) const;
 	void timed(int x, uint64_t trip);
-	size_t turn = 0;	// whose batch is asked next, of those of one kind (BulkPulling::ask_pieces)
 
 private:
 	const Link &link;

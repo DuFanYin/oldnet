@@ -186,7 +186,7 @@ A node's **place** is how many nodes that can be spared come before it in the or
 
 ### Taking the role over
 
-A node that has a request whole and not over takes its coordinator role over once it has heard of no coordinator of the request (directly, or through other nodes) for `failure_timeout_ms`, can be spared, and has waited its place times a **poll round** since both held (`RequestCoordinators::takes_over`): nodes that come to it at once, as when the same fault frees them from their shards, keep their order. A request that came from its requester and of which no coordinator has been heard has no coordinator to be judged gone: its node at place 0 takes the role at once, and the others wait their places only.
+A node that has a request whole and not over takes its coordinator role over once it has heard of no coordinator of the request (directly, or through other nodes) for `failure_timeout_ms`, can be spared, and has waited its place times a **poll round** since both held (`Policies::take_over_due`): nodes that come to it at once, as when the same fault frees them from their shards, keep their order. A request that came from its requester and of which no coordinator has been heard has no coordinator to be judged gone: its node at place 0 takes the role at once, and the others wait their places only.
 
 A poll round (`poll_round_ns`) is how long a node waits for each node before it. The one before acts on its tick, and its first poll goes to the N nodes one after another through its device's core and up its link, then a link's delay on. So by a node's time, the first poll of any node before it that took the role has reached it. The round follows from the layout, the link and the settings; it is not set.
 
@@ -204,7 +204,7 @@ A node whose device holds no coordinator any more, because its coordinators step
 
 The requester (`protocol/requester/`) is the one who asks, outside the nodes. It sends the request to every node, reliably: any node may become its coordinator, and stage 0 computes from it. It takes the tokens the coordinator hands on, and pulls those it lacks by name from the coordinator it last heard from and from a few nodes, since every node has them. It decides nothing: its messages keep no request alive, and whether the request is answered does not depend on it.
 
-A node that knows of a request but lacks the request itself (it restarted, or was cut off when the request came) pulls it at once of the node or coordinator that first tells it of the request, which is there and takes part in it (`Node::pull_request_of`), and every poll period after, of the coordinators it hears, else of the other nodes of its shard (`Node::requests_lacked`). If the request is lost in flight to every node, the requester's own pulls of the tokens bring it back: a node asked for the tokens of a request it does not know learns of it, not as the request's start, and pulls the request of the requester (`Node::pull_request_of`).
+A node that knows of a request but lacks the request itself (it restarted, or was cut off when the request came) pulls it at once of the node or coordinator that first tells it of the request, which is there and takes part in it (`Pulling::pull_request_of`), and every poll period after, of the coordinators it hears, else of the other nodes of its shard (`Pulling::pull_request`). If the request is lost in flight to every node, the requester's own pulls of the tokens bring it back: a node asked for the tokens of a request it does not know learns of it, not as the request's start, and pulls the request of the requester (`Pulling::pull_request_of`). Stage 0, which computes from the request, waits for it besides as for any input, and pulls it as it pulls any value. Whom to ask is delivery's choice, as for every value: the rules say only who can have it.
 
 ### What it takes
 
@@ -227,7 +227,7 @@ A node with a KV cache that can progress gives it, taken between two steps: the 
 
 Without checkpoints, a recomputed request starts again from the empty KV cache. With them, it starts from the completed checkpoint. The node's side is in `protocol/node/node_states.cpp` (with `kv_cache_chain.h`, `kv_cache_state.h`, `kv_cache_source.h`, `checkpoint_replication.h` and `stored_checkpoints.h`), the coordinator's in `protocol/coordinator/` (`decisions.h`, `node_view.h` and `coordinator.cpp`).
 
-- **When.** A checkpoint of a shard is its KV cache after a step. It is taken at the prompt's last step, then every `checkpoint_every` generated tokens, and within the prompt every `checkpoint_every` chunks (`prompt_checkpoints`), at the same steps on every shard.
+- **When.** A checkpoint of a shard is its KV cache after a step; which steps get one is a policy (`Policies::checkpoint_due`). It is taken at the prompt's last step, then every `checkpoint_every` generated tokens, and within the prompt every `checkpoint_every` chunks (`prompt_checkpoints`), at the same steps on every shard.
 - **Where.** A node of the shard takes a snapshot between two steps and keeps it, and sends copies to the nodes whose storage holds the shard, so that it leaves the shard. The shard's ready nodes that are alive share the copies: in their order by number, the i-th of n sends to the storage locations i, i + n, and so on, so that the copies leave over n links. A node's link serves its copies one after another in the order they began, behind everything else it sends, so that one whole copy is out of the shard as soon as the link allows: shared, a copy to each of s locations of each of k checkpoints would get 1/(s k) of what the link has left, and none would be whole until all are. A copy begins once none before it has pieces waiting, so one whose location asks nothing holds back none of the others. Its storage may refuse one when too many wait to be written (`checkpoints_unwritten_max`).
 - **How many at once.** Checkpoints can come faster than a copy travels, so copies are bounded at both ends, by the bytes each end holds, and what a node holds of them does not grow with time or with the layout's size. A node holds the bytes of at most two checkpoints for its copies (`checkpoints_given_most`): the newest's, and the one before for a storage location still taking it. It counts the bytes it holds (sent lately, or being read for a copy), not what the storage locations ask: a storage location that asks nothing may be taking the copy slowly, or may hold it already, or keep it not, and the node cannot tell which. A storage location takes a copy only if its storage has room for it after what waits to be written and the copies already coming in (`NodeStorage::checkpoint_room`). Otherwise it drops the copy's pieces and does not ask for the rest. So, as with a slow storage, a slow link keeps fewer copies, not more memory.
 - **Locations.** Every node holding a checkpoint, written or not, is one of its **locations** and gives it to whoever asks. In answer to a poll, a node lists the checkpoints it holds and whether its storage has written each: only a written one outlives the node's restart. The coordinator tells a node with no KV cache of the attempt where the locations of its shard's start are, up to `locations_most` of them, those that answered its latest poll first.
@@ -245,12 +245,12 @@ None of what follows is needed for correctness. Each part saves time, and most c
 | [pieces](#pieces) | — | `pieces.h`; a node's `delivery/transport` sends them, `values/value_store` puts them together |
 | [pushing](#pushing), and pushing to the late | `pushing` | who: `pushing/pushing_nodes.h` (`TensorParallelGroups`); sending: `pushing/pushing`; the late: `pushing/late_receivers` |
 | [parity](#parity), and a value of one datagram from two nodes | `parity`, `datagram_copies` | `pushing/pushing_nodes.h`, `pushing/pushing` (`send_in_turn`), `pieces.h` |
-| [slices](#slices) | `slices`, `slices_save_ms` | the slices as values: `value_roles`; whether an all-reduce goes in them: `step/computing` (`in_slices`, by the compute side's sizes: `allreduce_in_slices`); its plan: `step/step_computation` |
-| partial sums kept before their all-reduce | `early_partials_kb` | `step/computing` (`early_room`) |
+| [slices](#slices) | `slices`, `slices_save_ms` | the slices as values, and whether an all-reduce goes in them: `value_roles` (`ValueRoles`; `AllreduceForms`, by the compute side's sizes and `device::allreduce_in_slices`); its plan: `step/step_computation` |
+| partial sums kept before their all-reduce | `early_partials_kb` | the loop's scheduling (`Policies::early_room`) |
 | [the output head through partners](#the-output-head-through-partners) | — ([Settings](#settings)) | `model/shard` (the rows), `value_roles` and `protocol/layout.h` (`head_from`), `step/step_computation` (`HeadRows`) |
 | [in flight](#in-flight) | — | `link.h` (the link up), `delivery/transport`, `delivery/bulk_pulling` (a window at a time) |
 | [asking through a third node](#asking-through-a-third-node) | `relay`, `relays` | `relay.h`, `delivery/transport`, the coordinator's `send` |
-| [a KV cache from a node of the shard](#the-kv-cache-from-a-node-of-the-same-shard) | `kv_cache_transfer`, `catch_up_hint` | `kv_cache/kv_cache_transfer`, `delivery/bulk_pulling`, `delivery/pull_serving` |
+| [a KV cache from a node of the shard](#the-kv-cache-from-a-node-of-the-same-shard) | `kv_cache_transfer`, `catch_up_hint` | `delivery/kv_cache_transfer`, `delivery/bulk_pulling`, `delivery/pull_serving` |
 | a silent node's neighbours asked | `ask_neighbours` | `coordinator/node_view` |
 | [requests in their prompt at once](#requests-in-their-prompt-at-once) | `prompts_at_once` | `node/prompt_admission` |
 
@@ -258,7 +258,7 @@ Paths are under `protocol/`, and a node's under `protocol/node/`. By what each c
 
 - **The shape of a step's values** (slices, the output head through partners): which named values a step makes. The value graph (`value_roles`) says it; every rule speaks of values by name, and holds whatever the graph. Whether an all-reduce goes in slices reckons with how pushing sends them (`step/step_computation`), the one place outside pushing that reads its settings (`tests/layers.py`).
 - **What comes unasked** (pushing, parity, pushing to the late): a mechanism the model does not have, with state, messages and a plan of its own. It is a layer over the core, `protocol/node/pushing/`, and the core neither includes it nor reads its settings (`tests/layers.py`). It knows it only as `Pushes` (`delivery/pushes.h`), which pushing implements with its conclusions: what should have come unasked and is missed (pulled at once), the parity that makes it up still to come (waited for), whose link up is busy with it (asked last), whether the sum whole comes in place of an all-reduce's partial sums (to a hot standby); the core tells it the evidence that a push misses a node. A node's record carries one number for pushing (`RequestStatus::for_pushing`: how late the node is, or that it is catching up), which pushing alone reads. With pushing off nothing comes unasked, and a value is pulled once it has been waited for long enough.
-- **Choices the model leaves open** (when a value is asked for, whom first, when a node catches up, how fast it pulls in bulk, how many prompts at once, how many early partial sums it keeps, a silent node's neighbours asked, a promise to say when a value asked about is made, which node sends a checkpoint's copies to which storage location): each is made where its step is taken, and every choice is right, since a value is lost only once everyone who can have it was asked. A checkpoint's copies themselves are the model's (`Save` to another node's storage). How a message gets there (pieces, through a third node) is the transport's, under the rules.
+- **Choices the model leaves open** (when a value is asked for, whom first, when a node catches up, how fast it pulls in bulk, how many prompts at once, how many early partial sums it keeps, a silent node's neighbours asked, a promise to say when a value asked about is made, which node sends a checkpoint's copies to which storage location): each is made where its step is taken, those that say when a transition happens as policies the loop's scheduling asks by name, and every choice is right, since a value is lost only once everyone who can have it was asked. A checkpoint's copies themselves are the model's (`Save` to another node's storage). How a message gets there (pieces, through a third node) is the transport's, under the rules.
 
 ### Pieces
 
@@ -326,15 +326,16 @@ A prompt's chunk is the most a node holds for a request. Stage 0 starts a reques
 
 ## The code, layer by layer
 
-The code is a tree whose folders are the protocol's layers. `protocol/` holds the parties: a node (`node/`), a request's coordinator (`coordinator/`), the coordinators a device holds beside its node (`device/`), a requester (`requester/`); its root holds what they share. A node is in layers by the concepts of this page, a folder each, from the lowest; a file includes only the files of its own layer and of the layers below it, and `tests/layers.py` checks that it does. Reading `protocol/node/` from the bottom up is reading this page: the evidence, the shard a node serves, a value's life, the KV cache chain, a step computed, the coordinator's role a node takes over, getting values there, and the loop that hands each event to them.
+The code is a tree whose folders are the protocol's layers. `protocol/` holds the parties: a node (`node/`), a request's coordinator (`coordinator/`), the coordinators a device holds beside its node (`device/`), a requester (`requester/`); its root holds what they share. A node is in layers by the concepts of this page, a folder each, from the lowest; a file includes only the files of its own layer and of the layers below it, and `tests/layers.py` checks that it does. Reading `protocol/node/` from the bottom up is reading this page: the evidence, the shard a node serves, a value's life, the KV cache's state, the step being computed, a request on a node (its state, the specification's transitions of it, the coordinator's role a node takes over), getting values there, and the loop that hands each event to them.
 
-The specification (`spec/integrated/`) names the same things. `spec/conformance/code.tsv` gives the place in this tree of each of its actions and definitions, one for each party that draws it, and `tests/spec_names.py` checks that each place is there; the trace names each transition by the specification's action ([simulation.md](simulation.md)).
+The specification (`spec/integrated/`) names the same things. `spec/conformance/code.tsv` gives the place in this tree of each of its actions and definitions, one for each party that draws it, and `tests/spec_names.py` checks that each place is there, and that the trace's line of each action is written in the functions the table gives for it and nowhere else; the trace names each transition by the specification's action ([simulation.md](simulation.md)).
 
 A few rules keep the layers so:
 
 - A unit holds its own state, which only its own methods change, and draws its conclusions from it. A request's units read only what they are given, and send, log and count nothing.
-- A conclusion that reads several of a request's units belongs to the layer that holds them, as a function of what that layer sees of the request: the KV cache chain's (`KvCacheRequest`, `kv_cache_chain.h`: where the KV cache comes from, `works_from`, `start_source`, `fetching`, `takes_kv_cache`; the checkpoints it keeps, `checkpoint_retention`); computing's (`StepRequest`, `computing.h`: what the request waits for, `wanted`); and the whole request as a node has it, with how it is delivered (`NodeRequest`, `node_request.h`).
-- A layer's rules are classes of their own that hold no KV cache. What one layer concludes that another acts on goes back to the loop, which acts on it in its order.
+- A request on a node (`NodeRequest`, `request/node_request.h`) is its core, the specification's state of it at the node (the attempt, its prompt's steps, its values, its KV cache, what it waits for, the step being computed), and the evidence it heard. Only the three classes of `request/` write the core (the request's life, `RequestActions`; computing a step, `Computing`; the KV cache chain, `KvCacheChain`), and the type lets nothing else write it: their functions named as the specification's actions are its transitions, and the rest prepare them (a step's input handed to the compute side, partial sums handed on before they are added).
+- A conclusion that reads several of a request's units is a function of the request whole, in `request/`: where it works from and whether it can progress (`works_from`, `can_progress_from`, `node_can_progress`), the checkpoints it keeps (`checkpoint_retention`), where its KV cache comes from (`start_source`, `fetching`, `takes_kv_cache`), what it waits for and whether it takes a value that came (`wanted`, `takes`), where a value can be and which one it waits for is lost (`locations`, `lost_value`: DeclareLost's guard, which the loop takes once the scheduling's policy has it look). Beside the request is what delivery keeps of it, with the request inside (`RequestDelivery`, `request_delivery.h`): a rule of delivery is bound to one request at a time, reads the request and writes only its own parts of that.
+- A layer's rules are classes of their own that hold no KV cache. What one layer concludes that another acts on goes back to the loop, which acts on it in its order: each event is a transition, the reactions that follow it (what delivery and pushing do of a change), then the scheduling, which asks its policies by name. A reaction schedules nothing, so the scheduling, which may give the compute side work, comes last: an event on a request's data path (a value, a token or the request itself that came, a part, a sum or a step made, a KV cache or a checkpoint taken, a snapshot in) schedules that request at once, and every tick schedules each request on the node's shard besides. A policy says when, never what is right: when to ask for a KV cache, when to look for a lost value, when to take a coordinator over, how many requests are in their prompt at once, how far the steps in flight go ahead.
 - What a request's units and the rules read of the node they read through one `NodeContext`, made once with the node, whose fields follow it.
 - A fact that follows from one unit's state as it changes is kept by that unit's transitions (how far the last stage is, kept by `PeerRecords` as the records come, never lower in an attempt when one goes, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold, the least step of one and the stages of those the node made, kept by `ValueStore` as values come and go, since every event measures them and a walk would grow with what a node keeps; the plan of the all-reduce being computed, made by `StepComputation` where the all-reduce's shape is set, and which of the values it gathers are kept and their bytes, kept by `ValueStore` as values come and go for the names the plan gives it when it is made (`StepComputation`'s transitions are given the values kept), since every value that comes reads them; how far each sender of a value coming in pieces has passed, kept by `IncomingValue` as its pieces come); a fact that takes work across units is worked out where a conclusion uses it, not ahead for every caller.
 - A unit or a rule holds only the references it uses, and a function makes one decision.
@@ -362,8 +363,7 @@ A unit is the node's (one on the node), a request's (one for each request the no
 | `Contacts` | the node's | when each node and coordinator was last heard from, and sent to |
 | `NodeContext` | the node's | what a request's units and the rules read of the node: its number, shard and whether it is ready, the layout and settings, the clock, the directory and contacts; the one order in which nodes are asked. `Assignment` makes it |
 | `PeerRecords` | a request's | the others' records of the request, how far the last stage is, and the lowest progress as the coordinator's polls tell it |
-| `PeerArrivals` | a request's | what came straight from the others: how far each has made, this stage's all-reduces told, who asked for a KV cache |
-| `RequestCoordinators` | a request's | when a coordinator of the request was last heard of, here or through other nodes (the age a node's messages pass on, and the request's expiry), and the coordinators heard here; the node's place in the order of succession, and when it takes the coordinator's role over |
+| `RequestCoordinators` | a request's | when a coordinator of the request was last heard of, here or through other nodes (the age a node's messages pass on, and the request's expiry), and the coordinators heard here; the node's place in the order of succession, and whether the request is at its start (when the node takes the role over is a policy's: `Policies`) |
 
 **`assignment/`: the shard it serves** ([What each party holds](#what-each-party-holds), [Assign](#assign)).
 
@@ -375,66 +375,75 @@ A unit is the node's (one on the node), a request's (one for each request the no
 
 | unit | kind | what it is |
 |---|---|---|
-| `ValueStore` | a request's | each value, from the first that is known of it to its going, in one place that drops it: what is here whole (the values and tokens it made or took, and how long each stays, retention; the bytes they hold, and the stages of those it made; where each went from this node, `ValueDestinations`), and what is exchanged of it with the others (`ValueExchange`: what came of it in pieces and what is missing; the answers to this node's pulls of it, `MissingValue`; its pieces pulled node by node, `PiecePull`; the node asked for it; the nodes promised it) |
+| `ValueStore` | a request's | its values, from a value's coming or making here to its going: the values and tokens it made or took, and how long each stays (retention); the bytes they hold, and the stages of those it made; which copy of a value each is |
+| `ValueAnswers` | a request's | what the nodes asked about the values it waits for answered in this wait (`MissingValue`): the evidence a value is judged lost by |
+| `ValueWait` | a request's | what the request waits for and since when, and whether a value it waits for is lost |
 | `lost.h` | rule | whether a value waited for is lost: every node that can have it has answered, none with it, and its shard is past it ([Pulling a missing value](#pulling-a-missing-value)); and whether the checkpoint pulled to start from is |
 
-**`kv_cache/`: the KV cache chain** ([Where a shard's KV cache comes from](#where-a-shards-kv-cache-comes-from)).
+**`kv_cache/`: the KV cache's state** ([Where a shard's KV cache comes from](#where-a-shards-kv-cache-comes-from)).
 
 | unit | kind | what it is |
 |---|---|---|
 | `StoredCheckpoints` | the node's | the checkpoints its storage holds, and those being read |
-| `ValueWait` | a request's | what the request waits for and since when, and whether a value it waits for is lost |
-| `KvCacheState` | a request's | the KV cache the compute side holds, after which step, whether it is catching up, and the snapshot of it being taken (one at a time, for a checkpoint or for a KV cache); which checkpoint it saves |
+| `KvCacheState` | a request's | the KV cache the compute side holds, after which step, and the snapshot of it being taken (one at a time, for a checkpoint or for a KV cache); which step's checkpoint the snapshot being taken is for (which steps get one: `Policies::checkpoint_due`) |
 | `KvCacheSource` | a request's | where its KV cache comes from: the attempt's start, its own checkpoint or one it pulls, and whom it pulls it from (the locations it was told of) |
-| `KvCacheChain` | rule | the attempt's start taken, a checkpoint restored as the KV cache, a checkpoint saved and kept, the completed checkpoint heard, the checkpoints a recomputation can no longer start from dropped |
-| `KvCacheTransfer` | a request's | a KV cache given to a node of its shard, both sides: who asked it of this node and what it gave; when this node asked for one, whom, and the one said to be in flight |
 
-**`step/`: a step computed.**
+**`step/`: the step being computed.**
 
 | unit | kind | what it is |
 |---|---|---|
 | `StepComputation` | a request's | the step on the compute side and its all-reduces (`AllreducePlan`) |
 | `HeadRows` | a request's | on a stage before the last, the head's rows it computes for the last stage |
-| `Computing` | rule | the request taken, a step begun on its KV cache and input, its all-reduces gathered, summed and handed on, the head's rows, a step done |
+| `HeadDemands` | a request's | the steps whose head's input the stage's partner asked this node's partial sum of the head for |
 
-**`request/`: the coordinator's role** ([The coordinator's role](#the-coordinators-role)).
+**`request/`: a request on the node** ([What a node does](#what-a-node-does), [The coordinator's role](#the-coordinators-role)).
 
 | unit | kind | what it is |
 |---|---|---|
-| `CoordinatorRole` | rule | whether the node takes its request's coordinator's role over, what its coordinator starts from, of whom it pulls a request it lacks, whether its coordinator steps down |
+| `NodeRequest` | a request's | the request's core, which only the transitions below write, and its evidence (`RequestEvidence`: its coordinators, the others' records, the answers to its pulls, the head's inputs asked for, the completed checkpoint, where its start is) |
+| `RequestActions` | rule | the transitions of a request's life: learned, its prompt pulled, a value or a token taken, Follow, a lost value declared (its guard its own), its KV cache lost, given back for room, its values dropped, its end |
+| `KvCacheChain` | rule | where the KV cache comes from and the transitions of the chain: the attempt's start taken (TakeStart), a KV cache taken from a node of the shard (CatchUp), a checkpoint saved (Save) and kept, the completed checkpoint heard, a snapshot taken |
+| `Computing` | rule | what a request waits for, whether it takes a value that came, a step begun on its KV cache and input, its all-reduces gathered and summed (MakePart, MakeSum), the head's rows, a step done (Finish) |
+| `locations`, `lost_value` | definition | where a request's values can be (its locations: first, the makers on the shard it comes from and this node's shard; wide, everyone who can have it), and the first value it waits for that is lost by their answers |
+| `CoordinatorRole` | rule | whether the node can take its request's coordinator's role over (TakeOver's guard; when, once it can, is a policy's), what its coordinator starts from, whether its coordinator steps down |
 
-**`delivery/`: getting there** ([Pulling a missing value](#pulling-a-missing-value), [Making it fast](#making-it-fast)). A push is a hint: what is right depends on none of it, only on what gets there.
+**`delivery/`: delivery, getting values and KV caches to where they are taken** ([Pulling a missing value](#pulling-a-missing-value), [Making it fast](#making-it-fast)). A push is a hint: what is right depends on none of it, only on what gets there.
 
 | unit | kind | what it is |
 |---|---|---|
 | `Transport` | the node's | a message in flight: whole, in pieces, through a third node, at the pace of the node's link; an answer back the way its question came |
+| `Receiving` | a request's | what of its values is coming in pieces and what is missing; the pull of each one's pieces node by node (`PiecePull`); the node asked for each; when each last came |
+| `Promises`, `Sent` | a request's | the nodes promised each value, told when it is made; where each value it keeps went from this node (`ValueDestinations`), of the copy kept |
 | `AskedPeers` | a request's | whom it asked in this wait and how they answered, whether everyone who can have it was asked and has had the time to answer |
-| `NodeRequest` | a request's | the request as the node has it: every layer's units, and how it is pulled |
+| `PeerArrivals` | a request's | what came straight from the others: how far each has made, this stage's all-reduces told |
+| `KvCacheTransfer` | a request's | a KV cache given to a node of its shard, both sides: who asked it of this node, what it gave, and when each node asked (which pushing reads: a node that asks is catching up); when this node asked for one, whom, and the one said to be in flight |
+| `CatchingUp` | a request's | whether the node, having taken a KV cache, is still catching up, and whether its record has said it caught up |
+| `RequestDelivery` | a request's | the request as the node has it, and beside it what delivery keeps of it: what of its values is coming, the promises, where each value went, whom the wait asked, the KV cache given and asked for, catching up, the checkpoints' copies, what it last said for pushing |
 | `value_msgs.h` | rule | the message a value goes in from this node, pushed or given, and where this node's sending of it went |
 | `CheckpointReplication` | a request's | a checkpoint's copies to its storage locations off the shard: which goes now, to which locations still, those in flight |
 | `Pushes` | pushing's | pushing as the core sees it, in its conclusions: what should have come unasked and is missed, the parity that makes it up still to come, whose link up is busy with it, who sends a checkpoint's copies; and the evidence that a push misses a node. Pushing implements it; the loop hands it to the rules that pull, answer pulls and send copies |
 | `OwnRecord` | the node's | what the node says of itself, from where it is and from each request, and to whom: every poll period its neighbours (and, of the values it made on a stage it left, that stage's nodes and the next's), a node that became ready, a coordinator whose poll it answers; a "no" to a pull carries it too. It sends nothing: the telling is the records exchanged (`RecordExchange`). Above a request's units (it reads each request), below the rules (which say "no" with it) |
 | `CheckpointCopies` | rule | sends a checkpoint's copies to the storage locations off its shard, as pushing says which node and to which (the model's `Save` to another node's storage) |
-| `PullServing` | rule | answers a pull: the value or its pieces, a checkpoint the storage holds, the node's record, a promise, kept once the value is made; gives a KV cache |
+| `PullServing` | rule | answers a pull: the value or its pieces, a checkpoint the storage holds (read for it, then given: `BulkGiving`), the node's record, a promise, kept once the value is made; gives a KV cache |
 | `BulkPulling` | rule | asks for a checkpoint's or a KV cache's pieces a window at a time, at the node's pace; whom a checkpoint is asked of; asks the nodes of its shard for a KV cache |
 | `PullTiming` | rule | by the evidence of where a value waited for is (made, missing, still coming), whether it is pulled now |
-| `Pulling` | rule | asks for the values a request waits for, in the one order; a lost value by the answers |
-| `RecordExchange` | rule | this node's record told, the directory's anti-entropy, the records a node that became ready is told, a record learned into the directory |
+| `Pulling` | rule | asks for the values a request waits for, in the one order, of their locations, first or everyone; pulls the request itself, which every node needs |
+| `RecordExchange` | rule | this node's record told (to its neighbours, in answer to a poll, to an assignment it refuses), the directory's anti-entropy, the records a node that became ready is told, a record learned into the directory |
 
 **`pushing/`: pushing** ([Pushing](#pushing), [Parity](#parity)), what comes unasked ([Making it fast](#making-it-fast)): a layer over the core, which knows it only as `Pushes`. The loop hands it what the node made, has it measure what the node says for it in its record, and tells it of a request's end.
 
 | unit | kind | what it is |
 |---|---|---|
 | `LateReceivers` | a request's | the nodes a push did not reach, pushed to as late |
-| `pushing_nodes.h` | rule | the tensor-parallel groups and who pushes what a shard makes to whom by them, where a value goes, whether a node is catching up and how late this node is (`TensorParallelGroups`, `route`, `catching_up`, `lateness`, `said_for_pushing`): the nodes push by it and the takers wait by it, and only what is changed for speed changes it |
+| `pushing_nodes.h` | rule | the tensor-parallel groups and who pushes what a shard makes to whom by them, where a value goes, whether a node is catching up and how late this node is (`TensorParallelGroups`, `route`, `catching_up`, `lateness`, `for_pushing_now`): the nodes push by it and the takers wait by it, and only what is changed for speed changes it |
 | `Pushing` | rule | sends what the node made to those who will need it, unasked, with parity, in slices and interleaved; holds each request's late receivers; implements `Pushes`, from what came and from the groups |
 
 **The root: the loop.**
 
 | unit | kind | what it is |
 |---|---|---|
-| `PromptAdmission` | the node's | how many requests stage 0 lets into their prompt at once |
-| `Node` | the node's | the loop (`node.h`): each event's calls to the layers, in order, and the trace of the transitions it makes; its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the coordinator's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
+| `Policies` | the node's | the choices the model leaves open, each a named question with its setting, asked by the scheduling alone: when (catching up, looking for a lost value, taking a coordinator over, and the wait for that, by request; taking a checkpoint) and how much (requests in their prompt at once, the steps in flight, early partial sums, a checkpoint copy's room). Speed meets the core here; the core reads none of it |
+| `Node` | the node's | the loop (`node.h`): each event's transition, the reactions that follow it, and the scheduling with its policies; the node's own transitions (Assign, TakeOver, StepDown), which change where the node is and so every request on it; its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the coordinator's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
 | `NodeChecks` | rule | what must hold of a node after every event, checked by whoever drives it (the simulation, the tests); it reads the node and decides nothing |
 
 ### `protocol/coordinator/`: a request's coordinator
@@ -446,7 +455,7 @@ In layers too: its view of the nodes, the two decisions, then the coordinator it
 | `NodeView` | the coordinator's | each node's newest record (`ViewEntry`) and when it was last heard of |
 | `View` | the coordinator's | a period's view: the newest records of the nodes that are alive, and when it was taken, as of which a node has failed or is suspect |
 | `PollSchedule` | the coordinator's | when each node is polled, and the locations of the attempt's start the polls tell |
-| `decisions.h` | rule | of a period's view: the greatest attempt, the last stage's step, the lowest progress (`greatest_attempt`, `last_step`, `lowest_progress`) |
+| `decisions.h` | rule | of a period's view: the greatest attempt, the last stage's step, the lowest progress (`greatest_attempt`, `last_stage_progress`, `lowest_progress`) |
 | `ShardSummary` | the coordinator's | each period's summary of the shards from its view, on which Recompute decides: which are stalled and still needed, what is written where, and the completed checkpoint |
 | `Assignments` | the coordinator's | the assignments sent and the fetches started, and whom to send where |
 | `Coordinator` | the coordinator's | the loop: polls, collects the tokens and hands them on to the requester, makes the two decisions, sends |

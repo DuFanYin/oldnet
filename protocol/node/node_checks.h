@@ -1,6 +1,6 @@
 // The node's invariants (NodeChecks): what must hold of a node after every event it handles. Whoever drives the node
 // checks them (the simulation after each event); the node knows nothing of them. They read what the node shows
-// (Node::assignment, Node::requests) into its facts (NodeFacts) and say what of them does not hold. None decides
+// (Node::assignment, Node::requests) into its facts (NodeObservation) and say what of them does not hold. None decides
 // anything. Here too what a stall report says of a request (describe_wait).
 #pragma once
 #include <cstdint>
@@ -14,7 +14,7 @@
 namespace protocol {
 
 // What the invariants read of a node: where it is, and of each request what its things show
-struct NodeFacts {
+struct NodeObservation {
 	int id = -1, home = -1;
 	bool ready = false;
 	Assignment::Weights weights_phase = Assignment::Weights::loading;
@@ -34,15 +34,17 @@ struct NodeFacts {
 		bool catching_up = false, caught_up = false;
 	};
 	std::map<uint32_t, Request> requests;
+	std::set<uint32_t> pushing_kept;	// the requests pushing keeps something of (Pushing::requests_kept)
+	std::set<uint32_t> policies_kept;	// ... the policies keep something of (Policies::requests_kept)
 };
-NodeFacts facts_of(const Node &n);
+NodeObservation observe(const Node &n);
 
 class NodeChecks {
 public:
 	// What does not hold of node n now, or of its facts f, one line each (none: everything does). It remembers what it saw
 	// of each request before, for what must only grow.
 	std::vector<std::string> check(const Node &n);
-	std::vector<std::string> check(const NodeFacts &f);
+	std::vector<std::string> check(const NodeObservation &f);
 	// a new life of the node: what was seen before does not count
 	void restart() { seen.clear(); }
 
@@ -56,6 +58,6 @@ private:
 };
 
 // where a request is at this node and what it waits for, for a node that tells of a stall
-std::string describe_wait(const NodeRequest &c);
+std::string describe_wait(const RequestDelivery &d);
 
 }	// namespace protocol

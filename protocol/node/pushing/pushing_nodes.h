@@ -13,9 +13,10 @@
 #include <vector>
 
 #include "protocol/layout.h"
+#include "protocol/link.h"
 #include "protocol/msg.h"
 #include "protocol/node/membership/node_context.h"
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/settings.h"
 
 namespace protocol {
@@ -30,21 +31,35 @@ struct Route {
 };
 Route route(const ValueName &n, const Layout &layout, int32_t here);
 
+// What the nodes said for pushing in their records of one request (RequestStatus::for_pushing), which pushing alone reads
+// and keeps (Pushing): this node, as it last told it (measured then: for_pushing_now; nothing once its KV cache went or
+// was replaced); each other node, as the record of it taken last said (read only while the core keeps that record:
+// PeerRecords)
+struct RecordsForPushing {
+	int32_t own = 0;
+	std::map<int, int32_t> others;
+	int32_t of(int x) const
+	{
+		auto it = others.find(x);
+		return it == others.end() ? 0 : it->second;
+	}
+};
+
 // Node x is catching up (as this node knows: of itself at once, of another by its record and its asking for a KV cache).
-bool catching_up(const NodeRequest &c, int x, const NodeContext &node);
+bool catching_up(const RequestDelivery &d, const RecordsForPushing &records, int x, const NodeContext &node);
 // How late this node is now, in milliseconds (below catching_said)
 int32_t lateness(const NodeRequest &c, const NodeContext &node);
 // What this node says for pushing in its record (RequestStatus::for_pushing), measured when it tells its neighbours:
 // catching_said while it is catching up and has not caught up, else how late it is (lateness)
 constexpr int32_t catching_said = INT32_MAX;
-int32_t said_for_pushing(const NodeRequest &c, const NodeContext &node);
+int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node);
 
 // The tensor-parallel groups of a request, as this node knows them now (pushing_nodes.cpp tells how they are formed),
 // and who pushes what to whom by them. Made for one question or one push: it keeps the orders it works out meanwhile.
 class TensorParallelGroups {
 public:
-	TensorParallelGroups(const NodeRequest &c, const NodeContext &node, size_t datagram_max)
-		: c(c), node(node), datagram_max(datagram_max)
+	TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link)
+		: d(d), c(d.request), records(records), node(node), datagram_max((size_t)link.datagram_max)
 	{
 	}
 
@@ -73,7 +88,9 @@ private:
 	int complete(int32_t g);	// the stage's complete groups: its ranks' fewest candidates
 	int32_t shard_of(int x) const;
 
+	const RequestDelivery &d;
 	const NodeRequest &c;
+	const RecordsForPushing &records;
 	const NodeContext &node;
 	size_t datagram_max;
 	std::map<int32_t, Order> orders;

@@ -513,7 +513,8 @@ void SimulatedCluster::freeze()
 }
 
 // After each event of node n's process: the recomputations its device's coordinators began in it, each told the watcher;
-// its node's invariants, and its device holding the coordinators its node holds the role of, no more and no fewer
+// its node's invariants, its device's coordinators', and its device holding the coordinators its node holds the role
+// of, no more and no fewer
 void SimulatedCluster::after_event(Machine &m)
 {
 	if (m.roles)
@@ -523,6 +524,10 @@ void SimulatedCluster::after_event(Machine &m)
 		return;
 	SimulatedNode &nd = nodes[m.id];
 	std::vector<std::string> bad = nd.invariants.check(*m.protocol);
+	if (m.roles)
+		for (const auto &[r, c] : m.roles->coordinators())
+			for (std::string &b : nd.coordinator_invariants[r].check(r, observe(*c)))
+				bad.push_back("node " + std::to_string(m.id) + ": " + std::move(b));
 	const std::set<uint32_t> &roles = m.protocol->assignment().coordinators();
 	bool same = m.roles && m.roles->coordinators().size() == roles.size();
 	if (same)

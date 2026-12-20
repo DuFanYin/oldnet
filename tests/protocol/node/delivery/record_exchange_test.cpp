@@ -74,7 +74,7 @@ TEST(over_told)
 	r.n_gen = 4;
 	r.prompt.assign(20, 5);
 	n.message(2 * S, request_msg(r, make_attempt(1, -1), 2 * layout.N));
-	CHECK(n.requests().count(1) && !n.requests().at(1).over);
+	CHECK(n.requests().count(1) && !n.requests().at(1).request.over());
 	NodeRecord x;
 	x.shard = 1;
 	x.ready = true;
@@ -86,7 +86,7 @@ TEST(over_told)
 	st.over = true;
 	x.requests = { st };
 	n.message(3 * S, record_msg(x, 1));
-	CHECK(n.requests().at(1).over && io.logged("request 1 is over: its coordinator has every token (node 1 says so)"));
+	CHECK(n.requests().at(1).request.over() && io.logged("request 1 is over: its coordinator has every token (node 1 says so)"));
 	const NodeRecord mine = n.own_record().record(false);
 	CHECK(mine.requests.size() == 1 && mine.requests[0].request_id == 1 && mine.requests[0].over && mine.requests[0].done == no_step &&
 	      !mine.requests[0].can_progress);

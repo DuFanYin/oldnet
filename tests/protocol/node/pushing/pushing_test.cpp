@@ -25,7 +25,7 @@ TEST(push_in_turn)
 		b.io.out.clear();
 		StepResult d;
 		d.hidden = { 1, 2, 3 };
-		b.n->done(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, std::move(d));
+		b.n->done(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));
 		std::vector<std::pair<int, Msg>> v;
 		for (const auto &[x, m] : b.io.out)
 			if (m.h.type == MsgKind::value)
@@ -50,7 +50,7 @@ TEST(push_in_turn)
 		TestBed b(6);
 		const NodeRequest &c = b.c();
 		const ValueName h{ v_hidden, 0, 0, 0 };
-		CHECK(!c.computing.on() && std::count(c.wait.values().begin(), c.wait.values().end(), h) == 1);
+		CHECK(!c.computing().on() && std::count(c.wait().values().begin(), c.wait().values().end(), h) == 1);
 		std::vector<Msg> vs = datagrams(value_from(h, { 1, 2, 3, 4, 5, 6 }, 4), 2);
 		vs[0].h.aux = 51;
 		vs[0].h.flags |= in_turn_flag;
@@ -79,9 +79,9 @@ TEST(pushing_to_the_late_reach)
 	b.told(5, 1, false);
 	const NodeRequest &c = b.c();
 	const ValueName a0{ v_partial, 0, 0, 0 };
-	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 	const uint64_t born = b.t;
-	CHECK(b.io.of_value(a0).empty() && !pushes_by_record(*b.n, c));
+	CHECK(b.io.of_value(a0).empty() && !pushes_by_record(*b.n, b.d()));
 	const uint64_t due = born + ms_ns(b.set.trip_ms) + 1 * ns_per_ms;
 	b.n->message(due, pull_from({ want(a0, PullMode::all) }, 1, 0));		// began to wait later
 	b.n->message(due + 1, pull_from({ want(a0, PullMode::ask) }, 1, 100));	// a question: answered, no evidence
@@ -98,7 +98,7 @@ TEST(pushing_to_the_late_reach)
 	b.n->message(due + 5, value_from(ValueName{ v_partial, 0, 1, 0 }, { 4, 1 }, 1));
 	b.io.give_sums(*b.n, due + 6);
 	b.io.out.clear();
-	b.n->partial_out(due + 7, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 1, { 5, 1, 1 });
+	b.n->partial_out(due + 7, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 1, { 5, 1, 1 });
 	CHECK(b.n->counts().pushed_late == 1 && b.n->counts().pushed_late_all == 0);
 	// its two pieces and their parity
 	CHECK(b.io.out.size() == 3 && b.io.out[0].first == 1 && b.io.out[2].first == 1 && b.io.out[0].second.h.type == MsgKind::value);
@@ -110,7 +110,7 @@ TEST(pushing_to_the_late_reach)
 	b.io.give_sums(*b.n, t5 + ns_per_ms);
 	b.n->message(t5 + 2 * ns_per_ms, value_from(ValueName{ v_partial, 1, 1, 0 }, { 6, 1 }, 1));
 	b.io.give_sums(*b.n, t5 + 3 * ns_per_ms);
-	b.n->partial_out(t5 + 4 * ns_per_ms, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 2, { 7, 1, 1 });
+	b.n->partial_out(t5 + 4 * ns_per_ms, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 2, { 7, 1, 1 });
 	const auto to_all = b.io.of_value(ValueName{ v_partial, 2, 0, 0 });
 	std::string to;
 	for (const auto &[x, m] : to_all)
@@ -144,9 +144,9 @@ TEST(push_to_stage)
 		if (three)
 			b.told(3, 1, true);
 		const NodeRequest &c = b.c();
-		CHECK(c.computing.on() && c.computing.step() == 0);
+		CHECK(c.computing().on() && c.computing().step() == 0);
 		b.io.out.clear();
-		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const int to = three ? 3 : 1;
 		CHECK(b.io.out.size() == 3);
 		for (size_t i = 0; i < b.io.out.size(); i++) {

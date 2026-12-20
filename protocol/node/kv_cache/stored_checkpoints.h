@@ -70,7 +70,7 @@ public:
 	}
 	// Locations: those it holds of request req, said in answer to its coordinator's poll (one its storage has not
 	// written yet too, said as such)
-	std::vector<CheckpointEntry> said(uint32_t req) const;
+	std::vector<CheckpointEntry> poll_entries(uint32_t req) const;
 	// the checkpoints the storage holds when the process starts (they outlive it), with when they were put
 	void from_storage(const std::vector<StoredCheckpoint> &stored);
 	// one put is written: said so from now on (Locations; it outlives the process)

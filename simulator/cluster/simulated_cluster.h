@@ -1,6 +1,6 @@
 // The simulation of a run (docs/simulation.md): the hosts (every node's process, its protocol and the coordinators its device
 // holds, its compute side, its storage, its power; the requests' requesters) on a fake network (fake_network.h), in
-// virtual time (scheduler.h); the faults. One thread, the events in the scheduler's order, every random draw from the seed (a stream of
+// virtual time (event_queue.h); the faults. One thread, the events in the event queue's order, every random draw from the seed (a stream of
 // its own for each use, rng.h): the same seed gives the same run, event for event. What watches it as it runs (the
 // oracle, simulator/oracle/) is told through a Watcher, and changes nothing of it.
 //
@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/coordinator/coordinator_checks.h"
 #include "protocol/device/coordinator_roles.h"
 #include "protocol/node/node.h"
 #include "protocol/node/node_checks.h"
@@ -34,7 +35,7 @@ namespace simulator {
 // What watches the cluster as it runs (the oracle, simulator/oracle/oracle.h): told of a recomputation, of an assignment a
 // node takes in, and every second. The cluster reads nothing of it: with one or without, the run is the same.
 struct Watcher {
-	// coordinator c began recomputation r in the event being handled (Scheduler::handling; the run's hash at its start:
+	// coordinator c began recomputation r in the event being handled (EventQueue::handling; the run's hash at its start:
 	// SimulatedCluster::event_hash), the run's k-th by a coordinator; nothing it did has reached a node yet
 	virtual void recomputing(const protocol::Coordinator &c, const protocol::Coordinator::Counts::Recomputation &r, int k) = 0;
 	// a node is about to take in an assignment (nullptr: a message passed on that is none), then (assigned) it took
@@ -89,6 +90,7 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 		FakeStorage store;
 		FakeCompute compute;
 		protocol::NodeChecks invariants;	// its protocol's, in this life
+		std::map<uint32_t, protocol::CoordinatorChecks> coordinator_invariants;	// its device's coordinators', by request
 		SimulatedNode(SimulatedCluster &c, int i)
 			: Machine(c, i), store(c, *this),
 			  compute(c, *this, store, c.net, c, [&c](int n) -> const FakeCompute & { return c.nodes[n].compute; })
@@ -174,8 +176,9 @@ struct SimulatedCluster final : SimulationEnvironment, EndpointProcesses {
 	void take(int to, protocol::Msg &&m) override;
 	void takes_now(int to, protocol::Msg &&m);
 	void log(const std::string &line) override { SimulationEnvironment::log(line); }
-	// The nodes' invariants (protocol/node/node_checks.h), checked after each event of a node's process: its node's, and
-	// that its device holds the coordinators its node holds the role of; what broke them (the first few, and how many). The
+	// The nodes' invariants (protocol/node/node_checks.h), checked after each event of a node's process: its node's, its
+	// device's coordinators' (protocol/coordinator/coordinator_checks.h), and that its device holds the coordinators its
+	// node holds the role of; what broke them (the first few, and how many). The
 	// trace (--trace): each protocol's and coordinator's transitions, with the time and the endpoint
 	bool checks = true;
 	std::vector<std::string> broken;

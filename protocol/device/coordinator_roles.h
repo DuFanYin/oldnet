@@ -50,7 +50,7 @@ private:
 	NodeNetwork &net;
 	std::function<void(uint64_t, uint32_t)> ended;
 	std::map<uint32_t, std::unique_ptr<Coordinator>> coordinators_;
-	uint64_t now_ = 0;
+	uint64_t now = 0;
 };
 
 }	// namespace protocol

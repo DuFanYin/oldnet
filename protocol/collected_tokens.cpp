@@ -5,7 +5,7 @@
 namespace protocol {
 
 CollectedTokens::CollectedTokens(int n_gen, std::vector<int32_t> have, std::vector<uint64_t> have_at)
-	: n_gen_(n_gen), out_(std::move(have)), came_at_(std::move(have_at))
+	: n_gen(n_gen), out_(std::move(have)), came_at_(std::move(have_at))
 {
 	for (size_t t = 0; t < out_.size(); t++)
 		out_of_order[(int)t] = out_[t];
@@ -14,7 +14,7 @@ CollectedTokens::CollectedTokens(int n_gen, std::vector<int32_t> have, std::vect
 std::vector<int> CollectedTokens::missing() const
 {
 	std::vector<int> out;
-	for (int t = (int)out_.size(); t < std::min(n_gen_, (int)out_.size() + 8); t++)
+	for (int t = (int)out_.size(); t < std::min(n_gen, (int)out_.size() + 8); t++)
 		if (!out_of_order.count(t))
 			out.push_back(t);
 	return out;

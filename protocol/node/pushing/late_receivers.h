@@ -1,5 +1,5 @@
 // The nodes and coordinators a request's pushes do not reach, which this node pushes to as well for a while (LateReceivers).
-// A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
+// A request's things, as all of them are (request_delivery.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
 #include <cstdint>

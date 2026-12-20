@@ -11,6 +11,7 @@
 
 #include "protocol/coordinator/node_view.h"
 #include "protocol/layout.h"
+#include "protocol/leave_guard.h"
 #include "protocol/msg.h"
 
 namespace protocol {
@@ -21,7 +22,7 @@ namespace protocol {
 uint64_t greatest_attempt(const View &v, uint32_t request_id);
 // The last stage's step in the attempt as the view tells it: by the tokens made in it that the coordinator has (the
 // greatest: last_token_step) and the steps the last stage's nodes in it have done; at least the attempt's start
-int32_t last_step(const View &v, const Layout &layout, uint32_t request_id, uint64_t attempt, int32_t last_token_step);
+int32_t last_stage_progress(const View &v, const Layout &layout, uint32_t request_id, uint64_t attempt, int32_t last_token_step);
 // LowestProgress: the lowest progress in the attempt as the view tells them (what the polls tell, for
 // retention). A shard's progress (ShardProgress) is the farthest step a node of it in the view (ready or loading it) has done
 // in the attempt, and the attempt's start for one without such a node: a node with no KV cache, or of an older attempt,
@@ -50,9 +51,9 @@ public:
 	bool stalled(int q, int32_t last) const;
 	// Recompute: a step still to be made needs shard q
 	bool must_make(int q, int32_t last) const;
-	// The completed checkpoint the view makes: the greatest step up to `upto` (the step of the latest token the coordinator has)
+	// The completed checkpoint the view makes: the greatest step up to `latest_token_step` (the step of the latest token the coordinator has)
 	// every shard has a checkpoint of, written, on a location that is alive (-1: none); fresh_only: on one not suspect
-	int32_t completed_checkpoint(int32_t upto, bool fresh_only) const;
+	int32_t completed_checkpoint(int32_t latest_token_step, bool fresh_only) const;
 	// The start: every shard has a checkpoint of `step`, written, on a location that is alive (the empty KV cache, -1:
 	// always); fresh_only: on one not suspect
 	bool stored(int32_t step, bool fresh_only) const;
@@ -94,10 +95,10 @@ public:
 	// of the view
 	void refresh(View &v);
 	// shard q has no node (all_failed: none is ready on it or loading it, and every node last known on it has failed)
-	bool without_node(int q, const ShardSummary &pic, const PollSchedule &polls, bool &all_failed) const;
+	bool without_node(int q, const ShardSummary &summary, const PollSchedule &polls, bool &all_failed) const;
 	// who can go to shard q, in the order they are taken (movable); of them, by shard (possible_moves)
-	std::vector<Move> movable(int q, const ShardSummary &pic) const;
-	std::vector<Move> possible_moves(const ShardSummary &pic) const;
+	std::vector<Move> movable(int q, const ShardSummary &summary) const;
+	std::vector<Move> possible_moves(const ShardSummary &summary) const;
 	// the node shard q is fetched from by node x, one in view v that stores it (-1: none there)
 	int fetch_from(int x, int q, const View &v) const;
 	// node x (its record at `version`) is assigned shard q, fetched from node `from` (-1: it stores it), now, after poll
@@ -108,8 +109,11 @@ private:
 	const Layout &layout;
 	const Settings &set;
 	std::map<int, uint64_t> pend;	// by shard: an assignment sent for it, when
+	// how long an assignment sent is waited for when its node does not answer, in poll periods: the node's record shows
+	// it by the next poll; the two more are for a poll or its answer lost (chosen so, not measured)
+	static constexpr uint64_t assignment_wait_polls = 3;
 	std::map<int, Sent> sent;	// by node: the assignment it was sent last
-	std::map<int, std::pair<int, int>> fetching_;
+	std::map<int, std::pair<int, int>> fetching;
 };
 
 }	// namespace protocol

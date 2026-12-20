@@ -219,9 +219,10 @@ TEST(pieces)
 	}
 	{	// a node: its partial sum pushed in pieces of datagram_max; the other shard's put together
 		TestBed b;
-		const NodeRequest &c = b.c();
-		CHECK(c.computing.on() && c.computing.step() == 0);
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
+		CHECK(c.computing().on() && c.computing().step() == 0);
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		// node 4, in group 1 with node 5 (node 0 in group 0 with node 1), pushes it to node 5: two pieces, their parity
 		const auto out = b.io.of_value(ValueName{ v_partial, 0, 0, 0 });
 		CHECK(out.size() == 3 && out[0].first == 5 && out[2].first == 5 && b.n->counts().pushed == 1);
@@ -229,19 +230,19 @@ TEST(pieces)
 		const Msg v = value_from(a1, { 4, 1, 1 }, 5);
 		const std::vector<Msg> vs = datagrams(v, 2);
 		b.n->message(++b.t, Msg(vs[1]));
-		CHECK(b.io.adds.empty() && c.values.incoming(a1));
+		CHECK(b.io.adds.empty() && d.receiving.incoming(a1));
 		b.n->message(++b.t, Msg(vs[1]));
 		CHECK(b.n->counts().pieces_again == 1);
 		b.n->message(++b.t, Msg(vs[0]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials == (std::vector<std::vector<char>>{ { 3, 1, 1 }, { 4, 1, 1 } }));
-		CHECK(b.n->counts().pieces_whole == 1 && c.values.none_incoming());
+		CHECK(b.n->counts().pieces_whole == 1 && d.receiving.none_incoming());
 		// a piece of it, or its parity, come late, after the partial sums went to the compute side to
 		// be added: not taken (taken, it would begin the value anew, its other pieces taken for missing and pulled again)
 		b.io.out.clear();
 		b.n->message(++b.t, Msg(vs[1]));
 		b.n->message(++b.t, parity_piece(v, 2));
 		b.n->tick(b.t + ms_ns(b.set.missing_timeout_ms) + ms_ns(b.set.tick_ms));
-		CHECK(c.computing.adding() == 0 && c.values.none_incoming() && b.n->counts().pieces_not_taken == 2 &&
+		CHECK(c.computing().adding() == 0 && d.receiving.none_incoming() && b.n->counts().pieces_not_taken == 2 &&
 		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == MsgKind::pull; }));
 	}
 	{	// node 0: its partial sum pushed to its group's node of the stage's other shard (node 1), in pieces, their parity
@@ -250,7 +251,7 @@ TEST(pieces)
 		TestBed b(0);
 		b.told(4, 0, true);
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const auto sent = b.io.of_value(ValueName{ v_partial, 0, 0, 0 });
 		CHECK(sent.size() == 3);
 		for (size_t i = 0; i < sent.size(); i++) {

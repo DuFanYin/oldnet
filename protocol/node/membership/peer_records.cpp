@@ -8,12 +8,26 @@ namespace protocol {
 int32_t PeerRecords::last_stage_progress(uint64_t attempt) const
 {
 	auto it = last_stage_done.find(attempt);
-	return it == last_stage_done.end() ? last_stage_watermark_ : std::max(last_stage_watermark_, it->second);
+	return it == last_stage_done.end() ? last_stage_watermark : std::max(last_stage_watermark, it->second);
+}
+
+bool PeerRecords::done_by(const ValueName &n, uint64_t attempt, const Directory &directory, const ValueRoles &r,
+			  const Layout &layout) const
+{
+	const int32_t g = r.made_stage(n);
+	if (g < 0)
+		return false;
+	if (last_stage_progress(attempt) >= n.step)
+		return true;
+	for (const auto &[x, p] : peers)
+		if (p.attempt == attempt && p.done != no_step && p.done >= n.step && directory[x].shard >= 0 && layout.stage(directory[x].shard) >= g)
+			return true;
+	return false;
 }
 
 void PeerRecords::attempt_begins(uint64_t attempt)
 {
-	last_stage_watermark_ = low_watermark_ = attempt_start(attempt);
+	last_stage_watermark = low_watermark_ = attempt_start(attempt);
 	last_stage_done.erase(last_stage_done.begin(), last_stage_done.lower_bound(attempt));
 }
 

@@ -1,6 +1,6 @@
 // What a request's coordinator knows of the nodes and how it asks them (Polling and the view; docs/protocol.md): what it has
 // of each node (NodeView), and when it polls each node and whom its polls tell of (PollSchedule). Like a request's
-// things on a node (node_request.h), each holds its own state, which only its methods write, reads what it is given and
+// things on a node (request_delivery.h), each holds its own state, which only its methods write, reads what it is given and
 // sends nothing; the coordinator (coordinator.h) calls them, sends and logs. Each reads only those before it here.
 #pragma once
 #include <algorithm>
@@ -16,7 +16,7 @@
 namespace protocol {
 
 // what node record r says of the request (nullptr: nothing)
-const RequestStatus *said(const NodeRecord &r, uint32_t request_id);
+const RequestStatus *status_in(const NodeRecord &r, uint32_t request_id);
 
 struct ViewEntry {		// what the coordinator has of a node
 	NodeRecord record;		// its newest record
@@ -125,14 +125,14 @@ public:
 
 	PollSchedule(const Layout &l, const Settings &s, uint32_t request_id);
 
-	uint32_t poll_no() const { return poll_no_; }	// the latest poll's number (0: none yet)
+	uint32_t poll_number() const { return poll_number_; }	// the latest poll's number (0: none yet)
 	// when poll p went, while it is among the latest polls_kept (0: not known)
-	uint64_t sent_at(uint32_t p) const { return p <= poll_no_ && poll_no_ - p < polls_kept ? polled[p % polls_kept] : 0; }
+	uint64_t sent_at(uint32_t p) const { return p <= poll_number_ && poll_number_ - p < polls_kept ? polled[p % polls_kept] : 0; }
 	// absent, failed on evidence of a known age: failed, and polled (and asked of) in the latest poll, the one the coordinator
 	// decides on (Polling), without being heard of since. A failed node that the backoff did not poll in it may be back
 	// (a cut or a switch down that ended after its last turn, while the others answered): a decision that would take it
 	// as failed waits; a failed node a pending decision rests on is polled in every poll (probe). Failed as of view v
-	bool absent(int n, const View &v) const { return v.failed(n) && last_probe[n] == poll_no_; }
+	bool absent(int n, const View &v) const { return v.failed(n) && last_probe[n] == poll_number_; }
 
 	// the coordinator starts: its first period at once
 	void start(uint64_t now) { t_poll = now - ms_ns(set.poll_ms); }
@@ -155,7 +155,7 @@ private:
 	const Layout &layout;
 	const Settings &set;
 	const uint32_t request_id;
-	uint32_t poll_no_ = 0;
+	uint32_t poll_number_ = 0;
 	std::array<uint64_t, polls_kept> polled{};	// when each of the latest polls_kept polls went, by number mod polls_kept
 	uint64_t t_poll = 0;				// when the latest poll period began
 	std::vector<uint32_t> poll_gap, poll_due;	// by node: the periods between its polls while it has failed, the

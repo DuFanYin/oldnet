@@ -10,20 +10,6 @@ namespace protocol {
 
 // ---- StepComputation
 
-// An all-reduce goes in slices where they end it sooner on its busiest node than the partial sums whole, by more than
-// slices_save_ms (device/network.h, the one rule the model's splits go by too): so never with P = 2 (a node's links
-// carry as much, and a trip more), nor a partial sum of a datagram at 16 shards a stage (a mix's projection down, 1040
-// bytes: the trip more is longer than what the link up saves); with 16 shards a stage, a decode step's 8 KB and more.
-// Only what is added word by word (after a node's own bytes: partial_out) is sliced: the head's best token, all its
-// own, goes whole, as a value put together of the nodes' shares alone. Every node of the stage has a partial sum of the
-// same size and own bytes at an all-reduce, and the same layout and link: they all choose alike. None with
-// Settings::slices off.
-bool allreduce_in_slices(const Layout &layout, const Link &link, const Settings &set, size_t bytes, size_t own)
-{
-	return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, bytes, own);
-}
-
-
 size_t AllreducePlan::first_not_made(const ValueStore &values) const
 {
 	for (size_t k = segments.size(); k-- > 0;)
@@ -45,7 +31,7 @@ std::vector<ValueName> AllreducePlan::watched() const
 
 AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, const ValueRoles &r) const
 {
-	const int g = layout.stage(shard), rank = layout.rank(shard);
+	const int rank = layout.rank(shard);
 	const uint32_t j = (uint32_t)allreduce_;
 	const int32_t i = step_;
 	AllreducePlan p;
@@ -53,12 +39,12 @@ AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, co
 		if (!head_rows_.empty()) {	// a partner's: its rows' best, then the shards' it is the partner of
 			AllreduceSegment b{ AllreduceSegment::How::bests };
 			b.in = r.gathers(i);
-			b.bytes.assign(b.in.size(), 8);
-			b.out = ValueName{ v_partial, (uint8_t)j, shard, i };
+			b.bytes.assign(b.in.size(), local_argmax_bytes);
+			b.out = r.partial_here(j, i);
 			p.segments.push_back(std::move(b));
 		}
 		AllreduceSegment a{ AllreduceSegment::How::add };
-		a.out = ValueName{ v_sum, (uint8_t)j, g, i };
+		a.out = r.sum_here(j, i, false);
 		a.in = r.stands_for(*a.out);
 		for (const ValueName &n : a.in) {
 			if (n.at == shard)
@@ -71,14 +57,14 @@ AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, co
 	}
 	const size_t added = bytes_ - own_;
 	AllreduceSegment a{ AllreduceSegment::How::add_slice }, s{ AllreduceSegment::How::slices };
-	a.out = ValueName{ v_sum, (uint8_t)j, g, i, (uint8_t)(rank + 1) };
+	a.out = r.sum_here(j, i, true);
 	a.in = r.stands_for(*a.out);
+	s.out = r.sum_here(j, i, false);
 	for (int k = 0; k < layout.P; k++) {
 		a.bytes.push_back(slice_of(added, rank, layout.P).size + (k == rank ? own_ : 0));
-		s.in.push_back(ValueName{ v_sum, (uint8_t)j, g, i, (uint8_t)(k + 1) });
+		s.in.push_back(ValueRoles::slice(*s.out, k));
 		s.bytes.push_back(own_ + slice_of(added, k, layout.P).size);
 	}
-	s.out = ValueName{ v_sum, (uint8_t)j, g, i };
 	a.mine = s.mine = rank;
 	p.segments.push_back(std::move(a));
 	p.segments.push_back(std::move(s));
@@ -105,7 +91,7 @@ void StepComputation::missing(const ValueStore &values, std::vector<ValueName> &
 	// What is missing of its plan's segments (plan) from the first not made: of each segment, but this node's own; a
 	// segment the compute side adds is skipped (the last: nothing more). The head's, the step's token too, which stands
 	// for its sum (Node::gather: a node of the last stage that has it runs the step without the head and makes no
-	// partial sum of it, Node::advance; those that lack it take it from such a node, or from a coordinator). What comes after
+	// partial sum of it, Node::schedule; those that lack it take it from such a node, or from a coordinator). What comes after
 	// a segment the compute side is to add is made of it on every node (the slices of the sum): waited for once nothing
 	// of that one is missing.
 	if (allreduce_ < 0)
@@ -150,10 +136,10 @@ Value StepComputation::value_made(std::vector<char> &&d, uint64_t now) const
 Value StepComputation::value_handed_on(const std::vector<char> &hidden, const RequestShape &shape, uint64_t now) const
 {
 	Value v;
-	v.data = pack_hidden(shape.M(), shape.last(), tokens_, hidden);
+	v.data = pack_hidden(shape.M(), shape.last(), tokens, hidden);
 	v.pos = pos_;
 	v.T = T_;
-	v.final = final_;
+	v.final = final;
 	v.again = again_;
 	v.mine = true;
 	v.born = now;
@@ -166,9 +152,9 @@ void StepComputation::begin(const StepJob &j, ValueStore &values)
 	step_ = j.step;
 	pos_ = j.pos;
 	T_ = j.T;
-	final_ = j.final;
+	final = j.final;
 	again_ = j.again;
-	tokens_ = j.tokens;
+	tokens = j.tokens;
 	adding_ = -1;
 	allreduces_done_ = 0;
 	head_rows_.clear();

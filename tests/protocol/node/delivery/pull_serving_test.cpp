@@ -13,7 +13,7 @@ TEST(give_by_piece)
 {
 	TestBed b(5);
 	const NodeRequest &c = b.c();
-	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });	// node 5: shard 1's, not pushed
+	b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 4, 1, 1 });	// node 5: shard 1's, not pushed
 	const ValueName a1{ v_partial, 0, 1, 0 };
 	b.io.out.clear();
 	b.n->message(++b.t, pull_from({ want(a1, PullMode::ask) }, 4, 0));
@@ -40,7 +40,7 @@ TEST(give_by_piece)
 		b.n->message(++b.t, std::move(p));
 	b.io.give_sums(*b.n, ++b.t);
 	const ValueName s{ v_sum, 0, 0, 0 };
-	CHECK(c.values.has(s) && c.values.has(a1) && c.computing.allreduces_done() == 1);
+	CHECK(c.values().has(s) && c.values().has(a1) && c.computing().allreduces_done() == 1);
 	b.io.out.clear();
 	b.t += S;
 	b.n->message(b.t, pull_from({ these }, 0, 0));
@@ -66,20 +66,21 @@ TEST(promise)
 			b.told(0, 0, false);
 			b.told(4, 4 % b.layout.S, true);
 		}
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		Node &n = *b.n;
 		const ValueName a{ v_partial, 0, 1, 0 }, far{ v_partial, 0, 1, 1 };
 		n.message(++b.t, pull_from({ want(a, how == 1 ? PullMode::say : PullMode::ask), want(far, PullMode::ask) }, 4, 0));
-		CHECK(promised_to(c, a).count(4) && promised_to(c, far).empty());
-		CHECK(pushes_by_record(n, c) == (how == 2));
+		CHECK(promised_to(d, a).count(4) && promised_to(d, far).empty());
+		CHECK(pushes_by_record(n, d) == (how == 2));
 		b.io.out.clear();
-		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, how == 3 ? std::vector<char>{ 4, 1, 1 } : std::vector<char>{ 4, 1 });
+		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, how == 3 ? std::vector<char>{ 4, 1, 1 } : std::vector<char>{ 4, 1 });
 		int values = 0;
 		for (const auto &[x, m] : b.io.out)
 			values += x == 4 && m.h.type == MsgKind::value && name_of(m.h) == a;
 		const std::vector<ValueName> said = said_to(b.io, 4);
 		const bool have = std::count(said.begin(), said.end(), ValueName{ (uint8_t)(v_partial | name_have), 0, 1, 0 }) == 1;
-		CHECK(promised_to(c, a).empty() && n.counts().promises_fulfilled == (how == 2 ? 0u : 1u));
+		CHECK(promised_to(d, a).empty() && n.counts().promises_fulfilled == (how == 2 ? 0u : 1u));
 		CHECK(values == (how == 0 ? 1 : how == 2 ? 2 : 0) && have == (how == 1 || how == 3));
 	}
 }
@@ -106,7 +107,7 @@ TEST(answer_one_relay)
 	for (bool passed : { true, false }) {
 		TestBed b(5);
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 4, 1, 1 });
 		const ValueName a1{ v_partial, 0, 1, 0 };
 		auto pull_of_4 = [&](PullMode how) {	// node 4 does not hear node 5 (heard_flag off)
 			Msg p = pull_from({ want(a1, how) }, 4, 0);
@@ -149,7 +150,7 @@ TEST(answer_one_relay)
 	{	// a pull passed on by node 1: answered back through it, in pieces, nothing straight
 		TestBed b(5);
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 4, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 4, 1, 1 });
 		const ValueName a1{ v_partial, 0, 1, 0 };
 		b.io.out.clear();
 		b.io.reliably = 0;
@@ -186,8 +187,8 @@ TEST(kv_cache_paced)
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.kv_cache.held() && can_progress(n, c) && c.computing.on());
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.kv_cache().held() && can_progress(n, c) && c.computing().on());
 	uint64_t t = 3 * S;
 	// its link up busy for 200 ms more, as it reckons: what it sent before, its partial sum of step 0 (500 KB at 20
 	// Mbit/s) to its stage, to node 5 of shard 1, the one node ready there it has heard of
@@ -198,11 +199,11 @@ TEST(kv_cache_paced)
 	r.counter = 1;
 	r.requests.push_back(RequestStatus{ 1, make_attempt(1, -1), -1, true });
 	n.message(t, record_msg(r, 5));
-	n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, std::vector<char>(500000, 1));
+	n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, std::vector<char>(500000, 1));
 	// then between steps, after step 2 (how it got there is not what this test is about): node 0, of its shard, gives it
 	// its KV cache
 	n.message(t, kv_cache_from(0, 0, make_attempt(1, -1), 2, Snapshot{ 1, 7, 3, {} }));
-	CHECK(c.kv_cache.done() == 2 && !c.computing.on());
+	CHECK(c.kv_cache().done() == 2 && !c.computing().on());
 	auto ask = [&](uint64_t at, int x, int32_t has) {
 		Msg rq = make_msg(MsgKind::kv_cache_ask, 1, (uint32_t)has, 0, 0);
 		rq.h.attempt = make_attempt(1, -1);
@@ -216,10 +217,10 @@ TEST(kv_cache_paced)
 	io.out.clear();
 	io.wakes.clear();
 	const std::vector<char> blob(30 * default_link.datagram_max, 5);
-	n.snapshot_ready(t + ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), std::vector<char>(blob));
+	n.snapshot_ready(t + ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), std::vector<char>(blob));
 	const ValueName z{ v_kv_cache, 0, 0, 2 };
 	const int b = n.link.burst_pieces(),
-		  total = (int)pieces_in(pack_snapshot(Snapshot{ c.shape.M(), c.shape.last(), c.kv_cache.n_past(), blob }).size(), default_link.datagram_max);
+		  total = (int)pieces_in(pack_snapshot(Snapshot{ c.shape().M(), c.shape().last(), c.kv_cache().n_past(), blob }).size(), default_link.datagram_max);
 	// nothing of it yet: word to node 8 that it is in flight, until its first pieces have left the link (as many as
 	// a millisecond of it takes: node 8 asks the rest at its own pace); they wait for the link, free when the node asked
 	// to be woken

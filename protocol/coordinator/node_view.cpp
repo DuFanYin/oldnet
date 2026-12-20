@@ -5,7 +5,7 @@
 
 namespace protocol {
 
-const RequestStatus *said(const NodeRecord &r, uint32_t request_id)
+const RequestStatus *status_in(const NodeRecord &r, uint32_t request_id)
 {
 	for (const RequestStatus &s : r.requests)
 		if (s.request_id == request_id)
@@ -131,8 +131,8 @@ bool PollSchedule::period_due(uint64_t now)
 
 void PollSchedule::next(uint64_t now)
 {
-	poll_no_++;
-	polled[poll_no_ % polls_kept] = now;
+	poll_number_++;
+	polled[poll_number_ % polls_kept] = now;
 }
 
 // backoff_max: a failed node is polled, and asked of, every 2, 4, 8 ... periods up to backoff_max (0: every period), the
@@ -147,17 +147,17 @@ std::vector<char> PollSchedule::due(const NodeView &nodes, uint64_t now)
 		} else {
 			if (poll_gap[n] < 2) {
 				poll_gap[n] = 2;
-				poll_due[n] = poll_no_;
+				poll_due[n] = poll_number_;
 			}
-			d[n] = poll_no_ >= poll_due[n];
+			d[n] = poll_number_ >= poll_due[n];
 			if (d[n]) {
-				poll_due[n] = poll_no_ + poll_gap[n];
+				poll_due[n] = poll_number_ + poll_gap[n];
 				poll_gap[n] = std::min<uint32_t>(2 * poll_gap[n], (uint32_t)std::max(set.backoff_max, 2));
 			}
 			d[n] = d[n] || probe_now[n];
 		}
 		if (d[n])
-			last_probe[n] = poll_no_;
+			last_probe[n] = poll_number_;
 	}
 	return d;
 }

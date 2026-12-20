@@ -1,4 +1,4 @@
-// Getting there (transport.h). Every message leaves through to(): to one endpoint, saying whether this node hears it;
+// Delivery: the transport (transport.h). Every message leaves through to(): to one endpoint, saying whether this node hears it;
 // a question also through third nodes when this node has not heard from the one it asks, or that one has not said it
 // hears this node (relay.h), and an answer back the way its question came (answer); one passed on to another node
 // through this one (relay_msg). A value larger than a datagram goes in pieces (pieces.h), to a node alone with its
@@ -14,13 +14,13 @@
 
 namespace protocol {
 
-Msg Transport::msg(MsgKind k, uint32_t req, uint64_t attempt, uint16_t coordinator_age) const
+Msg Transport::msg(MsgKind k, const RequestTag &tag) const
 {
-	Msg m = make_msg(k, req, 0, 0, 0);
-	m.h.attempt = attempt;
+	Msg m = make_msg(k, tag.request_id, 0, 0, 0);
+	m.h.attempt = tag.attempt;
 	m.h.src = id;
 	m.h.from = shard;
-	m.h.age = coordinator_age;
+	m.h.age = tag.coordinator_age;
 	return m;
 }
 
@@ -36,7 +36,7 @@ void Transport::to(int n, Msg &&m, bool reliable)
 	if (n == id || n < 0)
 		return;
 	m.h.src = id;
-	set_heard(m.h, hears(n));
+	set_heard(m.h, contacts.hears(n, clock.now()));
 	contacts.sent_to(n, now);
 	up.sent(now, m.data.size());
 	// a MsgKind::relay of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
@@ -54,13 +54,6 @@ int Transport::relay_for(int n)
 {
 	const std::vector<int> v = relays(n, 1);
 	return v.empty() ? -1 : v[0];
-}
-
-// endpoint n heard from directly within the last two poll periods
-bool Transport::hears(int n) const
-{
-	const uint64_t now = clock.now();
-	return contacts.hears(n, now);
 }
 
 // the nodes to ask through: up to `most` of those heard lately, those known to hear n first (relays_to). n is a
@@ -151,21 +144,12 @@ bool Transport::relay_msg(Msg &m, Msg &inner)
 	return relay_unwrap(m, inner);
 }
 
-// A value to node x in pieces (those w wants, when given; one datagram when it fits), each as Transport::to
-// sends a datagram; the bytes of data sent
-size_t Transport::send_pieces(int x, const Msg &m, const PullItem *w, size_t *pieces)
-{
-	PieceRun r = PieceRun::of(m.h, m.data, (size_t)link.datagram_max);
-	r.w = w;
-	return send_run(x, r, pieces);
-}
-
 // A value's datagrams (r) to node x, as send_these sends them (from this node, saying whether it hears x), read in
 // place; the bytes of data sent (and how many datagrams: pieces)
 size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
 {
 	const uint64_t now = clock.now();
-	const bool heard = hears(x);
+	const bool heard = contacts.hears(x, clock.now());	// heard from directly within the last two poll periods
 	if (layout.is_node(x))
 		contacts.sent_to(x, now);
 	r.h.src = id;
@@ -185,7 +169,7 @@ size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
 size_t Transport::send_these(int x, std::vector<Msg> &&ps)
 {
 	const uint64_t now = clock.now();
-	const bool heard = hears(x);
+	const bool heard = contacts.hears(x, clock.now());	// heard from directly within the last two poll periods
 	if (layout.is_node(x))
 		contacts.sent_to(x, now);
 	size_t bytes = 0;
@@ -204,7 +188,7 @@ size_t Transport::send_these(int x, std::vector<Msg> &&ps)
 // straight is (Pull). The bytes of data sent.
 size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 {
-	const bool heard = hears(x);
+	const bool heard = contacts.hears(x, clock.now());	// heard from directly within the last two poll periods
 	size_t bytes = 0;
 	for (Msg p : ps) {
 		p.h.src = id;
@@ -218,7 +202,7 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 // In flight: a checkpoint or a KV cache to node x (g), after everything that waits for this node's link up (a
 // pushed copy, Where: behind all but the copies begun after it, Uplink::add): its pieces that w wants, or
 // unasked (w none: a push, a KV cache given, the answer to a pull of the whole) its first ones, as many as a millisecond
-// of this node's link takes (burst_pieces): x asks the rest at its own pace (BulkPulling::ask_pieces). Straight to x; each reliably
+// of this node's link takes (burst_pieces): x asks the rest at its own pace (BulkPacing::ask_pieces). Straight to x; each reliably
 // through the node a pull came through (as any answer given at once goes: answer; the node passes them on in its own
 // paced lane, relay_msg); an answer also through others when x is not heard directly, but not a pushed copy: no one asked for it. Of a message of header h and `data`, only the bytes of the pieces sent copied. A piece w
 // wants that waits here still for x is not queued again (waiting: one did): x asked again only because nothing came

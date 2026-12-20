@@ -107,7 +107,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	if (base.chunks && !given("loss"))
 		o.net.loss = p_ls < 0.5 ? loss : 0;
 	// half the seeds with every all-reduce that can go in slices in slices, whatever they save (the small shape's
-	// would not: Node's allreduce_in_slices), so that their pushes, pulls and questions meet the faults too
+	// would not: AllreduceForms), so that their pushes, pulls and questions meet the faults too
 	// (drawn apart, as the storage)
 	Rng sc(mix64((uint64_t)seed, 0x7363));
 	if (!given("set slices_save_ms") && sc.uniform() < 0.5)

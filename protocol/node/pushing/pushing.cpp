@@ -21,13 +21,13 @@ namespace protocol {
 // Whom this node pushes a value it made to, of the nodes that take it (takers): those the groups say it pushes
 // to (grouped), then those a late pull showed it must push to (late, for two poll periods), or, most of the takers
 // being among them, every taker
-Pushing::Targets Pushing::targets(const NodeRequest &c, const std::vector<int> &takers, std::vector<int> grouped)
+Pushing::Targets Pushing::targets(uint32_t request_id, const std::vector<int> &takers, std::vector<int> grouped)
 {
 	const uint64_t now = node.now();
 	Targets p;
 	p.to = std::move(grouped);
 	p.grouped = p.to.size();
-	std::vector<int> shown = late[c.id].pushed_to(takers, now);
+	std::vector<int> shown = late[request_id].pushed_to(takers, now);
 	if (!takers.empty() && 2 * shown.size() > takers.size()) {
 		counts.pushed_late_all++;
 		shown = takers;
@@ -43,8 +43,9 @@ Pushing::Targets Pushing::targets(const NodeRequest &c, const std::vector<int> &
 // sum, to the stage; the sum whole, to its shard's hot standbys; the head's partial sum of a stage before the last, to
 // its stage's partner; what the stage hands on, to the nodes of this rank in the next stage; the last stage's input to
 // the head, to each stage this shard is the partner of (route).
-void Pushing::push(NodeRequest &c, const ValueName &n, const Value &v)
+void Pushing::push(RequestDelivery &d, const ValueName &n, const Value &v)
 {
+	const NodeRequest &c = d.request;
 	if (!node.set.pushing)
 		return;
 	const uint64_t now = node.now();
@@ -58,14 +59,14 @@ void Pushing::push(NodeRequest &c, const ValueName &n, const Value &v)
 				if (node.layout.shard(t, k) != node.shard)
 					for (int x : node.directory.ready_on(node.layout.shard(t, k)))
 						takers.push_back(x);
-	TensorParallelGroups g = groups(c);
+	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
 	std::vector<int> grouped, times;
 	for (int x : takers)
 		if (const int k = g.sends(node.id, n, x); k > 0) {
 			grouped.push_back(x);
 			times.push_back(k);
 		}
-	const Targets how = targets(c, takers, std::move(grouped));
+	const Targets how = targets(c.id(), takers, std::move(grouped));
 	const MsgHeader h = value_msg_header(c, n, v, node, transport);
 	std::vector<InTurn> in_turn;
 	for (size_t i = 0; i < how.to.size(); i++)
@@ -79,26 +80,26 @@ void Pushing::push(NodeRequest &c, const ValueName &n, const Value &v)
 		return;
 	send_in_turn(in_turn);
 	for (const InTurn &i : in_turn)
-		c.values.push_went(n, i.to, transport.up.free_at());
-	c.values.push_leaves(n, transport.up.free_at());
+		d.sent.push_went(n, v, i.to, transport.up.free_at());
+	d.sent.push_leaves(n, v, transport.up.free_at());
 }
 
 // An all-reduce's partial sum in slices: each slice to the nodes of the shard of its rank (this node's own rank's it
 // adds itself), as the groups say and to the late, all in turn
-void Pushing::push_slices(NodeRequest &c, uint32_t allreduce, int32_t step)
+void Pushing::push_slices(RequestDelivery &d, uint32_t allreduce, int32_t step)
 {
+	const NodeRequest &c = d.request;
 	if (!node.set.pushing)
 		return;
 	const uint64_t now = node.now();
-	const int g = node.layout.stage(node.shard), k = node.layout.rank(node.shard);
-	TensorParallelGroups gr = groups(c);
+	const int g = node.layout.stage(node.shard);
+	const ValueRoles r = node.roles();
+	TensorParallelGroups gr(d, records_for_pushing(d.request.id()), node, link);
 	std::vector<MsgHeader> hs(node.layout.P);	// each slice's header; its bytes the kept slice's, sent in place
 	std::vector<InTurn> to;
-	std::vector<int> of;	// each one's slice
-	for (int s = 0; s < node.layout.P; s++) {
-		if (s == k)
-			continue;
-		const ValueName n{ v_partial, (uint8_t)allreduce, node.shard, step, (uint8_t)(s + 1) };
+	std::vector<ValueName> of;	// each one's slice
+	for (const ValueName &n : r.pushed_slices(r.partial_here(allreduce, step))) {
+		const int s = ValueRoles::slice_rank(n);
 		const std::vector<int> &takers = node.directory.ready_on(node.layout.shard(g, s));
 		std::vector<int> grouped, times;
 		for (int x : takers)
@@ -106,23 +107,23 @@ void Pushing::push_slices(NodeRequest &c, uint32_t allreduce, int32_t step)
 				grouped.push_back(x);
 				times.push_back(t);
 			}
-		const Targets how = targets(c, takers, std::move(grouped));
-		const Value &v = c.values.at(n);
+		const Targets how = targets(c.id(), takers, std::move(grouped));
+		const Value &v = c.values().at(n);
 		hs[s] = value_msg_header(c, n, v, node, transport);
 		for (size_t i = 0; i < how.to.size(); i++)
 			if (node.contacts.alive(how.to[i], now)) {
 				const int again = i < how.grouped ? times[i] - 1 : 0;
 				to.push_back({ how.to[i], &hs[s], &v.data, again });
-				of.push_back(s);
+				of.push_back(n);
 				for (int t = 0; t <= again; t++)
 					count_push(i >= how.grouped, v.data.size());
 			}
 	}
 	send_in_turn(to);
 	for (size_t i = 0; i < to.size(); i++) {
-		const ValueName n{ v_partial, (uint8_t)allreduce, node.shard, step, (uint8_t)(of[i] + 1) };
-		c.values.push_went(n, to[i].to, transport.up.free_at());
-		c.values.push_leaves(n, transport.up.free_at());
+		const Value &v = c.values().at(of[i]);
+		d.sent.push_went(of[i], v, to[i].to, transport.up.free_at());
+		d.sent.push_leaves(of[i], v, transport.up.free_at());
 	}
 }
 
@@ -130,14 +131,15 @@ void Pushing::push_slices(NodeRequest &c, uint32_t allreduce, int32_t step)
 // the pool of each shard of the last stage and of stage 0 tells the request's coordinators. To the late too (pushing).
 // Only by a node ready on a shard: one off it (gone to another, or to a coordinator's role) holds the tokens it heard
 // of, and pushes none.
-std::vector<int> Pushing::push_token(NodeRequest &c, int32_t step)
+std::vector<int> Pushing::push_token(RequestDelivery &d, int32_t step)
 {
+	const NodeRequest &c = d.request;
 	const uint64_t now = node.now();
-	const HeldToken *y = c.values.token(step);
+	const HeldToken *y = c.values().token(step);
 	const int32_t q = node.ready ? node.shard : -1;
 	if (!y || !node.set.pushing || q < 0)
 		return {};
-	TensorParallelGroups g = groups(c);
+	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
 	const ValueName t{ v_token, 0, 0, step };
 	std::vector<int> takers, grouped, times;
 	if (node.layout.last_stage(q) && node.layout.G > 1)
@@ -150,14 +152,14 @@ std::vector<int> Pushing::push_token(NodeRequest &c, int32_t step)
 		}
 	if ((node.layout.last_stage(q) || node.layout.first_stage(q)) && y->token != no_token) {
 		const std::vector<int> p = g.pool(q);
-		for (int cl : c.coordinators.heard_within(now, ms_ns(node.set.failure_timeout_ms))) {
+		for (int cl : c.heard.coordinators.heard_within(now, ms_ns(node.set.failure_timeout_ms))) {
 			takers.push_back(cl);
 			if (!p.empty() && p[0] == node.id)
 				grouped.push_back(cl);
 		}
 	}
 	const size_t to_stage0 = times.size();	// those first: the coordinators' are sent once
-	const Targets how = targets(c, takers, std::move(grouped));
+	const Targets how = targets(c.id(), takers, std::move(grouped));
 	const Msg m = token_msg(c, step, *y, node, transport);
 	std::vector<int> out, again;	// one datagram: no parity; its copies again after the rest (send_in_turn)
 	for (size_t i = 0; i < how.to.size(); i++) {
@@ -278,13 +280,15 @@ void Pushing::send_in_turn(const std::vector<InTurn> &to)
 // known to have. That node (which has it), or -1. Passed: something it made after t came from it (made_by), or it said
 // straight that it has t, none of it in flight from it (said_has): it says so only once its push of t here has left
 // its link up, and its datagrams to this node keep their order, so what came of t came before its answer.
-int Pushing::missed(const NodeRequest &c, const ValueName &t) const
+int Pushing::missed(uint32_t request_id, const ValueName &t) const
 {
-	const PiecePull *f = c.values.piece_pull(t);
+	const RequestDelivery &d = requests.at(request_id);
+	const NodeRequest &c = d.request;
+	const PiecePull *f = d.receiving.piece_pull(t);
 	const int pulled = f ? f->node : -1;
-	auto sent_all = [&](int x) { return x != pulled && (c.arrivals.passed(x, t, node.directory, node.roles()) || c.values.said_has(t, x)); };
+	auto sent_all = [&](int x) { return x != pulled && (d.arrivals.passed(x, t, node.directory, node.roles()) || c.heard.answers.said_has(t, x)); };
 	int by = -1;
-	if (const IncomingValue *k = c.values.incoming_of(t)) {
+	if (const IncomingValue *k = d.receiving.incoming_of(t)) {
 		if (k->from.empty())
 			return -1;
 		for (const auto &[x, h] : k->from)
@@ -293,7 +297,7 @@ int Pushing::missed(const NodeRequest &c, const ValueName &t) const
 		by = k->from.begin()->first;
 	}
 	if (node.set.pushing)
-		for (int x : groups(c).sources(t, node.id)) {
+		for (int x : TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).sources(t, node.id)) {
 			if (!sent_all(x))
 				return -1;
 			if (by < 0)
@@ -307,36 +311,46 @@ int Pushing::missed(const NodeRequest &c, const ValueName &t) const
 // and comes after the last; what is still missing once it came is pulled then. Waited for while it can be in flight:
 // until missing_timeout_ms after a piece of the value last came, or after the time its sender said all of it would have
 // left its link up (in turn). None with Settings::parity off.
-bool Pushing::repair_coming(const NodeRequest &c, const ValueName &t, const IncomingValue &k) const
+bool Pushing::repair_coming(uint32_t request_id, const ValueName &t, const IncomingValue &k) const
 {
+	const RequestDelivery &d = requests.at(request_id);
 	if (!node.set.pushing || !node.set.parity || !k.parity.empty() || k.from.size() != 1 ||
 	    node.clock.reached(std::max(k.last, k.until) + ms_ns(node.set.missing_timeout_ms)))
 		return false;
 	const int x = k.from.begin()->first;
-	const PiecePull *pf = c.values.piece_pull(t);
-	return (!pf || pf->node != x) && groups(c).pushes(x, t, node.id);
+	const PiecePull *pf = d.receiving.piece_pull(t);
+	return (!pf || pf->node != x) && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).pushes(x, t, node.id);
 }
 
-bool Pushing::busy(const NodeRequest &c, int x) const
+bool Pushing::busy(uint32_t request_id, int x) const
 {
-	return node.set.pushing && groups(c).busy(x);
+	const RequestDelivery &d = requests.at(request_id);
+	return node.set.pushing && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).busy(x);
 }
 
 // Pushes::sum_comes: this node a hot standby, a node of its shard in a group pushes the sum here (pushing_nodes.h)
-bool Pushing::sum_comes(const NodeRequest &c, const ValueName &s) const
+bool Pushing::sum_comes(uint32_t request_id, const ValueName &s) const
 {
-	return node.set.pushing && !groups(c).sources(s, node.id).empty();
+	const RequestDelivery &d = requests.at(request_id);
+	return node.set.pushing && !TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).sources(s, node.id).empty();
 }
 
-void Pushing::request_over(const NodeRequest &c)
+const RecordsForPushing &Pushing::records_for_pushing(uint32_t request_id) const
 {
-	if (auto it = late.find(c.id); it != late.end())
+	static const RecordsForPushing none;
+	auto it = records_for_pushing_.find(request_id);
+	return it == records_for_pushing_.end() ? none : it->second;
+}
+
+void Pushing::tells(const RequestDelivery &d)
+{
+	records_for_pushing_[d.request.id()].own = for_pushing_now(d, node);
+}
+
+void Pushing::request_over(uint32_t request_id)
+{
+	if (auto it = late.find(request_id); it != late.end())
 		it->second.clear();
-}
-
-int32_t Pushing::to_say(const NodeRequest &c) const
-{
-	return said_for_pushing(c, node);
 }
 
 // The evidence for pushing to the late: a value this node made (born: when it had it, or its push left), pulled by node
@@ -346,27 +360,29 @@ int32_t Pushing::to_say(const NodeRequest &c) const
 // it too for the next two poll periods, unless its own push went to src (sent_to; a token: by the groups, to a
 // coordinator from the first of its shard's pool): pushing again would not reach it better. One that began to wait
 // later (it came to the value after it was pushed, or did not take it then) shows nothing of the pushes.
-void Pushing::pulled(const NodeRequest &c, int src, const ValueName &n, int32_t waited_ms)
+void Pushing::pulled(uint32_t request_id, int src, const ValueName &n, int32_t waited_ms)
 {
+	const RequestDelivery &d = requests.at(request_id);
+	const NodeRequest &c = d.request;
 	const uint64_t now = node.now();
-	const Value *v = n.kind == v_token ? nullptr : &c.values.at(n);
-	const uint64_t born = v ? std::max(v->born, v->destinations.out()) : c.values.token(n.step)->born;
+	const Value *v = n.kind == v_token ? nullptr : &c.values().at(n);
+	const uint64_t born = v ? std::max(v->born, d.sent.of(n, *v).out()) : c.values().token(n.step)->born;
 	const size_t bytes = v ? v->data.size() : sizeof(int32_t);	// a token: its 4 bytes
 	if (node.roles().waited_when_asked(n))
 		waited_ms = -1;
 	const uint64_t due = born + ms_ns(node.set.trip_ms) + (uint64_t)((double)bytes * 8e3 / node.set.trip_mbit);
 	auto token_pushed = [&] {
-		TensorParallelGroups g = groups(c);
+		TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
 		if (node.layout.is_node(src))
 			return g.pushes(node.id, n, src);
 		const std::vector<int> p = g.pool(node.ready ? node.shard : -1);
 		return !p.empty() && p[0] == node.id;
 	};
-	if (now <= due || (v ? v->destinations.pushed_to(src) : token_pushed()))
+	if (now <= due || (v ? d.sent.of(n, *v).pushed_to(src) : token_pushed()))
 		return;
 	if (waited_ms >= 0 && now - std::min<uint64_t>(now, (uint64_t)waited_ms * 1000000) > due)
 		return;
-	counts.shown_late += late[c.id].late(src, now, now + 2 * ms_ns(node.set.poll_ms));
+	counts.shown_late += late[c.id()].late(src, now, now + 2 * ms_ns(node.set.poll_ms));
 }
 
 }	// namespace protocol

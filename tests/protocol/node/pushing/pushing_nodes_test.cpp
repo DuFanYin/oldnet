@@ -25,7 +25,7 @@ TEST(groups_complete)
 {
 	TestBed b(1, 4);
 	tell_all(b);
-	TensorParallelGroups g = groups_of(*b.n, b.c());
+	TensorParallelGroups g = groups_of(*b.n, b.d());
 	for (int q = 0; q < 8; q++)
 		CHECK(g.pool(q) == (std::vector<int>{ q, q + 8 }));
 	CHECK(g.pool(-1).empty() && g.pool(8).empty());	// no shard (a node off its shard asks of -1)
@@ -48,7 +48,7 @@ TEST(groups_quarter_killed)
 {
 	TestBed b(1, 4);
 	tell_all(b, { 8, 2, 13, 7 });
-	TensorParallelGroups g = groups_of(*b.n, b.c());
+	TensorParallelGroups g = groups_of(*b.n, b.d());
 	CHECK(g.pool(0) == std::vector<int>{ 0 } && g.pool(1) == std::vector<int>{ 1 } && g.pool(2) == std::vector<int>{ 10 } &&
 	      g.pool(3) == std::vector<int>{ 3 } && g.pool(5) == std::vector<int>{ 5 } && g.pool(6) == std::vector<int>{ 6 });
 	const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 }, sum{ v_sum, 0, 0, 0 }, tok{ v_token, 0, 0, 0 };
@@ -67,7 +67,7 @@ TEST(groups_half_killed)
 {
 	TestBed b(1, 4);
 	tell_all(b, { 0, 9, 2, 3, 4, 13, 6, 15 });
-	TensorParallelGroups g = groups_of(*b.n, b.c());
+	TensorParallelGroups g = groups_of(*b.n, b.d());
 	const std::vector<int> stage0{ 8, 1, 10, 11 };
 	for (int r = 0; r < 4; r++) {
 		CHECK(g.pool(r) == std::vector<int>{ stage0[r] });
@@ -90,10 +90,10 @@ TEST(groups_moment_disagree)
 		if (x != 2)
 			two.told(x, x % 8, true);
 	const ValueName a1{ v_partial, 0, 1, 0 };
-	CHECK(groups_of(*one.n, one.c()).sources(a1, 10).empty() && groups_of(*two.n, two.c()).sources(a1, 10) == std::vector<int>{ 9 });
-	CHECK(groups_of(*one.n, one.c()).sources(a1, 2) == std::vector<int>{ 1 } && groups_of(*two.n, two.c()).sources(a1, 2) == std::vector<int>{ 1 });
+	CHECK(groups_of(*one.n, one.d()).sources(a1, 10).empty() && groups_of(*two.n, two.d()).sources(a1, 10) == std::vector<int>{ 9 });
+	CHECK(groups_of(*one.n, one.d()).sources(a1, 2) == std::vector<int>{ 1 } && groups_of(*two.n, two.d()).sources(a1, 2) == std::vector<int>{ 1 });
 	two.told(0, 0, false);
-	CHECK(groups_of(*two.n, two.c()).sources(a1, 10).empty() && groups_of(*two.n, two.c()).pool(0) == groups_of(*one.n, one.c()).pool(0));
+	CHECK(groups_of(*two.n, two.d()).sources(a1, 10).empty() && groups_of(*two.n, two.d()).pool(0) == groups_of(*one.n, one.d()).pool(0));
 }
 
 // The order of a shard's nodes, by the evidence: the candidates not behind, then those behind, then the rest. Behind:
@@ -102,9 +102,10 @@ TEST(groups_moment_disagree)
 TEST(order_by_lateness)
 {
 	TestBed b(4, 2, { 70, 71, 72, 73, 74 });	// nodes 0, 1 and 5 told it can progress; the tokens of steps 0 .. 4 had
-	const NodeRequest &c = b.c();
+	const RequestDelivery &d = b.d();
+	const NodeRequest &c = d.request;
 	Node &n = *b.n;
-	auto order = [&](int q) { return groups_of(n, c).pool(q); };
+	auto order = [&](int q) { return groups_of(n, d).pool(q); };
 	CHECK(order(0) == (std::vector<int>{ 0, 4 }) && order(1) == (std::vector<int>{ 1, 5 }));
 	b.told(1, 1, true, 1, false, 300);	// node 1 told it is 300 ms late: after node 5
 	CHECK(order(1) == (std::vector<int>{ 5, 1 }));
@@ -119,11 +120,11 @@ TEST(order_by_lateness)
 	// of this node's shard: node 0 did step 1 300 ms before this node; this node counts by what it told, from its poll
 	// period on, as node 0 and the takers do
 	b.step_to(1);
-	b.t = c.kv_cache.done_at(1) + ms_ns(400) - 1;
+	b.t = c.kv_cache().done_at(1) + ms_ns(400) - 1;
 	b.told(0, 0, true, 1, false, 0, 700);
-	CHECK(lateness(n, c) == 300 && c.kv_cache.for_pushing() == 0 && order(0) == (std::vector<int>{ 0, 4 }));
+	CHECK(lateness(n, c) == 300 && n.pushing().records_for_pushing(c.id()).own == 0 && order(0) == (std::vector<int>{ 0, 4 }));
 	n.tick(b.t + ms_ns(b.set.poll_ms));
-	CHECK(c.kv_cache.for_pushing() == 300 && order(0) == (std::vector<int>{ 0, 4 }));
+	CHECK(n.pushing().records_for_pushing(c.id()).own == 300 && order(0) == (std::vector<int>{ 0, 4 }));
 	b.told(0, 0, true, 1, false, 500);	// node 0 later still: this node first
 	CHECK(order(0) == (std::vector<int>{ 4, 0 }));
 	b.told(0, 0, false);	// node 0's KV cache unable to progress: not a candidate
@@ -138,11 +139,12 @@ TEST(order_by_lateness)
 TEST(lateness_by_step_times)
 {
 	TestBed b(4, 2, { 70, 71, 72, 73, 74, 75 });	// node 0 the other node of this node's shard
-	const NodeRequest &c = b.c();
+	const RequestDelivery &d = b.d();
+	const NodeRequest &c = d.request;
 	Node &n = *b.n;
 	CHECK(lateness(n, c) == 0);
 	b.step_to(1);
-	b.t = c.kv_cache.done_at(1) + ms_ns(400) - 1;
+	b.t = c.kv_cache().done_at(1) + ms_ns(400) - 1;
 	b.told(0, 0, true, 1, false, 0, 700);	// node 0 did step 1 300 ms before this node
 	CHECK(lateness(n, c) == 300);
 	b.told(0, 0, false, 1, false, 0, 700);	// unable to progress: not counted
@@ -152,20 +154,20 @@ TEST(lateness_by_step_times)
 	CHECK(lateness(n, c) == 50);
 	b.t = at + ms_ns(20) - 2;
 	b.step_to(3);	// steps 2 and 3: step 3 70 ms after node 0
-	CHECK(c.kv_cache.done_at(3) == at + ms_ns(20) && lateness(n, c) == 70);
+	CHECK(c.kv_cache().done_at(3) == at + ms_ns(20) && lateness(n, c) == 70);
 	b.told(0, 0, true, 3, false, 0, 0);	// node 0 did step 3 after this node: not late
 	CHECK(lateness(n, c) == 0);
 	b.step_to(5);
 	b.told(0, 0, true, 1, false, 0, 0);	// step 1, four before this node's: its time not kept, not late
-	CHECK(c.kv_cache.done_at(1) == 0 && lateness(n, c) == 0);
+	CHECK(c.kv_cache().done_at(1) == 0 && lateness(n, c) == 0);
 	b.t = at + ms_ns(100) - 1;
 	b.told(0, 0, true, 3, false, 0, 700);	// step 3 600 ms before node 0 told it: 620 before this node did it
-	CHECK(lateness(n, c) == 620 && c.kv_cache.for_pushing() == 0);
+	CHECK(lateness(n, c) == 620 && n.pushing().records_for_pushing(c.id()).own == 0);
 	b.io.out.clear();
 	n.tick(b.t + ms_ns(b.set.poll_ms));	// told at its poll period
 	const std::vector<RequestStatus> s = told_status(b.io, 0);
-	CHECK(c.kv_cache.for_pushing() == 620 && s.size() == 1 && s[0].for_pushing == 620 && s[0].done == 5 &&
-	      s[0].done_ago_ms == (int32_t)((n.clock().now() - c.kv_cache.done_at(5)) / 1000000));
+	CHECK(n.pushing().records_for_pushing(c.id()).own == 620 && s.size() == 1 && s[0].for_pushing == 620 && s[0].done == 5 &&
+	      s[0].done_ago_ms == (int32_t)((n.clock().now() - c.kv_cache().done_at(5)) / 1000000));
 }
 
 // The order of a shard's nodes by the evidence of who is catching up: a node catching up (it took a KV cache) is
@@ -185,39 +187,40 @@ TEST(order_by_evidence)
 	using V = std::vector<int>;
 	{	// node 0, the lowest-numbered of shard 0, and node 4 (this node)
 		TestBed b;
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		Node &n = *b.n;
-		auto order = [&] { return groups_of(n, c).pool(0); };
+		auto order = [&] { return groups_of(n, d).pool(0); };
 		CHECK(order() == V({ 0, 4 }));
 		Msg q = make_msg(MsgKind::kv_cache_ask, 1, (uint32_t)no_step, 0, 0);	// node 0 asks its shard for a KV cache
 		q.h.src = 0;
 		q.h.from = 0;
 		q.h.attempt = make_attempt(1, -1);
 		n.message(++b.t, std::move(q));
-		CHECK(catching_up(n, c, 0) && order() == V({ 4, 0 }));
+		CHECK(catching_up(n, d, 0) && order() == V({ 4, 0 }));
 		b.told(0, 0, true, -1, true);	// its record says so
-		CHECK(catching_up(n, c, 0) && order() == V({ 4, 0 }));
+		CHECK(catching_up(n, d, 0) && order() == V({ 4, 0 }));
 		b.told(0, 0, true);		// caught up
-		CHECK(!catching_up(n, c, 0) && order() == V({ 0, 4 }));
+		CHECK(!catching_up(n, d, 0) && order() == V({ 0, 4 }));
 		b.io.out.clear();
 		// this node takes node 0's KV cache: its record told at once; behind node 0
 		n.message(++b.t, kv_cache_from(0, 0, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {} }));
-		CHECK(c.kv_cache.done() == 0 && n.counts().catch_ups == 1);
+		CHECK(c.kv_cache().done() == 0 && n.counts().catch_ups == 1);
 		CHECK(told_catching(b.io, 0) == std::vector<bool>{ true });
-		CHECK(order() == V({ 0, 4 }) && catching_up(n, c, 4));
+		CHECK(order() == V({ 0, 4 }) && catching_up(n, d, 4));
 		b.io.out.clear();
 		n.message(++b.t, kv_cache_from(0, 0, make_attempt(1, -1), 1, Snapshot{ 1, 7, 2, {} }));	// catching up already: nothing told again
-		CHECK(c.kv_cache.done() == 1 && n.counts().catch_ups == 1 && told_catching(b.io, 0).empty());
+		CHECK(c.kv_cache().done() == 1 && n.counts().catch_ups == 1 && told_catching(b.io, 0).empty());
 		b.told(0, 0, true, 1, true);	// both catching up, at one step: both behind, by number
-		CHECK(order() == V({ 0, 4 }) && catching_up(n, c, 0));
+		CHECK(order() == V({ 0, 4 }) && catching_up(n, d, 0));
 	}
 	{	// node 0's record not renewed for two and a half poll periods (it missed its periodic record twice: killed, cut,
 		// stopped): no longer a candidate, for this node and for those that ask who pushes alike; renewed, it is again
 		// (shard 1's records not renewed either: no complete group, a shard's candidates push)
 		TestBed b;
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
 		Node &n = *b.n;
-		auto order = [&] { return groups_of(n, c).pool(0); };
+		auto order = [&] { return groups_of(n, d).pool(0); };
 		b.told(0, 0, true);
 		const uint64_t t0 = b.t, p = ms_ns(b.set.poll_ms);
 		n.tick(t0 + 5 * p / 2);
@@ -233,12 +236,13 @@ TEST(order_by_evidence)
 		// it takes a KV cache: catching up; step 1's input pulled whole does not end it; step 2's input pushed does,
 		// and it counts itself behind until its next record says so
 		TestBed b(6);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		Node &n = *b.n;
 		b.told(2, 2, true);
 		auto hidden = [&](int32_t step, int32_t pos, int src) {
 			std::vector<char> d(14, 1);
-			const int32_t shape[2] = { c.shape.M(), c.shape.last() };
+			const int32_t shape[2] = { c.shape().M(), c.shape().last() };
 			memcpy(d.data(), shape, 8);
 			Msg v = value_from(ValueName{ v_hidden, 0, 0, step }, d, src);
 			v.h.pos = pos;
@@ -246,30 +250,30 @@ TEST(order_by_evidence)
 			return v;
 		};
 		const ValueName h0{ v_hidden, 0, 0, 0 };
-		CHECK(!c.computing.on() && std::count(c.wait.values().begin(), c.wait.values().end(), h0) == 1);
+		CHECK(!c.computing().on() && std::count(c.wait().values().begin(), c.wait().values().end(), h0) == 1);
 		b.io.out.clear();
 		b.said(2, { h0 }, name_have, 1);	// pulled at once: no other answer is awaited
 		const auto p = pulls_of(b.io);
-		CHECK(p.size() == 1 && p[0].first == 2 && p[0].second[0].how == PullMode::all && !c.kv_cache.catching_up());
+		CHECK(p.size() == 1 && p[0].first == 2 && p[0].second[0].how == PullMode::all && !d.catching.catching_up());
 		b.io.out.clear();
 		for (const Msg &v : datagrams(hidden(0, 0, 2), 2))
 			n.message(++b.t, Msg(v));
-		CHECK(c.computing.on() && c.computing.step() == 0 && !c.kv_cache.catching_up() && n.counts().catch_ups == 0);
-		CHECK(told_catching(b.io, 2).empty() && !catching_up(n, c, 6));
+		CHECK(c.computing().on() && c.computing().step() == 0 && !d.catching.catching_up() && n.counts().catch_ups == 0);
+		CHECK(told_catching(b.io, 2).empty() && !catching_up(n, d, 6));
 		auto done = [&](int32_t step, int32_t token) {
 			StepResult d;
 			d.has_token = true;
 			d.token = token;
-			n.done(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), step, std::move(d));
+			n.done(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), step, std::move(d));
 		};
 		b.io.out.clear();
 		n.message(++b.t, kv_cache_from(2, 2, make_attempt(1, -1), 0, Snapshot{ 1, 7, 1, {} }));	// it takes node 2's KV cache
 		// after step 0, the one it computes: its record told at once
-		CHECK(c.kv_cache.done() == 0 && !c.computing.on());
-		CHECK(c.kv_cache.catching_up() && n.counts().catch_ups == 1 && told_catching(b.io, 2) == std::vector<bool>{ true });
-		CHECK(catching_up(n, c, 6));
+		CHECK(c.kv_cache().done() == 0 && !c.computing().on());
+		CHECK(d.catching.catching_up() && n.counts().catch_ups == 1 && told_catching(b.io, 2) == std::vector<bool>{ true });
+		CHECK(catching_up(n, d, 6));
 		const ValueName h1{ v_hidden, 0, 0, 1 };
-		CHECK(!c.computing.on() && std::count(c.wait.values().begin(), c.wait.values().end(), h1) == 1);
+		CHECK(!c.computing().on() && std::count(c.wait().values().begin(), c.wait().values().end(), h1) == 1);
 		b.said(2, { h1 }, name_have, 1);
 		b.io.out.clear();
 		b.t += ms_ns(b.set.missing_timeout_ms);	// nothing has come since step 0's input came
@@ -278,19 +282,19 @@ TEST(order_by_evidence)
 		CHECK(p1.size() == 1 && p1[0].first == 2 && p1[0].second[0].how == PullMode::all);
 		for (const Msg &v : datagrams(hidden(1, 1, 2), 2))	// step 1's input, pulled whole: still catching up
 			n.message(++b.t, Msg(v));
-		CHECK(c.computing.on() && c.computing.step() == 1 && c.kv_cache.catching_up() && !c.kv_cache.caught_up());
+		CHECK(c.computing().on() && c.computing().step() == 1 && d.catching.catching_up() && !d.catching.caught_up());
 		b.io.out.clear();
 		n.tick(b.t + 2 * S);		// its next record: still catching up
-		CHECK(told_catching(b.io, 2) == std::vector<bool>{ true } && c.kv_cache.catching_up());
+		CHECK(told_catching(b.io, 2) == std::vector<bool>{ true } && d.catching.catching_up());
 		b.t += 2 * S;
 		b.told(2, 2, true, 1);		// node 2's record renewed, level with this node
 		for (const Msg &v : datagrams(hidden(2, 2, 0), 2))	// step 2's input, pushed
 			n.message(++b.t, Msg(v));
 		done(1, 8);
-		CHECK(c.computing.on() && c.computing.step() == 2 && c.kv_cache.catching_up() && c.kv_cache.caught_up() && catching_up(n, c, 6));
+		CHECK(c.computing().on() && c.computing().step() == 2 && d.catching.catching_up() && d.catching.caught_up() && catching_up(n, d, 6));
 		b.io.out.clear();
 		n.tick(b.t + 2 * S);		// its next record: caught up
-		CHECK(told_catching(b.io, 2) == std::vector<bool>{ false } && !c.kv_cache.catching_up() && !catching_up(n, c, 6));
+		CHECK(told_catching(b.io, 2) == std::vector<bool>{ false } && !d.catching.catching_up() && !catching_up(n, d, 6));
 	}
 	{	// an attempt's start: node 0 ready on shard 0 (the load's record), none of its records of the attempt yet
 		Layout layout = ring_layout(2, 2, 8, 2);
@@ -309,8 +313,8 @@ TEST(order_by_evidence)
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
 		n.message(2 * S + 1, request_msg(q, make_attempt(1, -1), 8));
-		const NodeRequest &c = n.requests().at(1);
-		auto order = [&] { return groups_of(n, c).pool(0); };
+		const RequestDelivery &d = n.requests().at(1);
+		auto order = [&] { return groups_of(n, d).pool(0); };
 		CHECK(order() == V({ 0, 4 }));
 		r.counter = 2;
 		n.message(3 * S, record_msg(r, 0));	// still none of the attempt: node 0 still counts

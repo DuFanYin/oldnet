@@ -42,22 +42,23 @@ struct PushingNode {
 		n->message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 		step(0, busy);
 	}
-	const NodeRequest &c() const { return n->requests().at(1); }
+	const RequestDelivery &d() const { return n->requests().at(1); }
+	const NodeRequest &c() const { return d().request; }
 	// it computes step k: its hidden state, handed on to node 6, takes `busy` of its link up (none: one byte)
 	void step(int32_t k, uint64_t busy = 0)
 	{
-		CHECK(c().computing.on() && c().computing.step() == k);
+		CHECK(c().computing().on() && c().computing().step() == k);
 		StepResult d;
 		d.hidden.assign(busy ? (size_t)((double)busy * default_link.up_mbit / 8000) : 1, 1);
-		n->done(t, n->assignment().load_epoch(), 1, c().kv_cache.version(), k, std::move(d));
+		n->done(t, n->assignment().load_epoch(), 1, c().kv_cache().version(), k, std::move(d));
 		look(t);
 	}
 	void take(int32_t k)	// its checkpoint at step k: the step computed, then the snapshot for it
 	{
-		if (c().kv_cache.done() < k)
+		if (c().kv_cache().done() < k)
 			step(k);
-		CHECK(c().kv_cache.done() == k && c().kv_cache.checkpoint_snapshot_step() == k);
-		n->snapshot_ready(t, n->assignment().load_epoch(), 1, c().kv_cache.version(), c().kv_cache.n_past(), std::vector<char>(60000, (char)(7 + k)));
+		CHECK(c().kv_cache().done() == k && c().kv_cache().checkpoint_snapshot_step() == k);
+		n->snapshot_ready(t, n->assignment().load_epoch(), 1, c().kv_cache().version(), c().kv_cache().n_past(), std::vector<char>(60000, (char)(7 + k)));
 		look(t);
 	}
 	// the last stage has done step k, as its coordinator's poll says
@@ -168,13 +169,13 @@ TEST(push_copies_in_turn)
 	CHECK(st.size() >= 3);
 	const int b = n.link.burst_pieces();
 	p.take(0);
-	CHECK(p.c().replication.copies().size() == 1 && p.c().replication.copies()[0].to == st[0] && p.sent.empty());	// it waits
+	CHECK(p.d().replication.copies().size() == 1 && p.d().replication.copies()[0].to == st[0] && p.sent.empty());	// it waits
 	p.t += S;
 	p.drain();
 	std::vector<std::pair<int, int>> each;
 	for (int x : st)
 		each.emplace_back(0, x);
-	CHECK(p.begun() == each && p.sent.size() == st.size() * (size_t)b && p.c().replication.copies().size() == st.size());
+	CHECK(p.begun() == each && p.sent.size() == st.size() * (size_t)b && p.d().replication.copies().size() == st.size());
 	for (size_t k = 0; k < p.sent.size(); k++)	// one burst after another
 		CHECK(std::get<1>(p.sent[k]) == st[k / (size_t)b]);
 	// the link busy again (node 6 pulls step 0's hidden state again, 1 s of it): st[1] asks of its copy, then st[0] of
@@ -241,7 +242,7 @@ TEST(push_choose)
 	CHECK(st.size() == 4);
 	for (int32_t step = 0; step <= 4; step++)
 		p.take(step);
-	CHECK(p.c().replication.copies().size() == 1 && p.c().replication.copies()[0].step == 0);
+	CHECK(p.d().replication.copies().size() == 1 && p.d().replication.copies()[0].step == 0);
 	p.last_stage(2);
 	p.t += 5 * S;
 	p.drain();
@@ -270,7 +271,7 @@ TEST(push_choose)
 		for (const auto &[k, gone] : p.left)
 			if (gone + after > u)
 				held.insert(k.first);
-		for (const auto &c : p.c().replication.copies())
+		for (const auto &c : p.d().replication.copies())
 			if (n.checkpoints().read_for_copy_to(1, 0, c.step, c.to))
 				held.insert(c.step);
 		two = two && held.size() <= 2;
@@ -313,21 +314,21 @@ TEST(copy_room)
 		}
 		return any;
 	};
-	const std::vector<Msg> a = copy(0), b = copy(2), d = copy(4);
+	const std::vector<Msg> a = copy(0), b = copy(2), e = copy(4);
 	CHECK(a.size() > 2 && a[0].h.part >> 16 == a.size());
 	uint64_t t = 3 * S;
 	s.message(t += ns_per_ms, Msg(a[0]));
 	s.message(t += ns_per_ms, Msg(b[0]));
 	for (int i = 0; i < 40; i++)
 		s.woken(t += 25 * ns_per_ms);
-	const NodeRequest &c = s.requests().at(1);
-	CHECK(c.values.incoming(ValueName{ v_checkpoint, 0, 0, 0 }) && !c.values.incoming(ValueName{ v_checkpoint, 0, 0, 2 }) &&
+	const RequestDelivery &d = s.requests().at(1);
+	CHECK(d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 0 }) && !d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 2 }) &&
 	      s.counts().copies_refused == 1 && asked(0) && !asked(2));
 	for (size_t i = 1; i < a.size(); i++)
 		s.message(t += ns_per_ms, Msg(a[i]));
-	CHECK(!c.values.incoming(ValueName{ v_checkpoint, 0, 0, 0 }) && io.flash.count({ 1, 0, 0 }) && io.flash.at({ 1, 0, 0 }).size() == bytes);
-	s.message(t += ns_per_ms, Msg(d[0]));
-	CHECK(c.values.incoming(ValueName{ v_checkpoint, 0, 0, 4 }) && s.counts().copies_refused == 1);
+	CHECK(!d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 0 }) && io.flash.count({ 1, 0, 0 }) && io.flash.at({ 1, 0, 0 }).size() == bytes);
+	s.message(t += ns_per_ms, Msg(e[0]));
+	CHECK(d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 4 }) && s.counts().copies_refused == 1);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -342,7 +343,7 @@ TEST(push_copy_clock)
 	p.take(0);
 	const int x = p.st[0];
 	auto on = [&] {
-		return std::any_of(p.c().replication.copies().begin(), p.c().replication.copies().end(), [&](const auto &k) { return k.to == x; });
+		return std::any_of(p.d().replication.copies().begin(), p.d().replication.copies().end(), [&](const auto &k) { return k.to == x; });
 	};
 	CHECK(on());
 	uint64_t u = p.t, left = 0;

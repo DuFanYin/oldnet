@@ -94,8 +94,8 @@ std::vector<std::string> Oracle::verify() const
 		std::map<int, int32_t> best;
 		for (int n = 0; n < layout.N; n++)
 			if (const NodeRequest *c = sim.takes_part(n) ? kv_cache_that_can_progress(n, k, attempt[k]) : nullptr) {
-				auto [b, fresh] = best.try_emplace(nodes[n].protocol->assignment().shard(), c->kv_cache.done());
-				b->second = std::max(b->second, c->kv_cache.done());
+				auto [b, fresh] = best.try_emplace(nodes[n].protocol->assignment().shard(), c->kv_cache().done());
+				b->second = std::max(b->second, c->kv_cache().done());
 			}
 		bool broken = (int)best.size() < layout.S;
 		if (oracle) {	// the simulation's own oracle in place of the protocols' word
@@ -114,19 +114,20 @@ std::vector<std::string> Oracle::verify() const
 			    !best.count(nd.protocol->assignment().shard()))
 				continue;
 			auto it = nd.protocol->requests().find(k);
-			const NodeRequest *c = it == nd.protocol->requests().end() ? nullptr : &it->second;
+			const RequestDelivery *d = it == nd.protocol->requests().end() ? nullptr : &it->second;
+			const NodeRequest *c = d ? &d->request : nullptr;
 			// without that feature, one without a KV cache, or whose KV cache cannot progress, waits for the next attempt
-			if (!set.kv_cache_transfer && (!c || !c->kv_cache.held() || c->wait.lost()))
+			if (!set.kv_cache_transfer && (!c || !c->kv_cache().held() || c->wait().lost()))
 				continue;
-			if (c && c->over)	// let go, a coordinator having every token (--done-at-once)
+			if (c && c->over())	// let go, a coordinator having every token (--done-at-once)
 				continue;
 			const int32_t want = broken ? best[nd.protocol->assignment().shard()] : last;
-			if (!c || c->attempt != attempt[k] || !c->kv_cache.held() || c->kv_cache.done() != want) {
+			if (!c || c->attempt() != attempt[k] || !c->kv_cache().held() || c->kv_cache().done() != want) {
 				if (behind++ < 8) {
 					if (c)	// what it waits for, and who said what: a node left behind is one that
 						// neither went on nor found its lost value
 						bad.push_back(std::format("node {} (shard {}): request {} not at attempt {} step {} but at {}", n,
-							 nd.protocol->assignment().shard(), k, attempt_count(attempt[k]), want, protocol::describe_wait(*c)));
+							 nd.protocol->assignment().shard(), k, attempt_count(attempt[k]), want, protocol::describe_wait(*d)));
 					else
 						bad.push_back(std::format("node {} (shard {}): has not heard of request {}", n, nd.protocol->assignment().shard(), k));
 				}
@@ -155,17 +156,18 @@ std::vector<std::string> Oracle::let_go() const
 		const SimulatedCluster::SimulatedNode &nd = nodes[n];
 		if (!sim.running(n) || !nd.protocol)
 			continue;
-		for (const auto &[k, c] : nd.protocol->requests()) {
+		for (const auto &[k, d] : nd.protocol->requests()) {
+			const NodeRequest &c = d.request;
 			const char *what = nullptr;
 			bool told = false;
 			for (const Coordinator *cl : sim.coordinators_of(k))
 				told = told || (cl->done() && net.reach(cl->id, n));
-			if (!c.over) {
+			if (!c.over()) {
 				if (told)
 					what = "not let go";
-			} else if (c.kv_cache.held() || c.computing.on())
+			} else if (c.kv_cache().held() || c.computing().on())
 				what = "let go, a KV cache still held";
-			else if (c.values.size() != 0)
+			else if (c.values().size() != 0)
 				what = "let go, values still kept";
 			else if (nd.protocol->checkpoints().of(k))
 				what = "let go, checkpoints still kept";
@@ -205,18 +207,18 @@ std::vector<std::string> Oracle::waiting(size_t most) const
 				if (!sim.alive(n) || !nd.protocol->assignment().ready() || layout.stage(nd.protocol->assignment().shard()) != g)
 					continue;
 				nodes_++;
-				auto it = nd.protocol->requests().find(k);
-				if (it == nd.protocol->requests().end() || !it->second.kv_cache.held()) {
+				const NodeRequest *held = nd.protocol->request(k);
+				if (!held || !held->kv_cache().held()) {
 					nostate++;
 					continue;
 				}
-				const NodeRequest &c = it->second;
-				lo = std::min(lo, c.kv_cache.done());
-				hi = std::max(hi, c.kv_cache.done());
-				lost += c.wait.lost();
-				computing += c.computing.on();
-				if (!c.wait.values().empty()) {
-					const ValueName &b = c.wait.values()[0];
+				const NodeRequest &c = *held;
+				lo = std::min(lo, c.kv_cache().done());
+				hi = std::max(hi, c.kv_cache().done());
+				lost += c.wait().lost();
+				computing += c.computing().on();
+				if (!c.wait().values().empty()) {
+					const ValueName &b = c.wait().values()[0];
 					blocks[std::format("{}({},{},{})", kind_name(b.kind), b.at, b.allreduce, b.step)]++;
 				}
 			}

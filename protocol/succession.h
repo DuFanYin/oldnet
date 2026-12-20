@@ -3,7 +3,7 @@
 // from the nodes (the request and its tokens, the attempt, the completed checkpoint: every node holds them). The nodes are
 // in one order for each request, fixed by its number (succession_before). A node that can be spared from its shard
 // (Assignment::spare: another node of it stays, by the guard's rule, leave_guard) and hears of no coordinator takes the role
-// over once it has waited its place among such nodes times a poll round since it could (RequestCoordinators::takes_over), so
+// over once it has waited its place among such nodes times a poll round since it could (Policies::take_over_due), so
 // that by then the first poll of one before it has reached it; a coordinator that hears of one before it in the order steps down
 // (Node::poll_msg). A wrong judgement makes two coordinators for a while, which is
 // safe: a node leaves its shard only for one farther on than itself, and a coordinator follows the greatest attempt it sees.

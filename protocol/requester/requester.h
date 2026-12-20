@@ -11,6 +11,7 @@
 #include "protocol/io.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
+#include "protocol/request_steps.h"
 #include "protocol/settings.h"
 
 namespace protocol {
@@ -38,8 +39,6 @@ public:
 	bool on() const { return on_; }		// it has started: its request fits
 	bool done() const { return tokens_.done(); }
 	uint64_t started() const { return started_; }
-	// its prompt and the tokens to generate fit in a node's KV cache (Settings::n_ctx)
-	bool fits() const { return set.n_ctx <= 0 || (int64_t)request_.prompt.size() + request_.n_gen - 1 <= set.n_ctx; }
 
 private:
 	Msg msg(MsgKind k) const;
@@ -51,8 +50,8 @@ private:
 	Request request_;
 	CollectedTokens tokens_;
 	bool on_ = false;
-	uint64_t now_ = 0, started_ = 0;
-	int coordinator_ = -1;
+	uint64_t now = 0, started_ = 0;
+	int coordinator = -1;
 	uint64_t coordinator_heard = 0;
 	uint32_t pulls = 0;	// rounds of pulls so far: the nodes asked turn with them
 };

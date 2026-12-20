@@ -23,8 +23,8 @@ TEST(sum_retained)
 	q.tokens = { 70, 71, 72, 73, 74 };
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n.message(2 * S, std::move(rq));
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.computing.on() && c.computing.step() == 0);
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.computing().on() && c.computing().step() == 0);
 	uint64_t t = 2 * S;
 	{	// node 5 ready on shard 1: what this node pushes to its stage goes to it
 		NodeRecord r;
@@ -57,8 +57,8 @@ TEST(sum_retained)
 	auto sum = [&](uint8_t allreduce, int32_t step = 0) { return ValueName{ v_sum, allreduce, 0, step }; };
 	auto hidden = [&](int32_t step) { return ValueName{ v_hidden, 0, 0, step }; };
 	// its own partial sum: kept and given while the other shard's is not in
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
-	CHECK(c.computing.allreduce() == 0 && c.values.has(partial(0, 0)) && io.sums.empty());
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
+	CHECK(c.computing().allreduce() == 0 && c.values().has(partial(0, 0)) && io.sums.empty());
 	// to node 5, twice (a datagram, this node the only one of its shard in groups)
 	CHECK(n.counts().pushed == 2 && n.counts().pushed_bytes == 2 && n.counts().pushed_late == 0);
 	pull({ partial(0, 0) });	// its push to node 5 is still in flight: not sent again, said to be coming
@@ -76,55 +76,55 @@ TEST(sum_retained)
 	// sums go, its own stays until it has the sum of its next all-reduce
 	value(partial(0, 1), { 4 });
 	CHECK(io.adds.size() == 1 && io.adds[0].partials == (std::vector<std::vector<char>>{ { 3 }, { 4 } }) && io.sums[0][0] == 7);
-	CHECK(c.computing.allreduce() == 0 && c.computing.adding() == 0 && c.computing.allreduces_done() == 0);
-	CHECK(c.values.has(partial(0, 0)) && !c.values.has(partial(0, 1)) && !c.values.has(sum(0)));
+	CHECK(c.computing().allreduce() == 0 && c.computing().adding() == 0 && c.computing().allreduces_done() == 0);
+	CHECK(c.values().has(partial(0, 0)) && !c.values().has(partial(0, 1)) && !c.values().has(sum(0)));
 	n.tick(t += 100 * ns_per_ms);
-	CHECK(c.wait.values().empty() && io.adds.size() == 1);
+	CHECK(c.wait().values().empty() && io.adds.size() == 1);
 	value(partial(0, 1), { 4 });
 	CHECK(io.adds.size() == 1);
 	pull({ partial(0, 0) });
 	CHECK(io.out.size() == 1 && name_of(io.out[0].second.h) == partial(0, 0) && io.out[0].second.data[0] == 3);
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce() == -1 && c.computing.adding() == -1 && c.computing.allreduces_done() == 1);
-	CHECK(c.values.has(sum(0)) && c.values.has(partial(0, 0)) && !c.values.has(partial(0, 1)) && c.values.size() == 2);
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing().allreduce() == -1 && c.computing().adding() == -1 && c.computing().allreduces_done() == 1);
+	CHECK(c.values().has(sum(0)) && c.values().has(partial(0, 0)) && !c.values().has(partial(0, 1)) && c.values().size() == 2);
 	// pulled both partial sums: the sum, once
 	pull({ partial(0, 0), partial(0, 1) });
 	CHECK(io.out.size() == 1 && name_of(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
 	CHECK(n.counts().answered == 3 && n.counts().shown_late == 0);
 	// a partial sum of an all-reduce that has its sum is not taken again
 	value(partial(0, 1), { 4 });
-	CHECK(c.values.size() == 2);
+	CHECK(c.values().size() == 2);
 	// before their all-reduce: the next all-reduce's partial sum is taken whatever its size, the ones beyond while
 	// there is room (1 KB here)
 	value(partial(1, 1), std::vector<char>(4000, 1));
-	CHECK(c.values.has(partial(1, 1)));
+	CHECK(c.values().has(partial(1, 1)));
 	value(partial(2, 1), std::vector<char>(2000, 1));
-	CHECK(!c.values.has(partial(2, 1)));
+	CHECK(!c.values().has(partial(2, 1)));
 	value(partial(2, 1), std::vector<char>(500, 1));
-	CHECK(c.values.has(partial(2, 1)));
+	CHECK(c.values().has(partial(2, 1)));
 	value(partial(3, 1), std::vector<char>(600, 1));
-	CHECK(!c.values.has(partial(3, 1)));
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 1, std::vector<char>(4000, 1));
+	CHECK(!c.values().has(partial(3, 1)));
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 1, std::vector<char>(4000, 1));
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 2 && io.sums[1][0] == 2 && c.computing.allreduces_done() == 2);
-	CHECK(!c.values.has(partial(0, 0)) && c.values.has(partial(1, 0)));	// its own of all-reduce 0 gone
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 2, std::vector<char>(500, 2));
+	CHECK(io.sums.size() == 2 && io.sums[1][0] == 2 && c.computing().allreduces_done() == 2);
+	CHECK(!c.values().has(partial(0, 0)) && c.values().has(partial(1, 0)));	// its own of all-reduce 0 gone
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 2, std::vector<char>(500, 2));
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 3 && io.sums[2][0] == 3 && c.computing.allreduces_done() == 3);
+	CHECK(io.sums.size() == 3 && io.sums[2][0] == 3 && c.computing().allreduces_done() == 3);
 	// waiting at an all-reduce, given the sum by a node that has it: the compute side goes on
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 3, { 9 });
-	CHECK(c.computing.allreduce() == 3 && io.sums.size() == 3);
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 3, { 9 });
+	CHECK(c.computing().allreduce() == 3 && io.sums.size() == 3);
 	value(sum(3), { 42, 0, 0, 0, 0, 0, 0, 0 });
-	CHECK(io.sums.size() == 4 && io.sums[3][0] == 42 && c.computing.allreduce() == -1);
-	CHECK(c.values.size() == 5 && c.values.has(sum(3)) && c.values.at(sum(3)).mine && c.values.has(partial(3, 0)));
+	CHECK(io.sums.size() == 4 && io.sums[3][0] == 42 && c.computing().allreduce() == -1);
+	CHECK(c.values().size() == 5 && c.values().has(sum(3)) && c.values().at(sum(3)).mine && c.values().has(partial(3, 0)));
 	// the step's end: what the stage hands on is kept with the sums
 	auto done = [&](int32_t step) {
 		StepResult d;
 		d.hidden = { 1, 2, 3 };
-		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), step, std::move(d));
+		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), step, std::move(d));
 	};
 	done(0);
-	CHECK(c.kv_cache.done() == 0 && c.values.size() == 6 && c.values.has(hidden(0)) && c.computing.on() && c.computing.step() == 1);
+	CHECK(c.kv_cache().done() == 0 && c.values().size() == 6 && c.values().has(hidden(0)) && c.computing().on() && c.computing().step() == 1);
 	// What it made stays while the node farthest on in a shard can need it: until every shard's progress is
 	// retention_steps steps beyond it (2 here; the prompt's chunk: retention_chunks, 1). The lowest progress
 	// comes with the coordinator's polls. Its own progress drops nothing.
@@ -136,7 +136,7 @@ TEST(sum_retained)
 		encode(m, PollMsg{ ++polls, -1, least, -1, false, {} });
 		n.message(++t, std::move(m));
 	};
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 1, 0, { 1 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 1, 0, { 1 });
 	value(partial(0, 1, 1), { 1 });
 	io.give_sums(n, ++t);
 	done(1);
@@ -144,21 +144,21 @@ TEST(sum_retained)
 	done(3);
 	value(partial(0, 1, 4), { 1 }, 3);		// how far the last stage is drops nothing
 	n.tick(++t);
-	CHECK(c.values.size() == 11 && c.computing.on() && c.computing.step() == 4 && c.peers.low_watermark() == -1);
+	CHECK(c.values().size() == 11 && c.computing().on() && c.computing().step() == 4 && c.heard.peers.low_watermark() == -1);
 	tell_lowest_progress(1);		// every shard has done step 1: the chunk (step 0) goes
 	n.tick(++t);
-	CHECK(c.peers.low_watermark() == 1 && c.values.size() == 6 && !c.values.has(hidden(0)) && c.values.has(sum(0, 1)) && c.values.has(hidden(1)));
+	CHECK(c.heard.peers.low_watermark() == 1 && c.values().size() == 6 && !c.values().has(hidden(0)) && c.values().has(sum(0, 1)) && c.values().has(hidden(1)));
 	value(partial(1, 1, 4), { 1 });
 	tell_lowest_progress(3);		// step 3: what was made at step 1 goes
 	n.tick(++t);
-	CHECK(c.values.size() == 4 && !c.values.has(sum(0, 1)) && !c.values.has(hidden(1)) && c.values.has(hidden(2)) && c.values.has(hidden(3)));
+	CHECK(c.values().size() == 4 && !c.values().has(sum(0, 1)) && !c.values().has(hidden(1)) && c.values().has(hidden(2)) && c.values().has(hidden(3)));
 	// pulled a partial sum of a step whose values are gone: its record, with the name
 	pull({ partial(0, 0, 1) });
 	CHECK(io.out.size() == 1 && io.out[0].second.h.type == MsgKind::record && why_of(io.out[0].second) == rec_no);
 	CHECK(n.counts().said_no == 3 && n.counts().answered == 3);
 	// a partial sum of a step done is not taken
 	value(partial(0, 1, 3), { 1 });
-	CHECK(c.values.size() == 4);
+	CHECK(c.values().size() == 4);
 	// Node 0, of the same shard, says it can progress: it pushes the partial sums, not this node. What it made
 	// pulled late by node 5 (of shard 1: it takes them), this node pushes to node 5 too for two poll periods
 	// (Pushing to the late): counted apart.
@@ -173,12 +173,12 @@ TEST(sum_retained)
 		n.message(++t, record_msg(r, x));
 	}
 	const NodeCounts was = n.counts();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 4, 0, { 5 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 4, 0, { 5 });
 	CHECK(n.counts().pushed == was.pushed);
 	t += 1000000000ULL;
 	pull({ hidden(3) });
 	CHECK(io.out.size() == 1 && n.counts().answered == was.answered + 1 && n.counts().shown_late == was.shown_late + 1);
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 4, 1, { 6 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 4, 1, { 6 });
 	CHECK(n.counts().pushed == was.pushed + 1 && n.counts().pushed_late == was.pushed_late + 1 &&
 	      n.counts().pushed_late_bytes == was.pushed_late_bytes + 1);
 	CHECK(!io.logged("WRONG"));
@@ -287,8 +287,8 @@ TEST(values_retained_off_shard)
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	n.message(++t, request_msg(q, make_attempt(1, -1), 8));
-	const NodeRequest &c = n.requests().at(1);
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
+	const NodeRequest &c = n.requests().at(1).request;
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	Msg p = make_msg(MsgKind::value, 1, 0, 0, 1);
 	name_value(p.h, ValueName{ v_partial, 0, 1, 0 });
 	p.h.attempt = make_attempt(1, -1);
@@ -298,20 +298,20 @@ TEST(values_retained_off_shard)
 	io.give_sums(n, ++t);
 	StepResult d;
 	d.hidden = { 1, 2, 3 };
-	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, std::move(d));
+	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));
 	const ValueName h0{ v_hidden, 0, 0, 0 }, s0{ v_sum, 0, 0, 0 };
 	auto stages = [&] { return n.own_record().record(false).requests.at(0).retained_stages; };
 	auto told = [&](int x) {
 		const std::vector<int> nb = n.own_record().neighbours();
 		return std::find(nb.begin(), nb.end(), x) != nb.end();
 	};
-	CHECK(c.kv_cache.done() == 0 && c.values.has(h0) && c.values.has(s0) && stages() == std::vector<int32_t>{ 0 });
+	CHECK(c.kv_cache().done() == 0 && c.values().has(h0) && c.values().has(s0) && stages() == std::vector<int32_t>{ 0 });
 	CHECK(told(0) && told(1) && told(5) && told(2) && !told(3));	// its shard's neighbours
 	// assigned to shard 3 (node 0 stays on shard 0, as far on): it loads it, its KV cache gone; what it made stays, its
 	// record says so, and goes to every node of stages 0 and 1
 	n.message(++t, assign_msg(3, n.assignment().version(), 8, { NodeProgress{ 1, 0, make_attempt(1, -1), 0 } }));
-	CHECK(n.assignment().shard() == 3 && !n.assignment().ready() && !c.kv_cache.held());
-	CHECK(c.values.has(h0) && c.values.has(s0) && stages() == std::vector<int32_t>{ 0 });
+	CHECK(n.assignment().shard() == 3 && !n.assignment().ready() && !c.kv_cache().held());
+	CHECK(c.values().has(h0) && c.values().has(s0) && stages() == std::vector<int32_t>{ 0 });
 	CHECK(told(0) && told(1) && told(5) && told(2) && told(6) && told(3) && told(7));
 	// every shard's progress past step 0 by a chunk (retention_chunks 1), as a poll tells: they go, on a node not ready
 	Msg pm = make_msg(MsgKind::poll, 1, 0, 0, 0);
@@ -320,7 +320,7 @@ TEST(values_retained_off_shard)
 	encode(pm, PollMsg{ 1, -1, 1, -1, false, {} });
 	n.message(++t, std::move(pm));
 	n.tick(++t);
-	CHECK(!n.assignment().ready() && !c.values.has(h0) && !c.values.has(s0) && stages().empty() && !told(0) && told(1));
+	CHECK(!n.assignment().ready() && !c.values().has(h0) && !c.values().has(s0) && stages().empty() && !told(0) && told(1));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -343,7 +343,7 @@ TEST(low_watermark_each_tick)
 	q.prompt.assign(1, 5);
 	const uint64_t a = make_attempt(1, -1);
 	n.message(++t, request_msg(q, a, 8));
-	const NodeRequest &c = n.requests().at(1);
+	const NodeRequest &c = n.requests().at(1).request;
 	auto partial = [&](int32_t step) {	// shard 1's, of the step's first all-reduce
 		Msg p = make_msg(MsgKind::value, 1, 0, step, 1);
 		name_value(p.h, ValueName{ v_partial, 0, 1, step });
@@ -352,13 +352,13 @@ TEST(low_watermark_each_tick)
 		p.data = { 4 };
 		n.message(++t, std::move(p));
 	};
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	partial(0);
 	io.give_sums(n, ++t);
 	StepResult d;
 	d.hidden = { 1, 2, 3 };
-	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, std::move(d));
-	CHECK(c.kv_cache.done() == 0 && !c.computing.on());
+	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));
+	CHECK(c.kv_cache().done() == 0 && !c.computing().on());
 	Msg pm = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	pm.h.attempt = a;
 	pm.h.src = 8;
@@ -367,8 +367,8 @@ TEST(low_watermark_each_tick)
 	n.tick(++t);
 	const ValueName p1{ v_partial, 0, 1, 1 };
 	partial(1);
-	CHECK(c.peers.low_watermark() == 5 && c.values.has(p1));
+	CHECK(c.heard.peers.low_watermark() == 5 && c.values().has(p1));
 	n.tick(++t);
-	CHECK(!c.values.has(p1));		// step 1 <= 5 - retention_steps: outside retention
+	CHECK(!c.values().has(p1));		// step 1 <= 5 - retention_steps: outside retention
 	CHECK(!io.logged("WRONG"));
 }

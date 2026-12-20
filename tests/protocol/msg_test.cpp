@@ -156,7 +156,7 @@ TEST(packing)
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		encode(m, a);
 		CHECK(m.h.step == 17 && m.h.pos == 32 && m.h.aux == 16 && m.h.aux2 == 41 && m.h.flags == 0);
-		CHECK(decode(m, b) && b.number == 17 && b.completed_checkpoint == 32 && b.lowest_progress == 16 && b.last == 40 && !b.done &&
+		CHECK(decode(m, b) && b.number == 17 && b.completed_checkpoint == 32 && b.lowest_progress == 16 && b.last_stage_progress == 40 && !b.done &&
 		      b.data.place == 2 && b.data.tokens_from == 5 && b.data.tokens == a.data.tokens && b.data.about == a.data.about &&
 		      b.data.locations == a.data.locations);
 		for (size_t k = 0; k < m.data.size(); k++) {	// a cut poll is refused, its header read all the same
@@ -166,7 +166,7 @@ TEST(packing)
 		}
 		a = PollMsg{ 0, -1, -1, -1, true, PollData{ -1, 0, {}, { 3 }, {} } };
 		encode(m, a);
-		CHECK(m.h.flags == poll_done && m.h.aux2 == 0 && decode(m, b) && b.done && b.last == -1 && b.data.place == -1 &&
+		CHECK(m.h.flags == poll_done && m.h.aux2 == 0 && decode(m, b) && b.done && b.last_stage_progress == -1 && b.data.place == -1 &&
 		      b.data.tokens.empty() && b.data.about == std::vector<int>{ 3 } && b.data.locations.empty());
 		encode(m, PollMsg{});
 		CHECK(m.data.size() == 20);

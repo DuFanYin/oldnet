@@ -37,10 +37,10 @@ RequestShape::Fit RequestShape::shape_in(int32_t M, int32_t last)
 RequestShape::Taken RequestShape::take(Request &&r, int n_ctx)
 {
 	Taken t;
-	if (n_ctx > 0 && (int64_t)r.prompt.size() + r.n_gen - 1 > n_ctx) {	// it would not fit in the KV cache
+	if (!fits(r, n_ctx)) {
 		t.fits = false;
-		t.first_too_long = !too_long_;
-		too_long_ = true;
+		t.first_too_long = !too_long;
+		too_long = true;
 		return t;
 	}
 	if (!has_request_) {

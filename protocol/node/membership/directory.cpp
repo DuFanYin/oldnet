@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "protocol/order.h"
+
 namespace protocol {
 
 Directory::Directory(const Layout &layout_, int self_)
@@ -125,22 +127,10 @@ std::vector<int> Directory::storage_locations_off(int q) const
 
 void Directory::restart(uint32_t incarnation)
 {
-	rng = 0x9e3779b97f4a7c15ULL * (uint64_t)(self + 1) + incarnation;
+	rng = golden_ratio64 * (uint64_t)(self + 1) + incarnation;
 	told_older.assign(layout.N, 0);
 	taken_from.assign(layout.N, 0);
 }
-
-namespace {
-
-uint64_t mix(uint64_t z)	// splitmix64's
-{
-	z += 0x9e3779b97f4a7c15ULL;
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
-
-} // namespace
 
 // A sum, not an exclusive or: versions have a structure (an incarnation and a count of changes), which an
 // exclusive or of them would cancel in patterns
@@ -148,7 +138,7 @@ uint64_t Directory::digest(int g, uint64_t own) const
 {
 	uint64_t d = 0;
 	for (int x = g * digest_group; x < std::min(layout.N, (g + 1) * digest_group); x++)
-		d += mix(mix((uint64_t)x) ^ version_of(x, own));
+		d += mix64((mix64((uint64_t)x + golden_ratio64) ^ version_of(x, own)) + golden_ratio64);	// splitmix64 twice
 	return d;
 }
 

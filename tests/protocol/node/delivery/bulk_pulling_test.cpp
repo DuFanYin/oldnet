@@ -24,7 +24,7 @@ TEST(checkpoint_asked)
 	p.h.src = 8;
 	encode(p, PollMsg{ 1, -1, 6, -1, false, {} });
 	n.message(2 * S, std::move(p));
-	const NodeRequest &c = n.requests().at(1);
+	const NodeRequest &c = n.requests().at(1).request;
 	CHECK(fetching(n, c));
 	uint64_t counter = 0;
 	auto tell = [&](uint64_t t, int x, int32_t q, const std::vector<ValueName> &no = {}) {	// x's record (and its "no")
@@ -84,9 +84,9 @@ TEST(checkpoint_asked)
 		if (t % S < n.tick_ns())	// their records go on, as each period
 			for (int x : { 0, 3, 7 })
 				tell(t, x, x == 0 ? 0 : 3);
-		dead = c.wait.lost();
+		dead = c.wait().lost();
 	}
-	CHECK(dead && !n.own_record().node_can_progress(c) && io.logged("a lost value"));
+	CHECK(dead && !node_can_progress(c, n.assignment().ready()) && io.logged("a lost value"));
 	// no giver there (none heard): every giver asked, as before
 	FakeIo io2;
 	Node n2(layout, default_link, set, 4, io2, io2, io2, io2);
@@ -128,7 +128,8 @@ TEST(checkpoint_asked_again)
 	p.h.src = 8;
 	encode(p, PollMsg{ 1, -1, 6, -1, false, {} });
 	n.message(2 * S, std::move(p));
-	const NodeRequest &c = n.requests().at(1);
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
 	CHECK(fetching(n, c));
 	uint64_t counter = 0;
 	auto tell = [&](uint64_t t, int x, int32_t q, const std::vector<ValueName> &no = {}) {	// x's record (and its "no")
@@ -178,7 +179,7 @@ TEST(checkpoint_asked_again)
 	m.data = pack_snapshot(sv);
 	const std::vector<Msg> ps = datagrams(m, default_link.datagram_max);
 	n.message(t += ns_per_ms, Msg(ps[0]));
-	CHECK(ps.size() > 2 && c.values.incoming(x6));
+	CHECK(ps.size() > 2 && d.receiving.incoming(x6));
 	bool dropped = false;
 	std::set<int> again;
 	for (; t < 9 * S && again.empty(); t += n.tick_ns()) {
@@ -186,7 +187,7 @@ TEST(checkpoint_asked_again)
 		if (t % S < n.tick_ns())	// their records go on, as each period
 			for (int x : { 0, 3, 7 })
 				tell(t, x, x == 0 ? 0 : 3);
-		dropped = dropped || !c.values.incoming(x6);
+		dropped = dropped || !d.receiving.incoming(x6);
 		const std::set<int> s = asked();
 		if (dropped)
 			again = s;
@@ -212,7 +213,8 @@ TEST(kv_cache_asked_one_at_a_time)
 	q.prompt.assign(1, 5);
 	const uint64_t A = make_attempt(2, 2);	// an attempt from step 2, whose checkpoint the node has not: it pulls it too
 	n.message(2 * S, request_msg(q, A, 12));
-	const NodeRequest &c = n.requests().at(1);
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int x, int32_t done, bool can_progress) {
 		NodeRecord r;
@@ -225,8 +227,8 @@ TEST(kv_cache_asked_one_at_a_time)
 	};
 	told(2 * S + 10 * ns_per_ms, 0, -1, false);
 	told(2 * S + 20 * ns_per_ms, 4, 3, true);	// node 4 has a KV cache that can progress, node 0 none
-	n.kv_cache_lost(2 * S + 30 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version());
-	CHECK(!c.kv_cache.held());
+	n.kv_cache_lost(2 * S + 30 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache().version());
+	CHECK(!c.kv_cache().held());
 	auto asked = [&]() {
 		std::set<int> to;
 		for (const auto &[x, m] : io.out)
@@ -248,7 +250,7 @@ TEST(kv_cache_asked_one_at_a_time)
 	n.tick(t0 + 1500 * ns_per_ms);
 	CHECK(asked() == (std::set<int>{ 0, 4 }));
 	n.message(t0 + 1600 * ns_per_ms, kv_cache_from(4, 0, A, 3, Snapshot{ 1, 7, 0, {} }));
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 3 && c.transfer.tried().empty() && c.transfer.gap() == 0);
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 3 && d.transfer.tried().empty() && d.transfer.gap() == 0);
 	// a new attempt: a KV cache given in the one before is of no use (In flight forgets it), one asked for starts over.
 	// Node 0 asks for this node's KV cache and is given it; then the compute side loses it, and this node asks again
 	Msg ask0 = make_msg(MsgKind::kv_cache_ask, 1, (uint32_t)no_step, 0, 0);
@@ -256,13 +258,13 @@ TEST(kv_cache_asked_one_at_a_time)
 	ask0.h.src = 0;
 	ask0.h.from = 0;
 	n.message(t0 + 1610 * ns_per_ms, std::move(ask0));
-	n.snapshot_ready(t0 + 1620 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), { 9, 8 });
-	n.kv_cache_lost(t0 + 1630 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version());
+	n.snapshot_ready(t0 + 1620 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), { 9, 8 });
+	n.kv_cache_lost(t0 + 1630 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache().version());
 	io.out.clear();
 	n.tick(t0 + 1640 * ns_per_ms);
-	CHECK(c.transfer.given_to(0) && asked() == std::set<int>{ 4 } && c.transfer.tried().count(4) && c.transfer.gap() > 0);
+	CHECK(d.transfer.given_to(0) && asked() == std::set<int>{ 4 } && d.transfer.tried().count(4) && d.transfer.gap() > 0);
 	n.message(t0 + 1700 * ns_per_ms, request_msg(q, make_attempt(3, -1), 12));
-	CHECK(c.attempt == make_attempt(3, -1) && !c.transfer.given_to(0) && c.transfer.tried().empty() && c.transfer.gap() == 0);
+	CHECK(c.attempt() == make_attempt(3, -1) && !d.transfer.given_to(0) && d.transfer.tried().empty() && d.transfer.gap() == 0);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -283,7 +285,8 @@ TEST(kv_cache_in_pieces)
 	q.prompt.assign(1, 5);
 	const uint64_t A = make_attempt(2, 2);
 	n.message(2 * S, request_msg(q, A, 12));
-	const NodeRequest &c = n.requests().at(1);
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int x, int32_t done, bool can_progress) {
 		NodeRecord r;
@@ -296,8 +299,8 @@ TEST(kv_cache_in_pieces)
 	};
 	told(2 * S + 10 * ns_per_ms, 0, -1, false);
 	told(2 * S + 20 * ns_per_ms, 4, 3, true);
-	n.kv_cache_lost(2 * S + 30 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache.version());
-	CHECK(!c.kv_cache.held());
+	n.kv_cache_lost(2 * S + 30 * ns_per_ms, n.assignment().load_epoch(), 1, c.kv_cache().version());
+	CHECK(!c.kv_cache().held());
 	auto asked = [&]() {
 		std::set<int> to;
 		for (const auto &[x, m] : io.out)
@@ -314,7 +317,7 @@ TEST(kv_cache_in_pieces)
 	w.data.clear();
 	w.h.aux = 3001;
 	n.message(t + 10 * ns_per_ms, std::move(w));
-	CHECK(c.transfer.in_flight(c, n.assignment().context()));
+	CHECK(d.transfer.in_flight(c, d.receiving.all_incoming(), n.assignment().context()));
 	io.out.clear();
 	for (uint64_t d : { 500, 1500, 2500 })
 		n.tick(t + d * ns_per_ms);
@@ -328,7 +331,7 @@ TEST(kv_cache_in_pieces)
 	t += 2600 * ns_per_ms;
 	n.message(t, Msg(ps[0]));
 	n.message(t + ns_per_ms, Msg(ps[2]));
-	CHECK(!c.kv_cache.held() && c.values.incoming(z1) && c.transfer.in_flight(c, n.assignment().context()));
+	CHECK(!c.kv_cache().held() && d.receiving.incoming(z1) && d.transfer.in_flight(c, d.receiving.all_incoming(), n.assignment().context()));
 	int pulled = 0, others = 0;
 	for (const auto &[x, m] : io.out) {
 		std::vector<PullItem> ws;
@@ -353,15 +356,15 @@ TEST(kv_cache_in_pieces)
 	no.h.aux = 101;
 	no.data = record_data(r4, { ValueName{ (uint8_t)(v_kv_cache | name_in_flight), 0, 0, 3 } });
 	n.message(t + 2 * ns_per_ms, std::move(no));
-	CHECK(c.values.reply(z1, 4) == PullReply::in_flight);
+	CHECK(c.heard.answers.reply(z1, 4) == PullReply::in_flight);
 	// whole: taken, the KV cache alone
 	n.message(t + 50 * ns_per_ms, Msg(ps[1]));
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 3 && c.kv_cache.n_past() == 4 && io.restores == 1 && !c.values.incoming(z1));
-	CHECK(io.blobs.size() == 1 && io.blobs[0] == st.blob && !c.transfer.in_flight(c, n.assignment().context()));
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 3 && c.kv_cache().n_past() == 4 && io.restores == 1 && !d.receiving.incoming(z1));
+	CHECK(io.blobs.size() == 1 && io.blobs[0] == st.blob && !d.transfer.in_flight(c, d.receiving.all_incoming(), n.assignment().context()));
 	// a KV cache of a step not farther on than its own goes, what came of it too
 	ps = datagrams(kv_cache_from(0, 0, A, 2, st), (size_t)default_link.datagram_max);
 	n.message(t + 70 * ns_per_ms, Msg(ps[0]));
-	CHECK(!c.values.incoming(ValueName{ v_kv_cache, 0, 0, 2 }) && c.kv_cache.done() == 3 && io.restores == 1);
+	CHECK(!d.receiving.incoming(ValueName{ v_kv_cache, 0, 0, 2 }) && c.kv_cache().done() == 3 && io.restores == 1);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -395,15 +398,15 @@ TEST(checkpoint_pieces)
 	r6.ready = true;
 	n.message(2 * S, record_msg(r6, 6));
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
-	const NodeRequest &c = n.requests().at(1);
+	const NodeRequest &c = n.requests().at(1).request;
 	const uint64_t t = 2 * S + 1;
 	StepResult d;
 	d.hidden.assign(62500, 1);	// 25 ms of its link up, handed on to node 6
-	n.done(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, std::move(d));	// step 0: a checkpoint step
-	CHECK(io.snapshots == 1 && c.kv_cache.checkpoint_snapshot_step() == 0);
+	n.done(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));	// step 0: a checkpoint step
+	CHECK(io.snapshots == 1 && c.kv_cache().checkpoint_snapshot_step() == 0);
 	io.out.clear();
 	io.wakes.clear();
-	n.snapshot_ready(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), std::vector<char>(60000, 7));
+	n.snapshot_ready(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), std::vector<char>(60000, 7));
 	CHECK(io.wakes.size() == 1);
 	const uint64_t busy = io.wakes[0];	// its link up busy, as it reckons, until then
 	CHECK(busy >= t + 25 * ns_per_ms);
@@ -488,8 +491,8 @@ TEST(checkpoint_pieces)
 	int most = 0;		// the most pieces it had asked and not come
 	auto in = [&](Node &x, const Msg &m) {
 		x.message(t3 += 1000, Msg(m));
-		if (x.requests().count(1) && x.requests().at(1).values.incoming(x0))
-			most = std::max(most, x.requests().at(1).values.incoming_of(x0)->asked.waiting);
+		if (x.requests().count(1) && x.requests().at(1).receiving.incoming(x0))
+			most = std::max(most, x.requests().at(1).receiving.incoming_of(x0)->asked.waiting);
 	};
 	const int lost = b - 1;	// the last of its first pieces lost on the way: found missing once a later piece comes
 	for (int i = 0; i < b; i++)
@@ -498,14 +501,14 @@ TEST(checkpoint_pieces)
 	std::vector<int> dst;
 	std::vector<Msg> a = asks(io3, &dst);
 	const int window = Downlink(default_link, set).window(ms_ns(1));	// no trip from node 4 timed yet: a millisecond (Downlink::trip_of)
-	CHECK(s->requests().at(1).values.incoming(x0) && !a.empty() && dst == std::vector<int>(a.size(), 4) && wanted(a[0]).front() == b &&
+	CHECK(s->requests().at(1).receiving.incoming(x0) && !a.empty() && dst == std::vector<int>(a.size(), 4) && wanted(a[0]).front() == b &&
 	      window > b && most <= window, std::format("asked of node 4 from piece {} on ({} asks, the first from piece {}), window {}, at most {} asked",
 		 b, a.size(), a.empty() ? -1 : wanted(a[0]).front(), window, most));
 	Msg other = to3[b - 1];	// the same piece of node 0's copy: not taken
 	other.h.src = 0;
 	other.h.part = (other.h.part & 0xffff0000u) | (uint32_t)(b + 3);
 	in(*s, other);
-	CHECK(!s->requests().at(1).values.incoming_of(x0)->has(b + 3) && s->counts().pieces_wrong == 1);
+	CHECK(!s->requests().at(1).receiving.incoming_of(x0)->has(b + 3) && s->counts().pieces_wrong == 1);
 	// node 4 answers each ask, from its bytes; node 3 asks on as they come, the lost piece first again, until it has it
 	io.out.clear();
 	std::vector<int> again;
@@ -526,7 +529,7 @@ TEST(checkpoint_pieces)
 		}
 		a = std::move(next);
 	}
-	CHECK(!s->requests().at(1).values.incoming(x0) && s->checkpoints().has(1, 0, 0) && io3.flash.at({ 1, 0, 0 }) == io.flash.at({ 1, 0, 0 }) &&
+	CHECK(!s->requests().at(1).receiving.incoming(x0) && s->checkpoints().has(1, 0, 0) && io3.flash.at({ 1, 0, 0 }) == io.flash.at({ 1, 0, 0 }) &&
 	      io.reads.empty() && most <= window && std::count(again.begin(), again.end(), 1) == 1 && again[0] == 0 && s->counts().repaired == 1);
 	// node 3's copy out (its last piece has left node 4); node 7's from the bytes that were here, none read
 	CHECK(n.counts().checkpoints_pushed == 2 && io.reads.empty());
@@ -608,16 +611,16 @@ TEST(checkpoint_pieces)
 			const bool asks_now = pulls() > 0;
 			(u < t1 + wait ? early : again) += asks_now && !asking;
 			asking = asks_now;
-			kept = kept && s3->requests().at(1).values.incoming(x0);
+			kept = kept && s3->requests().at(1).receiving.incoming(x0);
 		}
 		const int most_again = (int)((last + failure_timeout - ns_per_ms - t1) / wait);
 		CHECK(early == 0 && again >= most_again - 1 && again <= most_again && kept && contacts_of(*s3).alive(4, s3->clock().now()),
 		      std::format("asked again {} rounds, {} - {} expected ({} sooner), kept {}", again, most_again - 1, most_again, early, kept));
-		for (; u < last + failure_timeout + wait && s3->requests().at(1).values.incoming(x0); u += s3->tick_ns()) {
+		for (; u < last + failure_timeout + wait && s3->requests().at(1).receiving.incoming(x0); u += s3->tick_ns()) {
 			heard(u);
 			s3->tick(u);
 		}
-		CHECK(!s3->requests().at(1).values.incoming(x0) && u > last + failure_timeout && u <= last + failure_timeout + 2 * s3->tick_ns() && contacts_of(*s3).alive(4, s3->clock().now()));
+		CHECK(!s3->requests().at(1).receiving.incoming(x0) && u > last + failure_timeout && u <= last + failure_timeout + 2 * s3->tick_ns() && contacts_of(*s3).alive(4, s3->clock().now()));
 	}
 	// One it takes no more, no piece of it coming since (here: the completed checkpoint is past it, as its coordinator's
 	// poll says): what came of it goes, nothing more of it is asked
@@ -628,7 +631,7 @@ TEST(checkpoint_pieces)
 		for (int i = 0; i < b; i++)
 			if (i != 5)
 				s4->message(u += 1000, Msg(to3[i]));
-		CHECK(s4->requests().at(1).values.incoming(x0));
+		CHECK(s4->requests().at(1).receiving.incoming(x0));
 		s4->message(u += 1000, poll_msg(1, make_attempt(1, -1), 2));
 		io3d.out.clear();
 		s4->tick(u += ms_ns(set.missing_timeout_ms) + ns_per_ms);
@@ -637,7 +640,7 @@ TEST(checkpoint_pieces)
 			std::vector<ValueName> names;
 			pulls += m.h.type == MsgKind::pull && pulled_names(m, names) && std::count(names.begin(), names.end(), x0) > 0;
 		}
-		CHECK(!s4->requests().at(1).values.incoming(x0) && pulls == 0);
+		CHECK(!s4->requests().at(1).receiving.incoming(x0) && pulls == 0);
 	}
 	auto relayed = [](int src, int pos, const Msg &m) {	// m passed on by node src to node pos
 		Msg w = make_msg(MsgKind::relay, 0, 0, 0, 0);
@@ -749,10 +752,10 @@ TEST(checkpoint_pieces)
 			const int32_t tok = 9;
 			memcpy(tk.data.data(), &tok, 4);
 			n.message(u += 1000, std::move(tk));
-			CHECK(c.computing.on() && c.computing.step() == 1);
+			CHECK(c.computing().on() && c.computing().step() == 1);
 			StepResult d1;
 			d1.hidden.assign(25000000, 1);
-			n.done(u, n.assignment().load_epoch(), 1, c.kv_cache.version(), 1, std::move(d1));
+			n.done(u, n.assignment().load_epoch(), 1, c.kv_cache().version(), 1, std::move(d1));
 		}
 		io.out.clear();
 		io.wakes.clear();
@@ -774,7 +777,7 @@ TEST(checkpoint_pieces)
 			CHECK(went == wanted(k[0]).size());
 		}
 		s7->message(u += 1000, Msg(in_flight));
-		CHECK(s7->requests().at(1).values.incoming_of(x0)->asked.told >= told);
+		CHECK(s7->requests().at(1).receiving.incoming_of(x0)->asked.told >= told);
 		const uint64_t failure_timeout = ms_ns(set.failure_timeout_ms);
 		uint64_t heard_t = u;
 		int early = 0;
@@ -786,18 +789,18 @@ TEST(checkpoint_pieces)
 			s7->tick(u);
 			if (u < told)
 				early += (int)asks(io3g).size();
-			if (!s7->requests().at(1).values.incoming(x0))
+			if (!s7->requests().at(1).receiving.incoming(x0))
 				break;
 		}
-		CHECK(early == 0 && s7->requests().at(1).values.incoming(x0) && contacts_of(*s7).alive(4, s7->clock().now()));
-		for (; u < told + failure_timeout + 2 * ms_ns(set.missing_timeout_ms) + S && s7->requests().at(1).values.incoming(x0); u += s7->tick_ns()) {
+		CHECK(early == 0 && s7->requests().at(1).receiving.incoming(x0) && contacts_of(*s7).alive(4, s7->clock().now()));
+		for (; u < told + failure_timeout + 2 * ms_ns(set.missing_timeout_ms) + S && s7->requests().at(1).receiving.incoming(x0); u += s7->tick_ns()) {
 			if (u - heard_t >= 100 * ns_per_ms) {
 				s7->message(u, Msg(to3[0]));
 				heard_t = u;
 			}
 			s7->tick(u);
 		}
-		CHECK(!s7->requests().at(1).values.incoming(x0) && u >= told + failure_timeout);
+		CHECK(!s7->requests().at(1).receiving.incoming(x0) && u >= told + failure_timeout);
 	}
 	CHECK(!io.logged("WRONG") && !io3.logged("WRONG"));
 }

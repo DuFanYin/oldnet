@@ -22,13 +22,13 @@ bool CheckpointReplication::copying(int32_t step) const
 // more storage locations. The newest first would not do: a shard's checkpoint is ahead of the last stage until it gets there (the
 // steps in flight, several chunks in a prompt), and one past it cannot be completed yet; nor the oldest first: copies
 // that fell behind (a slow link, a silent storage location) would go out farther and farther behind the last stage.
-int32_t CheckpointReplication::next(const CheckpointRetention &kept, const KvCacheState &kv_cache, int32_t top, const StoredCheckpoints::OfRequest *held,
+int32_t CheckpointReplication::next(const CheckpointRetention &kept, const KvCacheState &kv_cache, int32_t last_stage_progress, const StoredCheckpoints::OfRequest *held,
 			    int32_t M, const NodeContext &node) const
 {
-	int32_t hi = top;
+	int32_t hi = last_stage_progress;
 	if (kv_cache.done() != no_step)
-		hi = std::max(hi, kv_cache.done() - StepComputation::in_flight_at(kv_cache.done(), M, node.set, node.layout.G));
-	int32_t past = out_;
+		hi = std::max(hi, kv_cache.done() - node.set.in_flight_at(kv_cache.done(), M, node.layout.G));
+	int32_t past = out;
 	for (const auto &p : copies_)
 		past = std::max(past, p.step);
 	int32_t can_progress = no_step, oldest = no_step, newest = no_step;
@@ -64,7 +64,7 @@ CheckpointReplication::Reviewed CheckpointReplication::review(uint32_t req, int3
 			return false;
 		}
 		if (left)
-			out_ = std::max(out_, p.step);
+			out = std::max(out, p.step);
 		r.ended.push_back(g);
 		return true;
 	});
@@ -77,7 +77,7 @@ CheckpointReplication::Reviewed CheckpointReplication::review(uint32_t req, int3
 // storage location slow to ask takes the one before, and no more. Counted as they are held (held: given lately, or being read for
 // a copy), not by what the storage locations ask: one that asks nothing of a copy may be taking it slowly, or hold it already,
 // keep it not or be out of reach, and the node sending cannot tell which (what a storage location takes is its storage's cap's:
-// Node::copy_room).
+// Policies::copy_room).
 int CheckpointReplication::copy_begins(uint64_t now, const std::set<int32_t> &held)
 {
 	if (!held.count(push_) && (int)held.size() >= checkpoints_given_most)
@@ -85,16 +85,16 @@ int CheckpointReplication::copy_begins(uint64_t now, const std::set<int32_t> &he
 	const int x = push_left_.front();
 	push_left_.erase(push_left_.begin());
 	copies_.push_back({ push_, x, now });
-	given_.insert(x);
+	given.insert(x);
 	push_turn = x;
 	return x;
 }
 
 void CheckpointReplication::from_first()
 {
-	out_ = push_ = no_step;
+	out = push_ = no_step;
 	push_left_.clear();
-	given_.clear();
+	given.clear();
 }
 
 void CheckpointReplication::shard_left()

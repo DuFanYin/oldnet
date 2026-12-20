@@ -159,7 +159,7 @@ TEST(oracle_times)
 		      std::format("a request computed once: {:.1f} s ({} chunks, {} tokens, {} stages), {} checkpoints' copies {:.2f} s each",
 			 t.pass / 1e9, M, o.n_gen, o.G, ckpts, copies / (o.net.up_mbit * 1e6) + copies / down));
 	}
-	{	// all-reduces in slices where they save time (allreduce_in_slices): with three shards a stage, a node's partial
+	{	// all-reduces in slices where they save time (device::allreduce_in_slices): with three shards a stage, a node's partial
 		// sums go whole to its group's two other nodes, a token's (8 KB: 28 ms, in slices 47 ms) and a chunk's of 8
 		// tokens (64 KB: 76 ms, in slices 79 ms: what slices save on its link up is less than the trip more), so both
 		// steps are as whole; with sixteen, a token's step and a chunk's are shorter in slices, though each all-reduce
@@ -261,7 +261,7 @@ TEST(oracle_times)
 			auto r = x >= 0 ? sim->nodes[x].protocol->requests().find(1) : sim->nodes[0].protocol->requests().end();
 			got = "no node to try";
 			if (y >= 0 && x >= 0 && r != sim->nodes[x].protocol->requests().end()) {
-				const uint64_t attempt = make_attempt(attempt_count(r->second.attempt) + 1, step);
+				const uint64_t attempt = make_attempt(attempt_count(r->second.request.attempt()) + 1, step);
 				std::vector<char> bytes;
 				for (int n = 0; n < N && bytes.empty(); n++)
 					if (auto c = sim->nodes[n].store.flash.find(*key); c != sim->nodes[n].store.flash.end())

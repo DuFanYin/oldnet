@@ -7,14 +7,14 @@ using namespace protocol;
 namespace {
 
 // a node ready on its home shard of stage 0, a request taken: it holds the empty KV cache and computes the first step.
-// The checks are tried on its facts (NodeFacts), each case with one of them made what no event makes.
+// The checks are tried on its facts (NodeObservation), each case with one of them made what no event makes.
 struct ChecksScene {
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
 	std::unique_ptr<Node> n;
 	NodeChecks checks;
-	NodeFacts f;
+	NodeObservation f;
 
 	ChecksScene()
 	{
@@ -26,9 +26,9 @@ struct ChecksScene {
 		r.n_gen = 4;
 		r.prompt.assign(4, 5);
 		n->message(2 * S, request_msg(r, make_attempt(1, -1), r.requester));
-		f = facts_of(*n);
+		f = observe(*n);
 	}
-	NodeFacts::Request &c() { return f.requests.at(1); }
+	NodeObservation::Request &c() { return f.requests.at(1); }
 	// what the checks say of the facts now, one of them saying `what`
 	bool says(const char *what)
 	{
@@ -45,7 +45,7 @@ TEST(node_checks)
 {
 	{
 		ChecksScene s;
-		CHECK(s.n->assignment().ready() && s.n->requests().at(1).kv_cache.held() && s.n->requests().at(1).computing.on());
+		CHECK(s.n->assignment().ready() && s.n->requests().at(1).request.kv_cache().held() && s.n->requests().at(1).request.computing().on());
 		CHECK(s.checks.check(*s.n).empty() && s.checks.check(s.f).empty());
 	}
 	{	// ready, its weights not loaded
@@ -69,6 +69,16 @@ TEST(node_checks)
 		ChecksScene s;
 		s.f.coordinators.insert(9);
 		CHECK(s.says("holds the coordinator of request 9, which it does not know"));
+	}
+	{	// pushing's bookkeeping of a request the node does not have
+		ChecksScene s;
+		s.f.pushing_kept.insert(9);
+		CHECK(s.says("pushing keeps something of request 9, which it does not know"));
+	}
+	{	// the policies' of a request the node does not have
+		ChecksScene s;
+		s.f.policies_kept.insert(9);
+		CHECK(s.says("the policies keep something of request 9, which it does not know"));
 	}
 	{	// an attempt that went down
 		ChecksScene s;

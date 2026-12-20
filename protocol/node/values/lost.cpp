@@ -3,32 +3,31 @@
 
 namespace protocol {
 
-bool lost(const ValueName &n, const std::vector<int> &alive, const Directory &directory, const ValueRoles &r, const ValueStore &values)
+bool lost(const ValueName &n, const std::vector<int> &alive, const Directory &directory, const ValueRoles &r, const ValueAnswers &answers)
 {
 	if (!r.may_be_lost(n))
 		return false;
-	const MissingValue *m = values.missing(n);
+	const MissingValue *m = answers.missing(n);
 	if (!m)
 		return false;
 	bool passed = false;
 	for (int x : alive) {
 		auto a = m->answers.find(x);
-		if (a == m->answers.end() || a->second == PullReply::has || a->second == PullReply::in_flight)
+		if (a == m->answers.end() || has_or_coming(a->second))
 			return false;
 		passed = passed || (a->second == PullReply::passed && r.makes(directory[x].shard, n));
 	}
 	return passed;
 }
 
-bool checkpoint_lost(const ValueName &n, const std::vector<int> &alive, const ValueStore &values)
+bool checkpoint_lost(const ValueName &n, const std::vector<int> &alive, const ValueAnswers &answers, const IncomingValue *k)
 {
-	const MissingValue *m = values.missing(n);
+	const MissingValue *m = answers.missing(n);
 	if (!m)
 		return false;
-	const IncomingValue *k = values.incoming_of(n);
 	for (int x : alive) {
 		auto a = m->answers.find(x);
-		if (a == m->answers.end() || a->second == PullReply::has || a->second == PullReply::in_flight || (k && k->came_from(x)))
+		if (a == m->answers.end() || has_or_coming(a->second) || (k && k->came_from(x)))
 			return false;
 	}
 	return true;

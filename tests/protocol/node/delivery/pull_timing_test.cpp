@@ -22,7 +22,7 @@ TEST(pulls_by_piece)
 	{
 		TestBed b;
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1 }, 5), 2);
 		const uint64_t t1 = b.t + 1;
 		b.n->message(t1, Msg(vs[0]));
@@ -48,7 +48,7 @@ TEST(pulls_by_piece)
 		// parity comes); the one after may be in flight
 		TestBed b;
 		const NodeRequest &c = b.c();
-		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1, 1, 1 });
+		b.n->partial_out(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1, 1, 1 });
 		const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1, 1, 1 }, 1), 2);
 		CHECK(vs.size() == 3);
 		b.io.out.clear();
@@ -70,26 +70,27 @@ TEST(pulls_by_piece)
 		TestBed b;
 		b.told(1, 1, true);
 		b.told(0, 2, true);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		b.io.out.clear();
 		const uint64_t t0 = b.t + 1;
-		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		b.n->partial_out(t0, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		b.n->tick(t0 + q - 1);
 		CHECK(pulls_of(b.io).empty());
 		b.n->tick(t0 + q);
 		auto p = pulls_of(b.io);	// a question, to the nodes asked first that can have it: shard 1's (and 0's, its own)
 		CHECK(p.size() >= 2 && b.n->counts().asked == p.size() && b.n->counts().asked_say == p.size() - 1);
 		for (const auto &[x, w] : p)	// one asked for it (the first of ask_order), the others only to say
-			CHECK(w.size() == 1 && w[0].how == (x == c.values.asked_of(b.n->assignment().roles().group(a1)) ? PullMode::ask : PullMode::say) && w[0].name == a1);
+			CHECK(w.size() == 1 && w[0].how == (x == d.receiving.asked_of(b.n->assignment().roles().group(a1)) ? PullMode::ask : PullMode::say) && w[0].name == a1);
 		b.t = t0 + q + 30 * ns_per_ms - 1;	// the answers 30 ms after the questions
 		b.said(5, { a1 }, name_have, 1);
 		b.said(1, { a1 }, name_in_flight, 51);	// node 1 (it pushes shard 1's partial sums): in flight, for 50 ms more at most
-		CHECK(c.values.reply(a1, 1) == PullReply::in_flight && c.values.reply(a1, 5) == PullReply::has);
+		CHECK(c.heard.answers.reply(a1, 1) == PullReply::in_flight && c.heard.answers.reply(a1, 5) == PullReply::has);
 		b.io.out.clear();
 		const uint64_t t2 = b.t;
 		b.t = t2 + 40 * ns_per_ms;
 		b.said(5, { a1 }, name_have, 1);	// a record of node 5's not pulled for: no answer's time
-		CHECK(c.asked.answer_time(5) == 30 * ns_per_ms);
+		CHECK(d.asked.answer_time(5) == 30 * ns_per_ms);
 		b.n->tick(t2 + 50 * ns_per_ms + q - 10);	// node 1's may still come
 		CHECK(pulls_of(b.io).empty());
 		const uint64_t t3 = t2 + 50 * ns_per_ms + q + 1;
@@ -116,7 +117,7 @@ TEST(pulls_by_piece)
 		// node 1's pieces: how long its answer took, kept for the next wait
 		Msg v = value_from(a1, { 4, 1, 1 }, 1);
 		b.n->message(t4 + q + 30 * ns_per_ms + 12 * ns_per_ms, std::move(v));
-		CHECK(c.asked.answer_time(1) == 12 * ns_per_ms && !c.asked.pulled(1));
+		CHECK(d.asked.answer_time(1) == 12 * ns_per_ms && !d.asked.pulled(1));
 	}
 	for (int lost : { 1, 2 }) {	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, from node 4 alone (node 0
 					// unable to progress), with its parity: H(0, 0), which node 4 sent before, is lost,
@@ -125,9 +126,10 @@ TEST(pulls_by_piece)
 		TestBed b(6);
 		b.told(4, 0, true);
 		b.told(0, 0, false);
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		const ValueName h0{ v_hidden, 0, 0, 0 }, h1{ v_hidden, 0, 0, 1 };
-		CHECK(std::count(c.wait.values().begin(), c.wait.values().end(), h0) == 1 && !std::count(c.wait.values().begin(), c.wait.values().end(), h1));
+		CHECK(std::count(c.wait().values().begin(), c.wait().values().end(), h0) == 1 && !std::count(c.wait().values().begin(), c.wait().values().end(), h1));
 		const Msg v1 = value_from(h1, { 1, 2, 3, 4, 5, 6 }, 4);
 		const std::vector<Msg> vs = datagrams(v1, 2);
 		b.io.out.clear();
@@ -135,7 +137,7 @@ TEST(pulls_by_piece)
 			b.n->message(++b.t, Msg(vs[i]));
 		const auto p0 = pulls_of(b.io);
 		CHECK(p0.size() == 1 && p0[0].first == 4 && p0[0].second.size() == 1 && p0[0].second[0].name == h0 &&
-		      p0[0].second[0].how == PullMode::all && c.values.incoming(h1));
+		      p0[0].second[0].how == PullMode::all && d.receiving.incoming(h1));
 		b.io.out.clear();
 		b.n->message(++b.t, parity_piece(v1, 2));
 		std::vector<std::pair<int, PullItem>> p;	// of H(0, 1) (H(0, 0) is asked about of node 0 too)
@@ -144,7 +146,7 @@ TEST(pulls_by_piece)
 				if (w.name == h1)
 					p.emplace_back(x, w);
 		if (lost == 1)
-			CHECK(p.empty() && !c.values.incoming(h1));
+			CHECK(p.empty() && !d.receiving.incoming(h1));
 		else
 			CHECK(p.size() == 1 && p[0].first == 4 && p[0].second.wants(0) && p[0].second.wants(1) && !p[0].second.wants(2));
 	}
@@ -163,9 +165,10 @@ TEST(parity_awaited)
 		b.told(2, 2, true);
 		b.told(0, 0, false);
 		Node &n = *b.n;
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		uint64_t t = b.t + 1;
-		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const Msg v2 = value_from(a2, { 4, 1, 1, 1, 1, 1, 1, 1, 1 }, 2);
 		const std::vector<Msg> twos = datagrams(v2, 2);
 		CHECK(twos.size() == 5);
@@ -185,7 +188,7 @@ TEST(parity_awaited)
 		n.message(t += ns_per_ms, Msg(twos[3]));
 		if (how != 1)
 			n.message(t += ns_per_ms, Msg(twos[4]));
-		CHECK(!pulled(w) && c.values.incoming(a2) && c.values.incoming_of(a2)->n_missing() == (how == 1 ? 1 : 1));
+		CHECK(!pulled(w) && d.receiving.incoming(a2) && d.receiving.incoming_of(a2)->n_missing() == (how == 1 ? 1 : 1));
 		if (how >= 2) {
 			const uint64_t due = t + ms_ns(b.set.missing_timeout_ms);
 			const std::vector<Msg> other = datagrams(value_from(ValueName{ v_partial, 1, 1, 0 }, std::vector<char>(40, 1), 1), 2);
@@ -200,7 +203,7 @@ TEST(parity_awaited)
 		}
 		n.message(t += ns_per_ms, parity_piece(v2, 2));
 		if (how == 0)
-			CHECK(!pulled(w) && !c.values.incoming(a2));
+			CHECK(!pulled(w) && !d.receiving.incoming(a2));
 		else
 			CHECK(pulled(w) && w.how == PullMode::these && w.wants(1) && w.wants(4) && !w.wants(0) && !w.wants(2) && !w.wants(3));
 	}
@@ -224,7 +227,7 @@ TEST(lost_by_order)
 		const NodeRequest &c = b.c();
 		const ValueName a1{ v_partial, 0, 1, 0 }, a2{ v_partial, 0, 2, 0 }, later{ v_partial, 1, 1, 0 };
 		uint64_t t = b.t + 1;
-		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const std::vector<Msg> twos = datagrams(value_from(a2, { 4, 1, 1, 1, 1, 1, 1, 1, 1 }, 2), 2);
 		const std::vector<Msg> ones = datagrams(value_from(a1, { 4, 1, 1, 1 }, 1), 2);
 		CHECK(twos.size() == 5 && ones.size() == 2);
@@ -250,7 +253,7 @@ TEST(lost_by_order)
 		b.io.out.clear();
 		n.message(t += ns_per_ms, value_from(later, { 5, 1 }, 7));
 		n.tick(t += ns_per_ms);
-		CHECK(!asked() && c.wait.values() == (std::vector<ValueName>{ a1, a2 }));	// shown made, not missing
+		CHECK(!asked() && c.wait().values() == (std::vector<ValueName>{ a1, a2 }));	// shown made, not missing
 		n.message(t += ns_per_ms, Msg(twos[1]));
 		if (how == 2) {
 			Msg w = make_msg(MsgKind::relay, 0, 0, 0, 0);
@@ -287,20 +290,21 @@ TEST(lost_by_answer)
 	for (int how : { 0, 1, 2 }) {
 		TestBed b;
 		Node &n = *b.n;
-		const NodeRequest &c = b.c();
+		const RequestDelivery &d = b.d();
+		const NodeRequest &c = d.request;
 		const ValueName a1{ v_partial, 0, 1, 0 }, later{ v_partial, 1, 1, 0 };
 		b.told(0, 0, false);
 		b.told(5, 1, true, 0);
-		CHECK(groups_of(n, c).sources(a1, 4) == std::vector<int>{ 1 });
+		CHECK(groups_of(n, d).sources(a1, 4) == std::vector<int>{ 1 });
 		uint64_t t = b.t + 1;
-		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
+		n.partial_out(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		std::set<int> asked;
 		for (const auto &[x, ws] : pulls_of(b.io))
 			for (const PullItem &w : ws)
 				if (w.name == a1)
 					asked.insert(x);
-		CHECK(c.wait.values() == std::vector<ValueName>{ a1 } && asked == (std::set<int>{ 0, 1, 5 }));
-		CHECK(c.values.asked_of(n.assignment().roles().group(a1)) == 5);
+		CHECK(c.wait().values() == std::vector<ValueName>{ a1 } && asked == (std::set<int>{ 0, 1, 5 }));
+		CHECK(d.receiving.asked_of(n.assignment().roles().group(a1)) == 5);
 		b.io.out.clear();
 		n.message(t += ns_per_ms, value_from(later, { 5, 1 }, 5));
 		const uint64_t deadline = t + ms_ns(b.set.missing_timeout_ms);	// after the last value that came (Pull)
@@ -318,7 +322,7 @@ TEST(lost_by_answer)
 		}
 		CHECK(pulls_of(b.io).empty());	// node 5's answer awaited
 		b.said(5, { a1 }, name_have, 1);
-		CHECK(c.values.reply(a1, 5) == PullReply::has && c.asked.pulled(0) && b.t < deadline);
+		CHECK(c.heard.answers.reply(a1, 5) == PullReply::has && d.asked.pulled(0) && b.t < deadline);
 		auto pulled = [&] {
 			const auto p = pulls_of(b.io);
 			return p.size() == 1 && p[0].second.size() == 1 && p[0].second[0].name == a1 && p[0].second[0].how == PullMode::all;
@@ -351,10 +355,10 @@ TEST(lost_before_the_wait)
 	const ValueName a1{ v_partial, 0, 1, 0 }, later{ v_partial, 1, 1, 0 };
 	n.message(++b.t, value_from(later, { 5, 1 }, 1));
 	const uint64_t deadline = b.t + ms_ns(b.set.missing_timeout_ms);	// after the last value that came (Pull)
-	CHECK(c.computing.on() && c.wait.values().empty());
+	CHECK(c.computing().on() && c.wait().values().empty());
 	b.io.out.clear();
-	n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3, 1, 1 });
-	CHECK(c.wait.values() == (std::vector<ValueName>{ a1, ValueName{ v_partial, 0, 2, 0 } }));
+	n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
+	CHECK(c.wait().values() == (std::vector<ValueName>{ a1, ValueName{ v_partial, 0, 2, 0 } }));
 	std::vector<std::tuple<int, ValueName, PullMode>> by_piece;	// the pulls by piece sent (not the asks)
 	for (const auto &[x, ws] : pulls_of(b.io))
 		for (const PullItem &w : ws)
@@ -418,16 +422,16 @@ TEST(made_pulled_at_once)
 	auto done = [&](int32_t step) {
 		StepResult d;
 		d.hidden = { 1 };
-		n.done(++t, n.assignment().load_epoch(), 1, n.requests().at(1).kv_cache.version(), step, std::move(d));
+		n.done(++t, n.assignment().load_epoch(), 1, n.requests().at(1).request.kv_cache().version(), step, std::move(d));
 	};
 	told(0, 0, -1);
 	told(3, 3, -1);
 	hidden_in(0);
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.computing.on() && c.computing.step() == 0);
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.computing().on() && c.computing().step() == 0);
 	// at the front: the other shard's partial sum is in flight; not pulled before the wait
 	io.out.clear();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(ValueName{ v_partial, 0, 3, 0 }).empty());
 	// node 3 says it has done step 2: the partial sum was made; pulled at the next tick, not after the wait
@@ -438,17 +442,17 @@ TEST(made_pulled_at_once)
 	CHECK(n.counts().pulls == 1 && n.counts().pulls_at_once == 1 && n.counts().pulled_partials == 1 && n.counts().pulled_inputs == 0);
 	value(3, ValueName{ v_partial, 0, 3, 0 }, { 4 }, 0);
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 1 && c.computing.allreduces_done() == 1);
+	CHECK(io.sums.size() == 1 && c.computing().allreduces_done() == 1);
 	// the next all-reduce: pulled at once, as the partial sum goes out
 	io.out.clear();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 1, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 1, { 3 });
 	CHECK(pulled(ValueName{ v_partial, 1, 3, 0 }) == std::set<int>{ 3 });
 	CHECK(n.counts().pulls_at_once == 2 && n.counts().pulled_partials == 2);
 	value(3, ValueName{ v_partial, 1, 3, 0 }, { 4 }, 0);
 	// the step done: the next one's input, made long ago, pulled at once from the node that makes it
 	io.out.clear();
 	done(0);
-	CHECK(!c.computing.on() && pulled(ValueName{ v_hidden, 0, 0, 1 }) == std::set<int>{ 0 });
+	CHECK(!c.computing().on() && pulled(ValueName{ v_hidden, 0, 0, 1 }) == std::set<int>{ 0 });
 	CHECK(n.counts().pulls_at_once == 3 && n.counts().pulled_inputs == 1 && n.counts().pulled_partials == 2);
 	hidden_in(1);
 	done(1);
@@ -456,7 +460,7 @@ TEST(made_pulled_at_once)
 	io.out.clear();
 	done(2);
 	// step 3 is beyond what anyone said: its input is waited for
-	CHECK(c.kv_cache.done() == 2 && pulled(ValueName{ v_hidden, 0, 0, 3 }).empty());
+	CHECK(c.kv_cache().done() == 2 && pulled(ValueName{ v_hidden, 0, 0, 3 }).empty());
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(ValueName{ v_hidden, 0, 0, 3 }).empty());
 	const NodeCounts was = n.counts();
@@ -496,7 +500,7 @@ TEST(made_pulled_at_once)
 	auto done2 = [&](int32_t step) {
 		StepResult d;
 		d.hidden = { 1 };
-		n2.done(++t, n2.assignment().load_epoch(), 1, n2.requests().at(1).kv_cache.version(), step, std::move(d));
+		n2.done(++t, n2.assignment().load_epoch(), 1, n2.requests().at(1).request.kv_cache().version(), step, std::move(d));
 	};
 	told2(2, 2, -1);
 	Request q;		// a prompt of one token (step 0), then a token a step
@@ -504,12 +508,12 @@ TEST(made_pulled_at_once)
 	q.prompt.assign(1, 5);
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n2.message(++t, std::move(rq));
-	const NodeRequest &c2 = n2.requests().at(1);
-	CHECK(c2.computing.on() && c2.computing.step() == 0);
+	const NodeRequest &c2 = n2.requests().at(1).request;
+	CHECK(c2.computing().on() && c2.computing().step() == 0);
 	io2.out.clear();
 	done2(0);
 	n2.tick(t += 10 * ns_per_ms);
-	CHECK(!c2.computing.on() && pulled2(ValueName{ v_token, 0, 0, 0 }).empty());
+	CHECK(!c2.computing().on() && pulled2(ValueName{ v_token, 0, 0, 0 }).empty());
 	told2(2, 2, 2);		// the last stage has done step 2: token 0 was made
 	n2.tick(t += 10 * ns_per_ms);
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 0 }) == (std::set<int>{ 2, 8 }));	// a token's coordinators have it too
@@ -522,7 +526,7 @@ TEST(made_pulled_at_once)
 	const int32_t tok0 = 9;
 	memcpy(tk.data.data(), &tok0, 4);
 	n2.message(++t, std::move(tk));
-	CHECK(c2.computing.on() && c2.computing.step() == 1);
+	CHECK(c2.computing().on() && c2.computing().step() == 1);
 	io2.out.clear();
 	done2(1);		// token 1 was made too: pulled at once
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 1 }) == (std::set<int>{ 2, 8 }));
@@ -553,7 +557,7 @@ TEST(made_pulled_at_once)
 	done2(3);		// token 3: nobody said it was made
 	partial(3);		// a node of this stage at step 3: it had token 2, not 3
 	n2.tick(t += 10 * ns_per_ms);
-	CHECK(c2.kv_cache.done() == 3 && pulled2(ValueName{ v_token, 0, 0, 3 }).empty());
+	CHECK(c2.kv_cache().done() == 3 && pulled2(ValueName{ v_token, 0, 0, 3 }).empty());
 	n2.tick(t += ms_ns(set2.ask_after_ms));
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }) == (std::set<int>{ 2, 8 }));	// after the wait
 	io2.out.clear();
@@ -641,29 +645,30 @@ TEST(mid_step_pulled_at_once)
 	w.put<int32_t>(5);
 	w.put<int32_t>(0);
 	value(ValueName{ v_hidden, 0, 0, 0 }, w.d, -1, 0);
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.computing.on() && c.computing.step() == 0);
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
+	CHECK(c.computing().on() && c.computing().step() == 0);
 	// all-reduce 0: nothing says the partial sum was made; pulled after the wait. Node 3 has the sum of the
 	// first three all-reduces: it gives all-reduce 0's, and says so
 	io.out.clear();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(partial(0)).empty());
 	n.tick(t += ms_ns(set.missing_timeout_ms) + 30 * ns_per_ms);
 	CHECK(pulled(partial(0)) == std::set<int>{ 3 });
 	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-	CHECK(io.sums.size() == 1 && c.computing.allreduces_done() == 1 && c.arrivals.told_step() == 0 && c.arrivals.told_allreduces() == 3);
+	CHECK(io.sums.size() == 1 && c.computing().allreduces_done() == 1 && d.arrivals.told_step() == 0 && d.arrivals.told_allreduces() == 3);
 	// all-reduces 1 and 2: pulled at once, as its partial sum goes out
 	for (uint8_t s = 1; s <= 2; s++) {
 		io.out.clear();
-		n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, s, { 3 });
+		n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, s, { 3 });
 		CHECK(pulled(partial(s)) == std::set<int>{ 3 });
 		value(sum(s), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-		CHECK(c.computing.allreduces_done() == s + 1);
+		CHECK(c.computing().allreduces_done() == s + 1);
 	}
 	// all-reduce 3: the stage's latest; waited for
 	io.out.clear();
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 3, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 3, { 3 });
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(partial(3)).empty());
 	// what it sends says how far it is: a partial sum of the step it computes, its all-reduces with their sum

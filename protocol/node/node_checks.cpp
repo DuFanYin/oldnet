@@ -6,10 +6,10 @@
 
 namespace protocol {
 
-NodeFacts facts_of(const Node &n)
+NodeObservation observe(const Node &n)
 {
 	const Assignment &m = n.assignment();
-	NodeFacts f;
+	NodeObservation f;
 	f.id = n.id;
 	f.home = n.layout.home(n.id);
 	f.ready = m.ready();
@@ -17,10 +17,14 @@ NodeFacts facts_of(const Node &n)
 	f.shard = m.shard();
 	f.weights = m.weights();
 	f.coordinators = m.coordinators();
-	for (const auto &[r, c] : n.requests())
-		f.requests[r] = NodeFacts::Request{ c.shape.has_request(), c.attempt, c.peers.low_watermark(), c.over, c.kv_cache.held(),
-						    c.kv_cache.done(), c.computing.on(), c.computing.step(), c.wait.values().size(),
-						    c.values.size(), !c.values.none_incoming(), c.kv_cache.catching_up(), c.kv_cache.caught_up() };
+	for (const auto &[r, d] : n.requests()) {
+		const NodeRequest &c = d.request;
+		f.requests[r] = NodeObservation::Request{ c.shape().has_request(), c.attempt(), c.heard.peers.low_watermark(), c.over(), c.kv_cache().held(),
+						    c.kv_cache().done(), c.computing().on(), c.computing().step(), c.wait().values().size(),
+						    c.values().size(), !d.receiving.none_incoming(), d.catching.catching_up(), d.catching.caught_up() };
+	}
+	f.pushing_kept = n.pushing().requests_kept();
+	f.policies_kept = n.policies().requests_kept();
 	return f;
 }
 
@@ -28,10 +32,10 @@ std::vector<std::string> NodeChecks::check(const Node &n)
 {
 	if (!n.clock().started())
 		return {};
-	return check(facts_of(n));
+	return check(observe(n));
 }
 
-std::vector<std::string> NodeChecks::check(const NodeFacts &f)
+std::vector<std::string> NodeChecks::check(const NodeObservation &f)
 {
 	std::vector<std::string> bad;
 	auto say = [&]<class... A>(std::format_string<A...> fmt, A &&...a) {
@@ -50,6 +54,14 @@ std::vector<std::string> NodeChecks::check(const NodeFacts &f)
 		say("on shard {}, holding {} coordinators", f.shard, f.coordinators.size());
 	if (f.weights_phase == Weights::retry && f.weights != f.home)
 		say("waits to load shard {} again, not its home shard {}", f.weights, f.home);
+	// pushing keeps nothing of a request the node does not have (delivery's things live and go with the request:
+	// RequestDelivery; pushing keeps its own, by the request's id, and is told when one goes: Pushing::request_gone)
+	for (uint32_t r : f.pushing_kept)
+		if (!f.requests.count(r))
+			say("pushing keeps something of request {}, which it does not know", r);
+	for (uint32_t r : f.policies_kept)	// ... nor do the policies (a take-over wait)
+		if (!f.requests.count(r))
+			say("the policies keep something of request {}, which it does not know", r);
 	// the coordinator's role: a request it holds the coordinator of is known here, the request itself with it
 	for (uint32_t r : f.coordinators) {
 		auto it = f.requests.find(r);
@@ -93,15 +105,16 @@ std::vector<std::string> NodeChecks::check(const NodeFacts &f)
 	return bad;
 }
 
-std::string describe_wait(const NodeRequest &c)
+std::string describe_wait(const RequestDelivery &d)
 {
+	const NodeRequest &c = d.request;
 	std::string w;
-	for (const ValueName &b : c.wait.values()) {
+	for (const ValueName &b : c.wait().values()) {
 		if (b.slice)	// a slice: its number after the all-reduce's
 			std::format_to(std::back_inserter(w), " {}.{}:{}@{}/{}[", b.kind, b.allreduce, b.slice - 1, b.at, b.step);
 		else
 			std::format_to(std::back_inserter(w), " {}.{}@{}/{}[", b.kind, b.allreduce, b.at, b.step);
-		if (const MissingValue *no = c.values.missing(b))
+		if (const MissingValue *no = c.heard.answers.missing(b))
 			for (const auto &[x, a] : no->answers)
 				std::format_to(std::back_inserter(w), "{}:{} ", x, (int)a);
 		w += "]";
@@ -110,10 +123,10 @@ std::string describe_wait(const NodeRequest &c)
 			break;
 		}
 	}
-	return std::format("attempt {} step {}{} ({}{}{}, all-reduce {}, last stage at {}, waits for{})", attempt_count(c.attempt),
-			   c.kv_cache.done(), c.kv_cache.held() ? "" : " (no KV cache)", c.computing.on() ? "computing" : "between steps",
-			   c.asked.wide() ? ", pulling from everyone" : "", c.wait.lost() ? ", at a lost value" : "", c.computing.allreduce(),
-			   c.peers.last_stage_progress(c.attempt), w);
+	return std::format("attempt {} step {}{} ({}{}{}, all-reduce {}, last stage at {}, waits for{})", attempt_count(c.attempt()),
+			   c.kv_cache().done(), c.kv_cache().held() ? "" : " (no KV cache)", c.computing().on() ? "computing" : "between steps",
+			   d.asked.wide() ? ", pulling from everyone" : "", c.wait().lost() ? ", at a lost value" : "", c.computing().allreduce(),
+			   c.heard.peers.last_stage_progress(c.attempt()), w);
 }
 
 }	// namespace protocol

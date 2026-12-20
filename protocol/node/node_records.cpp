@@ -13,14 +13,15 @@ namespace protocol {
 std::vector<NodeProgress> Node::can_progress_nodes(bool peers) const
 {
 	std::vector<NodeProgress> out;
-	for (const auto &[k, c] : requests_) {
-		if (c.over)
+	for (const auto &[k, d] : requests_) {
+		const NodeRequest &c = d.request;
+		if (c.over())
 			continue;
-		if (c.kv_cache.can_progress(assignment_.ready(), c.wait))
-			out.push_back(NodeProgress{ k, id, c.attempt, c.kv_cache.done() });
+		if (can_progress_from(c, assignment_.ready()))
+			out.push_back(NodeProgress{ k, id, c.attempt(), c.kv_cache().done() });
 		if (peers)
-			for (const auto &[x, p] : c.peers.all())
-				if (x != id && p.can_progress && p.attempt == c.attempt)
+			for (const auto &[x, p] : c.heard.peers.all())
+				if (x != id && p.can_progress && p.attempt == c.attempt())
 					out.push_back(NodeProgress{ k, x, p.attempt, p.done });
 	}
 	return out;
@@ -34,11 +35,11 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		return;
 	const uint16_t why = why_of(m.h);
 	if (why == rec_digest)
-		record_exchange_.digest_msg(m);
+		record_exchange.digest_msg(m);
 	else if (why == rec_versions || why == rec_versions2)
-		record_exchange_.versions_msg(m);
+		record_exchange.versions_msg(m);
 	else if (why == rec_of)
-		record_exchange_.records_of_msg(m);
+		record_exchange.records_of_msg(m);
 	else
 		record_in(m, from, why);
 }
@@ -53,7 +54,7 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 	if (!decode(m, r))
 		return;
 	const NodeRecord &rec = r.record;
-	record_exchange_.learn(src, rec.shard, rec.ready, rec.version);
+	record_exchange.learn(src, rec.shard, rec.ready, rec.version);
 	// a record older than the one here, or of its version but not the same, is not taken. One of its
 	// version but not the same is of an earlier life of the node, whose storage was wiped since and its
 	// incarnation with it; an older one or one told no more times may be too, or may be one told late or
@@ -64,34 +65,39 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 	const bool other = rec.version == e.version && (rec.shard != e.shard || rec.ready != e.ready);
 	if (other || !directory_.told(src, rec.version, rec.counter)) {	// an older telling of it
 		if (other || !directory_.taken_lately(src, now, ms_ns(set.poll_ms)))
-			record_exchange_.older_record(src);
+			record_exchange.older_record(src);
 		return;
 	}
 	directory_.taken(src, now);
 	if (why == rec_ready)
-		record_exchange_.ready_answer(src, rec.shard);
+		record_exchange.ready_answer(src, rec.shard);
 	for (const RequestStatus &s : rec.requests) {
 		auto it = requests_.find(s.request_id);
 		if (it == requests_.end())		// a record does not start a request here: its values and
 			continue;		// its coordinator's polls do
-		NodeRequest &c = it->second;
+		RequestDelivery &d = it->second;
+		NodeRequest &c = d.request;
 		if (s.over) {		// Drop, told on
-			if (!c.over)
-				over(c, src);
+			if (!c.over())
+				over(d, src);
 			continue;
 		}
-		if (s.attempt > c.attempt)
-			follow(c, s.attempt);
+		if (s.attempt > c.attempt()) {
+			follow(d, s.attempt);
+			if (kv_cache_chain.take_start(c))	// the attempt's start taken, if it can be now
+				schedule(d);
+		}
 		const uint64_t ago = s.done_ago_ms >= 0 ? ms_ns(s.done_ago_ms) : now;
-		c.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, ago < now ? now - ago : 0,
-						   s.for_pushing, e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
-		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt)
-			pulling_.answer_in(c, from, rec.shard, s.can_progress, r.names, (int32_t)r.in_flight_ms);	// Pull: its answer to a pull of this node's
+		c.heard.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, ago < now ? now - ago : 0,
+						   e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
+		pushing_.record_in(c.id(), src, s.for_pushing);	// what it says for pushing: pushing's alone
+		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt())
+			Pulling(pulling, d).answer_in(from, rec.shard, s.can_progress, r.names, (int32_t)r.in_flight_ms);	// Pull: its answer to a pull of this node's
 	}
 }
 
 // Assign, the node's side (Assignment::refuses): refused, the coordinator is answered with this node's record, as a poll's
-// answer (the coordinator takes it as one); else this node moves
+// answer (RecordExchange::refuse); else this node moves
 void Node::assign_msg(const Msg &m, const ReturnPath &from)
 {
 	AssignMsg asked;
@@ -101,27 +107,21 @@ void Node::assign_msg(const Msg &m, const ReturnPath &from)
 		return;
 	if (assignment_.refuses(asked, can_progress_nodes(false))) {
 		counts_.refused++;
-		Msg a = transport_.msg(MsgKind::record, m.h.request_id);	// to the assigning coordinator: its request named
-		RecordMsg no;
-		no.why = rec_refuse;
-		no.refused = q;
-		no.record = own_record_.next_record(true, m.h.request_id);
-		encode(a, no);
-		transport_.answer(from, std::move(a), false);
+		record_exchange.refuse(from, m.h.request_id, q);
 		return;
 	}
-	counts_.moves++;
-	log.logf("assigned to shard {} (was on {}) by {}", q, assignment_.shard(), m.h.src);
-	const auto r = requests_.find(m.h.request_id);
-	log.transition("Assign", m.h.request_id, r != requests_.end() ? r->second.attempt : 0, "shard={} by={}", q, m.h.src);
-	move_to(q, assignment_.stores(q) ? -1 : asked.fetch_from);
+	assign(q, assignment_.stores(q) ? -1 : asked.fetch_from, m.h.request_id, m.h.src);
 }
 
-// to another shard: every KV cache goes; the values and the checkpoints it holds stay (a value is taken from anyone who
-// has it), their copies still to send go to none (Where: it no longer shares its shard's copies); the new record
-// is told to the old neighbours too
-void Node::move_to(int q, int from)
+// Assign, the node's side: to shard q, its weights fetched from node `from` (-1: its storage holds them), by the
+// coordinator `by` of request request_id. It leaves its shard (every KV cache goes; the values and the checkpoints it
+// holds stay: a value is taken from anyone who has it), and the new record is told to the old neighbours too
+void Node::assign(int q, int from, uint32_t request_id, int by)
 {
+	counts_.moves++;
+	log.logf("assigned to shard {} (was on {}) by {}", q, assignment_.shard(), by);
+	const NodeRequest *c = request(request_id);
+	log.transition("Assign", request_id, c ? c->attempt() : 0, "shard={} by={}", q, by);
 	std::vector<int> whom = leaving_shard();
 	assignment_.move_to(q, from);
 	told_moved(std::move(whom));
@@ -133,9 +133,10 @@ void Node::move_to(int q, int from)
 std::vector<int> Node::leaving_shard()
 {
 	std::vector<int> whom = own_record_.neighbours();
-	for (auto &[k, c] : requests_) {
-		drop_kv_cache(c);
-		checkpoint_copies_.shard_left(c);
+	for (auto &[k, d] : requests_) {
+		actions_.drop_kv_cache(d.request);
+		kv_cache_dropped(d);
+		CheckpointCopies(checkpoint_copies, d).shard_left();
 	}
 	return whom;
 }
@@ -145,23 +146,12 @@ void Node::told_moved(std::vector<int> whom)
 	for (int n : own_record_.neighbours())
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);
-	record_exchange_.tell(rec_periodic, whom);
+	record_exchange.tell(rec_periodic, whom);
 }
 
-// The requests this node knows of and lacks, every poll period (it restarted, or heard of one only from its coordinator's
-// polls, other nodes' messages or its requester's pulls): each pulled of the coordinators it hears, else of the other nodes
-// of its shard. Any node may become a request's coordinator (protocol/succession.h), so every node needs the request itself;
-// stage 0 waits for it as its next step's input too (next_input_missing).
-void Node::requests_lacked()
-{
-	for (auto &[k, c] : requests_)
-		for (int x : coordinator_role_.lacked_from(c))
-			transport_.ask_to(x, request_pull(c));
-}
-
-// The coordinator's role (protocol/succession.h), every tick: a request this node has whole (it can be its coordinator), not
-// over, whose coordinator its device does not hold, taken over when due (RequestCoordinators::takes_over), whether this node
-// can be spared from its shard (Assignment::spare) judged once a tick, and only if asked
+// The coordinator's role (protocol/succession.h), every tick: a request it can take over (CoordinatorRole::can_take_over),
+// taken over when the scheduler's policy has it due (Policies::take_over_due), whether this node can be spared from
+// its shard (Assignment::spare) judged once a tick, and only if asked
 void Node::coordinator_role_due()
 {
 	int spare = -1;
@@ -170,28 +160,41 @@ void Node::coordinator_role_due()
 			spare = assignment_.spare(can_progress_nodes(true));
 		return spare > 0;
 	};
-	for (auto &[k, c] : requests_)
-		if (coordinator_role_.due(c, can_spare))
-			take_coordinator_role(c);
+	for (auto &[k, d] : requests_) {
+		NodeRequest &c = d.request;
+		if (coordinator_role.can_take_over(c) && policies_.take_over_due(c, can_spare))
+			take_over(c);
+	}
 }
 
 // The coordinator's role taken over: its device holds the request's coordinator, from what this node has of the request
 // (CoordinatorStart: every node has it), and this node leaves its shard first (as for an assignment) unless it is on none
-void Node::take_coordinator_role(NodeRequest &c)
+void Node::take_over(const NodeRequest &c)
 {
 	const uint64_t now = clock_.now();
-	log.logf("request {}: no coordinator heard of for {:.3f} s (place {}): takes the coordinator's role over", c.id,
-		 (now - c.coordinators.last()) / 1e9, c.coordinators.place());
-	log.transition("TakeOver", c.id, c.attempt, "place={}", c.coordinators.place());
-	CoordinatorStart s = coordinator_role_.start(c);
+	log.logf("request {}: no coordinator heard of for {:.3f} s (place {}): takes the coordinator's role over", c.id(),
+		 (now - c.heard.coordinators.last()) / 1e9, c.heard.coordinators.place());
+	log.transition("TakeOver", c.id(), c.attempt(), "place={}", c.heard.coordinators.place());
+	CoordinatorStart s = coordinator_role.start(c);
 	if (assignment_.holds_coordinators())
-		assignment_.coordinator_role_begins(c.id);
+		assignment_.coordinator_role_begins(c.id());
 	else {
 		std::vector<int> whom = leaving_shard();
-		assignment_.coordinator_role_begins(c.id);
+		assignment_.coordinator_role_begins(c.id());
 		told_moved(std::move(whom));
 	}
 	coordinator_host.coordinator_begins(now, std::move(s));
+}
+
+// StepDown: a coordinator before this node's own in the order (on node `to`) polls; this node's coordinator steps down for it
+// (protocol/succession.h)
+void Node::step_down(const NodeRequest &c, int to)
+{
+	log.logf("request {}: the coordinator on node {}, before this one in the order, polls: this one steps down", c.id(),
+		 layout.device_of(to));
+	log.transition("StepDown", c.id(), c.attempt(), "to={}", layout.device_of(to));
+	coordinator_host.coordinator_ends(clock_.now(), c.id());
+	coordinator_role_ends(c.id());
 }
 
 // Its device holds the request's coordinator no more: with none left, this node is back on the shard of its weights (ready
@@ -199,7 +202,7 @@ void Node::take_coordinator_role(NodeRequest &c)
 void Node::coordinator_role_ends(uint32_t request_id)
 {
 	if (assignment_.coordinator_role_ends(request_id) && !assignment_.holds_coordinators())
-		record_exchange_.tell(assignment_.ready() ? rec_ready : rec_periodic, own_record_.neighbours());
+		record_exchange.tell(assignment_.ready() ? rec_ready : rec_periodic, own_record_.neighbours());
 }
 
 void Node::coordinator_ended(uint64_t t, uint32_t request_id)
@@ -207,7 +210,7 @@ void Node::coordinator_ended(uint64_t t, uint32_t request_id)
 	clock_.event_at(t);
 	log.logf("request {}: its coordinator here is done", request_id);
 	const auto r = requests_.find(request_id);
-	log.transition("EndCoordinatorRole", request_id, r != requests_.end() ? r->second.attempt : 0);
+	log.transition("EndCoordinatorRole", request_id, r != requests_.end() ? r->second.request.attempt() : 0);
 	coordinator_role_ends(request_id);
 }
 
@@ -218,13 +221,16 @@ void Node::loaded(uint64_t t, uint32_t load_epoch, bool ok)
 	if (load_epoch != assignment_.load_epoch())
 		return;
 	if (!ok) {
-		if (assignment_.load_failed())
-			move_to(layout.home(id), -1);
+		if (assignment_.load_failed()) {	// back to its home shard: it leaves this one, as for an assignment
+			std::vector<int> whom = leaving_shard();
+			assignment_.move_to(layout.home(id), -1);
+			told_moved(std::move(whom));
+		}
 		return;
 	}
 	assignment_.loaded();
 	if (assignment_.ready())
-		record_exchange_.tell(rec_ready, own_record_.neighbours());	// and their records back at once
+		record_exchange.tell(rec_ready, own_record_.neighbours());	// and their records back at once
 }
 
 void Node::stored(uint64_t t, int shard)

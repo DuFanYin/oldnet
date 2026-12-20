@@ -16,6 +16,7 @@
 
 #include "protocol/layout.h"
 #include "protocol/io.h"
+#include "protocol/leave_guard.h"
 #include "protocol/msg.h"
 #include "protocol/node/membership/contacts.h"
 #include "protocol/node/membership/directory.h"
@@ -44,10 +45,10 @@ public:
 	bool ready() const { return ready_; }
 	int weights() const { return weights_; }
 	// The phase of its weights (Stay on one shard): being loaded; loaded; or, its home shard having failed to load,
-	// waiting to load it again (at retry_at_). It changes only in weights_to; with the coordinators held it decides what the
+	// waiting to load it again (at retry_at). It changes only in weights_to; with the coordinators held it decides what the
 	// record says of where the node is (placed)
 	enum class Weights : uint8_t { loading, loaded, retry };
-	Weights weights_phase() const { return phase_; }
+	Weights weights_phase() const { return phase; }
 	uint32_t load_epoch() const { return load_epoch_; }
 	uint64_t version() const { return record_version; }	// of its record: incarnation << 32 | changes of shard or readiness
 	bool stores(int q) const { return shards_stored.count(q) != 0; }	// its storage holds shard q
@@ -104,10 +105,10 @@ private:
 	int shard_ = -1;		// what its record says: placed()
 	bool ready_ = false;
 	int weights_ = -1;		// the shard the compute side holds or loads
-	Weights phase_ = Weights::loading;	// ... and how far its load is
-	uint64_t retry_at_ = 0;		// RETRY: when
+	Weights phase = Weights::loading;	// ... and how far its load is
+	uint64_t retry_at = 0;		// RETRY: when
 	uint32_t load_epoch_ = 0;
-	uint32_t incarnation_ = 1;
+	uint32_t incarnation = 1;
 	uint64_t record_version = 0;
 	std::set<int> shards_stored;
 	std::set<uint32_t> coordinators_held;	// the requests whose coordinator its device holds

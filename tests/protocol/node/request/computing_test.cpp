@@ -21,8 +21,8 @@ TEST(sum_while_adding)
 	q.tokens = { 70, 71, 72, 73, 74 };
 	Msg rq = request_msg(q, make_attempt(1, -1), 8);
 	n.message(2 * S, std::move(rq));
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.computing.on() && c.computing.step() == 0);
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.computing().on() && c.computing().step() == 0);
 	uint64_t t = 2 * S;
 	auto value = [&](ValueName nm, std::vector<char> d) {
 		Msg m = make_msg(MsgKind::value, 1, 0, nm.step, 1);
@@ -33,13 +33,13 @@ TEST(sum_while_adding)
 		n.message(++t, std::move(m));
 	};
 	const ValueName other{ v_partial, 0, 1, 0 }, sum{ v_sum, 0, 0, 0 };
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	value(other, { 4 });
-	CHECK(io.adds.size() == 1 && io.sums.size() == 1 && c.computing.adding() == 0);
+	CHECK(io.adds.size() == 1 && io.sums.size() == 1 && c.computing().adding() == 0);
 	value(sum, { 7 });
-	CHECK(io.sums.size() == 1 && c.computing.allreduce() == 0 && c.computing.adding() == 0 && c.values.has(sum));
+	CHECK(io.sums.size() == 1 && c.computing().allreduce() == 0 && c.computing().adding() == 0 && c.values().has(sum));
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 1 && c.computing.allreduce() == -1 && c.computing.allreduces_done() == 1 && c.values.at(sum).mine);
+	CHECK(io.sums.size() == 1 && c.computing().allreduce() == -1 && c.computing().allreduces_done() == 1 && c.values().at(sum).mine);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -74,7 +74,7 @@ TEST(steps_again)
 	q.prompt.assign(25, 5);
 	n.message(++t, request_msg(q, make_attempt(1, -1), 8));
 	for (int32_t step = 0; step < 6; step++) {
-		const NodeRequest &c = n.requests().at(1);
+		const NodeRequest &c = n.requests().at(1).request;
 		if (step >= 4) {	// a generated token's step: the token of the step before, from the last stage
 			Msg tk = make_msg(MsgKind::value, 1, 0, 0, 1);
 			name_value(tk.h, ValueName{ v_token, 0, 0, step - 1 });
@@ -86,10 +86,10 @@ TEST(steps_again)
 			memcpy(tk.data.data(), &tok, 4);
 			n.message(++t, std::move(tk));
 		}
-		CHECK(c.computing.on() && c.computing.step() == step);
+		CHECK(c.computing().on() && c.computing().step() == step);
 		StepResult d;
 		d.hidden = { 1 };
-		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), step, std::move(d));
+		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), step, std::move(d));
 	}
 	CHECK(io.jobs.size() == 6 && io.again == want);
 	// what it handed on: again_flag as it was told, each one datagram, once (no parity); given to node 6, which is told
@@ -101,9 +101,9 @@ TEST(steps_again)
 			CHECK(step == handed && ((m.h.flags & again_flag) != 0) == want[step]);
 			handed++;
 			n1.message(++t, Msg(m));
-			const NodeRequest &c1 = n1.requests().at(1);
-			CHECK(c1.computing.on() && c1.computing.step() == step);
-			n1.done(++t, n1.assignment().load_epoch(), 1, c1.kv_cache.version(), step, StepResult{});
+			const NodeRequest &c1 = n1.requests().at(1).request;
+			CHECK(c1.computing().on() && c1.computing().step() == step);
+			n1.done(++t, n1.assignment().load_epoch(), 1, c1.kv_cache().version(), step, StepResult{});
 		}
 	CHECK(handed == 6 && io1.again == want);
 	CHECK(!io.logged("WRONG") && !io1.logged("WRONG"));
@@ -137,6 +137,6 @@ TEST(wrong_input_dropped)
 	int wrong = 0;
 	for (const std::string &l : io.lines)
 		wrong += l.find("WRONG") != std::string::npos;
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(wrong == 1 && !c.values.has(ValueName{ v_hidden, 0, 0, 0 }) && !c.computing.on() && io.jobs.empty());
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(wrong == 1 && !c.values().has(ValueName{ v_hidden, 0, 0, 0 }) && !c.computing().on() && io.jobs.empty());
 }

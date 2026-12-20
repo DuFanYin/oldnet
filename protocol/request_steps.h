@@ -12,6 +12,13 @@
 
 namespace protocol {
 
+// A request fits in a node's KV cache of n_ctx positions (Settings::n_ctx; 0: any): its prompt and the tokens to
+// generate, but the last, which is never computed on. Its requester, its coordinator and a node that takes it judge alike.
+inline bool fits(const Request &r, int n_ctx)
+{
+	return n_ctx <= 0 || (int64_t)r.prompt.size() + r.n_gen - 1 <= n_ctx;
+}
+
 struct RequestSteps {
 	int m = 0, chunk_len = 64;
 	std::vector<int> start;		// by prompt step: the position of its first token; then m
@@ -61,7 +68,7 @@ public:
 
 private:
 	bool has_request_ = false;
-	bool too_long_ = false;
+	bool too_long = false;
 	Request request_;
 	RequestSteps steps;
 	int32_t M_ = -1, last_ = -1;

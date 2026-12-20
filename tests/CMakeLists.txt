@@ -11,9 +11,9 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_r
                protocol/reduce_test.cpp protocol/node/membership/directory_test.cpp
                protocol/node/membership/peer_records_test.cpp protocol/node/membership/request_coordinators_test.cpp
                protocol/node/assignment/membership_test.cpp protocol/node/values/value_store_test.cpp
-               protocol/node/values/lost_test.cpp protocol/node/kv_cache/kv_cache_chain_test.cpp
-               protocol/node/kv_cache/stored_checkpoints_test.cpp protocol/node/kv_cache/kv_cache_transfer_test.cpp
-               protocol/node/step/computing_test.cpp protocol/node/step/step_computation_test.cpp
+               protocol/node/values/lost_test.cpp protocol/node/request/kv_cache_chain_test.cpp
+               protocol/node/kv_cache/stored_checkpoints_test.cpp protocol/node/delivery/kv_cache_transfer_test.cpp
+               protocol/node/request/computing_test.cpp protocol/node/step/step_computation_test.cpp
                protocol/node/step/head_test.cpp protocol/node/request/coordinator_role_test.cpp
                protocol/node/delivery/pull_timing_test.cpp protocol/node/delivery/pulling_test.cpp
                protocol/node/delivery/pull_serving_test.cpp protocol/node/delivery/bulk_pulling_test.cpp
@@ -21,9 +21,9 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_r
                protocol/node/delivery/transport_test.cpp protocol/node/pushing/pushing_nodes_test.cpp
                protocol/node/delivery/checkpoint_replication_test.cpp protocol/node/pushing/pushing_test.cpp
                protocol/node/node_test.cpp
-               protocol/node/prompt_admission_test.cpp protocol/node/node_checks_test.cpp
+               protocol/node/policies_test.cpp protocol/node/node_checks_test.cpp
                protocol/coordinator/node_view_test.cpp protocol/coordinator/decisions_test.cpp
-               protocol/coordinator/coordinator_test.cpp protocol/device/coordinator_roles_test.cpp
+               protocol/coordinator/coordinator_test.cpp protocol/coordinator/coordinator_checks_test.cpp protocol/device/coordinator_roles_test.cpp
                protocol/requester/requester_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)

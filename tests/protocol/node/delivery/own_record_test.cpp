@@ -3,8 +3,8 @@
 
 using namespace protocol;
 
-// Recompute (ShardSummary::needed): a node's record says whether it holds its next step's input (RequestStatus::has_input), as
-// advance() takes it. Node 6 (stage 1) is given stage 0's output of step 1: at -1, its next step is 0, whose input it
+// Recompute (ShardSummary::must_make): a node's record says whether it holds its next step's input (RequestStatus::has_input), as
+// Computing::begin_step takes it. Node 6 (stage 1) is given stage 0's output of step 1: at -1, its next step is 0, whose input it
 // does not hold. Then step 0's: it computes step 0, and so holds that input (taken by the step)
 TEST(has_input)
 {
@@ -35,9 +35,9 @@ TEST(has_input)
 	};
 	give(2 * S, 1);
 	n.tick(2 * S + 1);
-	CHECK(said().done == -1 && said().can_progress && !said().has_input && !n.requests().at(1).computing.on());
+	CHECK(said().done == -1 && said().can_progress && !said().has_input && !n.requests().at(1).request.computing().on());
 	give(3 * S, 0);
 	n.tick(3 * S + 1);
-	CHECK(n.requests().at(1).computing.on() && n.requests().at(1).computing.step() == 0);
+	CHECK(n.requests().at(1).request.computing().on() && n.requests().at(1).request.computing().step() == 0);
 	CHECK(said().done == -1 && said().has_input);
 }

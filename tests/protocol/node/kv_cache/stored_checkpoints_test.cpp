@@ -54,7 +54,7 @@ TEST(checkpoints_node)
 	CHECK(io.out.size() == 1 && read_record(io.out[0].second, rec, names));
 	CHECK(rec.checkpoints == (std::vector<CheckpointEntry>{ { 2, 0, 3, false } }));
 	poll(4 * S, r1, 4);		// the completed checkpoint: step 4
-	CHECK(n.checkpoints().of(1)->size() == 1 && io.drops == 2 && n.requests().at(1).completed_checkpoint == 4);
+	CHECK(n.checkpoints().of(1)->size() == 1 && io.drops == 2 && n.requests().at(1).request.heard.completed_checkpoint.step() == 4);
 	checkpoint(4 * S, 1, 1, 2, r1);	// older than the completed checkpoint: not kept
 	CHECK(n.checkpoints().of(1)->size() == 1);
 	// In flight: a checkpoint pulled is read from the storage once for the nodes that pull it meanwhile, sent to each
@@ -137,11 +137,12 @@ TEST(checkpoints_node)
 	io.give_reads(n, 4 * S + 4 * ns_per_ms + ms_ns(set.ask_after_ms));
 	CHECK(sent(6) == 1 && n.counts().checkpoints_answered == given + 6);
 	// in attempt 1 its KV cache is the empty one: a KV cache is never given up for a checkpoint
-	CHECK(n.requests().at(1).kv_cache.held() && n.requests().at(1).kv_cache.done() == -1 && io.restores == 0);
+	CHECK(n.requests().at(1).request.kv_cache().held() && n.requests().at(1).request.kv_cache().done() == -1 && io.restores == 0);
 	// an attempt from step 4: its own checkpoint, read off the loop; able to progress meanwhile
 	poll(5 * S, make_attempt(2, 4), 4);
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(!c.kv_cache.held() && n.own_record().node_can_progress(c) && io.reads.size() == 1 && io.restores == 0);
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
+	CHECK(!c.kv_cache().held() && node_can_progress(c, n.assignment().ready()) && io.reads.size() == 1 && io.restores == 0);
 	bool pulls_it = false;				// it has it: it does not pull it from the others
 	for (uint64_t t = 5 * S + 1; t < 6 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -151,11 +152,11 @@ TEST(checkpoints_node)
 	}
 	CHECK(io.reads.size() == 1 && !pulls_it);	// read once
 	io.give_reads(n, 6 * S - 1);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 4 && c.kv_cache.n_past() == 24 && io.restores == 1);
-	CHECK(c.peers.last_stage_progress(c.attempt) == 4 && io.logged("starts from its own checkpoint at step 4"));
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 4 && c.kv_cache().n_past() == 24 && io.restores == 1);
+	CHECK(c.heard.peers.last_stage_progress(c.attempt()) == 4 && io.logged("starts from its own checkpoint at step 4"));
 	// an attempt from step 6, which it has not: it pulls it, and its record says it can progress meanwhile
 	poll(6 * S, make_attempt(3, 6), 4);
-	CHECK(!c.kv_cache.held() && fetching(n, c) && n.own_record().node_can_progress(c));
+	CHECK(!c.kv_cache().held() && fetching(n, c) && node_can_progress(c, n.assignment().ready()));
 	std::map<int, std::vector<uint64_t>> pulled;
 	for (uint64_t t = 6 * S; t < 7 * S; t += n.tick_ns()) {
 		io.out.clear();
@@ -171,10 +172,10 @@ TEST(checkpoints_node)
 	CHECK(pulled.size() == 2 && pulled[3].size() >= 2 && pulled[3][0] == w0 && pulled[3][1] >= w0 + q && pulled[3][1] < w0 + q + n.tick_ns() &&
 	      pulled[7][0] >= pulled[3][1] + 2 * q && pulled[7][0] < pulled[3][1] + 2 * q + n.tick_ns());
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 6 && io.restores == 2 && n.checkpoints().has(1, 0, 6) && io.logged("starts from node 0's checkpoint at step 6"));
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 6 && io.restores == 2 && n.checkpoints().has(1, 0, 6) && io.logged("starts from node 0's checkpoint at step 6"));
 	// an attempt from step 8: node 0, the only one heard from, has not got it: a lost value
 	poll(8 * S, make_attempt(4, 8), 4);
-	CHECK(n.own_record().node_can_progress(c) && !c.kv_cache.held());
+	CHECK(node_can_progress(c, n.assignment().ready()) && !c.kv_cache().held());
 	Msg no = make_msg(MsgKind::record, 1, 0, 0, 0);
 	no.h.flags = rec_no;
 	no.h.src = 0;
@@ -194,9 +195,9 @@ TEST(checkpoints_node)
 				no.data = record_data(r0, { ValueName{ v_checkpoint, 0, 0, 8 } });
 				n.message(t, Msg(no));
 			}
-		dead = c.wait.lost();
+		dead = c.wait().lost();
 	}
-	CHECK(dead && !n.own_record().node_can_progress(c) && io.logged("a lost value at step 8"));
+	CHECK(dead && !node_can_progress(c, n.assignment().ready()) && io.logged("a lost value at step 8"));
 	// a checkpoint that cannot be read: forgotten, and nothing sent when that is found
 	io.flash.erase({ 1, 0, 6 });
 	io.out.clear();
@@ -224,15 +225,15 @@ TEST(checkpoints_node)
 	// checkpoint is in flight from it (name_in_flight): no lost value while it is alive. Heard no more, it has failed and
 	// the lost value comes.
 	poll(13 * S, make_attempt(5, 10), 4);
-	CHECK(!c.kv_cache.held() && fetching(n, c) && n.own_record().node_can_progress(c) && !contacts_of(n).alive(3, n.clock().now()));
+	CHECK(!c.kv_cache().held() && fetching(n, c) && node_can_progress(c, n.assignment().ready()) && !contacts_of(n).alive(3, n.clock().now()));
 	const uint64_t t0 = 15 * S, half = ms_ns(set.ask_after_ms) / 2;
 	uint64_t t = 13 * S;
 	for (; t < t0 - ms_ns(set.ask_after_ms); t += n.tick_ns())
 		n.tick(t);
-	CHECK(c.asked.wide());		// it pulls from everyone, long before node 0's "no"
+	CHECK(d.asked.wide());		// it pulls from everyone, long before node 0's "no"
 	for (; t < t0; t += n.tick_ns())
 		n.tick(t);
-	CHECK(!c.wait.lost() && !contacts_of(n).alive(0, n.clock().now()));
+	CHECK(!c.wait().lost() && !contacts_of(n).alive(0, n.clock().now()));
 	r0.requests = { RequestStatus{ 1, make_attempt(5, 10), no_step, false } };
 	auto no0 = [&](uint64_t t) {
 		r0.counter++;
@@ -243,9 +244,9 @@ TEST(checkpoints_node)
 	bool early = false;
 	for (uint64_t t = t0; t < t0 + half; t += n.tick_ns()) {
 		n.tick(t);
-		early = early || c.wait.lost();
+		early = early || c.wait().lost();
 	}
-	CHECK(!early && contacts_of(n).alive(0, n.clock().now()) && n.own_record().node_can_progress(c));	// the answers have not settled
+	CHECK(!early && contacts_of(n).alive(0, n.clock().now()) && node_can_progress(c, n.assignment().ready()));	// the answers have not settled
 	NodeRecord r3 = r0;
 	r3.shard = 3;
 	Msg rec3 = make_msg(MsgKind::record, 1, 0, 0, 0);
@@ -257,16 +258,16 @@ TEST(checkpoints_node)
 		rec3.data = record_data(r3, { ValueName{ (uint8_t)(v_checkpoint | name_in_flight), 0, 0, 10 } });
 		n.message(t, Msg(rec3));
 		n.tick(t);
-		early = early || c.wait.lost();
+		early = early || c.wait().lost();
 	}
-	CHECK(!early && contacts_of(n).alive(3, n.clock().now()) && n.own_record().node_can_progress(c));
+	CHECK(!early && contacts_of(n).alive(3, n.clock().now()) && node_can_progress(c, n.assignment().ready()));
 	dead = false;
 	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + ms_ns(set.failure_timeout_ms) + 2 * S && !dead; t += n.tick_ns()) {
 		no0(t);
 		n.tick(t);
-		dead = c.wait.lost();
+		dead = c.wait().lost();
 	}
-	CHECK(dead && !contacts_of(n).alive(3, n.clock().now()) && !n.own_record().node_can_progress(c));
+	CHECK(dead && !contacts_of(n).alive(3, n.clock().now()) && !node_can_progress(c, n.assignment().ready()));
 }
 
 // The completed checkpoint, a node's: the greatest a poll told, of any attempt (it belongs to none: it only rises). Its
@@ -308,16 +309,16 @@ TEST(completed_attempt)
 		checkpoint(2 * S + 1, 1, st, r1);
 	CHECK(has(2) && has(4) && has(6));
 	poll(3 * S, r1, 4);
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.completed_checkpoint == 4 && !has(2) && has(4) && has(6));
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.heard.completed_checkpoint.step() == 4 && !has(2) && has(4) && has(6));
 	poll(4 * S, r2, 4);		// an attempt from 4
-	CHECK(c.attempt == r2 && c.completed_checkpoint == 4 && has(4) && has(6));
+	CHECK(c.attempt() == r2 && c.heard.completed_checkpoint.step() == 4 && has(4) && has(6));
 	poll(5 * S, r2, 6);		// the attempt's start stays
-	CHECK(c.completed_checkpoint == 6 && has(4) && has(6));
+	CHECK(c.heard.completed_checkpoint.step() == 6 && has(4) && has(6));
 	poll(6 * S, r1, 2);		// late, of attempt 1: nothing lower
-	CHECK(c.completed_checkpoint == 6 && has(4) && has(6));
+	CHECK(c.heard.completed_checkpoint.step() == 6 && has(4) && has(6));
 	poll(7 * S, make_attempt(3, -1), 6);	// an attempt from the empty KV cache: X(1, 4) is kept no more
-	CHECK(c.completed_checkpoint == 6 && !has(4) && has(6));
+	CHECK(c.heard.completed_checkpoint.step() == 6 && !has(4) && has(6));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -375,31 +376,4 @@ TEST(checkpoints_leave)
 	CHECK(rec.shard == 3 && rec.checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 4, false }, { 1, 1, 2, false }, { 1, 2, 6, false },
 										  { 1, 2, 8, false } }));	// none written yet
 	CHECK(!io.logged("WRONG"));
-}
-
-// The steps a checkpoint is taken at: in the prompt after every checkpoint_every chunks (prompt_checkpoints), at its last
-// step and every checkpoint_every tokens after, never at the request's last step; none without checkpoints
-TEST(checkpoint_steps)
-{
-	Layout layout = ring_layout(2, 2, 8, 2);
-	Settings set = settings_for_tests();
-	set.checkpoint_every = 8;
-	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
-	auto steps = [&](int32_t M, int32_t last) {	// a request of M steps of prompt, its last step `last`
-		std::vector<int32_t> v;
-		for (int32_t i = -1; i <= last + 1; i++)
-			if (KvCacheState::checkpoint_step(i, M, last, n.set))
-				v.push_back(i);
-		return v;
-	};
-	CHECK(steps(7, 30) == (std::vector<int32_t>{ 6, 14, 22 }));	// steps 0-6 the prompt's chunks: none of 8 before its last
-	CHECK(steps(40, 60) == (std::vector<int32_t>{ 7, 15, 23, 31, 39, 47, 55 }));	// 40: after every 8th, and at its last
-	set.checkpoint_every = 3;
-	CHECK(steps(7, 30) == (std::vector<int32_t>{ 2, 5, 6, 9, 12, 15, 18, 21, 24, 27 }));
-	set.prompt_checkpoints = false;
-	CHECK(steps(7, 30) == (std::vector<int32_t>{ 6, 9, 12, 15, 18, 21, 24, 27 }));
-	set.prompt_checkpoints = true;
-	set.checkpoint_every = 0;
-	CHECK(steps(7, 30).empty());
 }

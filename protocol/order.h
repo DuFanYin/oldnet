@@ -11,15 +11,22 @@
 
 namespace protocol {
 
+// splitmix64's step (its increment, golden_ratio64) and its mixing (mix64): a number spread over all 64 bits, the same
+// everywhere it is worked out
+constexpr uint64_t golden_ratio64 = 0x9e3779b97f4a7c15ULL;
+inline uint64_t mix64(uint64_t z)
+{
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
 // Where the asker starts among the candidates otherwise alike, for a thing (the endpoint a question goes to, or the
 // name of a value or a checkpoint pulled): a number fixed by the two, not a draw, so that one thing's questions and
 // pieces keep one node while what the asker knows stays the same, and the next asker starts elsewhere
 inline uint64_t order_start(int asker, uint64_t key)
 {
-	uint64_t z = key + 0x9e3779b97f4a7c15ULL * (uint64_t)(uint32_t)(asker + 1);
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
+	return mix64(key + golden_ratio64 * (uint64_t)(uint32_t)(asker + 1));
 }
 
 // The candidates v (nodes, below N), the best first, by (!both_ways, -evidence, busy, rotation):

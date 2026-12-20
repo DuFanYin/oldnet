@@ -54,9 +54,9 @@ void AskedPeers::answered_by_value(int x, uint64_t now)
 		a->second.unanswered = 0;
 }
 
-bool AskedPeers::asked_for(const ValueName &grp, const NodeClock &clock, const Settings &set, const ValueStore &values) const
+bool AskedPeers::asked_for(const ValueName &grp, const NodeClock &clock, const Settings &set, const Receiving &receiving) const
 {
-	const int x = values.asked_of(grp);
+	const int x = receiving.asked_of(grp);
 	if (x < 0 || !pulled(x) || overdue(x, clock, set))
 		return false;
 	return unanswered(x) == 0;

@@ -48,29 +48,29 @@ inline protocol::CoordinatorStart coordinator_start(const protocol::Settings &se
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; failure_timeout_ms is four of them
 
-// what node n concludes of the records of request c, as n is in it (pushing_nodes.h, NodeContext): the tensor-parallel
+// what node n concludes of the records of request d, as n is in it (pushing_nodes.h, NodeContext): the tensor-parallel
 // groups; whether n, or node x, pushes its shard's values by them (TensorParallelGroups::busy); whether node x is
 // catching up
-inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::NodeRequest &c)
+inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::RequestDelivery &d)
 {
-	return protocol::TensorParallelGroups(c, n.assignment().context(), (size_t)n.link.datagram_max);
+	return protocol::TensorParallelGroups(d, n.pushing().records_for_pushing(d.request.id()), n.assignment().context(), n.link);
 }
-inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c, int x)
+inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
 {
-	return groups_of(n, c).busy(x);
+	return groups_of(n, d).busy(x);
 }
-inline bool pushes_by_record(const protocol::Node &n, const protocol::NodeRequest &c)
+inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d)
 {
-	return pushes_by_record(n, c, n.id);
+	return pushes_by_record(n, d, n.id);
 }
 // what node n heard from each endpoint (Contacts), as its parts read it
 inline const protocol::Contacts &contacts_of(const protocol::Node &n)
 {
 	return n.assignment().context().contacts;
 }
-inline bool catching_up(const protocol::Node &n, const protocol::NodeRequest &c, int x)
+inline bool catching_up(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
 {
-	return protocol::catching_up(c, x, n.assignment().context());
+	return protocol::catching_up(d, n.pushing().records_for_pushing(d.request.id()), x, n.assignment().context());
 }
 // how late node n is now, as it measures it when it tells its neighbours (pushing_nodes.h, lateness)
 inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
@@ -81,15 +81,15 @@ inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
 // holds; whether n pulls a checkpoint to take (start_source, fetching)
 inline bool can_progress(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return c.kv_cache.can_progress(n.assignment().ready(), c.wait);
+	return protocol::can_progress_from(c, n.assignment().ready());
 }
 inline protocol::KvCacheSource::Source start_source(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return start_source(c, n.checkpoints().of(c.id), n.assignment().context());
+	return start_source(c, n.checkpoints().of(c.id()), n.assignment().context());
 }
 inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
 {
-	return fetching(c, n.checkpoints().of(c.id), n.assignment().context());
+	return fetching(c, n.checkpoints().of(c.id()), n.assignment().context());
 }
 constexpr uint64_t ns_per_ms = 1000000;
 
@@ -622,10 +622,10 @@ inline std::vector<std::pair<int, std::vector<PullItem>>> pulls_of(const FakeIo 
 	return v;
 }
 
-// the nodes value n of request c is promised to, and whether each asked for it (none: not promised)
-inline std::map<int, bool> promised_to(const NodeRequest &c, const ValueName &n)
+// the nodes value n of request d is promised to, and whether each asked for it (none: not promised)
+inline std::map<int, bool> promised_to(const RequestDelivery &d, const ValueName &n)
 {
-	for (const auto &[p, by] : c.values.all_promised())
+	for (const auto &[p, by] : d.promised.all())
 		if (p == n)
 			return by;
 	return {};
@@ -776,11 +776,11 @@ struct TestBed {
 	void step_to(int32_t k)
 	{
 		const NodeRequest &c = this->c();
-		while (c.kv_cache.done() < k) {
-			CHECK(c.computing.on() && c.computing.step() == c.kv_cache.done() + 1);
+		while (c.kv_cache().done() < k) {
+			CHECK(c.computing().on() && c.computing().step() == c.kv_cache().done() + 1);
 			StepResult d;
 			d.hidden = { 1 };
-			n->done(++t, n->assignment().load_epoch(), 1, c.kv_cache.version(), c.computing.step(), std::move(d));
+			n->done(++t, n->assignment().load_epoch(), 1, c.kv_cache().version(), c.computing().step(), std::move(d));
 		}
 	}
 	// node x's answer to a question: of each of the names, that it has it (name_have) or that it is in flight
@@ -806,5 +806,6 @@ struct TestBed {
 		m.data = record_data(r, ns);
 		return m;
 	}
-	const NodeRequest &c() { return n->requests().at(1); }
+	const RequestDelivery &d() { return n->requests().at(1); }
+	const NodeRequest &c() { return d().request; }
 };

@@ -38,7 +38,7 @@ struct Settings {
 	double trip_ms = 20;		// a value a node had none of is pulled this long after it was computed (Pushing to the late)
 	double trip_mbit = 25;		// ... and its bytes at this rate later
 	bool slices = true;		// an all-reduce in slices where that ends it sooner (false: every partial sum whole)
-	// an all-reduce goes in slices (v_partial) where that ends it at least this much sooner (allreduce_in_slices;
+	// an all-reduce goes in slices (v_partial) where that ends it at least this much sooner (AllreduceForms;
 	// negative: also where it is slower)
 	double slices_save_ms = 0;
 	bool parity = true;		// a value in pieces pushed to a node is followed by its parity
@@ -56,6 +56,9 @@ struct Settings {
 
 	// a prompt's chunks in flight on a layout of G stages: chunks_in_flight, or with 0 one a stage
 	int chunks_in_flight_for(int G) const { return chunks_in_flight > 0 ? chunks_in_flight : G; }
+	// the steps stage 0 may be ahead of the last stage at step i (M: the prompt's steps; G: the stages): chunks in the
+	// prompt, decode steps after it
+	int in_flight_at(int32_t i, int32_t M, int G) const { return i < M ? chunks_in_flight_for(G) : steps_in_flight; }
 	// the retention of a value of step `step`, of T tokens: the steps every shard's progress must be past it before it goes, a
 	// prompt's chunk retention_chunks, the rest retention_steps (M: the prompt's steps; not known, -1: by its tokens)
 	int retention_of(int32_t step, int T, int32_t M) const { return (M >= 0 ? step < M : T > 1) ? retention_chunks : retention_steps; }

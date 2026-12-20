@@ -4,9 +4,27 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <vector>
 
+#include "protocol/msg.h"
+
 namespace protocol {
+
+// The token a value message carries, as one of the request's n_gen generated tokens: its number k (its step M - 1 + k,
+// M: the prompt's steps) and the token; none if the value is not a token, or not one of them
+struct CarriedToken {
+	int k;
+	int32_t token;
+};
+inline std::optional<CarriedToken> token_carried(const ValueName &n, const std::vector<char> &data, int M, int n_gen)
+{
+	const int k = n.step - (M - 1);
+	const int32_t tok = token_in(data);
+	if (n.kind != v_token || k < 0 || k >= n_gen || tok == no_token)
+		return std::nullopt;
+	return CarriedToken{ k, tok };
+}
 
 // By number (0: the first generated): those in order from the first and when each came; those that came out of order
 // wait for the ones before them. A token, once had, never changes.
@@ -26,7 +44,7 @@ public:
 	const std::vector<uint64_t> &came_at() const { return came_at_; }	// when each came
 	uint64_t last_came() const { return last_came_; }
 	uint64_t pulled_at() const { return t_want; }	// when it last pulled those it lacks
-	bool done() const { return (int)out_.size() >= n_gen_; }
+	bool done() const { return (int)out_.size() >= n_gen; }
 	// it lacks a token earlier than one it has: that one's push was lost
 	bool lacks_earlier() const { return !out_of_order.empty() && out_of_order.rbegin()->first > (int)out_.size(); }
 	// the tokens it lacks next, by number: of the next 8, those it has not
@@ -37,7 +55,7 @@ public:
 	void pulled(uint64_t now) { t_want = now; }
 
 private:
-	const int n_gen_;
+	const int n_gen;
 	std::map<int, int32_t> out_of_order;
 	std::vector<int32_t> out_;
 	std::vector<uint64_t> came_at_;

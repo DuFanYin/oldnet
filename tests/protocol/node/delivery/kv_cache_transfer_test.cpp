@@ -1,4 +1,4 @@
-// Tests of a KV cache from a node of the shard (protocol/node/kv_cache/kv_cache_transfer.h).
+// Tests of a KV cache from a node of the shard (protocol/node/delivery/kv_cache_transfer.h).
 #include "tests/protocol/harness.h"
 
 using namespace protocol;
@@ -18,8 +18,8 @@ TEST(takes_farther_kv_cache)
 	q.prompt.assign(1, 5);
 	Msg rq = request_msg(q, make_attempt(1, -1), 12);
 	n.message(2 * S, std::move(rq));
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == -1 && can_progress(n, c));	// it waits for stage 0's hidden state of step 0
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == -1 && can_progress(n, c));	// it waits for stage 0's hidden state of step 0
 	uint32_t counter = 0;
 	auto told = [&](uint64_t t, int32_t done) {
 		NodeRecord r;
@@ -41,15 +41,15 @@ TEST(takes_farther_kv_cache)
 	n.tick(2 * S + 50 * ns_per_ms);		// from here it waits
 	told(2 * S + 100 * ns_per_ms, 3);		// node 2 has done step 3, and this node has not waited long
 	n.tick(2 * S + 900 * ns_per_ms);
-	CHECK(asked() == 0 && !KvCacheTransfer::lags(c, n.assignment().context()));
+	CHECK(asked() == 0 && !n.policies().catch_up_due(c));
 	told(3 * S + 100 * ns_per_ms, -1);		// it has waited a poll period, and node 2 is only as far
 	n.tick(3 * S + 200 * ns_per_ms);
-	CHECK(asked() == 0 && !KvCacheTransfer::lags(c, n.assignment().context()));
+	CHECK(asked() == 0 && !n.policies().catch_up_due(c));
 	told(3 * S + 300 * ns_per_ms, 3);
 	n.tick(3 * S + 400 * ns_per_ms);
-	CHECK(asked() == 1 && KvCacheTransfer::lags(c, n.assignment().context()) && can_progress(n, c));
+	CHECK(asked() == 1 && n.policies().catch_up_due(c) && can_progress(n, c));
 	n.message(3 * S + 500 * ns_per_ms, kv_cache_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {} }));
-	CHECK(io.restores == 1 && c.kv_cache.done() == 3 && can_progress(n, c) && io.logged("one less far"));
+	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one less far"));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -77,8 +77,9 @@ TEST(record_after_kv_cache)
 	r.counter = 1;
 	r.requests = { RequestStatus{ 1, make_attempt(1, -1), -1, true } };
 	n.message(2 * S + 1, record_msg(r, 10));	// node 10, level with it: this node, the lower-numbered, first
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(groups_of(n, c).pool(4) == std::vector<int>({ 4, 10 }));
+	const RequestDelivery &d = n.requests().at(1);
+	const NodeRequest &c = d.request;
+	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 4, 10 }));
 	// at a lost value, it would take a KV cache now: of its step 0's input, pulled, the nodes that make it (2, 8, on
 	// shard 2) say they are beyond it, node 10 that it has it not; its coordinator (12) polls every period
 	std::map<int, uint32_t> counter{ { 10, 1 } };
@@ -95,7 +96,7 @@ TEST(record_after_kv_cache)
 		n.message(t, std::move(m));
 	};
 	uint64_t t = 2 * S + 2;
-	for (; t < 6 * S && !c.wait.lost(); t += n.tick_ns()) {
+	for (; t < 6 * S && !c.wait().lost(); t += n.tick_ns()) {
 		if (t % S < n.tick_ns()) {
 			for (int x : { 2, 8, 10 })
 				say(t, x, {});
@@ -114,11 +115,11 @@ TEST(record_after_kv_cache)
 			say(t, x, no);
 		}
 	}
-	CHECK(c.kv_cache.held() && c.wait.lost() && !can_progress(n, c));
+	CHECK(c.kv_cache().held() && c.wait().lost() && !can_progress(n, c));
 	io.out.clear();
 	n.message(t, kv_cache_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, {} }));
-	CHECK(io.restores == 1 && c.kv_cache.done() == 3 && can_progress(n, c) && io.logged("one it could not progress from"));
-	CHECK(groups_of(n, c).pool(4) == std::vector<int>({ 10, 4 }));	// catching up: behind
+	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one it could not progress from"));
+	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 10, 4 }));	// catching up: behind
 	const std::vector<RequestStatus> told = told_status(io, 10);
 	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
 	CHECK(told[0].done == 3 && told[0].can_progress && told[0].for_pushing == catching_said);

@@ -121,7 +121,7 @@ uint64_t rows_bound(const Layout &layout, int g)
 // coming to it, within the storage's cap (protocol/io.h); one being written and one KV cache made or taken whole; and, a
 // node with storage locations off its shard (a shard two nodes' storage holds: one may be off it, a home node that
 // moved), the bytes of the checkpoints it gives (checkpoints_given_most): every node of a shard gives its share of them
-// (CheckpointCopies::share)
+// (CheckpointCopiesParts::share)
 static uint64_t checkpoints_bound(const Layout &layout, uint64_t most)
 {
 	std::vector<int> storage_locations(layout.S, 0);

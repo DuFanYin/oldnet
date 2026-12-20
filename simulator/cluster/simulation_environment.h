@@ -19,7 +19,7 @@
 #include "protocol/request_steps.h"
 #include "simulator/cluster/fake_model.h"
 #include "simulator/cluster/rng.h"
-#include "simulator/cluster/scheduler.h"
+#include "simulator/cluster/event_queue.h"
 
 namespace simulator {
 
@@ -94,11 +94,11 @@ struct Reference {			// a request computed in one place
 	int32_t last() const { return steps.M() + n_gen - 2; }
 };
 
-// What every part of the cluster reads, and the counts the devices keep, each naming its writer: the scheduler's time; the run's record (every event handled mixed into the hash, the lines logged); the
+// What every part of the cluster reads, and the counts the devices keep, each naming its writer: the event queue's time; the run's record (every event handled mixed into the hash, the lines logged); the
 // run's configuration; the requests as computed in one place; and what follows from the configuration alone.
 struct Machine;
 
-struct SimulationEnvironment : Scheduler {
+struct SimulationEnvironment : EventQueue {
 	protocol::Layout layout;
 	protocol::Link link;		// a node's (the network's rate)
 	protocol::Settings set;

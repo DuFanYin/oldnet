@@ -96,26 +96,29 @@ ORDER = {
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
-    # a node's layers (NODE): its clock and log; the evidence; the shard it serves; a value's life; the KV cache chain;
-    # computing a step; the coordinator's role it takes over; getting there's things, the request whole, pushing as
-    # the core sees it, and getting there's rules; pushing; the loop
+    # a node's layers (NODE): its clock and log; the evidence; the shard it serves; a value's life (held, waited for,
+    # answered about, lost); the KV cache's state;
+    # the step's state; a request (its core and evidence, where its values can be and which is lost, the spec's actions
+    # on it, and the rules that prepare them: the KV cache chain, computing a step; the coordinator's role it takes
+    # over); delivery's things, the request
+    # whole, pushing as the core sees it, and delivery's rules; pushing; the loop
     "protocol/node/base": ("node_clock", "node_log"),
-    "protocol/node/membership": ("directory", "contacts", "node_context", "peer_records", "peer_arrivals",
-                                 "request_coordinators"),
+    "protocol/node/membership": ("directory", "contacts", "node_context", "peer_records", "request_coordinators"),
     "protocol/node/assignment": ("assignment",),
-    "protocol/node/values": ("value_store", "lost"),
-    "protocol/node/kv_cache": ("stored_checkpoints", "value_wait", "kv_cache_state", "kv_cache_source",
-                               "kv_cache_chain", "kv_cache_transfer"),
-    "protocol/node/step": ("step_computation", "computing"),
-    "protocol/node/request": ("coordinator_role",),
-    "protocol/node/delivery": ("transport", "asked_peers", "checkpoint_replication", "node_request", "value_msgs",
-                               "pushes", "own_record", "pull_serving", "checkpoint_copies", "bulk_pulling",
-                               "pull_timing", "pulling", "record_exchange"),
+    "protocol/node/values": ("value_store", "value_answers", "value_wait", "lost"),
+    "protocol/node/kv_cache": ("stored_checkpoints", "kv_cache_state", "kv_cache_source"),
+    "protocol/node/step": ("step_computation",),
+    "protocol/node/request": ("node_request", "locations", "actions", "kv_cache_chain", "computing",
+                              "coordinator_role"),
+    "protocol/node/delivery": ("transport", "receiving", "promises", "sent", "asked_peers", "peer_arrivals",
+                               "checkpoint_replication", "kv_cache_transfer", "catching_up", "request_delivery",
+                               "value_msgs", "pushes", "own_record", "pull_serving", "checkpoint_copies",
+                               "bulk_pulling", "pull_timing", "pulling", "record_exchange"),
     "protocol/node/pushing": ("late_receivers", "pushing_nodes", "pushing"),
-    "protocol/node": ("prompt_admission", "node", "node_records", "node_values", "node_compute", "node_states",
+    "protocol/node": ("policies", "node", "node_records", "node_values", "node_compute", "node_states",
                       "node_checks"),
-    "protocol/coordinator": ("node_view", "decisions", "coordinator"),
-    "simulator/cluster": ("scheduler", "rng", "fake_model", "fake_network", "simulation_environment", "machine",
+    "protocol/coordinator": ("node_view", "decisions", "coordinator", "coordinator_checks"),
+    "simulator/cluster": ("event_queue", "rng", "fake_model", "fake_network", "simulation_environment", "machine",
                           "fake_storage", "fake_compute", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle", "invariants"),
     "simulator": ("options", "run"),

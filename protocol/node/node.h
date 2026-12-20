@@ -5,7 +5,9 @@
 // Safety rests on two facts alone: a value's name decides its bits, and the compute side takes a step's input only
 // on the KV cache before it. Whatever the rules do wrong costs time, never a wrong token.
 //
-// Node, below, is the loop: it takes the events, orders each one's calls to the rules, and holds a request's life.
+// Node, below, is the loop. Each event it takes is a transition (a request's, by the rules of request/, or the node's
+// own: Assign, TakeOver, StepDown, which change where the node is and so every request on it), the reactions that
+// follow it (what delivery and pushing do of the change), then the scheduling, which asks its policies by name.
 // Its files go by the kind of event: node.cpp (events in, the tick, a request's life), node_records.cpp (records
 // and assignments, the coordinator's role), node_values.cpp (values that come and are kept), node_compute.cpp (computing),
 // node_states.cpp (the KV cache chain: checkpoints and KV caches).
@@ -27,16 +29,17 @@
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/bulk_pulling.h"
 #include "protocol/node/delivery/checkpoint_copies.h"
+#include "protocol/node/request/actions.h"
 #include "protocol/node/request/coordinator_role.h"
-#include "protocol/node/step/computing.h"
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/request/computing.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/own_record.h"
-#include "protocol/node/prompt_admission.h"
+#include "protocol/node/policies.h"
 #include "protocol/node/delivery/pull_serving.h"
 #include "protocol/node/delivery/pulling.h"
 #include "protocol/node/pushing/pushing.h"
 #include "protocol/node/delivery/record_exchange.h"
-#include "protocol/node/kv_cache/kv_cache_chain.h"
+#include "protocol/node/request/kv_cache_chain.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
 #include "protocol/node/delivery/transport.h"
 #include "protocol/settings.h"
@@ -46,21 +49,22 @@ namespace protocol {
 class Node {
 public:
 	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st, CoordinatorRoleHost &h)
-		: layout(l), link(k), set(s), id(id), net(n), cmp(c), store(st), coordinator_host(h), log(id, n), directory_(l, id), contacts_(l, s),
-		  assignment_(layout, set, id, clock_, log, counts_, directory_, contacts_, cmp, store),
-		  transport_(layout, link, set, id, net, clock_, contacts_, directory_, assignment_.shard()),
+		: layout(l), link(k), set(s), id(id), net(n), cmp(c), store(st), coordinator_host(h), log(id, n), directory_(l, id), contacts(l, s),
+		  assignment_(layout, set, id, clock_, log, counts_, directory_, contacts, cmp, store),
+		  transport(layout, link, set, id, net, clock_, contacts, directory_, assignment_.shard()),
 		  checkpoints_(store, log, clock_, set, layout, id, assignment_.shard()),
-		  own_record_(layout, set, id, clock_, log, assignment_, directory_, contacts_, checkpoints_, requests_),
-		  kv_cache_chain_(assignment_.context(), cmp, checkpoints_, log),
-		  computing_(assignment_.context(), link, cmp, counts_, log, [this] { measure(); }),
-		  coordinator_role_(assignment_.context(), link, assignment_),
-		  pushing_(assignment_.context(), link, counts_, transport_),
-		  pull_serving(assignment_.context(), link, counts_, transport_, checkpoints_, own_record_, kv_cache_chain_, pushing_),
-		  checkpoint_copies_(assignment_.context(), counts_, transport_, checkpoints_),
-		  bulk_pulling_(assignment_.context(), link, counts_, log, transport_, checkpoints_, down_, pushing_),
-		  pull_timing_(assignment_.context(), pushing_),
-		  pulling_(assignment_.context(), link, counts_, log, transport_, bulk_pulling_, down_, pull_timing_, pushing_),
-		  record_exchange_(layout, link, set, id, clock_, counts_, directory_, assignment_, own_record_, transport_, requests_)
+		  pushing_(assignment_.context(), link, counts_, transport, requests_),
+		  own_record_(layout, set, id, clock_, log, assignment_, directory_, contacts, checkpoints_, requests_, pushing_),
+		  actions_(assignment_.context(), log, cmp), kv_cache_chain(assignment_.context(), cmp, checkpoints_, log, actions_),
+		  computing(assignment_.context(), link, cmp, counts_, log, actions_, [this] { measure(); }),
+		  coordinator_role(assignment_.context(), assignment_),
+		  giving(assignment_.context(), counts_, transport, checkpoints_),
+		  pull_serving{ assignment_.context(), link, counts_, transport, own_record_, pushing_, giving },
+		  checkpoint_copies{ assignment_.context(), counts_, transport, checkpoints_ },
+		  bulk_pulling{ assignment_.context(), counts_, transport, checkpoints_, down, pushing_ }, bulk_pacing(bulk_pulling, link),
+		  pull_timing_{ assignment_.context(), pushing_ },
+		  pulling{ assignment_.context(), link, counts_, transport, bulk_pulling, down, pull_timing_, pushing_ },
+		  record_exchange(layout, link, set, id, clock_, counts_, directory_, assignment_, own_record_, transport, requests_)
 	{
 	}
 
@@ -80,7 +84,7 @@ public:
 	// slice of it
 	void sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
 		     std::vector<char> &&sum);
-	void done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&d);
+	void done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&result);
 	// the head (head_allreduce): the last stage's input to it, made in the step before its all-reduce; on a node of
 	// another stage, the best token of its shard's rows of it (ComputeSide::head)
 	void hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
@@ -103,14 +107,21 @@ public:
 
 	// What the simulation and the runtime read of it: its things and its requests, read-only (each is written by its
 	// own methods, which the loop and the rules alone call)
-	const std::map<uint32_t, NodeRequest> &requests() const { return requests_; }
+	const std::map<uint32_t, RequestDelivery> &requests() const { return requests_; }
+	// a request as this node has it, the spec's (nullptr: it has none)
+	const NodeRequest *request(uint32_t request_id) const
+	{
+		auto it = requests_.find(request_id);
+		return it == requests_.end() ? nullptr : &it->second.request;
+	}
 	const Assignment &assignment() const { return assignment_; }
 	const OwnRecord &own_record() const { return own_record_; }
 	const NodeCounts &counts() const { return counts_; }
 	const Directory &directory() const { return directory_; }
 	const StoredCheckpoints &checkpoints() const { return checkpoints_; }
-	const PullTiming &pull_timing() const { return pull_timing_; }
-	const PromptAdmission &admission() const { return admission_; }
+	const PullTimingParts &pull_timing() const { return pull_timing_; }
+	const Policies &policies() const { return policies_; }
+	const Pushing &pushing() const { return pushing_; }
 	const NodeClock &clock() const { return clock_; }
 
 private:
@@ -127,101 +138,104 @@ private:
 	// have on a stage that can have the value is not waited for). Its records and its anti-entropy are the loop's
 	// (node_records.cpp: learn, told)
 	Directory directory_;
-	Contacts contacts_;	// what this node heard from each node and coordinator, and sent it (Transport's)
-	std::map<uint32_t, NodeRequest> requests_;	// a request's things are written by their own methods (node_request.h)
+	Contacts contacts;	// what this node heard from each node and coordinator, and sent it (Transport's)
+	std::map<uint32_t, RequestDelivery> requests_;	// a request's things are written by their own methods (request_delivery.h)
 	Assignment assignment_;	// where it is: its shard, readiness, load
-	Transport transport_;
-	Downlink down_{ link, set };	// its link down: what came on it lately, the trips of the pieces it asked (BulkPulling's)
+	Transport transport;
+	Downlink down{ link, set };	// its link down: what came on it lately, the trips of the pieces it asked (BulkPulling's)
 	StoredCheckpoints checkpoints_;	// those its storage holds
-	OwnRecord own_record_;	// what it says of itself, told
-	PromptAdmission admission_{ requests_, set };	// prompts_at_once
-	// the rules, by layer: the KV cache chain, computing a step, the coordinator's role; pushing, an optimization, which
-	// the protocol's core knows only as Pushes, and getting there's rules (pushing built before them: a reference to it as
-	// Pushes is taken only once its construction has begun)
-	KvCacheChain kv_cache_chain_;
-	Computing computing_;
-	CoordinatorRole coordinator_role_;
+	// pushing, an optimization, which the protocol's core knows only as Pushes (built before what takes it as Pushes: a
+	// reference to it as its base is taken only once its construction has begun)
 	Pushing pushing_;
-	PullServing pull_serving;
-	CheckpointCopies checkpoint_copies_;
-	BulkPulling bulk_pulling_;
-	PullTiming pull_timing_;
-	Pulling pulling_;
-	RecordExchange record_exchange_;
+	OwnRecord own_record_;	// what it says of itself, told
+	Policies policies_{ assignment_.context(), link, store, requests_ };	// what the scheduling asks: when, how much
+	// the rules, by layer: the request's actions, the KV cache chain, computing a step, the coordinator's role; and delivery's
+	// rules. Of each rule of delivery that works on one request the node holds its part (XParts), and makes
+	// the rule of it and the request where it is used.
+	RequestActions actions_;
+	KvCacheChain kv_cache_chain;
+	Computing computing;
+	CoordinatorRole coordinator_role;
+	BulkGiving giving;
+	PullServingParts pull_serving;
+	CheckpointCopiesParts checkpoint_copies;
+	BulkPullingParts bulk_pulling;
+	BulkPacing bulk_pacing;
+	PullTimingParts pull_timing_;
+	PullingParts pulling;
+	RecordExchange record_exchange;
 
-	// ---- The node itself (node.cpp): when it last ran, a message as it came (the request it is of; a coordinator's poll), a
-	// request's part of a tick
-	void ran(uint64_t t);
+	// ---- The node itself (node.cpp): a message as it came (the request it is of; a coordinator's poll), what is done
+	// once every poll period, a request's part of a tick
 	void handle(Msg &&m, int via);
-	NodeRequest *request_of_msg(const Msg &m);
-	void pull_request_of(NodeRequest &c, const ReturnPath &from);
-	Msg request_pull(const NodeRequest &c);
-	void poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from);
-	void tick_request(NodeRequest &c);
+	RequestDelivery *request_of_msg(const Msg &m);
+	void poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from);
+	void period();
+	void tick_request(RequestDelivery &d);
+	void drain_uplink();
 	void judged(uint64_t now);
-	std::set<std::pair<uint32_t, int>> failed_;	// ... the endpoints it takes to have failed: (0, a node), (a request, -1)
+	std::set<std::pair<uint32_t, int>> failed;	// ... the endpoints it takes to have failed: (0, a node), (a request, -1)
 
-	// A request's life: a request as this node has it (a greater attempt taken); its attempt's start taken; a new
-	// attempt (its KV cache and values go, its tokens stay); over (its coordinator has every token); its KV cache dropped (the
-	// values stay); what it waits for ended, and dropped with the KV cache
-	NodeRequest &request_at(uint32_t request_id, uint64_t attempt);
-	void take_start(NodeRequest &c);
-	void follow(NodeRequest &c, uint64_t attempt);
-	void over(NodeRequest &c, int told_by = -1);	// told_by: the node whose record said so (-1: its coordinator)
-	void drop_kv_cache(NodeRequest &c);
-	void drop_checkpoints(NodeRequest &c, const CheckpointRetention &kept);
-	void wait_ends(NodeRequest &c);
-	void waits_dropped(NodeRequest &c);
+	// A request's life, each event of it the request's actions (RequestActions, the KV cache chain's, computing's) and
+	// then what follows of them (the reactions): a new attempt (its KV cache and values go, its tokens stay); over (its
+	// coordinator has every token); expired (no coordinator asked about it for expire_s); its checkpoints dropped (Drop);
+	// after its KV cache went, or one was taken; what delivery learned of what it waited for goes, as that changes
+	void follow(RequestDelivery &d, uint64_t attempt);
+	void over(RequestDelivery &d, int told_by = -1);	// told_by: the node whose record said so (-1: its coordinator)
+	void expire(RequestDelivery &d);
+	void drop_checkpoints(RequestDelivery &d, const CheckpointRetention &kept);
+	void kv_cache_dropped(RequestDelivery &d);
+	void kv_cache_taken(RequestDelivery &d);
+	void wait_changed(RequestDelivery &d);
 
 	// ---- Records, assignments and the coordinator's role (node_records.cpp): a record taken into the directory
 	// (RecordExchange::learn), each request's part into its PeerRecords; the directory's anti-entropy (RecordExchange);
-	// an assignment, refused or taken (move_to); the shard left (what goes with it, and the neighbours before told
-	// after: leaving_shard, told_moved); the coordinator's role taken over when due (CoordinatorRole), and held no more. The
-	// KV caches that can progress it knows of each request, for Assignment's guard and spare: its own (peers: and its peers' in the
-	// request's attempt)
+	// an assignment, refused or taken; the shard left (what goes with it, and the neighbours before told
+	// after: leaving_shard, told_moved); the coordinator's role taken over when due (CoordinatorRole, Policies::take_over_due),
+	// and held no more. The KV caches that can progress it knows of each request, for Assignment's guard and spare: its own
+	// (peers: and its peers' in the request's attempt)
 	void record_msg(const Msg &m, const ReturnPath &from);
 	void record_in(const Msg &m, const ReturnPath &from, uint16_t why);
 	std::vector<NodeProgress> can_progress_nodes(bool peers) const;
 	void assign_msg(const Msg &m, const ReturnPath &from);
-	void move_to(int q, int from);
 	std::vector<int> leaving_shard();
 	void told_moved(std::vector<int> whom);
 	void coordinator_role_due();
-	void take_coordinator_role(NodeRequest &c);
+	void assign(int q, int from, uint32_t request_id, int by);
+	void take_over(const NodeRequest &c);
+	void step_down(const NodeRequest &c, int to);
 	void coordinator_role_ends(uint32_t request_id);
-	void requests_lacked();
 
-	// ---- Values (node_values.cpp): a value that came (taken: Computing::takes; its pieces: Pulling::piece_in), its
-	// tokens, how long each is kept (Retain), the node's memory at its most
-	void value_in(NodeRequest &c, Msg &&m, const ReturnPath &from);
-	void set_token(NodeRequest &c, int32_t step, int32_t token, uint64_t made, bool mine, int from);
-	void drop_values(NodeRequest &c);
+	// ---- Values (node_values.cpp): a value that came (taken: Computing::takes, Policies::early_room; its pieces: Pulling::piece_in),
+	// its tokens, how long each is kept (Retain), the node's memory at its most
+	void value_in(RequestDelivery &d, Msg &&m, const ReturnPath &from);
+	void set_token(RequestDelivery &d, int32_t step, int32_t token, uint64_t made, bool mine, int from);
+	void token_made(RequestDelivery &d, int32_t step);
+	void drop_values(RequestDelivery &d);
 	void measure();
 
-	// ---- Computing (node_compute.cpp; the rules: Computing): the request that came; a value made here (pushed, then the
-	// nodes promised it told); the next step begun; the all-reduce gathered, what is made here pushed as it is made; what
+	// ---- Computing (node_compute.cpp; the rules: Computing): the request that came; a value made here, or the slices
+	// of a partial sum (pushed, then the nodes promised it told); the next step begun; the all-reduce gathered, what is made here pushed as it is made; what
 	// it waits for looked at; the request the compute side gives back something of; a request given back where stage 0
-	// has too many in their prompt at once (PromptAdmission); catching up begun
-	void request_in(NodeRequest &c, const Msg &m);
-	void value_made(NodeRequest &c, const ValueName &n);
-	void advance(NodeRequest &c);
-	void gather(NodeRequest &c);
-	void wait_for(NodeRequest &c);		// what it waits for (wanted), looked at; what is missing pulled, asked for when all made
-	NodeRequest *request_of_kv_cache(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version);
-	NodeRequest *computing_step(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step);
+	// has too many in their prompt at once (Policies::to_give_back); catching up begun
+	void request_in(RequestDelivery &d, const Msg &m);
+	void value_made(RequestDelivery &d, const ValueName &n);
+	void slices_made(RequestDelivery &d, uint32_t allreduce, int32_t step);
+	void schedule(RequestDelivery &d);
+	bool gather(RequestDelivery &d);
+	void sum_made(RequestDelivery &d, const Computing::SumMade &s);
+	void look_at_wait(RequestDelivery &d);	// what it waits for (wanted), looked at; what is missing pulled, asked for when all made
+	RequestDelivery *request_of_kv_cache(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version);
+	RequestDelivery *computing_step(uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step);
 	void give_back();
-	void lag_begins(NodeRequest &c);
+	void lag_begins(RequestDelivery &d);
 
 	// ---- A request's KV cache across faults (node_states.cpp; the rules: KvCacheChain): its checkpoints and KV caches,
 	// put to work. A checkpoint taken, kept and its copies pushed; one that came, kept if the storage has room for a
-	// copy; one as its KV cache; the snapshot dropped with the KV cache; a KV cache given to it, and taken
-	void checkpoint_ready(NodeRequest &c, std::vector<char> &&blob);
-	void checkpoint_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
-	bool copy_room(const Msg &m) const;
-	bool restore_checkpoint(NodeRequest &c, int32_t step, const std::vector<char> &data, int from);
-	void snapshot_dropped(NodeRequest &c);
-	void kv_cache_msg(NodeRequest &c, Msg &m, const ReturnPath &from);
-	void take_kv_cache(NodeRequest &c, int32_t step, Snapshot &&s);
+	// copy, or as its KV cache; a KV cache given to it
+	void checkpoint_ready(RequestDelivery &d, std::vector<char> &&blob);
+	void checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from);
+	void kv_cache_msg(RequestDelivery &d, Msg &m, const ReturnPath &from);
 };
 
 }	// namespace protocol

@@ -3,8 +3,9 @@
 // step, the KV cache), and the order a node makes them in. Seen from a node on shard `here` of the layout (-1: on
 // none), the answers depend on the layout and the name alone, and on `here` where they say so: no settings, no
 // request's KV cache. Every rule that asks one of these questions asks it here, and the variants of a step's values
-// (an all-reduce in slices, the head's all-reduce through a partner) are known here only. Who pushes a value to whom is
-// pushing's (protocol/node/pushing/pushing_nodes.h).
+// (an all-reduce in slices, the head's all-reduce through a partner) are known here only: which form an all-reduce goes
+// in, of the link, the settings and the bytes the compute side tells, is AllreduceForms' (below), and what its values
+// are called in that form, ValueRoles'. Who pushes a value to whom is pushing's (protocol/node/pushing/pushing_nodes.h).
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -14,6 +15,10 @@
 #include "protocol/msg.h"
 
 namespace protocol {
+
+struct ComputeSide;
+struct Link;
+struct Settings;
 
 class ValueRoles {
 public:
@@ -29,7 +34,7 @@ public:
 	// what a stage hands on: to the next stage, and the last stage's input to the head
 	static bool handed_on(const ValueName &n) { return n.kind == v_hidden; }
 	// a value of a KV cache's size: a checkpoint, or the KV cache given a node of the same shard; it comes in
-	// pieces, asked for at the taker's pace (BulkPulling::tick)
+	// pieces, asked for at the taker's pace (BulkPacing::tick)
 	static bool bulk(const ValueName &n) { return n.kind == v_checkpoint || n.kind == v_kv_cache; }
 	// a value that can be larger than a datagram, and come in pieces: all but a token and the request
 	static bool in_pieces(const ValueName &n) { return of_stage_step(n) || bulk(n); }
@@ -47,6 +52,11 @@ public:
 	{
 		return !head_input(n) && !(head_partial(n) && n.at == here && here >= 0 && !layout.last_stage(here));
 	}
+	// a value of the KV cache of a step up to `done`, the step that KV cache is at: behind it (Retain: nobody needs it of
+	// this node's KV cache any more); one of no KV cache (the head's) of a step up to `top`, the last stage's: the last
+	// stage is past it (it has the token then)
+	bool behind_kv_cache(const ValueName &n, int32_t done) const { return goes_with_kv_cache(n) && n.step <= done; }
+	bool head_past(const ValueName &n, int32_t last_stage_progress) const { return !goes_with_kv_cache(n) && n.step <= last_stage_progress; }
 	// the stage whose all-reduce a partial sum is of: its shard's, the last stage's of the head's
 	int32_t sum_stage(const ValueName &n) const { return n.allreduce == head_allreduce ? layout.G - 1 : layout.stage(n.at); }
 	// a value of an all-reduce of this node's stage's step: what a node computing that step says of how far it is in it
@@ -55,6 +65,52 @@ public:
 	// where all-reduce j of step i is in the order a node makes a request's values (order): its partial sum, then the
 	// slice of its sum (one after)
 	static int64_t allreduce_order(int32_t i, uint32_t j) { return ((int64_t)i << 10) | ((int64_t)j << 1); }
+
+	// ---- what it is called: an all-reduce's values whole, or in its stage's P slices (AllreduceForms), slice k the
+	// rank k's (msg.h: ValueName::slice); the head's input
+
+	// slice k of the all-reduce value n whole (a partial sum or a sum); all its stage's P slices, in rank order
+	static ValueName slice(ValueName n, int k)
+	{
+		n.slice = (uint8_t)(k + 1);
+		return n;
+	}
+	std::vector<ValueName> slices_of(const ValueName &n) const
+	{
+		std::vector<ValueName> out;
+		for (int k = 0; k < layout.P; k++)
+			out.push_back(slice(n, k));
+		return out;
+	}
+	// the slices of this node's partial sum n (or of the sum that stands for it) it pushes, in rank order: all but its own
+	// rank's, which it adds itself
+	std::vector<ValueName> pushed_slices(const ValueName &n) const
+	{
+		std::vector<ValueName> out;
+		for (int k = 0; k < layout.P; k++)
+			if (k != layout.rank(here))
+				out.push_back(slice(n, k));
+		return out;
+	}
+	// the rank whose slice n is (-1: n is whole)
+	static int slice_rank(const ValueName &n) { return (int)n.slice - 1; }
+	// n is whole, or this node's rank's slice
+	bool whole_or_rank_here(const ValueName &n) const { return !n.slice || slice_rank(n) == layout.rank(here); }
+	// the sum whole of the all-reduce that n (a partial sum or a sum, whole or a slice) is of
+	ValueName sum_whole(const ValueName &n) const
+	{
+		return ValueName{ v_sum, n.allreduce, n.kind == v_sum ? n.at : sum_stage(n), n.step };
+	}
+	// this node's partial sum of all-reduce j of step i, whole
+	ValueName partial_here(uint32_t j, int32_t i) const { return ValueName{ v_partial, (uint8_t)j, here, i }; }
+	// what this node makes of the sum of its stage's all-reduce j of step i: the sum whole, or in slices its rank's
+	ValueName sum_here(uint32_t j, int32_t i, bool sliced) const
+	{
+		const ValueName s{ v_sum, (uint8_t)j, layout.stage(here), i };
+		return sliced ? slice(s, layout.rank(here)) : s;
+	}
+	// the last stage's input to the head of step i (what it hands on of its last position)
+	ValueName head_input_of(int32_t i) const { return ValueName{ v_hidden, 0, layout.G - 1, i }; }
 
 	// ---- who makes it
 
@@ -89,7 +145,7 @@ public:
 	// a value its takers wait for only once they are asked for what they make of it: the head's input, which a node
 	// of a stage before the last pulls when its partner pulls its partial sum of the head
 	bool waited_when_asked(const ValueName &n) const { return n.kind == v_hidden && n.at == layout.G - 1; }
-	// who can have a value, to pull it from (Pulling::targets): first, the nodes of this shard and of the shard that
+	// who can have a value, to pull it from (locations, request/locations.h): first, the nodes of this shard and of the shard that
 	// pushes it here; wide, every node of this stage and of the stage that makes it (of the head's partial sum of a
 	// shard of another stage, that shard's). Of a token and of the request, the request's coordinators too. Not of a
 	// checkpoint: its locations are its storage's
@@ -125,6 +181,33 @@ public:
 private:
 	const Layout &layout;
 	int32_t here;
+};
+
+// The form each all-reduce of a step goes in: whole, or in slices where they end it sooner on its busiest node than the
+// partial sums whole, by more than slices_save_ms (device::allreduce_in_slices, the one rule the model's splits go by
+// too): so never with P = 2 (a node's links carry as much, and a trip more), nor a partial sum of a datagram at 16
+// shards a stage (a mix's projection down, 1040 bytes: the trip more is longer than what the link up saves); with 16
+// shards a stage, a decode step's 8 KB and more. Only what is added word by word (after a node's own bytes:
+// Node::partial_out) is sliced: the head's best token, all its own, goes whole, as a value put together of the nodes'
+// shares alone. Of the bytes of its partial sums the compute side tells (ComputeSide::allreduce_bytes): every node of
+// the stage tells alike, whether it computes the step or waits for its values with no KV cache, and has the same
+// layout and link, so they all choose alike; one it tells none of (the head's) goes whole. None with Settings::slices
+// off. What the values are called in that form is ValueRoles' (slice, sum_here).
+class AllreduceForms {
+public:
+	AllreduceForms(const Layout &layout, const Link &link, const Settings &set, const ComputeSide &cmp)
+		: layout(layout), link(link), set(set), cmp(cmp)
+	{
+	}
+
+	// all-reduce j of a step of T tokens on stage g goes in slices
+	bool sliced(int g, uint32_t j, int T) const;
+
+private:
+	const Layout &layout;
+	const Link &link;
+	const Settings &set;
+	const ComputeSide &cmp;
 };
 
 }	// namespace protocol

@@ -15,8 +15,8 @@ using namespace protocol;
 
 namespace simulator {
 
-FakeNetwork::FakeNetwork(const Layout &l, const Settings &s, const NetConfig &c, Scheduler &sch, EndpointProcesses &h, uint64_t seed_)
-	: cfg(c), layout(l), set(s), scheduler(sch), hosts(h), seed(seed_)
+FakeNetwork::FakeNetwork(const Layout &l, const Settings &s, const NetConfig &c, EventQueue &sch, EndpointProcesses &h, uint64_t seed_)
+	: cfg(c), layout(l), set(s), events(sch), hosts(h), seed(seed_)
 {
 }
 
@@ -241,7 +241,7 @@ uint64_t FakeNetwork::jitter(Rng &r) const
 
 void FakeNetwork::at_down(uint64_t t, std::function<void(uint64_t)> fn)
 {
-	scheduler.at(t, [this, fn = std::move(fn)] { fn(scheduler.now); });
+	events.at(t, [this, fn = std::move(fn)] { fn(events.now); });
 }
 
 uint64_t FakeNetwork::down(int b, size_t n, uint64_t t)
@@ -268,7 +268,7 @@ void FakeNetwork::reliable_at_down(std::pair<int, int> k, uint64_t generation, u
 		c.last = o.t;
 		if (&o == &c.q.front() && !c.pumping) {
 			c.pumping = true;
-			scheduler.at(o.t, [this, k, generation] { pump(k, generation); });
+			events.at(o.t, [this, k, generation] { pump(k, generation); });
 		}
 		return;
 	}
@@ -309,7 +309,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	}
 	if (to == from || device(to) == device(from)) {	// handed back (the runtime posts it to its own loop), or within
 							// a device
-		scheduler.at(scheduler.now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
+		events.at(events.now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
 		return;
 	}
 	// a node knows a requester's address only from the requester's datagrams and what other nodes pass on from it
@@ -330,7 +330,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	}
 	const auto k = std::make_pair(from, to);
 	auto it = conns.find(k);
-	const ConnSend what = it == conns.end() ? ConnSend::connect : conn_send(it->second.state, it->second.since, scheduler.now, cfg.connect_s);
+	const ConnSend what = it == conns.end() ? ConnSend::connect : conn_send(it->second.state, it->second.since, events.now, cfg.connect_s);
 	if (what == ConnSend::connect && unknown) {
 		to_unknown++;
 		dropped++;
@@ -338,7 +338,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 	}
 	if (what == ConnSend::connect) {	// a new connection
 		FakeConn c;
-		c.since = scheduler.now;
+		c.since = events.now;
 		if (conns.count(k))
 			c.generation = conns[k].generation + 1;
 		conns[k] = std::move(c);
@@ -348,7 +348,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 		connect(k);
 		if (cn.state == ConnState::connecting) {
 			const uint64_t generation = cn.generation;
-			scheduler.at(scheduler.now + s_ns(cfg.connect_s), [this, k, generation] {
+			events.at(events.now + s_ns(cfg.connect_s), [this, k, generation] {
 				auto i = conns.find(k);
 				if (i != conns.end() && i->second.generation == generation && i->second.state == ConnState::connecting)
 					connect(k);
@@ -376,7 +376,7 @@ void FakeNetwork::send(int from, int to, Msg &&m, bool reliable)
 		o.t = FakeConn::in_transit;
 		const uint64_t j = jitter(r);
 		o.repair = tcp_repair(from, to, o.m.data.size());
-		c.at_down = std::max(across(from, o.m.data.size(), scheduler.now) + j, c.at_down);
+		c.at_down = std::max(across(from, o.m.data.size(), events.now) + j, c.at_down);
 		at_down(c.at_down, [this, k, g = c.generation, s = o.seq](uint64_t t) { reliable_at_down(k, g, s, t); });
 	}
 }
@@ -433,14 +433,14 @@ void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 	const uint64_t late = cfg.late > 0 && r.uniform() < cfg.late ? (uint64_t)(cfg.late_s * 1e9 * r.uniform()) : 0;	// long late
 	auto go = [this, from, to, twice, again, late](uint64_t t, std::vector<Msg> &&ms) {	// t: when it arrives
 		if (twice)
-			scheduler.at(t + again, [this, from, to, m2 = std::vector<Msg>(ms)]() mutable {
+			events.at(t + again, [this, from, to, m2 = std::vector<Msg>(ms)]() mutable {
 				for (Msg &m : m2)
 					if (reachable(from, to))
 						datagram_in(from, to, std::move(m));
 					else
 						dropped++;
 			});
-		scheduler.at(t + late, [this, from, to, ms = std::move(ms)]() mutable {
+		events.at(t + late, [this, from, to, ms = std::move(ms)]() mutable {
 			for (Msg &m : ms)
 				if (reachable(from, to))	// a datagram in flight when the path broke is lost
 					datagram_in(from, to, std::move(m));
@@ -449,7 +449,7 @@ void FakeNetwork::datagrams_go(int from, int to, std::vector<Msg> &&ms)
 		});
 	};
 	uint64_t &last = path_last[{ from, to }];	// at the link down not before what was sent before it on the path
-	last = std::max(across(from, n, scheduler.now) + j, last);
+	last = std::max(across(from, n, events.now) + j, last);
 	at_down(last, [this, to, n, go, ms = std::move(kept)](uint64_t t) mutable { go(down(to, n, t), std::move(ms)); });
 }
 
@@ -467,11 +467,11 @@ void FakeNetwork::connect(std::pair<int, int> k)
 		retime(c, from, to, true);
 		return;
 	}
-	if (scheduler.now - c.since >= s_ns(cfg.connect_s)) {
+	if (events.now - c.since >= s_ns(cfg.connect_s)) {
 		dropped += c.q.size();
 		c.q.clear();
 		c.state = ConnState::dead;
-		c.since = scheduler.now;
+		c.since = events.now;
 		c.generation++;
 	}
 }
@@ -482,7 +482,7 @@ void FakeNetwork::retime(FakeConn &c, int from, int to, bool handshake)
 {
 	c.generation++;
 	c.pumping = false;
-	const uint64_t t0 = scheduler.now + (handshake ? 2 * latency(from, to, 0) : 0);
+	const uint64_t t0 = events.now + (handshake ? 2 * latency(from, to, 0) : 0);
 	c.last = 0;
 	c.at_down = 0;	// each taken by the receiver's link down when it gets there (the first then pumped)
 	const auto k = std::make_pair(from, to);
@@ -508,14 +508,14 @@ void FakeNetwork::pump(std::pair<int, int> k, uint64_t generation)
 		for (FakeConn::MsgInTransit &o : c.q)
 			o.t = 0;
 		if (!c.broken)
-			c.broken = scheduler.now;
+			c.broken = events.now;
 		return;
 	}
 	Msg m = std::move(c.q.front().m);
 	c.q.pop_front();
 	if (!c.q.empty() && c.q.front().t && c.q.front().t != FakeConn::in_transit) {	// in flight: pumped when it gets to the link down
 		c.pumping = true;
-		scheduler.at(std::max(scheduler.now, c.q.front().t), [this, k, generation] { pump(k, generation); });
+		events.at(std::max(events.now, c.q.front().t), [this, k, generation] { pump(k, generation); });
 	}
 	hand(to, std::move(m));
 }
@@ -590,7 +590,7 @@ bool FakeNetwork::paths_changed(bool heal)
 		if (ok && hosts.life_of(to) != c.peer)	// the new process answers with a reset
 			reset(c);
 		else if (!ok && !c.broken)
-			c.broken = scheduler.now;
+			c.broken = events.now;
 		else if (ok && c.broken) {
 			c.broken = 0;
 			retime(c, from, to, false);
@@ -608,13 +608,13 @@ bool FakeNetwork::paths_changed(bool heal)
 			const char t = hosts.running(x) && hosts.running(y) && conn(x, y);
 			if (t != reaches[a * E + b]) {
 				reaches[a * E + b] = reaches[b * E + a] = t;
-				reaches_changed[a * E + b] = reaches_changed[b * E + a] = scheduler.now;
+				reaches_changed[a * E + b] = reaches_changed[b * E + a] = events.now;
 				healed = healed || t;
 			}
 		}
 	if (!healed || !heal)
 		return false;
-	heals.push_back(scheduler.now);
+	heals.push_back(events.now);
 	return true;
 }
 
@@ -623,9 +623,9 @@ void FakeNetwork::sweep()
 {
 	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
 	for (auto &[k, c] : conns)
-		if (c.state == ConnState::up && c.broken && scheduler.now - c.broken >= lim)
+		if (c.state == ConnState::up && c.broken && events.now - c.broken >= lim)
 			reset(c);
-	scheduler.at(scheduler.now + 1000000000ULL, [this] { sweep(); });
+	events.at(events.now + 1000000000ULL, [this] { sweep(); });
 }
 
 void FakeNetwork::bulk(int from, int to, double n, std::function<void(bool)> done, std::function<bool()> wanted)
@@ -637,8 +637,8 @@ void FakeNetwork::bulk(int from, int to, double n, std::function<void(bool)> don
 
 void FakeNetwork::reflow()
 {
-	const double dt = (scheduler.now - flowed_at) / 1e9;
-	flowed_at = scheduler.now;
+	const double dt = (events.now - flowed_at) / 1e9;
+	flowed_at = events.now;
 	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
 	std::vector<std::pair<std::function<void(bool)>, bool>> over;
 	for (auto it = transfers.begin(); it != transfers.end();) {
@@ -648,12 +648,12 @@ void FakeNetwork::reflow()
 		if (ok)
 			t.broken_since = 0;
 		else if (!t.broken_since)
-			t.broken_since = scheduler.now;
+			t.broken_since = events.now;
 		if (t.wanted && !t.wanted()) {
 			fetches_cut++;
 			over.push_back({ std::move(t.done), false });
 			it = transfers.erase(it);
-		} else if (t.bits <= 1 || (!ok && scheduler.now - t.broken_since >= lim)) {
+		} else if (t.bits <= 1 || (!ok && events.now - t.broken_since >= lim)) {
 			over.push_back({ std::move(t.done), ok });
 			it = transfers.erase(it);
 		} else
@@ -668,7 +668,7 @@ void FakeNetwork::reflow()
 		if (!t.broken_since)
 			for (auto [id, cap] : links(t))
 				on[id]++;
-	uint64_t next = transfers.empty() ? 0 : scheduler.now + 1000000000ULL;	// broken paths looked at every second
+	uint64_t next = transfers.empty() ? 0 : events.now + 1000000000ULL;	// broken paths looked at every second
 	for (auto &[k, t] : transfers) {
 		t.rate = 0;
 		if (t.broken_since)
@@ -677,11 +677,11 @@ void FakeNetwork::reflow()
 		for (auto [id, cap] : links(t))
 			r = std::min(r, cap * 1e6 / on[id]);
 		t.rate = r;
-		next = std::min(next, scheduler.now + (uint64_t)(t.bits / r * 1e9) + 1);
+		next = std::min(next, events.now + (uint64_t)(t.bits / r * 1e9) + 1);
 	}
 	if (next) {
 		const uint64_t g = ++flow_gen;
-		scheduler.at(next, [this, g] {
+		events.at(next, [this, g] {
 			if (g == flow_gen)
 				reflow();
 		});

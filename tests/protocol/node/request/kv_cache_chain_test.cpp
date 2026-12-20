@@ -28,10 +28,10 @@ TEST(checkpoint_sources)
 	auto said = [&]() { return n.own_record().record(true, 1).requests.at(0); };
 	auto held = [&]() { return n.own_record().record(true, 1).checkpoints; };
 	poll(make_attempt(1, -1), -1, -1, {});
-	const NodeRequest &c = n.requests().at(1);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == -1);
+	const NodeRequest &c = n.requests().at(1).request;
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == -1);
 	// the empty KV cache, in an attempt from -1: its own
-	n.kv_cache_lost(++t, n.assignment().load_epoch(), 1, c.kv_cache.version());
+	n.kv_cache_lost(++t, n.assignment().load_epoch(), 1, c.kv_cache().version());
 	CHECK(start_source(n, c).step == -1 && start_source(n, c).own && said().can_progress);
 	// node 0's copy of X(0, 6): its storage holds it, not written yet
 	Msg x6 = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
@@ -45,14 +45,14 @@ TEST(checkpoint_sources)
 	// an attempt from 4: the coordinator tells locations of X(0, 4), nodes 5 and 6; the last stage at 9. One of its own, of
 	// another step: not taken
 	poll(make_attempt(2, 4), 4, 9, { 5, 6 });
-	CHECK(c.peers.last_stage_progress(c.attempt) == 9 && c.recovery.told_location(5) && c.recovery.told_location(6) && !c.recovery.told_location(0));
+	CHECK(c.heard.peers.last_stage_progress(c.attempt()) == 9 && c.heard.start.told_location(5) && c.heard.start.told_location(6) && !c.heard.start.told_location(0));
 	CHECK(start_source(n, c).step == 4 && !start_source(n, c).own && fetching(n, c) && said().can_progress);
-	const std::vector<int> h4 = c.recovery.locations(ValueName{ v_checkpoint, 0, 0, 4 }, n.assignment().context(), 4);
+	const std::vector<int> h4 = c.heard.start.locations(ValueName{ v_checkpoint, 0, 0, 4 }, n.assignment().context(), 4);
 	CHECK(std::count(h4.begin(), h4.end(), 5) == 1 && std::count(h4.begin(), h4.end(), 6) == 1);
 	// every location there says it has not: a lost value, and it cannot progress
 	const ValueName x4{ v_checkpoint, 0, 0, 4 };
 	uint32_t counter = 0;
-	for (uint64_t u = t + 1; u < t + 8 * S && !c.wait.lost(); u += n.tick_ns()) {
+	for (uint64_t u = t + 1; u < t + 8 * S && !c.wait().lost(); u += n.tick_ns()) {
 		io.out.clear();
 		n.tick(u);
 		for (const auto &[x, m] : io.out) {
@@ -74,7 +74,7 @@ TEST(checkpoint_sources)
 			n.message(u, poll_msg(1, make_attempt(2, 4), 4, 9, { 5, 6 }));
 		t = u;
 	}
-	CHECK(c.wait.lost() && fetching(n, c) && !said().can_progress);
+	CHECK(c.wait().lost() && fetching(n, c) && !said().can_progress);
 	// an attempt from 6: its own checkpoint of the start, taken, written or not, and said written once written
 	poll(make_attempt(3, 6), 6, -1, {});
 	CHECK(start_source(n, c).step == 6 && start_source(n, c).own && !fetching(n, c) && said().can_progress);
@@ -86,10 +86,10 @@ TEST(checkpoint_sources)
 	io.flash[{ 1, 0, 6 }] = pack_snapshot(sv);
 	n.tick(++t);
 	io.give_reads(n, ++t);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 6 && start_source(n, c).step == no_step && !fetching(n, c));
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 6 && start_source(n, c).step == no_step && !fetching(n, c));
 	// a new attempt: the list goes, and the last stage's step is the start
 	poll(make_attempt(4, 6), 6, -1, {});
-	CHECK(!c.recovery.told_location(5) && !c.recovery.told_location(6) && c.peers.last_stage_progress(c.attempt) == 6);
+	CHECK(!c.heard.start.told_location(5) && !c.heard.start.told_location(6) && c.heard.peers.last_stage_progress(c.attempt()) == 6);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -173,8 +173,8 @@ TEST(first_step_while_loading)
 		q.n_gen = 8;
 		q.prompt.assign(1, 5);
 		n.message(t, request_msg(q, a, 8));
-		CHECK(n.requests().count(1) == 1 && n.requests().at(1).shape.has_request());
-		const NodeRequest &c = n.requests().at(1);
+		CHECK(n.requests().count(1) == 1 && n.requests().at(1).request.shape().has_request());
+		const NodeRequest &c = n.requests().at(1).request;
 		// each node pulled from answers at once: shard 1's are beyond the step; node 0 has it if the mode says so
 		std::set<int> form_of, other_of;
 		for (; t < 8 * S; t += n.tick_ns()) {
@@ -206,20 +206,20 @@ TEST(first_step_while_loading)
 				poll();
 			}
 		}
-		CHECK(!n.assignment().ready() && !c.kv_cache.held());
+		CHECK(!n.assignment().ready() && !c.kv_cache().held());
 		CHECK(form_of.count(1) && form_of.count(5) && other_of.empty());	// the one form asked
 		if (!held)
-			CHECK(c.wait.lost() && !n.own_record().node_can_progress(c) && io.logged("a lost value at step 0"));
+			CHECK(c.wait().lost() && !node_can_progress(c, n.assignment().ready()) && io.logged("a lost value at step 0"));
 		else
-			CHECK(!c.wait.lost() && n.own_record().node_can_progress(c) && !io.logged("a lost value"));
-		// with no KV cache it takes what the first step from the start needs (Node::takes, by the step it works from)
+			CHECK(!c.wait().lost() && node_can_progress(c, n.assignment().ready()) && !io.logged("a lost value"));
+		// with no KV cache it takes what the first step from the start needs (Computing::takes, by the step it works from)
 		Msg v = make_msg(MsgKind::value, 1, 0, 0, 1);
 		name_value(v.h, form);
 		v.h.attempt = a;
 		v.h.src = 5;
 		v.data = { 4 };
 		n.message(++t, std::move(v));
-		CHECK(c.values.has(form) && !c.kv_cache.held());
+		CHECK(c.values().has(form) && !c.kv_cache().held());
 		CHECK(!io.logged("WRONG"));
 	}
 }
@@ -240,9 +240,9 @@ TEST(old_attempt_values)
 	q.n_gen = 8;
 	q.prompt.assign(1, 5);
 	n.message(++t, request_msg(q, make_attempt(2, -1), 8));
-	const NodeRequest &c = n.requests().at(1);
-	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), 0, 0, { 3 });
-	CHECK(c.computing.on() && c.computing.step() == 0 && c.computing.allreduce() == 0);
+	const NodeRequest &c = n.requests().at(1).request;
+	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
+	CHECK(c.computing().on() && c.computing().step() == 0 && c.computing().allreduce() == 0);
 	auto partial = [&](uint64_t attempt) {
 		Msg m = make_msg(MsgKind::value, 1, 0, 0, 1);
 		name_value(m.h, ValueName{ v_partial, 0, 1, 0 });
@@ -253,10 +253,10 @@ TEST(old_attempt_values)
 		n.message(++t, std::move(m));
 	};
 	partial(make_attempt(1, -1));
-	CHECK(io.sums.empty() && c.computing.allreduce() == 0 && c.peers.last_stage_progress(c.attempt) == -1 && c.attempt == make_attempt(2, -1));
+	CHECK(io.sums.empty() && c.computing().allreduce() == 0 && c.heard.peers.last_stage_progress(c.attempt()) == -1 && c.attempt() == make_attempt(2, -1));
 	partial(make_attempt(2, -1));
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing.allreduce() == -1 && c.peers.last_stage_progress(c.attempt) == 5);
+	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing().allreduce() == -1 && c.heard.peers.last_stage_progress(c.attempt()) == 5);
 	const ValueName sum0{ v_sum, 0, 0, 0 };
 	Msg tk = make_msg(MsgKind::value, 1, 0, 0, 1);	// step 0's token, of this attempt
 	name_value(tk.h, ValueName{ v_token, 0, 0, 0 });
@@ -267,10 +267,10 @@ TEST(old_attempt_values)
 	const int32_t tok0 = 9;
 	memcpy(tk.data.data(), &tok0, 4);
 	n.message(++t, std::move(tk));
-	CHECK(c.values.has(sum0) && c.values.token_of(0) == 9);
+	CHECK(c.values().has(sum0) && c.values().token_of(0) == 9);
 	partial(make_attempt(3, -1));		// a greater attempt: taken, step 0 computed again from the empty KV cache
-	CHECK(c.attempt == make_attempt(3, -1) && c.kv_cache.held() && c.kv_cache.done() == -1 && c.computing.on() && c.computing.step() == 0 && c.peers.last_stage_progress(c.attempt) == 5);
-	CHECK(!c.values.has(sum0) && c.values.token_of(0) == 9);	// its values gone with the KV cache, its tokens kept
+	CHECK(c.attempt() == make_attempt(3, -1) && c.kv_cache().held() && c.kv_cache().done() == -1 && c.computing().on() && c.computing().step() == 0 && c.heard.peers.last_stage_progress(c.attempt()) == 5);
+	CHECK(!c.values().has(sum0) && c.values().token_of(0) == 9);	// its values gone with the KV cache, its tokens kept
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -290,12 +290,12 @@ TEST(checkpoint_of_dropped_kv_cache)
 	q.prompt.assign(1, 5);
 	q.tokens = { 70, 71, 72, 73, 74 };
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
-	const NodeRequest &c = n.requests().at(1);
+	const NodeRequest &c = n.requests().at(1).request;
 	uint64_t t = 2 * S;
 	auto done = [&](int32_t step) {
 		StepResult d;
 		d.hidden = { 1 };
-		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), step, std::move(d));
+		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), step, std::move(d));
 	};
 	auto poll = [&](uint64_t attempt, int32_t completed) {
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
@@ -306,20 +306,20 @@ TEST(checkpoint_of_dropped_kv_cache)
 		n.tick(++t);
 	};
 	done(0);	// a checkpoint step: its snapshot, then the checkpoint
-	CHECK(io.snapshots == 1 && c.kv_cache.checkpoint_snapshot_step() == 0);
-	n.snapshot_ready(++t, n.assignment().load_epoch(), 1, c.kv_cache.version(), c.kv_cache.n_past(), std::vector<char>(8, 0));
-	CHECK(io.flash.count({ 1, 0, 0 }) && c.computing.on() && c.computing.step() == 1);
+	CHECK(io.snapshots == 1 && c.kv_cache().checkpoint_snapshot_step() == 0);
+	n.snapshot_ready(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), std::vector<char>(8, 0));
+	CHECK(io.flash.count({ 1, 0, 0 }) && c.computing().on() && c.computing().step() == 1);
 	done(1);
 	done(2);	// the next checkpoint's snapshot is being taken ...
-	CHECK(io.snapshots == 2 && c.kv_cache.snapshot_pending() && c.kv_cache.checkpoint_snapshot_step() == 2);
+	CHECK(io.snapshots == 2 && c.kv_cache().snapshot_pending() && c.kv_cache().checkpoint_snapshot_step() == 2);
 	poll(make_attempt(2, -1), -1);	// ... when another attempt, from the empty KV cache, drops the KV cache
-	CHECK(c.attempt == make_attempt(2, -1) && !c.kv_cache.snapshot_pending() && c.computing.on() && c.computing.step() == 0);
+	CHECK(c.attempt() == make_attempt(2, -1) && !c.kv_cache().snapshot_pending() && c.computing().on() && c.computing().step() == 0);
 	poll(make_attempt(2, -1), 4);	// the completed checkpoint: step 4
-	CHECK(c.completed_checkpoint == 4 && io.flash.empty());
+	CHECK(c.heard.completed_checkpoint.step() == 4 && io.flash.empty());
 	done(0);
 	done(1);
 	done(2);	// older than the completed checkpoint: no checkpoint
-	CHECK(io.snapshots == 2 && !c.kv_cache.snapshot_pending() && c.computing.on() && c.computing.step() == 3);
+	CHECK(io.snapshots == 2 && !c.kv_cache().snapshot_pending() && c.computing().on() && c.computing().step() == 3);
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -345,9 +345,9 @@ TEST(start_with_checkpoints)
 	m.h.src = 8;
 	encode(m, PollMsg{ 1, 6, 6, -1, false, {} });
 	n.message(2 * S, std::move(m));
-	const NodeRequest &c = n.requests().at(1);
+	const NodeRequest &c = n.requests().at(1).request;
 	io.give_reads(n, 2 * S + 1);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == 6 && c.kv_cache.n_past() == 26 && io.restores == 1);
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == 6 && c.kv_cache().n_past() == 26 && io.restores == 1);
 	CHECK(io.logged("request 1: starts from its own checkpoint at step 6"));
 	NodeRecord rec;
 	std::vector<ValueName> names;
@@ -366,27 +366,27 @@ TEST(start_with_checkpoints)
 		n.message(t, std::move(p));
 	};
 	poll(3 * S, make_attempt(4, 6), 6);
-	CHECK(!c.kv_cache.held() && io.reads.size() == 1);
+	CHECK(!c.kv_cache().held() && io.reads.size() == 1);
 	poll(3 * S + 1, make_attempt(5, -1), -1);
-	CHECK(c.kv_cache.held() && c.kv_cache.done() == -1);
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == -1);
 	io.give_reads(n, 3 * S + 2);
-	CHECK(io.restores == 1 && c.kv_cache.held() && c.kv_cache.done() == -1 && n.checkpoints().reading().empty());
+	CHECK(io.restores == 1 && c.kv_cache().held() && c.kv_cache().done() == -1 && n.checkpoints().reading().empty());
 	// ... one that loses its KV cache in the middle of an attempt takes its start again: the empty KV cache, at once, not its
 	// own checkpoint farther on (X(0, 6), the completed checkpoint still, which it keeps, is read only to be pushed to its
 	// storage locations); in an attempt from 6, its own checkpoint, its KV cache said it can progress while it is read, as it will once started
 	// from it
-	const NodeRequest &w = n.requests().at(1);
+	const NodeRequest &w = n.requests().at(1).request;
 	n.message(4 * S - 1, poll_msg(1, make_attempt(5, -1), -1, 6));	// the last stage is at step 6
-	n.kv_cache_lost(4 * S, n.assignment().load_epoch(), 1, w.kv_cache.version());
+	n.kv_cache_lost(4 * S, n.assignment().load_epoch(), 1, w.kv_cache().version());
 	n.tick(4 * S + 1);
 	bool to_start = false;
 	for (const auto &[k, r] : n.checkpoints().reading())
 		to_start = to_start || r.start;
-	CHECK(w.kv_cache.held() && w.kv_cache.done() == -1 && !to_start);
+	CHECK(w.kv_cache().held() && w.kv_cache().done() == -1 && !to_start);
 	poll(5 * S, make_attempt(6, 6), 6);
-	CHECK(!w.kv_cache.held() && !fetching(n, w) && n.own_record().node_can_progress(w));
+	CHECK(!w.kv_cache().held() && !fetching(n, w) && node_can_progress(w, n.assignment().ready()));
 	n.tick(5 * S + 1);
-	CHECK(io.reads.size() == 1 && n.own_record().node_can_progress(w));
+	CHECK(io.reads.size() == 1 && node_can_progress(w, n.assignment().ready()));
 	io.give_reads(n, 5 * S + 2);
-	CHECK(w.kv_cache.held() && w.kv_cache.done() == 6 && io.restores == 2);
+	CHECK(w.kv_cache().held() && w.kv_cache().done() == 6 && io.restores == 2);
 }

@@ -95,9 +95,11 @@ inline bool better(const LocalArgmax &a, const LocalArgmax &b)
 {
 	return a.logit > b.logit || (a.logit == b.logit && a.token < b.token);
 }
+// a LocalArgmax's bytes as argmax_bytes packs it: the token, then the logit
+inline constexpr size_t local_argmax_bytes = 8;
 inline std::vector<char> argmax_bytes(const LocalArgmax &b)
 {
-	std::vector<char> d(8);
+	std::vector<char> d(local_argmax_bytes);
 	memcpy(d.data(), &b.token, 4);
 	memcpy(d.data() + 4, &b.logit, 4);
 	return d;

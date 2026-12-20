@@ -11,18 +11,18 @@ namespace protocol {
 
 uint64_t greatest_attempt(const View &v, uint32_t request_id)
 {
-	uint64_t top = 0;
+	uint64_t greatest = 0;
 	for (const auto &[n, s] : v)
-		if (const RequestStatus *sd = said(s->record, request_id))
-			top = std::max(top, sd->attempt);
-	return top;
+		if (const RequestStatus *sd = status_in(s->record, request_id))
+			greatest = std::max(greatest, sd->attempt);
+	return greatest;
 }
 
-int32_t last_step(const View &v, const Layout &layout, uint32_t request_id, uint64_t attempt, int32_t last_token_step)
+int32_t last_stage_progress(const View &v, const Layout &layout, uint32_t request_id, uint64_t attempt, int32_t last_token_step)
 {
 	int32_t t = std::max(last_token_step, attempt_start(attempt));
 	for (const auto &[n, s] : v) {
-		const RequestStatus *sd = said(s->record, request_id);
+		const RequestStatus *sd = status_in(s->record, request_id);
 		if (sd && sd->attempt == attempt && sd->done != no_step && s->record.shard >= 0 && s->record.shard < layout.S &&
 		    layout.last_stage(s->record.shard))
 			t = std::max(t, sd->done);
@@ -34,7 +34,7 @@ int32_t lowest_progress(const View &v, const Layout &layout, uint32_t request_id
 {
 	std::vector<int32_t> progress(layout.S, attempt_start(attempt));
 	for (const auto &[n, s] : v) {
-		const RequestStatus *sd = said(s->record, request_id);
+		const RequestStatus *sd = status_in(s->record, request_id);
 		if (sd && sd->attempt == attempt && sd->done != no_step && s->record.shard >= 0 && s->record.shard < layout.S)
 			progress[s->record.shard] = std::max(progress[s->record.shard], sd->done);
 	}
@@ -58,13 +58,13 @@ ShardSummary::ShardSummary(const Layout &l, uint32_t request_id, uint64_t attemp
 			attempts_[sd.request_id] = std::max(attempts_[sd.request_id], sd.attempt);
 	}
 	attempts_[request_id] = attempt;
-	for (const auto &[k, rho] : attempts_) {
+	for (const auto &[k, greatest] : attempts_) {
 		std::vector<std::vector<int>> &g = can_progress_nodes_[k];
 		g.resize(layout.S);
 		for (int q = 0; q < layout.S; q++) {
 			for (int n : ready_[q]) {
-				const RequestStatus *sd = said(v.at(n).record, k);
-				if (sd && sd->attempt == rho && sd->can_progress)
+				const RequestStatus *sd = status_in(v.at(n).record, k);
+				if (sd && sd->attempt == greatest && sd->can_progress)
 					g[q].push_back(n);
 			}
 		}
@@ -91,7 +91,7 @@ bool ShardSummary::stalled(int q, int32_t last) const
 {
 	auto cannot = [&](int n) {
 		const ViewEntry *f = v.of(n);
-		const RequestStatus *sd = f ? said(f->record, request_id) : nullptr;
+		const RequestStatus *sd = f ? status_in(f->record, request_id) : nullptr;
 		return sd && f->record.shard == q && sd->attempt == attempt && !sd->can_progress;
 	};
 	bool some = false;
@@ -120,7 +120,7 @@ bool ShardSummary::must_make(int q, int32_t last) const
 		const int qq = s->record.shard;
 		if (qq < 0 || qq >= layout.S || !s->record.ready)
 			continue;
-		const RequestStatus *sd = said(s->record, request_id);
+		const RequestStatus *sd = status_in(s->record, request_id);
 		if (!sd || sd->attempt != attempt || !sd->can_progress || sd->done == no_step)
 			continue;
 		if (sd->done >= last)
@@ -152,11 +152,11 @@ std::vector<std::set<int32_t>> ShardSummary::written(bool fresh_only) const
 	return out;
 }
 
-int32_t ShardSummary::completed_checkpoint(int32_t upto, bool fresh_only) const
+int32_t ShardSummary::completed_checkpoint(int32_t latest_token_step, bool fresh_only) const
 {
 	const std::vector<std::set<int32_t>> w = written(fresh_only);
 	for (auto it = w[0].rbegin(); it != w[0].rend(); ++it)
-		if (*it <= upto && std::all_of(w.begin(), w.end(), [&](const std::set<int32_t> &steps) { return steps.count(*it); }))
+		if (*it <= latest_token_step && std::all_of(w.begin(), w.end(), [&](const std::set<int32_t> &steps) { return steps.count(*it); }))
 			return *it;
 	return -1;
 }
@@ -204,17 +204,17 @@ void Assignments::refresh(View &v)
 		const bool missed = !moved && v.nodes().of(it->first).poll > it->second.poll;
 		if (missed)
 			pend.erase(it->second.shard);
-		if (now - it->second.t > 3 * P || moved || missed)
+		if (now - it->second.t > assignment_wait_polls * P || moved || missed)
 			it = sent.erase(it);
 		else
 			++it;
 	}
 	for (const auto &[n, x] : sent)
 		v.without(n);
-	for (auto it = fetching_.begin(); it != fetching_.end();) {
+	for (auto it = fetching.begin(); it != fetching.end();) {
 		const ViewEntry *f = v.of(it->first);
 		const bool over = v.failed(it->first) || (f && (f->record.ready || f->record.shard != it->second.first));
-		it = over ? fetching_.erase(it) : std::next(it);
+		it = over ? fetching.erase(it) : std::next(it);
 	}
 }
 
@@ -224,11 +224,11 @@ void Assignments::refresh(View &v)
 // on one poll (polling only those not on the latest poll would have the backoff take the others out of the next, one
 // shard's nodes taking turns); while an assignment is pending too: the assignment found lost (refresh) has the shard
 // decided again at once, on the latest poll
-bool Assignments::without_node(int q, const ShardSummary &pic, const PollSchedule &polls, bool &all_failed) const
+bool Assignments::without_node(int q, const ShardSummary &summary, const PollSchedule &polls, bool &all_failed) const
 {
-	const View &v = pic.view();
+	const View &v = summary.view();
 	all_failed = false;
-	if (!pic.ready(q).empty() || !pic.loading(q).empty())
+	if (!summary.ready(q).empty() || !summary.loading(q).empty())
 		return false;
 	bool on_poll = true;
 	for (int n = 0; n < layout.N; n++)
@@ -239,40 +239,40 @@ bool Assignments::without_node(int q, const ShardSummary &pic, const PollSchedul
 		}
 	all_failed = true;
 	auto pd = pend.find(q);
-	return on_poll && !(pd != pend.end() && v.now() - pd->second < 3 * ms_ns(set.poll_ms));
+	return on_poll && !(pd != pend.end() && v.now() - pd->second < assignment_wait_polls * ms_ns(set.poll_ms));
 }
 
 // Who can go to shard q (possible_moves), those that store it first, then by number
-std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &pic) const
+std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &summary) const
 {
-	const View &v = pic.view();
-	std::vector<Move> out = possible_moves(pic);
+	const View &v = summary.view();
+	std::vector<Move> out = possible_moves(summary);
 	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), x); };
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
 	return out;
 }
 
-// The nodes that can go to another shard, by shard: on each, not one that stays (leave_guard, msg.h: for each request
+// The nodes that can go to another shard, by shard: on each, not one that stays (leave_guard.h: for each request
 // the good node farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node), nor
 // a suspect one; none of a shard where a node that stays is suspect (it would be relied on as the one that stays on a record
 // of unknown age). A KV cache farther on along the same chain is all that the others could become.
-std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &pic) const
+std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &summary) const
 {
-	const View &v = pic.view();
+	const View &v = summary.view();
 	std::vector<Move> out;
 	for (int qq = 0; qq < layout.S; qq++) {
 		std::vector<NodeProgress> can_progress_nodes;
-		for (const auto &[k, g] : pic.can_progress_nodes())
+		for (const auto &[k, g] : summary.can_progress_nodes())
 			for (int n : g[qq])
-				can_progress_nodes.push_back(NodeProgress{ k, n, pic.attempts().at(k), said(v.at(n).record, k)->done });
-		const LeaveGuard stay = leave_guard(can_progress_nodes, pic.ready(qq), pic.loading(qq));
+				can_progress_nodes.push_back(NodeProgress{ k, n, summary.attempts().at(k), status_in(v.at(n).record, k)->done });
+		const LeaveGuard stay = leave_guard(can_progress_nodes, summary.ready(qq), summary.loading(qq));
 		// one that stays suspect may have failed, and another node of the shard as far on or farther than it says: none
 		// goes. One that stays and is not suspect is as far on as any that goes, by the node's guard; a suspect node
 		// that does not stay, farther on than its record says or failed, changes nothing for those that go
 		if ((stay.lowest_ready >= 0 && v.suspect(stay.lowest_ready)) ||
 		    std::any_of(stay.farthest.begin(), stay.farthest.end(), [&](const NodeProgress &k) { return v.suspect(k.node); }))
 			continue;
-		for (const auto *list : { &pic.ready(qq), &pic.loading(qq) })
+		for (const auto *list : { &summary.ready(qq), &summary.loading(qq) })
 			for (int n : *list) {
 				if (v.suspect(n))
 					continue;
@@ -289,15 +289,15 @@ std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &p
 int Assignments::fetch_from(int x, int q, const View &v) const
 {
 	std::map<int, int> going;	// by node: the fetches going from it
-	for (const auto &[n, a] : fetching_)
+	for (const auto &[n, a] : fetching)
 		going[a.second]++;
 	int from = -1;
-	std::tuple<bool, int> argmax;
+	std::tuple<bool, int> best;
 	for (const auto &[n, s] : v) {
 		const std::tuple<bool, int> k = { !s->record.ready, going[n] };
-		if (n != x && stores(s->record, q) && !v.suspect(n) && (from < 0 || k < argmax)) {
+		if (n != x && stores(s->record, q) && !v.suspect(n) && (from < 0 || k < best)) {
 			from = n;
-			argmax = k;
+			best = k;
 		}
 	}
 	return from;
@@ -306,7 +306,7 @@ int Assignments::fetch_from(int x, int q, const View &v) const
 void Assignments::assigned(int x, int q, uint64_t version, int from, uint64_t now, uint32_t poll)
 {
 	if (from >= 0)
-		fetching_[x] = { q, from };
+		fetching[x] = { q, from };
 	pend[q] = now;
 	sent[x] = Sent{ version, now, poll, q };
 }

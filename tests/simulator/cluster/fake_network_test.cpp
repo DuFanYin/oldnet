@@ -24,10 +24,10 @@ struct Got {
 struct NetBench : EndpointProcesses {
 	Layout layout = ring_layout(1, 4, 8, 1);
 	Settings set;
-	Scheduler scheduler;
+	EventQueue events;
 	FakeNetwork net;
 	std::vector<Got> got;
-	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, set, config(jitter_ms, loss, burst), scheduler, *this, 1) {}
+	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, set, config(jitter_ms, loss, burst), events, *this, 1) {}
 	// every node's process there and running, in its first life, knowing no coordinator; what comes is taken
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }
@@ -35,13 +35,13 @@ struct NetBench : EndpointProcesses {
 	bool started(int) const override { return true; }
 	bool knows(int, int) const override { return false; }
 	void learn(int, int) override {}
-	void take(int to, Msg &&m) override { got.push_back({ to, m.h.request_id, scheduler.now }); }
+	void take(int to, Msg &&m) override { got.push_back({ to, m.h.request_id, events.now }); }
 	void log(const std::string &) override {}
 	void run_until(uint64_t t)
 	{
-		while (scheduler.step(t)) {
+		while (events.step(t)) {
 		}
-		scheduler.now = t;
+		events.now = t;
 	}
 	static NetConfig config(double jitter_ms, double loss, double burst)
 	{
@@ -53,7 +53,7 @@ struct NetBench : EndpointProcesses {
 	}
 	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes, bool reliable)
 	{
-		scheduler.at(t, [this, from, to, tag, bytes, reliable] {
+		events.at(t, [this, from, to, tag, bytes, reliable] {
 			Msg m = make_msg(MsgKind{}, tag, 0, 0, 0);
 			m.h.src = from;
 			m.data.resize(bytes);
@@ -63,7 +63,7 @@ struct NetBench : EndpointProcesses {
 	// a value's pieces, tagged first, first + 1, ...: as the protocol sends them (NodeNetwork::datagrams_to)
 	void pieces(uint64_t t, int from, int to, uint32_t first, int count, size_t bytes)
 	{
-		scheduler.at(t, [this, from, to, first, count, bytes] {
+		events.at(t, [this, from, to, first, count, bytes] {
 			std::vector<Msg> ms;
 			for (int i = 0; i < count; i++) {
 				Msg m = make_msg(MsgKind{}, first + i, 0, 0, 0);

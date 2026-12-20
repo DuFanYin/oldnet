@@ -102,7 +102,7 @@ try {
 	Requester requester(plan.layout, plan.set, net, id, request_id, prompt, n_gen);
 	rq = &requester;
 	loop.log_slow("requester " + std::to_string(id) + ": ", [&net](const std::string &s) { net.log(s); });
-	if (!requester.fits())
+	if (!fits(requester.request(), plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate do not fit in the nodes' {} positions", id, prompt.size(),
 		    n_gen, plan.set.n_ctx));
 	net.start();

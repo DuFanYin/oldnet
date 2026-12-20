@@ -1,18 +1,19 @@
 // A request's steps as this node computes them: the step being computed and its all-reduces (StepComputation), and, on
 // a stage before the last, the head's rows it computes for the last stage (HeadRows). Computing (computing.h) begins,
 // gathers and ends steps by them, on the KV cache the shard's compute side holds (KvCacheState, kv_cache_state.h).
-// A request's things, as all of them are (node_request.h): each reads only what its methods are given, and sends, logs and
+// A request's things, as all of them are (request_delivery.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "protocol/layout.h"
 #include "protocol/io.h"
-#include "protocol/link.h"
 #include "protocol/msg.h"
+#include "protocol/reduce.h"
 #include "protocol/node/values/value_store.h"
 #include "protocol/node/kv_cache/kv_cache_state.h"
 #include "protocol/request_steps.h"
@@ -20,10 +21,6 @@
 #include "protocol/value_roles.h"
 
 namespace protocol {
-
-// Whether an all-reduce of partial sums of `bytes` bytes on this layout, link and settings, the first `own` of each a
-// node's own (Node::partial_out), goes in slices
-bool allreduce_in_slices(const Layout &layout, const Link &link, const Settings &set, size_t bytes, size_t own = 0);
 
 // A segment of an all-reduce's plan (AllreducePlan): what it is made of and what it makes. Whole: the stage's partial sums,
 // in the order they are added -> the sum (How::add). In slices: this node's rank's slice of each shard's partial sum -> that
@@ -88,7 +85,7 @@ public:
 	// head's (head_allreduce) is the last of a step whatever their number: it is the next only while waited for
 	int next_allreduce() const { return allreduce_ >= 0 ? allreduce_ : allreduces_done_; }
 	// of the all-reduce waited for: this node's partial sum of it, its bytes; of them, its own first ones, not added
-	// (Node::partial_out); whether in slices (allreduce_in_slices)
+	// (Node::partial_out); whether in slices (AllreduceForms::sliced)
 	size_t bytes() const { return bytes_; }
 	size_t own() const { return own_; }
 	bool sliced() const { return sliced_; }
@@ -102,19 +99,13 @@ public:
 	// from then until the all-reduce has its sum or the step ends: the shape changes only there, and a node's shard and
 	// layout, which it is of too, only with its KV cache forgotten (the step ends).
 	const AllreducePlan &plan() const { return plan_; }
-	// step i's input is here, as Node::advance takes it: on stage 0 a chunk of the prompt (the request known) or the
+	// step i's input is here, as Node::schedule takes it: on stage 0 a chunk of the prompt (the request known) or the
 	// token of step i - 1 kept; on the others what the stage before hands on of step i, kept until the step takes it
 	// (being computed, the step has it)
 	bool has_input(int32_t i, const RequestShape &shape, const ValueStore &values, const Layout &layout, int32_t shard) const;
 	// What the step being computed waits for at its all-reduce, into out (wanted; the next step's input,
 	// when none is being computed, is the request's: next_input_missing)
 	void missing(const ValueStore &values, std::vector<ValueName> &out) const;
-	// the steps in flight at step i (M: the prompt's steps) on a layout of G stages: stage 0 starts it once the last
-	// stage has done step i - this many
-	static int in_flight_at(int32_t i, int32_t M, const Settings &set, int G)
-	{
-		return i < M ? set.chunks_in_flight_for(G) : set.steps_in_flight;
-	}
 	// This node (on shard `shard`) makes such values and its KV cache is beyond the point where it made this one: a step
 	// done; within the step being computed, an all-reduce that has its sum.
 	bool beyond(const ValueName &n, const KvCacheState &kv_cache, const ValueRoles &r, int32_t shard) const;
@@ -125,7 +116,7 @@ public:
 	Value value_handed_on(const std::vector<char> &hidden, const RequestShape &shape, uint64_t now) const;
 	// The bytes of shard q's partial sum of the head: of a shard of the last stage, its rows' best and those of the
 	// shards whose partner it is; of any other, its rows' best
-	static size_t head_partial_bytes(int32_t q, const Layout &layout) { return 8 * (1 + layout.head_served(q).size()); }
+	static size_t head_partial_bytes(int32_t q, const Layout &layout) { return local_argmax_bytes * (1 + layout.head_served(q).size()); }
 
 	// step j.step begins (kept: the values values, which watch nothing then)
 	void begin(const StepJob &j, ValueStore &values);
@@ -161,8 +152,8 @@ private:
 	AllreducePlan plan_;
 	bool on_ = false;
 	int32_t step_ = -1, pos_ = 0, T_ = 0;
-	bool final_ = false, again_ = false;
-	std::vector<int32_t> tokens_;
+	bool final = false, again_ = false;
+	std::vector<int32_t> tokens;
 	int allreduce_ = -1;
 	int adding_ = -1;
 	size_t bytes_ = 0;
@@ -178,8 +169,8 @@ private:
 class HeadRows {
 public:
 	int32_t step() const { return step_; }	// no_step: none
-	// What it takes and waits for reads the request's promises, the values kept and the last stage's step too:
-	// takes_head_input, head_input_missing
+	// What it takes and waits for reads who asked for its rows (HeadDemands), the values kept and the last stage's
+	// step too: takes_head_input, head_input_missing
 
 	// its rows of the head of step i are computed now
 	void begin(int32_t i) { step_ = i; }
@@ -188,6 +179,52 @@ public:
 
 private:
 	int32_t step_ = no_step;
+};
+
+// This node's partial sums of the head that a node asked for before they were made (evidence: the node of its stage's
+// partner that pulls it, PullServing::promise), on a node of a stage before the last: its rows of the head of their
+// steps are to be computed, so their input is waited for (head_input_missing). Each goes as it is made, as the last
+// stage is past its step, and with the request.
+class HeadDemands {
+public:
+	// in the names' order
+	const std::set<ValueName> &all() const { return names; }
+	// What the head's partial sums asked for are made of: each one asked, and the head's input of its step that a node
+	// of its stage's partner made and pulls it by (ValueRoles::made_by_node_pulling), in the names' order; whether n is
+	// such an input
+	std::vector<std::pair<ValueName, ValueName>> inputs(const ValueRoles &r) const
+	{
+		std::vector<std::pair<ValueName, ValueName>> out;
+		for (const ValueName &p : names)
+			if (const std::optional<ValueName> in = r.made_by_node_pulling(p))
+				out.emplace_back(p, *in);
+		return out;
+	}
+	bool input_asked(const ValueName &n, const ValueRoles &r) const
+	{
+		for (const auto &[p, in] : inputs(r))
+			if (in == n)
+				return true;
+		return false;
+	}
+	// value n was asked for (only a partial sum of the head is kept)
+	void asked(const ValueName &n)
+	{
+		if (ValueRoles::head_partial(n))
+			names.insert(n);
+	}
+	// n is made
+	void made(const ValueName &n) { names.erase(n); }
+	// the last stage is past the steps up to top
+	void drop_through(int32_t last_stage_progress)
+	{
+		std::erase_if(names, [&](const ValueName &n) { return n.step <= last_stage_progress; });
+	}
+	// the request is over
+	void clear() { names.clear(); }
+
+private:
+	std::set<ValueName> names;
 };
 
 }	// namespace protocol

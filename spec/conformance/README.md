@@ -8,10 +8,10 @@ its names is in the code, and a run's trace checked against it.
 `code.tsv` gives, for every top-level name of `Integrated.tla`, what it is (an action of the protocol, a
 definition the protocol draws, the world's, or the spec's own), where the code has it (a file and a
 function, one for each participant that draws it: a node's, a coordinator's) and the transition log's
-action it writes. `tests/spec_names.py` checks it as part of `tests/check.sh`: every name of the spec is in
-the table and nothing else is, and every function it gives is defined where it says. With `--logs` it also
-checks that the protocol writes each log action; the transition log takes the spec's names as the protocol
-is restructured, and the check then runs with it.
+action it writes. `tests/spec_names.py --logs` checks it as part of `tests/check.sh`: every name of the spec is
+in the table and nothing else is, every function it gives is defined where it says, the protocol writes each log
+action it gives, and the line of a spec action is written in the functions the table gives for it and nowhere
+else.
 
 ## Checking a trace
 

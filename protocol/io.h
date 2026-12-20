@@ -146,7 +146,7 @@ struct ComputeSide {
 	virtual void load(int shard, int from, uint32_t load_epoch) = 0;
 	// The all-reduces of a step on stage g but the head's, by number: their partial sums' bytes a token, the model's,
 	// the same on every node and for the whole run, known before any shard loads. With them every node tells alike
-	// how an all-reduce goes (whole or in slices: Computing::in_slices), the nodes computing the step and those
+	// how an all-reduce goes (whole or in slices: AllreduceForms::sliced), the nodes computing the step and those
 	// waiting for its values with no KV cache. One not among them goes whole
 	virtual const std::vector<AllreduceBytes> &allreduce_bytes(int g) const = 0;
 };

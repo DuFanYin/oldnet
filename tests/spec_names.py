@@ -3,8 +3,9 @@
   tests/spec_names.py [--logs]   exit 0 if spec/conformance/code.tsv names every top-level name of
                                  spec/integrated/Integrated.tla and nothing else, and each symbol it gives is defined in
                                  the file it gives; with --logs, also that the protocol writes each transition log
-                                 action it gives (the action's name, a string in protocol/'s code); else each one that
-                                 does not hold, and exit 1
+                                 action it gives (the action's name, a string in protocol/'s code), writes a spec
+                                 action's line in the functions the table gives for it alone, and that each of those
+                                 functions writes one; else each one that does not hold, and exit 1
 
 A name of the spec is an action (a transition of the protocol), a definition (a conclusion the protocol draws), the
 world's (what the simulation does or knows: faults, the ground truth) or the spec's own (constants, helpers, ghosts,
@@ -25,6 +26,10 @@ PUSHING = "protocol/node/pushing/"
 
 # a top-level operator of a module: at the start of a line, its name, its parameters if any, then ==
 OPERATOR = re.compile(r"^([A-Za-z_]\w*)\s*(\([^)]*\))?\s*==", re.M)
+# a transition log line written (NodeLog::transition and the coordinator's): its action's name, the first string
+LOG_CALL = re.compile(r'\b(?:transition|trace_transition)\([^"]*"(\w+)"')
+# a function's definition in this code's style: its head at the start of a line, its body up to a line that is "}"
+DEF_HEAD = re.compile(r"^[A-Za-z_][\w:<>,\s\*&]*?\b((?:\w+::)*\w+)\s*\([^;]*$")
 
 
 def spec_names():
@@ -41,6 +46,20 @@ def defines(text, symbol):
     # in ";" or sits inside an expression)
     head = re.compile(r"^[^;()/]*\b" + re.escape(symbol) + r"\s*\([^;]*\)\s*(const)?\s*(override)?\s*(\{.*|)$", re.M)
     return head.search(text) is not None
+
+
+def logs_written(text):
+    """(function, line, action) of each transition log line a .cpp writes: the function whose definition it is in"""
+    out = []
+    current = None
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.startswith("}"):
+            current = None
+            continue
+        if line.strip() and not line.startswith(("\t", " ", "/", "#")) and (m := DEF_HEAD.match(line)):
+            current = m.group(1)
+        out += [(current, i, a) for a in LOG_CALL.findall(line)]
+    return out
 
 
 def main(logs):
@@ -92,6 +111,26 @@ def main(logs):
             for action in log.split(", ") if log != "-" else []:
                 if f'"{action}"' not in protocol:
                     errors.append(f"code.tsv:{i}: {name}: the protocol writes no {action}")
+        # a spec action's line is the transition itself: written where the table says the action is, nowhere else, and
+        # by each function the table gives for it
+        where = {}
+        for _i, kind, code, log in rows.values():
+            if kind == "action" and log != "-":
+                for action in log.split(", "):
+                    where.setdefault(action, set()).update(place.partition(":")[2] for place in code.split(" ; "))
+        writes = {}
+        for p in sorted((ROOT / "protocol").rglob("*.cpp")):
+            for function, line, action in logs_written(p.read_text()):
+                writes.setdefault(function, set()).add(action)
+                if action in where and function not in where[action]:
+                    errors.append(f"{p.relative_to(ROOT)}:{line}: {action} is written in {function}, not in what "
+                                  f"code.tsv gives ({', '.join(sorted(where[action]))})")
+        for name, (i, kind, code, log) in rows.items():
+            if kind == "action" and log != "-":
+                for place in code.split(" ; "):
+                    function = place.partition(":")[2]
+                    if not writes.get(function, set()) & set(log.split(", ")):
+                        errors.append(f"code.tsv:{i}: {name}: {function} writes no line of it ({log})")
 
     for e in errors:
         print(e)

@@ -1,5 +1,5 @@
 // How the pulling of what a request waits for goes at this node (AskedPeers, asked_peers.cpp; docs/protocol.md, "Pulling
-// a missing value"): getting there's. A request's things, as all of them are (node_request.h): each reads only what its
+// a missing value"): delivery's. A request's things, as all of them are (request_delivery.h): each reads only what its
 // methods are given, and sends, logs and counts nothing.
 #pragma once
 #include <algorithm>
@@ -7,7 +7,7 @@
 #include <map>
 
 #include "protocol/node/base/node_clock.h"
-#include "protocol/node/values/value_store.h"
+#include "protocol/node/delivery/receiving.h"
 #include "protocol/settings.h"
 
 namespace protocol {
@@ -89,7 +89,7 @@ public:
 	// Value grp (an all-reduce's partial sums: their ValueRoles::group) was asked for from a node (PullMode::ask) that has
 	// not answered and is not overdue, and that answered the question before (one that missed it is no evidence of an
 	// answer coming): what it gives is waited for
-	bool asked_for(const ValueName &grp, const NodeClock &clock, const Settings &set, const ValueStore &values) const;
+	bool asked_for(const ValueName &grp, const NodeClock &clock, const Settings &set, const Receiving &receiving) const;
 
 	// it is asked about once all of it is known to be made
 	void asked_as_made() { asked_made_ = true; }
@@ -99,7 +99,7 @@ public:
 		if (wide_ && !t_wide)
 			t_wide = now;
 	}
-	// the answers about what the wait is for changed, now (ValueStore::answer)
+	// the answers about what the wait is for changed, now (ValueAnswers::answer)
 	void answers_changed(uint64_t now) { t_no = now; }
 	// none of the nodes asked first gives hope: everyone who can have what it waits for is asked
 	void widen() { wide_ = true; }

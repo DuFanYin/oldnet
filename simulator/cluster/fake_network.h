@@ -19,7 +19,7 @@
 #include "protocol/msg.h"
 #include "protocol/settings.h"
 #include "simulator/cluster/rng.h"
-#include "simulator/cluster/scheduler.h"
+#include "simulator/cluster/event_queue.h"
 
 namespace simulator {
 
@@ -74,7 +74,7 @@ protected:
 };
 
 struct FakeNetwork {
-	FakeNetwork(const protocol::Layout &layout, const protocol::Settings &set, const NetConfig &cfg, Scheduler &scheduler, EndpointProcesses &hosts, uint64_t seed);
+	FakeNetwork(const protocol::Layout &layout, const protocol::Settings &set, const NetConfig &cfg, EventQueue &events, EndpointProcesses &hosts, uint64_t seed);
 	const NetConfig cfg;
 
 	// the endpoints (Layout::is_node): the nodes, the coordinators their devices hold, then the requesters (requester i is
@@ -134,7 +134,7 @@ struct FakeNetwork {
 private:
 	const protocol::Layout &layout;
 	const protocol::Settings &set;	// the protocol's relays (relaying)
-	Scheduler &scheduler;
+	EventQueue &events;
 	EndpointProcesses &hosts;
 	const uint64_t seed;
 	int requesters = 0;

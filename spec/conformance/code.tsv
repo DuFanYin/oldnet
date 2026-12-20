@@ -4,6 +4,9 @@
 # simulation does or knows: faults, the ground truth), spec (the spec's own: constants, helpers, ghosts,
 # properties, fairness). code: file:Symbol, one per participant, separated by " ; ".
 # log: the transition log's actions for it (records/trace contract; each line action=<name>), separated by ", "; "-" for none.
+# An action's line is written by each function given for it and by no other (tests/spec_names.py --logs): Assign's by
+# the coordinator as it sends the assignment (SendAssignment) and by the node as it takes it (Assign). DropValues' Drop
+# is written by the hook RequestActions::learn sets in ValueStore, wherever values go.
 NONE	spec	-	-
 Nodes	spec	-	-
 Stages	spec	-	-
@@ -25,25 +28,25 @@ Serves	definition	protocol/node/assignment/assignment.h:shard	-
 Ended	definition	protocol/collected_tokens.h:done	-
 TokenCollected	definition	protocol/collected_tokens.h:CollectedTokens	-
 HeldUp	world	-	-
-HeldBelieved	definition	protocol/node/values/lost.cpp:lost	-
-CacheAvailable	definition	protocol/node/kv_cache/kv_cache_chain.cpp:start_source	-
+HeldBelieved	definition	protocol/node/request/locations.cpp:locations	-
+CacheAvailable	definition	protocol/node/request/kv_cache_chain.cpp:start_source	-
 StoredBelieved	definition	protocol/coordinator/decisions.cpp:ShardSummary::stored	-
-WorksFrom	definition	protocol/node/kv_cache/kv_cache_chain.h:works_from	-
+WorksFrom	definition	protocol/node/request/node_request.h:works_from	-
 ShardProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-
-WillMake	definition	protocol/node/delivery/pull_timing.cpp:PullTiming::done_by_records	-
+WillMake	definition	protocol/node/values/lost.cpp:lost	-
 PartLost	definition	protocol/node/values/lost.cpp:lost	-
 OutputLost	definition	protocol/node/values/lost.cpp:lost	-
 InputLost	definition	protocol/node/values/lost.cpp:lost	-
-CanProgressFrom	definition	protocol/node/kv_cache/value_wait.h:lost	-
+CanProgressFrom	definition	protocol/node/request/node_request.h:can_progress_from	-
 OutputUsed	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-
 MustMake	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-
 LowestProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-
 LowWatermark	definition	protocol/node/membership/peer_records.h:low_watermark	-
-NodeCanProgress	definition	protocol/node/delivery/own_record.cpp:OwnRecord::node_can_progress	CanProgress
+NodeCanProgress	definition	protocol/node/request/node_request.h:node_can_progress	CanProgress
 Stalled	definition	protocol/coordinator/decisions.cpp:ShardSummary::stalled	-
 InRetention	definition	protocol/settings.h:retention_of	-
 Retains	definition	protocol/node/values/value_store.cpp:ValueStore::drop_outside_retention	-
-DropValues	definition	protocol/node/node_values.cpp:Node::drop_values	Drop
+DropValues	definition	protocol/node/request/actions.cpp:RequestActions::drop_values	Drop
 W0	spec	-	-
 ActualProgress	world	-	-
 Init	spec	-	-
@@ -52,31 +55,31 @@ Fault	spec	-	-
 OnShard	definition	protocol/node/assignment/assignment.h:shard	-
 InputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::has_input	-
 OutputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::missing	-
-MakePart	action	protocol/node/node_compute.cpp:Node::partial_out	MakePart
-Finish	action	protocol/node/node_compute.cpp:Node::done	Finish
-ValuesFollowing	definition	protocol/node/node.cpp:Node::follow	-
-Follow	action	protocol/node/node.cpp:Node::follow	Follow
-TakeStart	action	protocol/node/node.cpp:Node::take_start	TakeStart
-CatchUp	action	protocol/node/node_states.cpp:Node::take_kv_cache	CatchUp
-Save	action	protocol/node/node_states.cpp:Node::checkpoint_written	Save
+MakePart	action	protocol/node/request/computing.cpp:Computing::make_part ; protocol/node/request/computing.cpp:Computing::make_head_part	MakePart
+Finish	action	protocol/node/request/computing.cpp:Computing::finish	Finish
+ValuesFollowing	definition	protocol/node/request/actions.cpp:RequestActions::follow	-
+Follow	action	protocol/node/request/actions.cpp:RequestActions::follow	Follow
+TakeStart	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start ; protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start_from	TakeStart
+CatchUp	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::catch_up	CatchUp
+Save	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::save	Save
 CoordinatorThere	spec	-	-
-CollectToken	action	protocol/coordinator/coordinator.cpp:Coordinator::token_msg	CollectToken
-Advance	action	protocol/coordinator/decisions.cpp:ShardSummary::completed_checkpoint	Advance
+CollectToken	action	protocol/coordinator/coordinator.cpp:Coordinator::collect_token	CollectToken
+Advance	action	protocol/coordinator/coordinator.cpp:Coordinator::advance	Advance
 NewStart	definition	protocol/coordinator/coordinator.cpp:Coordinator::recompute	-
 Recompute	action	protocol/coordinator/coordinator.cpp:Coordinator::recompute	Recompute
 Rank	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
 Before	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
 LeaveOK	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
 Moves	spec	-	-
-Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node/assignment/assignment.cpp:Assignment::move_to	Assign
+Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node/node_records.cpp:Node::assign	Assign, SendAssignment
 Order	definition	protocol/succession.cpp:succession_before	-
 Spare	definition	protocol/node/assignment/assignment.cpp:Assignment::spare	-
 CoordinatorHeard	definition	protocol/node/membership/request_coordinators.h:heard_from	-
 RequestTaker	spec	-	-
-TakeOver	action	protocol/node/node_records.cpp:Node::take_coordinator_role	TakeOver
-EarlyTakeOver	action	protocol/node/node_records.cpp:Node::take_coordinator_role	TakeOver
-StepDown	action	protocol/node/node.cpp:Node::poll_msg	StepDown
-PullRequest	action	protocol/node/node.cpp:Node::pull_request_of	PullRequest
+TakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
+EarlyTakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
+StepDown	action	protocol/node/node_records.cpp:Node::step_down	StepDown
+PullRequest	action	protocol/node/request/actions.cpp:RequestActions::pull_request	PullRequest
 Stop	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::stop	-
 DeclareFailed	world	-	-
 Restart	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::restart	-

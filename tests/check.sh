@@ -13,7 +13,8 @@
 #   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a coordinator
 #             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
 #   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
-#             the code, and each symbol it gives is defined there (tests/spec_names.py)
+#             the code, each symbol it gives is defined there, the protocol writes each transition log action it
+#             gives, and a spec action's line only in the functions it gives for it (tests/spec_names.py --logs)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of its reference config (emulator/harness.py, wan32())
@@ -165,7 +166,7 @@ else
 	say layers FAIL "exit $rc ($O/layers.out)"
 fi
 
-uv run python tests/spec_names.py > "$O/specnames.out" 2>&1
+uv run python tests/spec_names.py --logs > "$O/specnames.out" 2>&1
 rc=$?
 by_rc specnames $rc "$O/specnames.out"
 

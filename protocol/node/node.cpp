@@ -1,5 +1,6 @@
 // The node itself (node.h): its start; a message, handled as it came (ReturnPath); a tick, each thing's and rule's
-// share in its order; woken; a request's life.
+// share in its order, and each request's scheduling with its policies; woken; a request's life (a later attempt
+// followed, its end, its expiry).
 #include "protocol/node/node.h"
 
 #include <algorithm>
@@ -21,112 +22,81 @@ void Node::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, 
 	assignment_.start_home(incarnation, stored);
 }
 
-// A request as this node has it; a greater attempt is taken (Follow the attempt). A node that first hears of a request
-// while ready starts from the empty KV cache (from a checkpoint, when the attempt starts from one); one that is loading
-// its shard has none.
-NodeRequest &Node::request_at(uint32_t request_id, uint64_t attempt)
+// The KV cache went (RequestActions::drop_kv_cache), and with it what this node would have made of it: the promises of
+// it, the KV cache it was to give the nodes of its shard that asked, what came of how far the others are in its steps,
+// what the wait learned of how its values are pulled, what it said for pushing. The values it holds stay: a value is the
+// request's, of no KV cache or shard, and goes by retention (Retain), at a new attempt (follow), with the request, or with
+// the node's memory. The head's rows being computed went with the KV cache: the scheduling gives them again, if some are
+// still due (Computing::head_next: the caller's, or the next tick's; a reaction schedules nothing).
+void Node::kv_cache_dropped(RequestDelivery &d)
 {
-	const uint64_t now = clock_.now();
-	auto it = requests_.find(request_id);
-	if (it == requests_.end()) {
-		NodeRequest &c = requests_[request_id];
-		c.id = request_id;
-		c.attempt = attempt;
-		c.t_attempt = now;
-		c.peers.attempt_begins(attempt);
-		c.coordinators = RequestCoordinators(now, layout_place(layout, request_id, id));
-		if (log.tracing())	// Drop: one line for each change that drops values
-			c.values.tell_drops([this, &c](const std::vector<ValueName> &gone) {
-				std::string names;
-				for (const ValueName &n : gone)
-					names += (names.empty() ? "" : ",") + trace_name(n);
-				log.transition("Drop", c.id, c.attempt, "values={} low_watermark={}", names, c.peers.low_watermark());
-			});
-		log.transition("LearnRequest", request_id, attempt);
-		take_start(c);
-		return c;
-	}
-	if (attempt > it->second.attempt && !it->second.over)
-		follow(it->second, attempt);
-	return it->second;
+	d.transfer.giving_ends();
+	d.promised.kv_cache_dropped(false, assignment_.roles());
+	d.arrivals.kv_cache_dropped();
+	wait_changed(d);
+	pushing_.kv_cache_changed(d.request.id());
 }
 
-// The attempt's start (KvCacheChain::take_start): the empty KV cache taken, it goes on from it
-void Node::take_start(NodeRequest &c)
+// A coordinator has every token of the request (poll_done): its KV cache, values and checkpoints go, its tokens stay
+// (other coordinators of it may pull them) until it expires (Settings::expire_s), and nothing more is done for it
+// (EndRequest); what comes of its values, the promises of them, and its checkpoints go (Drop: a request's, once its
+// coordinator has every token); pushing to the late ends
+void Node::over(RequestDelivery &d, int told_by)
 {
-	if (kv_cache_chain_.take_start(c))
-		advance(c);
-}
-
-// The KV cache goes, and what this node would have made of it: the promises of it, what it waits for; the head's rows
-// being computed given again (Computing::head_next). The values it holds stay: a value is the request's, of no KV cache or shard,
-// and goes by retention (Retain), at a new attempt (follow), with the request, or with the node's memory.
-void Node::drop_kv_cache(NodeRequest &c)
-{
-	computing_.forget(c);
-	snapshot_dropped(c);
-	c.values.kv_cache_dropped(false, assignment_.roles());
-	waits_dropped(c);
-	computing_.head_next(c);
-}
-
-// A coordinator has every token of the request (poll_done): its KV cache, values and checkpoints go, its tokens stay (other
-// coordinators of it may pull them) until it expires (Settings::expire_s), and nothing more is done for it
-void Node::over(NodeRequest &c, int told_by)
-{
+	NodeRequest &c = d.request;
 	if (told_by >= 0)
-		log.logf("request {} is over: its coordinator has every token (node {} says so)", c.id, told_by);
+		log.logf("request {} is over: its coordinator has every token (node {} says so)", c.id(), told_by);
 	else
-		log.logf("request {} is over: its coordinator has every token", c.id);
-	drop_kv_cache(c);
-	c.values.drop_values();
-	c.values.kv_cache_dropped(true, assignment_.roles());
-	drop_checkpoints(c, CheckpointRetention{});	// Drop: a request's, once its coordinator has every token
-	pushing_.request_over(c);	// pushing to the late ends
-	c.over = true;
-	log.transition("EndRequest", c.id, c.attempt);
+		log.logf("request {} is over: its coordinator has every token", c.id());
+	actions_.drop_kv_cache(c);
+	kv_cache_dropped(d);
+	actions_.end(c);
+	d.receiving.drop_values();
+	d.promised.kv_cache_dropped(true, assignment_.roles());
+	drop_checkpoints(d, CheckpointRetention{});
+	pushing_.request_over(c.id());
 }
 
-// Drop: the checkpoints a recomputation can no longer start from (kept), in the KV cache chain and the storage
-// (KvCacheChain::drop_checkpoints), and what of them waits to go on the link up or is kept there for pieces asked again
-void Node::drop_checkpoints(NodeRequest &c, const CheckpointRetention &kept)
+// No coordinator asked about the request for Settings::expire_s (ExpireRequest): its KV cache goes, its checkpoints with
+// it (Drop), and what pushing and the policies keep of it; the caller then lets the request go
+void Node::expire(RequestDelivery &d)
 {
-	kv_cache_chain_.drop_checkpoints(c, kept);
-	transport_.up.unsend(c.id, kept);
-	transport_.up.forget_checkpoints(c.id, kept);
+	NodeRequest &c = d.request;
+	actions_.expire(c);
+	actions_.drop_kv_cache(c);
+	kv_cache_dropped(d);
+	drop_checkpoints(d, CheckpointRetention{});
+	pushing_.request_gone(c.id());
+	policies_.request_gone(c.id());
 }
 
-// Follow the attempt: the request is computed again from the attempt's start: the empty KV cache, or the checkpoint of the
-// attempt's start step. Its values go with the KV cache, but the tokens (the integrated model's Follow):
-// every shard's progress is at the start in the new attempt, so each value after it is made again there by its own shard,
-// and kept by its makers by retention; one before it no shard needs (stage 0 takes the collected tokens). A value made
-// in the new attempt that came before this node followed it goes too: pulled again of its makers if needed.
-void Node::follow(NodeRequest &c, uint64_t attempt)
+// Drop: the checkpoints a recomputation can no longer start from (kept), of every shard, in the storage
+// (StoredCheckpoints::drop), what of them is coming in pieces, and what of them waits to go on the link up or is kept
+// there for pieces asked again
+void Node::drop_checkpoints(RequestDelivery &d, const CheckpointRetention &kept)
 {
-	const uint64_t now = clock_.now();
-	const uint64_t was = c.attempt;
-	drop_kv_cache(c);
-	c.values.drop_values();
-	c.attempt = attempt;
-	c.t_attempt = now;
-	log.transition("Follow", c.id, c.attempt, "from_attempt={} kv_cache=none", attempt_count(was));
-	drop_checkpoints(c, checkpoint_retention(c));	// the start before is kept no more, unless the completed one or later
-	c.kv_cache.catch_up_ends();
-	c.peers.attempt_begins(attempt);	// the last stage and every shard are at the start: the attempt starts after it
-	// nothing told of the locations in it (Locations, The attempt's start); its checkpoints go out from the first (Where);
-	// a KV cache given in the attempt before is of no use (In flight), and one asked for starts over
-	c.recovery.attempt_begins();
-	c.replication.attempt_begins();
-	c.transfer.attempt_begins();
-	take_start(c);
+	const NodeRequest &c = d.request;
+	checkpoints_.drop(c.id(), kept);
+	d.receiving.drop_checkpoints(kept);
+	transport.up.unsend(c.id(), kept);
+	transport.up.forget_checkpoints(c.id(), kept);
 }
 
-// A node that has not run for two poll periods (stopped, or its machine busy elsewhere) handles then what
-// waited for it, as if it had just come. For failure_timeout_ms it tells no coordinator that it heard from a node (NeighbourReport):
-// how long ago it did, it cannot tell
-void Node::ran(uint64_t t)
+// Follow the attempt (RequestActions::follow), its KV cache dropped first: what came of the values that went goes; the
+// start before is kept no more, unless the completed checkpoint or later; it catches up no more; its checkpoints go out
+// from the first (Where); a KV cache given in the attempt before is of no use (In flight), and one asked for starts over.
+// Then the attempt's start is taken, the caller's.
+void Node::follow(RequestDelivery &d, uint64_t attempt)
 {
-	clock_.ran(t, ms_ns(set.poll_ms));
+	NodeRequest &c = d.request;
+	actions_.drop_kv_cache(c);
+	kv_cache_dropped(d);
+	actions_.follow(c, attempt);
+	d.receiving.drop_values();
+	drop_checkpoints(d, checkpoint_retention(c));
+	d.catching.ends();
+	d.replication.attempt_begins();
+	d.transfer.attempt_begins();
 }
 
 void Node::message(uint64_t t, Msg &&m)
@@ -142,12 +112,12 @@ void Node::handle(Msg &&m, int via)
 	const int src = m.h.src;
 	if (!clock_.started() || src < 0 || src == id)
 		return;
-	ran(now);
+	clock_.ran(now, ms_ns(set.poll_ms));
 	const ReturnPath from{ src, via };
 	const bool heard_you = take_heard(m.h);
-	contacts_.heard_from(from, heard_you, now);
+	contacts.heard_from(from, heard_you, now);
 	if (m.h.type == MsgKind::value || m.h.type == MsgKind::checkpoint || (m.h.type == MsgKind::kv_cache && !m.data.empty()))	// a value, a
-		down_.came(now);	// checkpoint or a KV cache, or a piece of one: the missing timeout starts again (Pull)
+		down.came(now);	// checkpoint or a KV cache, or a piece of one: the missing timeout starts again (Pull)
 	switch ((MsgKind)m.h.type) {
 	case MsgKind::record:
 		record_msg(m, from);
@@ -157,7 +127,7 @@ void Node::handle(Msg &&m, int via)
 		return;
 	case MsgKind::relay: {		// passed on to this node: taken as if its sender had sent it here
 		Msg inner;
-		if (transport_.relay_msg(m, inner))
+		if (transport.relay_msg(m, inner))
 			handle(std::move(inner), src);
 		return;
 	}
@@ -165,33 +135,38 @@ void Node::handle(Msg &&m, int via)
 		break;
 	}
 	const bool learnt = requests_.count(m.h.request_id) == 0;	// m tells this node of the request first
-	NodeRequest *r = request_of_msg(m);
+	RequestDelivery *r = request_of_msg(m);
 	if (!r)
 		return;
-	NodeRequest &c = *r;
-	if (m.h.type != MsgKind::request && !c.over && !c.shape.has_request() && (layout.is_requester(src) || learnt))
-		pull_request_of(c, from);
+	RequestDelivery &d = *r;
+	// The request itself, if this node lacks it, pulled of the one that sent m, the way m came (Pulling::pull_request_of):
+	// its requester whenever it asks for the tokens (it has the request; it asks while no token comes, protocol/requester,
+	// so a request lost in flight to every node is in the network again within a poll period or two); a node or a
+	// coordinator when m tells this node of the request first (a node that restarted knows of no other yet)
+	if (m.h.type != MsgKind::request)
+		Pulling(pulling, d).pull_request_of(from, learnt);
 	switch ((MsgKind)m.h.type) {
 	case MsgKind::request:
-		request_in(c, m);
+		request_in(d, m);
 		break;
 	case MsgKind::value:
-		value_in(c, std::move(m), from);
+		value_in(d, std::move(m), from);
 		break;
 	case MsgKind::pull:
-		pull_serving.pull_msg(c, m, from);
+		PullServing(pull_serving, d).pull_msg(m, from);
 		break;
 	case MsgKind::poll:
-		poll_msg(c, m, from);
+		poll_msg(d, m, from);
 		break;
 	case MsgKind::checkpoint:
-		checkpoint_msg(c, m, from);
+		checkpoint_msg(d, m, from);
 		break;
 	case MsgKind::kv_cache_ask:
-		pull_serving.kv_cache_ask_msg(c, m, from);
+		if (PullServing(pull_serving, d).kv_cache_ask_msg(m, from))
+			kv_cache_chain.snapshot_begins(d.request);
 		break;
 	case MsgKind::kv_cache:
-		kv_cache_msg(c, m, from);
+		kv_cache_msg(d, m, from);
 		break;
 	default:
 		break;
@@ -202,9 +177,9 @@ void Node::handle(Msg &&m, int via)
 // it, itself or through other nodes, within Settings::expire_s (from when it came, before any coordinator). Nodes pass that
 // age on; they cannot make it newer. Its requester's messages make it no newer either: the request, which begins it
 // here, and its pulls of the tokens, which are answered while it lives and make it known where it is not (the request
-// lost in flight: pull_request_of). nullptr: m is of a request expired, not known and of another node's or a
+// lost in flight: handle pulls it then). nullptr: m is of a request expired, not known and of another node's or a
 // coordinator's, or over and m is not a pull (its tokens are answered) nor a poll
-NodeRequest *Node::request_of_msg(const Msg &m)
+RequestDelivery *Node::request_of_msg(const Msg &m)
 {
 	const uint64_t now = clock_.now();
 	const int src = m.h.src;
@@ -218,75 +193,70 @@ NodeRequest *Node::request_of_msg(const Msg &m)
 			return nullptr;
 		seen = age > now ? 0 : now - age;
 	}
-	NodeRequest &c = request_at(m.h.request_id, m.h.attempt);
-	if (c.over && m.h.type != MsgKind::poll && m.h.type != MsgKind::pull)
+	// The request as this node has it: new here (LearnRequest), or a greater attempt taken (Follow the attempt); then
+	// the attempt's start taken, if it can be now (the empty KV cache: the request goes on from it; from a checkpoint,
+	// once read). A node that first hears of a request while ready starts from the empty KV cache (from a checkpoint,
+	// when the attempt starts from one); one that is loading its shard has none.
+	auto it = requests_.find(m.h.request_id);
+	RequestDelivery &d = known ? it->second : requests_[m.h.request_id];
+	NodeRequest &c = d.request;
+	bool begins = !known;
+	if (!known) {
+		// its coordinators, written twice in this event, as they were: heard of now, as the node learns it (what it
+		// sends as it takes the start and begins a step says so), then as m tells of them, below
+		c.heard.coordinators = RequestCoordinators(now, layout_place(layout, m.h.request_id, id));
+		actions_.learn(c, m.h.request_id, m.h.attempt);
+	} else if (m.h.attempt > c.attempt() && !c.over()) {
+		follow(d, m.h.attempt);
+		begins = true;
+	}
+	if (begins && kv_cache_chain.take_start(c))
+		schedule(d);
+	if (c.over() && m.h.type != MsgKind::poll && m.h.type != MsgKind::pull)
 		return nullptr;
 	if (!known)	// its coordinators as m tells of them: at the request's start, if the request came from its requester
-		c.coordinators = RequestCoordinators(seen, layout_place(layout, c.id, id), layout.is_requester(src) && m.h.type == MsgKind::request);
+		c.heard.coordinators = RequestCoordinators(seen, layout_place(layout, c.id(), id), layout.is_requester(src) && m.h.type == MsgKind::request);
 	else if (!layout.is_requester(src))
-		c.coordinators.heard_of(seen);
+		c.heard.coordinators.heard_of(seen);
 	if (layout.is_coordinator(src))
-		c.coordinators.heard_from(src, now);
-	return &c;
-}
-
-// A request this node lacks, pulled of the one that sent m, the way m came: its requester whenever it asks for the
-// tokens (it has the request; it asks while no token comes, protocol/requester, so a request lost in flight to every node
-// is in the network again within a poll period or two); a node or a coordinator when m tells this node of the request
-// first (it is there, and takes part in the request: a node that restarted knows of no other yet). A node that lacks it
-// pulls it of the others too, every poll period (requests_lacked).
-void Node::pull_request_of(NodeRequest &c, const ReturnPath &from)
-{
-	transport_.answer(from, request_pull(c), false);
-}
-
-// a pull of request c itself (v_request): of the one that told this node of it (pull_request_of), of its coordinators
-// or its shard's nodes (requests_lacked)
-Msg Node::request_pull(const NodeRequest &c)
-{
-	Msg m = transport_.msg(MsgKind::pull, c.id, c.attempt, c.coordinators.age(clock_.now()));
-	PullMsg p;
-	p.items.push_back(question(ValueName{ v_request, 0, 0, 0 }));
-	encode(m, p);
-	return m;
+		c.heard.coordinators.heard_from(src, now);
+	return &d;
 }
 
 // A coordinator's poll of request c: the request over, or what the coordinator says of it (its completed checkpoint, the last
 // stage's step it knows and the lowest progress in the poll's attempt, the locations of its shard's start,
 // this node's place in the order of succession, the tokens it lacks);
 // answered the way it came (RecordExchange::answer_poll). A coordinator before this node's own in the order polls: this node's
-// coordinator steps down for it (protocol/succession.h)
-void Node::poll_msg(NodeRequest &c, const Msg &m, const ReturnPath &from)
+// coordinator steps down for it (protocol/succession.h). Tokens it brought: the request goes on at once, as with any token
+void Node::poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from)
 {
+	NodeRequest &c = d.request;
 	PollMsg poll;
 	if (!decode(m, poll))
 		poll.data = PollData{};
 	const PollData &p = poll.data;	// the nodes the coordinator asks of (Settings::ask_neighbours); its shard's locations
-	if (poll.done && !c.over)
-		over(c);
-	if (!c.over) {
-		if (kv_cache_chain_.completed_checkpoint_heard(c, poll.completed_checkpoint))	// the coordinator's completed checkpoint, risen
-			drop_checkpoints(c, checkpoint_retention(c));
-		if (m.h.attempt == c.attempt) {	// the last stage's step and the lowest progress the coordinator knows
-			if (poll.last != -1)
-				c.peers.raise_last_stage_watermark(poll.last);
-			c.peers.raise_low_watermark(poll.lowest_progress);
+	if (poll.done && !c.over())
+		over(d);
+	if (!c.over()) {
+		if (c.heard.completed_checkpoint.rise(poll.completed_checkpoint))	// the coordinator's completed checkpoint, risen
+			drop_checkpoints(d, checkpoint_retention(c));
+		if (m.h.attempt == c.attempt()) {	// the last stage's step and the lowest progress the coordinator knows
+			if (poll.last_stage_progress != -1)
+				c.heard.peers.raise_last_stage_watermark(poll.last_stage_progress);
+			c.heard.peers.raise_low_watermark(poll.lowest_progress);
 			if (!p.locations.empty())
-				c.recovery.locations_told(p.locations, layout.N);
+				c.heard.start.locations_told(p.locations, layout.N);
 		}
-		c.coordinators.set_place(p.place);
-		if (c.shape.M() >= 1)
+		c.heard.coordinators.set_place(p.place);
+		if (c.shape().M() >= 1)
 			for (size_t i = 0; i < p.tokens.size(); i++)
-				set_token(c, c.shape.M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false, from.src);
+				set_token(d, c.shape().M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false, from.src);
 	}
-	if (coordinator_role_.steps_down_to(c, from.src)) {
-		log.logf("request {}: the coordinator on node {}, before this one in the order, polls: this one steps down", c.id,
-			 layout.device_of(from.src));
-		log.transition("StepDown", c.id, c.attempt, "to={}", layout.device_of(from.src));
-		coordinator_host.coordinator_ends(clock_.now(), c.id);
-		coordinator_role_ends(c.id);
-	}
-	record_exchange_.answer_poll(from, poll.number, c.id, p.about);
+	if (coordinator_role.steps_down_to(c, from.src))
+		step_down(c, from.src);
+	record_exchange.answer_poll(from, poll.number, c.id(), p.about);
+	if (!c.over() && c.shape().M() >= 1 && !p.tokens.empty())
+		schedule(d);
 }
 
 void Node::tick(uint64_t t)
@@ -295,52 +265,59 @@ void Node::tick(uint64_t t)
 	const uint64_t now = clock_.now();
 	if (!clock_.started())
 		return;
-	ran(t);
+	clock_.ran(t, ms_ns(set.poll_ms));
 	if (log.tracing())
 		judged(now);
-	if (own_record_.tells_now()) {	// Tell, every poll period
-		for (auto &[k, c] : requests_)	// what it says for pushing, measured now and told from now on
-			c.kv_cache.say_for_pushing(pushing_.to_say(c));
-		record_exchange_.tell(rec_periodic, own_record_.neighbours());
-		for (auto &[k, c] : requests_)	// a node caught up: its record has said so now
-			if (c.kv_cache.caught_up())
-				c.kv_cache.catch_up_ends();
-		record_exchange_.versions_due();
-		requests_lacked();	// the requests it knows of and lacks, pulled (node_records.cpp)
-		// a request no coordinator asked about for a long time goes, its checkpoints with it (Drop)
-		for (auto it = requests_.begin(); it != requests_.end();) {
-			if (it->second.coordinators.expired(now, s_ns(set.expire_s))) {
-				log.transition("ExpireRequest", it->first, it->second.attempt);
-				drop_kv_cache(it->second);
-				drop_checkpoints(it->second, CheckpointRetention{});
-				pushing_.request_gone(it->first);
-				it = requests_.erase(it);
-			} else
-				++it;
-		}
-		// Drop: of requests not known here; those given are no longer in flight once they have left the link up,
-		// their bytes kept ask_after_ms more, for the pieces pulled again
-		transport_.up.expire(now, ms_ns(set.ask_after_ms));
-		checkpoints_.expire([&](uint32_t r) { return requests_.count(r) > 0; });
-		contacts_.expire_others(now);
-	}
+	if (own_record_.tells_now())
+		period();
 	assignment_.load_home_again();
 	clock_.tick_begins();
 	coordinator_role_due();	// the coordinator's role, taken over when due (node_records.cpp)
-	transport_.pace();	// In flight: what waits for its link up (node_states.cpp), when nothing wakes it for that
-	for (auto &[r, c] : requests_)	// ... the copies it sends of its shard's checkpoints (Where)
-		checkpoint_copies_.send(c);
-	bulk_pulling_.tick(requests_);	// ... and what comes to it in pieces, at its pace
-	for (auto &[k, c] : requests_)	// Retain: what nobody can need any more goes, on a shard or not
-		if (!c.over)
-			drop_values(c);
-	if (assignment_.ready() && set.prompts_at_once > 0 && layout.stage(assignment_.shard()) == 0)
-		give_back();
+	drain_uplink();	// In flight: what waits for its link up, when nothing wakes it for that
+	bulk_pacing.tick(requests_);	// ... and what comes to it in pieces, at its pace
+	for (auto &[k, d] : requests_) {
+		NodeRequest &c = d.request;
+		// Retain: what nobody can need any more goes, on a shard or not
+		if (!c.over())
+			drop_values(d);
+	}
+	give_back();	// prompts_at_once: one given back to make room, if the policy has one
 	if (assignment_.shard() >= 0)
-		for (auto &[k, c] : requests_)
-			if (!c.over)
-				tick_request(c);
+		for (auto &[k, d] : requests_) {
+			NodeRequest &c = d.request;
+			if (!c.over())
+				tick_request(d);
+		}
 	clock_.wake_for_due(net);
+}
+
+// Once every poll period: Tell (what it says for pushing measured now and told from now on, its record told to its
+// neighbours: a node caught up has said so now), the directory's digest, the request itself pulled where this node lacks
+// it (Pulling::pull_request), the requests no coordinator asked about for expire_s gone (expire), and what delivery, the
+// storage and the contacts keep of what is gone. Drop: of requests not known here; those given are no longer in flight
+// once they have left the link up, their bytes kept ask_after_ms more, for the pieces pulled again
+void Node::period()
+{
+	const uint64_t now = clock_.now();
+	for (auto &[k, d] : requests_)
+		pushing_.tells(d);
+	record_exchange.tell(rec_periodic, own_record_.neighbours());
+	for (auto &[k, d] : requests_)
+		if (d.catching.caught_up())
+			d.catching.ends();
+	record_exchange.versions_due();
+	for (auto &[k, d] : requests_)
+		Pulling(pulling, d).pull_request();
+	for (auto it = requests_.begin(); it != requests_.end();) {
+		if (it->second.request.heard.coordinators.expired(now, s_ns(set.expire_s))) {
+			expire(it->second);
+			it = requests_.erase(it);
+		} else
+			++it;
+	}
+	transport.up.expire(now, ms_ns(set.ask_after_ms));
+	checkpoints_.expire([&](uint32_t r) { return requests_.count(r) > 0; });
+	contacts.expire_others(now);
 }
 
 // every tick, a request's share on a node of a shard. Ready: the head's rows given; the attempt's start taken, or a
@@ -350,17 +327,33 @@ void Node::tick(uint64_t t)
 // start. Ready with no KV cache (the start's checkpoint pulled): the head's input of a step whose partial sum of the head
 // it promised is waited for (its rows are of no KV cache: head_input_missing), else the token of that step waits for
 // this node's rows until it holds a KV cache
-void Node::tick_request(NodeRequest &c)
+void Node::tick_request(RequestDelivery &d)
 {
+	NodeRequest &c = d.request;
 	if (assignment_.ready()) {
-		computing_.head_next(c);
-		take_start(c);
-		bulk_pulling_.ask_kv_cache(c);
-		if (c.kv_cache.held())
-			advance(c);
+		computing.head_next(c);
+		if (kv_cache_chain.take_start(c))	// the attempt's start taken, if it can be now
+			schedule(d);
+		// the scheduler's policy: a KV cache it can progress from, and no node of its shard so far on it should catch up
+		// (Policies::catch_up_due), asks for none; else one is asked for
+		if (can_progress_from(c, true) && !policies_.catch_up_due(c))
+			d.transfer.asking_ends();
+		else
+			BulkPulling(bulk_pulling, d).ask_kv_cache();
+		if (c.kv_cache().held())
+			schedule(d);
 	}
-	wait_for(c);
-	pulling_.round(c);
+	look_at_wait(d);
+	// a round of pulling: the nodes asked widened when those asked first give no hope; once the answers settled
+	// (Policies::lost_check_due) a lost value looked for (lost_value, request/locations.h) and declared (DeclareLost);
+	// what is missing pulled; the rest asked about
+	Pulling p(pulling, d);
+	p.widen();
+	if (policies_.lost_check_due(d))
+		if (const std::optional<ValueName> lost = lost_value(c, assignment_.context(), d.receiving.all_incoming()))
+			actions_.declare_lost(c, *lost);
+	p.pull_pieces();
+	p.ask();
 }
 
 // Woken (NodeNetwork::wake_at): at a decision's time (reached), the node ticks, which sends what waits for its link up too;
@@ -368,54 +361,56 @@ void Node::tick_request(NodeRequest &c)
 void Node::woken(uint64_t t)
 {
 	clock_.event_at(t);
-	transport_.up.woken(t);
+	transport.up.woken(t);
 	if (!clock_.started())
 		return;
 	if (clock_.woken_for_due(t)) {
 		tick(t);
 		return;
 	}
-	transport_.pace();
-	for (auto &[r, c] : requests_)
-		checkpoint_copies_.send(c);
+	drain_uplink();
 }
 
-// it waits for nothing: the step it waited in is done, or its KV cache goes or is replaced (ValueWait::wait_ends; the nodes
-// asked are as not asked: AskedPeers::wait_changed)
-void Node::wait_ends(NodeRequest &c)
+// What waits for its link up goes, as far as the link is free (In flight): what the transport paces (node_states.cpp), then
+// the copies it sends of its shard's checkpoints (Where)
+void Node::drain_uplink()
 {
-	const uint64_t now = clock_.now();
-	c.wait.wait_ends(now, set, c.values);
-	c.asked.wait_changed();
+	transport.pace();
+	for (auto &[r, d] : requests_)
+		CheckpointCopies(checkpoint_copies, d).send();
+}
+
+// What it waits for changed (ValueWait; its answers went with it: RequestActions::wait_for, wait_ends): what delivery
+// learned of it goes too: how each value was pulled, but when each last came, kept missing_timeout_ms, and the
+// pulls of what still comes (Receiving::wait_changed); the nodes asked are as not asked (AskedPeers::wait_changed)
+void Node::wait_changed(RequestDelivery &d)
+{
+	d.receiving.wait_changed(clock_.now(), set);
+	d.asked.wait_changed();
 }
 
 // For the trace (DeclareFailed, HeardAgain), every tick: the nodes it heard from and takes to have failed (Contacts::
 // there), and each request's coordinator, of which it has heard nothing for failure_timeout_ms (as it takes the coordinator's role over)
 void Node::judged(uint64_t now)
 {
-	auto declare = [&](uint32_t req, uint64_t attempt, int of, bool failed) {
+	auto declare = [&](uint32_t req, uint64_t attempt, int of, bool fails) {
 		const std::pair<uint32_t, int> k{ req, req ? -1 : of };
-		if (failed == (failed_.count(k) > 0))
+		if (fails == (failed.count(k) > 0))
 			return;
-		if (failed)
-			failed_.insert(k);
+		if (fails)
+			failed.insert(k);
 		else
-			failed_.erase(k);
-		log.transition(failed ? "DeclareFailed" : "HeardAgain", req, attempt, "of={}", of);
+			failed.erase(k);
+		log.transition(fails ? "DeclareFailed" : "HeardAgain", req, attempt, "of={}", of);
 	};
 	for (int n = 0; n < layout.N; n++)
-		if (n != id && contacts_.of(n).heard)
-			declare(0, 0, n, !contacts_.alive(n, now));
-	for (const auto &[k, c] : requests_)
-		if (!c.over)
-			declare(k, c.attempt, c.coordinators.last_heard(), now - c.coordinators.last() > ms_ns(set.failure_timeout_ms));
-}
-
-// the KV cache goes: what it waited for, and what it heard of how far the others are in this KV cache's steps
-void Node::waits_dropped(NodeRequest &c)
-{
-	c.arrivals.kv_cache_dropped();
-	wait_ends(c);
+		if (n != id && contacts.of(n).heard)
+			declare(0, 0, n, !contacts.alive(n, now));
+	for (const auto &[k, d] : requests_) {
+		const NodeRequest &c = d.request;
+		if (!c.over())
+			declare(k, c.attempt(), c.heard.coordinators.last_heard(), now - c.heard.coordinators.last() > ms_ns(set.failure_timeout_ms));
+	}
 }
 
 }	// namespace protocol

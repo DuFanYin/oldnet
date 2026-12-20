@@ -16,6 +16,15 @@
 
 namespace protocol {
 
+// What a message about a request says of the request, from a node: which request, the sender's attempt of it, and how
+// long ago the sender heard of a coordinator of it (seconds, rounded up: the age a node passes on,
+// RequestCoordinators::age). Of no request, all 0.
+struct RequestTag {
+	uint32_t request_id = 0;
+	uint64_t attempt = 0;
+	uint16_t coordinator_age = 0;
+};
+
 enum class MsgKind : uint16_t {		// MsgHeader::type
 	request = 100,	// a coordinator (or a node of stage 0, in answer) -> a node of stage 0: the
 				// request's prompt, how many tokens to generate, the chunk length, and
@@ -59,7 +68,7 @@ enum ValueKind : uint8_t {
 			// first, which the sum takes as they are, in rank order, then what is added (Node::partial_out).
 			// At the head's all-reduce (head_allreduce): the best token of q's rows of the head and its
 			// logit (8 bytes), to q's stage's partner (Layout::head_from), which puts its own first.
-			// In slices (allreduce_in_slices): A(q, j, i, s), slice s of it, to the nodes of the stage's
+			// In slices (AllreduceForms): A(q, j, i, s), slice s of it, to the nodes of the stage's
 			// shard of rank s, which give the stage that slice of the sum (v_sum)
 	v_request,		// the request itself (pulled by a node that lacks it: any node may become its coordinator)
 	v_sum,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i: their own bytes in
@@ -110,7 +119,7 @@ constexpr uint16_t in_turn_flag = 0x1000;
 // Any message's flags, besides its own: the sender heard the receiver directly within the last two poll
 // periods (relay.h). Set where a message leaves for one endpoint (Transport::to, Coordinator::send) and taken
 // off where it arrives, before anything else looks at flags; a value's pieces sent to one node have it too
-// (Transport::send_pieces).
+// (Transport::send_run).
 constexpr uint16_t heard_flag = 0x4000;
 static_assert(((final_flag | again_flag | in_turn_flag | heard_flag) & 0xfff) == 0 && (final_flag & again_flag) == 0 && ((final_flag | again_flag) & in_turn_flag) == 0 &&
 		      ((final_flag | again_flag | in_turn_flag) & heard_flag) == 0,
@@ -236,7 +245,11 @@ inline int32_t token_in(const std::vector<char> &d)
 	return tok;
 }
 // A stage's input's data (v_hidden): int32 the prompt's steps (M), int32 the last step, int32 x T the step's tokens (T:
-// the header's, value_header), then the bytes
+// the header's, value_header), then the bytes; what comes before the bytes, of T tokens (hidden_header_bytes)
+inline size_t hidden_header_bytes(int32_t T)
+{
+	return 8 + (size_t)(T > 0 ? T : 0) * 4;
+}
 std::vector<char> pack_hidden(int32_t M, int32_t last, const std::vector<int32_t> &tokens, const std::vector<char> &bytes);
 bool hidden_shape(const std::vector<char> &d, int32_t &M, int32_t &last);	// false: too short
 // its T tokens and, unless bytes is null, its bytes; false, nothing set: too short
@@ -249,7 +262,7 @@ struct RequestStatus {
 	int32_t done = no_step;	// the last step done (-1: the empty KV cache)
 	bool can_progress = false;		// it can progress: its KV cache's next step is not at a lost value, or with no KV cache it
 					// can have the attempt's start (Recompute: none of its shard's nodes can)
-	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::needed)
+	bool has_input = false;		// it holds the input of its next step, done + 1 (Recompute: ShardSummary::must_make)
 	int32_t tokens = 0;		// the generated tokens it holds, in order from the first: its coordinator's polls carry
 					// it those after (PollData::tokens)
 	bool over = false;		// the request is over at the node (its coordinator had every token: Drop), nothing else
@@ -257,13 +270,13 @@ struct RequestStatus {
 	std::vector<int32_t> retained_stages = {};	// the stages it made values of the request on that it keeps (but the
 					// head's), in order: of a shard it left too, until retention lets them go
 					// (Retain). A node waiting for a value asks those that keep its stage's
-					// (Pulling::targets)
+					// (locations, request/locations.h)
 	int32_t done_ago_ms = -1;	// how long before this was told the node finished step `done` (-1: not known, a KV
 					// cache taken after it)
 	int32_t for_pushing = 0;	// what the node says for pushing, which pushing alone reads: whether it is
 					// catching up, or how much later than another node of its shard it finished a
 					// step that node told, as it measured when it last told its neighbours
-					// (said_for_pushing, pushing_nodes.h)
+					// (for_pushing_now, pushing_nodes.h)
 };
 
 // a checkpoint a node holds (Locations)
@@ -385,27 +398,6 @@ struct NodeProgress {
 	int32_t done = no_step;
 	bool operator==(const NodeProgress &) const = default;
 };
-// Assign's one order of how far nodes' KV caches of a request are: a is farther on than b: a later attempt; in the same
-// attempt more steps done; as many and a lower node number.
-inline bool farther(const NodeProgress &a, const NodeProgress &b)
-{
-	if (a.attempt != b.attempt)
-		return a.attempt > b.attempt;
-	if (a.done != b.done)
-		return a.done > b.done;
-	return a.node < b.node;
-}
-// Assign's guard, who stays on a shard, one rule for the coordinator that assigns (Assignments::possible_moves) and for a
-// node that would take a coordinator's role over (Assignment::spare): for each request some of the shard's nodes hold a KV cache
-// that can progress of (goods: one for each such node and request), the farthest of those (farther), which is what an
-// assignment tells the leaving node it leaves its KV cache to (farthest); with none, the lowest-numbered of the shard's ready nodes, or
-// of its loading ones when none is ready (lowest). Every other node of the shard can leave it.
-struct LeaveGuard {
-	std::vector<NodeProgress> farthest;
-	int lowest_ready = -1;
-	bool must_stay(int n) const;
-};
-LeaveGuard leave_guard(const std::vector<NodeProgress> &can_progress_nodes, const std::vector<int> &ready, const std::vector<int> &loading);
 // A KV cache (a checkpoint, a snapshot): what a request's KV cache after a step is made of, the KV cache alone: int32 the
 // prompt's steps, int32 the last step, int32 the position after the step; then the compute side's blob.
 struct Snapshot {
@@ -527,7 +519,7 @@ struct PollMsg {
 	uint32_t number = 0;
 	int32_t completed_checkpoint = -1;
 	int32_t lowest_progress = -1;
-	int32_t last = -1;	// -1: not said
+	int32_t last_stage_progress = -1;	// -1: not said
 	bool done = false;
 	PollData data;
 };

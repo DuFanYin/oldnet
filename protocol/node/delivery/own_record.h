@@ -20,7 +20,8 @@
 #include "protocol/node/membership/directory.h"
 #include "protocol/node/assignment/assignment.h"
 #include "protocol/node/base/node_clock.h"
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/pushes.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
 #include "protocol/relay.h"
 #include "protocol/settings.h"
@@ -31,9 +32,9 @@ class OwnRecord {
 public:
 	OwnRecord(const Layout &layout, const Settings &set, int id, const NodeClock &clock, NodeLog &log, const Assignment &assignment,
 		  const Directory &directory, const Contacts &contacts, const StoredCheckpoints &checkpoints,
-		  const std::map<uint32_t, NodeRequest> &requests)
+		  const std::map<uint32_t, RequestDelivery> &requests, const Pushes &pushes)
 		: layout(layout), set(set), id(id), clock(clock), log(log), assignment(assignment), directory(directory), contacts(contacts),
-		  checkpoints(checkpoints), requests(requests)
+		  checkpoints(checkpoints), requests(requests), pushes(pushes)
 	{
 	}
 
@@ -45,11 +46,6 @@ public:
 	// RequestStatus::can_progress not as last told is traced (CanProgress).
 	NodeRecord record(bool with_stores, uint32_t request_id = 0, const std::vector<int> &about = {}) const;
 	NodeRecord next_record(bool with_stores, uint32_t request_id = 0, const std::vector<int> &about = {});
-	// It can progress (RequestStatus::can_progress; the integrated model's NodeCanProgress): its KV cache's next step is not at a dead
-	// end; or, with no KV cache, loading its shard, what the first step from the attempt's start needs is not
-	// (first_step_missing), and ready, the start's checkpoint it pulls is not (every location there has
-	// said it has not: The attempt's start)
-	bool node_can_progress(const NodeRequest &c) const;
 	// The stages it made values of c on that it keeps (RequestStatus::retained_stages), but the head's (its input, its
 	// partial sums and sums: a lost value does not wait for them). What it took of another node's making, that node keeps
 	std::vector<int32_t> retained_stages(const NodeRequest &c) const;
@@ -77,10 +73,11 @@ private:
 	const Directory &directory;		// what it has of the nodes a poll asks of
 	const Contacts &contacts;		// ... and when it heard from them
 	const StoredCheckpoints &checkpoints;	// told in its record
-	const std::map<uint32_t, NodeRequest> &requests;	// each said in its record
+	const std::map<uint32_t, RequestDelivery> &requests;	// each said in its record
+	const Pushes &pushes;			// ... with what it says for pushing
 	uint32_t counter_ = 0;
 	uint64_t last_said = 0;		// when it last told its record every poll period
-	std::map<uint32_t, bool> told_can_progress_;	// for the trace: each request's can_progress as last told
+	std::map<uint32_t, bool> told_can_progress;	// for the trace: each request's can_progress as last told
 };
 
 }	// namespace protocol

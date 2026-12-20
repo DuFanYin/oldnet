@@ -16,23 +16,25 @@ NodeRecord OwnRecord::record(bool with_stores, uint32_t request_id, const std::v
 	r.counter = counter_;
 	if (with_stores) {
 		r.stores.assign(assignment.stores().begin(), assignment.stores().end());
-		r.checkpoints = checkpoints.said(request_id);
+		r.checkpoints = checkpoints.poll_entries(request_id);
 	}
-	for (const auto &[k, c] : requests)
-		if (c.over) {	// said, nothing else: the nodes its coordinator did not reach learn it so (Drop)
+	for (const auto &[k, d] : requests) {
+		const NodeRequest &c = d.request;
+		if (c.over()) {	// said, nothing else: the nodes its coordinator did not reach learn it so (Drop)
 			RequestStatus s;
 			s.request_id = k;
-			s.attempt = c.attempt;
+			s.attempt = c.attempt();
 			s.over = true;
 			r.requests.push_back(s);
 		} else {
-			const uint64_t done_at = c.kv_cache.held() ? c.kv_cache.done_at(c.kv_cache.done()) : 0;
-			r.requests.push_back(RequestStatus{ k, c.attempt, c.kv_cache.held() ? c.kv_cache.done() : no_step, node_can_progress(c),
-						   c.kv_cache.held() && c.computing.has_input(c.kv_cache.done() + 1, c.shape, c.values, layout, assignment.shard()),
-						   c.values.tokens_held(c.shape.M()), false, retained_stages(c),
+			const uint64_t done_at = c.kv_cache().held() ? c.kv_cache().done_at(c.kv_cache().done()) : 0;
+			r.requests.push_back(RequestStatus{ k, c.attempt(), c.kv_cache().held() ? c.kv_cache().done() : no_step, node_can_progress(c, assignment.ready()),
+						   c.kv_cache().held() && c.computing().has_input(c.kv_cache().done() + 1, c.shape(), c.values(), layout, assignment.shard()),
+						   c.values().tokens_held(c.shape().M()), false, retained_stages(c),
 						   done_at && now >= done_at ? (int32_t)std::min<uint64_t>((now - done_at) / 1000000, INT32_MAX) : -1,
-						   c.kv_cache.for_pushing() });
+						   pushes.for_pushing(k) });
 		}
+	}
 	auto rq = requests.find(request_id);
 	for (int x : about) {
 		if (!layout.is_node(x) || x == id || r.heard.size() >= about_most)
@@ -48,7 +50,7 @@ NodeRecord OwnRecord::record(bool with_stores, uint32_t request_id, const std::v
 		h.version = e.version;
 		h.counter = e.counter;
 		if (rq != requests.end()) {
-			if (const PeerStatus *p = rq->second.peers.of(x)) {
+			if (const PeerStatus *p = rq->second.request.heard.peers.of(x)) {
 				h.has_said = true;
 				h.said = RequestStatus{ request_id, p->attempt, p->done, p->can_progress, p->has_input };
 			}
@@ -64,7 +66,7 @@ NodeRecord OwnRecord::next_record(bool with_stores, uint32_t request_id, const s
 	NodeRecord r = record(with_stores, request_id, about);
 	if (log.tracing())
 		for (const RequestStatus &s : r.requests) {
-			auto [it, fresh] = told_can_progress_.try_emplace(s.request_id, !s.can_progress);
+			auto [it, fresh] = told_can_progress.try_emplace(s.request_id, !s.can_progress);
 			if (s.over || it->second == s.can_progress)
 				continue;
 			it->second = s.can_progress;
@@ -73,16 +75,11 @@ NodeRecord OwnRecord::next_record(bool with_stores, uint32_t request_id, const s
 	return r;
 }
 
-bool OwnRecord::node_can_progress(const NodeRequest &c) const
-{
-	const NodeContext &node = assignment.context();
-	return c.kv_cache.held() ? c.kv_cache.can_progress(node.ready, c.wait) : !c.wait.lost();
-}
 
 std::vector<int32_t> OwnRecord::retained_stages(const NodeRequest &c) const
 {
 	std::vector<int32_t> out;
-	for (const auto &[w, k] : c.values.made_of())
+	for (const auto &[w, k] : c.values().made_of())
 		if (!(w.first == v_hidden && w.second == layout.G - 1))	// the head's input
 			out.push_back(w.first == v_partial ? layout.stage(w.second) : w.second);
 	std::sort(out.begin(), out.end());
@@ -95,13 +92,15 @@ std::vector<int> OwnRecord::neighbours() const
 	const int q = assignment.shard();
 	std::vector<int> whom = directory.neighbours(q);
 	std::vector<char> told(layout.G, 0);	// the stages whose nodes are told
-	for (const auto &[k, c] : requests)
-		if (!c.over)
+	for (const auto &[k, d] : requests) {
+		const NodeRequest &c = d.request;
+		if (!c.over())
 			for (int32_t g : retained_stages(c))
 				if (g >= 0 && g < layout.G && (q < 0 || g != layout.stage(q)))
 					for (int32_t t : { g, g + 1 })
 						if (t < layout.G)
 							told[t] = 1;
+	}
 	for (int g = 0; g < layout.G; g++)
 		if (told[g])
 			for (int x : directory.ready_on_stage(g))

@@ -6,39 +6,44 @@
 #include <cstdint>
 #include <vector>
 
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/transport.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
 
 namespace protocol {
 
-class CheckpointCopies {
-public:
-	CheckpointCopies(const NodeContext &node, NodeCounts &counts, Transport &transport, StoredCheckpoints &checkpoints)
-		: node(node), counts(counts), transport(transport), checkpoints(checkpoints)
-	{
-	}
-
-	// the copies due of this node's shard's checkpoints
-	void send(NodeRequest &c);
-	// one copy of checkpoint n to storage location x, its bytes here or read again
-	void send_one(const NodeRequest &c, const ValueName &n, int x, const std::vector<char> &data);
-	// A checkpoint taken here (n): its bytes held on the link up for its copies before the storage takes them, if this node
-	// sends some (true: its share is not empty); once saved, its copies begun (the bytes read again when its turn comes, if no copy of it is in
-	// flight)
-	bool hold(const NodeRequest &c, const ValueName &n, const std::vector<char> &data);
-	void saved(NodeRequest &c, const ValueName &n);
-	// this node leaves its shard: no copy is its any more; those in flight go on as answers to pulls, if asked
-	void shard_left(NodeRequest &c);
-
-private:
-	// the storage locations off this node's shard it sends the copies to (checkpoint_copies.cpp)
-	std::vector<int> share() const;
-
+// What a checkpoint's copies use of the node (the node holds one, and each CheckpointCopies is made of it and a
+// request), and the storage locations off this node's shard it sends the copies to (share, checkpoint_copies.cpp)
+struct CheckpointCopiesParts {
 	const NodeContext &node;
 	NodeCounts &counts;
 	Transport &transport;
 	StoredCheckpoints &checkpoints;
+
+	std::vector<int> share() const;
+};
+
+// The copies of one request's checkpoints (made where it is used, of the node's part and the request): it reads the
+// request (NodeRequest) and writes the state of its copies (CheckpointReplication).
+class CheckpointCopies : private CheckpointCopiesParts {
+public:
+	CheckpointCopies(const CheckpointCopiesParts &p, RequestDelivery &d) : CheckpointCopiesParts(p), c(d.request), replication(d.replication) {}
+
+	// the copies due of this node's shard's checkpoints
+	void send();
+	// one copy of checkpoint n to storage location x, its bytes here or read again
+	void send_one(const ValueName &n, int x, const std::vector<char> &data);
+	// A checkpoint taken here (n): its bytes held on the link up for its copies before the storage takes them, if this
+	// node sends some (true: its share is not empty); once saved, its copies begun (the bytes read again when its turn
+	// comes, if no copy of it is in flight)
+	bool hold(const ValueName &n, const std::vector<char> &data);
+	void saved(const ValueName &n);
+	// this node leaves its shard: no copy is its any more; those in flight go on as answers to pulls, if asked
+	void shard_left();
+
+private:
+	const NodeRequest &c;
+	CheckpointReplication &replication;
 };
 
 }	// namespace protocol

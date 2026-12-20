@@ -601,7 +601,7 @@ TEST(lowest_progress)
 	auto polled_progress = [&](int32_t least, int32_t last) {
 		CHECK(!s.net.of(MsgKind::poll).empty());
 		for (const auto *p : s.net.of(MsgKind::poll))
-			CHECK(poll_in(p->second).lowest_progress == least && poll_in(p->second).last == last);
+			CHECK(poll_in(p->second).lowest_progress == least && poll_in(p->second).last_stage_progress == last);
 	};
 	s.period(2 * S, who);
 	polled_progress(1, 3);

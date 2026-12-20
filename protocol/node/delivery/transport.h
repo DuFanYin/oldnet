@@ -1,4 +1,4 @@
-// Getting there (transport.cpp): how a message gets to an endpoint (Transport), by what this node heard from each
+// Delivery: the transport (transport.cpp), how a message gets to an endpoint (Transport), by what this node heard from each
 // (Contacts, contacts.h). Every part of the node sends through Transport; it calls none of them.
 #pragma once
 #include <cstdint>
@@ -31,15 +31,13 @@ public:
 	{
 	}
 
-	// a message from this node, of request req in attempt `attempt` (0: of none), its coordinator heard from coordinator_age
-	// seconds ago, rounded up (the age a node passes on: RequestCoordinators::age)
-	Msg msg(MsgKind k, uint32_t req = 0, uint64_t attempt = 0, uint16_t coordinator_age = 0) const;
+	// a message from this node, of the request `tag` says (none: of no request)
+	Msg msg(MsgKind k, const RequestTag &tag = {}) const;
 
 	// In flight: its two ends as it reckons them (link.h): what it sends, and what of it waits to go behind the rest;
 	// what comes to it in pieces, asked a window at a time
 	Uplink up;
 	void to(int n, Msg &&m, bool reliable);
-	bool hears(int n) const;
 	std::vector<int> relays(int n, int most);
 	int relay_for(int n);
 	bool relay_due_to(int n);
@@ -51,7 +49,6 @@ public:
 	size_t send_given(const BulkId &g, int through, const MsgHeader &h, const std::vector<char> &data, const PullItem *w,
 			  bool *waiting = nullptr);
 	void pace();
-	size_t send_pieces(int x, const Msg &m, const PullItem *w, size_t *pieces = nullptr);
 	size_t send_these(int x, std::vector<Msg> &&ps);
 	size_t send_run(int x, PieceRun r, size_t *pieces = nullptr);
 	size_t relay_pieces(int r, int x, const std::vector<Msg> &ps);

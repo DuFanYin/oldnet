@@ -6,15 +6,17 @@
 
 namespace protocol {
 
-// this node's record told (why: REC_*), one more telling of it (OwnRecord::next_record); a poll's answer has the shards
-// its storage holds, and names its request (what goes to a coordinator does: CoordinatorRoles)
-Msg RecordExchange::told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about)
+// This node's record told (why: REC_*), one more telling of it (OwnRecord::next_record). What goes to a coordinator (a
+// poll's answer; an assignment refused, with the shard it named) has the shards its storage holds, and names its request
+// (CoordinatorRoles)
+Msg RecordExchange::told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about, int32_t refused)
 {
-	Msg m = transport.msg(MsgKind::record, request_id);
+	Msg m = transport.msg(MsgKind::record, RequestTag{ request_id });
 	RecordMsg r;
 	r.why = why;
 	r.echo = echo;
-	r.record = own_record.next_record(why == rec_poll, request_id, about);
+	r.refused = refused;
+	r.record = own_record.next_record(why == rec_poll || why == rec_refuse, request_id, about);
 	encode(m, r);
 	return m;
 }
@@ -29,6 +31,11 @@ void RecordExchange::tell(uint16_t why, const std::vector<int> &whom, uint32_t e
 void RecordExchange::answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about)
 {
 	transport.answer(from, told_record(rec_poll, echo, request_id, about), false);
+}
+
+void RecordExchange::refuse(const ReturnPath &from, uint32_t request_id, int32_t shard)
+{
+	transport.answer(from, told_record(rec_refuse, 0, request_id, {}, shard), false);
 }
 
 // Anti-entropy: every poll period, one node picked at random is told the digest of the versions of the records here
@@ -178,8 +185,10 @@ void RecordExchange::older_record(int src)
 void RecordExchange::learn(int x, int32_t shard, bool ready, uint64_t version)
 {
 	if (directory.learn(x, shard, ready, version))
-		for (auto &[k, c] : requests)
-			c.peers.forget(x);
+		for (auto &[k, d] : requests) {
+			NodeRequest &c = d.request;
+			c.heard.peers.forget(x);
+		}
 }
 
 // A record of an earlier life of this node is newer than its own (OwnRecord::earlier_life): it takes the incarnation

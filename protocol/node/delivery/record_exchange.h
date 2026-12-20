@@ -1,9 +1,9 @@
 // The records exchanged between nodes (RecordExchange, record_exchange.cpp; docs/protocol.md, "Records"): this node's
-// record told (Tell: to its neighbours every poll period, to the nodes that become ready, in answer to a poll), the
-// directory's anti-entropy (a digest of the versions here, told to one node every poll period; the versions of the
+// record told (Tell: to its neighbours every poll period, to the nodes that become ready, in answer to a poll or to an
+// assignment it refuses), the directory's anti-entropy (a digest of the versions here, told to one node every poll period; the versions of the
 // groups that differ, and the records newer here, back), the records a node that became ready is told, a node told that
 // its record here is newer, and a record learned into the directory (each request's records of that node go with the
-// one before). Getting there's: a rule, it holds no KV cache; the directory, the node's own record and where it is are the
+// one before). Delivery's: a rule, it holds no KV cache; the directory, the node's own record and where it is are the
 // node's things (directory.h, own_record.h, assignment.h).
 #pragma once
 #include <cstdint>
@@ -17,7 +17,7 @@
 #include "protocol/node/assignment/assignment.h"
 #include "protocol/node/base/node_clock.h"
 #include "protocol/node/base/node_log.h"
-#include "protocol/node/delivery/node_request.h"
+#include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/own_record.h"
 #include "protocol/node/delivery/transport.h"
 #include "protocol/settings.h"
@@ -28,7 +28,7 @@ class RecordExchange {
 public:
 	RecordExchange(const Layout &layout, const Link &link, const Settings &set, int id, const NodeClock &clock, NodeCounts &counts,
 		       Directory &directory, Assignment &assignment, OwnRecord &own_record, Transport &transport,
-		       std::map<uint32_t, NodeRequest> &requests)
+		       std::map<uint32_t, RequestDelivery> &requests)
 		: layout(layout), link(link), set(set), id(id), clock(clock), counts(counts), directory(directory), assignment(assignment),
 		  own_record(own_record), transport(transport), requests(requests)
 	{
@@ -40,6 +40,9 @@ public:
 	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t request_id = 0,
 		  const std::vector<int> &about = {});
 	void answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about);
+	// Assign refused (rec_refuse): this node's record, to the assigning coordinator the way the assignment came, as a
+	// poll's answer (the coordinator takes it as one), its request named and the shard refused
+	void refuse(const ReturnPath &from, uint32_t request_id, int32_t shard);
 	// Anti-entropy: the digest told, every poll period; another node's digest, versions, records (MsgKind::record by why)
 	void versions_due();
 	void digest_msg(const Msg &m);
@@ -54,7 +57,7 @@ public:
 	void learnt_self(uint64_t seen);
 
 private:
-	Msg told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about);
+	Msg told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about, int32_t refused = -1);
 
 	const Layout &layout;
 	const Link &link;
@@ -66,7 +69,7 @@ private:
 	Assignment &assignment;
 	OwnRecord &own_record;
 	Transport &transport;
-	std::map<uint32_t, NodeRequest> &requests;
+	std::map<uint32_t, RequestDelivery> &requests;
 };
 
 }	// namespace protocol

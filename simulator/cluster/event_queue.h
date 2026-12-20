@@ -1,4 +1,4 @@
-// The simulation's scheduler: virtual time, and one queue of events ordered by (time, number), handled one at a
+// The simulation's event queue (EventQueue): virtual time, and one queue of events ordered by (time, number), handled one at a
 // time in that order.
 #pragma once
 #include <cstdint>
@@ -8,7 +8,7 @@
 
 namespace simulator {
 
-struct Scheduler {
+struct EventQueue {
 	uint64_t now = 0;	// the time of the event being handled
 	uint64_t handling = 0;	// ... its number (the order it was put on the queue in)
 	void at(uint64_t t, std::function<void()> fn) { queue.push(ScheduledEvent{ t, no++, std::move(fn) }); }

@@ -32,22 +32,23 @@ namespace protocol {
 // or has and its record has not said so yet. This node knows it of itself at once; of another node by its latest
 // record (it says catching_said for pushing), and by its asking this node for a KV cache, until a record of it taken
 // later says otherwise.
-bool catching_up(const NodeRequest &c, int x, const NodeContext &node)
+bool catching_up(const RequestDelivery &d, const RecordsForPushing &records, int x, const NodeContext &node)
 {
+	const NodeRequest &c = d.request;
 	if (x == node.id)
-		return c.kv_cache.catching_up();
-	const PeerStatus *p = c.peers.of(x);
-	const bool rec = p && p->attempt == c.attempt;
-	if (rec && p->for_pushing == catching_said)
+		return d.catching.catching_up();
+	const PeerStatus *p = c.heard.peers.of(x);
+	const bool rec = p && p->attempt == c.attempt();
+	if (rec && records.of(x) == catching_said)
 		return true;
-	const std::optional<uint64_t> s = c.arrivals.kv_cache_asked_at(x);
+	const std::optional<uint64_t> s = d.transfer.kv_cache_asked_at(x);
 	return s && (!rec || p->at <= *s);
 }
 
 static const PeerStatus *record_of(const NodeRequest &c, int y, const NodeContext &node)
 {
-	const PeerStatus *p = c.peers.of(y);
-	return y != node.id && p && p->attempt == c.attempt ? p : nullptr;
+	const PeerStatus *p = c.heard.peers.of(y);
+	return y != node.id && p && p->attempt == c.attempt() ? p : nullptr;
 }
 
 // At an attempt's start each node taking part tells its record of it within a poll period: until two have passed, a node
@@ -69,11 +70,11 @@ static uint64_t renewed_ns(const Settings &set)
 // (KvCacheState::done_at), so the two times are of one step: nodes that go together differ by the moments between one's
 // doing it and the other's, a slow one by what it is slower, though it makes that up each step while its stage waits
 // for the next and is never a step behind. A node a step or more ahead of the told step is not late on it. Measured when
-// the node tells its neighbours, and told (said_for_pushing): every node, this one too, orders a shard's nodes by what
+// the node tells its neighbours, and told (for_pushing_now): every node, this one too, orders a shard's nodes by what
 // their latest records say, so that the groups change for all at once.
 int32_t lateness(const NodeRequest &c, const NodeContext &node)
 {
-	if (!c.kv_cache.held() || node.shard < 0)
+	if (!c.kv_cache().held() || node.shard < 0)
 		return 0;
 	const uint64_t now = node.now();
 	uint64_t late = 0;
@@ -81,16 +82,16 @@ int32_t lateness(const NodeRequest &c, const NodeContext &node)
 		const PeerStatus *p = record_of(c, y, node);
 		if (!p || !p->can_progress || now - p->at > renewed_ns(node.set) || p->done < 0 || !p->done_at)
 			continue;
-		const uint64_t mine = c.kv_cache.done() >= p->done ? c.kv_cache.done_at(p->done) : now;
+		const uint64_t mine = c.kv_cache().done() >= p->done ? c.kv_cache().done_at(p->done) : now;
 		if (mine > p->done_at)
 			late = std::max(late, mine - p->done_at);
 	}
 	return (int32_t)std::min<uint64_t>(late / 1000000, catching_said - 1);
 }
 
-int32_t said_for_pushing(const NodeRequest &c, const NodeContext &node)
+int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node)
 {
-	return c.kv_cache.catching_up() && !c.kv_cache.caught_up() ? catching_said : lateness(c, node);
+	return d.catching.catching_up() && !d.catching.caught_up() ? catching_said : lateness(d.request, node);
 }
 
 int32_t TensorParallelGroups::shard_of(int x) const
@@ -115,16 +116,16 @@ const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 	if (q == node.shard && node.ready)
 		o.nodes.insert(std::lower_bound(o.nodes.begin(), o.nodes.end(), node.id), node.id);
 	const uint64_t now = node.now();
-	const bool young = now - c.t_attempt < records_due_ns(node.set);
+	const bool young = now - c.t_attempt() < records_due_ns(node.set);
 	auto candidate = [&](int y) {
 		if (y == node.id)
-			return c.kv_cache.can_progress(node.ready, c.wait);
+			return can_progress_from(c, node.ready);
 		const PeerStatus *p = record_of(c, y, node);
 		return p ? p->can_progress && now - p->at <= renewed_ns(node.set) : young && node.contacts.alive(y, now);
 	};
 	auto late = [&](int y) -> int64_t {
 		const PeerStatus *p = record_of(c, y, node);
-		return y == node.id ? c.kv_cache.for_pushing() : p ? p->for_pushing : 0;
+		return y == node.id ? records.own : p ? records.of(y) : 0;
 	};
 	std::vector<int> rank(o.nodes.size(), 2);	// 0 a candidate not behind, 1 one behind, 2 none
 	std::optional<int64_t> least;	// of the candidates not catching up: the least late, and so not behind
@@ -132,12 +133,12 @@ const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 		if (candidate(o.nodes[k])) {
 			rank[k] = 0;
 			o.candidates++;
-			if (!catching_up(c, o.nodes[k], node))
+			if (!catching_up(d, records, o.nodes[k], node))
 				least = std::min(least.value_or(INT64_MAX), late(o.nodes[k]));
 		}
 	for (size_t k = 0; k < o.nodes.size(); k++)
 		if (rank[k] == 0 && least &&
-		    (catching_up(c, o.nodes[k], node) || late(o.nodes[k]) > *least + node.set.missing_timeout_ms))
+		    (catching_up(d, records, o.nodes[k], node) || late(o.nodes[k]) > *least + node.set.missing_timeout_ms))
 			rank[k] = 1;
 	std::vector<size_t> by(o.nodes.size());
 	for (size_t k = 0; k < by.size(); k++)
@@ -192,7 +193,7 @@ std::vector<int> TensorParallelGroups::sources(const ValueName &n, int y)
 		how = ValueRoles::head_partial(n) && !l.last_stage(n.at) ? How::shards : How::group;
 		break;
 	case v_sum:
-		qx = n.slice ? l.shard(n.at, n.slice - 1) : qy;
+		qx = n.slice ? l.shard(n.at, ValueRoles::slice_rank(n)) : qy;
 		how = n.slice ? How::group : How::standby;
 		break;
 	case v_hidden:
@@ -206,11 +207,11 @@ std::vector<int> TensorParallelGroups::sources(const ValueName &n, int y)
 	}
 	if (qx < 0 || (qx == qy) != (how == How::standby))
 		return {};
-	const std::vector<int> &ys = order(qy).nodes;
-	const auto at = std::find(ys.begin(), ys.end(), y);
-	if (at == ys.end())
+	const std::vector<int> &nodes = order(qy).nodes;
+	const auto at = std::find(nodes.begin(), nodes.end(), y);
+	if (at == nodes.end())
 		return {};
-	const int b = (int)(at - ys.begin());
+	const int b = (int)(at - nodes.begin());
 	std::vector<int> from = pool(qx);
 	if (how != How::shards) {
 		const int m = complete(l.stage(qx));
@@ -252,16 +253,16 @@ bool TensorParallelGroups::one_datagram(const ValueName &n) const
 {
 	if (n.kind == v_token)
 		return true;
-	if (const Value *v = c.values.of(n))
+	if (const Value *v = c.values().of(n))
 		return v->data.size() <= datagram_max;
-	if (c.values.incoming(n) || !ValueRoles::of_allreduce(n) || !c.computing.on() || n.step != c.computing.step() ||
-	    (int)n.allreduce != c.computing.allreduce())
+	if (d.receiving.incoming(n) || !ValueRoles::of_allreduce(n) || !c.computing().on() || n.step != c.computing().step() ||
+	    (int)n.allreduce != c.computing().allreduce())
 		return false;
-	for (const AllreduceSegment &s : c.computing.plan().segments)
+	for (const AllreduceSegment &s : c.computing().plan().segments)
 		for (size_t k = 0; k < s.in.size(); k++)
 			if (s.in[k] == n)
 				return s.bytes[k] <= datagram_max;
-	return n.kind == v_sum && !n.slice && c.computing.bytes() <= datagram_max;
+	return n.kind == v_sum && !n.slice && c.computing().bytes() <= datagram_max;
 }
 
 // A partial sum or a slice of the sum, to the stage; the sum whole, to the shard; the head's partial sum of a stage

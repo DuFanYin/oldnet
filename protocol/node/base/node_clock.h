@@ -24,15 +24,18 @@ public:
 	void start()
 	{
 		started_ = now_;
-		last_ran_ = now_;
+		last_ran = now_;
 		paused_ = 0;
 	}
-	// it runs at time t (a message or a tick): paused when it had not for two poll periods (poll_ns each)
+	// it runs at time t (a message or a tick): paused when it had not for two poll periods (poll_ns each). A node that has
+	// not run that long (stopped, or its machine busy elsewhere) handles then what waited for it, as if it had just come;
+	// for failure_timeout_ms it tells no coordinator that it heard from a node (NeighbourReport): how long ago it did, it
+	// cannot tell
 	void ran(uint64_t t, uint64_t poll_ns)
 	{
-		if (last_ran_ && t - last_ran_ > 2 * poll_ns)
+		if (last_ran && t - last_ran > 2 * poll_ns)
 			paused_ = t;
-		last_ran_ = t;
+		last_ran = t;
 	}
 
 	// time t has come; if not, it is noted: the node is woken at the earliest time noted (wake_for_due)
@@ -66,7 +69,7 @@ public:
 private:
 	uint64_t now_ = 0;
 	std::optional<uint64_t> started_;	// none: not yet
-	uint64_t last_ran_ = 0, paused_ = 0;
+	uint64_t last_ran = 0, paused_ = 0;
 	mutable uint64_t due = 0;	// the earliest time noted since it last ticked (0: none)
 	uint64_t wake_due = 0;		// the time it asked to be woken for one (0: none)
 };
