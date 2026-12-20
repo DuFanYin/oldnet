@@ -41,7 +41,11 @@ VARIABLES l,     \* the next event of the trace
 
 tvars == <<vars, l, taken, snaps>>
 
-TInRetention(w, i) == i > LowWatermark(w) - (IF i < Chunks THEN ChunksKept ELSE K)
+TInRetention(lw, i) == i > lw - (IF i < Chunks THEN ChunksKept ELSE K)
+
+\* A condition that only reads the state is written IF c THEN TRUE ELSE FALSE: TLC then evaluates it to a value,
+\* where in an action it would try each disjunct and each witness of an existential as a way to the next state,
+\* and reach the same state many times
 
 TInit == Init /\ l = 1 /\ taken = [n \in Nodes |-> {}] /\ snaps = {}
 
@@ -77,7 +81,7 @@ Prompt(c) == l = 1 /\ collected' = c /\ UNCHANGED <<status, shard, cache, attemp
 TMakePart(n, i) ==
     LET q == shard[n] IN
     /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
-    /\ TInputThere(n, StageOf(q), i)
+    /\ IF TInputThere(n, StageOf(q), i) THEN TRUE ELSE FALSE
     /\ IF Part(q, i) \in values[n] THEN Stay ELSE DropValues([W0 EXCEPT !.values[n] = @ \cup {Part(q, i)} \cup Took(q, i)]) /\ NoGhost
     /\ NoTrace
 
@@ -94,9 +98,10 @@ TCanFinish(n, i) ==
 Take(n, e) ==
     LET v == V(e) IN
     /\ IsUp(W0, n)
-    /\ e.k = 1 => \/ IsToken(v) /\ TokenCollected(W0, v[3])
-                  \/ e.m >= 0 /\ v \in values[e.m] \cup taken[e.m]
-                  \/ e.m >= 0 /\ e.p # LAST /\ StageOf(shard[e.m]) = e.p /\ TCanFinish(e.m, e.i)
+    /\ IF e.k = 1 => \/ IsToken(v) /\ TokenCollected(W0, v[3])
+                     \/ e.m >= 0 /\ v \in values[e.m] \cup taken[e.m]
+                     \/ e.m >= 0 /\ e.p # LAST /\ StageOf(shard[e.m]) = e.p /\ TCanFinish(e.m, e.i)
+       THEN TRUE ELSE FALSE
     /\ taken' = [taken EXCEPT ![n] = @ \cup {v}]
     /\ Stay /\ UNCHANGED snaps
 
@@ -104,7 +109,7 @@ Take(n, e) ==
 \* value of the request is gone)
 TFinish(n, i) ==
     LET q == shard[n] IN
-    \/ /\ TCanFinish(n, i)
+    \/ /\ IF TCanFinish(n, i) THEN TRUE ELSE FALSE
        /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup Made(q, i) \cup (IF Part(q, i) \in values[n] THEN {} ELSE Took(q, i))])
        /\ NoGhost /\ NoTrace
     \/ Ended(W0) /\ Stay /\ NoTrace
@@ -143,13 +148,13 @@ Snapshot(n, i, k) ==
 TCatchUp(n, m, i) ==
     /\ <<m, shard[n], i, current>> \in snaps
     /\ OnShard(n) /\ m # n /\ attempt[n] = current
-    /\ cache[n] = NONE \/ i > cache[n]
+    /\ IF cache[n] = NONE \/ i > cache[n] THEN TRUE ELSE FALSE
     /\ DropValues([W0 EXCEPT !.cache[n] = i])
     /\ NoGhost /\ NoTrace
 
 \* node n stores shard q's checkpoint after step i, snapshot by node m
 TSave(n, m, q, i) ==
-    /\ \E a \in 0 .. current : <<m, q, i, a>> \in snaps
+    /\ IF \E a \in 0 .. current : <<m, q, i, a>> \in snaps THEN TRUE ELSE FALSE
     /\ IsUp(W0, n)
     /\ IF <<q, i>> \in storage[n] THEN Stay ELSE DropValues([W0 EXCEPT !.storage[n] = @ \cup {<<q, i>>}]) /\ NoGhost
     /\ NoTrace
@@ -157,7 +162,7 @@ TSave(n, m, q, i) ==
 \* the coordinator collects the token of step c - 1, which a node had (it may have stopped since it gave it)
 TCollectToken(c) ==
     /\ c = collected + 1 /\ collected < L
-    /\ \E m \in Nodes : Output(LAST, collected) \in values[m] \cup taken[m]
+    /\ IF \E m \in Nodes : Output(LAST, collected) \in values[m] \cup taken[m] THEN TRUE ELSE FALSE
     /\ DropValues([W0 EXCEPT !.collected = collected + 1])
     /\ NoGhost /\ NoTrace
 

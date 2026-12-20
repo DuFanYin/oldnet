@@ -58,13 +58,13 @@ AssignDroppingValues(n, p) ==
 StepDownNever(c) == FALSE
 
 \* storage keeps only the completed checkpoint and later ones, not the attempt's start
-DropValuesNoStart(w) ==
+DropValuesNoStart(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed
     /\ current' = w.current /\ start' = w.start /\ requestLocations' = w.requestLocations
-    /\ told' = LowWatermark(w)
+    /\ told' = lw
     /\ role' = IF Ended(w) THEN {} ELSE w.role
     /\ stops' = w.stops /\ restarts' = w.restarts /\ wipes' = w.wipes /\ misjudgements' = w.misjudgements /\ misjudgedTakeOvers' = w.misjudgedTakeOvers
-    /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, n, v)} ELSE w.values[n]]
+    /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, lw, n, v)} ELSE w.values[n]]
     /\ cache' = [n \in Nodes |-> IF IsUp(w, n) /\ Ended(w) THEN NONE ELSE w.cache[n]]
     /\ storage' = [n \in Nodes |-> IF ~IsUp(w, n) THEN w.storage[n]
                               ELSE IF Ended(w) THEN {}
@@ -74,7 +74,7 @@ DropValuesNoStart(w) ==
 PartLostIgnoringWillMake(w, q, i) == ~HeldBelieved(w, Part(q, i))
 
 \* a node drops a value once its own shard's progress is K steps past it, not once the lowest progress is
-RetainsByOwnShard(w, n, v) ==
+RetainsByOwnShard(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
        \/ /\ v[3] > ShardProgress(w, w.shard[n]) - K
@@ -83,10 +83,10 @@ RetainsByOwnShard(w, n, v) ==
 
 \* a node keeps no part of what its stage hands on: its shard's part of the sum the next stage adds goes at once, as
 \* if the node held that sum
-RetainsNoHandPart(w, n, v) ==
+RetainsNoHandPart(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
-       \/ /\ InRetention(w, v[3])
+       \/ /\ InRetention(lw, v[3])
           /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
           /\ v[1] # "handpart"
 

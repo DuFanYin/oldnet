@@ -221,7 +221,8 @@ Stalled(w, q) ==
 
 \* in retention: a value of step i is kept until the low watermark has been K steps past it in the attempt. Only a
 \* shard that has not passed step i can use it; a node behind its shard's progress takes the KV cache there.
-InRetention(w, i) == i > LowWatermark(w) - K
+\* lw: the low watermark (LowWatermark), computed once by whoever asks for many values
+InRetention(lw, i) == i > lw - K
 
 -----------------------------------------------------------------------------
 (* What a node keeps, applied at once after every action. A node that is   *)
@@ -233,20 +234,20 @@ InRetention(w, i) == i > LowWatermark(w) - K
 (* not touched: it stands for what the others still believe it holds. The  *)
 (* coordinator's role ends with the request.                               *)
 
-Retains(w, n, v) ==
+Retains(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
-       \/ /\ InRetention(w, v[3])
+       \/ /\ InRetention(lw, v[3])
           /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
           /\ v[1] = "handpart" => HandSum(StageOf(v[2]), v[3]) \notin w.values[n]
 
-DropValues(w) ==
+DropValues(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed
     /\ current' = w.current /\ start' = w.start /\ requestLocations' = w.requestLocations
-    /\ told' = LowWatermark(w)
+    /\ told' = lw
     /\ role' = IF Ended(w) THEN {} ELSE w.role
     /\ stops' = w.stops /\ restarts' = w.restarts /\ wipes' = w.wipes /\ misjudgements' = w.misjudgements /\ misjudgedTakeOvers' = w.misjudgedTakeOvers
-    /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, n, v)} ELSE w.values[n]]
+    /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, lw, n, v)} ELSE w.values[n]]
     /\ cache' = [n \in Nodes |-> IF IsUp(w, n) /\ Ended(w) THEN NONE ELSE w.cache[n]]
     /\ storage' = [n \in Nodes |-> IF ~IsUp(w, n) THEN w.storage[n]
                               ELSE IF Ended(w) THEN {}
@@ -309,7 +310,7 @@ OutputThere(w, q, i) ==
 \* input, when it cannot finish the step at once (another shard's part is missing and nobody has the sum)
 MakePart(n, i) ==
     LET q == shard[n] IN
-    /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1 /\ InRetention(W0, i)
+    /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1 /\ InRetention(LowWatermark(W0), i)
     /\ Part(q, i) \notin values[n]
     /\ InputThere(W0, StageOf(q), i)
     /\ ~OutputThere(W0, q, i)
