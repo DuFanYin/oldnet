@@ -87,8 +87,7 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 			if (kv_cache_chain.take_start(c))	// the attempt's start taken, if it can be now
 				schedule(d);
 		}
-		const uint64_t ago = s.done_ago_ms >= 0 ? ms_ns(s.done_ago_ms) : now;
-		c.heard.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, ago < now ? now - ago : 0,
+		c.heard.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, s.took_ms,
 						   e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
 		pushing_.record_in(c.id(), src, s.for_pushing);	// what it says for pushing: pushing's alone
 		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt())

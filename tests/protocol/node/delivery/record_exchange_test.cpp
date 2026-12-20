@@ -37,7 +37,7 @@ TEST(ready_asks)
 				rd.get<uint32_t>();
 				rd.get<uint64_t>();
 			}
-			CHECK(who == std::set<int>{ 5 });	// on shard 3's neighbours: stage 1's shards, rank 1's of stage 0
+			CHECK(who == (std::set<int>{ 0, 5 }));	// on shard 3's neighbours: every shard of stages 1 and 0
 		}
 	}
 	CHECK(record && of);

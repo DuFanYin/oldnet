@@ -17,26 +17,30 @@
 #include <thread>
 
 #include "device/shared_device.h"
+#include "protocol/link.h"
+#include "protocol/settings.h"
 
 namespace runtime {
 
 constexpr int fetch_port_offset = 1000;
-// A fetch's socket buffers, each way (doubled by the kernel, charged to the node's memory: runtime/node/budget.h):
-// more than the link's bandwidth-delay product (100 Mbit x 2 ms is 25 KB). What every connection had, 8 MB,
-// came to 15.5 MiB on a source in a run of 240 nodes, of a node's 200.
-constexpr int fetch_buf = 64 << 10;
 constexpr size_t fetch_chunk = 64 << 10;	// what a fetch sends or receives at once
 constexpr int serve_max = 2;			// fetches a node serves at once; the others are told to wait
+// A fetch's socket buffers, each way (doubled by the kernel, charged to the node's memory: runtime/node/budget.h). A
+// fetch has one source, whose link up is the narrowest on its way (the node's link down takes five such): the window
+// that keeps it full is that link up for a round trip at the latest (twice Settings::trip_ms: 20 Mbit for 48 ms is
+// 120 KB), and at least what a fetch sends at once. More is charged for nothing: what every connection had, 8 MB, came
+// to 15.5 MiB on a source in a run of 240 nodes, of a node's 200.
+int fetch_buf(const protocol::Link &link, const protocol::Settings &set);
 
 // The shards this node's storage holds, given to whoever asks: one thread accepting, one per fetch, serve_max
 // at once (a fetch asked meanwhile is told to wait until one of them is over, then served, in the order they
 // came).
 // holds(shard) is asked from those threads. Each chunk it sends is read from the device's storage first, in its turn,
 // the next one read while it goes out (device/shared_device.h); link_mbs > 0: no faster than that in all, however
-// many fetches it serves at once (on one host with no emulated links, the link). Destroyed, it takes no more and cuts
-// the fetches it serves short; its threads end first.
+// many fetches it serves at once (on one host with no emulated links, the link); each fetch's socket buffers
+// socket_buf (fetch_buf). Destroyed, it takes no more and cuts the fetches it serves short; its threads end first.
 struct ShardServer {
-	ShardServer(const std::string &ip, int port, device::SharedDevice &shared, double link_mbs,
+	ShardServer(const std::string &ip, int port, int socket_buf, device::SharedDevice &shared, double link_mbs,
 		    std::function<bool(int)> holds);
 	~ShardServer();
 	void start();
@@ -49,6 +53,7 @@ private:
 	};
 	std::string ip;
 	int port;
+	int socket_buf;
 	device::SharedDevice &shared;
 	double link_mbs;
 	std::function<bool(int)> holds;
@@ -63,9 +68,10 @@ private:
 };
 
 // bytes of shard from the node serving at ip:port, written to this device's storage as they come (a chunk at a time,
-// in its turn), and done once the last is written. False when it does not hold it, the connection could not be made
-// or broke, nothing came for stall_s seconds, or give_up() said so (asked now and then).
-bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s, device::SharedDevice &shared,
+// in its turn), and done once the last is written; the connection's socket buffers socket_buf (fetch_buf). False when it does
+// not hold it, the connection could not be made or broke, nothing came for stall_s seconds, or give_up() said so (asked
+// now and then).
+bool fetch_shard(const std::string &ip, int port, int socket_buf, int shard, uint64_t bytes, double stall_s, device::SharedDevice &shared,
 		const std::function<bool()> &give_up);
 
 }	// namespace runtime

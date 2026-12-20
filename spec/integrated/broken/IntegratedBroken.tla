@@ -79,6 +79,16 @@ RetainsByOwnShard(w, n, v) ==
     /\ \/ IsToken(v) /\ v[3] >= w.collected
        \/ /\ v[3] > ShardProgress(w, w.shard[n]) - K
           /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
+          /\ v[1] = "handpart" => HandSum(StageOf(v[2]), v[3]) \notin w.values[n]
+
+\* a node keeps no part of what its stage hands on: its shard's part of the sum the next stage adds goes at once, as
+\* if the node held that sum
+RetainsNoHandPart(w, n, v) ==
+    /\ ~Ended(w)
+    /\ \/ IsToken(v) /\ v[3] >= w.collected
+       \/ /\ InRetention(w, v[3])
+          /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
+          /\ v[1] # "handpart"
 
 \* the only timeout never fires: a stopped node is never declared failed
 FairSpecNoDeclareFailed == Spec /\ FairCoordinator /\ \A n \in Nodes : FairNode(n)

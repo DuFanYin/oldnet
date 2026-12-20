@@ -49,6 +49,7 @@ struct ShardSlot {
 	// by stage, its step's all-reduces but the head's: their partial sums' bytes a token, as its plan has them
 	// (model/step/stage_plan.h; the protocol's ComputeSide::allreduce_bytes)
 	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;
+	std::vector<protocol::AllreduceBytes> handoff_bytes;	// ... of its handoff (none: it hands none on)
 	// Read shard for the load of epoch, from node from's storage first if this one's does not hold it
 	// (stored false; from < 0: from nowhere, it fails), once ready() (asked now and then). The loop's
 	// thread; a newer load replaces it.

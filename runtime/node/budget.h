@@ -48,6 +48,7 @@ struct Budget {
 	// memory the most up to the settings' with which the heaviest node still fits it. Every node takes the plan's
 	int retention_chunks = 0, kept_wanted = 0;
 	UdpBuffers udp;			// the UDP sockets' buffers (runtime/net.h, udp_bufs), in the network item
+	int fetch = 0;			// a fetch's socket buffers, each way (runtime/node/fetch.h, fetch_buf), in it too
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
 	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
@@ -73,13 +74,14 @@ Budget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, 
 Budget plan_budget(const RunPlan &p);		// the plan's (its model opened, metadata only)
 Budget plan_budget(const model::GgufModel &g, const RunPlan &p);	// ... on its model g: the plan's division, if it says one
 
-// What the network takes at most on a node whose largest message by TCP is msg_most bytes and whose UDP sockets
-// ask udp (net.h): the sockets' buffers as the kernel counts them (twice what is asked of it), conn_max
-// connections each way (endpoint.h: whatever the network's size) and the messages held, as the runtime caps them
-uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp);
+// What the network takes at most on a node whose largest message by TCP is msg_most bytes, whose UDP sockets ask udp
+// (net.h) and whose fetches' sockets fetch bytes each way (fetch.h, fetch_buf): the sockets' buffers as the kernel counts
+// them (twice what is asked of it), conn_max connections each way (endpoint.h: whatever the network's size), the
+// fetches served and one fetched, and the messages held, as the runtime caps them
+uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp, int fetch);
 // Whether the buffers of a node's sockets fit the device's limits (b.max): its UDP sockets', and each way tcp_buf,
-// fetch_buf and rows_buf (buf_over). "" if they fit (or the limits are not said), else which does not and the limit.
-std::string bufs_over(const UdpBuffers &b);
+// a fetch's (fetch) and rows_buf (buf_over). "" if they fit (or the limits are not said), else which does not and the limit.
+std::string bufs_over(const UdpBuffers &b, int fetch);
 // ... and the tables' rows across the network (runtime/node/rows.h) on a node of stage g: on a stage that reads tables
 // (Layout::table_stages) a connection to a node that holds them; on a stage whose nodes hold some, the connections
 // such a node serves and one answer

@@ -61,7 +61,9 @@ enum ValueKind : uint8_t {
 			// stage to have done the step in the message's attempt
 	v_hidden,	// H(g, i): what stage g hands on after step i; at = g. Data: int32 the prompt's
 			// steps, int32 the last step, int32 x T the step's tokens, then the bytes;
-			// final_flag and again_flag in flags. Of the last stage (g = G - 1), the head's input of a step whose
+			// final_flag and again_flag in flags. With several shards a stage, the hidden state's
+			// parts besides the last layer's experts (their sum the next stage adds: handoff_allreduce),
+			// made before them. Of the last stage (g = G - 1), the head's input of a step whose
 			// head runs (its last position, mixed and normed), made before the head's all-reduce:
 			// every other stage's nodes take it from their stage's partner, for their rows of the head
 	v_partial,		// A(q, j, i): shard q's partial sum at all-reduce j of step i; at = q. Its own bytes
@@ -69,10 +71,12 @@ enum ValueKind : uint8_t {
 			// At the head's all-reduce (head_allreduce): the best token of q's rows of the head and its
 			// logit (8 bytes), to q's stage's partner (Layout::head_from), which puts its own first.
 			// In slices (AllreduceForms): A(q, j, i, s), slice s of it, to the nodes of the stage's
-			// shard of rank s, which give the stage that slice of the sum (v_sum)
+			// shard of rank s, which give the stage that slice of the sum (v_sum). At the handoff
+			// (handoff_allreduce) the next stage's shards add them, in place of q's stage's
 	v_request,		// the request itself (pulled by a node that lacks it: any node may become its coordinator)
 	v_sum,		// S(g, j, i): the sum of stage g's partial sums at all-reduce j of step i: their own bytes in
-			// rank order, then the rest added in rank order; at = g. It stands for each of the
+			// rank order, then the rest added in rank order; at = g (the handoff's: made and taken by
+			// stage g + 1, ValueRoles::adding_stage). It stands for each of the
 			// partial sums: a node that has the sum gives it when a partial sum is pulled. Of partial
 			// sums in slices, S(g, j, i, s): slice s of the sum, which the nodes of the stage's shard
 			// of rank s make and the whole stage takes (the sum is the P slices' own bytes one after
@@ -89,8 +93,13 @@ enum ValueKind : uint8_t {
 // stage's shard of rank k is the partner of the stages g with g mod P = k: it gives them the head's input, and each
 // of their shards gives it its best; it puts them after its own, and the last stage sums its shards' (the best
 // taken: the highest logit, of equals the lowest token). A stage's own all-reduces are numbered from 0 in the step's
-// order, below it (model/step/stage_plan.h: Subgraph::ar_number)
+// order, below both reserved numbers (model/step/stage_plan.h: Subgraph::ar_number)
 constexpr uint8_t head_allreduce = 255;
+// The handoff: with several shards a stage, a stage before the last ends its step at its last layer's experts, whose
+// partial sums the next stage adds (in rank order, as any all-reduce's), as the first all-reduce of its step of the same
+// number; the stage hands on the rest of the hidden state besides (v_hidden), and the next stage puts the two together
+// (model/step/stage_plan.h: StagePlan::handoff)
+constexpr uint8_t handoff_allreduce = 254;
 
 // slice: of a partial sum or a sum in slices, 1 + the slice's number (0: the whole value; every other kind)
 struct ValueName {
@@ -271,10 +280,10 @@ struct RequestStatus {
 					// head's), in order: of a shard it left too, until retention lets them go
 					// (Retain). A node waiting for a value asks those that keep its stage's
 					// (locations, request/locations.h)
-	int32_t done_ago_ms = -1;	// how long before this was told the node finished step `done` (-1: not known, a KV
-					// cache taken after it)
+	int32_t took_ms = -1;		// how long its compute side took on step `done`, its waits for the all-reduces
+					// taken off (-1: not known, a KV cache taken after it)
 	int32_t for_pushing = 0;	// what the node says for pushing, which pushing alone reads: whether it is
-					// catching up, or how much later than another node of its shard it finished a
+					// catching up, or how much longer than another node of its shard it took on a
 					// step that node told, as it measured when it last told its neighbours
 					// (for_pushing_now, pushing_nodes.h)
 };
@@ -418,7 +427,8 @@ bool unpack_inner(const std::vector<char> &d, Msg &m);
 
 // MsgKind::value's header: the value's name; of what a step makes (a stage's input, a partial sum, a sum), the step's
 // position, tokens, final_flag and again_flag (ValueStep). aux: of a partial sum or a sum of the step the sender is computing,
-// that step's all-reduces that have their sum at the sender (0 otherwise); of the first piece of a value sent to
+// how many of that step's all-reduces have their sum at the sender, in the order it passes them (ValueRoles::
+// allreduce_position: the handoff it takes first; 0 otherwise); of the first piece of a value sent to
 // several nodes in turn (in_turn_flag: Pushing::send_in_turn), the milliseconds until all of it to this node (the rest,
 // and its parity) will have left the sender's link up. aux2: of a token, whether the last stage is known to have done
 // its step in the message's attempt; of any other value, the last stage's step in this attempt as the sender knows it.

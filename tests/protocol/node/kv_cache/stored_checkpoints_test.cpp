@@ -166,9 +166,9 @@ TEST(checkpoints_node)
 				pulled[to].push_back(t);
 	}
 	// of the givers (0, 3, 7: the nodes that store shard 0) those there, 3 and 7 (0 not heard for 4 s): the first by
-	// ask_order alone after the wait (ask_after_ms), once more when its answer is overdue (missing_timeout_ms: none came from it
-	// before), and the next only when that one is overdue too (twice as long)
-	const uint64_t q = ms_ns(set.missing_timeout_ms), w0 = 6 * S + ms_ns(set.ask_after_ms);
+	// ask_order alone after the wait (ask_after_ms), once more when its answer is overdue (missing_timeout_ms and a round
+	// trip, twice trip_ms: none came from it before), and the next only when that one is overdue too (twice as long)
+	const uint64_t q = ms_ns(set.missing_timeout_ms) + 2 * ms_ns(set.trip_ms), w0 = 6 * S + ms_ns(set.ask_after_ms);
 	CHECK(pulled.size() == 2 && pulled[3].size() >= 2 && pulled[3][0] == w0 && pulled[3][1] >= w0 + q && pulled[3][1] < w0 + q + n.tick_ns() &&
 	      pulled[7][0] >= pulled[3][1] + 2 * q && pulled[7][0] < pulled[3][1] + 2 * q + n.tick_ns());
 	checkpoint(7 * S, 0, 0, 6, make_attempt(3, 6));

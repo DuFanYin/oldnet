@@ -10,7 +10,7 @@
  #include <cstdarg>
  #include <cstring>
  
-@@ -383,6 +384,11 @@
+@@ -388,6 +389,11 @@
  {
  	std::string why;
  	std::vector<char> s = reduce_floats(slices, added, why);
@@ -22,7 +22,7 @@
  	if (s.empty())
  		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id, j.step, allreduce, why);
  	return s;
-@@ -397,6 +403,11 @@
+@@ -402,6 +408,11 @@
  	std::vector<std::vector<char>> &parts = given.in.parts;
  	std::string why;
  	std::vector<char> s = head ? argmax_of(parts, why) : reduce_floats(parts, given.added, why);

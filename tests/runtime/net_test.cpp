@@ -278,19 +278,24 @@ TEST(udp_bufs)
 	const Settings set;
 	// a partial sum a token, what a stage hands on, the head's input
 	const UdpBuffers b = udp_bufs(layout, link, set, 8192, 32768, 8192);
-	// in: a chunk's input, 8 x 32 KiB, pieces of 1200; on a partner of the head, the 16 shards' of stage 0 its best; the
-	// stage's 15 others' sums, 55 pieces each; and the head's: the other 15 partners' on the last stage, a datagram each
-	// (17 bests, 136 bytes), more than the head's input elsewhere, 7 pieces
-	CHECK(b.in == (219 + 16 + 15 * 55 + 15 + small_datagrams) * datagram_charge);
-	CHECK(b.out == (219 + 15 * 55 + small_datagrams) * datagram_charge);	// that to the next stage, a partial sum to each of 15
+	const int fetch = fetch_buf(link, set);	// a fetch's socket buffers (fetch.h)
+	auto pieces = [&](size_t bytes) { return (int)((bytes + (size_t)link.datagram_max - 1) / (size_t)link.datagram_max); };
+	const int input = pieces(8 * 32768), partial = pieces(8 * 8192), head = pieces(8192);	// 225, 57, 8 of 1168
+	// in: a chunk's input, 8 x 32 KiB, in pieces of datagram_max; on a partner of the head, the 16 shards' of stage 0 its
+	// best; the stage's 15 others' partial sums and the stage before's 16 of its handoff, a chunk's each; and the head's:
+	// the other 15 partners' on the last stage, a datagram each (17 bests, 136 bytes), more than the head's input elsewhere
+	CHECK(b.in == (input + 16 + (15 + 16) * partial + 15 + small_datagrams) * datagram_charge);
+	// out: that to the next stage, and its partial sum of the handoff to each of its 16 shards (more than one of the
+	// stage's own to each of 15)
+	CHECK(b.out == (input + 16 * partial + small_datagrams) * datagram_charge);
 	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
 	const UdpBuffers one = udp_bufs(ring_layout(14, 1, 14, 3), link, set, 8192, 32768, 8192);
-	CHECK(one.in == (219 + 13 + 7 + small_datagrams) * datagram_charge);
-	CHECK(one.out == (219 + small_datagrams) * datagram_charge);
-	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram
+	CHECK(one.in == (input + 13 + head + small_datagrams) * datagram_charge);
+	CHECK(one.out == (input + small_datagrams) * datagram_charge);
+	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram; the handoff's 70 partial sums
 	CHECK(udp_bufs(ring_layout(2, 70, 140, 1), link, set, 8192, 32768, 8192).in ==
-	      (219 + 70 + 69 * 55 + 69 + small_datagrams) * datagram_charge);
-	CHECK(udp_bufs(ring_layout(1, 1, 1, 1), link, set, 8192, 32768, 8192).in == (219 + small_datagrams) * datagram_charge);
+	      (input + 70 + (69 + 70) * partial + 69 + small_datagrams) * datagram_charge);
+	CHECK(udp_bufs(ring_layout(1, 1, 1, 1), link, set, 8192, 32768, 8192).in == (input + small_datagrams) * datagram_charge);
 	const int fd = udp_bind(lo, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -339,24 +344,24 @@ TEST(udp_bufs)
 		big.max = { 2 * rmem - 1, 2 * wmem - 1 };
 		CHECK(udp_bufs_short(big).find(k == 1 ? "the device's net.core.wmem_max" : "the device's net.core.rmem_max") !=
 		      std::string::npos);
-		CHECK(bufs_over(big) == udp_bufs_short(big));
+		CHECK(bufs_over(big, fetch) == udp_bufs_short(big));
 	}
 	// the budget's check of the device's limits (bufs_over): the receive buffer and the send buffer against them, and
 	// the TCP and fetch buffers; at the limits they fit
 	UdpBuffers dev = b;
 	dev.max = { b.in / 2, b.out / 2 };
-	CHECK(bufs_over(dev).empty() && udp_bufs_short(dev).empty());
+	CHECK(bufs_over(dev, fetch).empty() && udp_bufs_short(dev).empty());
 	dev.max.rmem = b.in / 2 - 1;
-	CHECK(bufs_over(dev).find("receive buffer asks 1385856 bytes, more than the device's net.core.rmem_max, 1385855") !=
-	      std::string::npos);
+	CHECK(bufs_over(dev, fetch).find(std::format("receive buffer asks {} bytes, more than the device's net.core.rmem_max, {}", b.in / 2,
+					      b.in / 2 - 1)) != std::string::npos);
 	dev.max = { b.in / 2, b.out / 2 - 1 };
-	CHECK(bufs_over(dev).find("send buffer") != std::string::npos);
+	CHECK(bufs_over(dev, fetch).find("send buffer") != std::string::npos);
 	dev.max = { 1 << 30, tcp_buf - 1 };
 	dev.out = 0;
-	CHECK(bufs_over(dev).find("a TCP connection's send buffer") != std::string::npos);
-	dev.max = { fetch_buf - 1, 1 << 30 };
+	CHECK(bufs_over(dev, fetch).find("a TCP connection's send buffer") != std::string::npos);
+	dev.max = { fetch - 1, 1 << 30 };
 	dev.in = 0;
-	CHECK(bufs_over(dev).find("a fetch's receive buffer") != std::string::npos);
+	CHECK(bufs_over(dev, fetch).find("a fetch's receive buffer") != std::string::npos);
 }
 
 // Messages larger than in_budget from several peers at once: read one at a time (the other readers wait for

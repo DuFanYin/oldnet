@@ -117,11 +117,10 @@ TEST(order_by_lateness)
 	CHECK(order(1) == (std::vector<int>{ 5, 1 }));
 	b.told(1, 1, true, 1);	// node 1 caught up, not late: node 5 behind it
 	CHECK(order(1) == (std::vector<int>{ 1, 5 }));
-	// of this node's shard: node 0 did step 1 300 ms before this node; this node counts by what it told, from its poll
-	// period on, as node 0 and the takers do
-	b.step_to(1);
-	b.t = c.kv_cache().done_at(1) + ms_ns(400) - 1;
-	b.told(0, 0, true, 1, false, 0, 700);
+	// of this node's shard: its compute side took 300 ms longer on step 1 than node 0's; this node counts by what it
+	// told, from its poll period on, as node 0 and the takers do
+	b.step_to(1, ms_ns(400));
+	b.told(0, 0, true, 1, false, 0, 100);
 	CHECK(lateness(n, c) == 300 && n.pushing().records_for_pushing(c.id()).own == 0 && order(0) == (std::vector<int>{ 0, 4 }));
 	n.tick(b.t + ms_ns(b.set.poll_ms));
 	CHECK(n.pushing().records_for_pushing(c.id()).own == 300 && order(0) == (std::vector<int>{ 0, 4 }));
@@ -131,43 +130,42 @@ TEST(order_by_lateness)
 	CHECK(order(0) == (std::vector<int>{ 4 }));
 }
 
-// How late a node is (lateness): how much later than another node of its shard it did the step that node last told it
-// did (its record says how long before it told it), or, not done yet, by now; the latest of the shard's nodes whose
-// records are renewed and say able to progress. A step it did first, or a step or more before the other's told one (not
-// among those whose times it keeps), it is not late on. Measured when it tells its neighbours and told from then on, its
-// records saying how long before each it did its step
-TEST(lateness_by_step_times)
+// How late a node is (lateness): how much longer than another node of its shard its compute side took on the step that
+// node last told it did (its record says how long), the most of the shard's nodes whose records are renewed and say able
+// to progress; a step it has not done yet, by its last if the two are alike (both a prompt's chunks, or both decode
+// steps); a step it did a step or more before (not among those whose times it keeps), not at all. Measured when it tells
+// its neighbours and told from then on, its records saying how long its compute side took on its last step. Not when it
+// did the step: a node later down its group's chain does its steps later, and is no slower
+TEST(lateness_by_compute_times)
 {
-	TestBed b(4, 2, { 70, 71, 72, 73, 74, 75 });	// node 0 the other node of this node's shard
+	TestBed b(4, 2, { 70, 71, 72, 73, 74, 75 });	// node 0 the other node of this node's shard; step 0 the prompt's chunk
 	const RequestDelivery &d = b.d();
 	const NodeRequest &c = d.request;
 	Node &n = *b.n;
 	CHECK(lateness(n, c) == 0);
-	b.step_to(1);
-	b.t = c.kv_cache().done_at(1) + ms_ns(400) - 1;
-	b.told(0, 0, true, 1, false, 0, 700);	// node 0 did step 1 300 ms before this node
-	CHECK(lateness(n, c) == 300);
-	b.told(0, 0, false, 1, false, 0, 700);	// unable to progress: not counted
+	b.step_to(0, ms_ns(400));	// the prompt's chunk
+	b.told(0, 0, true, 1, false, 0, 100);	// node 0 has done step 1, a decode step: not alike
 	CHECK(lateness(n, c) == 0);
-	b.told(0, 0, true, 3, false, 0, 50);	// node 0 did step 3 50 ms ago, this node not yet: late by now
-	const uint64_t at = n.clock().now();
-	CHECK(lateness(n, c) == 50);
-	b.t = at + ms_ns(20) - 2;
-	b.step_to(3);	// steps 2 and 3: step 3 70 ms after node 0
-	CHECK(c.kv_cache().done_at(3) == at + ms_ns(20) && lateness(n, c) == 70);
-	b.told(0, 0, true, 3, false, 0, 0);	// node 0 did step 3 after this node: not late
+	b.step_to(1, ms_ns(400));
+	CHECK(c.kv_cache().took(1).value_or(0) / 1000000 == 400 && lateness(n, c) == 300);	// 400 ms on step 1, node 0 100
+	b.told(0, 0, false, 1, false, 0, 100);	// unable to progress: not counted
+	CHECK(lateness(n, c) == 0);
+	b.told(0, 0, true, 3, false, 0, 50);	// node 0 has done step 3, this node not yet: by its step 1, alike
+	CHECK(lateness(n, c) == 350);
+	b.step_to(3, ms_ns(70));	// steps 2 and 3, 70 ms each
+	CHECK(c.kv_cache().took(3) == ms_ns(70) && lateness(n, c) == 20);
+	b.told(0, 0, true, 3, false, 0, 80);	// node 0 took longer on it: not late
 	CHECK(lateness(n, c) == 0);
 	b.step_to(5);
 	b.told(0, 0, true, 1, false, 0, 0);	// step 1, four before this node's: its time not kept, not late
-	CHECK(c.kv_cache().done_at(1) == 0 && lateness(n, c) == 0);
-	b.t = at + ms_ns(100) - 1;
-	b.told(0, 0, true, 3, false, 0, 700);	// step 3 600 ms before node 0 told it: 620 before this node did it
-	CHECK(lateness(n, c) == 620 && n.pushing().records_for_pushing(c.id()).own == 0);
+	CHECK(!c.kv_cache().took(1) && lateness(n, c) == 0);
+	b.told(0, 0, true, 3, false, 0, 30);	// step 3, 40 ms less than this node's
+	CHECK(lateness(n, c) == 40 && n.pushing().records_for_pushing(c.id()).own == 0);
 	b.io.out.clear();
 	n.tick(b.t + ms_ns(b.set.poll_ms));	// told at its poll period
 	const std::vector<RequestStatus> s = told_status(b.io, 0);
-	CHECK(n.pushing().records_for_pushing(c.id()).own == 620 && s.size() == 1 && s[0].for_pushing == 620 && s[0].done == 5 &&
-	      s[0].done_ago_ms == (int32_t)((n.clock().now() - c.kv_cache().done_at(5)) / 1000000));
+	CHECK(n.pushing().records_for_pushing(c.id()).own == 40 && s.size() == 1 && s[0].for_pushing == 40 && s[0].done == 5 &&
+	      c.kv_cache().took(5) && s[0].took_ms == (int32_t)(*c.kv_cache().took(5) / 1000000));
 }
 
 // The order of a shard's nodes by the evidence of who is catching up: a node catching up (it took a KV cache) is
@@ -249,15 +247,24 @@ TEST(order_by_evidence)
 			v.h.T = 1;
 			return v;
 		};
+		auto handoff = [&](int32_t step) {	// stage 0's handoff partial sums of a step, pushed by nodes 4 and 5 (after
+							// what it hands on: before it, they would show that one passed)
+			for (int q : { 0, 1 })
+				for (const Msg &v : datagrams(handoff_from(q, step, step, 1, 4 + q), 2))
+					n.message(++b.t, Msg(v));
+		};
 		const ValueName h0{ v_hidden, 0, 0, 0 };
 		CHECK(!c.computing().on() && std::count(c.wait().values().begin(), c.wait().values().end(), h0) == 1);
 		b.io.out.clear();
-		b.said(2, { h0 }, name_have, 1);	// pulled at once: no other answer is awaited
+		b.said(2, { h0 }, name_have, 1);	// node 2 does not push it here: its push awaited missing_timeout_ms (Pull)
+		CHECK(pulls_of(b.io).empty());
+		n.tick(b.t + ms_ns(b.set.missing_timeout_ms));	// then pulled from node 2
 		const auto p = pulls_of(b.io);
 		CHECK(p.size() == 1 && p[0].first == 2 && p[0].second[0].how == PullMode::all && !d.catching.catching_up());
 		b.io.out.clear();
 		for (const Msg &v : datagrams(hidden(0, 0, 2), 2))
 			n.message(++b.t, Msg(v));
+		handoff(0);
 		CHECK(c.computing().on() && c.computing().step() == 0 && !d.catching.catching_up() && n.counts().catch_ups == 0);
 		CHECK(told_catching(b.io, 2).empty() && !catching_up(n, d, 6));
 		auto done = [&](int32_t step, int32_t token) {
@@ -278,10 +285,15 @@ TEST(order_by_evidence)
 		b.io.out.clear();
 		b.t += ms_ns(b.set.missing_timeout_ms);	// nothing has come since step 0's input came
 		n.tick(b.t);
-		const auto p1 = pulls_of(b.io);
-		CHECK(p1.size() == 1 && p1[0].first == 2 && p1[0].second[0].how == PullMode::all);
+		std::vector<std::pair<int, PullItem>> p1;	// the handoff partial sums, of which nothing came, asked about besides
+		for (const auto &[x, ws] : pulls_of(b.io))
+			for (const PullItem &w : ws)
+				if (w.name == h1)
+					p1.push_back({ x, w });
+		CHECK(p1.size() == 1 && p1[0].first == 2 && p1[0].second.how == PullMode::all);
 		for (const Msg &v : datagrams(hidden(1, 1, 2), 2))	// step 1's input, pulled whole: still catching up
 			n.message(++b.t, Msg(v));
+		handoff(1);
 		CHECK(c.computing().on() && c.computing().step() == 1 && d.catching.catching_up() && !d.catching.caught_up());
 		b.io.out.clear();
 		n.tick(b.t + 2 * S);		// its next record: still catching up
@@ -290,6 +302,7 @@ TEST(order_by_evidence)
 		b.told(2, 2, true, 1);		// node 2's record renewed, level with this node
 		for (const Msg &v : datagrams(hidden(2, 2, 0), 2))	// step 2's input, pushed
 			n.message(++b.t, Msg(v));
+		handoff(2);
 		done(1, 8);
 		CHECK(c.computing().on() && c.computing().step() == 2 && d.catching.catching_up() && d.catching.caught_up() && catching_up(n, d, 6));
 		b.io.out.clear();

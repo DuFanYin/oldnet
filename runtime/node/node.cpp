@@ -194,7 +194,7 @@ try {
 	};
 	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
 	// a shard it sends: read from its storage, and on one host the link paced (fetch_mbs)
-	ShardServer shards(plan.addr[id].first, plan.addr[id].second + fetch_port_offset, dev.shared, plan.fetch_mbs,
+	ShardServer shards(plan.addr[id].first, plan.addr[id].second + fetch_port_offset, fetch_buf(plan.link, plan.set), dev.shared, plan.fetch_mbs,
 			   [&disk](int q) { return disk.holds(q); });
 	RealCompute cmp(plan, id, loop, net, disk);
 	// the tables' rows, given to the nodes on a shard of a stage that reads them that do not hold them, when this one

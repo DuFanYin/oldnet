@@ -1,6 +1,8 @@
 // The simulation's compute side (fake_compute.h, fake_model.h). A node has one CPU; each request has at most one step
 // being computed, all-reduces + 1 stretches of compute, waiting at each all-reduce for the stage's partial sums
-// (allreduce_in) while the CPU goes to another request's step in the runtime's order (step_claim). It holds the
+// (allreduce_in) while the CPU goes to another request's step in the runtime's order (step_claim). With a handoff
+// (SimulationEnvironment::hands_off) a step waits for the stage before's sum before it computes, and a stage that hands
+// one off gives what it hands on and its partial sum of it at its end. It holds the
 // protocol to the contract of ComputeSide and writes WRONG where the protocol breaks it. Its answers reach the
 // protocol a little later, as the runtime's do (FakeModel::cb_ms).
 #include "simulator/cluster/fake_compute.h"
@@ -66,6 +68,16 @@ void FakeCompute::compute(StepJob &&j)
 		}
 		r.ready = false;
 		w.rows_remote++;
+	}
+	if (!bad && w.hands_in(g)) {	// the stage before's handoff first: its sum waited for, nothing of its own given
+		begin(r);
+		r.ready = false;
+		r.waiting = true;
+		r.allreduce = handoff_allreduce;
+		r.own = 0;
+		m.answer([this, epoch = load_epoch, request_id, kv_cache_version = r.job.kv_cache_version, step = r.job.step](Node &k) {
+			k.partial_out(w.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, {}, 0);
+		});
 	}
 	const uint64_t no = r.no;
 	steps[request_id] = std::move(r);
@@ -168,30 +180,38 @@ void FakeCompute::schedule()
 	}
 	FakeStep &r = *pick;
 	const uint32_t request_id = r.job.request_id;
-	if (!r.begun && !r.head) {
-		FakeKvCache &kv = kv_caches.try_emplace(request_id, FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) }).first->second;
-		if (kv.n_past != r.job.pos) {
-			w.log(std::format("node {}: WRONG: request {} step {} given at {}, the KV cache is at {}", m.id, request_id,
-				 r.job.step, r.job.pos, kv.n_past));
-		}
-		r.acc = simulator::input(r.job.pos, r.job.tokens, r.job.hidden.empty() ? 0 : simulator::digest(r.job.hidden));
-		if (w.layout.P < 2)
-			r.acc = mix64(r.acc, kv.hash);
-	}
+	if (!r.begun && !r.head)
+		begin(r);
 	r.ready = false;
 	busy = true;
 	running = request_id;
 	running_no = r.no;
 	const uint64_t stretch_no = stretch = ++w.serial, step_no = r.no;
 	r.begun = true;
+	const int g = w.layout.stage(shard);
+	const double stretches = !r.head && w.hands_off(g) && r.allreduces_done == w.own_allreduces(g) ? 2 : 1;	// the last, about the handoff
 	const uint64_t dt = r.cut ? r.left
-				  : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : w.stretch_ns(r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
+				  : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
 	r.cut = false;
 	m.core.low_from(w.now);
 	piece_start = w.now;
 	piece_dt = dt;
 	piece_end = m.core.low_end(w.now, dt);
 	m.later_for(piece_end - w.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
+}
+
+void FakeCompute::begin(FakeStep &r)
+{
+	const uint32_t request_id = r.job.request_id;
+	FakeKvCache &kv = kv_caches.try_emplace(request_id, FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) }).first->second;
+	if (kv.n_past != r.job.pos) {
+		w.log(std::format("node {}: WRONG: request {} step {} given at {}, the KV cache is at {}", m.id, request_id,
+			 r.job.step, r.job.pos, kv.n_past));
+	}
+	r.acc = simulator::input(r.job.pos, r.job.tokens, r.job.hidden.empty() ? 0 : simulator::digest(r.job.hidden));
+	if (w.layout.P < 2)
+		r.acc = mix64(r.acc, kv.hash);
+	r.begun = true;
 }
 
 // a stretch of a step computed (unless high work charged meanwhile put its end later): the next all-reduce, or the
@@ -223,8 +243,8 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 		return;
 	}
 	std::vector<char> partial, input;
-	if (r.allreduces_done < w.regular()) {	// this shard's partial sum: what any node of the shard would give
-		const AllreduceBytes &b = w.allreduce_bytes[(size_t)r.allreduces_done];
+	if (r.allreduces_done < w.own_allreduces(w.layout.stage(shard))) {	// this shard's partial sum: what any node of the shard would give
+		const AllreduceBytes &b = w.allreduce_bytes[(size_t)w.layout.stage(shard)][(size_t)r.allreduces_done];
 		r.own = b.own * r.job.T;
 		partial = simulator::partial_value(simulator::partial(kv_caches[request_id].hash, r.acc, r.allreduces_done), (b.own + b.added) * r.job.T,
 					       r.own, w.layout.P);
@@ -347,7 +367,7 @@ void FakeCompute::sum_in(uint32_t request_id, uint32_t kv_cache_version, int32_t
 		return;
 	FakeStep &r = *rp;
 	r.waiting = false;
-	if (allreduce != head_allreduce) {
+	if (allreduce != head_allreduce) {	// (the handoff's too: before the step's first stretch)
 		r.acc = mix64(r.acc, simulator::sum_said(sum, r.own, w.layout.P));
 		r.ready = true;
 		schedule();
@@ -364,12 +384,20 @@ void FakeCompute::sum_in(uint32_t request_id, uint32_t kv_cache_version, int32_t
 	});
 }
 
-// the step's end: the KV cache takes it in; what the stage hands on, or the step's token
+// the step's end: the KV cache takes it in; what the stage hands on (and its partial sum of the handoff, if it hands one
+// off, after it), or the step's token
 void FakeCompute::finish(uint32_t request_id)
 {
 	FakeStep r = std::move(steps[request_id]);
 	steps.erase(request_id);
 	FakeKvCache &kv = kv_caches[request_id];
+	std::vector<char> handed, handoff;	// of the KV cache the step began with, as its other partial sums
+	if (!w.layout.last_stage(shard)) {
+		handed = simulator::bytes(simulator::hidden(r.acc), w.handed_bytes() * r.job.T);
+		if (w.hands_off(w.layout.stage(shard)))
+			handoff = simulator::partial_value(simulator::partial(kv.hash, r.acc, handoff_allreduce), w.host.model.partial_bytes * r.job.T,
+							   0, w.layout.P);
+	}
 	kv.hash = simulator::next_kv_cache(kv.hash, r.acc);
 	kv.n_past = r.job.pos + r.job.T;
 	auto ref = w.refs.find(request_id);	// bit for bit the KV cache of the request computed in one place
@@ -378,9 +406,7 @@ void FakeCompute::finish(uint32_t request_id)
 			 request_id, r.job.step, shard));
 	}
 	StepResult d;
-	if (!w.layout.last_stage(shard))
-		d.hidden = simulator::bytes(simulator::hidden(r.acc), w.host.model.hidden_bytes * r.job.T);
-	else if (r.job.final) {	// one shard: no all-reduce of the head
+	if (w.layout.last_stage(shard) && r.job.final) {	// one shard: no all-reduce of the head
 		d.has_token = true;
 		d.token = w.layout.S < 2 ? simulator::head(simulator::digest_of_bytes(simulator::head_input(r.acc), w.host.model.head_in_bytes), 0, 1, w.host.model.vocab).token
 				      : r.token;
@@ -388,7 +414,11 @@ void FakeCompute::finish(uint32_t request_id)
 	w.last_work = w.now;
 	const uint32_t epoch = load_epoch, kv_cache_version = r.job.kv_cache_version;
 	const int32_t step = r.job.step;
-	m.answer([this, epoch, request_id, kv_cache_version, step, d = std::move(d)](Node &k) mutable {
+	m.answer([this, epoch, request_id, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
+		if (!handed.empty())
+			k.hidden_out(w.now, epoch, request_id, kv_cache_version, step, std::move(handed));
+		if (!handoff.empty())
+			k.partial_out(w.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, std::move(handoff), 0);
 		k.done(w.now, epoch, request_id, kv_cache_version, step, std::move(d));
 	});
 }
@@ -421,14 +451,16 @@ void FakeCompute::late_callback(const FakeStep &r)
 	m.later_for((uint64_t)(w.host.model.step_ms * 1e6 * m.cb.uniform()), [this, job, epoch, allreduce, acc] {
 		m.to_protocol([this, job, epoch, allreduce, acc] {
 			Node &k = *m.protocol;
-			if (allreduce < w.regular()) {
-				const AllreduceBytes &b = w.allreduce_bytes[(size_t)allreduce];
+			const int g = w.layout.stage(shard);
+			if (allreduce < w.own_allreduces(g)) {
+				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
 				k.partial_out(w.now, epoch, job.request_id, job.kv_cache_version, job.step, (uint32_t)allreduce,
 					      simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T);
 			}
 			StepResult d;
 			if (!w.layout.last_stage(shard))
-				d.hidden = simulator::bytes(simulator::hidden(acc), w.host.model.hidden_bytes * job.T);
+				k.hidden_out(w.now, epoch, job.request_id, job.kv_cache_version, job.step,
+					     simulator::bytes(simulator::hidden(acc), w.handed_bytes() * job.T));
 			else if (job.final) {
 				d.has_token = true;
 				d.token = (int32_t)(acc % (uint64_t)w.host.model.vocab);

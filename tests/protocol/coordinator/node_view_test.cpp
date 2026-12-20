@@ -344,9 +344,10 @@ TEST(probe)
 	}
 }
 
-// ask_neighbours, a coordinator's side. Node 3 answers until 1.5 s, then never; node 7, the other node of shard 3, never.
-// Once it has not heard from node 3 for two periods the coordinator asks of it in its polls to the nodes on shards next to
-// shard 3 (1, 2 and 3: nodes 1, 2, 5, 6 and 7), not to those on shard 0. Node 2 says from 4.5 s on that it heard
+// ask_neighbours, a coordinator's side. Of four stages of two shards (node x on shard x mod 8), node 3 answers until 1.5 s,
+// then never; node 11, the other node of shard 3, never. Once it has not heard from node 3 for two periods the coordinator
+// asks of it in its polls to the nodes on shards next to shard 3 (every shard of stages 0 to 2, and its partner, shard
+// 7), not to those on shard 6. Node 2 says from 4.5 s on that it heard
 // from node 3 0.1 s before: node 3 is alive, and shard 3 has a node all along. Node 3 has failed at 6 s, and shard 3 is
 // assigned a node, when the coordinator does not ask (ask_neighbours off), when node 2 last heard from it more than
 // failure_timeout_ms before, or never did, or when node 2's answers come three periods late: it heard from node 3 0.1 s before
@@ -355,11 +356,11 @@ TEST(probe)
 TEST(ask_neighbours)
 {
 	for (int k = 0; k < 5; k++) {
-		Scene s;
+		Scene s(4);
 		s.set.ask_neighbours = k != 1;
 		const uint64_t a1 = make_attempt(1, -1);
 		auto who = s.all();
-		who.erase(7);
+		who.erase(11);
 		s.period(2 * S, who);
 		who.erase(3);
 		for (int t = 3; t <= 8; t++) {
@@ -383,7 +384,7 @@ TEST(ask_neighbours)
 					PollData pd;
 					CHECK(read_poll(p->second, pd));
 					const std::vector<int> &about = pd.about;
-					const bool near = p->first != 0 && p->first != 4;
+					const bool near = p->first != 6 && p->first != 14;
 					CHECK(near == (std::find(about.begin(), about.end(), 3) != about.end()) || p->first == 3);
 				}
 			}
@@ -393,7 +394,7 @@ TEST(ask_neighbours)
 		if (k != 0)
 			continue;
 		// node 2's record of node 3 says, at its third telling, that its KV cache cannot progress: taken, and shard 3
-		// (node 7 failed) has no KV cache that can progress
+		// (node 11 failed) has no KV cache that can progress
 		who[2].heard[0].counter = 3;
 		who[2].heard[0].said.can_progress = false;
 		s.period(9 * S, who);

@@ -22,7 +22,7 @@
 docker exec oldnet ./build/simulate --stages 3 --P 3 --replication 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10
 ```
 
-`--stages` G and `--P` P make S = G × P shards, each with `--replication` nodes (node n's home shard is n mod S), plus `--spares` nodes beyond them. Each node's storage holds `--store` shards. The defaults are the main layout: 224 shards, 14 stages of 16, two nodes each. All options are in `simulator/main.cpp`; the protocol's settings are set by name (`--set name=value`, [protocol.md](protocol.md#settings)).
+`--stages` G and `--P` P make S = G × P shards, each with `--replication` nodes (node n's home shard is n mod S), plus `--spares` nodes beyond them. Each node's storage holds `--store` shards. The defaults are the rack network's layout: 224 shards, 14 stages of 16, two nodes each (the wide-area network's is 20 × 16). All options are in `simulator/main.cpp`; the protocol's settings are set by name (`--set name=value`, [protocol.md](protocol.md#settings)).
 
 | | options |
 |---|---|

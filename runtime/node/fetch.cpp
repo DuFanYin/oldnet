@@ -33,17 +33,22 @@ struct ShardFetch {
 };
 
 // A fetch fills whatever buffers its connection has, and the kernel charges them to the node's memory (its
-// cgroup's sock): fetch_buf
-void small_buffers(int fd)
+// cgroup's sock): socket_buf (fetch_buf)
+void small_buffers(int fd, int socket_buf)
 {
-	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &fetch_buf, sizeof(fetch_buf));
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &fetch_buf, sizeof(fetch_buf));
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buf, sizeof(socket_buf));
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buf, sizeof(socket_buf));
 }
 
 } // namespace
 
-ShardServer::ShardServer(const std::string &ip_, int port_, SharedDevice &shared_, double link, std::function<bool(int)> h)
-	: ip(ip_), port(port_), shared(shared_), link_mbs(link), holds(std::move(h))
+int fetch_buf(const protocol::Link &link, const protocol::Settings &set)
+{
+	return (int)std::max<double>((double)fetch_chunk, link.up_mbit * 1e6 / 8 * 2 * set.trip_ms / 1e3);
+}
+
+ShardServer::ShardServer(const std::string &ip_, int port_, int socket_buf_, SharedDevice &shared_, double link, std::function<bool(int)> h)
+	: ip(ip_), port(port_), socket_buf(socket_buf_), shared(shared_), link_mbs(link), holds(std::move(h))
 {
 }
 
@@ -65,7 +70,7 @@ void ShardServer::start()
 				const int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
 				if (fd >= 0) {
 					tune(fd);
-					small_buffers(fd);
+					small_buffers(fd, socket_buf);
 					waiting.push_back(fd);
 				}
 			}
@@ -157,7 +162,7 @@ void ShardServer::serve(int fd)
 	recv_all(fd, &c, 1, 1000);	// the other side closes once it has them all
 }
 
-bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, double stall_s, SharedDevice &shared,
+bool fetch_shard(const std::string &ip, int port, int socket_buf, int shard, uint64_t bytes, double stall_s, SharedDevice &shared,
 		const std::function<bool()> &give_up)
 {
 	const int ms = (int)(stall_s * 1000);
@@ -166,7 +171,7 @@ bool fetch_shard(const std::string &ip, int port, int shard, uint64_t bytes, dou
 	const int fd = connect_to(ip, port, 3000, give_up);
 	if (fd < 0)
 		return false;
-	small_buffers(fd);
+	small_buffers(fd, socket_buf);
 	const ShardFetch ask = { fetch_magic, (uint32_t)shard, bytes };
 	uint32_t yes = 0;
 	bool ok = send_all(fd, &ask, sizeof(ask));

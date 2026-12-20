@@ -13,7 +13,13 @@ SimulationEnvironment::SimulationEnvironment(const Layout &l, const Link &k, con
 	: layout(l), link(k), set(s), host(h), seed(seed_)
 {
 	const size_t own = std::min(host.model.own_bytes, host.model.partial_bytes);
-	allreduce_bytes.assign((size_t)regular(), AllreduceBytes{ own, host.model.partial_bytes - own });
+	for (int g = 0; g < layout.G; g++)
+		allreduce_bytes.emplace_back((size_t)own_allreduces(g), AllreduceBytes{ own, host.model.partial_bytes - own });
+}
+
+AllreduceBytes SimulationEnvironment::handoff_bytes(int g) const
+{
+	return hands_off(g) ? AllreduceBytes{ 0, host.model.partial_bytes } : AllreduceBytes{};
 }
 
 void SimulationEnvironment::log(const std::string &line)
@@ -46,10 +52,11 @@ void SimulationEnvironment::mix(uint64_t x)
 
 int SimulationEnvironment::n_allreduces(int shard, bool final) const
 {
-	return regular() + (layout.last_stage(shard) && final && layout.S > 1 ? 1 : 0);
+	return own_allreduces(layout.stage(shard)) + (layout.last_stage(shard) && final && layout.S > 1 ? 1 : 0);
 }
 
 // a step is its all-reduces and one more stretches of compute, step_ms in all for a token, longer by 5% a token for more
+// (a stage that hands its last all-reduce off computes the two stretches about it as one)
 double SimulationEnvironment::stretch_ns(int T) const
 {
 	return host.model.step_ms * 1e6 / (host.model.allreduces + 1) * (T == 1 ? 1 : 1 + 0.05 * T);
@@ -83,24 +90,33 @@ Reference SimulationEnvironment::reference(uint32_t request_id, const std::vecto
 			toks.assign(prompt.begin() + pos, prompt.begin() + pos + T);
 		else
 			toks = { r.tokens.back() };
-		uint64_t hd = 0;
+		uint64_t hd = 0, handoff = 0;	// what the stage before hands on, and the sum of its handoff
 		for (int g = 0; g < layout.G; g++) {
 			uint64_t acc = simulator::input(pos, toks, hd);
 			if (layout.P < 2)
 				acc = mix64(acc, kv[layout.shard(g, 0)]);
-			for (int j = 0; j < regular(); j++) {
-				const size_t own = std::min(host.model.own_bytes, host.model.partial_bytes) * T, n = host.model.partial_bytes * T - own;
-				uint64_t said = 0;
+			// the sum of all-reduce j of stage g's partial sums (own: their own bytes, n the rest) as the step goes on
+			// with it (sum_said)
+			auto said = [&](int j, size_t own, size_t n) {
+				uint64_t x = 0;
 				for (int k = 0; k < layout.P && own; k++)
-					said = mix64(said, simulator::head_of(mix64(simulator::partial(kv[layout.shard(g, k)], acc, j), simulator::own_salt), own));
+					x = mix64(x, simulator::head_of(mix64(simulator::partial(kv[layout.shard(g, k)], acc, j), simulator::own_salt), own));
 				for (int sl = 0; sl < layout.P; sl++) {
 					uint64_t s = 0;
 					for (int k = 0; k < layout.P; k++)
 						s = mix64(s, simulator::digest_of_slice(simulator::partial(kv[layout.shard(g, k)], acc, j), n, sl, layout.P));
-					said = mix64(said, simulator::head_of(s, slice_of(n, sl, layout.P).size));
+					x = mix64(x, simulator::head_of(s, slice_of(n, sl, layout.P).size));
 				}
-				acc = mix64(acc, said);
+				return x;
+			};
+			if (hands_in(g))
+				acc = mix64(acc, handoff);
+			for (int j = 0; j < own_allreduces(g); j++) {
+				const size_t own = std::min(host.model.own_bytes, host.model.partial_bytes) * T;
+				acc = mix64(acc, said(j, own, host.model.partial_bytes * T - own));
 			}
+			if (hands_off(g))
+				handoff = said(handoff_allreduce, 0, host.model.partial_bytes * T);
 			if (g == layout.G - 1 && r.steps.final(i)) {	// the head: every shard's rows of its input, in shard order
 				const uint64_t in = simulator::digest_of_bytes(simulator::head_input(acc), host.model.head_in_bytes);
 				LocalArgmax best{ no_token, -1 };
@@ -113,7 +129,7 @@ Reference SimulationEnvironment::reference(uint32_t request_id, const std::vecto
 			}
 			for (int k = 0; k < layout.P; k++)
 				kv[layout.shard(g, k)] = simulator::next_kv_cache(kv[layout.shard(g, k)], acc);
-			hd = simulator::digest_of_bytes(simulator::hidden(acc), host.model.hidden_bytes * T);
+			hd = simulator::digest_of_bytes(simulator::hidden(acc), handed_bytes() * T);
 		}
 		r.kv_cache_hash.push_back(kv);
 	}

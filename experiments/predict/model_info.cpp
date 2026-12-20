@@ -65,18 +65,22 @@ static void info(const std::string &path, int la, int lb)
 }
 
 // A decode step's time on a layout, ms, as the network's cost rule reckons it (model/costs/splits.h): each stage's memory
-// reading what a token reads of it (its rows of the head too) and its all-reduces; the G - 1 hand-offs, each a trip and
-// a token's residual streams over the link up; the head, its rows on every shard: three trips (its input to every
-// shard, the best token of each to the stage that takes the next, then to the first stage)
+// reading what a token reads of it (its rows of the head too) and its all-reduces; the G - 1 hand-offs, each what a stage
+// hands on a token over the link up and, with one node a layer, a trip, with several the handoff (StagePlan::handoff: an
+// all-reduce across the two stages, its partial sums behind what is handed on besides on the link up, first come,
+// first served); the head, its rows on every shard: three trips (its input to every shard, the best token of each to the
+// stage that takes the next, then to the first stage)
 static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &v)
 {
-	const double hand = (double)hp.n_embd * hp.hc * sizeof(float);
-	double ms = 3 * v.net.delay_ms + (b.stages.G() - 1) * (v.net.delay_ms + hand * 8 / (v.net.up_mbit * 1e3));
+	const double up = (double)handed_floats(hp, P) * sizeof(float) * 8 / (v.net.up_mbit * 1e3);
+	double ms = 3 * v.net.delay_ms;
 	for (const NodeBudget &n : b.node) {
 		ms += read_ms(v, n.stage.read);
-		if (P > 1)
-			for (const AllreduceSpec &a : stage_plan(hp, P, b.stages.splits, n.first, n.last).allreduces)
-				ms += allreduce_ms(v, P, a, 1);
+		const StagePlan sp = stage_plan(hp, P, b.stages.splits, n.first, n.last, true);
+		if (n.last < hp.n_layer - 1)
+			ms += up + (sp.handoff ? allreduce_ms(v, P, *sp.handoff, 1, true) : v.net.delay_ms);
+		for (const AllreduceSpec &a : sp.allreduces)
+			ms += allreduce_ms(v, P, a, 1);
 	}
 	return ms;
 }
@@ -213,7 +217,7 @@ try {
 		// --layouts: after a layout's stages, "layout G P mixes ple ms peak fits": what of a layer it splits (1: split),
 		// a decode step's time (token_ms), its heaviest node (bytes) and whether that fits (1); last, "fastest G P ms"
 		// of those that fit
-		const Speeds v{ link.spec(), set.delivery(), dev.gbs };
+		const Speeds v{ link, set.delivery(), dev.gbs };
 		int best_G = 0, best_P = 0;
 		double best = 0;
 		for (int P_ = 1; P_ <= nodes; P_++)

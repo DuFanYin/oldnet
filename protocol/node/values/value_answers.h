@@ -37,6 +37,7 @@ struct MissingValue {
 	std::set<int> said_has;
 	uint64_t in_flight_until = 0;	// said to be in flight from a node (PullReply::in_flight): until when, by that node's link up, and
 					// missing_timeout_ms (0: none said)
+	std::map<int, uint64_t> has_at;	// by node: when it first said it has it (PullReply::has), in this wait
 	// a node said it has it
 	bool one_has() const
 	{
@@ -80,15 +81,18 @@ public:
 		return m && m->in_flight_until && !clock.reached(m->in_flight_until);
 	}
 
-	// node x answered about value n without it: a (until: how long it said n is in flight from it, of PullReply::in_flight;
-	// straight: not passed on by another node). True when its answer changed
-	bool answer(const ValueName &n, int x, PullReply a, bool straight, uint64_t until)
+	// node x answered about value n without it, now: a (until: how long it said n is in flight from it, of
+	// PullReply::in_flight; straight: not passed on by another node). True when its answer changed
+	bool answer(const ValueName &n, int x, PullReply a, bool straight, uint64_t until, uint64_t now)
 	{
 		MissingValue &m = of[n];
 		if (a == PullReply::in_flight)
 			m.in_flight_until = std::max(m.in_flight_until, until);
-		else if (a == PullReply::has && straight)
-			m.said_has.insert(x);
+		else if (a == PullReply::has) {
+			m.has_at.try_emplace(x, now);
+			if (straight)
+				m.said_has.insert(x);
+		}
 		auto [w, fresh] = m.answers.try_emplace(x, a);
 		if (fresh || w->second != a) {	// a checkpoint's location that has not: the next asked at once (BulkPulling::checkpoint_asked)
 			w->second = a;

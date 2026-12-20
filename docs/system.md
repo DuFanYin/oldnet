@@ -16,7 +16,7 @@ The model is cut two ways.
 - **By depth, into stages.** The model's layers are divided into G consecutive groups called **stages**. Stage 0 holds the first layers, and the last stage holds the final ones.
 - **By width, into shards.** Within a stage, every layer is split P ways. Each part is a **shard**, so shard (g, k) holds part k of every layer in stage g. The number k is the shard's **rank** in its stage.
 
-A run therefore has S = G × P shards, numbered q = g × P + k. The layout used most is 14 × 16, which gives 224 shards. With P = 1 nothing is split, and the stages simply form a pipeline.
+A run therefore has S = G × P shards, numbered q = g × P + k. The layout of the wide-area network is 20 × 16, 320 shards ([compute.md](compute.md#the-budgets-of-four-layouts)); on a rack's network it was 14 × 16, 224 shards. With P = 1 nothing is split, and the stages simply form a pipeline.
 
 Besides its layers, every shard holds a range of the rows of the **output head**, the final layer that turns the model's last hidden state into a score for each word of the vocabulary.
 
@@ -144,7 +144,7 @@ A node is its things, the spec's transitions of a request, the rules that get va
 | `delivery/pull_timing.h`, `delivery/pull_timing.cpp` | when a value waited for is pulled, by the evidence of where it is: made, missing, still coming (`PullTiming`) |
 | `delivery/bulk_pulling.h`, `delivery/bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a KV cache's pieces a window at a time, whom a checkpoint is asked of, a KV cache asked of the nodes of the shard (`BulkPulling`) |
 | `pushing/pushing.h`, `pushing/pushing.cpp` | sending what the node made to those who will need it, interleaved; to whom it pushes late; pushing's conclusions for the core (`Pushing`, which implements `Pushes`) |
-| `pushing/pushing_nodes.h`, `pushing/pushing_nodes.cpp` | the tensor-parallel groups and hot standbys, and who pushes what a shard makes to whom by them, where a value goes, whether a node is catching up and how late this node is, by the layout and the records (`TensorParallelGroups`, `route`, `catching_up`, `lateness`, `for_pushing_now`) |
+| `pushing/pushing_nodes.h`, `pushing/pushing_nodes.cpp` | the tensor-parallel groups and hot standbys, and who pushes what a shard makes to whom by them, where a value goes, whether a node is catching up and how late this node is (its compute side's time on a step against the others'), by the layout and the records (`TensorParallelGroups`, `route`, `catching_up`, `lateness`, `for_pushing_now`) |
 | `delivery/checkpoint_replication.h`, `delivery/checkpoint_replication.cpp` | a request's checkpoints' copies to the storage locations off its shard: which goes now, to which still, those in flight (`CheckpointReplication`) |
 | `delivery/checkpoint_copies.h`, `delivery/checkpoint_copies.cpp` | sending a checkpoint's copies to this node's share of the storage locations off its shard (`CheckpointCopies`) |
 | `delivery/pull_serving.h`, `delivery/pull_serving.cpp` | answering a pull (a value, a checkpoint the storage holds, given once read: `BulkGiving`), keeping a promise to say when a value is made, and giving a KV cache (`PullServing`) |

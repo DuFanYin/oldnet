@@ -292,11 +292,7 @@ TEST(checkpoint_of_dropped_kv_cache)
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	const NodeRequest &c = n.requests().at(1).request;
 	uint64_t t = 2 * S;
-	auto done = [&](int32_t step) {
-		StepResult d;
-		d.hidden = { 1 };
-		n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), step, std::move(d));
-	};
+	auto done = [&](int32_t step) { step_done(n, ++t, 1, c.kv_cache().version(), step); };
 	auto poll = [&](uint64_t attempt, int32_t completed) {
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		m.h.attempt = attempt;

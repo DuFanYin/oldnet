@@ -29,10 +29,13 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	budget = plan_budget(g, plan);
 	Hparams hp;
 	hp.load(g);
+	auto bytes = [](const AllreduceSpec &a) { return AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) }; };
 	for (int s = 0; s < budget.stages.G(); s++) {
+		const StagePlan sp = stage_plan(hp, plan.layout.P, budget.stages.splits, budget.stages.begin(s), budget.stages.end(s) - 1, true);
 		std::vector<AllreduceBytes> &b = allreduce_bytes.emplace_back();
-		for (const AllreduceSpec &a : stage_plan(hp, plan.layout.P, budget.stages.splits, budget.stages.begin(s), budget.stages.end(s) - 1).allreduces)
-			b.push_back(AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) });
+		for (const AllreduceSpec &a : sp.allreduces)
+			b.push_back(bytes(a));
+		handoff_bytes.push_back(sp.handoff ? bytes(*sp.handoff) : AllreduceBytes{});
 	}
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
@@ -223,7 +226,7 @@ bool ShardSlot::fetch(const Ask &a, double bytes)
 {
 	const uint64_t c0 = device_ns();
 	const auto &[fip, fport] = plan.addr[a.from];
-	if (!fetch_shard(fip, fport + fetch_port_offset, a.shard, (uint64_t)bytes, tcp_timeout_ms / 1e3, *shared, [&] {
+	if (!fetch_shard(fip, fport + fetch_port_offset, fetch_buf(plan.link, plan.set), a.shard, (uint64_t)bytes, tcp_timeout_ms / 1e3, *shared, [&] {
 		    std::lock_guard<std::mutex> g(mu);
 		    return stopping || stale(a.no);
 	    })) {

@@ -31,8 +31,8 @@ std::vector<ValueName> AllreducePlan::watched() const
 
 AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, const ValueRoles &r) const
 {
-	const int rank = layout.rank(shard);
 	const uint32_t j = (uint32_t)allreduce_;
+	const int rank = layout.rank(shard);
 	const int32_t i = step_;
 	AllreducePlan p;
 	if (!sliced_) {
@@ -61,11 +61,13 @@ AllreducePlan StepComputation::make_plan(const Layout &layout, int32_t shard, co
 	a.in = r.stands_for(*a.out);
 	s.out = r.sum_here(j, i, false);
 	for (int k = 0; k < layout.P; k++) {
+		if (a.in[(size_t)k].at == shard)	// none at the handoff: the stage before's
+			a.mine = k;
 		a.bytes.push_back(slice_of(added, rank, layout.P).size + (k == rank ? own_ : 0));
 		s.in.push_back(ValueRoles::slice(*s.out, k));
 		s.bytes.push_back(own_ + slice_of(added, k, layout.P).size);
 	}
-	a.mine = s.mine = rank;
+	s.mine = rank;
 	p.segments.push_back(std::move(a));
 	p.segments.push_back(std::move(s));
 	return p;
@@ -77,13 +79,22 @@ bool StepComputation::has_input(int32_t i, const RequestShape &shape, const Valu
 		return false;
 	if (on_ && step_ == i)
 		return true;
-	if (const std::optional<ValueName> in = ValueRoles(layout, shard).handed_in(i))
-		return values.has(*in);
+	const ValueRoles r(layout, shard);
+	if (const std::optional<ValueName> in = r.handed_in(i))
+		return values.has(*in) && handoff_here(i, values, r);
 	if (!shape.has_request() || i > shape.last())
 		return false;
 	if (i < shape.M())
 		return true;
 	return values.token_of(i - 1) != no_token;
+}
+
+bool StepComputation::handoff_here(int32_t i, const ValueStore &values, const ValueRoles &r)
+{
+	const std::vector<std::vector<ValueName>> forms = r.handoff_forms(i);
+	return forms.empty() || std::any_of(forms.begin(), forms.end(), [&](const std::vector<ValueName> &f) {
+		       return std::all_of(f.begin(), f.end(), [&](const ValueName &n) { return values.has(n); });
+	       });
 }
 
 void StepComputation::missing(const ValueStore &values, std::vector<ValueName> &out) const
@@ -119,7 +130,7 @@ bool StepComputation::beyond(const ValueName &n, const KvCacheState &kv_cache, c
 		return false;
 	if (kv_cache.done() >= n.step)
 		return true;
-	return ValueRoles::of_allreduce(n) && on_ && step_ == n.step && allreduces_done_ > n.allreduce;
+	return r.of_step_here(n) && on_ && step_ == n.step && has_sum(n.allreduce);
 }
 
 Value StepComputation::value_made(std::vector<char> &&d, uint64_t now) const
@@ -146,9 +157,10 @@ Value StepComputation::value_handed_on(const std::vector<char> &hidden, const Re
 	return v;
 }
 
-void StepComputation::begin(const StepJob &j, ValueStore &values)
+void StepComputation::begin(const StepJob &j, bool hands_in, ValueStore &values)
 {
 	on_ = true;
+	hands_in_ = hands_in;
 	step_ = j.step;
 	pos_ = j.pos;
 	T_ = j.T;
@@ -157,6 +169,8 @@ void StepComputation::begin(const StepJob &j, ValueStore &values)
 	tokens = j.tokens;
 	adding_ = -1;
 	allreduces_done_ = 0;
+	computing_ = false;
+	computed_ = 0;
 	head_rows_.clear();
 	no_allreduce(values);
 }
@@ -185,7 +199,7 @@ void StepComputation::allreduce_done(int allreduce, ValueStore &values)
 {
 	if (allreduce_ == allreduce)
 		no_allreduce(values);
-	allreduces_done_ = std::max(allreduces_done_, allreduce + 1);
+	allreduces_done_ = std::max(allreduces_done_, ValueRoles::allreduce_position((uint32_t)allreduce) + 1);
 }
 
 void StepComputation::planned(const Layout &layout, int32_t shard, const ValueRoles &r, ValueStore &values)

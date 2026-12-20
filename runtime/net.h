@@ -30,8 +30,9 @@ struct UdpBuffers {
 	int64_t in = 0, out = 0;	// bytes as the kernel counts them (twice what it is asked)
 	device::SocketLimits max;				// the device's: no buffer is asked, or forced, beyond them
 };
-// in: a chunk's input from the stage before, on a partner of the head its stages' shards' best, the other shards' partial
-// sums of one all-reduce, and the head's; out: what the stage hands on and a partial sum, to each node that takes them. sum_token, hand_token, head_token: the largest partial sum a token, what a stage hands on a token,
+// in: a chunk's input from the stage before (with a handoff, its P partial sums of it too), on a partner of the head its
+// stages' shards' best, the other shards' partial sums of one all-reduce, and the head's; out: what the stage hands on
+// and a partial sum, to each node that takes them. sum_token, hand_token, head_token: the largest partial sum a token, what a stage hands on a token,
 // the head's input (ModelCosts: partial_most_token, hand_token, embd_token); 0: not known (a coordinator)
 UdpBuffers udp_bufs(const protocol::Layout &layout, const protocol::Link &link, const protocol::Settings &set, uint64_t sum_token, uint64_t hand_token,
 		 uint64_t head_token);

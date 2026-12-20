@@ -84,15 +84,14 @@ void Pushing::push(RequestDelivery &d, const ValueName &n, const Value &v)
 	d.sent.push_leaves(n, v, transport.up.free_at());
 }
 
-// An all-reduce's partial sum in slices: each slice to the nodes of the shard of its rank (this node's own rank's it
-// adds itself), as the groups say and to the late, all in turn
+// An all-reduce's partial sum in slices: each slice to the nodes of the adding stage's shard of its rank (this node's own
+// rank's it adds itself, but at the handoff), as the groups say and to the late, all in turn
 void Pushing::push_slices(RequestDelivery &d, uint32_t allreduce, int32_t step)
 {
 	const NodeRequest &c = d.request;
 	if (!node.set.pushing)
 		return;
 	const uint64_t now = node.now();
-	const int g = node.layout.stage(node.shard);
 	const ValueRoles r = node.roles();
 	TensorParallelGroups gr(d, records_for_pushing(d.request.id()), node, link);
 	std::vector<MsgHeader> hs(node.layout.P);	// each slice's header; its bytes the kept slice's, sent in place
@@ -100,7 +99,7 @@ void Pushing::push_slices(RequestDelivery &d, uint32_t allreduce, int32_t step)
 	std::vector<ValueName> of;	// each one's slice
 	for (const ValueName &n : r.pushed_slices(r.partial_here(allreduce, step))) {
 		const int s = ValueRoles::slice_rank(n);
-		const std::vector<int> &takers = node.directory.ready_on(node.layout.shard(g, s));
+		const std::vector<int> &takers = node.directory.ready_on(node.layout.shard(r.adding_stage(n), s));
 		std::vector<int> grouped, times;
 		for (int x : takers)
 			if (const int t = gr.sends(node.id, n, x); t > 0) {
@@ -296,14 +295,21 @@ int Pushing::missed(uint32_t request_id, const ValueName &t) const
 				return -1;
 		by = k->from.begin()->first;
 	}
-	if (node.set.pushing)
-		for (int x : TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).sources(t, node.id)) {
-			if (!sent_all(x))
-				return -1;
-			if (by < 0)
-				by = x;
-		}
+	for (int x : pushed_by(request_id, t)) {
+		if (!sent_all(x))
+			return -1;
+		if (by < 0)
+			by = x;
+	}
 	return by;
+}
+
+std::vector<int> Pushing::pushed_by(uint32_t request_id, const ValueName &t) const
+{
+	if (!node.set.pushing)
+		return {};
+	const RequestDelivery &d = requests.at(request_id);
+	return TensorParallelGroups(d, records_for_pushing(request_id), node, link).sources(t, node.id);
 }
 
 // Pushes::repair_coming: lost by what came after it of value t alone (k: what came of it, all from one node), its

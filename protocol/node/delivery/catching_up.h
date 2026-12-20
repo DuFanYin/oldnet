@@ -34,7 +34,7 @@ public:
 		if (catching && pulled != i)
 			caught = true;
 	}
-	// step i's input was pulled whole
+	// a value of step i's input (ValueRoles::step_input) was pulled whole
 	void pulled_whole(int32_t i) { pulled = std::max(pulled, i); }
 	// its record said it caught up, or a new attempt began
 	void ends()

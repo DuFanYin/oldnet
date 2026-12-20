@@ -45,7 +45,9 @@ GroundTruth::OracleTimes times(const SimulateOptions &o)
 TEST(oracle_times)
 {
 	const SimulateOptions o = base();
-	const GroundTruth::OracleTimes t = times(o);
+	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
+	const GroundTruth::OracleTimes t = GroundTruth(*sim).times();
+	const protocol::Settings &s = sim->set;	// the run's: the times that follow from the link among them (derive_times)
 	const double ms = 1e6;
 	CHECK(t.read > 0 && t.decode < t.step &&
 		      t.can_progress == t.find + t.get + t.pulls + (uint64_t)(o.set.retention_chunks + o.G) * t.step + (uint64_t)o.set.retention_steps * t.decode &&
@@ -54,7 +56,7 @@ TEST(oracle_times)
 		 t.find / 1e9, t.pulls / 1e9, t.step / 1e9, t.decode / 1e9, t.can_progress / 1e9, t.broken / 1e9));
 	// a question answered the first time: found within failure_timeout_ms, two poll periods and one more, a wait
 	// and a value's trip
-	CHECK(t.tries == 1 && t.find == (uint64_t)((o.set.failure_timeout_ms + 3 * o.set.poll_ms + o.set.ask_after_ms + o.set.trip_ms) * ms),
+	CHECK(t.tries == 1 && t.find == (uint64_t)((s.failure_timeout_ms + 3 * s.poll_ms + s.ask_after_ms + s.trip_ms) * ms),
 	      "no loss: a question asked once; found within failure_timeout_ms, three poll periods, ask_after_ms and trip_ms");
 	{	// no storage, or no checkpoints: no read, and a KV cache got as from a node (a snapshot)
 		SimulateOptions a = o, b = o;
@@ -96,7 +98,7 @@ TEST(oracle_times)
 		const GroundTruth::OracleTimes u = times(a);
 		const double fail = 1 - std::pow(0.95, late > 0 ? 4 : 2);
 		CHECK(u.tries == (late > 0 ? 9 : 6) && std::pow(fail, u.tries) <= 1e-6 && std::pow(fail, u.tries - 1) > 1e-6 &&
-			      u.find == t.find + (uint64_t)(u.tries - 1) * (uint64_t)((o.set.poll_ms + o.set.ask_after_ms + o.set.trip_ms) * ms) &&
+			      u.find == t.find + (uint64_t)(u.tries - 1) * (uint64_t)((s.poll_ms + s.ask_after_ms + s.trip_ms) * ms) &&
 			      u.step == t.step + t.pulls,
 		      std::format("loss 0.05 late {:g}: asked {} times ({:.2g} of a question lost, {:.2g} of {} lost)", late, u.tries, fail,
 			 std::pow(fail, u.tries), u.tries));
@@ -113,20 +115,24 @@ TEST(oracle_times)
 			 a.net.up_mbit, (u.get - t.get) / 1e9, k - 1, more));
 	}
 	{	// a datagram: the sender's link up, the delay and the most jitter, the receiver's link down, behind a bundle of a
-		// value's pieces on its path (60000 bytes, fifty pieces' headers), behind each request's step's values for each
+		// value's pieces on its path (60000 bytes, a header each piece: 52 of 1168), behind each request's step's values for each
 		// node of a stage on both links, and behind the bulk pieces the protocol lets be on them: on the link up a
 		// millisecond of it and a piece, on the link down a window (a round trip of a piece with nothing queued, and a
 		// millisecond); the sender's core's first datagram out, the receiver's last in (the cores keep up with the links
 		// at these rates). The all-reduces whole (in slices, a step's values are another sum: the slices' check below)
-		const double bits = (FakeNetwork::bundle_bytes + 50.0 * sizeof(MsgHeader)) * 8, down = o.net.down_mbit * 1e6;
+		const double pieces = std::ceil((double)FakeNetwork::bundle_bytes / Link{}.datagram_max);
+		const double bits = (FakeNetwork::bundle_bytes + pieces * sizeof(MsgHeader)) * 8, down = o.net.down_mbit * 1e6;
 		SimulateOptions w = o, b = o;
 		w.set.slices_save_ms = b.set.slices_save_ms = 1e9;
 		b.net.up_mbit = 2;
 		const GroundTruth::OracleTimes tw = times(w), v = times(b);
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 		const int per_shard = (sim->layout.N + sim->layout.S - 1) / sim->layout.S, per_stage = (sim->layout.N + sim->layout.G - 1) / sim->layout.G;
-		// a chunk of 8 tokens: its input, and the partial sums of its all-reduces, the head's included
-		const double values = ((double)o.host.model.hidden_bytes + (o.host.model.allreduces + 1.0) * (o.P - 1) * o.host.model.partial_bytes) * 8;
+		// a chunk of 8 tokens on the last stage: its input (what the stage before hands on, with a handoff: several
+		// shards a stage), the partial sums of its all-reduces, the head's included, and the handoff's partial sums of
+		// each of the stage before's shards
+		const double values = ((double)o.host.model.handed_bytes + (o.host.model.allreduces + 1.0) * (o.P - 1) * o.host.model.partial_bytes +
+				       (double)o.P * o.host.model.partial_bytes) * 8;
 		const double step_values = per_stage * (values + sizeof(MsgHeader)), piece = sim->link.datagram_max + sizeof(MsgHeader);
 		auto trip = [&](double mbit) {
 			const double up = mbit * 1e6;
@@ -161,14 +167,15 @@ TEST(oracle_times)
 	}
 	{	// all-reduces in slices where they save time (device::allreduce_in_slices): with three shards a stage, a node's partial
 		// sums go whole to its group's two other nodes, a token's (8 KB: 28 ms, in slices 47 ms) and a chunk's of 8
-		// tokens (64 KB: 76 ms, in slices 79 ms: what slices save on its link up is less than the trip more), so both
-		// steps are as whole; with sixteen, a token's step and a chunk's are shorter in slices, though each all-reduce
-		// takes a trip more
+		// tokens (64 KB: 76 ms, in slices 79 ms: what slices save on its link up is less than the trip more), so a
+		// token's step is as whole; of a chunk the handoff goes in slices (its adders have no bytes of their own: whole,
+		// each takes all three partial sums), and its step is shorter; with sixteen, a token's step and a chunk's are
+		// shorter in slices, though each all-reduce takes a trip more
 		SimulateOptions a = o, c = o, d = o;
 		a.set.slices_save_ms = d.set.slices_save_ms = 1e9;	// whole: no saving reaches it
 		c.P = d.P = 16;
 		const GroundTruth::OracleTimes ta = times(a), tc = times(c), td = times(d);
-		CHECK(t.decode == ta.decode && t.step == ta.step && tc.decode < td.decode && tc.step < td.step, std::format("all-reduces in slices: with 3 shards a stage a token's "
+		CHECK(t.decode == ta.decode && t.step < ta.step && tc.decode < td.decode && tc.step < td.step, std::format("all-reduces in slices: with 3 shards a stage a token's "
 			 "step {:.3f} s (whole {:.3f} s), a chunk's {:.3f} s ({:.3f} s); with 16, a token's step {:.3f} s (whole {:.3f} s), a chunk's {:.3f} s ({:.3f} s)",
 			 t.decode / 1e9, ta.decode / 1e9, t.step / 1e9, ta.step / 1e9, tc.decode / 1e9, td.decode / 1e9, tc.step / 1e9, td.step / 1e9));
 	}

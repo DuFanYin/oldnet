@@ -65,10 +65,11 @@ struct Layout {
 	int head_from(int g) const { return shard(G - 1, g % P); }
 	std::vector<int> head_served(int q) const;
 	bool head_serves(int a, int b) const { return last_stage(a) && !last_stage(b) && head_from(stage(b)) == a; }
-	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the same rank's of the stages
-	// before and after (the last stage and stage 0 are adjacent), and the head's: its stage's partner, or, of a shard
-	// of the last stage, the shards of the stages it is the partner of; none for a q that is no shard. The nodes on
-	// them are q's nodes' neighbours (Directory::neighbours).
+	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the stages' before and after
+	// (with several shards a stage, every shard of them: the handoff; the last stage and stage 0, adjacent by the
+	// tokens, of the same rank), and the head's: its stage's partner, or, of a shard of the last stage, the shards of
+	// the stages it is the partner of; none for a q that is no shard. The nodes on them are q's nodes' neighbours
+	// (Directory::neighbours).
 	std::vector<int> neighbour_shards(int q) const;
 	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
 };

@@ -26,8 +26,8 @@ struct FakeComputeData {
 		protocol::StepJob job;
 		bool head = false;	// the head's rows of the last stage's input (ComputeSide::head): job.hidden, job.T = 1
 		uint64_t no = 0;
-		int allreduces_done = 0;	// the all-reduces passed
-		uint32_t allreduce = 0;	// the one it waits at (head_allreduce: the head's)
+		int allreduces_done = 0;	// the stage's own all-reduces passed
+		uint32_t allreduce = 0;	// the one it waits at (head_allreduce: the head's; handoff_allreduce: the stage before's)
 		size_t own = 0;		// the own bytes of its partial sum at the all-reduce it waits at
 		uint64_t acc = 0;	// the step so far
 		bool ready = false;	// wants the CPU
@@ -69,7 +69,8 @@ public:
 	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
 	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, int from, uint32_t load_epoch) override;
-	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int) const override { return w.allreduce_bytes; }
+	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override { return w.allreduce_bytes.at((size_t)g); }
+	protocol::AllreduceBytes handoff_bytes(int g) const override { return w.handoff_bytes(g); }
 	// the cluster's two writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
 	// changed: the checks must say so)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }
@@ -90,6 +91,7 @@ private:
 		       std::vector<std::vector<char>> &&slices);
 	// the step of request_id waiting at this all-reduce, of that KV cache and step (nullptr: none)
 	FakeStep *waiting_at(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
+	void begin(FakeStep &r);	// the step's start: its KV cache's place checked, what it computes from
 	void schedule();
 	void stretch_done(uint32_t request_id, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
 	void head_done(uint32_t request_id);

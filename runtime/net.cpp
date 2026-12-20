@@ -219,11 +219,13 @@ UdpBuffers udp_bufs(const Layout &layout, const Link &link, const Settings &set,
 		      head = layout.S > 1 ? std::max<int64_t>((layout.P - 1) * (int64_t)pieces_in(8 * (size_t)(1 + served), D),
 							      head_token ? (int64_t)pieces_in(head_token, D) : 0)
 				       : 0;
-	// in: what the stage before hands on, the head's, and the other P - 1 shards' partial sums; out: what this one hands
-	// on and its partial sum, each to every node of the shards that take it
+	// in: what the stage before hands on, with a handoff (several shards a stage, and stages) the stage before's P
+	// partial sums of it besides, the head's, and the other P - 1 shards' partial sums; out: what this one hands on and
+	// its partial sum, each to every node of the shards that take it (of the handoff, the next stage's P)
+	const int64_t handoff = layout.P > 1 && layout.G > 1 ? layout.P : 0;
 	UdpBuffers b;
-	b.in = (hand + served + (layout.P - 1) * sum + head + small_datagrams) * datagram_charge;
-	b.out = (per_shard * (hand + (layout.P - 1) * sum) + small_datagrams) * datagram_charge;
+	b.in = (hand + served + (layout.P - 1 + handoff) * sum + head + small_datagrams) * datagram_charge;
+	b.out = (per_shard * (hand + std::max<int64_t>(layout.P - 1, handoff) * sum) + small_datagrams) * datagram_charge;
 	return b;
 }
 

@@ -362,8 +362,10 @@ const StagePlan &Runner::plan()
 	const ModelShard &h = m.shard;
 	if (!h.has_layers())
 		throw std::logic_error("this node has no layers: no stage's plan");
-	if (plan_.subgraphs.empty() || plan_.first != h.first || plan_.last != h.last || plan_.P != h.P)
-		plan_ = stage_plan(m.hp, h.P, h.splits, h.first, h.last);
+	if (plan_.subgraphs.empty() || plan_.first != h.first || plan_.last != h.last || plan_.P != h.P || handoff_ != h.handoff) {
+		plan_ = stage_plan(m.hp, h.P, h.splits, h.first, h.last, h.handoff);
+		handoff_ = h.handoff;
+	}
 	return plan_;
 }
 
@@ -494,6 +496,11 @@ struct Runner::StepExecutor {
 	virtual void read(BuiltGraph &b, int i, std::vector<float> &v) = 0;	// b's output i
 	virtual void read(BuiltGraph &b, int i, std::vector<int32_t> &v) = 0;
 	virtual bool sum(StepRun &s, const Subgraph &p) = 0;	// p's all-reduce (false: the step is left)
+	// the handoff (Communicator): what the stage hands on but the sum (the step's out.hidden), its partial sum (the
+	// step's partial); the stage before's sum into the step's partial, its size (false: the step is left)
+	virtual void hand_on(StepRun &s) = 0;
+	virtual void give(StepRun &s) = 0;
+	virtual bool handed_sum(StepRun &s) = 0;
 	virtual int experts(StepRun &s) = 0;			// this node's experts a token, of the router's choice
 };
 
@@ -611,6 +618,14 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 		return true;
 	}
 
+	void hand_on(StepRun &s) override { s.ex->hand_on(s.out.hidden); }
+	void give(StepRun &s) override { s.ex->give(std::move(s.partial)); }
+	// the CPU let go while it waits, then held for what the exchange does with it (finish), as at sum
+	bool handed_sum(StepRun &s) override
+	{
+		return r.clock->let_go([&] { return s.ex->handed_sum(s.partial); }) && s.ex->finish(handoff_number, s.partial);
+	}
+
 	int experts(StepRun &s) override { return local_experts(r.m.shard, r.m.hp.n_used, s.T, s.sel, s.wts, s.lid, s.lw); }
 };
 
@@ -655,6 +670,9 @@ struct Runner::SizingExecutor final : Runner::StepExecutor {
 	void read(BuiltGraph &, int, std::vector<float> &) override {}
 	void read(BuiltGraph &, int, std::vector<int32_t> &) override {}
 	bool sum(StepRun &, const Subgraph &) override { return true; }
+	void hand_on(StepRun &) override {}
+	void give(StepRun &) override {}
+	bool handed_sum(StepRun &) override { return true; }
 	int experts(StepRun &) override { return z->mx; }
 };
 
@@ -772,8 +790,9 @@ void Runner::step(KvCache &kv, const StepInput &in, StepOutput &out, Communicato
 
 // A step walks its plan (stage_plan.h), a graph a piece, cut at the all-reduces and at the router's choice
 // (docs/compute.md, Split layers). Between the graphs only the all-reduces' values and the router's choice go
-// through the host; the rest is carried in the node's memory (a kept graph's buffer, or a CarryBuffer). False: the exchange
-// said to leave the step.
+// through the host; the rest is carried in the node's memory (a kept graph's buffer, or a CarryBuffer). With a handoff
+// the step waits for the stage before's sum first, and a stage that hands one on gives what it hands on as its last
+// layer's FFN_IN makes it, and ends with its partial sum (Communicator). False: the exchange said to leave the step.
 bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 {
 	s.own = x.carry(s);
@@ -781,6 +800,11 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 		for (int k = 0; k < c_n; k++)
 			s.src[k] = s.own->v[k];
 	clock->setup(t_start);
+	if (s.plan.handed_in) {
+		s.partial.assign((size_t)s.plan.handed_in->value(s.plan.P) * s.T, 0.0f);
+		if (!x.handed_sum(s))
+			return false;
+	}
 	int mx = 0;	// this node's experts a token, of the router's choice of the layer
 	for (const Subgraph &p : s.plan.subgraphs) {
 		if (p.kind == SubgraphKind::experts && mx == 0 && !m.L[p.il].up_sh)	// none of this node's: a partial sum of 0
@@ -801,6 +825,12 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 				x.read(b, 0, s.partial);
 				x.read(b, 1, s.added);
 				s.partial.insert(s.partial.end(), s.added.begin(), s.added.end());
+				if (p.gives_handed) {	// what the stage hands on but the handoff's sum, given at once
+					x.read(b, 2, s.out.hidden);
+					x.read(b, 3, s.added);
+					s.out.hidden.insert(s.out.hidden.end(), s.added.begin(), s.added.end());
+					x.hand_on(s);
+				}
 				break;
 			case SubgraphKind::router:
 				x.read(b, 0, s.sel);
@@ -822,6 +852,8 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 		}
 		if (p.ar && !x.sum(s, p))
 			return false;
+		if (p.hands_on)
+			x.give(s);
 	}
 	if (watch)
 		watch->ended(s.out.hidden);

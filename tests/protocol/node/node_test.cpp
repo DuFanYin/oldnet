@@ -218,17 +218,15 @@ TEST(contract)
 	io.to_give = { io.adds.back() };
 	io.give_sums(n, ++t);
 	const ValueName s0{ v_sum, 0, 0, 0 };	// kept with its own partial sum (until the next all-reduce's sum)
-	CHECK(c.computing().allreduces_done() == 1 && c.values().size() == 2 && c.values().has(s0) && c.values().at(s0).data[0] == 7 && c.values().has(mine));
+	CHECK(c.computing().has_sum(0) && !c.computing().has_sum(1) && c.values().size() == 2 && c.values().has(s0) && c.values().at(s0).data[0] == 7 && c.values().has(mine));
 	// late answers: of the KV cache before (KV cache version), of the shard before (load epoch)
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1, 0, 1, { 1 });
 	n.partial_out(++t, n.assignment().load_epoch() - 1, 1, c.kv_cache().version(), 0, 1, { 1 });
 	CHECK(c.computing().allreduce() == -1 && c.values().size() == 2);
-	StepResult r;
-	r.hidden = { 1 };
-	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1, 0, StepResult(r));
-	n.done(++t, n.assignment().load_epoch() - 1, 1, c.kv_cache().version(), 0, StepResult(r));
+	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1, 0, StepResult{});
+	n.done(++t, n.assignment().load_epoch() - 1, 1, c.kv_cache().version(), 0, StepResult{});
 	CHECK(c.computing().on() && c.kv_cache().done() == -1);
-	n.done(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, StepResult(r));
+	step_done(n, ++t, 1, c.kv_cache().version(), 0);
 	CHECK(c.kv_cache().done() == 0 && !c.computing().on());	// step 1's input is step 0's token, from the last stage
 	n.loaded(++t, n.assignment().load_epoch() - 1, false);	// a shard load long replaced: nothing
 	CHECK(n.assignment().ready() && n.assignment().shard() == 0);

@@ -6,8 +6,8 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 
 ## The two questions
 
-1. **How fast can one request go?** The model is cut into 224 shards: 14 stages of consecutive layers, each split 16 ways. 224 nodes, one per shard, generate a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model, and give a 128-token prompt's first token in 10.7 s. More nodes generate tokens no faster, and take a long prompt only a few percent faster ([why 224](docs/results/fewest-nodes.md#why-224)).
-2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more. With 512 nodes we killed 25%, 50% and 55% of them at once, chosen at random, and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25% ([surviving-kills.md](docs/results/surviving-kills.md)). The odds of surviving a given fraction of failures are computed exactly, as a curve.
+1. **How fast can one request go?** The model is cut into 320 shards: 20 stages of two consecutive layers, each split 16 ways. With five shards stored on each node, which surviving many failures takes, 20 × 16 is the fastest layout that fits a node's 200 MiB, at about 6.1 s a token on the wide-area network by its cost rule (`model-info --layouts`; [compute.md](docs/compute.md#the-budgets-of-four-layouts)). Its measured speed comes with the final measurements. On a rack's network (2 ms between nodes), 224 nodes, 14 stages of 16, generated a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model ([why 224](docs/results/fewest-nodes.md#why-224)).
+2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more: at 320k + 1 nodes, k copies of the model and the node that takes the client's role. The odds of surviving a given fraction killed at once are computed exactly, as a curve: with five shards stored on each node, 641 nodes survive 46% of them killed at once, drawn at random, with 90% odds, and 1601 nodes 73% ([surviving-kills.md](docs/results/surviving-kills.md), `survival-odds`). On the rack's network, with 512 nodes of 14 × 16 we killed 25%, 50% and 55% of them at once and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25%.
 
 ## How it works
 
@@ -40,8 +40,8 @@ The emulator and the experiments:
 
 Results:
 
-- [fewest-nodes.md](docs/results/fewest-nodes.md): which layout is fastest for one request, and why 224 nodes.
-- [surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds, the simulator, and 256 to 512 real nodes.
+- [fewest-nodes.md](docs/results/fewest-nodes.md): which layout was fastest for one request on a rack's network, and why 224 nodes.
+- [surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds, the simulator, and 256 to 512 real nodes (on a rack's network, 224 shards).
 - [runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the system on 240 nodes: prompts, recomputing, fetching shards, checkpoints, and the settings they decided.
 - [speed.md](docs/results/speed.md): the first version's speed, on nodes with a Raspberry Pi's CPU.
 - [performance-model.md](docs/results/performance-model.md): a model of decoding speed, and the bounds it gives.

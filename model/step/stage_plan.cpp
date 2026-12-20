@@ -5,7 +5,7 @@
 
 namespace model {
 
-StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last)
+StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last, bool handoff)
 {
 	if (P < 1 || first < 0 || last >= hp.n_layer || first > last)
 		throw std::logic_error(std::format("a stage's plan: layers {}-{} of {}, {} nodes a layer", first, last,
@@ -16,6 +16,9 @@ StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int 
 	plan.last = last;
 	plan.P = P;
 	plan.splits = P > 1 ? sp : Splits{};
+	const bool hands_on = handoff && P > 1 && last < hp.n_layer - 1;
+	if (handoff && P > 1 && first > 0)
+		plan.handed_in = AllreduceSpec{ 0, hp.n_embd };
 	auto add = [&](SubgraphKind kind, int il, bool opens, std::optional<AllreduceSpec> ar) {
 		Subgraph p;
 		p.kind = kind;
@@ -23,10 +26,16 @@ StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int 
 		p.place = kind == SubgraphKind::last ? layer_graphs * hp.n_layer : layer_graphs * il + (int)kind;
 		p.opens = opens;
 		p.ple_inline = opens && kind != SubgraphKind::ple && hp.is_ple(il);
-		p.ar = ar;
+		p.hands_on = hands_on && kind == SubgraphKind::experts && il == last;
+		p.gives_handed = hands_on && kind == SubgraphKind::ffn_in && il == last;
 		p.ar_number = (uint32_t)plan.allreduces.size();
-		if (ar)
-			plan.allreduces.push_back(*ar);
+		if (p.hands_on)
+			plan.handoff = ar;
+		else {
+			p.ar = ar;
+			if (ar)
+				plan.allreduces.push_back(*ar);
+		}
 		plan.subgraphs.push_back(p);
 	};
 	for (int il = first; il <= last; il++) {
@@ -47,7 +56,8 @@ StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int 
 		add(SubgraphKind::router, il, false, std::nullopt);
 		add(SubgraphKind::experts, il, false, AllreduceSpec{ 0, hp.n_embd });
 	}
-	add(SubgraphKind::last, last, false, std::nullopt);
+	if (!hands_on)
+		add(SubgraphKind::last, last, false, std::nullopt);
 	return plan;
 }
 

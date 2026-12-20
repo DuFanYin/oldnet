@@ -21,16 +21,15 @@ struct StepJob {
 	int32_t pos = 0;		// the position the step starts at: the KV cache's
 	int T = 0;			// its tokens
 	std::vector<int32_t> tokens;
-	std::vector<char> hidden;	// from the stage before (none for stage 0)
+	std::vector<char> hidden;	// what the stage before hands on (none for stage 0)
 	bool final = true;		// the head runs (a prompt's last chunk, a generated token's step)
 	bool again = false;		// the request's next step is of as many tokens: the compute side may keep what it builds
 	std::vector<int32_t> next;	// a prompt's chunk followed by another: the next chunk's tokens if the node
 					// has them, so the compute side may read its table rows ahead
 };
 
-// what a step gave
+// what a step gave at its end (what its stage hands on was given as it was made: Node::hidden_out)
 struct StepResult {
-	std::vector<char> hidden;	// for the next stage (the last stage: none)
 	bool has_token = false;		// the last stage, a step whose head runs: the step's token
 	int32_t token = no_token;
 };
@@ -123,9 +122,12 @@ struct AllreduceBytes {
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
 	// one step; then Node::partial_out at each all-reduce (saying which of its bytes are its own, not
-	// added), Node::done at its end. At the last stage, of a step whose head runs: the head's input
-	// (Node::hidden_out) before the head's all-reduce, whose partial sum is the best token of the shard's
-	// rows of the head and its logit (head_allreduce, protocol/msg.h)
+	// added), Node::done at its end. On a stage that takes a handoff (handoff_allreduce, protocol/msg.h), first
+	// Node::partial_out of the handoff with nothing of its own: the step waits for its sum. On a stage before the
+	// last, what it hands on (Node::hidden_out) as soon as it is made: with a handoff, before its partial sum of the
+	// handoff, which is not waited for (the step ends). At the last stage, of a step whose head runs: the head's input
+	// (Node::hidden_out) before the head's all-reduce, whose partial sum is the best token of the shard's rows of the
+	// head and its logit (head_allreduce)
 	virtual void compute(StepJob &&j) = 0;
 	// The head's rows of this node's shard on the head's input of step `step` (the last stage's, after its tokens:
 	// v_hidden of stage G - 1): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
@@ -149,6 +151,8 @@ struct ComputeSide {
 	// how an all-reduce goes (whole or in slices: AllreduceForms::sliced), the nodes computing the step and those
 	// waiting for its values with no KV cache. One not among them goes whole
 	virtual const std::vector<AllreduceBytes> &allreduce_bytes(int g) const = 0;
+	// ... of stage g's handoff (handoff_allreduce), which stage g + 1 adds: the model's as well (none: g hands off none)
+	virtual AllreduceBytes handoff_bytes(int g) const = 0;
 };
 
 // The order in which the steps ready on a node take its CPU, one at a time: the smaller claim first, fewer tokens

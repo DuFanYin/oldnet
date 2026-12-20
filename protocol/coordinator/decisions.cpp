@@ -247,7 +247,9 @@ std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &s
 {
 	const View &v = summary.view();
 	std::vector<Move> out = possible_moves(summary);
-	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), x); };
+	// those whose storage holds the shard first (no fetch), then, of a stage that reads tables, those that hold its
+	// tables by the layout (each step's rows read here, not asked of another node: a round trip a step), then by number
+	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), !layout.holds_tables(x, layout.stage(q)), x); };
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
 	return out;
 }

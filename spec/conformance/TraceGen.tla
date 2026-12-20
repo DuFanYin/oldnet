@@ -21,12 +21,16 @@ Location(v) == IF HeldUp(W0, v) THEN CHOOSE m \in Nodes : IsUp(W0, m) /\ v \in v
 
 SeqOf(S) == CHOOSE s \in [1 .. Cardinality(S) -> S] : \A a, b \in 1 .. Cardinality(S) : a # b => s[a] # s[b]
 
-\* node n takes the input of step i of stage g, unless it is the request
+\* node n takes the input of step i of stage g, unless it is the request: of a stage after the first, what the stage
+\* before hands on and, with several shards a stage, the handoff's sum or every shard's part of it
 TakeIn(n, g, i) ==
     IF g = 0 /\ i = 0 THEN <<>>
     ELSE IF g = 0 /\ TokenCollected(W0, i - 1) THEN <<E("Take", n, X, i - 1, LAST, X, 1)>>
     ELSE IF g = 0 THEN <<E("Take", n, Location(Output(LAST, i - 1)), i - 1, LAST, X, 1)>>
-    ELSE <<E("Take", n, Location(Output(g - 1, i)), i, g - 1, X, 1)>>
+    ELSE <<E("Take", n, Location(Handed(g - 1, i)), i, g - 1, X, 1)>>
+         \o IF P = 1 THEN <<>>
+            ELSE IF HeldUp(W0, HandSum(g - 1, i)) THEN <<E("Take", n, Location(HandSum(g - 1, i)), i, g - 1, X, 4)>>
+            ELSE LET o == SeqOf(ShardsOf(g - 1)) IN [j \in 1 .. Len(o) |-> E("Take", n, Location(HandPart(o[j], i)), i, o[j], X, 3)]
 
 \* node n of shard q takes the sum of step i, or every other shard's part
 TakeSum(n, q, i) ==
@@ -77,6 +81,6 @@ GSpec == GInit /\ [][GNext]_<<vars, hist, did>>
 
 \* fails once the behaviour is Depth steps long or the request is answered (with Want, only if it took Want and
 \* After steps more): TLC then prints the behaviour
-Took == Want = "" \/ \E k \in 1 .. Len(did) : did[k] = Want /\ Len(did) >= k + After
-Short == ~(Took /\ (Len(did) >= Depth \/ (collected = L /\ Len(did) > 0)))
+TookWant == Want = "" \/ \E k \in 1 .. Len(did) : did[k] = Want /\ Len(did) >= k + After
+Short == ~(TookWant /\ (Len(did) >= Depth \/ (collected = L /\ Len(did) > 0)))
 =============================================================================

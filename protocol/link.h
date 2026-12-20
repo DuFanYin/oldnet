@@ -26,27 +26,14 @@
 
 namespace protocol {
 
-// A node's link, every node's alike: the network's facts, not settings. The run's plan says them (the device's link,
-// the network's packets), the simulation its network. The nodes are spread over a wide-area network: each reaches every
-// other directly, through its own access link, whose two ways have rates of their own.
-struct Link {
-	// Mbit/s, its way up (what it sends) and down (what comes to it). Up: when what a node sent has left it (a value
-	// asked about while its pieces wait to go is in flight, for that long), and the first pieces of a checkpoint or a KV
-	// cache it sends unasked (a millisecond of it). Down: what a taker lets be asked and not come (a trip and a
-	// millisecond of it: In flight). Both: where an all-reduce goes in slices
-	double up_mbit = 20;
-	double down_mbit = 100;
-	// the most bytes of data a message goes as a datagram with (more: TCP); a value goes in pieces of this many
-	// (1200: each one IP packet of an MTU of 1500)
-	int datagram_max = 1200;
-	// from one node to any other, one way, ms (an all-reduce's round more costs it)
-	double delay_ms = 20;
-	// what the node's core spends taking in a datagram and sending one, ns (0: not charged): an all-reduce's
-	// datagrams cost it besides their bytes on the link
-	device::CoreCosts core;
-
-	// these as the network's cost rule takes them (device/network.h), each datagram with a message's header
-	device::NetworkSpec spec() const;
+// A node's link, every node's alike: the network's facts (device::NetworkSpec), not settings. The run's plan says them
+// (the device's link, the network's packets), the simulation its network. The nodes are spread over a wide-area
+// network: each reaches every other directly, through its own access link, whose two ways have rates of their own.
+// Up: when what a node sent has left it (a value asked about while its pieces wait to go is in flight, for that long),
+// and the first pieces of a checkpoint or a KV cache it sends unasked (a millisecond of it). Down: what a taker lets be
+// asked and not come (a trip and a millisecond of it: In flight). Both: where an all-reduce goes in slices. A message
+// of more than datagram_max bytes of data goes by TCP; a value goes in pieces of that many.
+struct Link : device::NetworkSpec {
 	// a message of `bytes` bytes of data, its header too, leaving a node (up) and coming to one (down)
 	uint64_t up_ns(uint64_t bytes) const;
 	uint64_t down_ns(uint64_t bytes) const;
@@ -149,9 +136,11 @@ struct Downlink {
 	int window(uint64_t trip) const;
 	// the shortest trip seen from an ask of node x to the first piece of its answer (a millisecond before any): the
 	// network's, not the queue's. A longer one is the giver's queue (its values ahead, the other nodes it gives to):
-	// a window sized by it would ask more, which waits there and makes the next trip longer still. And the last.
+	// a window sized by it would ask more, which waits there and makes the next trip longer still.
 	uint64_t trip_of(int x) const;
-	uint64_t last_trip(int x) const;
+	// how long x's answer to an ask takes: as long as the last trip timed; before one, a round trip at the latest
+	// (twice Settings::trip_ms). Before a trip is timed, the window is small and the wait long: each the cautious side
+	uint64_t answer_time(int x) const;
 	void timed(int x, uint64_t trip);
 
 private:

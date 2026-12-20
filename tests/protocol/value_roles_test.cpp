@@ -81,3 +81,57 @@ TEST(roles)
 	CHECK(r.taken_here(Sum(0, 1, 5, 2)) && !r.taken_here(Sum(0, 0, 5)) && !r.taken_here(X) && !r.taken_here(Req));
 	CHECK(r4.taken_here(A(H, 0, 5)) && !r4.taken_here(A(H, 2, 5)) && r4.taken_here(A(H, 5, 5)) && r4.taken_here(Hid(1, 5)));
 }
+
+// The handoff's values (handoff_allreduce), on the same layout: a stage before the last hands on what every node of it
+// makes and its last all-reduce's partial sums, which the next stage adds; the sum is named by the stage that makes the
+// partial sums. Seen from shard 2 (stage 1, rank 0: it takes stage 0's handoff and hands off its own), shard 0 (stage
+// 0), and shard 4 (the last stage)
+TEST(handoff_roles)
+{
+	const Layout layout = ring_layout(3, 2, 12, 2);
+	const uint8_t J = handoff_allreduce, H = head_allreduce;
+	auto A = [](uint8_t j, int q, int i, uint8_t s = 0) { return ValueName{ v_partial, j, q, i, s }; };
+	auto Sum = [](uint8_t j, int g, int i, uint8_t s = 0) { return ValueName{ v_sum, j, g, i, s }; };
+	auto Hid = [](int g, int i) { return ValueName{ v_hidden, 0, g, i }; };
+	const ValueRoles r(layout, 2), r0(layout, 0), r4(layout, 4);
+	// every stage but the last hands off, and every stage but the first takes the handoff
+	CHECK(r.hands_off(0) && r.hands_off(1) && !r.hands_off(2) && r.hands_in() && !r0.hands_in() && r4.hands_in());
+	CHECK(!ValueRoles(ring_layout(3, 1, 6, 2), 1).hands_in());	// one shard a stage: no all-reduce to hand off
+	// its stages: the sum's (the stage making the partial sums) and the one that adds them; of a stage's own all-reduce
+	// the same stage. What this node's stage adds: the handoff of the stage before, its own
+	CHECK(r.sum_stage(A(J, 0, 5)) == 0 && r.adding_stage(A(J, 0, 5)) == 1 && r.adding_stage(Sum(J, 0, 5, 1)) == 1 &&
+	      r.adding_stage(A(0, 0, 5)) == 0 && ValueRoles::adding_stage_of(0, J) == 1 && ValueRoles::adding_stage_of(0, 0) == 0);
+	CHECK(r.sum_at(J) == 0 && r.sum_at(0) == 1 && r4.sum_at(J) == 1);
+	// who makes it: a partial sum its shard; a slice of the sum the next stage's shard of its rank; shown made by the
+	// step done of the stage that adds it, of the partial sums by their own stage's
+	CHECK(r.makes(0, A(J, 0, 5)) && !r.makes(2, A(J, 0, 5)) && r.makes(3, Sum(J, 0, 5, 2)) && !r.makes(1, Sum(J, 0, 5, 2)));
+	CHECK(r.made_stage(A(J, 0, 5)) == 0 && r.made_stage(Sum(J, 0, 5, 1)) == 1);
+	// who pushes it: a partial sum its shard, a slice of the sum the next stage's shard of its rank; whom to pull it from:
+	// wide, this stage and the shard that makes it
+	CHECK(r.sender(A(J, 1, 5)) == 1 && r.sender(Sum(J, 0, 5, 2)) == 3);
+	auto from = [](const ValueRoles::Sources &x) { return std::make_tuple(x.shards, x.stages, x.coordinators); };
+	using Src = std::tuple<std::vector<int32_t>, std::vector<int32_t>, bool>;
+	CHECK(from(r.sources(A(J, 1, 5), false)) == Src({ 2, 1 }, {}, false) && from(r.sources(A(J, 1, 5), true)) == Src({ 1 }, { 1 }, false));
+	// one all-reduce's values go as one: the sum of the stage making the partial sums, which stands for every shard's
+	CHECK(r.group(A(J, 1, 5, 1)) == Sum(J, 0, 5) && *r.sum_for(A(J, 1, 5, 1)) == Sum(J, 0, 5, 1) &&
+	      r.stands_for(Sum(J, 0, 5, 2)) == (std::vector<ValueName>{ A(J, 0, 5, 2), A(J, 1, 5, 2) }));
+	// its makers make no slice of the sum: nothing is made after a slice of a partial sum
+	CHECK(!r.made_after(A(J, 0, 5, 1)));
+	// a step's input, pushed by the stage before: what it hands on, and the handoff's partial sums
+	CHECK(ValueRoles::step_input(A(J, 0, 5)) && ValueRoles::step_input(Hid(0, 5)) && !ValueRoles::step_input(A(0, 3, 5)) &&
+	      !ValueRoles::step_input(Sum(J, 0, 5, 1)));
+	// how far a node is in a step: the handoff it takes first, then its own all-reduces, the head's last
+	CHECK(ValueRoles::allreduce_position(J) == 0 && ValueRoles::allreduce_position(0) == 1 && ValueRoles::allreduce_position(H) == 256);
+	CHECK(r.of_step_here(A(J, 0, 5)) && !r0.of_step_here(A(J, 0, 5)) && r0.of_step_here(A(0, 1, 5)));
+	// the making order: on stage 0, its own all-reduce, what it hands on, its partial sum of the handoff, its partial
+	// sum of the head; on stage 1, the slice of the handoff's sum it adds before its own first all-reduce
+	CHECK(r0.order(A(0, 0, 5)) < r0.order(Hid(0, 5)) && r0.order(Hid(0, 5)) < r0.order(A(J, 0, 5)) &&
+	      r0.order(A(J, 0, 5)) < r0.order(A(H, 0, 5)) && r0.order(A(H, 0, 5)) < r0.order(A(0, 0, 6)));
+	CHECK(r.order(Sum(J, 0, 5, 1)) < r.order(A(0, 2, 5)) && r.order(Sum(J, 0, 5)) == -1);
+	// taken here: the stage before's partial sums of its handoff, whole or the slice of this node's rank, and the
+	// slices of their sum; not by the stage that makes them, nor the next stage's handoff
+	CHECK(r.taken_here(A(J, 0, 5)) && r.taken_here(A(J, 1, 5, 1)) && !r.taken_here(A(J, 1, 5, 2)) && r.taken_here(Sum(J, 0, 5, 2)));
+	CHECK(!r0.taken_here(A(J, 1, 5)) && !r0.taken_here(Sum(J, 0, 5, 1)) && !r.taken_here(A(J, 3, 5)) && r4.taken_here(A(J, 3, 5)));
+	// lost with a KV cache, and kept with it: its own partial sum of the handoff too
+	CHECK(r.may_be_lost(A(J, 0, 5)) && r0.goes_with_kv_cache(A(J, 0, 5)));
+}

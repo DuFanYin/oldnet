@@ -18,8 +18,9 @@ struct Speeds {
 };
 
 // The time a step of T tokens of a stage of P nodes a layer waits at an all-reduce (AllreduceSpec, model/step/stage_plan.h)
-// on its busiest node, whole or in slices as the protocol sends it (device/network.h, allreduce_ms_as_sent)
-double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T);
+// on its busiest node, whole or in slices as the protocol sends it (device/network.h, allreduce_ms_as_sent; handoff: the
+// next stage adds it, StagePlan::handoff)
+double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff = false);
 
 // The time the device's memory takes to read `bytes` bytes (0 with its bandwidth not said)
 double read_ms(const Speeds &v, uint64_t bytes);

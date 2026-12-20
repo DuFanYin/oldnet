@@ -77,13 +77,22 @@ public:
 	// step i is being computed
 	bool computing(int32_t i) const { return on_ && step_ == i; }
 	// its all-reduces: the one whose partial sums are waited for (-1: none), the one whose partial sums (or their
-	// slice) the compute side is adding (-1: none), how many have their sum (the next one's number)
+	// slice) the compute side is adding (-1: none), how far it is in them: those before this position have their sum
+	// (ValueRoles::allreduce_position: the handoff of the stage before first, then the stage's own by number)
 	int allreduce() const { return allreduce_; }
 	int adding() const { return adding_; }
 	int allreduces_done() const { return allreduces_done_; }
-	// the all-reduce whose partial sums a node takes now: the one waited for, or with none the next by number. The
-	// head's (head_allreduce) is the last of a step whatever their number: it is the next only while waited for
-	int next_allreduce() const { return allreduce_ >= 0 ? allreduce_ : allreduces_done_; }
+	// all-reduce j has its sum here, of the step being computed
+	bool has_sum(uint32_t j) const { return ValueRoles::allreduce_position(j) < allreduces_done_; }
+	// the all-reduce whose partial sums a node takes now: the one waited for, or with none the next: the handoff, on a
+	// stage that takes one, then by number. The head's (head_allreduce) is the last of a step whatever their number: it
+	// is the next only while waited for
+	int next_allreduce() const
+	{
+		if (allreduce_ >= 0)
+			return allreduce_;
+		return allreduces_done_ == 0 && hands_in_ ? handoff_allreduce : std::max(allreduces_done_ - 1, 0);
+	}
 	// of the all-reduce waited for: this node's partial sum of it, its bytes; of them, its own first ones, not added
 	// (Node::partial_out); whether in slices (AllreduceForms::sliced)
 	size_t bytes() const { return bytes_; }
@@ -100,9 +109,12 @@ public:
 	// layout, which it is of too, only with its KV cache forgotten (the step ends).
 	const AllreducePlan &plan() const { return plan_; }
 	// step i's input is here, as Node::schedule takes it: on stage 0 a chunk of the prompt (the request known) or the
-	// token of step i - 1 kept; on the others what the stage before hands on of step i, kept until the step takes it
+	// token of step i - 1 kept; on the others what the stage before hands on of step i, kept until the step takes it, and
+	// on a stage that takes a handoff (ValueRoles::hands_in) the handoff in one of its forms (ValueRoles::handoff_forms)
 	// (being computed, the step has it)
 	bool has_input(int32_t i, const RequestShape &shape, const ValueStore &values, const Layout &layout, int32_t shard) const;
+	// ... the handoff of step i is here, in one of its forms, or none is taken
+	static bool handoff_here(int32_t i, const ValueStore &values, const ValueRoles &r);
 	// What the step being computed waits for at its all-reduce, into out (wanted; the next step's input,
 	// when none is being computed, is the request's: next_input_missing)
 	void missing(const ValueStore &values, std::vector<ValueName> &out) const;
@@ -118,8 +130,9 @@ public:
 	// shards whose partner it is; of any other, its rows' best
 	static size_t head_partial_bytes(int32_t q, const Layout &layout) { return local_argmax_bytes * (1 + layout.head_served(q).size()); }
 
-	// step j.step begins (kept: the values values, which watch nothing then)
-	void begin(const StepJob &j, ValueStore &values);
+	// step j.step begins (kept: the values values, which watch nothing then); hands_in: its stage takes the stage
+	// before's handoff, its first all-reduce
+	void begin(const StepJob &j, bool hands_in, ValueStore &values);
 	// the compute side gives this node's partial sum of all-reduce `allreduce`, of `bytes` bytes, the first `own` its own,
 	// in slices or not: its plan made, for this node on shard `shard` of layout lay (roles r), and watched by `kept`
 	void allreduce_out(int allreduce, size_t bytes, size_t own, bool sliced, const Layout &layout, int32_t shard, const ValueRoles &r,
@@ -137,6 +150,24 @@ public:
 	}
 	// all-reduce `allreduce` has its sum
 	void allreduce_done(int allreduce, ValueStore &values);
+	// The compute side computes the step from now (it began it, or was given an all-reduce's sum or what to add) or
+	// waits from now (it gave a partial sum, or a slice of the sum, or did the step); computed: how long it has
+	// computed it, its waits for the all-reduces taken off (how late a node is: pushing_nodes.h, lateness)
+	void computes_from(uint64_t now)
+	{
+		if (!computing_) {
+			computing_ = true;
+			since_ = now;
+		}
+	}
+	void waits_from(uint64_t now)
+	{
+		if (computing_) {
+			computing_ = false;
+			computed_ += now - since_;
+		}
+	}
+	uint64_t computed() const { return computed_; }
 	// the step is no more computed: done, or its KV cache forgotten
 	void ends(ValueStore &values)
 	{
@@ -160,6 +191,9 @@ private:
 	size_t own_ = 0;
 	bool sliced_ = false;
 	int allreduces_done_ = 0;
+	bool computing_ = false;
+	uint64_t since_ = 0, computed_ = 0;
+	bool hands_in_ = false;
 	std::vector<char> head_rows_;
 };
 

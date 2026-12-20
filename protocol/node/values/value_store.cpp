@@ -59,8 +59,9 @@ void ValueStore::made_here(const ValueName &n, uint64_t now)
 
 // Retain: a value stays until every shard's progress is retention_steps steps (a prompt's chunks: retention_chunks) past
 // it, on every node, on a shard or not, whichever shard it was made or taken on: a value is the request's, of no shard,
-// attempt or KV cache. Of what this node made: each all-reduce's sum, what its stage hands on, and its own latest partial
-// sum (allreduce_done drops it at the next all-reduce's sum: the nodes it went to may still pull pieces of it after this
+// attempt or KV cache. Of what this node made: each all-reduce's sum, what its stage hands on, its partial sums of the
+// handoff (the next stage adds them, and this node never holds their sum), and its own latest other partial sum
+// (allreduce_done drops it at the next all-reduce's sum: the nodes it went to may still pull pieces of it after this
 // node's step is done). What it took goes sooner, once the step it works from is past it (its KV cache's, or with none the
 // start's it takes): the nodes that made it keep it.
 // The head's values of no KV cache go by the last stage's steps alone (drop_head_values).
@@ -111,7 +112,8 @@ void ValueStore::allreduce_done(int32_t step, uint32_t allreduce, int32_t shard,
 {
 	Dropping d(*this);
 	auto of = [&](const ValueName &n) { return n.allreduce == allreduce && n.step == step; };
-	auto own_head = [&](const ValueName &n) { return ValueRoles::head_partial(n) && !last_stage; };
+	// of no all-reduce of its stage's: its partial sums of the head on a stage before the last, its own of the handoff
+	auto own_head = [&](const ValueName &n) { return (ValueRoles::head_partial(n) && !last_stage) || (ValueRoles::handoff_partial(n) && n.at == shard); };
 	for (auto s = steps.begin(); s != steps.end();) {
 		Step &t = s->second;
 		ValueName least;
@@ -150,7 +152,7 @@ void ValueStore::counted_in(const ValueName &n, const Value &v)
 	bytes_ += v.data.size();
 	count++;
 	if ((v.mine || n.kind == v_sum) && n.allreduce != head_allreduce)
-		made_of_[{ n.kind, n.at }]++;
+		made_of_[made_on(n)]++;
 	if (n.kind == v_hidden)
 		hidden.insert(std::lower_bound(hidden.begin(), hidden.end(), n), n);
 	if (!watched.empty() && n.step == watched[0].n.step && n.allreduce == watched[0].n.allreduce)
@@ -168,7 +170,7 @@ void ValueStore::counted_out(const ValueName &n, const Value &v, bool gone)
 	bytes_ -= v.data.size();
 	count--;
 	if ((v.mine || n.kind == v_sum) && n.allreduce != head_allreduce) {
-		auto it = made_of_.find({ n.kind, n.at });
+		auto it = made_of_.find(made_on(n));
 		if (--it->second == 0)
 			made_of_.erase(it);
 	}

@@ -12,8 +12,7 @@ tests are under tests/ (TEST), in the source's tree; one may include any file of
 one. A file named as a test (TEST_NAME) anywhere else is a test out of place.
 
 Pushing's settings (PUSHING_SETTING) are read only by pushing (protocol/node/pushing/), and the settings' own files:
-the rest of the protocol and the runtime know pushing only as Pushes. The readers left are listed
-(PUSHING_SETTING_READ), each with what takes it away.
+the rest of the protocol and the runtime know pushing only as Pushes.
 
 A header field that means one key in one kind of message and another in another (aux, aux2, pos, to, step, flags, T)
 is read and written only by the encode and decode of its kind's type in protocol/msg.h, never by name elsewhere in the
@@ -39,14 +38,10 @@ WIRE = ("protocol", "runtime", "simulator")
 WIRE_OWN = ("protocol/msg.h", "protocol/msg.cpp", "protocol/wire.h")
 WIRE_FIELD = re.compile(r"\.h\.(aux2?|pos|to|step|flags|T)\b")
 
-# pushing's settings, read only under PUSHING_OWN, in the C++ of PUSHING_SETTING_IN; the readers left, and why
-PUSHING_SETTING = re.compile(r"\b(?:set|s)\.(pushing|datagram_copies|parity|trip_ms|trip_mbit)\b")
+# pushing's settings, read only under PUSHING_OWN, in the C++ of PUSHING_SETTING_IN
+PUSHING_SETTING = re.compile(r"\b(?:set|s)\.(pushing|datagram_copies|parity|trip_mbit)\b")
 PUSHING_SETTING_IN = ("protocol", "runtime")
 PUSHING_OWN = ("protocol/node/pushing/", "protocol/settings.")
-PUSHING_SETTING_READ = {
-    # the coordinator takes a token's push for lost after trip_ms: with the WAN's timing
-    "protocol/coordinator/coordinator.cpp",
-}
 
 # a layer (a folder, or a file without its extension) -> the layers it may include besides its own (a folder, or a
 # file of one)
@@ -204,14 +199,12 @@ def wire_fields():
 
 
 def pushing_settings():
-    """Each line of PUSHING_SETTING_IN's C++ outside PUSHING_OWN, PUSHING_SETTING_READ and the tests that reads one of
-    pushing's settings."""
+    """Each line of PUSHING_SETTING_IN's C++ outside PUSHING_OWN and the tests that reads one of pushing's settings."""
     out = []
     for top in PUSHING_SETTING_IN:
         for p in sorted((ROOT / top).rglob("*")):
             src = p.relative_to(ROOT).as_posix()
-            if (p.suffix not in (".h", ".cpp") or not p.is_file() or src.startswith(PUSHING_OWN) or
-                    src in PUSHING_SETTING_READ or TEST.search(src)):
+            if p.suffix not in (".h", ".cpp") or not p.is_file() or src.startswith(PUSHING_OWN) or TEST.search(src):
                 continue
             for k, line in enumerate(p.read_text(errors="replace").split("\n"), 1):
                 if m := PUSHING_SETTING.search(line):

@@ -14,7 +14,7 @@ bool PeerArrivals::passed(int x, const ValueName &n, const Directory &directory,
 
 bool PeerArrivals::shows_made(const ValueName &n, const Directory &directory, const ValueRoles &r) const
 {
-	if (ValueRoles::of_allreduce(n) && n.step == told_step_ && n.allreduce < told_allreduces_)
+	if (ValueRoles::of_allreduce(n) && n.step == told_step_ && ValueRoles::allreduce_position(n.allreduce) < told_allreduces_)
 		return true;
 	for (const auto &[x, by] : made_by_)
 		if (passed(x, n, directory, r))

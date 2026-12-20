@@ -40,7 +40,7 @@ TEST(give_by_piece)
 		b.n->message(++b.t, std::move(p));
 	b.io.give_sums(*b.n, ++b.t);
 	const ValueName s{ v_sum, 0, 0, 0 };
-	CHECK(c.values().has(s) && c.values().has(a1) && c.computing().allreduces_done() == 1);
+	CHECK(c.values().has(s) && c.values().has(a1) && c.computing().has_sum(0) && !c.computing().has_sum(1));
 	b.io.out.clear();
 	b.t += S;
 	b.n->message(b.t, pull_from({ these }, 0, 0));

@@ -37,26 +37,27 @@ TEST(layout)
 	CHECK(layout.head_served(8) == (std::vector<int>{ 0, 1, 2, 3 }) && layout.head_served(9) == (std::vector<int>{ 4, 5, 6, 7 }) &&
 	      layout.head_served(10).empty() && layout.head_served(1).empty());
 	CHECK(layout.head_serves(9, 6) && !layout.head_serves(8, 6) && !layout.head_serves(6, 9) && !layout.head_serves(9, 10));
-	// the shards a shard exchanges values with: its stage's, the same rank's of the stages before and after (stage 0
-	// is next to the last), and the head's: its stage's partner (here the same rank's of the next stage, or another),
-	// or the shards of the stages it is the partner of
-	CHECK(layout.neighbour_shards(5) == (std::vector<int>{ 1, 4, 5, 6, 7, 9 }));
-	CHECK(layout.neighbour_shards(10) == (std::vector<int>{ 2, 6, 8, 9, 10, 11 }));
-	CHECK(layout.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3, 5, 8, 9 }) && !layout.neighbours(1, 6) && !layout.neighbours(1, 10));
-	CHECK(layout.neighbour_shards(8) == (std::vector<int>{ 0, 1, 2, 3, 4, 8, 9, 10, 11 }));
+	// the shards a shard exchanges values with: its stage's, every shard of the stages before and after (the handoff;
+	// stage 0 is next to the last by the tokens, of the same rank), and the head's: its stage's partner (here of the next
+	// stage, or another), or the shards of the stages it is the partner of
+	CHECK(layout.neighbour_shards(5) == (std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }));
+	CHECK(layout.neighbour_shards(10) == (std::vector<int>{ 2, 4, 5, 6, 7, 8, 9, 10, 11 }));
+	CHECK(layout.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }) && layout.neighbours(1, 6) && !layout.neighbours(1, 10));
+	CHECK(layout.neighbour_shards(8) == (std::vector<int>{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }));
 	CHECK(layout.neighbour_shards(9) == (std::vector<int>{ 1, 4, 5, 6, 7, 8, 9, 10, 11 }));
-	// stages over ranks: a partner of several stages, every shard's neighbours as few whatever the network
+	// stages over ranks: a partner of several stages, every shard's neighbours as few whatever the network: three stages'
+	// shards, the same rank's across the ring's ends, the partner or the shards it is the partner of
 	const Layout tall = ring_layout(7, 2, 14, 1);
 	CHECK(tall.head_served(12) == (std::vector<int>{ 0, 1, 4, 5, 8, 9 }) && tall.head_served(13) == (std::vector<int>{ 2, 3, 6, 7, 10, 11 }));
 	for (int q = 0; q < tall.S; q++)
-		CHECK(tall.neighbour_shards(q).size() <= (size_t)(tall.last_stage(q) ? 2 + 2 + 6 : 2 + 2 + 1));
+		CHECK(tall.neighbour_shards(q).size() <= (size_t)(tall.last_stage(q) ? 2 + 2 + 1 + 6 : 2 + 2 + 2 + 1));
 	for (int a = 0; a < layout.S; a++)
 		for (int b = 0; b < layout.S; b++) {
 			const std::vector<int> na = layout.neighbour_shards(a);
 			CHECK(layout.neighbours(a, b) == (std::find(na.begin(), na.end(), b) != na.end()) && layout.neighbours(a, b) == layout.neighbours(b, a));
 		}
 	CHECK(!layout.neighbours(-1, 0) && !layout.neighbours(0, 12));
-	const Layout two = ring_layout(2, 2, 8, 2);	// two stages: before and after are one; stage 0's partner, rank 0's
-	CHECK(two.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3 }) && two.neighbour_shards(3) == (std::vector<int>{ 1, 2, 3 }) &&
-	      two.neighbours(0, 2) && !two.neighbours(0, 3));
+	const Layout two = ring_layout(2, 2, 8, 2);	// two stages: before and after are one, every shard of it
+	CHECK(two.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3 }) && two.neighbour_shards(3) == (std::vector<int>{ 0, 1, 2, 3 }) &&
+	      two.neighbours(0, 2) && two.neighbours(0, 3));
 }

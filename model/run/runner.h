@@ -38,7 +38,8 @@ struct CpuTurn {
 // One step of T <= ubatch tokens of one sequence through this node's layers.
 struct StepInput {
 	const int32_t *tokens = nullptr;	// the T token ids: needed with the embeddings or the PLE layer
-	const float *hidden = nullptr;		// [n_embd, hc, T] from the node before; null on the first node
+	const float *hidden = nullptr;		// from the node before (handed_floats x T: with a handoff, what it hands
+						// on but the sum); null on the first node
 	int T = 0;
 	bool all_positions = false;		// the last layer's node: the head's input of every position, else
 						// of the last one
@@ -68,7 +69,8 @@ struct StepTimes {
 };
 
 struct StepOutput {
-	std::vector<float> hidden;		// [n_embd, hc, T] for the next node, unless the head's input was made
+	std::vector<float> hidden;		// for the next node (handed_floats x T, given at once with a handoff:
+						// Communicator::hand_on), unless the head's input was made
 	std::vector<float> head_input;		// [n_embd, 1 or T] on the last layer's node (head_input_graph),
 						// which every node's rows of the head take (Runner::head)
 	bool left = false;			// the exchange said to leave the step, or a table's rows
@@ -83,19 +85,31 @@ struct StepOutput {
 // to be left (the KV cache it was computed on is given up). A step may yield in sum: another thread may run another
 // state's step on the same Runner meanwhile (the caller's lock, given up in sum and taken again before it returns).
 // finish follows sum, the step's own again: work done there is padded as the rest of the step's.
+// The handoff (StagePlan::handoff, handed_in) is an all-reduce across two stages. A stage before the last hands on what
+// the next stage's combine takes besides the sum as soon as it is made (hand_on: Subgraph::gives_handed), then gives
+// its partial sum and waits for nothing (give): the step ends. The next stage's step waits for its sum first, giving
+// nothing of its own (handed_sum, as sum waits; then finish(handoff_number)).
 struct Communicator {
 	virtual ~Communicator() = default;
 	// partial: the all-reduce's partial sum x T in, own of them its own share; the value out (AllreduceSpec::value x
 	// T: the shares in rank order, each T x own / T, then the rest)
 	virtual bool sum(uint32_t number, std::vector<float> &partial, size_t own) = 0;
 	virtual bool finish(uint32_t, std::vector<float> &) { return true; }
+	// handed: the residual streams [n_embd, hc, T], then the FFN's inject [hc, T] (handed_floats x T)
+	virtual void hand_on(const std::vector<float> &handed) = 0;
+	virtual void give(std::vector<float> &&partial) = 0;	// the handoff's partial sum x T
+	// sum: the value in its size (StagePlan::handed_in, value x T), the sum out
+	virtual bool handed_sum(std::vector<float> &sum) = 0;
 };
+// The handoff's number among a step's all-reduces (finish): above a stage's own (Subgraph::ar_number) and below the
+// head's, as the protocol numbers them (protocol/msg.h, handoff_allreduce)
+constexpr uint32_t handoff_number = 254;
 
 // The metadata of a graph as the Runner builds it (its scratch's)
 size_t graph_meta_bytes();
 
 // What a step tells as it goes, for checking with one KV cache (model-check): after its router's choice each token's
-// experts [n_used, T] of layer il, after its last graph the hidden state it ended with
+// experts [n_used, T] of layer il, after its last graph what it hands on (StepOutput::hidden)
 struct StepWatch {
 	virtual void routed(int /*il*/, const std::vector<int32_t> & /*experts*/) {}
 	virtual void ended(const std::vector<float> & /*hidden*/) {}
@@ -185,6 +199,7 @@ private:
 	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
 	StagePlan plan_;
+	bool handoff_ = true;		// what plan_ was made with (ModelShard::handoff)
 	// The step's time (StepTimes) and its device's (pad): a step begins, a graph is computed, the CPU is let go
 	// and taken again (Suspension), the step ends; work outside steps (StepClock)
 	struct StepClock;

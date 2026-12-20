@@ -30,7 +30,7 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, 
 	const Hparams hl = model_shard(hp, ShardSpec{ 0, -1, 0, -1, P, 0, c.splits }).shard_hparams;
 	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as the
 	// plan of all the layers has them, and what a chunk step of each layer waits at them
-	const StagePlan plan = stage_plan(hp, P, c.splits, 0, hp.n_layer - 1);
+	const StagePlan plan = stage_plan(hp, P, c.splits, 0, hp.n_layer - 1, true);
 	bool seen[(int)SubgraphKind::last] = {};
 	for (const Subgraph &p : plan.subgraphs) {
 		if (!p.ar || seen[(int)p.kind])
@@ -43,7 +43,8 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, 
 		if (p.kind == SubgraphKind::mixer)
 			c.sum_token = b;
 	}
-	c.hand_token = (uint64_t)hp.n_embd * hp.hc * sizeof(float);
+	c.hand_token = (uint64_t)handed_floats(hp, P) * sizeof(float);
+	c.handoff_token = P > 1 ? (uint64_t)hp.n_embd * sizeof(float) : 0;
 	c.embd_token = (uint64_t)hp.n_embd * sizeof(float);
 	c.graph_meta = graph_meta_bytes();
 	c.layer.assign(hp.n_layer, {});

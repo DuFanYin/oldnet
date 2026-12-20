@@ -64,27 +64,34 @@ static uint64_t renewed_ns(const Settings &set)
 	return 5 * ms_ns(set.poll_ms) / 2;
 }
 
-// How late this node is: how much later than another node of its shard it did the step that node last told it did, of
-// each whose record is renewed and says able to progress: by when it did that step itself, or, not done yet, by now. A
-// record tells when its node did its step (RequestStatus::done_ago_ms) and a node keeps when it did its last steps
-// (KvCacheState::done_at), so the two times are of one step: nodes that go together differ by the moments between one's
-// doing it and the other's, a slow one by what it is slower, though it makes that up each step while its stage waits
-// for the next and is never a step behind. A node a step or more ahead of the told step is not late on it. Measured when
-// the node tells its neighbours, and told (for_pushing_now): every node, this one too, orders a shard's nodes by what
-// their latest records say, so that the groups change for all at once.
+// How late this node is: how much longer than another node of its shard its compute side took on the step that node
+// last told it did (the record says how long), of each whose record is renewed and says able to progress; a step it
+// has not done yet, by its last if the two are alike (both a prompt's chunks, or both decode steps). Its compute side's
+// time, its waits for the all-reduces taken off (StepComputation::computed): what makes its pushes late of itself. Not
+// when it did a step: a node gets its input when its group's chain brings it (each group's nodes take the stage
+// before's handoff from the same group, the token around the pipeline back to stage 0), and a node that sends more,
+// whose group is later down the chain, did its steps later though it is no slower; its place taken by another, that one
+// would send as much and be as late, and the groups would change back and forth. A slow node is slow on every step,
+// and makes it up each step while its stage waits for the next (a count of steps cannot tell it). Measured when the
+// node tells its neighbours, and told (for_pushing_now): every node, this one too, orders a shard's nodes by what their
+// latest records say, so that the groups change for all at once.
 int32_t lateness(const NodeRequest &c, const NodeContext &node)
 {
 	if (!c.kv_cache().held() || node.shard < 0)
 		return 0;
 	const uint64_t now = node.now();
+	const int32_t done = c.kv_cache().done(), M = c.shape().M();
+	auto alike = [&](int32_t i, int32_t j) { return M < 0 || (i < M) == (j < M); };
 	uint64_t late = 0;
 	for (int y : node.directory.ready_on(node.shard)) {
 		const PeerStatus *p = record_of(c, y, node);
-		if (!p || !p->can_progress || now - p->at > renewed_ns(node.set) || p->done < 0 || !p->done_at)
+		if (!p || !p->can_progress || now - p->at > renewed_ns(node.set) || p->done < 0 || p->took_ms < 0)
 			continue;
-		const uint64_t mine = c.kv_cache().done() >= p->done ? c.kv_cache().done_at(p->done) : now;
-		if (mine > p->done_at)
-			late = std::max(late, mine - p->done_at);
+		const std::optional<uint64_t> mine = done >= p->done ? c.kv_cache().took(p->done)
+						     : alike(done, p->done) ? c.kv_cache().took(done) : std::nullopt;
+		const uint64_t theirs = ms_ns(p->took_ms);
+		if (mine && *mine > theirs)
+			late = std::max(late, *mine - theirs);
 	}
 	return (int32_t)std::min<uint64_t>(late / 1000000, catching_said - 1);
 }
@@ -103,9 +110,9 @@ int32_t TensorParallelGroups::shard_of(int x) const
 
 // Shard q's nodes that are ready there, in order. A candidate: this node, if it can progress; another, if its record
 // says able to progress and is renewed, or, at an attempt's start before its record of it came, if it is alive.
-// Behind, while one of the candidates is neither: catching up (catching_up), or later than the least late of those
-// not catching up by more than missing_timeout_ms (lateness, as each said): what it pushes would come later than its
-// takers wait.
+// Behind, while one of the candidates is neither: catching up (catching_up), or slower than the least late of those
+// not catching up by more than missing_timeout_ms (lateness, as each said: its compute side's time on a step): what it
+// pushes would come later than its takers wait, whoever took its place.
 const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 {
 	auto [it, fresh] = orders.try_emplace(q);
@@ -175,7 +182,9 @@ std::vector<int> TensorParallelGroups::pool(int32_t q)
 
 // Of an all-reduce, its partial sums whole and their slices, and the slices of its sum: within the groups, the
 // group's node of the making shard to the taking shard's node of the same group (and of the next group, a datagram's
-// copy). Its sum whole: to a hot standby, from its shard's node in group (its place mod m). Anything else: from shard
+// copy); a taker is in a group by its own stage's complete groups (at the handoff the making shard's stage is the one
+// before, whose nodes know the groups of the stage after by their records: every shard of it is a neighbour, Layout::
+// neighbour_shards). Its sum whole: to a hot standby, from its shard's node in group (its place mod m). Anything else: from shard
 // to shard by place (the i-th taker from the (i mod n)-th of the giving shard's pool). Only to a node that takes it
 // (ValueRoles::taken_here, seen from its shard; a token only to stage 0), never from a node of the taker's own shard
 // but the sum whole.
@@ -193,7 +202,7 @@ std::vector<int> TensorParallelGroups::sources(const ValueName &n, int y)
 		how = ValueRoles::head_partial(n) && !l.last_stage(n.at) ? How::shards : How::group;
 		break;
 	case v_sum:
-		qx = n.slice ? l.shard(n.at, ValueRoles::slice_rank(n)) : qy;
+		qx = n.slice ? ValueRoles(l, qy).sender(n) : qy;
 		how = n.slice ? How::group : How::standby;
 		break;
 	case v_hidden:
@@ -214,7 +223,7 @@ std::vector<int> TensorParallelGroups::sources(const ValueName &n, int y)
 	const int b = (int)(at - nodes.begin());
 	std::vector<int> from = pool(qx);
 	if (how != How::shards) {
-		const int m = complete(l.stage(qx));
+		const int m = complete(l.stage(qy));
 		if (m == 0 || (how == How::group ? b >= m : b < m))
 			return {};
 	}
@@ -265,14 +274,17 @@ bool TensorParallelGroups::one_datagram(const ValueName &n) const
 	return n.kind == v_sum && !n.slice && c.computing().bytes() <= datagram_max;
 }
 
-// A partial sum or a slice of the sum, to the stage; the sum whole, to the shard; the head's partial sum of a stage
-// before the last, to its stage's partner (Layout::head_from); what the stage hands on, to the nodes of this rank in
-// the next stage; the last stage's input to the head, to each stage this shard is the partner of.
+// A partial sum or a slice of the sum, to the stage (of the handoff, to the next stage); the sum whole, to the shard;
+// the head's partial sum of a stage before the last, to its stage's partner (Layout::head_from); what the stage hands
+// on, to the nodes of this rank in the next stage; the last stage's input to the head, to each stage this shard is the
+// partner of.
 Route route(const ValueName &n, const Layout &layout, int32_t here)
 {
 	const int g = layout.stage(here), k = layout.rank(here);
 	if (ValueRoles::head_partial(n) && !layout.last_stage(here))
 		return Route{ true, { layout.head_from(g) } };
+	if (ValueRoles::handoff_partial(n))
+		return Route{ false, { g + 1 } };
 	if (n.kind == v_sum && !n.slice)
 		return Route{ true, { here } };
 	if (n.kind == v_hidden && g == layout.G - 1) {

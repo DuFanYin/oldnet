@@ -20,7 +20,7 @@ namespace simulator {
 namespace {
 // what a node holds of a request: shard q's partial sums of step i, what stage g hands on after step i,
 // the token of step i, the request, shard q's partial sum of the head of step i (q of a stage before the last)
-enum class Kind { part, hid, tok, req, head };
+enum class Kind { part, hid, tok, req, head, handoff };
 using Item = std::tuple<Kind, int, int32_t>;
 }
 
@@ -157,7 +157,12 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				locations[{ Kind::hid, n.at, n.step }].push_back(x);
 			else if (n.kind == v_partial && n.allreduce == head_allreduce && !layout.last_stage(n.at))	// the head's, of
 				locations[{ Kind::head, n.at, n.step }].push_back(x);						// another stage
-			else if (n.kind == v_partial) {
+			else if (n.kind == v_partial && n.allreduce == handoff_allreduce)	// the handoff's, apart from the
+				locations[{ Kind::handoff, n.at, n.step }].push_back(x);	// stage's own all-reduces
+			else if (n.kind == v_sum && n.allreduce == handoff_allreduce) {	// stands for every shard's partial sum of it
+				for (int kk = 0; kk < layout.P; kk++)
+					locations[{ Kind::handoff, layout.shard(n.at, kk), n.step }].push_back(x);
+			} else if (n.kind == v_partial) {
 				partials[{ n.at, n.step }].insert(n.allreduce);
 				if (n.allreduce == head_allreduce)	// a partner's: made of the shards' whose partner it is
 					for (int q : layout.head_served(n.at))
@@ -231,8 +236,11 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 					if (q < 0 || layout.stage(q) != g || done[x] != i - 1)
 						continue;
 					bool in;
-					if (g > 0)
+					if (g > 0) {	// what the stage before hands on, and its handoff: every shard's partial sum of it
 						in = has(x, { Kind::hid, g - 1, i });
+						for (int kk = 0; kk < layout.P && in && sim.hands_in(g); kk++)
+							in = has(x, { Kind::handoff, layout.shard(g - 1, kk), i });
+					}
 					else if (i < M)
 						in = has(x, { Kind::req, 0, 0 }) || coordinator_reached(x);
 					else
@@ -280,6 +288,8 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 					done[x] = i;
 					changed = true;
 					give(x, { Kind::part, on(x), i });
+					if (sim.hands_off(g))
+						give(x, { Kind::handoff, on(x), i });
 					if (!layout.last_stage(on(x)))
 						give(x, { Kind::hid, g, i });
 					else if (steps.final(i))
@@ -361,17 +371,27 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// whole within its tensor-parallel group, or in slices (device::allreduce_in_slices, of what is added after a node's own
 	// bytes): then a slice of each other rank's partial sum and each other slice of the sum, its own bytes before it; a
 	// value of one datagram datagram_copies times. (A hot standby takes each sum whole instead, one partial sum's
-	// bytes: less.)
+	// bytes: less.) With a handoff (SimulationEnvironment::hands_in), the stage before's partial sums of it besides, from
+	// each of its ranks (all added: no own bytes), or in slices the slice of this node's rank of each and each other
+	// slice of the sum.
 	const int ar = sim.n_allreduces(layout.shard(layout.G - 1, 0), true);
+	const bool handoff = sim.hands_in(layout.G - 1);	// every stage after the first takes one, then
 	auto partial = [&](int T) { return (double)host.model.partial_bytes * T; };
 	auto own = [&](int T) { return (double)std::min(host.model.own_bytes, host.model.partial_bytes) * T; };
 	auto slice = [&](int T) { return (partial(T) - own(T)) / layout.P; };
-	auto input = [&](int T) { return (double)host.model.hidden_bytes * T; };
-	auto sliced = [&](int T) { return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, (size_t)partial(T), (size_t)own(T)); };
+	auto input = [&](int T) { return (double)sim.handed_bytes() * T; };
+	auto sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)partial(T), (size_t)own(T)); };
+	auto handoff_sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)partial(T), 0, true); };
 	auto copied = [&](double b) { return (b <= link.datagram_max ? std::max(1, s.datagram_copies) : 1) * b; };
+	auto handoff_in = [&](int T) {
+		if (!handoff)
+			return 0.0;
+		const double a = partial(T) / layout.P;
+		return handoff_sliced(T) ? layout.P * copied(a) + (layout.P - 1) * copied(a) : layout.P * copied(partial(T));
+	};
 	auto values = [&](int T) {
 		const double a = slice(T), sum = own(T) + a;
-		return input(T) + ar * (layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T)));
+		return input(T) + ar * (layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T))) + handoff_in(T);
 	};
 	// pulls: a step's values that did not come (their push lost, or sent while a node had failed or cut off). Of
 	// each, after its push's time, nothing come: it is asked about after its wait (missing_timeout_ms for an all-reduce's
@@ -386,7 +406,8 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	auto pulls = [&](int T) {
 		const uint64_t q = ms_ns(s.missing_timeout_ms);
 		const uint64_t a = sliced(T) ? pull(q, slice(T)) + pull(q, own(T) + slice(T)) : pull(q, partial(T));
-		return ar * a + pull(ms_ns(s.ask_after_ms), input(T)) +
+		const uint64_t h = !handoff ? 0 : handoff_sliced(T) ? 2 * pull(q, partial(T) / layout.P) : pull(q, partial(T));
+		return ar * a + h + pull(ms_ns(s.ask_after_ms), input(T)) +
 		       (layout.G > 1 ? pull(q, 8) + pull(0, (double)host.model.head_in_bytes) + pull(q, 8.0 * (1 + layout.P * served)) : 0);
 	};
 	// step: its stretches of compute (SimulationEnvironment::stretch_ns), the head's all-reduce's included, on the slowest node, after a step
@@ -414,11 +435,16 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// what a node pushes in a step of T tokens, bytes, at most: its partial sums to its group's node of each other rank,
 	// or in slices a slice to each of them and its slice of the sum, its own bytes before it (a value of one datagram
 	// datagram_copies times, at most from this node: its shard's only node in groups); each sum whole to its shard's hot standbys; what the stage hands on to each
-	// node of the next stage's shard (the one node of its shard in a group)
+	// node of the next stage's shard (the one node of its shard in a group); with a handoff, its partial sum of it to
+	// the next stage's node of each rank (or a slice to each), and the slice of the stage before's sum it adds to its
+	// group's node of each other rank, and the sum whole to its shard's hot standbys
 	auto pushes = [&](int T) {
-		const double a = slice(T), sum = own(T) + a;
+		const double a = slice(T), sum = own(T) + a, h = partial(T) / layout.P;
+		const double hs = !handoff ? 0
+				  : handoff_sliced(T) ? layout.P * copied(h) + (layout.P - 1) * copied(h)
+						      : layout.P * copied(partial(T));
 		return ar * ((layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T))) + (per_shard - 1) * copied(partial(T))) +
-		       input(T) * per_shard;
+		       hs + (handoff ? (per_shard - 1) * copied(partial(T)) : 0) + input(T) * per_shard;
 	};
 	// a step's compute waits behind the high work its core is charged meanwhile (device/core.h), at most: every datagram of
 	// its values in, every one it pushes out, and the node's ticks for as long as it computes
@@ -428,8 +454,9 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	};
 	auto step = [&](int T) {
 		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + core_of(T) + (uint64_t)(requests - 1) * core_of(Tm) + t.snapshot +
-			     rows(T) + head + cross(values(T), per_stage) + (ar + 1) * ms_ns(host.model.cb_ms) +
-			     (sliced(T) ? ar * (cross(0, 1) + ms_ns(host.model.cb_ms)) : 0);
+			     rows(T) + head + cross(values(T), per_stage) + (ar + 1 + handoff) * ms_ns(host.model.cb_ms) +
+			     (sliced(T) ? ar * (cross(0, 1) + ms_ns(host.model.cb_ms)) : 0) +
+			     (handoff && handoff_sliced(T) ? cross(0, 1) + ms_ns(host.model.cb_ms) : 0);
 		return x + (net.cfg.loss > 0 || net.cfg.late > 0 ? pulls(T) : 0);
 	};
 	t.pulls = pulls(Tm);

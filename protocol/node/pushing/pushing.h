@@ -36,6 +36,7 @@ public:
 	// (repair_coming); whose link up is busy pushing; whether a sum comes here whole (a hot standby); pulled weighs the
 	// evidence for pushing to the late
 	int missed(uint32_t request_id, const ValueName &t) const override;
+	std::vector<int> pushed_by(uint32_t request_id, const ValueName &t) const override;
 	bool repair_coming(uint32_t request_id, const ValueName &t, const IncomingValue &k) const override;
 	bool busy(uint32_t request_id, int x) const override;
 	bool sum_comes(uint32_t request_id, const ValueName &s) const override;

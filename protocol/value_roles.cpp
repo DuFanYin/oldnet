@@ -9,8 +9,8 @@
 
 namespace protocol {
 
-// A partial sum: its shard's nodes. A slice of the sum: the nodes of the shard of its rank. What a stage hands on: the
-// stage's. A token: the last stage's.
+// A partial sum: its shard's nodes. A slice of the sum: the nodes of its adding stage's shard of its rank. What a stage
+// hands on: the stage's. A token: the last stage's.
 bool ValueRoles::makes(int32_t q, const ValueName &n) const
 {
 	if (q < 0)
@@ -19,7 +19,8 @@ bool ValueRoles::makes(int32_t q, const ValueName &n) const
 	case v_partial:
 		return q == n.at;
 	case v_sum:
-		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G && q == layout.shard(n.at, slice_rank(n));
+		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && adding_stage(n) < layout.G &&
+		       q == layout.shard(adding_stage(n), slice_rank(n));
 	case v_hidden:
 		return layout.stage(q) == n.at;
 	case v_token:
@@ -29,13 +30,15 @@ bool ValueRoles::makes(int32_t q, const ValueName &n) const
 	}
 }
 
-// A partial sum: the stage whose all-reduce it is of. A sum, what a stage hands on: that stage. A token: the last stage.
+// A partial sum: the stage whose all-reduce it is of. A sum: the stage that adds it. What a stage hands on: that stage. A
+// token: the last stage.
 int32_t ValueRoles::made_stage(const ValueName &n) const
 {
 	switch (n.kind) {
 	case v_partial:
 		return sum_stage(n);
 	case v_sum:
+		return adding_stage(n);
 	case v_hidden:
 		return n.at;
 	case v_token:
@@ -47,7 +50,7 @@ int32_t ValueRoles::made_stage(const ValueName &n) const
 
 std::optional<ValueName> ValueRoles::made_after(const ValueName &n) const
 {
-	if (n.kind != v_partial || !n.slice || n.at < 0 || n.at >= layout.S)
+	if (n.kind != v_partial || !n.slice || n.at < 0 || n.at >= layout.S || n.allreduce == handoff_allreduce)	// the next stage adds it
 		return std::nullopt;
 	return slice(ValueName{ v_sum, n.allreduce, layout.stage(n.at), n.step }, layout.rank(n.at));
 }
@@ -59,15 +62,15 @@ std::optional<ValueName> ValueRoles::made_by_node_pulling(const ValueName &p) co
 	return head_input_of(p.step);
 }
 
-// A partial sum's shard; a slice of the sum's rank's; what a stage hands on, the shard of this node's rank of that stage
-// (the head's input: this node's stage's partner). None of a token or a sum whole.
+// A partial sum's shard; a slice of the sum, its adding stage's shard of its rank; what a stage hands on, the shard of this
+// node's rank of that stage (the head's input: this node's stage's partner). None of a token or a sum whole.
 int32_t ValueRoles::sender(const ValueName &n) const
 {
 	switch (n.kind) {
 	case v_partial:
 		return n.at;
 	case v_sum:
-		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && n.at < layout.G ? layout.shard(n.at, slice_rank(n)) : -1;
+		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && adding_stage(n) < layout.G ? layout.shard(adding_stage(n), slice_rank(n)) : -1;
 	case v_hidden:
 		if (head_input(n))
 			return layout.head_from(layout.stage(here));
@@ -87,8 +90,22 @@ int32_t ValueRoles::input_of_step(const ValueName &n) const
 	return handed_in(n.step) == n ? n.step : -1;
 }
 
+std::vector<std::vector<ValueName>> ValueRoles::handoff_forms(int32_t i) const
+{
+	std::vector<std::vector<ValueName>> out;
+	if (!hands_in())
+		return out;
+	const int g = layout.stage(here) - 1;
+	const uint8_t mine = (uint8_t)(layout.rank(here) + 1);
+	out.push_back({ ValueName{ v_sum, handoff_allreduce, g, i } });
+	out.push_back({ ValueName{ v_sum, handoff_allreduce, g, i, mine } });
+	for (uint8_t slice : { (uint8_t)0, mine })
+		out.push_back(stands_for(ValueName{ v_sum, handoff_allreduce, g, i, slice }));
+	return out;
+}
+
 // This shard, or this stage (wide); and of a partial sum or a sum, the shard that pushes it here, first (of the head's
-// partial sum of a shard of another stage, wide too: only that shard's nodes make it); of what a stage hands on, the
+// partial sum and the handoff's, wide too: only that shard's nodes make it); of what a stage hands on, the
 // shard that pushes it here, or wide the stage that makes it; of a token, the last stage's shard of this node's rank,
 // or wide the last stage
 ValueRoles::Sources ValueRoles::sources(const ValueName &n, bool wide) const
@@ -102,7 +119,7 @@ ValueRoles::Sources ValueRoles::sources(const ValueName &n, bool wide) const
 	switch (n.kind) {
 	case v_partial:
 	case v_sum:
-		if ((!wide || head_partial(n)) && from >= 0)
+		if ((!wide || head_partial(n) || handoff_partial(n)) && from >= 0)
 			s.shards.push_back(from);
 		break;
 	case v_hidden:
@@ -169,11 +186,13 @@ std::vector<ValueName> ValueRoles::gathers(int32_t step) const
 	return out;
 }
 
-// By step; in a step by all-reduce, its partial sum (or its slices) before the slice of the sum its shard makes; what
-// its stage hands on after the step's all-reduces, and on a stage before the last its partial sum of the head after
-// that (made of the last stage's input, after the step); the last stage's input to the head before its partial sum of
-// the head, after its other all-reduces. Out of it: a token (it goes by its own way), a sum whole (pushed only to a
-// hot standby, which takes nothing else of its stage's), a checkpoint.
+// By step; in a step by all-reduce in the order the step passes them (allreduce_position), its partial sum (or its
+// slices) before the slice of the sum its shard makes: so the slice of the handoff's sum the stage after adds first.
+// What its stage hands on after the step's own all-reduces, then its partial sum of the handoff (made after it), and on
+// a stage before the last its partial sum of the head after that (made of the last stage's input, after the step); the
+// last stage's input to the head before its partial sum of the head, after its other all-reduces. Out of it: a token
+// (it goes by its own way), a sum whole (pushed only to a hot standby, which takes nothing else of its stage's), a
+// checkpoint.
 int64_t ValueRoles::order(const ValueName &n) const
 {
 	const int64_t s = (int64_t)n.step << 10;
@@ -181,11 +200,13 @@ int64_t ValueRoles::order(const ValueName &n) const
 	case v_partial:
 		if (head_partial(n) && n.at >= 0 && n.at < layout.S && !layout.last_stage(n.at))
 			return s | 1023;
-		return allreduce_order(n.step, n.allreduce);
+		if (handoff_partial(n))
+			return s | 1022;
+		return allreduce_order(n.step, allreduce_position(n.allreduce));
 	case v_sum:
-		return n.slice ? allreduce_order(n.step, n.allreduce) | 1 : -1;
+		return n.slice ? allreduce_order(n.step, allreduce_position(n.allreduce)) | 1 : -1;
 	case v_hidden:
-		return s | (n.at == layout.G - 1 ? (head_allreduce << 1) - 1 : 1022);
+		return n.at == layout.G - 1 ? allreduce_order(n.step, allreduce_position(head_allreduce)) - 1 : s | 1021;
 	default:
 		return -1;
 	}
@@ -204,9 +225,9 @@ bool ValueRoles::may_be_lost(const ValueName &n) const
 }
 
 // What the stage before hands on (and before the last stage, the last stage's input to the head); the other shards'
-// partial sums of its stage's all-reduces (its own partial sum it computes itself: its KV cache comes of it), or their
-// slices of this node's rank, and at the last stage the head's of the shards whose partner it is; their sum, or its
-// slices. Every node takes the tokens.
+// partial sums of the all-reduces its stage adds (its own partial sum it computes itself: its KV cache comes of it), or
+// their slices of this node's rank, and at the last stage the head's of the shards whose partner it is; their sum, or
+// its slices. Every node takes the tokens.
 bool ValueRoles::taken_here(const ValueName &n) const
 {
 	const int g = layout.stage(here);
@@ -214,10 +235,10 @@ bool ValueRoles::taken_here(const ValueName &n) const
 	case v_hidden:
 		return head_input(n) || handed_in(n.step) == n;
 	case v_partial:
-		return n.at >= 0 && n.at < layout.S && sum_stage(n) == g && n.at != here && whole_or_rank_here(n) &&
+		return n.at >= 0 && n.at < layout.S && adding_stage(n) == g && n.at != here && whole_or_rank_here(n) &&
 		       !(head_partial(n) && !layout.last_stage(n.at) && !layout.head_serves(here, n.at));
 	case v_sum:
-		return n.at == g && n.slice <= layout.P;
+		return adding_stage(n) == g && n.slice <= layout.P;
 	case v_token:
 		return true;
 	default:
@@ -226,13 +247,21 @@ bool ValueRoles::taken_here(const ValueName &n) const
 }
 
 // By the bytes the compute side tells of stage g's all-reduce j, a token's, T times
+std::optional<AllreduceBytes> AllreduceForms::bytes_of(int g, uint32_t j) const
+{
+	if (j == handoff_allreduce) {
+		const AllreduceBytes a = cmp.handoff_bytes(g);
+		return a.own + a.added > 0 ? std::optional<AllreduceBytes>(a) : std::nullopt;
+	}
+	const std::vector<AllreduceBytes> &b = cmp.allreduce_bytes(g);
+	return j < b.size() ? std::optional<AllreduceBytes>(b[j]) : std::nullopt;
+}
+
 bool AllreduceForms::sliced(int g, uint32_t j, int T) const
 {
-	const std::vector<AllreduceBytes> &b = cmp.allreduce_bytes(g);
-	if (j >= b.size())
-		return false;
-	const AllreduceBytes &a = b[j];
-	return device::allreduce_in_slices(link.spec(), set.delivery(), layout.P, (a.own + a.added) * (size_t)T, a.own * (size_t)T);
+	const std::optional<AllreduceBytes> a = bytes_of(g, j);
+	return a && device::allreduce_in_slices(link, set.delivery(), layout.P, (a->own + a->added) * (size_t)T, a->own * (size_t)T,
+						j == handoff_allreduce);
 }
 
 }	// namespace protocol

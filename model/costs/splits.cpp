@@ -6,10 +6,10 @@
 
 namespace model {
 
-double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T)
+double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff)
 {
 	return device::allreduce_ms_as_sent(v.net, v.delivery, P, (size_t)a.partial() * sizeof(float) * T,
-					    (size_t)a.own * sizeof(float) * T);
+					    (size_t)a.own * sizeof(float) * T, handoff);
 }
 
 double read_ms(const Speeds &v, uint64_t bytes)
@@ -26,7 +26,7 @@ Splits choose_splits(const GgufModel &g, int P, const Speeds &v)
 	// what a decode step of all the layers waits at their all-reduces, split so
 	auto waits = [&](const Splits &sp) {
 		double ms = 0;
-		for (const AllreduceSpec &a : stage_plan(hp, P, sp, 0, hp.n_layer - 1).allreduces)
+		for (const AllreduceSpec &a : stage_plan(hp, P, sp, 0, hp.n_layer - 1, true).allreduces)
 			ms += allreduce_ms(v, P, a, 1);
 		return ms;
 	};

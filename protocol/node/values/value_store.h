@@ -103,10 +103,15 @@ public:
 	// event asks them, and a walk over the values grows with what a node keeps: Node::measure)
 	uint64_t bytes() const { return bytes_; }
 	int32_t first_step() const { return steps.empty() ? INT32_MAX : steps.begin()->first; }
-	// of the values it made and holds (a sum: every node of its stage makes it), but the head's partial sums and sums,
-	// each kind and `at` (a stage's, or a partial sum's shard) with how many: kept as values come and go (the node's
-	// record says the stages they are of, OwnRecord::retained_stages)
+	// of the values it made and holds (a sum: every node of its adding stage makes it), but the head's partial sums and
+	// sums, each kind and where it was made (made_on: a partial sum's shard, a sum's adding stage, what a stage hands on's
+	// stage) with how many: kept as values come and go (the node's record says the stages they are of,
+	// OwnRecord::retained_stages)
 	const std::map<std::pair<uint8_t, int32_t>, size_t> &made_of() const { return made_of_; }
+	static std::pair<uint8_t, int32_t> made_on(const ValueName &n)
+	{
+		return { n.kind, n.kind == v_sum ? ValueRoles::adding_stage_of(n.at, n.allreduce) : n.at };
+	}
 	// The values watched: those the step being computed gathers at an all-reduce and makes of them (StepComputation's
 	// plan; all of one step and all-reduce, a name there more than once where one segment's output is the next one's
 	// input), and of each whether it is kept and its bytes, kept as values come and go (counted_in, counted_out): the
@@ -157,7 +162,8 @@ public:
 	void drop_values();
 	// all-reduce `allreduce` of step `step` has its sum here: the other shards' partial sums of it go, and shard
 	// `shard`'s own of every other all-reduce (its own of this one stays until the next has its sum); on a node of a
-	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own)
+	// stage before the last (not last_stage), the partial sums of the head stay (of no step of its own), and shard
+	// `shard`'s own of the handoff (the next stage's). Of what comes, its partial sums and sums
 	void allreduce_done(int32_t step, uint32_t allreduce, int32_t shard, bool last_stage);
 	// For the trace (Drop): f is told the values that go, those of each of came, take, drop, drop_outside_retention, drop_head_values and
 	// allreduce_done at once (what drop_values drops is the request's new attempt or end, said as those; one put in

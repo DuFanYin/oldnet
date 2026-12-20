@@ -26,12 +26,20 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 		host.model.load_ms = o.load_ms;
 	if (o.fetch_ms > 0)
 		host.model.fetch_ms = o.fetch_ms;
-	Link link;	// the protocol knows its link: its rates, the network's delay, its core's costs
-	link.up_mbit = o.net.up_mbit;
-	link.down_mbit = o.net.down_mbit;
-	link.delay_ms = o.net.delay_ms;
+	Link link;	// the protocol knows its link: the simulated network's facts, its device's core's costs
+	static_cast<device::NetworkSpec &>(link) = o.net;
 	link.core = host.device.core;
-	auto sim = std::make_unique<SimulatedCluster>(layout, link, o.set, o.net, host, seed);
+	Settings set = o.set;	// the times that follow from the link (derive_times), but those the options set
+	Settings derived = set;
+	derive_times(derived, link, layout.P);
+	auto given = [&](const char *name) { return o.given.count(std::string("set ") + name) > 0; };
+	if (!given("missing_timeout_ms"))
+		set.missing_timeout_ms = derived.missing_timeout_ms;
+	if (!given("trip_ms"))
+		set.trip_ms = derived.trip_ms;
+	if (!given("trip_mbit"))
+		set.trip_mbit = derived.trip_mbit;
+	auto sim = std::make_unique<SimulatedCluster>(layout, link, set, o.net, host, seed);
 	sim->coordinator_simulation = protocol::Coordinator::Simulation{ o.no_recompute ? 0 : -1, !o.done_at_once };
 	if (!o.slow.empty()) {
 		sim->slow.assign(layout.N, 1.0);
@@ -89,7 +97,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			std::println(trace.get(), "# seed {}", seed);
 			std::println(trace.get(), "# layout G={} P={} N={}", sim.layout.G, sim.layout.P, sim.layout.N);
 			std::println(trace.get(), "# settings retention_steps={} retention_chunks={} checkpoint_every={} prompt_checkpoints={}",
-				sim.set.retention_steps, sim.set.retention_chunks, sim.set.checkpoint_every, sim.set.prompt_checkpoints);
+				sim.set.retention_steps, sim.set.retention_chunks, sim.set.checkpoint_every, (int)sim.set.prompt_checkpoints);
 			for (const auto &[id, ref] : sim.refs) {
 				std::println(trace.get(), "# request req={} prompt_steps={} gen={} steps={}", id, ref.steps.M(), ref.n_gen,
 					ref.last() + 1);

@@ -94,7 +94,7 @@ void RequestActions::give_back(NodeRequest &c, uint32_t first)
 	log.logf("gives back request {} for {} (M46)", c.id(), first);
 	log.transition("GiveBackRequest", c.id(), c.attempt(), "for={}", first);
 	drop_kv_cache(c);
-	c.kv_cache_.hold_empty_kv_cache();	// the empty KV cache: a prompt is never started from a checkpoint
+	c.kv_cache_.hold_empty_kv_cache(node.now());	// the empty KV cache: a prompt is never started from a checkpoint
 }
 
 // Follow the attempt: the request is computed again from the attempt's start: the empty KV cache, or the checkpoint of the

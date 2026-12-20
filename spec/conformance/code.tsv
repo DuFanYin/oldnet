@@ -18,6 +18,9 @@ ShardsOf	spec	-	-
 Home	definition	protocol/layout.h:home	-
 Output	spec	-	-
 Part	spec	-	-
+Handed	spec	-	-
+HandPart	spec	-	-
+HandSum	spec	-	-
 IsToken	spec	-	-
 MaxOf	spec	-	-
 MinOf	spec	-	-
@@ -36,6 +39,8 @@ ShardProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-
 WillMake	definition	protocol/node/values/lost.cpp:lost	-
 PartLost	definition	protocol/node/values/lost.cpp:lost	-
 OutputLost	definition	protocol/node/values/lost.cpp:lost	-
+HandPartLost	definition	protocol/node/values/lost.cpp:lost	-
+HandedLost	definition	protocol/node/values/lost.cpp:lost	-
 InputLost	definition	protocol/node/values/lost.cpp:lost	-
 CanProgressFrom	definition	protocol/node/request/node_request.h:can_progress_from	-
 OutputUsed	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-
@@ -55,6 +60,8 @@ Fault	spec	-	-
 OnShard	definition	protocol/node/assignment/assignment.h:shard	-
 InputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::has_input	-
 OutputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::missing	-
+Took	spec	-	-
+Made	spec	-	-
 MakePart	action	protocol/node/request/computing.cpp:Computing::make_part ; protocol/node/request/computing.cpp:Computing::make_head_part	MakePart
 Finish	action	protocol/node/request/computing.cpp:Computing::finish	Finish
 ValuesFollowing	definition	protocol/node/request/actions.cpp:RequestActions::follow	-

@@ -34,7 +34,10 @@ using namespace model;
 // it if its products are whole; an all-reduce after each but the router, the last and the mixes' inputs whole,
 // numbered from 0 in order, a subgraph without one numbered as the next; a subgraph that reads the all-reduce before
 // it (the PLE layer's rest after its share, the mix's inputs split) follows one, numbered one less than its own
-// (build_subgraph, model/step/subgraph.h)
+// (build_subgraph, model/step/subgraph.h). With the handoff and P > 1, a stage before the last has no last subgraph: its
+// last layer's experts hand their all-reduce on (StagePlan::handoff, not among the step's), and that layer's FFN input
+// gives what the stage hands on besides; a stage after the first waits for the stage before's first (handed_in), the
+// experts' all-reduce of its last layer
 TEST(stage_plan)
 {
 	Hparams hp{};
@@ -45,12 +48,18 @@ TEST(stage_plan)
 	hp.n_expert = 256;
 	hp.ple_layers = { 1 };
 	using K = SubgraphKind;
+	const AllreduceSpec experts{ 0, hp.n_embd };
+	for (bool handoff : { false, true })
 	for (int P : { 1, 2, 4, 8, 16 })
 		for (const Splits sp : { Splits{}, Splits{ .mixes = true }, Splits{ .ple = true }, Splits{ true, true } })
 			for (int first = 0; first < hp.n_layer; first++)
 				for (int last = first; last < hp.n_layer; last++) {
-					const StagePlan plan = stage_plan(hp, P, sp, first, last);
+					const StagePlan plan = stage_plan(hp, P, sp, first, last, handoff);
 					const Splits on = P > 1 ? sp : Splits{};
+					const bool hands_on = handoff && P > 1 && last < hp.n_layer - 1;
+					CHECK(plan.handoff.has_value() == hands_on && (!hands_on || alike(*plan.handoff, experts)));
+					CHECK(plan.handed_in.has_value() == (handoff && P > 1 && first > 0) &&
+					      (!plan.handed_in || alike(*plan.handed_in, experts)));
 					CHECK(plan.first == first && plan.last == last && plan.P == P && plan.splits == on);
 					std::vector<K> want;
 					std::vector<int> il_of;
@@ -66,8 +75,10 @@ TEST(stage_plan)
 						want.insert(want.end(), ks.begin(), ks.end());
 						il_of.insert(il_of.end(), ks.size(), il);
 					}
-					want.push_back(K::last);
-					il_of.push_back(last);
+					if (!hands_on) {
+						want.push_back(K::last);
+						il_of.push_back(last);
+					}
 					CHECK(plan.subgraphs.size() == want.size());
 					if (plan.subgraphs.size() != want.size())
 						continue;
@@ -80,7 +91,9 @@ TEST(stage_plan)
 						CHECK(p.opens == (p.kind != K::last && (i == 0 || plan.subgraphs[i - 1].il != p.il)));
 						CHECK(p.ple_inline == (p.opens && p.kind != K::ple && hp.is_ple(p.il)));
 						const bool mix_in = p.kind == K::attn_in || p.kind == K::ffn_in;
-						CHECK(p.ar.has_value() == (p.kind != K::router && p.kind != K::last && (on.mixes || !mix_in)));
+						CHECK(p.hands_on == (hands_on && p.kind == K::experts && p.il == last));
+						CHECK(p.gives_handed == (hands_on && p.kind == K::ffn_in && p.il == last));
+						CHECK(p.ar.has_value() == (p.kind != K::router && p.kind != K::last && !p.hands_on && (on.mixes || !mix_in)));
 						CHECK(p.ar_number == number);
 						if (p.ar) {
 							CHECK(alike(plan.allreduces.at(number), *p.ar));

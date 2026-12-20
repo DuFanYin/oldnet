@@ -375,7 +375,8 @@ TEST(kv_cache_in_pieces)
 // read it. A node that stores the shard puts the pieces together under the checkpoint's name, of one node's copy
 // (another node's pieces are not taken), and asks the rest of that node alone, at its own pace: never more asked and
 // not come than its window, a piece known missing (one asked after it came) asked again first, those missing at the end
-// once nothing came for missing_timeout_ms and a trip. The giver sends the pieces asked from its bytes, reading nothing.
+// once nothing came for missing_timeout_ms and as long as the giver's answer takes (Downlink::answer_time). The giver
+// sends the pieces asked from its bytes, reading nothing.
 TEST(checkpoint_pieces)
 {
 	Layout layout = ring_layout(2, 2, 8, 2);
@@ -400,9 +401,8 @@ TEST(checkpoint_pieces)
 	n.message(2 * S, request_msg(q, make_attempt(1, -1), 8));
 	const NodeRequest &c = n.requests().at(1).request;
 	const uint64_t t = 2 * S + 1;
-	StepResult d;
-	d.hidden.assign(62500, 1);	// 25 ms of its link up, handed on to node 6
-	n.done(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));	// step 0: a checkpoint step
+	step_done(n, t, 1, c.kv_cache().version(), 0, std::vector<char>(62500, 1));	// step 0, a checkpoint step: what it hands
+												// on 25 ms of its link up, to node 6
 	CHECK(io.snapshots == 1 && c.kv_cache().checkpoint_snapshot_step() == 0);
 	io.out.clear();
 	io.wakes.clear();
@@ -576,29 +576,39 @@ TEST(checkpoint_pieces)
 		std::vector<Msg> again = asks(io3b);
 		CHECK(!again.empty() && wanted(again[0])[0] == w[w.size() - 2] && wanted(again[0])[1] == w[w.size() - 1]);
 	}
-	// Node 4 not answering (its answers behind what crosses the network before them): what came is kept. Taken
-	// for missing after missing_timeout_ms and a trip from the last piece, then asked again each ask_after_ms, not each missing_timeout_ms;
-	// what came goes once node 4, there (heard from: here a piece it has, again), has sent no piece missing for failure_timeout_ms
+	// Node 4 not answering (its answers behind what crosses the network before them): what came is kept. It asks on,
+	// a batch a tick while its window has room, so nothing came since it last asked: what it asked is taken for missing
+	// ask_after_ms after that (a giver that has not begun to answer may be busy), not missing_timeout_ms and as long as
+	// node 4's answer takes after the last piece (none timed: a round trip at the latest); then asked again each
+	// ask_after_ms, not each missing_timeout_ms; what came goes once node 4, there (heard from: here a piece it has,
+	// again), has sent no piece missing for failure_timeout_ms
 	{
 		FakeIo io3c;
 		auto s3 = storage_location(io3c);
-		uint64_t u = 5 * S;
-		for (int i = 0; i < b; i++)
-			if (i != b - 1)		// the last of its first pieces lost
-				s3->message(u += 1000, Msg(to3[i]));
-		const uint64_t last = u;
 		auto pulls = [&] { return (int)asks(io3c).size(); };
-		CHECK(pulls() >= 1);
-		// no trip from node 4 timed: a millisecond (Downlink::trip_of)
-		const uint64_t missing_wait = ms_ns(set.missing_timeout_ms) + ms_ns(1), wait = ms_ns(set.ask_after_ms), failure_timeout = ms_ns(set.failure_timeout_ms);
-		uint64_t t1 = 0;
-		int lost = 0;
-		for (u = last + s3->tick_ns(); u < last + missing_wait + 2 * s3->tick_ns() && !lost; u += s3->tick_ns()) {
+		uint64_t u = 5 * S, asked_at = 0;	// when it last asked
+		for (int i = 0; i < b; i++)
+			if (i != b - 1) {	// the last of its first pieces lost
+				s3->message(u += 1000, Msg(to3[i]));
+				asked_at = pulls() ? u : asked_at;
+			}
+		const uint64_t last = u;
+		CHECK(asked_at > 0);
+		const uint64_t wait = ms_ns(set.ask_after_ms), failure_timeout = ms_ns(set.failure_timeout_ms);
+		auto taken_for_missing = [&] {
+			const IncomingValue *k = s3->requests().at(1).receiving.incoming_of(x0);
+			return k && k->asked.all_missing;
+		};
+		uint64_t t1 = 0, asked_before = 0;
+		for (u = last + s3->tick_ns(); u < asked_at + wait + 2 * s3->tick_ns() && !t1; u += s3->tick_ns()) {
 			s3->tick(u);
-			if ((lost = pulls()))
-				t1 = u;
+			if (taken_for_missing())
+				t1 = u, asked_before = asked_at;
+			asked_at = pulls() ? u : asked_at;
 		}
-		CHECK(lost == 1 && t1 >= last + missing_wait);
+		CHECK(asked_before > last && t1 >= asked_before + wait && t1 < asked_before + wait + s3->tick_ns(),
+		      std::format("taken for missing {:.1f} ms after the last piece, {:.1f} ms after it last asked ({:.1f} ms after the last piece)",
+				  (double)(t1 - last) / 1e6, (double)(t1 - asked_before) / 1e6, (double)(asked_before - last) / 1e6));
 		auto heard = [&](uint64_t at) {	// node 4 there
 			if ((at - last) % (100 * ns_per_ms) < s3->tick_ns())
 				s3->message(at, Msg(to3[0]));
@@ -753,9 +763,7 @@ TEST(checkpoint_pieces)
 			memcpy(tk.data.data(), &tok, 4);
 			n.message(u += 1000, std::move(tk));
 			CHECK(c.computing().on() && c.computing().step() == 1);
-			StepResult d1;
-			d1.hidden.assign(25000000, 1);
-			n.done(u, n.assignment().load_epoch(), 1, c.kv_cache().version(), 1, std::move(d1));
+			step_done(n, u, 1, c.kv_cache().version(), 1, std::vector<char>(25000000, 1));
 		}
 		io.out.clear();
 		io.wakes.clear();

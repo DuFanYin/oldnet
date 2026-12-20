@@ -15,19 +15,24 @@ TEST(has_input)
 	n.start(1 * S, 1, layout.stores[6]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	auto give = [&](uint64_t t, int32_t step) {
-		WireWriter w;	// stage 0's output of a step: M, last, the token, the bytes
+		WireWriter w;	// stage 0's output of a step: M, last, the token, the bytes; and its two shards' handoff partial sums
 		w.put<int32_t>(1);
 		w.put<int32_t>(7);
 		w.put<int32_t>(5);
 		w.put<int32_t>(0);
-		Msg m = make_msg(MsgKind::value, 1, 0, 0, 1);
-		name_value(m.h, ValueName{ v_hidden, 0, 0, step });
-		m.h.attempt = make_attempt(1, -1);
-		m.h.src = 0;
-		m.h.pos = step;
-		m.h.T = 1;
-		m.data = w.d;
-		n.message(t, std::move(m));
+		auto send = [&](ValueName nm, int src, std::vector<char> d) {
+			Msg m = make_msg(MsgKind::value, 1, 0, 0, 1);
+			name_value(m.h, nm);
+			m.h.attempt = make_attempt(1, -1);
+			m.h.src = src;
+			m.h.pos = step;
+			m.h.T = 1;
+			m.data = std::move(d);
+			n.message(t, std::move(m));
+		};
+		send(ValueName{ v_hidden, 0, 0, step }, 0, w.d);
+		for (int q : { 0, 1 })
+			send(ValueName{ v_partial, handoff_allreduce, q, step }, q, { 1, 1, 1, 1 });
 	};
 	auto said = [&]() -> RequestStatus {
 		const NodeRecord r = n.own_record().record(false, 1);

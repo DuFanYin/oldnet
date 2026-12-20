@@ -6,20 +6,14 @@
 
 namespace protocol {
 
-device::NetworkSpec Link::spec() const
-{
-	return { .up_mbit = up_mbit, .down_mbit = down_mbit, .delay_ms = delay_ms, .datagram_max = datagram_max,
-		 .header_bytes = (int)sizeof(MsgHeader), .core = core };
-}
-
 uint64_t Link::up_ns(uint64_t bytes) const
 {
-	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (up_mbit * 1e6) * 1e9);
+	return (uint64_t)((double)(bytes + (uint64_t)header_bytes) * 8.0 / (up_mbit * 1e6) * 1e9);
 }
 
 uint64_t Link::down_ns(uint64_t bytes) const
 {
-	return (uint64_t)((bytes + sizeof(MsgHeader)) * 8.0 / (down_mbit * 1e6) * 1e9);
+	return (uint64_t)((double)(bytes + (uint64_t)header_bytes) * 8.0 / (down_mbit * 1e6) * 1e9);
 }
 
 int Link::burst_pieces() const
@@ -220,10 +214,10 @@ uint64_t Downlink::trip_of(int x) const
 	return it != trips.end() ? it->second : ms_ns(1);
 }
 
-uint64_t Downlink::last_trip(int x) const
+uint64_t Downlink::answer_time(int x) const
 {
 	auto it = lasts.find(x);
-	return it != lasts.end() ? it->second : 0;
+	return it != lasts.end() ? it->second : 2 * ms_ns(set.trip_ms);
 }
 
 void Downlink::timed(int x, uint64_t trip)

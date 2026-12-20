@@ -153,7 +153,7 @@ class DeviceSpec(unittest.TestCase):
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 59047 25901 6585120", "storage_mbs 20",
                      "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
-                     "link_delay_ms 20", "datagram_max 1200"):
+                     "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0"):
             self.assertIn(want, lines)
         self.assertFalse([x for x in lines if x.startswith("multicast")])
         # the budget's plan and the calibration's (no place) take the device's memory and core as the run's does: the

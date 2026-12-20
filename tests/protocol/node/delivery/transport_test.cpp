@@ -414,9 +414,7 @@ TEST(relay_middle)
 	// a checkpoint or a KV cache passed on whole goes behind what else this node sends (In flight), over its
 	// connection: with its link up busy (what it sent before: its step 0's hidden state, 100 ms of the link, handed on
 	// to node 2), not at once; the small pull at once still
-	StepResult d;
-	d.hidden.assign(1250000, 1);
-	n.done(3 * S, n.assignment().load_epoch(), 1, n.requests().at(1).request.kv_cache().version(), 0, std::move(d));
+	step_done(n, 3 * S, 1, n.requests().at(1).request.kv_cache().version(), 0, std::vector<char>(1250000, 1));
 	for (MsgKind k : { MsgKind::checkpoint, MsgKind::kv_cache }) {
 		Msg big = make_msg(k, 1, 0, 0, 0);
 		big.h.src = 0;

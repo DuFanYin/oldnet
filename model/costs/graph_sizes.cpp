@@ -47,6 +47,9 @@ std::vector<std::vector<int>> near_end(const Hparams &hl, int n_cells, int T)
 
 struct NoExchange final : Communicator {
 	bool sum(uint32_t, std::vector<float> &, size_t) override { return true; }
+	void hand_on(const std::vector<float> &) override {}
+	void give(std::vector<float> &&) override {}
+	bool handed_sum(std::vector<float> &) override { return true; }
 };
 
 } // namespace
@@ -137,7 +140,7 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Split
 	GraphSizer on_all(all, be, n_ctx);
 	// the plan's subgraphs by their graphs' place: which layer, and whether it opens it
 	std::map<int, const Subgraph *> subgraph_at;
-	const StagePlan plan = stage_plan(hp, P, sp, 0, L - 1);
+	const StagePlan plan = stage_plan(hp, P, sp, 0, L - 1, true);
 	for (const Subgraph &p : plan.subgraphs)
 		subgraph_at[p.place] = &p;
 	auto opening = [&](int il) {

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "device/network.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
 #include "protocol/settings.h"
@@ -33,19 +34,16 @@ namespace simulator {
 // is out), the window halved after a loss, the resent segments' own time on the links.
 uint64_t tcp_late(const std::vector<int> &lost, uint64_t seg, uint64_t rtt, uint64_t rto);
 
-// The network: by default the one the nodes are made for (a node's link 20 Mbit up and 100 down, 20 ms one way between
-// any two), without loss (a run gives it, as a fault)
-struct NetConfig {
-	double delay_ms = 20;		// one way, between any two devices
-	double jitter_ms = 2;		// a message takes this much longer on average: from 0 to twice it, at random
-	double up_mbit = 20;		// a device's link up
-	double down_mbit = 100;		// ... and down
+// The network: by default the one the nodes are made for (device::NetworkSpec: a node's link 20 Mbit up and 100 down,
+// 20 ms one way between any two, a jitter of 2 ms on average), but without loss (a run gives it, as a fault); and what
+// only a simulation sets. Its core's costs are the simulated device's (SimulationConfig), not these.
+struct NetConfig : device::NetworkSpec {
+	NetConfig() { loss = 0; }
 	// The IP packets a device's link up loses, of every packet it sends: `loss` of them, each on its own (burst 1 or
 	// less), or in runs of `burst` on average (Gilbert's model: a bad state loses every packet, a good one none). A
 	// datagram larger than a packet goes in fragments of mtu - 20 bytes, and is lost when one of them is; a connection's
 	// message goes in segments of mtu - 52 bytes, each resent as TCP does (tcp_late), the message late, a resend lost
 	// at `loss` on its own
-	double loss = 0;
 	double burst = 1;
 	int mtu = 1500;
 	double tcp_timeout_s = protocol::tcp_user_timeout_s;	// a connection whose path is broken this long is reset

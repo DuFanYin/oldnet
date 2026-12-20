@@ -3,8 +3,9 @@
 
 using namespace protocol;
 
-// KV cache transfer's second hint: a node that has waited a poll period while a node of its shard is
-// farther on asks for that node's KV cache and takes it; its own KV cache stays able to progress all along.
+// KV cache transfer's second hint: a node that waits, its KV cache gone on by no step for a poll period, while a node
+// of its shard is farther on asks for that node's KV cache and takes it; its own KV cache stays able to progress all
+// along.
 TEST(takes_farther_kv_cache)
 {
 	Layout layout = ring_layout(3, 2, 12, 2);
@@ -50,6 +51,48 @@ TEST(takes_farther_kv_cache)
 	CHECK(asked() == 1 && n.policies().catch_up_due(c) && can_progress(n, c));
 	n.message(3 * S + 500 * ns_per_ms, kv_cache_from(2, 2, make_attempt(1, -1), 3, Snapshot{ 1, 7, 0, {} }));
 	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one less far"));
+	CHECK(!io.logged("WRONG"));
+}
+
+// The hint counts from when the KV cache last went on (it was taken, or did a step), not from when the wait began:
+// what it waits for changes as some of it comes (here one of stage 0's partial sums of the handoff of step 0; on a stage
+// before the last, the head's input of each step), and the wait begins again each time, while its KV cache stays where
+// it was. Node 8 (shard 2, stage 1 of three, with node 2) holds the empty KV cache from 2 s.
+TEST(catch_up_by_kv_cache)
+{
+	Layout layout = ring_layout(3, 2, 12, 2);
+	Settings set = settings_for_tests();
+	FakeIo io;
+	Node n(layout, default_link, set, 8, io, io, io, io);
+	n.start(1 * S, 1, layout.stores[8]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	Request q;
+	q.n_gen = 8;
+	q.prompt.assign(1, 5);
+	n.message(2 * S, request_msg(q, make_attempt(1, -1), 12));
+	const NodeRequest &c = n.requests().at(1).request;
+	n.tick(2 * S + 50 * ns_per_ms);
+	const ValueName h{ v_partial, handoff_allreduce, 0, 0 };
+	const uint64_t held_from = c.kv_cache().went_on_at();
+	CHECK(c.kv_cache().held() && c.kv_cache().done() == -1 && held_from > 0 && held_from <= 2 * S + 50 * ns_per_ms && c.wait().waits_for(h));
+	NodeRecord r;
+	r.shard = 2;
+	r.ready = true;
+	r.version = 1u << 20;
+	r.counter = 1;
+	r.requests = { RequestStatus{ 1, make_attempt(1, -1), 3, true } };
+	n.message(2 * S + 100 * ns_per_ms, record_msg(r, 2));	// node 2 has done step 3
+	n.message(2 * S + 600 * ns_per_ms, handoff_from(0, 0, 0, 1, 0));	// shard 0's partial sum of the handoff: the wait begins again
+	n.tick(2 * S + 600 * ns_per_ms);
+	CHECK(!c.wait().waits_for(h) && !c.wait().values().empty() && c.wait().began() >= 2 * S + 600 * ns_per_ms && c.kv_cache().went_on_at() == held_from);
+	io.out.clear();
+	n.tick(held_from + ms_ns(set.poll_ms) - 1);
+	CHECK(!n.policies().catch_up_due(c));
+	n.tick(held_from + ms_ns(set.poll_ms));
+	int asked = 0;
+	for (const auto &[to, m] : io.out)
+		asked += m.h.type == MsgKind::kv_cache_ask && to == 2;
+	CHECK(n.policies().catch_up_due(c) && asked == 1 && can_progress(n, c));
 	CHECK(!io.logged("WRONG"));
 }
 

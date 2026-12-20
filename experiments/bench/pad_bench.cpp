@@ -138,6 +138,15 @@ struct Wait : Communicator {
 		}
 		return true;
 	}
+	// the handoff: given and not waited for; the stage before's sum, an all-reduce's time (its value as given: 0s)
+	void hand_on(const std::vector<float> &) override {}
+	void give(std::vector<float> &&) override {}
+	bool handed_sum(std::vector<float> &) override
+	{
+		if (ar_ns)
+			sleep_ns(ar_ns);
+		return true;
+	}
 };
 
 uint64_t process_cpu_ns()
@@ -336,11 +345,10 @@ try {
 		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (device_ns() - l0) / 1e9);
 
 	// the same inputs every run: token ids, and the hidden state of a node before
-	const int E = m.shard.shard_hparams.n_embd, HC = m.shard.shard_hparams.hc;
 	std::vector<int32_t> tokens(n_prompt + n_steps);
 	for (size_t i = 0; i < tokens.size(); i++)
 		tokens[i] = (int32_t)((i * 7919 + 13) % (uint64_t)hp.n_vocab);
-	std::vector<float> hidden((size_t)E * HC * 8);
+	std::vector<float> hidden((size_t)handed_floats(m.shard.shard_hparams, m.shard.P) * 8);
 	uint32_t x = 12345;
 	for (float &v : hidden) {
 		x = x * 1664525u + 1013904223u;

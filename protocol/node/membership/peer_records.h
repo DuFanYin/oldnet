@@ -26,7 +26,7 @@ struct PeerStatus {
 	bool can_progress = false;
 	bool has_input = false;		// it holds its next step's input (RequestStatus::has_input)
 	uint64_t at = 0;		// when it was taken
-	uint64_t done_at = 0;		// when it did step `done`, on this node's clock (0: not known; RequestStatus::done_ago_ms)
+	int32_t took_ms = -1;		// how long its compute side took on step `done` (-1: not known; RequestStatus::took_ms)
 	bool last_stage = false;	// it said this on a shard of the last stage (the directory's shard of it, which
 					// is the one of the record's version as long as the record is kept)
 	std::vector<int32_t> retained_stages = {};	// the stages it made values on that it keeps (RequestStatus::retained_stages)

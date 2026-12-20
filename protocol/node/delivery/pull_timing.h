@@ -62,17 +62,20 @@ public:
 	ValueName pulled_as(const ValueName &n) const;
 
 	// How long a value of which nothing came is waited for before it is asked about, unless known to be made: a
-	// partial sum, Settings::missing_timeout_ms (the stage's nodes come to an all-reduce at about the same time); a
-	// stage's input, a token, a checkpoint, Settings::ask_after_ms (the stage before computes a whole step meanwhile)
+	// partial sum or a slice of a sum, Settings::missing_timeout_ms (the stage's nodes come to an all-reduce at about
+	// the same time); a stage's input (ValueRoles::step_input: what the stage before hands on and its partial sums of
+	// the handoff), a token, a checkpoint, Settings::ask_after_ms (the stage before computes a whole step meanwhile)
 	static uint64_t wait_of(const ValueName &n, const Settings &set)
 	{
-		return ms_ns(ValueRoles::of_allreduce(n) ? set.missing_timeout_ms : set.ask_after_ms);
+		return ms_ns(ValueRoles::of_allreduce(n) && !ValueRoles::step_input(n) ? set.missing_timeout_ms : set.ask_after_ms);
 	}
 
 private:
 	// what its makers make after value n is here (or coming), so they had it (ValueRoles::made_after: of a slice of
 	// shard q's partial sum, the slice of the sum q's nodes make)
 	bool made_after_here(const ValueName &n) const;
+	enum class HasSaid : uint8_t { no, not_yet, yes };
+	HasSaid has_said(const ValueName &n, const ValueName &t) const;
 
 	const NodeRequest &c;
 	const Receiving &receiving;

@@ -23,6 +23,13 @@ namespace model {
 // with one node a layer) a layer has no ATTN_MIX and FFN_MIX: ATTN_IN takes the residual streams (as ATTN_MIX would)
 // and mixes them whole, FFN_IN the residual combine, and mixes it and takes the router's logits whole; neither has an
 // all-reduce after it.
+//
+// With several nodes a layer, a stage before the last hands on its last all-reduce, the experts' of its last layer
+// (StagePlan::handoff): the stage needs not its sum (its KV cache is written by then), so its partial sums go to the
+// next stage, which adds them and makes the FFN's combine of that layer as its first layer opens (handed_in). The
+// stage hands on the rest of what the combine takes, the residual streams and the FFN's inject of its last layer,
+// from that layer's FFN_IN (gives_handed), before its experts: it has no LAST. The sum is the same bits wherever it is
+// added (the same partial sums, in rank order), and so is the combine.
 enum class SubgraphKind : uint8_t { ple, attn_mix, attn_in, mixer, ffn_mix, ffn_in, router, experts, last };
 // A layer's kinds of subgraphs: a subgraph's graphs are kept at place layer_graphs * il + its kind (graph_cache.h), the
 // last subgraph's at layer_graphs * n_layer
@@ -52,15 +59,28 @@ struct Subgraph {
 	std::optional<AllreduceSpec> ar;	// the all-reduce after it
 	uint32_t ar_number = 0;			// ... its number, a step's all-reduces counted in order from 0 (one with
 						// none: the next's)
+	bool hands_on = false;			// its partial sum goes to the next stage, which adds it (StagePlan::handoff):
+						// not waited for, and the step ends with it
+	bool gives_handed = false;		// it gives what the stage hands on but that sum: the residual streams
+						// [n_embd, hc, T], then the FFN's inject [hc, T]
 };
 
 struct StagePlan {
 	int first = 0, last = -1, P = 1;
 	Splits splits;				// what of a layer is split (none with P = 1)
 	std::vector<Subgraph> subgraphs;		// in the order a step runs them
-	std::vector<AllreduceSpec> allreduces;	// by number: as many as a step waits at (but the head's)
+	std::vector<AllreduceSpec> allreduces;	// by number: as many as a step waits at (but the head's, and the
+						// stage before's it waits at first: handed_in)
+	// with several nodes a layer: the all-reduce a stage before the last hands on (the experts' of its last layer), and
+	// the one a stage after the first waits at first, the stage before's
+	std::optional<AllreduceSpec> handoff, handed_in;
 };
-// layers [first, last] split over P nodes as sp says
-StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last);
+// What a stage hands on but the sum of its last all-reduce, floats a token: the residual streams, then the FFN's inject
+// (Subgraph::gives_handed); with one node a layer, the hidden state, the combine made
+inline int64_t handed_floats(const Hparams &hp, int P) { return (int64_t)hp.n_embd * hp.hc + (P > 1 ? hp.hc : 0); }
+// layers [first, last] split over P nodes as sp says; handoff: its ends go by the handoff (with P > 1, a stage after
+// the first waits for the stage before's, a stage before the last hands its last all-reduce on), else the hidden state
+// whole in and out
+StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last, bool handoff);
 
 }	// namespace model

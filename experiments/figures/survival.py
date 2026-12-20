@@ -7,7 +7,8 @@ from emulator import ROOT, git_version
 from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 
-STAGES, P = 14, 16      # the layout: 224 shards
+STAGES, P = 20, 16      # the layout: 320 shards
+COPIES = (2, 3, 4, 5)   # nodes: S k + 1, k copies of the model and the client's node
 STORES = (3, 5, 8)      # shards a node stores
 
 
@@ -22,19 +23,19 @@ def fig_survival_odds():
     S_ = STAGES * P
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
     ax = axes[0]
-    for color, N in zip(S, (256, 512, 1024, 2048), strict=True):
+    for i, (color, N) in enumerate(zip(S, [S_ * k + 1 for k in COPIES], strict=True)):
         ks = sorted({round(N * i / 100) for i in range(0, 100)})
         odds = numbers("--odds", N, 5, ks)
         ax.plot([100 * k / N for k in ks], [odds[k] for k in ks], color=color)
-        ax.annotate(f"{N}", (100 * (1 - S_ / N), 0), xytext=(2, 6), textcoords="offset points", fontsize=9,
+        ax.annotate(f"{N}", (100 * (1 - S_ / N), 0), xytext=(2, 6 + 12 * i), textcoords="offset points", fontsize=9,
                     color=color)
     ax.set_xlim(0, 100)
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("% of the nodes killed at once")
     ax.set_ylabel("odds the requests can be completed")
-    ax.set_title("Each node storing 5 shards: 256, 512, 1024, 2048 nodes")
+    ax.set_title(f"Each node storing 5 shards: {', '.join(str(S_ * k + 1) for k in COPIES)} nodes")
     ax = axes[1]
-    Ns = [256, 320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 2048, 2560, 3072, 4096]
+    Ns = [S_ * k // 2 + 1 for k in range(3, 21)]   # S + 1 and a half to 10 S + 1
     ax.plot(Ns, [100 * (1 - S_ / N) for N in Ns], color=INK2, lw=1.2, ls="--")
     items = [(Ns[-1], 100 * (1 - S_ / Ns[-1]), "every node left is needed")]
     for color, c in zip(S, STORES, strict=False):
@@ -42,8 +43,9 @@ def fig_survival_odds():
         ax.plot(Ns, ys, color=color, **MARK)
         items.append((Ns[-1], ys[-1], f"{c} shards a node"))
     ax.set_xscale("log", base=2)
-    ax.set_xticks([256, 512, 1024, 2048, 4096])
-    ax.set_xticklabels(["256", "512", "1024", "2048", "4096"])
+    ticks = [S_ * k + 1 for k in (2, 3, 5, 10)]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([str(t) for t in ticks])
     ax.minorticks_off()
     ax.set_ylim(0, 100)
     ax.set_xlabel("nodes")

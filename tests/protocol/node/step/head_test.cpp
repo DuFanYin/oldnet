@@ -30,6 +30,8 @@ TEST(head_last_stage)
 	h0.h.T = 1;
 	for (const Msg &v : datagrams(h0, 2))
 		n.message(++b.t, Msg(v));
+	for (int q : { 0, 1 })	// stage 0's handoff
+		n.message(++b.t, handoff_from(q, 0, 0, 1, 4 + q));
 	CHECK(c.computing().on() && c.computing().step() == 0);
 	b.io.out.clear();
 	n.hidden_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, { 9, 8 });
@@ -85,6 +87,8 @@ TEST(head_token)
 		h0.h.flags |= final_flag;
 		for (const Msg &v : datagrams(h0, 2))
 			n.message(++b.t, Msg(v));
+		for (int q : { 0, 1 })	// stage 0's handoff
+			n.message(++b.t, handoff_from(q, 0, 0, 1, 4 + q));
 		CHECK(c.computing().on() && c.computing().step() == 0 && b.io.finals.size() == 1 && b.io.finals[0] == !had);
 		if (had)
 			continue;

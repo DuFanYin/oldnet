@@ -22,7 +22,8 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("cannot read the plan {}", path));
 	RunPlan p;
 	int G = 0, P = 0, N = 0, store = 1, n_ctx = 2048, datagram_max = Link{}.datagram_max;
-	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms;
+	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms,
+	       link_jitter_ms = Link{}.jitter_ms, link_loss = Link{}.loss;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::string line;
 	while (std::getline(f, line)) {
@@ -38,6 +39,10 @@ RunPlan read_plan(const std::string &path)
 			in >> link_down_mbit;
 		else if (k == "link_delay_ms")
 			in >> link_delay_ms;
+		else if (k == "link_jitter_ms")
+			in >> link_jitter_ms;
+		else if (k == "link_loss")
+			in >> link_loss;
 		else if (k == "datagram_max")
 			in >> datagram_max;
 		else if (k == "pace_link") {
@@ -158,14 +163,17 @@ RunPlan read_plan(const std::string &path)
 	p.layout = ring_layout(G, P, N, store);
 	if (!(link_up_mbit > 0) || !(link_down_mbit > 0))
 		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));
-	if (!(link_delay_ms >= 0))
-		throw std::runtime_error(std::format("plan {}: link_delay_ms 0 or more", path));
+	if (!(link_delay_ms >= 0) || !(link_jitter_ms >= 0) || !(link_loss >= 0 && link_loss < 1))
+		throw std::runtime_error(std::format("plan {}: link_delay_ms and link_jitter_ms 0 or more, link_loss 0 to below 1", path));
 	p.link.up_mbit = link_up_mbit;
 	p.link.down_mbit = link_down_mbit;
 	p.link.datagram_max = datagram_max;
 	p.link.delay_ms = link_delay_ms;
+	p.link.jitter_ms = link_jitter_ms;
+	p.link.loss = link_loss;
 	p.link.core = p.dev.core;
 	p.set.n_ctx = n_ctx;
+	derive_times(p.set, p.link, P);	// what follows from the link, before what the plan sets
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.set, n, v))
 			throw std::runtime_error(std::format("plan {}: no setting {}, or {} is not a value of it", path, n, v));

@@ -28,7 +28,7 @@ inline protocol::Settings settings_for_tests()
 	return set;
 }
 
-// the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1200 bytes of data)
+// the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1168 bytes of data)
 inline const protocol::Link default_link;
 
 // A request's coordinator as a node starts it (protocol/io.h, CoordinatorStart): the request (cut in the settings' chunks), the
@@ -63,6 +63,23 @@ inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDel
 {
 	return pushes_by_record(n, d, n.id);
 }
+// The compute side's end of node n's step of request_id, as the compute side ends one (protocol/io.h): before the last
+// stage, what its stage hands on (as soon as it is made: Node::hidden_out), and with several shards a stage its partial
+// sum of the handoff (handoff_token bytes a token: FakeIo::handoff_size's), then the step done
+inline void step_done(protocol::Node &n, uint64_t t, uint32_t request_id, uint32_t kv_cache_version, int32_t step, std::vector<char> hidden = { 1 },
+		      protocol::StepResult d = {}, size_t handoff_token = 4)
+{
+	const int32_t q = n.assignment().shard();
+	if (!n.layout.last_stage(q)) {
+		n.hidden_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(hidden));
+		const auto c = n.requests().find(request_id);
+		if (n.layout.P > 1 && c != n.requests().end())
+			n.partial_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, protocol::handoff_allreduce,
+				      std::vector<char>(handoff_token * (size_t)c->second.request.computing().T(), 1), 0);
+	}
+	n.done(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(d));
+}
+
 // what node n heard from each endpoint (Contacts), as its parts read it
 inline const protocol::Contacts &contacts_of(const protocol::Node &n)
 {
@@ -337,6 +354,9 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 	// the all-reduces' partial sums, bytes a token, on every stage (none: every one goes whole)
 	std::vector<protocol::AllreduceBytes> allreduce_sizes;
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int) const override { return allreduce_sizes; }
+	// ... of a stage's handoff, on every stage before the last with several shards a stage (none: it goes whole)
+	protocol::AllreduceBytes handoff_size{ 0, 4 };
+	protocol::AllreduceBytes handoff_bytes(int) const override { return handoff_size; }
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the checkpoints
 	int drops = 0;
 	bool flash_full = false;	// a checkpoint cannot be written
@@ -665,6 +685,18 @@ inline Msg value_from(const ValueName &n, std::vector<char> data, int src)
 	return v;
 }
 
+// shard q's partial sum of its stage's handoff of step i of T tokens at pos (handoff_token bytes a token: FakeIo::
+// handoff_size's, each `fill`), of request 1 in attempt 1, as node src sends it to the next stage
+inline Msg handoff_from(int q, int32_t i, int32_t pos, int T, int src, size_t handoff_token = 4, char fill = 1)
+{
+	Msg v = value_from(ValueName{ v_partial, handoff_allreduce, q, i }, std::vector<char>(handoff_token * (size_t)T, fill), src);
+	ValueHeader h = value_header(v.h);
+	h.step.pos = pos;
+	h.step.T = T;
+	encode(v.h, h);
+	return v;
+}
+
 // a value's datagrams as a node sends them (PieceRun): m alone when its data fits one of max bytes, else its pieces
 inline std::vector<Msg> datagrams(const Msg &m, size_t max)
 {
@@ -753,9 +785,9 @@ struct TestBed {
 			if (x != self)
 				told(x, x % layout.S, true);
 	}
-	// node x's record of request 1: on `shard`, its step done `done` (done_ago_ms before it told it), catching up, as late
+	// node x's record of request 1: on `shard`, its step done `done` (its compute side took took_ms on it), catching up, as late
 	// as it says (RequestStatus::for_pushing)
-	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false, int32_t late_ms = 0, int32_t done_ago_ms = -1)
+	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false, int32_t late_ms = 0, int32_t took_ms = -1)
 	{
 		NodeRecord r;
 		Place &w = placed.try_emplace(x, Place{ shard, 1u << 20 }).first->second;
@@ -767,20 +799,18 @@ struct TestBed {
 		r.counter = ++counter;
 		RequestStatus said{ 1, make_attempt(1, -1), done, can_progress };
 		said.for_pushing = catching ? catching_said : late_ms;
-		said.done_ago_ms = done_ago_ms;
+		said.took_ms = took_ms;
 		r.requests.push_back(said);
 		n->message(++t, record_msg(r, x));
 	}
-	// this node computes request 1's steps up to k, each done a nanosecond after the one before (the tokens it was
-	// given are its input)
-	void step_to(int32_t k)
+	// this node computes request 1's steps up to k, each done `each` after the one before, begun as that one was done
+	// (the tokens it was given are its input)
+	void step_to(int32_t k, uint64_t each = 1)
 	{
 		const NodeRequest &c = this->c();
 		while (c.kv_cache().done() < k) {
 			CHECK(c.computing().on() && c.computing().step() == c.kv_cache().done() + 1);
-			StepResult d;
-			d.hidden = { 1 };
-			n->done(++t, n->assignment().load_epoch(), 1, c.kv_cache().version(), c.computing().step(), std::move(d));
+			step_done(*n, t += each, 1, c.kv_cache().version(), c.computing().step());
 		}
 	}
 	// node x's answer to a question: of each of the names, that it has it (name_have) or that it is in flight

@@ -93,8 +93,9 @@ def parser():
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
-    ap.add_argument("--datagram-max", type=int, default=1200, help="the most bytes of data a message goes as a "
-                    "datagram with, the network's (1200: one IP packet each of an MTU of 1500; more: IP fragments)")
+    ap.add_argument("--datagram-max", type=int, help="the most bytes of data a message goes as a datagram with "
+                    "(not given: the network's, device/network.h: an IPv6 packet of the least MTU each; more: IP "
+                    "fragments)")
     ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node "
                     "or a set, 0-3,7)")
     ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
@@ -279,9 +280,13 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              "socket_max {} {}".format(*socket_max(a.emulate)),     # the device's (emulator/devices.py)
-             f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}", f"datagram_max {a.datagram_max}",
+             f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}",
              f"pace_link {0 if a.emulate else 1}",     # on the host the links have no rate: the runtime paces
-             f"link_delay_ms {a.delay_ms if a.emulate else 0:g}"]     # on the host, none
+             f"link_delay_ms {a.delay_ms if a.emulate else 0:g}",     # on the host, none
+             f"link_jitter_ms {a.jitter_ms if a.emulate else 0:g}",
+             f"link_loss {float(str(a.loss).rstrip('%')) / 100 if a.emulate else 0:g}"]
+    if a.datagram_max:
+        lines.append(f"datagram_max {a.datagram_max}")
     if a.division:
         lines.append(f"division {a.division}")
     if log_t0 and a.dilation != 1:      # the run's plan (the budget's has no origin, and needs no clock)

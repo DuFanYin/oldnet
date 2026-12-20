@@ -48,9 +48,7 @@ struct PushingNode {
 	void step(int32_t k, uint64_t busy = 0)
 	{
 		CHECK(c().computing().on() && c().computing().step() == k);
-		StepResult d;
-		d.hidden.assign(busy ? (size_t)((double)busy * default_link.up_mbit / 8000) : 1, 1);
-		n->done(t, n->assignment().load_epoch(), 1, c().kv_cache().version(), k, std::move(d));
+		step_done(*n, t, 1, c().kv_cache().version(), k, std::vector<char>(busy ? (size_t)((double)busy * default_link.up_mbit / 8000) : 1, 1));
 		look(t);
 	}
 	void take(int32_t k)	// its checkpoint at step k: the step computed, then the snapshot for it

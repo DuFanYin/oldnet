@@ -213,7 +213,7 @@ void Pulling::answer_in(const ReturnPath &from, int32_t q, bool can_progress, co
 			a = PullReply::has;
 		else if (node.roles().makes(q, n))
 			a = (bits & name_beyond) ? PullReply::passed : !can_progress ? PullReply::no_hope : PullReply::not_yet;
-		if (answers.answer(n, src, a, from.straight(), until))
+		if (answers.answer(n, src, a, from.straight(), until, now))
 			asked.answers_changed(now);
 	}
 	// a value waited for that a node says it has, and every answer to this node's pulls in: its pieces are pulled
@@ -380,10 +380,10 @@ void Pulling::pieces_pull(const ValueName &n, const ValueName &t, std::map<int, 
 	const PiecePull *f = receiving.piece_pull(t);
 	bool same = false;	// from the node pulled from once more
 	// pulled lately: its pieces may not have begun to come. They begin when what that node sends before them has
-	// gone, which this node cannot see: it waits missing_timeout_ms, and as long as that node's last answer to a pull from
-	// this node took (what it sent before then). Then by what came since (Receiving::last_pull_over)
+	// gone, which this node cannot see: it waits missing_timeout_ms, and as long as that node's answer to a pull from
+	// this node takes (AskedPeers::answer_time: what it sent before then). Then by what came since (Receiving::last_pull_over)
 	if (f && f->node >= 0) {
-		if (!node.clock.reached(f->t + q + asked.answer_time(f->node)))
+		if (!node.clock.reached(f->t + q + asked.answer_time(f->node, node.set)))
 			return;
 		same = receiving.last_pull_over(t, missing, k && k->came_from(f->node));
 	}
@@ -403,7 +403,7 @@ void Pulling::pieces_pull(const ValueName &n, const ValueName &t, std::map<int, 
 	else {
 		w.name = n;
 		w.how = PullMode::all;
-		if (ValueRoles::handed_on(n))	// none of its push came: its input pulled whole (a node catching up
+		if (ValueRoles::step_input(n))	// none of its push came: its input pulled whole (a node catching up
 						// is not caught up by that step: catching_up)
 			catching.pulled_whole(n.step);
 	}

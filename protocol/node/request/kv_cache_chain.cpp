@@ -54,7 +54,7 @@ bool KvCacheChain::take_start(NodeRequest &c)
 		return false;
 	}
 	log.logf("request {}: starts from the empty KV cache", c.id());
-	c.kv_cache_.hold_empty_kv_cache();
+	c.kv_cache_.hold_empty_kv_cache(node.now());
 	log.transition("TakeStart", c.id(), c.attempt(), "step=-1 source=empty");
 	return true;
 }
@@ -92,7 +92,7 @@ void KvCacheChain::catch_up(NodeRequest &c, const ValueName &n, Snapshot &&s, in
 void KvCacheChain::take(NodeRequest &c, int32_t step, Snapshot &&s)
 {
 	actions.drop_kv_cache(c);
-	c.kv_cache_.taken(step, s.n_past);
+	c.kv_cache_.taken(step, s.n_past, node.now());
 	actions.shape_in(c, s.M, s.last);
 	cmp.restore(c.id(), c.kv_cache().version(), c.kv_cache().n_past(), std::move(s.blob));
 }

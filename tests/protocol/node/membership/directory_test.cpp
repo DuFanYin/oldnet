@@ -48,8 +48,10 @@ TEST(directory)
 	auto check = [&] {
 		for (int q = 0; q < layout.S; q++) {
 			const int g = layout.stage(q), k = layout.rank(q);
-			auto neighbour = [&](int s) {	// (the head's: the stage's partner, or the shards whose partner q is)
-				return s >= 0 && (layout.stage(s) == g || s == layout.shard(g + 1, k) || s == layout.shard(g - 1, k) ||
+			auto neighbour = [&](int s) {	// (the stages before and after: every shard, the handoff; across the
+							// ring's ends, the same rank's; the head's: the stage's partner, or the shards whose partner q is)
+				return s >= 0 && (layout.stage(s) == g || std::abs(layout.stage(s) - g) == 1 || s == layout.shard(g + 1, k) ||
+						  s == layout.shard(g - 1, k) ||
 						  (!layout.last_stage(q) && s == layout.head_from(g)) || layout.head_serves(q, s));
 			};
 			CHECK(d.ready_on(q) == scan([&](int, const DirectoryEntry &e) { return e.shard == q && e.ready; }));

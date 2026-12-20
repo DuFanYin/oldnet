@@ -31,6 +31,8 @@ struct FakeModel {
 	int allreduces = 2;			// all-reduces a step (the real model: 6 a layer, model/step/stage_plan.h)
 	double step_ms = 260;		// a decode step on a shard (224 shards of nodes equivalent to a Duo 256M: 3.68 s a token over 14 stages)
 	size_t hidden_bytes = 32768;	// what a stage hands on, per token
+	size_t handed_bytes = 32784;	// ... with a handoff (several shards a stage), but the handoff's sum (the real
+					// model's: the residual streams and the FFN's inject of its last layer)
 	size_t partial_bytes = 8192;	// a partial sum, per token (the real model's: 8192; a mix's projection 1040; at 16
 					// shards a stage, the mixer's input 512 and the FFN's 1536)
 	size_t own_bytes = 0;		// ... of it, the node's own, which the sum takes as it is (the real model's: the mixer's
@@ -131,9 +133,18 @@ struct SimulationEnvironment : EventQueue {
 
 	SimulationEnvironment(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, const SimulationConfig &h, uint64_t seed);
 	int regular() const { return layout.P < 2 ? 0 : host.model.allreduces; }	// a step's all-reduces before the head's
-	// ... their partial sums' bytes a token, on every stage (FakeModel's: own_bytes of partial_bytes its own)
-	std::vector<protocol::AllreduceBytes> allreduce_bytes;
-	int n_allreduces(int shard, bool final) const;	// a step's all-reduces on that shard, the head's included
+	// The handoff (protocol/msg.h, handoff_allreduce): with several shards a stage, a stage before the last hands its
+	// last all-reduce on (its partial sums of it, after what it hands on besides), and the next stage waits for its sum
+	// first; the step's compute is the same
+	bool hands_off(int g) const { return regular() > 0 && g < layout.G - 1; }
+	bool hands_in(int g) const { return g > 0 && hands_off(g - 1); }
+	int own_allreduces(int g) const { return regular() - (hands_off(g) ? 1 : 0); }	// the stage's own, by number
+	// ... their partial sums' bytes a token, by stage (FakeModel's: own_bytes of partial_bytes its own); the handoff's,
+	// partial_bytes all added (none: g hands none off)
+	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;
+	protocol::AllreduceBytes handoff_bytes(int g) const;
+	size_t handed_bytes() const { return regular() > 0 ? host.model.handed_bytes : host.model.hidden_bytes; }	// a token
+	int n_allreduces(int shard, bool final) const;	// a step's own all-reduces on that shard, the head's included
 	double stretch_ns(int T) const;			// a stretch of compute of a step of T tokens (on a node not made slower)
 	size_t kv_cache_bytes(int32_t n_past) const;	// a KV cache's size (FakeModel::kv_cache_mb)
 	size_t checkpoint_most() const;			// ... the largest (of kv_cache_pos positions)

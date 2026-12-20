@@ -47,21 +47,32 @@ ggml_tensor *ple(GraphBuilder &bd, const SubgraphStep &s, const LayerWeights &l,
 	return bd.g.ple(l, s.kv, ple_rows_in(bd, s), res, bd.b.stores);
 }
 
-// layer il's end: the FFN's combine of its residual streams and its FFN's output (the experts' sum), each kept
-// for checking as llama.cpp names them
-ggml_tensor *combined(GraphBuilder &bd, const SubgraphStep &s, int il)
+// layer il's end: the FFN's combine of its residual streams res and inject finj and its FFN's output (the experts'
+// sum, the value of the all-reduce before), each kept for checking as llama.cpp names them
+ggml_tensor *combined(GraphBuilder &bd, const SubgraphStep &s, int il, ggml_tensor *res, ggml_tensor *finj)
 {
 	ggml_tensor *ffn = bd.g.probe(bd.in(in_cur, GGML_TYPE_F32, s.E, s.T), "ffn_out", il);
-	return bd.g.probe(bd.g.hc_combine(bd.carried(c_res), ffn, bd.carried(c_finj)), "l_last", il);
+	return bd.g.probe(bd.g.hc_combine(res, ffn, finj), "l_last", il);
 }
 
-// layer il's residual streams as it opens: the token's embeddings or the stage's input on the stage's first
-// layer, else the end of the layer before
+// layer il's residual streams as it opens: the token's embeddings or the stage's input on the stage's first layer,
+// else the end of the layer before. The stage before's last layer ends here when it hands on its last all-reduce
+// (StagePlan::handed_in): its residual streams and inject came as the input, its experts' sum as the value of the
+// all-reduce the step waits at first.
 ggml_tensor *opening(GraphBuilder &bd, const SubgraphStep &s, int il)
 {
-	if (il == s.plan.first)
-		return s.m.shard.has_embd ? embed(bd, s) : bd.in(in_hidden, GGML_TYPE_F32, s.E, s.HC, s.T);
-	return combined(bd, s, il - 1);
+	if (il != s.plan.first)
+		return combined(bd, s, il - 1, bd.carried(c_res), bd.carried(c_finj));
+	if (s.m.shard.has_embd)
+		return embed(bd, s);
+	if (!s.plan.handed_in)
+		return bd.in(in_hidden, GGML_TYPE_F32, s.E, s.HC, s.T);
+	ggml_context *ctx = bd.b.ctx;
+	const size_t f = sizeof(float);
+	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, handed_floats(s.hp, s.plan.P) * s.T);
+	ggml_tensor *res = ggml_view_3d(ctx, in, s.E, s.HC, s.T, (size_t)s.E * f, (size_t)s.E * s.HC * f, 0);
+	ggml_tensor *finj = ggml_view_2d(ctx, in, s.HC, s.T, (size_t)s.HC * f, (size_t)s.E * s.HC * s.T * f);
+	return combined(bd, s, il - 1, ggml_cont(ctx, res), ggml_cont(ctx, finj));
 }
 
 } // namespace
@@ -135,17 +146,24 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	}
 	case SubgraphKind::ffn_in: {
 		ModelOps::Mix fm;
-		if (s.plan.splits.mixes)	// as the attention's
-			fm = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_ffn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
+		ggml_tensor *rb;	// the layer's residual streams the FFN's combine takes
+		if (s.plan.splits.mixes) {	// as the attention's
+			rb = bd.carried(c_res);
+			fm = g.hc_up(g.hc_norm(rb, l.hc_ffn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
 				     l.hc_ffn_up, true, true, p.il, embd_lo);
-		else {
-			ggml_tensor *rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
+		} else {
+			rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
 			fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, p.il);
 			bd.carry(c_res, rb);
 		}
 		bd.out(fm.cur);
 		bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 		bd.carry(c_finj, fm.inject);
+		if (p.gives_handed) {	// what the stage hands on but its last all-reduce's sum (a copy: carried, it is
+					// not of this graph)
+			bd.out(ggml_cont(bd.b.ctx, rb));
+			bd.out(ggml_cont(bd.b.ctx, fm.inject));
+		}
 		break;
 	}
 	case SubgraphKind::router: {	// of the summed logits, after the FFN's input in the value
@@ -166,7 +184,7 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		break;
 	}
 	case SubgraphKind::last: {
-		ggml_tensor *r = combined(bd, s, p.il);
+		ggml_tensor *r = combined(bd, s, p.il, bd.carried(c_res), bd.carried(c_finj));
 		bd.out(r);
 		if (s.head)
 			bd.out(head_input_graph(g, s.m, r, s.all_positions));

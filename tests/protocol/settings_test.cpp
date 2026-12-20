@@ -1,4 +1,6 @@
 // Tests of the settings by name (protocol/settings.h).
+#include <cmath>
+
 #include "tests/protocol/harness.h"
 
 using namespace protocol;
@@ -22,4 +24,27 @@ TEST(settings)
 	CHECK(set_setting(s, "slices", "off") && !s.slices && set_setting(s, "parity", "0") && !s.parity &&
 	      set_setting(s, "catch_up_hint", "false") && !s.catch_up_hint);
 	CHECK(!set_setting(s, "no_such", "1"));
+}
+
+// The times that follow from the link (derive_times): the missing timeout, its default (the nodes that make a value,
+// within it of each other) or, where more, the jitter's span (0 to twice its mean) and the most datagrams a node's run
+// puts between two of one value's to one taker (a partial sum's slices to the other P - 1 ranks, each datagram_copies
+// times) at the link's rate up; a message's trip, one way and the jitter's span; a push's bytes at the rate up
+TEST(derived_times)
+{
+	const Link k;	// the specification's: 20 Mbit up, 20 ms one way, a jitter of 2 ms on average, datagrams of 1168 bytes
+	const double least = Settings{}.missing_timeout_ms;
+	const double datagram_ms = (1168 + 64) * 8 / 20e3;	// a datagram, its header too, on the link up: 0.4928 ms
+	Settings s;
+	derive_times(s, k, 3);	// the network's 7.0 ms
+	CHECK(s.missing_timeout_ms == least && s.trip_ms == 24 && s.trip_mbit == 20);
+	derive_times(s, k, 16);	// 19.8 ms
+	CHECK(s.missing_timeout_ms == least);
+	derive_times(s, k, 32);
+	CHECK(std::abs(s.missing_timeout_ms - (4 + 2 * 32 * datagram_ms)) < 1e-6);
+	s.datagram_copies = 1;
+	derive_times(s, k, 32);	// 19.8 ms
+	CHECK(s.missing_timeout_ms == least);
+	derive_times(s, k, 64);
+	CHECK(std::abs(s.missing_timeout_ms - (4 + 64 * datagram_ms)) < 1e-6);
 }

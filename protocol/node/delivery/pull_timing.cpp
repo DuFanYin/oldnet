@@ -40,14 +40,38 @@ PullStage PullTiming::stage_of(const ValueName &n) const
 	if (c.heard.answers.said_in_flight(n, node.clock))
 		return PullStage::way;
 	const ValueName t = pulled_as(n);
-	const bool has = c.heard.answers.one_has(n);
+	const HasSaid said = has_said(n, t);
+	const bool has = said == HasSaid::yes;
 	// a sum whole in place of a partial sum comes after it: the partial sums are added first
 	const uint64_t wait = (t != n && t.kind == v_sum && !t.slice ? 2 : 1) * wait_of(n, node.set);
 	auto due = [&] { return made(n) || node.clock.reached(c.wait().began() + wait); };
-	if (!receiving.incoming(t) && !has && pushes.missed(c.id(), t) < 0)
-		return due() ? PullStage::ask : PullStage::push;
+	if (!receiving.incoming(t) && !has && pushes.missed(c.id(), t) < 0)	// a node that does not push it here said it has
+		return said == HasSaid::not_yet || !due() ? PullStage::push : PullStage::ask;	// it: its push awaited, as yet
 	const PiecePull *f = receiving.piece_pull(t);
 	return f && f->round && !has && due() ? PullStage::round : PullStage::pieces;
+}
+
+// Whether a node said it has value n (pulled as t: PullReply::has, a promise kept among them), as this node takes it
+// now: one whose pushes bring t here, at once; another once missing_timeout_ms has passed since it said so (NOT_YET
+// meanwhile, and the push awaited: the nodes of a shard make a value within that of each other, later a node is behind,
+// pushing_nodes.h; so the word of one that does not push it here comes before the push of the one that does, and
+// pulling then, or asking, would bring it twice); any at once where nothing comes here pushed (Pushes::pushed_by: none)
+PullTiming::HasSaid PullTiming::has_said(const ValueName &n, const ValueName &t) const
+{
+	const MissingValue *m = c.heard.answers.missing(n);
+	if (!m || !m->one_has())
+		return HasSaid::no;
+	const std::vector<int> by = pushes.pushed_by(c.id(), t);
+	for (const auto &[x, a] : m->answers) {
+		if (a != PullReply::has)
+			continue;
+		if (by.empty() || std::find(by.begin(), by.end(), x) != by.end())
+			return HasSaid::yes;
+		const auto h = m->has_at.find(x);
+		if (h == m->has_at.end() || node.clock.reached(h->second + ms_ns(node.set.missing_timeout_ms)))
+			return HasSaid::yes;
+	}
+	return HasSaid::not_yet;
 }
 
 // What has not come of value t is known missing: a piece of it not here before one that came after it from each node its

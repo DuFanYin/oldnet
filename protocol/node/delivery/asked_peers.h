@@ -37,15 +37,16 @@ public:
 		auto a = asked.find(x);
 		return a != asked.end() ? a->second.unanswered : 0;
 	}
-	// how long x's last answer to a pull from this node took (0: none came yet)
-	uint64_t answer_time(int x) const
+	// how long x's answer to a pull from this node takes: as long as its last took; before one came, a round trip at
+	// the latest (twice Settings::trip_ms)
+	uint64_t answer_time(int x, const Settings &set) const
 	{
 		auto it = answered_in.find(x);
-		return it != answered_in.end() ? it->second : 0;
+		return it != answered_in.end() ? it->second : 2 * ms_ns(set.trip_ms);
 	}
-	// Node x was pulled from and its answer has not come in the time it takes: missing_timeout_ms and as long as its last answer
-	// took, twice that for each pull in a row it did not answer (it may have failed, or not know the request), a poll
-	// period at most
+	// Node x was pulled from and its answer has not come in the time it takes: missing_timeout_ms and as long as its
+	// answer takes (answer_time), twice that for each pull in a row it did not answer (it may have failed, or not know
+	// the request), a poll period at most
 	bool overdue(int x, const NodeClock &clock, const Settings &set) const;
 	// Node x is silent: two of its answers in a row are missing (asked again and that answer overdue too, or asked once
 	// more since without one). One answer missing is as likely a datagram lost as a failed node or cut off; two in a row, a

@@ -82,7 +82,7 @@ TEST(slices)
 	std::vector<char> whole;
 	for (int s = 0; s < 4; s++)
 		whole.insert(whole.end(), ss[s].begin(), ss[s].end());
-	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing().allreduces_done() == 1 && c.computing().allreduce() == -1);
+	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing().has_sum(0) && !c.computing().has_sum(1) && c.computing().allreduce() == -1);
 	for (int s = 0; s < 4; s++)
 		CHECK(c.values().has(A(1, s)) && c.values().has(S(s)) && c.values().at(S(s)).mine);
 	// pulled: its slice for rank 0 and shard 2's, slice 0 of the sum once for both; slice 2 of the sum as it is
@@ -108,7 +108,7 @@ TEST(slices)
 	b.io.give_slices(n, ++b.t);
 	n.message(++b.t, value_from(S(0, 1), ss[0], 8));
 	n.message(++b.t, value_from(S(3, 1), ss[3], 3));
-	CHECK(b.io.sums.size() == 2 && c.computing().allreduces_done() == 2 && !c.values().has(A(1, 0)) && c.values().has(A(1, 0, 1)));
+	CHECK(b.io.sums.size() == 2 && c.computing().has_sum(1) && !c.computing().has_sum(2) && !c.values().has(A(1, 0)) && c.values().has(A(1, 0, 1)));
 	CHECK(!b.io.logged("WRONG"));
 	// a partial sum of a datagram goes whole (16 bytes here, a word a slice: in slices their pieces' headers would take a
 	// node's link longer, even with slices_save_ms 0), and one larger with a slices_save_ms no saving reaches
@@ -207,7 +207,7 @@ TEST(slices_own)
 		whole.insert(whole.end(), ss[s].begin(), ss[s].begin() + 8);
 	for (int s = 0; s < 4; s++)
 		whole.insert(whole.end(), ss[s].begin() + 8, ss[s].end());
-	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing().allreduces_done() == 1);
+	CHECK(b.io.sums.size() == 1 && b.io.sums[0] == whole && c.computing().has_sum(0) && !c.computing().has_sum(1));
 	// an all-gather: whole, its 16 bytes (a datagram, with no parity) to its group's nodes of the stage, twice (its shard
 	// has no other node in groups)
 	TestBed g(1, 4);
@@ -246,19 +246,20 @@ TEST(slices_when)
 	link.core.in = 60256;
 	link.core.out = 26432;
 	const Settings set;
-	auto load = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return device::allreduce_load(link.spec(), set.delivery(), l.P, b, slices, own); };
-	auto ms = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return device::allreduce_ms(link.spec(), set.delivery(), l.P, b, slices, own); };
+	auto load = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return device::allreduce_load(link, set.delivery(), l.P, b, slices, own); };
+	auto ms = [&](const Layout &l, size_t b, bool slices, size_t own = 0) { return device::allreduce_ms(link, set.delivery(), l.P, b, slices, own); };
 	auto allreduce_in_slices = [](const Layout &l, const Link &k, const Settings &s, size_t b, size_t own = 0) {
-		return device::allreduce_in_slices(k.spec(), s.delivery(), l.P, b, own);
+		return device::allreduce_in_slices(k, s.delivery(), l.P, b, own);
 	};
 	auto sliced = [&](const Layout &l, size_t b, size_t own = 0) { return allreduce_in_slices(l, link, set, b, own); };
-	// 14 x 16 shards: whole, a node sends its partial sum of 7 pieces and their parity to 15 nodes and takes in theirs
-	// (120 datagrams each way, 59.4 ms of its link up) in a trip; in slices, a slice of 15 partial sums and 15 slices of
+	// 14 x 16 shards: whole, a node sends its partial sum of 8 pieces (of datagram_max, 1168 bytes) and their parity to
+	// 15 nodes and takes in theirs (135 datagrams each way, 59.6 ms of its link up) in a trip; in slices, a slice of 15 partial sums and 15 slices of
 	// the sum each way, each from two nodes (60 datagrams, 13.8 ms of its link up, its core's 5.2), in two trips. Every
 	// partial sum in slices, not the head's
 	Layout g = layout(14, 16, 224);
 	const device::AllreduceLoad gw = load(g, token, false), gs = load(g, token, true);
-	CHECK(gw.down == 15 * (8192 + 7 * 64.0 + 1202 + 64) && gw.up == gw.down && gw.in == 120 && gw.out == 120 && gw.rounds == 1);
+	CHECK(gw.down == 15 * (8192 + 8 * 64.0 + (link.datagram_max + 2) + 64) && gw.up == gw.down && gw.in == 135 && gw.out == 135 &&
+	      gw.rounds == 1);
 	CHECK(gs.down == 60 * (512 + 64.0) && gs.up == gs.down && gs.in == 60 && gs.out == 60 && gs.rounds == 2);
 	CHECK(near(ms(g, token, false), gw.up * 8 / 2e4 + 20) && near(ms(g, token, true), gs.up * 8 / 2e4 + 40));
 	CHECK(sliced(g, token) && sliced(g, chunk) && !sliced(g, 8));
@@ -274,7 +275,7 @@ TEST(slices_when)
 	CHECK(as.down == gs.down && as.in == 60 && as.out == 60 && sliced(a, token) && sliced(a, chunk));
 	Settings one;
 	one.datagram_copies = 1;
-	CHECK(device::allreduce_load(link.spec(), one.delivery(), 16, token, true).in == 30);
+	CHECK(device::allreduce_load(link, one.delivery(), 16, token, true).in == 30);
 	CHECK(load(layout(14, 16, 1120), token, true).in == 60);
 	// 2 x 8: 14 slices of an eighth (a datagram each, from two nodes: 12.2 ms of the link up and a trip more) against
 	// 7 partial sums whole (27.7 ms): a token's whole; a chunk's in slices
@@ -285,7 +286,7 @@ TEST(slices_when)
 	// against 31.9); a chunk's in slices
 	Layout c = layout(2, 4, 12), d = layout(3, 3, 18), c1 = layout(2, 4, 8);
 	CHECK(!sliced(c, token) && !sliced(d, token) && sliced(c, chunk) && sliced(d, chunk));
-	CHECK(load(c1, token, true).down == 6 * (2048 + 2 * 64.0 + 1202 + 64) && !sliced(c1, token) && sliced(c1, chunk));
+	CHECK(load(c1, token, true).down == 6 * (2048 + 2 * 64.0 + (link.datagram_max + 2) + 64) && !sliced(c1, token) && sliced(c1, chunk));
 	// 2 x 2: none, a node's links would carry as much and a trip more; with slices_save_ms negative, every one that can
 	Layout e = layout(2, 2, 4);
 	CHECK(!sliced(e, token) && !sliced(e, chunk));
@@ -298,7 +299,7 @@ TEST(slices_when)
 	// partial sums of two pieces and their parity whole (45 datagrams): whole, the trip more costing more than the
 	// slices save; a chunk's of 8 tokens in slices. The mixer's input, the share alone (an all-gather), goes whole,
 	// whatever slices would save
-	CHECK(load(g, 1536, false, 512).down == 15 * (1536 + 2 * 64.0 + 1202 + 64) && load(g, 1536, false, 512).in == 45);
+	CHECK(load(g, 1536, false, 512).down == 15 * (1536 + 2 * 64.0 + (link.datagram_max + 2) + 64) && load(g, 1536, false, 512).in == 45);
 	CHECK(load(g, 1536, true, 512).down == 30 * ((64 + 64.0) + (576 + 64.0)));
 	CHECK(!sliced(g, 1536, 512) && sliced(g, 8 * 1536, 8 * 512));
 	CHECK(!sliced(g, 512, 512) && !allreduce_in_slices(g, link, any, 8 * 512, 8 * 512) && !allreduce_in_slices(e, link, any, 8, 8));
@@ -458,5 +459,27 @@ TEST(slice_producer_failed)
 	CHECK(b.io.slice_adds[0].slices[2] == std::vector<char>(8, 30));
 	b.io.give_slices(n, ++b.t);
 	CHECK(c.values().has(s1) && c.values().at(s1).mine && !d.receiving.incoming(s1));
+	CHECK(!b.io.logged("WRONG"));
+}
+
+// How long the compute side took on a step (StepComputation::computed, KvCacheState::took): from when it was given the
+// step, or an all-reduce's sum or what to add, to when it gave a partial sum (or a slice of the sum) or did the step; its
+// waits for the all-reduces taken off. Node 4 (shard 0, stage 0 of two, two shards a stage), step 2 begun as step 1 was
+// done: its partial sum of all-reduce 0 100 ms on, shard 1's at 400 ms, given it to add; it adds, goes on with the sum
+// whole and does the step at 450 ms: 150 ms
+TEST(time_computing)
+{
+	TestBed b(4, 2, { 70, 71, 72, 73 });
+	const NodeRequest &c = b.c();
+	Node &n = *b.n;
+	b.step_to(1);
+	const uint64_t t0 = b.t;
+	CHECK(c.computing().on() && c.computing().step() == 2);
+	n.partial_out(t0 + ms_ns(100), n.assignment().load_epoch(), 1, c.kv_cache().version(), 2, 0, { 3, 1, 1 });
+	n.message(t0 + ms_ns(400), value_from(ValueName{ v_partial, 0, 1, 2 }, { 4, 1, 1 }, 5));
+	CHECK(b.io.adds.size() == 1 && c.computing().computed() == ms_ns(100));
+	n.sum_out(t0 + ms_ns(401), n.assignment().load_epoch(), 1, c.kv_cache().version(), 2, 0, { 7, 2, 2 });
+	step_done(n, t0 + ms_ns(450), 1, c.kv_cache().version(), 2);
+	CHECK(c.kv_cache().done() == 2 && c.kv_cache().took(2) == ms_ns(150));
 	CHECK(!b.io.logged("WRONG"));
 }

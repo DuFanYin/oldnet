@@ -146,7 +146,7 @@ void BulkPacing::ask_pieces(std::map<uint32_t, RequestDelivery> &requests)
 // The attempt's start, Where: a checkpoint partly in (or a KV cache given, node_states.cpp), its pieces of the node they came
 // from (its copy: another node's may not be of the same bytes), the rest asked of it at this node's pace (ask_pieces).
 // The pieces asked and not come are missing, and asked again, when nothing came for missing_timeout_ms and as long as
-// that node's answers take, once some came since the last ask; when nothing came since it, after ask_after_ms; not
+// that node's answer takes (Downlink::answer_time), once some came since the last ask; when nothing came since it, after ask_after_ms; not
 // before the time that node said they wait on its link up till (told). Of a node that has failed, or has said it has
 // not it, or has sent nothing asked, nor said it waits, for failure_timeout_ms, no more: what came of it goes, and a
 // checkpoint waited for is pulled again. One it takes no more (it has it, or no longer pulls or keeps it): what came
@@ -168,8 +168,7 @@ void BulkPulling::review_pieces(const ValueName &n)
 	}
 	if (a.waiting <= 0)
 		return;
-	const uint64_t answer = std::max(down.trip_of(src), down.last_trip(src));
-	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(node.set.missing_timeout_ms) + answer : a.t + ms_ns(node.set.ask_after_ms), a.told);
+	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(node.set.missing_timeout_ms) + down.answer_time(src) : a.t + ms_ns(node.set.ask_after_ms), a.told);
 	if (!node.clock.reached(due))
 		return;
 	counts.pulled_pieces++;
@@ -195,8 +194,8 @@ void BulkPacing::tick(std::map<uint32_t, RequestDelivery> &requests)
 
 // KV cache transfer, every tick, of a node the scheduler has ask for one (Node::tick_request): one without a KV cache; one whose KV
 // cache cannot progress (it is kept and said to be so, until a node of the same shard gives its own, whole, or a greater
-// attempt comes: Follow the attempt); and one that has waited a poll period while a node of its shard is farther on
-// (Policies::catch_up_due: a hint; taking a KV cache farther on loses nothing). When everything has stopped (a
+// attempt comes: Follow the attempt); and one whose KV cache has gone on by no step for a poll period while it waits and a
+// node of its shard is farther on (Policies::catch_up_due: a hint; taking a KV cache farther on loses nothing). When everything has stopped (a
 // shard without a node), the nodes of a shard come to hold the same KV cache of every request, and all but one can go.
 // It asks at its pace: no more often than KvCacheTransfer's gap, and not while one is in flight to it
 void BulkPulling::ask_kv_cache()

@@ -9,6 +9,7 @@
 // finds itself, so that the rules asking need not hold it.
 #pragma once
 #include <cstdint>
+#include <vector>
 
 #include "protocol/msg.h"
 #include "protocol/node/delivery/receiving.h"
@@ -20,6 +21,9 @@ public:
 	// What should have come of value t unasked is missed, by what came after it from those that send it here: a node
 	// that has it, or -1
 	virtual int missed(uint32_t request_id, const ValueName &t) const = 0;
+	// the nodes whose pushes bring value t here, as the groups say (none with pushing off): a node's word that it has a
+	// value it does not push here is not yet the evidence that its push went (PullTiming::has_said)
+	virtual std::vector<int> pushed_by(uint32_t request_id, const ValueName &t) const = 0;
 	// what is missing of value t (k: what came of it) is still to be made up by what comes unasked: waited for
 	virtual bool repair_coming(uint32_t request_id, const ValueName &t, const IncomingValue &k) const = 0;
 	// node x's link up is busy with what it pushes of its shard's values: asked last

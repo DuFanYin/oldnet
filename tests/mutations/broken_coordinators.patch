@@ -4,9 +4,9 @@
 # been.
 --- a/protocol/coordinator/decisions.h
 +++ b/protocol/coordinator/decisions.h
-@@ -97,7 +97,7 @@
- 	bool without_node(int q, const ShardSummary &summary, const PollSchedule &polls, bool &all_failed) const;
- 	// who can go to shard q, in the order they are taken (movable); of them, by shard (possible_moves)
+@@ -99,7 +99,7 @@
+ 	// who can go to shard q, in the order they are taken (movable: storing the shard, then holding its stage's tables,
+ 	// then by number); of them, by shard (possible_moves)
  	std::vector<Move> movable(int q, const ShardSummary &summary) const;
 -	std::vector<Move> possible_moves(const ShardSummary &summary) const;
 +	std::vector<Move> possible_moves(const ShardSummary &summary, bool broken = false) const;	// broken: any node
@@ -29,10 +29,10 @@
  	const View &v = summary.view();
 -	std::vector<Move> out = possible_moves(summary);
 +	std::vector<Move> out = possible_moves(summary, true);	// broken: a node that must stay too
- 	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), x); };
- 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
- 	return out;
-@@ -256,7 +257,7 @@
+ 	// those whose storage holds the shard first (no fetch), then, of a stage that reads tables, those that hold its
+ 	// tables by the layout (each step's rows read here, not asked of another node: a round trip a step), then by number
+ 	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), !layout.holds_tables(x, layout.stage(q)), x); };
+@@ -258,7 +259,7 @@
  // the good node farthest on, the lowest-numbered of those as far; with no request there, the lowest-numbered node), nor
  // a suspect one; none of a shard where a node that stays is suspect (it would be relied on as the one that stays on a record
  // of unknown age). A KV cache farther on along the same chain is all that the others could become.
@@ -41,7 +41,7 @@
  {
  	const View &v = summary.view();
  	std::vector<Move> out;
-@@ -276,7 +277,7 @@
+@@ -278,7 +279,7 @@
  			for (int n : *list) {
  				if (v.suspect(n))
  					continue;
@@ -52,7 +52,7 @@
  	}
 --- a/protocol/coordinator/coordinator.cpp
 +++ b/protocol/coordinator/coordinator.cpp
-@@ -386,7 +386,7 @@
+@@ -391,7 +391,7 @@
  // No token came within a poll period: one that did is newer than the records it would go by
  bool Coordinator::tokens_quiet() const
  {

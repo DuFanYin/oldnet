@@ -12,11 +12,18 @@
 
 namespace device {
 
+// The network's facts, every node's alike: the protocol's link is these (protocol/link.h), the simulation's network
+// and the emulator's take them as they are. The datagrams' sizes are the facts of the packets: the least MTU every
+// path carries (IPv6's), less the IP and UDP headers and the protocol's message header (protocol/wire.h checks it)
+constexpr int min_mtu = 1280, ip_udp_header_bytes = 40 + 8;
 struct NetworkSpec {
 	double up_mbit = 20, down_mbit = 100;	// Mbit/s, the link's way up (what it sends) and down
 	double delay_ms = 20;			// from one node to any other, one way
-	int datagram_max = 1200;		// a value's bytes in one datagram; a larger one goes in pieces of this many
-	int header_bytes = 0;			// each datagram's header besides its bytes
+	double jitter_ms = 2;			// a message takes this much longer on average: from 0 to twice it, at random
+	double loss = 0.001;			// of the datagrams, lost at random
+	int header_bytes = 64;			// each datagram's header besides its bytes: the protocol's message header
+	int datagram_max = min_mtu - ip_udp_header_bytes - 64;	// a value's bytes in one datagram (1168); a larger one
+								// goes in pieces of this many
 	CoreCosts core;				// what the core spends taking in a datagram and sending one (0: not charged)
 };
 
@@ -48,13 +55,18 @@ inline size_t largest_slice(size_t bytes, int P)
 // as they are), the rest added. Whole, a node sends its partial sum to its group's node of each other rank and takes
 // in theirs; in slices (of what is added), a slice of its partial sum to each of them and its slice of the sum, its own
 // bytes before it, and takes in theirs. A value of one datagram goes copies times, a value in pieces with its parity.
+// The handoff (handoff: the next stage adds a stage's partial sums) sends each partial sum, or each of its slices, to
+// the next stage's group of P, which takes them in from P nodes and puts the slices' sums together among itself: the
+// sending and the adding are on two nodes, and each way's load is the busier one's; the core's is the adding node's,
+// which takes in and sends the more.
 struct AllreduceLoad {
 	double up = 0, down = 0;	// bytes
 	double in = 0, out = 0;		// datagrams
 	int rounds = 1;
 };
 
-inline AllreduceLoad allreduce_load(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, bool slices, size_t own = 0)
+inline AllreduceLoad allreduce_load(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, bool slices, size_t own = 0,
+				    bool handoff = false)
 {
 	const size_t dmax = (size_t)net.datagram_max;
 	const double header = net.header_bytes;
@@ -68,24 +80,33 @@ inline AllreduceLoad allreduce_load(const NetworkSpec &net, const Delivery &d, i
 		return n == 1 ? std::max(1, d.copies) * once : once + (d.parity ? (double)(dmax + 2) + header : 0);
 	};
 	AllreduceLoad l;
+	const int to = handoff ? P : P - 1;	// the nodes a partial sum (or its slices) goes to, and comes from
 	if (!slices) {
-		l.up = l.down = (P - 1) * sent(bytes);
-		l.out = l.in = (P - 1) * datagrams(bytes);
+		l.up = l.down = to * sent(bytes);
+		l.out = l.in = to * datagrams(bytes);
 		return l;
 	}
 	const size_t a = largest_slice(bytes - own, P);
+	l.rounds = 2;
+	if (handoff) {
+		l.up = std::max(to * sent(a), (P - 1) * sent(own + a));
+		l.down = to * sent(a) + (P - 1) * sent(own + a);
+		l.in = to * datagrams(a) + (P - 1) * datagrams(own + a);
+		l.out = (P - 1) * datagrams(own + a);
+		return l;
+	}
 	l.up = l.down = (P - 1) * (sent(a) + sent(own + a));
 	l.out = l.in = (P - 1) * (datagrams(a) + datagrams(own + a));
-	l.rounds = 2;
 	return l;
 }
 
 // The time an all-reduce takes its busiest node: its link's busier way (each at its own rate) or its core (what it takes
 // in and sends, at what each datagram costs it), whichever is the longer, as the core takes each datagram in as it
 // comes; and a trip a round
-inline double allreduce_ms(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, bool slices, size_t own = 0)
+inline double allreduce_ms(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, bool slices, size_t own = 0,
+			   bool handoff = false)
 {
-	const AllreduceLoad l = allreduce_load(net, d, P, bytes, slices, own);
+	const AllreduceLoad l = allreduce_load(net, d, P, bytes, slices, own, handoff);
 	const double link_ms = std::max(l.up / net.up_mbit, l.down / net.down_mbit) * 8 / 1e3;
 	const double core_ms = (l.in * (double)net.core.in + l.out * (double)net.core.out) / 1e6;
 	return std::max(link_ms, core_ms) + l.rounds * net.delay_ms;
@@ -95,17 +116,17 @@ inline double allreduce_ms(const NetworkSpec &net, const Delivery &d, int P, siz
 // d.slices_save_ms: the slices' sums go out a trip after the slices, once added, and a slice is a datagram its core
 // takes in and sends however small. Only what is added word by word is sliced, at least a word a slice; never with
 // P < 2, nor with d.slices off.
-inline bool allreduce_in_slices(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, size_t own = 0)
+inline bool allreduce_in_slices(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, size_t own = 0, bool handoff = false)
 {
 	if (!d.slices || P < 2 || own > bytes || (bytes - own) % 4 || (bytes - own) / 4 < (size_t)P)
 		return false;
-	return allreduce_ms(net, d, P, bytes, false, own) - allreduce_ms(net, d, P, bytes, true, own) > d.slices_save_ms;
+	return allreduce_ms(net, d, P, bytes, false, own, handoff) - allreduce_ms(net, d, P, bytes, true, own, handoff) > d.slices_save_ms;
 }
 
 // ... the time it takes as it goes, whole or in slices
-inline double allreduce_ms_as_sent(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, size_t own = 0)
+inline double allreduce_ms_as_sent(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, size_t own = 0, bool handoff = false)
 {
-	return allreduce_ms(net, d, P, bytes, allreduce_in_slices(net, d, P, bytes, own), own);
+	return allreduce_ms(net, d, P, bytes, allreduce_in_slices(net, d, P, bytes, own, handoff), own, handoff);
 }
 
 }	// namespace device

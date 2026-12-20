@@ -319,6 +319,10 @@ struct LocalCommunicator : Communicator {
 		s.barrier();
 		return true;
 	}
+	// the nodes of one stage: no stage before, nor after (ModelShard::handoff)
+	void hand_on(const std::vector<float> &) override { throw std::logic_error("one stage: nothing handed on"); }
+	void give(std::vector<float> &&) override { throw std::logic_error("one stage: no handoff"); }
+	bool handed_sum(std::vector<float> &) override { throw std::logic_error("one stage: no handoff"); }
 };
 
 // every step's top 5 from dump-ref's tokens.txt: "<id> <id>:<logit> ..." after the prompt line
@@ -558,6 +562,7 @@ bool check_split_layerwise(const CheckOptions &o)
 			mk.shard.first = mk.shard.last = il;
 			mk.shard.has_embd = il == 0;
 			mk.shard.has_head_mix = false;
+			mk.shard.handoff = false;	// the hidden state whole in and out, as the reference has it
 			sg.kv[k]->clear();
 		}
 		if (il > 0 && !ref.load(std::format("l_last-{}", il - 1), in))
@@ -691,6 +696,9 @@ bool gen_split(const CheckOptions &o)
 			taken++;
 			return on;
 		}
+		void hand_on(const std::vector<float> &h) override { ex.hand_on(h); }
+		void give(std::vector<float> &&p) override { ex.give(std::move(p)); }
+		bool handed_sum(std::vector<float> &v) override { return ex.handed_sum(v); }
 	};
 	struct Mid : CpuTurn {
 		int every;

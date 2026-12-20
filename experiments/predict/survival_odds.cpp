@@ -1,7 +1,7 @@
 // survival-odds: the odds that the requests can still be completed when nodes of a layout, drawn at random, are
 // killed at once (exact); and a kill set for a run, as JSON. No protocol is run.
 //
-//   survival-odds [--stages G] [--P P]               the tables: nodes storing 3, 5 or 8 shards, 256 to 4096 nodes
+//   survival-odds [--stages G] [--P P]               the tables: nodes storing 3, 5 or 8 shards, S k + 1 nodes (k = 2 to 5)
 //   survival-odds ... --odds N C K...                the odds with K of N nodes killed, each node storing C shards
 //   survival-odds ... --most N C ODDS...             the most of N nodes that can be killed with at least these odds
 //   survival-odds ... --draw N C K SEED [--want feasible|infeasible]
@@ -39,7 +39,7 @@ using protocol::ring_layout;
 namespace {
 
 const int table_stores[] = { 3, 5, 8 };
-const int table_nodes[] = { 256, 448, 512, 768, 1024, 2048, 4096 };
+const int table_copies[] = { 2, 3, 4, 5 };	// the tables' nodes: S k + 1, k copies of the model and the client's node
 const double table_fractions[] = { 0.10, 0.25, 0.50, 0.75 };
 const double checkpoint_mb = 0.5;	// the most a checkpoint of a shard was (docs/results/runtime-240-nodes.md)
 const double link_down_mbit = 100;	// the compute node's link down (what it fetches comes in on it)
@@ -300,9 +300,8 @@ void tables(int S)
 		head += std::format("{}{:>5.0f}%", head.empty() ? "" : " ", f * 100);
 	std::println(" c     N  {}   at 90%  at 50%  1 - (S+1)/N   a checkpoint sent to (MB, s on one link)", head);
 	for (int c : table_stores) {
-		for (int N : table_nodes) {
-			if (N < nodes_needed(S))
-				continue;
+		for (int k : table_copies) {
+			const int N = S * k + 1;
 			std::string cells;
 			for (double f : table_fractions)
 				cells += std::format("{}{:>6.3f}", cells.empty() ? "" : " ",
@@ -402,7 +401,7 @@ using namespace experiments;
 
 int main(int argc, char **argv)
 try {
-	int G = 14, P = 16;
+	int G = 20, P = 16;	// the layout: 320 shards
 	std::string mode, want;
 	std::vector<const char *> args;	// the mode's
 	for (int i = 1; i < argc; i++) {

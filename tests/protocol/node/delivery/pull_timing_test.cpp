@@ -9,7 +9,7 @@ using namespace protocol;
 // Pull by what came: a missing piece that a later one came after is lost, and pulled at once, it alone; the missing
 // pieces after every one that came are pulled once nothing has come for missing_timeout_ms (until then they may be on
 // their way), by a bitmap, from one node (the one its pieces came from first), and from the next when that one
-// gave none; a value of which nothing came is asked about, and its pieces pulled from one node that said it has
+// gave none in missing_timeout_ms and as long as its answer takes (none timed: a round trip); a value of which nothing came is asked about, and its pieces pulled from one node that said it has
 // it, not before one that said it is in flight could have sent it; none of it came after missing_timeout_ms and as long as
 // that node's answer took, from that node once more, and from the next once none came for as long as a value not
 // begun to come is waited for (ask_after_ms) and as its answer took. A value coming ahead of being waited for is
@@ -36,12 +36,13 @@ TEST(pulls_by_piece)
 		CHECK(p[0].second[0].name == a1 && p[0].second[0].wants(1) && !p[0].second[0].wants(0));
 		CHECK(b.n->counts().pulled_pieces == 1 && b.n->counts().asked == 0);
 		b.io.out.clear();
-		b.n->tick(t1 + q + q - 1);	// pulled lately
+		const uint64_t trip = 2 * ms_ns(b.n->set.trip_ms);	// how long node 5's answer takes: none timed, a round trip
+		b.n->tick(t1 + q + q + trip - 1);	// pulled lately
 		CHECK(pulls_of(b.io).empty());
-		b.n->tick(t1 + q + q);		// none came from node 5: from node 1
+		b.n->tick(t1 + q + q + trip);		// none came from node 5: from node 1
 		p = pulls_of(b.io);
 		CHECK(p.size() == 1 && p[0].first == 1 && p[0].second[0].how == PullMode::these && p[0].second[0].wants(1));
-		b.n->message(t1 + q + q + 1, Msg(vs[1]));
+		b.n->message(t1 + q + q + trip + 1, Msg(vs[1]));
 		CHECK(b.io.adds.size() == 1 && b.io.adds[0].partials[1] == (std::vector<char>{ 4, 1, 1 }));
 	}
 	{	// a piece came after one missing: that one is lost, pulled at once (from node 1, which does not push it here: no
@@ -90,7 +91,7 @@ TEST(pulls_by_piece)
 		const uint64_t t2 = b.t;
 		b.t = t2 + 40 * ns_per_ms;
 		b.said(5, { a1 }, name_have, 1);	// a record of node 5's not pulled for: no answer's time
-		CHECK(d.asked.answer_time(5) == 30 * ns_per_ms);
+		CHECK(d.asked.answer_time(5, b.n->set) == 30 * ns_per_ms);
 		b.n->tick(t2 + 50 * ns_per_ms + q - 10);	// node 1's may still come
 		CHECK(pulls_of(b.io).empty());
 		const uint64_t t3 = t2 + 50 * ns_per_ms + q + 1;
@@ -117,7 +118,7 @@ TEST(pulls_by_piece)
 		// node 1's pieces: how long its answer took, kept for the next wait
 		Msg v = value_from(a1, { 4, 1, 1 }, 1);
 		b.n->message(t4 + q + 30 * ns_per_ms + 12 * ns_per_ms, std::move(v));
-		CHECK(d.asked.answer_time(1) == 12 * ns_per_ms && !d.asked.pulled(1));
+		CHECK(d.asked.answer_time(1, b.n->set) == 12 * ns_per_ms && !d.asked.pulled(1));
 	}
 	for (int lost : { 1, 2 }) {	// node 6 (stage 1) waits for H(0, 0); H(0, 1) comes ahead, from node 4 alone (node 0
 					// unable to progress), with its parity: H(0, 0), which node 4 sent before, is lost,
@@ -283,8 +284,9 @@ TEST(lost_by_order)
 // and 1; node 5 a hot standby). Node 5's record says it has done step 0: as its wait begins, node 4 asks nodes 0, 1
 // and 5, node 5 for it (it has it by that evidence). Node 5's of all-reduce 1 keeps the missing timeout from passing.
 // Node 1 says it has it (how 0), then node 5: pulled whole at once, though node 0 has not answered and the missing
-// timeout has not passed. Passed on by another node (how 1), node 1's answer shows nothing (another path); nor does node 5's
-// alone (how 2: it does not push it): pulled once the missing timeout passes, as before.
+// timeout has not passed. Passed on by another node (how 1), node 1's answer shows nothing (another path): pulled once the
+// missing timeout passes, as before. Node 5's alone (how 2: it does not push it) is taken missing_timeout_ms after it
+// came, the push of node 1 awaited meanwhile (nothing asked): pulled then.
 TEST(lost_by_answer)
 {
 	for (int how : { 0, 1, 2 }) {
@@ -322,6 +324,7 @@ TEST(lost_by_answer)
 		}
 		CHECK(pulls_of(b.io).empty());	// node 5's answer awaited
 		b.said(5, { a1 }, name_have, 1);
+		const uint64_t taken = how == 2 ? b.t + ms_ns(b.set.missing_timeout_ms) : deadline;	// node 5's word taken
 		CHECK(c.heard.answers.reply(a1, 5) == PullReply::has && d.asked.pulled(0) && b.t < deadline);
 		auto pulled = [&] {
 			const auto p = pulls_of(b.io);
@@ -332,9 +335,9 @@ TEST(lost_by_answer)
 			continue;
 		}
 		CHECK(pulls_of(b.io).empty());
-		n.tick(deadline - 1);
+		n.tick(std::max(deadline, taken) - 1);
 		CHECK(pulls_of(b.io).empty());
-		n.tick(deadline);
+		n.tick(std::max(deadline, taken));
 		CHECK(pulled());
 	}
 }
@@ -401,13 +404,15 @@ TEST(made_pulled_at_once)
 		m.data = std::move(d);
 		n.message(++t, std::move(m));
 	};
-	auto hidden_in = [&](int32_t step) {	// stage 0's output of a step: M, last, the token, the bytes
+	auto hidden_in = [&](int32_t step) {	// stage 0's output of a step: M, last, the token, the bytes; and its handoff
 		WireWriter w;
 		w.put<int32_t>(1);
 		w.put<int32_t>(7);
 		w.put<int32_t>(5);
 		w.put<int32_t>(0);
 		value(0, ValueName{ v_hidden, 0, 0, step }, w.d, step);
+		for (int q : { 0, 1 })
+			value(q, ValueName{ v_partial, handoff_allreduce, q, step }, { 1, 1, 1, 1 }, step);
 	};
 	// pulled that name now, and from whom
 	auto pulled = [&](ValueName nm) {
@@ -419,11 +424,7 @@ TEST(made_pulled_at_once)
 		}
 		return to;
 	};
-	auto done = [&](int32_t step) {
-		StepResult d;
-		d.hidden = { 1 };
-		n.done(++t, n.assignment().load_epoch(), 1, n.requests().at(1).request.kv_cache().version(), step, std::move(d));
-	};
+	auto done = [&](int32_t step) { step_done(n, ++t, 1, n.requests().at(1).request.kv_cache().version(), step); };
 	told(0, 0, -1);
 	told(3, 3, -1);
 	hidden_in(0);
@@ -442,7 +443,7 @@ TEST(made_pulled_at_once)
 	CHECK(n.counts().pulls == 1 && n.counts().pulls_at_once == 1 && n.counts().pulled_partials == 1 && n.counts().pulled_inputs == 0);
 	value(3, ValueName{ v_partial, 0, 3, 0 }, { 4 }, 0);
 	io.give_sums(n, ++t);
-	CHECK(io.sums.size() == 1 && c.computing().allreduces_done() == 1);
+	CHECK(io.sums.size() == 1 && c.computing().has_sum(0) && !c.computing().has_sum(1));
 	// the next all-reduce: pulled at once, as the partial sum goes out
 	io.out.clear();
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 1, { 3 });
@@ -497,11 +498,7 @@ TEST(made_pulled_at_once)
 		}
 		return to;
 	};
-	auto done2 = [&](int32_t step) {
-		StepResult d;
-		d.hidden = { 1 };
-		n2.done(++t, n2.assignment().load_epoch(), 1, n2.requests().at(1).request.kv_cache().version(), step, std::move(d));
-	};
+	auto done2 = [&](int32_t step) { step_done(n2, ++t, 1, n2.requests().at(1).request.kv_cache().version(), step); };
 	told2(2, 2, -1);
 	Request q;		// a prompt of one token (step 0), then a token a step
 	q.n_gen = 8;
@@ -560,11 +557,12 @@ TEST(made_pulled_at_once)
 	CHECK(c2.kv_cache().done() == 3 && pulled2(ValueName{ v_token, 0, 0, 3 }).empty());
 	n2.tick(t += ms_ns(set2.ask_after_ms));
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }) == (std::set<int>{ 2, 8 }));	// after the wait
+	const uint64_t asked_at = t;
 	io2.out.clear();
 	const uint64_t at_once = n2.counts().pulls_at_once;
 	// a node of this stage at step 4: it had token 3, made. The nodes asked, before that was known, have not
-	// answered yet: each is asked again once it has answered, or once its answer is overdue (missing_timeout_ms: none came
-	// from it before)
+	// answered yet: each is asked again once it has answered, or once its answer is overdue (missing_timeout_ms and a
+	// round trip, twice trip_ms: none came from it before)
 	partial(4);
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }).empty() && n2.counts().pulls_at_once == at_once + 1);
 	auto no2 = [&](int x, int shard, int32_t done_, ValueName nm) {
@@ -583,7 +581,13 @@ TEST(made_pulled_at_once)
 	n2.tick(t += 10 * ns_per_ms);
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }) == (std::set<int>{ 2 }));
 	io2.out.clear();
-	n2.tick(t += 11 * ns_per_ms);
+	// node 2 answered at once: asked again since, its answer is overdue missing_timeout_ms (and as long as its answer
+	// took) after; node 8's, none of whose answers came, missing_timeout_ms and a round trip after the first question
+	const uint64_t overdue = asked_at + ms_ns(set2.missing_timeout_ms) + 2 * ms_ns(set2.trip_ms);
+	n2.tick(t = overdue - 1);
+	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }) == (std::set<int>{ 2 }));
+	io2.out.clear();
+	n2.tick(t = overdue);
 	CHECK(pulled2(ValueName{ v_token, 0, 0, 3 }) == (std::set<int>{ 8 }));
 	io2.out.clear();
 	no2(2, 2, 2, ValueName{ v_token, 0, 0, 3 });	// it has not, asked since: a poll period before the next question
@@ -645,33 +649,37 @@ TEST(mid_step_pulled_at_once)
 	w.put<int32_t>(5);
 	w.put<int32_t>(0);
 	value(ValueName{ v_hidden, 0, 0, 0 }, w.d, -1, 0);
+	for (int q : { 0, 1 })	// and the handoff's partial sums, from stage 0's two shards
+		value(ValueName{ v_partial, handoff_allreduce, q, 0 }, { 1, 1, 1, 1 }, -1, q);
 	const RequestDelivery &d = n.requests().at(1);
 	const NodeRequest &c = d.request;
 	CHECK(c.computing().on() && c.computing().step() == 0);
 	// all-reduce 0: nothing says the partial sum was made; pulled after the wait. Node 3 has the sum of the
-	// first three all-reduces: it gives all-reduce 0's, and says so
+	// handoff and of the first three all-reduces (four, in the order a step passes them): it gives all-reduce 0's,
+	// and says so
 	io.out.clear();
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(partial(0)).empty());
 	n.tick(t += ms_ns(set.missing_timeout_ms) + 30 * ns_per_ms);
 	CHECK(pulled(partial(0)) == std::set<int>{ 3 });
-	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-	CHECK(io.sums.size() == 1 && c.computing().allreduces_done() == 1 && d.arrivals.told_step() == 0 && d.arrivals.told_allreduces() == 3);
+	value(sum(0), { 7, 0, 0, 0, 0, 0, 0, 0 }, 4);
+	CHECK(io.sums.size() == 1 && c.computing().has_sum(0) && !c.computing().has_sum(1) && d.arrivals.told_step() == 0 && d.arrivals.told_allreduces() == 4);
 	// all-reduces 1 and 2: pulled at once, as its partial sum goes out
 	for (uint8_t s = 1; s <= 2; s++) {
 		io.out.clear();
 		n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, s, { 3 });
 		CHECK(pulled(partial(s)) == std::set<int>{ 3 });
-		value(sum(s), { 7, 0, 0, 0, 0, 0, 0, 0 }, 3);
-		CHECK(c.computing().allreduces_done() == s + 1);
+		value(sum(s), { 7, 0, 0, 0, 0, 0, 0, 0 }, 4);
+		CHECK(c.computing().has_sum(s) && !c.computing().has_sum(s + 1));
 	}
 	// all-reduce 3: the stage's latest; waited for
 	io.out.clear();
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 3, { 3 });
 	n.tick(t += 10 * ns_per_ms);
 	CHECK(pulled(partial(3)).empty());
-	// what it sends says how far it is: a partial sum of the step it computes, its all-reduces with their sum
+	// what it sends says how far it is: a partial sum of the step it computes, its all-reduces with their sum (the
+	// handoff's, and all-reduces 0 to 2)
 	bool says = false;
 	n.tick(t += ms_ns(set.missing_timeout_ms) + 30 * ns_per_ms);
 	Msg q = make_msg(MsgKind::pull, 1, 0, 0, 0);
@@ -681,7 +689,7 @@ TEST(mid_step_pulled_at_once)
 	io.out.clear();
 	n.message(++t, std::move(q));
 	for (const auto &[x, m] : io.out)
-		says = says || (x == 3 && m.h.type == MsgKind::value && name_of(m.h) == ValueName{ v_partial, 3, 2, 0 } && m.h.aux == 3);
+		says = says || (x == 3 && m.h.type == MsgKind::value && name_of(m.h) == ValueName{ v_partial, 3, 2, 0 } && m.h.aux == 4);
 	CHECK(says);
 	CHECK(!io.logged("WRONG"));
 }

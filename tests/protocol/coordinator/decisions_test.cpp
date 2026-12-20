@@ -343,7 +343,8 @@ TEST(assign)
 	}
 }
 
-// Whom to assign, and whence it fetches: of the nodes that can go, those that store the shard first, then by number; the
+// Whom to assign, and whence it fetches: of the nodes that can go, those that store the shard first, then, on a stage that
+// reads the tables, those that hold them by the layout (Layout::holds_tables), then by number; the
 // shard is fetched from a node that is ready before one that is moving itself, then from one with fewer fetches going
 // from it, then the lowest-numbered.
 TEST(assign_order)
@@ -378,6 +379,11 @@ TEST(assign_order)
 	};
 	// those that store the shard, then by number
 	CHECK(order() == (std::vector<int>{ 6, 10, 4, 5, 8, 9 }));
+	// stage 1 reading the tables: of those that do not store shard 3, those that hold stage 1's tables (5 and 9 store
+	// shard 2) before 4 and 8 (stage 0's alone): each step's rows read from its own storage
+	layout.table_stages = { 1 };
+	CHECK(order() == (std::vector<int>{ 6, 10, 5, 9, 4, 8 }));
+	layout.table_stages = { 0 };
 
 	// node 4 fetches shard 3, which nodes 2, 6 and 10 store: from the lowest-numbered, node 2
 	CHECK(as.fetch_from(4, 3, fresh) == 2);

@@ -96,7 +96,8 @@ public:
 	void refresh(View &v);
 	// shard q has no node (all_failed: none is ready on it or loading it, and every node last known on it has failed)
 	bool without_node(int q, const ShardSummary &summary, const PollSchedule &polls, bool &all_failed) const;
-	// who can go to shard q, in the order they are taken (movable); of them, by shard (possible_moves)
+	// who can go to shard q, in the order they are taken (movable: storing the shard, then holding its stage's tables,
+	// then by number); of them, by shard (possible_moves)
 	std::vector<Move> movable(int q, const ShardSummary &summary) const;
 	std::vector<Move> possible_moves(const ShardSummary &summary) const;
 	// the node shard q is fetched from by node x, one in view v that stores it (-1: none there)

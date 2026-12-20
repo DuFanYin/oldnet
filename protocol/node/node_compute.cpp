@@ -185,9 +185,10 @@ void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32
 	look_at_wait(d);
 }
 
-// A step done (Finish: Computing::finish): what delivery learned of what it waited for goes; what the stage hands
-// on pushed (the nodes promised it told), or at the last stage the step's token, new, pushed (the nodes promised it
-// told); the values measured and trimmed; then its checkpoint or a KV cache asked for (a snapshot), or the next step
+// A step done (Finish: Computing::finish): what delivery learned of what it waited for goes; at the last stage the
+// step's token, new, pushed (the nodes promised it told; before the last stage, what it hands on was pushed as it was
+// made: hidden_out); the values measured and trimmed; then its checkpoint or a KV cache asked for (a snapshot), or the
+// next step
 void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&result)
 {
 	clock_.event_at(t);
@@ -198,9 +199,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t k
 	NodeRequest &c = d.request;
 	const Computing::Finished f = computing.finish(c, step, std::move(result));
 	wait_changed(d);
-	if (f.made)
-		value_made(d, *f.made);
-	else if (f.token.news)
+	if (f.token.news)
 		token_made(d, step);
 	measure();
 	drop_values(d);

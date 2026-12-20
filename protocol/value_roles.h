@@ -3,9 +3,10 @@
 // step, the KV cache), and the order a node makes them in. Seen from a node on shard `here` of the layout (-1: on
 // none), the answers depend on the layout and the name alone, and on `here` where they say so: no settings, no
 // request's KV cache. Every rule that asks one of these questions asks it here, and the variants of a step's values
-// (an all-reduce in slices, the head's all-reduce through a partner) are known here only: which form an all-reduce goes
-// in, of the link, the settings and the bytes the compute side tells, is AllreduceForms' (below), and what its values
-// are called in that form, ValueRoles'. Who pushes a value to whom is pushing's (protocol/node/pushing/pushing_nodes.h).
+// (an all-reduce in slices, the head's all-reduce through a partner, the handoff added by the next stage) are known
+// here only: which form an all-reduce goes in, of the link, the settings and the bytes the compute side tells, is
+// AllreduceForms' (below), and what its values are called in that form, ValueRoles'. Who pushes a value to whom is
+// pushing's (protocol/node/pushing/pushing_nodes.h).
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -17,6 +18,7 @@
 namespace protocol {
 
 struct ComputeSide;
+struct AllreduceBytes;
 struct Link;
 struct Settings;
 
@@ -40,6 +42,15 @@ public:
 	static bool in_pieces(const ValueName &n) { return of_stage_step(n) || bulk(n); }
 	// a partial sum of the head's all-reduce, of any shard
 	static bool head_partial(const ValueName &n) { return n.kind == v_partial && n.allreduce == head_allreduce; }
+	// a partial sum of the handoff (handoff_allreduce), of any shard
+	static bool handoff_partial(const ValueName &n) { return n.kind == v_partial && n.allreduce == handoff_allreduce; }
+	// a value of a step's input that the stage before pushes: what it hands on, and its shards' partial sums of the
+	// handoff
+	static bool step_input(const ValueName &n) { return handed_on(n) || handoff_partial(n); }
+	// stage g hands off: a stage before the last, of several shards a stage
+	bool hands_off(int32_t g) const { return g >= 0 && g < layout.G - 1 && layout.P > 1; }
+	// this node's stage takes the handoff of the stage before
+	bool hands_in() const { return here >= 0 && layout.stage(here) > 0 && hands_off(layout.stage(here) - 1); }
 
 	// the last stage's input to the head, as a node of a stage before the last takes it
 	bool head_input(const ValueName &n) const
@@ -53,18 +64,33 @@ public:
 		return !head_input(n) && !(head_partial(n) && n.at == here && here >= 0 && !layout.last_stage(here));
 	}
 	// a value of the KV cache of a step up to `done`, the step that KV cache is at: behind it (Retain: nobody needs it of
-	// this node's KV cache any more); one of no KV cache (the head's) of a step up to `top`, the last stage's: the last
+	// this node's KV cache any more); one of no KV cache (the head's) of a step up to `last_stage_progress`: the last
 	// stage is past it (it has the token then)
 	bool behind_kv_cache(const ValueName &n, int32_t done) const { return goes_with_kv_cache(n) && n.step <= done; }
 	bool head_past(const ValueName &n, int32_t last_stage_progress) const { return !goes_with_kv_cache(n) && n.step <= last_stage_progress; }
-	// the stage whose all-reduce a partial sum is of: its shard's, the last stage's of the head's
-	int32_t sum_stage(const ValueName &n) const { return n.allreduce == head_allreduce ? layout.G - 1 : layout.stage(n.at); }
+	// the stage whose all-reduce a value of one is, the sum's `at`: of a partial sum its shard's (the head's: the last
+	// stage's), of a sum its own
+	int32_t sum_stage(const ValueName &n) const
+	{
+		if (n.kind == v_sum)
+			return n.at;
+		return n.allreduce == head_allreduce ? layout.G - 1 : layout.stage(n.at);
+	}
+	// the stage whose nodes add it and go on with its sum in their step: its sum stage's, the handoff's the stage after
+	int32_t adding_stage(const ValueName &n) const { return adding_stage_of(sum_stage(n), n.allreduce); }
+	static int32_t adding_stage_of(int32_t sum_stage, uint32_t j) { return sum_stage + (j == handoff_allreduce ? 1 : 0); }
+	// the sum stage of all-reduce j that this node's stage adds: its own, of the handoff the stage before
+	int32_t sum_at(uint32_t j) const { return layout.stage(here) - (j == handoff_allreduce ? 1 : 0); }
 	// a value of an all-reduce of this node's stage's step: what a node computing that step says of how far it is in it
 	// (its all-reduces that have their sum: ValueHeader::allreduces_done), and nothing else does
-	bool of_step_here(const ValueName &n) const { return of_allreduce(n) && here >= 0 && sum_stage(n) == layout.stage(here); }
-	// where all-reduce j of step i is in the order a node makes a request's values (order): its partial sum, then the
-	// slice of its sum (one after)
-	static int64_t allreduce_order(int32_t i, uint32_t j) { return ((int64_t)i << 10) | ((int64_t)j << 1); }
+	bool of_step_here(const ValueName &n) const { return of_allreduce(n) && here >= 0 && adding_stage(n) == layout.stage(here); }
+	// where all-reduce j is among a step's, in the order a node computing the step passes them (StepComputation::
+	// allreduces_done: those before position p have their sum): the handoff first, then the stage's own by number, the
+	// head's last
+	static int allreduce_position(uint32_t j) { return j == handoff_allreduce ? 0 : (int)j + 1; }
+	// where the all-reduce at position p of step i is in the order a node makes a request's values (order): its partial
+	// sum, then the slice of its sum (one after)
+	static int64_t allreduce_order(int32_t i, int p) { return ((int64_t)i << 10) | ((int64_t)p << 1); }
 
 	// ---- what it is called: an all-reduce's values whole, or in its stage's P slices (AllreduceForms), slice k the
 	// rank k's (msg.h: ValueName::slice); the head's input
@@ -83,12 +109,12 @@ public:
 		return out;
 	}
 	// the slices of this node's partial sum n (or of the sum that stands for it) it pushes, in rank order: all but its own
-	// rank's, which it adds itself
+	// rank's, which it adds itself (of the handoff, all: the next stage adds them)
 	std::vector<ValueName> pushed_slices(const ValueName &n) const
 	{
 		std::vector<ValueName> out;
 		for (int k = 0; k < layout.P; k++)
-			if (k != layout.rank(here))
+			if (k != layout.rank(here) || adding_stage(n) != layout.stage(here))
 				out.push_back(slice(n, k));
 		return out;
 	}
@@ -99,16 +125,19 @@ public:
 	// the sum whole of the all-reduce that n (a partial sum or a sum, whole or a slice) is of
 	ValueName sum_whole(const ValueName &n) const
 	{
-		return ValueName{ v_sum, n.allreduce, n.kind == v_sum ? n.at : sum_stage(n), n.step };
+		return ValueName{ v_sum, n.allreduce, sum_stage(n), n.step };
 	}
 	// this node's partial sum of all-reduce j of step i, whole
 	ValueName partial_here(uint32_t j, int32_t i) const { return ValueName{ v_partial, (uint8_t)j, here, i }; }
-	// what this node makes of the sum of its stage's all-reduce j of step i: the sum whole, or in slices its rank's
+	// what this node makes of the sum of all-reduce j of step i that its stage adds (sum_at: of the handoff, the stage
+	// before's): the sum whole, or in slices its rank's
 	ValueName sum_here(uint32_t j, int32_t i, bool sliced) const
 	{
-		const ValueName s{ v_sum, (uint8_t)j, layout.stage(here), i };
+		const ValueName s{ v_sum, (uint8_t)j, sum_at(j), i };
 		return sliced ? slice(s, layout.rank(here)) : s;
 	}
+	// what this node's stage hands on of step i (at the last stage, the input to the head)
+	ValueName handed_on_here(int32_t i) const { return ValueName{ v_hidden, 0, layout.stage(here), i }; }
 	// the last stage's input to the head of step i (what it hands on of its last position)
 	ValueName head_input_of(int32_t i) const { return ValueName{ v_hidden, 0, layout.G - 1, i }; }
 
@@ -142,6 +171,10 @@ public:
 			return std::nullopt;
 		return ValueName{ v_hidden, 0, layout.stage(here) - 1, i };
 	}
+	// the forms in which this node can have the handoff of step i (hands_in; none else), any one of them whole: its
+	// sum; this node's rank's slice of it (the slices of the others come as the step goes); the partial sums whole;
+	// their slices of this node's rank. The stage before's nodes push it in one form, as allreduce_in_slices says
+	std::vector<std::vector<ValueName>> handoff_forms(int32_t i) const;
 	// a value its takers wait for only once they are asked for what they make of it: the head's input, which a node
 	// of a stage before the last pulls when its partner pulls its partial sum of the head
 	bool waited_when_asked(const ValueName &n) const { return n.kind == v_hidden && n.at == layout.G - 1; }
@@ -200,7 +233,12 @@ public:
 	{
 	}
 
-	// all-reduce j of a step of T tokens on stage g goes in slices
+	// the bytes a token of stage g's partial sums of all-reduce j, as the compute side tells them (ComputeSide::
+	// allreduce_bytes; of the handoff, handoff_bytes): none of the head's, nor of one it tells none of
+	std::optional<AllreduceBytes> bytes_of(int g, uint32_t j) const;
+	// stage g's all-reduce j of a step of T tokens goes in slices: every node tells alike, those that make its partial
+	// sums, those that add them (of the handoff, the next stage's) and those that wait for its values with no KV cache;
+	// one it tells none of (the head's) goes whole
 	bool sliced(int g, uint32_t j, int T) const;
 
 private:

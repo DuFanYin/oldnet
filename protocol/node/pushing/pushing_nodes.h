@@ -47,7 +47,8 @@ struct RecordsForPushing {
 
 // Node x is catching up (as this node knows: of itself at once, of another by its record and its asking for a KV cache).
 bool catching_up(const RequestDelivery &d, const RecordsForPushing &records, int x, const NodeContext &node);
-// How late this node is now, in milliseconds (below catching_said)
+// How late this node is now, in milliseconds (below catching_said): how much longer its compute side takes on a step
+// than another node of its shard
 int32_t lateness(const NodeRequest &c, const NodeContext &node);
 // What this node says for pushing in its record (RequestStatus::for_pushing), measured when it tells its neighbours:
 // catching_said while it is catching up and has not caught up, else how late it is (lateness)

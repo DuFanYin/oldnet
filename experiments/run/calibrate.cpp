@@ -55,6 +55,10 @@ struct Wait : Communicator {
 		}
 		return true;
 	}
+	// the handoff: given and not waited for; the stage before's sum at once (its value as given: 0s)
+	void hand_on(const std::vector<float> &) override {}
+	void give(std::vector<float> &&) override {}
+	bool handed_sum(std::vector<float> &) override { return true; }
 };
 
 constexpr int cost_runs = 3;		// the ops' costs: the least of so many runs of the same steps
@@ -75,7 +79,7 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 	std::vector<int32_t> tokens(n);
 	for (size_t i = 0; i < tokens.size(); i++)
 		tokens[i] = (int32_t)((i * 7919 + 13) % (uint64_t)m.hp.n_vocab);
-	std::vector<float> hidden((size_t)m.shard.shard_hparams.n_embd * m.shard.shard_hparams.hc * cols);
+	std::vector<float> hidden((size_t)handed_floats(m.shard.shard_hparams, m.shard.P) * cols);
 	uint32_t x = 12345;
 	for (float &v : hidden) {
 		x = x * 1664525u + 1013904223u;

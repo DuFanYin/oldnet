@@ -104,7 +104,8 @@ TEST(plan_network)
 	unlink(pa.c_str());
 	unlink(pb.c_str());
 	CHECK(a.link.up_mbit == 2.5 && a.link.down_mbit == 7 && a.link.delay_ms == 5 && a.link.datagram_max == 1400);
-	CHECK(b.link.up_mbit == 20 && b.link.down_mbit == 100 && b.link.delay_ms == 20 && b.link.datagram_max == 1200);
+	CHECK(b.link.up_mbit == 20 && b.link.down_mbit == 100 && b.link.delay_ms == 20 && b.link.jitter_ms == 2 && b.link.loss == 0.001 &&
+	      b.link.datagram_max == 1280 - 48 - 64);	// the least MTU, less the IP and UDP headers and the message's
 	CHECK(a.pace_link && !b.pace_link);
 	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
 	CHECK(plan_refused(plan_with("link_mbit 100\n")));

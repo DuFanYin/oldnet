@@ -27,11 +27,11 @@ NodeRecord OwnRecord::record(bool with_stores, uint32_t request_id, const std::v
 			s.over = true;
 			r.requests.push_back(s);
 		} else {
-			const uint64_t done_at = c.kv_cache().held() ? c.kv_cache().done_at(c.kv_cache().done()) : 0;
+			const std::optional<uint64_t> took = c.kv_cache().held() ? c.kv_cache().took(c.kv_cache().done()) : std::nullopt;
 			r.requests.push_back(RequestStatus{ k, c.attempt(), c.kv_cache().held() ? c.kv_cache().done() : no_step, node_can_progress(c, assignment.ready()),
 						   c.kv_cache().held() && c.computing().has_input(c.kv_cache().done() + 1, c.shape(), c.values(), layout, assignment.shard()),
 						   c.values().tokens_held(c.shape().M()), false, retained_stages(c),
-						   done_at && now >= done_at ? (int32_t)std::min<uint64_t>((now - done_at) / 1000000, INT32_MAX) : -1,
+						   took ? (int32_t)std::min<uint64_t>(*took / 1000000, INT32_MAX) : -1,
 						   pushes.for_pushing(k) });
 		}
 	}

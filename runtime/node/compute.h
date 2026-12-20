@@ -44,6 +44,7 @@ struct RealCompute : protocol::ComputeSide {
 	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, int from, uint32_t load_epoch_) override;
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override;	// the slot's
+	protocol::AllreduceBytes handoff_bytes(int g) const override;
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
 	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for
@@ -143,7 +144,7 @@ private:
 		size_t added = 0;
 	};
 	bool wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
-		      size_t own, SizedAllreduceInput &given, uint64_t &cpu_ns);
+		      size_t own, size_t added, SizedAllreduceInput &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given);
 	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
 	template <class... A> void logf(std::format_string<A...> fmt, A &&...a)	// whole, however long (a shard's costs)

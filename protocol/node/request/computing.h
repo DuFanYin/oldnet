@@ -23,12 +23,12 @@ namespace protocol {
 bool takes_head_input(const NodeRequest &c, int32_t i, const NodeContext &node);
 
 // The all-reduce this node gathers next: of the step being computed, the first without its sum; with none computed, the
-// first of the step after the one it works from
+// first of the step after the one it works from (on a stage that takes a handoff, the handoff: r, the node's roles)
 struct AllreduceAt {
 	int32_t step = 0;
 	int allreduce = 0;
 };
-AllreduceAt next_allreduce(const NodeRequest &c);
+AllreduceAt next_allreduce(const NodeRequest &c, const ValueRoles &r);
 
 // Computing (computing.cpp): the rules of computing a request's steps on this node. They hold no KV cache: they read and
 // write a request's things up to its step (NodeRequest) and call the compute side; what is made here is handed back to
@@ -100,7 +100,8 @@ public:
 		std::optional<SumMade> summed;
 	};
 	Summed sum_out(NodeRequest &c, uint32_t allreduce, std::vector<char> &&sum);
-	// the last stage's input to the head of the step being computed, kept: pushed by the core (nullopt: not one)
+	// what this stage hands on of the step being computed, as soon as it is made (at the last stage, the input to the
+	// head), kept: pushed by the core (nullopt: not one)
 	std::optional<ValueName> hidden_out(NodeRequest &c, int32_t step, std::vector<char> &&hidden);
 	// On a node of a stage before the last, the head's input of a step that came, of which its rows are not computed
 	// yet, to the compute side; its rows' best of it, kept as its partial sum of the head (pushed by the core: nullopt,
@@ -108,16 +109,17 @@ public:
 	void head_next(NodeRequest &c);
 	std::optional<ValueName> make_head_part(NodeRequest &c, int32_t step, std::vector<char> &&argmax);
 	void head_input_used(NodeRequest &c, int32_t step);
-	// Finish: step `step` done (result: what the compute side gave of it): its KV cache after it, the wait ended; what
-	// this stage hands on of it kept, on a stage before the last (made: pushed by the loop); at the last stage the step's
-	// token (a prompt's chunk before its last gives none; a step run without the head, its token known, the one it has)
+	// Finish: step `step` done (result: what the compute side gave of it): its KV cache after it, the wait ended; at the
+	// last stage the step's token (a prompt's chunk before its last gives none; a step run without the head, its token
+	// known, the one it has). What a stage before the last hands on went as it was made (hidden_out)
 	struct Finished {
-		std::optional<ValueName> made;
 		ValueStore::TokenIn token;
 	};
 	Finished finish(NodeRequest &c, int32_t step, StepResult &&result);
 
 private:
+	void next_input_missing(const NodeRequest &c, std::optional<int32_t> held_back, std::vector<ValueName> &out) const;
+	void partials_missing(const NodeRequest &c, uint32_t j, int32_t i, int T, std::vector<ValueName> &out) const;
 	void first_step_missing(const NodeRequest &c, std::optional<int32_t> held_back, std::vector<ValueName> &out) const;
 	bool job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepJob &j, Next &next);
 	bool job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j, Next &next);

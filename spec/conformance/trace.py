@@ -99,6 +99,7 @@ def check(events, consts, out, order=None, chunks=(0, 0)):
 # is the protocol's action=<what> node=<endpoint> req=<request> attempt=<attempt> key=value ..., or a fault the
 # simulator writes, fault=Stop|Restart node=<node>. Endpoints: node n is n, its coordinator N + n, a requester 2N + i.
 HEAD_ALLREDUCE = 255
+HANDOFF_ALLREDUCE = 254
 MANY = 99  # the faults a run may have: Integrated bounds them for model checking alone
 
 
@@ -148,13 +149,16 @@ def run_constants(head, req):
 def value(name, G):
     """a value's name in the log, kind:at:step[:all-reduce[:slice]], as the trace's (k, p, i); None for what
     Integrated does not name (the head's input and all-reduce, the request, a checkpoint, a KV cache). The
-    all-reduces of a step and the slices of one all-reduce are one value of Integrated's."""
+    all-reduces of a step's own and the slices of one all-reduce are one value of Integrated's; the handoff's
+    partial sums and sum (at: the shard, the stage that makes them) are HandPart and HandSum."""
     kind, at, step, *j = name.split(":")
     at, step, j = int(at), int(step), int(j[0]) if j else 0
     if kind == "token":
         return 1, G - 1, step
     if kind == "hidden" and at < G - 1:
         return 1, at, step
+    if kind in ("partial", "sum") and j == HANDOFF_ALLREDUCE:
+        return (3 if kind == "partial" else 4), at, step
     if kind in ("partial", "sum") and j != HEAD_ALLREDUCE:
         return (0 if kind == "partial" else 2), at, step
     return None

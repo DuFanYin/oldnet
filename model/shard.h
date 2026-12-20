@@ -75,6 +75,9 @@ struct ModelShard {
 	bool has_head_mix = false;		// the head's mix (with the last layer): it makes the head's input
 	int P = 1, rank = 0;			// split layers: nodes a layer, its place among them
 	Splits splits;				// ... what of them is split (none with P = 1)
+	bool handoff = true;			// with P > 1, its stage's ends go by the handoff (StagePlan::handoff,
+						// handed_in); off, its layers run alone, the hidden state whole in and
+						// out (model-check's layer by layer)
 	int64_t e_lo = 0, n_exp = 0;		// its routed experts: [e_lo, e_lo + n_exp)
 	int64_t embd_lo = 0;			// its share of n_embd: [embd_lo, embd_lo + n_embd / P) (embd_share)
 	Hparams shard_hparams;			// the hyper-parameters with its share of the heads (Hparams::share; the

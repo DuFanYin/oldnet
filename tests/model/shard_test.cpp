@@ -107,22 +107,27 @@ TEST(embd_share)
 	want.push_back({ 32, 8 });
 	for (int il = 1; il <= 2; il++)
 		want.insert(want.end(), layer.begin(), layer.end());
-	const StagePlan two = stage_plan(hp, 2, all, 0, 2);
+	const StagePlan two = stage_plan(hp, 2, all, 0, 2, false);
 	CHECK(alike(two.allreduces, want));
 	CHECK(want[1].value(2) == 64 && want[1].partial() == 32 && want[4].value(2) == 72 && want[4].partial() == 40 &&
 	      want[5].partial() == 64 && want[6].value(2) == 72 && want[6].partial() == 40);
-	CHECK(alike(stage_plan(hp, 4, all, 1, 1).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
-	      stage_plan(hp, 4, all, 1, 1).allreduces.at(0).partial() == 24);
+	CHECK(alike(stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
+	      stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0).partial() == 24);
 	// a step's all-reduces numbered in its order from 0, the head's after the layers': six a layer, the PLE layer's
 	// first in its layer with its products split; with P = 1 neither family split (the plan's splits none), two a layer
-	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, all, 0, 2).allreduces.size() == 6 &&
-	      stage_plan(hp, 1, all, 0, 2).splits == Splits{});
-	CHECK(stage_plan(hp, 2, all, 1, 1).allreduces.size() == 7 && stage_plan(hp, 2, all, 2, 3).allreduces.size() == 12);
+	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, all, 0, 2, false).allreduces.size() == 6 &&
+	      stage_plan(hp, 1, all, 0, 2, false).splits == Splits{});
+	CHECK(stage_plan(hp, 2, all, 1, 1, false).allreduces.size() == 7 && stage_plan(hp, 2, all, 2, 3, false).allreduces.size() == 12);
 	// the mixes whole: the mixer's and the experts' partial sums alone a layer (and the PLE layer's first if its
 	// products are split)
 	const std::vector<AllreduceSpec> whole = { { 0, 64 }, { 0, 64 } };
 	std::vector<AllreduceSpec> ple = { { 32, 8 } };
 	ple.insert(ple.end(), whole.begin(), whole.end());
-	CHECK(alike(stage_plan(hp, 2, {}, 1, 1).allreduces, whole) && alike(stage_plan(hp, 2, { .ple = true }, 1, 1).allreduces, ple));
-	CHECK(stage_plan(hp, 2, {}, 0, 2).allreduces.size() == 6 && stage_plan(hp, 2, { .ple = true }, 0, 2).allreduces.size() == 7);
+	CHECK(alike(stage_plan(hp, 2, {}, 1, 1, false).allreduces, whole) && alike(stage_plan(hp, 2, { .ple = true }, 1, 1, false).allreduces, ple));
+	CHECK(stage_plan(hp, 2, {}, 0, 2, false).allreduces.size() == 6 && stage_plan(hp, 2, { .ple = true }, 0, 2, false).allreduces.size() == 7);
+	// with the handoff, a stage between two others hands its last layer's experts' all-reduce on (not among its own) and
+	// waits for the stage before's first; the last stage hands none on
+	const StagePlan mid = stage_plan(hp, 2, all, 1, 1, true), end = stage_plan(hp, 2, all, 2, 4, true);
+	CHECK(mid.allreduces.size() == 6 && alike(*mid.handoff, AllreduceSpec{ 0, 64 }) && alike(*mid.handed_in, AllreduceSpec{ 0, 64 }));
+	CHECK(end.allreduces.size() == 18 && !end.handoff && end.handed_in);
 }

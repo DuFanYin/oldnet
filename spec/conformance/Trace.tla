@@ -6,7 +6,7 @@
    Integrated does not allow stops at the first event it cannot take: there is no step from that state, and
    TLC reports a deadlock in which l is that event. A trace taken to its end reaches Done, which repeats.
 
-   The code is finer than Integrated in three ways, and the trace takes each the one way that keeps
+   The code is finer than Integrated in four ways, and the trace takes each the one way that keeps
    Integrated's rules:
    1. Reads are linearized at the taking. A node takes a value, a state or a checkpoint at one moment and
       uses it later; Integrated reads and uses in one step. A value taken is checked then (it is a value
@@ -14,10 +14,16 @@
       nodes that are up hold. A node's state, for catching up or a checkpoint, is checked when it is
       snapshot (snaps) and taken later.
    2. A step has several all-reduces and the head's, across stages. Integrated's Part(q, i) is shard q's
-      share of step i: made with its first all-reduce (event MakePart). Its Output(g, i) is what stage g hands on
-      (the token of the last stage), and, to a node of stage g, every sum of step i's all-reduces: taking
-      any of them counts. A node makes its part even when it could finish at once (Integrated's MakePart then
-      waits): a part made is harmless, and dropped once the node holds the sum.
+      share of step i: made with its first all-reduce of its stage's own (event MakePart). Its Output(g, i) is
+      the last stage's token, and, to a node of stage g, every sum of step i's own all-reduces: taking any of
+      them counts. A node makes its part even when it could finish at once (Integrated's MakePart then
+      waits): a part made is harmless, and dropped once the node holds the sum. Before the last stage,
+      Handed(g, i) is what the stage hands on besides its handoff; HandPart(q, i) is shard q's partial sum of
+      the handoff, HandSum(g, i) their sum (a slice of either counts, as of an all-reduce of the stage's own).
+   4. A node of a stage before the last hands on, and gives its part of the handoff, as soon as it made them,
+      before the step's end (event Finish). Taking Handed(g, i) from a node that could finish step i (it
+      holds the sums Finish needs) is checked as taken after that Finish; its part, as the other parts, is not
+      checked when taken.
    3. Judgements are each observer's. Integrated's status follows those that act: the coordinator's of a
       node, a node's of the coordinator. The first that says a node is gone makes it gone (or hidden, if it
       is up), the first that hears a hidden node shows it.
@@ -42,15 +48,22 @@ TInit == Init /\ l = 1 /\ taken = [n \in Nodes |-> {}] /\ snaps = {}
 Stay == UNCHANGED vars
 NoTrace == UNCHANGED <<taken, snaps>>
 
-\* the value of event e: a part of shard p (k = 0), what stage p hands on (k = 1), a sum of stage p (k = 2)
-V(e) == IF e.k = 0 THEN Part(e.p, e.i) ELSE Output(e.p, e.i)
+\* the value of event e: a part of shard p (k = 0), what stage p hands on (k = 1: the token of the last stage), a
+\* sum of stage p's own all-reduces (k = 2), shard p's part of its stage's handoff (k = 3), the handoff's sum of
+\* stage p (k = 4)
+V(e) == CASE e.k = 0 -> Part(e.p, e.i)
+          [] e.k = 1 -> IF e.p = LAST THEN Output(LAST, e.i) ELSE Handed(e.p, e.i)
+          [] e.k = 2 -> Output(e.p, e.i)
+          [] e.k = 3 -> HandPart(e.p, e.i)
+          [] e.k = 4 -> HandSum(e.p, e.i)
 
 \* node n can have v: a node that is up holds it, or n took it
 Avail(n, v) == HeldUp(W0, v) \/ v \in taken[n]
 
 TInputThere(n, g, i) ==
     IF g = 0 THEN i = 0 \/ TokenCollected(W0, i - 1) \/ Avail(n, Output(LAST, i - 1))
-    ELSE Avail(n, Output(g - 1, i))
+    ELSE /\ Avail(n, Handed(g - 1, i))
+         /\ P > 1 => Avail(n, HandSum(g - 1, i)) \/ \A q \in ShardsOf(g - 1) : Avail(n, HandPart(q, i))
 
 TOutputThere(n, q, i) ==
     Avail(n, Output(StageOf(q), i)) \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : Avail(n, Part(q2, i))
@@ -65,26 +78,36 @@ TMakePart(n, i) ==
     LET q == shard[n] IN
     /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
     /\ TInputThere(n, StageOf(q), i)
-    /\ IF Part(q, i) \in values[n] THEN Stay ELSE DropValues([W0 EXCEPT !.values[n] = @ \cup {Part(q, i)}]) /\ NoGhost
+    /\ IF Part(q, i) \in values[n] THEN Stay ELSE DropValues([W0 EXCEPT !.values[n] = @ \cup {Part(q, i)} \cup Took(q, i)]) /\ NoGhost
     /\ NoTrace
 
-\* node n takes v from m (-1: the requester): m had it, or it is a token collected. Only what a stage hands on is
-\* checked: the other sums and parts are made before Integrated's step that makes them
+\* node n can finish step i: Integrated's Finish is enabled
+TCanFinish(n, i) ==
+    LET q == shard[n] IN
+    /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
+    /\ Part(q, i) \in values[n] \/ TInputThere(n, StageOf(q), i)
+    /\ TOutputThere(n, q, i)
+
+\* node n takes v from m (-1: the requester): m had it, or it is a token collected, or (what a stage before the last
+\* hands on) m makes it at a step it can finish. Only what a stage hands on is checked: the other sums and parts are
+\* made before Integrated's step that makes them
 Take(n, e) ==
     LET v == V(e) IN
     /\ IsUp(W0, n)
-    /\ e.k = 1 => (IsToken(v) /\ TokenCollected(W0, v[3])) \/ (e.m >= 0 /\ v \in values[e.m] \cup taken[e.m])
+    /\ e.k = 1 => \/ IsToken(v) /\ TokenCollected(W0, v[3])
+                  \/ e.m >= 0 /\ v \in values[e.m] \cup taken[e.m]
+                  \/ e.m >= 0 /\ e.p # LAST /\ StageOf(shard[e.m]) = e.p /\ TCanFinish(e.m, e.i)
     /\ taken' = [taken EXCEPT ![n] = @ \cup {v}]
     /\ Stay /\ UNCHANGED snaps
 
+\* a node finishes step i; once the request is answered, a node still computing finishes its step to no effect (every
+\* value of the request is gone)
 TFinish(n, i) ==
-    LET q == shard[n]
-        g == StageOf(q)
-    IN /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
-       /\ Part(q, i) \in values[n] \/ TInputThere(n, g, i)
-       /\ TOutputThere(n, q, i)
-       /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup {Output(g, i)}])
+    LET q == shard[n] IN
+    \/ /\ TCanFinish(n, i)
+       /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup Made(q, i) \cup (IF Part(q, i) \in values[n] THEN {} ELSE Took(q, i))])
        /\ NoGhost /\ NoTrace
+    \/ Ended(W0) /\ Stay /\ NoTrace
 
 \* the code drops what it took when it is used, and its own values by the window it was told, which is never
 \* ahead of Integrated's: what a stage handed on is dropped only once Integrated dropped it

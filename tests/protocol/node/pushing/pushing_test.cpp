@@ -23,9 +23,7 @@ TEST(push_in_turn)
 		b.told(6, 2, true);
 		const NodeRequest &c = b.c();
 		b.io.out.clear();
-		StepResult d;
-		d.hidden = { 1, 2, 3 };
-		b.n->done(++b.t, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(d));
+		step_done(*b.n, ++b.t, 1, c.kv_cache().version(), 0, { 1, 2, 3 });
 		std::vector<std::pair<int, Msg>> v;
 		for (const auto &[x, m] : b.io.out)
 			if (m.h.type == MsgKind::value)
@@ -46,9 +44,12 @@ TEST(push_in_turn)
 			CHECK(v[2 * i].first == 2 && v[2 * i].second.h.part == (k << 16 | i) && v[2 * i + 1].first == 6 &&
 			      v[2 * i + 1].second.h.part == (k << 16 | i));
 	}
-	{	// node 6 (shard 2, stage 1) waits for stage 0's step 0: its first piece, the rest in flight for 50 ms more
+	{	// node 6 (shard 2, stage 1) waits for stage 0's step 0: its first piece, the rest in flight for 50 ms more (the
+		// handoff partial sums it was given)
 		TestBed b(6);
 		const NodeRequest &c = b.c();
+		for (int q : { 0, 1 })
+			b.n->message(++b.t, handoff_from(q, 0, 0, 1, 4 + q));
 		const ValueName h{ v_hidden, 0, 0, 0 };
 		CHECK(!c.computing().on() && std::count(c.wait().values().begin(), c.wait().values().end(), h) == 1);
 		std::vector<Msg> vs = datagrams(value_from(h, { 1, 2, 3, 4, 5, 6 }, 4), 2);

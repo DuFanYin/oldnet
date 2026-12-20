@@ -12,11 +12,14 @@ namespace protocol {
 // ---- When
 
 // Catching up: a hint, besides a KV cache that cannot progress, to ask the nodes of the shard for one (KV cache
-// transfer): it has waited a poll period for what its next step needs, and the record of a node of its own shard, there
-// and ready, says that one is farther on in this attempt. Never with Settings::catch_up_hint off
+// transfer): it waits (it is not computing), its KV cache has gone on by no step for a poll period (since its last step,
+// or since it was taken: not since its wait began, which what else it waits for begins again, the head's input of each
+// step before the last stage), and the record of a node of its own shard, there and ready, says that one is farther on
+// in this attempt. Never with Settings::catch_up_hint off
 bool Policies::catch_up_due(const NodeRequest &c) const
 {
-	if (!node.set.catch_up_hint || !c.kv_cache().held() || c.wait().values().empty() || !node.clock.reached(c.wait().began() + ms_ns(node.set.poll_ms)))
+	if (!node.set.catch_up_hint || !c.kv_cache().held() || c.wait().values().empty() ||
+	    !node.clock.reached(c.kv_cache().went_on_at() + ms_ns(node.set.poll_ms)))
 		return false;
 	const uint64_t now = node.now();
 	for (const auto &[x, p] : c.heard.peers.all())
@@ -188,7 +191,7 @@ std::optional<int32_t> Policies::held_back_by(const NodeRequest &c, int32_t i) c
 bool Policies::early_room(const RequestDelivery &d, const Msg &m) const
 {
 	const NodeRequest &c = d.request;
-	const AllreduceAt next = next_allreduce(c);
+	const AllreduceAt next = next_allreduce(c, node.roles());
 	const int32_t shard = node.shard;
 	auto ahead = [&](const ValueName &o, bool mine) {	// a slice of a sum this node used is its own
 		return ((o.kind == v_partial && o.at != shard) || (o.kind == v_sum && o.slice && !mine)) &&

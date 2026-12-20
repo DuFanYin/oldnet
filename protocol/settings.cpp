@@ -1,5 +1,6 @@
 #include "protocol/settings.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -57,6 +58,15 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			return true;
 		}
 	return false;
+}
+
+void derive_times(Settings &set, const device::NetworkSpec &net, int P)
+{
+	const double span = 2 * net.jitter_ms;
+	const double datagram_ms = (double)(net.datagram_max + net.header_bytes) * 8 / (net.up_mbit * 1e3);
+	set.missing_timeout_ms = std::max(Settings{}.missing_timeout_ms, span + (set.pushing ? set.datagram_copies * P : 1) * datagram_ms);
+	set.trip_ms = net.delay_ms + span;
+	set.trip_mbit = net.up_mbit;
 }
 
 }	// namespace protocol

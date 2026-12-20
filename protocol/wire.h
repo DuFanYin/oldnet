@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "device/network.h"
 #include "protocol/settings.h"
 
 namespace protocol {
@@ -32,6 +33,7 @@ struct MsgHeader {
 				// about the request got to it (RequestCoordinators::age)
 };
 static_assert(sizeof(MsgHeader) == 64, "the header is 64 bytes on the wire");
+static_assert(sizeof(MsgHeader) == device::NetworkSpec{}.header_bytes, "the network's facts count each datagram's header as it is");
 
 constexpr uint32_t msg_magic = 0x4e444c4f;	// "OLDN"
 constexpr uint16_t msg_version = 24;	// raised with every change of what a message says or how: one of another version is dropped

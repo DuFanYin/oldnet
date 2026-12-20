@@ -11,7 +11,7 @@ bool AskedPeers::overdue(int x, const NodeClock &clock, const Settings &set) con
 	if (p == pulled_at.end())
 		return false;
 	const int k = std::min(unanswered(x), 6);
-	return clock.reached(p->second + std::min<uint64_t>(ms_ns(set.poll_ms), (ms_ns(set.missing_timeout_ms) + answer_time(x)) << k));
+	return clock.reached(p->second + std::min<uint64_t>(ms_ns(set.poll_ms), (ms_ns(set.missing_timeout_ms) + answer_time(x, set)) << k));
 }
 
 bool AskedPeers::ask_due(int x, const NodeClock &clock, const Settings &set) const

@@ -31,16 +31,33 @@ static void head_input_missing(const NodeRequest &c, const NodeContext &node, st
 			out.push_back(in);
 }
 
-// What the next step waits for, the node holding the KV cache after the step before and computing none: on a stage after
-// the first, what the stage before hands on of it; on stage 0 the request, then the token before it (a generated
-// token's step), or the token the steps in flight hold it back for (held_back: the scheduling's policy,
-// Policies::held_back_by).
-static void next_input_missing(const NodeRequest &c, const NodeContext &node, std::optional<int32_t> held_back, std::vector<ValueName> &out)
+// Step i's tokens on stage g, as a node with no KV cache tells them: the request's, or those of the step's input here
+// (0: neither here yet)
+static int step_tokens(const NodeRequest &c, const ValueRoles &r, int32_t i)
+{
+	if (c.shape().has_request())
+		return c.shape().T(i);
+	const std::optional<ValueName> n = r.handed_in(i);
+	const Value *in = n ? c.values().of(*n) : nullptr;
+	return in ? in->T : 0;
+}
+
+// What the next step waits for, the node holding the KV cache after the step before and computing none (its input,
+// StepComputation::has_input): on a stage after the first, what the stage before hands on of it, and the stage before's
+// handoff, if it takes one, in the form it goes in (partials_missing) once the step's tokens tell it; on stage 0 the
+// request, then the token before it (a generated token's step), or the token the steps in flight hold it back for
+// (held_back: the scheduling's policy, Policies::held_back_by).
+void Computing::next_input_missing(const NodeRequest &c, std::optional<int32_t> held_back, std::vector<ValueName> &out) const
 {
 	const int32_t i = works_from(c) + 1;
-	if (const std::optional<ValueName> in = node.roles().handed_in(i)) {
-		if ((c.shape().last() < 0 || i <= c.shape().last()) && !c.values().has(*in))
+	const ValueRoles r = node.roles();
+	if (const std::optional<ValueName> in = r.handed_in(i)) {
+		if (c.shape().last() >= 0 && i > c.shape().last())
+			return;
+		if (!c.values().has(*in))
 			out.push_back(*in);
+		if (const int T = step_tokens(c, r, i); T > 0 && !StepComputation::handoff_here(i, c.values(), r))
+			partials_missing(c, handoff_allreduce, i, T, out);
 		return;
 	}
 	if (!c.shape().has_request())
@@ -53,17 +70,6 @@ static void next_input_missing(const NodeRequest &c, const NodeContext &node, st
 		else if (held_back)
 			out.push_back(ValueName{ v_token, 0, 0, *held_back });
 	}
-}
-
-// Step i's tokens on stage g, as a node with no KV cache tells them: the request's, or those of the step's input here
-// (0: neither here yet)
-static int step_tokens(const NodeRequest &c, const ValueRoles &r, int32_t i)
-{
-	if (c.shape().has_request())
-		return c.shape().T(i);
-	const std::optional<ValueName> n = r.handed_in(i);
-	const Value *in = n ? c.values().of(*n) : nullptr;
-	return in ? in->T : 0;
 }
 
 // What the first step from the attempt's start needs, on a node loading its shard (it has no KV cache): its input
@@ -82,12 +88,18 @@ void Computing::first_step_missing(const NodeRequest &c, std::optional<int32_t> 
 	const int32_t i = works_from(c) + 1;
 	if (c.shape().last() >= 0 && i > c.shape().last())
 		return;
-	next_input_missing(c, node, held_back, out);
+	next_input_missing(c, held_back, out);
+	if (const int T = step_tokens(c, node.roles(), i); T > 0)
+		partials_missing(c, 0, i, T, out);
+}
+
+// The partial sums of all-reduce j of step i (of T tokens) that this node adds (of the handoff, the stage before's), in
+// the form the all-reduce goes in (AllreduceForms::sliced: whole, or their slice of this node's rank): those not here,
+// nor stood for by their sum (of the same slice) here, this node's own aside
+void Computing::partials_missing(const NodeRequest &c, uint32_t j, int32_t i, int T, std::vector<ValueName> &out) const
+{
 	const ValueRoles r = node.roles();
-	const int T = step_tokens(c, r, i);
-	if (T == 0)
-		return;
-	for (const ValueName &n : r.stands_for(r.sum_here(0, i, forms.sliced(node.layout.stage(node.shard), 0, T))))
+	for (const ValueName &n : r.stands_for(r.sum_here(j, i, forms.sliced(r.sum_at(j), j, T))))
 		if (n.at != node.shard && !c.values().has(n) && !c.values().has(*r.sum_for(n)))
 			out.push_back(n);
 }
@@ -108,17 +120,17 @@ std::vector<ValueName> Computing::wanted(const NodeRequest &c, const StoredCheck
 	if (c.computing().on())
 		c.computing().missing(c.values(), out);
 	else
-		next_input_missing(c, node, held_back, out);
+		next_input_missing(c, held_back, out);
 	return out;
 }
 
 // ---- Computing
 
-AllreduceAt next_allreduce(const NodeRequest &c)
+AllreduceAt next_allreduce(const NodeRequest &c, const ValueRoles &r)
 {
 	if (c.computing().on())
 		return { c.computing().step(), c.computing().next_allreduce() };
-	return { works_from(c) + 1, 0 };	// with no KV cache, the start it takes
+	return { works_from(c) + 1, r.hands_in() ? (int)handoff_allreduce : 0 };	// with no KV cache, the start it takes
 }
 
 // Does this node take the value (or a piece of it) now: it is on a shard, does not have it, and it is of a step to
@@ -139,9 +151,8 @@ Computing::Takes Computing::takes(const NodeRequest &c, const ValueName &n, cons
 		return Takes::no;
 	if (const int32_t i = r.input_of_step(n); i >= 0)	// the step has its input (a second copy of it)
 		return !(c.computing().on() && i == c.computing().step()) ? Takes::yes : Takes::no;
-	const AllreduceAt next = next_allreduce(c);
-	const int allreduces_done = c.computing().on() ? c.computing().allreduces_done() : 0;
-	if (n.step == next.step && n.allreduce < allreduces_done)	// that all-reduce has its sum here
+	const AllreduceAt next = next_allreduce(c, r);
+	if (c.computing().on() && n.step == next.step && c.computing().has_sum(n.allreduce))	// that all-reduce has its sum here
 		return Takes::no;
 	if (r.order(n) < 0)	// a sum whole: it stands for all of its all-reduce
 		return Takes::yes;
@@ -169,7 +180,8 @@ Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::opt
 	j.request_id = c.id();
 	j.kv_cache_version = c.kv_cache().version();
 	j.step = i;
-	c.computing_.begin(j, c.values_);
+	c.computing_.begin(j, node.roles().hands_in(), c.values_);
+	c.computing_.computes_from(node.now());
 	cmp.compute(std::move(j));
 	return Next::begun;
 }
@@ -241,14 +253,21 @@ bool Computing::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j, Nex
 // This node's partial sum of the step being computed's all-reduce, as the compute side gives it (Node::partial_out):
 // a partner's of the head, its rows' best, its partial sum once the shards' it is the partner of are here (gather);
 // else kept whole, or in slices (AllreduceForms::sliced), each a value (its own rank's after this node's own bytes),
-// each but its own rank's pushed to the shard of its rank. Not of the bytes the compute side told: WRONG
+// each but its own rank's pushed to the shard of its rank (of the handoff, to the next stage's: ValueRoles::adding_stage).
+// Not of the bytes the compute side told: WRONG. Its partial sum of its stage's handoff is not waited for (the step
+// ends); the handoff of the stage before, nothing of its own (empty), is gathered as an all-reduce of this stage's is
+// (Node::gather).
 Computing::Made Computing::make_part(NodeRequest &c, uint32_t allreduce, std::vector<char> &&partial, size_t own)
 {
 	const uint64_t now = node.now();
 	const int32_t step = c.computing().step();
 	const ValueRoles r = node.roles();
+	c.computing_.waits_from(now);	// for the all-reduce
 	auto value = [&](std::vector<char> &&d) { return c.computing().value_made(std::move(d), now); };
-	log.transition("MakePart", c.id(), c.attempt(), "step={} allreduce={} shard={}", step, allreduce, node.shard);
+	const bool handoff = allreduce == handoff_allreduce;
+	const bool waits_handoff = handoff && partial.empty() && r.hands_in();	// it waits for the stage before's: makes none
+	if (!waits_handoff)
+		log.transition("MakePart", c.id(), c.attempt(), "step={} allreduce={} shard={}", step, allreduce, node.shard);
 	if (allreduce == head_allreduce && !r.gathers(step).empty()) {
 		c.computing_.head_partial_out((int)allreduce, std::move(partial), StepComputation::head_partial_bytes(node.shard, node.layout),
 					     node.layout, node.shard, r, c.values_);
@@ -257,12 +276,19 @@ Computing::Made Computing::make_part(NodeRequest &c, uint32_t allreduce, std::ve
 	const size_t o = std::min(own, partial.size());
 	const int g = node.layout.stage(node.shard);
 	const size_t T = (size_t)c.computing().T();
-	if (const std::vector<AllreduceBytes> &b = cmp.allreduce_bytes(g);
-	    allreduce < b.size() && (partial.size() != (b[allreduce].own + b[allreduce].added) * T || o != b[allreduce].own * T))
+	if (waits_handoff) {	// the stage before's: of its bytes
+		const AllreduceBytes b = forms.bytes_of(g - 1, allreduce).value_or(AllreduceBytes{});
+		c.computing_.allreduce_out((int)allreduce, (b.own + b.added) * T, b.own * T, forms.sliced(g - 1, allreduce, (int)T), node.layout,
+					   node.shard, r, c.values_);
+		return Made::none;
+	}
+	if (const std::optional<AllreduceBytes> b = forms.bytes_of(g, allreduce); b && (partial.size() != (b->own + b->added) * T || o != b->own * T))
 		log.logf("WRONG: request {} step {}: all-reduce {}'s partial sum of {} bytes, {} its own, told {} and {} a token for {} tokens",
-			 c.id(), step, allreduce, partial.size(), o, b[allreduce].own + b[allreduce].added, b[allreduce].own, T);
-	c.computing_.allreduce_out((int)allreduce, partial.size(), o, forms.sliced(g, allreduce, (int)T), node.layout, node.shard, r, c.values_);
-	if (!c.computing().sliced()) {
+			 c.id(), step, allreduce, partial.size(), o, b->own + b->added, b->own, T);
+	const bool sliced = forms.sliced(g, allreduce, (int)T);
+	if (!handoff)
+		c.computing_.allreduce_out((int)allreduce, partial.size(), o, sliced, node.layout, node.shard, r, c.values_);
+	if (!sliced) {
 		c.values_.put(r.partial_here(allreduce, step), value(std::move(partial)));
 		return Made::whole;
 	}
@@ -341,6 +367,7 @@ Computing::Begin Computing::reduce_begin(NodeRequest &c)
 		const ValueName sum = *p.segments.back().out;	// (summed ends the plan)
 		Begin b;
 		b.summed = summed(c, j, sum);
+		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::vector<char>(c.values().at(sum).data)));
 		return b;
 	}
@@ -381,6 +408,7 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 			else
 				parts.push_back(c.values_.take(s.in[k]).data);
 		c.computing_.adding_begins((int)j);
+		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j,
 				 s.how == AllreduceSegment::How::add ? AllreduceInput::of_partials(std::move(parts))
 								: AllreduceInput::of_slice((uint32_t)node.layout.rank(node.shard), std::move(parts)));
@@ -393,6 +421,7 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 		std::vector<char> whole = join_slices(slices, c.computing().own());
 		const bool fresh = c.values_.try_put(*s.out, c.computing().value_made(std::vector<char>(whole), node.now())).second;
 		const SumMade sm = summed_slices(c, j);
+		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::move(whole)));
 		return { fresh ? s.out : std::nullopt, sm };
 	}
@@ -411,7 +440,7 @@ Computing::Summed Computing::sum_out(NodeRequest &c, uint32_t allreduce, std::ve
 	const uint64_t now = node.now();
 	const int32_t step = c.computing().step();
 	const bool sliced = c.computing().sliced();
-	if (sliced ? (int)allreduce != c.computing().allreduce() : (int)allreduce < c.computing().allreduces_done())
+	if (sliced ? (int)allreduce != c.computing().allreduce() : c.computing().has_sum(allreduce))
 		return Summed{};
 	c.computing_.added((int)allreduce);
 	const ValueName n = node.roles().sum_here(allreduce, step, sliced);
@@ -427,6 +456,7 @@ Computing::Summed Computing::sum_out(NodeRequest &c, uint32_t allreduce, std::ve
 			out.push = n;
 		return out;
 	}
+	c.computing_.waits_from(now);	// for the other slices of the sum (the sum whole: it goes on with it)
 	Value v;
 	v.data = std::move(s);
 	v.pos = c.computing().pos();
@@ -461,7 +491,7 @@ void Computing::make_sum(NodeRequest &c, uint32_t allreduce)
 	c.values_.allreduce_done(i, allreduce, node.shard, node.layout.last_stage(node.shard));
 	c.computing_.allreduce_done((int)allreduce, c.values_);
 	counts.allreduce_sums++;
-	log.transition("MakeSum", c.id(), c.attempt(), "step={} allreduce={} stage={}", i, allreduce, node.layout.stage(node.shard));
+	log.transition("MakeSum", c.id(), c.attempt(), "step={} allreduce={} stage={}", i, allreduce, node.roles().sum_at(allreduce));
 }
 
 // The all-reduce in slices has its sum: each slice of it stands for this node's slice of its partial sum (it is
@@ -478,14 +508,15 @@ Computing::SumMade Computing::summed_slices(NodeRequest &c, uint32_t allreduce)
 	return SumMade{ i, allreduce, whole, true };
 }
 
-// The last stage's input to the head of the step being computed (its last position, mixed and normed), before the
-// head's all-reduce: kept as what the last stage hands on, to be pushed to the nodes of the stages whose partner this
-// shard is, which compute their rows of the head of it (head_made). With one stage no other node takes it.
+// What this stage hands on of the step being computed, the same bits on every shard of it: at a stage before the last,
+// to the next stage (with a handoff, made before it: the step goes on); at the last, the input to the head (its last
+// position, mixed and normed), before the head's all-reduce, to be pushed to the nodes of the stages whose partner
+// this shard is, which compute their rows of the head of it (head_made): with one stage no other node takes it.
 std::optional<ValueName> Computing::hidden_out(NodeRequest &c, int32_t step, std::vector<char> &&hidden)
 {
-	if (node.layout.G < 2 || !node.layout.last_stage(node.shard))
+	if (node.layout.G < 2)
 		return std::nullopt;
-	const ValueName n = node.roles().head_input_of(step);
+	const ValueName n = node.roles().handed_on_here(step);
 	if (c.values().has(n))
 		return std::nullopt;
 	c.values_.put(n, c.computing().value_handed_on(hidden, c.shape(), node.now()));
@@ -551,19 +582,18 @@ void Computing::head_input_used(NodeRequest &c, int32_t step)
 	head_next(c);
 }
 
-// What this stage hands on of the step is the same bits on every shard of it
+// The step done: its KV cache after it, the wait ended; at the last stage the step's token (what a stage before the
+// last hands on went as it was made: hidden_out)
 Computing::Finished Computing::finish(NodeRequest &c, int32_t step, StepResult &&result)
 {
+	c.computing_.waits_from(node.now());
+	const uint64_t took = c.computing().computed();
 	c.computing_.ends(c.values_);
-	c.kv_cache_.step_done(step, c.computing().pos() + c.computing().T(), node.now());
+	c.kv_cache_.step_done(step, c.computing().pos() + c.computing().T(), node.now(), took);
 	log.transition("Finish", c.id(), c.attempt(), "step={}", step);
 	actions.wait_ends(c);
 	Finished f;
-	if (node.layout.stage(node.shard) < node.layout.G - 1) {
-		const ValueName n{ v_hidden, 0, node.layout.stage(node.shard), step };
-		c.values_.put(n, c.computing().value_handed_on(result.hidden, c.shape(), node.now()));
-		f.made = n;
-	} else
+	if (node.layout.last_stage(node.shard))
 		f.token = actions.take_token(c, step, result.has_token ? result.token : c.values().token_of(step), c.attempt(), true, -1);
 	return f;
 }

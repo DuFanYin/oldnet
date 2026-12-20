@@ -41,7 +41,9 @@ struct ModelCosts {
 	uint64_t ple_sum_token = 0;	// ... the PLE layer's own all-reduce's value, on its stage (SubgraphKind::ple: with P > 1)
 	uint64_t partial_most_token = 0;	// ... a layer's largest partial sum (the mixer's: n_embd floats; a node's
 						// share of the FFN's input is n_embd / P and the logits)
-	uint64_t hand_token = 0;	// ... what a stage hands on a token (its residual streams, hc x n_embd floats)
+	uint64_t hand_token = 0;	// ... what a stage hands on a token (its residual streams, hc x n_embd floats; with
+					// P > 1 but the handoff's sum, the FFN's inject besides: handed_floats)
+	uint64_t handoff_token = 0;	// ... a partial sum of the handoff, and its sum, a token (none with P = 1)
 	uint64_t embd_token = 0;	// a token's embedding (n_embd floats)
 	uint64_t graph_meta = 0;	// the metadata of a graph as it is built (Runner's scratch: runner.h)
 	// a step's graphs, measured (graph_sizes.h): a table for each group of ranks alike; and the graph of a node's

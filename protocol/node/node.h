@@ -77,7 +77,8 @@ public:
 	void woken(uint64_t t);		// asked for (NodeNetwork::wake_at): its link up free, as it reckons, or a decision's time come
 	// own: the partial sum's first bytes that are this node's own, which the all-reduce's value takes as they are, in
 	// rank order (a node's share of a value put together; the head's best token, whose best is taken: all of it);
-	// the rest is added word by word, and only that goes in slices
+	// the rest is added word by word, and only that goes in slices. Of the handoff (handoff_allreduce) on a stage that
+	// takes one, nothing: the step waits for the stage before's
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
 			 std::vector<char> &&partial, size_t own = 0);
 	// what the compute side added of an all-reduce it was given (ComputeSide::allreduce_in): the sum, or this node's rank's
@@ -85,8 +86,9 @@ public:
 	void sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
 		     std::vector<char> &&sum);
 	void done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&result);
-	// the head (head_allreduce): the last stage's input to it, made in the step before its all-reduce; on a node of
-	// another stage, the best token of its shard's rows of it (ComputeSide::head)
+	// what the stage hands on of the step, as soon as it is made: before the last stage, to the next stage; at the last,
+	// the input to the head (head_allreduce), made in the step before its all-reduce. head_made: on a node of another
+	// stage, the best token of its shard's rows of the head's input (ComputeSide::head)
 	void hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 			std::vector<char> &&hidden);
 	void head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32_t step, std::vector<char> &&argmax);
