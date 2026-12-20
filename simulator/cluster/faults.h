@@ -1,5 +1,5 @@
 // The faults a run is given (--fault SPEC), put on the event queue's queue as the cluster's (simulated_cluster.h: on the hosts,
-// a node's power off, its restart, a node stopped and going on; on the network, FakeNetwork's: cuts).
+// a node's power off, its restart, a node stopped and going on; on the network, Network's: cuts).
 //   kill:NODES@T, restart:NODES@T1-T2 (off at T1, its process starts again at T2), stop:NODES@T1-T2,
 //   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is

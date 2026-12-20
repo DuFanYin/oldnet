@@ -18,10 +18,11 @@ using namespace protocol;
 namespace simulator {
 
 namespace {
-// what a node holds of a request: shard q's partial sums of step i, what stage g hands on after step i,
-// the token of step i, the request, shard q's partial sum of the head of step i (q of a stage before the last)
-enum class Kind { part, hid, tok, req, head, handoff };
-using Item = std::tuple<Kind, int, int32_t>;
+// what a node holds of a request: {kind, at, step, all-reduce, slice}. part: shard at's partial sum of an all-reduce
+// (the handoff's too); sum: stage at's sum of one; slice: 0 whole, s + 1 slice s. hid: what stage at hands on; tok:
+// the step's token; req: the request; head: shard at's best of the head
+enum class Kind { part, sum, hid, tok, req, head };
+using Item = std::tuple<Kind, int, int32_t, int, int>;
 }
 
 int GroundTruth::on_shard(int x) const
@@ -101,23 +102,20 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 	const RequestSteps &steps = ref.steps;
 	const int M = steps.M();
 	const int32_t last = ref.last();
-	const int N = layout.N, S = layout.S;
+	const int N = layout.N, S = layout.S, P = layout.P;
 	auto on = [&](int x) { return on_shard(x); };
-	// who reaches whom, both running (FakeNetwork::reach_sets)
-	const std::vector<std::vector<uint64_t>> reach_bits = net.reach_sets();
-	auto reach_ = [&](int a, int b) { return sim.running(a) && sim.running(b) && (reach_bits[a][b / 64] >> (b % 64) & 1); };
-	// the coordinators of the request the devices hold: what they have, and the nodes that reach one of them (a node of
-	// stage 0 asks its coordinator for the request and its tokens)
-	std::vector<char> reaches_coordinator(N, 0);
+	const std::vector<std::vector<uint64_t>> &reach_bits = net.reach_sets();
+	auto reach_ = [&](int a, int b) { return sim.running(a) && sim.running(b) && (reach_bits[(size_t)a][(size_t)b / 64] >> (b % 64) & 1); };
+	// the coordinators of the request: what they have, and the nodes of stage 0 that reach one
+	std::vector<char> reaches_coordinator((size_t)N, 0);
 	size_t coordinator_tokens = 0;
 	for (const Coordinator *c : sim.coordinators_of(request_id)) {
 		coordinator_tokens = std::max(coordinator_tokens, c->tokens().out().size());
 		for (int x = 0; x < N; x++)
-			reaches_coordinator[x] = reaches_coordinator[x] || (on(x) >= 0 && layout.first_stage(on(x)) && net.reach(x, c->id));
+			reaches_coordinator[(size_t)x] = reaches_coordinator[(size_t)x] || (on(x) >= 0 && layout.first_stage(on(x)) && net.reach(x, c->id));
 	}
-	auto coordinator_reached = [&](int x) { return reaches_coordinator[x] != 0; };
-	// the rows of the tables stage g reads, for node x: none read, held, or from a node that holds them
-	// (runtime/node/rows.h: a connection, no relay)
+	auto coordinator_reached = [&](int x) { return reaches_coordinator[(size_t)x] != 0; };
+	// the rows of the tables stage g reads: none read, held, or from a node that holds them (a connection)
 	auto rows_reached = [&](int x, int g) {
 		if (!layout.reads_tables(g) || layout.holds_tables(x, g))
 			return true;
@@ -126,63 +124,50 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				return true;
 		return false;
 	};
-	auto allreduces = [&](int q, int32_t i) { return sim.n_allreduces(q, steps.final(i)); };
 
-	// the KV caches held (GroundTruth::held): each node's own to begin with, and the checkpoints it can take, by location
+	// the KV caches held (GroundTruth::held): each node's own to begin with, and the checkpoints it can take
 	const std::vector<KvCacheSource> hs = held(request_id, attempt);
-	std::vector<int32_t> done(N, -2);
-	std::vector<std::vector<const KvCacheSource *>> takes(N);
+	std::vector<int32_t> done((size_t)N, -2);
+	std::vector<std::vector<const KvCacheSource *>> takes((size_t)N);
 	ChainReach out;
-	out.farthest.assign(S, -2);
+	out.farthest.assign((size_t)S, -2);
 	for (const KvCacheSource &h : hs) {
 		if (h.kind == KvCacheSource::Kind::memory || h.kind == KvCacheSource::Kind::empty)
-			done[h.node] = h.step;
+			done[(size_t)h.node] = h.step;
 		else
-			takes[h.node].push_back(&h);
-		out.farthest[h.shard] = std::max(out.farthest[h.shard], h.step);
+			takes[(size_t)h.node].push_back(&h);
+		out.farthest[(size_t)h.shard] = std::max(out.farthest[(size_t)h.shard], h.step);
 	}
 	std::map<Item, std::vector<int>> locations;
 	for (int x = 0; x < N; x++) {
 		if (!sim.running(x))
 			continue;
-		const Node &k = *nodes[x].protocol;
-		if (!k.request(request_id))
+		const NodeRequest *c = nodes[(size_t)x].protocol->request(request_id);
+		if (!c)
 			continue;
-		const NodeRequest &c = *k.request(request_id);
-		if (c.shape().has_request())
-			locations[{ Kind::req, 0, 0 }].push_back(x);
-		std::map<std::pair<int, int32_t>, std::set<int>> partials;	// (shard, step) -> the all-reduces held
-		c.values().each([&](const ValueName &n, const Value &) {
+		if (c->shape().has_request())
+			locations[{ Kind::req, 0, 0, 0, 0 }].push_back(x);
+		c->values().each([&](const ValueName &n, const Value &) {
 			if (n.kind == v_hidden)
-				locations[{ Kind::hid, n.at, n.step }].push_back(x);
-			else if (n.kind == v_partial && n.allreduce == head_allreduce && !layout.last_stage(n.at))	// the head's, of
-				locations[{ Kind::head, n.at, n.step }].push_back(x);						// another stage
-			else if (n.kind == v_partial && n.allreduce == handoff_allreduce)	// the handoff's, apart from the
-				locations[{ Kind::handoff, n.at, n.step }].push_back(x);	// stage's own all-reduces
-			else if (n.kind == v_sum && n.allreduce == handoff_allreduce) {	// stands for every shard's partial sum of it
-				for (int kk = 0; kk < layout.P; kk++)
-					locations[{ Kind::handoff, layout.shard(n.at, kk), n.step }].push_back(x);
-			} else if (n.kind == v_partial) {
-				partials[{ n.at, n.step }].insert(n.allreduce);
-				if (n.allreduce == head_allreduce)	// a partner's: made of the shards' whose partner it is
+				locations[{ Kind::hid, n.at, n.step, 0, 0 }].push_back(x);
+			else if (n.kind == v_partial && n.allreduce == head_allreduce) {	// a shard's best, or a partner's (of the
+				if (!layout.last_stage(n.at))					// shards it serves)
+					locations[{ Kind::head, n.at, n.step, 0, 0 }].push_back(x);
+				else
 					for (int q : layout.head_served(n.at))
-						locations[{ Kind::head, q, n.step }].push_back(x);
-			}
-			else if (n.kind == v_sum) {		// stands for every shard's partial sum of that all-reduce
-				for (int kk = 0; kk < layout.P; kk++)
-					partials[{ layout.shard(n.at, kk), n.step }].insert(n.allreduce);
-				if (n.allreduce == head_allreduce)
-					for (int q = 0; q < S; q++)
-						if (!layout.last_stage(q))
-							locations[{ Kind::head, q, n.step }].push_back(x);
-			}
+						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
+			} else if (n.kind == v_sum && n.allreduce == head_allreduce) {
+				for (int q = 0; q < S; q++)
+					if (!layout.last_stage(q))
+						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
+			} else if (n.kind == v_partial)
+				locations[{ Kind::part, n.at, n.step, n.allreduce, n.slice }].push_back(x);
+			else if (n.kind == v_sum)
+				locations[{ Kind::sum, n.at, n.step, n.allreduce, n.slice }].push_back(x);
 		});
-		for (const auto &[qi, held] : partials)
-			if ((int)held.size() >= allreduces(qi.first, qi.second))
-				locations[{ Kind::part, qi.first, qi.second }].push_back(x);
-		for (const auto &[i, t] : c.values().tokens())
+		for (const auto &[i, t] : c->values().tokens())
 			if (t.token != no_token)
-				locations[{ Kind::tok, 0, i }].push_back(x);
+				locations[{ Kind::tok, 0, i, 0, 0 }].push_back(x);
 	}
 	auto has = [&](int x, const Item &it) {
 		auto h = locations.find(it);
@@ -197,10 +182,68 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 		if (std::find(h.begin(), h.end(), x) == h.end())
 			h.push_back(x);
 	};
-	out.from.assign(S, -2);
+	// Node x of stage g, of those that can do step i (can), has the sum of all-reduce a of stage gs's partial sums
+	// (gs: g, or the stage before for its handoff): the sum whole; or every partial sum whole (x adds them); or its own
+	// rank's slice of the sum (or of every partial sum: x adds it) and each other slice of the sum, held, or added by the
+	// node of that rank of its stage that can do the step. A partial sum of its own stage is made by the node of its shard
+	// that can do the step. Once x holds a slice of the all-reduce, it waits for the others as slices: a node holding the
+	// sum whole gives a slice only of what it holds as one (protocol/node/delivery/pull_serving.cpp), so neither the sum
+	// whole nor the partial sums whole stand in for them
+	auto held_by = [&](int x, const Item &it) {
+		auto h = locations.find(it);
+		return h != locations.end() && std::find(h->second.begin(), h->second.end(), x) != h->second.end();
+	};
+	auto sum_ok = [&](int x, int gs, int g, int32_t i, int a, const std::vector<int> &can) {
+		bool sliced = false;
+		for (int s = 1; s <= P && !sliced; s++) {
+			sliced = held_by(x, { Kind::sum, gs, i, a, s });
+			for (int k = 0; k < P && !sliced; k++)
+				sliced = held_by(x, { Kind::part, layout.shard(gs, k), i, a, s });
+		}
+		if (!sliced && has(x, { Kind::sum, gs, i, a, 0 }))
+			return true;
+		auto made = [&](int q) {
+			if (gs != g)
+				return false;
+			if (q == on(x))
+				return true;
+			for (int y : can)
+				if (on(y) == q && reach_(x, y))
+					return true;
+			return false;
+		};
+		auto part_ok = [&](int q, int s) {	// s: a slice (-1: whole)
+			return has(x, { Kind::part, q, i, a, 0 }) || (s >= 0 && has(x, { Kind::part, q, i, a, s + 1 })) || made(q);
+		};
+		bool whole = !sliced;
+		for (int k = 0; k < P && whole; k++)
+			whole = part_ok(layout.shard(gs, k), -1);
+		if (whole)
+			return true;
+		const int r = layout.rank(on(x));
+		bool mine = has(x, { Kind::sum, gs, i, a, r + 1 });
+		if (!mine) {
+			mine = true;
+			for (int k = 0; k < P && mine; k++)
+				mine = part_ok(layout.shard(gs, k), r);
+		}
+		if (!mine)
+			return false;
+		for (int s = 0; s < P; s++) {
+			if (s == r || has(x, { Kind::sum, gs, i, a, s + 1 }))
+				continue;
+			bool peer = false;
+			for (int y : can)
+				peer = peer || (y != x && on(y) == layout.shard(g, s) && reach_(x, y));
+			if (!peer)
+				return false;
+		}
+		return true;
+	};
+	out.from.assign((size_t)S, -2);
 	for (int x = 0; x < N; x++)
 		if (on(x) >= 0)
-			out.from[on(x)] = std::max(out.from[on(x)], done[x]);
+			out.from[(size_t)on(x)] = std::max(out.from[(size_t)on(x)], done[(size_t)x]);
 
 	for (bool changed = true; changed;) {
 		changed = false;
@@ -209,21 +252,21 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 			const int q = on(x);
 			if (q < 0)
 				continue;
-			int32_t best = done[x];
+			int32_t best = done[(size_t)x];
 			size_t t = 0;
 			for (int y = 0; y < N; y++) {
 				const size_t t0 = t;
-				while (t < takes[x].size() && takes[x][t]->from == y)
+				while (t < takes[(size_t)x].size() && takes[(size_t)x][t]->from == y)
 					t++;
 				if (!reach_(x, y))
 					continue;
 				if (set.kv_cache_transfer && on(y) == q)
-					best = std::max(best, done[y]);
+					best = std::max(best, done[(size_t)y]);
 				for (size_t j = t0; j < t; j++)
-					best = std::max(best, takes[x][j]->step);
+					best = std::max(best, takes[(size_t)x][j]->step);
 			}
-			if (best > done[x]) {
-				done[x] = best;
+			if (best > done[(size_t)x]) {
+				done[(size_t)x] = best;
 				changed = true;
 			}
 		}
@@ -233,74 +276,70 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				std::vector<int> can;
 				for (int x = 0; x < N; x++) {
 					const int q = on(x);
-					if (q < 0 || layout.stage(q) != g || done[x] != i - 1)
+					if (q < 0 || layout.stage(q) != g || done[(size_t)x] != i - 1)
 						continue;
 					bool in;
-					if (g > 0) {	// what the stage before hands on, and its handoff: every shard's partial sum of it
-						in = has(x, { Kind::hid, g - 1, i });
-						for (int kk = 0; kk < layout.P && in && sim.hands_in(g); kk++)
-							in = has(x, { Kind::handoff, layout.shard(g - 1, kk), i });
-					}
+					if (g > 0)
+						in = has(x, { Kind::hid, g - 1, i, 0, 0 });
 					else if (i < M)
-						in = has(x, { Kind::req, 0, 0 }) || coordinator_reached(x);
+						in = has(x, { Kind::req, 0, 0, 0, 0 }) || coordinator_reached(x);
 					else
-						in = has(x, { Kind::tok, 0, i - 1 }) || (coordinator_reached(x) && coordinator_tokens > (size_t)(i - (M - 1) - 1));
+						in = has(x, { Kind::tok, 0, i - 1, 0, 0 }) || (coordinator_reached(x) && coordinator_tokens > (size_t)(i - (M - 1) - 1));
 					if (in && rows_reached(x, g))
 						can.push_back(x);
 				}
-				// those that lack a shard's partial sums go; at the last stage, of a step whose head runs, those of
-				// the head of the shards whose partner the node's shard is too: held, or made of no KV cache by a node on
-				// the shard it reaches (another shard's partner, which this one takes the partial sum of, goes if it
-				// lacks its own). Unless the node has the step's token or reaches a node or coordinator that has it: it
-				// stands for the head's sum (a node with it runs the step without the head)
+				// those that cannot have a sum of the step go; at the last stage, of a step whose head runs, those
+				// without the head's bests of the shards whose partner their shard is (held, or made by a node of that
+				// shard it reaches), unless it has the step's token or reaches what has it
 				for (bool out_ = true; out_ && !can.empty();) {
 					out_ = false;
-					for (size_t a = 0; a < can.size(); a++) {
-						const int x = can[a];
-						const bool head = g == layout.G - 1 && steps.final(i) && !has(x, { Kind::tok, 0, i }) &&
-								  !(coordinator_reached(x) && coordinator_tokens > (size_t)(i - (M - 1)));
+					for (size_t k = 0; k < can.size(); k++) {
+						const int x = can[k];
 						bool ok = true;
-						for (int kk = 0; kk < layout.P && ok; kk++) {
-							const int q2 = layout.shard(g, kk);
-							if (q2 == on(x) || allreduces(q2, i) == 0 || has(x, { Kind::part, q2, i }))
-								continue;
-							ok = false;
-							for (int y : can)
-								ok = ok || (on(y) == q2 && reach_(x, y));
-						}
+						for (int a = 0; a < sim.own_allreduces(g) && ok; a++)
+							ok = sum_ok(x, g, g, i, a, can);
+						if (ok && sim.hands_in(g))
+							ok = sum_ok(x, g - 1, g, i, handoff_allreduce, can);
+						const bool head = g == layout.G - 1 && steps.final(i) && !has(x, { Kind::tok, 0, i, 0, 0 }) &&
+								  !(coordinator_reached(x) && coordinator_tokens > (size_t)(i - (M - 1)));
 						for (int q2 : head ? layout.head_served(on(x)) : std::vector<int>{}) {
 							if (!ok)
 								break;
-							if (has(x, { Kind::head, q2, i }))
+							if (has(x, { Kind::head, q2, i, 0, 0 }))
 								continue;
 							ok = false;
 							for (int y = 0; y < N && !ok; y++)
 								ok = on(y) == q2 && reach_(x, y);
 						}
 						if (!ok) {
-							can.erase(can.begin() + (long)a);
+							can.erase(can.begin() + (long)k);
 							out_ = true;
 							break;
 						}
 					}
 				}
 				for (int x : can) {
-					done[x] = i;
+					done[(size_t)x] = i;
 					changed = true;
-					give(x, { Kind::part, on(x), i });
+					for (int a = 0; a < sim.own_allreduces(g); a++) {
+						give(x, { Kind::part, on(x), i, a, 0 });
+						give(x, { Kind::sum, g, i, a, 0 });
+					}
 					if (sim.hands_off(g))
-						give(x, { Kind::handoff, on(x), i });
+						give(x, { Kind::part, on(x), i, handoff_allreduce, 0 });
+					if (sim.hands_in(g))
+						give(x, { Kind::sum, g - 1, i, handoff_allreduce, 0 });
 					if (!layout.last_stage(on(x)))
-						give(x, { Kind::hid, g, i });
+						give(x, { Kind::hid, g, i, 0, 0 });
 					else if (steps.final(i))
-						give(x, { Kind::tok, 0, i });
+						give(x, { Kind::tok, 0, i, 0, 0 });
 				}
 			}
 	}
-	out.to.assign(S, -2);
+	out.to.assign((size_t)S, -2);
 	for (int x = 0; x < N; x++)
 		if (on(x) >= 0)
-			out.to[on(x)] = std::max(out.to[on(x)], done[x]);
+			out.to[(size_t)on(x)] = std::max(out.to[(size_t)on(x)], done[(size_t)x]);
 	return out;
 }
 
@@ -371,23 +410,35 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// whole within its tensor-parallel group, or in slices (device::allreduce_in_slices, of what is added after a node's own
 	// bytes): then a slice of each other rank's partial sum and each other slice of the sum, its own bytes before it; a
 	// value of one datagram datagram_copies times. (A hot standby takes each sum whole instead, one partial sum's
-	// bytes: less.) With a handoff (SimulationEnvironment::hands_in), the stage before's partial sums of it besides, from
+	// bytes: less.) With a handoff (World::hands_in), the stage before's partial sums of it besides, from
 	// each of its ranks (all added: no own bytes), or in slices the slice of this node's rank of each and each other
 	// slice of the sum.
-	const int ar = sim.n_allreduces(layout.shard(layout.G - 1, 0), true);
+	// Of every stage at most (a layout of the real model has its all-reduces by stage): a step's all-reduces, the head's
+	// included, and of any of them the partial sum, its own bytes and those added
+	int ar = 0;
+	double partial_most = 0, own_most = 0, added_most = 0;
+	for (int g = 0; g < layout.G; g++) {
+		ar = std::max(ar, sim.n_allreduces(layout.shard(g, 0), true));
+		for (const AllreduceBytes &b : sim.allreduce_bytes[(size_t)g]) {
+			partial_most = std::max(partial_most, (double)(b.own + b.added));
+			own_most = std::max(own_most, (double)b.own);
+			added_most = std::max(added_most, (double)b.added);
+		}
+	}
 	const bool handoff = sim.hands_in(layout.G - 1);	// every stage after the first takes one, then
-	auto partial = [&](int T) { return (double)host.model.partial_bytes * T; };
-	auto own = [&](int T) { return (double)std::min(host.model.own_bytes, host.model.partial_bytes) * T; };
-	auto slice = [&](int T) { return (partial(T) - own(T)) / layout.P; };
+	auto partial = [&](int T) { return partial_most * T; };
+	auto own = [&](int T) { return own_most * T; };
+	auto slice = [&](int T) { return added_most * T / layout.P; };
+	auto handed = [&](int T) { return (double)sim.handoff_bytes(0).added * T; };	// a partial sum of the handoff
 	auto input = [&](int T) { return (double)sim.handed_bytes() * T; };
 	auto sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)partial(T), (size_t)own(T)); };
-	auto handoff_sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)partial(T), 0, true); };
+	auto handoff_sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)handed(T), 0, true); };
 	auto copied = [&](double b) { return (b <= link.datagram_max ? std::max(1, s.datagram_copies) : 1) * b; };
 	auto handoff_in = [&](int T) {
 		if (!handoff)
 			return 0.0;
-		const double a = partial(T) / layout.P;
-		return handoff_sliced(T) ? layout.P * copied(a) + (layout.P - 1) * copied(a) : layout.P * copied(partial(T));
+		const double a = handed(T) / layout.P;
+		return handoff_sliced(T) ? layout.P * copied(a) + (layout.P - 1) * copied(a) : layout.P * copied(handed(T));
 	};
 	auto values = [&](int T) {
 		const double a = slice(T), sum = own(T) + a;
@@ -406,11 +457,11 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	auto pulls = [&](int T) {
 		const uint64_t q = ms_ns(s.missing_timeout_ms);
 		const uint64_t a = sliced(T) ? pull(q, slice(T)) + pull(q, own(T) + slice(T)) : pull(q, partial(T));
-		const uint64_t h = !handoff ? 0 : handoff_sliced(T) ? 2 * pull(q, partial(T) / layout.P) : pull(q, partial(T));
+		const uint64_t h = !handoff ? 0 : handoff_sliced(T) ? 2 * pull(q, handed(T) / layout.P) : pull(q, handed(T));
 		return ar * a + h + pull(ms_ns(s.ask_after_ms), input(T)) +
 		       (layout.G > 1 ? pull(q, 8) + pull(0, (double)host.model.head_in_bytes) + pull(q, 8.0 * (1 + layout.P * served)) : 0);
 	};
-	// step: its stretches of compute (SimulationEnvironment::stretch_ns), the head's all-reduce's included, on the slowest node, after a step
+	// step: its stretches of compute (World::stretch_ns), the head's all-reduce's included, on the slowest node, after a step
 	// of each other request (one CPU; theirs taken as chunks), a snapshot and its rows of the tables; its values
 	// over the links, a compute side's answer for each stretch; its all-reduces in slices, each a trip more and an
 	// answer more (the slices' sums, added, go after the slices); with datagrams lost or late, every one of its
@@ -418,7 +469,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	double slowest = 1;
 	for (double x : slow)
 		slowest = std::max(slowest, x);
-	auto compute = [&](int T) { return sim.stretch_ns(T) / 1e9 * (ar + 1) * slowest; };
+	auto compute = [&](int T) { return sim.slowest_stretch_ns(T) / 1e9 * (ar + 1) * slowest; };
 	// the head, of a step whose head runs, with more than one stage: the last stage's input to it to each other stage
 	// from its partner (to each of their nodes), a shard's rows on the slowest node, each such stage's shards' bests back
 	// to its partner, the partners' partial sums to the last stage, an answer each
@@ -439,12 +490,12 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// the next stage's node of each rank (or a slice to each), and the slice of the stage before's sum it adds to its
 	// group's node of each other rank, and the sum whole to its shard's hot standbys
 	auto pushes = [&](int T) {
-		const double a = slice(T), sum = own(T) + a, h = partial(T) / layout.P;
+		const double a = slice(T), sum = own(T) + a, h = handed(T) / layout.P;
 		const double hs = !handoff ? 0
 				  : handoff_sliced(T) ? layout.P * copied(h) + (layout.P - 1) * copied(h)
-						      : layout.P * copied(partial(T));
+						      : layout.P * copied(handed(T));
 		return ar * ((layout.P - 1) * (sliced(T) ? copied(a) + copied(sum) : copied(partial(T))) + (per_shard - 1) * copied(partial(T))) +
-		       hs + (handoff ? (per_shard - 1) * copied(partial(T)) : 0) + input(T) * per_shard;
+		       hs + (handoff ? (per_shard - 1) * copied(handed(T)) : 0) + input(T) * per_shard;
 	};
 	// a step's compute waits behind the high work its core is charged meanwhile (device/core.h), at most: every datagram of
 	// its values in, every one it pushes out, and the node's ticks for as long as it computes
@@ -497,18 +548,15 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// both, each request's step's values for each node of a stage (as step); on the link up, the pieces of checkpoints
 	// and KV caches it lets go at once (Uplink::pace: a millisecond of the link, and the piece that crosses its end);
 	// on the link down, those it lets be asked and not come (Downlink::window: a round trip with nothing queued, and a
-	// millisecond, of the link down). Its bulk pieces wait behind its values in the protocol, not on the links
+	// millisecond, of the link down). Its bulk pieces wait behind its values in the protocol, not on the links. A path's
+	// datagrams keep their order: it comes no sooner than the packet sent before it on its path, crossing as it does
 	t.tick = ms_ns(s.tick_ms);
 	auto behind = [&](double bytes) { return s_ns(bytes * 8 / up + bytes * 8 / down); };
 	const double copies = (double)gives * per_shard * (t.checkpoint + sizeof(MsgHeader));
-	// a path's datagrams keep their order: one comes no sooner than what was sent before it on its path, which
-	// the network carries as one message of a datagram or a bundle of a value's pieces (FakeNetwork::bundle_bytes bytes, a
-	// header each piece but the first) at most
-	const double bundle = std::max<double>(link.datagram_max, FakeNetwork::bundle_bytes + (std::ceil((double)FakeNetwork::bundle_bytes / link.datagram_max) - 1) * sizeof(MsgHeader));
 	const double piece = link.datagram_max + sizeof(MsgHeader), step_values = (double)requests * per_stage * (values(Tm) + sizeof(MsgHeader));
 	const double bulk_up = up / 8e3 + piece;
 	const double bulk_down = std::max<double>(link.burst_pieces(), (double)(2 * cross(link.datagram_max, 1) + ms_ns(1)) / (double)link.down_ns((uint64_t)link.datagram_max)) * piece;
-	t.trip = cross(bundle, 1) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
+	t.trip = cross(link.datagram_max, 1) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
 	// heal: two endpoints that could not talk can again. A node that waited on the other hears its record
 	// within a poll period and a tick, and the record's trip; asks again after ask_after_ms and a tick, the
 	// question's and the answer's trips. A coordinator decides by the answers to the poll it sent a period and a

@@ -1,11 +1,12 @@
-// The simulation's compute side (fake_compute.h, fake_model.h). A node has one CPU; each request has at most one step
+// The simulation's compute side (compute.h, fake_model.h). A node has one CPU; each request has at most one step
 // being computed, all-reduces + 1 stretches of compute, waiting at each all-reduce for the stage's partial sums
 // (allreduce_in) while the CPU goes to another request's step in the runtime's order (step_claim). With a handoff
-// (SimulationEnvironment::hands_off) a step waits for the stage before's sum before it computes, and a stage that hands
+// (World::hands_off) a step waits for the stage before's sum before it computes, and a stage that hands
 // one off gives what it hands on and its partial sum of it at its end. It holds the
 // protocol to the contract of ComputeSide and writes WRONG where the protocol breaks it. Its answers reach the
 // protocol a little later, as the runtime's do (FakeModel::cb_ms).
-#include "simulator/cluster/fake_compute.h"
+#include "simulator/cluster/compute.h"
+#include "simulator/cluster/fake_model.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -191,7 +192,7 @@ void FakeCompute::schedule()
 	const int g = w.layout.stage(shard);
 	const double stretches = !r.head && w.hands_off(g) && r.allreduces_done == w.own_allreduces(g) ? 2 : 1;	// the last, about the handoff
 	const uint64_t dt = r.cut ? r.left
-				  : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
+				  : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(g, r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
 	r.cut = false;
 	m.core.low_from(w.now);
 	piece_start = w.now;
@@ -312,7 +313,7 @@ void FakeCompute::add(uint32_t request_id, uint32_t kv_cache_version, int32_t st
 		return;
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = out]() mutable {
-		m.to_protocol([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
+		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
 			m.protocol->sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
@@ -343,7 +344,7 @@ void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int3
 	}, why);
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
-		m.to_protocol([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
+		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
 			m.protocol->sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
@@ -395,8 +396,8 @@ void FakeCompute::finish(uint32_t request_id)
 	if (!w.layout.last_stage(shard)) {
 		handed = simulator::bytes(simulator::hidden(r.acc), w.handed_bytes() * r.job.T);
 		if (w.hands_off(w.layout.stage(shard)))
-			handoff = simulator::partial_value(simulator::partial(kv.hash, r.acc, handoff_allreduce), w.host.model.partial_bytes * r.job.T,
-							   0, w.layout.P);
+			handoff = simulator::partial_value(simulator::partial(kv.hash, r.acc, handoff_allreduce),
+							   w.handoff_bytes(w.layout.stage(shard)).added * r.job.T, 0, w.layout.P);
 	}
 	kv.hash = simulator::next_kv_cache(kv.hash, r.acc);
 	kv.n_past = r.job.pos + r.job.T;
@@ -449,7 +450,7 @@ void FakeCompute::late_callback(const FakeStep &r)
 	const int allreduce = r.allreduces_done;
 	const uint64_t acc = r.acc ^ 0x5a5a5a5a5a5a5a5aULL;
 	m.later_for((uint64_t)(w.host.model.step_ms * 1e6 * m.cb.uniform()), [this, job, epoch, allreduce, acc] {
-		m.to_protocol([this, job, epoch, allreduce, acc] {
+		m.protocol_call([this, job, epoch, allreduce, acc] {
 			Node &k = *m.protocol;
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
@@ -525,13 +526,13 @@ void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::ve
 }
 
 // A shard load: every KV cache goes. Read from storage (load_ms), or fetched when another node's storage has it
-// and this one's has not (over the network, sharing the links: FakeNetwork::bulk) and read as it comes, so that it is
+// and this one's has not (over the network, sharing the links: Network::bulk) and read as it comes, so that it is
 // read when the fetch ends (the runtime's, runtime/node/shard.h); the fetch fails if its path stays broken for the
 // connection timeout from when it broke, or its source no longer stores the shard when it ends.
 // A read from storage that a later one replaced still ends, and says so with its load epoch; a fetch
 // that ends is in the storage. A fetch stops, failed, as the runtime's (runtime/node/shard.cpp), when a later load
 // replaces it, when the node has failed, or when its source is up again after a restart (the new process does not serve
-// it). In a counterfactual (SimulationEnvironment::frozen) none ends: the oracle's run is frozen with the nodes on the shards they
+// it). In a counterfactual (World::frozen) none ends: the oracle's run is frozen with the nodes on the shards they
 // are on, and one whose load ended would be one it does not have.
 // the shard goes, every KV cache and step with it; a load being read or fetched comes to nothing (load_no moves on)
 void FakeCompute::load(int q, int from, uint32_t epoch)

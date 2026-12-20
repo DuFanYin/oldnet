@@ -154,13 +154,16 @@ int suite(const SimulateOptions &base)
 		// node 13 stopped in a step at 5 s (step 3; six all-reduces a step, a token every 1.57 s); node 4 goes on past the
 		// checkpoints at 10 and 18 and more than retention_steps steps (step 24 at 39 s), and is killed at 39 s: node 13 comes
 		// back at 40 s in a step whose values are gone, at a lost value. Once node 4 has failed the shard is stalled, and the
-		// recomputation starts from X(·, 18). The pause: node 4 failed 4 s after the kill, node 13's lost value seen one or
-		// two periods later, every node reading X(·, 18) from its storage, the six steps after it again (their tokens known:
-		// a stage's step each, 0.55 s with six all-reduces), and a token's time through the stages (1.57 s); from the token
-		// before the kill, or from the one in flight at it, which comes (8.5 - 12.0 s). (Stopped until 30 s, node 4 killed at
-		// 29 s, node 13 is 14 steps behind: it catches up from the values kept, with no recomputation.)
+		// recomputation starts from X(·, 18). The pause, from the last token before the stall: that token is of the last step
+		// node 4 finished, which comes 0.67 s after it, a step every 1.56 s: from 0.67 s after the kill to 0.89 s before it.
+		// Then node 4 found failed 4 s after the kill, node 13's lost value one or two periods later, its record and the
+		// coordinator's decision on the answers to its next poll up to two periods more (5 - 8 s); then every node reading
+		// X(·, 18) from its storage and the six steps after it again (their tokens known: a stage's step each, 0.55 s with
+		// six all-reduces, the stages one step apart) and the token through the head (4.2 - 4.6 s): 8.5 - 13.5 s. (First
+		// written up to 12.0 s, with the last token at the kill at the latest. Stopped until 30 s, node 4 killed at 29 s,
+		// node 13 is 14 steps behind: it catches up from the values kept, with no recomputation.)
 		{ "c4 a node stopped in a step, its shard's other killed",
-		  { "--set", "checkpoint_every=8", "--allreduces", "6", "--fault", "stop:13@5-40", "--fault", "kill:4@39" }, 2, 8.5, 12.0, 0,
+		  { "--set", "checkpoint_every=8", "--allreduces", "6", "--fault", "stop:13@5-40", "--fault", "kill:4@39" }, 2, 8.5, 13.5, 0,
 		  "locations cannot progress", "one recomputation, from X(·, 18)" },
 		// A node takes a KV cache, and its giver is killed while a node of the next stage still needs what it handed on
 		// before. One shard a stage (P = 1), so what a stage hands on is held by that shard's nodes alone; 8 nodes, shard
@@ -221,11 +224,14 @@ int suite(const SimulateOptions &base)
 		  nullptr, {}, false, 2, 1 },
 		// Stage 1's input comes 0.85 s into its wait: asked after ask_after_ms, stage 0's nodes have not made it yet, and
 		// promise it (PullMode::ask). The cut takes the promised value, and nodes that answered are asked again only a poll
-		// period after; then silent once two answers are missing (~0.13 s), it is asked of shard 3's own stage (~0.06 s):
-		// up to g0 + 1.4 s. In the cut each token takes 0.09 s more, the input passed on through stage 1's other shards
+		// period after; then silent once two answers are missing (~0.13 s), they are asked through a third node: up to
+		// g0 + 1.4 s. Stage 1's other shards keep no input they took, so it comes from stage 0's nodes that way: larger than a
+		// datagram, they say they have it, and its pieces are pulled from one of them, at once, or once a pull by piece not
+		// answered yet falls overdue (a poll period at most), and come back through a third node: up to g0 + 2.5 s. (First
+		// written up to g0 + 1.4 s, without the pull of the pieces)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
-		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 1.4, 0, "",
-		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms and again a period after its promise, and of shard 3's own stage once stage 0's nodes are silent (two answers missing)" },
+		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 2.5, 0, "",
+		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, again a period after its promise, and through a third node once stage 0's nodes are silent (two answers missing); its pieces pulled that way" },
 		// (as c: the shard lost 0.2 s later, and the token after it maybe late by a wait-then-pull through shard 0, <= 0.6
 		// s, as in b3. First written lost_hi + 0.5, when its head always waited at the fault: since the device's core
 		// is charged it does not, and the pause is not split, 28.7 s)
@@ -344,14 +350,19 @@ int suite(const SimulateOptions &base)
 	// 5 both, with one message in twenty lost. The recomputation comes once shard 5's new node has the shard (assigned,
 	// then reading or fetching it); the token in flight at the fault is computed again with the rest.
 	{
-		Scenario q{ "q  224 shards, 5% loss, 100 shards down to one node, a shard lost",
-			    { "--stages", "14", "--P", "16", "--replication", "2", "--spares", "0", "--loss", "0.05", "--n-gen", "6", "--seconds",
-			      "300", "--fault", "kill:5@30", "--fault", "kill:229@30" },
-			    2, 19.0, 47.4 + 1.5, 1, "no location", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
-		// (node 389, shard 165's second, holds the coordinator from the start: its shard is down to one node already, and
-		// it lives)
-		const int cl = layout_first_coordinator(ring_layout(14, 16, 448, 3), 1);
-		for (int n = 324; n < 424; n++)
+		Scenario q{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
+			    { "--stages", "20", "--P", "16", "--replication", "2", "--spares", "0", "--store", "5", "--loss", "0.05", "--n-gen", "6",
+			      "--seconds", "300", "--fault", "kill:5@30", "--fault", "kill:325@30" },
+			    2, 19.0, 41.5 + 22.2, 1, "no location", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
+		// At 20 x 16 (first written for 14 x 16, 448 nodes): without loss the token before the faults comes 4.9 s before
+		// them (a token every 8.3 s, the first at 16.8 s), shard 5 is assigned 4.65 s after them, read by 15 s later, and
+		// the prompt's three chunks and the token computed again 16.9 s after: 41.5 s. Loss adds what it added at 14 x 16,
+		// its terms the protocol's periods and not the layout's (a lost answer of the new node, the assignment lost, the
+		// token before the faults late): 22.2 s. The least, the token in flight at the faults coming once shard 5's node is
+		// ready, is the failure found and the shard read: 19 s. (The node holding the coordinator from the start is not
+		// killed: its shard is down to one node already, and it lives)
+		const int cl = layout_first_coordinator(ring_layout(20, 16, 640, 5), 1);
+		for (int n = 420; n < 520; n++)
 			if (n != cl) {
 				q.args.push_back("--fault");
 				q.args.push_back("kill:" + std::to_string(n) + "@30");

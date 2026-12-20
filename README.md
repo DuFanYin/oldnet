@@ -21,7 +21,7 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 All of this runs on one large host, with no special hardware and no GPU.
 
 - **The emulator** makes each node a real process in its own network namespace and memory-limited cgroup, connected by shaped network links. Each node charges itself the time the real device's CPU, memory and storage would take, so the timings are those of the device ([emulator.md](docs/emulator.md)).
-- **The simulator** runs the same protocol code for a whole network inside one process, with a simulated network and a stand-in model, so thousands of failure scenarios run in minutes ([simulation.md](docs/simulation.md)).
+- **The simulator** runs the same protocol code for a whole network inside one process, with a simulated network and a stand-in model, so thousands of failure scenarios run in minutes ([simulation/](docs/simulation/README.md)).
 - **Exactness is checked everywhere.** The model is compared with llama.cpp tensor by tensor, and every run's tokens are compared with a reference computed in one place.
 
 ## Read more
@@ -31,7 +31,7 @@ The system:
 - [system.md](docs/system.md): the big picture and a map of the code.
 - [compute.md](docs/compute.md): how the nodes divide the model's computation, how memory is budgeted, and how a node behaves like a slower device.
 - [protocol.md](docs/protocol.md): how nodes and coordinators keep requests going through failures.
-- [simulation.md](docs/simulation.md): the simulator, its scenarios, and its random failure runs.
+- [simulation/](docs/simulation/README.md): the simulator, its scenarios, and its random failure runs.
 
 The emulator and the experiments:
 
@@ -43,8 +43,7 @@ Results:
 - [fewest-nodes.md](docs/results/fewest-nodes.md): which layout was fastest for one request on a rack's network, and why 224 nodes.
 - [surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds, the simulator, and 256 to 512 real nodes (on a rack's network, 224 shards).
 - [runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the system on 240 nodes: prompts, recomputing, fetching shards, checkpoints, and the settings they decided.
-- [speed.md](docs/results/speed.md): the first version's speed, on nodes with a Raspberry Pi's CPU.
-- [performance-model.md](docs/results/performance-model.md): a model of decoding speed, and the bounds it gives.
+- [speed.md](docs/results/speed.md): the model against llama.cpp: the same numbers on one node, the same tokens with its layers split.
 - [baseline.md](docs/results/baseline.md): llama.cpp's RPC backend on the same kind of cluster, for comparison.
 - [emulator-checks.md](docs/results/emulator-checks.md): how faithful the emulator is.
 

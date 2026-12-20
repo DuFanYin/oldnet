@@ -1,0 +1,87 @@
+// A run's configuration: the network, the device every node is, the made-up model it computes, the checks broken on
+// purpose; and a request as one place computes it (the reference).
+#pragma once
+#include <cstdint>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "device/network.h"
+#include "device/spec.h"
+#include "protocol/io.h"
+#include "protocol/request_steps.h"
+#include "protocol/wire.h"
+
+namespace simulator {
+
+// The network: the nodes' (device::NetworkSpec) but no loss unless given; and what only a simulation sets. A datagram
+// larger than a packet goes in fragments of mtu - 20 bytes, lost when one is; a connection's message in segments of
+// mtu - 52, resent as TCP does. Loss: `loss` of the packets a link up sends, alone (burst <= 1) or in runs of `burst`
+// on average (Gilbert's model).
+struct NetConfig : device::NetworkSpec {
+	NetConfig() { loss = 0; }
+	double burst = 1;
+	int mtu = 1500;
+	double tcp_timeout_s = protocol::tcp_user_timeout_s;	// a connection broken this long is reset
+	double connect_s = protocol::connect_timeout_s;		// a connect gives up after this long
+	double dup = 0;			// datagrams delivered twice, at random
+	double late = 0;		// datagrams up to late_s later, at random
+	double late_s = 5;
+	bool no_pulls = false;		// broken on purpose: no pull between nodes arrives
+};
+
+// The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
+// fetch; the process's memory. The defaults are test constants for small layouts (which no real shard fits); a
+// layout of the real model takes its profile (model-info --sim-profile, simulate --profile).
+struct FakeModel {
+	int allreduces = 2;			// a step's, but the head's
+	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
+	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)
+	std::vector<std::vector<protocol::AllreduceBytes>> stage_allreduces;
+	double step_ms = 260;			// a decode step on a shard
+	std::vector<double> stage_ms;		// ... by stage (empty: step_ms on each)
+	size_t hidden_bytes = 32768;		// what a stage hands on, a token
+	size_t handed_bytes = 32784;		// ... with a handoff, but the handoff's sum
+	size_t partial_bytes = 8192;		// a partial sum, a token
+	size_t own_bytes = 0;			// ... of it the node's own, which the sum takes as it is
+	int vocab = 248320;
+	size_t head_in_bytes = 8192;		// the head's input a token
+	double head_ms = 12;			// a shard's rows of the head, on a node of another stage
+	double cb_ms = 1;			// an answer reaches the protocol up to this long later, at random
+	bool warm = true;			// the run starts with every home shard read
+	double mem_base = 168, mem_tok_kb = 224, graph_mb = 1, kv_cache_kb = 6;	// a process's memory, MiB
+	double kv_cache_mb = 0.4, kv_cache_attn_mb = 2.6, kv_cache_pos = 2048;	// a KV cache's bytes as carried
+	bool tiny = false;			// 16 bytes
+	double load_ms = 15000;			// a shard read from storage
+	double fetch_ms = 12000;		// ... fetched alone over idle links (its bytes)
+	int rows_embd = 1, rows_ple = 16;	// a token's rows of the tables, and their bytes
+	double row_embd_bytes = 2176, row_ple_bytes = 72;
+	double ms_of(int g) const { return g >= 0 && g < (int)stage_ms.size() ? stage_ms[(size_t)g] : step_ms; }
+};
+
+// broken on purpose: each must be reported
+struct PlantedBugs {
+	bool hold = false;			// a step at an all-reduce keeps the CPU from other requests' steps
+	double forgotten_answer = 0;		// a step forgotten still calls back, at random, with changed data
+};
+
+struct SimulationConfig {
+	device::DeviceSpec device = device::duo256m();	// its memory (0: not watched), storage, core
+	FakeModel model;
+	PlantedBugs bugs;
+};
+
+struct Reference {				// a request computed in one place
+	std::vector<int32_t> prompt;
+	int n_gen = 0;
+	protocol::RequestSteps steps;
+	std::vector<int32_t> tokens;
+	std::vector<std::vector<uint64_t>> kv_cache_hash;	// by step, by shard: after it
+	int32_t last() const { return steps.M() + n_gen - 2; }
+};
+
+using CheckpointKey = std::tuple<uint32_t, int, int32_t>;	// request, shard, step
+
+enum class Power { up, stopped, off };
+
+}	// namespace simulator

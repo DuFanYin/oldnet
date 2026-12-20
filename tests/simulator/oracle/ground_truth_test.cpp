@@ -1,7 +1,7 @@
 // Tests of the oracle's times (simulator/oracle/ground_truth.h, GroundTruth::times) on simulations built and not run,
 // each against what it is made of (storage, checkpoints, lost questions, links, the other checks' times); then runs:
 // a run's checkpoints within the oracle's, which checkpoints count for a shard (GroundTruth::held), a counterfactual
-// (SimulationEnvironment::frozen) ending no shard load, and questions across one-way faults (FakeNetwork::reach).
+// (World::frozen) ending no shard load, and questions across one-way faults (Network::reach).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -114,14 +114,13 @@ TEST(oracle_times)
 		CHECK(u.get - t.get >= s_ns(more) && u.step > t.step && u.decode > t.decode, std::format("links up of {:g} Mbit: got {:.2f} s later (its bytes and {:.0f} copies ahead of it: {:.2f} s more at least)",
 			 a.net.up_mbit, (u.get - t.get) / 1e9, k - 1, more));
 	}
-	{	// a datagram: the sender's link up, the delay and the most jitter, the receiver's link down, behind a bundle of a
-		// value's pieces on its path (60000 bytes, a header each piece: 52 of 1168), behind each request's step's values for each
+	{	// a datagram: the sender's link up, the delay and the most jitter, the receiver's link down, behind the packet
+		// sent before it on its path (a piece: 1168 bytes and a header), behind each request's step's values for each
 		// node of a stage on both links, and behind the bulk pieces the protocol lets be on them: on the link up a
 		// millisecond of it and a piece, on the link down a window (a round trip of a piece with nothing queued, and a
 		// millisecond); the sender's core's first datagram out, the receiver's last in (the cores keep up with the links
 		// at these rates). The all-reduces whole (in slices, a step's values are another sum: the slices' check below)
-		const double pieces = std::ceil((double)FakeNetwork::bundle_bytes / Link{}.datagram_max);
-		const double bits = (FakeNetwork::bundle_bytes + pieces * sizeof(MsgHeader)) * 8, down = o.net.down_mbit * 1e6;
+		const double down = o.net.down_mbit * 1e6;
 		SimulateOptions w = o, b = o;
 		w.set.slices_save_ms = b.set.slices_save_ms = 1e9;
 		b.net.up_mbit = 2;
@@ -142,10 +141,10 @@ TEST(oracle_times)
 			l.up_mbit = mbit;
 			const double bulk_up = up / 8e3 + piece;
 			const double bulk_down = std::max<double>(l.burst_pieces(), (double)(2 * cross(piece * 8) + ms_ns(1)) / (double)l.down_ns((uint64_t)l.datagram_max)) * piece;
-			return cross(bits) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
+			return cross(piece * 8) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
 		};
-		CHECK(tw.trip == trip(o.net.up_mbit) && v.trip == trip(2), std::format("a datagram's trip: {:.3f} s ({:.3f} s expected), the links up and down behind a bundle of "
-			 "pieces, a step's values and the bulk pieces let go; at 2 Mbit up {:.3f} s ({:.3f})", tw.trip / 1e9, trip(o.net.up_mbit) / 1e9, v.trip / 1e9, trip(2) / 1e9));
+		CHECK(tw.trip == trip(o.net.up_mbit) && v.trip == trip(2), std::format("a datagram's trip: {:.3f} s ({:.3f} s expected), the links up and down behind a piece, "
+			 "a step's values and the bulk pieces let go; at 2 Mbit up {:.3f} s ({:.3f})", tw.trip / 1e9, trip(o.net.up_mbit) / 1e9, v.trip / 1e9, trip(2) / 1e9));
 		// a heal, followed: a record within a period, a question again after ask_after_ms, a coordinator's poll a
 		// period before its decision, each up to a tick late, and three trips; a coordinator's picture of a node:
 		// a period, a tick and four trips (the old fixed windows: 2.6 s and 1.1 s)

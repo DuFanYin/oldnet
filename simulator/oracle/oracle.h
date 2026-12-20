@@ -86,12 +86,14 @@ struct Oracle final : GroundTruth, Watcher {
 	// nothing was logged WRONG; every shard has a ready node; every ready node has every
 	// request's KV cache at its end in its last attempt, bit for bit the reference's
 	std::vector<std::string> verify() const;
+	bool settled() const;		// nothing left that would change verify's verdict (run.cpp ends the run then)
 	std::vector<std::string> let_go() const;	// the model's NothingLeft
 	std::vector<int> ended_broken() const;	// shards left without a KV cache that can progress of a request at the end
 	// of a run that did not finish: where each request waits
 	std::vector<std::string> waiting(size_t most = 16) const;
 
 private:
+	size_t ends(std::vector<std::string> &bad, uint64_t ready_for) const;	// every node where its request ends
 	std::map<uint32_t, uint64_t> judged;				// by request: the latest judgement that counts as a fault
 	std::map<uint32_t, std::set<uint64_t>> begun;			// by request: the attempts its coordinators began
 	std::map<uint32_t, std::pair<uint64_t, std::set<uint64_t>>> since_fault;	// by request: the last fault, the counts begun since

@@ -1,0 +1,70 @@
+// What every part of a run reads: time (the event queue), the layout, the link, the settings, the configuration, the
+// references; the run's record (its hash, the lines logged WRONG); the model on the layout; what the parts count for
+// the report.
+#pragma once
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "protocol/layout.h"
+#include "protocol/link.h"
+#include "protocol/io.h"
+#include "protocol/settings.h"
+#include "simulator/cluster/config.h"
+#include "simulator/cluster/event_queue.h"
+
+namespace simulator {
+
+struct Machine;
+
+struct World : EventQueue {
+	protocol::Layout layout;
+	protocol::Link link;		// what the protocol knows of its link: the network's, its core's costs
+	protocol::Settings set;
+	SimulationConfig host;
+	uint64_t seed;
+	std::vector<double> slow;	// by node: its compute this many times slower (empty: none)
+	std::map<uint32_t, Reference> refs;
+	uint64_t serial = 0;		// numbers the compute sides' steps, stretches and loads
+	bool frozen = false;		// a counterfactual: no more faults, no requester starts, no shard load ends
+	bool verbose = false;
+
+	// the record: every event mixed into the hash (FNV-1a); lines logged WRONG
+	uint64_t hash = 1469598103934665603ULL;
+	std::vector<std::string> wrong;
+	void mix(uint64_t x)
+	{
+		for (int i = 0; i < 8; i++) {
+			hash ^= (x >> (8 * i)) & 0xff;
+			hash *= 1099511628211ULL;
+		}
+	}
+	void log(const std::string &line);		// a protocol's, a coordinator's or the simulation's line
+	void note(const std::string &line) const;	// the oracle's: no event
+
+	// counted for the report
+	uint64_t rows_remote = 0, rows_none = 0, forgotten_answers = 0, last_work = 0;
+	uint64_t checkpoints_refused = 0, read_back_ns = 0, incarnations_learnt = 0, storage_waited_ns = 0;
+
+	// the model on the layout. With several shards a stage, its all-reduces; the handoff: a stage before the last hands
+	// its last all-reduce to the next stage, which waits for its sum first
+	bool tensor_parallel() const { return layout.P > 1 && (!host.model.stage_allreduces.empty() || host.model.allreduces > 0); }
+	bool hands_off(int g) const { return tensor_parallel() && g < layout.G - 1; }
+	bool hands_in(int g) const { return g > 0 && hands_off(g - 1); }
+	int own_allreduces(int g) const { return (int)allreduce_bytes[(size_t)g].size(); }
+	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;	// by stage, those a step waits at, by number
+	protocol::AllreduceBytes handoff_bytes(int g) const;
+	size_t handed_bytes() const { return tensor_parallel() ? host.model.handed_bytes : host.model.hidden_bytes; }
+	int n_allreduces(int shard, bool final) const;		// its own, the head's included
+	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
+	double slowest_stretch_ns(int T) const;
+	size_t kv_cache_bytes(int32_t n_past) const;
+	size_t checkpoint_most() const { return kv_cache_bytes((int32_t)host.model.kv_cache_pos); }
+
+	World(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, const SimulationConfig &h, uint64_t seed);
+	virtual ~World() = default;
+	virtual void after_event(Machine &) {}	// after each input of a node's process: the cluster checks it
+};
+
+}	// namespace simulator

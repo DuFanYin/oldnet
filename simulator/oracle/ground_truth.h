@@ -17,7 +17,7 @@ struct GroundTruth {
 	const protocol::Link &link;
 	const protocol::Settings &set;
 	const SimulationConfig &host;
-	const FakeNetwork &net;
+	const Network &net;
 	const std::vector<SimulatedCluster::SimulatedNode> &nodes;
 	const std::map<uint32_t, Reference> &refs;
 	const std::vector<double> &slow;

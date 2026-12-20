@@ -1,4 +1,4 @@
-// Runs with faults drawn from the seed (--random N; docs/simulation.md). Predicted before any run: every
+// Runs with faults drawn from the seed (--random N; docs/simulation/scenarios.md). Predicted before any run: every
 // request done; no recomputation that was not needed; no node left behind; no assignment that took a
 // shard's last KV cache that can progress away.
 //
@@ -31,6 +31,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.replication = 2;
 	if (!given("spares"))
 		o.spares = 4;
+	if (!given("store"))
+		o.store = 3;
 	o.seed = (uint64_t)seed;
 	if (!given("n-gen"))
 		o.n_gen = base.longer ? 160 : 40;

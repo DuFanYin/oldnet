@@ -5,28 +5,37 @@
 #include <print>
 #include <utility>
 
+#include "protocol/relay.h"
+#include "simulator/cluster/fake_model.h"
+#include "simulator/cluster/reference.h"
+
 using namespace protocol;
 
 namespace simulator {
 
-// Everything a run has is set up here, in the same order whatever the run is for (the run itself or
-// a counterfactual of it): the same seed gives the same events.
-SimulatedCluster::SimulatedCluster(const Layout &l, const Link &k, const Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed_)
-	: SimulationEnvironment(l, k, s, h, seed_), net(layout, set, n, *this, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)),
-	  rng_fault(mix64(seed_, 0x6661756c74ULL))
+SimulatedCluster::SimulatedNode::SimulatedNode(SimulatedCluster &c, int i)
+	: Machine(c, i), store(c, *this), compute(c, *this, store, c.net, c, [&c](int n) -> const FakeCompute & { return c.nodes[n].compute; })
 {
-	nodes.reserve(layout.N);
+}
+
+// everything set up in the same order whatever the run is for (the run, or a counterfactual of it)
+SimulatedCluster::SimulatedCluster(const Layout &l, const Link &k, const Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed_)
+	: World(l, k, s, h, seed_), net(layout, set, n, *this, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
+{
+	nodes.reserve((size_t)layout.N);
 	for (int i = 0; i < layout.N; i++)
 		nodes.emplace_back(*this, i);
-	deaths_at.assign(layout.N, 0);
-	shard_at_death.assign(layout.N, -1);
-	stopped_at.assign(layout.N, 0);
+	deaths_at.assign((size_t)layout.N, 0);
+	shard_at_death.assign((size_t)layout.N, -1);
+	stopped_at.assign((size_t)layout.N, 0);
 	for (int i = 0; i < layout.N; i++) {
-		nodes[i].io = std::make_unique<FakeNodeIo>(*this, i);
-		nodes[i].coordinator_io = std::make_unique<FakeCoordinatorIo>(*this, i);
-		nodes[i].store.shards = layout.stores[i];
+		SimulatedNode &nd = nodes[(size_t)i];
+		nd.io = std::make_unique<NodeIo>(*this, i);
+		nd.coordinator_io = std::make_unique<CoordinatorIo>(*this, i);
+		nd.store.shards = layout.stores[(size_t)i];
+		nd.take_message = [this](int to, Msg &&m) { takes_now(to, std::move(m)); };
 	}
-	for (int i = 0; i < layout.N; i++)		// each node starts at a time of its own within 100 ms
+	for (int i = 0; i < layout.N; i++)	// each node starts at a time of its own within 100 ms
 		at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
 	at(200000000ULL, [this] { net.init_talk(); });
 	at(1000000000ULL, [this] { net.sweep(); });
@@ -35,12 +44,10 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Link &k, const Setting
 		at(100000000ULL, [this] { mem_tick(); });
 }
 
-// a node's process starts: its memory empty, its storage as it is, its device holding no coordinator. It loads its home
-// shard. The coordinators its device will hold are made with what the cluster's switches say (made), and their counts kept as
-// each ends (ending)
+// a process starts: its memory empty, its storage as it is, holding no coordinator; it loads its home shard
 void SimulatedCluster::start_node(int n)
 {
-	SimulatedNode &nd = nodes[n];
+	SimulatedNode &nd = nodes[(size_t)n];
 	nd.incarnation++;
 	const uint64_t life = ++nd.life;
 	nd.power = Power::up;
@@ -49,14 +56,14 @@ void SimulatedCluster::start_node(int n)
 	nd.held.clear();
 	nd.core_anew();
 	nd.requesters_known.clear();
-	checkpoints_lost += nd.store.lose_unwritten();	// a restart loses what its storage had not written
+	checkpoints_lost += nd.store.lose_unwritten();
 	if (nd.protocol) {
 		nd.moves += nd.protocol->counts().moves;
 		nd.refused += nd.protocol->counts().refused;
 	}
 	coordinators_ended(n);
 	nd.roles = std::make_unique<CoordinatorRoles>(layout, set, n, *nd.coordinator_io, [this, n](uint64_t t, uint32_t r) {
-		nodes[n].protocol->coordinator_ended(t, r);
+		nodes[(size_t)n].protocol->coordinator_ended(t, r);
 	});
 	nd.roles->simulation = &coordinator_simulation;
 	nd.roles->ending = [this, n](const Coordinator &c) {
@@ -72,32 +79,11 @@ void SimulatedCluster::start_node(int n)
 	nd.protocol = std::make_unique<Node>(layout, link, set, n, *nd.io, nd.compute, nd.store, *nd.roles);
 	nd.invariants.restart();
 	std::vector<StoredCheckpoint> checkpointed;
-	for (const auto &[k, v] : nd.store.flash)
-		checkpointed.push_back(StoredCheckpoint{ std::get<0>(k), std::get<1>(k), std::get<2>(k), v.second });
+	for (const auto &[key, v] : nd.store.flash)
+		checkpointed.push_back(StoredCheckpoint{ std::get<0>(key), std::get<1>(key), std::get<2>(key), v.second });
 	nd.protocol->start(now, nd.incarnation, nd.store.shards, checkpointed);
 	after_event(nd);
-	// a tick in its turn of the core, which is charged the node's life since the last (two ticks at most: none while
-	// it was stopped)
-	struct Ticker {
-		static void go(SimulatedCluster *sim, int i, uint64_t life)
-		{
-			SimulatedNode &nd = sim->nodes[i];
-			if (nd.life != life || nd.power == Power::off)
-				return;
-			if (nd.power == Power::up)
-				nd.to_protocol([sim, i] {
-					SimulatedNode &d = sim->nodes[i];
-					const uint64_t lived = std::min(sim->now - d.ticked, 2 * d.protocol->tick_ns());
-					d.charge(sim->host.device.core.per_s * lived / 1000000000ULL);
-					d.ticked = sim->now;
-					sim->mix(0x7c ^ (uint64_t)i);
-					d.protocol->tick(sim->now);
-					d.roles->tick(sim->now);
-				});
-			sim->at(sim->now + nd.protocol->tick_ns(), [sim, i, life] { go(sim, i, life); });
-		}
-	};
-	at(now + 1 + rng_start.next() % nd.protocol->tick_ns(), [this, n, life] { Ticker::go(this, n, life); });
+	push(now + 1 + rng_start.next() % nd.protocol->tick_ns(), EventKind::tick, n, life);
 	net_changed(life > 1);
 }
 
@@ -105,29 +91,74 @@ int SimulatedCluster::add_requester(uint32_t request_id, std::vector<int32_t> pr
 {
 	const int i = (int)requesters.size();
 	if (!refs.count(request_id))
-		refs[request_id] = reference(request_id, prompt, n_gen);
+		refs[request_id] = reference(*this, request_id, prompt, n_gen);
 	requesters.emplace_back();
 	net.add_requester();
 	const int e = 2 * layout.N + i;
-	requesters[i].io = std::make_unique<FakeRequesterIo>(*this, e);
-	requesters[i].t_start = s_ns(t_start_s);
-	requesters[i].r = std::make_unique<Requester>(layout, set, *requesters[i].io, e, request_id, std::move(prompt), n_gen);
-	at(requesters[i].t_start, [this, i, e, request_id] {
+	SimulatedRequester &q = requesters.back();
+	q.io = std::make_unique<RequesterIo>(*this, e);
+	q.t_start = s_ns(t_start_s);
+	q.r = std::make_unique<Requester>(layout, set, *q.io, e, request_id, std::move(prompt), n_gen);
+	at(q.t_start, [this, i, e, request_id] {
 		if (frozen)
 			return;
 		log("simulation: requester " + std::to_string(e) + " starts request " + std::to_string(request_id));
-		requesters[i].r->start(now);
-		struct Ticker {
-			static void go(SimulatedCluster *sim, int i)
-			{
-				sim->mix(0xc1 ^ (uint64_t)i);
-				sim->requesters[i].r->tick(sim->now);
-				sim->at(sim->now + sim->requesters[i].r->tick_ns(), [sim, i] { go(sim, i); });
-			}
-		};
-		Ticker::go(this, i);
+		requesters[(size_t)i].r->start(now);
+		push(now, EventKind::requester_tick, i);
 	});
 	return i;
+}
+
+void SimulatedCluster::dispatch(Event &e)
+{
+	switch (e.kind) {
+	case EventKind::call:
+		EventQueue::take(e.slot)();
+		break;
+	case EventKind::device_call:
+		nodes[(size_t)e.a].on_call(e.b, e.slot);
+		break;
+	case EventKind::tick:
+		nodes[(size_t)e.a].on_tick(e.b);
+		break;
+	case EventKind::core_turn:
+		nodes[(size_t)e.a].on_core_turn(e.b);
+		break;
+	case EventKind::wake:
+		nodes[(size_t)e.a].on_wake(e.b);
+		break;
+	case EventKind::requester_tick: {
+		Requester &r = *requesters[(size_t)e.a].r;
+		mix(0xc1 ^ (uint64_t)e.a);
+		r.tick(now);
+		push(now + r.tick_ns(), EventKind::requester_tick, e.a);
+		break;
+	}
+	default:
+		net.handle(e);
+	}
+}
+
+void SimulatedCluster::run_until(uint64_t t, const std::function<bool()> &stop)
+{
+	Event e;
+	for (;;) {
+		if (stop_before >= 0 && next_no(t) == stop_before) {	// a counterfactual, at the event it judges
+			replayed = hash == expect_hash;
+			freeze();
+		}
+		event_hash = hash;
+		if (!next(t, e))
+			break;
+		dispatch(e);
+		if (now >= stale_next) {
+			look_at_directories();
+			stale_next = now + 1000000000ULL;
+		}
+		if (stop && stop())
+			return;
+	}
+	now = t;
 }
 
 std::vector<const Coordinator *> SimulatedCluster::coordinators_of(uint32_t request_id) const
@@ -135,9 +166,8 @@ std::vector<const Coordinator *> SimulatedCluster::coordinators_of(uint32_t requ
 	std::vector<const Coordinator *> out;
 	for (const SimulatedNode &nd : nodes)
 		if (nd.roles && nd.power != Power::off)
-			for (const auto &[r, c] : nd.roles->coordinators())
-				if (r == request_id)
-					out.push_back(c.get());
+			if (auto it = nd.roles->coordinators().find(request_id); it != nd.roles->coordinators().end())
+				out.push_back(it->second.get());
 	return out;
 }
 
@@ -173,10 +203,9 @@ const Requester *SimulatedCluster::requester_of(uint32_t request_id) const
 	return nullptr;
 }
 
-// the coordinators a node's device held go with its process: their counts kept (ending)
 void SimulatedCluster::coordinators_ended(int n)
 {
-	SimulatedNode &nd = nodes[n];
+	SimulatedNode &nd = nodes[(size_t)n];
 	if (!nd.roles)
 		return;
 	for (const auto &[r, c] : nd.roles->coordinators())
@@ -185,36 +214,16 @@ void SimulatedCluster::coordinators_ended(int n)
 	nd.roles.reset();
 }
 
-void SimulatedCluster::run_until(uint64_t t, const std::function<bool()> &stop)
-{
-	for (;;) {
-		if (stop_before >= 0 && next(t) == stop_before) {	// a counterfactual, at the event its recomputation began in
-			replayed = hash == expect_hash;
-			freeze();
-		}
-		event_hash = hash;
-		if (!step(t))
-			break;
-		if (now >= stale_next) {	// read only: the run is the same with or without it
-			look_at_directories();
-			stale_next = now + 1000000000ULL;
-		}
-		if (stop && stop())
-			return;
-	}
-	now = t;
-}
-
 void SimulatedCluster::look_at_directories()
 {
 	uint64_t entries = 0, stale = 0;
 	for (int i = 0; i < layout.N; i++) {
-		const Node *a = nodes[i].protocol.get();
-		if (!a || nodes[i].power == Power::off)
+		const Node *a = nodes[(size_t)i].protocol.get();
+		if (!a || nodes[(size_t)i].power == Power::off)
 			continue;
 		for (int x = 0; x < layout.N; x++) {
-			const Node *b = nodes[x].protocol.get();
-			if (x == i || !b || nodes[x].power == Power::off)
+			const Node *b = nodes[(size_t)x].protocol.get();
+			if (x == i || !b || nodes[(size_t)x].power == Power::off)
 				continue;
 			entries++;
 			stale += a->directory()[x].version < b->assignment().version();
@@ -256,48 +265,47 @@ void SimulatedCluster::tally(const Msg &m)
 	}
 }
 
-// A message the receiver's process takes in (the one way in, whatever held it): a requester's at once; a node's, or a
-// coordinator's its device holds, through the device's core.
+void SimulatedCluster::learn(int node, int requester)
+{
+	if (!nodes[(size_t)node].knows(requester))
+		nodes[(size_t)node].requesters_known.push_back(requester);
+}
+
+// the one way into a process: a requester's at once; a node's, or a coordinator's its device holds, in its turn of the
+// device's core; a stopped node's kernel holds it until the node runs again
 void SimulatedCluster::take(int to, Msg &&m)
 {
-	const int from = m.h.src;
 	if (layout.is_requester(to)) {
-		SimulatedRequester &q = requesters[to - 2 * layout.N];
 		tally(m);
-		mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ std::to_underlying(m.h.type));
-		q.r->message(now, std::move(m));
+		mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)m.h.src << 8 ^ std::to_underlying(m.h.type));
+		requesters[(size_t)(to - 2 * layout.N)].r->message(now, std::move(m));
 		return;
 	}
-	SimulatedNode &nd = nodes[layout.device_of(to)];
-	if (nd.power == Power::stopped) {	// its kernel takes it; the process reads it when it runs again
+	SimulatedNode &nd = nodes[(size_t)layout.device_of(to)];
+	if (nd.power == Power::stopped) {
 		nd.held.emplace_back(to, std::move(m));
 		return;
 	}
-	if (nd.core_free()) {
-		takes_now(to, std::move(m));
-		after_event(nd);
-		return;
-	}
-	nd.to_protocol([this, to, m = std::move(m)]() mutable { takes_now(to, std::move(m)); });
+	nd.to_protocol(Machine::Pending{ Machine::Input::message, to, std::move(m), {} });
 }
 
 void SimulatedCluster::takes_now(int to, Msg &&m)
 {
 	const int from = m.h.src;
-	SimulatedNode &nd = nodes[layout.device_of(to)];
+	SimulatedNode &nd = nodes[(size_t)layout.device_of(to)];
 	nd.charge(host.device.core.in);
-	if (m.h.type == MsgKind::relay && relay_header(m.h).carried.port) {	// the address of the requester whose message it passes on (FakeNetwork::send)
+	if (m.h.type == MsgKind::relay && relay_header(m.h).carried.port) {	// the requester's address it passes on
 		const int c = relayed_from(m);
 		if (net.is_endpoint(c) && layout.is_requester(c))
-			nd.requesters_known.insert(c);
+			learn(nd.id, c);
 	}
 	tally(m);
-	mix(((uint64_t)to << 32) ^ ((uint64_t)(uint32_t)from << 8) ^ std::to_underlying(m.h.type));
+	mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ std::to_underlying(m.h.type));
 	if (layout.is_coordinator(to)) {
 		nd.roles->message(now, std::move(m));
 		return;
 	}
-	if (m.h.type == MsgKind::assign || m.h.type == MsgKind::relay) {	// watched: does it take a shard's farthest KV cache that can progress away
+	if (watcher && (m.h.type == MsgKind::assign || m.h.type == MsgKind::relay)) {	// does it take a shard's farthest KV cache away
 		const int was_on = nd.protocol->assignment().shard();
 		int by = from;
 		Msg inner;
@@ -308,88 +316,51 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 			assign = &inner;
 			by = inner.h.src;
 		}
-		if (watcher)
-			watcher->assigning(to, assign);
+		watcher->assigning(to, assign);
 		nd.protocol->message(now, std::move(m));
-		if (watcher && nd.protocol->assignment().shard() != was_on)
+		if (nd.protocol->assignment().shard() != was_on)
 			watcher->assigned(to, was_on, by);
 		return;
 	}
 	nd.protocol->message(now, std::move(m));
 }
 
-// after any fault or heal: the network follows (FakeNetwork::paths_changed); two endpoints that could not talk and
-// can again are a fault ended
 void SimulatedCluster::net_changed(bool heal)
 {
 	if (net.paths_changed(heal))
 		last_fault = now;
 }
 
-// What the node sends goes to the network when its core has sent the first datagram of it (Machine::sends): later, as
-// Machine::later_for has it (held while the node is stopped, as the runtime's endpoint holds what it releases later)
-void SimulatedCluster::FakeNodeIo::send(int to, Msg &&m)
+// what a process sends goes to the network once its core has sent the first datagram of it
+void SimulatedCluster::sent(int id, int from, int to, Msg &&m, bool reliable)
 {
-	const uint64_t t = sim.nodes[id].sends(1);
-	if (t <= sim.now)
-		sim.net.send(id, to, std::move(m), true);
+	const uint64_t t = nodes[(size_t)id].sends(1);
+	if (t <= now)
+		net.send(from, to, std::move(m), reliable);
 	else
-		sim.nodes[id].later_for(t - sim.now, [this, to, m = std::move(m)]() mutable { sim.net.send(id, to, std::move(m), true); });
+		nodes[(size_t)id].later_for(t - now, [this, from, to, reliable, m = std::move(m)]() mutable { net.send(from, to, std::move(m), reliable); });
 }
 
-void SimulatedCluster::FakeNodeIo::datagram(int to, Msg &&m)
-{
-	const uint64_t t = sim.nodes[id].sends(1);
-	if (t <= sim.now)
-		sim.net.send(id, to, std::move(m), false);
-	else
-		sim.nodes[id].later_for(t - sim.now, [this, to, m = std::move(m)]() mutable { sim.net.send(id, to, std::move(m), false); });
-}
+void SimulatedCluster::NodeIo::send(int to, Msg &&m) { sim.sent(id, id, to, std::move(m), true); }
+void SimulatedCluster::NodeIo::datagram(int to, Msg &&m) { sim.sent(id, id, to, std::move(m), false); }
+void SimulatedCluster::CoordinatorIo::send(int to, Msg &&m) { sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), true); }
+void SimulatedCluster::CoordinatorIo::datagram(int to, Msg &&m) { sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), false); }
 
-void SimulatedCluster::FakeCoordinatorIo::send(int to, Msg &&m)
+void SimulatedCluster::NodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
 {
-	const int e = sim.layout.coordinator_of(id);
-	const uint64_t t = sim.nodes[id].sends(1);
-	if (t <= sim.now)
-		sim.net.send(e, to, std::move(m), true);
-	else
-		sim.nodes[id].later_for(t - sim.now, [this, e, to, m = std::move(m)]() mutable { sim.net.send(e, to, std::move(m), true); });
-}
-
-void SimulatedCluster::FakeCoordinatorIo::datagram(int to, Msg &&m)
-{
-	const int e = sim.layout.coordinator_of(id);
-	const uint64_t t = sim.nodes[id].sends(1);
-	if (t <= sim.now)
-		sim.net.send(e, to, std::move(m), false);
-	else
-		sim.nodes[id].later_for(t - sim.now, [this, e, to, m = std::move(m)]() mutable { sim.net.send(e, to, std::move(m), false); });
-}
-
-void SimulatedCluster::FakeNodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
-{
-	const uint64_t t = sim.nodes[id].sends(ms.size());
+	const uint64_t t = sim.nodes[(size_t)id].sends(ms.size());
 	if (t <= sim.now)
 		sim.net.send_datagrams(id, to, std::move(ms));
 	else
-		sim.nodes[id].later_for(t - sim.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
+		sim.nodes[(size_t)id].later_for(t - sim.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
 }
 
-// the node is woken when its protocol asks (its link up free, as it reckons, or a decision's time: Node::woken;
-// while stopped, once it goes on), in its turn of the core
-void SimulatedCluster::FakeNodeIo::wake_at(uint64_t t)
-{
-	sim.nodes[id].later_for(t > sim.now ? t - sim.now : 0, [this] {
-		sim.nodes[id].to_protocol([this] { sim.nodes[id].protocol->woken(sim.now); });
-	});
-}
-
-// Every 100 ms, each node's memory as SimulationConfig counts it; a node over its device's goes off
 void SimulatedCluster::mem_tick()
 {
 	at(now + 100000000ULL, [this] { mem_tick(); });
+	bool off = false;
 	for (int n = 0; n < layout.N; n++) {
-		SimulatedNode &nd = nodes[n];
+		SimulatedNode &nd = nodes[(size_t)n];
 		if (!alive(n))
 			continue;
 		int T = 1;
@@ -401,73 +372,75 @@ void SimulatedCluster::mem_tick()
 			mb += host.model.graph_mb + host.model.kv_cache_kb * kv.n_past / 1024;
 		mem_most = std::max(mem_most, mb);
 		if (host.device.memory > 0 && mb > host.device.memory / 1048576.0) {
-			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, {} requests, a step of {} tokens)",
-				 now / 1e9, n, mb, nd.compute.kv_caches.size(), T));
+			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, {} requests, a step of {} tokens)", now / 1e9, n, mb,
+						       nd.compute.kv_caches.size(), T));
 			log("simulation: " + mem_over.back());
 			power_off(n);
+			off = true;
 		}
 	}
+	if (off)
+		net_changed();
 }
 
 void SimulatedCluster::power_off(int n)
 {
-	SimulatedNode &nd = nodes[n];
+	SimulatedNode &nd = nodes[(size_t)n];
 	if (nd.power == Power::off)
 		return;
 	nd.power = Power::off;
-	nd.storage.clear();	// what its storage was doing goes with it
-	deaths_at[n] = now;
-	if (trace_file)	// the model's Stop (spec/conformance/Trace.tla): a stop or a cut is judged, not a fault of its own
+	nd.storage.clear();
+	deaths_at[(size_t)n] = now;
+	if (trace_file)
 		trace(n, "fault=Stop node=" + std::to_string(n));
-	shard_at_death[n] = nd.protocol ? nd.protocol->assignment().shard() : -1;
+	shard_at_death[(size_t)n] = nd.protocol ? nd.protocol->assignment().shard() : -1;
 	nd.life++;
 	coordinators_ended(n);
 	nd.held.clear();
 	nd.on_resume.clear();
 	nd.core_anew();
 	nd.compute.reset();
-	checkpoints_lost += nd.store.lose_unwritten();	// what its storage had not written is lost
-	net.process_ended(n);	// its connections go with it, and what they held, its coordinator endpoint's too
+	checkpoints_lost += nd.store.lose_unwritten();
+	net.process_ended(n);
 	net.process_ended(layout.coordinator_of(n));
-	fault();
-	log("simulation: node " + std::to_string(n) + " off (was on shard " + std::to_string(shard_at_death[n]) + ")");
-	net_changed();
+	last_fault = now;
+	log("simulation: node " + std::to_string(n) + " off (was on shard " + std::to_string(shard_at_death[(size_t)n]) + ")");
 }
 
 void SimulatedCluster::restart(int n, bool wiped)
 {
-	if (nodes[n].power != Power::off)
+	if (nodes[(size_t)n].power != Power::off)
 		return;
-	fault();
+	last_fault = now;
 	log("simulation: node " + std::to_string(n) + " restarts" + (wiped ? ", its storage wiped" : ""));
 	if (trace_file)
 		trace(n, "fault=Restart node=" + std::to_string(n) + " wiped=" + (wiped ? "1" : "0"));
-	if (wiped) {	// what the protocol keeps there: its incarnation, its checkpoints (its shards are there again)
+	if (wiped) {
 		storages_wiped++;
-		nodes[n].incarnation = 0;
-		nodes[n].store.flash.clear();
+		nodes[(size_t)n].incarnation = 0;
+		nodes[(size_t)n].store.flash.clear();
 	}
 	start_node(n);
 }
 
 void SimulatedCluster::stop(int n)
 {
-	if (nodes[n].power != Power::up)
+	if (nodes[(size_t)n].power != Power::up)
 		return;
-	nodes[n].power = Power::stopped;
-	stopped_at[n] = now;
-	fault();
+	nodes[(size_t)n].power = Power::stopped;
+	stopped_at[(size_t)n] = now;
+	last_fault = now;
 	log("simulation: node " + std::to_string(n) + " stopped");
 	net_changed();
 }
 
 void SimulatedCluster::resume(int n)
 {
-	SimulatedNode &nd = nodes[n];
+	SimulatedNode &nd = nodes[(size_t)n];
 	if (nd.power != Power::stopped)
 		return;
 	nd.power = Power::up;
-	fault();
+	last_fault = now;
 	log("simulation: node " + std::to_string(n) + " runs again");
 	std::deque<std::pair<int, Msg>> h = std::move(nd.held);
 	nd.held.clear();
@@ -477,14 +450,14 @@ void SimulatedCluster::resume(int n)
 	nd.on_resume.clear();
 	for (auto &fn : r)
 		fn();
-	nd.drain_core();	// what waited for its core when it stopped
+	nd.drain_core();
 	net_changed();
 }
 
-int SimulatedCluster::add_cut(std::set<int> a, std::set<int> b, bool oneway)
+int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway)
 {
-	const int id = net.add_cut(std::move(a), std::move(b), oneway);
-	fault();
+	const int id = net.add_cut(a, b, oneway);
+	last_fault = now;
 	net_changed();
 	return id;
 }
@@ -492,11 +465,10 @@ int SimulatedCluster::add_cut(std::set<int> a, std::set<int> b, bool oneway)
 void SimulatedCluster::remove_cut(int id)
 {
 	net.remove_cut(id);
-	fault();
+	last_fault = now;
 	net_changed();
 }
 
-// every second (the watcher looks at whether the run is frozen, or a counterfactual's, itself)
 void SimulatedCluster::second()
 {
 	at(now + 1000000000ULL, [this] { second(); });
@@ -504,17 +476,14 @@ void SimulatedCluster::second()
 		watcher->second();
 }
 
-// from here the faults stay as they are, no shard load ends, and no coordinator says it has every token (--done-at-once):
-// the oracle looks at the locations' KV caches
 void SimulatedCluster::freeze()
 {
 	frozen = true;
 	coordinator_simulation.hold_done = true;
 }
 
-// After each event of node n's process: the recomputations its device's coordinators began in it, each told the watcher;
-// its node's invariants, its device's coordinators', and its device holding the coordinators its node holds the role
-// of, no more and no fewer
+// after each input of node n's process: the recomputations its device's coordinators began (each told the watcher);
+// its node's invariants, its coordinators', and its device holding the coordinators its node holds the role of
 void SimulatedCluster::after_event(Machine &m)
 {
 	if (m.roles)
@@ -522,7 +491,7 @@ void SimulatedCluster::after_event(Machine &m)
 			recomputations_begun(m.id, *c);
 	if (!checks || !m.protocol)
 		return;
-	SimulatedNode &nd = nodes[m.id];
+	SimulatedNode &nd = nodes[(size_t)m.id];
 	std::vector<std::string> bad = nd.invariants.check(*m.protocol);
 	if (m.roles)
 		for (const auto &[r, c] : m.roles->coordinators())
@@ -534,19 +503,15 @@ void SimulatedCluster::after_event(Machine &m)
 		for (const auto &[r, c] : m.roles->coordinators())
 			same = same && roles.count(r) > 0;
 	if (!same)
-		bad.push_back("node " + std::to_string(m.id) + ": invariant: its device holds " +
-			      std::to_string(m.roles ? m.roles->coordinators().size() : 0) + " coordinators, not those of the " +
-			      std::to_string(roles.size()) + " requests its node holds the coordinator's role of");
+		bad.push_back(std::format("node {}: invariant: its device holds {} coordinators, not those of the {} requests its node holds the coordinator's role of",
+					  m.id, m.roles ? m.roles->coordinators().size() : 0, roles.size()));
 	for (std::string &b : bad) {
 		n_broken++;
-		if (broken.size() < 20) {
+		if (broken.size() < 20)
 			broken.push_back(std::format("{:.3f} ", now / 1e9) + b);
-		}
 	}
 }
 
-// the recomputations coordinator c of node n's device began since it was last looked at (in this event: one that ends
-// tells the rest of its own as it goes)
 void SimulatedCluster::recomputations_begun(int n, const Coordinator &c)
 {
 	size_t &told = recomputations_told[{ n, c.request_id }];

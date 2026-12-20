@@ -9,6 +9,11 @@
 //                                                   the same for G stages of P nodes and the settings' defaults (or
 //                                                   these), the layers divided by the budget or as --division says (each
 //                                                   stage's first layer but the first's)
+//   model-info --sim-profile <model.gguf> G P [--division F1,F2,..] [--n-ctx N] [--store C]
+//                                                   the model on that layout as the simulator takes it (simulate
+//                                                   --profile): by stage a decode step's time and its all-reduces;
+//                                                   what a stage hands on, the handoff, the head, a KV cache, a shard's
+//                                                   load and fetch, the tables' rows
 //   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
 //                                                   --layout gives it: one line a stage, then one of the layout (what
@@ -19,6 +24,7 @@
 // memory, the chunks in flight, then the chunks kept, are what fits it (runtime/node/budget.h, layout_budget); with the
 // device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not
 // fit at all.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -85,6 +91,43 @@ static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &
 	return ms;
 }
 
+// A layout's model for the simulator (simulate --profile, simulator/cluster/config.h's FakeModel), as the network's cost rule
+// reckons it: by stage, a decode step's time, its memory reading what a token reads of it but its rows of the head, which a
+// node of a stage before the last computes apart (head_ms), and the all-reduces it waits at (StagePlan::allreduces: their
+// own bytes and those added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a
+// partial sum of the handoff, the head's input; a KV cache at the longest context, the heaviest stage's, all of it taken to
+// grow with the positions; a shard's load from the device's storage and its fetch alone over idle links, the heaviest
+// stage's weights; the tables' rows a token. The process's memory is not modelled: a run of it watches none
+static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, const Layout &l, const Link &link, const Settings &set,
+			const device::DeviceSpec &dev)
+{
+	const int n_ctx = set.n_ctx > 0 ? set.n_ctx : 2048;
+	const Speeds v{ link, set.delivery(), dev.gbs };
+	const ModelCosts c = model_costs(g, l.P, l.S, n_ctx, set.chunk_len, v);
+	std::println("# model-info --sim-profile: {} stages of {} nodes, n_ctx {}", l.G, l.P, n_ctx);
+	std::println("stages {}", l.G);
+	std::string ms;
+	double most = 0;
+	uint64_t kv = 0, held = 0;
+	for (const NodeBudget &n : b.node) {
+		const double t = read_ms(v, n.stage.read - (n.last < hp.n_layer - 1 ? c.head_rows.read : 0));
+		ms += std::format("{}{:.3f}", ms.empty() ? "" : ",", t);
+		most = std::max(most, t);
+		for (const AllreduceSpec &a : stage_plan(hp, l.P, b.stages.splits, n.first, n.last, true).allreduces)
+			std::println("allreduce {} {} {}", n.g, a.own * sizeof(float), a.added * sizeof(float));
+		kv = std::max(kv, n.stage.kv_cache);
+		held = std::max(held, n.stage.held);
+	}
+	std::println("stage_ms {}", ms);
+	std::println("step_ms {:.3f}", most);
+	std::println("head_ms {:.3f}", read_ms(v, c.head_rows.read));
+	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
+		     c.handoff_token, c.embd_token, hp.n_vocab);
+	std::println("kv_cache_mb 0\nkv_cache_attn_mb {:.3f}\nkv_cache_pos {}", kv / 1e6, n_ctx);
+	std::println("load_ms {:.0f}\nfetch_ms {:.0f}", dev.storage.ns(1, held) / 1e6, held * 8.0 / (std::min(link.up_mbit, link.down_mbit) * 1e3));
+	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}", c.rows_raw_embd, c.rows_raw_ple ? 1 : 0, c.rows_raw_ple);
+}
+
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
 // KV cache, values kept, in flight, graphs, network, checkpoints, scratch, fixed, page tables, the load's buffers,
 // fixed loading, the page tables loading, running, loading, peak, what a token reads, the tables stored; and the
@@ -109,6 +152,7 @@ static void stage_lines(const Budget &b, int G, int P)
 	    "       model-info --budget <plan>\n"
 	    "       model-info --layout <model> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
+	    "       model-info --sim-profile <model> G P [--division F1,F2,..] [--n-ctx N] [--store C]\n"
 	    "       model-info --layouts <model> [--nodes N] [--n-ctx N] [--memory MIB]");
 }
 
@@ -134,7 +178,7 @@ try {
 		if (a == "--info" || a == "--budget" || a == "--layouts") {
 			what = a;
 			path = next();
-		} else if (a == "--layout") {
+		} else if (a == "--layout" || a == "--sim-profile") {
 			what = a;
 			path = next();
 			G = atoi(next());
@@ -194,7 +238,7 @@ try {
 		dev.sock = sock;
 		Link link;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
 		link.core = dev.core;
-		if (what == "--layout") {
+		if (what == "--layout" || what == "--sim-profile") {
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				throw std::invalid_argument(std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over", G, P, hp.n_layer));
 			Stages given;
@@ -211,6 +255,10 @@ try {
 						throw std::invalid_argument(std::format("--division: {} first layers, rising, of 1 to {}", G - 1, hp.n_layer - 1));
 			}
 			const Budget b = layout_budget(g, layout(G, P), link, set, graph_cap, dev, division.empty() ? nullptr : &given);
+			if (what == "--sim-profile") {
+				sim_profile(g, hp, b, layout(G, P), link, set, dev);
+				return 0;
+			}
 			b.print(stdout);
 			return b.fits() ? 0 : 1;
 		}

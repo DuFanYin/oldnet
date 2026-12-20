@@ -1,6 +1,6 @@
 // The simulation's made-up model: everything a step gives is a hash of what went in, so any node computing a shard's
 // step gives the same bits, a KV cache that missed anything gives other bits, and the tokens do not depend on timing.
-// Used by the nodes' compute side (fake_compute.cpp) and the reference (invariants.cpp). A shard's partial sum is
+// Used by the nodes' compute side (compute.cpp) and the reference (reference.cpp). A shard's partial sum is
 // said in its own bytes and in each of the P slices of the rest (protocol/reduce.h, slice_of), so the sum is the
 // same bits whether added whole or slice by slice; a step's token is the best of the shards' best rows of the head.
 #pragma once
@@ -9,16 +9,9 @@
 #include <vector>
 
 #include "protocol/reduce.h"
+#include "simulator/cluster/rng.h"
 
 namespace simulator {
-
-inline uint64_t mix64(uint64_t a, uint64_t b)
-{
-	uint64_t z = a ^ (b + 0x9e3779b97f4a7c15ULL + (a << 6) + (a >> 2));
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
 
 // Of a value's bytes: their number, and words sampled over the whole of them (the first 64 bytes, a
 // word every 256 after, the last), so that a value cut short, run on or changed anywhere in its

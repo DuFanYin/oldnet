@@ -31,7 +31,6 @@ std::vector<std::string> Oracle::verify() const
 	if (sim.n_broken > 5)
 		bad.push_back("... " + std::to_string(sim.n_broken) + " invariants broken");
 	// every request: its requester has all its tokens, the reference's; every coordinator's are the reference's
-	std::map<uint32_t, uint64_t> attempt;
 	auto same = [&](uint32_t k, const std::vector<int32_t> &out, const char *whose, int e) {
 		const std::vector<int32_t> &ref = refs.at(k).tokens;
 		for (size_t t = 0; t < out.size(); t++)
@@ -42,7 +41,6 @@ std::vector<std::string> Oracle::verify() const
 			}
 	};
 	for (const auto &[k, ref] : refs) {
-		attempt[k] = greatest_attempt(k);
 		const Requester *q = sim.requester_of(k);
 		if (!q || !q->on()) {
 			bad.push_back("request " + std::to_string(k) + ": no requester started");
@@ -81,25 +79,50 @@ std::vector<std::string> Oracle::verify() const
 				 m.t / 1e9, m.by, m.node, m.from, m.request_id,
 				 m.gap < 0 ? "none that can progress is left" : (std::to_string(m.gap) + " steps ahead of the best left").c_str()));
 		}
-	// Every node ready for a while has every request's KV cache where its shard's best is, in the
-	// request's last attempt: at the end, bit for bit the reference's. (A request that ended
-	// with a shard without a KV cache that can progress is not computed again: there each node is with its shard's
-	// best.) With the oracle, the shard's best and whether the chain is broken are the oracle's. A while:
-	// the oracle's time for a chain that can progress (a node just ready hears of the request, gets its
-	// KV cache and computes the steps since)
-	const uint64_t ready_for = times().can_progress;
+	const size_t behind = ends(bad, times().can_progress);
+	if (behind > 8)
+		bad.push_back("... " + std::to_string(behind) + " nodes not where their shard's best is");
+	// no node has a record of another of an earlier life of it (its storage wiped since: its records would not be
+	// taken): newer than its own, or of its version and not the same (another shard or readiness, or told more times
+	// than it has told it); and a node learns its incarnation from others only after a wipe
+	for (int y = 0, k = 0; y < layout.N && k < 8; y++)
+		for (int x = 0; x < layout.N && k < 8; x++) {
+			if (x == y || !sim.running(x) || !sim.running(y) || !nodes[x].protocol || !nodes[y].protocol)
+				continue;
+			const DirectoryEntry &e = nodes[y].protocol->directory()[x];
+			const Node &p = *nodes[x].protocol;
+			if (e.version > p.assignment().version() ||
+			    (e.version == p.assignment().version() && (e.shard != p.assignment().shard() || e.ready != p.assignment().ready() ||
+								       e.counter > p.own_record().counter()))) {
+				bad.push_back(std::format("node {} has a record of node {} of an earlier life ({:x}, told {} times; its own {:x}, {})",
+					 y, x, e.version, e.counter, p.assignment().version(), p.own_record().counter()));
+				k++;
+			}
+		}
+	if (sim.incarnations_learnt && !sim.storages_wiped)
+		bad.push_back("a node learnt its incarnation from others, no storage having been wiped");
+	return bad;
+}
+
+// Every node ready for ready_for has every request's KV cache where its shard's best is, in the request's last
+// attempt, bit for bit the reference's: what is not goes in bad; the nodes behind, counted. (A request that ended with a
+// shard without a KV cache that can progress is not computed again: there each node is with its shard's best.) With the
+// oracle, the shard's best and whether the chain is broken are the oracle's
+size_t Oracle::ends(std::vector<std::string> &bad, uint64_t ready_for) const
+{
 	size_t behind = 0;
 	for (const auto &[k, ref] : refs) {
+		const uint64_t attempt = greatest_attempt(k);
 		const int32_t last = ref.last();
 		std::map<int, int32_t> best;
 		for (int n = 0; n < layout.N; n++)
-			if (const NodeRequest *c = sim.takes_part(n) ? kv_cache_that_can_progress(n, k, attempt[k]) : nullptr) {
+			if (const NodeRequest *c = sim.takes_part(n) ? kv_cache_that_can_progress(n, k, attempt) : nullptr) {
 				auto [b, fresh] = best.try_emplace(nodes[n].protocol->assignment().shard(), c->kv_cache().done());
 				b->second = std::max(b->second, c->kv_cache().done());
 			}
 		bool broken = (int)best.size() < layout.S;
 		if (oracle) {	// the simulation's own oracle in place of the protocols' word
-			const ChainReach fp = fixed_point(k, attempt[k]);
+			const ChainReach fp = fixed_point(k, attempt);
 			best.clear();
 			broken = false;
 			for (int q = 0; q < layout.S; q++) {
@@ -122,12 +145,12 @@ std::vector<std::string> Oracle::verify() const
 			if (c && c->over())	// let go, a coordinator having every token (--done-at-once)
 				continue;
 			const int32_t want = broken ? best[nd.protocol->assignment().shard()] : last;
-			if (!c || c->attempt() != attempt[k] || !c->kv_cache().held() || c->kv_cache().done() != want) {
+			if (!c || c->attempt() != attempt || !c->kv_cache().held() || c->kv_cache().done() != want) {
 				if (behind++ < 8) {
 					if (c)	// what it waits for, and who said what: a node left behind is one that
 						// neither went on nor found its lost value
 						bad.push_back(std::format("node {} (shard {}): request {} not at attempt {} step {} but at {}", n,
-							 nd.protocol->assignment().shard(), k, attempt_count(attempt[k]), want, protocol::describe_wait(*d)));
+							 nd.protocol->assignment().shard(), k, attempt_count(attempt), want, protocol::describe_wait(*d)));
 					else
 						bad.push_back(std::format("node {} (shard {}): has not heard of request {}", n, nd.protocol->assignment().shard(), k));
 				}
@@ -142,9 +165,19 @@ std::vector<std::string> Oracle::verify() const
 			}
 		}
 	}
-	if (behind > 8)
-		bad.push_back("... " + std::to_string(behind) + " nodes not where their shard's best is");
-	return bad;
+	return behind;
+}
+
+// Nothing left that would change the checks: no node computes or loads, every ready node is where its shard's best is
+bool Oracle::settled() const
+{
+	for (int n = 0; n < layout.N; n++) {
+		const FakeCompute &c = nodes[n].compute;
+		if (sim.alive(n) && (c.loading || c.busy || !c.steps.empty() || !c.heads.empty()))
+			return false;
+	}
+	std::vector<std::string> bad;
+	return ends(bad, 0) == 0 && bad.empty();
 }
 
 // Every node that runs and that a coordinator with every token of a request reaches (its polls say so) has let

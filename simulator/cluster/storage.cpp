@@ -1,11 +1,4 @@
-// A node's checkpoints, as the runtime's storage keeps them (runtime/node/disk_storage.h): put, one is read from memory until
-// the storage has written it; refused while others wait and it would take them past checkpoints_unwritten_max (of the
-// layout's store and the largest KV cache: checkpoint_most);
-// what is not written is lost with the process; dropped, it goes at once. It does one thing at a time, each in its turn
-// on the device's storage (Machine::storage_use: SimulationConfig::device's latency and its bytes at its rate): a read
-// (those asked go first), or else the next write; the protocol is told of a read when it is done, off its loop (checkpoint_read_done),
-// one from memory at once after. No storage (neither): written and read at once, none lost.
-#include "simulator/cluster/fake_storage.h"
+#include "simulator/cluster/storage.h"
 
 #include <memory>
 
@@ -22,19 +15,9 @@ bool FakeStorage::put(const CheckpointKey &k, std::vector<char> &&d, uint64_t t,
 		return false;
 	const uint64_t id = ++puts;
 	unwritten_bytes = others + d.size();
-	unwritten[k] = UnwrittenCheckpoint{ std::move(d), t, id };
+	unwritten[k] = Unwritten{ std::move(d), t, id };
 	writes.push_back({ k, id });
 	return true;
-}
-
-void FakeStorage::drop(const CheckpointKey &k)
-{
-	auto u = unwritten.find(k);
-	if (u != unwritten.end()) {
-		unwritten_bytes -= u->second.data.size();
-		unwritten.erase(u);
-	}
-	flash.erase(k);
 }
 
 bool FakeStorage::written(const CheckpointKey &k, uint64_t id)
@@ -64,9 +47,7 @@ bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 	const CheckpointKey k{ request_id, shard, step };
 	if (!w.host.device.storage.on()) {
 		flash[k] = { std::move(d), w.now };
-		m.later_for(0, [this, k] {
-			m.to_protocol([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
-		});
+		m.later_for(0, [this, k] { m.protocol_call([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); }); });
 		return true;
 	}
 	if (!put(k, std::move(d), w.now, checkpoints_unwritten_max(w.layout.store, w.checkpoint_most()))) {
@@ -85,6 +66,13 @@ bool FakeStorage::checkpoint_room(size_t incoming, size_t bytes) const
 	return before == 0 || before + bytes <= checkpoints_unwritten_max(w.layout.store, w.checkpoint_most());
 }
 
+void FakeStorage::read_done(const CheckpointKey &k, bool ok, std::vector<char> &&data)
+{
+	auto d = std::make_shared<std::vector<char>>(std::move(data));
+	m.protocol_call([this, k, ok, d] { m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*d)); });
+}
+
+// one in memory (or with no storage) is read at once, off the node's loop; one written waits its turn
 void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
 {
 	const CheckpointKey k{ request_id, shard, step };
@@ -97,16 +85,17 @@ void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
 	auto f = flash.find(k);
 	const bool ok = u != unwritten.end() || f != flash.end();
 	auto data = std::make_shared<std::vector<char>>(u != unwritten.end() ? u->second.data : ok ? f->second.first : std::vector<char>());
-	m.later_for(0, [this, k, ok, data] {
-		m.to_protocol([this, k, ok, data] {
-			m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
-		});
-	});
+	m.later_for(0, [this, k, ok, data] { read_done(k, ok, std::move(*data)); });
 }
 
 void FakeStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 {
-	drop(CheckpointKey{ request_id, shard, step });
+	const CheckpointKey k{ request_id, shard, step };
+	if (auto u = unwritten.find(k); u != unwritten.end()) {
+		unwritten_bytes -= u->second.data.size();
+		unwritten.erase(u);
+	}
+	flash.erase(k);
 }
 
 void FakeStorage::incarnation_put(uint32_t v)
@@ -128,12 +117,8 @@ void FakeStorage::next()
 		w.read_back_ns += dt;
 		m.storage_use(dt, [this, k] {
 			busy = false;
-			auto f = flash.find(k);	// as the storage has it now
-			const bool ok = f != flash.end();
-			auto data = std::make_shared<std::vector<char>>(ok ? f->second.first : std::vector<char>());
-			m.to_protocol([this, k, ok, data] {
-				m.protocol->checkpoint_read_done(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*data));
-			});
+			auto f = flash.find(k);		// as the storage has it now
+			read_done(k, f != flash.end(), f != flash.end() ? std::vector<char>(f->second.first) : std::vector<char>());
 			next();
 		});
 		return;
@@ -148,7 +133,7 @@ void FakeStorage::next()
 		m.storage_use(w.host.device.storage.ns(1, u->second.data.size()), [this, k = k, no = no] {
 			busy = false;
 			if (written(k, no))
-				m.to_protocol([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
+				m.protocol_call([this, k] { m.protocol->checkpoint_written(w.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
 			next();
 		});
 		return;

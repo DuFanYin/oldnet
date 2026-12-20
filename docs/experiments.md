@@ -2,7 +2,7 @@
 
 `experiments/` runs the system and sets what it did against what it should have done. That comes from three places, one part of the module each: a reference run of the same split in one process (`run/`), llama.cpp (`llama/`), and what can be computed without running (`predict/`). `figures/` draws the figures in `docs/figures/`, in one style.
 
-Everything runs inside the `oldnet` container from the repository's root, as `uv run -m experiments.<module>` (emulated runs as root), and the C++ programs from `build/`. See also [system.md](system.md) for the system, [emulator.md](emulator.md) for the emulator, and [simulation.md](simulation.md) for the simulator.
+Everything runs inside the `oldnet` container from the repository's root, as `uv run -m experiments.<module>` (emulated runs as root), and the C++ programs from `build/`. See also [system.md](system.md) for the system, [emulator.md](emulator.md) for the emulator, and [simulation/](simulation/README.md) for the simulator.
 
 | part | what it does |
 |---|---|
@@ -10,7 +10,7 @@ Everything runs inside the `oldnet` container from the repository's root, as `uv
 | `experiments.llama.model_check` | builds the C++, makes llama.cpp's reference outputs (`dump-ref`), and compares the model with them (`model-check`) |
 | `experiments.llama.baseline` | llama.cpp's RPC backend on the same kind of nodes ([results/baseline.md](results/baseline.md)) |
 | `survival-odds` (`experiments/predict/`) | the exact odds that the requests can still be completed when nodes are killed at once; kill sets for runs (`--draw`) |
-| `model-info` (`experiments/predict/`) | a node's memory by the plan, for every layout (`--layouts`) or a run's plan (`--budget`) |
+| `model-info` (`experiments/predict/`) | a node's memory by the plan, for every layout (`--layouts`) or a run's plan (`--budget`); the model on a layout as the simulator takes it (`--sim-profile`) |
 | `pad-bench` (`experiments/bench/`) | the padding's costs, measured |
 | `experiments.figures` | the figures in `docs/figures/` |
 
@@ -86,7 +86,7 @@ The system's nodes charge the device's memory time themselves, so they need no b
 
 - `experiments.run`: the tokens, bit for bit, against the same split in one process.
 - `experiments.llama.model_check`: the model on one node against llama.cpp's tokens and saved tensors, layer by layer, with the weights mapped and as a node loads them; `--split` also with split layers in one process; `--long` with long prompts.
-- `ctest` in `build/`: `protocol-tests` (the protocol's rules), `runtime-tests` (the runtime's parts that need no model), `model-tests` (the model's parts that need no model file) and the simulator's scenarios ([simulation.md](simulation.md)).
+- `ctest` in `build/`: `protocol-tests` (the protocol's rules), `runtime-tests` (the runtime's parts that need no model), `model-tests` (the model's parts that need no model file) and the simulator's scenarios ([simulation/scenarios.md](simulation/scenarios.md)).
 
 ## Predictions
 

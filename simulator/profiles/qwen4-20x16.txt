@@ -1,0 +1,83 @@
+# Qwen4-35B-A3B Q4_K_M on 20 stages of 16 nodes, each storing 5 shards: the simulator's model of it (simulate --profile),
+# as model-info --sim-profile models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf 20 16 --store 5 writes it
+# model-info --sim-profile: 20 stages of 16 nodes, n_ctx 2048
+stages 20
+allreduce 0 0 8192
+allreduce 0 0 8192
+allreduce 0 512 32
+allreduce 0 0 8192
+allreduce 1 0 8192
+allreduce 1 0 8192
+allreduce 1 0 8192
+allreduce 2 0 8192
+allreduce 2 0 8192
+allreduce 2 0 8192
+allreduce 3 0 8192
+allreduce 3 0 8192
+allreduce 3 0 8192
+allreduce 4 0 8192
+allreduce 4 0 8192
+allreduce 4 0 8192
+allreduce 5 0 8192
+allreduce 5 0 8192
+allreduce 5 0 8192
+allreduce 6 0 8192
+allreduce 6 0 8192
+allreduce 6 0 8192
+allreduce 7 0 8192
+allreduce 7 0 8192
+allreduce 7 0 8192
+allreduce 8 0 8192
+allreduce 8 0 8192
+allreduce 8 0 8192
+allreduce 9 0 8192
+allreduce 9 0 8192
+allreduce 9 0 8192
+allreduce 10 0 8192
+allreduce 10 0 8192
+allreduce 10 0 8192
+allreduce 11 0 8192
+allreduce 11 0 8192
+allreduce 11 0 8192
+allreduce 12 0 8192
+allreduce 12 0 8192
+allreduce 12 0 8192
+allreduce 13 0 8192
+allreduce 13 0 8192
+allreduce 13 0 8192
+allreduce 14 0 8192
+allreduce 14 0 8192
+allreduce 14 0 8192
+allreduce 15 0 8192
+allreduce 15 0 8192
+allreduce 15 0 8192
+allreduce 16 0 8192
+allreduce 16 0 8192
+allreduce 16 0 8192
+allreduce 17 0 8192
+allreduce 17 0 8192
+allreduce 17 0 8192
+allreduce 18 0 8192
+allreduce 18 0 8192
+allreduce 18 0 8192
+allreduce 19 0 8192
+allreduce 19 0 8192
+allreduce 19 0 8192
+allreduce 19 0 8192
+stage_ms 76.966,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,80.166,73.853,100.386
+step_ms 100.386
+head_ms 3.377
+hidden_bytes 32784
+handed_bytes 32784
+partial_bytes 8192
+head_in_bytes 8192
+vocab 248320
+kv_cache_mb 0
+kv_cache_attn_mb 2.890
+kv_cache_pos 2048
+load_ms 5253
+fetch_ms 42019
+rows_embd 1
+row_embd_bytes 2176
+rows_ple 1
+row_ple_bytes 1152

@@ -261,20 +261,22 @@ A node's memory by its budget is `runtime/node/budget`, in the library `node`.
 
 ### simulator/: the protocol of a whole run in one process
 
-The simulator runs every device of a network (its node and the coordinators it holds) and every requester in one process, in virtual time, with a simulated network and a stand-in for the model. It runs the same protocol code as the real nodes. [simulation.md](simulation.md) explains it.
+The simulator runs every device of a network (its node and the coordinators it holds) and every requester in one process, in virtual time, with a simulated network and a stand-in for the model. It runs the same protocol code as the real nodes. [simulation/](simulation/README.md) explains it.
 
 The simulator is in layers, each a folder that uses only the ones before it: `simulator/cluster/` the cluster (the hosts, their storage and compute, the network, the faults given to a run), `simulator/oracle/` the oracle, which reads a cluster and never changes it, `simulator/` itself, which builds clusters, runs them and judges them, and `simulator/scenarios/` what it runs: the scenarios and random faults; `main.cpp`, the program, is on all of it. Its unit tests (the simulated network, the oracle's times) are under `tests/simulator/`, in one program, `simulator-tests`. `tests/layers.py` checks it, and the order of the files within each folder.
 
 | `cluster/` | what |
 |---|---|
-| `event_queue.h` | virtual time: one ordered queue of events (`EventQueue`) |
+| `event_queue.h` | virtual time: one ordered queue of small fixed-size events (`EventQueue`) |
 | `rng.h` | random draws, all from the run's seed |
+| `config.h` | a run's configuration: the network, the device, the made-up model (its test constants, or a model's profile), the bugs planted on purpose |
 | `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
-| `fake_network.h`, `fake_network.cpp` | the simulated network: each device's link up and down, the wide-area network between them, connections, and faults on them |
-| `simulation_environment.h`, `simulation_environment.cpp` | what the cluster's parts stand on: the run's configuration (the device, the made-up model, the bugs planted on purpose), its time, record and reference requests |
+| `world.h`, `world.cpp` | what every part of a run reads: time, the layout, the link, the settings, the configuration, the references, the run's record, the model on the layout |
+| `reference.h`, `reference.cpp` | a request computed in one place: its tokens and every shard's KV cache after each step |
+| `network.h`, `network.cpp` | the simulated network: each device's link up and down, the wide-area network between them, datagrams packet by packet, connections, shard fetches, and cuts |
 | `machine.h`, `machine.cpp` | a node's machine, the device it is: its power, its process's lives, its one core and the protocol's events in their turns of it |
-| `fake_storage.h`, `fake_storage.cpp` | a node's storage: its shards and checkpoints |
-| `fake_compute.h`, `fake_compute.cpp` | a node's compute side, on the stand-in model |
+| `storage.h`, `storage.cpp` | a node's storage: its shards and checkpoints |
+| `compute.h`, `compute.cpp` | a node's compute side, on the stand-in model |
 | `simulated_cluster.h`, `simulated_cluster.cpp` | the simulated cluster: every device and requester on the network, the faults' operations, and what watches it |
 | `faults.h`, `faults.cpp` | the faults given to a run, parsed and put on the queue |
 
@@ -287,7 +289,8 @@ The simulator is in layers, each a folder that uses only the ones before it: `si
 | file | what |
 |---|---|
 | `options.h`, `options.cpp` | `simulate`'s options |
-| `run.h`, `run.cpp` | building a run, running it to the end, and judging it |
+| `report.h`, `report.cpp` | what a run found, and its counts and line of results |
+| `run.h`, `run.cpp` | building a run, running it until it has settled, and judging it |
 | `main.cpp` | the `simulate` program, on all of it |
 
 | `scenarios/` | what |
@@ -298,7 +301,7 @@ The simulator is in layers, each a folder that uses only the ones before it: `si
 ### emulator/, experiments/: the Python
 
 - `emulator/`: the emulator that makes the host behave like many small nodes ([emulator.md](emulator.md)); its programs in C (`launch.c`, `burn.c`, the probes its checks run), and `freq_lock.sh`, which locks the host's cores to one clock speed for timed runs ([emulator.md](emulator.md#cpu)).
-- `experiments/`: running the system, comparing the model with llama.cpp, and the llama.cpp baseline ([experiments.md](experiments.md)); with two programs in C++: `model-check` (`model_check/`), which compares the model with llama.cpp layer by layer and token by token, and `dump-ref` (`dump_ref.cpp`), which saves llama.cpp's reference outputs; and the instruments `calibrate` (`run/calibrate.cpp`: the tables of the host's costs a device's time is charged by, made once for a run), `model-info` (`predict/model_info.cpp`: the model's tensors, and a node's memory budget for any layout) and `pad-bench` (`bench/pad_bench.cpp`: one shard's steps at a device's speed, and where the time and memory go).
+- `experiments/`: running the system, comparing the model with llama.cpp, and the llama.cpp baseline ([experiments.md](experiments.md)); with two programs in C++: `model-check` (`model_check/`), which compares the model with llama.cpp layer by layer and token by token, and `dump-ref` (`dump_ref.cpp`), which saves llama.cpp's reference outputs; and the instruments `calibrate` (`run/calibrate.cpp`: the tables of the host's costs a device's time is charged by, made once for a run), `model-info` (`predict/model_info.cpp`: the model's tensors, a node's memory budget for any layout, and the model on a layout as the simulator takes it) and `pad-bench` (`bench/pad_bench.cpp`: one shard's steps at a device's speed, and where the time and memory go).
 
 Their unit tests are under `tests/experiments/` and `tests/emulator/` (`test_*.py`; `uv run -m unittest discover -p 'test_*.py'` from the repository's root).
 

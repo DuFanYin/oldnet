@@ -7,19 +7,15 @@
 #include <vector>
 
 #include "protocol/settings.h"
-#include "simulator/cluster/fake_network.h"
-#include "simulator/cluster/simulation_environment.h"
+#include "simulator/cluster/config.h"
 
 namespace simulator {
 
 struct SimulateOptions {
-	int G = 14, P = 16, replication = 2, spares = 0, store = 3;
+	int G = 20, P = 16, replication = 2, spares = 1, store = 5;	// the target layout: 320 shards, 2 copies and a node
 	int requests = 1, n_gen = 16, prompt = 20;
 	double stagger = 2;
-	// the longest a run may take, and how long nothing happens before it is judged (0: from the run's facts,
-	// run.cpp)
-	double seconds = 0, settle = 0;
-	double load_ms = 0, fetch_ms = 0;	// a shard loaded, fetched alone (0: SimulationConfig's, simulated_cluster.h)
+	double seconds = 0;		// the longest a run may take (0: from the run's facts, run.cpp)
 	protocol::Settings set;
 	NetConfig net;
 	SimulationConfig host;

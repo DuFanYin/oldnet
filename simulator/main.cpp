@@ -6,7 +6,7 @@
 //   simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--oneway] [--wipes] [--each]
 //                                          N runs with faults drawn from the seeds
 //
-// docs/simulation.md lists the options; faults.cpp the faults; oracle/invariants.cpp (Oracle::verify) the checks.
+// docs/simulation/running.md lists the options; faults.cpp the faults; oracle/invariants.cpp (Oracle::verify) the checks.
 #include <cstdio>
 #include <print>
 #include <stdexcept>

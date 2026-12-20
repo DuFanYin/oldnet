@@ -1,6 +1,6 @@
-// A node's compute side (fake_compute.cpp says how it computes): one CPU, a step of each request at a time, the
+// A node's compute side (compute.cpp says how it computes): one CPU, a step of each request at a time, the
 // requests in turn. It does what the protocol's ComputeSide asks (protocol/io.h), on the
-// node's machine (machine.h) and its storage (fake_storage.h), and answers the protocol through the machine.
+// node's machine (machine.h) and its storage (storage.h), and answers the protocol through the machine.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -9,10 +9,8 @@
 #include <optional>
 #include <vector>
 
-#include "simulator/cluster/fake_network.h"
-#include "simulator/cluster/fake_storage.h"
-#include "simulator/cluster/machine.h"
-#include "simulator/cluster/simulation_environment.h"
+#include "simulator/cluster/network.h"
+#include "simulator/cluster/storage.h"
 
 namespace simulator {
 
@@ -56,7 +54,7 @@ class FakeCompute : public FakeComputeData, public protocol::ComputeSide {
 public:
 	// peer: another node's compute side (the cluster's), whose machine and storage a shard is fetched from
 	using Peer = std::function<const FakeCompute &(int node)>;
-	FakeCompute(SimulationEnvironment &w, Machine &m, FakeStorage &store, FakeNetwork &net, const EndpointProcesses &hosts, Peer peer)
+	FakeCompute(World &w, Machine &m, FakeStorage &store, Network &net, const EndpointProcesses &hosts, Peer peer)
 		: w(w), m(m), store(store), net(net), hosts(hosts), peer(std::move(peer))
 	{
 	}
@@ -77,10 +75,10 @@ public:
 	void corrupt();
 
 private:
-	SimulationEnvironment &w;
+	World &w;
 	Machine &m;
 	FakeStorage &store;
-	FakeNetwork &net;
+	Network &net;
 	const EndpointProcesses &hosts;
 	const Peer peer;
 
@@ -110,7 +108,7 @@ private:
 	// brought them all and the last is written
 	struct FetchPieces {
 		Machine *src = nullptr;			// the source's machine
-		std::function<bool()> wanted;		// the fetch still is (FakeNetwork::bulk's)
+		std::function<bool()> wanted;		// the fetch still is (Network::bulk)
 		uint64_t left = 0;			// bytes not read yet
 		uint64_t written = 0;			// when the last piece asked is written
 		bool net = false, over = false;		// the network has brought them all; the last piece is asked

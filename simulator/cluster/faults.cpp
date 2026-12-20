@@ -40,7 +40,7 @@ static bool parse_set(const SimulatedCluster &sim, const std::string &s, std::se
 	return !out.empty();
 }
 
-// `last`: the latest time anything of it happens. In a counterfactual (SimulationEnvironment::frozen) nothing more
+// `last`: the latest time anything of it happens. In a counterfactual (World::frozen) nothing more
 // happens.
 bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 {
@@ -72,12 +72,14 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 		on(t1, [sim, ns] {
 			for (int x : ns)
 				sim->power_off(x);
+			sim->net_changed();
 		});
 	else if ((kind == "restart" || kind == "wipe") && span) {
 		const bool wiped = kind == "wipe";
 		on(t1, [sim, ns] {
 			for (int x : ns)
 				sim->power_off(x);
+			sim->net_changed();
 		});
 		on(t2, [sim, ns, wiped] {
 			for (int x : ns)
@@ -127,6 +129,7 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 				sim->power_off(up[j]);
 				up.erase(up.begin() + (long)j);
 			}
+			sim->net_changed();
 		});
 	} else
 		return false;

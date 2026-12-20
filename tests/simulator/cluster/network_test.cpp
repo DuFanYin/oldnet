@@ -1,7 +1,9 @@
-// Tests of the simulated network (simulator/cluster/fake_network.h): the links, which queue, on messages sent by hand, no protocol
+// Tests of the simulated network (simulator/cluster/network.h): the links, which queue, on messages sent by hand, no protocol
 // running: a receiver's link down serves messages in the order they reach it, not in the order they were sent; a
 // connection still delivers in order, its messages late for their lost segments as TCP repairs them; a value's pieces
-// go in bundles, each piece lost on its own, at random or in runs.
+// each at their own time, each lost on its own, at random or in runs; cuts, one way or both, and who reaches whom
+// following them.
+#include <cmath>
 #include <cstdio>
 #include <format>
 
@@ -25,7 +27,7 @@ struct NetBench : EndpointProcesses {
 	Layout layout = ring_layout(1, 4, 8, 1);
 	Settings set;
 	EventQueue events;
-	FakeNetwork net;
+	Network net;
 	std::vector<Got> got;
 	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, set, config(jitter_ms, loss, burst), events, *this, 1) {}
 	// every node's process there and running, in its first life, knowing no coordinator; what comes is taken
@@ -39,8 +41,12 @@ struct NetBench : EndpointProcesses {
 	void log(const std::string &) override {}
 	void run_until(uint64_t t)
 	{
-		while (events.step(t)) {
-		}
+		Event e;
+		while (events.next(t, e))
+			if (e.kind == EventKind::call)
+				events.take(e.slot)();
+			else
+				net.handle(e);
 		events.now = t;
 	}
 	static NetConfig config(double jitter_ms, double loss, double burst)
@@ -96,7 +102,7 @@ struct NetBench : EndpointProcesses {
 
 }	// namespace
 
-TEST(fake_network)
+TEST(network)
 {
 	// Node 0 sends node 1 a megabyte (its link up busy 400 ms), then node 2 a small message (X): X gets to
 	// node 2's link down after the megabyte has left. 1 ms later node 3 sends node 2 a small message (Y), which gets
@@ -128,22 +134,25 @@ TEST(fake_network)
 			in_order = n.got[i].tag == i + 1 && (i == 0 || n.got[i].t >= n.got[i - 1].t);
 		CHECK(in_order, std::format("a connection, with jitter: its 4 messages in order ({} delivered)", n.got.size()));
 	}
-	// A value of 100 pieces of 1200 bytes, node 0 to node 1: two bundles of 50, each through the network as one
-	// (63 KB: 25.3 ms of the link up, 20 ms across, 5.06 ms of the link down), the second behind the first on the link
-	// up: at 50.3 and 75.6 ms
+	// A value of 100 pieces of 1200 bytes, node 0 to node 1: each a packet, leaving the link up after the one before
+	// (its header and 1200 bytes at 20 Mbit/s), 20 ms across, through the link down (at 100 Mbit/s) as it comes: the
+	// first at a packet up, 20 ms and a packet down, the last 99 packets up later; each at its own time
 	{
 		NetBench n(0);
 		n.pieces(0, 0, 1, 1, 100, 1200);
 		n.run_until(2000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
+		const double bits = (sizeof(MsgHeader) + 1200) * 8.0, up = bits / 20e3, down = bits / 100e3;	// ms
 		const double first = n.got.empty() ? -1 : n.got.front().t / 1e6, last = n.got.empty() ? -1 : n.got.back().t / 1e6;
-		CHECK(n.got.size() == 100 && order && times == 2 && first > 50 && first < 51 && last > 75 && last < 76, std::format("a value's 100 pieces: all in order, in two bundles, the first at 50 - 51 ms, the last at "
-			 "75 - 76 ms ({} delivered, {}, at {} times, first {:.2f} ms, last {:.2f} ms)", n.got.size(),
+		const double want_first = up + 20 + down, want_last = 100 * up + 20 + down;
+		CHECK(n.got.size() == 100 && order && times == 100 && std::abs(first - want_first) < 0.01 && std::abs(last - want_last) < 0.01,
+		      std::format("a value's 100 pieces: all in order, each at its own time, the first at {:.3f} ms, the last at {:.3f} ms "
+			 "({} delivered, {}, at {} times, first {:.3f} ms, last {:.3f} ms)", want_first, want_last, n.got.size(),
 			 order ? "in order" : "NOT in order", times, first, last));
 	}
-	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own, a bundle not lost whole; in runs
-	// of 8 on average (Gilbert's model), as many lost, but together
+	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own; in runs of 8 on average (Gilbert's
+	// model), as many lost, but together
 	for (const double burst : { 1.0, 8.0 }) {
 		NetBench n(0, 0.05, burst);
 		n.pieces(0, 0, 1, 1, 2000, 1200);
@@ -160,7 +169,7 @@ TEST(fake_network)
 		}
 		const double run = runs ? (double)lost / runs : 0;
 		const bool many = burst > 1 ? n.got.size() >= 1750 && n.got.size() <= 1990 && run > 4 : n.got.size() >= 1860 && n.got.size() <= 1940 && run < 1.5;
-		CHECK(many && order && times == 40, std::format("2000 pieces, 5% of packets lost in runs of {}: {} delivered, in order, at 40 times, lost "
+		CHECK(many && order && times == n.got.size(), std::format("2000 pieces, 5% of packets lost in runs of {}: {} delivered, in order, each at its own time, lost "
 			 "runs of {} on average ({} delivered, {}, at {} times, runs of {:.2f})", burst,
 			 burst > 1 ? "1750 - 1990" : "1860 - 1940", burst > 1 ? "more than 4" : "less than 1.5", n.got.size(),
 			 order ? "in order" : "NOT in order", times, run));
@@ -212,6 +221,26 @@ TEST(fake_network)
 				 "some held behind one being repaired, delivered with it 150 ms late or more ({} delivered, {}, "
 				 "{} held)", n.got.size(), order ? "in order" : "NOT in order", held));
 		}
+	}
+	// Cuts: node 0 cut from node 1 one way, a datagram each way: 1 to 0 comes, 0 to 1 does not. Node 0 cut from the rest:
+	// it reaches nobody, and who reaches whom follows (the sets kept are made again); healed, it reaches all again
+	{
+		NetBench n(0);
+		const int one = n.net.add_cut({ 0 }, { 1 }, true);
+		n.send(0, 0, 1, 1, 100, false);
+		n.send(0, 1, 0, 2, 100, false);
+		n.run_until(1000000000ULL);
+		const bool oneway = !n.of(1) && n.of(2) && !n.net.reachable(0, 1) && n.net.reachable(1, 0);
+		n.net.remove_cut(one);
+		const bool before = n.net.reach(0, 5);
+		const int all = n.net.add_cut({ 0 }, {});
+		bool none = true;
+		for (int x = 1; x < 8; x++)
+			none = none && !n.net.reach(0, x) && !n.net.reach(x, 0);
+		n.net.remove_cut(all);
+		const bool after = n.net.reach(0, 5) && n.net.reach(5, 0);
+		CHECK(oneway && before && none && after, std::format("cuts: one way, 1 to 0 comes and 0 to 1 does not ({}); cut from the rest, "
+			 "node 0 reaches nobody ({}), and all again once healed ({}, {})", oneway, none, before, after));
 	}
 }
 

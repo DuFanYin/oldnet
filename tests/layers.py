@@ -112,10 +112,10 @@ ORDER = {
     "protocol/node": ("policies", "node", "node_records", "node_values", "node_compute", "node_kv_cache",
                       "node_checks"),
     "protocol/coordinator": ("node_view", "decisions", "coordinator", "coordinator_checks"),
-    "simulator/cluster": ("event_queue", "rng", "fake_model", "fake_network", "simulation_environment", "machine",
-                          "fake_storage", "fake_compute", "simulated_cluster", "faults"),
+    "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
+                          "storage", "compute", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle", "invariants"),
-    "simulator": ("options", "run"),
+    "simulator": ("options", "report", "run"),
     "simulator/scenarios": ("suite", "random"),
 }
 
