@@ -4,12 +4,13 @@
 #include <algorithm>
 
 #include "protocol/node/delivery/value_msgs.h"
+#include "protocol/reduce.h"
 
 
 namespace protocol {
 
 // Pull, pulled: the value if this node has it, whoever pulls; else its record, with the names. Pulled partial sums of
-// an all-reduce whose sum it has, it gives the sum, once. A value asked about (PullMode::ask) that is larger than a
+// an all-reduce whose sum it has, it gives the sum, once; a slice of a sum it holds whole, it cuts from it and gives. A value asked about (PullMode::ask) that is larger than a
 // datagram, or asked only to say about (PullMode::say), is not given: the record says the node has it (name_have), and the
 // node that asked pulls its pieces from one node. A value in flight to the node that pulls (it has not left this
 // node's link yet) is not sent again: the record says so (name_in_flight). So of a checkpoint it has:
@@ -86,14 +87,18 @@ bool PullServing::answer_held(const PullItem &w, PullAnswer &a)
 	const std::optional<ValueName> sum = r.sum_for(n);
 	const bool by_sum = sum && (w.how != PullMode::these || !c.values().has(n)) && c.values().has(*sum);
 	if (c.values().has(n) && !by_sum) {	// a slice of the sum: made here, this node's rank's
-		give_value(w, n, n.kind != v_sum || r.whole_or_rank_here(n), a);
+		give_value(w, n, c.values().at(n), n.kind != v_sum || r.whole_or_rank_here(n), a);
+		return true;
+	}
+	if (const std::optional<Value> cut = cut_slice(n)) {
+		give_value(w, n, *cut, false, a);
 		return true;
 	}
 	if (!sum || !c.values().has(*sum))
 		return false;
 	const ValueName &s = *sum;
 	if (a.sums.insert(s).second)
-		give_value(w, s, n.at == node.shard, a);
+		give_value(w, s, c.values().at(s), n.at == node.shard, a);
 	else if (const Value &v = c.values().at(s); n.at == node.shard && v.mine && w.how == PullMode::all)
 		pushes.pulled(c.id(), a.src, s, a.waited);
 	return true;
@@ -102,9 +107,30 @@ bool PullServing::answer_held(const PullItem &w, PullAnswer &a)
 // The value vn this node has, as w wants it. Of one it made (made_here), pulled by a node that had none of it: evidence
 // that its pushes miss that node, if it waited for it since before the value should have come (Pushes::pulled). The head's input
 // a node of another stage comes to only when its partial sum of the head is pulled from it: its pull is the evidence
-void PullServing::give_value(const PullItem &w, const ValueName &vn, bool made_here, PullAnswer &a)
+// The slices of a sum are its parts (protocol/reduce.h, join_slices): slice s is the own bytes of the shard of rank s, then
+// slice s of what is added. A node holding the sum whole has every slice so: one asked for, as it is (bit for bit the
+// slice its rank's node adds), not kept here (a node keeps the form it took)
+std::optional<Value> PullServing::cut_slice(const ValueName &n) const
 {
-	const Value &v = c.values().at(vn);
+	if (n.kind != v_sum || !n.slice || c.values().has(n))
+		return std::nullopt;
+	ValueName whole = n;
+	whole.slice = 0;
+	const Value *v = c.values().of(whole);
+	const std::optional<AllreduceBytes> b = forms.bytes_of(n.at, n.allreduce);
+	const size_t P = (size_t)node.layout.P, own = b ? b->own * (size_t)(v ? v->T : 0) : 0;
+	if (!v || !b || v->data.size() < P * own)
+		return std::nullopt;
+	const int s = ValueRoles::slice_rank(n);
+	const ByteRange sl = slice_of(v->data.size() - P * own, s, node.layout.P);
+	Value cut = *v;
+	cut.data.assign(v->data.begin() + (long)(s * own), v->data.begin() + (long)((s + 1) * own));
+	cut.data.insert(cut.data.end(), v->data.begin() + (long)(P * own + sl.at), v->data.begin() + (long)(P * own + sl.at + sl.size));
+	return cut;
+}
+
+void PullServing::give_value(const PullItem &w, const ValueName &vn, const Value &v, bool made_here, PullAnswer &a)
+{
 	const int src = a.src;
 	ValueName said = w.name;
 	const bool fits = v.data.size() <= (size_t)link.datagram_max;

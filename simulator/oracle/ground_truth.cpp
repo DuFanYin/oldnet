@@ -187,8 +187,8 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 	// rank's slice of the sum (or of every partial sum: x adds it) and each other slice of the sum, held, or added by the
 	// node of that rank of its stage that can do the step. A partial sum of its own stage is made by the node of its shard
 	// that can do the step. Once x holds a slice of the all-reduce, it waits for the others as slices: a node holding the
-	// sum whole gives a slice only of what it holds as one (protocol/node/delivery/pull_serving.cpp), so neither the sum
-	// whole nor the partial sums whole stand in for them
+	// sum whole gives any slice of it (cut from it: protocol/node/delivery/pull_serving.cpp), but one holding the partial
+	// sums whole gives none of the sum, so those do not stand in for them
 	auto held_by = [&](int x, const Item &it) {
 		auto h = locations.find(it);
 		return h != locations.end() && std::find(h->second.begin(), h->second.end(), x) != h->second.end();
@@ -200,7 +200,7 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 			for (int k = 0; k < P && !sliced; k++)
 				sliced = held_by(x, { Kind::part, layout.shard(gs, k), i, a, s });
 		}
-		if (!sliced && has(x, { Kind::sum, gs, i, a, 0 }))
+		if (has(x, { Kind::sum, gs, i, a, 0 }))
 			return true;
 		auto made = [&](int q) {
 			if (gs != g)
@@ -372,12 +372,13 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	const double up = net.cfg.up_mbit * 1e6, down = net.cfg.down_mbit * 1e6;
 	const double delay_s = (net.cfg.delay_ms + 2 * net.cfg.jitter_ms) / 1e3;
 	const CoreCosts &core = sim.host.device.core;
+	const uint64_t message_in = sim.host.message_in_ns();
 	const double datagram_ns = (link.datagram_max + sizeof(MsgHeader)) * 8 / std::min(up, down) * 1e9;
-	const double core_over = std::max(0.0, (double)std::max(core.in, core.out) - datagram_ns);	// a datagram's
+	const double core_over = std::max(0.0, (double)std::max(message_in, core.out) - datagram_ns);	// a datagram's
 	auto cross = [&](double b, int k) {
 		const double bits = (b + sizeof(MsgHeader)) * 8;
 		const double rest = std::max(0.0, std::ceil(b / link.datagram_max) - 1);
-		return s_ns(delay_s + k * (bits / up + bits / down)) + core.out + core.in + (uint64_t)(rest * core_over);
+		return s_ns(delay_s + k * (bits / up + bits / down)) + core.out + message_in + (uint64_t)(rest * core_over);
 	};
 	const int per_shard = (layout.N + layout.S - 1) / layout.S, per_stage = (layout.N + layout.G - 1) / layout.G;
 	// a question and its answer, each a datagram of a packet, lost at random or late (as good as lost while
@@ -498,10 +499,11 @@ GroundTruth::OracleTimes GroundTruth::times() const
 		       hs + (handoff ? (per_shard - 1) * copied(handed(T)) : 0) + input(T) * per_shard;
 	};
 	// a step's compute waits behind the high work its core is charged meanwhile (device/core.h), at most: every datagram of
-	// its values in, every one it pushes out, and the node's ticks for as long as it computes
+	// its values in, every one it pushes out, and for as long as it computes its node's ticks and a wake a tick
+	const double per_s = (double)host.work_ns(host.model.work.tick + host.model.work.wake) * 1e3 / set.tick_ms;
 	auto core_of = [&](int T) {
-		return (uint64_t)(std::ceil(values(T) / link.datagram_max) * (double)core.in + std::ceil(pushes(T) / link.datagram_max) * (double)core.out +
-				  compute(T) * (double)core.per_s);
+		return (uint64_t)(std::ceil(values(T) / link.datagram_max) * (double)message_in +
+				  std::ceil(pushes(T) / link.datagram_max) * (double)core.out + compute(T) * per_s);
 	};
 	auto step = [&](int T) {
 		uint64_t x = s_ns(compute(T) + (requests - 1) * compute(Tm)) + core_of(T) + (uint64_t)(requests - 1) * core_of(Tm) + t.snapshot +

@@ -10,7 +10,6 @@ from experiments.run import stage_of
 from experiments.run.measure import (
     budget_of,
     counts_of,
-    counts_window,
     in_flight_of,
     memory_from_tsv,
     memory_lines,
@@ -142,50 +141,27 @@ def device_time(counts, took, slept):
             f"{loops:.2%}: each within {HELD:.0%}" + (")" if held else "; run it again at a larger --dilation)")]
 
 
-def core_lines(counts, logs, device):
-    """The device's core (the nodes' core lines, runtime/device.h): the network work charged to it, the protocol's
-    events that waited for it, the datagrams held until it had sent them and those that left later than it had. And
-    the loops' threads' user CPU from each node's first counts lines to its last (its start left out) against what
-    emulator/devices.py's HOST_CORE_US says the protocol takes for what they did then (p_in a message in, p_out a
-    datagram out: the net counts; per_s a second): measured so, with the core not charged (--no-core), as HOST_CORE_US
-    was, a gap above 25% says to measure them again; with it charged, the loop also runs the core's gate, which
-    HOST_CORE_US leaves out, and the gap is only shown. Nothing for a run of no device."""
-    if not device:
-        return []
-    from emulator.devices import HOST_CORE_US as h
-    lines = []
+def core_lines(counts, device):
+    """The device's core (the nodes' core lines, runtime/device.h): what was charged to it, the kernel's work on the
+    datagrams taken in and sent and the protocol's own by the instructions its events retired; the protocol's events
+    that waited for it, the datagrams held until it had sent them and those that left later than it had. Nothing for
+    a run of no device."""
     nodes = [c for c in counts.values() if "core_in" in c]
-    if nodes:
-        def tot(k):
-            return sum(c.get(k, 0) for c in nodes)
+    if not device or not nodes:
+        return []
 
-        charged = tot("core_in_ns") + tot("core_out_ns") + tot("core_tick_ns")
-        wait_most = max(c.get("core_wait_most_ns", 0) for c in nodes) / 1e6
-        held_most = max(c.get("core_held_most_bytes", 0) for c in nodes) / 1e3
-        lines.append(f"  the device's core: {charged / 1e9:.1f} s of network work charged ({tot('core_in')} messages "
-                     f"in, {tot('core_out')} datagrams out, ticks {tot('core_tick_ns') / 1e9:.1f} s); the protocol's "
-                     f"events that waited for it {tot('core_waited')} (the longest {wait_most:.1f} ms); datagrams "
-                     f"held until it had sent them {tot('core_held')} (at most {held_most:.0f} KB a node), left "
-                     f"later than it had {tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)")
-    def more(a, b, *ks):
-        return sum(b.get(k, 0) - a.get(k, 0) for k in ks)
+    def tot(k):
+        return sum(c.get(k, 0) for c in nodes)
 
-    got = want = 0
-    for i in counts:
-        w = counts_window(logs[i], ("loop", "net"))
-        if w is None:
-            continue
-        t0, a, t1, b = w
-        got += more(a, b, "loop_user_ns")
-        want += (more(a, b, "in_udp", "in_tcp") * h["p_in"]
-                 + more(a, b, "out_udp", "out_tcp") * h["p_out"] + (t1 - t0) * h["per_s"]) * 1e3
-    if want:
-        gap = got / want - 1
-        lines.append(f"  the loops' user CPU from each node's first counts to its last {got / 1e9:.2f} s against "
-                     f"{want / 1e9:.2f} s by HOST_CORE_US: {gap:+.0%}"
-                     + (" (the core's gate's own work in it: judged with the core not charged)" if nodes else
-                        " (more than 25% off: measure them again)" if abs(gap) > 0.25 else ""))
-    return lines
+    charged = tot("core_in_ns") + tot("core_out_ns") + tot("core_work_ns")
+    wait_most = max(c.get("core_wait_most_ns", 0) for c in nodes) / 1e6
+    held_most = max(c.get("core_held_most_bytes", 0) for c in nodes) / 1e3
+    return [f"  the device's core: {charged / 1e9:.1f} s charged (the kernel's: {tot('core_in')} datagrams in, "
+            f"{tot('core_out')} out, {(tot('core_in_ns') + tot('core_out_ns')) / 1e9:.1f} s; the protocol's work "
+            f"{tot('core_work_ns') / 1e9:.1f} s, {tot('core_instructions') / 1e9:.2f} G instructions); the protocol's "
+            f"events that waited for it {tot('core_waited')} (the longest {wait_most:.1f} ms); datagrams held until it "
+            f"had sent them {tot('core_held')} (at most {held_most:.0f} KB a node), left later than it had "
+            f"{tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)"]
 
 
 def in_flight(d, logs, counts):
@@ -308,7 +284,7 @@ def report(a, d, prompts, want, seen):
     ok = ok and flight_ok
     lines += flight
     lines += step_times(counts, a.stages, a.P, a.slept)
-    lines += core_lines(counts, logs, a.emulate)
+    lines += core_lines(counts, a.emulate)
     lines += device_time(counts, seen.get("took"), a.slept)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}

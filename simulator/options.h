@@ -6,13 +6,15 @@
 #include <string>
 #include <vector>
 
+#include "protocol/layout.h"
 #include "protocol/settings.h"
 #include "simulator/cluster/config.h"
 
 namespace simulator {
 
 struct SimulateOptions {
-	int G = 20, P = 16, replication = 2, spares = 1, store = 5;	// the target layout: 320 shards, 2 copies and a node
+	using Target = protocol::TargetLayout;
+	int G = Target::G, P = Target::P, replication = Target::replication, spares = Target::spares, store = Target::store;
 	int requests = 1, n_gen = 16, prompt = 20;
 	double stagger = 2;
 	double seconds = 0;		// the longest a run may take (0: from the run's facts, run.cpp)
@@ -24,6 +26,8 @@ struct SimulateOptions {
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false, oracle = true, no_recompute = false;
 	bool checks = true;		// the nodes' invariants checked after each event (--no-checks: not)
+	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
+					// a device's core on average (0: said only; below 0: not counted)
 	std::string trace;		// the file the protocols' and coordinators' transitions go to (--trace; none: not traced); with
 					// --suite or --random a directory, a file in it for each scenario (by its id) or seed
 	bool done_at_once = false;	// the coordinators say they have every token at once, not after the checks at the end

@@ -106,7 +106,7 @@ if [ $built -eq 1 ]; then
 	else
 		differ=
 		for f in $(cd "$base" && ls -- *.txt 2>/dev/null) $outs; do
-			cmp -s "$base/$f" "$O/sim/$f" || differ="$differ $f"
+			cmp -s <(grep -v '^protocol-cost:' "$base/$f") <(grep -v '^protocol-cost:' "$O/sim/$f") || differ="$differ $f"
 		done
 		differ=$(echo "$differ" | tr ' ' '\n' | sort -u | tr '\n' ' ')
 		if [ -z "${differ// /}" ]; then

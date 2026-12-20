@@ -32,6 +32,7 @@ std::vector<char> FakeCompute::kv_cache_blob(int q, const FakeKvCache &kv) const
 
 void FakeCompute::compute(StepJob &&j)
 {
+	Machine::Outside o(m);
 	const uint32_t request_id = j.request_id;
 	const char *bad = nullptr;
 	auto ref = w.refs.find(request_id);
@@ -96,6 +97,7 @@ void FakeCompute::compute(StepJob &&j)
 // The head's rows of this shard on the last stage's input, a stretch of their own: one at a time a request
 void FakeCompute::head(uint32_t request_id, int32_t step, std::vector<char> &&input)
 {
+	Machine::Outside o(m);
 	const char *bad = loading || !ok		? "without its shard loaded"
 			  : heads.count(request_id)		? "while the head of it is being computed"
 			  : w.layout.last_stage(shard)	? "on the last stage"
@@ -272,6 +274,7 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 // What the protocol gives a step waiting at an all-reduce: the partial sums, a slice of them, or the sum
 void FakeCompute::allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in)
 {
+	Machine::Outside o(m);
 	switch (in.what) {
 	case AllreduceInput::Kind::partials:
 		add(request_id, kv_cache_version, step, allreduce, std::move(in.parts));
@@ -473,6 +476,7 @@ void FakeCompute::late_callback(const FakeStep &r)
 
 void FakeCompute::forget(uint32_t request_id)
 {
+	Machine::Outside o(m);
 	auto r = steps.find(request_id);
 	if (r != steps.end())
 		late_callback(r->second);
@@ -484,6 +488,7 @@ void FakeCompute::forget(uint32_t request_id)
 // asked between two steps: the KV cache's bytes, a little later
 void FakeCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
 {
+	Machine::Outside o(m);
 	if (loading || !ok || steps.count(request_id)) {
 		w.log(std::format("node {}: WRONG: request {}'s state asked for {}", m.id, request_id,
 			 steps.count(request_id) ? "while a step of it is being computed" : "without its shard loaded"));
@@ -506,6 +511,7 @@ void FakeCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
 // a KV cache put in place: bytes that are not a KV cache of this shard at that position are the protocol's error
 void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::vector<char> &&blob)
 {
+	Machine::Outside o(m);
 	auto r = steps.find(request_id);
 	if (r != steps.end())
 		late_callback(r->second);
@@ -537,6 +543,7 @@ void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::ve
 // the shard goes, every KV cache and step with it; a load being read or fetched comes to nothing (load_no moves on)
 void FakeCompute::load(int q, int from, uint32_t epoch)
 {
+	Machine::Outside o(m);
 	for (const auto &[k, r] : steps)
 		late_callback(r);
 	kv_caches.clear();

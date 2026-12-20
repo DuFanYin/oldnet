@@ -12,12 +12,18 @@
 
 namespace device {
 
-// What a node's core is charged, ns on its clock: a message its protocol takes in (the kernel receiving and reading it,
-// the protocol's rules on it), a datagram it sends (the protocol's part, the kernel sending it; once to each node it goes to), and a
-// second of the node's life (the protocol's own rounds, charged at its ticks). All 0: nothing is charged.
+// What a node's core is charged, on its clock: the kernel's work on a datagram the node takes in (receiving and reading
+// it) and on one it sends (once to each node it goes to), ns; and the protocol's own work, by the instructions its code
+// retires, at what one takes the device's core (instruction_ps, ps: the host's cycles an instruction of the protocol's
+// code, measured, at the device's clock). The runtime counts each event's instructions; where the work is reckoned
+// before it is done (the protocol's decisions: Link::core) or not counted (the simulation, whose time cannot hang on
+// the host's counts) a message stands for its average (message_instructions, measured at the target layout:
+// simulate --protocol-cost). All 0: nothing is charged.
 struct CoreCosts {
-	uint64_t in = 0, out = 0, per_s = 0;
-	bool on() const { return in > 0 || out > 0 || per_s > 0; }
+	uint64_t in = 0, out = 0, instruction_ps = 0, message_instructions = 0;
+	bool on() const { return in > 0 || out > 0 || instruction_ps > 0; }
+	uint64_t of(uint64_t instructions) const { return instructions * instruction_ps / 1000; }	// ns
+	uint64_t message_in() const { return in + of(message_instructions); }	// a message taken in, its average with it
 };
 
 class CoreTimeline {

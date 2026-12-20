@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/own_record.h"
 #include "protocol/node/delivery/pushes.h"
+#include "protocol/value_roles.h"
 #include "protocol/node/delivery/transport.h"
 #include "protocol/node/kv_cache/stored_checkpoints.h"
 
@@ -63,6 +65,7 @@ struct PullServingParts {
 	OwnRecord &own;			// a record to say no with (next_record)
 	Pushes &pushes;			// a pull of a value this node made: evidence that its pushes miss the node (pulled)
 	const BulkGiving &giving;	// a checkpoint given, and whether one is in flight
+	const AllreduceForms &forms;	// an all-reduce's bytes: a slice cut from a sum held whole (Computing's)
 };
 
 // Serving the pulls of one request (made where it is used, of the node's part and the request): it reads the request
@@ -106,7 +109,9 @@ private:
 	void promise(const ValueName &n, int src, bool ask);
 	// value n made (msg_of: its message, fits: in a datagram; pushed: whether this node's push went to a node)
 	void tell_promised(const ValueName &n, const std::function<Msg()> &msg_of, bool fits, const std::function<bool(int)> &pushed);
-	void give_value(const PullItem &w, const ValueName &vn, bool made_here, PullAnswer &a);
+	void give_value(const PullItem &w, const ValueName &vn, const Value &v, bool made_here, PullAnswer &a);
+	// slice n of a sum this node holds whole, cut from it (none: it holds none, or its bytes are not known)
+	std::optional<Value> cut_slice(const ValueName &n) const;
 	void answer(const PullAnswer &a, Msg &&m, bool reliable);
 	void say_not(const PullAnswer &a);
 	Msg request_msg() const;

@@ -111,6 +111,7 @@ world by a configuration in `broken/` named for it (`Op <- Other`); each must be
 | `drop-values-no-start` | `g2n3-two-checkpoints` | `DropValues <- DropValuesNoStart` | storage keeps the completed checkpoint and later ones, not the attempt's start |
 | `step-down-never` | `g2n4-coordinator-role` | `StepDown <- StepDownNever` | a coordinator never steps down |
 | `fair-spec-no-declare-failed` | `g2n3` | `FairSpecNoDeclareFailed` | the only timeout never fires |
+| `retains-no-handpart` | `g2p2n5-stop` | `Retains <- RetainsNoHandPart` | a node keeps no part of the sum its stage hands on, as if it held the sum the next stage adds |
 
 Catching up has no broken variant: it only saves time. A node that never catches up waits behind its
 shard's progress, and the shard goes on from the nodes there; if they are lost, the shard is stalled and
@@ -142,12 +143,27 @@ successors.
 
 ## Results
 
-TLC with 48 workers (three CCDs). On this version, these worlds, checked whole, have no violation:
+TLC, breadth first. The model changed once since some of these were checked: a stage's hand-on joined its last
+all-reduce (the next stage adds the hand-on's partial sums, and each node keeps its part of the sum its stage hands on).
+With one shard a stage, or one stage, there are no partial sums to hand on, and the change leaves such a world as it
+was: `g2n3` and `g1p2n3`, checked again, have the same states as before, to the state.
+
+On this version, with 8 workers, no violation:
 
 | world | distinct states | depth | TLC time |
 |---|---:|---:|---:|
-| `g2n3` | 1822258 | 38 | 2 min |
-| `g1p2n3` | 4457388 | 41 | 6 min |
+| `g2n3` | 1822258 | 38 | 2 min 34 s |
+| `g1p2n3` | 4457388 | 41 | 13 min 27 s |
+| `g2p2n5-stop` | 104225056 (not whole) | 18 (not whole) | stopped after 13 h 43 min |
+
+`g2p2n5-stop`, the smallest world with a hand-on of partial sums, is checked to depth 18 only: every behaviour of up to
+18 steps, none longer.
+
+On the version before, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
+stage, which the change does not reach, and none was checked again:
+
+| world | distinct states | depth | TLC time |
+|---|---:|---:|---:|
 | `g2n3-wipe` | 4713426 | 41 | 5 min |
 | `g2n3-retention2` | 8536084 | 45 | 11 min |
 | `g2n3-two-checkpoints` | 161358164 | 44 | 2 h 41 min |
@@ -155,21 +171,23 @@ TLC with 48 workers (three CCDs). On this version, these worlds, checked whole, 
 | `g2n3-live` | 1822258 | 38 | 16 min |
 | `g1p2n3-live` | 4457388 | 41 | 1 h 15 min |
 
-and each broken variant is caught:
+On this version each broken variant is caught, by the property listed (the states found by then depend on the
+workers' order):
 
 | configuration | caught by | distinct states |
 |---|---|---:|
-| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 690 |
-| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 57412 |
-| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 11339 |
-| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 164217 |
-| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 19516 |
-| `leave-unchecked` | `NoMove` | 640 |
-| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 319603 |
-| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 58925 |
-| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 6445420 |
-| `step-down-never` | `NoStall` | 1405 |
-| `fair-spec-no-declare-failed` | `Live` | 13191 |
+| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 6470 |
+| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 30243 |
+| `retains-no-handpart` | `AtMostOneRecomputeAfterLastFault` | 3721 |
+| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 3780 |
+| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 166097 |
+| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 9451 |
+| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 268981 |
+| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 30486 |
+| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 9928218 |
+| `leave-unchecked` | `NoMove` | 248 |
+| `step-down-never` | `NoStall` | 711 |
+| `fair-spec-no-declare-failed` | `Live` | 9227 |
 
 `g3n4` and `g2p2n5` were checked only on an earlier version of the model, in which a node kept its values when it
 followed a new attempt, the low watermark could go back after a fault, and a collected token stood in for the last

@@ -80,13 +80,19 @@ int32_t last_droppable_step(int64_t after, int64_t least, int64_t done)
 // kept). A sum is made by every node of its stage (it adds the partial sums): kept as made, whoever added it.
 void ValueStore::drop_outside_retention(int32_t low_watermark, int32_t done, int32_t M, const ValueRoles &r, const Settings &set)
 {
+	const int32_t last = last_droppable_step(low_watermark, std::min(set.retention_chunks, set.retention_steps), done);
+	const RetentionWalk now{ low_watermark, done, M, r.shard() };
+	if (walked == now && least_kept_since > last)
+		return;
+	walked = now;
+	least_kept_since = INT32_MAX;
 	Dropping d(*this);
 	erase_where(
 		[&](const ValueName &n, const Value &v) {
 			const bool made = v.mine || n.kind == v_sum;
 			return r.behind_kv_cache(n, low_watermark - set.retention_of(n.step, v.T, M)) || (!made && r.behind_kv_cache(n, done));
 		},
-		last_droppable_step(low_watermark, std::min(set.retention_chunks, set.retention_steps), done));
+		last);
 }
 
 // The head's values of no KV cache, on a node of a stage before the last, whatever its KV cache: the last stage's input to
@@ -165,6 +171,7 @@ void ValueStore::counted_in(const ValueName &n, const Value &v)
 
 void ValueStore::counted_out(const ValueName &n, const Value &v, bool gone)
 {
+	outs_++;
 	if (gone && changes && tell_drops_)
 		dropping.push_back(n);
 	bytes_ -= v.data.size();
@@ -197,6 +204,7 @@ void ValueStore::watch(std::vector<ValueName> &&names)
 const Value &ValueStore::put(const ValueName &n, Value &&v)
 {
 	v.instance = ++instances;
+	least_kept_since = std::min(least_kept_since, n.step);
 	Step &t = steps[n.step];
 	auto it = std::lower_bound(t.names.begin(), t.names.end(), n);
 	const size_t k = (size_t)(it - t.names.begin());

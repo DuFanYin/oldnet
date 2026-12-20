@@ -39,10 +39,22 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
 		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override;
-		void wake_at(uint64_t t) override { sim.nodes[id].wake_at(t); }
-		void log(const std::string &line) override { sim.log(line); }
+		void wake_at(uint64_t t) override
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.nodes[(size_t)id].wake_at(t);
+		}
+		void log(const std::string &line) override
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.log(line);
+		}
 		bool tracing() const override { return sim.trace_file != nullptr; }
-		void trace(const std::string &line) override { sim.trace(id, line); }
+		void trace(const std::string &line) override
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.trace(id, line);
+		}
 	};
 	struct CoordinatorIo : protocol::NodeNetwork {	// out of its device as its node's, from its own endpoint
 		SimulatedCluster &sim;
@@ -50,9 +62,17 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		CoordinatorIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
 		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
-		void log(const std::string &line) override { sim.log(line); }
+		void log(const std::string &line) override
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.log(line);
+		}
 		bool tracing() const override { return sim.trace_file != nullptr; }
-		void trace(const std::string &line) override { sim.trace(sim.layout.coordinator_of(id), line); }
+		void trace(const std::string &line) override
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.trace(sim.layout.coordinator_of(id), line);
+		}
 	};
 	struct RequesterIo : protocol::NodeNetwork {	// a device of its own
 		SimulatedCluster &sim;

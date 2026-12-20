@@ -18,7 +18,10 @@ namespace simulator {
 // first of the nodes that can be spared in their order of succession (layout_first_coordinator), and node 17 (shard 8's
 // second) for request 3's. 40 tokens generated; the faults fall at 10 s, in the middle of them. g0: the time
 // between two tokens with no fault, 3 x 0.26 s, and each stage's step pushed back by its nodes' cores' high work
-// meanwhile (the device's core, device/core.h): its ticks, 1.7 ms, and its messages in and out, ~4 ms; and the network
+// meanwhile (the device's core, device/core.h; each input of the protocol charged its kind's average on this layout,
+// simulator/cluster/config.h, ProtocolWork; a device's inputs a second here: 47 ticks, 3 other wakes, 5 of the
+// compute's answers, 120 messages): its ticks, 1.3 ms, its messages in and out, ~1.5 ms, the answers, 0.2 ms, and
+// what is charged while it waits at its all-reduces, which puts off its taking their sums in, ~1 ms: ~4 ms; and the network
 // (the default links: 20 ms one way, 20 Mbit up): each stage's two all-reduces, ~30 ms each (a node's 8 KB partial sum
 // to its tensor-parallel group's two other nodes, ~8 ms; then across and down); a stage's hand-on to the next stage
 // joined to its last all-reduce, the 32 KB the next stage adds the handoff's partial sums to (R) its only more, ~13 ms
@@ -64,11 +67,11 @@ int suite(const SimulateOptions &base)
 			std::println(stderr, "--suite sets {} itself ({})", k, v);
 			return 2;
 		}
-	const double g0 = 0.802 + 0.018 + 3 * 2 * 0.03 + 2 * 0.02 + 0.04 + 0.07;
+	const double g0 = 0.802 + 3 * 0.004 + 3 * 2 * 0.03 + 2 * 0.02 + 0.04 + 0.07;
 	// Every 8 tokens (checkpoint_every) each shard's checkpoint goes to its storage locations: of a request of 320 tokens' prompt
-	// 2.2 MB, 1843 datagrams a copy, which a node of the shard's core sends (26 us each) and each storage location's takes in (60 us), each
+	// 2.2 MB, 1843 datagrams a copy, which a node of the shard's core sends (10.5 us each) and each storage location's takes in (36 us), each
 	// while it computes: that token's steps are pushed back, up to g_ckpt more between two tokens
-	const double g_ckpt = 0.12;
+	const double g_ckpt = 0.08;
 	// At the first decode step the nodes that push go back to the layout's order: in the prompt the node that pushes a
 	// chunk's R (256 KB, ~105 ms of its link up) did its steps later than its shard's other by more than
 	// missing_timeout_ms and fell behind (pushing_nodes.cpp); the first decode steps' records tell otherwise, and while
@@ -113,7 +116,7 @@ int suite(const SimulateOptions &base)
 		// then at 10, 18 ...). A recomputation starts from the completed checkpoint, if every shard's is written on a
 		// location that is alive, else from the start; a shard lost does not go on from a checkpoint by itself. Shard 4's
 		// nodes are 4 and 13 (13 pushes its output; the two share its checkpoints' copies); its storage locations off the shard
-		// 2, 3, 11, 12, 20, 21.
+		// 3, 12, 21, 5, 14 (homes 3 and 5: the block of homes 3 - 5 stores shards 3 - 5).
 		// (First written with local repairs, each with a twin that left it out: the node assigned went on from its own
 		// checkpoint, a node that could not progress took one, the storage locations kept the level below the completed checkpoint, a KV cache carried its
 		// values. A recomputation from the completed checkpoint stands for them all.)
@@ -148,7 +151,7 @@ int suite(const SimulateOptions &base)
 		// to the first after the request is computed again, the load (19.5 s from the kill) and some 30 steps after it,
 		// stage 0 ahead by steps_in_flight meanwhile.
 		{ "c3 the completed checkpoint on the shard only, shard lost",
-		  { "--set", "checkpoint_every=8", "--fault", "oneway:4,13|2,3,11,12,20,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
+		  { "--set", "checkpoint_every=8", "--fault", "oneway:4,13|3,5,12,14,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
 		    "kill:13@28.5" },
 		  2, 28.5, 32.0 + 1.4, 1, "no location", "one recomputation, from the start: X(4, 26) went with its locations" },
 		// node 13 stopped in a step at 5 s (step 3; six all-reduces a step, a token every 1.57 s); node 4 goes on past the
@@ -243,15 +246,16 @@ int suite(const SimulateOptions &base)
 		    "--fault", "kill:19@10", "--fault", "kill:21@10" },
 		  2, lost_lo - 3, lost_hi - 2, 1, "no location",
 		  "(node 20, the coordinator's, lives: first written with it killed) shard 0's other node goes to shard 7, its shard fetched and read as it comes (12 s; c's read from storage, 15 s: 3 s less)" },
-		// The tables are held by the nodes that store a shard of stage 0 (homes 7, 8, 0, 1, 2: they store 3 shards
-		// from their home). Shard 0's nodes killed, and with them the others of the shards of its storage locations 7 and 8 and
-		// of stage 0's other shards: every node that holds the tables and is left is alone on its shard and stays,
-		// and the node assigned (the lowest-numbered that can go, of shards 3 - 6) holds none: it fetches shard 0's
-		// weights from node 7 or 8 and has each step's rows from a node that holds the tables (runtime/node/rows.h).
-		// (Written before its first run; node 20, shard 2's third, killed too until it held the coordinator.)
+		// The tables are held by the nodes that store a shard of stage 0: those of homes 0, 1, 2, the block of stage 0's
+		// shards. Shard 0's nodes killed, and with them the others of stage 0's other shards: every node that holds the
+		// tables and is left is alone on its shard and stays (1, 2; node 20 holds the coordinator), and the node assigned
+		// (the lowest-numbered that can go, of shards 3 - 8) holds none: it fetches shard 0's weights from a node left that stores it and
+		// has each step's rows from a node that holds the tables (runtime/node/rows.h). (Written before its first run;
+		// node 20, shard 2's third, killed too until it held the coordinator. With each node storing its home and the two
+		// shards after it, homes 7 and 8 stored shard 0 too, and the other nodes of shards 7 and 8 were killed with them.)
 		{ "j  shard 0 lost, the node assigned without the tables",
-		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:16@10", "--fault",
-		    "kill:17@10", "--fault", "kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10" },
+		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:10@10", "--fault",
+		    "kill:19@10", "--fault", "kill:11@10" },
 		  2, lost_lo - 3, lost_hi - 2, 1, "no location",
 		  "as h: its weights fetched and read as they come (3 s less than c); then every step of shard 0 with its rows from another node", nullptr, {},
 		  true },
@@ -361,7 +365,7 @@ int suite(const SimulateOptions &base)
 		// token before the faults late): 22.2 s. The least, the token in flight at the faults coming once shard 5's node is
 		// ready, is the failure found and the shard read: 19 s. (The node holding the coordinator from the start is not
 		// killed: its shard is down to one node already, and it lives)
-		const int cl = layout_first_coordinator(ring_layout(20, 16, 640, 5), 1);
+		const int cl = layout_first_coordinator(block_layout(20, 16, 640, 5), 1);
 		for (int n = 420; n < 520; n++)
 			if (n != cl) {
 				q.args.push_back("--fault");

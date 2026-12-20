@@ -15,11 +15,13 @@ The devices: duo256m, the compute node (one Cortex-A53 at 1 GHz with 256 MB in t
 class; given in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card at 20 MB/s and
 0.5 ms an access); pi5, a Raspberry Pi 5 (4 GB), to compare with; host, the host's own CPU, not padded.
 
-A node's one core also does its protocol's and its kernel's network work, which the compute waits behind
-(device/core.h; docs/compute.md): HOST_CORE_US is what that work takes a host thread at HOST_REF_GHZ, and the device
-takes HOST_REF_GHZ / ghz[1] times as long (core_costs(), the plan's core line). The simulator's SimulationConfig has the
-duo256m's, which tests/experiments/test_padding.py checks against these. A run with the core not charged
-(experiments.run --no-core) is measured as these were: its report sets the loops' user CPU against them.
+A node's one core also does its kernel's network work and its protocol's, which the compute waits behind
+(device/core.h; docs/compute.md): HOST_CORE_US is what the kernel's work on a datagram takes a host thread at
+HOST_REF_GHZ, and the device takes HOST_REF_GHZ / ghz[1] times as long; the protocol's is charged by the instructions
+it retires, each taking the device's core PROTOCOL_CPI cycles at ghz[1], and a message it takes in stands for
+PROTOCOL_MESSAGE of them where its work is reckoned before it is done (core_costs(), the plan's core line). Both are
+measured on the host: the kernel's on plain veth, the protocol's by the simulation at the target layout (simulate
+--protocol-cost). device/spec.h's duo256m has the same, which tests/experiments/test_padding.py checks.
 
 The socket limits are those of the OS image the spec assumes, 4 MiB for every device (host: the machine's own,
 /proc/sys/net/core). A node's sockets count in its memory budget (runtime/node/budget.h), so the limit bounds what one
@@ -31,9 +33,12 @@ from pathlib import Path
 
 SOCKET_MAX = 4194304    # bytes: net.core.rmem_max and wmem_max of the OS image the spec assumes
 HOST_REF_GHZ = 5.4876   # GHz: the host's highest clock (cpuinfo_max_freq), a run's host clock when unlocked
-# a node's protocol's and kernel's network work, us of a host thread (the docstring): a message in, a datagram out, a
-# second of its life
-HOST_CORE_US = {"p_in": 1.6, "p_out": 0.7, "per_s": 300, "k_in": 1.09, "k_out": 0.48}
+# a node's kernel's network work, us of a host thread (the docstring): a datagram in, a datagram out
+HOST_CORE_US = {"k_in": 1.09, "k_out": 0.48}
+# the protocol's: the host's cycles an instruction of its code, and the instructions a message it takes in takes, on
+# average (the docstring)
+PROTOCOL_CPI = 0.8
+PROTOCOL_MESSAGE = 10100
 
 
 @dataclass(frozen=True)
@@ -111,15 +116,17 @@ def cpu_padding(device, dilation, host_ghz=HOST_REF_GHZ):
 
 
 def core_costs(device, dilation):
-    """The numbers of the plan's core line for a node of device ("core <in> <out> <per_s>"): wall ns its one core takes
-    for a message the protocol takes in, a datagram it sends and a second of its life, HOST_CORE_US times
-    HOST_REF_GHZ / ghz[1] (the device's single-threaded work; HOST_CORE_US is as at HOST_REF_GHZ whatever the run's
-    host clock) times the dilation. None if its CPU is not emulated."""
+    """The numbers of the plan's core line for a node of device ("core <in> <out> <instruction_ps>
+    <message_instructions>", device/core.h's CoreCosts): the wall ns its one core takes for the kernel's work on a
+    datagram taken in and on one sent, HOST_CORE_US times HOST_REF_GHZ / ghz[1] (the device's single-threaded work;
+    HOST_CORE_US is as at HOST_REF_GHZ whatever the run's host clock) times the dilation; the wall ps an instruction of
+    the protocol's takes it, PROTOCOL_CPI cycles at ghz[1] times the dilation; and PROTOCOL_MESSAGE. None if its CPU is
+    not emulated."""
     ghz = DEVICES[device].ghz
     if not ghz:
         return None
     h, f = HOST_CORE_US, HOST_REF_GHZ / ghz[1] * dilation * 1e3
-    return (h["p_in"] + h["k_in"]) * f, (h["p_out"] + h["k_out"]) * f, h["per_s"] * f
+    return h["k_in"] * f, h["k_out"] * f, PROTOCOL_CPI / ghz[1] * dilation * 1e3, PROTOCOL_MESSAGE
 
 
 def padding_lines(device, dilation, core=True, host_ghz=HOST_REF_GHZ):

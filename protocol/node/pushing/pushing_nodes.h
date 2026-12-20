@@ -38,6 +38,7 @@ Route route(const ValueName &n, const Layout &layout, int32_t here);
 struct RecordsForPushing {
 	int32_t own = 0;
 	std::map<int, int32_t> others;
+	uint64_t changes = 0;	// how often own or another's changed
 	int32_t of(int x) const
 	{
 		auto it = others.find(x);
@@ -55,14 +56,32 @@ int32_t lateness(const NodeRequest &c, const NodeContext &node);
 constexpr int32_t catching_said = INT32_MAX;
 int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node);
 
+// What a request's groups were worked out of, and what was worked out: kept between questions (Pushing) while all of it
+// is as it was, at one time of this node (the records' renewal is by the time); none at an attempt's start, while a node
+// with no record yet counts by whether it is alive
+struct GroupsMemo {
+	struct Order {
+		std::vector<int> nodes;	// candidates not behind, candidates behind, the rest; each by number
+		int candidates = 0;
+	};
+	struct Key {
+		uint64_t now = 0, directory = 0, peers = 0, records = 0, asked = 0, attempt = 0;
+		int32_t shard = -1;
+		bool ready = false, can_progress = false, catching = false, valid = false;
+		bool operator==(const Key &) const = default;
+	} key;
+	std::map<int32_t, Order> orders;
+	std::map<int32_t, int> completes;
+};
+
 // The tensor-parallel groups of a request, as this node knows them now (pushing_nodes.cpp tells how they are formed),
-// and who pushes what to whom by them. Made for one question or one push: it keeps the orders it works out meanwhile.
+// and who pushes what to whom by them. Made for one question or one push: it keeps the orders it works out meanwhile,
+// in memo while what they are made of is as it was (none: for this question only).
 class TensorParallelGroups {
 public:
-	TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link)
-		: d(d), c(d.request), records(records), node(node), datagram_max((size_t)link.datagram_max)
-	{
-	}
+	TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link,
+			     GroupsMemo *memo = nullptr);
+	TensorParallelGroups(const TensorParallelGroups &) = delete;
 
 	// the nodes that push value n to node y, first the one whose copy is the first, a node once for each copy it sends
 	// (none: nobody pushes it to y)
@@ -81,21 +100,22 @@ public:
 	std::vector<int> pool(int32_t q);
 
 private:
-	struct Order {
-		std::vector<int> nodes;	// candidates not behind, candidates behind, the rest; each by number
-		int candidates = 0;
-	};
+	using Order = GroupsMemo::Order;
 	const Order &order(int32_t q);
 	int complete(int32_t g);	// the stage's complete groups: its ranks' fewest candidates
 	int32_t shard_of(int x) const;
+	std::vector<int> ready_nodes(int32_t q) const;	// shard q's nodes ready there, by number
+	bool candidate(int y) const;
 
 	const RequestDelivery &d;
 	const NodeRequest &c;
 	const RecordsForPushing &records;
 	const NodeContext &node;
 	size_t datagram_max;
-	std::map<int32_t, Order> orders;
-	std::map<int32_t, int> completes;
+	uint64_t now;
+	bool young;		// the attempt began less than two poll periods ago (records_due_ns)
+	GroupsMemo own;		// for this question only, or kept
+	GroupsMemo &memo;
 };
 
 }	// namespace protocol

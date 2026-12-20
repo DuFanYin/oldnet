@@ -273,7 +273,7 @@ TEST(conns_in_capped)
 // is asked: the same, when the size may be forced), and a socket bound with them keeps that many pieces
 TEST(udp_bufs)
 {
-	const Layout layout = ring_layout(14, 16, 224, 3);	// a node a shard
+	const Layout layout = block_layout(14, 16, 224, 3);	// a node a shard
 	const Link link;
 	const Settings set;
 	// a partial sum a token, what a stage hands on, the head's input
@@ -289,13 +289,13 @@ TEST(udp_bufs)
 	// stage's own to each of 15)
 	CHECK(b.out == (input + 16 * partial + small_datagrams) * datagram_charge);
 	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
-	const UdpBuffers one = udp_bufs(ring_layout(14, 1, 14, 3), link, set, 8192, 32768, 8192);
+	const UdpBuffers one = udp_bufs(block_layout(14, 1, 14, 3), link, set, 8192, 32768, 8192);
 	CHECK(one.in == (input + 13 + head + small_datagrams) * datagram_charge);
 	CHECK(one.out == (input + small_datagrams) * datagram_charge);
 	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram; the handoff's 70 partial sums
-	CHECK(udp_bufs(ring_layout(2, 70, 140, 1), link, set, 8192, 32768, 8192).in ==
+	CHECK(udp_bufs(block_layout(2, 70, 140, 1), link, set, 8192, 32768, 8192).in ==
 	      (input + 70 + (69 + 70) * partial + 69 + small_datagrams) * datagram_charge);
-	CHECK(udp_bufs(ring_layout(1, 1, 1, 1), link, set, 8192, 32768, 8192).in == (input + small_datagrams) * datagram_charge);
+	CHECK(udp_bufs(block_layout(1, 1, 1, 1), link, set, 8192, 32768, 8192).in == (input + small_datagrams) * datagram_charge);
 	const int fd = udp_bind(lo, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);

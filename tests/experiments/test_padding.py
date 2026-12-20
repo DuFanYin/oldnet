@@ -93,11 +93,11 @@ class DeviceSpec(unittest.TestCase):
     def test_lines(self):
         """a 0.25 GHz core, 0.5 GB/s and 2 MiB of cache: the pad is the host's clock over the device's, less
         the host's own; the core's network work does not move with the host's clock (HOST_CORE_US is as at
-        HOST_REF_GHZ)"""
+        HOST_REF_GHZ; the protocol's by its instructions, PROTOCOL_CPI cycles at the device's clock)"""
         self.assertEqual(padding_lines("duo256m", 1),
-                         ["pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 59047 25901 6585120"])
+                         ["pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100"])
         self.assertEqual(padding_lines("duo256m", 1, host_ghz=4.5),
-                         ["pad 17 17 0.5", "cache_kib 2048", "core 59047 25901 6585120"])
+                         ["pad 17 17 0.5", "cache_kib 2048", "core 23926 10536 3200 10100"])
         self.assertEqual(padding_lines("duo256m", 1, core=False), ["pad 20.9504 20.9504 0.5", "cache_kib 2048"])
         self.assertEqual(padding_lines("host", 1), [])
 
@@ -125,7 +125,7 @@ class DeviceSpec(unittest.TestCase):
         core's costs as a run's plan has them (core_costs, ns), its memory's bandwidth, its cache and its storage"""
         text = (Path(__file__).resolve().parents[2] / "device" / "spec.h").read_text()
         text = text[text.index("inline DeviceSpec duo256m()"):]
-        got = re.search(r"\.core = \{ (\d+), (\d+), (\d+) \}", text)
+        got = re.search(r"\.core = \{ (\d+), (\d+), (\d+), (\d+) \}", text)
         self.assertIsNotNone(got)
         self.assertEqual(list(got.groups()), [f"{x:.0f}" for x in core_costs("duo256m", 1)])
         gbs = re.search(r"\.gbs = ([\d.]+)", text)
@@ -151,7 +151,7 @@ class DeviceSpec(unittest.TestCase):
     def test_plan(self):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
-        for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 59047 25901 6585120", "storage_mbs 20",
+        for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
                      "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
                      "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0"):
             self.assertIn(want, lines)
@@ -160,7 +160,7 @@ class DeviceSpec(unittest.TestCase):
         # layout's splits and division are reckoned by them (model/costs/splits.h)
         with tempfile.TemporaryDirectory() as d:
             unplaced = cli.plan_lines(cli.options(self.ARGS, checking=False), Path(d))
-        self.assertIn("core 59047 25901 6585120", unplaced)
+        self.assertIn("core 23926 10536 3200 10100", unplaced)
         self.assertEqual([x.split()[-1] for x in unplaced if x.startswith("pad ")], ["0.5"])
         # the network's facts are the plan's lines, not settings: its links, its datagram
         self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))

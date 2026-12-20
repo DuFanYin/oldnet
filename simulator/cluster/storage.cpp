@@ -44,6 +44,7 @@ size_t FakeStorage::lose_unwritten()
 
 bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&d)
 {
+	Machine::Outside o(m);
 	const CheckpointKey k{ request_id, shard, step };
 	if (!w.host.device.storage.on()) {
 		flash[k] = { std::move(d), w.now };
@@ -60,6 +61,7 @@ bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 
 bool FakeStorage::checkpoint_room(size_t incoming, size_t bytes) const
 {
+	Machine::Outside o(m);
 	if (!w.host.device.storage.on())
 		return true;
 	const size_t before = unwritten_bytes + incoming;
@@ -75,6 +77,7 @@ void FakeStorage::read_done(const CheckpointKey &k, bool ok, std::vector<char> &
 // one in memory (or with no storage) is read at once, off the node's loop; one written waits its turn
 void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
 {
+	Machine::Outside o(m);
 	const CheckpointKey k{ request_id, shard, step };
 	auto u = unwritten.find(k);
 	if (u == unwritten.end() && w.host.device.storage.on()) {
@@ -90,6 +93,7 @@ void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
 
 void FakeStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 {
+	Machine::Outside o(m);
 	const CheckpointKey k{ request_id, shard, step };
 	if (auto u = unwritten.find(k); u != unwritten.end()) {
 		unwritten_bytes -= u->second.data.size();
@@ -100,6 +104,7 @@ void FakeStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 
 void FakeStorage::incarnation_put(uint32_t v)
 {
+	Machine::Outside o(m);
 	m.incarnation = v;
 	w.incarnations_learnt++;
 }

@@ -9,6 +9,7 @@
 
 #include "protocol/layout.h"
 #include "protocol/link.h"
+#include "device/clock.h"
 #include "protocol/io.h"
 #include "protocol/settings.h"
 #include "simulator/cluster/config.h"
@@ -29,6 +30,7 @@ struct World : EventQueue {
 	uint64_t serial = 0;		// numbers the compute sides' steps, stretches and loads
 	bool frozen = false;		// a counterfactual: no more faults, no requester starts, no shard load ends
 	bool verbose = false;
+	const device::ThreadCounters *counters = nullptr;	// the protocol's own work is counted with them (none: not counted)
 
 	// the record: every event mixed into the hash (FNV-1a); lines logged WRONG
 	uint64_t hash = 1469598103934665603ULL;

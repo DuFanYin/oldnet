@@ -9,7 +9,7 @@ Everything runs inside the `oldnet` container from the repository's root, as `uv
 | `experiments.run` | one run of the system's nodes and requesters, checked bit for bit against a reference, on the host or on the emulator, with faults if asked; `calibrate` measures the device's costs before an emulated run |
 | `experiments.llama.model_check` | builds the C++, makes llama.cpp's reference outputs (`dump-ref`), and compares the model with them (`model-check`) |
 | `experiments.llama.baseline` | llama.cpp's RPC backend on the same kind of nodes ([results/baseline.md](results/baseline.md)) |
-| `survival-odds` (`experiments/predict/`) | the exact odds that the requests can still be completed when nodes are killed at once; kill sets for runs (`--draw`) |
+| `survival-odds` (`experiments/predict/`) | the exact probability that the requests still finish when nodes are killed at once; kill sets for runs (`--draw`) |
 | `model-info` (`experiments/predict/`) | a node's memory by the plan, for every layout (`--layouts`) or a run's plan (`--budget`); the model on a layout as the simulator takes it (`--sim-profile`) |
 | `pad-bench` (`experiments/bench/`) | the padding's costs, measured |
 | `experiments.figures` | the figures in `docs/figures/` |
@@ -18,7 +18,7 @@ Everything runs inside the `oldnet` container from the repository's root, as `uv
 
 ```bash
 docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
-docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
+docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 5 --nodes 641 --n-gen 32
 ```
 
 Every option is described in the package's docstring (`experiments/run/__init__.py`).
@@ -90,16 +90,16 @@ The system's nodes charge the device's memory time themselves, so they need no b
 
 ## Predictions
 
-`survival-odds` computes, for N nodes each storing c of the S shards on a ring, the exact odds that the requests can still be completed when k of the N nodes, drawn at random, are killed at once: that every shard still has a node that stores it, and that the nodes left can take a shard each. It sums over how many nodes of each home are killed rather than drawing kill sets, so the odds are exact; `--check` sets them against an exhaustive count and against draws ([results/surviving-kills.md](results/surviving-kills.md)).
+`survival-odds` computes, for N nodes each storing the shards of its home's block (at most c of the S shards: `block_layout`), the exact probability that the requests still finish when k of the N nodes, drawn at random, are killed at once: that every shard still has a node that stores it, and that the nodes left can take a shard each. It sums over how many nodes of each block are killed rather than drawing kill sets, so the probability is exact; `--check` sets it against an exhaustive count and against draws, and `--broken`, odds that take every block as c homes, must fail it ([results/surviving-kills.md](results/surviving-kills.md)).
 
 ```bash
-build/survival-odds                          # the tables: the odds at fractions killed, the most that can be killed
-build/survival-odds --odds 512 5 128 256     # the odds with 128 and 256 of 512 nodes killed, each storing 5 shards
-build/survival-odds --most 1024 5 0.9 0.99   # the most nodes that can be killed with 90% and 99% odds
-build/survival-odds --draw 512 5 256 1 --want infeasible  # a kill set for a run (JSON): 256 of 512, one not survived
+build/survival-odds                          # the tables: the probability at fractions killed, the most that may be killed for 99% (90%)
+build/survival-odds --odds 641 5 160 320     # the probability with 160 and 320 of 641 nodes killed, each storing 5 shards
+build/survival-odds --most 1601 5 0.99 0.9   # the most nodes that may be killed for the requests to finish with probability 99%, 90%
+build/survival-odds --draw 641 5 320 1 --want infeasible  # a kill set for a run (JSON): 320 of 641, one not survived
 ```
 
-`--stages` and `--P` give the layout (14 and 16 by default: S = 224).
+`--stages` and `--P` give the layout (20 and 16 by default: S = 320).
 
 ## Figures
 

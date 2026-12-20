@@ -57,10 +57,11 @@ public:
 			net.wake_at(due);
 		}
 	}
-	// woken at time t: true when for the time it asked to be woken at (then asked no longer)
+	// woken at time t: for the time it asked to be woken at; and so, then asked no longer
+	bool wakes_for_due(uint64_t t) const { return wake_due && t >= wake_due; }
 	bool woken_for_due(uint64_t t)
 	{
-		if (!wake_due || t < wake_due)
+		if (!wakes_for_due(t))
 			return false;
 		wake_due = 0;
 		return true;

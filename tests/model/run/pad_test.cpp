@@ -40,9 +40,9 @@ static void busy(uint64_t ns)
 // process count its own: kernel.perf_event_paranoid 2 or less)
 TEST(instructions_counted)
 {
-	if (thread_instructions_fd() < 0)
+	if (!thread_counters().counts_instructions())
 		std::println(stderr, "this thread's instructions are not counted (kernel.perf_event_paranoid above 2?)");
-	CHECK(thread_instructions_fd() >= 0);
+	CHECK(thread_counters().counts_instructions());
 	const uint64_t a = thread_instructions();
 	retire(1000000);
 	const uint64_t b = thread_instructions();

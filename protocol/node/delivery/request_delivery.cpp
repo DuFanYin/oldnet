@@ -80,9 +80,14 @@ bool PeerArrivals::shows_made(const ValueName &n, const Directory &directory, co
 {
 	if (ValueRoles::of_allreduce(n) && n.step == told_step_ && ValueRoles::allreduce_position(n.allreduce) < told_allreduces_)
 		return true;
-	for (const auto &[x, by] : made_by_)
-		if (passed(x, n, directory, r))
-			return true;
+	// a node that makes it has passed it (passed): of the nodes on the shards that make it, as the directory has them
+	if (const int64_t o = r.order(n); o >= 0) {
+		const auto [first, last] = r.making_shards(n);
+		for (int32_t q = first; q < last; q++)
+			for (int x : directory.nodes_on(q))
+				if (auto it = made_by_.find(x); it != made_by_.end() && o < it->second)
+					return true;
+	}
 	const int32_t i = r.input_of_step(n);
 	return i >= 0 && i <= told_step_;
 }

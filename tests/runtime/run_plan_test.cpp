@@ -62,13 +62,14 @@ TEST(plan_pad)
 	CHECK(!plan_refused(plan_with("threads 2\n")));
 	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
 	// the device's core, wall ns: with a pad line only
-	const std::string pc = plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000\n");
+	const std::string pc = plan_with("pad 21.4 21.4 0.4\n" + dev + "core 23926 10536 3080 7500\n");
 	const RunPlan k = read_plan(pc);
 	unlink(pc.c_str());
-	CHECK(k.dev.core.in == 60256 && k.dev.core.out == 26432 && k.dev.core.per_s == 6720000 && k.dev.core.on() && !a.dev.core.on());
-	CHECK(plan_refused(plan_with("core 60256 26432 6720000\n")));
-	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432\n")));
-	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 60256 26432 6720000 1\n")));
+	CHECK(k.dev.core.in == 23926 && k.dev.core.out == 10536 && k.dev.core.instruction_ps == 3080 && k.dev.core.message_instructions == 7500 &&
+	      k.dev.core.message_in() == 23926 + 23100 && k.dev.core.on() && !a.dev.core.on());
+	CHECK(plan_refused(plan_with("core 23926 10536 3080 7500\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 23926 10536 3080\n")));
+	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "core 23926 10536 3080 7500 1\n")));
 	// the device's socket limits, bytes: both, above 0
 	const std::string ps = plan_with("socket_max 4194304 212992\n");
 	const RunPlan c = read_plan(ps);

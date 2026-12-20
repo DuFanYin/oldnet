@@ -18,6 +18,23 @@
 #include "protocol/succession.h"
 #include "tests/check.h"
 
+namespace protocol {
+
+// A layout whose storage is a ring of homes, each node its home shard and the c - 1 after it (in shard order, round): the
+// protocol's tests' fixture, whatever the system places (block_layout). The protocol reads only what each node stores.
+inline Layout ring_layout(int G, int P, int N, int c)
+{
+	Layout layout = block_layout(G, P, N, c);
+	for (int n = 0; n < N; n++) {
+		layout.stores[n].clear();
+		for (int j = 0; j < std::min(c, layout.S); j++)
+			layout.stores[n].insert((layout.home(n) + j) % layout.S);
+	}
+	return layout;
+}
+
+}	// namespace protocol
+
 // The tests' settings. The tests are written for no checkpoints (checkpoint_every 0): the tests of checkpoints set
 // checkpoint_every themselves. retention_chunks 1: the tests of a prompt's values are written for one chunk kept
 inline protocol::Settings settings_for_tests()

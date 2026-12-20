@@ -64,8 +64,20 @@ public:
 	// node x's record came, or the directory has another version of x's: it holds no KV cache of the records before
 	void record_in(int x, const PeerStatus &s);
 	void forget(int x);
+	uint64_t changes() const { return changes_; }	// how often a record came or went
 private:
 	std::map<int, PeerStatus> peers;	// their records, at the versions the directory has
+	uint64_t changes_ = 0;
+	// done_by's question of the records, worked out once while the records, the directory and the attempt are as
+	// they were: by stage g, the farthest step a record of this attempt says its node, on stage g or a later one,
+	// has done (no_step: none)
+	struct Farthest {
+		uint64_t changes = 0, directory = 0, attempt = 0;
+		bool valid = false;
+		std::vector<int32_t> from;
+	};
+	mutable Farthest farthest;
+	const std::vector<int32_t> &farthest_from(uint64_t attempt, const Directory &directory, const Layout &layout) const;
 	// by attempt, the farthest step done that a record of a node of the last stage said (those with one): what top
 	// reads; raised by record_in, never lowered
 	std::map<uint64_t, int32_t> last_stage_done;

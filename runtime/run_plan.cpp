@@ -83,9 +83,9 @@ RunPlan read_plan(const std::string &path)
 			in.clear();	// nothing after the bandwidth, as it must be
 		} else if (k == "core") {
 			std::string more;
-			if (!(in >> p.dev.core.in >> p.dev.core.out >> p.dev.core.per_s) || in >> more)
-				throw std::runtime_error(std::format("plan {}: core <in ns> <out ns> <per_s ns>: {}", path, line));
-			in.clear();	// nothing after per_s, as it must be
+			if (!(in >> p.dev.core.in >> p.dev.core.out >> p.dev.core.instruction_ps >> p.dev.core.message_instructions) || in >> more)
+				throw std::runtime_error(std::format("plan {}: core <in ns> <out ns> <instruction ps> <message instructions>: {}", path, line));
+			in.clear();	// nothing after message_instructions, as it must be
 		} else if (k == "cache_kib") {
 			double kib = 0;
 			in >> kib;
@@ -160,7 +160,7 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("plan {}: storage_mbs and storage_ms 0 or more", path));
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
 		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
-	p.layout = ring_layout(G, P, N, store);
+	p.layout = block_layout(G, P, N, store);
 	if (!(link_up_mbit > 0) || !(link_down_mbit > 0))
 		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));
 	if (!(link_delay_ms >= 0) || !(link_jitter_ms >= 0) || !(link_loss >= 0 && link_loss < 1))

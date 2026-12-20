@@ -13,7 +13,9 @@
 //                                                   the model on that layout as the simulator takes it (simulate
 //                                                   --profile): by stage a decode step's time and its all-reduces;
 //                                                   what a stage hands on, the handoff, the head, a KV cache, a shard's
-//                                                   load and fetch, the tables' rows
+//                                                   load and fetch, the tables' rows (not the protocol's work an input,
+//                                                   work_*: the simulation counts that on the layout, simulate
+//                                                   --protocol-cost, and its profile takes it too)
 //   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
 //                                                   --layout gives it: one line a stage, then one of the layout (what
@@ -232,7 +234,7 @@ try {
 			if (eq == std::string::npos || !set_setting(set, kv.substr(0, eq), kv.substr(eq + 1)))
 				throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
 		}
-		auto layout = [&](int G_, int P_) { return ring_layout(G_, P_, G_ * P_, store); };
+		auto layout = [&](int G_, int P_) { return block_layout(G_, P_, G_ * P_, store); };
 		device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
 		dev.memory = memory;
 		dev.sock = sock;

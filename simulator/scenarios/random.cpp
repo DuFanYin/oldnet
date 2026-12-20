@@ -123,7 +123,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 
 	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, whichever
 	// `unknown` more nodes go
-	const Layout layout = ring_layout(o.G, o.P, N, o.store);
+	const Layout layout = block_layout(o.G, o.P, N, o.store);
 	std::set<int> dead;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {

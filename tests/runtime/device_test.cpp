@@ -111,6 +111,37 @@ TEST(core_time)
 	CHECK(cb.counts.core_in == 6 && cb.counts.core_out == 1);
 }
 
+// The protocol's own work (device.h): charged by the instructions the loop's thread retires in each event, at the
+// device's instruction_ps: what the event did before a datagram it sends goes on the core before the datagram's out, the
+// rest once the event is over
+TEST(core_work)
+{
+	CHECK(thread_counters().counts_instructions());
+	Loop loop;
+	HostDevice c(loop, CoreCosts{ 0, 1000000, 2000, 0 });	// 2 ns an instruction, 1 ms a datagram out
+	auto retire = [](uint64_t n) {	// this thread retiring n instructions (and up to some thousands more)
+		volatile uint64_t x = 0;
+		const uint64_t end = thread_instructions() + n;
+		while (thread_instructions() < end)
+			for (int i = 0; i < 1000; i++)
+				x = x + i;
+	};
+	uint64_t start = 0, sent = 0, before = 0, work_at_send = 0;
+	c.run([&] {
+		start = c.time();
+		retire(1000000);
+		before = c.counts.core_work_ns;		// nothing charged yet
+		sent = c.sent();
+		work_at_send = c.counts.core_work_ns;
+		retire(500000);
+	});
+	CHECK(before == 0 && work_at_send >= 2000000 && work_at_send < 2200000);
+	CHECK(sent == start + work_at_send + 1000000);			// the work before it, then its out
+	const uint64_t rest = c.counts.core_work_ns - work_at_send;
+	CHECK(rest >= 1000000 && rest < 1100000 && c.free_at() == sent + rest);	// the rest, at the event's end
+	CHECK(c.counts.core_work_ns == 2 * c.counts.core_instructions && c.counts.core_out == 1);
+}
+
 // The loop behind the core (HostDevice::left_late): each datagram late by its own span, the time behind their union. A
 // burst that left late together counts its span once; a span apart from the one before counts whole; one that
 // begins inside the counted time counts only what is past it

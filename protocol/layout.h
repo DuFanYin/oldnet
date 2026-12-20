@@ -74,9 +74,20 @@ struct Layout {
 	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
 };
 
-// G stages of P shards, N nodes (node n's home shard is n mod S), each storing c shards: its home shard and the c - 1
-// after it (in shard order, round)
-Layout ring_layout(int G, int P, int N, int c);
+// The target layout: the model in 20 stages of 16 shards (320), each shard on two nodes and one node more for the
+// coordinator's role (641 nodes), each node storing five shards; a simulation and the odds take it unless told otherwise
+struct TargetLayout {
+	static constexpr int G = 20, P = 16, replication = 2, spares = 1, store = 5;
+};
+
+// The blocks of homes the nodes' storage holds: the S homes in ceil(S / c) blocks of consecutive homes, as even as can be,
+// c at most each. Block b is homes [starts[b], starts[b + 1]): the vector has one more entry than there are blocks.
+// Blocks, not each node its home and the c - 1 after it: when many nodes fail at once, the shards' sets of storers do
+// not overlap, so fewer kill sets take all of one (the odds a layout survives: experiments/predict/survival_odds.cpp)
+std::vector<int> block_starts(int S, int c);
+
+// G stages of P shards, N nodes (node n's home shard is n mod S), each storing the shards of its home's block (at most c)
+Layout block_layout(int G, int P, int N, int c);
 
 // The nodes that hold the tables stage g reads (Layout::holds_tables) in the order node n asks them for rows
 // (runtime/node/rows.h): round from n's place

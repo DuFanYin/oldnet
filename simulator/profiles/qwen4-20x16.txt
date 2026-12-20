@@ -81,3 +81,9 @@ rows_embd 1
 row_embd_bytes 2176
 rows_ple 1
 row_ple_bytes 1152
+# the protocol's work an input on this layout, instructions (not the model's: simulate --protocol-cost counted them on
+# this profile, with a quarter of the nodes killed and with none, the larger of the two)
+work_message 10100
+work_tick 387000
+work_wake 2600
+work_call 217000

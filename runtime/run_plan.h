@@ -30,7 +30,8 @@ struct RunPlan {
 	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/settings.h)
 	int threads = 1;			// threads <n>: a node's compute threads
 	// the device each node emulates (device/spec.h): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib <n> a core's
-	// cache, core <in> <out> <per_s> its core's high work in ns (both with a pad line), memory <MiB> and socket_max
+	// cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work (device/core.h, CoreCosts;
+	// both with a pad line), memory <MiB> and socket_max
 	// <rmem> <wmem> (a plan whose budget asks more is refused before anything starts), storage_mbs <x>, storage_ms <x>
 	device::DeviceSpec dev;
 	// products <cols> <n_used> <ns> and product lines, ops <cols> <over> <sw> and op lines: the host's costs, made

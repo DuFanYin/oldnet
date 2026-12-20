@@ -47,7 +47,6 @@ struct Machine {
 	device::CoreTimeline core;
 	std::deque<Pending> for_core;
 	bool core_turn = false;
-	uint64_t ticked = 0;
 	std::function<void(int, protocol::Msg &&)> take_message;	// the cluster's
 	device::StorageTimeline storage;
 
@@ -65,6 +64,40 @@ struct Machine {
 	void core_anew();
 	void drain_core();
 
+	// The protocol's own work on this device, its node's and its coordinators', when World::counters counts it: from each
+	// input to the protocol until it returns, by its kind (a message, a tick, a wake, a call: the compute's and the
+	// storage's answers), but what the protocol asks of the simulation meanwhile (sending, the compute side, the storage,
+	// the log), which is charged its own way. InProtocol around the protocol's code, Outside around the simulation's it
+	// calls.
+	struct Work {
+		uint64_t instructions = 0, cycles = 0, inputs = 0;
+	};
+	Work work[4];		// by Input
+	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
+	uint64_t charge_work(uint64_t instructions)	// ... charged now: when it is done
+	{
+		const uint64_t ns = w.host.work_ns(instructions);
+		charged_work += ns;
+		return charge(ns);
+	}
+	class InProtocol {
+	public:
+		InProtocol(Machine &m, Input kind);
+		~InProtocol();
+
+	private:
+		Machine &m;
+		Input kind;
+	};
+	class Outside {
+	public:
+		explicit Outside(Machine &m);
+		~Outside();
+
+	private:
+		Machine &m;
+	};
+
 	// its events (World's queue)
 	void on_call(uint64_t at_life, uint32_t slot);
 	void on_core_turn(uint64_t at_life);
@@ -74,6 +107,10 @@ struct Machine {
 
 private:
 	void run(Pending &&p);
+	device::ThreadCounters::Reading mark;	// the counters when the protocol's work was last counted to
+	Input counting = Input::call;		// the input whose work is being counted
+	int inside = 0, outside = 0;		// InProtocol and Outside open
+	void count_to();			// its work since mark, to the input's
 };
 
 }	// namespace simulator

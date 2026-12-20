@@ -30,7 +30,8 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		{ "kv_cache_attn_mb", &m.kv_cache_attn_mb }, { "kv_cache_pos", &m.kv_cache_pos },
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
-		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes } };
+		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
+		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_wake", &m.work.wake }, { "work_call", &m.work.call } };
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
 		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple } };
 	std::string line;
@@ -136,16 +137,16 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--late-cb") o.host.bugs.forgotten_answer = num();
 		else if (a == "--mem-mb") o.host.device.memory = (uint64_t)(num() * 1048576);
 		else if (a == "--mem-gbs") o.host.device.gbs = num();
-		else if (a == "--core-ns") {	// the device's one core: in,out,per_s (SimulationConfig::device)
+		else if (a == "--core") {	// the device's one core (SimulationConfig::device, CoreCosts)
 			const std::string v = i + 1 < args.size() ? args[++i] : "";
 			CoreCosts &c = o.host.device.core;
-			unsigned long long in, out, per_s;
+			unsigned long long in, out, ps, message;
 			int end = -1;
-			if (sscanf(v.c_str(), "%llu,%llu,%llu%n", &in, &out, &per_s, &end) != 3 || end != (int)v.size()) {
-				std::println(stderr, "--core-ns {}: not in,out,per_s, ns of the device, 0 or more", v);
+			if (sscanf(v.c_str(), "%llu,%llu,%llu,%llu%n", &in, &out, &ps, &message, &end) != 4 || end != (int)v.size()) {
+				std::println(stderr, "--core {}: not in,out,instruction_ps,message_instructions (ns, ns, ps, instructions), 0 or more", v);
 				return false;
 			}
-			c = { in, out, per_s };
+			c = { in, out, ps, message };
 		}
 		else if (a == "--tiny-kv-caches") o.host.model.tiny = true;
 		else if (a == "--cold") o.host.model.warm = false;
@@ -159,6 +160,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--verbose") o.verbose = true;
 		else if (a == "--no-checks") o.checks = false;
+		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--trace" && i + 1 < args.size()) o.trace = args[++i];
 		else if (a == "--oracle") o.oracle = true;
 		else if (a == "--no-oracle") o.oracle = false;
@@ -192,8 +194,8 @@ std::string describe(const SimulateOptions &o)
 	const SimulationConfig d{};
 	std::string core;
 	const CoreCosts &c = o.host.device.core, &dc = d.device.core;
-	if (c.in != dc.in || c.out != dc.out || c.per_s != dc.per_s)
-		core = std::format(" core-ns {},{},{}", c.in, c.out, c.per_s);
+	if (c.in != dc.in || c.out != dc.out || c.instruction_ps != dc.instruction_ps || c.message_instructions != dc.message_instructions)
+		core = std::format(" core {},{},{},{}", c.in, c.out, c.instruction_ps, c.message_instructions);
 	const NetConfig dn{};
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)

@@ -100,7 +100,7 @@ void Machine::on_core_turn(uint64_t at_life)
 	drain_core();
 }
 
-// a tick in its turn of the core, charged the node's life since the last (two ticks at most: none while stopped)
+// a tick in its turn of the core (none while stopped)
 void Machine::on_tick(uint64_t at_life)
 {
 	if (life != at_life || power == Power::off)
@@ -127,21 +127,62 @@ void Machine::run(Pending &&p)
 		take_message(p.to, std::move(p.m));
 		break;
 	case Input::tick: {
-		const uint64_t lived = std::min(w.now - ticked, 2 * protocol->tick_ns());
-		charge(w.host.device.core.per_s * lived / 1000000000ULL);
-		ticked = w.now;
+		charge_work(w.host.model.work.tick);
 		w.mix(0x7c ^ (uint64_t)id);
+		InProtocol in(*this, Input::tick);
 		protocol->tick(w.now);
 		roles->tick(w.now);
 		break;
 	}
-	case Input::wake:
+	case Input::wake: {	// at a decision's time a tick, counted as one; else the link up's queue going on
+		const bool ticks = protocol->ticks_when_woken(w.now);
+		charge_work(ticks ? w.host.model.work.tick : w.host.model.work.wake);
+		InProtocol in(*this, ticks ? Input::tick : Input::wake);
 		protocol->woken(w.now);
 		break;
-	case Input::call:
+	}
+	case Input::call: {
+		charge_work(w.host.model.work.call);
+		InProtocol in(*this, Input::call);
 		p.fn();
 		break;
 	}
+	}
+}
+
+void Machine::count_to()
+{
+	const device::ThreadCounters::Reading r = w.counters->read();
+	Work &k = work[(size_t)counting];
+	k.instructions += r.instructions - mark.instructions;
+	k.cycles += r.cycles - mark.cycles;
+}
+
+Machine::InProtocol::InProtocol(Machine &m_, Input kind_) : m(m_), kind(kind_)
+{
+	if (!m.w.counters || m.inside++ > 0)
+		return;
+	m.counting = kind;
+	m.work[(size_t)kind].inputs++;
+	m.mark = m.w.counters->read();
+}
+
+Machine::InProtocol::~InProtocol()
+{
+	if (m.w.counters && --m.inside == 0)
+		m.count_to();
+}
+
+Machine::Outside::Outside(Machine &m_) : m(m_)
+{
+	if (m.w.counters && m.inside > 0 && m.outside++ == 0)
+		m.count_to();
+}
+
+Machine::Outside::~Outside()
+{
+	if (m.w.counters && m.inside > 0 && --m.outside == 0)
+		m.mark = m.w.counters->read();
 }
 
 uint64_t Machine::sends(size_t n)
@@ -160,7 +201,6 @@ void Machine::core_anew()
 	core = CoreTimeline{};
 	for_core.clear();
 	core_turn = false;
-	ticked = w.now;
 }
 
 }	// namespace simulator

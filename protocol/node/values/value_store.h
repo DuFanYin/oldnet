@@ -47,6 +47,9 @@ struct HeldToken {
 
 class ValueStore {
 public:
+	// how often a value went out or another was kept in its place: what was true of the values kept is true still while
+	// this is unchanged
+	uint64_t outs() const { return outs_; }
 	// ---- what is here whole: the values, by step and of a step by name, each as long as Retain says (docs/protocol.md,
 	// "Retain"), a sum standing for its partial sums; and the tokens, for the whole request
 
@@ -191,6 +194,16 @@ private:
 						// are kept by)
 	std::map<std::pair<uint8_t, int32_t>, size_t> made_of_;	// made_of
 	uint64_t instances = 0;		// the instances kept so far (Value::instance)
+	uint64_t outs_ = 0;		// (outs)
+	// drop_outside_retention's last walk, by what it walked, and the least step of a value kept since (put): every
+	// value it left would stay again while these are as they were and none kept since is of a step it walks (a value
+	// made here since only stays longer: made_here)
+	struct RetentionWalk {
+		int32_t low_watermark = 0, done = 0, M = 0, shard = 0;
+		bool operator==(const RetentionWalk &) const = default;
+	};
+	std::optional<RetentionWalk> walked;
+	int32_t least_kept_since = INT32_MAX;
 
 	Value &held(const ValueName &n) { return const_cast<Value &>(at(n)); }	// value n, which it has, to change
 	// every value goes in and out through these, which count it (count, bytes_, made_of_), say it of the values

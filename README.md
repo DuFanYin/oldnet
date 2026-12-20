@@ -7,7 +7,7 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 ## The two questions
 
 1. **How fast can one request go?** The model is cut into 320 shards: 20 stages of two consecutive layers, each split 16 ways. With five shards stored on each node, which surviving many failures takes, 20 × 16 is the fastest layout that fits a node's 200 MiB, at about 6.1 s a token on the wide-area network by its cost rule (`model-info --layouts`; [compute.md](docs/compute.md#the-budgets-of-four-layouts)). Its measured speed comes with the final measurements. On a rack's network (2 ms between nodes), 224 nodes, 14 stages of 16, generated a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model ([why 224](docs/results/fewest-nodes.md#why-224)).
-2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more: at 320k + 1 nodes, k copies of the model and the node that takes the client's role. The odds of surviving a given fraction killed at once are computed exactly, as a curve: with five shards stored on each node, 641 nodes survive 46% of them killed at once, drawn at random, with 90% odds, and 1601 nodes 73% ([surviving-kills.md](docs/results/surviving-kills.md), `survival-odds`). On the rack's network, with 512 nodes of 14 × 16 we killed 25%, 50% and 55% of them at once and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25%.
+2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more: at 320k + 1 nodes, k copies of the model and the node that takes the client's role. The probability that the request still finishes when a fraction of the nodes is killed at once is computed exactly, as a curve. With five shards stored on each node: of 1601 nodes, three quarters killed at once, drawn at random, the request still finishes bit for bit with probability 95.6%, and with half of them killed it fails about once in 630,000 tries; 641 nodes need 321 of them, and with half killed (320, as many as can be) the request still finishes with probability 94.4%. For it to finish with probability 99%, at most 70.6% of 1601 nodes may be killed at random, and 42.0% of 641 ([surviving-kills.md](docs/results/surviving-kills.md), `survival-odds`). On the rack's network, with 512 nodes of 14 × 16 we killed 25%, 50% and 55% of them at once and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25%.
 
 ## How it works
 
@@ -118,7 +118,7 @@ Runs of the system ([experiments.md](docs/experiments.md)):
 ```bash
 docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
 docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --fault kill:1@2
-docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240 --n-gen 32
+docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 5 --nodes 641 --n-gen 32
 ```
 
 Checks:

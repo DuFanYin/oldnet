@@ -12,6 +12,7 @@ Receiving::PieceCame Receiving::piece(const ValueName &n, Msg &m, const ReturnPa
 {
 	const bool bulk = ValueRoles::bulk(n);
 	auto [it, fresh] = incoming_.try_emplace(n);
+	adds += fresh;
 	IncomingValue *k = &it->second;
 	if (bulk && !k->from.empty() && !k->came_from(m.h.src))
 		return { PieceCame::Outcome::other_copy };
@@ -71,11 +72,19 @@ void Receiving::drop_values()
 
 void Receiving::drop_behind(int32_t done, const ValueRoles &r)
 {
+	const Looked now{ done, r.shard(), adds };
+	if (behind_looked == now)	// nothing goes that did not go when it last looked
+		return;
+	behind_looked = now;
 	std::erase_if(incoming_, [&](const auto &e) { return e.first.kind != v_checkpoint && r.behind_kv_cache(e.first, done); });
 }
 
 void Receiving::drop_head_inputs(int32_t last_stage_progress, const ValueRoles &r)
 {
+	const Looked now{ last_stage_progress, r.shard(), adds };
+	if (head_looked == now)
+		return;
+	head_looked = now;
 	std::erase_if(incoming_, [&](const auto &e) { return r.head_input(e.first) && r.head_past(e.first, last_stage_progress); });
 }
 

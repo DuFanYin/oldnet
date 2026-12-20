@@ -283,7 +283,6 @@ try {
 			tick_waits = true;
 			dev.run([&] {
 				tick_waits = false;
-				dev.ticked(protocol->tick_ns());
 				tick();
 			});
 		}

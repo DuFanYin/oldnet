@@ -64,8 +64,18 @@ public:
 	// was replaced (nothing said of it until it tells again); node x's record of request_id taken
 	const RecordsForPushing &records_for_pushing(uint32_t request_id) const;
 	void tells(const RequestDelivery &d);
-	void kv_cache_changed(uint32_t request_id) { records_for_pushing_[request_id].own = 0; }
-	void record_in(uint32_t request_id, int x, int32_t for_pushing) { records_for_pushing_[request_id].others[x] = for_pushing; }
+	void kv_cache_changed(uint32_t request_id)
+	{
+		RecordsForPushing &r = records_for_pushing_[request_id];
+		r.own = 0;
+		r.changes++;
+	}
+	void record_in(uint32_t request_id, int x, int32_t for_pushing)
+	{
+		RecordsForPushing &r = records_for_pushing_[request_id];
+		r.others[x] = for_pushing;
+		r.changes++;
+	}
 
 	// A request's life, as the loop tells it: over (pushing to the late ends); gone from this node
 	void request_over(uint32_t request_id);
@@ -73,6 +83,7 @@ public:
 	{
 		late.erase(request_id);
 		records_for_pushing_.erase(request_id);
+		groups_memo.erase(request_id);
 	}
 	// the requests it keeps something of (to whom it pushes late, what was said for pushing), each one the node's
 	// (NodeChecks)
@@ -120,6 +131,7 @@ private:
 	const std::map<uint32_t, RequestDelivery> &requests;	// the node's: a question is of one of them, by its id
 	std::map<uint32_t, LateReceivers> late;	// of each request: to whom it pushes late
 	std::map<uint32_t, RecordsForPushing> records_for_pushing_;	// ... what the nodes said for pushing
+	mutable std::map<uint32_t, GroupsMemo> groups_memo;	// ... its groups, as worked out last (TensorParallelGroups)
 };
 
 }	// namespace protocol

@@ -236,7 +236,7 @@ std::string CpuPad::use(const OpCosts &table, int cols)
 	marks();
 	if (!on())
 		return "";
-	if (thread_instructions_fd() < 0)
+	if (!thread_counters().counts_instructions())
 		return "the host counts no instructions of this thread (kernel.perf_event_paranoid above 2), by which the ops "
 		       "are charged";
 	if (table.cols < cols)

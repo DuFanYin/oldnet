@@ -67,6 +67,7 @@ void SimulatedCluster::start_node(int n)
 	});
 	nd.roles->simulation = &coordinator_simulation;
 	nd.roles->ending = [this, n](const Coordinator &c) {
+		Machine::Outside o(nodes[(size_t)n]);	// the simulation's: the oracle's verdicts
 		recomputations_begun(n, c);
 		recomputations_told.erase({ n, c.request_id });
 		CoordinatorTally &t = ended_coordinators[c.request_id];
@@ -294,6 +295,7 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 	const int from = m.h.src;
 	SimulatedNode &nd = nodes[(size_t)layout.device_of(to)];
 	nd.charge(host.device.core.in);
+	nd.charge_work(host.model.work.message);
 	if (m.h.type == MsgKind::relay && relay_header(m.h).carried.port) {	// the requester's address it passes on
 		const int c = relayed_from(m);
 		if (net.is_endpoint(c) && layout.is_requester(c))
@@ -301,6 +303,7 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 	}
 	tally(m);
 	mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ std::to_underlying(m.h.type));
+	Machine::InProtocol in(nd, Machine::Input::message);
 	if (layout.is_coordinator(to)) {
 		nd.roles->message(now, std::move(m));
 		return;
@@ -316,10 +319,15 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 			assign = &inner;
 			by = inner.h.src;
 		}
-		watcher->assigning(to, assign);
+		{
+			Machine::Outside o(nd);	// the oracle's
+			watcher->assigning(to, assign);
+		}
 		nd.protocol->message(now, std::move(m));
-		if (nd.protocol->assignment().shard() != was_on)
+		if (nd.protocol->assignment().shard() != was_on) {
+			Machine::Outside o(nd);
 			watcher->assigned(to, was_on, by);
+		}
 		return;
 	}
 	nd.protocol->message(now, std::move(m));
@@ -341,13 +349,33 @@ void SimulatedCluster::sent(int id, int from, int to, Msg &&m, bool reliable)
 		nodes[(size_t)id].later_for(t - now, [this, from, to, reliable, m = std::move(m)]() mutable { net.send(from, to, std::move(m), reliable); });
 }
 
-void SimulatedCluster::NodeIo::send(int to, Msg &&m) { sim.sent(id, id, to, std::move(m), true); }
-void SimulatedCluster::NodeIo::datagram(int to, Msg &&m) { sim.sent(id, id, to, std::move(m), false); }
-void SimulatedCluster::CoordinatorIo::send(int to, Msg &&m) { sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), true); }
-void SimulatedCluster::CoordinatorIo::datagram(int to, Msg &&m) { sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), false); }
+void SimulatedCluster::NodeIo::send(int to, Msg &&m)
+{
+	Machine::Outside o(sim.nodes[(size_t)id]);
+	sim.sent(id, id, to, std::move(m), true);
+}
+
+void SimulatedCluster::NodeIo::datagram(int to, Msg &&m)
+{
+	Machine::Outside o(sim.nodes[(size_t)id]);
+	sim.sent(id, id, to, std::move(m), false);
+}
+
+void SimulatedCluster::CoordinatorIo::send(int to, Msg &&m)
+{
+	Machine::Outside o(sim.nodes[(size_t)id]);
+	sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), true);
+}
+
+void SimulatedCluster::CoordinatorIo::datagram(int to, Msg &&m)
+{
+	Machine::Outside o(sim.nodes[(size_t)id]);
+	sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m), false);
+}
 
 void SimulatedCluster::NodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
 {
+	Machine::Outside o(sim.nodes[(size_t)id]);
 	const uint64_t t = sim.nodes[(size_t)id].sends(ms.size());
 	if (t <= sim.now)
 		sim.net.send_datagrams(id, to, std::move(ms));

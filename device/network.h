@@ -108,7 +108,7 @@ inline double allreduce_ms(const NetworkSpec &net, const Delivery &d, int P, siz
 {
 	const AllreduceLoad l = allreduce_load(net, d, P, bytes, slices, own, handoff);
 	const double link_ms = std::max(l.up / net.up_mbit, l.down / net.down_mbit) * 8 / 1e3;
-	const double core_ms = (l.in * (double)net.core.in + l.out * (double)net.core.out) / 1e6;
+	const double core_ms = (l.in * (double)net.core.message_in() + l.out * (double)net.core.out) / 1e6;
 	return std::max(link_ms, core_ms) + l.rounds * net.delay_ms;
 }
 

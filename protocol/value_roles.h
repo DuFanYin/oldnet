@@ -10,6 +10,7 @@
 #pragma once
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "protocol/layout.h"
@@ -25,6 +26,7 @@ struct Settings;
 class ValueRoles {
 public:
 	ValueRoles(const Layout &layout, int32_t here) : layout(layout), here(here) {}
+	int32_t shard() const { return here; }
 
 	// ---- what it is of
 
@@ -143,8 +145,12 @@ public:
 
 	// ---- who makes it
 
-	// the nodes on shard q make values of that name
+	// the nodes on shard q make values of that name: q is one of making_shards(n)
 	bool makes(int32_t q, const ValueName &n) const;
+	// the layout's shards whose nodes make values of that name, [first, last): one shard (a partial sum: its own; a
+	// slice of a sum: the shard of the slice's rank on the stage that adds it), or a stage's (what it hands on; a
+	// token: the last stage's); none (an empty range) for any other value, or a name of no shard of the layout
+	std::pair<int32_t, int32_t> making_shards(const ValueName &n) const;
 	// the stage whose having done step n.step shows that n is made (-1: none)
 	int32_t made_stage(const ValueName &n) const;
 	// a value n's makers make only after n, so that it shows n made: of a slice of a shard's partial sum, the slice of

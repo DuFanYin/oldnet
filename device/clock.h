@@ -21,43 +21,73 @@ inline uint64_t thread_cpu_ns()
 	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
-// The calling thread's counter of the instructions it retires in user mode (the host's, opened at its first use,
-// closed when the thread ends); -1 if the host gives none (kernel.perf_event_paranoid above 2 and no CAP_PERFMON)
-inline int thread_instructions_fd()
-{
+// The calling thread's instructions and cycles retired in user mode, from the host's counters (perf_event_open, opened
+// at the thread's first use, closed when it ends), each read by a system call: read in user mode instead (rdpmc), the
+// same op counted tens of instructions more now and then, more as the host was busier, which the counts are meant not
+// to be. None (0) where the host gives none (kernel.perf_event_paranoid above 2 and no CAP_PERFMON). Unlike CPU time,
+// the instructions are not more when the host is busy (the core's other hardware thread, the memory); the cycles are.
+class ThreadCounters {
+public:
+	struct Reading {
+		uint64_t instructions = 0, cycles = 0;
+	};
+	ThreadCounters()
+	{
+		instr.open(PERF_COUNT_HW_INSTRUCTIONS);
+		cyc.open(PERF_COUNT_HW_CPU_CYCLES);
+	}
+	~ThreadCounters()
+	{
+		instr.close();
+		cyc.close();
+	}
+	ThreadCounters(const ThreadCounters &) = delete;
+	ThreadCounters &operator=(const ThreadCounters &) = delete;
+	bool on() const { return instr.fd >= 0 && cyc.fd >= 0; }
+	bool counts_instructions() const { return instr.fd >= 0; }
+	Reading read() const { return { instr.read(), cyc.read() }; }
+	uint64_t instructions() const { return instr.read(); }
+
+private:
 	struct Counter {
 		int fd = -1;
-		Counter()
+		void open(uint64_t config)
 		{
 			perf_event_attr a;
 			memset(&a, 0, sizeof(a));
 			a.size = sizeof(a);
 			a.type = PERF_TYPE_HARDWARE;
-			a.config = PERF_COUNT_HW_INSTRUCTIONS;
+			a.config = config;
 			a.exclude_kernel = 1;
 			a.exclude_hv = 1;
 			fd = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
 		}
-		~Counter()
+		void close()
 		{
 			if (fd >= 0)
-				close(fd);
+				::close(fd);
+			fd = -1;
+		}
+		uint64_t read() const
+		{
+			uint64_t n = 0;
+			if (fd < 0 || ::read(fd, &n, sizeof(n)) != (ssize_t)sizeof(n))
+				return 0;
+			return n;
 		}
 	};
-	thread_local Counter c;
-	return c.fd;
+	Counter instr, cyc;
+};
+
+// the calling thread's counters
+inline const ThreadCounters &thread_counters()
+{
+	thread_local ThreadCounters c;
+	return c;
 }
 
-// Instructions the calling thread retired in user mode so far: unlike its CPU time, not more when the host is busy
-// (the core's other hardware thread, the memory). 0 if the host gives no counter (thread_instructions_fd)
-inline uint64_t thread_instructions()
-{
-	const int fd = thread_instructions_fd();
-	uint64_t n = 0;
-	if (fd < 0 || read(fd, &n, sizeof(n)) != (ssize_t)sizeof(n))
-		return 0;
-	return n;
-}
+// Instructions the calling thread retired in user mode so far (ThreadCounters); 0 if the host gives no counter
+inline uint64_t thread_instructions() { return thread_counters().instructions(); }
 
 // CLOCK_MONOTONIC, ns: the host's, shared by all processes of the host
 inline uint64_t host_ns()

@@ -135,7 +135,7 @@ TEST(oracle_times)
 		const double step_values = per_stage * (values + sizeof(MsgHeader)), piece = sim->link.datagram_max + sizeof(MsgHeader);
 		auto trip = [&](double mbit) {
 			const double up = mbit * 1e6;
-			const uint64_t cores = sim->host.device.core.out + sim->host.device.core.in;
+			const uint64_t cores = sim->host.device.core.out + sim->host.message_in_ns();
 			auto cross = [&](double b) { return s_ns((o.net.delay_ms + 2 * o.net.jitter_ms) / 1e3 + (b / up + b / down)) + cores; };
 			Link l = sim->link;
 			l.up_mbit = mbit;

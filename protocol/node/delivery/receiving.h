@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 
 #include "protocol/completed_checkpoint.h"
 #include "protocol/link.h"
@@ -136,6 +137,11 @@ public:
 
 private:
 	std::map<ValueName, IncomingValue> incoming_;	// by name: what came of each value coming in pieces
+	// drop_behind and drop_head_inputs drop nothing more while what they look at is as it was: the step, the shard, and
+	// the values come in since (adds)
+	using Looked = std::tuple<int32_t, int32_t, uint64_t>;
+	uint64_t adds = 0;
+	std::optional<Looked> behind_looked, head_looked;
 	std::map<ValueName, PiecePull> pulls;		// ... the pull of its pieces
 	std::map<ValueName, int> asked_of_;		// ... of a group, the node asked for it in this wait
 	std::map<ValueName, uint64_t> last_in_;		// ... of a group, when something of it last came

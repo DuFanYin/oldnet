@@ -43,10 +43,21 @@ inline std::vector<char> bytes(uint64_t h, size_t n)
 	memcpy(d.data(), &h, 8);
 	return d;
 }
+// the 8 bytes at offset i of a value whose first k bytes are h's first k (k at most 8), the rest zeros: what
+// digest_words reads of it without making it. The last word it reads may begin inside h (a value of 9 to 15 bytes)
+inline uint64_t word_of(uint64_t h, size_t k, size_t i)
+{
+	unsigned char b[16] = {};
+	memcpy(b, &h, k < 8 ? k : 8);
+	uint64_t x = 0;
+	if (i < 8)
+		memcpy(&x, b + i, 8);
+	return x;
+}
 // the digest of bytes(h, n), without making them
 inline uint64_t digest_of_bytes(uint64_t h, size_t n)
 {
-	return digest_words(n < 8 ? 8 : n, [h](size_t i) { return i == 0 ? h : 0; });
+	return digest_words(n < 8 ? 8 : n, [h](size_t i) { return word_of(h, 8, i); });
 }
 
 inline uint64_t kv_cache0(int shard, uint32_t request_id) { return mix64(mix64(0x5ea7, (uint64_t)shard), request_id); }
@@ -88,7 +99,8 @@ inline std::vector<char> partial_value(uint64_t h, size_t n, size_t own, int P)
 inline uint64_t digest_of_slice(uint64_t h, size_t n, int s, int P)
 {
 	const protocol::ByteRange sl = protocol::slice_of(n, s, P);
-	return digest_words(sl.size, [h, s](size_t i) { return i == 0 ? mix64(h, (uint64_t)s) : 0; });
+	const uint64_t x = mix64(h, (uint64_t)s);
+	return digest_words(sl.size, [x, k = sl.size](size_t i) { return word_of(x, k, i); });
 }
 // what slice s of the sum says, of that slice (n bytes) of each partial sum in rank order
 inline uint64_t slice_sum(const std::vector<const char *> &slices, size_t n)

@@ -254,7 +254,7 @@ try {
 		set.n_ctx = n_ctx;
 		Link link;	// the device's core, as a run's plan gives it (runtime/run_plan.h)
 		link.core = dev.core;
-		const Budget b = layout_budget(g, ring_layout(G, P, G * P, 1), link, set,
+		const Budget b = layout_budget(g, block_layout(G, P, G * P, 1), link, set,
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), dev);
 		spec = shard_spec(b.stages, P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {

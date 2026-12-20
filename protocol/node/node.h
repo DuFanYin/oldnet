@@ -59,7 +59,7 @@ public:
 		  computing(assignment_.context(), link, cmp, counts_, log, actions_, [this] { measure(); }),
 		  coordinator_role(assignment_.context(), assignment_),
 		  giving(assignment_.context(), counts_, transport, checkpoints_),
-		  pull_serving{ assignment_.context(), link, counts_, transport, own_record_, pushing_, giving },
+		  pull_serving{ assignment_.context(), link, counts_, transport, own_record_, pushing_, giving, computing.allreduce_forms() },
 		  checkpoint_copies{ assignment_.context(), counts_, transport, checkpoints_ },
 		  bulk_pulling{ assignment_.context(), counts_, transport, checkpoints_, down, pushing_ }, bulk_pacing(bulk_pulling, link),
 		  pull_timing_{ assignment_.context(), pushing_ },
@@ -75,6 +75,8 @@ public:
 	void tick(uint64_t t);			// at least every tick_ns()
 	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 	void woken(uint64_t t);		// asked for (NodeNetwork::wake_at): its link up free, as it reckons, or a decision's time come
+	// ... and at t it is a decision's time: woken, it ticks (else what waits for its link up goes on)
+	bool ticks_when_woken(uint64_t t) const { return clock_.started() && clock_.wakes_for_due(t); }
 	// own: the partial sum's first bytes that are this node's own, which the all-reduce's value takes as they are, in
 	// rank order (a node's share of a value put together; the head's best token, whose best is taken: all of it);
 	// the rest is added word by word, and only that goes in slices. Of the handoff (handoff_allreduce) on a stage that

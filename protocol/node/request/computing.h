@@ -36,6 +36,7 @@ AllreduceAt next_allreduce(const NodeRequest &c, const ValueRoles &r);
 // at its most (Node::measure) is measured through `measure`, which reads every request.
 class Computing {
 public:
+	const AllreduceForms &allreduce_forms() const { return forms; }	// the form each all-reduce goes in, and its bytes
 	Computing(const NodeContext &node, const Link &link, ComputeSide &cmp, NodeCounts &counts, NodeLog &log, RequestActions &actions,
 		  std::function<void()> measure)
 		: node(node), cmp(cmp), forms(node.layout, link, node.set, cmp), counts(counts), log(log), actions(actions),

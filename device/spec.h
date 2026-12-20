@@ -36,7 +36,8 @@ struct DeviceSpec {
 	size_t cache = 0;		// a core's cache, bytes (model/run/pad.h, DeviceCache)
 	uint64_t memory = 0;		// bytes; 0: not said
 	StorageSpec storage;
-	// its one core's high work, wall ns: the protocol's and the kernel's network work (device/core.h; all 0: not charged)
+	// its one core's high work, wall time: the kernel's network work and the protocol's (device/core.h, CoreCosts; all
+	// 0: not charged)
 	CoreCosts core;
 	SocketLimits sock;		// its sockets' buffers: the budget's must fit them, or the plan is refused
 	bool padded() const { return ops > 0 || sw > 0; }
@@ -48,7 +49,7 @@ struct DeviceSpec {
 // sw), which is the host's to measure.
 inline DeviceSpec duo256m()
 {
-	return { .gbs = 0.5, .cache = 2048 * 1024, .storage = { 20, 0.5 }, .core = { 59047, 25901, 6585120 }, .sock = {} };
+	return { .gbs = 0.5, .cache = 2048 * 1024, .storage = { 20, 0.5 }, .core = { 23926, 10536, 3200, 10100 }, .sock = {} };
 }
 
 }	// namespace device

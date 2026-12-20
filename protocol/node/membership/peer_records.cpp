@@ -19,10 +19,24 @@ bool PeerRecords::done_by(const ValueName &n, uint64_t attempt, const Directory 
 		return false;
 	if (last_stage_progress(attempt) >= n.step)
 		return true;
+	const std::vector<int32_t> &f = farthest_from(attempt, directory, layout);
+	return g < (int32_t)f.size() && f[g] != no_step && f[g] >= n.step;
+}
+
+const std::vector<int32_t> &PeerRecords::farthest_from(uint64_t attempt, const Directory &directory, const Layout &layout) const
+{
+	Farthest &f = farthest;
+	if (f.valid && f.changes == changes_ && f.directory == directory.changes() && f.attempt == attempt)
+		return f.from;
+	f = Farthest{ changes_, directory.changes(), attempt, true, std::vector<int32_t>(layout.G, no_step) };
 	for (const auto &[x, p] : peers)
-		if (p.attempt == attempt && p.done != no_step && p.done >= n.step && directory[x].shard >= 0 && layout.stage(directory[x].shard) >= g)
-			return true;
-	return false;
+		if (p.attempt == attempt && p.done != no_step && directory[x].shard >= 0) {
+			int32_t &s = f.from[layout.stage(directory[x].shard)];
+			s = std::max(s, p.done);
+		}
+	for (int g = layout.G - 2; g >= 0; g--)
+		f.from[g] = std::max(f.from[g], f.from[g + 1]);
+	return f.from;
 }
 
 void PeerRecords::attempt_begins(uint64_t attempt)
@@ -33,6 +47,7 @@ void PeerRecords::attempt_begins(uint64_t attempt)
 
 void PeerRecords::record_in(int x, const PeerStatus &s)
 {
+	changes_++;
 	peers.insert_or_assign(x, s);
 	if (s.last_stage && s.done != no_step) {
 		auto [it, fresh] = last_stage_done.try_emplace(s.attempt, s.done);
@@ -42,6 +57,7 @@ void PeerRecords::record_in(int x, const PeerStatus &s)
 
 void PeerRecords::forget(int x)
 {
+	changes_++;
 	peers.erase(x);
 }
 

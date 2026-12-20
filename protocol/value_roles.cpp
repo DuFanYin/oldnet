@@ -13,21 +13,33 @@ namespace protocol {
 // hands on: the stage's. A token: the last stage's.
 bool ValueRoles::makes(int32_t q, const ValueName &n) const
 {
-	if (q < 0)
-		return false;
+	const auto [first, last] = making_shards(n);
+	return q >= 0 && q >= first && q < last;
+}
+
+std::pair<int32_t, int32_t> ValueRoles::making_shards(const ValueName &n) const
+{
 	switch (n.kind) {
 	case v_partial:
-		return q == n.at;
+		if (n.at >= 0 && n.at < layout.S)
+			return { n.at, n.at + 1 };
+		break;
 	case v_sum:
-		return n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && adding_stage(n) < layout.G &&
-		       q == layout.shard(adding_stage(n), slice_rank(n));
+		if (n.slice >= 1 && n.slice <= layout.P && n.at >= 0 && adding_stage(n) < layout.G) {
+			const int32_t q = layout.shard(adding_stage(n), slice_rank(n));
+			return { q, q + 1 };
+		}
+		break;
 	case v_hidden:
-		return layout.stage(q) == n.at;
+		if (n.at >= 0 && n.at < layout.G)
+			return { n.at * layout.P, (n.at + 1) * layout.P };
+		break;
 	case v_token:
-		return layout.last_stage(q);
+		return { (layout.G - 1) * layout.P, layout.S };
 	default:
-		return false;
+		break;
 	}
+	return { 0, 0 };
 }
 
 // A partial sum: the stage whose all-reduce it is of. A sum: the stage that adds it. What a stage hands on: that stage. A

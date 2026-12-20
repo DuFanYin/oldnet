@@ -49,7 +49,16 @@ std::vector<int> Layout::head_served(int q) const
 	return out;
 }
 
-Layout ring_layout(int G, int P, int N, int c)
+std::vector<int> block_starts(int S, int c)
+{
+	const int B = (S + std::max(c, 1) - 1) / std::max(c, 1);
+	std::vector<int> starts;
+	for (int b = 0; b <= B; b++)
+		starts.push_back(b * S / B);
+	return starts;
+}
+
+Layout block_layout(int G, int P, int N, int c)
 {
 	Layout layout;
 	layout.G = G;
@@ -58,10 +67,17 @@ Layout ring_layout(int G, int P, int N, int c)
 	layout.N = N;
 	layout.store = c;
 	layout.store_cap = c + 2;
+	const std::vector<int> starts = block_starts(layout.S, c);
+	std::vector<int> block_of(layout.S);
+	for (size_t b = 0; b + 1 < starts.size(); b++)
+		for (int h = starts[b]; h < starts[b + 1]; h++)
+			block_of[h] = (int)b;
 	layout.stores.assign(N, {});
-	for (int n = 0; n < N; n++)
-		for (int j = 0; j < std::min(c, layout.S); j++)
-			layout.stores[n].insert((layout.home(n) + j) % layout.S);
+	for (int n = 0; n < N; n++) {
+		const int b = block_of[layout.home(n)];
+		for (int q = starts[b]; q < starts[b + 1]; q++)
+			layout.stores[n].insert(q);
+	}
 	return layout;
 }
 

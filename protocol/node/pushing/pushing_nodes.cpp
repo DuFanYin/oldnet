@@ -101,6 +101,20 @@ int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node)
 	return d.catching.catching_up() && !d.catching.caught_up() ? catching_said : lateness(d.request, node);
 }
 
+TensorParallelGroups::TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link,
+					   GroupsMemo *kept)
+	: d(d), c(d.request), records(records), node(node), datagram_max((size_t)link.datagram_max), now(node.now()),
+	  young(now - c.t_attempt() < records_due_ns(node.set)), memo(kept && !young ? *kept : own)
+{
+	const GroupsMemo::Key key{ now, node.directory.changes(), c.heard.peers.changes(), records.changes, d.transfer.asked_changes(),
+				   c.attempt(), node.shard, node.ready, can_progress_from(c, node.ready), d.catching.catching_up(), true };
+	if (memo.key != key) {
+		memo.key = key;
+		memo.orders.clear();
+		memo.completes.clear();
+	}
+}
+
 int32_t TensorParallelGroups::shard_of(int x) const
 {
 	if (x == node.id)
@@ -108,44 +122,52 @@ int32_t TensorParallelGroups::shard_of(int x) const
 	return node.layout.is_node(x) ? node.directory[x].shard : -1;
 }
 
-// Shard q's nodes that are ready there, in order. A candidate: this node, if it can progress; another, if its record
-// says able to progress and is renewed, or, at an attempt's start before its record of it came, if it is alive.
-// Behind, while one of the candidates is neither: catching up (catching_up), or slower than the least late of those
-// not catching up by more than missing_timeout_ms (lateness, as each said: its compute side's time on a step): what it
-// pushes would come later than its takers wait, whoever took its place.
+std::vector<int> TensorParallelGroups::ready_nodes(int32_t q) const
+{
+	std::vector<int> nodes = node.directory.ready_on(q);
+	if (q == node.shard && node.ready)
+		nodes.insert(std::lower_bound(nodes.begin(), nodes.end(), node.id), node.id);
+	return nodes;
+}
+
+// A candidate: this node, if it can progress; another, if its record says able to progress and is renewed, or, at an
+// attempt's start before its record of it came, if it is alive
+bool TensorParallelGroups::candidate(int y) const
+{
+	if (y == node.id)
+		return can_progress_from(c, node.ready);
+	const PeerStatus *p = record_of(c, y, node);
+	return p ? p->can_progress && now - p->at <= renewed_ns(node.set) : young && node.contacts.alive(y, now);
+}
+
+// Shard q's nodes that are ready there, in order: the candidates, then the rest. Behind, while one of the candidates is
+// neither: catching up (catching_up), or slower than the least late of those not catching up by more than
+// missing_timeout_ms (lateness, as each said: its compute side's time on a step): what it pushes would come later than
+// its takers wait, whoever took its place.
 const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 {
-	auto [it, fresh] = orders.try_emplace(q);
+	auto [it, fresh] = memo.orders.try_emplace(q);
 	Order &o = it->second;
 	if (!fresh)
 		return o;
-	o.nodes = node.directory.ready_on(q);
-	if (q == node.shard && node.ready)
-		o.nodes.insert(std::lower_bound(o.nodes.begin(), o.nodes.end(), node.id), node.id);
-	const uint64_t now = node.now();
-	const bool young = now - c.t_attempt() < records_due_ns(node.set);
-	auto candidate = [&](int y) {
-		if (y == node.id)
-			return can_progress_from(c, node.ready);
-		const PeerStatus *p = record_of(c, y, node);
-		return p ? p->can_progress && now - p->at <= renewed_ns(node.set) : young && node.contacts.alive(y, now);
-	};
+	o.nodes = ready_nodes(q);
 	auto late = [&](int y) -> int64_t {
 		const PeerStatus *p = record_of(c, y, node);
 		return y == node.id ? records.own : p ? records.of(y) : 0;
 	};
 	std::vector<int> rank(o.nodes.size(), 2);	// 0 a candidate not behind, 1 one behind, 2 none
+	std::vector<char> catching(o.nodes.size(), 0);
 	std::optional<int64_t> least;	// of the candidates not catching up: the least late, and so not behind
 	for (size_t k = 0; k < o.nodes.size(); k++)
 		if (candidate(o.nodes[k])) {
 			rank[k] = 0;
 			o.candidates++;
-			if (!catching_up(d, records, o.nodes[k], node))
+			catching[k] = catching_up(d, records, o.nodes[k], node);
+			if (!catching[k])
 				least = std::min(least.value_or(INT64_MAX), late(o.nodes[k]));
 		}
 	for (size_t k = 0; k < o.nodes.size(); k++)
-		if (rank[k] == 0 && least &&
-		    (catching_up(d, records, o.nodes[k], node) || late(o.nodes[k]) > *least + node.set.missing_timeout_ms))
+		if (rank[k] == 0 && least && (catching[k] || late(o.nodes[k]) > *least + node.set.missing_timeout_ms))
 			rank[k] = 1;
 	std::vector<size_t> by(o.nodes.size());
 	for (size_t k = 0; k < by.size(); k++)
@@ -158,13 +180,23 @@ const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 	return o;
 }
 
+// counted, not ordered: whether a node is a candidate does not depend on its being behind
 int TensorParallelGroups::complete(int32_t g)
 {
-	auto [it, fresh] = completes.try_emplace(g, 0);
+	auto [it, fresh] = memo.completes.try_emplace(g, 0);
 	if (fresh) {
 		int m = INT32_MAX;
-		for (int r = 0; r < node.layout.P; r++)
-			m = std::min(m, order(node.layout.shard(g, r)).candidates);
+		for (int r = 0; r < node.layout.P; r++) {
+			const int32_t q = node.layout.shard(g, r);
+			auto o = memo.orders.find(q);
+			int n = 0;
+			if (o != memo.orders.end())
+				n = o->second.candidates;
+			else
+				for (int y : ready_nodes(q))
+					n += candidate(y);
+			m = std::min(m, n);
+		}
 		it->second = m;
 	}
 	return it->second;

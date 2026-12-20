@@ -22,9 +22,9 @@ bool Policies::catch_up_due(const NodeRequest &c) const
 	    !node.clock.reached(c.kv_cache().went_on_at() + ms_ns(node.set.poll_ms)))
 		return false;
 	const uint64_t now = node.now();
-	for (const auto &[x, p] : c.heard.peers.all())
-		if (x != node.id && node.directory[x].shard == node.shard && node.directory[x].ready && node.contacts.alive(x, now) &&
-		    p.attempt == c.attempt() && p.can_progress && p.done > c.kv_cache().done())
+	for (int x : node.directory.nodes_on(node.shard))	// (a node ready is on a shard: none while on none)
+		if (const PeerStatus *p = c.heard.peers.of(x); p && node.directory[x].ready && node.contacts.alive(x, now) &&
+		    p->attempt == c.attempt() && p->can_progress && p->done > c.kv_cache().done())
 			return true;
 	return false;
 }

@@ -1,14 +1,17 @@
 #include "runtime/device.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 using namespace device;
 
 namespace runtime {
 
-HostDevice::HostDevice(Loop &l, const device::CoreCosts &c, const device::StorageSpec &st)
-	: shared(c, st), loop(l), last_tick(device_ns())
+HostDevice::HostDevice(Loop &l, const device::CoreCosts &c, const device::StorageSpec &st) : shared(c, st), loop(l)
 {
+	if (c.instruction_ps > 0 && !thread_counters().counts_instructions())
+		throw std::runtime_error("the device's core is charged the protocol's work by its instructions, and the host counts "
+					 "none of this thread's (kernel.perf_event_paranoid above 2)");
 }
 
 bool HostDevice::free() const
@@ -50,20 +53,21 @@ uint64_t HostDevice::sent()
 {
 	if (!charged())
 		return device_ns();
+	if (in_turn && counts_work())
+		charge_work();
 	counts.core_out++;
 	counts.core_out_ns += shared.costs.out;
 	return shared.high(time(), shared.costs.out);
 }
 
-void HostDevice::ticked(uint64_t tick_ns)
+void HostDevice::charge_work()
 {
-	if (!charged())
-		return;
-	const uint64_t t = time(), lived = t > last_tick ? std::min(t - last_tick, 2 * tick_ns) : 0;
-	last_tick = std::max(last_tick, t);
-	const uint64_t w = shared.costs.per_s * lived / 1000000000ULL;
-	shared.high(t, w);
-	counts.core_tick_ns += w;
+	const uint64_t i = thread_instructions(), n = i > mark ? i - mark : 0, w = shared.costs.of(n);
+	mark = i;
+	counts.core_instructions += n;
+	counts.core_work_ns += w;
+	if (w > 0)
+		shared.high(time(), w);
 }
 
 }	// namespace runtime

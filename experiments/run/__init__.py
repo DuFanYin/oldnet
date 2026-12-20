@@ -2,7 +2,7 @@
 (docs/experiments.md).
 
   docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
-  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 14 --P 16 --nodes 240
+  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 5 --nodes 641
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
 Faults, in the device's seconds after the requesters start, of a node I or a set (0-3,7): kill:I@T, restart:I@T (its

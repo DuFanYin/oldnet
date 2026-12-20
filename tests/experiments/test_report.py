@@ -73,29 +73,19 @@ class MadeUp(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)
 
-    def test_loop_cpu(self):
-        """the loops' user CPU from each node's first counts to its last against HOST_CORE_US (p_in 1.6 us a message
-        in, p_out 0.7 a datagram out, per_s 300 us a second): judged with the core not charged, only shown with it;
-        a restarted node's last process alone"""
-        def at(t, user, more_in, more_out):
-            return (NET.format(t=t, i=0).replace("in_udp=28825", f"in_udp={28825 + more_in}")
-                    .replace("out_udp=50609", f"out_udp={50609 + more_out}")
-                    + f"\n   {t} node 0: counts loop loop_user_ns={user} loop_sys_ns=0\n")
-        core = "   20.0 node 0: counts core core_in=1 core_in_ns=60256 core_out=0 core_out_ns=0 core_tick_ns=0\n"
-        # 10 s, 1000000 in, 500000 out: 1.6 + 0.35 + 0.003 s
-        before = at(3.0, 7 * 10 ** 9, -9, -9) + at(5.0, 8 * 10 ** 9, -5, -5) + "   6.0 node 0: incarnation 2, 0\n"
-        log = before + at(10.0, 10 ** 9, 0, 0) + at(20.0, 3 * 10 ** 9, 10 ** 6, 5 * 10 ** 5)
-        self.assertEqual(core_lines({0: counts_of(log)}, {0: log}, "duo256m"),
-                         ["  the loops' user CPU from each node's first counts to its last 2.00 s against 1.95 s by "
-                          "HOST_CORE_US: +2%"])
-        log = log.replace("loop_user_ns=3000000000", "loop_user_ns=4000000000")
-        self.assertTrue(core_lines({0: counts_of(log)}, {0: log}, "duo256m")[0].endswith(
-            "against 1.95 s by HOST_CORE_US: +54% (more than 25% off: measure them again)"))
-        log += core
-        lines = core_lines({0: counts_of(log)}, {0: log}, "duo256m")
-        self.assertTrue(lines[0].startswith("  the device's core: 0.0 s of network work charged (1 messages in"))
-        self.assertTrue(lines[1].endswith("+54% (the core's gate's own work in it: judged with the core not charged)"))
-        self.assertEqual(core_lines({0: counts_of(log)}, {0: log}, None), [])
+    def test_core(self):
+        """what the device's core was charged: the kernel's work on the datagrams and the protocol's by its
+        instructions, summed over the nodes; nothing for a run of no device, or of nodes that charged none"""
+        core = ("   20.0 node {i}: counts core core_in=10 core_in_ns=240000 core_out=20 core_out_ns=210000 "
+                "core_work_ns=1500000000 core_instructions=500000000 core_waited=3 core_wait_most_ns=2500000 "
+                "core_held=4 core_late=1 core_late_ns=300000 core_behind_ns=0 core_held_most_bytes=2400\n")
+        counts = {i: counts_of(core.format(i=i)) for i in (0, 1)}
+        self.assertEqual(core_lines(counts, "duo256m"), [
+            "  the device's core: 3.0 s charged (the kernel's: 20 datagrams in, 40 out, 0.0 s; the protocol's work "
+            "3.0 s, 1.00 G instructions); the protocol's events that waited for it 6 (the longest 2.5 ms); datagrams "
+            "held until it had sent them 8 (at most 2 KB a node), left later than it had 2 (0.6 ms in all)"])
+        self.assertEqual(core_lines(counts, None), [])
+        self.assertEqual(core_lines({0: counts_of(NET.format(t=1.0, i=0))}, "duo256m"), [])
 
 
 class Regenerated(unittest.TestCase):

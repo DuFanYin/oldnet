@@ -24,7 +24,7 @@ struct Got {
 
 // 8 nodes, the default links (20 Mbit up, 100 down, 20 ms one way), none started: only what is sent here goes
 struct NetBench : EndpointProcesses {
-	Layout layout = ring_layout(1, 4, 8, 1);
+	Layout layout = block_layout(1, 4, 8, 1);
 	Settings set;
 	EventQueue events;
 	Network net;

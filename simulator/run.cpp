@@ -2,6 +2,7 @@
 // reported, and then the nodes' letting go checked (Oracle::let_go).
 #include <algorithm>
 #include <cstdio>
+#include <format>
 #include <numeric>
 #include <print>
 
@@ -19,7 +20,7 @@ namespace simulator {
 // stops at.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
 {
-	const Layout layout = ring_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
+	const Layout layout = block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
 	Link link;	// the protocol knows its link: the simulated network's facts, its device's core's costs
 	static_cast<device::NetworkSpec &>(link) = o.net;
 	link.core = o.host.device.core;
@@ -76,6 +77,64 @@ static void trace_constants(FILE *f, const SimulatedCluster &sim, uint64_t seed)
 	}
 }
 
+// The protocol's own work (Machine::Work), on its line: of each device, its cycles on its core (a host core at the
+// device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
+// device's, over the requests' steps), the cycles an instruction; an input's instructions by its kind, on average. Not
+// in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem
+static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &r, bool print)
+{
+	if (!sim.counters) {
+		if (print)
+			std::println("protocol-cost: not counted (the host gives no counters)");
+		return;
+	}
+	// a device's core takes an instruction of the protocol's code instruction_ps (CoreCosts), whatever the host's load
+	const double t = (double)sim.now, ps = (double)sim.host.device.core.instruction_ps;
+	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
+	int top = -1;
+	double by[4][2] = {};	// instructions, inputs: by Machine::Input
+	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes) {
+		double i = 0, c = 0;
+		for (int k = 0; k < 4; k++) {
+			i += (double)nd.work[k].instructions;
+			c += (double)nd.work[k].cycles;
+			by[k][0] += (double)nd.work[k].instructions;
+			by[k][1] += (double)nd.work[k].inputs;
+		}
+		const double share = t > 0 ? i * ps / 1000 / t : 0;
+		if (share > most) {
+			most = share;
+			top = nd.id;
+		}
+		sum += share;
+		charged += t > 0 ? (double)nd.charged_work / t : 0;
+		ips = std::max(ips, t > 0 ? i / (t / 1e9) : 0);
+		instr += i;
+		cycles += c;
+	}
+	int32_t steps = 0;
+	for (const auto &[k, ref] : sim.refs)
+		steps += ref.last() + 1;
+	auto mean = [&](int k) { return by[k][1] > 0 ? by[k][0] / by[k][1] : 0; };
+	auto rate = [&](int k) { return t > 0 ? by[k][1] / (double)sim.nodes.size() / (t / 1e9) : 0; };	// a device's, a second
+	if (print)
+		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
+		     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; an input's instructions "
+		     "on average: a message {:.0f}, a tick {:.0f}, a wake {:.0f}, a call {:.0f}; a device's inputs a second on average: "
+		     "messages {:.0f}, ticks {:.1f}, wakes {:.1f}, calls {:.1f}",
+		     100 * most, top, 100 * sum / (double)sim.nodes.size(), 100 * charged / (double)sim.nodes.size(), ips / 1e6,
+		     steps > 0 ? instr / (double)sim.nodes.size() / steps / 1e3 : 0, instr > 0 ? cycles / instr : 0,
+		     mean((int)Machine::Input::message), mean((int)Machine::Input::tick), mean((int)Machine::Input::wake),
+		     mean((int)Machine::Input::call), rate((int)Machine::Input::message), rate((int)Machine::Input::tick),
+		     rate((int)Machine::Input::wake), rate((int)Machine::Input::call));
+	if (const double mean_share = 100 * sum / (double)sim.nodes.size(); limit > 0 && mean_share > limit) {
+		r.problems.push_back(std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%", mean_share, limit));
+		r.ok = false;
+		if (print)
+			std::println("  PROBLEM: {}", r.problems.back());
+	}
+}
+
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
@@ -89,6 +148,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	sim.verbose = o.verbose && print;
 	sim.checks = o.checks;
+	if (o.protocol_cost >= 0 && device::thread_counters().on())
+		sim.counters = &device::thread_counters();
 	std::unique_ptr<FILE, int (*)(FILE *)> trace(nullptr, fclose);
 	if (!o.trace.empty()) {
 		trace.reset(fopen(o.trace.c_str(), "a"));
@@ -166,6 +227,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	if (print)
 		report(sim, oracle, r, o.requests, seed);
+	if (o.protocol_cost >= 0)
+		protocol_cost(sim, o.protocol_cost, r, print);
 	// the coordinators that have every token say so now (--done-at-once: they said so at once); within three and a half
 	// poll periods (the coordinator's next poll, and lost ones) of when its word can have come (two trips, through a
 	// node), every node a coordinator gets to has let the request go

@@ -30,10 +30,21 @@ struct NetConfig : device::NetworkSpec {
 	bool no_pulls = false;		// broken on purpose: no pull between nodes arrives
 };
 
+// The protocol's own work an input of each kind takes a node's core, on average, in instructions: what the runtime
+// counts as it goes, which the simulation's time cannot hang on. A message; a tick (a wake at a decision's time is one:
+// Node::ticks_when_woken); a wake that only sends what waits for the link up; the compute's or the storage's answer. It
+// grows with the layout (a tick looks at what each step waits for, so with a stage's width): a layout's profile has
+// its own, as simulate --protocol-cost counts them on it
+struct ProtocolWork {
+	uint64_t message = 0, tick = 0, wake = 0, call = 0;
+};
+
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
-// fetch; the process's memory. The defaults are test constants for small layouts (which no real shard fits); a
-// layout of the real model takes its profile (model-info --sim-profile, simulate --profile).
+// fetch; the process's memory; the protocol's work an input. The defaults are test constants for small layouts (which
+// no real shard fits; the protocol's work counted on the suite's, 3 x 3); a layout of the real model takes its profile
+// (model-info --sim-profile, simulate --profile).
 struct FakeModel {
+	ProtocolWork work = { 3900, 34600, 1750, 47300 };
 	int allreduces = 2;			// a step's, but the head's
 	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
 	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)
@@ -69,6 +80,9 @@ struct SimulationConfig {
 	device::DeviceSpec device = device::duo256m();	// its memory (0: not watched), storage, core
 	FakeModel model;
 	PlantedBugs bugs;
+	uint64_t work_ns(uint64_t instructions) const { return device.core.of(instructions); }	// on the device's core
+	// a message a node takes in: the kernel's work on it and the protocol's (its kind's average, ProtocolWork)
+	uint64_t message_in_ns() const { return device.core.in + work_ns(model.work.message); }
 };
 
 struct Reference {				// a request computed in one place

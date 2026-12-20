@@ -41,6 +41,7 @@ bool Directory::learn(int n, int32_t shard, bool ready, uint64_t version)
 		return false;
 	DirectoryEntry &e = entries[n];
 	if (e.shard != shard || e.ready != ready) {
+		changes_++;
 		set_listed(n, false);
 		e.shard = shard;
 		e.ready = ready;

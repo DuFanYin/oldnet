@@ -59,7 +59,7 @@ void Pushing::push(RequestDelivery &d, const ValueName &n, const Value &v)
 				if (node.layout.shard(t, k) != node.shard)
 					for (int x : node.directory.ready_on(node.layout.shard(t, k)))
 						takers.push_back(x);
-	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
+	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]);
 	std::vector<int> grouped, times;
 	for (int x : takers)
 		if (const int k = g.sends(node.id, n, x); k > 0) {
@@ -93,7 +93,7 @@ void Pushing::push_slices(RequestDelivery &d, uint32_t allreduce, int32_t step)
 		return;
 	const uint64_t now = node.now();
 	const ValueRoles r = node.roles();
-	TensorParallelGroups gr(d, records_for_pushing(d.request.id()), node, link);
+	TensorParallelGroups gr(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]);
 	std::vector<MsgHeader> hs(node.layout.P);	// each slice's header; its bytes the kept slice's, sent in place
 	std::vector<InTurn> to;
 	std::vector<ValueName> of;	// each one's slice
@@ -138,7 +138,7 @@ std::vector<int> Pushing::push_token(RequestDelivery &d, int32_t step)
 	const int32_t q = node.ready ? node.shard : -1;
 	if (!y || !node.set.pushing || q < 0)
 		return {};
-	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
+	TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]);
 	const ValueName t{ v_token, 0, 0, step };
 	std::vector<int> takers, grouped, times;
 	if (node.layout.last_stage(q) && node.layout.G > 1)
@@ -309,7 +309,7 @@ std::vector<int> Pushing::pushed_by(uint32_t request_id, const ValueName &t) con
 	if (!node.set.pushing)
 		return {};
 	const RequestDelivery &d = requests.at(request_id);
-	return TensorParallelGroups(d, records_for_pushing(request_id), node, link).sources(t, node.id);
+	return TensorParallelGroups(d, records_for_pushing(request_id), node, link, &groups_memo[request_id]).sources(t, node.id);
 }
 
 // Pushes::repair_coming: lost by what came after it of value t alone (k: what came of it, all from one node), its
@@ -325,20 +325,20 @@ bool Pushing::repair_coming(uint32_t request_id, const ValueName &t, const Incom
 		return false;
 	const int x = k.from.begin()->first;
 	const PiecePull *pf = d.receiving.piece_pull(t);
-	return (!pf || pf->node != x) && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).pushes(x, t, node.id);
+	return (!pf || pf->node != x) && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]).pushes(x, t, node.id);
 }
 
 bool Pushing::busy(uint32_t request_id, int x) const
 {
 	const RequestDelivery &d = requests.at(request_id);
-	return node.set.pushing && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).busy(x);
+	return node.set.pushing && TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]).busy(x);
 }
 
 // Pushes::sum_comes: this node a hot standby, a node of its shard in a group pushes the sum here (pushing_nodes.h)
 bool Pushing::sum_comes(uint32_t request_id, const ValueName &s) const
 {
 	const RequestDelivery &d = requests.at(request_id);
-	return node.set.pushing && !TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link).sources(s, node.id).empty();
+	return node.set.pushing && !TensorParallelGroups(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]).sources(s, node.id).empty();
 }
 
 const RecordsForPushing &Pushing::records_for_pushing(uint32_t request_id) const
@@ -350,7 +350,9 @@ const RecordsForPushing &Pushing::records_for_pushing(uint32_t request_id) const
 
 void Pushing::tells(const RequestDelivery &d)
 {
-	records_for_pushing_[d.request.id()].own = for_pushing_now(d, node);
+	RecordsForPushing &r = records_for_pushing_[d.request.id()];
+	r.own = for_pushing_now(d, node);
+	r.changes++;
 }
 
 void Pushing::request_over(uint32_t request_id)
@@ -378,7 +380,7 @@ void Pushing::pulled(uint32_t request_id, int src, const ValueName &n, int32_t w
 		waited_ms = -1;
 	const uint64_t due = born + ms_ns(node.set.trip_ms) + (uint64_t)((double)bytes * 8e3 / node.set.trip_mbit);
 	auto token_pushed = [&] {
-		TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link);
+		TensorParallelGroups g(d, records_for_pushing(d.request.id()), node, link, &groups_memo[d.request.id()]);
 		if (node.layout.is_node(src))
 			return g.pushes(node.id, n, src);
 		const std::vector<int> p = g.pool(node.ready ? node.shard : -1);

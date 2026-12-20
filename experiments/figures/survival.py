@@ -7,7 +7,7 @@ from emulator import ROOT, git_version
 from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 
-STAGES, P = 20, 16      # the layout: 320 shards
+STAGES, P = 20, 16      # the target layout (protocol/layout.h, TargetLayout): 320 shards
 COPIES = (2, 3, 4, 5)   # nodes: S k + 1, k copies of the model and the client's node
 STORES = (3, 5, 8)      # shards a node stores
 
@@ -32,14 +32,14 @@ def fig_survival_odds():
     ax.set_xlim(0, 100)
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("% of the nodes killed at once")
-    ax.set_ylabel("odds the requests can be completed")
+    ax.set_ylabel("probability the request finishes")
     ax.set_title(f"Each node storing 5 shards: {', '.join(str(S_ * k + 1) for k in COPIES)} nodes")
     ax = axes[1]
     Ns = [S_ * k // 2 + 1 for k in range(3, 21)]   # S + 1 and a half to 10 S + 1
     ax.plot(Ns, [100 * (1 - S_ / N) for N in Ns], color=INK2, lw=1.2, ls="--")
     items = [(Ns[-1], 100 * (1 - S_ / Ns[-1]), "every node left is needed")]
     for color, c in zip(S, STORES, strict=False):
-        ys = [100 * numbers("--most", N, c, [0.9])[0.9] / N for N in Ns]
+        ys = [100 * numbers("--most", N, c, [0.99])[0.99] / N for N in Ns]
         ax.plot(Ns, ys, color=color, **MARK)
         items.append((Ns[-1], ys[-1], f"{c} shards a node"))
     ax.set_xscale("log", base=2)
@@ -49,9 +49,9 @@ def fig_survival_odds():
     ax.minorticks_off()
     ax.set_ylim(0, 100)
     ax.set_xlabel("nodes")
-    ax.set_ylabel("% that can be killed, 90% odds")
+    ax.set_ylabel("% that may be killed, finishing with probability 99%")
     ax.set_title("More nodes: a larger fraction can be killed")
     end_labels(ax, items)
-    footer(fig, f"computed, survival-odds (S = {S_} shards, ring storage; {git_version(ROOT)})")
+    footer(fig, f"computed, survival-odds (S = {S_} shards, storage in blocks; {git_version(ROOT)})")
     fig.tight_layout()
     save(fig, "survival_odds")

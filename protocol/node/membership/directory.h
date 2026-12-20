@@ -37,6 +37,7 @@ struct Directory {
 	const std::vector<int> &ready_on(int q) const;	// ready on shard q
 	const std::vector<int> &nodes_on(int q) const;	// on shard q, ready or not
 	std::vector<int> ready_on_stage(int g) const;	// ready on a shard of stage g
+	uint64_t changes() const { return changes_; }	// how often a node's shard or readiness here changed
 	// The neighbours of shard q: the nodes on the shards it exchanges values with (Layout::neighbour_shards), those
 	// the directory has there and those whose home is there (how an empty directory starts). A node is on a
 	// shard from its start (Stay on one shard: its home, until it is assigned another), so it asks this of its own
@@ -77,6 +78,7 @@ private:
 	std::vector<uint64_t> taken_from;	// by node, when a record of it was last taken here
 	uint64_t rng = 0;
 	uint32_t digest_turn = 0;	// the digests it answered: where the next answer's groups begin
+	uint64_t changes_ = 0;
 	void set_listed(int n, bool in);		// node n into (or out of) the lists of its entry's shard
 	std::vector<int> by_number(std::vector<int> &&v) const;	// by number, each once, this one left out
 };

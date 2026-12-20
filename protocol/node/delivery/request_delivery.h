@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <vector>
 
 #include "protocol/completed_checkpoint.h"
@@ -49,7 +50,9 @@ public:
 	void promise(const ValueName &n, int x, bool ask, int32_t done, const ValueRoles &r)
 	{
 		std::erase_if(of, [&](const auto &p) { return r.behind_kv_cache(p.first, done); });
-		bool &a = of[n][x];
+		auto [it, fresh] = of.try_emplace(n);
+		adds += fresh;
+		bool &a = it->second[x];
 		a = a || ask;
 	}
 	// value n is made: who was promised it, and whether each asked for it; the promises of it go
@@ -71,11 +74,17 @@ public:
 	// stage's (ValueStore::drop_head_values)
 	void drop_head(int32_t last_stage_progress, const ValueRoles &r)
 	{
+		const std::tuple<int32_t, int32_t, uint64_t> now{ last_stage_progress, r.shard(), adds };
+		if (head_seen == now)	// nothing goes that did not go when it last looked
+			return;
+		head_seen = now;
 		std::erase_if(of, [&](const auto &p) { return r.head_past(p.first, last_stage_progress); });
 	}
 
 private:
 	std::map<ValueName, std::map<int, bool>> of;	// by name: the nodes promised it, and whether each asked for it
+	uint64_t adds = 0;				// the names promised so far
+	std::optional<std::tuple<int32_t, int32_t, uint64_t>> head_seen;	// what drop_head last looked at
 };
 
 // ---- Where values went
@@ -139,9 +148,14 @@ public:
 			sum.out_ = from.out_;
 		}
 	}
-	// what is of a value no longer kept, or of an instance kept no more, goes
+	// what is of a value no longer kept, or of an instance kept no more, goes: none, while no value went out of the store or
+	// was kept in another's place, and none came here, since it last looked
 	void forget_gone(const ValueStore &values)
 	{
+		if (!added && looked == values.outs())
+			return;
+		added = false;
+		looked = values.outs();
 		std::erase_if(of_, [&](const auto &d) {
 			const Value *v = values.of(d.first);
 			return !v || v->instance != d.second.instance;
@@ -150,14 +164,18 @@ public:
 
 private:
 	std::map<ValueName, ValueDestinations> of_;	// by name: where the instance kept went
+	bool added = false;			// ... one came, or another instance, since forget_gone last looked
+	std::optional<uint64_t> looked;		// ... the store's outs then
 
 	// where value n, kept as v, went, to change: none yet if of another instance
 	ValueDestinations &at(const ValueName &n, const Value &v)
 	{
-		ValueDestinations &d = of_[n];
-		if (d.instance != v.instance) {
+		auto [it, fresh] = of_.try_emplace(n);
+		ValueDestinations &d = it->second;
+		if (fresh || d.instance != v.instance) {
 			d = ValueDestinations{};
 			d.instance = v.instance;
+			added = true;
 		}
 		return d;
 	}
@@ -355,7 +373,12 @@ public:
 	// The giver: x asked for it through `through`; x was given copy n; those who asked are given it now, or nobody is
 	// (the snapshot came to nothing)
 	void asked(int x, int through) { asked_by_[x] = through; }
-	void kv_cache_asked_by(int x, uint64_t now) { kv_cache_asked[x] = now; }
+	void kv_cache_asked_by(int x, uint64_t now)
+	{
+		kv_cache_asked[x] = now;
+		asked_changes_++;
+	}
+	uint64_t asked_changes() const { return asked_changes_; }	// how often a node asked it for a KV cache
 	void gave(int x, const ValueName &n) { given[x] = n; }
 	void giving_ends() { asked_by_.clear(); }
 	// The taker: its KV cache able to progress, it asks no more (the next ask starts over); it asks now (one more of its shard:
@@ -386,6 +409,7 @@ private:
 	std::map<int, int> asked_by_;
 	std::map<int, ValueName> given;
 	std::map<int, uint64_t> kv_cache_asked;
+	uint64_t asked_changes_ = 0;
 	uint64_t t_asked_ = 0, gap_ = 0;
 	std::set<int> tried_;
 	// a node said a KV cache is in flight to this one: which node (-1: none), of which step, until when (it will have
