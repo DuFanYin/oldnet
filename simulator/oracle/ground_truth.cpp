@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <set>
 
 #include "simulator/oracle/ground_truth.h"
@@ -23,6 +24,45 @@ namespace {
 // the step's token; req: the request; head: shard at's best of the head
 enum class Kind { part, sum, hid, tok, req, head };
 using Item = std::tuple<Kind, int, int32_t, int, int>;
+}
+
+// what each node that runs holds of a request, by item
+static std::map<Item, std::vector<int>> held_values(const GroundTruth &gt, uint32_t request_id)
+{
+	const Layout &layout = gt.layout;
+	const int N = layout.N, S = layout.S;
+	std::map<Item, std::vector<int>> locations;
+	for (int x = 0; x < N; x++) {
+		if (!gt.sim.running(x))
+			continue;
+		const NodeRequest *c = gt.nodes[(size_t)x].protocol->request(request_id);
+		if (!c)
+			continue;
+		if (c->shape().has_request())
+			locations[{ Kind::req, 0, 0, 0, 0 }].push_back(x);
+		c->values().each([&](const ValueName &n, const Value &) {
+			if (n.kind == v_hidden)
+				locations[{ Kind::hid, n.at, n.step, 0, 0 }].push_back(x);
+			else if (n.kind == v_partial && n.allreduce == head_allreduce) {	// a shard's best, or a partner's (of the
+				if (!layout.last_stage(n.at))					// shards it serves)
+					locations[{ Kind::head, n.at, n.step, 0, 0 }].push_back(x);
+				else
+					for (int q : layout.head_served(n.at))
+						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
+			} else if (n.kind == v_sum && n.allreduce == head_allreduce) {
+				for (int q = 0; q < S; q++)
+					if (!layout.last_stage(q))
+						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
+			} else if (n.kind == v_partial)
+				locations[{ Kind::part, n.at, n.step, n.allreduce, n.slice }].push_back(x);
+			else if (n.kind == v_sum)
+				locations[{ Kind::sum, n.at, n.step, n.allreduce, n.slice }].push_back(x);
+		});
+		for (const auto &[i, t] : c->values().tokens())
+			if (t.token != no_token)
+				locations[{ Kind::tok, 0, i, 0, 0 }].push_back(x);
+	}
+	return locations;
 }
 
 int GroundTruth::on_shard(int x) const
@@ -96,6 +136,22 @@ std::vector<GroundTruth::KvCacheSource> GroundTruth::held(uint32_t request_id, u
 	return out;
 }
 
+std::string GroundTruth::holders(uint32_t request_id, int g, int32_t i) const
+{
+	static const char *kinds[] = { "part", "sum", "hid", "tok", "req", "head" };
+	std::string out;
+	for (const auto &[it, xs] : held_values(*this, request_id)) {
+		const auto &[k, at, step, a, slice] = it;
+		const bool of_g = k == Kind::sum || k == Kind::hid ? at == g || at == g - 1 : k == Kind::part ? layout.stage(at) == g || layout.stage(at) == g - 1 : false;
+		if (step != i || !of_g)
+			continue;
+		out += std::format("; {} {} all-reduce {}{}:", kinds[(int)k], at, a, slice ? std::format(" slice {}", slice - 1) : "");
+		for (int x : xs)
+			out += std::format(" {}", x);
+	}
+	return out;
+}
+
 GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t attempt) const
 {
 	const Reference &ref = refs.at(request_id);
@@ -138,37 +194,7 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 			takes[(size_t)h.node].push_back(&h);
 		out.farthest[(size_t)h.shard] = std::max(out.farthest[(size_t)h.shard], h.step);
 	}
-	std::map<Item, std::vector<int>> locations;
-	for (int x = 0; x < N; x++) {
-		if (!sim.running(x))
-			continue;
-		const NodeRequest *c = nodes[(size_t)x].protocol->request(request_id);
-		if (!c)
-			continue;
-		if (c->shape().has_request())
-			locations[{ Kind::req, 0, 0, 0, 0 }].push_back(x);
-		c->values().each([&](const ValueName &n, const Value &) {
-			if (n.kind == v_hidden)
-				locations[{ Kind::hid, n.at, n.step, 0, 0 }].push_back(x);
-			else if (n.kind == v_partial && n.allreduce == head_allreduce) {	// a shard's best, or a partner's (of the
-				if (!layout.last_stage(n.at))					// shards it serves)
-					locations[{ Kind::head, n.at, n.step, 0, 0 }].push_back(x);
-				else
-					for (int q : layout.head_served(n.at))
-						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
-			} else if (n.kind == v_sum && n.allreduce == head_allreduce) {
-				for (int q = 0; q < S; q++)
-					if (!layout.last_stage(q))
-						locations[{ Kind::head, q, n.step, 0, 0 }].push_back(x);
-			} else if (n.kind == v_partial)
-				locations[{ Kind::part, n.at, n.step, n.allreduce, n.slice }].push_back(x);
-			else if (n.kind == v_sum)
-				locations[{ Kind::sum, n.at, n.step, n.allreduce, n.slice }].push_back(x);
-		});
-		for (const auto &[i, t] : c->values().tokens())
-			if (t.token != no_token)
-				locations[{ Kind::tok, 0, i, 0, 0 }].push_back(x);
-	}
+	std::map<Item, std::vector<int>> locations = held_values(*this, request_id);
 	auto has = [&](int x, const Item &it) {
 		auto h = locations.find(it);
 		if (h != locations.end())

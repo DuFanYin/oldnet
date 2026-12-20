@@ -537,6 +537,7 @@ void Network::hand(int to, Msg &&m)
 {
 	if (!hosts.alive(to) || !hosts.started(to)) {
 		dropped++;
+		to_down[std::to_underlying(m.h.type)]++;
 		return;
 	}
 	hosts.take(to, std::move(m));

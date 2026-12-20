@@ -82,6 +82,7 @@ public:
 	std::vector<uint64_t> heals;
 
 	uint64_t dropped = 0, to_unknown = 0, fetches_cut = 0;
+	std::map<uint16_t, uint64_t> to_down;	// of them, the messages whose endpoint was off when they came, by kind
 
 private:
 	const protocol::Layout &layout;

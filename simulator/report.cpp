@@ -16,10 +16,9 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 			std::println("  waiting: {}", s);
 	for (const std::string &s : r.problems)
 		std::println("  PROBLEM: {}", s);
-	static const char *names[] = { "request", "value", "pull", "record", "poll", "assign", "kv_cache_ask", "kv_cache", "relay", "checkpoint" };
 	std::string kinds;
 	for (const auto &[k, v] : sim.by_kind)
-		kinds += std::string(" ") + (k >= 100 && k < 110 ? names[k - 100] : "?") + "=" + std::to_string(v);
+		kinds += std::format(" {}={}", protocol::msg_kind_name(k), v);
 	std::println("messages:{}", kinds);
 	static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest", "ready" };
 	std::string recs;

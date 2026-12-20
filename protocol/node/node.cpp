@@ -350,7 +350,7 @@ void Node::tick_request(RequestDelivery &d)
 	Pulling p(pulling, d);
 	p.widen();
 	if (policies_.lost_check_due(d))
-		if (const std::optional<ValueName> lost = lost_value(c, assignment_.context(), d.receiving.all_incoming()))
+		if (const std::optional<ValueName> lost = lost_value(c, p.locations(), assignment_.context(), d.receiving.all_incoming()))
 			actions_.declare_lost(c, *lost);
 	p.pull_pieces();
 	p.ask();

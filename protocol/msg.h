@@ -9,6 +9,8 @@
 #include <compare>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "protocol/reduce.h"
@@ -54,6 +56,15 @@ enum class MsgKind : uint16_t {		// MsgHeader::type
 				// v_checkpoint; its name in the header as a value's (BulkHeader), and like a value in
 				// pieces when larger than a datagram (part: pieces.h). Data: a Snapshot (pack_snapshot)
 };
+
+// a message kind's name, as reports say it ("?": not a kind)
+constexpr std::string_view msg_kind_name(uint16_t k)
+{
+	constexpr std::string_view names[] = { "request", "value", "pull", "record", "poll", "assign", "kv_cache_ask", "kv_cache",
+					       "relay", "checkpoint" };
+	const unsigned i = (unsigned)k - std::to_underlying(MsgKind::request);
+	return i < std::size(names) ? names[i] : "?";
+}
 
 enum ValueKind : uint8_t {
 	v_token = 1,	// Y(i): the token step i gives (no data: the step gives none, a prompt's chunk

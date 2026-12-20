@@ -105,6 +105,7 @@ void Pulling::ask()
 void Pulling::whom_to_ask(std::map<int, std::vector<PullItem>> &by, std::map<ValueName, std::vector<int>> &due)
 {
 	const ValueRoles r = node.roles();
+	std::map<const std::vector<int> *, std::vector<int>> due_of;
 	for (const ValueName &n : c.wait().values()) {
 		const PullStage stage = timing.stage_of(n);
 		if (stage != PullStage::ask && stage != PullStage::round)	// in flight, its push waited for, or pull_pieces'
@@ -112,12 +113,29 @@ void Pulling::whom_to_ask(std::map<int, std::vector<PullItem>> &by, std::map<Val
 		const bool value = ValueRoles::of_stage_step(n);
 		PullItem w;
 		w.name = n;
-		for (int x : n.kind == v_checkpoint ? bulk.checkpoint_asked(n) : locations(c, n, node, asked.wide() || n.kind == v_request))
-			if (asked.ask_due(x, node.clock, node.set)) {
-				by[x].push_back(w);
-				if (value)
-					due[r.group(n)].push_back(x);
-			}
+		auto due_now = [&](const std::vector<int> &xs) {
+			std::vector<int> v;
+			for (int x : xs)
+				if (asked.ask_due(x, node.clock, node.set))
+					v.push_back(x);
+			return v;
+		};
+		std::vector<int> once;
+		const std::vector<int> *xs = &once;
+		if (n.kind == v_checkpoint)
+			once = due_now(bulk.checkpoint_asked(n));
+		else {	// the nodes of a kind of source due, judged once
+			const std::vector<int> &of = places.of(n, asked.wide() || n.kind == v_request);
+			auto d = due_of.find(&of);
+			if (d == due_of.end())
+				d = due_of.emplace(&of, due_now(of)).first;
+			xs = &d->second;
+		}
+		for (int x : *xs) {
+			by[x].push_back(w);
+			if (value)
+				due[r.group(n)].push_back(x);
+		}
 	}
 }
 
@@ -249,7 +267,7 @@ void Pulling::widen()
 		if (n.kind == v_request)
 			continue;
 		bool hope = false;
-		for (int x : locations(c, n, node, false)) {
+		for (int x : places.of(n, false)) {
 			if (!node.layout.is_node(x) || !node.contacts.alive(x, now) || !node.roles().makes(node.directory[x].shard, n) || asked.silent(x, node.clock, node.set))
 				continue;
 			const PullReply a = c.heard.answers.reply(n, x);
@@ -443,7 +461,7 @@ std::vector<int> Pulling::piece_sources(const ValueName &n, const IncomingValue 
 				can.push_back(x);
 	if (shown >= 0)
 		can.push_back(shown);
-	for (int x : locations(c, n, node, true))
+	for (int x : places.of(n, true))
 		can.push_back(x);
 	std::sort(can.begin(), can.end());
 	can.erase(std::unique(can.begin(), can.end()), can.end());

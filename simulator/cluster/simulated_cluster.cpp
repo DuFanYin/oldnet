@@ -303,7 +303,7 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 	}
 	tally(m);
 	mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ std::to_underlying(m.h.type));
-	Machine::InProtocol in(nd, Machine::Input::message);
+	Machine::InProtocol in(nd, Machine::Input::message, std::to_underlying(m.h.type));
 	if (layout.is_coordinator(to)) {
 		nd.roles->message(now, std::move(m));
 		return;

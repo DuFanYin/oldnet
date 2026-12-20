@@ -5,8 +5,9 @@
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 13 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
-#             runs/check/<name>/sim/: with <base dir> (another check's sim/, or sim_outputs.sh's out dir), each
-#             must be the same as the base's, byte for byte (jobs names the binary: not compared)
+#             runs/check/<name>/sim/: each meeting its own verdict (a random set none with a problem, the suite every
+#             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
+#             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
 #             broken_coordinators.patch, a scenario of the suite's, and the oracle must report the recomputation
 #             that should not have been
@@ -103,8 +104,20 @@ if [ $built -eq 1 ]; then
 	tests/sim_outputs.sh -P "$P" build/simulate "$O/sim" > "$O/sim.out" 2>&1
 	outs=$(cd "$O/sim" && ls -- *.txt 2>/dev/null | tr '\n' ' ')
 	n=$(echo "$outs" | wc -w)
+	# each output's own verdict: a random set none with a problem, the suite every scenario as predicted, a run ok
+	# and no problem (its protocol's cost within the limit it is given)
+	unmet=
+	for f in $outs; do
+		case $f in
+		suite.txt) grep -qE '^[0-9]+ scenarios, 0 not as predicted' "$O/sim/$f" ;;
+		v[0-9].txt | n[0-9]*.txt) grep -q '^simulation-result: ok=1 ' "$O/sim/$f" && ! grep -q '^ *PROBLEM:' "$O/sim/$f" ;;
+		*) grep -qE '^random faults, seeds .*: 0 of [0-9]+ with a problem' "$O/sim/$f" ;;
+		esac || unmet="$unmet $f"
+	done
 	if [ ! -f "$O/sim/done" ] || [ "$n" -ne 13 ]; then
 		say sims FAIL "$n outputs, not 13 ($O/sim)"
+	elif [ -n "$unmet" ]; then
+		say sims FAIL "their own verdicts not met:$unmet"
 	elif [ -z "$base" ]; then
 		say sims PASS "13 outputs made, no base to compare with"
 	else

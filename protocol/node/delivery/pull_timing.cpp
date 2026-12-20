@@ -52,7 +52,7 @@ PullStage PullTiming::stage_of(const ValueName &n) const
 }
 
 // Whether a node said it has value n (pulled as t: PullReply::has, a promise kept among them), as this node takes it
-// now: one whose pushes bring t here, at once; another once missing_timeout_ms has passed since it said so (NOT_YET
+// now (the word of a node alive: one gone holds nothing): one whose pushes bring t here, at once; another once missing_timeout_ms has passed since it said so (NOT_YET
 // meanwhile, and the push awaited: the nodes of a shard make a value within that of each other, later a node is behind,
 // pushing_nodes.h; so the word of one that does not push it here comes before the push of the one that does, and
 // pulling then, or asking, would bring it twice); any at once where nothing comes here pushed (Pushes::pushed_by: none)
@@ -62,8 +62,9 @@ PullTiming::HasSaid PullTiming::has_said(const ValueName &n, const ValueName &t)
 	if (!m || !m->one_has())
 		return HasSaid::no;
 	const std::vector<int> by = pushes.pushed_by(c.id(), t);
+	const uint64_t now = node.now();
 	for (const auto &[x, a] : m->answers) {
-		if (a != PullReply::has)
+		if (a != PullReply::has || (node.layout.is_node(x) && !node.contacts.alive(x, now)))	// a node gone has nothing
 			continue;
 		if (by.empty() || std::find(by.begin(), by.end(), x) != by.end())
 			return HasSaid::yes;

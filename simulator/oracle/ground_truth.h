@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <string>
 #include <vector>
 
 #include "simulator/cluster/simulated_cluster.h"
@@ -54,6 +55,9 @@ struct GroundTruth {
 		std::vector<int32_t> from, to, farthest;
 	};
 	ChainReach fixed_point(uint32_t request_id, uint64_t attempt) const;
+	// who holds what of a request's step i that stage g's nodes use (its own all-reduces' values and what the stage
+	// before hands on): "; part q all-reduce a slice s: nodes" an item, to say what the oracle saw
+	std::string holders(uint32_t request_id, int g, int32_t i) const;
 	// The oracle's times, from the run's facts (ground_truth.cpp): within `can_progress` a chain that can progress goes a step
 	// further (a counterfactual runs this long; a node ready this long is where its shard's best is; a run
 	// with nothing done this long has settled), within `broken` a broken one is recomputed. Their parts:

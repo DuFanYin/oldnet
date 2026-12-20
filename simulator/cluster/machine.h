@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -73,6 +74,7 @@ struct Machine {
 		uint64_t instructions = 0, cycles = 0, inputs = 0;
 	};
 	Work work[4];		// by Input
+	std::map<uint16_t, Work> by_message;	// a message's, by its kind (protocol/msg.h)
 	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
 	uint64_t charge_work(uint64_t instructions)	// ... charged now: when it is done
 	{
@@ -82,7 +84,7 @@ struct Machine {
 	}
 	class InProtocol {
 	public:
-		InProtocol(Machine &m, Input kind);
+		InProtocol(Machine &m, Input kind, uint16_t message = 0);	// message: a message's kind
 		~InProtocol();
 
 	private:
@@ -109,6 +111,7 @@ private:
 	void run(Pending &&p);
 	device::ThreadCounters::Reading mark;	// the counters when the protocol's work was last counted to
 	Input counting = Input::call;		// the input whose work is being counted
+	uint16_t counting_message = 0;		// ... a message's kind
 	int inside = 0, outside = 0;		// InProtocol and Outside open
 	void count_to();			// its work since mark, to the input's
 };

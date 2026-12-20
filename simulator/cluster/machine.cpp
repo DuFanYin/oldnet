@@ -153,17 +153,22 @@ void Machine::run(Pending &&p)
 void Machine::count_to()
 {
 	const device::ThreadCounters::Reading r = w.counters->read();
-	Work &k = work[(size_t)counting];
-	k.instructions += r.instructions - mark.instructions;
-	k.cycles += r.cycles - mark.cycles;
+	for (Work *k : { &work[(size_t)counting], counting == Input::message ? &by_message[counting_message] : nullptr })
+		if (k) {
+			k->instructions += r.instructions - mark.instructions;
+			k->cycles += r.cycles - mark.cycles;
+		}
 }
 
-Machine::InProtocol::InProtocol(Machine &m_, Input kind_) : m(m_), kind(kind_)
+Machine::InProtocol::InProtocol(Machine &m_, Input kind_, uint16_t message) : m(m_), kind(kind_)
 {
 	if (!m.w.counters || m.inside++ > 0)
 		return;
 	m.counting = kind;
+	m.counting_message = message;
 	m.work[(size_t)kind].inputs++;
+	if (kind == Input::message)
+		m.by_message[message].inputs++;
 	m.mark = m.w.counters->read();
 }
 

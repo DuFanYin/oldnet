@@ -41,9 +41,11 @@ class Pulling : private PullingParts {
 public:
 	Pulling(const PullingParts &p, RequestDelivery &d)
 		: PullingParts(p), c(d.request), answers(d.request.heard.answers), receiving(d.receiving), asked(d.asked),
-		  arrivals(d.arrivals), catching(d.catching), timing(p.timing_parts, d), bulk(p.bulk_parts, d)
+		  arrivals(d.arrivals), catching(d.catching), timing(p.timing_parts, d), bulk(p.bulk_parts, d), places(d.request, p.node)
 	{
 	}
+	// the request's locations as this round has them (each kind drawn once in it)
+	Locations &locations() { return places; }
 
 	// A piece of value n, or of a checkpoint or a KV cache, came (a whole one: whole at once): put together with those
 	// that came; whole once it is, m then holding the whole; what the node's pace of what comes in bulk is to hear
@@ -101,6 +103,7 @@ private:
 	CatchingUp &catching;
 	const PullTiming timing;
 	BulkPulling bulk;
+	mutable Locations places;
 };
 
 }	// namespace protocol

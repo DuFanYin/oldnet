@@ -79,13 +79,15 @@ bool PullServing::answer_bulk(const PullItem &w, PullAnswer &a)
 
 // Any other value pulled, w, that this node keeps: true if answered. A partial sum whose all-reduce's sum this node has:
 // wanted by piece, its pieces (the node that pulls has the rest of it), when this node has it still (its own: summed);
-// wanted whole or asked about, the sum, once for all of the all-reduce's partial sums wanted
+// wanted whole or asked about, the sum, once for all of the all-reduce's partial sums wanted. The sum of a partial sum's
+// slice is the sum's same slice: held, or cut from the sum held whole
 bool PullServing::answer_held(const PullItem &w, PullAnswer &a)
 {
 	const ValueName &n = w.name;
 	const ValueRoles r = node.roles();
 	const std::optional<ValueName> sum = r.sum_for(n);
-	const bool by_sum = sum && (w.how != PullMode::these || !c.values().has(n)) && c.values().has(*sum);
+	const std::optional<Value> sum_cut = sum && !c.values().has(*sum) ? cut_slice(*sum) : std::nullopt;
+	const bool by_sum = sum && (w.how != PullMode::these || !c.values().has(n)) && (c.values().has(*sum) || sum_cut);
 	if (c.values().has(n) && !by_sum) {	// a slice of the sum: made here, this node's rank's
 		give_value(w, n, c.values().at(n), n.kind != v_sum || r.whole_or_rank_here(n), a);
 		return true;
@@ -94,12 +96,12 @@ bool PullServing::answer_held(const PullItem &w, PullAnswer &a)
 		give_value(w, n, *cut, false, a);
 		return true;
 	}
-	if (!sum || !c.values().has(*sum))
+	if (!by_sum)
 		return false;
 	const ValueName &s = *sum;
 	if (a.sums.insert(s).second)
-		give_value(w, s, c.values().at(s), n.at == node.shard, a);
-	else if (const Value &v = c.values().at(s); n.at == node.shard && v.mine && w.how == PullMode::all)
+		give_value(w, s, sum_cut ? *sum_cut : c.values().at(s), !sum_cut && n.at == node.shard, a);
+	else if (!sum_cut && n.at == node.shard && c.values().at(s).mine && w.how == PullMode::all)
 		pushes.pulled(c.id(), a.src, s, a.waited);
 	return true;
 }

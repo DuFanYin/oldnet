@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <map>
 #include <numeric>
 #include <print>
 
@@ -127,6 +128,26 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &
 		     mean((int)Machine::Input::message), mean((int)Machine::Input::tick), mean((int)Machine::Input::wake),
 		     mean((int)Machine::Input::call), rate((int)Machine::Input::message), rate((int)Machine::Input::tick),
 		     rate((int)Machine::Input::wake), rate((int)Machine::Input::call));
+	if (print) {	// the same work by its kind, and a message's by the message's kind; the messages lost at a node that was off
+		std::map<uint16_t, Machine::Work> msgs;
+		for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
+			for (const auto &[k, w] : nd.by_message) {
+				msgs[k].instructions += w.instructions;
+				msgs[k].inputs += w.inputs;
+			}
+		auto pct = [&](double i) { return instr > 0 ? 100 * i / instr : 0; };
+		const double devs = (double)sim.nodes.size(), secs = t / 1e9;
+		std::string line = std::format("protocol-cost by kind, of its instructions: message {:.1f}%, tick {:.1f}%, wake {:.1f}%, call {:.1f}%; "
+					       "a message's kind: its share, instructions each, a device's a second:", pct(by[(int)Machine::Input::message][0]),
+					       pct(by[(int)Machine::Input::tick][0]), pct(by[(int)Machine::Input::wake][0]), pct(by[(int)Machine::Input::call][0]));
+		for (const auto &[k, w] : msgs)
+			line += std::format(" {} {:.1f}% {:.0f} {:.1f};", protocol::msg_kind_name(k), pct((double)w.instructions),
+					    w.inputs ? (double)w.instructions / (double)w.inputs : 0, secs > 0 ? (double)w.inputs / devs / secs : 0);
+		line += " lost at a node that was off, a device's a second:";
+		for (const auto &[k, n] : sim.net.to_down)
+			line += std::format(" {} {:.1f}", protocol::msg_kind_name(k), secs > 0 ? (double)n / devs / secs : 0);
+		std::println("{}", line);
+	}
 	if (const double mean_share = 100 * sum / (double)sim.nodes.size(); limit > 0 && mean_share > limit) {
 		r.problems.push_back(std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%", mean_share, limit));
 		r.ok = false;

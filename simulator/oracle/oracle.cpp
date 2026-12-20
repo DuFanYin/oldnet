@@ -143,8 +143,9 @@ void Oracle::recomputing(const Coordinator &c, const Coordinator::Counts::Recomp
 			const bool can = fp.to[q] > fp.farthest[q] || fp.to[q] == last;
 			const bool cf_can = why == "should not" || why == "just reconnected";
 			if (can != cf_can) {
-				const std::string buf = std::format("at {:.3f} request {} shard {}: the oracle says {} (step {} held, to {}), the counterfactual \"{}\"",
-					 sim.now / 1e9, request_id, q, can ? "it can progress" : "it cannot", fp.farthest[q], fp.to[q], why);
+				const std::string buf = std::format("at {:.3f} request {} shard {}: the oracle says {} (step {} held, to {}), the counterfactual \"{}\"; "
+					 "held of step {}{}", sim.now / 1e9, request_id, q, can ? "it can progress" : "it cannot", fp.farthest[q], fp.to[q], why,
+					 fp.farthest[q] + 1, holders(request_id, layout.stage(q), fp.farthest[q] + 1));
 				disagree.push_back(buf);
 				sim.note(buf);
 			}

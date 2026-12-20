@@ -419,11 +419,12 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 		for (const ValueName &n : s.in)
 			slices.push_back(&c.values().at(n).data);
 		std::vector<char> whole = join_slices(slices, c.computing().own());
-		const bool fresh = c.values_.try_put(*s.out, c.computing().value_made(std::vector<char>(whole), node.now())).second;
+		const std::optional<ValueName> out = s.out;	// summed_slices may end the plan, and s with it
+		const bool fresh = c.values_.try_put(*out, c.computing().value_made(std::vector<char>(whole), node.now())).second;
 		const SumMade sm = summed_slices(c, j);
 		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::move(whole)));
-		return { fresh ? s.out : std::nullopt, sm };
+		return { fresh ? out : std::nullopt, sm };
 	}
 	}
 	return {};

@@ -261,6 +261,26 @@ std::vector<std::string> Oracle::waiting(size_t most) const
 					bl += " " + name + "x" + std::to_string(cnt);
 			out.push_back(std::format("request {} stage {}: {} nodes, steps {}..{}, {} computing, {} without a KV cache, {} cannot progress; wait for:{}",
 				 k, g, nodes_, lo == INT32_MAX ? -1 : lo, hi == INT32_MIN ? -1 : hi, computing, nostate, lost, bl));
+			// each node waiting: what it waits for first, and what the nodes asked answered of it (by PullReply: none,
+			// not yet, passed, no hope, has, in flight)
+			static const char *replies[] = { "none", "not-yet", "passed", "no-hope", "has", "in-flight" };
+			for (int n = 0; n < layout.N && out.size() < most; n++) {
+				const SimulatedCluster::SimulatedNode &nd = nodes[n];
+				if (!sim.alive(n) || !nd.protocol->assignment().ready() || layout.stage(nd.protocol->assignment().shard()) != g)
+					continue;
+				const NodeRequest *held = nd.protocol->request(k);
+				if (!held || !held->kv_cache().held() || held->wait().values().empty())
+					continue;
+				const ValueName &b = held->wait().values()[0];
+				std::string said;
+				if (const MissingValue *m = held->heard.answers.missing(b))
+					for (const auto &[x, a] : m->answers)
+						said += std::format(" {}:{}", x, replies[(int)a]);
+				out.push_back(std::format("  node {} (shard {}, attempt {}, step {}{}): {}({},{},{}){} answered:{}", n,
+					 nd.protocol->assignment().shard(), attempt_count(held->attempt()), held->kv_cache().done(),
+					 held->computing().on() ? ", computing" : "", kind_name(b.kind), b.at, b.allreduce, b.step,
+					 b.slice ? std::format(" slice {}", b.slice - 1) : "", said.empty() ? " none yet" : said));
+			}
 		}
 	}
 	return out;

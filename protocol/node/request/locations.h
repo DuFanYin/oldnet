@@ -6,6 +6,7 @@
 #pragma once
 #include <map>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 #include "protocol/msg.h"
@@ -24,10 +25,31 @@ namespace protocol {
 // of its storage (KvCacheSource::locations).
 std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeContext &node, bool wide);
 
+// The locations of request c's values at one moment (a round of pulling, in which nothing they are drawn from changes):
+// the values of one kind of source (ValueRoles::sources; wide, the stage whose values the others' records keep) have
+// the same, drawn once; a checkpoint's are drawn each time (its storage's: KvCacheSource::locations)
+class Locations {
+public:
+	Locations(const NodeRequest &c, const NodeContext &node) : c(c), node(node) {}
+	const std::vector<int> &of(const ValueName &n, bool wide);
+	// ... those alive (Contacts::alive), wide: whose answers say whether n is lost
+	const std::vector<int> &alive_of(const ValueName &n);
+
+private:
+	using Key = std::tuple<std::vector<int32_t>, std::vector<int32_t>, bool, int32_t, bool>;
+	Key key_of(const ValueName &n, bool wide) const;
+
+	const NodeRequest &c;
+	const NodeContext &node;
+	std::map<Key, std::vector<int>> drawn, alive;
+	std::vector<int> checkpoint;
+};
+
 // DeclareLost's guard: the first value c waits for that is lost (lost.h: lost, checkpoint_lost), by the answers of its
 // locations (wide) that are alive; none: the wait is at a lost value already, or nothing is. incoming: what comes to
 // this node in pieces (Receiving::all_incoming): a location whose pieces of the checkpoint come is not asked whether
 // it has it
-std::optional<ValueName> lost_value(const NodeRequest &c, const NodeContext &node, const std::map<ValueName, IncomingValue> &incoming);
+std::optional<ValueName> lost_value(const NodeRequest &c, Locations &places, const NodeContext &node,
+				    const std::map<ValueName, IncomingValue> &incoming);
 
 }	// namespace protocol
