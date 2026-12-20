@@ -1,13 +1,156 @@
-// Checkpoint replication (checkpoint_replication.h).
-#include "protocol/node/delivery/checkpoint_replication.h"
+// A request's delivery, its parts' methods (request_delivery.h).
+#include "protocol/node/delivery/request_delivery.h"
 
 #include <algorithm>
 
 #include "protocol/io.h"
 #include "protocol/node/step/step_computation.h"
 
-
 namespace protocol {
+
+// ---- Whom it asked (AskedPeers)
+
+bool AskedPeers::overdue(int x, const NodeClock &clock, const Settings &set) const
+{
+	auto p = pulled_at.find(x);
+	if (p == pulled_at.end())
+		return false;
+	const int k = std::min(unanswered(x), 6);
+	return clock.reached(p->second + std::min<uint64_t>(ms_ns(set.poll_ms), (ms_ns(set.missing_timeout_ms) + answer_time(x, set)) << k));
+}
+
+bool AskedPeers::ask_due(int x, const NodeClock &clock, const Settings &set) const
+{
+	if (pulled_at.count(x))
+		return overdue(x, clock, set);
+	auto a = asked.find(x);
+	if (a == asked.end() || !a->second.answered || a->second.again)
+		return true;
+	return clock.reached(a->second.answered + ms_ns(set.poll_ms));
+}
+
+void AskedPeers::asked_now(int x, uint64_t now)
+{
+	Peer &a = asked[x];
+	a.unanswered = pulled_at.count(x) ? a.unanswered + 1 : 0;
+	a.again = false;
+	pulled_at[x] = now;
+}
+
+void AskedPeers::answered(int x, uint64_t now)
+{
+	if (auto p = pulled_at.find(x); p != pulled_at.end()) {
+		answered_in[x] = now - std::min(now, p->second);
+		pulled_at.erase(p);
+	}
+	Peer &a = asked[x];
+	a.answered = now;
+	a.unanswered = 0;
+}
+
+void AskedPeers::answered_by_value(int x, uint64_t now)
+{
+	auto p = pulled_at.find(x);
+	if (p == pulled_at.end())
+		return;
+	answered_in[x] = now - std::min(now, p->second);
+	pulled_at.erase(p);
+	if (auto a = asked.find(x); a != asked.end())
+		a->second.unanswered = 0;
+}
+
+bool AskedPeers::asked_for(const ValueName &grp, const NodeClock &clock, const Settings &set, const Receiving &receiving) const
+{
+	const int x = receiving.asked_of(grp);
+	if (x < 0 || !pulled(x) || overdue(x, clock, set))
+		return false;
+	return unanswered(x) == 0;
+}
+
+// ---- What came straight (PeerArrivals)
+
+bool PeerArrivals::passed(int x, const ValueName &n, const Directory &directory, const ValueRoles &r) const
+{
+	auto it = made_by_.find(x);
+	const int64_t o = r.order(n);
+	return it != made_by_.end() && o >= 0 && o < it->second && r.makes(directory[x].shard, n);
+}
+
+bool PeerArrivals::shows_made(const ValueName &n, const Directory &directory, const ValueRoles &r) const
+{
+	if (ValueRoles::of_allreduce(n) && n.step == told_step_ && ValueRoles::allreduce_position(n.allreduce) < told_allreduces_)
+		return true;
+	for (const auto &[x, by] : made_by_)
+		if (passed(x, n, directory, r))
+			return true;
+	const int32_t i = r.input_of_step(n);
+	return i >= 0 && i <= told_step_;
+}
+
+void PeerArrivals::allreduces_told(int32_t step, int done)
+{
+	if (step < told_step_)
+		return;
+	told_allreduces_ = step > told_step_ ? done : std::max(told_allreduces_, done);
+	told_step_ = step;
+}
+
+std::optional<int64_t> PeerArrivals::made_by(int x, int64_t o)
+{
+	auto [it, fresh] = made_by_.try_emplace(x, o);
+	if (!fresh && o <= it->second)
+		return std::nullopt;
+	const int64_t before = fresh ? -1 : it->second;
+	it->second = o;
+	return before;
+}
+
+void PeerArrivals::kv_cache_dropped()
+{
+	told_step_ = -1;
+	told_allreduces_ = 0;
+	made_by_.clear();
+}
+
+// ---- KV cache transfer (KvCacheTransfer)
+
+void KvCacheTransfer::asks(uint64_t now, const Settings &set)
+{
+	t_asked_ = now;
+	gap_ = std::min<uint64_t>(ms_ns(set.poll_ms), std::max<uint64_t>(ms_ns(set.ask_after_ms), gap_ * 2));
+}
+
+void KvCacheTransfer::told_in_flight(int x, int32_t step_, uint64_t until_)
+{
+	from = x;
+	step = step_;
+	until = until_;
+}
+
+void KvCacheTransfer::transfer_ends()
+{
+	gap_ = 0;
+	tried_.clear();
+	from = -1;
+	until = 0;
+}
+
+// Pieces whose giver has failed, or said it has them not, or sent none and answered no pull for failure_timeout_ms, go
+// (BulkPulling::review_pieces), and the node asks again.
+bool KvCacheTransfer::in_flight(const NodeRequest &c, const std::map<ValueName, IncomingValue> &incoming, const NodeContext &node) const
+{
+	const uint64_t now = node.now();
+	if (from >= 0 && now < until && node.contacts.alive(from, now) && takes_kv_cache(c, step, node))
+		return true;
+	for (const auto &[n, k] : incoming)
+		if (n.kind == v_kv_cache && takes_kv_cache(c, n.step, node))
+			for (const auto &[x, i] : k.from)
+				if (node.contacts.alive(x, now))
+					return true;
+	return false;
+}
+
+// ---- Checkpoint replication (CheckpointReplication)
 
 bool CheckpointReplication::copying(int32_t step) const
 {

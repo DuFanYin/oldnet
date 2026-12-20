@@ -21,7 +21,7 @@ namespace protocol {
 // it; a question also through third nodes, and an answer back the way its question came (relay.h); a message passed on
 // through this node; a value in pieces, with its parity; and the node's link up as it
 // reckons it (Uplink), what waits for it going behind the rest at its pace (a checkpoint's or a KV cache's pieces: on
-// its way, node_states.cpp).
+// its way, node_kv_cache.cpp).
 class Transport {
 public:
 	Transport(const Layout &layout, const Link &link, const Settings &set, int id, NodeNetwork &net, const NodeClock &clock,

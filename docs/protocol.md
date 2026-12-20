@@ -228,7 +228,7 @@ A node with a KV cache that can progress gives it, taken between two steps: the 
 
 ### Checkpoints
 
-Without checkpoints, a recomputed request starts again from the empty KV cache. With them, it starts from the completed checkpoint. The node's side is in `protocol/node/node_states.cpp` (with `kv_cache_chain.h`, `kv_cache_state.h`, `kv_cache_source.h`, `checkpoint_replication.h` and `stored_checkpoints.h`), the coordinator's in `protocol/coordinator/` (`decisions.h`, `node_view.h` and `coordinator.cpp`).
+Without checkpoints, a recomputed request starts again from the empty KV cache. With them, it starts from the completed checkpoint. The node's side is in `protocol/node/node_kv_cache.cpp` (with `kv_cache_chain.h`, `kv_cache_state.h`, `kv_cache_source.h`, `request_delivery.h` (`CheckpointReplication`) and `stored_checkpoints.h`), the coordinator's in `protocol/coordinator/` (`decisions.h`, `node_view.h` and `coordinator.cpp`).
 
 - **When.** A checkpoint of a shard is its KV cache after a step; which steps get one is a policy (`Policies::checkpoint_due`). It is taken at the prompt's last step, then every `checkpoint_every` generated tokens, and within the prompt every `checkpoint_every` chunks (`prompt_checkpoints`), at the same steps on every shard.
 - **Where.** A node of the shard takes a snapshot between two steps and keeps it, and sends copies to the nodes whose storage holds the shard, so that it leaves the shard. The shard's ready nodes that are alive share the copies: in their order by number, the i-th of n sends to the storage locations i, i + n, and so on, so that the copies leave over n links. A node's link serves its copies one after another in the order they began, behind everything else it sends, so that one whole copy is out of the shard as soon as the link allows: shared, a copy to each of s locations of each of k checkpoints would get 1/(s k) of what the link has left, and none would be whole until all are. A copy begins once none before it has pieces waiting, so one whose location asks nothing holds back none of the others. Its storage may refuse one when too many wait to be written (`checkpoints_unwritten_max`).
@@ -246,14 +246,14 @@ None of what follows is needed for correctness. Each part saves time, and most c
 | part | switch | where in the code |
 |---|---|---|
 | [pieces](#pieces) | — | `pieces.h`; a node's `delivery/transport` sends them, `values/value_store` puts them together |
-| [pushing](#pushing), and pushing to the late | `pushing` | who: `pushing/pushing_nodes.h` (`TensorParallelGroups`); sending: `pushing/pushing`; the late: `pushing/late_receivers` |
+| [pushing](#pushing), and pushing to the late | `pushing` | who: `pushing/pushing_nodes.h` (`TensorParallelGroups`); sending, and the late: `pushing/pushing` (`LateReceivers`) |
 | [parity](#parity), and a value of one datagram from two nodes | `parity`, `datagram_copies` | `pushing/pushing_nodes.h`, `pushing/pushing` (`send_in_turn`), `pieces.h` |
 | [slices](#slices) | `slices`, `slices_save_ms` | the slices as values, and whether an all-reduce goes in them: `value_roles` (`ValueRoles`; `AllreduceForms`, by the compute side's sizes and `device::allreduce_in_slices`); its plan: `step/step_computation` |
 | partial sums kept before their all-reduce | `early_partials_kb` | the loop's scheduling (`Policies::early_room`) |
-| [the output head through partners](#the-output-head-through-partners) | — ([Settings](#settings)) | `model/shard` (the rows), `value_roles` and `protocol/layout.h` (`head_from`), `step/step_computation` (`HeadRows`) |
+| [the output head through partners](#the-output-head-through-partners) | — ([Settings](#settings)) | `model/shard` (the rows), `value_roles` and `protocol/layout.h` (`head_from`), `step/head` (`HeadRows`) |
 | [in flight](#in-flight) | — | `link.h` (the link up), `delivery/transport`, `delivery/bulk_pulling` (a window at a time) |
 | [asking through a third node](#asking-through-a-third-node) | `relay`, `relays` | `relay.h`, `delivery/transport`, the coordinator's `send` |
-| [a KV cache from a node of the shard](#the-kv-cache-from-a-node-of-the-same-shard) | `kv_cache_transfer`, `catch_up_hint` | `delivery/kv_cache_transfer`, `delivery/bulk_pulling`, `delivery/pull_serving` |
+| [a KV cache from a node of the shard](#the-kv-cache-from-a-node-of-the-same-shard) | `kv_cache_transfer`, `catch_up_hint` | `delivery/request_delivery` (`KvCacheTransfer`), `delivery/bulk_pulling`, `delivery/pull_serving` |
 | a silent node's neighbours asked | `ask_neighbours` | `coordinator/node_view` |
 | [requests in their prompt at once](#requests-in-their-prompt-at-once) | `prompts_at_once` | `node/prompt_admission` |
 
@@ -451,7 +451,7 @@ A unit is the node's (one on the node), a request's (one for each request the no
 | unit | kind | what it is |
 |---|---|---|
 | `Policies` | the node's | the choices the model leaves open, each a named question with its setting, asked by the scheduling alone: when (catching up, looking for a lost value, taking a coordinator over, and the wait for that, by request; taking a checkpoint) and how much (requests in their prompt at once, the steps in flight, early partial sums, a checkpoint copy's room). Speed meets the core here; the core reads none of it |
-| `Node` | the node's | the loop (`node.h`): each event's transition, the reactions that follow it, and the scheduling with its policies; the node's own transitions (Assign, TakeOver, StepDown), which change where the node is and so every request on it; its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the coordinator's role), `node_values.cpp`, `node_compute.cpp`, `node_states.cpp` |
+| `Node` | the node's | the loop (`node.h`): each event's transition, the reactions that follow it, and the scheduling with its policies; the node's own transitions (Assign, TakeOver, StepDown), which change where the node is and so every request on it; its files go by the kind of event: `node.cpp` (events in, the tick, a request's life), `node_records.cpp` (records, assignments, loading, the coordinator's role), `node_values.cpp`, `node_compute.cpp`, `node_kv_cache.cpp` |
 | `NodeChecks` | rule | what must hold of a node after every event, checked by whoever drives it (the simulation, the tests); it reads the node and decides nothing |
 
 ### `protocol/coordinator/`: a request's coordinator

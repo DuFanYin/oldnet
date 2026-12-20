@@ -371,7 +371,7 @@ void Node::woken(uint64_t t)
 	drain_uplink();
 }
 
-// What waits for its link up goes, as far as the link is free (In flight): what the transport paces (node_states.cpp), then
+// What waits for its link up goes, as far as the link is free (In flight): what the transport paces (node_kv_cache.cpp), then
 // the copies it sends of its shard's checkpoints (Where)
 void Node::drain_uplink()
 {

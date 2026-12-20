@@ -10,7 +10,7 @@
 // follow it (what delivery and pushing do of the change), then the scheduling, which asks its policies by name.
 // Its files go by the kind of event: node.cpp (events in, the tick, a request's life), node_records.cpp (records
 // and assignments, the coordinator's role), node_values.cpp (values that come and are kept), node_compute.cpp (computing),
-// node_states.cpp (the KV cache chain: checkpoints and KV caches).
+// node_kv_cache.cpp (the KV cache chain: checkpoints and KV caches).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -232,7 +232,7 @@ private:
 	void give_back();
 	void lag_begins(RequestDelivery &d);
 
-	// ---- A request's KV cache across faults (node_states.cpp; the rules: KvCacheChain): its checkpoints and KV caches,
+	// ---- A request's KV cache across faults (node_kv_cache.cpp; the rules: KvCacheChain): its checkpoints and KV caches,
 	// put to work. A checkpoint taken, kept and its copies pushed; one that came, kept if the storage has room for a
 	// copy, or as its KV cache; a KV cache given to it
 	void checkpoint_ready(RequestDelivery &d, std::vector<char> &&blob);

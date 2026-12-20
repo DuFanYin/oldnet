@@ -2,7 +2,7 @@
 // (ValueStore): its values by name (a sum standing for its partial sums), its tokens, and how long each is kept; and
 // as they go, what is coming of them in pieces (Receiving), the promises of them (Promises) and where they went (Sent). A value is pulled by name, which is Pulling's (pulling.h); the computing puts in
 // what it computed and takes out what it used (node_compute.cpp); a KV cache the tokens and values it carries
-// (node_states.cpp). A node keeps what it made until every shard's progress is retention_steps steps past it
+// (node_kv_cache.cpp). A node keeps what it made until every shard's progress is retention_steps steps past it
 // (ValueStore::drop_outside_retention), of an all-reduce the sum and not its partial sums; what it takes, until used.
 #include "protocol/node/node.h"
 

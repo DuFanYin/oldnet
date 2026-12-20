@@ -15,6 +15,7 @@
 #include "protocol/node/values/value_wait.h"
 #include "protocol/node/membership/peer_records.h"
 #include "protocol/node/membership/request_coordinators.h"
+#include "protocol/node/step/head.h"
 #include "protocol/node/step/step_computation.h"
 #include "protocol/node/values/value_answers.h"
 #include "protocol/node/values/value_store.h"

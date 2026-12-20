@@ -1,4 +1,4 @@
-// The request's KV cache on the compute side, as this node has it (KvCacheState, kv_cache_state.cpp; docs/protocol.md,
+// The request's KV cache on the compute side, as this node has it (KvCacheState; docs/protocol.md,
 // "Catching up", "Checkpoints"). A request's things, as all of them are (request_delivery.h): each reads only what its
 // methods are given, and sends, logs and counts nothing.
 #pragma once

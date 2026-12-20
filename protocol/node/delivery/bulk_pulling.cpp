@@ -143,7 +143,7 @@ void BulkPacing::ask_pieces(std::map<uint32_t, RequestDelivery> &requests)
 	}
 }
 
-// The attempt's start, Where: a checkpoint partly in (or a KV cache given, node_states.cpp), its pieces of the node they came
+// The attempt's start, Where: a checkpoint partly in (or a KV cache given, node_kv_cache.cpp), its pieces of the node they came
 // from (its copy: another node's may not be of the same bytes), the rest asked of it at this node's pace (ask_pieces).
 // The pieces asked and not come are missing, and asked again, when nothing came for missing_timeout_ms and as long as
 // that node's answer takes (Downlink::answer_time), once some came since the last ask; when nothing came since it, after ask_after_ms; not

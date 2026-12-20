@@ -1,7 +1,7 @@
 // What a request waits for at this node (docs/protocol.md, "Pulling a missing value"): the wait for what its next step
 // needs (ValueWait), and whether a value of it is lost, which its KV cache cannot progress from (can_progress_from,
 // node_request.h). What the nodes asked answered is the evidence's (ValueAnswers, value_answers.h); how the pulling of it
-// goes, and what came of it in pieces, delivery's (AskedPeers, asked_peers.h; Receiving, receiving.h; PullTiming,
+// goes, and what came of it in pieces, delivery's (AskedPeers, request_delivery.h; Receiving, receiving.h; PullTiming,
 // pull_timing.h). A part of the request's core (NodeRequest), as the values it holds are: it reads only what its methods
 // are given, and sends, logs and counts nothing.
 #pragma once

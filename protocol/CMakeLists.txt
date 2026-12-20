@@ -7,18 +7,18 @@ add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp le
             node/membership/peer_records.cpp
             node/assignment/assignment.cpp
             node/values/value_store.cpp node/values/value_wait.cpp node/values/lost.cpp
-            node/kv_cache/stored_checkpoints.cpp node/kv_cache/kv_cache_state.cpp
+            node/kv_cache/stored_checkpoints.cpp
             node/kv_cache/kv_cache_source.cpp
             node/step/step_computation.cpp
             node/request/locations.cpp node/request/actions.cpp node/request/kv_cache_chain.cpp node/request/computing.cpp node/request/coordinator_role.cpp
-            node/delivery/transport.cpp node/delivery/receiving.cpp node/delivery/asked_peers.cpp node/delivery/peer_arrivals.cpp node/delivery/kv_cache_transfer.cpp
-            node/delivery/checkpoint_replication.cpp node/delivery/value_msgs.cpp node/delivery/own_record.cpp
+            node/delivery/transport.cpp node/delivery/receiving.cpp node/delivery/request_delivery.cpp
+            node/delivery/value_msgs.cpp node/delivery/own_record.cpp
             node/delivery/pull_serving.cpp node/delivery/checkpoint_copies.cpp
             node/delivery/bulk_pulling.cpp node/delivery/pull_timing.cpp node/delivery/pulling.cpp
             node/delivery/record_exchange.cpp
             # pushing: the one optimization that is a layer of its own, over the core (tests/layers.py)
-            node/pushing/late_receivers.cpp node/pushing/pushing_nodes.cpp node/pushing/pushing.cpp
+            node/pushing/pushing_nodes.cpp node/pushing/pushing.cpp
             node/policies.cpp node/node.cpp node/node_records.cpp node/node_values.cpp node/node_compute.cpp
-            node/node_states.cpp node/node_checks.cpp
+            node/node_kv_cache.cpp node/node_checks.cpp
             coordinator/node_view.cpp coordinator/decisions.cpp coordinator/coordinator.cpp coordinator/coordinator_checks.cpp
             requester/requester.cpp device/coordinator_roles.cpp)

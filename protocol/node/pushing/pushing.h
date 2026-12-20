@@ -18,10 +18,26 @@
 
 #include "protocol/node/delivery/pushes.h"
 #include "protocol/node/delivery/transport.h"
-#include "protocol/node/pushing/late_receivers.h"
 #include "protocol/node/pushing/pushing_nodes.h"
 
 namespace protocol {
+
+// Pushing to the late (LateReceivers): the nodes and coordinators that waited for a value this node made long ago and had
+// none of it (the pushes do not reach them), and until when this node pushes to them too (Pushing::pulled weighs the
+// evidence).
+class LateReceivers {
+public:
+	// of the takers, those it pushes to as late now
+	std::vector<int> pushed_to(const std::vector<int> &takers, uint64_t now) const;
+
+	// x is shown late now: pushed to until `until`; true when it was not pushed to as late now
+	bool late(int x, uint64_t now, uint64_t until);
+	// the request is over: pushing to the late ends
+	void clear() { push_to.clear(); }
+
+private:
+	std::map<int, uint64_t> push_to;	// by node or coordinator, until when
+};
 
 class Pushing final : public Pushes {
 public:

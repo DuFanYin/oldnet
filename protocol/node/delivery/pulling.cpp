@@ -205,7 +205,7 @@ void Pulling::answer_in(const ReturnPath &from, int32_t q, bool can_progress, co
 		if (bits & name_in_flight) {	// coming: the milliseconds it is in flight from there at most (-1: not said)
 			a = PullReply::in_flight;
 			until = now + (uint64_t)std::max(in_flight_ms, 0) * 1000000 + ms_ns(node.set.missing_timeout_ms);
-			// In flight: of what comes in pieces from that node, the pieces asked wait on its link up (node_states.cpp)
+			// In flight: of what comes in pieces from that node, the pieces asked wait on its link up (node_kv_cache.cpp)
 			if (ValueRoles::bulk(n))
 				receiving.source_told(n, src, until);
 		}

@@ -2,7 +2,7 @@
 #include <cstring>
 
 #include "tests/protocol/harness.h"
-#include "protocol/node/pushing/late_receivers.h"
+#include "protocol/node/pushing/pushing.h"
 #include "protocol/order.h"
 
 using namespace protocol;

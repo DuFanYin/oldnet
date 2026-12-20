@@ -212,7 +212,7 @@ try {
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
 	// what fits in flight and kept (layout_budget): the protocol keeps to it, and the sockets' buffers are the
 	// budget's. The chunks kept are also those between a prompt's checkpoints: every node's budget is the plan's,
-	// so every shard takes them at the same steps (The checkpoint, protocol/node/node_states.cpp)
+	// so every shard takes them at the same steps (The checkpoint, protocol/node/node_kv_cache.cpp)
 	Settings set = plan.set;
 	set.chunks_in_flight = budget.chunks_in_flight;
 	set.steps_in_flight = budget.steps_in_flight;

@@ -10,16 +10,16 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_r
                protocol/relay_test.cpp protocol/succession_test.cpp protocol/pieces_test.cpp
                protocol/reduce_test.cpp protocol/node/membership/directory_test.cpp
                protocol/node/membership/peer_records_test.cpp protocol/node/membership/request_coordinators_test.cpp
-               protocol/node/assignment/membership_test.cpp protocol/node/values/value_store_test.cpp
+               protocol/node/assignment/assignment_test.cpp protocol/node/values/value_store_test.cpp
                protocol/node/values/lost_test.cpp protocol/node/request/kv_cache_chain_test.cpp
-               protocol/node/kv_cache/stored_checkpoints_test.cpp protocol/node/delivery/kv_cache_transfer_test.cpp
+               protocol/node/kv_cache/stored_checkpoints_test.cpp protocol/node/delivery/request_delivery_test.cpp
                protocol/node/request/computing_test.cpp protocol/node/step/step_computation_test.cpp
                protocol/node/step/head_test.cpp protocol/node/request/coordinator_role_test.cpp
                protocol/node/delivery/pull_timing_test.cpp protocol/node/delivery/pulling_test.cpp
                protocol/node/delivery/pull_serving_test.cpp protocol/node/delivery/bulk_pulling_test.cpp
                protocol/node/delivery/record_exchange_test.cpp protocol/node/delivery/own_record_test.cpp
                protocol/node/delivery/transport_test.cpp protocol/node/pushing/pushing_nodes_test.cpp
-               protocol/node/delivery/checkpoint_replication_test.cpp protocol/node/pushing/pushing_test.cpp
+               protocol/node/pushing/pushing_test.cpp
                protocol/node/node_test.cpp
                protocol/node/policies_test.cpp protocol/node/node_checks_test.cpp
                protocol/coordinator/node_view_test.cpp protocol/coordinator/decisions_test.cpp

@@ -3,7 +3,7 @@
 // hears this node (relay.h), and an answer back the way its question came (answer); one passed on to another node
 // through this one (relay_msg). A value larger than a datagram goes in pieces (pieces.h), to a node alone with its
 // parity after them, to several in turn; a checkpoint's or a KV cache's pieces wait for the link up and leave at
-// its pace, behind everything else (in flight, node_states.cpp).
+// its pace, behind everything else (in flight, node_kv_cache.cpp).
 #include "protocol/node/delivery/transport.h"
 
 #include <algorithm>
@@ -125,7 +125,7 @@ void Transport::ask_via(int via, int x, Msg &&m)
 // a message to pass on (it leaves as this node's: Transport::to), or one passed on to this node: true, inner the
 // message it held, which the node takes as if its sender had sent it here, answered through the node that passed it
 // on (message). A checkpoint's or a KV cache's pieces passed on go behind what else this node sends, as its own
-// would (In flight, node_states.cpp): at once, a window of them would hold up this node's values.
+// would (In flight, node_kv_cache.cpp): at once, a window of them would hold up this node's values.
 bool Transport::relay_msg(Msg &m, Msg &inner)
 {
 	if (!set.relay)

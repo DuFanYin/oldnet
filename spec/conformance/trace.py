@@ -133,7 +133,7 @@ def run_constants(head, req):
     lay, s, r = head["layout"], head["settings"], head["request"][req]
     m, steps, every = r["prompt_steps"], r["steps"], s["checkpoint_every"]
 
-    def checkpoint(i):  # protocol/node/kv_cache/kv_cache_state.cpp: KvCacheState::checkpoint_step
+    def checkpoint(i):  # protocol/node/kv_cache/kv_cache_state.h: KvCacheState::checkpoint_step
         if every <= 0 or m < 1 or i < 0 or i >= steps - 1:
             return False
         if i < m - 1:

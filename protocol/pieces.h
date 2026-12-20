@@ -6,7 +6,7 @@
 // first's, and it would double what a node takes in; its loss shows by what its sender sends after it. Pieces of a
 // value other than the last are of one size, Link::datagram_max, the same on every node; and a value's name decides
 // its bits, so the pieces of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces
-// are put together of one node's copy (node_states.cpp).
+// are put together of one node's copy (node_kv_cache.cpp).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -146,7 +146,7 @@ struct IncomingValue {
 	// its pieces not here (only those missing, when missing_only), wanted (PullMode::these)
 	PullItem want(const ValueName &n, bool missing_only = false) const;
 
-	// In flight: a checkpoint's or a KV cache's pieces come at the taker's pace (node_states.cpp): its giver sends the
+	// In flight: a checkpoint's or a KV cache's pieces come at the taker's pace (node_kv_cache.cpp): its giver sends the
 	// first few unasked (the burst), the taker asks the rest a window at a time, in order, the way they come. A
 	// piece asked and not come is missing once one asked after it came: the giver sends what it is asked in the order
 	// asked, and a path keeps the order.

@@ -1,4 +1,4 @@
-// Tests of the output head over every shard (protocol/node/step/step_computation.h, HeadRows).
+// Tests of the output head over every shard (protocol/node/step/head.h, HeadRows).
 #include <cstring>
 
 #include "tests/protocol/harness.h"

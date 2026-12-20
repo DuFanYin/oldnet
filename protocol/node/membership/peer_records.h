@@ -2,7 +2,7 @@
 // the step the last stage has done, as the records, the values that came and the coordinator's polls tell it, and the least
 // of the shards' progress, as the coordinator's polls tell it (retention: Retain). Evidence
 // (docs/protocol.md): what the rules conclude of the others reads it. What came straight from the others, by which a
-// node judges what is missing and who is catching up, is delivery's (PeerArrivals, peer_arrivals.h).
+// node judges what is missing and who is catching up, is delivery's (PeerArrivals, request_delivery.h).
 // A request's things, as all of them are (request_delivery.h): each reads only what its methods are given, and sends, logs and
 // counts nothing.
 #pragma once
